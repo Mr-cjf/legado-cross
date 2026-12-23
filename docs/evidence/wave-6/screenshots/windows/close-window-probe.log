@@ -1,0 +1,15 @@
+SPAWN pid=61424 exe=%TEMP%\opencode\w6-win-gui\reader\build\windows\x64\runner\Release\legado_cross.exe hwnd=24973368 title=legado_cross exited=False elapsedMs=1511
+SANDBOX_FILES_DURING_RUN count=1
+\support\agent_store\tokens.v1.json|132
+REAL_APPDATA_UNCHANGED_DURING_RUN=True
+CHILDREN_BEFORE_CLOSE count=0
+PORTS_BEFORE_CLOSE 1234=none 1235=none 1236=none
+CLOSEMAINWINDOW sent=True at=22:37:08.939
+WAIT_EXIT exited=True exitCode=0 elapsedMs=311
+SANDBOX_PROCESS_REMAINING=0
+CHILDREN_AFTER_CLOSE count=0
+PORTS_AFTER_CLOSE 1234=none 1235=none 1236=none
+REAL_APPDATA_UNCHANGED_AFTER_RUN=True
+SANDBOX_FILES_AFTER_CLOSE count=2
+\support\agent_store\drafts.v1.json|44
+\support\agent_store\tokens.v1.json|132

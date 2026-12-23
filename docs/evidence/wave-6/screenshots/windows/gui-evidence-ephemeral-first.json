@@ -1,0 +1,316 @@
+{
+  "phase": "first",
+  "sandboxRoot": "<TEMP>\\opencode\\w6-win-gui-r2\\appdata-ephemeral",
+  "shotDir": "<TEMP>\\opencode\\w6-win-gui-r2\\shots-ephemeral",
+  "platform": "windows",
+  "evidence": [
+    {
+      "step": "sandbox",
+      "status": "ready",
+      "at": "2026-12-23T22:49:33.716422",
+      "root": "<TEMP>\\opencode\\w6-win-gui-r2\\appdata-ephemeral",
+      "existingFiles": 0
+    },
+    {
+      "step": "screenshot:01-shelf-empty",
+      "status": "captured",
+      "at": "2026-12-23T22:49:37.173887",
+      "note": "首次启动（沙箱新数据）空书架与操作按钮",
+      "file": "<TEMP>\\opencode\\w6-win-gui-r2\\shots-ephemeral\\01-shelf-empty.png",
+      "bytes": 108560,
+      "source": "Flutter RenderView.debugLayer(OffsetLayer).toImage",
+      "width": 1264,
+      "height": 681,
+      "meanLuma": 19.87,
+      "blackRatio": 0.0,
+      "distinctColors": 717
+    },
+    {
+      "step": "step1-启动空书架",
+      "status": "pass",
+      "at": "2026-12-23T22:49:37.176921"
+    },
+    {
+      "step": "screenshot:02-shelf",
+      "status": "captured",
+      "at": "2026-12-23T22:49:39.351461",
+      "note": "加入 2 本演示书籍后的书架（离线可读）",
+      "file": "<TEMP>\\opencode\\w6-win-gui-r2\\shots-ephemeral\\02-shelf.png",
+      "bytes": 91004,
+      "source": "Flutter RenderView.debugLayer(OffsetLayer).toImage",
+      "width": 1264,
+      "height": 681,
+      "meanLuma": 26.05,
+      "blackRatio": 0.0,
+      "distinctColors": 1316
+    },
+    {
+      "step": "step2-加入演示书籍",
+      "status": "pass",
+      "at": "2026-12-23T22:49:39.351461",
+      "books": 2
+    },
+    {
+      "step": "screenshot:03-reader",
+      "status": "captured",
+      "at": "2026-12-23T22:49:41.739954",
+      "note": "打开《灯下拾页》第一章（桌面 1280x720，auto→滚动模式）",
+      "file": "<TEMP>\\opencode\\w6-win-gui-r2\\shots-ephemeral\\03-reader.png",
+      "bytes": 150582,
+      "source": "Flutter RenderView.debugLayer(OffsetLayer).toImage",
+      "width": 1264,
+      "height": 681,
+      "meanLuma": 235.7,
+      "blackRatio": 0.0,
+      "distinctColors": 119
+    },
+    {
+      "step": "step3-打开阅读页",
+      "status": "pass",
+      "at": "2026-12-23T22:49:41.763987",
+      "pageLabel": null,
+      "chapterLabel": "第 1/5 章",
+      "scrollOffset": 0.0
+    },
+    {
+      "step": "step4-滚动诊断",
+      "status": "info",
+      "at": "2026-12-23T22:49:43.428559",
+      "before": [
+        "down:pixels=0.0,max=0.0,viewport=625.0",
+        "down:pixels=0.0,max=138.2,viewport=573.0"
+      ],
+      "after": [
+        "down:pixels=0.0,max=0.0,viewport=625.0",
+        "down:pixels=138.2,max=138.2,viewport=573.0"
+      ],
+      "controllerBefore": 0.0,
+      "controllerAfter": 138.19999999999993
+    },
+    {
+      "step": "screenshot:04-reader-scrolled",
+      "status": "captured",
+      "at": "2026-12-23T22:49:44.024031",
+      "note": "同一章内滚动排版：正文滚动到底（偏移 0.0 → 138.19999999999993）",
+      "file": "<TEMP>\\opencode\\w6-win-gui-r2\\shots-ephemeral\\04-reader-scrolled.png",
+      "bytes": 130072,
+      "source": "Flutter RenderView.debugLayer(OffsetLayer).toImage",
+      "width": 1264,
+      "height": 681,
+      "meanLuma": 237.22,
+      "blackRatio": 0.0,
+      "distinctColors": 135
+    },
+    {
+      "step": "step4-正文滚动",
+      "status": "pass",
+      "at": "2026-12-23T22:49:44.024031",
+      "before": 0.0,
+      "after": 138.19999999999993
+    },
+    {
+      "step": "screenshot:05-reader-next-chapter",
+      "status": "captured",
+      "at": "2026-12-23T22:49:46.148861",
+      "note": "点击「下一章」进入第二章",
+      "file": "<TEMP>\\opencode\\w6-win-gui-r2\\shots-ephemeral\\05-reader-next-chapter.png",
+      "bytes": 139271,
+      "source": "Flutter RenderView.debugLayer(OffsetLayer).toImage",
+      "width": 1264,
+      "height": 681,
+      "meanLuma": 236.55,
+      "blackRatio": 0.0,
+      "distinctColors": 137
+    },
+    {
+      "step": "step5-下一章",
+      "status": "pass",
+      "at": "2026-12-23T22:49:46.150605",
+      "chapterLabel": "第 2/5 章"
+    },
+    {
+      "step": "screenshot:06-shelf-continue",
+      "status": "captured",
+      "at": "2026-12-23T22:49:48.031039",
+      "note": "返回书架后出现「继续阅读」卡片",
+      "file": "<TEMP>\\opencode\\w6-win-gui-r2\\shots-ephemeral\\06-shelf-continue.png",
+      "bytes": 105872,
+      "source": "Flutter RenderView.debugLayer(OffsetLayer).toImage",
+      "width": 1264,
+      "height": 681,
+      "meanLuma": 27.96,
+      "blackRatio": 0.0,
+      "distinctColors": 1694
+    },
+    {
+      "step": "step6-返回书架",
+      "status": "pass",
+      "at": "2026-12-23T22:49:48.032040"
+    },
+    {
+      "step": "screenshot:07-agent-panel",
+      "status": "captured",
+      "at": "2026-12-23T22:49:50.148648",
+      "note": "「Agent 接入」面板未启用态：令牌遮蔽、草案区未展开",
+      "file": "<TEMP>\\opencode\\w6-win-gui-r2\\shots-ephemeral\\07-agent-panel.png",
+      "bytes": 119245,
+      "source": "Flutter RenderView.debugLayer(OffsetLayer).toImage",
+      "width": 1264,
+      "height": 681,
+      "meanLuma": 22.51,
+      "blackRatio": 0.4146,
+      "distinctColors": 1167
+    },
+    {
+      "step": "step7-Agent面板未启用",
+      "status": "pass",
+      "at": "2026-12-23T22:49:50.154790",
+      "mode": "off",
+      "draftsEmptyVisible": false
+    },
+    {
+      "step": "ports-before-external",
+      "status": "info",
+      "at": "2026-12-23T22:49:53.555226",
+      "ownPid": 47152,
+      "configuredMcpPort": "0",
+      "configuredWsPort": "0",
+      "ownListening": [
+        {
+          "address": "127.0.0.1",
+          "port": 63461
+        }
+      ]
+    },
+    {
+      "step": "screenshot:08-agent-external",
+      "status": "captured",
+      "at": "2026-12-23T22:49:59.468034",
+      "note": "实点「外接 dsh」后 MCP / 调试 WS 运行中（沙箱端口 0 自动分配；令牌仍遮蔽）",
+      "file": "<TEMP>\\opencode\\w6-win-gui-r2\\shots-ephemeral\\08-agent-external.png",
+      "bytes": 121055,
+      "source": "Flutter RenderView.debugLayer(OffsetLayer).toImage",
+      "width": 1264,
+      "height": 681,
+      "meanLuma": 22.5,
+      "blackRatio": 0.4146,
+      "distinctColors": 1170
+    },
+    {
+      "step": "step8-外接dsh运行中",
+      "status": "pass",
+      "at": "2026-12-23T22:49:59.473972",
+      "mode": "external",
+      "ownPid": 47152,
+      "configuredMcpPort": 0,
+      "configuredWsPort": 0,
+      "baselineListening": [
+        {
+          "address": "127.0.0.1",
+          "port": 63461
+        }
+      ],
+      "ownListening": [
+        {
+          "address": "127.0.0.1",
+          "port": 63461
+        },
+        {
+          "address": "127.0.0.1",
+          "port": 63559
+        },
+        {
+          "address": "127.0.0.1",
+          "port": 63560
+        }
+      ],
+      "addedPorts": [
+        63559,
+        63560
+      ],
+      "fixedPortsAbsent": true,
+      "twoEphemeralLoopbackPorts": true,
+      "runningLabels": 3
+    },
+    {
+      "step": "screenshot:09-agent-off",
+      "status": "captured",
+      "at": "2026-12-23T22:50:05.611072",
+      "note": "切回「关闭」后 MCP / 调试 WS 已停止（本进程无新增回环监听）",
+      "file": "<TEMP>\\opencode\\w6-win-gui-r2\\shots-ephemeral\\09-agent-off.png",
+      "bytes": 119245,
+      "source": "Flutter RenderView.debugLayer(OffsetLayer).toImage",
+      "width": 1264,
+      "height": 681,
+      "meanLuma": 22.51,
+      "blackRatio": 0.4146,
+      "distinctColors": 1167
+    },
+    {
+      "step": "step9-切回关闭",
+      "status": "pass",
+      "at": "2026-12-23T22:50:05.615077",
+      "mode": "off",
+      "ownPid": 47152,
+      "ownListening": [
+        {
+          "address": "127.0.0.1",
+          "port": 63461
+        }
+      ],
+      "extraAfterOff": [],
+      "stoppedLabels": 3
+    },
+    {
+      "step": "screenshot:10-agent-drafts",
+      "status": "captured",
+      "at": "2026-12-23T22:50:07.033522",
+      "note": "面板滚动到「书源草案」区：空态提示（未调用模型，无草案）",
+      "file": "<TEMP>\\opencode\\w6-win-gui-r2\\shots-ephemeral\\10-agent-drafts.png",
+      "bytes": 110086,
+      "source": "Flutter RenderView.debugLayer(OffsetLayer).toImage",
+      "width": 1264,
+      "height": 681,
+      "meanLuma": 21.35,
+      "blackRatio": 0.4146,
+      "distinctColors": 1130
+    },
+    {
+      "step": "step10-书源草案空态",
+      "status": "pass",
+      "at": "2026-12-23T22:50:07.034525",
+      "draftsEmptyVisible": true
+    },
+    {
+      "step": "step10-关闭面板",
+      "status": "pass",
+      "at": "2026-12-23T22:50:07.138757"
+    }
+  ],
+  "sandboxFiles": [
+    {
+      "path": "<sandbox>\\support\\agent_store\\tokens.v1.json",
+      "bytes": 132
+    },
+    {
+      "path": "<sandbox>\\support\\reader_store\\reader.agent.v2_fadd6c415ecd96bd.json",
+      "bytes": 68
+    },
+    {
+      "path": "<sandbox>\\support\\reader_store\\reader.lastBook.v1_bb45a6f4396d3218.json",
+      "bytes": 53
+    },
+    {
+      "path": "<sandbox>\\support\\reader_store\\reader.progress.v1_58b6d1feaa7b44da.json",
+      "bytes": 202
+    },
+    {
+      "path": "<sandbox>\\support\\reader_store\\reader.settings.v1_45bd046cad5394f8.json",
+      "bytes": 205
+    },
+    {
+      "path": "<sandbox>\\support\\reader_store\\reader.shelf.v1_91a74043ec076bf7.json",
+      "bytes": 637
+    }
+  ]
+}

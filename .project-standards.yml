@@ -1,0 +1,11 @@
+# managed-by: project-standards-template
+# 项目规范配置：仅非敏感元数据与命令；验证命令只记录，不在初始化阶段执行。
+project_name: "legado-cross"
+project_description: "独立、非官方的跨平台阅读客户端（Flutter 重写），兼容 Legado 书源格式，集成外置 dsh Agent 与内嵌 dsh Agent 宿主"
+default_branch: "main"
+protected_branches: ["main"]
+integration_branch: ""
+compare_baseline: "origin/main"
+verify_command: "pwsh -NoProfile -Command 'Set-Location -LiteralPath apps/reader && flutter analyze --no-pub && flutter test --no-pub'"
+verify_budget_seconds: 300
+docs_root: "docs"

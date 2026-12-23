@@ -1,0 +1,117 @@
+import 'dart:typed_data';
+
+/// 书源 HTTP 请求描述。
+///
+/// 仅定义契约；抓取、编码、重试、Cookie 等由后续 Wave 3C 实现。
+class SourceRequest {
+  const SourceRequest({
+    required this.url,
+    this.method = 'GET',
+    this.headers = const <String, String>{},
+    this.body,
+    this.bodyBytes,
+    this.charset,
+    this.timeout = const Duration(seconds: 30),
+    this.followRedirects = true,
+    this.proxy,
+    this.dnsIp,
+  });
+
+  final String url;
+
+  /// HTTP 方法，如 GET / POST / HEAD。
+  final String method;
+
+  /// 请求头（书源 header 合并后的结果由调用方或实现负责）。
+  final Map<String, String> headers;
+
+  /// 请求体文本（与 [bodyBytes] 二选一，优先 [bodyBytes]）。
+  final String? body;
+
+  /// 请求体字节（二进制上传等场景）。
+  final List<int>? bodyBytes;
+
+  /// 响应解码字符集（如 'gbk'）；null 表示按响应头/内容自动检测。
+  final String? charset;
+
+  final Duration timeout;
+
+  /// 是否跟随重定向。
+  final bool followRedirects;
+
+  /// 代理地址，如 `socks5://127.0.0.1:1080`（与 [dnsIp] 互斥）。
+  final String? proxy;
+
+  /// 指定 DNS 解析 IP。
+  final String? dnsIp;
+}
+
+/// 书源 HTTP 响应。
+class SourceResponse {
+  const SourceResponse({
+    required this.url,
+    required this.statusCode,
+    required this.body,
+    this.headers = const <String, String>{},
+    this.setCookieHeaders = const <String>[],
+    this.contentType,
+    this.charset,
+    this.bodyBytes,
+    this.duration = Duration.zero,
+  });
+
+  /// 最终 URL（重定向后的地址）。
+  final String url;
+  final int statusCode;
+
+  /// 按 [charset] 解码后的响应文本。
+  final String body;
+
+  /// 响应头（键为小写或原始大小写，实现应保证 [header] 查询不区分大小写）。
+  final Map<String, String> headers;
+
+  /// 响应中的 Set-Cookie 原始行，供 CookieStore 写入。
+  final List<String> setCookieHeaders;
+
+  final String? contentType;
+
+  /// 实际用于解码的字符集。
+  final String? charset;
+
+  /// 原始响应字节（可选，供图片/二进制场景）。
+  final Uint8List? bodyBytes;
+
+  final Duration duration;
+
+  bool get isSuccess => statusCode >= 200 && statusCode < 300;
+
+  /// 不区分大小写读取响应头。
+  String? header(String name) {
+    final target = name.toLowerCase();
+    for (final entry in headers.entries) {
+      if (entry.key.toLowerCase() == target) return entry.value;
+    }
+    return null;
+  }
+}
+
+/// Cookie 存取抽象（对应规范中 enabledCookieJar / cookie.* 桥接）。
+abstract interface class CookieStore {
+  /// 返回可拼入 Cookie 请求头的文本；无 Cookie 时返回 null。
+  String? getCookieHeader(String url);
+
+  /// 写入响应中的 Set-Cookie 列表。
+  void saveFromResponse(String url, List<String> setCookieHeaders);
+
+  /// 清理指定 URL 的 Cookie。
+  void clear(String url);
+}
+
+/// 书源 HTTP 客户端契约（Wave 3C 实现）。
+abstract interface class SourceHttpClient {
+  /// 发送请求；实现负责字符集解码、Cookie、header 合并、重试与超时。
+  Future<SourceResponse> send(SourceRequest request);
+
+  /// 释放底层资源。
+  void close();
+}

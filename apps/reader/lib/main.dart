@@ -1,0 +1,294 @@
+import 'dart:async';
+import 'dart:ui' show AppExitResponse;
+
+import 'package:flutter/services.dart' show rootBundle;
+import 'package:material_ui/material_ui.dart';
+
+import 'app/app_runtime.dart';
+import 'features/reader/application/agent_integration_controller.dart';
+import 'features/reader/data/reader_controller.dart';
+import 'features/reader/data/reader_storage.dart';
+import 'features/reader/data/source_import_service.dart';
+import 'features/reader/presentation/reader_shell.dart';
+import 'features/reader/presentation/reader_theme.dart';
+import 'features/reader/presentation/shelf_components.dart';
+import 'services/agent_host/agent_host.dart' show AgentRuntimeManifest;
+
+/// 墨读 · legado-cross 本地阅读器入口。
+///
+/// 启动流程（不阻塞首帧）：
+/// 1. [runApp] 立即挂载 [_BootstrapApp]（加载页），首帧后再异步执行
+///    [AppRuntime.create] 装配持久化（书源 / Cookie / 草案 / 令牌）与应用服务；
+///    装配失败时展示「启动失败」错误页（可重试），并关闭已创建的运行时；
+/// 2. 创建阅读端本地存储（`path_provider` 文件存储，插件不可用时回退内存存储）与
+///    [ReaderController]（[ReaderShell] 首帧后会调用 `load()` 恢复上次状态）；
+/// 3. 交给 [_ReaderRoot]（退出时关闭运行时）；[AgentIntegrationController.init]
+///    在 [_ReaderRoot] 首帧后异步执行，默认关闭时不监听任何端口。
+void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  runApp(const _BootstrapApp());
+}
+
+/// 启动装配壳：先展示加载页，首帧后异步装配运行时与控制器。
+class _BootstrapApp extends StatefulWidget {
+  const _BootstrapApp();
+
+  @override
+  State<_BootstrapApp> createState() => _BootstrapAppState();
+}
+
+class _BootstrapAppState extends State<_BootstrapApp> {
+  bool _loading = true;
+  Object? _error;
+  AppRuntime? _runtime;
+  ReaderController? _readerController;
+  SourceImportService? _importService;
+  AgentIntegrationController? _agentController;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(_bootstrap());
+    });
+  }
+
+  Future<void> _bootstrap() async {
+    if (!mounted) return;
+    if (!_loading || _error != null) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
+    AppRuntime? runtime;
+    try {
+      final manifest = await _loadRuntimeManifest();
+      runtime = await AppRuntime.create(runtimeManifest: manifest);
+      final storage = await FileReaderStorage.createDefault();
+      final controller = ReaderController(
+        storage: storage,
+        services: runtime.services,
+      );
+      final importService = SourceImportService(runtime.services);
+      final agentController = AgentIntegrationController(
+        host: ServiceHostAgentHost(runtime.host),
+        credentials: runtime.credentials,
+        draftService: runtime.draftService,
+        repository: runtime.services.repository,
+        storage: storage,
+        onSourcesChanged: controller.reloadShelf,
+        embeddedAgentHost: runtime.embeddedAgentHost,
+        runtimeManifest: runtime.runtimeManifest,
+        runtimeLocator: runtime.runtimeLocator,
+        runtimeInstaller: runtime.runtimeInstaller,
+        agentSessionStore: runtime.agentSessionStore,
+        agentHostConfigStore: runtime.agentHostConfigStore,
+        modelCredentialsStore: runtime.modelCredentialsStore,
+        agentHostLayout: runtime.agentHostLayout,
+      );
+      if (!mounted) {
+        agentController.dispose();
+        controller.dispose();
+        await _closeQuietly(runtime);
+        return;
+      }
+      setState(() {
+        _runtime = runtime;
+        _readerController = controller;
+        _importService = importService;
+        _agentController = agentController;
+        _loading = false;
+        _error = null;
+      });
+    } catch (error, stack) {
+      debugPrint('启动失败: $error\n$stack');
+      // runtime 已创建但后续步骤失败：先关闭已建运行时，避免泄漏。
+      if (runtime != null) {
+        await _closeQuietly(runtime);
+      }
+      if (mounted) {
+        setState(() {
+          _loading = false;
+          _error = error;
+        });
+      }
+    }
+  }
+
+  /// 读取打包的内嵌 Agent 运行时清单。
+  ///
+  /// 缺失或解析失败时返回 null（应用仍可启动；内嵌模式会提示缺少运行时清单）。
+  static Future<AgentRuntimeManifest?> _loadRuntimeManifest() async {
+    try {
+      final text = await rootBundle.loadString(
+        'assets/dsh/runtime-manifest.json',
+      );
+      return AgentRuntimeManifest.parse(text);
+    } catch (error, stack) {
+      debugPrint('读取内嵌 Agent 运行时清单失败: $error\n$stack');
+      return null;
+    }
+  }
+
+  static Future<void> _closeQuietly(AppRuntime runtime) async {
+    try {
+      await runtime.close();
+    } catch (error, stack) {
+      debugPrint('关闭运行时失败: $error\n$stack');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final error = _error;
+    if (error != null) {
+      return _StartupFailureApp(error: error, onRetry: _bootstrap);
+    }
+    final runtime = _runtime;
+    final controller = _readerController;
+    final importService = _importService;
+    final agentController = _agentController;
+    if (runtime == null ||
+        controller == null ||
+        importService == null ||
+        agentController == null) {
+      return MaterialApp(
+        title: '墨读 · legado-cross',
+        debugShowCheckedModeBanner: false,
+        theme: buildShelfTheme(),
+        home: const Scaffold(
+          backgroundColor: ShelfPalette.bgDeep,
+          body: ShelfSplash(),
+        ),
+      );
+    }
+    return _ReaderRoot(
+      runtime: runtime,
+      agentController: agentController,
+      child: ReaderApp(
+        controller: controller,
+        importService: importService,
+        agentController: agentController,
+      ),
+    );
+  }
+}
+
+/// 应用根：持有 [AppRuntime]，在系统退出请求或 dispose 时关闭运行时。
+class _ReaderRoot extends StatefulWidget {
+  const _ReaderRoot({
+    required this.runtime,
+    required this.child,
+    this.agentController,
+  });
+
+  final AppRuntime runtime;
+  final AgentIntegrationController? agentController;
+  final Widget child;
+
+  @override
+  State<_ReaderRoot> createState() => _ReaderRootState();
+}
+
+class _ReaderRootState extends State<_ReaderRoot> {
+  late final AppLifecycleListener _lifecycle;
+
+  @override
+  void initState() {
+    super.initState();
+    _lifecycle = AppLifecycleListener(onExitRequested: _handleExitRequested);
+    // 首帧后再初始化 Agent 接入（读取开关、必要时启动本地服务、刷新草案），
+    // 不阻塞启动；初始化前控制器保持默认状态（enabled=false、草案为空）。
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(_initAgent());
+    });
+  }
+
+  Future<void> _initAgent() async {
+    final controller = widget.agentController;
+    if (controller == null || !mounted || controller.initialized) return;
+    try {
+      await controller.init();
+    } catch (error, stack) {
+      debugPrint('初始化 Agent 接入失败: $error\n$stack');
+    }
+  }
+
+  Future<AppExitResponse> _handleExitRequested() async {
+    await _closeRuntime();
+    return AppExitResponse.exit;
+  }
+
+  Future<void> _closeRuntime() async {
+    try {
+      await widget.runtime.close();
+    } catch (error, stack) {
+      debugPrint('关闭运行时失败: $error\n$stack');
+    }
+  }
+
+  @override
+  void dispose() {
+    _lifecycle.dispose();
+    widget.agentController?.dispose();
+    unawaited(_closeRuntime());
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
+}
+
+/// 启动失败页：展示错误文本，提供重新装配的重试按钮。
+class _StartupFailureApp extends StatefulWidget {
+  const _StartupFailureApp({required this.error, required this.onRetry});
+
+  final Object error;
+  final Future<void> Function() onRetry;
+
+  @override
+  State<_StartupFailureApp> createState() => _StartupFailureAppState();
+}
+
+class _StartupFailureAppState extends State<_StartupFailureApp> {
+  bool _retrying = false;
+
+  Future<void> _retry() async {
+    if (_retrying) return;
+    setState(() => _retrying = true);
+    try {
+      await widget.onRetry();
+    } finally {
+      if (mounted) setState(() => _retrying = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      title: '启动失败',
+      home: Scaffold(
+        appBar: AppBar(title: const Text('启动失败')),
+        body: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                const Text('本地数据或服务初始化失败，请检查存储权限后重试。'),
+                const SizedBox(height: 12),
+                SelectableText('${widget.error}'),
+                const SizedBox(height: 20),
+                FilledButton(
+                  onPressed: _retrying ? null : _retry,
+                  child: Text(_retrying ? '正在重试…' : '重试'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}

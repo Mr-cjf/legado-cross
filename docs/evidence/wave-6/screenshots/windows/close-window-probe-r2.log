@@ -1,0 +1,22 @@
+=== probe off (preset=off) ===
+pid=68536 windowFound=True title=[legado_cross] windowWaitMs=848 initWaitOk=True
+listeningBeforeClose=
+closeMainWindowReturned=True exitedNaturally=True exitWaitMs=231 exitCode=0 killed=False listeningAfterExit=
+--- markers ---
+2026-12-23T22:54:11.769549 pid=68536 event=startup:exit-listener-registered
+2026-12-23T22:54:11.782285 pid=68536 event=startup:agent-init-done mode=off mcpRunning=false debugWsRunning=false mcpEndpoint=http://127.0.0.1:0/mcp debugWsEndpoint=ws://127.0.0.1:0
+2026-12-23T22:54:16.161422 pid=68536 event=onExitRequested:before-close-runtime
+2026-12-23T22:54:16.163445 pid=68536 event=closeRuntime:begin
+2026-12-23T22:54:16.177774 pid=68536 event=closeRuntime:future-returned mcpRunning=false debugWsRunning=false mcpPort=0 debugWsPort=null
+2026-12-23T22:54:16.187557 pid=68536 event=onExitRequested:after-close-runtime
+=== probe external (preset=external) ===
+pid=38096 windowFound=True title=[legado_cross] windowWaitMs=1028 initWaitOk=True
+listeningBeforeClose=127.0.0.1:58670, 127.0.0.1:58669
+closeMainWindowReturned=True exitedNaturally=True exitWaitMs=222 exitCode=0 killed=False listeningAfterExit=
+--- markers ---
+2026-12-23T22:54:18.500225 pid=38096 event=startup:exit-listener-registered
+2026-12-23T22:54:18.525226 pid=38096 event=startup:agent-init-done mode=external mcpRunning=true debugWsRunning=true mcpEndpoint=http://127.0.0.1:58669/mcp debugWsEndpoint=ws://127.0.0.1:58670
+2026-12-23T22:54:22.209071 pid=38096 event=onExitRequested:before-close-runtime
+2026-12-23T22:54:22.211659 pid=38096 event=closeRuntime:begin
+2026-12-23T22:54:22.226824 pid=38096 event=closeRuntime:future-returned mcpRunning=false debugWsRunning=false mcpPort=0 debugWsPort=null
+2026-12-23T22:54:22.236736 pid=38096 event=onExitRequested:after-close-runtime

@@ -1,0 +1,6 @@
+{"_synthetic":true,"t":0,"dir":"meta","note":"SYNTHETIC malformed-wire sample (not a real capture). Line 3 is a truncated JSON-RPC frame; a parser must skip/record it and keep reading line 4."}
+{"_synthetic":true,"t":1,"dir":"c2s","message":{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"cwd":"<SYNTH_CWD>","provider":"deepseek-official","model":"deepseek-v4-flash"}}}
+{"t":2,"dir":"s2c","message":{"jsonrpc":"2.0","id":1,"result":{"serverInfo":{"name":"deepseek-harness-sdk-runtime","ve
+{"_synthetic":true,"t":3,"dir":"s2c","message":{"jsonrpc":"2.0","id":2,"result":{}}}
+{"_synthetic":true,"t":4,"dir":"s2c","message":[{"jsonrpc":"2.0","id":9,"result":{}}]}
+{"_synthetic":true,"t":5,"dir":"s2c","message":{"jsonrpc":"2.0","id":10,"method":"session.event","params":{},"noEvent":true}}

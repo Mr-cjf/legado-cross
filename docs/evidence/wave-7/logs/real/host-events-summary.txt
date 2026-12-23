@@ -1,0 +1,35 @@
+#1 AgentHostStarted server=deepseek-harness-sdk-runtime version=0.0.1 initMs=2833 pid=47804 source=downloaded
+#2 SessionStatusChanged session=session-b006cc4e90df0857eeeea05bb9487e3a status=running raw=null
+#3 SessionTurnStarted session=session-b006cc4e90df0857eeeea05bb9487e3a turn=1
+#4 SessionContextResolved session=session-b006cc4e90df0857eeeea05bb9487e3a provider=deepseek-official model=deepseek-v4-flash contextWindow=1000000
+#5 UnknownSessionEvent
+#6 AssistantMessage session=session-b006cc4e90df0857eeeea05bb9487e3a turn=1 step=1 textLength=2 toolCallNames=[]
+#7 SessionTurnEnded session=session-b006cc4e90df0857eeeea05bb9487e3a turn=1 kind=completed raw=completed code=null hasErrorMessage=false errorMessageLength=0
+#8 SessionStatusChanged session=session-b006cc4e90df0857eeeea05bb9487e3a status=idle raw=null
+#9 SessionStatusChanged session=session-4f80478fc4285e08549fffa517bdc464 status=running raw=null
+#10 SessionTurnStarted session=session-4f80478fc4285e08549fffa517bdc464 turn=1
+#11 SessionContextResolved session=session-4f80478fc4285e08549fffa517bdc464 provider=deepseek-official model=deepseek-v4-flash contextWindow=1000000
+#12 UnknownSessionEvent
+#13 AssistantMessage session=session-4f80478fc4285e08549fffa517bdc464 turn=1 step=1 textLength=0 toolCallNames=[mcp__legado__save_source]
+#14 ToolCallStarted session=session-4f80478fc4285e08549fffa517bdc464 call=call_00_3g1bNMGXk29XAgWotcWX9342 name=mcp__legado__save_source argumentsLength=986
+#15 ToolResultReceived session=session-4f80478fc4285e08549fffa517bdc464 call=call_00_3g1bNMGXk29XAgWotcWX9342 isError=false textLength=151
+#16 UnknownSessionEvent
+#17 AssistantMessage session=session-4f80478fc4285e08549fffa517bdc464 turn=1 step=2 textLength=0 toolCallNames=[mcp__legado__debug_source]
+#18 ToolCallStarted session=session-4f80478fc4285e08549fffa517bdc464 call=call_00_SComVhgE0STId8IhypnJ8421 name=mcp__legado__debug_source argumentsLength=57
+#19 ToolResultReceived session=session-4f80478fc4285e08549fffa517bdc464 call=call_00_SComVhgE0STId8IhypnJ8421 isError=false textLength=700
+#20 UnknownSessionEvent
+#21 AssistantMessage session=session-4f80478fc4285e08549fffa517bdc464 turn=1 step=3 textLength=0 toolCallNames=[mcp__legado__list_drafts]
+#22 ToolCallStarted session=session-4f80478fc4285e08549fffa517bdc464 call=call_00_SOAcWvxtj2Q26wuZKAvM7480 name=mcp__legado__list_drafts argumentsLength=2
+#23 ToolResultReceived session=session-4f80478fc4285e08549fffa517bdc464 call=call_00_SOAcWvxtj2Q26wuZKAvM7480 isError=false textLength=296
+#24 UnknownSessionEvent
+#25 AssistantMessage session=session-4f80478fc4285e08549fffa517bdc464 turn=1 step=4 textLength=226 toolCallNames=[]
+#26 SessionTurnEnded session=session-4f80478fc4285e08549fffa517bdc464 turn=1 kind=completed raw=completed code=null hasErrorMessage=false errorMessageLength=0
+#27 SessionStatusChanged session=session-4f80478fc4285e08549fffa517bdc464 status=idle raw=null
+#28 AgentHostExited exitCode=0 expected=true hasStderrTail=true stderrTailLength=110
+#29 AgentHostStarted server=deepseek-harness-sdk-runtime version=0.0.1 initMs=2124 pid=34124 source=downloaded
+#30 SessionStatusChanged session=session-4f80478fc4285e08549fffa517bdc464 status=running raw=null
+#31 SessionTurnStarted session=session-4f80478fc4285e08549fffa517bdc464 turn=2
+#32 UnknownSessionEvent
+#33 AssistantMessage session=session-4f80478fc4285e08549fffa517bdc464 turn=2 step=1 textLength=2 toolCallNames=[]
+#34 SessionTurnEnded session=session-4f80478fc4285e08549fffa517bdc464 turn=2 kind=completed raw=completed code=null hasErrorMessage=false errorMessageLength=0
+#35 SessionStatusChanged session=session-4f80478fc4285e08549fffa517bdc464 status=idle raw=null

@@ -1,0 +1,468 @@
+{
+  "environment": {
+    "date": "2026-12-23T21:06:03.008324",
+    "os": "windows",
+    "osVersion": "\"Windows 11 专业版中文版\" 10.0 (Build 26200)",
+    "dart": "3.14.0 (stable) (Wed Nov 4 16:28:39 2026 -0800) on \"windows_x64\"",
+    "root": "<USER_HOME>\\AppData\\Local\\Temp\\legado-wave7\\k",
+    "manifest": {
+      "distributionVersion": "0.3.0rc2",
+      "runtimeVersion": "0.3.0-rc.2",
+      "platform": "win",
+      "arch": "x64",
+      "artifactFileName": "deepseek_harness_runtime_bin-0.3.0rc2-py3-none-win_amd64.whl",
+      "artifactSizeBytes": 91234085,
+      "artifactSha256": "869fa6783aaf9034771276c6550729380be4cb2414c80a53f5443f076ee1884c",
+      "entryPath": "deepseek_harness_runtime/runtime/deepseek-harness-sdk-runtime-win-x64.exe",
+      "entrySizeBytes": 152313344,
+      "entrySha256": "6b8cc6498a7ba84b58d1042754ded337fab176374a2e4a4b6fe49775d38bdc39",
+      "unpackedTotalBytes": 157809848,
+      "unpackedFileCount": 12
+    }
+  },
+  "stub": {
+    "script": "<USER_HOME>\\myproject\\legado-cross\\scripts\\dsh/stub-model-server.mjs",
+    "port": 54936,
+    "baseUrl": "http://127.0.0.1:54936",
+    "scenario": "<USER_HOME>\\AppData\\Local\\Temp\\legado-wave7\\k\\stub\\scenario.json",
+    "log": "<USER_HOME>\\AppData\\Local\\Temp\\legado-wave7\\k\\stub\\stub-requests.jsonl"
+  },
+  "site": {
+    "baseUrl": "http://127.0.0.1:54934",
+    "sourceUrl": "http://127.0.0.1:54934"
+  },
+  "step1_runtime_install": {
+    "ok": true,
+    "reusedExistingInstall": false,
+    "installElapsedMs": 627704,
+    "phases": [
+      "downloading",
+      "verifyingArtifact",
+      "extracting",
+      "verifyingPayload",
+      "completed"
+    ],
+    "progressSamples": [
+      {
+        "phase": "downloading",
+        "receivedBytes": 0,
+        "totalBytes": 91234085,
+        "message": null
+      },
+      {
+        "phase": "verifyingArtifact",
+        "receivedBytes": null,
+        "totalBytes": null,
+        "message": null
+      },
+      {
+        "phase": "extracting",
+        "receivedBytes": null,
+        "totalBytes": null,
+        "message": null
+      },
+      {
+        "phase": "verifyingPayload",
+        "receivedBytes": null,
+        "totalBytes": null,
+        "message": null
+      },
+      {
+        "phase": "completed",
+        "receivedBytes": 91234085,
+        "totalBytes": 91234085,
+        "message": null
+      }
+    ],
+    "resolved": {
+      "source": "downloaded",
+      "verification": "verified",
+      "version": "0.3.0-rc.2",
+      "distributionVersion": "0.3.0rc2",
+      "executablePath": "<USER_HOME>\\AppData\\Local\\Temp\\legado-wave7\\k\\data\\agent_store\\agent_host\\runtimes\\win-x64\\0.3.0-rc.2\\deepseek_harness_runtime\\runtime\\deepseek-harness-sdk-runtime-win-x64.exe",
+      "executableSizeBytes": 152313344,
+      "executableSha256": "6b8cc6498a7ba84b58d1042754ded337fab176374a2e4a4b6fe49775d38bdc39"
+    },
+    "downloadsDir": "<USER_HOME>/AppData/Local/Temp/legado-wave7/k/data/agent_store/agent_host/downloads",
+    "downloadFiles": [],
+    "wheelSha256": {},
+    "runtimeDir": "<USER_HOME>/AppData/Local/Temp/legado-wave7/k/data/agent_store/agent_host/runtimes/win-x64/0.3.0-rc.2"
+  },
+  "step2_embedded_start": {
+    "ok": true,
+    "setModeElapsedMs": 5139,
+    "serverName": "deepseek-harness-sdk-runtime",
+    "serverVersion": "0.0.1",
+    "initializeElapsedMs": 3416,
+    "pid": 27736,
+    "executablePath": "<USER_HOME>\\AppData\\Local\\Temp\\legado-wave7\\k\\data\\agent_store\\agent_host\\runtimes\\win-x64\\0.3.0-rc.2\\deepseek_harness_runtime\\runtime\\deepseek-harness-sdk-runtime-win-x64.exe",
+    "processSource": "downloaded",
+    "runtimeVersion": "0.3.0-rc.2",
+    "capabilities": {
+      "approvals": true,
+      "userQuestions": true,
+      "sessionResume": true
+    },
+    "mcpPort": 62847,
+    "mcpEndpoint": "http://127.0.0.1:62847/mcp",
+    "debugWsPort": 62848,
+    "patchFile": "<USER_HOME>/AppData/Local/Temp/legado-wave7/k/data/agent_store/agent_host/patches/legado-mcp.patch.yml",
+    "patchLength": 351,
+    "patchHasMcpLegado": true,
+    "patchHasFakeKey": false,
+    "modelConfig": {
+      "provider": "deepseek-official",
+      "model": "deepseek-v4-flash",
+      "baseURL": "http://127.0.0.1:54936",
+      "credentialRef": "DEEPSEEK_API_KEY",
+      "apiKey": "sk-local-stub-***（假值）"
+    }
+  },
+  "step3_stub_turn": {
+    "ok": true,
+    "sessionId": "session-27b72b56b5209eef9f761986b16827f6",
+    "turnElapsedMs": 837,
+    "turnEnd": {
+      "kind": "completed",
+      "rawKind": "completed",
+      "errorCode": null,
+      "errorMessage": null
+    },
+    "toolCallNames": [
+      "mcp__legado__save_source",
+      "mcp__legado__debug_source",
+      "mcp__legado__list_drafts"
+    ],
+    "toolResults": [
+      {
+        "callId": "toolu_wave7k_stub_1",
+        "isError": false,
+        "textPreview": "{ \"draftId\": \"draft-1798031800038310-1\", \"revision\": 1, \"status\": \"unverified\", \"saved\": false, \"message\": \"已创建书源草案，请在本机应用「Agent 接入」面板确认保存\" }"
+      },
+      {
+        "callId": "toolu_wave7k_stub_2",
+        "isError": false,
+        "textPreview": "{ \"draftId\": \"draft-1798031800038310-1\", \"revision\": 1, \"status\": \"verified\", \"verified\": true, \"stages\": [ { \"stage\": \"search\", \"ok\": true, \"message\": \"搜索到 2 条结果，选用《我的修仙路》\" }, { \"stage\": \"bookInfo\", \"ok\": true, \"message\": \"详情解析成功：《我的修仙路》\" }, { \"stage\": \"toc\", \"ok\": true, \"message\": \"目录解析成功：共 2 章，首章…"
+      },
+      {
+        "callId": "toolu_wave7k_stub_3",
+        "isError": false,
+        "textPreview": "{ \"drafts\": [ { \"id\": \"draft-1798031800038310-1\", \"bookSourceUrl\": \"http://127.0.0.1:54934\", \"name\": \"回环夹具源（修复）\", \"operation\": \"upsert\", \"revision\": 1, \"status\": \"verified\", \"verified\": true, \"updatedAt\": \"2026-12-23T21:16:40.150105\" } ] }"
+      }
+    ],
+    "assistantTexts": [
+      "书源已完成验证，请在本机 App 确认保存"
+    ],
+    "interactions": [],
+    "draftId": "draft-1798031800038310-1",
+    "debugSourceResult": {
+      "toolUseId": "toolu_wave7k_stub_2",
+      "isError": false,
+      "length": 700,
+      "preview": "{ \"draftId\": \"draft-1798031800038310-1\", \"revision\": 1, \"status\": \"verified\", \"verified\": true, \"stages\": [ { \"stage\": \"search\", \"ok\": true, \"message\": \"搜索到 2 条结果，选用《我的修仙路》\" }, { \"stage\": \"bookI",
+      "jsonKeys": [
+        "draftId",
+        "revision",
+        "status",
+        "verified",
+        "stages",
+        "logs",
+        "state",
+        "durationMs"
+      ],
+      "draftId": "draft-1798031800038310-1",
+      "revision": 1,
+      "status": "verified",
+      "verified": true,
+      "stages": [
+        {
+          "stage": "search",
+          "ok": true
+        },
+        {
+          "stage": "bookInfo",
+          "ok": true
+        },
+        {
+          "stage": "toc",
+          "ok": true
+        },
+        {
+          "stage": "content",
+          "ok": true
+        }
+      ]
+    },
+    "stubRequestCount": 4,
+    "stubRequestSummaries": [
+      {
+        "request": 1,
+        "model": "deepseek-v4-flash",
+        "hasCredential": true,
+        "messageCount": 1,
+        "toolCount": 50,
+        "legadoToolNames": [
+          "mcp__legado__check_source",
+          "mcp__legado__clear_cookies",
+          "mcp__legado__debug_source",
+          "mcp__legado__delete_sources",
+          "mcp__legado__eval_js",
+          "mcp__legado__get_cookies",
+          "mcp__legado__get_draft",
+          "mcp__legado__get_http_log",
+          "mcp__legado__get_http_logs",
+          "mcp__legado__get_source",
+          "mcp__legado__list_drafts",
+          "mcp__legado__list_sources",
+          "mcp__legado__save_source",
+          "mcp__legado__set_cookie",
+          "mcp__legado__set_http_log_recording"
+        ],
+        "hasToolResult": false,
+        "stepKind": "tool",
+        "toolName": "mcp__legado__save_source",
+        "toolUseId": "toolu_wave7k_stub_1",
+        "reply": null
+      },
+      {
+        "request": 2,
+        "model": "deepseek-v4-flash",
+        "hasCredential": true,
+        "messageCount": 3,
+        "toolCount": 50,
+        "legadoToolNames": [
+          "mcp__legado__check_source",
+          "mcp__legado__clear_cookies",
+          "mcp__legado__debug_source",
+          "mcp__legado__delete_sources",
+          "mcp__legado__eval_js",
+          "mcp__legado__get_cookies",
+          "mcp__legado__get_draft",
+          "mcp__legado__get_http_log",
+          "mcp__legado__get_http_logs",
+          "mcp__legado__get_source",
+          "mcp__legado__list_drafts",
+          "mcp__legado__list_sources",
+          "mcp__legado__save_source",
+          "mcp__legado__set_cookie",
+          "mcp__legado__set_http_log_recording"
+        ],
+        "hasToolResult": true,
+        "stepKind": "tool",
+        "toolName": "mcp__legado__debug_source",
+        "toolUseId": "toolu_wave7k_stub_2",
+        "reply": null
+      },
+      {
+        "request": 3,
+        "model": "deepseek-v4-flash",
+        "hasCredential": true,
+        "messageCount": 5,
+        "toolCount": 50,
+        "legadoToolNames": [
+          "mcp__legado__check_source",
+          "mcp__legado__clear_cookies",
+          "mcp__legado__debug_source",
+          "mcp__legado__delete_sources",
+          "mcp__legado__eval_js",
+          "mcp__legado__get_cookies",
+          "mcp__legado__get_draft",
+          "mcp__legado__get_http_log",
+          "mcp__legado__get_http_logs",
+          "mcp__legado__get_source",
+          "mcp__legado__list_drafts",
+          "mcp__legado__list_sources",
+          "mcp__legado__save_source",
+          "mcp__legado__set_cookie",
+          "mcp__legado__set_http_log_recording"
+        ],
+        "hasToolResult": true,
+        "stepKind": "tool",
+        "toolName": "mcp__legado__list_drafts",
+        "toolUseId": "toolu_wave7k_stub_3",
+        "reply": null
+      },
+      {
+        "request": 4,
+        "model": "deepseek-v4-flash",
+        "hasCredential": true,
+        "messageCount": 7,
+        "toolCount": 50,
+        "legadoToolNames": [
+          "mcp__legado__check_source",
+          "mcp__legado__clear_cookies",
+          "mcp__legado__debug_source",
+          "mcp__legado__delete_sources",
+          "mcp__legado__eval_js",
+          "mcp__legado__get_cookies",
+          "mcp__legado__get_draft",
+          "mcp__legado__get_http_log",
+          "mcp__legado__get_http_logs",
+          "mcp__legado__get_source",
+          "mcp__legado__list_drafts",
+          "mcp__legado__list_sources",
+          "mcp__legado__save_source",
+          "mcp__legado__set_cookie",
+          "mcp__legado__set_http_log_recording"
+        ],
+        "hasToolResult": true,
+        "stepKind": "text",
+        "toolName": null,
+        "toolUseId": null,
+        "reply": "书源已完成验证，请在本机 App 确认保存"
+      }
+    ]
+  },
+  "step4_confirm_and_reader": {
+    "ok": true,
+    "draftId": "draft-1798031800038310-1",
+    "draftRevisionBeforeConfirm": 1,
+    "draftStatusBeforeConfirm": "verified",
+    "verificationStages": [
+      {
+        "stage": "search",
+        "ok": true,
+        "message": "搜索到 2 条结果，选用《我的修仙路》"
+      },
+      {
+        "stage": "bookInfo",
+        "ok": true,
+        "message": "详情解析成功：《我的修仙路》"
+      },
+      {
+        "stage": "toc",
+        "ok": true,
+        "message": "目录解析成功：共 2 章，首章《第一章 初见》"
+      },
+      {
+        "stage": "content",
+        "ok": true,
+        "message": "正文解析成功：190 字"
+      }
+    ],
+    "confirmMessage": "已保存书源 回环夹具源（修复）",
+    "reloadCount": 1,
+    "savedBookSourceName": "回环夹具源（修复）",
+    "savedBookSourceUrl": "http://127.0.0.1:54934",
+    "draftStatusAfterConfirm": "applied",
+    "draftApplied": true,
+    "reader": {
+      "searchCount": 2,
+      "firstBookName": "我的修仙路",
+      "firstBookUrl": "http://127.0.0.1:54934/book/1.html",
+      "infoName": "我的修仙路",
+      "tocUrl": "http://127.0.0.1:54934/book/1/toc.html",
+      "chapterCount": 2,
+      "firstChapterTitle": "第一章 初见",
+      "contentLength": 190
+    },
+    "mcpListSourcesContainsSaved": true
+  },
+  "step5_restart_and_persistence": {
+    "ok": true,
+    "restartServerName": "deepseek-harness-sdk-runtime",
+    "restartServerVersion": "0.0.1",
+    "restartInitializeElapsedMs": 1854,
+    "restartPid": 69224,
+    "pidChanged": true,
+    "sessionsInListAfterRestart": 1,
+    "openSession": {
+      "contextState": "active",
+      "contextLost": false,
+      "notice": null,
+      "loadedEventCount": 16,
+      "resumed": true
+    },
+    "turn2": {
+      "sessionId": "session-27b72b56b5209eef9f761986b16827f6",
+      "usedNewSession": false,
+      "elapsedMs": 174,
+      "endKind": "completed",
+      "assistantTexts": [
+        "书源已完成验证，请在本机 App 确认保存",
+        "书源已完成验证，请在本机 App 确认保存"
+      ]
+    },
+    "sourceStillPresent": true,
+    "draftStatusAfterRestart": "applied",
+    "sessionIndexEntry": {
+      "id": "session-27b72b56b5209eef9f761986b16827f6",
+      "contextState": "active",
+      "lastStatus": "idle"
+    },
+    "eventsBeforeRestart": 16,
+    "eventsAfterRestart": 22,
+    "mcpListSourcesAfterRestartContainsSaved": true
+  },
+  "step6_close_and_residue": {
+    "ok": true,
+    "dshPids": [
+      27736,
+      69224
+    ],
+    "alivePidsAfterClose": [],
+    "remainingRuntimeProcessesByName": 0,
+    "mcpPort": 62847,
+    "mcpPortAfterRestart": 62847,
+    "mcpPortReleased": true,
+    "debugWsPort": null,
+    "debugWsPortReleased": true,
+    "stubPort": 54936,
+    "stubPortReleased": true,
+    "fakeKeyScan": {
+      "scannedRoots": [
+        "<USER_HOME>/AppData/Local/Temp/legado-wave7/k/data/agent_store/agent_host/dsh_home",
+        "<USER_HOME>/AppData/Local/Temp/legado-wave7/k/data/agent_store/agent_host/patches",
+        "<USER_HOME>/AppData/Local/Temp/legado-wave7/k/data/agent_store/agent_host/workspace",
+        "<USER_HOME>\\AppData\\Local\\Temp\\legado-wave7\\k\\logs",
+        "<USER_HOME>\\AppData\\Local\\Temp\\legado-wave7\\k\\stub"
+      ],
+      "hits": {},
+      "dshHomeHits": 0,
+      "appCredentialStoreFile": "<USER_HOME>/AppData/Local/Temp/legado-wave7/k/data/agent_store/agent_host/model-credentials.v1.json",
+      "appCredentialStoreContainsFakeKey": true,
+      "note": "App 自己的 model-credentials.v1.json 按设计保存假 Key；DSH_HOME 等 runtime 目录应无命中"
+    },
+    "diskBytes": {
+      "root": 157883618,
+      "dataDirectory": 157873098,
+      "dshHome": 49727,
+      "runtimes": 157808364,
+      "downloads": 0,
+      "sessions": 9936,
+      "workspace": 0,
+      "patches": 351,
+      "logs": 0,
+      "stub": 10520
+    }
+  },
+  "status": "passed",
+  "finishedAt": "2026-12-23T21:16:47.079299",
+  "hostEventCount": 23,
+  "hostEventSummary": [
+    "#1 AgentHostStarted server=deepseek-harness-sdk-runtime version=0.0.1 initMs=3416 pid=27736 source=downloaded",
+    "#2 SessionStatusChanged session=session-27b72b56b5209eef9f761986b16827f6 status=running raw=null",
+    "#3 SessionTurnStarted session=session-27b72b56b5209eef9f761986b16827f6 turn=1",
+    "#4 SessionContextResolved session=session-27b72b56b5209eef9f761986b16827f6 provider=deepseek-official model=deepseek-v4-flash contextWindow=1000000",
+    "#5 AssistantMessage session=session-27b72b56b5209eef9f761986b16827f6 turn=1 step=1 text=\"\" toolCalls=[mcp__legado__save_source({\"source\":\"{\\\"bookSourceUrl\\\":\\\"http://127.0.0.1:54934\\\",\\\"bookSourceName\\\":\\\"回环…)]",
+    "#6 ToolCallStarted session=session-27b72b56b5209eef9f761986b16827f6 call=toolu_wave7k_stub_1 name=mcp__legado__save_source args={\"source\":\"{\\\"bookSourceUrl\\\":\\\"http://127.0.0.1:54934\\\",\\\"bookSourceName\\\":\\\"回环夹具源（修复）\\\",\\\"bookSourceGroup\\\":\\\"L1\\\",\\\"b…",
+    "#7 ToolResultReceived session=session-27b72b56b5209eef9f761986b16827f6 call=toolu_wave7k_stub_1 isError=false preview=\"{ \"draftId\": \"draft-1798031800038310-1\", \"revision\": 1, \"status\": \"unverified\", \"saved\": false, \"message\": \"已创建书源草案，请在本机应用「Agent 接入」面板确认保存\" }\"",
+    "#8 AssistantMessage session=session-27b72b56b5209eef9f761986b16827f6 turn=1 step=2 text=\"\" toolCalls=[mcp__legado__debug_source({\"draftId\":\"draft-1798031800038310-1\",\"timeoutSec\":60})]",
+    "#9 ToolCallStarted session=session-27b72b56b5209eef9f761986b16827f6 call=toolu_wave7k_stub_2 name=mcp__legado__debug_source args={\"draftId\":\"draft-1798031800038310-1\",\"timeoutSec\":60}",
+    "#10 ToolResultReceived session=session-27b72b56b5209eef9f761986b16827f6 call=toolu_wave7k_stub_2 isError=false preview=\"{ \"draftId\": \"draft-1798031800038310-1\", \"revision\": 1, \"status\": \"verified\", \"verified\": true, \"stages\": [ { \"stage\": \"search\", \"ok\": true, \"message\": \"搜索到 2 条…\"",
+    "#11 AssistantMessage session=session-27b72b56b5209eef9f761986b16827f6 turn=1 step=3 text=\"\" toolCalls=[mcp__legado__list_drafts({})]",
+    "#12 ToolCallStarted session=session-27b72b56b5209eef9f761986b16827f6 call=toolu_wave7k_stub_3 name=mcp__legado__list_drafts args={}",
+    "#13 ToolResultReceived session=session-27b72b56b5209eef9f761986b16827f6 call=toolu_wave7k_stub_3 isError=false preview=\"{ \"drafts\": [ { \"id\": \"draft-1798031800038310-1\", \"bookSourceUrl\": \"http://127.0.0.1:54934\", \"name\": \"回环夹具源（修复）\", \"operation\": \"upsert\", \"revision\": 1, \"status\"…\"",
+    "#14 AssistantMessage session=session-27b72b56b5209eef9f761986b16827f6 turn=1 step=4 text=\"书源已完成验证，请在本机 App 确认保存\" toolCalls=[]",
+    "#15 SessionTurnEnded session=session-27b72b56b5209eef9f761986b16827f6 turn=1 kind=completed raw=completed code=null message=",
+    "#16 SessionStatusChanged session=session-27b72b56b5209eef9f761986b16827f6 status=idle raw=null",
+    "#17 AgentHostExited exitCode=0 expected=true stderr=",
+    "#18 AgentHostStarted server=deepseek-harness-sdk-runtime version=0.0.1 initMs=1854 pid=69224 source=downloaded",
+    "#19 SessionStatusChanged session=session-27b72b56b5209eef9f761986b16827f6 status=running raw=null",
+    "#20 SessionTurnStarted session=session-27b72b56b5209eef9f761986b16827f6 turn=2",
+    "#21 AssistantMessage session=session-27b72b56b5209eef9f761986b16827f6 turn=2 step=1 text=\"书源已完成验证，请在本机 App 确认保存\" toolCalls=[]",
+    "#22 SessionTurnEnded session=session-27b72b56b5209eef9f761986b16827f6 turn=2 kind=completed raw=completed code=null message=",
+    "#23 SessionStatusChanged session=session-27b72b56b5209eef9f761986b16827f6 status=idle raw=null"
+  ],
+  "interactions": []
+}

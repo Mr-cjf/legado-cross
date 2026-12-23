@@ -1,0 +1,151 @@
+import '../../services/agent/source_draft_service.dart';
+import '../contracts/book_source_repository.dart';
+import '../contracts/book_source_validator.dart';
+import '../contracts/rule_engine.dart';
+import '../contracts/source_http_client.dart';
+import '../engine/dart_io_source_http_client.dart';
+import '../engine/default_rule_engine.dart';
+import '../engine/in_memory_cookie_store.dart';
+import '../impl/default_book_source_validator.dart';
+import '../impl/in_memory_book_source_repository.dart';
+import '../models/book_source.dart';
+import '../parser/parser.dart';
+import 'http_log_store.dart';
+import 'logging_source_http_client.dart';
+import 'source_checker.dart';
+import 'source_debugger.dart';
+
+/// 应用服务装配配置。
+class AppServicesConfig {
+  const AppServicesConfig({
+    this.httpLogCapacity = 200,
+    this.httpLogRecording = true,
+    this.maxPages = 20,
+    this.debugTimeout = const Duration(seconds: 120),
+    this.checkerMaxUrls = 50,
+    this.checkerSearchKeyword = '我的',
+    this.checkerPerSourceTimeout = const Duration(seconds: 20),
+  });
+
+  /// HTTP 日志容量上限。
+  final int httpLogCapacity;
+
+  /// HTTP 日志记录开关初始值。
+  final bool httpLogRecording;
+
+  /// 目录 / 正文分页最大页数。
+  final int maxPages;
+
+  /// 调试默认超时。
+  final Duration debugTimeout;
+
+  /// 单次书源校验最大地址数。
+  final int checkerMaxUrls;
+
+  /// 书源校验搜索关键词。
+  final String checkerSearchKeyword;
+
+  /// 单书源校验超时。
+  final Duration checkerPerSourceTimeout;
+}
+
+/// 公共应用服务聚合器（供 MCP Server、调试 WS Server、阅读器共用）。
+class AppServices {
+  const AppServices({
+    required this.repository,
+    required this.validator,
+    required this.ruleEngine,
+    required this.cookieStore,
+    required this.httpLogStore,
+    required this.httpClient,
+    required this.parser,
+    required this.debugger,
+    required this.checker,
+    this.draftService,
+  });
+
+  final BookSourceRepository repository;
+  final BookSourceValidator validator;
+  final RuleEngine ruleEngine;
+  final CookieStore cookieStore;
+  final HttpLogStore httpLogStore;
+
+  /// 带日志装饰的 HTTP 客户端（[LoggingSourceHttpClient]）。
+  final SourceHttpClient httpClient;
+  final SourceParser parser;
+  final SourceDebugger debugger;
+  final SourceChecker checker;
+
+  /// 书源草案服务；由需要持久化草案的宿主（如 `AppRuntime`）注入。
+  final SourceDraftService? draftService;
+
+  /// 释放底层 HTTP 资源。
+  void close() => httpClient.close();
+}
+
+/// 创建默认装配的应用服务。
+///
+/// - 未注入 [innerHttpClient] 时使用 [DartIoSourceHttpClient]（绑定 [cookieStore]）；
+/// - 未注入 [httpLogStore] 时按 [config] 创建内存日志存储；
+/// - 未注入 [repository] 时创建内存仓库并载入 [initialSources]。
+AppServices createDefaultAppServices({
+  AppServicesConfig config = const AppServicesConfig(),
+  Iterable<BookSource> initialSources = const <BookSource>[],
+  SourceHttpClient? innerHttpClient,
+  BookSourceRepository? repository,
+  BookSourceValidator? validator,
+  RuleEngine? ruleEngine,
+  CookieStore? cookieStore,
+  HttpLogStore? httpLogStore,
+}) {
+  final effectiveCookieStore = cookieStore ?? InMemoryCookieStore();
+  final effectiveLogStore =
+      httpLogStore ??
+      HttpLogStore(
+        maxEntries: config.httpLogCapacity,
+        recording: config.httpLogRecording,
+      );
+  final inner =
+      innerHttpClient ??
+      DartIoSourceHttpClient(cookieStore: effectiveCookieStore);
+  final httpClient = LoggingSourceHttpClient(
+    inner: inner,
+    logStore: effectiveLogStore,
+  );
+  final effectiveRuleEngine = ruleEngine ?? DefaultRuleEngine();
+  final effectiveValidator = validator ?? const DefaultBookSourceValidator();
+  final parser = SourceParser(
+    ruleEngine: effectiveRuleEngine,
+    httpClient: httpClient,
+    maxPages: config.maxPages,
+  );
+  final effectiveRepository =
+      repository ??
+      InMemoryBookSourceRepository(
+        validator: effectiveValidator,
+        initialSources: initialSources,
+      );
+  final debugger = SourceDebugger(
+    repository: effectiveRepository,
+    parser: parser,
+    defaultTimeout: config.debugTimeout,
+  );
+  final checker = SourceChecker(
+    repository: effectiveRepository,
+    parser: parser,
+    maxUrls: config.checkerMaxUrls,
+    searchKeyword: config.checkerSearchKeyword,
+    perSourceTimeout: config.checkerPerSourceTimeout,
+  );
+  return AppServices(
+    repository: effectiveRepository,
+    validator: effectiveValidator,
+    ruleEngine: effectiveRuleEngine,
+    cookieStore: effectiveCookieStore,
+    httpLogStore: effectiveLogStore,
+    httpClient: httpClient,
+    parser: parser,
+    debugger: debugger,
+    checker: checker,
+  );
+}

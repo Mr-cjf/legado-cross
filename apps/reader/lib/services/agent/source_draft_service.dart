@@ -1,0 +1,759 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import '../../core/contracts/book_source_repository.dart';
+import '../../core/models/book_source.dart';
+import '../../core/persistence/atomic_json_store.dart';
+import '../../core/persistence/file_book_source_repository.dart';
+import '../../core/services/http_log_sanitizer.dart';
+import '../../core/services/source_debugger.dart';
+import 'source_draft_models.dart';
+
+export 'source_draft_models.dart';
+
+/// 草案存储损坏 / envelope 非法时抛出（原文件保持不动）。
+class DraftStoreException implements Exception {
+  const DraftStoreException(this.message);
+
+  final String message;
+
+  @override
+  String toString() => 'DraftStoreException: $message';
+}
+
+/// 草案不存在。
+class DraftNotFoundException implements Exception {
+  const DraftNotFoundException(this.id);
+
+  final String id;
+
+  @override
+  String toString() => '草案不存在: $id';
+}
+
+/// 确认时草案 revision 与调用方期望不一致。
+class DraftRevisionConflictException implements Exception {
+  const DraftRevisionConflictException({
+    required this.id,
+    required this.expectedRevision,
+    required this.actualRevision,
+  });
+
+  final String id;
+  final int expectedRevision;
+  final int actualRevision;
+
+  @override
+  String toString() =>
+      '草案版本冲突：id=$id，期望 revision=$expectedRevision，实际 revision=$actualRevision';
+}
+
+/// 草案尚未通过验证（或验证已失效），不能确认。
+class DraftNotVerifiedException implements Exception {
+  const DraftNotVerifiedException({required this.id, required this.status});
+
+  final String id;
+  final DraftStatus status;
+
+  @override
+  String toString() => '草案未验证通过，不可确认：id=$id，当前状态=${status.name}';
+}
+
+/// 草案验证所依据的正式库 revision 已过期（重启或正式库变化）。
+class DraftStaleException implements Exception {
+  const DraftStaleException({
+    required this.id,
+    required this.verifiedAgainstRevision,
+    required this.currentRepositoryRevision,
+  });
+
+  final String id;
+  final int verifiedAgainstRevision;
+  final int currentRepositoryRevision;
+
+  @override
+  String toString() =>
+      '草案验证已过期，请重新验证：id=$id，验证时仓库 revision=$verifiedAgainstRevision，当前 revision=$currentRepositoryRevision';
+}
+
+/// 草案验证被调用方取消：草案保持验证前状态（不改为 failed/verified，不写盘）。
+class DraftVerificationCancelledException implements Exception {
+  const DraftVerificationCancelledException(this.id);
+
+  final String id;
+
+  @override
+  String toString() => '草案验证已取消: $id';
+}
+
+/// 书源草案服务：候选书源 / 删除草案的持久化与确认闭环。
+///
+/// 语义（Wave 5 方案）：
+/// - 草案只描述候选修改，不直接改正式库；只有 [confirm] 才写正式库，且仅 App 本机可调用；
+/// - 验证结果绑定正式库 revision；修订、重新验证、重启或正式库变化都会使验证失效；
+/// - 所有公开操作串行执行，写盘成功后才更新内存，保证内存与盘一致。
+class SourceDraftService {
+  SourceDraftService._(
+    this._store,
+    this._repository,
+    this._debugger,
+    this._searchKeyword,
+    this._drafts,
+    this._envelopeRevision,
+  );
+
+  /// 当前支持的草案文件 schemaVersion。
+  static const int schemaVersion = 1;
+
+  final AtomicJsonStore _store;
+  final FileBookSourceRepository _repository;
+  final SourceDebugger _debugger;
+  final String _searchKeyword;
+  Map<String, SourceDraft> _drafts;
+  int _envelopeRevision;
+
+  bool _closed = false;
+  Future<void> _tail = Future<void>.value();
+  int _idSeq = 0;
+
+  /// 打开（或初始化）草案服务。
+  ///
+  /// 存储文件不存在时以空草案集启动；envelope 损坏 / schemaVersion 未知 / 条目非法时
+  /// 抛出 [DraftStoreException] 并保持原文件不动。
+  /// 重启后持久化的 `verified` 不跨进程信任，统一降级为 `stale`；`applied` 保留用于幂等。
+  static Future<SourceDraftService> open({
+    required AtomicJsonStore store,
+    required BookSourceRepository repository,
+    required SourceDebugger debugger,
+    String searchKeyword = '我的',
+  }) async {
+    if (repository is! FileBookSourceRepository) {
+      throw ArgumentError.value(
+        repository,
+        'repository',
+        'SourceDraftService 需要支持条件提交的 FileBookSourceRepository',
+      );
+    }
+    final keyword = searchKeyword.trim().isEmpty
+        ? SourceDebugger.verifyDefaultKeyword
+        : searchKeyword.trim();
+    final drafts = <String, SourceDraft>{};
+    var envelopeRevision = 0;
+    final StoredJson stored;
+    try {
+      stored = await store.read();
+    } catch (error) {
+      throw DraftStoreException('草案存储读取失败: $error');
+    }
+    if (stored.value.isEmpty) {
+      // AtomicJsonStore 对"从未写入"和"空对象 {}"都返回空 Map；
+      // 文件真实存在但不是合法 envelope（缺 schemaVersion 等）时必须拒绝而非静默清空。
+      if (File(store.path).existsSync()) {
+        throw const DraftStoreException('草案存储 envelope 非法：缺少 schemaVersion');
+      }
+    } else {
+      envelopeRevision = _parseEnvelope(stored.value, drafts);
+    }
+    return SourceDraftService._(
+      store,
+      repository,
+      debugger,
+      keyword,
+      drafts,
+      envelopeRevision,
+    );
+  }
+
+  static int _parseEnvelope(
+    Map<String, dynamic> raw,
+    Map<String, SourceDraft> drafts,
+  ) {
+    final schema = raw['schemaVersion'];
+    if (schema is! int || schema != schemaVersion) {
+      throw DraftStoreException('草案存储 schemaVersion 不支持: $schema（仅支持 $schemaVersion）');
+    }
+    final revision = raw['revision'];
+    if (revision is! int || revision < 0) {
+      throw DraftStoreException('草案存储 revision 非法: $revision');
+    }
+    final rawDrafts = raw['drafts'];
+    if (rawDrafts is! List) {
+      throw const DraftStoreException('草案存储 drafts 必须是数组');
+    }
+    for (var i = 0; i < rawDrafts.length; i++) {
+      final item = rawDrafts[i];
+      if (item is! Map) {
+        throw DraftStoreException('草案存储第 ${i + 1} 项不是对象');
+      }
+      final SourceDraft draft;
+      try {
+        draft = SourceDraft.fromJson(Map<String, dynamic>.from(item));
+      } on FormatException catch (error) {
+        throw DraftStoreException('草案存储第 ${i + 1} 项非法: ${error.message}');
+      } catch (error) {
+        throw DraftStoreException('草案存储第 ${i + 1} 项非法: $error');
+      }
+      if (drafts.containsKey(draft.id)) {
+        throw DraftStoreException('草案存储存在重复 id: ${draft.id}');
+      }
+      // 重启后持久化的 verified 不跨进程信任：一律降级为 stale（需重新验证）；
+      // applied 原样保留用于幂等确认。
+      drafts[draft.id] = draft.status == DraftStatus.verified
+          ? draft.copyWith(status: DraftStatus.stale)
+          : draft;
+    }
+    return revision;
+  }
+
+  // ---------------------------------------------------------------------------
+  // 查询
+  // ---------------------------------------------------------------------------
+
+  /// 列出全部草案（按创建/插入顺序，返回深拷贝）。
+  ///
+  /// 只读快照：不进入串行队列，不等待进行中的验证等长操作。
+  Future<List<SourceDraft>> list() async {
+    _ensureOpen();
+    return <SourceDraft>[for (final draft in _drafts.values) _copyDraft(draft)];
+  }
+
+  /// 按 id 读取草案（返回深拷贝，不存在返回 null）；同为只读快照，不等待队列。
+  Future<SourceDraft?> get(String id) async {
+    _ensureOpen();
+    final draft = _drafts[id];
+    return draft == null ? null : _copyDraft(draft);
+  }
+
+  // ---------------------------------------------------------------------------
+  // 创建 / 修订
+  // ---------------------------------------------------------------------------
+
+  /// 创建（或等价修订）upsert 草案：同 URL 已有草案时 revision+1 并替换候选，
+  /// 否则以 revision=1 新建。任何修订都会清空验证结果与 applied 标记。
+  Future<SourceDraft> createDraft(BookSource source) => _serialized(() async {
+    _ensureOpen();
+    final url = source.bookSourceUrl.trim();
+    if (url.isEmpty) {
+      throw ArgumentError.value(
+        source.bookSourceUrl,
+        'source',
+        'bookSourceUrl 不能为空',
+      );
+    }
+    final now = DateTime.now();
+    final next = _cloneMap();
+    final existing = _findByUrl(next, url);
+    final SourceDraft draft;
+    if (existing != null) {
+      draft = existing.copyWith(
+        bookSourceUrl: url,
+        name: source.bookSourceName,
+        operation: DraftOperation.upsert,
+        revision: existing.revision + 1,
+        candidate: _cloneSource(source),
+        status: DraftStatus.unverified,
+        verification: null,
+        verifiedAgainstRevision: null,
+        applied: false,
+        lastError: null,
+        updatedAt: now,
+      );
+    } else {
+      draft = SourceDraft(
+        id: _nextId(next),
+        bookSourceUrl: url,
+        name: source.bookSourceName,
+        operation: DraftOperation.upsert,
+        revision: 1,
+        candidate: _cloneSource(source),
+        status: DraftStatus.unverified,
+        createdAt: now,
+        updatedAt: now,
+      );
+    }
+    next[draft.id] = draft;
+    await _commit(next);
+    return _copyDraft(draft);
+  });
+
+  /// 修订指定 upsert 草案：revision+1、替换候选并失效此前验证。
+  Future<SourceDraft> reviseDraft(String id, BookSource source) =>
+      _serialized(() async {
+        _ensureOpen();
+        final existing = _drafts[id];
+        if (existing == null) {
+          throw DraftNotFoundException(id);
+        }
+        final url = source.bookSourceUrl.trim();
+        if (url.isEmpty) {
+          throw ArgumentError.value(
+            source.bookSourceUrl,
+            'source',
+            'bookSourceUrl 不能为空',
+          );
+        }
+        final now = DateTime.now();
+        final next = _cloneMap();
+        final updated = existing.copyWith(
+          bookSourceUrl: url,
+          name: source.bookSourceName,
+          operation: DraftOperation.upsert,
+          revision: existing.revision + 1,
+          candidate: _cloneSource(source),
+          status: DraftStatus.unverified,
+          verification: null,
+          verifiedAgainstRevision: null,
+          applied: false,
+          lastError: null,
+          updatedAt: now,
+        );
+        next[id] = updated;
+        await _commit(next);
+        return _copyDraft(updated);
+      });
+
+  /// 创建（或等价修订）删除草案。不强制校验正式源当前是否存在，确认时再判定。
+  Future<SourceDraft> createDeleteDraft(String bookSourceUrl) =>
+      _serialized(() async {
+        _ensureOpen();
+        final url = bookSourceUrl.trim();
+        if (url.isEmpty) {
+          throw ArgumentError.value(
+            bookSourceUrl,
+            'bookSourceUrl',
+            'bookSourceUrl 不能为空',
+          );
+        }
+        final now = DateTime.now();
+        final next = _cloneMap();
+        final existing = _findByUrl(next, url);
+        final SourceDraft draft;
+        if (existing != null) {
+          draft = existing.copyWith(
+            bookSourceUrl: url,
+            operation: DraftOperation.delete,
+            revision: existing.revision + 1,
+            candidate: null,
+            status: DraftStatus.unverified,
+            verification: null,
+            verifiedAgainstRevision: null,
+            applied: false,
+            lastError: null,
+            updatedAt: now,
+          );
+        } else {
+          final current = await _repository.getByUrl(url);
+          draft = SourceDraft(
+            id: _nextId(next),
+            bookSourceUrl: url,
+            name: current?.bookSourceName ?? '',
+            operation: DraftOperation.delete,
+            revision: 1,
+            status: DraftStatus.unverified,
+            createdAt: now,
+            updatedAt: now,
+          );
+        }
+        next[draft.id] = draft;
+        await _commit(next);
+        return _copyDraft(draft);
+      });
+
+  /// 修订删除草案：revision+1 并失效此前验证。
+  Future<SourceDraft> reviseDeleteDraft(String id) => _serialized(() async {
+    _ensureOpen();
+    final existing = _drafts[id];
+    if (existing == null) {
+      throw DraftNotFoundException(id);
+    }
+    final now = DateTime.now();
+    final next = _cloneMap();
+    final updated = existing.copyWith(
+      operation: DraftOperation.delete,
+      revision: existing.revision + 1,
+      candidate: null,
+      status: DraftStatus.unverified,
+      verification: null,
+      verifiedAgainstRevision: null,
+      applied: false,
+      lastError: null,
+      updatedAt: now,
+    );
+    next[id] = updated;
+    await _commit(next);
+    return _copyDraft(updated);
+  });
+
+  // ---------------------------------------------------------------------------
+  // 验证
+  // ---------------------------------------------------------------------------
+
+  /// 验证草案：upsert 草案调用 [SourceDebugger.verifyCandidate]（只读）；
+  /// delete 草案直接视为验证通过，并记录目标是否存在与当前正式库 revision。
+  ///
+  /// - 已确认保存（applied）的草案不可重新验证，抛 [StateError]；
+  /// - [isCancelled] 返回 true 时中止验证：草案保持验证前状态、不写盘，
+  ///   抛 [DraftVerificationCancelledException]，串行队列照常释放。
+  Future<SourceDraft> verifyDraft(
+    String id, {
+    Duration? timeout,
+    bool Function()? isCancelled,
+  }) => _serialized(() async {
+    _ensureOpen();
+    final draft = _drafts[id];
+    if (draft == null) {
+      throw DraftNotFoundException(id);
+    }
+    if (draft.applied || draft.status == DraftStatus.applied) {
+      throw StateError('草案已确认保存，不能重新验证');
+    }
+    void checkCancelled() {
+      if (isCancelled != null && isCancelled()) {
+        throw DraftVerificationCancelledException(id);
+      }
+    }
+
+    checkCancelled();
+    final now = DateTime.now();
+    final next = _cloneMap();
+    final SourceDraft updated;
+    if (draft.operation == DraftOperation.delete) {
+      final targetExists =
+          await _repository.getByUrl(draft.bookSourceUrl) != null;
+      checkCancelled();
+      updated = draft.copyWith(
+            status: DraftStatus.verified,
+            verification: CandidateVerification(
+              verified: true,
+              stages: <VerificationStage>[
+                VerificationStage(
+                  stage: 'delete',
+                  ok: true,
+                  message: targetExists
+                      ? '目标书源存在，确认时将删除'
+                      : '目标书源不存在，确认时按无操作处理',
+                ),
+              ],
+              checkedAt: now,
+            ),
+            verifiedAgainstRevision: _repository.revision,
+            lastError: null,
+            updatedAt: now,
+          );
+        } else {
+          final candidate = draft.candidate;
+          if (candidate == null) {
+            throw StateError('upsert 草案缺少候选书源: $id');
+          }
+          CandidateVerification verification;
+          try {
+            verification = await _debugger.verifyCandidate(
+              candidate,
+              timeout: timeout,
+              searchKeyword: _searchKeyword,
+              isCancelled: isCancelled,
+            );
+          } on VerificationCancelledException {
+            // 取消：不修改草案状态、不写盘。
+            throw DraftVerificationCancelledException(id);
+          } catch (error) {
+            verification = CandidateVerification(
+              verified: false,
+              stages: <VerificationStage>[
+                VerificationStage(
+                  stage: SourceDebugger.verifyStageSearch,
+                  ok: false,
+                  message: HttpLogSanitizer.redactBody('验证执行异常: $error'),
+                ),
+              ],
+              checkedAt: now,
+            );
+          }
+          if (verification.verified) {
+            updated = draft.copyWith(
+              status: DraftStatus.verified,
+              verification: verification,
+              verifiedAgainstRevision: _repository.revision,
+              lastError: null,
+              updatedAt: now,
+            );
+          } else {
+            final failed = verification.stages
+                .where((stage) => !stage.ok)
+                .map((stage) => '${stage.stage}: ${stage.message}')
+                .join('；');
+            updated = draft.copyWith(
+              status: DraftStatus.failed,
+              verification: verification,
+              verifiedAgainstRevision: null,
+              lastError: failed.isEmpty ? '候选验证未通过' : failed,
+              updatedAt: now,
+            );
+          }
+        }
+        checkCancelled();
+        next[id] = updated;
+        await _commit(next);
+        return _copyDraft(updated);
+      });
+
+  // ---------------------------------------------------------------------------
+  // 确认
+  // ---------------------------------------------------------------------------
+
+  /// 确认草案：将候选（或删除）条件提交到正式书源仓库。
+  ///
+  /// 该方法是 App 本机确认的唯一入口，不对外暴露给 MCP。
+  /// 规则：
+  /// - 已应用且草案 revision 一致：幂等返回 `alreadyApplied = true`，不再写库；
+  /// - 草案 revision 与 [expectedRevision] 不一致：抛 [DraftRevisionConflictException]；
+  /// - 状态不是 `verified`：抛 [DraftNotVerifiedException]；
+  /// - 正式库在验证后已变化：置 `stale` 并抛 [DraftStaleException]；
+  /// - 仓库 CAS 冲突：置 `stale` 并原样抛出仓库冲突异常；
+  /// - 仓库写入成功后才持久化 `applied = true`。
+  Future<DraftConfirmResult> confirm(
+    String id, {
+    required int expectedRevision,
+  }) => _serialized(() async {
+    _ensureOpen();
+    final draft = _drafts[id];
+    if (draft == null) {
+      throw DraftNotFoundException(id);
+    }
+    final repoRevision = _repository.revision;
+
+    // 1) 幂等：已应用且草案 revision 未变，不再写库。
+    if (draft.applied && draft.revision == expectedRevision) {
+      return DraftConfirmResult(
+        applied: true,
+        alreadyApplied: true,
+        repositoryRevision: repoRevision,
+        message: '草案已确认应用，无需重复提交',
+      );
+    }
+    // 2) 草案版本以调用方确认时看到的修订为准。
+    if (draft.revision != expectedRevision) {
+      throw DraftRevisionConflictException(
+        id: id,
+        expectedRevision: expectedRevision,
+        actualRevision: draft.revision,
+      );
+    }
+    // 3) 必须处于已验证状态且带验证时的仓库 revision。
+    final verifiedAgainst = draft.verifiedAgainstRevision;
+    if (draft.status != DraftStatus.verified || verifiedAgainst == null) {
+      throw DraftNotVerifiedException(id: id, status: draft.status);
+    }
+
+    // 4) 自愈规则：
+    // 仓库写入成功但草案 applied 落盘失败时，重试 confirm 不能再写库。
+    // 可行判定：仓库现状已与候选目标一致（upsert：正式源与候选内容相同；
+    // delete：目标书源已不存在），且仓库 revision 只可能是
+    //   - 验证时同一 revision（CAS 提交为 no-change，revision 不递增，规范判定
+    //     verifiedAgainstRevision == repository.revision），或
+    //   - 验证时 revision + 1（本次 CAS 实际写盘后 revision 递增）。
+    // 仅当两者同时成立才补记 applied，避免把无关的外部变化误判为已应用。
+    final appliedInRepo = await _isAlreadyAppliedInRepository(draft);
+    final couldBeSelfHeal =
+        verifiedAgainst == repoRevision || repoRevision == verifiedAgainst + 1;
+    if (appliedInRepo && couldBeSelfHeal) {
+      final now = DateTime.now();
+      final next = _cloneMap();
+      final healed = draft.copyWith(
+        applied: true,
+        status: DraftStatus.applied,
+        lastError: null,
+        updatedAt: now,
+      );
+      next[id] = healed;
+      await _commit(next);
+      return DraftConfirmResult(
+        applied: true,
+        alreadyApplied: true,
+        repositoryRevision: repoRevision,
+        message: '检测到仓库已应用该草案，已补记确认状态',
+      );
+    }
+    // 5) 正式库自验证后已变化且现状与候选不一致 → 置 stale，要求重新验证。
+    if (verifiedAgainst != repoRevision) {
+      final now = DateTime.now();
+      final next = _cloneMap();
+      next[id] = draft.copyWith(
+        status: DraftStatus.stale,
+        applied: false,
+        lastError:
+            '书源仓库已变化（验证时 revision=$verifiedAgainst，当前 revision=$repoRevision），请重新验证',
+        updatedAt: now,
+      );
+      await _commit(next);
+      throw DraftStaleException(
+        id: id,
+        verifiedAgainstRevision: verifiedAgainst,
+        currentRepositoryRevision: repoRevision,
+      );
+    }
+
+    // 6) 条件提交：以验证时的仓库 revision 作为 CAS 依据。
+    try {
+      if (draft.operation == DraftOperation.upsert) {
+        await _repository.commitConditional(
+          expectedRevision: verifiedAgainst,
+          upserts: <BookSource>[draft.candidate!],
+        );
+      } else {
+        await _repository.deleteByUrlConditional(
+          draft.bookSourceUrl,
+          expectedRevision: verifiedAgainst,
+        );
+      }
+    } on BookSourceConflictException catch (error) {
+      // 仓库 CAS 冲突（含 BookSourceRevisionConflictException）：置 stale 并原样传播。
+      final now = DateTime.now();
+      final next = _cloneMap();
+      next[id] = draft.copyWith(
+        status: DraftStatus.stale,
+        applied: false,
+        lastError: '书源仓库版本冲突: ${error.message}',
+        updatedAt: now,
+      );
+      await _commit(next);
+      rethrow;
+    }
+
+    // 7) 仓库写成功才算确认：持久化 applied 标记。
+    // 若此步失败，草案仍未 applied；重试 confirm 会命中第 4 步自愈分支，避免二次写库。
+    final appliedRevision = _repository.revision;
+    final now = DateTime.now();
+    final next = _cloneMap();
+    final appliedDraft = draft.copyWith(
+      applied: true,
+      status: DraftStatus.applied,
+      lastError: null,
+      updatedAt: now,
+    );
+    next[id] = appliedDraft;
+    await _commit(next);
+    return DraftConfirmResult(
+      applied: true,
+      alreadyApplied: false,
+      repositoryRevision: appliedRevision,
+      message: draft.operation == DraftOperation.delete
+          ? '已确认删除书源'
+          : '已确认保存书源',
+    );
+  });
+
+  /// 取消（删除）草案；已应用的草案不可取消；不存在时幂等。
+  Future<void> cancel(String id) => _serialized(() async {
+    _ensureOpen();
+    final draft = _drafts[id];
+    if (draft == null) return;
+    if (draft.applied) {
+      throw StateError('已应用的草案不可取消: $id');
+    }
+    final next = _cloneMap()..remove(id);
+    await _commit(next);
+  });
+
+  // ---------------------------------------------------------------------------
+  // 生命周期
+  // ---------------------------------------------------------------------------
+
+  /// 将当前内存状态落盘（envelope revision 递增）。
+  Future<void> flush() => _serialized(() async {
+    _ensureOpen();
+    final nextRevision = _envelopeRevision + 1;
+    await _store.write(_envelope(_drafts, nextRevision));
+    _envelopeRevision = nextRevision;
+  });
+
+  /// 关闭服务：先 flush 再标记关闭；flush 失败时错误上抛且保持打开状态。
+  Future<void> close() async {
+    await flush();
+    _closed = true;
+  }
+
+  // ---------------------------------------------------------------------------
+  // 内部工具
+  // ---------------------------------------------------------------------------
+
+  /// 串行化执行：前一个操作（含失败）结束后才启动下一个。
+  Future<T> _serialized<T>(Future<T> Function() action) {
+    final completer = Completer<T>();
+    _tail = _tail.then((_) async {
+      try {
+        completer.complete(await action());
+      } catch (error, stackTrace) {
+        completer.completeError(error, stackTrace);
+      }
+    });
+    return completer.future;
+  }
+
+  void _ensureOpen() {
+    if (_closed) {
+      throw StateError('SourceDraftService 已关闭');
+    }
+  }
+
+  Future<void> _commit(Map<String, SourceDraft> next) async {
+    final nextRevision = _envelopeRevision + 1;
+    await _store.write(_envelope(next, nextRevision));
+    // 整体替换引用（不就地修改），保证只读快照不会观察到半更新状态。
+    _drafts = Map<String, SourceDraft>.of(next);
+    _envelopeRevision = nextRevision;
+  }
+
+  static Map<String, dynamic> _envelope(
+    Map<String, SourceDraft> drafts,
+    int revision,
+  ) => <String, dynamic>{
+    'schemaVersion': schemaVersion,
+    'revision': revision,
+    'drafts': <Map<String, dynamic>>[
+      for (final draft in drafts.values) draft.toJson(),
+    ],
+  };
+
+  Map<String, SourceDraft> _cloneMap() => Map<String, SourceDraft>.from(_drafts);
+
+  SourceDraft? _findByUrl(Map<String, SourceDraft> drafts, String url) {
+    for (final draft in drafts.values) {
+      if (draft.bookSourceUrl == url) return draft;
+    }
+    return null;
+  }
+
+  String _nextId(Map<String, SourceDraft> drafts) {
+    while (true) {
+      final id =
+          'draft-${DateTime.now().microsecondsSinceEpoch}-${++_idSeq}';
+      if (!drafts.containsKey(id)) return id;
+    }
+  }
+
+  Future<bool> _isAlreadyAppliedInRepository(SourceDraft draft) async {
+    final current = await _repository.getByUrl(draft.bookSourceUrl);
+    if (draft.operation == DraftOperation.delete) {
+      return current == null;
+    }
+    final candidate = draft.candidate;
+    if (current == null || candidate == null) return false;
+    return jsonEncode(current.toJson()) == jsonEncode(candidate.toJson());
+  }
+
+  static BookSource _cloneSource(BookSource source) {
+    final decoded = jsonDecode(jsonEncode(source.toJson()));
+    return BookSource.fromJson(
+      Map<String, dynamic>.from(decoded as Map),
+    );
+  }
+
+  static SourceDraft _copyDraft(SourceDraft draft) {
+    final decoded = jsonDecode(jsonEncode(draft.toJson()));
+    return SourceDraft.fromJson(
+      Map<String, dynamic>.from(decoded as Map),
+    );
+  }
+}

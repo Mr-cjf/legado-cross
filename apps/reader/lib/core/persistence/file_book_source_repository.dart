@@ -1,0 +1,642 @@
+import 'dart:async';
+import 'dart:collection';
+import 'dart:convert';
+import 'dart:io';
+
+import '../codec/book_source_codec.dart';
+import '../contracts/book_source_repository.dart';
+import '../contracts/book_source_validator.dart';
+import '../impl/default_book_source_validator.dart';
+import '../json_reader.dart';
+import '../models/book_source.dart';
+import 'atomic_json_store.dart';
+
+/// 条件保存（CAS）时期望 revision 与实际不符。
+class BookSourceConflictException implements Exception {
+  const BookSourceConflictException({
+    required this.expectedRevision,
+    required this.actualRevision,
+  });
+
+  final int expectedRevision;
+  final int actualRevision;
+
+  String get message =>
+      '书源仓库版本冲突：期望 revision=$expectedRevision，实际 revision=$actualRevision';
+
+  @override
+  String toString() => 'BookSourceConflictException: $message';
+}
+
+/// 批量条件提交（[FileBookSourceRepository.commitConditional]）时的版本冲突。
+///
+/// 继承 [BookSourceConflictException] 以兼容既有 CAS 调用方的异常捕获。
+class BookSourceRevisionConflictException extends BookSourceConflictException {
+  const BookSourceRevisionConflictException({
+    required super.expectedRevision,
+    required super.actualRevision,
+  });
+
+  @override
+  String get message =>
+      '书源仓库版本冲突：期望 revision=$expectedRevision，实际 revision=$actualRevision';
+
+  @override
+  String toString() => 'BookSourceRevisionConflictException: $message';
+}
+
+/// 条件提交结果。
+class BookSourceCommitResult {
+  const BookSourceCommitResult({
+    required this.revision,
+    required this.upserted,
+    required this.deleted,
+    required this.changed,
+    required this.recoveredFromBackup,
+  });
+
+  /// 提交后的 revision（无变化时为当前 revision）。
+  final int revision;
+
+  /// 实际发生变化的 upsert 数量（内容与现有一致的 upsert 不计入）。
+  final int upserted;
+
+  /// 实际删除的数量（不存在的 URL 不计入）。
+  final int deleted;
+
+  /// 是否实际发生了变更（无变化时不写盘、revision 不变）。
+  final bool changed;
+
+  /// 仓库打开时是否处于「从备份恢复」状态。
+  final bool recoveredFromBackup;
+
+  @override
+  String toString() =>
+      'BookSourceCommitResult(revision=$revision, upserted=$upserted, '
+      'deleted=$deleted, changed=$changed, '
+      'recoveredFromBackup=$recoveredFromBackup)';
+}
+
+/// 文件化书源仓库：基于 [AtomicJsonStore] 持久化 `sources.v1.json`。
+///
+/// 文件内容为内部 envelope：`{schemaVersion:1, revision:int, sources:[Legado JSON...]}`；
+/// [exportJson] 仍输出 Legado 兼容的纯书源数组（不含 envelope）。
+///
+/// 提交语义：每次成功写盘后 `revision` 递增 1；写盘失败时内存状态不提前提交。
+/// 读取接口返回防御性深拷贝，调用方修改返回值不会影响仓库内存态。
+class FileBookSourceRepository implements BookSourceRepository {
+  FileBookSourceRepository._(
+    this._store,
+    this._validator,
+    this._sources,
+    this._revision, {
+    required this.recoveredFromBackup,
+    this.onWarning,
+  });
+
+  /// 当前 envelope 版本。
+  static const int schemaVersion = 1;
+
+  final AtomicJsonStore _store;
+  final BookSourceValidator _validator;
+  final Map<String, BookSource> _sources;
+  int _revision;
+
+  /// 打开时是否从备份恢复（主文件损坏）。
+  final bool recoveredFromBackup;
+
+  /// 告警回调（主文件修复失败等场景触发）。
+  final void Function(String message)? onWarning;
+
+  String? _openWarning;
+
+  /// 打开/修复过程中产生的告警文本（多条以 `；` 连接；无告警为 null）。
+  String? get openWarning => _openWarning;
+
+  Future<void> _serial = Future<void>.value();
+
+  /// 当前修订号（每次成功提交 +1；供草案确认 CAS 使用）。
+  int get revision => _revision;
+
+  /// 从底层存储加载仓库。
+  ///
+  /// - 空存储 → 空仓库、revision=0；
+  /// - 主文件损坏（JSON 坏、envelope 结构非法、条目非法等）→ 回退有效备份，
+  ///   并主动把主文件修复为合法 envelope（不删除备份）；备份也不可用时抛
+  ///   [AtomicStoreCorruptException]；
+  /// - 主文件 `schemaVersion` 不支持而备份为支持版本 → 先把原主文件另存为
+  ///   `<文件名>.v<版本号>.unsupported`（绝不删除/覆盖），再用备份内容写一次 v1
+  ///   主文件并告警；另存失败则不写任何内容并抛 [UnsupportedSchemaVersionException]；
+  ///   备份也不可用时抛 [UnsupportedSchemaVersionException] 且不覆盖文件。
+  static Future<FileBookSourceRepository> open(
+    AtomicJsonStore store, {
+    BookSourceValidator? validator,
+    void Function(String message)? onWarning,
+  }) async {
+    final effectiveValidator = validator ?? const DefaultBookSourceValidator();
+    final stored = await store.read(isValid: _isEnvelopeReadable);
+
+    if (stored.value.isEmpty) {
+      return FileBookSourceRepository._(
+        store,
+        effectiveValidator,
+        <String, BookSource>{},
+        0,
+        recoveredFromBackup: false,
+        onWarning: onWarning,
+      );
+    }
+
+    final version = stored.value['schemaVersion'];
+    if (version is int && version != schemaVersion) {
+      // 主文件版本不支持：若主文件本身可读（非从备份恢复）则尝试备份。
+      if (!stored.recoveredFromBackup) {
+        final fallback = await _loadSupportedBackup(
+          store,
+          effectiveValidator,
+          onWarning,
+          foundVersion: version,
+        );
+        if (fallback != null) return fallback;
+      }
+      throw UnsupportedSchemaVersionException(
+        found: version,
+        supported: schemaVersion,
+        path: store.path,
+      );
+    }
+
+    final parsed = _tryParseEnvelope(stored.value);
+    if (parsed == null) {
+      throw AtomicStoreCorruptException(
+        path: store.path,
+        message: '书源 envelope 非法',
+      );
+    }
+    final repo = FileBookSourceRepository._(
+      store,
+      effectiveValidator,
+      parsed.sources,
+      parsed.revision,
+      recoveredFromBackup: stored.recoveredFromBackup,
+      onWarning: onWarning,
+    );
+    if (stored.recoveredFromBackup) {
+      await repo._repairMainFromBackup();
+    }
+    return repo;
+  }
+
+  /// 主文件 schemaVersion 不受支持时，尝试从备份（支持版本）恢复。
+  ///
+  /// 保数据修复：先把原主文件重命名保留为同目录旁路文件
+  /// `<原文件名>.v<版本号>.unsupported`，再用备份内容写一份 v1 主文件（只写一次）。
+  /// 旁路改名失败（或被占用）时不写任何内容并返回 null，由调用方抛
+  /// [UnsupportedSchemaVersionException]（携带原版本号），保证未知版本数据不被覆盖。
+  static Future<FileBookSourceRepository?> _loadSupportedBackup(
+    AtomicJsonStore store,
+    BookSourceValidator validator,
+    void Function(String message)? onWarning, {
+    required int foundVersion,
+  }) async {
+    StoredJson? backup;
+    try {
+      backup = await store.readBackup(isValid: _isEnvelopeReadable);
+    } on AtomicStoreCorruptException {
+      return null;
+    }
+    if (backup == null || backup.value.isEmpty) return null;
+    if (backup.value['schemaVersion'] != schemaVersion) return null;
+    final parsed = _tryParseEnvelope(backup.value);
+    if (parsed == null) return null;
+    final repo = FileBookSourceRepository._(
+      store,
+      validator,
+      parsed.sources,
+      parsed.revision,
+      recoveredFromBackup: true,
+      onWarning: onWarning,
+    );
+    return await repo._preserveUnsupportedMain(foundVersion) ? repo : null;
+  }
+
+  /// 版本降级保数据修复：原主文件另存为旁路文件，再用备份内容写 v1 主文件。
+  ///
+  /// - 旁路改名失败（或被占用）：不写任何内容，返回 false；
+  /// - 只写一次主文件（不重复写以保持备份与主文件一致），备份本身保持有效 v1；
+  /// - 成功后追加可读告警，说明未知版本数据已另存、当前使用备份数据。
+  Future<bool> _preserveUnsupportedMain(int foundVersion) async {
+    final String sidecar;
+    try {
+      sidecar = await _unsupportedSidecarPath(foundVersion);
+    } catch (error) {
+      _warn('书源主文件修复失败（无法确定另存路径，未做任何覆盖）：$error');
+      return false;
+    }
+    try {
+      // 只写一次；preserveExistingAt 保证原主文件字节被重命名保留而非覆盖。
+      await _store.write(
+        _envelope(_sources, _revision),
+        isValid: _isEnvelopeReadable,
+        preserveExistingAt: sidecar,
+      );
+    } catch (error) {
+      _warn('书源主文件修复失败（未知版本数据无法另存，未做任何覆盖）：$error');
+      return false;
+    }
+    final name = sidecar.split(Platform.pathSeparator).last;
+    _warn(
+      '检测到更新版本数据（schemaVersion=$foundVersion），'
+      '已另存为 $name，当前使用备份数据',
+    );
+    return true;
+  }
+
+  /// 未知版本主文件的旁路保存路径：`<path>.v<版本号>.unsupported`，
+  /// 已存在时追加 `.<yyyyMMddHHmmss>`，再冲突时追加自增序号。
+  Future<String> _unsupportedSidecarPath(int version) async {
+    final base = '${_store.path}.v$version.unsupported';
+    if (!await File(base).exists()) return base;
+    final now = DateTime.now();
+    String two(int value) => value.toString().padLeft(2, '0');
+    final stamp =
+        '${now.year}${two(now.month)}${two(now.day)}'
+        '${two(now.hour)}${two(now.minute)}${two(now.second)}';
+    final stamped = '$base.$stamp';
+    if (!await File(stamped).exists()) return stamped;
+    for (var seq = 1; ; seq++) {
+      final candidate = '$stamped.$seq';
+      if (!await File(candidate).exists()) return candidate;
+    }
+  }
+
+  /// 底层读取校验：空对象视为全新存储；未知 int 版本放行交由上层决定
+  /// （回退备份或抛 [UnsupportedSchemaVersionException]）；当前版本必须能完整解析。
+  static bool _isEnvelopeReadable(Map<String, Object?> value) {
+    if (value.isEmpty) return true;
+    final version = value['schemaVersion'];
+    if (version is int && version != schemaVersion) return true;
+    if (version != schemaVersion) return false;
+    return _tryParseEnvelope(value) != null;
+  }
+
+  static _ParsedBookSourceEnvelope? _tryParseEnvelope(
+    Map<String, Object?> value,
+  ) {
+    final revisionRaw = value['revision'];
+    final sourcesRaw = value['sources'];
+    if (revisionRaw is! int || revisionRaw < 0) return null;
+    if (sourcesRaw is! List) return null;
+    final sources = <String, BookSource>{};
+    for (var i = 0; i < sourcesRaw.length; i++) {
+      final raw = sourcesRaw[i];
+      if (raw is! Map) return null;
+      final BookSource source;
+      try {
+        source = BookSource.fromJson(Map<String, dynamic>.from(raw));
+      } catch (_) {
+        return null;
+      }
+      sources[source.bookSourceUrl] = source;
+    }
+    return _ParsedBookSourceEnvelope(sources, revisionRaw);
+  }
+
+  /// 用内存中（来自备份的）状态修复主文件；失败仅告警，不阻断读取、不删除备份。
+  Future<void> _repairMainFromBackup() async {
+    final envelope = _envelope(_sources, _revision);
+    try {
+      // retainBackup 保持默认 true：不删除备份。
+      await _store.write(envelope, isValid: _isEnvelopeReadable);
+    } catch (error) {
+      _warn('书源主文件修复失败（已从备份加载，不阻断读取；后续写入会覆盖）：$error');
+      return;
+    }
+    // 原主文件若为「合法 JSON 但结构非法」，上一次写盘已把它轮转为备份；
+    // 再写一次让备份恢复为与修复后主文件一致的合法内容（失败不阻断读取）。
+    try {
+      await _store.write(envelope, isValid: _isEnvelopeReadable);
+    } catch (error) {
+      _warn('书源备份修复失败（主文件已修复）：$error');
+    }
+  }
+
+  void _warn(String message) {
+    final current = _openWarning;
+    _openWarning = current == null ? message : '$current；$message';
+    onWarning?.call(message);
+  }
+
+  @override
+  Future<BookSource?> getByUrl(String bookSourceUrl) async {
+    final source = _sources[bookSourceUrl];
+    return source == null ? null : _copy(source);
+  }
+
+  @override
+  Future<List<BookSource>> getAll() async => List<BookSource>.unmodifiable(
+    _sources.values.map(_copy).toList(growable: false),
+  );
+
+  @override
+  Future<void> save(BookSource source) => _serialized(() async {
+    _validateOrThrow(source);
+    final next = LinkedHashMap<String, BookSource>.from(_sources);
+    next[source.bookSourceUrl] = _copy(source);
+    await _commit(next);
+  });
+
+  /// 条件保存（CAS）：仅当 [expectedRevision] 等于当前 [revision] 时提交，
+  /// 否则抛 [BookSourceRevisionConflictException] 且不修改内存与磁盘。
+  Future<void> saveConditional(
+    BookSource source, {
+    required int expectedRevision,
+  }) async {
+    await _commitConditional(
+      expectedRevision: expectedRevision,
+      upserts: <BookSource>[source],
+      // 保持旧行为：saveConditional 无论内容是否相同都写盘并使 revision+1。
+      forceWrite: true,
+    );
+  }
+
+  /// 条件批量提交（CAS）：仅当 [expectedRevision] 等于当前 [revision] 时原子提交。
+  ///
+  /// - expectedRevision 不符 → 抛 [BookSourceRevisionConflictException]，不写盘、不部分应用；
+  /// - [upserts] 与 [deleteUrls] 的 URL 有交集 → 抛 [ArgumentError]，不写盘；
+  /// - 任一 upsert 校验失败 → 抛 [BookSourceValidationException]，不写盘；
+  /// - 应用顺序：先删（仅移除存在的 URL）、再 upsert（同 URL 替换/追加）；
+  /// - 仅当实际有变化时写盘一次并使 revision+1；无变化 → changed=false、不写盘；
+  /// - 写盘成功后才提交内存并返回新 revision；写盘失败上抛，内存与 revision 不变。
+  /// - 与 [save] / [saveConditional] / [deleteByUrl] 共用同一串行锁。
+  Future<BookSourceCommitResult> commitConditional({
+    required int expectedRevision,
+    List<BookSource> upserts = const <BookSource>[],
+    List<String> deleteUrls = const <String>[],
+  }) => _commitConditional(
+    expectedRevision: expectedRevision,
+    upserts: upserts,
+    deleteUrls: deleteUrls,
+  );
+
+  Future<BookSourceCommitResult> _commitConditional({
+    required int expectedRevision,
+    List<BookSource> upserts = const <BookSource>[],
+    List<String> deleteUrls = const <String>[],
+    bool forceWrite = false,
+  }) => _serialized(() async {
+    final deleteSet = deleteUrls.toSet();
+    final overlap = <String>{
+      for (final source in upserts)
+        if (deleteSet.contains(source.bookSourceUrl)) source.bookSourceUrl,
+    };
+    if (overlap.isNotEmpty) {
+      throw ArgumentError(
+        'upserts 与 deleteUrls 的 URL 不能相交：${overlap.join('、')}',
+      );
+    }
+    for (final source in upserts) {
+      _validateOrThrow(source);
+    }
+    if (expectedRevision != _revision) {
+      throw BookSourceRevisionConflictException(
+        expectedRevision: expectedRevision,
+        actualRevision: _revision,
+      );
+    }
+
+    // 同批次重复 URL 后者生效（保持首次出现顺序）。
+    final upsertFinal = <String, BookSource>{};
+    for (final source in upserts) {
+      upsertFinal[source.bookSourceUrl] = _copy(source);
+    }
+
+    final next = LinkedHashMap<String, BookSource>.from(_sources);
+    var deleted = 0;
+    for (final url in deleteUrls) {
+      if (next.remove(url) != null) deleted++;
+    }
+    var upserted = 0;
+    var changed = deleted > 0;
+    for (final entry in upsertFinal.entries) {
+      final existing = next[entry.key];
+      final differs =
+          existing == null ||
+          jsonEncode(existing.toJson()) != jsonEncode(entry.value.toJson());
+      if (differs) {
+        upserted++;
+        changed = true;
+      }
+      next[entry.key] = entry.value;
+    }
+
+    if (!changed && !forceWrite) {
+      return BookSourceCommitResult(
+        revision: _revision,
+        upserted: 0,
+        deleted: 0,
+        changed: false,
+        recoveredFromBackup: recoveredFromBackup,
+      );
+    }
+    final nextRevision = _revision + 1;
+    await _store.write(
+      _envelope(next, nextRevision),
+      isValid: _isEnvelopeReadable,
+    );
+    _sources
+      ..clear()
+      ..addAll(next);
+    _revision = nextRevision;
+    return BookSourceCommitResult(
+      revision: nextRevision,
+      upserted: upserted,
+      deleted: deleted,
+      changed: true,
+      recoveredFromBackup: recoveredFromBackup,
+    );
+  });
+
+  @override
+  Future<bool> deleteByUrl(String bookSourceUrl) =>
+      _serialized(() async {
+        if (!_sources.containsKey(bookSourceUrl)) return false;
+        final next = LinkedHashMap<String, BookSource>.from(_sources)
+          ..remove(bookSourceUrl);
+        await _commit(next);
+        return true;
+      });
+
+  /// 条件删除（CAS）：revision 不符抛 [BookSourceConflictException]；
+  /// url 不存在时返回 false 且不写盘、不递增 revision。
+  Future<bool> deleteByUrlConditional(
+    String bookSourceUrl, {
+    required int expectedRevision,
+  }) => _serialized(() async {
+    _checkRevision(expectedRevision);
+    if (!_sources.containsKey(bookSourceUrl)) return false;
+    final next = LinkedHashMap<String, BookSource>.from(_sources)
+      ..remove(bookSourceUrl);
+    await _commit(next);
+    return true;
+  });
+
+  @override
+  Future<ImportResult> importJson(String jsonText) async {
+    // 顶层结构/JSON 语法错误直接抛出 BookSourceFormatException。
+    final rawItems = BookSourceCodec.decodeRawList(jsonText);
+    return _serialized(() async {
+      final next = LinkedHashMap<String, BookSource>.from(_sources);
+      final imported = <BookSource>[];
+      final failures = <ImportFailure>[];
+      final seenUrls = <String, int>{};
+
+      for (var i = 0; i < rawItems.length; i++) {
+        final raw = rawItems[i];
+        if (raw is! Map) {
+          failures.add(
+            ImportFailure(
+              index: i,
+              issues: <ValidationIssue>[
+                ValidationIssue(
+                  field: 'bookSource',
+                  message: '书源必须是 JSON 对象，实际为 ${describeJsonType(raw)}',
+                ),
+              ],
+            ),
+          );
+          continue;
+        }
+
+        final json = Map<String, dynamic>.from(raw);
+        final rawUrl = json['bookSourceUrl'];
+        final urlKey = rawUrl is String && rawUrl.isNotEmpty ? rawUrl : null;
+
+        final firstIndex = urlKey == null ? null : seenUrls[urlKey];
+        if (firstIndex != null) {
+          failures.add(
+            ImportFailure(
+              index: i,
+              bookSourceUrl: urlKey,
+              issues: <ValidationIssue>[
+                ValidationIssue(
+                  field: 'bookSourceUrl',
+                  message:
+                      'bookSourceUrl 重复（与本批次第 ${firstIndex + 1} 项相同：$urlKey）',
+                ),
+              ],
+            ),
+          );
+          continue;
+        }
+
+        final validation = _validator.validateJson(json);
+        if (!validation.isValid) {
+          failures.add(
+            ImportFailure(
+              index: i,
+              bookSourceUrl: urlKey,
+              issues: validation.errors,
+            ),
+          );
+          continue;
+        }
+
+        final source = BookSource.fromJson(json);
+        next[source.bookSourceUrl] = source;
+        // 返回给调用方的是副本，避免其修改影响仓库内部状态。
+        imported.add(_copy(source));
+        if (urlKey != null) seenUrls[urlKey] = i;
+      }
+
+      // 只有实际导入条目时才落盘并递增 revision（全失败/空数组不写盘）。
+      if (imported.isNotEmpty) {
+        await _commit(next);
+      }
+      return ImportResult(imported: imported, failures: failures);
+    });
+  }
+
+  @override
+  Future<String> exportJson({
+    Iterable<String>? urls,
+    bool pretty = true,
+  }) async {
+    final Iterable<BookSource> selected;
+    if (urls == null) {
+      selected = List<BookSource>.unmodifiable(_sources.values);
+    } else {
+      selected = <BookSource>[
+        for (final url in urls)
+          if (_sources[url] case final BookSource source) source,
+      ];
+    }
+    return BookSourceCodec.encodeMany(selected, pretty: pretty);
+  }
+
+  @override
+  Future<ValidationResult> validate(BookSource source) async =>
+      _validator.validate(source);
+
+  /// 深拷贝（尤其 [BookSource.extra] 内嵌套 Map/List），隔离调用方与仓库内存态。
+  static BookSource _copy(BookSource source) => BookSource.fromJson(
+    (jsonDecode(jsonEncode(source.toJson())) as Map).cast<String, dynamic>(),
+  );
+
+  void _validateOrThrow(BookSource source) {
+    final result = _validator.validate(source);
+    if (!result.isValid) {
+      throw BookSourceValidationException(result.errors);
+    }
+  }
+
+  void _checkRevision(int expectedRevision) {
+    if (expectedRevision != _revision) {
+      throw BookSourceConflictException(
+        expectedRevision: expectedRevision,
+        actualRevision: _revision,
+      );
+    }
+  }
+
+  Map<String, Object?> _envelope(
+    Map<String, BookSource> sources,
+    int revision,
+  ) => <String, Object?>{
+    'schemaVersion': schemaVersion,
+    'revision': revision,
+    'sources': <Object?>[for (final s in sources.values) s.toJson()],
+  };
+
+  /// 先写盘成功，再提交内存状态与 revision。
+  Future<void> _commit(Map<String, BookSource> nextSources) async {
+    final nextRevision = _revision + 1;
+    await _store.write(
+      _envelope(nextSources, nextRevision),
+      isValid: _isEnvelopeReadable,
+    );
+    _sources
+      ..clear()
+      ..addAll(nextSources);
+    _revision = nextRevision;
+  }
+
+  Future<T> _serialized<T>(Future<T> Function() action) {
+    final completer = Completer<T>();
+    _serial = _serial.then((_) async {
+      try {
+        completer.complete(await action());
+      } catch (error, stack) {
+        completer.completeError(error, stack);
+      }
+    });
+    return completer.future;
+  }
+}
+
+class _ParsedBookSourceEnvelope {
+  const _ParsedBookSourceEnvelope(this.sources, this.revision);
+
+  final Map<String, BookSource> sources;
+  final int revision;
+}

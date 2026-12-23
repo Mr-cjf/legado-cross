@@ -1,0 +1,407 @@
+{
+  "environment": {
+    "date": "2026-12-23T22:05:11.063762",
+    "os": "windows",
+    "osVersion": "\"Windows 11 专业版中文版\" 10.0 (Build 26200)",
+    "dart": "3.14.0 (stable) (Wed Nov 4 16:28:39 2026 -0800) on \"windows_x64\"",
+    "root": "<ACCEPTANCE_ROOT>",
+    "method": "真实官方 DeepSeek 模型 + 真实 App 内嵌接线 + 本地回环 fixture 书站",
+    "model": {
+      "role": "requested / 配置输入（非实测，仅作核对基准）",
+      "provider": "deepseek-official",
+      "model": "deepseek-v4-flash",
+      "baseURL": "(dsh 内置默认端点)",
+      "credentialSource": "<USER_HOME>/.dsh/.credentials.yaml",
+      "credentialSourceNote": "E8：历史运行时的本次来源（由运行命令解析后经进程环境变量 LEGADO_REAL_API_KEY 注入测试进程；CC Switch 未被引用）",
+      "credentialRef": "DEEPSEEK_API_KEY（仅测试进程内存 + 子进程 env）"
+    },
+    "manifest": {
+      "runtimeVersion": "0.3.0-rc.2",
+      "distributionVersion": "0.3.0rc2",
+      "platform": "win",
+      "arch": "x64",
+      "entrySizeBytes": 152313344,
+      "entrySha256": "6b8cc6498a7ba84b58d1042754ded337fab176374a2e4a4b6fe49775d38bdc39"
+    }
+  },
+  "site": {
+    "baseUrl": "http://127.0.0.1:56347",
+    "sourceUrl": "http://127.0.0.1:56347"
+  },
+  "step1_runtime": {
+    "ok": true,
+    "locateElapsedMs": 2901,
+    "resolved": {
+      "source": "downloaded",
+      "verification": "verified",
+      "version": "0.3.0-rc.2",
+      "distributionVersion": "0.3.0rc2",
+      "executablePath": "<ACCEPTANCE_ROOT>/data/agent_store/agent_host/runtimes/win-x64/0.3.0-rc.2/deepseek_harness_runtime/runtime/deepseek-harness-sdk-runtime-win-x64.exe"
+    }
+  },
+  "step2_embedded_start": {
+    "ok": true,
+    "setModeElapsedMs": 5028,
+    "serverName": "deepseek-harness-sdk-runtime",
+    "serverVersion": "0.0.1",
+    "initializeElapsedMs": 2833,
+    "pid": 47804,
+    "executablePath": "<ACCEPTANCE_ROOT>/data/agent_store/agent_host/runtimes/win-x64/0.3.0-rc.2/deepseek_harness_runtime/runtime/deepseek-harness-sdk-runtime-win-x64.exe",
+    "processSource": "downloaded",
+    "runtimeVersion": "0.3.0-rc.2",
+    "mcpPort": 56358,
+    "mcpEndpoint": "http://127.0.0.1:56358/mcp",
+    "debugWsPort": 56359,
+    "patchFile": "<ACCEPTANCE_ROOT>/data/agent_store/agent_host/patches/legado-mcp.patch.yml",
+    "patchLength": 351,
+    "patchHasMcpLegado": true,
+    "patchHasRealKey": false,
+    "embeddedError": null
+  },
+  "step3a_preflight_turn": {
+    "ok": true,
+    "sessionId": "session-b006cc4e90df0857eeeea05bb9487e3a",
+    "elapsedMs": 2319,
+    "endKind": "completed",
+    "rawKind": "completed",
+    "errorCode": null,
+    "hasErrorMessage": false,
+    "errorMessageLength": 0,
+    "assistantTextCount": 1,
+    "assistantTextLengths": [
+      2
+    ]
+  },
+  "step3b_source_task": {
+    "sessionId": "session-4f80478fc4285e08549fffa517bdc464",
+    "attemptCount": 1,
+    "attempts": [
+      {
+        "attempt": 1,
+        "promptChars": 1294,
+        "sent": true,
+        "sessionId": "session-4f80478fc4285e08549fffa517bdc464",
+        "elapsedMs": 5181,
+        "endKind": "completed",
+        "rawKind": "completed",
+        "errorCode": null,
+        "hasErrorMessage": false,
+        "errorMessageLength": 0,
+        "toolCallNames": [
+          "mcp__legado__save_source",
+          "mcp__legado__debug_source",
+          "mcp__legado__list_drafts"
+        ],
+        "toolCalls": [
+          {
+            "callId": "call_00_3g1bNMGXk29XAgWotcWX9342",
+            "toolName": "mcp__legado__save_source",
+            "argumentsLength": 986
+          },
+          {
+            "callId": "call_00_SComVhgE0STId8IhypnJ8421",
+            "toolName": "mcp__legado__debug_source",
+            "argumentsLength": 57
+          },
+          {
+            "callId": "call_00_SOAcWvxtj2Q26wuZKAvM7480",
+            "toolName": "mcp__legado__list_drafts",
+            "argumentsLength": 2
+          }
+        ],
+        "toolResults": [
+          {
+            "callId": "call_00_3g1bNMGXk29XAgWotcWX9342",
+            "isError": false,
+            "textLength": 151
+          },
+          {
+            "callId": "call_00_SComVhgE0STId8IhypnJ8421",
+            "isError": false,
+            "textLength": 700
+          },
+          {
+            "callId": "call_00_SOAcWvxtj2Q26wuZKAvM7480",
+            "isError": false,
+            "textLength": 296
+          }
+        ],
+        "assistantTextCount": 1,
+        "assistantTextLengths": [
+          226
+        ],
+        "draftIdFromTools": "draft-1798034725393339-1",
+        "draftsAfterAttempt": [
+          {
+            "id": "draft-1798034725393339-1",
+            "status": "verified",
+            "revision": 1,
+            "verified": true,
+            "stages": [
+              {
+                "stage": "search",
+                "ok": true
+              },
+              {
+                "stage": "bookInfo",
+                "ok": true
+              },
+              {
+                "stage": "toc",
+                "ok": true
+              },
+              {
+                "stage": "content",
+                "ok": true
+              }
+            ],
+            "hasLastError": false
+          }
+        ]
+      }
+    ],
+    "verifiedDraftId": "draft-1798034725393339-1"
+  },
+  "step3b_summary": {
+    "legadoToolCallCount": 3,
+    "legadoToolNames": [
+      "mcp__legado__save_source",
+      "mcp__legado__debug_source",
+      "mcp__legado__list_drafts"
+    ],
+    "toolResultCount": 3,
+    "errorToolResultCount": 0,
+    "pairingNote": "E7：历史三条调用与结果按 callId 一一对应且 isError=false；修订版新增自动配对/孤儿结果/isError 校验"
+  },
+  "step4_confirm_and_reader": {
+    "ok": true,
+    "draftId": "draft-1798034725393339-1",
+    "draftStatusBeforeConfirm": "verified",
+    "verificationStages": [
+      {
+        "stage": "search",
+        "ok": true
+      },
+      {
+        "stage": "bookInfo",
+        "ok": true
+      },
+      {
+        "stage": "toc",
+        "ok": true
+      },
+      {
+        "stage": "content",
+        "ok": true
+      }
+    ],
+    "confirmMessageLength": 12,
+    "reloadCount": 1,
+    "savedBookSourceNameLength": 6,
+    "savedBookSourceUrl": "http://127.0.0.1:56347",
+    "draftStatusAfterConfirm": "applied",
+    "draftApplied": true,
+    "reader": {
+      "searchCount": 2,
+      "firstBookNameLength": 5,
+      "firstBookUrl": "http://127.0.0.1:56347/book/1.html",
+      "infoNameLength": 5,
+      "tocUrl": "http://127.0.0.1:56347/book/1/toc.html",
+      "chapterCount": 2,
+      "firstChapterTitleLength": 6,
+      "contentLength": 190,
+      "redactedFields": [
+        "firstBookName",
+        "infoName",
+        "firstChapterTitle"
+      ],
+      "redactionNote": "E1：原始书目/章节名已移除，仅保留长度（原数据未改）"
+    }
+  },
+  "step5_restart_and_persistence": {
+    "ok": true,
+    "restartInitializeElapsedMs": 2124,
+    "restartPid": 34124,
+    "pidChanged": true,
+    "sessionsInListAfterRestart": 2,
+    "openSession": {
+      "contextState": "active",
+      "contextLost": false,
+      "hasNotice": false,
+      "loadedEventCount": 16,
+      "resumed": true,
+      "resumedNote": "E4：resumed 为旧 harness 推导字段（!contextLost），非独立核验；历史原会话恢复的可用证据为 contextState=active、contextLost=false、hasNotice=false、loadedEventCount=16，且 turn2.sessionId 与源任务会话 id 一致（未退化为新会话）"
+    },
+    "turn2": {
+      "sent": true,
+      "sessionId": "session-4f80478fc4285e08549fffa517bdc464",
+      "elapsedMs": 1995,
+      "endKind": "completed",
+      "rawKind": "completed",
+      "errorCode": null,
+      "hasErrorMessage": false,
+      "assistantTextCount": 2,
+      "assistantTextLengths": [
+        226,
+        2
+      ],
+      "assistantTextLengthsNote": "E5：226 字符属于重启前回合 1（hostEventSummary #25），2 字符属于 turn 2（#33）；旧 harness 按会话过滤未按回合起点过滤，修订版只统计发送后的新回合文本"
+    },
+    "sourceStillPresent": true,
+    "draftStatusAfterRestart": "applied",
+    "sessionIndexEntry": {
+      "id": "session-4f80478fc4285e08549fffa517bdc464",
+      "contextState": "active",
+      "lastStatus": "idle"
+    },
+    "eventsBeforeRestart": 16,
+    "eventsAfterRestart": 22
+  },
+  "step6_close_and_residue": {
+    "ok": true,
+    "dshPids": [
+      47804,
+      34124
+    ],
+    "alivePidsAfterClose": [],
+    "remainingRuntimeProcessesByName": 0,
+    "mcpPort": 56358,
+    "mcpPortAfterRestart": 0,
+    "mcpPortReleased": true,
+    "mcpPortReleasedNote": "E2：历史布尔值由旧 harness 计算（null/0 直接短路为 true），不能作为有效核验；初始 MCP 端口 56358 在关闭后经人工实际回环 bind 验证有效；mcpPortAfterRestart=0 不能计证",
+    "debugWsPort": null,
+    "debugWsPortReleased": true,
+    "debugWsPortReleasedNote": "E2：历史布尔值由旧 harness 对 null 短路为 true，未有效核验，不能作为有效证据",
+    "keyScan": {
+      "scannedRoots": [
+        "<ACCEPTANCE_ROOT>",
+        "<EVIDENCE_DIR>"
+      ],
+      "firstPassHitFiles": [],
+      "firstPassHits": 0,
+      "scrubbedFiles": [],
+      "scrubFailures": [],
+      "remainingHitFiles": [],
+      "remainingHits": 0,
+      "appCredentialStoreExists": false,
+      "note": "真实 Key 仅存在于测试进程内存与 dsh 子进程 env；隔离临时目录与证据应 0 命中，命中的自建副本已删除并复核（不展示命中值）"
+    },
+    "diskBytes": {
+      "root": 157917811,
+      "dataDirectory": 157917811,
+      "logs": 0,
+      "dshHome": 89813,
+      "patches": 351,
+      "workspace": 0
+    }
+  },
+  "keyHandling": {
+    "credentialSource": "<USER_HOME>/.dsh/.credentials.yaml（历史运行时的本次来源，见 E8）",
+    "injectedVia": "只读内存 ModelCredentialsStore → AgentSettingsGatewayImpl → buildResolvedAgentLaunchConfig → 子进程 env DEEPSEEK_API_KEY",
+    "memoryStoreWriteAttempts": 0,
+    "appCredentialStorePath": "<ACCEPTANCE_ROOT>/data/agent_store/agent_host/model-credentials.v1.json",
+    "appCredentialStoreExists": false,
+    "patchHasKey": false,
+    "isolationDataDirectory": "<ACCEPTANCE_ROOT>/data"
+  },
+  "runtimeReportedModel": {
+    "source": "SessionContextResolved（dsh 运行时 context.resolved 事件）",
+    "eventCount": 2,
+    "events": [
+      {
+        "sessionId": "session-b006cc4e90df0857eeeea05bb9487e3a",
+        "provider": "deepseek-official",
+        "model": "deepseek-v4-flash",
+        "contextWindow": 1000000
+      },
+      {
+        "sessionId": "session-4f80478fc4285e08549fffa517bdc464",
+        "provider": "deepseek-official",
+        "model": "deepseek-v4-flash",
+        "contextWindow": 1000000
+      }
+    ],
+    "requested": {
+      "source": "AgentModelConfig 配置输入（非实测）",
+      "provider": "deepseek-official",
+      "model": "deepseek-v4-flash"
+    },
+    "matchesRequested": true,
+    "matchesRequestedNote": "E6：旧 harness 仅计算未纳入 check；两个必核会话均有 context.resolved 事件且一致（hostEventSummary #4/#11）",
+    "sourceCrossCheck": "手工核对（非 harness 自动判定）：dsh 自身 projcache（dsh_home/storages/session_projcache/sessions/*.json，两个会话）同样记录 provider=deepseek-official、model=deepseek-v4-flash、contextWindow=1000000，与事件一致"
+  },
+  "status": "passed",
+  "statusNote": "历史单次运行原值（旧版 harness 写出），按 errata 与 verificationScope 解读；未重跑、未改写为新结论",
+  "failures": [],
+  "finishedAt": "2026-12-23T22:05:35.742881",
+  "hostEventCount": 35,
+  "hostEventSummary": [
+    "#1 AgentHostStarted server=deepseek-harness-sdk-runtime version=0.0.1 initMs=2833 pid=47804 source=downloaded",
+    "#2 SessionStatusChanged session=session-b006cc4e90df0857eeeea05bb9487e3a status=running raw=null",
+    "#3 SessionTurnStarted session=session-b006cc4e90df0857eeeea05bb9487e3a turn=1",
+    "#4 SessionContextResolved session=session-b006cc4e90df0857eeeea05bb9487e3a provider=deepseek-official model=deepseek-v4-flash contextWindow=1000000",
+    "#5 UnknownSessionEvent",
+    "#6 AssistantMessage session=session-b006cc4e90df0857eeeea05bb9487e3a turn=1 step=1 textLength=2 toolCallNames=[]",
+    "#7 SessionTurnEnded session=session-b006cc4e90df0857eeeea05bb9487e3a turn=1 kind=completed raw=completed code=null hasErrorMessage=false errorMessageLength=0",
+    "#8 SessionStatusChanged session=session-b006cc4e90df0857eeeea05bb9487e3a status=idle raw=null",
+    "#9 SessionStatusChanged session=session-4f80478fc4285e08549fffa517bdc464 status=running raw=null",
+    "#10 SessionTurnStarted session=session-4f80478fc4285e08549fffa517bdc464 turn=1",
+    "#11 SessionContextResolved session=session-4f80478fc4285e08549fffa517bdc464 provider=deepseek-official model=deepseek-v4-flash contextWindow=1000000",
+    "#12 UnknownSessionEvent",
+    "#13 AssistantMessage session=session-4f80478fc4285e08549fffa517bdc464 turn=1 step=1 textLength=0 toolCallNames=[mcp__legado__save_source]",
+    "#14 ToolCallStarted session=session-4f80478fc4285e08549fffa517bdc464 call=call_00_3g1bNMGXk29XAgWotcWX9342 name=mcp__legado__save_source argumentsLength=986",
+    "#15 ToolResultReceived session=session-4f80478fc4285e08549fffa517bdc464 call=call_00_3g1bNMGXk29XAgWotcWX9342 isError=false textLength=151",
+    "#16 UnknownSessionEvent",
+    "#17 AssistantMessage session=session-4f80478fc4285e08549fffa517bdc464 turn=1 step=2 textLength=0 toolCallNames=[mcp__legado__debug_source]",
+    "#18 ToolCallStarted session=session-4f80478fc4285e08549fffa517bdc464 call=call_00_SComVhgE0STId8IhypnJ8421 name=mcp__legado__debug_source argumentsLength=57",
+    "#19 ToolResultReceived session=session-4f80478fc4285e08549fffa517bdc464 call=call_00_SComVhgE0STId8IhypnJ8421 isError=false textLength=700",
+    "#20 UnknownSessionEvent",
+    "#21 AssistantMessage session=session-4f80478fc4285e08549fffa517bdc464 turn=1 step=3 textLength=0 toolCallNames=[mcp__legado__list_drafts]",
+    "#22 ToolCallStarted session=session-4f80478fc4285e08549fffa517bdc464 call=call_00_SOAcWvxtj2Q26wuZKAvM7480 name=mcp__legado__list_drafts argumentsLength=2",
+    "#23 ToolResultReceived session=session-4f80478fc4285e08549fffa517bdc464 call=call_00_SOAcWvxtj2Q26wuZKAvM7480 isError=false textLength=296",
+    "#24 UnknownSessionEvent",
+    "#25 AssistantMessage session=session-4f80478fc4285e08549fffa517bdc464 turn=1 step=4 textLength=226 toolCallNames=[]",
+    "#26 SessionTurnEnded session=session-4f80478fc4285e08549fffa517bdc464 turn=1 kind=completed raw=completed code=null hasErrorMessage=false errorMessageLength=0",
+    "#27 SessionStatusChanged session=session-4f80478fc4285e08549fffa517bdc464 status=idle raw=null",
+    "#28 AgentHostExited exitCode=0 expected=true hasStderrTail=true stderrTailLength=110",
+    "#29 AgentHostStarted server=deepseek-harness-sdk-runtime version=0.0.1 initMs=2124 pid=34124 source=downloaded",
+    "#30 SessionStatusChanged session=session-4f80478fc4285e08549fffa517bdc464 status=running raw=null",
+    "#31 SessionTurnStarted session=session-4f80478fc4285e08549fffa517bdc464 turn=2",
+    "#32 UnknownSessionEvent",
+    "#33 AssistantMessage session=session-4f80478fc4285e08549fffa517bdc464 turn=2 step=1 textLength=2 toolCallNames=[]",
+    "#34 SessionTurnEnded session=session-4f80478fc4285e08549fffa517bdc464 turn=2 kind=completed raw=completed code=null hasErrorMessage=false errorMessageLength=0",
+    "#35 SessionStatusChanged session=session-4f80478fc4285e08549fffa517bdc464 status=idle raw=null"
+  ],
+  "interactions": [],
+  "errata": {
+    "E1": "脱敏修订（复核后）：本地用户名/绝对路径（用户目录、仓库、临时目录、证据目录）已替换为占位符 <ACCEPTANCE_ROOT>/<USER_HOME>/<EVIDENCE_DIR>；step4.reader 原始书名/章节名移除仅保留长度（firstBookNameLength=5、infoNameLength=5、firstChapterTitleLength=6）；其余实测数值未改动。",
+    "E2": "step6 关闭后端口释放：旧 harness 对 null/0 端口直接短路为 true（debugWsPort=null、mcpPortAfterRestart=0）且未缓存关闭前实际端口；相关布尔值不作为有效证据。历史初始 MCP 端口 56358 在关闭后经人工实际回环 bind 验证有效；重启后 MCP 记录 0 与 debug WS null 无法核验，原始值保留并在此说明。",
+    "E3": "见各字段内嵌 Note（mcpPortReleasedNote、debugWsPortReleasedNote、resumedNote、assistantTextLengthsNote、matchesRequestedNote、credentialSourceNote、pairingNote）。",
+    "E4": "step5.openSession.resumed=true 为旧 harness 推导（!contextLost），非独立核验；历史原会话恢复可用证据：contextState=active、contextLost=false、hasNotice=false、loadedEventCount=16，且 turn2.sessionId 与 step3b 源任务会话 session-4f80478fc4285e08549fffa517bdc464 相同（未退化为新会话）；旧 harness 存在 contextLost 时回退 newSession 的路径，本次历史无直接记录证明其未执行，但会话 id 未变可佐证。",
+    "E5": "step5.turn2.assistantTextLengths=[226,2] 中 226 字符来自重启前回合 1（hostEventSummary #25），旧 harness 未按回合起点过滤；turn 2 自身助手文本为 2 字符（#33）。修订后 harness 只统计发送后的新回合事件并校验持久化事件严格增加。",
+    "E6": "runtimeReportedModel.matchesRequested=true 在旧 harness 中仅计算未纳入 check；两个必核会话（预检 session-b006cc4e90df0857eeeea05bb9487e3a 与书源 session-4f80478fc4285e08549fffa517bdc464）均有 context.resolved 事件且 provider/model 与配置输入一致（#4/#11），据原事件可佐证；sourceCrossCheck 为人工核对备注，非自动判定。",
+    "E7": "step3b_summary 为旧汇总；历史三条调用与结果 callId 一一对应且 isError 均为 false。修订版新增按 callId 配对、孤儿结果、重复/空 callId 与 isError 校验。",
+    "E8": "历史运行入口（来源说明）：本次历史验收的 Key 由运行命令从 <USER_HOME>/.dsh/.credentials.yaml 解析后写入进程环境变量 LEGADO_REAL_API_KEY 传入测试进程（harness 当时内部以该变量读取；不存在 CC Switch 进程注入的证据，CC Switch 配置未被引用）；官方模型配置（provider=deepseek-official、model=deepseek-v4-flash、baseURL 留空=dsh 内置默认端点）由 harness 显式设置。修订后 harness 仅接受 LEGADO_REAL_ACCEPTANCE=1 + LEGADO_REAL_API_KEY 进程环境变量，缺失即报错，不读取任何本机凭据文件、不自动回退，默认 skip。",
+    "E9": "本文件为 2026-12-23 单次历史运行原值 + 本次 errata/verificationScope 注释，未重跑真实验收、未改写历史断言为新的通过结论。"
+  },
+  "verificationScope": {
+    "historyRun": "2026-12-23 单次真实运行（旧版 harness）：核心链路（模型回合/草案 verified/确认入库/读者链路/重启续聊）成功；本报告字段按 errata 解读。",
+    "automatedByOldHarness": [
+      "step1-6 主流程断言（旧版）",
+      "工具调用/结果列表聚合（旧版）",
+      "Key 扫描（隔离根目录 + 证据目录）"
+    ],
+    "manualChecksAfterRun": [
+      "关闭后初始 MCP 端口 56358 回环 bind 有效（人工复核）",
+      "dsh projcache provider/model 与 context.resolved 事件核对（人工复核，见 sourceCrossCheck）"
+    ],
+    "notEffectivelyVerifiedInHistory": [
+      "step6 端口释放（null/0 短路 true；重启后 MCP=0、debug WS=null 不能计证）",
+      "step5.openSession.resumed（旧推导字段，非独立核验）",
+      "step5.turn2 文本归属（未按回合起点过滤，226 字符属回合 1）",
+      "runtimeReportedModel.matchesRequested 未纳入 check（模型证据未要求覆盖书源会话）",
+      "工具调用与结果的自动逐项配对校验"
+    ],
+    "revisedHarnessOfflineValidation": "修订版判定逻辑由 apps/reader/test/integration/real_acceptance_checks_test.dart 默认离线测试正反例覆盖；本轮未重跑真实模型（禁止联网/读取凭据）。"
+  }
+}

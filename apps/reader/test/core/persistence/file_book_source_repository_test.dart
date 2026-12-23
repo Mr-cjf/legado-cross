@@ -1,0 +1,738 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:legado_cross/core/legado_core.dart';
+import 'package:legado_cross/core/persistence/persistence.dart';
+
+import '../fixtures.dart';
+
+void main() {
+  late Directory tempDir;
+  late String sourcesPath;
+  late String backupPath;
+
+  setUp(() async {
+    tempDir = await Directory.systemTemp.createTemp('legado_sources_repo_');
+    sourcesPath = '${tempDir.path}${Platform.pathSeparator}sources.v1.json';
+    backupPath = '$sourcesPath.bak';
+  });
+
+  tearDown(() async {
+    if (await tempDir.exists()) {
+      await tempDir.delete(recursive: true);
+    }
+  });
+
+  AtomicJsonStore newStore({AtomicStoreHooks? hooks}) =>
+      AtomicJsonStore(sourcesPath, hooks: hooks);
+
+  Future<FileBookSourceRepository> openRepo({AtomicStoreHooks? hooks}) =>
+      FileBookSourceRepository.open(newStore(hooks: hooks));
+
+  Map<String, Object?> readFileMap(String path) =>
+      jsonDecode(File(path).readAsStringSync()) as Map<String, Object?>;
+
+  group('open / 加载', () {
+    test('空存储打开为空仓库，revision=0', () async {
+      final repo = await openRepo();
+      expect(repo.revision, 0);
+      expect(repo.recoveredFromBackup, isFalse);
+      expect(await repo.getAll(), isEmpty);
+      expect(File(sourcesPath).existsSync(), isFalse);
+    });
+
+    test('未知 schemaVersion 拒绝打开且不覆盖文件', () async {
+      const raw =
+          '{"schemaVersion":2,"revision":9,"sources":[{"bookSourceUrl":"https://example.test/x","bookSourceName":"未来源"}]}';
+      File(sourcesPath).writeAsStringSync(raw);
+
+      await expectLater(
+        openRepo(),
+        throwsA(
+          isA<UnsupportedSchemaVersionException>()
+              .having((e) => e.found, 'found', 2)
+              .having((e) => e.supported, 'supported', 1),
+        ),
+      );
+      expect(File(sourcesPath).readAsStringSync(), raw);
+    });
+
+    test('缺少 schemaVersion 的非空对象视为损坏', () async {
+      File(sourcesPath).writeAsStringSync(
+        jsonEncode(<String, Object?>{'revision': 1, 'sources': <Object?>[]}),
+      );
+      await expectLater(
+        openRepo(),
+        throwsA(isA<AtomicStoreCorruptException>()),
+      );
+    });
+
+    test('envelope 损坏（sources 非数组 / revision 非法 / 条目非对象）抛出损坏异常', () async {
+      final broken = <Map<String, Object?>>[
+        <String, Object?>{'schemaVersion': 1, 'revision': 1, 'sources': 'oops'},
+        <String, Object?>{'schemaVersion': 1, 'revision': '1', 'sources': <Object?>[]},
+        <String, Object?>{'schemaVersion': 1, 'sources': <Object?>[]},
+        <String, Object?>{
+          'schemaVersion': 1,
+          'revision': 1,
+          'sources': <Object?>['not-a-map'],
+        },
+      ];
+      for (final envelope in broken) {
+        File(sourcesPath).writeAsStringSync(jsonEncode(envelope));
+        await expectLater(
+          openRepo(),
+          throwsA(isA<AtomicStoreCorruptException>()),
+          reason: '应拒绝：$envelope',
+        );
+      }
+    });
+
+    test('主文件损坏时从备份恢复（recoveredFromBackup=true）', () async {
+      final repo = await openRepo();
+      await repo.importJson(jsonEncode(fullSampleJson()));
+      await repo.save(BookSourceCodec.decode(minimalSampleJson()));
+      expect(repo.revision, 2);
+      expect(readFileMap(backupPath)['revision'], 1);
+
+      File(sourcesPath).writeAsStringSync('{broken');
+
+      final recovered = await openRepo();
+      expect(recovered.recoveredFromBackup, isTrue);
+      expect(recovered.revision, 1);
+      final all = await recovered.getAll();
+      expect(all.length, 1);
+      expect(all.single.bookSourceUrl, sampleSourceUrl);
+    });
+
+    test('主备均损坏时抛出损坏异常', () async {
+      File(sourcesPath).writeAsStringSync('bad-main');
+      File(backupPath).writeAsStringSync('bad-backup');
+      await expectLater(
+        openRepo(),
+        throwsA(isA<AtomicStoreCorruptException>()),
+      );
+    });
+  });
+
+  group('版本降级保数据', () {
+    const String v2Main =
+        '{"schemaVersion":2,"revision":9,"sources":[{"bookSourceUrl":"https://example.test/future","bookSourceName":"未来书源","bookSourceGroup":"未来"}]}';
+
+    /// 建立 v1 主文件（revision 2）+ 有效 v1 备份（revision 1）。
+    Future<void> seedV1WithBackup() async {
+      final store = newStore();
+      await store.write(<String, Object?>{
+        'schemaVersion': 1,
+        'revision': 1,
+        'sources': <Object?>[fullSampleJson()],
+      });
+      await store.write(<String, Object?>{
+        'schemaVersion': 1,
+        'revision': 2,
+        'sources': <Object?>[fullSampleJson()],
+      });
+      expect(readFileMap(backupPath)['revision'], 1);
+    }
+
+    test('主 v2 + 备份 v1：原主文件另存为旁路文件并降级使用备份', () async {
+      await seedV1WithBackup();
+      File(sourcesPath).writeAsStringSync(v2Main);
+      final warnings = <String>[];
+
+      final repo = await FileBookSourceRepository.open(
+        newStore(),
+        onWarning: warnings.add,
+      );
+      expect(repo.recoveredFromBackup, isTrue);
+      expect(repo.revision, 1);
+
+      final sidecar = File('$sourcesPath.v2.unsupported');
+      expect(sidecar.existsSync(), isTrue);
+      expect(sidecar.readAsStringSync(), v2Main); // 原始 v2 逐字节保留
+      expect(readFileMap(sourcesPath)['schemaVersion'], 1);
+      expect((await repo.getAll()).single.bookSourceUrl, sampleSourceUrl);
+      expect(repo.openWarning, contains('已另存为'));
+      expect(repo.openWarning, contains('v2.unsupported'));
+      expect(warnings.any((w) => w.contains('更新版本数据')), isTrue);
+
+      // 二次打开：主文件已是 v1，不再告警、不再新增旁路文件。
+      final fileCount = tempDir.listSync().length;
+      final reopened = await FileBookSourceRepository.open(newStore());
+      expect(reopened.openWarning, isNull);
+      expect(reopened.revision, 1);
+      expect(tempDir.listSync().length, fileCount);
+    });
+
+    test('主 v2 + 备份缺失：抛 UnsupportedSchemaVersionException 且主文件原样未动', () async {
+      File(sourcesPath).writeAsStringSync(v2Main);
+
+      await expectLater(
+        FileBookSourceRepository.open(newStore()),
+        throwsA(
+          isA<UnsupportedSchemaVersionException>().having(
+            (e) => e.found,
+            'found',
+            2,
+          ),
+        ),
+      );
+      expect(File(sourcesPath).readAsStringSync(), v2Main);
+      expect(tempDir.listSync().length, 1);
+    });
+
+    test('主 v2 + 备份为非法 v1：抛 UnsupportedSchemaVersionException 且主文件原样未动', () async {
+      File(sourcesPath).writeAsStringSync(v2Main);
+      File(backupPath).writeAsStringSync(
+        '{"schemaVersion":1,"revision":1,"sources":"oops"}',
+      );
+
+      await expectLater(
+        FileBookSourceRepository.open(newStore()),
+        throwsA(isA<UnsupportedSchemaVersionException>()),
+      );
+      expect(File(sourcesPath).readAsStringSync(), v2Main);
+      expect(File('$sourcesPath.v2.unsupported').existsSync(), isFalse);
+    });
+
+    test('旁路另存失败时不写任何内容并抛 UnsupportedSchemaVersionException', () async {
+      await seedV1WithBackup();
+      File(sourcesPath).writeAsStringSync(v2Main);
+      final store = AtomicJsonStore(
+        sourcesPath,
+        hooks: AtomicStoreHooks(
+          renameFile: (source, target) async {
+            if (target.path.endsWith('.unsupported')) {
+              throw const FileSystemException('注入：另存重命名失败');
+            }
+            await source.rename(target.path);
+          },
+        ),
+      );
+
+      await expectLater(
+        FileBookSourceRepository.open(store),
+        throwsA(
+          isA<UnsupportedSchemaVersionException>().having(
+            (e) => e.found,
+            'found',
+            2,
+          ),
+        ),
+      );
+      expect(File(sourcesPath).readAsStringSync(), v2Main);
+      expect(File('$sourcesPath.v2.unsupported').existsSync(), isFalse);
+    });
+
+    test('主文件 envelope 可解析但非法：修复发布失败时有效备份不被轮转覆盖', () async {
+      var failPublish = false;
+      final store = AtomicJsonStore(
+        sourcesPath,
+        hooks: AtomicStoreHooks(
+          renameFile: (source, target) async {
+            if (failPublish && target.path == sourcesPath) {
+              throw const FileSystemException('注入：重命名目标失败');
+            }
+            await source.rename(target.path);
+          },
+        ),
+      );
+      final repo = await FileBookSourceRepository.open(store);
+      await repo.importJson(jsonEncode(fullSampleJson()));
+      await repo.save(BookSourceCodec.decode(minimalSampleJson()));
+      expect(repo.revision, 2);
+      final backupBefore = File(backupPath).readAsStringSync();
+      expect(readFileMap(backupPath)['revision'], 1);
+
+      File(sourcesPath).writeAsStringSync(
+        '{"schemaVersion":1,"revision":1,"sources":"oops"}',
+      );
+
+      final warnings = <String>[];
+      failPublish = true;
+      final recovered = await FileBookSourceRepository.open(
+        store,
+        onWarning: warnings.add,
+      );
+
+      expect(recovered.recoveredFromBackup, isTrue);
+      expect(recovered.revision, 1);
+      expect(warnings.any((w) => w.contains('修复失败')), isTrue);
+      expect(File(backupPath).readAsStringSync(), backupBefore);
+      expect(readFileMap(backupPath)['sources'], isNotEmpty);
+    });
+  });
+
+  group('importJson 与持久化', () {
+    test('导入后文件为 envelope，重建仓库后书源顺序与内容一致', () async {
+      final repo = await openRepo();
+      final result = await repo.importJson(
+        jsonEncode(<Object?>[fullSampleJson(), minimalSampleJson()]),
+      );
+      expect(result.hasFailures, isFalse);
+      expect(result.importedCount, 2);
+      expect(repo.revision, 1);
+
+      final envelope = readFileMap(sourcesPath);
+      expect(envelope['schemaVersion'], 1);
+      expect(envelope['revision'], 1);
+      final rawSources = envelope['sources'] as List<Object?>;
+      expect(rawSources.length, 2);
+      expect(
+        rawSources.map((s) => (s as Map<String, Object?>)['bookSourceUrl']),
+        <Object?>[sampleSourceUrl, sampleSourceUrlB],
+      );
+
+      final reopened = await openRepo();
+      expect(reopened.revision, 1);
+      expect(reopened.recoveredFromBackup, isFalse);
+      final before = await repo.getAll();
+      final after = await reopened.getAll();
+      expect(
+        after.map((s) => s.toJson()).toList(),
+        before.map((s) => s.toJson()).toList(),
+      );
+      expect(
+        after.map((s) => s.bookSourceUrl).toList(),
+        <String>[sampleSourceUrl, sampleSourceUrlB],
+      );
+    });
+
+    test('Legado JSON 与未知字段往返（含嵌套 extra、规则扩展字段）', () async {
+      final repo = await openRepo();
+      final original = BookSourceCodec.decode(fullSampleJson());
+      await repo.importJson(jsonEncode(fullSampleJson()));
+
+      final reopened = await openRepo();
+      final loaded = (await reopened.getByUrl(sampleSourceUrl))!;
+      expect(loaded.toJson(), original.toJson());
+      expect(loaded.extra['xFutureFlag'], 'keep-me');
+      expect(loaded.extra['xFutureField'], <String, Object?>{
+        'nested': <Object?>[1, 2, 3],
+      });
+      expect(loaded.ruleSearch.extra['xRuleExt'], 'keep-rule-ext');
+
+      // 导出 → 再导入到新仓库 → 未知字段仍保留。
+      final exported = await reopened.exportJson(pretty: false);
+      final targetStorePath =
+          '${tempDir.path}${Platform.pathSeparator}other${Platform.pathSeparator}sources.v1.json';
+      final otherRepo = await FileBookSourceRepository.open(
+        AtomicJsonStore(targetStorePath),
+      );
+      await otherRepo.importJson(exported);
+      final roundTripped = (await otherRepo.getByUrl(sampleSourceUrl))!;
+      expect(roundTripped.toJson(), original.toJson());
+    });
+
+    test('部分非法项：合法项入库，仅一次提交；全部失败/空数组不写盘不递增 revision', () async {
+      final repo = await openRepo();
+      final result = await repo.importJson(
+        jsonEncode(<Object?>[
+          fullSampleJson(),
+          <String, Object?>{'bookSourceUrl': 'bad-url', 'bookSourceName': '坏源'},
+          minimalSampleJson(),
+        ]),
+      );
+      expect(result.importedCount, 2);
+      expect(result.failureCount, 1);
+      expect(repo.revision, 1);
+
+      final empty = await repo.importJson('[]');
+      expect(empty.hasFailures, isFalse);
+      expect(repo.revision, 1);
+
+      final allBad = await repo.importJson(
+        jsonEncode(<Object?>[
+          <String, Object?>{'bookSourceUrl': 'bad-url', 'bookSourceName': ''},
+        ]),
+      );
+      expect(allBad.importedCount, 0);
+      expect(allBad.hasFailures, isTrue);
+      expect(repo.revision, 1);
+      expect((await repo.getAll()).length, 2);
+    });
+
+    test('空仓库导入空数组不创建文件', () async {
+      final repo = await openRepo();
+      await repo.importJson('[]');
+      expect(repo.revision, 0);
+      expect(File(sourcesPath).existsSync(), isFalse);
+    });
+
+    test('同批重复 url 后续项失败，upsert 覆盖保持原顺序', () async {
+      final repo = await openRepo();
+      final first = await repo.importJson(
+        jsonEncode(<Object?>[fullSampleJson()]),
+      );
+      expect(first.importedCount, 1);
+
+      final dup = await repo.importJson(
+        jsonEncode(<Object?>[fullSampleJson(), fullSampleJson()]),
+      );
+      expect(dup.importedCount, 1);
+      expect(dup.failureCount, 1);
+      expect(dup.failures.single.index, 1);
+      expect(dup.failures.single.issues.single.message, contains('bookSourceUrl 重复'));
+      expect(repo.revision, 2);
+
+      final updated = <String, Object?>{
+        ...minimalSampleJson(url: sampleSourceUrl),
+        'bookSourceName': '更新后的书源',
+      };
+      final upsert = await repo.importJson(jsonEncode(updated));
+      expect(upsert.importedCount, 1);
+      expect(repo.revision, 3);
+
+      final reopened = await openRepo();
+      final all = await reopened.getAll();
+      expect(all.length, 1);
+      expect(all.single.bookSourceName, '更新后的书源');
+      expect(all.single.bookSourceUrl, sampleSourceUrl);
+    });
+
+    test('语法非法 JSON 抛出 BookSourceFormatException 且不写盘', () async {
+      final repo = await openRepo();
+      await expectLater(
+        repo.importJson('{broken'),
+        throwsA(isA<BookSourceFormatException>()),
+      );
+      expect(repo.revision, 0);
+      expect(File(sourcesPath).existsSync(), isFalse);
+    });
+  });
+
+  group('exportJson', () {
+    test('导出为纯 Legado 数组，不包含内部 envelope 字段', () async {
+      final repo = await openRepo();
+      await repo.importJson(
+        jsonEncode(<Object?>[fullSampleJson(), minimalSampleJson()]),
+      );
+
+      final text = await repo.exportJson();
+      final decoded = jsonDecode(text);
+      expect(decoded, isA<List<Object?>>());
+      final list = decoded! as List<Object?>;
+      expect(list.length, 2);
+      for (final item in list) {
+        final map = item! as Map<String, Object?>;
+        expect(map.containsKey('schemaVersion'), isFalse);
+        expect(map.containsKey('revision'), isFalse);
+        expect(map.containsKey('sources'), isFalse);
+        expect(map['bookSourceUrl'], isNotNull);
+      }
+      expect(text.contains('"sources":'), isFalse);
+
+      final codecDecoded = BookSourceCodec.decodeMany(text);
+      final all = await repo.getAll();
+      expect(
+        codecDecoded.map((s) => s.toJson()).toList(),
+        all.map((s) => s.toJson()).toList(),
+      );
+    });
+
+    test('按 urls 过滤并忽略不存在的 url', () async {
+      final repo = await openRepo();
+      await repo.importJson(
+        jsonEncode(<Object?>[fullSampleJson(), minimalSampleJson()]),
+      );
+      final text = await repo.exportJson(
+        urls: <String>[sampleSourceUrlB, 'https://example.test/missing'],
+      );
+      final decoded = BookSourceCodec.decodeMany(text);
+      expect(decoded.length, 1);
+      expect(decoded.single.bookSourceUrl, sampleSourceUrlB);
+    });
+
+    test('pretty=false 紧凑输出；空仓库导出空数组', () async {
+      final repo = await openRepo();
+      expect(jsonDecode(await repo.exportJson()), isEmpty);
+
+      await repo.importJson(jsonEncode(minimalSampleJson()));
+      final compact = await repo.exportJson(pretty: false);
+      expect(compact.contains('\n'), isFalse);
+      expect(BookSourceCodec.decodeMany(compact).single.bookSourceUrl, sampleSourceUrlB);
+    });
+  });
+
+  group('save / delete 与 revision', () {
+    test('save 无条件提交并递增 revision，重建后一致', () async {
+      final repo = await openRepo();
+      final source = BookSourceCodec.decode(fullSampleJson());
+      await repo.save(source);
+      expect(repo.revision, 1);
+      expect(readFileMap(sourcesPath)['revision'], 1);
+
+      final reopened = await openRepo();
+      expect(reopened.revision, 1);
+      final loaded = (await reopened.getByUrl(sampleSourceUrl))!;
+      expect(loaded.toJson(), source.toJson());
+    });
+
+    test('save 非法书源抛出校验异常且不写盘', () async {
+      final repo = await openRepo();
+      await expectLater(
+        repo.save(BookSource(bookSourceUrl: 'bad-url', bookSourceName: '')),
+        throwsA(isA<BookSourceValidationException>()),
+      );
+      expect(repo.revision, 0);
+      expect(File(sourcesPath).existsSync(), isFalse);
+    });
+
+    test('deleteByUrl 仅实际删除时递增 revision', () async {
+      final repo = await openRepo();
+      await repo.importJson(jsonEncode(fullSampleJson()));
+      expect(repo.revision, 1);
+
+      expect(await repo.deleteByUrl(sampleSourceUrl), isTrue);
+      expect(repo.revision, 2);
+      expect(await repo.deleteByUrl(sampleSourceUrl), isFalse);
+      expect(repo.revision, 2);
+      expect(await repo.getByUrl(sampleSourceUrl), isNull);
+
+      final reopened = await openRepo();
+      expect(reopened.revision, 2);
+      expect(await reopened.getAll(), isEmpty);
+    });
+
+    test('每次成功提交 revision 递增（save/import/delete）', () async {
+      final repo = await openRepo();
+      await repo.save(BookSourceCodec.decode(fullSampleJson()));
+      expect(repo.revision, 1);
+      await repo.importJson(jsonEncode(minimalSampleJson()));
+      expect(repo.revision, 2);
+      await repo.deleteByUrl(sampleSourceUrlB);
+      expect(repo.revision, 3);
+      expect(readFileMap(sourcesPath)['revision'], 3);
+    });
+
+    test('validate 委托给校验器', () async {
+      final repo = await openRepo();
+      expect(
+        (await repo.validate(
+          BookSource(bookSourceUrl: sampleSourceUrl, bookSourceName: '示例'),
+        )).isValid,
+        isTrue,
+      );
+      expect(
+        (await repo.validate(
+          BookSource(bookSourceUrl: '', bookSourceName: ''),
+        )).isValid,
+        isFalse,
+      );
+    });
+  });
+
+  group('CAS（saveConditional / deleteByUrlConditional）', () {
+    test('期望 revision 匹配时提交并递增 revision', () async {
+      final repo = await openRepo();
+      final source = BookSourceCodec.decode(fullSampleJson());
+      await repo.saveConditional(source, expectedRevision: 0);
+      expect(repo.revision, 1);
+      expect(await repo.getByUrl(sampleSourceUrl), isNotNull);
+
+      final reopened = await openRepo();
+      expect(reopened.revision, 1);
+      expect((await reopened.getByUrl(sampleSourceUrl))!.toJson(), source.toJson());
+    });
+
+    test('期望 revision 过期时抛 BookSourceConflictException，内存与磁盘不变', () async {
+      final repo = await openRepo();
+      await repo.importJson(jsonEncode(fullSampleJson()));
+      final beforeFile = File(sourcesPath).readAsStringSync();
+
+      final next = BookSourceCodec.decode(minimalSampleJson());
+      await expectLater(
+        repo.saveConditional(next, expectedRevision: 0),
+        throwsA(
+          isA<BookSourceConflictException>()
+              .having((e) => e.expectedRevision, 'expected', 0)
+              .having((e) => e.actualRevision, 'actual', 1),
+        ),
+      );
+      expect(repo.revision, 1);
+      expect(await repo.getByUrl(sampleSourceUrlB), isNull);
+      expect(File(sourcesPath).readAsStringSync(), beforeFile);
+
+      final reopened = await openRepo();
+      expect(reopened.revision, 1);
+      expect(await reopened.getByUrl(sampleSourceUrlB), isNull);
+    });
+
+    test('deleteByUrlConditional：冲突抛异常；成功删除并递增；缺失 url 不写盘', () async {
+      final repo = await openRepo();
+      await repo.importJson(
+        jsonEncode(<Object?>[fullSampleJson(), minimalSampleJson()]),
+      );
+      expect(repo.revision, 1);
+
+      await expectLater(
+        repo.deleteByUrlConditional(sampleSourceUrl, expectedRevision: 0),
+        throwsA(isA<BookSourceConflictException>()),
+      );
+      expect(repo.revision, 1);
+      expect(await repo.getByUrl(sampleSourceUrl), isNotNull);
+
+      // 缺失 url：revision 匹配时返回 false 且不写盘、不递增。
+      final beforeFile = File(sourcesPath).readAsStringSync();
+      expect(
+        await repo.deleteByUrlConditional(
+          'https://example.test/missing',
+          expectedRevision: 1,
+        ),
+        isFalse,
+      );
+      expect(repo.revision, 1);
+      expect(File(sourcesPath).readAsStringSync(), beforeFile);
+
+      expect(
+        await repo.deleteByUrlConditional(sampleSourceUrl, expectedRevision: 1),
+        isTrue,
+      );
+      expect(repo.revision, 2);
+
+      final reopened = await openRepo();
+      expect(reopened.revision, 2);
+      expect(await reopened.getByUrl(sampleSourceUrl), isNull);
+      expect(await reopened.getByUrl(sampleSourceUrlB), isNotNull);
+    });
+
+    test('同一 expectedRevision 的并发条件保存仅一个成功', () async {
+      final repo = await openRepo();
+      final a = BookSourceCodec.decode(fullSampleJson());
+      final b = BookSourceCodec.decode(minimalSampleJson());
+
+      Future<Object?> attempt(Future<void> future) async {
+        try {
+          await future;
+          return 'ok';
+        } on BookSourceConflictException catch (error) {
+          return error;
+        }
+      }
+
+      final results = await Future.wait<Object?>(<Future<Object?>>[
+        attempt(repo.saveConditional(a, expectedRevision: 0)),
+        attempt(repo.saveConditional(b, expectedRevision: 0)),
+      ]);
+      expect(results.where((r) => r == 'ok').length, 1);
+      expect(results.whereType<BookSourceConflictException>().length, 1);
+      expect(repo.revision, 1);
+      expect((await repo.getAll()).length, 1);
+    });
+  });
+
+  group('写失败不提前提交', () {
+    test('覆盖已有书源写盘失败：抛错、内存/磁盘均保持旧状态，恢复后可重试', () async {
+      var failWrites = false;
+      final hooks = AtomicStoreHooks(
+        writeFile: (file, contents) async {
+          if (failWrites) {
+            throw const FileSystemException('注入：写盘失败');
+          }
+          await file.writeAsString(contents, flush: true);
+        },
+      );
+      final repo = await openRepo(hooks: hooks);
+      await repo.importJson(jsonEncode(fullSampleJson()));
+      expect(repo.revision, 1);
+      final beforeFile = File(sourcesPath).readAsStringSync();
+
+      failWrites = true;
+      final next = BookSourceCodec.decode(minimalSampleJson());
+      await expectLater(
+        repo.save(next),
+        throwsA(isA<FileSystemException>()),
+      );
+      expect(repo.revision, 1);
+      expect(await repo.getByUrl(sampleSourceUrlB), isNull);
+      expect(File(sourcesPath).readAsStringSync(), beforeFile);
+
+      await expectLater(
+        repo.saveConditional(
+          BookSourceCodec.decode(fullSampleJson()),
+          expectedRevision: 1,
+        ),
+        throwsA(isA<FileSystemException>()),
+      );
+      await expectLater(
+        repo.deleteByUrl(sampleSourceUrl),
+        throwsA(isA<FileSystemException>()),
+      );
+      expect(repo.revision, 1);
+      expect(await repo.getByUrl(sampleSourceUrl), isNotNull);
+
+      final reopenedBefore = await openRepo();
+      expect(reopenedBefore.revision, 1);
+      expect(await reopenedBefore.getByUrl(sampleSourceUrl), isNotNull);
+      expect(await reopenedBefore.getByUrl(sampleSourceUrlB), isNull);
+
+      failWrites = false;
+      await repo.save(next);
+      expect(repo.revision, 2);
+      final reopenedAfter = await openRepo();
+      expect(reopenedAfter.revision, 2);
+      expect(await reopenedAfter.getByUrl(sampleSourceUrlB), isNotNull);
+    });
+
+    test('首次导入写盘失败：不创建有效数据、revision 保持 0', () async {
+      var failWrites = true;
+      final repo = await openRepo(
+        hooks: AtomicStoreHooks(
+          writeFile: (file, contents) async {
+            if (failWrites) {
+              throw const FileSystemException('注入：写盘失败');
+            }
+            await file.writeAsString(contents, flush: true);
+          },
+        ),
+      );
+
+      await expectLater(
+        repo.importJson(jsonEncode(fullSampleJson())),
+        throwsA(isA<FileSystemException>()),
+      );
+      expect(repo.revision, 0);
+      expect(await repo.getAll(), isEmpty);
+
+      final reopened = await openRepo();
+      expect(reopened.revision, 0);
+      expect(await reopened.getAll(), isEmpty);
+
+      failWrites = false;
+      final result = await repo.importJson(jsonEncode(fullSampleJson()));
+      expect(result.importedCount, 1);
+      expect(repo.revision, 1);
+      expect(await repo.getByUrl(sampleSourceUrl), isNotNull);
+    });
+
+    test('原子发布失败：旧文件不丢失，内存不提交', () async {
+      var failPublish = false;
+      final repo = await openRepo(
+        hooks: AtomicStoreHooks(
+          renameFile: (source, target) async {
+            if (failPublish && target.path == sourcesPath) {
+              throw const FileSystemException('注入：发布失败');
+            }
+            await source.rename(target.path);
+          },
+        ),
+      );
+      await repo.importJson(jsonEncode(fullSampleJson()));
+      final beforeFile = File(sourcesPath).readAsStringSync();
+
+      failPublish = true;
+      await expectLater(
+        repo.save(BookSourceCodec.decode(minimalSampleJson())),
+        throwsA(isA<FileSystemException>()),
+      );
+      expect(repo.revision, 1);
+      expect(await repo.getByUrl(sampleSourceUrlB), isNull);
+      expect(File(sourcesPath).readAsStringSync(), beforeFile);
+
+      final reopened = await openRepo();
+      expect(reopened.revision, 1);
+      expect(await reopened.getByUrl(sampleSourceUrl), isNotNull);
+    });
+  });
+}

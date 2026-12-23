@@ -1,0 +1,9 @@
+{"t":1,"dir":"spawn","argv":["C:\\Program Files\\nodejs\\node.exe","<DSH_INSTALL>/bin.js","--profile","sdk"],"exe":false,"pathNoNode":false,"pathEntryCount":1,"dshHome":"<DSH_HOME>","cwd":"<PROBE_OUT>\\cwd","keys":["BILLION_CONTEXT_PROXY","DSH_HOME","NO_PROXY"]}
+{"t":12,"dir":"c2s","message":{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"cwd":"<PROBE_OUT>\\cwd","provider":"deepseek-official","model":"deepseek-v4-flash"}}}
+{"t":4457,"dir":"s2c","message":{"jsonrpc":"2.0","id":1,"result":{"serverInfo":{"name":"deepseek-harness-sdk-runtime","version":"0.0.1"}}}}
+{"t":4457,"dir":"c2s","message":{"jsonrpc":"2.0","id":2,"method":"session/resume","params":{"sessionId":"probe-1798013047770"}}}
+{"t":4462,"dir":"s2c","message":{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"session \"probe-1798013047770\" not found"}}}
+{"t":4462,"dir":"c2s","message":{"jsonrpc":"2.0","id":3,"method":"session/resume","params":{"sessionId":"probe-missing-1798013495076"}}}
+{"t":4464,"dir":"s2c","message":{"jsonrpc":"2.0","id":3,"error":{"code":-32603,"message":"session \"probe-missing-1798013495076\" not found"}}}
+{"t":4464,"dir":"c2s","message":{"jsonrpc":"2.0","id":4,"method":"shutdown"}}
+{"t":4465,"dir":"s2c","message":{"jsonrpc":"2.0","id":4,"result":{}}}

@@ -1,0 +1,137 @@
+#Requires -Version 5.1
+<#
+.SYNOPSIS
+  legado-cross 构建入口（Windows / PowerShell）。
+
+.DESCRIPTION
+  在 apps/reader 下执行各平台构建。六端：android / ios / windows / macos / linux / harmony。
+  ios / macos 需在 macOS 上执行；linux 需在 Linux 上执行；harmony 需 Flutter-OH SDK + DevEco 工具链。
+
+.EXAMPLE
+  pwsh scripts/build.ps1 -Platform android
+  pwsh scripts/build.ps1 -Platform android -Mode release -TargetPlatform android-arm64
+  pwsh scripts/build.ps1 -Platform windows
+  pwsh scripts/build.ps1 -Platform android -FlutterStorageBaseUrl https://storage.googleapis.com
+#>
+param(
+    [Parameter(Mandatory = $true)]
+    [ValidateSet('android', 'ios', 'windows', 'macos', 'linux', 'harmony')]
+    [string]$Platform,
+
+    [ValidateSet('debug', 'release')]
+    [string]$Mode = 'debug',
+
+    # 透传 flutter build 的 --target-platform（如 android-arm64 / android-arm / android-x64）
+    [string]$TargetPlatform,
+
+    # flutter 可执行文件（默认使用 PATH 中的 flutter）
+    [string]$Flutter = 'flutter',
+
+    # Android engine 制品源（写入 FLUTTER_STORAGE_BASE_URL）；为空时沿用环境变量
+    [string]$FlutterStorageBaseUrl,
+
+    # Flutter-OH SDK 根目录（harmony 用）；为空时读取 FLUTTER_OHOS_SDK 环境变量
+    [string]$FlutterOhosSdk
+)
+
+$ErrorActionPreference = 'Stop'
+$AppDir = Join-Path (Split-Path -Parent $PSScriptRoot) 'apps/reader'
+$OfficialStorage = 'https://storage.googleapis.com'
+
+function Invoke-Build {
+    param([string]$FlutterExe, [string[]]$BuildArgs)
+    Write-Host "> $FlutterExe $($BuildArgs -join ' ')"
+    & $FlutterExe @BuildArgs
+    if ($LASTEXITCODE -ne 0) {
+        Write-Error "构建失败（退出码 $LASTEXITCODE）"
+        exit $LASTEXITCODE
+    }
+}
+
+# 探测 FLUTTER_STORAGE_BASE_URL 指向的源是否包含当前 Flutter 版本的 Android engine 制品。
+# 背景：清华镜像（mirrors.tuna.tsinghua.edu.cn/flutter）可能滞后，缺少新版本制品，Gradle 会解析失败。
+function Test-EngineArtifact([string]$BaseUrl, [string]$FlutterExe) {
+    try {
+        $cmd = Get-Command $FlutterExe -ErrorAction Stop
+        $flutterRoot = Split-Path -Parent (Split-Path -Parent $cmd.Source)
+        $stampPath = Join-Path $flutterRoot 'bin/cache/engine.stamp'
+        if (-not (Test-Path $stampPath)) { return $true }
+        $stamp = (Get-Content $stampPath -Raw).Trim()
+        $url = "$($BaseUrl.TrimEnd('/'))/download.flutter.io/io/flutter/flutter_embedding_debug/1.0.0-$stamp/flutter_embedding_debug-1.0.0-$stamp.pom"
+        $r = Invoke-WebRequest -Uri $url -Method Head -TimeoutSec 15 -UseBasicParsing
+        return $r.StatusCode -eq 200
+    }
+    catch {
+        return $false
+    }
+}
+
+Set-Location $AppDir
+
+switch ($Platform) {
+    'android' {
+        if ($FlutterStorageBaseUrl) {
+            $env:FLUTTER_STORAGE_BASE_URL = $FlutterStorageBaseUrl
+        }
+        elseif ($env:FLUTTER_STORAGE_BASE_URL) {
+            if (-not (Test-EngineArtifact $env:FLUTTER_STORAGE_BASE_URL $Flutter)) {
+                Write-Warning "FLUTTER_STORAGE_BASE_URL=$($env:FLUTTER_STORAGE_BASE_URL) 缺少当前 Flutter 版本的 engine 制品，回退 $OfficialStorage"
+                $env:FLUTTER_STORAGE_BASE_URL = $OfficialStorage
+            }
+        }
+        $buildArgs = @('build', 'apk', "--$Mode")
+        if ($TargetPlatform) { $buildArgs += @('--target-platform', $TargetPlatform) }
+        Invoke-Build $Flutter $buildArgs
+        Write-Host '产物目录: build/app/outputs/flutter-apk/'
+    }
+    'windows' {
+        Invoke-Build $Flutter @('build', 'windows', "--$Mode")
+        Write-Host '产物目录: build/windows/x64/runner/'
+    }
+    'ios' {
+        if ($IsWindows -or $PSVersionTable.PSEdition -eq 'Desktop') {
+            Write-Error 'iOS 构建需在 macOS 上执行（需要 Xcode）。'
+            exit 1
+        }
+        $buildArgs = @('build', 'ios', "--$Mode", '--no-codesign')
+        Invoke-Build $Flutter $buildArgs
+        Write-Host '产物目录: build/ios/iphoneos/'
+    }
+    'macos' {
+        if ($IsWindows -or $PSVersionTable.PSEdition -eq 'Desktop') {
+            Write-Error 'macOS 构建需在 macOS 上执行（需要 Xcode）。'
+            exit 1
+        }
+        Invoke-Build $Flutter @('build', 'macos', "--$Mode")
+        Write-Host '产物目录: build/macos/Build/Products/'
+    }
+    'linux' {
+        if ($IsWindows -or $PSVersionTable.PSEdition -eq 'Desktop') {
+            Write-Error 'Linux 构建需在 Linux 上执行（需要 clang/cmake/ninja/libgtk-3-dev）。'
+            exit 1
+        }
+        Invoke-Build $Flutter @('build', 'linux', "--$Mode")
+        Write-Host '产物目录: build/linux/x64/runner/'
+    }
+    'harmony' {
+        $sdk = if ($FlutterOhosSdk) { $FlutterOhosSdk } else { $env:FLUTTER_OHOS_SDK }
+        if (-not $sdk -or -not (Test-Path (Join-Path $sdk 'bin'))) {
+            Write-Error '缺少 Flutter-OH SDK：请设置 FLUTTER_OHOS_SDK 或传入 -FlutterOhosSdk（CPF-Flutter/flutter_flutter 检出目录）。'
+            exit 1
+        }
+        if (-not (Test-Path (Join-Path $AppDir 'ohos'))) {
+            Write-Error '缺少 apps/reader/ohos 平台工程：需在 Flutter-OH SDK 下执行 flutter create --platforms ohos . 生成。'
+            exit 1
+        }
+        if (-not $env:DEVECO_SDK_HOME -and -not (Get-Command hvigorw -ErrorAction SilentlyContinue)) {
+            Write-Error '缺少 HarmonyOS 工具链：请安装 DevEco Studio 或 Command Line Tools 并配置 DEVECO_SDK_HOME、hvigorw、ohpm、hdc。'
+            exit 1
+        }
+        $ohosFlutter = Join-Path $sdk 'bin/flutter.bat'
+        if (-not (Test-Path $ohosFlutter)) { $ohosFlutter = Join-Path $sdk 'bin/flutter' }
+        $buildArgs = @('build', 'hap', "--$Mode")
+        if ($TargetPlatform) { $buildArgs += @('--target-platform', $TargetPlatform) }
+        Invoke-Build $ohosFlutter $buildArgs
+        Write-Host '产物目录: ohos/entry/build/default/outputs/default/'
+    }
+}

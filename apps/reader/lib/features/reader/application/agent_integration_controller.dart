@@ -1,0 +1,1229 @@
+/// Agent 接入控制器：三态模式（关闭 / 外接 dsh / 内嵌 dsh）持久化、本地服务启停、
+/// 内嵌 Agent 宿主生命周期、令牌轮换与书源草案确认。
+///
+/// - 模式持久化到 [ReaderStorage] 的 `reader.agent.v2`（[AgentModeSettings]，兼容迁移
+///   旧 `reader.agent.v1`）；令牌以 `tokens.v1.json`（[AgentCredentialsStore]）为唯一
+///   事实来源，不写入本存储；
+/// - 默认关闭、不监听端口；外接/内嵌模式都会启动 [AgentHostControl]（MCP 1236 /
+///   调试 WS 1235），内嵌模式额外定位/安装运行时并启动 [EmbeddedAgentHost]；
+/// - 草案的确认保存只在本机 UI 发起（[confirmDraft]）。
+library;
+
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io' show Platform;
+
+import 'package:flutter/foundation.dart' show ChangeNotifier, debugPrint;
+
+import '../../../app/agent_credentials.dart';
+import '../../../app/embedded_agent_host.dart';
+import '../../../app/service_host.dart';
+import '../../../core/legado_core.dart';
+import '../../../core/persistence/atomic_json_store.dart';
+import '../../../services/agent/source_draft_service.dart';
+import '../../../services/agent_host/agent_host.dart';
+import '../../../services/agent_host/file_agent_host_config_store.dart';
+import '../../../services/agent_host/file_agent_session_store.dart';
+import '../../../services/agent_host/file_model_credentials_store.dart';
+import '../../../services/agent_host/runtime_update_backend.dart';
+import '../../../services/debug_ws/debug_ws.dart';
+import '../../../services/mcp/mcp.dart';
+import '../data/reader_storage.dart';
+import 'agent_chat_controller.dart';
+import 'agent_settings_gateway_impl.dart';
+
+part 'agent_runtime_update.dart';
+
+/// 本地服务宿主的可测试抽象：真实实现为 [ServiceHostAgentHost]，
+/// 测试注入 fake 以避免真正监听端口。
+abstract interface class AgentHostControl {
+  bool get mcpRunning;
+
+  bool get debugWsRunning;
+
+  Object? get mcpError;
+
+  Object? get debugWsError;
+
+  String get mcpEndpoint;
+
+  String get debugWsEndpoint;
+
+  McpServerConfig get mcpConfig;
+
+  DebugWsConfig get debugWsConfig;
+
+  /// MCP 服务实际监听端口（未启动时为配置端口）。
+  int get mcpPort;
+
+  Future<void> start();
+
+  Future<void> stop();
+
+  /// 更新配置；服务运行中调用抛 [StateError]（只替换配置，不自动启停）。
+  void updateConfigs({McpServerConfig? mcpConfig, DebugWsConfig? debugWsConfig});
+}
+
+/// [ServiceHost] 的 [AgentHostControl] 适配器。
+class ServiceHostAgentHost implements AgentHostControl {
+  ServiceHostAgentHost(this.host);
+
+  final ServiceHost host;
+
+  @override
+  bool get mcpRunning => host.mcpRunning;
+
+  @override
+  bool get debugWsRunning => host.debugWsRunning;
+
+  @override
+  Object? get mcpError => host.mcpError;
+
+  @override
+  Object? get debugWsError => host.debugWsError;
+
+  @override
+  String get mcpEndpoint => host.mcpEndpoint;
+
+  @override
+  String get debugWsEndpoint {
+    final config = host.debugWsConfig;
+    return 'ws://${config.host}:${host.debugWsPort ?? config.port}';
+  }
+
+  @override
+  McpServerConfig get mcpConfig => host.mcpConfig;
+
+  @override
+  DebugWsConfig get debugWsConfig => host.debugWsConfig;
+
+  @override
+  int get mcpPort => host.mcpPort;
+
+  @override
+  Future<void> start() => host.start();
+
+  @override
+  Future<void> stop() => host.stop();
+
+  @override
+  void updateConfigs({
+    McpServerConfig? mcpConfig,
+    DebugWsConfig? debugWsConfig,
+  }) => host.updateConfigs(mcpConfig: mcpConfig, debugWsConfig: debugWsConfig);
+}
+
+/// 书源草案与 Agent 接入的界面状态控制器。
+class AgentIntegrationController extends ChangeNotifier {
+  AgentIntegrationController({
+    required this.host,
+    required this.credentials,
+    required this.draftService,
+    required this.repository,
+    required this.storage,
+    this.onSourcesChanged,
+    this.rotateRestartDelay,
+    EmbeddedAgentHost? embeddedAgentHost,
+    this.runtimeManifest,
+    this.runtimeLocator,
+    this.runtimeInstaller,
+    AgentSessionStore? agentSessionStore,
+    AgentHostConfigStore? agentHostConfigStore,
+    ModelCredentialsStore? modelCredentialsStore,
+    AgentHostLayout? agentHostLayout,
+    this.chatControllerFactory,
+  }) : embeddedAgentHost = embeddedAgentHost ?? EmbeddedAgentHost(),
+       _ownsEmbeddedHost = embeddedAgentHost == null,
+       _layout = agentHostLayout,
+       _agentSessionStore =
+           agentSessionStore ??
+           (agentHostLayout == null
+               ? null
+               : FileAgentSessionStore(layout: agentHostLayout)),
+       _agentHostConfigStore =
+           agentHostConfigStore ??
+           (agentHostLayout == null
+               ? null
+               : FileAgentHostConfigStore(
+                   store: AtomicJsonStore(agentHostLayout.configFile),
+                 )),
+       _modelCredentialsStore =
+           modelCredentialsStore ??
+           (agentHostLayout == null
+               ? null
+               : FileModelCredentialsStore(
+                   store: AtomicJsonStore(
+                     agentHostLayout.modelCredentialsFile,
+                   ),
+                 ));
+
+  /// 模式持久化键（v2）；兼容迁移旧 `reader.agent.v1`。
+  static const String storageKey = AgentModeSettings.v2Key;
+
+  final AgentHostControl host;
+  final AgentCredentialsStore credentials;
+  final SourceDraftService draftService;
+  final BookSourceRepository repository;
+  final ReaderStorage storage;
+  final Future<void> Function()? onSourcesChanged;
+  final Duration? rotateRestartDelay;
+
+  /// 稳定身份的内嵌 Agent 宿主代理。
+  final EmbeddedAgentHost embeddedAgentHost;
+  final bool _ownsEmbeddedHost;
+
+  /// 内嵌 Agent 运行时清单/定位器/安装器（生产由 [AppRuntime] 注入）。
+  final AgentRuntimeManifest? runtimeManifest;
+  final AgentRuntimeLocator? runtimeLocator;
+  final AgentRuntimeInstaller? runtimeInstaller;
+
+  /// 测试可注入聊天控制器工厂；默认创建真实 [AgentChatController]。
+  final AgentChatController Function(AgentIntegrationController controller)?
+      chatControllerFactory;
+
+  final AgentHostLayout? _layout;
+  final AgentSessionStore? _agentSessionStore;
+  final AgentHostConfigStore? _agentHostConfigStore;
+  final ModelCredentialsStore? _modelCredentialsStore;
+
+  AgentMode _mode = AgentMode.off;
+  bool _initialized = false;
+  bool _busy = false;
+  String? _actionError;
+  String? _lastSuccessMessage;
+  int _successSeq = 0;
+  bool _modeExplicitlySet = false;
+  int _refreshSeq = 0;
+  List<SourceDraft> _drafts = const <SourceDraft>[];
+  bool _disposed = false;
+
+  // 内嵌模式状态
+  String? _embeddedError;
+  AgentRuntimeInstallProgress? _runtimeInstallProgress;
+  bool _installingRuntime = false;
+  AgentChatController? _chatController;
+
+  // 运行时更新 / 手机配对状态（仅 runtimeLocator 实现 RuntimeUpdateBackend 时启用）
+  bool _updateBusy = false;
+  bool _runtimeUpdateAvailable = false;
+  bool _runtimeRollbackAvailable = false;
+  RuntimeUpdatePolicy _runtimeUpdatePolicy = RuntimeUpdatePolicy.notify;
+  String? _currentRuntimeVersion;
+  String? _availableRuntimeVersion;
+  String? _runtimeUpdateMessage;
+  int? _runtimeDownloadBytes;
+  AgentRuntimeInstallProgress? _updateProgress;
+  bool _mobilePaired = false;
+  RuntimeRelease? _availableRelease;
+  final Map<String, String> _suppressedAutoVersions = <String, String>{};
+  DateTime? _runtimeLastChecked;
+  DateTime? _rollbackProbedAt;
+  int _runtimeOpSeq = 0;
+  Completer<bool>? _autoWaitCancel;
+  bool _autoApplyPending = false;
+  bool _mobileUnpairing = false;
+  ResolvedRuntime? _pendingCandidate;
+
+  // 模式切换串行队列：并发 setMode/重试/重启按调用顺序排队。
+  Future<void> _modeQueue = Future<void>.value();
+
+  RuntimeUpdateBackend? get _updateBackend {
+    final locator = runtimeLocator;
+    return locator is RuntimeUpdateBackend ? locator : null;
+  }
+
+  MobileRuntimeBackend? get _mobileBackend {
+    final backend = _updateBackend;
+    return backend is MobileRuntimeBackend ? backend : null;
+  }
+
+  // -------------------------------------------------------------------------
+  // 只读状态
+  // -------------------------------------------------------------------------
+
+  /// 当前接入模式（默认关闭）。
+  AgentMode get mode => _mode;
+
+  /// 兼容旧语义：非关闭模式视为「已启用」。
+  bool get enabled => _mode != AgentMode.off;
+
+  /// 是否已完成 [init]。
+  bool get initialized => _initialized;
+
+  /// 是否有动作正在进行（界面据此禁用按钮）。
+  bool get busy => _busy;
+
+  /// 最近一次动作的错误说明（可清除）。
+  String? get actionError => _actionError;
+
+  /// 最近一次成功动作的提示文本（供界面 SnackBar 使用）。
+  String? get lastSuccessMessage => _lastSuccessMessage;
+
+  /// 成功提示的单调递增计数：每次写入 [lastSuccessMessage] 自增，
+  /// 界面据此判断本次动作是否产生新成功（同文案连续成功也能再次提示）。
+  int get successSeq => _successSeq;
+
+  bool get mcpRunning => host.mcpRunning;
+
+  bool get debugWsRunning => host.debugWsRunning;
+
+  /// MCP 服务启动错误的可读说明。
+  String? get mcpError => _describeError(host.mcpError);
+
+  /// 调试 WebSocket 启动错误的可读说明。
+  String? get debugWsError => _describeError(host.debugWsError);
+
+  String get mcpEndpoint => host.mcpEndpoint;
+
+  String get debugWsEndpoint => host.debugWsEndpoint;
+
+  String get mcpToken => credentials.current.mcpToken;
+
+  String get wsToken => credentials.current.wsToken;
+
+  /// 内嵌 Agent 最近一次启动/安装错误（可清除/重试）。
+  String? get embeddedError => _embeddedError;
+
+  /// 运行时安装进度；未在安装时为 null。
+  AgentRuntimeInstallProgress? get runtimeInstallProgress =>
+      _runtimeInstallProgress;
+
+  /// 是否正在安装内嵌 Agent 运行时。
+  bool get installingRuntime => _installingRuntime;
+
+  /// 内嵌宿主当前状态。
+  AgentHostState get embeddedHostState => embeddedAgentHost.state;
+
+  /// 内嵌宿主是否已就绪（无错误且内部实例 ready）。
+  bool get embeddedReady =>
+      _embeddedError == null &&
+      embeddedAgentHost.state == AgentHostState.ready;
+
+  /// 内嵌会话存储（未注入且无目录布局时为 null）。
+  AgentSessionStore? get agentSessionStore => _agentSessionStore;
+
+  /// 内嵌 Agent 模型配置存储（未注入且无目录布局时为 null）。
+  AgentHostConfigStore? get agentHostConfigStore => _agentHostConfigStore;
+
+  /// 模型 API Key 存储（未注入且无目录布局时为 null）。
+  ModelCredentialsStore? get modelCredentialsStore => _modelCredentialsStore;
+
+  /// 内嵌会话控制器；尚未创建时为 null。
+  AgentChatController? get chatController => _chatController;
+
+  // -------------------------------------------------------------------------
+  // 运行时更新 / 手机配对（公共 API）
+  // -------------------------------------------------------------------------
+
+  /// 当前运行时定位器是否支持独立更新控制。
+  bool get runtimeUpdatesSupported => _updateBackend != null;
+
+  /// 当前是否为手机（通过伴侣）运行时。
+  bool get mobileRuntime => _updateBackend?.isMobile ?? false;
+
+  /// 手机伴侣是否已配对。
+  bool get mobilePaired => _mobilePaired;
+
+  /// 是否有更新 / 配对操作正在进行。
+  bool get updateBusy => _updateBusy;
+
+  bool get runtimeUpdateAvailable => _runtimeUpdateAvailable;
+
+  bool get runtimeRollbackAvailable => _runtimeRollbackAvailable;
+
+  RuntimeUpdatePolicy get runtimeUpdatePolicy => _runtimeUpdatePolicy;
+
+  String? get currentRuntimeVersion => _currentRuntimeVersion;
+
+  String? get availableRuntimeVersion => _availableRuntimeVersion;
+
+  String? get runtimeUpdateMessage => _runtimeUpdateMessage;
+
+  int? get runtimeDownloadBytes => _runtimeDownloadBytes;
+
+  AgentRuntimeInstallProgress? get updateProgress => _updateProgress;
+
+  Future<void> setRuntimeUpdatePolicy(RuntimeUpdatePolicy policy) =>
+      _runtimeSetPolicy(this, policy);
+
+  Future<void> checkRuntimeUpdate() => _runtimeCheck(this);
+
+  Future<void> applyRuntimeUpdate() => _runtimeApply(this);
+
+  Future<void> rollbackRuntimeUpdate() => _runtimeRollback(this);
+
+  Future<void> pairMobileRuntime(String code) => _runtimePairMobile(this, code);
+
+  Future<void> unpairMobileRuntime() => _runtimeUnpairMobile(this);
+
+  /// 当前草案列表（按服务返回顺序）。
+  List<SourceDraft> get drafts => List<SourceDraft>.unmodifiable(_drafts);
+
+  /// 待处理（未应用）草案数量。
+  int get pendingCount => _drafts.where((d) => !d.applied).length;
+
+  /// 该草案是否可确认保存。
+  bool isConfirmEnabled(SourceDraft draft) =>
+      !draft.applied &&
+      draft.status != DraftStatus.applied &&
+      draft.status == DraftStatus.verified &&
+      (draft.verification?.verified ?? false);
+
+  /// 确认按钮不可用的原因（可用时返回 null）。
+  String? confirmDisabledReason(SourceDraft draft) {
+    if (draft.applied || draft.status == DraftStatus.applied) return '已确认保存';
+    final verified = draft.verification?.verified ?? false;
+    switch (draft.status) {
+      case DraftStatus.verified:
+        return verified ? null : '请先完成调试验证';
+      case DraftStatus.unverified:
+        return '请先完成调试验证';
+      case DraftStatus.failed:
+        return '最近验证失败，请重新调试';
+      case DraftStatus.stale:
+        return '需重新调试';
+      case DraftStatus.applied:
+        return '已确认保存';
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // 初始化与模式
+  // -------------------------------------------------------------------------
+
+  /// 读取持久化模式；非关闭模式则启动本地服务（内嵌模式额外执行内嵌启动流程），
+  /// 随后刷新草案列表。旧 v1 值会升级写入 v2。
+  Future<void> init() async {
+    String? v2;
+    String? v1;
+    try {
+      v2 = await storage.readString(AgentModeSettings.v2Key);
+      v1 = await storage.readString(AgentModeSettings.legacyV1Key);
+    } catch (_) {
+      v2 = null;
+      v1 = null;
+    }
+    final stored = AgentModeSettings.decode(
+      v2Value: v2,
+      legacyV1Value: v1,
+    );
+    // 读取期间若用户已显式切换模式，不被磁盘旧值覆盖。
+    if (!_modeExplicitlySet) {
+      _mode = stored;
+    }
+    _initialized = true;
+    _notify();
+    // 独立更新设置（策略/上次检查/抑制版本）与手机配对状态，仅在支持更新的后端启用。
+    if (_updateBackend != null) {
+      await _runtimeUpdateInit(this);
+    }
+    // 旧版迁移：v2 缺失而 v1 存在时升级写入 v2（并移除 v1）。
+    if (v2 == null && v1 != null) {
+      await _persistMode(_mode);
+    }
+    if (_mode != AgentMode.off) {
+      await _enqueueMode(() async {
+        _busy = true;
+        try {
+          await _applyMode(_mode, persist: false);
+        } finally {
+          _busy = false;
+          _notify();
+        }
+      });
+    } else {
+      _notify();
+    }
+    await refreshDrafts();
+  }
+
+  /// 设置接入模式：先持久化，再启动/停止本地服务；内嵌模式额外执行运行时
+  /// 定位/安装与宿主启动流程。并发调用按调用顺序串行执行，重复设置幂等。
+  Future<void> setMode(AgentMode mode) {
+    _modeExplicitlySet = true;
+    return _enqueueMode(() async {
+      if (_disposed) return;
+      _busy = true;
+      try {
+        await _applyMode(mode, persist: true);
+      } finally {
+        _busy = false;
+        _notify();
+      }
+    });
+  }
+
+  /// 兼容旧接口：true → 外接 dsh，false → 关闭。
+  Future<void> setEnabled(bool value) =>
+      setMode(value ? AgentMode.external : AgentMode.off);
+
+  /// 启动失败后的重试：仅在非关闭模式下重新启动。
+  ///
+  /// 与 [setMode]/[retryEmbedded] 共用模式队列，保证与并发模式切换串行且不丢失；
+  /// 内嵌模式下重跑内嵌启动流程（而非只重启本地服务）。队列内的操作直接调内部
+  /// 启动方法，避免重入同一队列造成死锁。
+  Future<void> retry() {
+    return _enqueueMode(() async {
+      if (_disposed || _mode == AgentMode.off) return;
+      _busy = true;
+      _actionError = null;
+      _notify();
+      try {
+        if (_mode == AgentMode.embedded) {
+          await _startEmbedded(
+            restartIfReady: embeddedAgentHost.state == AgentHostState.ready,
+          );
+        } else {
+          await _startHost(busyAlreadySet: true);
+        }
+      } finally {
+        _busy = false;
+        _notify();
+      }
+    });
+  }
+
+  /// 重新执行内嵌 Agent 启动流程（仅内嵌模式下有效）。
+  Future<void> retryEmbedded() {
+    return _enqueueMode(() async {
+      if (_disposed || _mode != AgentMode.embedded) return;
+      _busy = true;
+      _embeddedError = null;
+      _notify();
+      try {
+        final restart = embeddedAgentHost.state == AgentHostState.ready;
+        await _startEmbedded(restartIfReady: restart);
+      } finally {
+        _busy = false;
+        _notify();
+      }
+    });
+  }
+
+  /// 串行执行模式切换相关操作；单次失败不毒化队列。
+  Future<void> _enqueueMode(Future<void> Function() action) {
+    final result = _modeQueue.then((_) => action());
+    _modeQueue = result.then<void>(
+      (_) {},
+      onError: (Object error, StackTrace stack) {},
+    );
+    return result;
+  }
+
+  Future<void> _applyMode(AgentMode mode, {required bool persist}) async {
+    _actionError = null;
+    final previous = _mode;
+    _mode = mode;
+    _notify();
+    if (persist) {
+      await _persistMode(mode);
+    }
+    // 持久化期间控制器可能已被释放：释放后不再启动/重配任何本地进程。
+    if (_disposed) return;
+    switch (mode) {
+      case AgentMode.off:
+        if (previous == AgentMode.off) {
+          _notify();
+          return;
+        }
+        await _leaveEmbedded();
+        try {
+          await host.stop();
+        } catch (error) {
+          _actionError = '停止本地服务失败：${_friendly(error)}';
+        }
+        _notify();
+      case AgentMode.external:
+        if (previous == AgentMode.embedded) {
+          await _leaveEmbedded();
+        }
+        if (_disposed) return;
+        final alreadyRunning =
+            previous == AgentMode.external &&
+            host.mcpRunning &&
+            host.debugWsRunning;
+        if (!alreadyRunning) {
+          await _startHost(busyAlreadySet: true);
+        } else {
+          _notify();
+        }
+      case AgentMode.embedded:
+        _embeddedError = null;
+        _runtimeInstallProgress = null;
+        await _startEmbedded();
+    }
+  }
+
+  Future<void> _startHost({bool busyAlreadySet = false}) async {
+    if (_disposed) return;
+    if (!busyAlreadySet) _busy = true;
+    try {
+      await host.start();
+    } catch (error) {
+      // 宿主自身通常把错误记录到 mcpError/debugWsError；这里兜底意外抛出。
+      _actionError = '启动本地服务失败：${_friendly(error)}';
+    } finally {
+      if (!busyAlreadySet) _busy = false;
+    }
+    _notify();
+  }
+
+  // -------------------------------------------------------------------------
+  // 内嵌 Agent
+  // -------------------------------------------------------------------------
+
+  /// 获取（必要时惰性创建）内嵌会话控制器。
+  ///
+  /// 使用稳定身份代理 [embeddedAgentHost] 与注入的模型配置/凭证存储；
+  /// 创建后由本控制器在离开内嵌模式或 [dispose] 时释放。
+  AgentChatController ensureChatController() {
+    final existing = _chatController;
+    if (existing != null) return existing;
+    final created = _buildChatController();
+    _chatController = created;
+    return created;
+  }
+
+  AgentChatController _buildChatController() {
+    final factory = chatControllerFactory;
+    if (factory != null) return factory(this);
+    final sessionStore = _agentSessionStore;
+    final configStore = _agentHostConfigStore;
+    final credentialsStore = _modelCredentialsStore;
+    if (sessionStore == null || configStore == null || credentialsStore == null) {
+      throw StateError('缺少内嵌 Agent 会话或配置存储');
+    }
+    return AgentChatController(
+      host: embeddedAgentHost,
+      store: sessionStore,
+      gateway: AgentSettingsGatewayImpl(
+        configStore: configStore,
+        credentialsStore: credentialsStore,
+      ),
+      onModelConfigSaved: _handleModelConfigSaved,
+    );
+  }
+
+  void _disposeChatController() {
+    final chat = _chatController;
+    _chatController = null;
+    if (chat == null) return;
+    try {
+      chat.dispose();
+    } catch (error) {
+      debugPrint('释放内嵌会话控制器失败：$error');
+    }
+  }
+
+  /// 离开内嵌模式：释放会话控制器、清理进度/错误并停止内嵌宿主（不终态）。
+  Future<void> _leaveEmbedded() async {
+    _runtimeUpdateOnLeaveEmbedded(this);
+    _disposeChatController();
+    _runtimeInstallProgress = null;
+    _installingRuntime = false;
+    _embeddedError = null;
+    try {
+      await embeddedAgentHost.stop();
+    } catch (error) {
+      debugPrint('停止内嵌 Agent 失败：$error');
+    }
+  }
+
+  /// 模型配置/API Key 保存后的回调：重新读取配置并重启内嵌宿主。
+  ///
+  /// 失败时抛出 [AgentHostException]，由 7G 控制器写入错误提示。
+  Future<void> _handleModelConfigSaved() async {
+    if (_mode != AgentMode.embedded) return;
+    await _enqueueMode(() async {
+      if (_disposed || _mode != AgentMode.embedded) return;
+      _busy = true;
+      _embeddedError = null;
+      _notify();
+      try {
+        await _startEmbedded(restartIfReady: true);
+        final error = _embeddedError;
+        if (error != null) {
+          throw AgentHostException(AgentHostErrorCode.unknown, error);
+        }
+      } finally {
+        _busy = false;
+        _notify();
+      }
+    });
+  }
+
+  /// 内嵌 Agent 启动流程：本地服务 → 运行时定位/安装 → 读取配置/凭证 →
+  /// 构建启动参数 → 启动（或按新配置重启）宿主。
+  Future<void> _startEmbedded({bool restartIfReady = false}) async {
+    if (_disposed) return;
+    _embeddedError = null;
+    if (_mobileBackend != null) {
+      await _runtimeMobileStartGate(this);
+      if (_disposed) return;
+      if (_embeddedError != null) {
+        _notify();
+        return;
+      }
+    }
+    _notify();
+
+    // 1. 本地服务（MCP/调试 WS）须运行，内嵌 Agent 通过 MCP 调用工具。
+    if (!host.mcpRunning) {
+      try {
+        await host.start();
+      } catch (error) {
+        _embeddedError = '启动本地服务失败：${_redact(_friendly(error))}';
+        _notify();
+        return;
+      }
+    }
+    if (!host.mcpRunning) {
+      final detail = host.mcpError;
+      _embeddedError = detail == null
+          ? '启动本地 MCP 服务失败'
+          : '启动本地 MCP 服务失败：${_redact(_friendly(detail))}';
+      _notify();
+      return;
+    }
+
+    if (_disposed) return;
+
+    // 2. 定位运行时；未安装时自动下载安装后重试定位。
+    final manifest = runtimeManifest;
+    final locator = runtimeLocator;
+    final mobileBackend = _mobileBackend;
+    if (locator == null || (manifest == null && mobileBackend == null)) {
+      _embeddedError = '缺少内嵌 Agent 运行时清单';
+      _notify();
+      return;
+    }
+    ResolvedRuntime? runtime;
+    try {
+      runtime = await locator.locate();
+    } on AgentHostException catch (error) {
+      _embeddedError = _runtimeErrorText(error);
+      _notify();
+      return;
+    } catch (error) {
+      _embeddedError = '定位内嵌 Agent 运行时失败：${_redact(_friendly(error))}';
+      _notify();
+      return;
+    }
+    if (runtime == null) {
+      if (mobileBackend != null) {
+        _embeddedError = '手机伴侣上未找到可用的内嵌 Agent 运行时，请先在伴侣端安装';
+        _notify();
+        return;
+      }
+      final desktopManifest = manifest!;
+      if (!_manifestSupportedOnCurrentPlatform(desktopManifest)) {
+        _embeddedError = '当前平台暂无内嵌 Agent 运行时（仅提供 Windows x64）';
+        _notify();
+        return;
+      }
+      final installer = runtimeInstaller;
+      if (installer == null) {
+        _embeddedError = '缺少内嵌 Agent 运行时安装器';
+        _notify();
+        return;
+      }
+      if (_installingRuntime) return;
+      _installingRuntime = true;
+      _runtimeInstallProgress = const AgentRuntimeInstallProgress(
+        phase: AgentRuntimeInstallPhase.downloading,
+        message: '准备下载内嵌 Agent 运行时…',
+      );
+      _notify();
+      try {
+        await installer.install(
+          desktopManifest,
+          onProgress: (progress) {
+            if (_disposed) return;
+            _runtimeInstallProgress = progress;
+            _notify();
+          },
+        );
+      } on AgentHostException catch (error) {
+        _runtimeInstallProgress = null;
+        _embeddedError = _runtimeErrorText(error);
+        _notify();
+        return;
+      } catch (error) {
+        _runtimeInstallProgress = null;
+        _embeddedError = '安装内嵌 Agent 运行时失败：${_redact(_friendly(error))}';
+        _notify();
+        return;
+      } finally {
+        _installingRuntime = false;
+      }
+      _runtimeInstallProgress = null;
+      _notify();
+      try {
+        runtime = await locator.locate();
+      } on AgentHostException catch (error) {
+        _embeddedError = _runtimeErrorText(error);
+        _notify();
+        return;
+      } catch (error) {
+        _embeddedError = '定位内嵌 Agent 运行时失败：${_redact(_friendly(error))}';
+        _notify();
+        return;
+      }
+      if (runtime == null) {
+        _embeddedError = '安装后仍无法定位内嵌 Agent 运行时';
+        _notify();
+        return;
+      }
+    }
+
+    if (_disposed) return;
+
+    // 3. 读取模型配置与 API Key，构建启动参数。
+    final layout = _layout;
+    final configStore = _agentHostConfigStore;
+    final credentialsStore = _modelCredentialsStore;
+    if (layout == null || configStore == null || credentialsStore == null) {
+      _embeddedError = '缺少内嵌 Agent 配置存储';
+      _notify();
+      return;
+    }
+    AgentHostConfig hostConfig;
+    try {
+      hostConfig = await configStore.read();
+    } on AgentHostException catch (error) {
+      _embeddedError = '读取内嵌 Agent 模型配置失败：${_redact(_friendly(error))}';
+      _notify();
+      return;
+    } catch (error) {
+      _embeddedError = '读取内嵌 Agent 模型配置失败：${_redact(_friendly(error))}';
+      _notify();
+      return;
+    }
+    String? apiKey;
+    try {
+      apiKey = (await credentialsStore.read(
+        hostConfig.model.credentialRef,
+      ))?.value;
+    } on AgentHostException catch (error) {
+      _embeddedError = '读取模型 API Key 失败：${_redact(_friendly(error))}';
+      _notify();
+      return;
+    } catch (error) {
+      _embeddedError = '读取模型 API Key 失败：${_redact(_friendly(error))}';
+      _notify();
+      return;
+    }
+
+    // 手机伴侣仅接收白名单环境变量：非默认凭据引用且已存 Key 时明确提示，
+    // 避免悄悄丢失或与其他凭据串用。
+    if (mobileBackend != null &&
+        hostConfig.model.credentialRef != AgentModelConfig.defaultCredentialRef &&
+        apiKey != null &&
+        apiKey.trim().isNotEmpty) {
+      _embeddedError = '当前手机伴侣只支持默认 DEEPSEEK_API_KEY，请改用默认凭据后再启动内嵌 Agent';
+      _notify();
+      return;
+    }
+
+    final ResolvedAgentLaunchConfig launchConfig;
+    try {
+      launchConfig = buildResolvedAgentLaunchConfig(
+        runtime: runtime,
+        model: hostConfig.model,
+        apiKey: apiKey,
+        dshHome: layout.dshHomeDirectory,
+        workingDirectory: layout.workspaceDirectory,
+        patchesDirectory: layout.patchesDirectory,
+        mcpEndpoint: 'http://127.0.0.1:${host.mcpPort}${host.mcpConfig.path}',
+        mcpToken: credentials.current.mcpToken,
+      );
+    } on AgentHostException catch (error) {
+      _embeddedError = '构建内嵌 Agent 启动参数失败：${_redact(_friendly(error))}';
+      _notify();
+      return;
+    } catch (error) {
+      _embeddedError = '构建内嵌 Agent 启动参数失败：${_redact(_friendly(error))}';
+      _notify();
+      return;
+    }
+
+    if (_disposed) return;
+
+    // 4. 启动（或按新配置重启）内嵌宿主。
+    final launchedRuntime = runtime;
+    var activeRuntime = launchedRuntime;
+    try {
+      if (restartIfReady) {
+        await embeddedAgentHost.restartWithConfig(launchConfig);
+      } else {
+        if (embeddedAgentHost.state == AgentHostState.ready) {
+          _embeddedError = null;
+          if (_updateBackend != null) {
+            unawaited(_runtimeUpdateOnHostReady(this, launchedRuntime));
+          }
+          _notify();
+          return;
+        }
+        await embeddedAgentHost.start(launchConfig);
+      }
+      _embeddedError = null;
+    } on AgentHostException catch (error) {
+      final fallback = await _runtimeFallbackAfterStartFailure(
+        this,
+        runtime: launchedRuntime,
+        error: error,
+      );
+      if (fallback != null) {
+        activeRuntime = fallback;
+        _embeddedError = null;
+      } else {
+        _embeddedError = _launchErrorText(error);
+      }
+    } catch (error) {
+      _embeddedError = '启动内嵌 Agent 失败：${_redact(_friendly(error))}';
+    }
+    if (_embeddedError == null && _updateBackend != null) {
+      unawaited(_runtimeUpdateOnHostReady(this, activeRuntime));
+    }
+    _notify();
+  }
+
+  /// 当前平台是否与运行时清单（平台/架构）匹配：当前仅支持桌面 x64。
+  static bool _manifestSupportedOnCurrentPlatform(AgentRuntimeManifest manifest) {
+    if (manifest.arch != 'x64') return false;
+    final os = Platform.operatingSystem;
+    if (os == 'windows') return manifest.platform == 'win';
+    if (os == 'macos') return manifest.platform == 'mac';
+    if (os == 'linux') return manifest.platform == 'linux';
+    return false;
+  }
+
+  /// 运行时相关错误码 → 中文文案（已脱敏）。
+  String _runtimeErrorText(AgentHostException error) {
+    final message = _redact(error.message.trim());
+    switch (error.code) {
+      case AgentHostErrorCode.runtimeEnvironmentPathInvalid:
+        return '内嵌 Agent 运行时环境变量 LEGADO_DSH_PATH 无效：$message';
+      case AgentHostErrorCode.runtimeDownloadFailed:
+        return '下载内嵌 Agent 运行时失败：$message';
+      case AgentHostErrorCode.runtimeVerificationFailed:
+        return '校验内嵌 Agent 运行时失败：$message';
+      case AgentHostErrorCode.runtimeInstallFailed:
+        return '安装内嵌 Agent 运行时失败：$message';
+      case AgentHostErrorCode.invalidConfig:
+        return '内嵌 Agent 运行时清单无效：$message';
+      default:
+        return '内嵌 Agent 运行时不可用：$message';
+    }
+  }
+
+  /// 宿主启动相关错误码 → 中文文案（已脱敏）。
+  String _launchErrorText(AgentHostException error) {
+    final message = _redact(error.message.trim());
+    switch (error.code) {
+      case AgentHostErrorCode.hostClosed:
+        return '内嵌 Agent 宿主已关闭';
+      case AgentHostErrorCode.invalidConfig:
+        return '模型配置无效：$message';
+      case AgentHostErrorCode.invalidArgument:
+        return '内嵌 Agent 启动参数无效：$message';
+      case AgentHostErrorCode.runtimeUnavailable:
+        return '内嵌 Agent 运行时不可用：$message';
+      default:
+        return '启动内嵌 Agent 失败：$message';
+    }
+  }
+
+  /// 对错误文案做令牌脱敏，避免把访问令牌写入 UI 或日志。
+  String _redact(String text) => redactSecrets(
+    text,
+    <String>[credentials.current.mcpToken, credentials.current.wsToken],
+  );
+
+  // -------------------------------------------------------------------------
+  // 草案
+  // -------------------------------------------------------------------------
+
+  /// 重新读取草案列表。
+  ///
+  /// 并发调用时只接受最新一次请求的结果，更早发起但晚到的结果直接丢弃。
+  Future<void> refreshDrafts() async {
+    final seq = ++_refreshSeq;
+    try {
+      final list = await draftService.list();
+      if (seq != _refreshSeq) return;
+      _drafts = List<SourceDraft>.unmodifiable(list);
+    } on DraftStoreException catch (error) {
+      if (seq != _refreshSeq) return;
+      _actionError = '读取草案失败：${error.message}';
+    } catch (error) {
+      if (seq != _refreshSeq) return;
+      _actionError = '读取草案失败：${_friendly(error)}';
+    }
+    _notify();
+  }
+
+  /// 调试并验证草案（unverified / failed / stale 草案可调用）。
+  Future<void> verifyDraft(String id) async {
+    if (_busy) return;
+    _busy = true;
+    _actionError = null;
+    _lastSuccessMessage = null;
+    _notify();
+    try {
+      final updated = await draftService.verifyDraft(id);
+      _setSuccess(
+        updated.status == DraftStatus.verified
+            ? '调试验证通过'
+            : '调试验证未通过，请查看失败原因',
+      );
+      await refreshDrafts();
+    } on DraftNotFoundException {
+      _actionError = '草案不存在或已被移除';
+      await refreshDrafts();
+    } catch (error) {
+      _actionError = '调试验证失败：${_friendly(error)}';
+      await refreshDrafts();
+    } finally {
+      _busy = false;
+      _notify();
+    }
+  }
+
+  /// 确认保存草案（仅本机 UI 可调用）。
+  ///
+  /// 成功后刷新草案、触发书架刷新并设置 [lastSuccessMessage]；
+  /// 版本冲突 / 未验证 / 书源库变化等异常转为可读的 [actionError]，不抛出。
+  Future<void> confirmDraft(SourceDraft draft) async {
+    if (_busy) return;
+    _busy = true;
+    _actionError = null;
+    _lastSuccessMessage = null;
+    _notify();
+    try {
+      await draftService.confirm(
+        draft.id,
+        expectedRevision: draft.revision,
+      );
+      // 删除草案的回退名取草案的 bookSourceUrl 字段；upsert 沿用草案名称。
+      final deletedName = draft.name.isEmpty ? draft.bookSourceUrl : draft.name;
+      _setSuccess(
+        draft.operation == DraftOperation.delete
+            ? '已删除书源 $deletedName'
+            : '已保存书源 ${draft.name}',
+      );
+      await refreshDrafts();
+      await _notifySourcesChanged();
+    } on DraftStaleException {
+      _actionError = '书源库已变化，已重新标记为需重新调试，请重新调试后再确认';
+      await refreshDrafts();
+      await _notifySourcesChanged();
+    } on DraftRevisionConflictException catch (error) {
+      _actionError =
+          '草案版本已变化（期望 v${error.expectedRevision}，实际 v${error.actualRevision}），已刷新，请重新调试后再确认';
+      await refreshDrafts();
+    } on DraftNotVerifiedException {
+      _actionError = '草案尚未通过验证，请先重新调试';
+      await refreshDrafts();
+    } on DraftNotFoundException {
+      _actionError = '草案不存在或已被移除';
+      await refreshDrafts();
+    } catch (error) {
+      _actionError = '确认保存失败：${_friendly(error)}';
+      await refreshDrafts();
+      // 仓库 commit 成功但 applied 落盘失败时，书架仍需刷新。
+      await _notifySourcesChanged();
+    } finally {
+      _busy = false;
+      _notify();
+    }
+  }
+
+  /// 取消（丢弃）未应用的草案。
+  Future<void> cancelDraft(String id) async {
+    if (_busy) return;
+    _busy = true;
+    _actionError = null;
+    _lastSuccessMessage = null;
+    _notify();
+    try {
+      await draftService.cancel(id);
+      _setSuccess('已取消草案');
+      await refreshDrafts();
+    } on DraftNotFoundException {
+      await refreshDrafts();
+    } catch (error) {
+      _actionError = '取消草案失败：${_friendly(error)}';
+      await refreshDrafts();
+    } finally {
+      _busy = false;
+      _notify();
+    }
+  }
+
+  /// 查询正式库中是否已存在同 URL 的书源（确认前覆盖提示用）。
+  ///
+  /// 不存在返回 null；读取失败不吞异常：写入可读的 [actionError] 并抛出，
+  /// 由调用方中止确认流程（不弹覆盖/删除确认）。
+  Future<BookSource?> findExistingSource(String bookSourceUrl) async {
+    try {
+      return await repository.getByUrl(bookSourceUrl);
+    } catch (error) {
+      final message = '读取书源库失败：${_friendly(error)}';
+      _actionError = message;
+      _notify();
+      throw StateError(message);
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // 令牌轮换
+  // -------------------------------------------------------------------------
+
+  /// 只轮换 MCP Token：停止服务 → 写盘轮换 → 更新宿主配置 → 若已启用则重启。
+  Future<void> rotateMcpToken() => _rotateToken(mcp: true);
+
+  /// 只轮换调试 WS Token：停止服务 → 写盘轮换 → 更新宿主配置 → 若已启用则重启。
+  Future<void> rotateWsToken() => _rotateToken(mcp: false);
+
+  Future<void> _rotateToken({required bool mcp}) {
+    // 与模式切换共用队列：忙时不再丢弃请求，也不会与启停流程交错。
+    return _enqueueMode(() => _rotateTokenNow(mcp: mcp));
+  }
+
+  Future<void> _rotateTokenNow({required bool mcp}) async {
+    if (_disposed) return;
+    _busy = true;
+    _actionError = null;
+    _lastSuccessMessage = null;
+    final wasEnabled = _mode != AgentMode.off;
+    _notify();
+    try {
+      await host.stop();
+      final next = await credentials.rotate(mcp: mcp, ws: !mcp);
+      final mcpConfig = host.mcpConfig;
+      final wsConfig = host.debugWsConfig;
+      host.updateConfigs(
+        mcpConfig: McpServerConfig(
+          host: mcpConfig.host,
+          port: mcpConfig.port,
+          path: mcpConfig.path,
+          token: next.mcpToken,
+          extraAllowedHosts: mcpConfig.extraAllowedHosts,
+          maxBodyBytes: mcpConfig.maxBodyBytes,
+        ),
+        debugWsConfig: DebugWsConfig(
+          host: wsConfig.host,
+          port: wsConfig.port,
+          accessToken: next.wsToken,
+          tokenRequired: wsConfig.tokenRequired,
+          authTimeout: wsConfig.authTimeout,
+          heartbeatInterval: wsConfig.heartbeatInterval,
+          extraAllowedHosts: wsConfig.extraAllowedHosts,
+          maxMessageBytes: wsConfig.maxMessageBytes,
+          maxConnections: wsConfig.maxConnections,
+          searchConcurrency: wsConfig.searchConcurrency,
+          searchSourceTimeout: wsConfig.searchSourceTimeout,
+        ),
+      );
+      _setSuccess(mcp ? '已轮换 MCP Token' : '已轮换调试 WS Token');
+    } catch (error) {
+      _actionError = '轮换令牌失败：${_friendly(error)}';
+    } finally {
+      if (!_disposed && wasEnabled && _mode != AgentMode.off) {
+        final delay = rotateRestartDelay;
+        if (delay != null && delay > Duration.zero) {
+          await Future<void>.delayed(delay);
+        }
+        try {
+          await host.start();
+        } catch (error) {
+          _actionError ??= '重启本地服务失败：${_friendly(error)}';
+        }
+        // 内嵌 Agent 的 MCP 令牌已变化：按新令牌重启内嵌宿主使其继续可用。
+        if (_mode == AgentMode.embedded && _actionError == null) {
+          await _startEmbedded(restartIfReady: true);
+        }
+      }
+      _busy = false;
+      _notify();
+    }
+  }
+
+  /// 清除一次性错误提示。
+  void clearActionError() {
+    if (_actionError == null) return;
+    _actionError = null;
+    _notify();
+  }
+
+  // -------------------------------------------------------------------------
+  // 内部
+  // -------------------------------------------------------------------------
+
+  void _setSuccess(String message) {
+    _lastSuccessMessage = message;
+    _successSeq += 1;
+  }
+
+  Future<void> _persistMode(AgentMode mode) async {
+    try {
+      await storage.writeString(
+        AgentModeSettings.v2Key,
+        AgentModeSettings.encode(mode),
+      );
+      try {
+        // v2 已生效后移除旧 v1 键（清理失败不影响 v2 优先读取）。
+        await storage.remove(AgentModeSettings.legacyV1Key);
+      } catch (_) {
+        // 忽略旧键清理失败。
+      }
+      // writeString 失败时 FileReaderStorage 不抛异常、只置 isDegraded：
+      // 在此如实提示，避免用户误以为模式已持久化（不改动存储层语义）。
+      // 注意：public final 字段不能被类型提升，需先绑定局部变量再窄化类型。
+      final currentStorage = storage;
+      if (currentStorage is FileReaderStorage && currentStorage.isDegraded) {
+        _actionError ??= '存储不可持久化：模式可能无法在重启后保留';
+      }
+    } catch (error) {
+      _actionError = '保存开关状态失败：${_friendly(error)}';
+    }
+  }
+
+  Future<void> _notifySourcesChanged() async {
+    final callback = onSourcesChanged;
+    if (callback == null) return;
+    try {
+      await callback();
+    } catch (error) {
+      debugPrint('刷新书架失败：$error');
+    }
+  }
+
+  static String? _describeError(Object? error) {
+    if (error == null) return null;
+    return _friendly(error);
+  }
+
+  static String _friendly(Object error) {
+    final text = error.toString().replaceFirst(RegExp(r'^\w*Exception:?\s*'), '');
+    return text.trim().isEmpty ? error.toString() : text;
+  }
+
+  void _notify() {
+    if (_disposed) return;
+    notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    if (_disposed) return;
+    _disposed = true;
+    _runtimeUpdateOnDispose(this);
+    _disposeChatController();
+    if (_ownsEmbeddedHost) {
+      unawaited(embeddedAgentHost.close());
+    }
+    super.dispose();
+  }
+}

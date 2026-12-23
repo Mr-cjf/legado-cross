@@ -1,0 +1,30 @@
+{
+  "bookSourceUrl": "{{BASE}}",
+  "bookSourceName": "回环夹具源（修复）",
+  "bookSourceGroup": "L1",
+  "bookSourceType": 0,
+  "enabled": true,
+  "searchUrl": "{{BASE}}/search?q={{key}}&page={{page}}",
+  "ruleSearch": {
+    "bookList": "@css:.book-item@html",
+    "name": "@css:h3 a@text",
+    "author": "@css:.author@text",
+    "intro": "@css:.intro@text",
+    "bookUrl": "@css:h3 a@href"
+  },
+  "ruleBookInfo": {
+    "init": "@css:#info@html",
+    "name": "@css:h1@text",
+    "author": "@css:.author@text",
+    "intro": "@css:.intro@text",
+    "tocUrl": "@css:a.toc@href"
+  },
+  "ruleToc": {
+    "chapterList": "@css:.chapter-list li.chapter@html",
+    "chapterName": "@css:a@text",
+    "chapterUrl": "@css:a@href"
+  },
+  "ruleContent": {
+    "content": "@css:#content@text"
+  }
+}

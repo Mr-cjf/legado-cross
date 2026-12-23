@@ -1,0 +1,7 @@
+{"_synthetic":true,"t":0,"dir":"meta","note":"SYNTHETIC protocol-anomaly sample (not a real capture): orphan response id, unknown notification method, unknown server request, and an error response for an unknown id."}
+{"_synthetic":true,"t":1,"dir":"s2c","message":{"jsonrpc":"2.0","id":999,"result":{"unexpected":true}}}
+{"_synthetic":true,"t":2,"dir":"s2c","message":{"jsonrpc":"2.0","method":"session.futureNotification","params":{"sessionId":"synthetic-session"}}}
+{"_synthetic":true,"t":3,"dir":"s2c-request","message":{"jsonrpc":"2.0","id":"req_00000000000000000000000000000000","method":"future/request","params":{}}}
+{"_synthetic":true,"t":4,"dir":"s2c","message":{"jsonrpc":"2.0","id":"req_ffffffffffffffffffffffffffffffff","error":{"code":-32601,"message":"probe does not answer this request"}}}
+{"_synthetic":true,"t":5,"dir":"c2s","message":{"jsonrpc":"2.0","id":7,"method":"session/unknownMethod","params":{"sessionId":"synthetic-session"}}}
+{"_synthetic":true,"t":6,"dir":"s2c","message":{"jsonrpc":"2.0","id":7,"error":{"code":-32601,"message":"Method not found"}}}

@@ -1,0 +1,349 @@
+/// 阅读样式设置与阅读主题色板。
+library;
+
+import 'dart:ui' show Color;
+
+/// 阅读主题标识。
+enum ReaderThemeId { paper, sepia, green, night }
+
+extension ReaderThemeIdX on ReaderThemeId {
+  String get label => switch (this) {
+    ReaderThemeId.paper => '纸白',
+    ReaderThemeId.sepia => '羊皮纸',
+    ReaderThemeId.green => '护眼',
+    ReaderThemeId.night => '夜间',
+  };
+
+  String get description => switch (this) {
+    ReaderThemeId.paper => '暖白纸面，明亮柔和',
+    ReaderThemeId.sepia => '旧书般的米黄，久读不刺眼',
+    ReaderThemeId.green => '低饱和豆绿，适合白天长读',
+    ReaderThemeId.night => '深色底、暖灰字，夜里不惊眼',
+  };
+}
+
+/// 一套阅读主题的完整配色（背景、正文、次要文字、强调色等）。
+class ReaderThemePalette {
+  const ReaderThemePalette({
+    required this.id,
+    required this.background,
+    required this.surface,
+    required this.text,
+    required this.secondaryText,
+    required this.accent,
+    required this.onAccent,
+    required this.divider,
+    required this.swatch,
+    required this.isDark,
+  });
+
+  final ReaderThemeId id;
+  final Color background;
+
+  /// 浮层/面板底色（与背景略作区分）。
+  final Color surface;
+  final Color text;
+  final Color secondaryText;
+  final Color accent;
+  final Color onAccent;
+  final Color divider;
+
+  /// 主题选择色卡的主色（通常取背景色）。
+  final Color swatch;
+  final bool isDark;
+
+  String get label => id.label;
+
+  /// 菜单浮层的遮罩色：跟随主题明暗微调。
+  Color get overlayScrim =>
+      isDark ? const Color(0xB3000000) : const Color(0x8C3A3226);
+}
+
+/// 内置阅读主题：纸白 / 羊皮纸 / 护眼 / 夜间。
+class ReaderThemes {
+  const ReaderThemes._();
+
+  static const ReaderThemePalette paper = ReaderThemePalette(
+    id: ReaderThemeId.paper,
+    background: Color(0xFFF6F1E6),
+    surface: Color(0xFFFCF8EF),
+    text: Color(0xFF2C2721),
+    secondaryText: Color(0xFF8A8071),
+    accent: Color(0xFF9C4A2F),
+    onAccent: Color(0xFFFFF7EC),
+    divider: Color(0xFFE3DBC9),
+    swatch: Color(0xFFF6F1E6),
+    isDark: false,
+  );
+
+  static const ReaderThemePalette sepia = ReaderThemePalette(
+    id: ReaderThemeId.sepia,
+    background: Color(0xFFEADCB9),
+    surface: Color(0xFFF2E7CC),
+    text: Color(0xFF43331F),
+    secondaryText: Color(0xFF846E4B),
+    accent: Color(0xFF8A5628),
+    onAccent: Color(0xFFFFF6E4),
+    divider: Color(0xFFD3C096),
+    swatch: Color(0xFFE3D2AB),
+    isDark: false,
+  );
+
+  static const ReaderThemePalette green = ReaderThemePalette(
+    id: ReaderThemeId.green,
+    background: Color(0xFFCCE0C8),
+    surface: Color(0xFFD9E9D5),
+    text: Color(0xFF22362A),
+    secondaryText: Color(0xFF546C57),
+    accent: Color(0xFF2F6B4C),
+    onAccent: Color(0xFFF2FAF1),
+    divider: Color(0xFFB2CBB0),
+    swatch: Color(0xFFC0D8BB),
+    isDark: false,
+  );
+
+  static const ReaderThemePalette night = ReaderThemePalette(
+    id: ReaderThemeId.night,
+    background: Color(0xFF101319),
+    surface: Color(0xFF1A1F28),
+    text: Color(0xFFC9C3B7),
+    secondaryText: Color(0xFF817D74),
+    accent: Color(0xFFD9A45B),
+    onAccent: Color(0xFF1B1408),
+    divider: Color(0xFF2A303B),
+    swatch: Color(0xFF1A1F28),
+    isDark: true,
+  );
+
+  static const List<ReaderThemePalette> all = <ReaderThemePalette>[
+    paper,
+    sepia,
+    green,
+    night,
+  ];
+
+  static ReaderThemePalette byId(ReaderThemeId id) => switch (id) {
+    ReaderThemeId.paper => paper,
+    ReaderThemeId.sepia => sepia,
+    ReaderThemeId.green => green,
+    ReaderThemeId.night => night,
+  };
+}
+
+/// 翻页方式。
+enum ReaderPageMode {
+  auto('自动'),
+  paged('翻页'),
+  scroll('滚动');
+
+  const ReaderPageMode(this.label);
+
+  final String label;
+}
+
+/// 正文对齐方式。
+enum ReaderAlign {
+  justify('两端'),
+  start('左对齐'),
+  center('居中');
+
+  const ReaderAlign(this.label);
+
+  final String label;
+}
+
+/// 阅读样式设置（全局共享并持久化）。
+class ReaderSettings {
+  const ReaderSettings({
+    this.fontSize = defaultFontSize,
+    this.lineHeight = 1.6,
+    this.paragraphSpacing = 0.5,
+    this.firstLineIndent = true,
+    this.align = ReaderAlign.justify,
+    this.themeId = ReaderThemeId.paper,
+    this.pageMode = ReaderPageMode.auto,
+    this.marginLevel = 1,
+  });
+
+  static const ReaderSettings defaults = ReaderSettings();
+
+  static const double defaultFontSize = 18.0;
+  static const double minFontSize = 14.0;
+  static const double maxFontSize = 36.0;
+  static const double minLineHeight = 1.2;
+  static const double maxLineHeight = 2.0;
+  static const double minParagraphSpacing = 0.0;
+  static const double maxParagraphSpacing = 2.0;
+  static const int minMarginLevel = 0;
+  static const int maxMarginLevel = 3;
+
+  /// 正文列的最大宽度（宽屏下居中，避免一行过长）。
+  static const double contentMaxWidth = 720.0;
+
+  /// 边距档位名称。
+  static const List<String> marginLabels = <String>['窄', '适中', '宽', '宽裕'];
+
+  /// 首行缩进前缀（两个全角空格）。
+  static const String indentPrefix = '\u3000\u3000';
+
+  final double fontSize;
+
+  /// 行高倍数（相对字号）。
+  final double lineHeight;
+
+  /// 段间距（单位：行；实际像素 = 值 × 字号 × 行高）。
+  final double paragraphSpacing;
+  final bool firstLineIndent;
+  final ReaderAlign align;
+  final ReaderThemeId themeId;
+  final ReaderPageMode pageMode;
+
+  /// 页边距档位 0..3。
+  final int marginLevel;
+
+  ReaderThemePalette get palette => ReaderThemes.byId(themeId);
+
+  /// 按视口宽度与边距档位计算左右边距（像素）。
+  double horizontalPadding(double viewportWidth) {
+    final List<double> lanes;
+    if (viewportWidth < 600) {
+      lanes = const <double>[12, 18, 26, 36];
+    } else if (viewportWidth < 1024) {
+      lanes = const <double>[28, 44, 64, 88];
+    } else {
+      lanes = const <double>[40, 64, 96, 128];
+    }
+    return lanes[marginLevel.clamp(0, lanes.length - 1)];
+  }
+
+  /// 段间距（像素）。
+  double paragraphGapPixels() => paragraphSpacing * fontSize * lineHeight;
+
+  ReaderSettings copyWith({
+    double? fontSize,
+    double? lineHeight,
+    double? paragraphSpacing,
+    bool? firstLineIndent,
+    ReaderAlign? align,
+    ReaderThemeId? themeId,
+    ReaderPageMode? pageMode,
+    int? marginLevel,
+  }) {
+    return ReaderSettings(
+      fontSize: (fontSize ?? this.fontSize).clamp(minFontSize, maxFontSize),
+      lineHeight: (lineHeight ?? this.lineHeight).clamp(
+        minLineHeight,
+        maxLineHeight,
+      ),
+      paragraphSpacing: (paragraphSpacing ?? this.paragraphSpacing).clamp(
+        minParagraphSpacing,
+        maxParagraphSpacing,
+      ),
+      firstLineIndent: firstLineIndent ?? this.firstLineIndent,
+      align: align ?? this.align,
+      themeId: themeId ?? this.themeId,
+      pageMode: pageMode ?? this.pageMode,
+      marginLevel: (marginLevel ?? this.marginLevel).clamp(
+        minMarginLevel,
+        maxMarginLevel,
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return <String, dynamic>{
+      'fontSize': fontSize,
+      'lineHeight': lineHeight,
+      'paragraphSpacing': paragraphSpacing,
+      'firstLineIndent': firstLineIndent,
+      'align': align.name,
+      'themeId': themeId.name,
+      'pageMode': pageMode.name,
+      'marginLevel': marginLevel,
+    };
+  }
+
+  /// 从持久化数据恢复；非法值回退默认并收敛到合法区间。
+  static ReaderSettings fromJson(Object? raw) {
+    if (raw is! Map) return defaults;
+    double readDouble(String key, double fallback) {
+      final value = raw[key];
+      if (value is num) return value.toDouble();
+      if (value is String) return double.tryParse(value.trim()) ?? fallback;
+      return fallback;
+    }
+
+    final indent = raw['firstLineIndent'];
+    return ReaderSettings(
+      fontSize: readDouble('fontSize', defaultFontSize).clamp(
+        minFontSize,
+        maxFontSize,
+      ),
+      lineHeight: readDouble('lineHeight', 1.6).clamp(
+        minLineHeight,
+        maxLineHeight,
+      ),
+      paragraphSpacing: readDouble('paragraphSpacing', 0.5).clamp(
+        minParagraphSpacing,
+        maxParagraphSpacing,
+      ),
+      firstLineIndent: indent is bool ? indent : true,
+      align: _enumByName(ReaderAlign.values, raw['align'], ReaderAlign.justify),
+      themeId: _enumByName(
+        ReaderThemeId.values,
+        raw['themeId'],
+        ReaderThemeId.paper,
+      ),
+      pageMode: _enumByName(
+        ReaderPageMode.values,
+        raw['pageMode'],
+        ReaderPageMode.auto,
+      ),
+      marginLevel: _jsonInt(
+        raw['marginLevel'],
+        fallback: 1,
+      ).clamp(minMarginLevel, maxMarginLevel),
+    );
+  }
+
+  @override
+  bool operator ==(Object other) {
+    return other is ReaderSettings &&
+        other.fontSize == fontSize &&
+        other.lineHeight == lineHeight &&
+        other.paragraphSpacing == paragraphSpacing &&
+        other.firstLineIndent == firstLineIndent &&
+        other.align == align &&
+        other.themeId == themeId &&
+        other.pageMode == pageMode &&
+        other.marginLevel == marginLevel;
+  }
+
+  @override
+  int get hashCode => Object.hash(
+    fontSize,
+    lineHeight,
+    paragraphSpacing,
+    firstLineIndent,
+    align,
+    themeId,
+    pageMode,
+    marginLevel,
+  );
+}
+
+T _enumByName<T extends Enum>(List<T> values, Object? raw, T fallback) {
+  if (raw is String) {
+    for (final value in values) {
+      if (value.name == raw) return value;
+    }
+  }
+  return fallback;
+}
+
+int _jsonInt(Object? value, {int fallback = 0}) {
+  if (value is int) return value;
+  if (value is num) return value.round();
+  if (value is String) return int.tryParse(value.trim()) ?? fallback;
+  return fallback;
+}

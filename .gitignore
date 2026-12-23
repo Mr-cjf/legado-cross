@@ -1,0 +1,76 @@
+# 构建产物
+build/
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+.pub-cache/
+.pub/
+
+# 编辑器与系统文件
+.idea/
+.vscode/
+*.iml
+*.swp
+.DS_Store
+Thumbs.db
+
+# 本地 SDK / 工具链路径
+local.properties
+**/local.properties
+*.sdk-path
+.env.local
+
+# 环境文件
+.env
+.env.*
+!.env.example
+
+# 签名材料与密钥
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pem
+*.key
+key.properties
+**/key.properties
+signing/
+secrets/
+
+# 日志与临时文件
+*.log
+# 例外：Wave 6 窗口关闭探针证据（已审查，无敏感信息）
+!/docs/evidence/wave-6/screenshots/windows/close-window-probe.log
+!/docs/evidence/wave-6/screenshots/windows/close-window-probe-r2.log
+*.tmp
+.tmp/
+coverage/
+lcov.info
+
+# 通用本地数据与运行输出（project-standards-template 推荐；锚定根目录，避免误伤源码/证据中的 data、logs 子目录）
+*.local
+/logs/
+npm-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+/data/
+*.db
+*.sqlite
+*.sqlite3
+*.dump
+*.sql.gz
+
+# 通用依赖与缓存目录（project-standards-template 推荐）
+node_modules/
+dist/
+.cache/
+__pycache__/
+*.pyc
+.venv/
+venv/
+target/
+.template-tmp/
+
+# 保留应用的 pubspec.lock（应用而非库，锁定依赖版本）
+!apps/reader/pubspec.lock

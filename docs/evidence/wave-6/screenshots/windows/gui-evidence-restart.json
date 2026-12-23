@@ -1,0 +1,96 @@
+{
+  "phase": "restart",
+  "sandboxRoot": "<TEMP>\\w6-win-gui\\appdata",
+  "shotDir": "<TEMP>\\w6-win-gui\\shots",
+  "platform": "windows",
+  "evidence": [
+    {
+      "step": "sandbox",
+      "status": "ready",
+      "at": "2026-12-23T22:32:36.018082",
+      "root": "<TEMP>\\w6-win-gui\\appdata",
+      "existingFiles": 7
+    },
+    {
+      "step": "restart-自动恢复上次会话",
+      "status": "pass",
+      "at": "2026-12-23T22:32:39.527386",
+      "chapterLabel": "第 2/5 章"
+    },
+    {
+      "step": "screenshot:11-after-restart",
+      "status": "captured",
+      "at": "2026-12-23T22:32:42.077906",
+      "note": "重启后书架：书籍与阅读进度持久化（沙箱新进程）",
+      "file": "<TEMP>\\w6-win-gui\\shots\\11-after-restart.png",
+      "bytes": 105872,
+      "source": "Flutter RenderView.debugLayer(OffsetLayer).toImage",
+      "width": 1264,
+      "height": 681,
+      "meanLuma": 27.96,
+      "blackRatio": 0.0,
+      "distinctColors": 1694
+    },
+    {
+      "step": "restart-书架持久化",
+      "status": "pass",
+      "at": "2026-12-23T22:32:42.079944"
+    },
+    {
+      "step": "screenshot:12-resume-reader",
+      "status": "captured",
+      "at": "2026-12-23T22:32:44.365647",
+      "note": "重启后从「继续阅读」恢复到上次章节",
+      "file": "<TEMP>\\w6-win-gui\\shots\\12-resume-reader.png",
+      "bytes": 139271,
+      "source": "Flutter RenderView.debugLayer(OffsetLayer).toImage",
+      "width": 1264,
+      "height": 681,
+      "meanLuma": 236.55,
+      "blackRatio": 0.0,
+      "distinctColors": 137
+    },
+    {
+      "step": "restart-进度恢复",
+      "status": "pass",
+      "at": "2026-12-23T22:32:44.366648",
+      "chapterLabel": "第 2/5 章"
+    },
+    {
+      "step": "restart-接入模式持久化",
+      "status": "pass",
+      "at": "2026-12-23T22:32:46.922691",
+      "mode": "off"
+    }
+  ],
+  "sandboxFiles": [
+    {
+      "path": "<sandbox>\\support\\agent_store\\drafts.v1.json",
+      "bytes": 44
+    },
+    {
+      "path": "<sandbox>\\support\\agent_store\\drafts.v1.json.20716_1_1798036307225787.0.tmp",
+      "bytes": 44
+    },
+    {
+      "path": "<sandbox>\\support\\agent_store\\tokens.v1.json",
+      "bytes": 132
+    },
+    {
+      "path": "<sandbox>\\support\\reader_store\\reader.lastBook.v1_bb45a6f4396d3218.json",
+      "bytes": 53
+    },
+    {
+      "path": "<sandbox>\\support\\reader_store\\reader.progress.v1_58b6d1feaa7b44da.json",
+      "bytes": 202
+    },
+    {
+      "path": "<sandbox>\\support\\reader_store\\reader.settings.v1_45bd046cad5394f8.json",
+      "bytes": 205
+    },
+    {
+      "path": "<sandbox>\\support\\reader_store\\reader.shelf.v1_91a74043ec076bf7.json",
+      "bytes": 637
+    }
+  ]
+}

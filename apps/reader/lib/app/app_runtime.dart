@@ -1,0 +1,319 @@
+import 'dart:io';
+
+import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:path_provider/path_provider.dart';
+
+import '../core/engine/dart_io_source_http_client.dart';
+import '../core/impl/default_book_source_validator.dart';
+import '../core/persistence/atomic_json_store.dart';
+import '../core/persistence/file_book_source_repository.dart';
+import '../core/persistence/file_cookie_store.dart';
+import '../core/services/app_services.dart';
+import '../services/agent/source_draft_service.dart';
+import '../services/agent_host/agent_host.dart';
+import '../services/agent_host/file_agent_host_config_store.dart';
+import '../services/agent_host/file_agent_session_store.dart';
+import '../services/agent_host/file_model_credentials_store.dart';
+import '../services/agent_host/mobile_bridge_client.dart';
+import '../services/agent_host/mobile_runtime_backend.dart';
+import '../services/agent_host/runtime_installer_impl.dart';
+import '../services/agent_host/runtime_locator_impl.dart';
+import '../services/agent_host/sdk_agent_host.dart';
+import '../services/agent_host/windows_runtime_update_backend.dart';
+import '../services/debug_ws/debug_ws.dart';
+import '../services/mcp/mcp.dart';
+import 'agent_credentials.dart';
+import 'embedded_agent_host.dart';
+import 'service_host.dart';
+
+/// 运行时装配目标平台（默认按当前进程判断；仅测试注入）。
+enum AppRuntimePlatform { android, windowsX64, other }
+
+/// 应用运行时：把持久化（书源 / Cookie / 草案 / 令牌）、应用服务与本地服务宿主
+/// 装配成一个可关闭的整体。
+///
+/// 数据目录为 `<dataDirectory ?? 应用支持目录>/agent_store/`，每个持久化文件独占
+/// 一个 [AtomicJsonStore]：
+/// - `sources.v1.json`（书源）；
+/// - `cookies.v1.json`（Cookie）；
+/// - `drafts.v1.json`（书源草案）；
+/// - `tokens.v1.json`（Agent 访问令牌）；
+/// - `agent_host/`（内嵌 Agent 的配置、模型凭证、会话索引与运行时目录，见
+///   [AgentHostLayout]）。
+///
+/// 打开失败（权限、损坏 envelope 等）直接上抛，由调用方展示错误，不做静默内存降级。
+/// [host] 只构造不启动：端口监听需由用户显式开启，且必须携带令牌。
+class AppRuntime {
+  AppRuntime._(
+    this._directory,
+    this._services,
+    this._draftService,
+    this._credentials,
+    this._host,
+    this._cookieStore,
+    this._sourcesStore,
+    this._draftsStore,
+    this._cookiesStore,
+    this._activity,
+    this._agentHostLayout,
+    this._agentHostConfigStore,
+    this._modelCredentialsStore,
+    this._agentSessionStore,
+    this._runtimeInstaller,
+    this._runtimeLocator,
+    this._runtimeManifest,
+    this._embeddedAgentHost,
+  );
+
+  /// 数据目录名（位于应用支持目录下）。
+  static const String directoryName = 'agent_store';
+
+  final Directory _directory;
+  final AppServices _services;
+  final SourceDraftService _draftService;
+  final AgentCredentialsStore _credentials;
+  final ServiceHost _host;
+  final FileCookieStore _cookieStore;
+  final AtomicJsonStore _sourcesStore;
+  final AtomicJsonStore _draftsStore;
+  final AtomicJsonStore _cookiesStore;
+  final McpActivityTracker _activity;
+  final AgentHostLayout _agentHostLayout;
+  final FileAgentHostConfigStore _agentHostConfigStore;
+  final FileModelCredentialsStore _modelCredentialsStore;
+  final FileAgentSessionStore _agentSessionStore;
+  final AgentRuntimeInstaller? _runtimeInstaller;
+  final AgentRuntimeLocator? _runtimeLocator;
+  final AgentRuntimeManifest? _runtimeManifest;
+  final EmbeddedAgentHost _embeddedAgentHost;
+  Future<void>? _closeFuture;
+
+  /// 应用服务（含 [draftService]）。
+  AppServices get services => _services;
+
+  /// 书源草案服务。
+  SourceDraftService get draftService => _draftService;
+
+  /// Agent 访问令牌存储。
+  AgentCredentialsStore get credentials => _credentials;
+
+  /// 本地服务宿主（已构造，未启动）。
+  ServiceHost get host => _host;
+
+  /// MCP 活动跟踪器（与服务宿主共享同一实例）。
+  McpActivityTracker get activity => _activity;
+
+  /// 数据目录绝对路径。
+  String get dataDirectory => _directory.path;
+
+  /// 内嵌 Agent 私有目录布局（`<数据目录>/agent_host`）。
+  AgentHostLayout get agentHostLayout => _agentHostLayout;
+
+  /// 内嵌 Agent 模型配置存储。
+  AgentHostConfigStore get agentHostConfigStore => _agentHostConfigStore;
+
+  /// 模型 API Key 存储（与配置分离）。
+  ModelCredentialsStore get modelCredentialsStore => _modelCredentialsStore;
+
+  /// 内嵌 Agent 会话存储。
+  AgentSessionStore get agentSessionStore => _agentSessionStore;
+
+  /// 内嵌 Agent 运行时安装器；未提供运行时清单时为 null。
+  AgentRuntimeInstaller? get runtimeInstaller => _runtimeInstaller;
+
+  /// 内嵌 Agent 运行时定位器；未提供运行时清单时为 null。
+  AgentRuntimeLocator? get runtimeLocator => _runtimeLocator;
+
+  /// 内嵌 Agent 运行时清单；未提供时为 null。
+  AgentRuntimeManifest? get runtimeManifest => _runtimeManifest;
+
+  /// 身份稳定的内嵌 Agent 宿主代理（由 [close] 优先关闭）。
+  EmbeddedAgentHost get embeddedAgentHost => _embeddedAgentHost;
+
+  /// 装配运行时。
+  ///
+  /// [dataDirectory] 为空时使用 `path_provider` 的应用支持目录。
+  /// [runtimeManifest] 为内嵌 Agent 运行时清单；为 null 时仍装配存储与代理宿主，
+  /// 但不创建运行时定位器/安装器（内嵌模式会提示缺少清单）。
+  ///
+  /// 平台差异：
+  /// - Windows x64 且有清单：把 [DefaultAgentRuntimeLocator] 包装为
+  ///   [WindowsRuntimeUpdateBackend]；无清单维持原样（定位器/安装器为 null）；
+  /// - Android：无论清单如何，[runtimeInstaller] 为 null，[runtimeLocator] 为
+  ///   [AndroidMobileRuntimeBackend]，内嵌宿主经同一个 [MobileBridgeClient]
+  ///   启动 [SdkAgentHost]（不下载/执行任何桌面 runtime 二进制）；
+  /// - 其它平台维持原样。
+  static Future<AppRuntime> create({
+    String? dataDirectory,
+    AppServicesConfig config = const AppServicesConfig(),
+    AgentRuntimeManifest? runtimeManifest,
+    @visibleForTesting AppRuntimePlatform? platformOverride,
+  }) async {
+    final base = dataDirectory ?? (await getApplicationSupportDirectory()).path;
+    final directory = Directory(_join(base, directoryName));
+    final sourcesStore = AtomicJsonStore(_join(directory.path, 'sources.v1.json'));
+    final cookiesStore = AtomicJsonStore(_join(directory.path, 'cookies.v1.json'));
+    final draftsStore = AtomicJsonStore(_join(directory.path, 'drafts.v1.json'));
+    final tokensStore = AtomicJsonStore(
+      _join(directory.path, AgentCredentialsStore.fileName),
+    );
+
+    final credentials = await AgentCredentialsStore.open(tokensStore);
+    final repository = await FileBookSourceRepository.open(sourcesStore);
+    final validator = const DefaultBookSourceValidator();
+    final cookieStore = await FileCookieStore.open(cookiesStore);
+
+    final seeded = createDefaultAppServices(
+      config: config,
+      innerHttpClient: DartIoSourceHttpClient(cookieStore: cookieStore),
+      repository: repository,
+      validator: validator,
+      cookieStore: cookieStore,
+    );
+    final draftService = await SourceDraftService.open(
+      store: draftsStore,
+      repository: repository,
+      debugger: seeded.debugger,
+      searchKeyword: config.checkerSearchKeyword,
+    );
+    final services = AppServices(
+      repository: seeded.repository,
+      validator: seeded.validator,
+      ruleEngine: seeded.ruleEngine,
+      cookieStore: seeded.cookieStore,
+      httpLogStore: seeded.httpLogStore,
+      httpClient: seeded.httpClient,
+      parser: seeded.parser,
+      debugger: seeded.debugger,
+      checker: seeded.checker,
+      draftService: draftService,
+    );
+    final activity = McpActivityTracker();
+    final host = ServiceHost(
+      services: services,
+      mcpConfig: McpServerConfig(token: credentials.current.mcpToken),
+      debugWsConfig: DebugWsConfig(
+        accessToken: credentials.current.wsToken,
+        tokenRequired: true,
+      ),
+      activity: activity,
+    );
+
+    final agentHostLayout = AgentHostLayout(_join(directory.path, 'agent_host'));
+    final agentHostConfigStore = FileAgentHostConfigStore(
+      store: AtomicJsonStore(agentHostLayout.configFile),
+    );
+    final modelCredentialsStore = FileModelCredentialsStore(
+      store: AtomicJsonStore(agentHostLayout.modelCredentialsFile),
+    );
+    final agentSessionStore = FileAgentSessionStore(layout: agentHostLayout);
+    final targetPlatform = platformOverride ?? _detectPlatform();
+    final AgentRuntimeInstaller? runtimeInstaller;
+    final AgentRuntimeLocator? runtimeLocator;
+    final EmbeddedAgentHost embeddedAgentHost;
+    if (targetPlatform == AppRuntimePlatform.android) {
+      final client = MobileBridgeClient(layout: agentHostLayout);
+      runtimeInstaller = null;
+      runtimeLocator = AndroidMobileRuntimeBackend(client: client);
+      embeddedAgentHost = EmbeddedAgentHost(
+        hostFactory: () => SdkAgentHost(launcher: client),
+      );
+    } else {
+      if (runtimeManifest == null) {
+        runtimeInstaller = null;
+        runtimeLocator = null;
+      } else {
+        final installer = DefaultAgentRuntimeInstaller(
+          layout: agentHostLayout,
+          manifest: runtimeManifest,
+        );
+        final fallback = DefaultAgentRuntimeLocator(
+          manifest: runtimeManifest,
+          installer: installer,
+        );
+        runtimeInstaller = installer;
+        runtimeLocator = targetPlatform == AppRuntimePlatform.windowsX64
+            ? WindowsRuntimeUpdateBackend(
+                layout: agentHostLayout,
+                baseline: runtimeManifest,
+                installer: installer,
+                fallback: fallback,
+              )
+            : fallback;
+      }
+      embeddedAgentHost = EmbeddedAgentHost();
+    }
+
+    return AppRuntime._(
+      directory,
+      services,
+      draftService,
+      credentials,
+      host,
+      cookieStore,
+      sourcesStore,
+      draftsStore,
+      cookiesStore,
+      activity,
+      agentHostLayout,
+      agentHostConfigStore,
+      modelCredentialsStore,
+      agentSessionStore,
+      runtimeInstaller,
+      runtimeLocator,
+      runtimeManifest,
+      embeddedAgentHost,
+    );
+  }
+
+  /// 关闭运行时：先关闭内嵌 Agent 宿主代理，再停止本地服务并释放 [services]，
+  /// 落盘 Cookie，最后关闭各持久层。
+  ///
+  /// 幂等：重复调用返回同一个 Future。各步骤的错误被收集，最后抛出首个错误。
+  Future<void> close() => _closeFuture ??= _close();
+
+  Future<void> _close() async {
+    Object? firstError;
+    StackTrace? firstStack;
+
+    Future<void> attempt(Future<void> Function() action) async {
+      try {
+        await action();
+      } catch (error, stack) {
+        firstError ??= error;
+        firstStack ??= stack;
+      }
+    }
+
+    // 先关闭内嵌 Agent（其可能依赖本地服务/配置/会话存储），再关闭其余组件。
+    await attempt(_embeddedAgentHost.close);
+    await attempt(_host.close);
+    await attempt(_cookieStore.flush);
+    await attempt(_draftService.close);
+    await attempt(_agentHostConfigStore.close);
+    await attempt(_modelCredentialsStore.close);
+    await attempt(_agentSessionStore.close);
+    await attempt(_sourcesStore.close);
+    await attempt(_draftsStore.close);
+    await attempt(_cookiesStore.close);
+    await attempt(_credentials.close);
+
+    if (firstError != null) {
+      Error.throwWithStackTrace(firstError!, firstStack!);
+    }
+  }
+
+  static String _join(String base, String child) =>
+      '$base${Platform.pathSeparator}$child';
+
+  static AppRuntimePlatform _detectPlatform() {
+    if (Platform.isAndroid) return AppRuntimePlatform.android;
+    if (Platform.isWindows && _isX64Process) return AppRuntimePlatform.windowsX64;
+    return AppRuntimePlatform.other;
+  }
+
+  static bool get _isX64Process {
+    final version = Platform.version.toLowerCase();
+    return !version.contains('arm64') && !version.contains('aarch64');
+  }
+}

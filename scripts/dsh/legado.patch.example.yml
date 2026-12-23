@@ -1,0 +1,14 @@
+# legado-cross 的 dsh（DeepSeek Harness）MCP patch 模板。
+# 令牌占位符由 scripts/start-dsh-agent.ps1 替换为真实 token 后写到临时目录；
+# 请勿在此填入或提交真实 token，手动复制时也只生成到本地临时文件。
+- insert:
+    - id: mcp-legado
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: legado
+        transport: streamable-http
+        url: http://127.0.0.1:1236/mcp
+        headers:
+          X-Legado-Token: __LEGADO_TOKEN__
+        failOnStartupError: false
+        toolCallTimeoutMs: 180000

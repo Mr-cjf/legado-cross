@@ -1,0 +1,159 @@
+{
+  "schema": "wave6-windows-close-embedded-v1",
+  "ranAt": "2026-12-23T23:21:26+08:00 .. 2026-12-23T23:21:50+08:00",
+  "os": "Windows 11 25H2 (10.0.26200.10253) x64",
+  "subject": {
+    "exe": "<TEMP>\\opencode\\w6-win-embedded-probe\\reader\\build\\windows\\x64\\runner\\Release\\legado_cross.exe",
+    "sizeBytes": 90112,
+    "sha256": "3AAEA505FFE897E171750BCC3B83FECFA53626ECD3B0FF62AB6F4B19137EADA3",
+    "note": "Independent temp-copy Release build of current apps/reader/lib (NOT the repo Release artifact). Temp-copy-only Dart diffs: app_runtime.dart injects SANDBOX_MCP_PORT/SANDBOX_WS_PORT (0 = OS-assigned); main_sandbox_close.dart overrides PathProviderPlatform to SANDBOX_ROOT; main.dart adds anonymous local timestamp/state markers on the existing startup/onExitRequested/_closeRuntime path; runtime_installer_impl.dart has a diagnostics-only env hook. Product lifecycle unchanged."
+  },
+  "runtime": {
+    "source": "copied only from <TEMP>\\legado-wave7\\k\\data\\agent_store\\agent_host\\runtimes\\win-x64\\0.3.0-rc.2",
+    "manifestCheck": "manifest 11/11 items size+sha256 OK (9 unique files, 157,808,364 bytes)",
+    "readOnlyAcl": "RX only (SYSTEM/Administrators/Users); write denied verified after run",
+    "downloadsDir": "absent",
+    "dshHome": "sandbox <root>\\support\\agent_store\\agent_host\\dsh_home created (profiles\\sdk, storages\\workspace.json)"
+  },
+  "sandbox": {
+    "root": "<TEMP>\\opencode\\w6-win-embedded-probe\\data",
+    "appSupportPath": "<root>\\support (via PathProviderPlatform override)",
+    "presetMode": "embedded (reader.agent.v2)",
+    "modelPlaceholder": "http://127.0.0.1:60009 loopback placeholder returning 503, fake credential, 127.0.0.1 dynamic port",
+    "envWhitelistKeys": [
+      "SystemRoot",
+      "windir",
+      "SystemDrive",
+      "ComSpec",
+      "OS",
+      "PROCESSOR_ARCHITECTURE",
+      "ProgramData",
+      "ProgramFiles",
+      "ProgramFiles(x86)",
+      "PATHEXT",
+      "TEMP",
+      "TMP",
+      "PATH",
+      "SANDBOX_ROOT",
+      "SANDBOX_MARKER_FILE"
+    ],
+    "excludedFromEnv": "APPDATA/USERPROFILE, proxy vars, DEEPSEEK_*, LEGADO_DSH_PATH; PATH=C:\\Windows\\System32;C:\\Windows only",
+    "telemetry": "DSH_TELEMETRY_MODE=DISABLED set by product child-env builder"
+  },
+  "whileRunning": {
+    "appPid": 13868,
+    "mainWindowTitle": "legado_cross",
+    "mainWindowHandle": 32313400,
+    "startTime": "2026-12-23T23:21:26.5387407+08:00",
+    "initDoneMarker": "{\"t\":\"2026-12-23T23:21:34.151352\",\"pid\":13868,\"event\":\"agent-init-done\",\"mode\":\"embedded\",\"embeddedReady\":true,\"hostState\":\"ready\",\"embeddedError\":null,\"installingRuntime\":false,\"mcpRunning\":true,\"debugWsRunning\":true,\"mcpEndpoint\":\"http://127.0.0.1:49787/mcp\",\"debugWsEndpoint\":\"ws://127.0.0.1:49788\"}",
+    "embeddedReady": true,
+    "hostState": "ready",
+    "embeddedError": null,
+    "installingRuntime": false,
+    "runtimeChildPids": [
+      22164
+    ],
+    "descendants": [
+      {
+        "pid": 22164,
+        "name": "deepseek-harness-sdk-runtime-win-x64.exe",
+        "parentPid": 13868
+      },
+      {
+        "pid": 62588,
+        "name": "conhost.exe",
+        "parentPid": 22164
+      }
+    ],
+    "appListeners": [
+      {
+        "address": "127.0.0.1",
+        "port": 49788,
+        "pid": 13868
+      },
+      {
+        "address": "127.0.0.1",
+        "port": 49787,
+        "pid": 13868
+      }
+    ],
+    "descendantListeners": [
+      {
+        "address": "127.0.0.1",
+        "port": 49788,
+        "pid": 13868
+      },
+      {
+        "address": "127.0.0.1",
+        "port": 49787,
+        "pid": 13868
+      }
+    ],
+    "appPortsSaved": [
+      49787,
+      49788
+    ],
+    "rebindWhileRunning": [
+      {
+        "port": 49787,
+        "result": "failed (port in use)"
+      },
+      {
+        "port": 49788,
+        "result": "failed (port in use)"
+      }
+    ]
+  },
+  "close": {
+    "closeRequestedAt": "2026-12-23T23:21:44.2887907+08:00",
+    "closeMainWindowReturn": true,
+    "exitedNaturally": true,
+    "exitCode": 0,
+    "exitTime": "2026-12-23T23:21:44.9443828+08:00",
+    "closeToExitMs": 656,
+    "forcedKill": false
+  },
+  "markers": [
+    "{\"t\":\"2026-12-23T23:21:26.949879\",\"pid\":13868,\"event\":\"startup:main-enter\"}",
+    "{\"t\":\"2026-12-23T23:21:27.555521\",\"pid\":13868,\"event\":\"startup:exit-listener-registered\"}",
+    "{\"t\":\"2026-12-23T23:21:34.151352\",\"pid\":13868,\"event\":\"agent-init-done\",\"mode\":\"embedded\",\"embeddedReady\":true,\"hostState\":\"ready\",\"embeddedError\":null,\"installingRuntime\":false,\"mcpRunning\":true,\"debugWsRunning\":true,\"mcpEndpoint\":\"http://127.0.0.1:49787/mcp\",\"debugWsEndpoint\":\"ws://127.0.0.1:49788\"}",
+    "{\"t\":\"2026-12-23T23:21:44.490114\",\"pid\":13868,\"event\":\"onExitRequested:before-close-runtime\"}",
+    "{\"t\":\"2026-12-23T23:21:44.491166\",\"pid\":13868,\"event\":\"closeRuntime:begin\",\"embeddedHostState\":\"ready\"}",
+    "{\"t\":\"2026-12-23T23:21:44.509835\",\"pid\":13868,\"event\":\"agent-state\",\"seq\":1,\"mode\":\"embedded\",\"embeddedReady\":false,\"hostState\":\"closed\",\"embeddedError\":null,\"installingRuntime\":false,\"mcpRunning\":true,\"debugWsRunning\":true,\"mcpEndpoint\":\"http://127.0.0.1:49787/mcp\",\"debugWsEndpoint\":\"ws://127.0.0.1:49788\"}",
+    "{\"t\":\"2026-12-23T23:21:44.719543\",\"pid\":13868,\"event\":\"closeRuntime:future-returned\",\"elapsedMs\":209,\"embeddedHostState\":\"closed\",\"mcpRunning\":false,\"debugWsRunning\":false,\"closeError\":null}",
+    "{\"t\":\"2026-12-23T23:21:44.730623\",\"pid\":13868,\"event\":\"onExitRequested:after-close-runtime\",\"elapsedMs\":239}"
+  ],
+  "afterExit": {
+    "appPidAlive": false,
+    "runtimePidsAlive": [],
+    "listenersOnSavedPorts": [
+      {
+        "port": 49787,
+        "listeners": []
+      },
+      {
+        "port": 49788,
+        "listeners": []
+      }
+    ],
+    "rebindAfterExit": [
+      {
+        "port": 49787,
+        "attempt": "bound-ok"
+      },
+      {
+        "port": 49788,
+        "attempt": "bound-ok"
+      }
+    ],
+    "listenersOwnedByAppPid": [],
+    "placeholderRequestCount": 0,
+    "userAppDataTouched": false
+  },
+  "limits": [
+    "Own sandbox temp-copy Release instance only; Process.CloseMainWindow() equivalent to clicking title-bar close button.",
+    "Not the repo Release artifact or frozen product binary; temp copy carries port-0 injection, PathProvider redirect and timestamp markers.",
+    "Does not cover Alt+F4, task manager kill, OS shutdown, tray exit, or exit while a conversation/session is running.",
+    "No user manual signing or human observation; no model prompt or network call; internal embedded MCP/WS not exercised with clients."
+  ]
+}

@@ -1,0 +1,67 @@
+# Legado 兼容协议清单
+
+> **锁定版本**：`LegadoTeam/legado` @ commit `92c0a278fffcdef5d5d977711f85971592380c14`（2026-12-23 调研），最近 tag `3.26122300`。
+> 本文档为兼容协议实现的基准，全部内容以该 commit 为准。
+
+## 0. 锁定参考版本
+- 仓库：`LegadoTeam/legado`，默认分支 `master`，HEAD = **`92c0a278fffcdef5d5d977711f85971592380c14`**（提交时间 2026-12-22T17:21:56Z，提交 `ci: 限制蓝奏上传的重试时长并记录每次上传结果 (#1470)`），调研日期 2026-12-23。
+- 最近发版 tag：`3.26122300` = `d5a495c68bae09ff97b1965abd4e2b858a74a458`；`beta` = `e8c1069a717af39295b0ec2f0df2def9b77b8fe9`。
+- 以下全部以 `92c0a27` 为准。来源前缀省略：`app/src/main/java/io/legado/app/`。
+
+## 1. 书源规范（`data/entities/BookSource.kt`、`data/entities/rule/*.kt`、`assets/web/help/md/ruleHelp.md`、`model/analyzeRule/AnalyzeRule.kt`）
+
+**顶层字段**：`bookSourceUrl`（主键）、`bookSourceName`、`bookSourceGroup`、`bookSourceType`（0 文本 / 1 音频 / 2 图片 / 3 文件 / 4 视频）、`bookUrlPattern`、`customOrder`、`enabled`、`enabledExplore`、`jsLib`、`enabledCookieJar`、`concurrentRate`、`header`、`loginUrl`、`loginUi`、`loginCheckJs`、`coverDecodeJs`、`bookSourceComment`、`variableComment`、`lastUpdateTime`、`respondTime`（默认 180000）、`weight`、`exploreUrl`、`exploreScreen`、`ruleExplore`、`searchUrl`、`ruleSearch`、`ruleBookInfo`、`ruleToc`、`ruleContent`、`ruleReview`、`mainJs`（纯 JS 单文件书源）、`eventListener`、`customButton`。
+
+**规则对象字段**：
+- `SearchRule`/`ExploreRule`（`BookListRule`）：`checkKeyWord`（仅搜索）、`bookList`、`name`、`author`、`intro`、`kind`、`lastChapter`、`updateTime`、`bookUrl`、`coverUrl`、`wordCount`
+- `BookInfoRule`：`init`、`name`、`author`、`intro`、`kind`、`lastChapter`、`updateTime`、`coverUrl`、`tocUrl`、`wordCount`、`canReName`、`downloadUrls`
+- `TocRule`：`preUpdateJs`、`chapterList`、`chapterName`、`chapterUrl`、`formatJs`、`isVolume`、`isVip`、`isPay`、`updateTime`、`nextTocUrl`
+- `ContentRule`：`content`、`subContent`、`title`、`nextContentUrl`、`webJs`、`sourceRegex`、`replaceRegex`、`imageStyle`、`imageDecode`、`payAction`、`callBackJs`、`contentBatch`、`maxBatchSize`（上限 `MAX_CONTENT_BATCH_SIZE = 50`）
+- `ReviewRule`（段评）：`reviewUrl`、`avatarRule`、`contentRule`、`postTimeRule`、`reviewQuoteUrl`、`voteUpUrl`、`voteDownUrl`、`postReviewUrl`、`postQuoteUrl`、`deleteUrl`、`enabled`，以及 `summary*`、`reviewDetail*`、`detail*`、`reply*` 系列。
+
+**规则语法**（`ruleHelp.md` + `AnalyzeRule.kt`）：标志 `@@` 默认（可省）、`@XPath:`（`//` 开头可省）、`@Json:`（`$.`/`$[` 开头可省）、`@css`/`@CSS:`、`:` 正则（仅列表/目录）、`@js`/`<js>`、`{{}}` JS 模板、`@get:` 取参。组合分隔符 `&&`、`||`、`%%`（`RuleAnalyzer.splitRule`：`||` 取首个非空，`%%` 交叉合并，`&&` 拼接合并）；`##` 正则替换。URL 参数选项：`{"js":...}`、`{"bodyJs":...}`、`{"dnsIp":...}`（不可与 proxy 同用）、`{"proxy":"socks5://..."}`、`{"timeout":5000,"followRedirects":false}`、`{"method":"POST","body":...}`；URL 模板 `{{page}}`、`{{key}}`。并发率 `1000` 或 `20/60000`。登录 UI：JSON 数组（`text`/`password`/`button`/`toggle`/`select`），或 `{"version":2}` 动态协议（`loginUi(state)` / `loginAction(action, state, form)`）。发现 URL 为 JSON（`title`/`url`/`style`/`infoMap`）。
+
+**JS 桥接**（`assets/web/help/md/jsHelp.md`，Rhino 引擎 HtmlUnit Core JS 5.3.0-legado.4）：全局变量 `java`、`baseUrl`、`result`、`book`、`chapter`、`source`、`cookie`、`cache`、`title`、`src`、`nextChapterUrl`、`isFromBookInfo`。
+- `java.*` 主要：`ajax`/`ajaxAll`/`connect`/`get`/`post`/`head`、`log`、`toast`/`longToast`、`base64Encode/Decode`、`md5Encode`/`md5Encode16`、`createSymmetricCrypto`/`createAsymmetricCrypto`/`createSign`、`HMacBase64`/`HMacHex`、`digestHex`/`digestBase64Str`、`encodeURI`、`htmlFormat`、`s2t`/`t2s`、`timeFormat`/`timeFormatUTC`、`randomUUID`、`getWebViewUA`、`webView`/`webViewGetSource`/`webViewGetOverrideUrl`、`startBrowser`/`startBrowserAwait`/`openUrl`、`unzipFile`/`unrarFile`/`un7zFile`/`unArchiveFile`、`cacheFile`/`deleteFile`/`readTxtFile`、`searchBook`/`addBook`/`open`/`showPhoto`、`upLoginData`、`lock`/`singleFlight`、`getString`/`getStringList`。
+- `source.*`：`get`/`put`、`getVariable`/`putVariable`、`getHeaderMap`、`getLoginHeader( Map)`/`putLoginHeader`/`removeLoginHeader`、`getLoginInfo( Map)`/`putLoginInfo`/`removeLoginInfo`、`refreshExplore`、`refreshJSLib`、`getKey`。
+- `book.*`：`name`、`bookUrl`、`tocUrl`、`getVariable`/`putVariable`；`chapter.*`：`title`、`url`、`index`、`tag`、`getVariable`/`putVariable`、`putImgUrl`、`putLyric`、`update`。
+- `cookie.*`：`getCookie`/`setCookie`/`removeCookie`/`replaceCookie`/`setWebCookie`；`cache.*`：`get`/`put`/`delete`/`getFile`/`putFile`/`getFromMemory`/`putMemory`/`deleteMemory`。
+- 回调事件 `event`：`clickBookName`、`longClickBookName`、`clickAuthor`、`longClickAuthor`、`clickCustomButton`、`longClickCustomButton`、`clickShareBook`、`clickClearCache`、`clickCopyBookUrl`、`clickCopyTocUrl`、`clickCopyPlayUrl`、`clickBookLabel`、`longClickBookLabel`、`addBookShelf`、`delBookShelf`、`saveRead`、`startRead`、`endRead`、`startShelfRefresh`、`endShelfRefresh`。
+- 纯 JS 单文件书源：`mainJs` 内 `config`、`source`、`sourceApi`，函数契约 `search`/`explore`/`getBookInfo`/`getChapters`/`getContent`/`getContentBatch`/登录。
+
+## 2. MCP Server（`web/mcp/McpToolServer.kt`、`McpFormat.kt`、`McpAccess.kt`、`McpApplication.kt`、`api.md`）
+- Streamable HTTP，默认端口 **1236**，路径 **`/mcp`**；请求头 `X-Legado-Token`（令牌保护开启时强制）；Host/Origin 仅允许 `localhost`、`127.0.0.1`、`[::1]` 与设备局域网 IP，无 CORS 预检；`serverInfo.name = "legado"`。工具结果均为文本 content；`TRUNCATE_LIMIT = 100000`（`get_source`/`get_http_log` 上限 200000 字符）。调试通道由 `debugMutex` 互斥（占用时返回"调试通道占用中，请稍后重试"）。
+- 上游 Legado 为 **13 个工具**；本项目实现 15 个（在上游 13 个之外新增 `list_drafts`、`get_draft`），并保持草案语义：本项目无 confirm/cancel 工具，草案需在本机 App「Agent 接入」面板确认。
+- **上游 13 个工具**（逐项核实）：
+  1. `save_source`：`source`(必填，JS 原文或 JSON 对象)、`format`(`js|json`，缺省自动识别) → `已保存：<名>\nbookSourceUrl: <url>`
+  2. `debug_source`：`url`、`key`(必填)、`timeoutSec`(默认 120，范围 10..600) → 逐步日志文本，超时附 `[调试超时 Ns，以上为已收到的部分日志]`
+  3. `list_sources`：`search`(可选) → `共 N 条` + JSON 数组，每项 `{bookSourceName, bookSourceUrl, bookSourceGroup, enabled, isJsSource}`
+  4. `get_source`：`url` → 书源完整 JSON（美化）
+  5. `delete_sources`：`urls`(string[]) → `已删除 N 个书源` / `未找到可删除的书源`
+  6. `get_http_logs`：`limit`(默认 50) → 摘要行 `#<id> <时间> <方法> <url> -> <statusCode> <duration>ms`
+  7. `get_http_log`：`id`(integer) → 单条详情（已脱敏，请求/响应体各 ≤8 KiB）
+  8. `set_http_log_recording`：`enabled`(boolean) → 持久化开关，不清空已有记录
+  9. `get_cookies`：`url` → 该二级域名持久层+会话层合并的 Cookie 文本
+  10. `set_cookie`：`url`、`cookie`（`name=value` 分号分隔）→ 仅合并写持久层
+  11. `clear_cookies`：`url` → 清理持久/会话/WebView Cookie
+  12. `eval_js`：`js`(必填，≤1 MiB)、`url`(可选绑定书源，不执行 mainJs)、`timeoutSec`(默认 60，范围 5..600) → `-- 结果 --\n<val>\n\n耗时 Xms\n\n-- 日志 --\n<java.log>`
+  13. `check_source`：`urls`(最多 50) → 文本汇总（失败 / 通过 / 无法校验 / 未完成 四段）
+- 通知：调试与校验期间发 `notifications/message`；请求带 `_meta.progressToken` 时同步发 `notifications/progress`。
+- Resources：`legado://help/<文件名>` 只读暴露 `assets/web/help/md/*.md`（如 `jsHelp`、`ruleHelp`、`xpathHelp`），`text/markdown` UTF-8。
+- 注解：读工具 `readOnlyHint=true, openWorldHint=false`；本地写 `destructiveHint=true, idempotentHint=true, openWorldHint=false`；`save_source`/`debug_source`/`eval_js`/`check_source` 为 `openWorldWrite`（`destructiveHint=true, idempotentHint=false, openWorldHint=true`）。
+
+## 3. 调试 WebSocket（端口 1235，`web/WebSocketServer.kt`、`web/socket/BookSourceDebugWebSocket.kt`、`BookSearchWebSocket.kt`、`model/Debug.kt`、`api.md`）
+- 路由：`/bookSourceDebug`、`/rssSourceDebug`、`/searchBook`，其余 404 `WebSocket route not found`。
+- 握手：令牌保护开启时 `Sec-WebSocket-Protocol: legado, legado.token.<令牌 UTF-8 字节 base64url 无填充>`（`legado` 必须第一项），失败 403 `Web 书源访问令牌未配置或不正确`；关闭保护时只需 `legado`。
+- 首条消息：JSON `{ "key": "<关键词或入口>", "tag": "<bookSourceUrl>" }`；10 秒内无消息 → close 1008 `认证超时`；非 JSON → close 1008 `认证数据格式错误`；缺 key/tag → 发送提示后正常关闭；书源不存在 → `书源不存在`；通道占用 → `调试通道占用中，请稍后重试`。
+- `key` 形式（`debugHelp.md`）：关键词（搜索）、`名称::发现URL`（发现，URL 可含 `{{page}}`）、详情页 URL、`++目录URL`、`--正文URL`。
+- 服务端输出：纯文本逐行日志（带耗时前缀），`state ∈ {10,20,30,40}` 不发送；`state == 1000`（解析完成）或 `-1`（错误）发送后 close 1000 `调试结束`；每 30s 服务端 ping。
+- `/searchBook`：发送 `{ "key": "<关键词>" }` → 结果以 `GSON.toJson(searchBooks)` 发送（`SearchBook` 数组 JSON），结束 close 1000 `Search finish`。
+
+## 4. Web 服务 API（端口 1234，`api.md`、`web/HttpServer.kt`）
+- 认证头 `X-Legado-Token`；访问令牌保护**默认开启**。强制令牌的写路由（`PROTECTED_SOURCE_WRITE_ROUTES`）：`/startBookSourceCheck`、`/stopBookSourceCheck`、`/saveBookSource`、`/saveBookSources`、`/deleteBookSources`、`/saveRssSource`、`/saveRssSources`、`/deleteRssSources`、`/saveReplaceRule`、`/deleteReplaceRule`、`/testReplaceRule`、`/openLegacyReview`、`/runLegacyReview`；`/saveJsSource` 单独校验；HTTP 日志/校验状态读接口（`/getHttpLogs`、`/getHttpLog`、`/getBookSourceCheckStates` 等）同样要求令牌。CORS `Access-Control-Allow-Headers: content-type, x-legado-token`。
+- GET：`/getBookSource?url=`、`/getBookSources`、`/getBookSourcesForManagement`、`/getRssSource?url=`、`/getRssSources`、`/getBookshelf`、`/getChapterList?url=`、`/refreshToc`、`/getBookContent?url=&index=`、`/getReplaceRules`、`/cover?path=`、`/image?url=&path=&width=`、`/getReadConfig`、`/getReviewSummary`、`/getReviewDetail`、`/getReviewReplies`。
+- POST：`/saveBookSource`、`/saveBookSources`、`/saveJsSource?openedSourceUrl=`（`text/plain; charset=utf-8`，≤1 MiB，须正确 `Content-Length`）、`/deleteBookSources`、`/saveRssSource(s)`、`/deleteRssSources`、`/saveReplaceRule`、`/deleteReplaceRule`、`/testReplaceRule`、`/saveBook`、`/deleteBook`、`/saveBookProgress`、`/addLocalBook`、`/saveReadConfig`、`/openLegacyReview`、`/runLegacyReview`、`/startBookSourceCheck`、`/stopBookSourceCheck`。
+- 覆盖已有书源时保留启用状态、发现开关、排序、权重、响应时间与未声明的原分组；无实质变化不改 `lastUpdateTime`。
+
+**参考链接**：`https://github.com/LegadoTeam/legado/blob/92c0a278fffcdef5d5d977711f85971592380c14/api.md`；规则教程 `https://mgz0227.github.io/The-tutorial-of-Legado/`。

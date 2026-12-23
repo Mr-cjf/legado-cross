@@ -1,0 +1,360 @@
+#!/usr/bin/env bash
+# managed-by: project-standards-template
+# git-context: read-only Git state collector for the git-commit skill.
+#
+# Collects the facts the commit preview needs (branch, HEAD, baseline and
+# merge-base boundary, staged/unstaged statistics, untracked files, conflicts,
+# shallow-history flag). It never writes to the repository: no checkout, add,
+# stash, reset, restore, clean, commit, branch or remote operations are run.
+#
+# Exit codes:
+#   0  collected, boundary usable
+#   2  bad usage, or --baseline cannot be resolved
+#   3  collected, but the history boundary is incomplete/unusable
+#   4  git unavailable, or not inside a Git working tree
+
+set -u
+
+PROG=${0##*/}
+FORMAT=text
+BASELINE=""
+MAX_LIST=50
+
+usage() {
+  cat <<'EOF'
+Usage: git-context [--format text|markdown|json] [--baseline <ref>] [--help]
+
+Read-only collector for the commit candidates. Prints the repository root,
+current branch (or detached/unborn state), HEAD, the default branch and its
+source, the merge-base boundary used for the branch-wide impact analysis,
+staged/unstaged line statistics, untracked and conflicted files, and a
+shallow-history flag.
+
+Options:
+  --format <text|markdown|json>  Output format (default: text)
+  --baseline <ref>               Explicit comparison baseline
+                                 (default: the verified default branch)
+  -h, --help                     Show this help and exit with code 0
+
+Exit codes:
+  0  collected and the boundary is usable
+  2  bad usage, or the given --baseline cannot be resolved
+  3  collected, but the boundary is incomplete or unavailable
+     (shallow clone, no or multiple merge-base, unborn branch, no baseline)
+  4  git is unavailable or the directory is not inside a working tree
+
+No write command is executed by this script.
+EOF
+}
+
+die_usage() {
+  printf '%s: %s\n' "$PROG" "$1" >&2
+  printf 'Try "%s --help".\n' "$PROG" >&2
+  exit 2
+}
+
+while [ $# -gt 0 ]; do
+  case $1 in
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    --format)
+      [ $# -ge 2 ] || die_usage "--format requires a value"
+      FORMAT=$2
+      shift 2
+      ;;
+    --format=*)
+      FORMAT=${1#*=}
+      shift
+      ;;
+    --baseline)
+      [ $# -ge 2 ] || die_usage "--baseline requires a ref"
+      BASELINE=$2
+      shift 2
+      ;;
+    --baseline=*)
+      BASELINE=${1#*=}
+      shift
+      ;;
+    *)
+      die_usage "unknown option: $1"
+      ;;
+  esac
+done
+
+case $FORMAT in
+  text|markdown|json) ;;
+  *) die_usage "unsupported --format: $FORMAT" ;;
+esac
+
+if ! command -v git >/dev/null 2>&1; then
+  printf '%s: git is not available on PATH\n' "$PROG" >&2
+  exit 4
+fi
+
+if ! REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null); then
+  REPO_ROOT=""
+fi
+if [ -z "$REPO_ROOT" ] || [ "$(git rev-parse --is-inside-work-tree 2>/dev/null)" != "true" ]; then
+  printf '%s: not inside a Git working tree\n' "$PROG" >&2
+  exit 4
+fi
+
+g() {
+  git --no-pager -C "$REPO_ROOT" "$@"
+}
+
+head_sha=$(g rev-parse --verify --quiet HEAD 2>/dev/null) || head_sha=""
+head_subject=""
+if [ -n "$head_sha" ]; then
+  head_subject=$(g log -1 --format=%s 2>/dev/null) || head_subject=""
+fi
+
+branch=$(g symbolic-ref --quiet --short HEAD 2>/dev/null) || branch=""
+detached=false
+unborn=false
+if [ -z "$branch" ]; then
+  detached=true
+  if [ -n "$head_sha" ]; then
+    branch="(detached)"
+  else
+    unborn=true
+    branch="(unborn)"
+  fi
+elif [ -z "$head_sha" ]; then
+  unborn=true
+fi
+
+common_dir=$(g rev-parse --git-common-dir 2>/dev/null) || common_dir=".git"
+case $common_dir in
+  /*) ;;
+  *) common_dir="$REPO_ROOT/$common_dir" ;;
+esac
+
+shallow=false
+if [ -f "$common_dir/shallow" ]; then
+  shallow=true
+fi
+
+default_branch=""
+default_ref=""
+default_source="unavailable"
+if origin_head=$(g symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null); then
+  default_branch=${origin_head#origin/}
+  default_source="origin/HEAD"
+  if g rev-parse --verify --quiet "refs/remotes/origin/$default_branch^{commit}" >/dev/null 2>&1; then
+    default_ref="origin/$default_branch"
+  elif g rev-parse --verify --quiet "refs/heads/$default_branch^{commit}" >/dev/null 2>&1; then
+    default_ref=$default_branch
+  else
+    default_source="origin/HEAD; origin/$default_branch missing locally"
+  fi
+fi
+
+baseline=""
+baseline_source="none"
+if [ -n "$BASELINE" ]; then
+  if ! g rev-parse --verify --quiet "$BASELINE^{commit}" >/dev/null 2>&1; then
+    printf '%s: baseline cannot be resolved: %s\n' "$PROG" "$BASELINE" >&2
+    exit 2
+  fi
+  baseline=$BASELINE
+  baseline_source="--baseline"
+elif [ -n "$default_ref" ]; then
+  baseline=$default_ref
+  baseline_source=$default_source
+fi
+
+boundary_ok=true
+boundary_notes=""
+merge_base=""
+ancestor_count=0
+same_as_head=false
+
+if [ "$unborn" = true ]; then
+  boundary_ok=false
+  boundary_notes="unborn branch (no commits yet)"
+elif [ -z "$baseline" ]; then
+  boundary_ok=false
+  if [ -n "$default_branch" ]; then
+    boundary_notes="baseline unavailable ($default_source); pass --baseline to name the intended baseline"
+  else
+    boundary_notes="baseline unavailable (no origin/HEAD); pass --baseline to name the intended baseline"
+  fi
+else
+  if [ "$baseline" = "$branch" ]; then
+    same_as_head=true
+  fi
+  if mb=$(g merge-base --all "$baseline" "$head_sha" 2>/dev/null); then
+    ancestor_count=$(printf '%s\n' "$mb" | wc -l | tr -d ' ')
+    merge_base=$(printf '%s\n' "$mb" | head -n 1)
+    if [ "$ancestor_count" -gt 1 ]; then
+      boundary_ok=false
+      boundary_notes="multiple merge-bases"
+    fi
+  else
+    boundary_ok=false
+    boundary_notes="no common ancestor with baseline"
+  fi
+fi
+
+if [ "$shallow" = true ]; then
+  boundary_ok=false
+  if [ -n "$boundary_notes" ]; then
+    boundary_notes="$boundary_notes; shallow history"
+  else
+    boundary_notes="shallow history"
+  fi
+fi
+
+read_numstat() {
+  awk 'BEGIN { f=0; a=0; d=0; b=0 }
+       { f++; if ($1 == "-" && $2 == "-") { b++ } else { a+=$1; d+=$2 } }
+       END { printf "%d %d %d %d\n", f, a, d, b }'
+}
+
+read -r s_files s_add s_del s_bin <<< "$(g diff --cached --numstat 2>/dev/null | read_numstat)"
+read -r u_files u_add u_del u_bin <<< "$(g diff --numstat 2>/dev/null | read_numstat)"
+
+untracked_all=$(g ls-files --others --exclude-standard 2>/dev/null) || untracked_all=""
+untracked_count=0
+if [ -n "$untracked_all" ]; then
+  untracked_count=$(printf '%s\n' "$untracked_all" | wc -l | tr -d ' ')
+fi
+untracked_head=$(printf '%s\n' "$untracked_all" | grep . | head -n "$MAX_LIST")
+
+conflicts=$(g diff --name-only --diff-filter=U 2>/dev/null) || conflicts=""
+conflict_count=0
+if [ -n "$conflicts" ]; then
+  conflict_count=$(printf '%s\n' "$conflicts" | wc -l | tr -d ' ')
+fi
+
+candidates=$(g for-each-ref --format='%(refname:short)' --sort=-committerdate refs/remotes/origin refs/heads 2>/dev/null | head -n 10)
+candidates_joined=$(printf '%s\n' "$candidates" | grep . | tr '\n' ',' | sed -e 's/,$//' -e 's/,/, /g')
+
+json_escape() {
+  printf '%s' "$1" | tr -d '\r' | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/\t/\\t/g'
+}
+
+emit_text() {
+  printf '# git-context (read-only)\n'
+  printf 'repo-root: %s\n' "$REPO_ROOT"
+  printf 'branch: %s\n' "$branch"
+  printf 'detached: %s\n' "$detached"
+  printf 'unborn: %s\n' "$unborn"
+  printf 'head: %s\n' "${head_sha:-none}"
+  printf 'head-subject: %s\n' "${head_subject:-none}"
+  printf 'default-branch: %s (source: %s)\n' "${default_branch:-unknown}" "$default_source"
+  printf 'baseline: %s (source: %s)\n' "${baseline:-none}" "$baseline_source"
+  printf 'merge-base: %s (candidates: %s, same-as-head: %s)\n' "${merge_base:-none}" "$ancestor_count" "$same_as_head"
+  printf 'boundary: %s\n' "$([ "$boundary_ok" = true ] && printf ok || printf 'incomplete')"
+  printf 'boundary-notes: %s\n' "${boundary_notes:-none}"
+  printf 'shallow: %s\n' "$shallow"
+  printf 'staged: files=%s added=%s deleted=%s binary=%s\n' "$s_files" "$s_add" "$s_del" "$s_bin"
+  printf 'unstaged: files=%s added=%s deleted=%s binary=%s\n' "$u_files" "$u_add" "$u_del" "$u_bin"
+  printf 'untracked: count=%s\n' "$untracked_count"
+  printf 'conflicts: count=%s\n' "$conflict_count"
+  printf 'baseline-candidates: %s\n' "${candidates_joined:-none}"
+  if [ -n "$conflicts" ]; then
+    printf 'conflict-files:\n'
+    printf '%s\n' "$conflicts" | sed 's/^/  - /'
+  fi
+  if [ -n "$untracked_head" ]; then
+    printf 'untracked-files (first %s):\n' "$MAX_LIST"
+    printf '%s\n' "$untracked_head" | sed 's/^/  - /'
+  fi
+}
+
+emit_markdown() {
+  printf '# Git context (read-only)\n\n'
+  printf '| Field | Value |\n| --- | --- |\n'
+  printf '| repository root | `%s` |\n' "$REPO_ROOT"
+  printf '| branch | `%s` |\n' "$branch"
+  printf '| detached / unborn | %s / %s |\n' "$detached" "$unborn"
+  printf '| HEAD | `%s` |\n' "${head_sha:-none}"
+  printf '| HEAD subject | %s |\n' "${head_subject:-none}"
+  printf '| default branch | `%s` (%s) |\n' "${default_branch:-unknown}" "$default_source"
+  printf '| baseline | `%s` (%s) |\n' "${baseline:-none}" "$baseline_source"
+  printf '| merge-base | `%s` (%s candidates) |\n' "${merge_base:-none}" "$ancestor_count"
+  printf '| boundary | %s |\n' "$([ "$boundary_ok" = true ] && printf ok || printf 'incomplete')"
+  printf '| boundary notes | %s |\n' "${boundary_notes:-none}"
+  printf '| shallow history | %s |\n' "$shallow"
+  printf '| staged | %s files, +%s/-%s, %s binary |\n' "$s_files" "$s_add" "$s_del" "$s_bin"
+  printf '| unstaged | %s files, +%s/-%s, %s binary |\n' "$u_files" "$u_add" "$u_del" "$u_bin"
+  printf '| untracked / conflicts | %s / %s |\n' "$untracked_count" "$conflict_count"
+  printf '| baseline candidates | %s |\n' "${candidates_joined:-none}"
+  if [ -n "$untracked_head" ]; then
+    printf '\nUntracked files (first %s):\n\n' "$MAX_LIST"
+    printf '%s\n' "$untracked_head" | sed 's/^/- /'
+  fi
+  if [ -n "$conflicts" ]; then
+    printf '\nConflicted files:\n\n'
+    printf '%s\n' "$conflicts" | sed 's/^/- /'
+  fi
+}
+
+emit_json() {
+  printf '{\n'
+  printf '  "repoRoot": "%s",\n' "$(json_escape "$REPO_ROOT")"
+  printf '  "branch": "%s",\n' "$(json_escape "$branch")"
+  printf '  "detached": %s,\n' "$detached"
+  printf '  "unborn": %s,\n' "$unborn"
+  printf '  "head": "%s",\n' "$(json_escape "${head_sha:-}")"
+  printf '  "headSubject": "%s",\n' "$(json_escape "${head_subject:-}")"
+  printf '  "defaultBranch": "%s",\n' "$(json_escape "${default_branch:-}")"
+  printf '  "defaultBranchSource": "%s",\n' "$(json_escape "$default_source")"
+  printf '  "baseline": "%s",\n' "$(json_escape "${baseline:-}")"
+  printf '  "baselineSource": "%s",\n' "$(json_escape "$baseline_source")"
+  printf '  "mergeBase": "%s",\n' "$(json_escape "${merge_base:-}")"
+  printf '  "mergeBaseCandidates": %s,\n' "$ancestor_count"
+  printf '  "sameAsHead": %s,\n' "$same_as_head"
+  printf '  "boundaryOk": %s,\n' "$boundary_ok"
+  printf '  "boundaryNotes": "%s",\n' "$(json_escape "${boundary_notes:-}")"
+  printf '  "shallow": %s,\n' "$shallow"
+  printf '  "staged": {"files": %s, "added": %s, "deleted": %s, "binary": %s},\n' "$s_files" "$s_add" "$s_del" "$s_bin"
+  printf '  "unstaged": {"files": %s, "added": %s, "deleted": %s, "binary": %s},\n' "$u_files" "$u_add" "$u_del" "$u_bin"
+  printf '  "untrackedCount": %s,\n' "$untracked_count"
+  printf '  "conflictCount": %s,\n' "$conflict_count"
+  printf '  "untrackedFiles": ['
+  first=1
+  if [ -n "$untracked_head" ]; then
+    while IFS= read -r line; do
+      [ -n "$line" ] || continue
+      if [ "$first" -eq 1 ]; then
+        first=0
+      else
+        printf ', '
+      fi
+      printf '"%s"' "$(json_escape "$line")"
+    done <<< "$untracked_head"
+  fi
+  printf '],\n'
+  printf '  "conflictFiles": ['
+  first=1
+  if [ -n "$conflicts" ]; then
+    while IFS= read -r line; do
+      [ -n "$line" ] || continue
+      if [ "$first" -eq 1 ]; then
+        first=0
+      else
+        printf ', '
+      fi
+      printf '"%s"' "$(json_escape "$line")"
+    done <<< "$conflicts"
+  fi
+  printf ']\n'
+  printf '}\n'
+}
+
+case $FORMAT in
+  text) emit_text ;;
+  markdown) emit_markdown ;;
+  json) emit_json ;;
+esac
+
+if [ "$boundary_ok" = true ]; then
+  exit 0
+fi
+printf '%s: history boundary incomplete: %s\n' "$PROG" "${boundary_notes:-unknown}" >&2
+exit 3

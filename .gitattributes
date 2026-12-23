@@ -1,0 +1,34 @@
+# managed-by: project-standards-template
+# 统一文本识别与换行策略，避免跨系统产生无关差异。
+* text=auto eol=lf
+
+*.md text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.ps1 text eol=lf
+*.sh text eol=lf
+*.json text eol=lf
+*.toml text eol=lf
+*.ini text eol=lf
+*.cfg text eol=lf
+*.sql text eol=lf
+*.py text eol=lf
+*.env.example text eol=lf
+.editorconfig text eol=lf
+.gitattributes text eol=lf
+.gitignore text eol=lf
+.agents/skills/git-commit/scripts/git-context text eol=lf
+
+# 二进制文件不做文本转换与合并。
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.webp binary
+*.pdf binary
+*.zip binary
+*.gz binary
+*.7z binary
+*.woff binary
+*.woff2 binary

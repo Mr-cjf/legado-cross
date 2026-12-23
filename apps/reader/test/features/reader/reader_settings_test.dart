@@ -1,0 +1,198 @@
+import 'dart:convert';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:legado_cross/features/reader/data/reader_settings.dart';
+
+void main() {
+  group('默认值', () {
+    test('与设计约定一致', () {
+      const settings = ReaderSettings.defaults;
+      expect(settings, const ReaderSettings());
+      expect(settings.fontSize, 18);
+      expect(settings.lineHeight, 1.6);
+      expect(settings.paragraphSpacing, 0.5);
+      expect(settings.firstLineIndent, isTrue);
+      expect(settings.align, ReaderAlign.justify);
+      expect(settings.themeId, ReaderThemeId.paper);
+      expect(settings.pageMode, ReaderPageMode.auto);
+      expect(settings.marginLevel, 1);
+      expect(settings.palette.id, ReaderThemeId.paper);
+    });
+  });
+
+  group('copyWith 收敛边界', () {
+    const defaults = ReaderSettings.defaults;
+
+    test('字号、行距、段距、边距超界会被收敛', () {
+      expect(
+        defaults.copyWith(fontSize: 200).fontSize,
+        ReaderSettings.maxFontSize,
+      );
+      expect(
+        defaults.copyWith(fontSize: 1).fontSize,
+        ReaderSettings.minFontSize,
+      );
+      expect(
+        defaults.copyWith(lineHeight: 9).lineHeight,
+        ReaderSettings.maxLineHeight,
+      );
+      expect(
+        defaults.copyWith(lineHeight: 0.2).lineHeight,
+        ReaderSettings.minLineHeight,
+      );
+      expect(
+        defaults.copyWith(paragraphSpacing: 8).paragraphSpacing,
+        ReaderSettings.maxParagraphSpacing,
+      );
+      expect(
+        defaults.copyWith(paragraphSpacing: -3).paragraphSpacing,
+        ReaderSettings.minParagraphSpacing,
+      );
+      expect(
+        defaults.copyWith(marginLevel: 12).marginLevel,
+        ReaderSettings.maxMarginLevel,
+      );
+      expect(
+        defaults.copyWith(marginLevel: -2).marginLevel,
+        ReaderSettings.minMarginLevel,
+      );
+    });
+
+    test('未指定的字段保持不变', () {
+      final next = defaults.copyWith(fontSize: 22, themeId: ReaderThemeId.night);
+      expect(next.fontSize, 22);
+      expect(next.themeId, ReaderThemeId.night);
+      expect(next.lineHeight, defaults.lineHeight);
+      expect(next.align, defaults.align);
+      expect(next.pageMode, defaults.pageMode);
+    });
+  });
+
+  group('JSON 往返与容错', () {
+    const custom = ReaderSettings(
+      fontSize: 24,
+      lineHeight: 1.8,
+      paragraphSpacing: 0.8,
+      firstLineIndent: false,
+      align: ReaderAlign.center,
+      themeId: ReaderThemeId.green,
+      pageMode: ReaderPageMode.scroll,
+      marginLevel: 2,
+    );
+
+    test('往返后完全相等', () {
+      final restored = ReaderSettings.fromJson(
+        jsonDecode(jsonEncode(custom.toJson())),
+      );
+      expect(restored, custom);
+      expect(restored.hashCode, custom.hashCode);
+    });
+
+    test('缺失或非法数据回退默认值', () {
+      expect(ReaderSettings.fromJson(null), ReaderSettings.defaults);
+      expect(ReaderSettings.fromJson('坏数据'), ReaderSettings.defaults);
+      expect(ReaderSettings.fromJson(<String, dynamic>{}), ReaderSettings.defaults);
+      expect(
+        ReaderSettings.fromJson(<String, dynamic>{
+          'fontSize': '不是数字',
+          'themeId': 'neon',
+          'align': 'diagonal',
+          'pageMode': 'flip',
+        }),
+        ReaderSettings.defaults,
+      );
+    });
+
+    test('数字字符串与越界值会被正确解析并收敛', () {
+      final parsed = ReaderSettings.fromJson(<String, dynamic>{
+        'fontSize': '22',
+        'lineHeight': 99,
+        'paragraphSpacing': '1.25',
+        'firstLineIndent': false,
+        'align': 'start',
+        'themeId': 'night',
+        'pageMode': 'paged',
+        'marginLevel': 99,
+      });
+      expect(parsed.fontSize, 22);
+      expect(parsed.lineHeight, ReaderSettings.maxLineHeight);
+      expect(parsed.paragraphSpacing, 1.25);
+      expect(parsed.firstLineIndent, isFalse);
+      expect(parsed.align, ReaderAlign.start);
+      expect(parsed.themeId, ReaderThemeId.night);
+      expect(parsed.pageMode, ReaderPageMode.paged);
+      expect(parsed.marginLevel, ReaderSettings.maxMarginLevel);
+    });
+  });
+
+  group('horizontalPadding 三档响应式', () {
+    const defaults = ReaderSettings.defaults;
+
+    test('手机 (<600) 取紧凑边距', () {
+      expect(defaults.horizontalPadding(400), 18);
+      expect(defaults.copyWith(marginLevel: 0).horizontalPadding(400), 12);
+      expect(defaults.copyWith(marginLevel: 2).horizontalPadding(400), 26);
+      expect(defaults.copyWith(marginLevel: 3).horizontalPadding(400), 36);
+      expect(defaults.horizontalPadding(599), 18);
+    });
+
+    test('平板 (600–1023) 取中等边距', () {
+      expect(defaults.horizontalPadding(600), 44);
+      expect(defaults.copyWith(marginLevel: 0).horizontalPadding(800), 28);
+      expect(defaults.copyWith(marginLevel: 3).horizontalPadding(1023), 88);
+    });
+
+    test('桌面 (≥1024) 取宽松边距', () {
+      expect(defaults.horizontalPadding(1024), 64);
+      expect(defaults.copyWith(marginLevel: 0).horizontalPadding(1440), 40);
+      expect(defaults.copyWith(marginLevel: 3).horizontalPadding(1440), 128);
+    });
+  });
+
+  group('段落间距与主题', () {
+    test('paragraphGapPixels 随字号、行距、段距变化', () {
+      expect(ReaderSettings.defaults.paragraphGapPixels(), closeTo(14.4, 1e-9));
+      expect(
+        ReaderSettings.defaults
+            .copyWith(fontSize: 20, lineHeight: 2, paragraphSpacing: 1)
+            .paragraphGapPixels(),
+        closeTo(40, 1e-9),
+      );
+    });
+
+    test('四套阅读主题齐全且可切换', () {
+      expect(ReaderThemeId.values.length, 4);
+      expect(ReaderThemes.all.length, 4);
+      for (final id in ReaderThemeId.values) {
+        expect(ReaderThemes.byId(id).id, id);
+      }
+      expect(ReaderThemes.byId(ReaderThemeId.night).isDark, isTrue);
+      expect(ReaderThemes.byId(ReaderThemeId.paper).isDark, isFalse);
+      expect(
+        const ReaderSettings().copyWith(themeId: ReaderThemeId.green).palette.id,
+        ReaderThemeId.green,
+      );
+    });
+  });
+
+  group('枚举与常量文案', () {
+    test('中文文案', () {
+      expect(ReaderThemeId.paper.label, '纸白');
+      expect(ReaderThemeId.sepia.label, '羊皮纸');
+      expect(ReaderThemeId.green.label, '护眼');
+      expect(ReaderThemeId.night.label, '夜间');
+      expect(ReaderPageMode.auto.label, '自动');
+      expect(ReaderPageMode.paged.label, '翻页');
+      expect(ReaderPageMode.scroll.label, '滚动');
+      expect(ReaderAlign.justify.label, '两端');
+      expect(ReaderAlign.start.label, '左对齐');
+      expect(ReaderAlign.center.label, '居中');
+    });
+
+    test('版式常量', () {
+      expect(ReaderSettings.marginLabels, ['窄', '适中', '宽', '宽裕']);
+      expect(ReaderSettings.indentPrefix, '\u3000\u3000');
+      expect(ReaderSettings.contentMaxWidth, 720);
+    });
+  });
+}

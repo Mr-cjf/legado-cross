@@ -1,0 +1,5 @@
+{"t":3,"dir":"spawn","argv":["<TMP>\\legado-wave7\\runtime\\deepseek_harness_runtime\\runtime\\deepseek-harness-sdk-runtime-win-x64.exe","--profile","sdk"],"exe":true,"pathNoNode":true,"pathEntryCount":40,"dshHome":"<DSH_HOME>","cwd":"<PROBE_OUT>\\cwd","keys":["BILLION_CONTEXT_PROXY","DSH_HOME","NO_PROXY"]}
+{"t":16,"dir":"c2s","message":{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"cwd":"<PROBE_OUT>\\cwd","provider":"deepseek-official","model":"deepseek-v4-flash"}}}
+{"t":3001,"dir":"s2c","message":{"jsonrpc":"2.0","id":1,"result":{"serverInfo":{"name":"deepseek-harness-sdk-runtime","version":"0.0.1"}}}}
+{"t":3001,"dir":"c2s","message":{"jsonrpc":"2.0","id":2,"method":"shutdown"}}
+{"t":3004,"dir":"s2c","message":{"jsonrpc":"2.0","id":2,"result":{}}}

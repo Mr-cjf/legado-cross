@@ -1,0 +1,221 @@
+{
+  "probe": "wave7-android-proot-spike",
+  "runAt": "2026-12-23T09:20:54.646318Z",
+  "device": {
+    "ro.product.model": "sdk_gphone64_x86_64",
+    "ro.product.cpu.abi": "x86_64",
+    "ro.build.version.release": "16",
+    "ro.build.version.sdk": "36",
+    "ro.build.type": "userdebug",
+    "ro.kernel.qemu": "1",
+    "ro.build.version.security_patch": "2025-07-05"
+  },
+  "pkg": "dev.legado.probe.legado_probe",
+  "nativeLibDir": "/data/app/~~M9xVfet7rszjNRVNgGGCiA==/dev.legado.probe.legado_probe-vs_OhLGN5DPq7qtOMeSijQ==/lib/x86_64",
+  "rootfs": "/data/data/dev.legado.probe.legado_probe/files/rootfs",
+  "runtimePath": "/data/data/dev.legado.probe.legado_probe/files/runtime/deepseek-harness-sdk-runtime-linux-x64",
+  "handshakeMsToResponse": [
+    1616,
+    1604,
+    1558
+  ],
+  "statusCounts": {
+    "pass": 12,
+    "pass-with-warnings": 1,
+    "exec-blocked": 1
+  },
+  "steps": [
+    {
+      "id": "env.discover",
+      "status": "pass",
+      "ms": 444,
+      "pkg": "dev.legado.probe.legado_probe",
+      "filesDir": "/data/data/dev.legado.probe.legado_probe/files",
+      "nativeLibDir": "/data/app/~~M9xVfet7rszjNRVNgGGCiA==/dev.legado.probe.legado_probe-vs_OhLGN5DPq7qtOMeSijQ==/lib/x86_64",
+      "extFilesDir": "/storage/emulated/0/Android/data/dev.legado.probe.legado_probe/files",
+      "props": {
+        "ro.product.model": "sdk_gphone64_x86_64",
+        "ro.product.cpu.abi": "x86_64",
+        "ro.build.version.release": "16",
+        "ro.build.version.sdk": "36",
+        "ro.build.type": "userdebug",
+        "ro.kernel.qemu": "1",
+        "ro.build.version.security_patch": "2025-07-05"
+      },
+      "nativeLibs": [
+        "libandroid-shmem.so",
+        "libflutter.so",
+        "libproot.so",
+        "libprootloader.so",
+        "libtalloc.so"
+      ]
+    },
+    {
+      "id": "prepare.rootfs",
+      "status": "pass-with-warnings",
+      "ms": 858,
+      "tarExit": 1,
+      "rootfsUsable": true,
+      "files": 3414,
+      "exit": 1,
+      "timedOut": false,
+      "stdout": "",
+      "stderr": "tar: can't link 'usr/bin/perl5.38.2' -> 'usr/bin/perl': Permission denied\ntar: can't link 'usr/bin/uncompress' -> 'usr/bin/gunzip': Permission denied\ntar: had errors\n"
+    },
+    {
+      "id": "prepare.runtime",
+      "status": "pass",
+      "ms": 201,
+      "dstSize": 187043008,
+      "exit": 0,
+      "timedOut": false,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "id": "prepare.misc",
+      "status": "pass",
+      "ms": 73,
+      "rootfsTools": "/usr/bin/bash\n/usr/bin/getent\nno-curl\nno-wget\nno-python3\n/usr/bin/tar\n/usr/bin/gzip\n",
+      "exit": 0,
+      "timedOut": false,
+      "stdout": "/usr/bin/bash\n/usr/bin/getent\nno-curl\nno-wget\nno-python3\n/usr/bin/tar\n/usr/bin/gzip\n",
+      "stderr": ""
+    },
+    {
+      "id": "proot.echo",
+      "status": "pass",
+      "ms": 42,
+      "exit": 0,
+      "timedOut": false,
+      "stdout": "hello-from-proot\n",
+      "stderr": ""
+    },
+    {
+      "id": "proot.uname",
+      "status": "pass",
+      "ms": 37,
+      "exit": 0,
+      "timedOut": false,
+      "stdout": "Linux localhost 6.6.66-android15-8-gd0c43a640eab-ab13812146 #1 SMP PREEMPT Mon Jul 21 17:41:13 UTC 2025 x86_64 x86_64 x86_64 GNU/Linux\n",
+      "stderr": ""
+    },
+    {
+      "id": "control.exec_from_filesdir",
+      "status": "exec-blocked",
+      "ms": 12,
+      "exit": -1,
+      "spawnError": "ProcessException: Permission denied\n  Command: /data/data/dev.legado.probe.legado_probe/files/exec-ctl.sh "
+    },
+    {
+      "id": "runtime.version",
+      "status": "pass",
+      "ms": 223,
+      "exit": 0,
+      "timedOut": false,
+      "stdout": "0.3.0-rc.2\n",
+      "stderr": ""
+    },
+    {
+      "id": "handshake.1",
+      "status": "pass",
+      "ms": 1701,
+      "attempt": 1,
+      "initializeOk": true,
+      "msToResponse": 1616,
+      "msTotal": 1697,
+      "exit": 0,
+      "stdoutValidJsonLines": 2,
+      "stdoutInvalidLines": 0,
+      "invalidSamples": [],
+      "validSamples": [
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"serverInfo\":{\"name\":\"deepseek-harness-sdk-runtime\",\"version\":\"0.0.1\"}}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}"
+      ],
+      "initResult": "{\"serverInfo\":{\"name\":\"deepseek-harness-sdk-runtime\",\"version\":\"0.0.1\"}}",
+      "stderrBytes": 0,
+      "stderrHead": ""
+    },
+    {
+      "id": "handshake.2",
+      "status": "pass",
+      "ms": 1676,
+      "attempt": 2,
+      "initializeOk": true,
+      "msToResponse": 1604,
+      "msTotal": 1674,
+      "exit": 0,
+      "stdoutValidJsonLines": 2,
+      "stdoutInvalidLines": 0,
+      "invalidSamples": [],
+      "validSamples": [
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"serverInfo\":{\"name\":\"deepseek-harness-sdk-runtime\",\"version\":\"0.0.1\"}}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}"
+      ],
+      "initResult": "{\"serverInfo\":{\"name\":\"deepseek-harness-sdk-runtime\",\"version\":\"0.0.1\"}}",
+      "stderrBytes": 0,
+      "stderrHead": ""
+    },
+    {
+      "id": "handshake.3",
+      "status": "pass",
+      "ms": 1678,
+      "attempt": 3,
+      "initializeOk": true,
+      "msToResponse": 1558,
+      "msTotal": 1677,
+      "exit": 0,
+      "stdoutValidJsonLines": 2,
+      "stdoutInvalidLines": 0,
+      "invalidSamples": [],
+      "validSamples": [
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"serverInfo\":{\"name\":\"deepseek-harness-sdk-runtime\",\"version\":\"0.0.1\"}}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}"
+      ],
+      "initResult": "{\"serverInfo\":{\"name\":\"deepseek-harness-sdk-runtime\",\"version\":\"0.0.1\"}}",
+      "stderrBytes": 0,
+      "stderrHead": ""
+    },
+    {
+      "id": "net.loopback",
+      "status": "pass",
+      "ms": 32,
+      "serverReceived": "PING\n",
+      "exit": 0,
+      "timedOut": false,
+      "stdout": "PONG\n",
+      "stderr": ""
+    },
+    {
+      "id": "net.egress_dns",
+      "status": "pass",
+      "ms": 110,
+      "ipConnect": {
+        "exit": 0,
+        "timedOut": false,
+        "ms": 51,
+        "stdout": "IP_TCP_OK\n",
+        "stderr": ""
+      },
+      "dnsConnect": {
+        "exit": 0,
+        "timedOut": false,
+        "ms": 58,
+        "stdout": "DNS_TCP_OK\n198.18.1.81     example.com\n",
+        "stderr": ""
+      }
+    },
+    {
+      "id": "lifecycle.residual_ps",
+      "status": "pass",
+      "ms": 31,
+      "residualLines": [],
+      "psLines": 4,
+      "exit": 0,
+      "timedOut": false,
+      "stdout": "   PID   PPID NAME                       \n  5736    467 dev.legado.probe.legado_probe\n  5866   5736 ps\n",
+      "stderr": ""
+    }
+  ],
+  "buildNote": "targetSdk is fixed at build time (-PprobeTargetSdk); the app does not read it at runtime."
+}

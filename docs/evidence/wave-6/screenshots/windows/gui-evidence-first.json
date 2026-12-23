@@ -1,0 +1,231 @@
+{
+  "phase": "first",
+  "sandboxRoot": "<TEMP>\\w6-win-gui\\appdata",
+  "shotDir": "<TEMP>\\w6-win-gui\\shots",
+  "platform": "windows",
+  "evidence": [
+    {
+      "step": "sandbox",
+      "status": "ready",
+      "at": "2026-12-23T22:28:46.510331",
+      "root": "<TEMP>\\w6-win-gui\\appdata",
+      "existingFiles": 0
+    },
+    {
+      "step": "screenshot:01-shelf-empty",
+      "status": "captured",
+      "at": "2026-12-23T22:28:50.281752",
+      "note": "首次启动（沙箱新数据）空书架与操作按钮",
+      "file": "<TEMP>\\w6-win-gui\\shots\\01-shelf-empty.png",
+      "bytes": 108560,
+      "source": "Flutter RenderView.debugLayer(OffsetLayer).toImage",
+      "width": 1264,
+      "height": 681,
+      "meanLuma": 19.87,
+      "blackRatio": 0.0,
+      "distinctColors": 717
+    },
+    {
+      "step": "step1-启动空书架",
+      "status": "pass",
+      "at": "2026-12-23T22:28:50.287190"
+    },
+    {
+      "step": "screenshot:02-shelf",
+      "status": "captured",
+      "at": "2026-12-23T22:28:52.642505",
+      "note": "加入 2 本演示书籍后的书架（离线可读）",
+      "file": "<TEMP>\\w6-win-gui\\shots\\02-shelf.png",
+      "bytes": 91004,
+      "source": "Flutter RenderView.debugLayer(OffsetLayer).toImage",
+      "width": 1264,
+      "height": 681,
+      "meanLuma": 26.05,
+      "blackRatio": 0.0,
+      "distinctColors": 1316
+    },
+    {
+      "step": "step2-加入演示书籍",
+      "status": "pass",
+      "at": "2026-12-23T22:28:52.643577",
+      "books": 2
+    },
+    {
+      "step": "screenshot:03-reader",
+      "status": "captured",
+      "at": "2026-12-23T22:28:55.150854",
+      "note": "打开《灯下拾页》第一章（桌面 1280x720，auto→滚动模式）",
+      "file": "<TEMP>\\w6-win-gui\\shots\\03-reader.png",
+      "bytes": 150582,
+      "source": "Flutter RenderView.debugLayer(OffsetLayer).toImage",
+      "width": 1264,
+      "height": 681,
+      "meanLuma": 235.7,
+      "blackRatio": 0.0,
+      "distinctColors": 119
+    },
+    {
+      "step": "step3-打开阅读页",
+      "status": "pass",
+      "at": "2026-12-23T22:28:55.157370",
+      "pageLabel": null,
+      "chapterLabel": "第 1/5 章",
+      "scrollOffset": 0.0
+    },
+    {
+      "step": "step4-滚动诊断",
+      "status": "info",
+      "at": "2026-12-23T22:28:56.817841",
+      "before": [
+        "down:pixels=0.0,max=0.0,viewport=625.0",
+        "down:pixels=0.0,max=138.2,viewport=573.0"
+      ],
+      "after": [
+        "down:pixels=0.0,max=0.0,viewport=625.0",
+        "down:pixels=138.2,max=138.2,viewport=573.0"
+      ],
+      "controllerBefore": 0.0,
+      "controllerAfter": 138.19999999999993
+    },
+    {
+      "step": "screenshot:04-reader-scrolled",
+      "status": "captured",
+      "at": "2026-12-23T22:28:57.480821",
+      "note": "同一章内滚动排版：正文滚动到底（偏移 0.0 → 138.19999999999993）",
+      "file": "<TEMP>\\w6-win-gui\\shots\\04-reader-scrolled.png",
+      "bytes": 130072,
+      "source": "Flutter RenderView.debugLayer(OffsetLayer).toImage",
+      "width": 1264,
+      "height": 681,
+      "meanLuma": 237.22,
+      "blackRatio": 0.0,
+      "distinctColors": 135
+    },
+    {
+      "step": "step4-正文滚动",
+      "status": "pass",
+      "at": "2026-12-23T22:28:57.481436",
+      "before": 0.0,
+      "after": 138.19999999999993
+    },
+    {
+      "step": "screenshot:05-reader-next-chapter",
+      "status": "captured",
+      "at": "2026-12-23T22:28:59.642263",
+      "note": "点击「下一章」进入第二章",
+      "file": "<TEMP>\\w6-win-gui\\shots\\05-reader-next-chapter.png",
+      "bytes": 139271,
+      "source": "Flutter RenderView.debugLayer(OffsetLayer).toImage",
+      "width": 1264,
+      "height": 681,
+      "meanLuma": 236.55,
+      "blackRatio": 0.0,
+      "distinctColors": 137
+    },
+    {
+      "step": "step5-下一章",
+      "status": "pass",
+      "at": "2026-12-23T22:28:59.643609",
+      "chapterLabel": "第 2/5 章"
+    },
+    {
+      "step": "screenshot:06-shelf-continue",
+      "status": "captured",
+      "at": "2026-12-23T22:29:01.581972",
+      "note": "返回书架后出现「继续阅读」卡片",
+      "file": "<TEMP>\\w6-win-gui\\shots\\06-shelf-continue.png",
+      "bytes": 105872,
+      "source": "Flutter RenderView.debugLayer(OffsetLayer).toImage",
+      "width": 1264,
+      "height": 681,
+      "meanLuma": 27.96,
+      "blackRatio": 0.0,
+      "distinctColors": 1694
+    },
+    {
+      "step": "step6-返回书架",
+      "status": "pass",
+      "at": "2026-12-23T22:29:01.582971"
+    },
+    {
+      "step": "screenshot:07-agent-panel",
+      "status": "captured",
+      "at": "2026-12-23T22:29:03.794118",
+      "note": "「Agent 接入」面板未启用态：令牌遮蔽、草案区未展开",
+      "file": "<TEMP>\\w6-win-gui\\shots\\07-agent-panel.png",
+      "bytes": 120008,
+      "source": "Flutter RenderView.debugLayer(OffsetLayer).toImage",
+      "width": 1264,
+      "height": 681,
+      "meanLuma": 22.52,
+      "blackRatio": 0.4146,
+      "distinctColors": 1167
+    },
+    {
+      "step": "step7-Agent面板未启用",
+      "status": "pass",
+      "at": "2026-12-23T22:29:03.803895",
+      "mode": "off",
+      "draftsEmptyVisible": false
+    },
+    {
+      "step": "step8-外接dsh运行中",
+      "status": "unverified",
+      "at": "2026-12-23T22:29:03.803895",
+      "reason": "并发模型验收可能占用回环端口 1236/1235（22:20:15 实测 bind errno 10048），为不干扰他人进程未做启用验证"
+    },
+    {
+      "step": "step9-切回关闭",
+      "status": "unverified",
+      "at": "2026-12-23T22:29:03.804441",
+      "reason": "随 step8 跳过"
+    },
+    {
+      "step": "screenshot:10-agent-drafts",
+      "status": "captured",
+      "at": "2026-12-23T22:29:05.311821",
+      "note": "面板滚动到「书源草案」区：空态提示（未调用模型，无草案）",
+      "file": "<TEMP>\\w6-win-gui\\shots\\10-agent-drafts.png",
+      "bytes": 110818,
+      "source": "Flutter RenderView.debugLayer(OffsetLayer).toImage",
+      "width": 1264,
+      "height": 681,
+      "meanLuma": 21.37,
+      "blackRatio": 0.4146,
+      "distinctColors": 1130
+    },
+    {
+      "step": "step10-书源草案空态",
+      "status": "pass",
+      "at": "2026-12-23T22:29:05.312373",
+      "draftsEmptyVisible": true
+    },
+    {
+      "step": "step10-关闭面板",
+      "status": "pass",
+      "at": "2026-12-23T22:29:05.432988"
+    }
+  ],
+  "sandboxFiles": [
+    {
+      "path": "<sandbox>\\support\\agent_store\\tokens.v1.json",
+      "bytes": 132
+    },
+    {
+      "path": "<sandbox>\\support\\reader_store\\reader.lastBook.v1_bb45a6f4396d3218.json",
+      "bytes": 53
+    },
+    {
+      "path": "<sandbox>\\support\\reader_store\\reader.progress.v1_58b6d1feaa7b44da.json",
+      "bytes": 202
+    },
+    {
+      "path": "<sandbox>\\support\\reader_store\\reader.settings.v1_45bd046cad5394f8.json",
+      "bytes": 205
+    },
+    {
+      "path": "<sandbox>\\support\\reader_store\\reader.shelf.v1_91a74043ec076bf7.json",
+      "bytes": 637
+    }
+  ]
+}

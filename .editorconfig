@@ -1,0 +1,12 @@
+# managed-by: project-standards-template
+# 编辑器基础约定：UTF-8、LF 换行、末尾换行与空白处理；不强制各语言的缩进风格。
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+
+[*.md]
+trim_trailing_whitespace = true

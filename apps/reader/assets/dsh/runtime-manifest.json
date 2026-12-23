@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "distributionVersion": "0.3.0rc2",
+  "runtimeVersion": "0.3.0-rc.2",
+  "platform": "win",
+  "arch": "x64",
+  "artifact": {
+    "kind": "pypi-wheel",
+    "packageName": "deepseek-harness-runtime-bin",
+    "version": "0.3.0rc2",
+    "fileName": "deepseek_harness_runtime_bin-0.3.0rc2-py3-none-win_amd64.whl",
+    "url": "https://files.pythonhosted.org/packages/08/8b/14c50463b89eb3da57555e471ed0a1051a85d4bb48da967fe6538f5c1082/deepseek_harness_runtime_bin-0.3.0rc2-py3-none-win_amd64.whl",
+    "sizeBytes": 91234085,
+    "sha256": "869fa6783aaf9034771276c6550729380be4cb2414c80a53f5443f076ee1884c"
+  },
+  "entry": { "path": "deepseek_harness_runtime/runtime/deepseek-harness-sdk-runtime-win-x64.exe", "sizeBytes": 152313344, "sha256": "6b8cc6498a7ba84b58d1042754ded337fab176374a2e4a4b6fe49775d38bdc39" },
+  "companions": [
+    { "path": "deepseek_harness_runtime/runtime/deepseek-harness-sdk-runtime-win-x64-rg.exe", "sizeBytes": 5429760, "sha256": "f9dde63498b3193f098355dbec97af99dc4f6b8fa0df5ed04114a03012c042cb" }
+  ],
+  "payload": [
+    { "path": "deepseek_harness_runtime/runtime/deepseek-harness-sdk-runtime-win-x64.exe", "sizeBytes": 152313344, "sha256": "6b8cc6498a7ba84b58d1042754ded337fab176374a2e4a4b6fe49775d38bdc39" },
+    { "path": "deepseek_harness_runtime/runtime/deepseek-harness-sdk-runtime-win-x64-rg.exe", "sizeBytes": 5429760, "sha256": "f9dde63498b3193f098355dbec97af99dc4f6b8fa0df5ed04114a03012c042cb" },
+    { "path": "deepseek_harness_runtime/runtime/win-x64/downloads.json", "sizeBytes": 6630 },
+    { "path": "deepseek_harness_runtime_bin-0.3.0rc2.dist-info/licenses/LICENSE", "sizeBytes": 1065 },
+    { "path": "deepseek_harness_runtime_bin-0.3.0rc2.dist-info/licenses/THIRD_PARTY_NOTICES.md", "sizeBytes": 30466 },
+    { "path": "deepseek_harness_runtime_bin-0.3.0rc2.dist-info/METADATA", "sizeBytes": 11496 },
+    { "path": "deepseek_harness_runtime/__init__.py", "sizeBytes": 9373 },
+    { "path": "deepseek_harness_runtime/_resources.py", "sizeBytes": 6168 },
+    { "path": "deepseek_harness_runtime/deepseek-harness-runtime.json", "sizeBytes": 62 }
+  ],
+  "unpacked": { "totalBytes": 157809848, "fileCount": 12 },
+  "licenses": { "expression": "MIT", "licensePath": "deepseek_harness_runtime_bin-0.3.0rc2.dist-info/licenses/LICENSE", "thirdPartyNoticesPath": "deepseek_harness_runtime_bin-0.3.0rc2.dist-info/licenses/THIRD_PARTY_NOTICES.md" },
+  "source": { "registry": "pypi", "indexUrl": "https://pypi.org/pypi/deepseek-harness-runtime-bin/json", "uploadedAt": "2026-12-15T14:54:30Z" },
+  "devFallback": { "package": "dsh", "version": "0.3.0-rc.3", "profile": "sdk" }
+}
