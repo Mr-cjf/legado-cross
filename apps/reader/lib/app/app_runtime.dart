@@ -11,11 +11,13 @@ import '../core/persistence/file_cookie_store.dart';
 import '../core/services/app_services.dart';
 import '../services/agent/source_draft_service.dart';
 import '../services/agent_host/agent_host.dart';
+import '../services/agent_host/agent_process_launcher.dart';
+import '../services/agent_host/android_embedded_runtime_backend.dart';
+import '../services/agent_host/android_node_launcher.dart';
+import '../services/agent_host/android_npm_dsh_packages.dart';
 import '../services/agent_host/file_agent_host_config_store.dart';
 import '../services/agent_host/file_agent_session_store.dart';
 import '../services/agent_host/file_model_credentials_store.dart';
-import '../services/agent_host/mobile_bridge_client.dart';
-import '../services/agent_host/mobile_runtime_backend.dart';
 import '../services/agent_host/runtime_installer_impl.dart';
 import '../services/agent_host/runtime_locator_impl.dart';
 import '../services/agent_host/sdk_agent_host.dart';
@@ -25,6 +27,25 @@ import '../services/mcp/mcp.dart';
 import 'agent_credentials.dart';
 import 'embedded_agent_host.dart';
 import 'service_host.dart';
+
+/// 会话历史保守判定：仅当索引存在该会话记录且事件日志不存在/为空（真正
+/// 从未产生回合的空会话）时返回 `false`；无索引记录、日志非空（含坏行）、
+/// 索引损坏、读取失败一律返回 `true`，保守走真实 `session/resume`。
+Future<bool> _sessionHasHistory(
+  AgentSessionStore store,
+  AgentHostLayout layout,
+  String sessionId,
+) async {
+  try {
+    final summary = await store.findSession(sessionId);
+    if (summary == null) return true;
+    final file = File(layout.sessionEventsFile(sessionId));
+    if (!await file.exists()) return false;
+    return await file.length() > 0;
+  } catch (_) {
+    return true;
+  }
+}
 
 /// 运行时装配目标平台（默认按当前进程判断；仅测试注入）。
 enum AppRuntimePlatform { android, windowsX64, other }
@@ -130,6 +151,26 @@ class AppRuntime {
   /// 身份稳定的内嵌 Agent 宿主代理（由 [close] 优先关闭）。
   EmbeddedAgentHost get embeddedAgentHost => _embeddedAgentHost;
 
+  /// 内嵌宿主的统一装配入口（Android 与桌面分支共用）：仅对确认有索引记录且
+  /// 从未产生回合的空会话跳过 `session/resume`，其余情况保守保留真实恢复。
+  /// [memoryOnlySessions] 仅在 Android 内嵌（[AndroidNodeLauncher] / sdk-minimal
+  /// 无会话持久化）时启用：本进程活跃会话重选跳过 resume，跨进程历史会话按
+  /// lost 提示；桌面分支保持默认 false 的真实 resume 契约。
+  @visibleForTesting
+  static AgentHostFactory embeddedHostFactory({
+    required AgentSessionStore sessionStore,
+    required AgentHostLayout layout,
+    AgentProcessLauncher? launcher,
+    bool memoryOnlySessions = false,
+  }) {
+    return () => SdkAgentHost(
+      launcher: launcher,
+      sessionHasHistory: (sessionId) =>
+          _sessionHasHistory(sessionStore, layout, sessionId),
+      memoryOnlySessions: memoryOnlySessions,
+    );
+  }
+
   /// 装配运行时。
   ///
   /// [dataDirectory] 为空时使用 `path_provider` 的应用支持目录。
@@ -140,8 +181,9 @@ class AppRuntime {
   /// - Windows x64 且有清单：把 [DefaultAgentRuntimeLocator] 包装为
   ///   [WindowsRuntimeUpdateBackend]；无清单维持原样（定位器/安装器为 null）；
   /// - Android：无论清单如何，[runtimeInstaller] 为 null，[runtimeLocator] 为
-  ///   [AndroidMobileRuntimeBackend]，内嵌宿主经同一个 [MobileBridgeClient]
-  ///   启动 [SdkAgentHost]（不下载/执行任何桌面 runtime 二进制）；
+  ///   [AndroidEmbeddedRuntimeBackend]（随 APK 的 Node 与本地 npm 包，不依赖
+  ///   本机伴侣或配对），内嵌宿主经 [AndroidNodeLauncher] 启动 [SdkAgentHost]
+  ///   （不下载/执行任何桌面 runtime 二进制）；
   /// - 其它平台维持原样。
   static Future<AppRuntime> create({
     String? dataDirectory,
@@ -212,11 +254,19 @@ class AppRuntime {
     final AgentRuntimeLocator? runtimeLocator;
     final EmbeddedAgentHost embeddedAgentHost;
     if (targetPlatform == AppRuntimePlatform.android) {
-      final client = MobileBridgeClient(layout: agentHostLayout);
       runtimeInstaller = null;
-      runtimeLocator = AndroidMobileRuntimeBackend(client: client);
+      runtimeLocator = AndroidEmbeddedRuntimeBackend(
+        layout: agentHostLayout,
+        packages: AndroidNpmDshPackages(layout: agentHostLayout),
+      );
       embeddedAgentHost = EmbeddedAgentHost(
-        hostFactory: () => SdkAgentHost(launcher: client),
+        hostFactory: embeddedHostFactory(
+          sessionStore: agentSessionStore,
+          layout: agentHostLayout,
+          launcher: AndroidNodeLauncher(layout: agentHostLayout),
+          // Android 内嵌 sdk-minimal 会话仅存于 dsh 进程内存，不跨进程持久化。
+          memoryOnlySessions: true,
+        ),
       );
     } else {
       if (runtimeManifest == null) {
@@ -241,7 +291,12 @@ class AppRuntime {
               )
             : fallback;
       }
-      embeddedAgentHost = EmbeddedAgentHost();
+      embeddedAgentHost = EmbeddedAgentHost(
+        hostFactory: embeddedHostFactory(
+          sessionStore: agentSessionStore,
+          layout: agentHostLayout,
+        ),
+      );
     }
 
     return AppRuntime._(

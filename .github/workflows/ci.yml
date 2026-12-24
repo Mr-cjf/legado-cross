@@ -50,12 +50,34 @@ jobs:
   build-android:
     name: Android APK 调试版
     runs-on: ubuntu-latest
+    env:
+      # Gradle buildEmbeddedNode 任务调用的 Python：需要 Python 3.10+（仅标准库，无第三方依赖）
+      LEGADO_PYTHON: python
+      # 内嵌 Node CLI 的 nodejs-mobile 发行包缓存目录（可复用；由 actions/cache 缓存）
+      LEGADO_NODEJS_MOBILE_CACHE: ${{ github.workspace }}/.cache/legado-nodejs-mobile
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+      - name: 校验 Python 3.10+
+        run: |
+          python -c 'import sys; v = sys.version_info; print("python", sys.version.split()[0]); sys.exit(0 if v >= (3, 10) else 1)'
+      - name: 安装 Android NDK 28.2.13676358
+        run: |
+          SDKMANAGER="${ANDROID_SDK_ROOT:-$ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" "ndk;28.2.13676358"
+      - name: 缓存 nodejs-mobile 发行包
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.LEGADO_NODEJS_MOBILE_CACHE }}
+          # 键只关联平台与固定发行包 URL 的 SHA-256（与 build_android_node.py 中 ZIP_SHA256 一致），不含用户数据
+          key: nodejs-mobile-${{ runner.os }}-${{ runner.arch }}-8d563b4b51c3308a5ae97553294c890725b0bd71d7a2d24a2ba77d74115dbbc7
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}

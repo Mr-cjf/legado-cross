@@ -17,6 +17,7 @@ import '../../../services/agent_host/agent_host.dart' show AgentHostState, Agent
 import '../application/agent_chat_controller.dart';
 import '../application/agent_integration_controller.dart';
 import 'draft_review_dialog.dart';
+import 'dsh_licenses_page.dart';
 import 'dsh_runtime_update_section.dart';
 import 'mobile_companion_section.dart';
 import 'reader_theme.dart';
@@ -439,6 +440,7 @@ class _AgentIntegrationPanelState extends State<AgentIntegrationPanel> {
                         downloadBytes: controller.runtimeDownloadBytes,
                         progress: controller.updateProgress,
                         message: controller.runtimeUpdateMessage,
+                        androidEmbedded: controller.embeddedAndroid,
                         onCheckUpdate: controller.checkRuntimeUpdate,
                         onApplyUpdate: controller.applyRuntimeUpdate,
                         onRollback: controller.rollbackRuntimeUpdate,
@@ -473,6 +475,7 @@ class _AgentIntegrationPanelState extends State<AgentIntegrationPanel> {
                     _buildSectionTitle('书源草案'),
                     const SizedBox(height: 8),
                     ..._buildDrafts(controller),
+                    ..._buildLicensesEntry(controller),
                   ],
                 ),
               ),
@@ -571,15 +574,32 @@ class _AgentIntegrationPanelState extends State<AgentIntegrationPanel> {
             ),
           ),
           const SizedBox(height: 2),
-          const Text(
-            '外接 dsh 使用你自行启动的 dsh；内嵌 dsh 由应用自动安装运行时并在本机对话。'
-            '启用后仅在本机回环地址监听 MCP 与调试 WS，并校验访问令牌。',
-            style: TextStyle(
+          Text(
+            controller.embeddedAndroid
+                ? '外接 dsh 使用你自行启动的 dsh；内嵌 dsh 已内置在本 App 中。'
+                      '启用后仅在本机回环地址监听 MCP 与调试 WS，并校验访问令牌。'
+                : '外接 dsh 使用你自行启动的 dsh；内嵌 dsh 由应用自动安装运行时并在本机对话。'
+                      '启用后仅在本机回环地址监听 MCP 与调试 WS，并校验访问令牌。',
+            key: const ValueKey<String>('agent-mode-note'),
+            style: const TextStyle(
               color: ShelfPalette.faint,
               fontSize: 11.5,
               height: 1.4,
             ),
           ),
+          if (controller.embeddedAndroid) ...[
+            const SizedBox(height: 4),
+            const Text(
+              'Android 本机内嵌无需另装应用：首次启用会联网从 npm 下载并校验运行时，之后可独立更新；'
+              '本机模式仍需联网调用模型，模型配置（仅 DEEPSEEK_API_KEY）保存在 App 内。',
+              key: ValueKey<String>('agent-android-mode-note'),
+              style: TextStyle(
+                color: ShelfPalette.muted,
+                fontSize: 11.5,
+                height: 1.45,
+              ),
+            ),
+          ],
           const SizedBox(height: 10),
           SegmentedButton<AgentMode>(
             key: const ValueKey<String>('agent-mode-selector'),
@@ -682,7 +702,14 @@ class _AgentIntegrationPanelState extends State<AgentIntegrationPanel> {
         error != null ? ShelfPalette.danger : ShelfPalette.faint,
       ),
     };
-    final progressText = _embeddedProgressText(progress);
+    final androidEmbedded = controller.embeddedAndroid;
+    final progressText = _embeddedProgressText(
+      progress,
+      androidEmbedded: androidEmbedded,
+    );
+    // Android 本机安装/下载/校验失败时明确为「重试安装」，其余失败仍为「重试」。
+    final installError = error != null &&
+        (error.contains('安装') || error.contains('下载') || error.contains('校验'));
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -773,7 +800,9 @@ class _AgentIntegrationPanelState extends State<AgentIntegrationPanel> {
                     minimumSize: const Size(44, 44),
                   ),
                   icon: const Icon(Icons.refresh_rounded, size: 16),
-                  label: const Text('重试'),
+                  label: Text(
+                    androidEmbedded && installError ? '重试安装' : '重试',
+                  ),
                 ),
               ],
             ),
@@ -783,11 +812,18 @@ class _AgentIntegrationPanelState extends State<AgentIntegrationPanel> {
     );
   }
 
-  /// 安装进度文案：阶段说明 + 百分比（有总字节数时）。
-  static String? _embeddedProgressText(AgentRuntimeInstallProgress? progress) {
+  /// 安装进度文案：阶段说明 + 百分比 + 已下载字节（总量已知且大于 0 时）。
+  ///
+  /// 进度未知（fraction 为 null）时不显示百分比，由不定进度条表达；
+  /// 总大小未知（null/0）时不显示字节，避免出现「0 B」。
+  static String? _embeddedProgressText(
+    AgentRuntimeInstallProgress? progress, {
+    bool androidEmbedded = false,
+  }) {
     if (progress == null) return null;
     final phaseLabel = switch (progress.phase) {
-      AgentRuntimeInstallPhase.downloading => '正在下载内嵌 Agent 运行时',
+      AgentRuntimeInstallPhase.downloading =>
+        androidEmbedded ? '正在从 npm 下载内嵌 Agent 运行时' : '正在下载内嵌 Agent 运行时',
       AgentRuntimeInstallPhase.verifyingArtifact => '正在校验运行时安装包',
       AgentRuntimeInstallPhase.extracting => '正在解压运行时',
       AgentRuntimeInstallPhase.verifyingPayload => '正在校验运行时文件',
@@ -795,12 +831,25 @@ class _AgentIntegrationPanelState extends State<AgentIntegrationPanel> {
     };
     final message = progress.message?.trim() ?? '';
     final fraction = progress.fraction;
+    // Android 首装先下载主包再装依赖，百分比仅代表主包下载，须标明。
+    final mainPackageOnly = androidEmbedded &&
+        progress.phase == AgentRuntimeInstallPhase.downloading;
     final percent = fraction == null
         ? null
-        : '${(fraction.clamp(0.0, 1.0) * 100).round()}%';
+        : '${mainPackageOnly ? '主包 ' : ''}${(fraction.clamp(0.0, 1.0) * 100).round()}%';
+    String? bytes;
+    final received = progress.receivedBytes;
+    final total = progress.totalBytes;
+    if (progress.phase == AgentRuntimeInstallPhase.downloading &&
+        received != null &&
+        total != null &&
+        total > 0) {
+      bytes = '已下载 ${formatRuntimeBytes(received)} / ${formatRuntimeBytes(total)}';
+    }
     final parts = <String>[
       message.isEmpty ? phaseLabel : message,
       ?percent,
+      ?bytes,
     ];
     return parts.join(' · ');
   }
@@ -944,6 +993,47 @@ class _AgentIntegrationPanelState extends State<AgentIntegrationPanel> {
         fontSize: 11,
         fontWeight: FontWeight.w700,
         letterSpacing: 1.6,
+      ),
+    );
+  }
+
+  /// 滚动区底部「组件来源与开源许可」入口：Android 单 APK 内嵌后端即可见
+  /// （无需先安装 dsh）；Windows 桌面内嵌运行时显示 PyPI 来源与官方地址。
+  List<Widget> _buildLicensesEntry(AgentIntegrationController controller) {
+    final androidEmbedded = showAndroidDshLicensesEntry(
+      embeddedAndroid: controller.embeddedAndroid,
+    );
+    final windowsDesktop = showWindowsDshLicensesEntry(
+      embeddedAndroid: controller.embeddedAndroid,
+      runtimeUpdatesSupported: controller.runtimeUpdatesSupported,
+      mobileRuntime: controller.mobileRuntime,
+    );
+    if (!androidEmbedded && !windowsDesktop) return const <Widget>[];
+    return [
+      const SizedBox(height: 18),
+      DshLicensesEntryCard(
+        androidEmbedded: androidEmbedded,
+        windowsDesktop: windowsDesktop,
+        onOpen: () => _openDshLicenses(
+          androidEmbedded: androidEmbedded,
+          windowsDesktop: windowsDesktop,
+        ),
+      ),
+    ];
+  }
+
+  void _openDshLicenses({
+    required bool androidEmbedded,
+    required bool windowsDesktop,
+  }) {
+    unawaited(
+      Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => DshLicensesPage(
+            androidEmbedded: androidEmbedded,
+            windowsDesktop: windowsDesktop,
+          ),
+        ),
       ),
     );
   }

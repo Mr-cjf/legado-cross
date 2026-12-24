@@ -1,0 +1,76 @@
+{
+  "tag": "licenses-page",
+  "serial": "emulator-5558",
+  "avd": "legado_release_ui",
+  "package": "dev.example.legado_cross",
+  "foreground": "dev.example.legado_cross",
+  "captured_at": "2026-12-24T02:04:33",
+  "nodes": [
+    {
+      "text": "组件来源与开源许可",
+      "bounds": [
+        189,
+        108,
+        591,
+        165
+      ],
+      "clickable": false,
+      "enabled": true
+    },
+    {
+      "text": "Android 内置组件",
+      "bounds": [
+        42,
+        231,
+        1038,
+        333
+      ],
+      "clickable": false,
+      "enabled": true
+    },
+    {
+      "text": "随 APK 打包的许可文本",
+      "bounds": [
+        42,
+        1155,
+        1038,
+        1257
+      ],
+      "clickable": false,
+      "enabled": true
+    },
+    {
+      "text": "Node.js / nodejs-mobile 许可\nAPK 内置原生运行器（nodejs-mobile v24.24.0-0）的完整许可与第三方声明",
+      "bounds": [
+        42,
+        1389,
+        1038,
+        1625
+      ],
+      "clickable": true,
+      "enabled": true
+    },
+    {
+      "text": "Android NDK libc++ 通知\nAPK 内置 libc++_shared.so 对应的 LLVM libc++ NOTICE",
+      "bounds": [
+        42,
+        1625,
+        1038,
+        1819
+      ],
+      "clickable": true,
+      "enabled": true
+    },
+    {
+      "text": "Android NDK sysroot 通知\nAPK 内置 NDK sysroot 对应的 NOTICE",
+      "bounds": [
+        42,
+        1819,
+        1038,
+        1857
+      ],
+      "clickable": true,
+      "enabled": true
+    }
+  ]
+}

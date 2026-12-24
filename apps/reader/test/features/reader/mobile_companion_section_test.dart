@@ -19,14 +19,20 @@ const ValueKey<String> _unpairKey = ValueKey<String>(
   'mobile-companion-unpair-button',
 );
 const ValueKey<String> _errorKey = ValueKey<String>('mobile-companion-error');
-const ValueKey<String> _noticeKey = ValueKey<String>('mobile-companion-notice');
+const ValueKey<String> _noticeKey = ValueKey<String>(
+  'mobile-companion-notice',
+);
 
-Widget _scaledApp({required Widget home, double textScale = 1.0}) {
+Widget _scaledApp({
+  required Widget home,
+  double textScale = 1.0,
+}) {
   return MaterialApp(
     theme: buildShelfTheme(),
     builder: (context, child) => MediaQuery(
-      data: MediaQuery.of(context)
-          .copyWith(textScaler: TextScaler.linear(textScale)),
+      data: MediaQuery.of(
+        context,
+      ).copyWith(textScaler: TextScaler.linear(textScale)),
       child: child!,
     ),
     home: home,
@@ -144,9 +150,7 @@ void main() {
   });
 
   group('MobileCompanionDialog', () {
-    testWidgets('未配对时说明 Android 无官方原生包、Termux + Ubuntu、bridge 脚本与安全边界', (
-      tester,
-    ) async {
+    testWidgets('未配对时说明 Android 无官方原生包、Termux + Ubuntu、bridge 脚本与安全边界', (tester) async {
       await _pumpDialog(tester, paired: false);
 
       expect(find.byKey(_dialogKey), findsOneWidget);
@@ -219,41 +223,44 @@ void main() {
       );
     });
 
-    testWidgets('提交去掉首尾空白的配对码；等待期间禁用输入并显示配对中，完成后清空输入', (tester) async {
-      final received = <String>[];
-      final completer = Completer<String?>();
-      await _pumpDialog(
-        tester,
-        paired: false,
-        onPair: (code) {
-          received.add(code);
-          return completer.future;
-        },
-      );
+    testWidgets(
+      '提交去掉首尾空白的配对码；等待期间禁用输入并显示配对中，完成后清空输入',
+      (tester) async {
+        final received = <String>[];
+        final completer = Completer<String?>();
+        await _pumpDialog(
+          tester,
+          paired: false,
+          onPair: (code) {
+            received.add(code);
+            return completer.future;
+          },
+        );
 
-      await tester.enterText(find.byKey(_fieldKey), '  a1b2-c3d4  ');
-      await tester.tap(find.byKey(_pairKey));
-      await tester.pump();
+        await tester.enterText(find.byKey(_fieldKey), '  a1b2-c3d4  ');
+        await tester.tap(find.byKey(_pairKey));
+        await tester.pump();
 
-      expect(received, ['a1b2-c3d4']);
-      expect(find.text('配对中…'), findsOneWidget);
-      expect(tester.widget<TextField>(find.byKey(_fieldKey)).enabled, isFalse);
-      expect(
-        tester.widget<ButtonStyleButton>(find.byKey(_pairKey)).onPressed,
-        isNull,
-      );
+        expect(received, ['a1b2-c3d4']);
+        expect(find.text('配对中…'), findsOneWidget);
+        expect(tester.widget<TextField>(find.byKey(_fieldKey)).enabled, isFalse);
+        expect(
+          tester.widget<ButtonStyleButton>(find.byKey(_pairKey)).onPressed,
+          isNull,
+        );
 
-      completer.complete(null);
-      await tester.pump();
-      await tester.pump();
+        completer.complete(null);
+        await tester.pump();
+        await tester.pump();
 
-      expect(find.text('配对中…'), findsNothing);
-      final field = tester.widget<TextField>(find.byKey(_fieldKey));
-      expect(field.controller!.text, isEmpty);
-      expect(field.enabled, isTrue);
-      expect(find.byKey(_errorKey), findsNothing);
-      expect(_allText(tester).contains('a1b2-c3d4'), isFalse);
-    });
+        expect(find.text('配对中…'), findsNothing);
+        final field = tester.widget<TextField>(find.byKey(_fieldKey));
+        expect(field.controller!.text, isEmpty);
+        expect(field.enabled, isTrue);
+        expect(find.byKey(_errorKey), findsNothing);
+        expect(_allText(tester).contains('a1b2-c3d4'), isFalse);
+      },
+    );
 
     testWidgets('配对失败时显示错误并清空输入，可再次尝试', (tester) async {
       var calls = 0;
@@ -385,7 +392,11 @@ void main() {
     });
 
     testWidgets('解除绑定失败时显示错误并可重试', (tester) async {
-      await _pumpDialog(tester, paired: true, onUnpair: () async => '无法连接本机伴侣');
+      await _pumpDialog(
+        tester,
+        paired: true,
+        onUnpair: () async => '无法连接本机伴侣',
+      );
 
       await tester.tap(find.byKey(_unpairKey));
       await tester.pumpAndSettle();

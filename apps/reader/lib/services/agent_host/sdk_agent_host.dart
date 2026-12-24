@@ -12,9 +12,18 @@ import 'agent_process_launcher.dart';
 /// 生命周期与事件契约见 `agent_host.dart`。实现约定：
 /// - 会话列表索引不由本类维护（`listSessions` 返回空列表，由上层
 ///   `AgentSessionStore` 组合会话索引）；`newSession` 本地生成会话 id 且不
-///   发送 RPC；`openSession` 总是尝试 `session/resume`，失败不抛而是返回
+///   发送 RPC；`openSession` 默认尝试 `session/resume`，失败不抛而是返回
 ///   `contextState: lost` 并带脱敏 `notice`（`sessionNotFound` 由契约层/上层
-///   组合判定）。
+///   组合判定）。仅当注入的 [sessionHasHistory] 明确返回 `false`（上层已确认
+///   该会话有索引记录且从未产生回合）时跳过 `session/resume`，直接按 active、
+///   `resumed=false` 开放；未注入、返回 `true` 或探测抛错一律保守走真实
+///   resume。
+/// - [memoryOnlySessions] 为 true（Android 内嵌 sdk-minimal 会话不跨进程持久化）：
+///   本进程已建立且仍活跃的会话（`newSession`、空会话打开、resume 成功）记录在
+///   内存活跃集合中，重选时跳过 `session/resume` 直接按 active 开放；进程失效、
+///   异常退出、停止/重启/关闭后清空。不在活跃集合且已有历史记录的会话无法跨
+///   进程恢复，直接按 lost 契约返回中文 `notice`，不发送 `session/resume` 冒充
+///   恢复；空会话（`sessionHasHistory` 明确返回 `false`）语义不变。
 /// - MCP token 只写入临时 patch 文件（`--patch <file>`），绝不进入 argv/事件/
 ///   日志；stderr 与协议错误帧在暴露前脱敏（apiKey / mcpToken）。
 /// - 活动回合（发送 `session/query` 后至 `SessionTurnEnded` 或
@@ -30,6 +39,8 @@ final class SdkAgentHost implements AgentHost {
     this.shutdownTimeout = AgentHostTimeouts.shutdown,
     this.terminateGrace = AgentHostTimeouts.terminateGrace,
     this.killWait = AgentHostTimeouts.killWait,
+    this.sessionHasHistory,
+    this.memoryOnlySessions = false,
   }) : _launcher = launcher ?? IoAgentProcessLauncher() {
     _mapper =
         eventMapper ??
@@ -61,6 +72,18 @@ final class SdkAgentHost implements AgentHost {
   /// `killTree()` 后等待退出（默认 [AgentHostTimeouts.killWait]）。
   final Duration killWait;
 
+  /// 会话历史探测回调：仅当返回 `false` 时按空会话跳过 `session/resume`；
+  /// 未提供、返回 `true` 或抛错一律保守走真实 resume。
+  final Future<bool> Function(String sessionId)? sessionHasHistory;
+
+  /// 会话仅存于当前进程内存（Android 内嵌 sdk-minimal 无持久化）时为 true：
+  /// 本进程活跃会话重选跳过 `session/resume`；跨进程已发消息的历史会话按 lost
+  /// 返回中文提示。默认 false，保留桌面端真实 `session/resume` 契约。
+  final bool memoryOnlySessions;
+
+  /// 内存会话失效时的中文提示（仅 [memoryOnlySessions] 为 true 时使用）。
+  static const String memorySessionLostNotice = '本地聊天记录仍可查看，请新建会话继续';
+
   final StreamController<AgentHostEvent> _events =
       StreamController<AgentHostEvent>.broadcast();
   final List<String> _diagnostics = <String>[];
@@ -89,6 +112,11 @@ final class SdkAgentHost implements AgentHost {
 
   String? _currentSessionId;
   final Set<String> _seenSessionIds = <String>{};
+
+  /// 本次宿主进程内已建立且真实可用的会话（仅 [memoryOnlySessions] 使用）。
+  /// 不能用 [_seenSessionIds] 代替：后者包含历史/恢复失败等非活跃会话。
+  final Set<String> _liveSessionIds = <String>{};
+  int _sessionOpenSerial = 0;
 
   bool _turnActive = false;
   bool _turnSeen = false;
@@ -148,12 +176,14 @@ final class SdkAgentHost implements AgentHost {
   @override
   Future<SessionOpenResult> newSession() async {
     _checkReadyForSessionOperation();
+    _sessionOpenSerial++;
     final config = _config!;
     var id = AgentSessionId.generate();
     while (_seenSessionIds.contains(id)) {
       id = AgentSessionId.generate();
     }
     _seenSessionIds.add(id);
+    if (memoryOnlySessions) _liveSessionIds.add(id);
     _currentSessionId = id;
     final now = DateTime.now();
     final summary = AgentSessionSummary(
@@ -185,6 +215,8 @@ final class SdkAgentHost implements AgentHost {
     }
     final config = _config!;
     final now = DateTime.now();
+    final serial = ++_sessionOpenSerial;
+    final process = _process;
     AgentSessionSummary summary(AgentSessionContextState contextState) =>
         AgentSessionSummary(
           id: sessionId,
@@ -197,12 +229,60 @@ final class SdkAgentHost implements AgentHost {
           draftRefs: const <String>[],
           lastStatus: AgentSessionLastStatus.idle,
         );
+    // 内存会话（Android sdk-minimal）：本次进程已建立且真实可用的会话重选时
+    // 无需再探测或 session/resume，直接按 active 开放。
+    if (memoryOnlySessions && _liveSessionIds.contains(sessionId)) {
+      _currentSessionId = sessionId;
+      _seenSessionIds.add(sessionId);
+      return SessionOpenResult(
+        session: summary(AgentSessionContextState.active),
+        contextState: AgentSessionContextState.active,
+        resumed: false,
+      );
+    }
+    final probe = sessionHasHistory;
+    if (probe != null) {
+      bool hasHistory;
+      try {
+        hasHistory = await probe(sessionId);
+      } catch (_) {
+        // 探测失败不能证明是空会话，保守走真实 session/resume。
+        hasHistory = true;
+      }
+      // 探测期间宿主可能已关闭、重启、终止，或出现新回合/新会话操作；
+      // 此时不能再开放会话，也不能发送 session/resume。
+      _checkSessionOpenStillValid(process, serial);
+      if (!hasHistory) {
+        _currentSessionId = sessionId;
+        _seenSessionIds.add(sessionId);
+        if (memoryOnlySessions) _liveSessionIds.add(sessionId);
+        return SessionOpenResult(
+          session: summary(AgentSessionContextState.active),
+          contextState: AgentSessionContextState.active,
+          resumed: false,
+        );
+      }
+    }
+    if (memoryOnlySessions) {
+      // 跨进程已发消息的历史会话无法在无持久化进程内恢复，不能以空对话冒充
+      // 恢复：按既有 lost 契约返回中文提示，不发送 session/resume。
+      _currentSessionId = sessionId;
+      _seenSessionIds.add(sessionId);
+      _liveSessionIds.remove(sessionId);
+      return SessionOpenResult(
+        session: summary(AgentSessionContextState.lost),
+        contextState: AgentSessionContextState.lost,
+        resumed: false,
+        notice: memorySessionLostNotice,
+      );
+    }
     _currentSessionId = sessionId;
     _seenSessionIds.add(sessionId);
     try {
       await _rpc('session/resume', <String, Object?>{
         'sessionId': sessionId,
       }, timeout: resumeTimeout);
+      if (memoryOnlySessions) _liveSessionIds.add(sessionId);
       return SessionOpenResult(
         session: summary(AgentSessionContextState.active),
         contextState: AgentSessionContextState.active,
@@ -283,6 +363,8 @@ final class SdkAgentHost implements AgentHost {
     } catch (error) {
       if (!_turnSeen) {
         _turnActive = false;
+        // 查询被拒绝且未进入回合：会话可能已失效，移除内存活跃标记。
+        if (memoryOnlySessions) _liveSessionIds.remove(sessionId);
       }
       rethrow;
     }
@@ -408,6 +490,7 @@ final class SdkAgentHost implements AgentHost {
         _rejectAllPending(expected: true, exitCode: _lastExitCode);
       }
       _currentSessionId = null;
+      _liveSessionIds.clear();
       _turnActive = false;
       _turnSeen = false;
     } catch (_) {
@@ -449,6 +532,34 @@ final class SdkAgentHost implements AgentHost {
     }
   }
 
+  void _checkSessionOpenStillValid(AgentHostProcess? process, int serial) {
+    if (_closed || _closing) throw _hostClosed();
+    if (_restarting) {
+      throw AgentHostException(
+        AgentHostErrorCode.hostBusy,
+        'Agent Host is restarting',
+      );
+    }
+    if (_state != AgentHostState.ready) {
+      throw AgentHostException(
+        AgentHostErrorCode.hostNotStarted,
+        'Agent Host is not ready',
+      );
+    }
+    if (_turnActive) {
+      throw AgentHostException(
+        AgentHostErrorCode.hostBusy,
+        'a turn is already in progress',
+      );
+    }
+    if (!identical(_process, process) || serial != _sessionOpenSerial) {
+      throw AgentHostException(
+        AgentHostErrorCode.hostBusy,
+        'Agent Host state changed during session open',
+      );
+    }
+  }
+
   Future<HostStartInfo> _startProcess(ResolvedAgentLaunchConfig config) async {
     if (_closed || _closing) throw _hostClosed();
     // 启动前统一校验模型配置，非法枚举/越界 maxTokens 以 invalidConfig 拒绝，不启动进程。
@@ -466,6 +577,7 @@ final class SdkAgentHost implements AgentHost {
     _exitedEventSent = false;
     _protocolTerminating = false;
     _protocolTermination = null;
+    _liveSessionIds.clear();
     _turnActive = false;
     _turnSeen = false;
     _activeTurn = null;
@@ -583,6 +695,7 @@ final class SdkAgentHost implements AgentHost {
       }
     }
     _rejectAllPending(expected: true, exitCode: _lastExitCode);
+    _liveSessionIds.clear();
     if (!_closed && !_closing) {
       _state = AgentHostState.stopped;
     }
@@ -664,6 +777,7 @@ final class SdkAgentHost implements AgentHost {
     }
     _process = null;
     _currentSessionId = null;
+    _liveSessionIds.clear();
     _turnActive = false;
     _turnSeen = false;
     _activeTurn = null;
@@ -800,6 +914,7 @@ final class SdkAgentHost implements AgentHost {
     }
     _process = null;
     _currentSessionId = null;
+    _liveSessionIds.clear();
     _turnActive = false;
     _turnSeen = false;
     _activeTurn = null;
@@ -898,6 +1013,7 @@ final class SdkAgentHost implements AgentHost {
       exitCode: _lastExitCode,
       stderrTail: _stderrTail(),
     );
+    _liveSessionIds.clear();
     _state = AgentHostState.stopped;
     final future = _finishProtocolTermination(process);
     _protocolTermination = future;
@@ -940,6 +1056,7 @@ final class SdkAgentHost implements AgentHost {
       _process = null;
     }
     _currentSessionId = null;
+    _liveSessionIds.clear();
     _turnActive = false;
     _turnSeen = false;
     _activeTurn = null;

@@ -1087,9 +1087,35 @@ void main() {
       final draftId =
           (jsonDecode(created.text) as Map<String, dynamic>)['draftId']
               as String;
+
+      // 确认前：草案不进入正式库，MCP 读不到、列表也不含该源。
+      final hiddenGet = await tools.call('get_source', <String, dynamic>{
+        'url': mcpVerifyCandidateUrl,
+      });
+      expect(hiddenGet.isError, isTrue);
+      expect(hiddenGet.text, '未找到书源，请检查书源地址');
+      final hiddenList = await tools.call('list_sources', <String, dynamic>{});
+      expect(hiddenList.isError, isFalse);
+      expect(hiddenList.text, startsWith('共 0 条'));
+
+      // 本机确认（MCP 不暴露 confirm 工具）。
       await harness.draftService.confirm(draftId, expectedRevision: 1);
       final before = (await harness.draftService.get(draftId))!;
       expect(before.status, DraftStatus.applied);
+
+      // 确认后：MCP get_source 可读候选内容，list_sources 出现该源。
+      final visibleGet = await tools.call('get_source', <String, dynamic>{
+        'url': mcpVerifyCandidateUrl,
+      });
+      expect(visibleGet.isError, isFalse);
+      expect(visibleGet.text, contains('"bookSourceName": "候选源"'));
+      expect(visibleGet.text, contains('"bookSourceUrl": "$mcpVerifyCandidateUrl"'));
+      final visibleList = await tools.call('list_sources', <String, dynamic>{});
+      expect(visibleList.isError, isFalse);
+      expect(visibleList.text, startsWith('共 1 条'));
+      expect(visibleList.text, contains('候选源'));
+      expect(tools.hasTool('confirm_draft'), isFalse);
+      expect(tools.hasTool('cancel_draft'), isFalse);
 
       final rejected = await tools.call('debug_source', <String, dynamic>{
         'draftId': draftId,

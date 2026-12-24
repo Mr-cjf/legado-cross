@@ -7,6 +7,8 @@
 ///   为“已保存，正在重启内嵌 Agent…”）。
 library;
 
+import 'dart:async' show unawaited;
+
 import 'package:material_ui/material_ui.dart';
 
 import '../../application/agent_chat_controller.dart';
@@ -15,9 +17,13 @@ import '../../../../services/agent_host/agent_model_config.dart';
 import '../reader_theme.dart';
 
 /// 打开模型配置对话框；保存成功返回 `true`，取消/关闭返回 `false`/`null`。
+///
+/// [androidEmbedded] 为 Android 单 APK 本机内嵌模式：仅支持默认
+/// `DEEPSEEK_API_KEY`，仍需联网调用模型，配置保留在 App 内。
 Future<bool?> showModelConfigDialog(
   BuildContext context, {
   required AgentChatController controller,
+  bool androidEmbedded = false,
 }) {
   return showDialog<bool>(
     context: context,
@@ -29,7 +35,10 @@ Future<bool?> showModelConfigDialog(
         insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 520, maxHeight: 700),
-          child: ModelConfigDialog(controller: controller),
+          child: ModelConfigDialog(
+            controller: controller,
+            androidEmbedded: androidEmbedded,
+          ),
         ),
       );
     },
@@ -46,9 +55,16 @@ const List<(String, String)> _reasoningOptions = <(String, String)>[
 ];
 
 class ModelConfigDialog extends StatefulWidget {
-  const ModelConfigDialog({super.key, required this.controller});
+  const ModelConfigDialog({
+    super.key,
+    required this.controller,
+    this.androidEmbedded = false,
+  });
 
   final AgentChatController controller;
+
+  /// 是否为 Android 单 APK 本机内嵌模式（展示本机模式说明）。
+  final bool androidEmbedded;
 
   @override
   State<ModelConfigDialog> createState() => _ModelConfigDialogState();
@@ -118,6 +134,27 @@ class _ModelConfigDialogState extends State<ModelConfigDialog> {
         _model.text = AgentModelConfig.defaultModel;
       });
     }
+  }
+
+  /// 仅 Android 本机内嵌模式：旧配置使用了非默认凭据引用时需要显式恢复入口。
+  bool get _needsDefaultCredentialRecovery =>
+      widget.androidEmbedded &&
+      _credentialRef != AgentModelConfig.defaultCredentialRef;
+
+  /// 把对话框中的凭据引用切回默认 `DEEPSEEK_API_KEY`（只改内存状态，保存才落盘；
+  /// 不删除、不迁移旧凭据，也不显示旧键名）。
+  Future<void> _useDefaultCredential() async {
+    if (_saving) return;
+    const defaultRef = AgentModelConfig.defaultCredentialRef;
+    if (_credentialRef == defaultRef) return;
+    setState(() {
+      _credentialRef = defaultRef;
+      _hasStoredKey = false;
+      _errorText = null;
+    });
+    final hasKey = await widget.controller.hasStoredApiKey(defaultRef);
+    if (!mounted || _credentialRef != defaultRef) return;
+    setState(() => _hasStoredKey = hasKey);
   }
 
   String? _trimmedOrNull(TextEditingController controller) {
@@ -331,6 +368,77 @@ class _ModelConfigDialogState extends State<ModelConfigDialog> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          if (widget.androidEmbedded) ...[
+            Container(
+              key: const ValueKey<String>('model-config-android-note'),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                color: ShelfPalette.accent.withValues(alpha: 0.10),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                  color: ShelfPalette.accent.withValues(alpha: 0.30),
+                ),
+              ),
+              child: const Text(
+                'Android 本机内嵌模式仅支持默认 DEEPSEEK_API_KEY 凭据；仍需联网调用模型。API Key 与模型配置保留在 App 内。',
+                style: TextStyle(
+                  color: ShelfPalette.text,
+                  fontSize: 11.5,
+                  height: 1.45,
+                ),
+              ),
+            ),
+            const SizedBox(height: 10),
+            if (_needsDefaultCredentialRecovery) ...[
+              Container(
+                key: const ValueKey<String>('model-config-credential-recovery'),
+                padding: const EdgeInsets.fromLTRB(10, 8, 10, 4),
+                decoration: BoxDecoration(
+                  color: ShelfPalette.danger.withValues(alpha: 0.10),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: ShelfPalette.danger.withValues(alpha: 0.35),
+                  ),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      '当前保存的模型配置使用了非默认凭据设置，Android 本机内嵌模式无法启动。可恢复为默认 DEEPSEEK_API_KEY；已保存的密钥不会被删除，恢复后请确认 API Key 并保存。',
+                      style: TextStyle(
+                        color: ShelfPalette.text,
+                        fontSize: 11.5,
+                        height: 1.45,
+                      ),
+                    ),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: TextButton.icon(
+                        key: const ValueKey<String>(
+                          'model-config-use-default-credential',
+                        ),
+                        onPressed: _saving
+                            ? null
+                            : () => unawaited(_useDefaultCredential()),
+                        icon: const Icon(Icons.restore_rounded, size: 15),
+                        label: const Text('恢复默认凭据'),
+                        style: TextButton.styleFrom(
+                          foregroundColor: ShelfPalette.accent,
+                          minimumSize: const Size(44, 44),
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                          textStyle: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 10),
+            ],
+          ],
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [

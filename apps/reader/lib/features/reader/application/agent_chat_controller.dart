@@ -338,7 +338,8 @@ List<ChatItem> buildChatItems(List<AgentSessionEventRecord> events) {
               seq: record.seq,
               kind: ChatNoticeKind.interrupted,
               text: '回合已中断',
-              detail: '内嵌 SDK 暂不支持取消单个回合；可停止并重启后继续。',
+              detail:
+                  '内嵌 SDK 暂不支持取消单个回合；可停止并重启，但会丢失会话上下文，本地历史仍可查看，需新建会话继续。',
             ),
           );
         } else if (kind == 'unknown') {
@@ -422,6 +423,10 @@ class AgentChatController extends ChangeNotifier {
   List<PendingApproval> _pendingApprovals = const [];
   List<PendingQuestion> _pendingQuestions = const [];
   bool _runtimeSwapLocked = false;
+  // 宿主切换/重启失败后残留的锁：仅允许下一次重试（重轮换/重配对/重保存）
+  // 接管，不允许普通聊天操作闯过。
+  bool _failedSwapLock = false;
+  bool _sessionUnbound = false;
 
   // --- 只读视图 ---
 
@@ -467,6 +472,12 @@ class AgentChatController extends ChangeNotifier {
   /// 避免运行时替换瞬间产生竞态。
   bool get runtimeSwapLocked => _runtimeSwapLocked;
 
+  /// 宿主切换/重启后当前会话尚未在新宿主上重新打开（或恢复失败）。
+  ///
+  /// 为 true 时禁止发送，避免旧界面把消息发往没有打开会话的新宿主；打开/新建
+  /// 会话成功或重新绑定成功后清除。
+  bool get sessionUnbound => _sessionUnbound;
+
   /// 当前是否可安全切换内嵌运行时（无进行中操作、回合、审批或提问）。
   bool get isIdleForRuntimeSwap =>
       !_disposed &&
@@ -485,10 +496,36 @@ class AgentChatController extends ChangeNotifier {
     return true;
   }
 
+  /// 为一次宿主切换（重启、轮换令牌、重配对、保存配置）取得切换锁。
+  ///
+  /// 空闲时正常加锁；若锁因上一次切换失败而残留（`_failedSwapLock`），
+  /// 允许本次重试接管同一把锁继续操作。进行中的回合/审批/提问或他人持锁
+  /// 时拒绝并返回 false。
+  bool tryLockForHostSwap() {
+    if (_disposed) return false;
+    if (_runtimeSwapLocked) {
+      if (!_failedSwapLock) return false;
+      _failedSwapLock = false;
+      _notify();
+      return true;
+    }
+    return tryLockForRuntimeSwap();
+  }
+
   /// 释放运行时切换锁。
   void unlockRuntimeSwap() {
+    _failedSwapLock = false;
     if (!_runtimeSwapLocked) return;
     _runtimeSwapLocked = false;
+    _notify();
+  }
+
+  /// 宿主切换/重启失败、当前会话不再在新宿主上打开时调用：禁止发送，
+  /// 直到重新绑定、打开/新建会话或新建会话成功。
+  void notifyHostSwapInterrupted() {
+    if (_disposed) return;
+    _refreshHostState();
+    if (_currentSessionId != null) _sessionUnbound = true;
     _notify();
   }
 
@@ -506,6 +543,7 @@ class AgentChatController extends ChangeNotifier {
   /// 不能发送时的原因文案；可发送时为 null。
   String? get sendDisabledReason {
     if (_runtimeSwapLocked) return '正在切换内嵌 Agent 运行时，请稍候';
+    if (_sessionUnbound) return '会话尚未恢复，本地历史仍可查看，请重新打开或新建会话';
     if (_currentSessionId == null) return '请先新建或打开一个会话';
     if (contextLost) return '会话上下文已丢失，请新建会话继续';
     if (_turnRunning) return '回合进行中…（内嵌模式暂不支持取消）';
@@ -759,6 +797,7 @@ class AgentChatController extends ChangeNotifier {
       }
       if (_disposed) return;
       _currentSessionId = summary.id;
+      _sessionUnbound = false;
       _upsertSession(stored);
       _events = const [];
       _contextState = result.contextState;
@@ -813,6 +852,7 @@ class AgentChatController extends ChangeNotifier {
       }
       if (_disposed) return;
       _currentSessionId = sessionId;
+      _sessionUnbound = false;
       _upsertSession(session);
       _contextState = result.contextState;
       _contextLostNotice = result.contextState == AgentSessionContextState.lost
@@ -977,15 +1017,16 @@ class AgentChatController extends ChangeNotifier {
           _pendingApprovals = const [];
           _pendingQuestions = const [];
           _turnRunning = false;
+          _sessionUnbound = false;
           _currentSessionId = null;
           _currentSession = null;
           _events = const [];
           _contextState = null;
           _contextLostNotice = null;
           _infoNotice = interruptedTurn
-              ? '已中断当前回合，会话上下文已丢失，请新建会话继续'
+              ? '已中断当前回合，会话上下文已丢失，本地历史仍可查看，请新建会话继续'
               : hadSession
-                  ? '内嵌 Agent 已重启，会话上下文已丢失，请新建会话继续'
+                  ? '内嵌 Agent 已重启，会话上下文已丢失，本地历史仍可查看，请新建会话继续'
                   : '内嵌 Agent 已重启，请新建会话继续';
         }
         _busy = false;
@@ -1007,6 +1048,7 @@ class AgentChatController extends ChangeNotifier {
     _refreshHostState();
     final sessionId = _currentSessionId;
     if (sessionId == null) {
+      _sessionUnbound = false;
       _turnRunning = false;
       _notify();
       return;
@@ -1015,6 +1057,7 @@ class AgentChatController extends ChangeNotifier {
     try {
       final result = await host.openSession(sessionId);
       if (_disposed) return;
+      _sessionUnbound = false;
       _upsertSession(result.session);
       _contextState = result.contextState;
       _contextLostNotice = result.contextState == AgentSessionContextState.lost
@@ -1037,6 +1080,8 @@ class AgentChatController extends ChangeNotifier {
       if (!_disposed) {
         _infoNotice = '会话自动恢复失败，本地历史仍可查看：${_friendly(error)}';
         _turnRunning = false;
+        // 新宿主上没有打开该会话：禁止旧界面继续发送，直到重新打开或新建会话。
+        _sessionUnbound = true;
       }
     }
     if (!_disposed) {
@@ -1069,56 +1114,97 @@ class AgentChatController extends ChangeNotifier {
     }
   }
 
+  /// 模型设置变更前确认空闲并持有运行时切换锁；返回 null 表示已上锁。
+  String? _lockForModelSettingsChange() {
+    if (_disposed) return '当前对话不可用';
+    if (_runtimeSwapLocked) {
+      if (!_failedSwapLock) return '正在切换内嵌 Agent 运行时，请稍候';
+      // 接管上一次失败重启残留的锁：再次修改配置即视为重试。
+      _failedSwapLock = false;
+      _notify();
+      return null;
+    }
+    if (!isIdleForRuntimeSwap) {
+      return '当前对话尚未空闲（回合、审批、提问或会话切换进行中），请空闲后再修改模型配置';
+    }
+    _runtimeSwapLocked = true;
+    _notify();
+    return null;
+  }
+
+  void _unlockModelSettings() {
+    _failedSwapLock = false;
+    if (!_runtimeSwapLocked) return;
+    _runtimeSwapLocked = false;
+    _notify();
+  }
+
   /// 校验并保存模型配置；`newApiKey` 非空时才写入 API Key。
   ///
   /// 返回 null 表示保存成功；否则返回可内联展示的中文错误文案。
   Future<String?> applyModelConfig(AgentModelConfig config, {String? newApiKey}) async {
-    if (_runtimeSwapLocked) return '正在切换内嵌 Agent 运行时，请稍候';
+    final denied = _lockForModelSettingsChange();
+    if (denied != null) return denied;
+    var releaseLock = true;
     try {
-      config.validate();
-    } on AgentHostException catch (error) {
-      return modelConfigErrorText(error);
-    } catch (error) {
-      return '模型配置无效：${_friendly(error)}';
-    }
-    try {
-      await gateway.saveConfig(config);
-      final key = newApiKey?.trim() ?? '';
-      if (key.isNotEmpty) {
-        await gateway.saveApiKey(config.credentialRef, key);
+      try {
+        config.validate();
+      } on AgentHostException catch (error) {
+        return modelConfigErrorText(error);
+      } catch (error) {
+        return '模型配置无效：${_friendly(error)}';
       }
-    } catch (error) {
-      final message = '保存模型配置失败：${_friendly(error)}';
-      if (!_disposed) {
-        _errorText = message;
-        _notify();
+      try {
+        await gateway.saveConfig(config);
+        final key = newApiKey?.trim() ?? '';
+        if (key.isNotEmpty) {
+          await gateway.saveApiKey(config.credentialRef, key);
+        }
+      } catch (error) {
+        final message = '保存模型配置失败：${_friendly(error)}';
+        if (!_disposed) {
+          _errorText = message;
+          _notify();
+        }
+        return message;
       }
-      return message;
+      releaseLock = await _afterModelSettingsChanged('已保存配置');
+      return null;
+    } finally {
+      if (releaseLock && !_disposed) _unlockModelSettings();
     }
-    return _afterModelSettingsChanged('已保存配置');
   }
 
   /// 清除已保存的 API Key（同样会触发 [onModelConfigSaved]）。
   Future<String?> clearApiKey(String credentialRef) async {
-    if (_runtimeSwapLocked) return '正在切换内嵌 Agent 运行时，请稍候';
+    final denied = _lockForModelSettingsChange();
+    if (denied != null) return denied;
+    var releaseLock = true;
     try {
-      await gateway.clearApiKey(credentialRef);
-    } catch (error) {
-      final message = '清除 API Key 失败：${_friendly(error)}';
-      if (!_disposed) {
-        _errorText = message;
-        _notify();
+      try {
+        await gateway.clearApiKey(credentialRef);
+      } catch (error) {
+        final message = '清除 API Key 失败：${_friendly(error)}';
+        if (!_disposed) {
+          _errorText = message;
+          _notify();
+        }
+        return message;
       }
-      return message;
+      releaseLock = await _afterModelSettingsChanged('已清除 API Key');
+      return null;
+    } finally {
+      if (releaseLock && !_disposed) _unlockModelSettings();
     }
-    return _afterModelSettingsChanged('已清除 API Key');
   }
 
-  Future<String?> _afterModelSettingsChanged(String doneLabel) async {
+  /// 返回是否释放切换锁：仅当宿主就绪且会话已恢复（或无需恢复）时为 true。
+  Future<bool> _afterModelSettingsChanged(String doneLabel) async {
     final callback = onModelConfigSaved;
     if (callback == null) {
+      _failedSwapLock = false;
       if (!_disposed) _notify();
-      return null;
+      return true;
     }
     try {
       await callback();
@@ -1129,15 +1215,23 @@ class AgentChatController extends ChangeNotifier {
         _refreshHostState();
         _notify();
       }
-      // 配置与凭证已写入成功，只是重启失败：返回 null 让对话框正常关闭，
-      // 失败原因通过 [errorText] 在页面错误条展示。
-      return null;
+      // 配置与凭证已写入成功，只是重启失败：失败原因通过 [errorText] 展示；
+      // 保留切换锁（标记为失败锁以便下一次重试/重新保存接管），
+      // 避免旧界面把消息发往失败后已停止的宿主。
+      _failedSwapLock = true;
+      return false;
     }
     if (!_disposed) {
       _refreshHostState();
       _notify();
     }
-    return null;
+    if (!_disposed && !_sessionUnbound && _hostState == AgentHostState.ready) {
+      _failedSwapLock = false;
+      return true;
+    }
+    // 宿主恢复但会话未恢复时继续持锁，避免旧 UI 发往没有打开会话的新宿主。
+    _failedSwapLock = true;
+    return false;
   }
 
   // --- 宿主事件 ---

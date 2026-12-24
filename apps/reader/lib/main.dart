@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show Platform;
 import 'dart:ui' show AppExitResponse;
 
 import 'package:flutter/services.dart' show rootBundle;
@@ -63,7 +64,8 @@ class _BootstrapAppState extends State<_BootstrapApp> {
     }
     AppRuntime? runtime;
     try {
-      final manifest = await _loadRuntimeManifest();
+      // Android 使用随 APK 的内嵌运行时，不加载 Windows 运行时清单。
+      final manifest = Platform.isAndroid ? null : await _loadRuntimeManifest();
       runtime = await AppRuntime.create(runtimeManifest: manifest);
       final storage = await FileReaderStorage.createDefault();
       final controller = ReaderController(
@@ -116,7 +118,7 @@ class _BootstrapAppState extends State<_BootstrapApp> {
     }
   }
 
-  /// 读取打包的内嵌 Agent 运行时清单。
+  /// 读取打包的内嵌 Agent 运行时清单（仅桌面平台调用；Android 不加载）。
   ///
   /// 缺失或解析失败时返回 null（应用仍可启动；内嵌模式会提示缺少运行时清单）。
   static Future<AgentRuntimeManifest?> _loadRuntimeManifest() async {

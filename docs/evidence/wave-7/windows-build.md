@@ -138,3 +138,70 @@ Release 进程级冒烟 `smoke-release.log`（2026-12-23 20:28:39.5826193 +08:00
 - 实际执行核对：`app_exit_test.dart` 两项（真实退出请求回调关闭运行时、dispose 后取消退出订阅）两轮均通过；`real_acceptance_checks_test.dart` 声明 37 项且无 skip，默认全量发现执行——通过总数由第 5 节 1091 增至 1130（+39，含该 37 项与新增 UI/stub 判定用例），两轮一致。无间歇失败，无需定向重试。
 - 源码/测试快照：本轮测试前后对仓库 770 个 `*.dart,*.json,*.ps1,*.sh,*.md,*.yaml,*.yml`（排除 `build/`、`.dart_tool/`、`.git/`）做 SHA-256 比对，源码与测试文件无变化；测试期间并行任务更新了 `docs/evidence/wave-7/acceptance-real-model.md`、`docs/agent-integration.md`、`README.md` 三份文档（非本轮修改），本文件为唯一由本轮追加的文档。
 - 与上次构建生产代码一致性：当前 `apps/reader/lib` 全部 105 个 `*.dart` 的 SHA-256 与第 6 节构建快照逐一相同（changed/added/removed=0），即第 6 节 Debug/Release 产物仍对应当前生产源码；本轮新增/变更为测试与文档，不改变构建产物对应关系。
+
+## 8. 正式 Windows x64 发行包构建与打包校验（当前，2026-12-24 01:10–01:14 +08:00）
+
+- 性质：**当前交付证据**。在仓库根执行 AGENTS.md 规定的构建入口刷新 Windows x64 Release，再用独立临时脚本（`%TEMP%\opencode\legado-win-package\package_windows_dist.py`，仅 Python 3 标准库；该脚本是当时取证用的本机临时脚本，不在仓库内，不是仓库附带工具）打包为 `build/legado-cross-windows-x64.zip` 并自校验。未提交、未改动源码/配置/其他文档，未触碰 Android 产物、设备、用户数据或密钥，未启动程序/GUI，未遇到构建锁占用。
+
+| 步骤 | 命令 | 结果 |
+| --- | --- | --- |
+| Release 构建 | `pwsh -NoProfile -File scripts/build.ps1 -Platform windows -Mode release` | exit 0；`> flutter build windows --release`；`Flutter assets will be downloaded from https://mirrors.tuna.tsinghua.edu.cn/flutter.`；`Building Windows application... 112.7s`；`√ Built build\windows\x64\runner\Release\legado_cross.exe`；外层 117.3s |
+| 发行包打包 + 自校验 | `python %TEMP%\opencode\legado-win-package\package_windows_dist.py --repo .`（在仓库根执行） | exit 0；输出 `build\legado-cross-windows-x64.zip`；19 个成员、解压 34,710,973 B、zip 14,509,135 B；解压逐文件字节比对、关键文件、隐藏/禁止文件、结构白名单全部通过 |
+
+- 构建期间源码稳定性：构建前后对 `apps/reader/lib`（128 文件）与 `apps/reader/windows`（65 文件）全量 SHA-256 比对 changed/added/removed=0；`LICENSE`、`THIRD_PARTY_NOTICES.md`、两处 `runtime-manifest.json`、`android-dsh-lock.json`、`pubspec.yaml`、`pubspec.lock` 均未变。共享 Dart 文件编译后无修改，无需增量复跑。
+- 产物路径：`build\legado-cross-windows-x64.zip`（仓库根下相对路径；SHA-256 `FCED16CF18A87796D0CEE930289F32F4701AFDF0D459C43D3AC26729F98ABA5B`）。zip 内唯一顶层目录 `legado-cross-windows-x64/`，共 19 个文件（保留固定时间戳 1980-01-01，zip 注释为本工具包标记）。
+- 包内清单（相对顶层目录，字节）：
+  - `LICENSE` 1,082（`15EC3AA790CB8201…`，与仓库逐字节一致）
+  - `THIRD_PARTY_NOTICES.md` 12,784（`0F53185D5B9CAE96…`，与仓库逐字节一致）
+  - `legado_cross.exe` 90,112（`B0AEDF923F7549C9…`，与构建前相同：壳 exe 未重编）
+  - `flutter_windows.dll` 21,332,480（`81D227453D4E34DA…`）、`dartjni.dll` 57,856（`C189F17A72A799F8…`）、`native_assets.json` 45（`9548A31E4A048135…`）
+  - `data/app.so` 12,108,760（`F01143DC49FB1527…`，已刷新，较 22:53 的 11,469,784 B 增加 `android-dsh-lock.json` 资产）
+  - `data/icudtl.dat` 864,880（`325A86063D26334C…`）
+  - `data/flutter_assets/`：`NOTICES.Z` 103,682（`3DDABB7E2472645B…`，解压 1,390,460 B 且为合法 UTF-8）、`AssetManifest.bin` 380、`FontManifest.json` 208、`NativeAssetsManifest.json` 45、`fonts/MaterialIcons-Regular.otf` 10,388、`packages/cupertino_icons/assets/CupertinoIcons.ttf` 844、`packages/material_ui/shaders/ink_sparkle.frag` 21,784、`shaders/ink_sparkle.frag` 21,784、`shaders/stretch_effect.frag` 17,616、`assets/dsh/runtime-manifest.json` 2,630、`assets/dsh/android-dsh-lock.json` 63,613
+- 清单与 APK 资产一致性：`runtime-manifest.json` 在 `apps/reader/assets/dsh/`、`scripts/dsh/`、`apps/reader/build/flutter_assets/assets/dsh/`（APK 资产暂存）与 `Release/data/flutter_assets/assets/dsh/` 四处均 2,630 B / SHA-256 `3105DF0BAECB01DDFF94DE92344C00C4A7DA0DB0BC0B0909E80EFE6A1744EA51`，逐字节一致（`0.3.0rc2/0.3.0-rc.2`，Release 已刷新）；`android-dsh-lock.json` 在 `apps/reader/assets/dsh/`、`build/flutter_assets/assets/dsh/` 与 Release 资产三处均 63,613 B / SHA-256 `806D6579BC9F70097A608590719EE9327E8CE9E39513EBD58B341F7837158DE1`，与落盘正式清单一致（`schemaVersion=1`，packages=83、dependencies=98，真实内容非占位）；包内两份均与上述相同。
+- 额外组件核对：Release 与 zip 中仅上述 19 个文件；无 `proot`/`rootfs`/`termux` 目录，无旧伴侣（`mobile_bridge.py` 等）、无 `mobile_runtime`/`dsh` runtime exe、wheel、`node.exe`、`*.py`、`*.whl`、`*.pdb`、`*.log`、`.env*`、`key.properties` 等凭据/调试/运行时文件；无 `android-dsh-lock.json` 以外新增资产。
+- VC Runtime：`legado_cross.exe` 导入 `VCRUNTIME140.dll`、`VCRUNTIME140_1.dll`、`MSVCP140.dll`、`api-ms-win-crt-*`，`dartjni.dll` 导入 `VCRUNTIME140.dll`；包内未附带这些运行库（`flutter_windows.dll` 未导入 VCRUNTIME）。**目标机若未安装 Microsoft Visual C++ 2015–2022 x64 Redistributable 需先安装**，否则程序无法启动。
+- 限制：未在干净机器上做安装/解压运行验证（未启动原程序，GUI 冒烟见第 2 节历史记录）；未签名（无代码签名证书）；未构建或改动 Android 产物/设备；未跑 `flutter analyze`/`flutter test`（非本轮范围）；未提交。
+
+## 9. 最终 Windows x64 发行包重建与替换（当前，2026-12-24 01:21–01:27 +08:00）
+
+- 目的：本轮修复 Android 共用的 `apps/reader/lib/services/agent_host/android_dsh_catalog.dart`（请求持久连接）后，重新构建 Windows x64 Release 并替换 `build/legado-cross-windows-x64.zip`，确保最终产物与修复后的工程源码一致；第 8 节的 14,509,135 B / `FCED16CF…` 包已被替换，未混入旧产物。
+- 源码基线：分支 `main`，HEAD `5fec59b7969aa42c9b5e089d42f1c7ca19498c83`（工作区含本轮未提交改动）；`apps/reader/pubspec.yaml` 版本 `1.0.0+1`。构建前后对 `apps/reader/lib` 与 `apps/reader/windows` 共 193 个文件做全量 SHA-256 快照比对：changed/added/removed = 0；其中 `android_dsh_catalog.dart` 为 `6429F2352C8704498A7816029975E427354A7EDFB2FD60D1D71EA1DEEE7EB66F`（01:18:47 修改，早于本次构建快照），`android_npm_archive.dart` 为 `F6EB48AE6EB81D670C1CADDE57F9C22C7262066E241989BCBD3646148211099F`（00:45:46，本轮未变）。构建日志：`%TEMP%\opencode\legado-win-release\build-2.log`。
+
+| 步骤 | 命令 | 结果 |
+| --- | --- | --- |
+| Release 重建 | `pwsh -NoProfile -File scripts/build.ps1 -Platform windows -Mode release` | exit 0；`Building Windows application... 79.6s`；`√ Built build\windows\x64\runner\Release\legado_cross.exe`；总耗时 85.3s |
+| 打包 + 校验 | `python %TEMP%\opencode\legado-win-package\package_windows_dist.py --repo . --output %TEMP%\opencode\legado-win-release\new\legado-cross-windows-x64.zip`（在仓库根执行） | exit 0；19 成员、解压 34,710,973 B、zip 14,509,071 B；逐文件比对、隐藏文件、禁止文件、关键 DLL、ICU、`NOTICES.Z`、清单校验通过 |
+| 备份旧包 | 复制到 `%TEMP%\opencode\legado-win-release\prev\legado-cross-windows-x64-20261224-0114.zip` | 14,509,135 B，SHA-256 `FCED16CF18A87796D0CEE930289F32F4701AFDF0D459C43D3AC26729F98ABA5B`（与第 8 节一致） |
+| 独立复核后替换 | 临时目录 `verify_new_zip.py` 复核 → 复制到 `build\legado-cross-windows-x64.zip.staging` → `[System.IO.File]::Replace(staging, 目标, 备份)` | 替换后目标 14,509,071 B / SHA-256 `05E238F6DCEB123F77C4B55B82391FC03723254C0834549819BD4011CA823852`；备份文件即旧包（哈希同上）；无残留 staging 文件 |
+
+- 新旧包差异（19 成员逐字节比对）：仅 `data/app.so` 变化（12,108,760 B，SHA-256 `F01143DC49FB1527…` → `484B45AC4C84754E2…`），其余 18 个成员（含 `legado_cross.exe` 90,112 B `B0AEDF92…`、`flutter_windows.dll` 21,332,480 B `81D22745…`、`dartjni.dll` 57,856 B `C189F17A…`、`data/icudtl.dat` 864,880 B `325A8606…`、`data/flutter_assets/NOTICES.Z` 103,682 B `3DDABB7E…`）与旧包逐字节相同。`data/app.so` 与本次 Release 目录一致（`484B45AC…`），表明包内 Dart 代码为修复后版本；zip 体积减少 64 B 为 `app.so` 压缩后大小变化。
+- 一致性复核（独立脚本 + 打包脚本）：
+  - `LICENSE` 1,082 B（`15EC3AA790CB8201…`）、`THIRD_PARTY_NOTICES.md` 12,784 B（`0F53185D5B9CAE96…`）与仓库根目录逐字节一致；
+  - `runtime-manifest.json` 在 `apps/reader/assets/dsh/`、`scripts/dsh/`、`apps/reader/build/flutter_assets/assets/dsh/`、`Release/data/flutter_assets/assets/dsh/` 与 zip 包内五处一致：2,630 B / SHA-256 `3105DF0BAECB01DDFF94DE92344C00C4A7DA0DB0BC0B0909E80EFE6A1744EA51`（`0.3.0rc2` / `0.3.0-rc.2` / `win` / `x64`）；
+  - `android-dsh-lock.json` 在 `apps/reader/assets/dsh/`、`apps/reader/build/flutter_assets/assets/dsh/`、Release 与 zip 包内四处一致：63,613 B / SHA-256 `806D6579BC9F70097A608590719EE9327E8CE9E39513EBD58B341F7837158DE1`（`schemaVersion=1`、`nodeVersion=24.24.0`、基线 `0.3.0-rc.3`、83 个包 / 98 个根依赖，全部含版本、`sha512-` 完整性与官方 registry URI）；
+  - `NOTICES.Z` 为 gzip 流，解压 1,390,460 B、合法 UTF-8（32,371 行）；zip 仅单一顶层目录 `legado-cross-windows-x64/`、19 个成员，无隐藏文件，无 `proot`/`rootfs`/`termux`/旧伴侣/运行时 exe/wheel/`node.exe`/`*.py`/`*.pdb`/`*.log`/`.env*`/凭据文件/调试产物。
+- 限制与边界：本机无 Windows Sandbox，**未启动或解压运行新版 ZIP**（与第 8 节相同，仅做构建与静态校验，不宣称真机端到端通过）；未运行成品、未接触设备或用户数据、未请求模型、未动锁、未写校验文件、未改产品代码/其它文档、未提交。本轮唯一改动为替换 `build/legado-cross-windows-x64.zip` 并在本文件追加本节。
+
+## 10. 含 undici 锁清单与更新许可的 Windows x64 增量重建（当前，2026-12-24 01:33–01:36 +08:00）
+
+- 目的：Android 共用锁清单 `apps/reader/assets/dsh/android-dsh-lock.json` 补入模型代理所需的 `undici`（主包之外 84 个依赖），`THIRD_PARTY_NOTICES.md` 同步更新后，再次增量构建 Windows x64 Release 并替换 `build/legado-cross-windows-x64.zip`，确保包内含最新锁清单与许可文本。
+- 源码一致性：`apps/reader/lib` 与 `apps/reader/windows` 共 193 个文件与第 9 节构建时快照全量 SHA-256 比对 changed/added/removed = 0，构建前后再次比对 changed/added/removed = 0（`android_dsh_catalog.dart` `6429F235…7EB66F`、`android_npm_archive.dart` `F6EB48AE…11099F` 均未变）；`data/app.so` 保持 `484B45AC4C84754E2…`。构建日志：`%TEMP%\opencode\legado-win-release\build-3.log`。
+- 更新的输入资产：锁清单 63,991 B / SHA-256 `1DC8F7E5CBDACD814271DE91C1C0469D8942959FCCD77809D5BE820E6236C6DC`（`schemaVersion=1`、`nodeVersion=24.24.0`、基线 `0.3.0-rc.3`、84 个包 / 98 个根依赖；`node_modules/undici` `undici@8.12.4` 含 `sha512-` SRI 与官方 registry URI）；`THIRD_PARTY_NOTICES.md` 14,160 B / SHA-256 `3FD4D5CB818344089E61584C18F816AF2E68E0C3FB084BD36073FB20BE247826`（含 undici 许可条目）。
+- 打包脚本说明：`%TEMP%\opencode\legado-win-package\package_windows_dist.py`（当时取证用的本机临时脚本，不在仓库内，不是仓库附带工具）无硬编码 83 包假设，按仓库资产逐字节比对并校验锁结构/完整性，本次输出 `packages=84,deps=98`；未修改该脚本。
+
+| 步骤 | 命令 | 结果 |
+| --- | --- | --- |
+| 增量重建 | `pwsh -NoProfile -File scripts/build.ps1 -Platform windows -Mode release` | exit 0；`Building Windows application... 19.0s`；`√ Built build\windows\x64\runner\Release\legado_cross.exe`；总耗时 24.7s |
+| 打包 + 校验 | `python %TEMP%\opencode\legado-win-package\package_windows_dist.py --repo . --output %TEMP%\opencode\legado-win-release\new-r3\legado-cross-windows-x64.zip`（在仓库根执行） | exit 0；19 成员、解压 34,712,727 B、zip 14,509,727 B；逐文件比对、隐藏文件、禁止文件、关键 DLL、ICU、`NOTICES.Z`、清单与锁校验通过 |
+| 备份旧包 | 复制到 `%TEMP%\opencode\legado-win-release\prev\legado-cross-windows-x64-20261224-0130.zip` | 14,509,071 B，SHA-256 `05E238F6DCEB123F77C4B55B82391FC03723254C0834549819BD4011CA823852`（与第 9 节一致） |
+| 独立复核后替换 | 临时目录 `verify_new_zip.py` 复核（含 undici 专项）→ `build\legado-cross-windows-x64.zip.staging` → `[System.IO.File]::Replace(staging, 目标, 备份)` | 替换后目标 14,509,727 B / SHA-256 `419D2B1F4FDB6499665124A57F87571AF8E186FC166DFC88A48963B11BDA3C51`；备份即旧包；无残留 staging |
+
+- 新旧包差异（19 成员逐字节比对）：仅两处变化——`THIRD_PARTY_NOTICES.md`（12,784 B `0F53185D5B9CAE96…` → 14,160 B `3FD4D5CB81834408…`）与 `data/flutter_assets/assets/dsh/android-dsh-lock.json`（63,613 B `806D6579BC9F7009…` → 63,991 B `1DC8F7E5CBDACD81…`）；其余 17 个成员（含 `legado_cross.exe` 90,112 B `B0AEDF92…`、`flutter_windows.dll` 21,332,480 B `81D22745…`、`dartjni.dll` 57,856 B `C189F17A…`、`data/app.so` 12,108,760 B `484B45AC…`、`data/icudtl.dat` 864,880 B `325A8606…`、`NOTICES.Z` 103,682 B `3DDABB7E…`、`runtime-manifest.json` 2,630 B `3105DF0B…`）逐字节不变。
+- 一致性复核（独立脚本 + 打包脚本）：
+  - `LICENSE` 1,082 B（`15EC3AA790CB8201…`）、`THIRD_PARTY_NOTICES.md` 14,160 B（`3FD4D5CB81834408…`）与仓库根目录逐字节一致，许可文本中 undici 出现 13 处；
+  - `runtime-manifest.json` 五处一致（`apps/reader/assets/dsh/`、`scripts/dsh/`、`apps/reader/build/flutter_assets/assets/dsh/`、Release、zip）：2,630 B / `3105DF0B…`（`0.3.0rc2` / `0.3.0-rc.2` / `win` / `x64`）；
+  - `android-dsh-lock.json` 四处一致（`apps/reader/assets/dsh/`、`apps/reader/build/flutter_assets/assets/dsh/`、Release、zip）：63,991 B / `1DC8F7E5…`，84 个包（83 基线 + `undici@8.12.4`）全部含版本与 `sha512-` 完整性、官方 registry URI，`undici` 路径为 `node_modules/undici`；
+  - `NOTICES.Z` 为 gzip 流，解压 1,390,460 B、合法 UTF-8（32,371 行）；zip 仅单一顶层目录 `legado-cross-windows-x64/`、19 个成员，无隐藏文件、无 `proot`/`rootfs`/`termux`/旧伴侣/运行时 exe/wheel/`node.exe`/`*.py`/`*.pdb`/`*.log`/`.env*`/凭据文件/调试产物。
+- 限制与边界：本机无 Windows Sandbox，**未启动或解压运行新版 ZIP**（仅构建与静态校验，不宣称真机端到端通过）；未运行成品、未碰 Android 产物或用户目录、未请求模型、未动锁、未写校验文件、未改产品代码或用户文档、未提交。本轮改动为替换 `build/legado-cross-windows-x64.zip` 并在本文件追加本节。
+- 关于打包脚本：`%TEMP%\opencode\legado-win-package\package_windows_dist.py` 是当时取证用的本机临时脚本，不在仓库内，不是仓库附带工具，仓库内没有对应的 Windows 发行包打包脚本。项目内可复现的打包入口是 `scripts/build.ps1 -Platform windows -Mode release`（产物在 `apps/reader/build/windows/x64/runner/Release/`）；之后按第 8 节的 19 个文件白名单，从仓库根取 `LICENSE`、`THIRD_PARTY_NOTICES.md`，从 Release 目录取其余文件，放到 `legado-cross-windows-x64/` 下保持相对结构，再用 `Compress-Archive -Path legado-cross-windows-x64 -DestinationPath build/legado-cross-windows-x64.zip` 打包。该复现步骤不保证与原 zip 逐字节一致（固定时间戳、zip 注释与压缩实现不同），也不包含原临时脚本的白名单/隐藏文件自校验，需按第 8 节清单人工核对。

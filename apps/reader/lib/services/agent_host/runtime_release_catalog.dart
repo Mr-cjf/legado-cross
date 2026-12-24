@@ -40,6 +40,30 @@ final RegExp _runtimeVersionPattern = RegExp(
 
 final RegExp _sha256Pattern = RegExp(r'^[0-9a-f]{64}$');
 
+/// Android JS runtime 的官方 npm registry 主机。
+const String _npmRegistryHost = 'registry.npmjs.org';
+
+/// Android JS runtime 的 npm 包路径前缀。
+const String _npmPackagePath = '/@deepseek-ai/dsh/-/';
+
+/// npm sha512 SRI 完整性值（`sha512-<base64>`）。
+final RegExp _sha512IntegrityPattern = RegExp(r'^sha512-([A-Za-z0-9+/]+={0,2})$');
+
+/// 校验 `sha512-<规范 base64（64 字节）>`：必须解码为 64 字节且重新编码完全一致。
+bool _isCanonicalSha512Integrity(String value) {
+  final match = _sha512IntegrityPattern.firstMatch(value);
+  if (match == null) return false;
+  final body = match.group(1)!;
+  final List<int> bytes;
+  try {
+    bytes = base64Decode(body);
+  } on FormatException {
+    return false;
+  }
+  if (bytes.length != 64) return false;
+  return base64Encode(bytes) == body;
+}
+
 final class _ParsedVersion implements Comparable<_ParsedVersion> {
   const _ParsedVersion(this.major, this.minor, this.patch, this.rc);
 
@@ -160,7 +184,7 @@ int compareRuntimeVersions(String a, String b) {
   return left.compareTo(right);
 }
 
-/// 单个官方发行版 wheel 的元数据（不包含下载内容）。
+/// 单个官方发行版制品（wheel 或 Android npm tgz）的元数据（不包含下载内容）。
 final class RuntimeRelease {
   const RuntimeRelease({
     required this.runtimeVersion,
@@ -170,21 +194,65 @@ final class RuntimeRelease {
     required this.uri,
     required this.sizeBytes,
     required this.sha256,
+    this.unpackedBytes,
+    this.npmIntegrity,
   });
+
+  /// Android JS runtime 的 npm 发行包（`@deepseek-ai/dsh` tgz）。
+  ///
+  /// [version] 同时作为 runtimeVersion 与 distributionVersion，必须为规范
+  /// `MAJOR.MINOR.PATCH[-rc.N]`；[integrity] 为 npm 的 sha512 SRI 值。
+  /// [unpackedBytes] 为解包后预期大小，0 表示未知。npm 只提供 sha512 SRI，
+  /// 因此 `sha256` 为空串、`sizeBytes` 为 0（压缩大小未知）。
+  factory RuntimeRelease.androidNpm({
+    required String version,
+    required String integrity,
+    int unpackedBytes = 0,
+  }) {
+    final fileName = 'dsh-$version.tgz';
+    return RuntimeRelease(
+      runtimeVersion: version,
+      distributionVersion: version,
+      platform: 'android',
+      arch: 'js',
+      uri: Uri.parse('https://$_npmRegistryHost$_npmPackagePath$fileName'),
+      sizeBytes: 0,
+      sha256: '',
+      unpackedBytes: unpackedBytes,
+      npmIntegrity: integrity,
+    );
+  }
 
   /// 单个制品大小硬上限（256 MiB）；实际发现策略可再收紧。
   static const int maxArtifactSizeBytes = 256 * 1024 * 1024;
+
+  /// Android npm 包解包后预期大小硬上限（64 MiB）；0 表示未知。
+  static const int maxUnpackedBytes = 64 * 1024 * 1024;
 
   final String runtimeVersion;
   final String distributionVersion;
   final String platform;
   final String arch;
   final Uri uri;
+
+  /// wheel 为压缩制品大小；Android npm 包固定为 0（压缩大小未知）。
   final int sizeBytes;
+
+  /// wheel 为 SHA-256；Android npm 包固定为空串（npm 仅有 sha512 SRI）。
   final String sha256;
 
-  /// 由字段推导的官方 wheel 文件名。
+  /// Android npm 包解包后预期大小；null 或 0 表示未知。仅 Android npm 使用。
+  final int? unpackedBytes;
+
+  /// Android npm 包的 sha512 SRI 完整性值。仅 Android npm 使用。
+  final String? npmIntegrity;
+
+  /// 是否为 Android JS npm 发行包。
+  bool get isAndroidNpm => platform == 'android' && arch == 'js';
+
+  /// 由字段推导的官方制品文件名。
   String get fileName {
+    if (isAndroidNpm) return 'dsh-$distributionVersion.tgz';
     final tag = _wheelTagFor(platform, arch);
     if (tag == null) {
       throw FormatException(
@@ -202,6 +270,8 @@ final class RuntimeRelease {
         'uri': uri.toString(),
         'sizeBytes': sizeBytes,
         'sha256': sha256,
+        if (unpackedBytes != null) 'unpackedBytes': unpackedBytes,
+        if (npmIntegrity != null) 'npmIntegrity': npmIntegrity,
       };
 
   factory RuntimeRelease.fromJson(Map<String, dynamic> json) {
@@ -222,6 +292,28 @@ final class RuntimeRelease {
     if (rawSize is! int) {
       throw FormatException('RuntimeRelease.sizeBytes must be an integer');
     }
+    final rawSha256 = json['sha256'];
+    if (rawSha256 is! String) {
+      throw FormatException('RuntimeRelease.sha256 must be a string');
+    }
+    String? optionalString(String key) {
+      if (!json.containsKey(key) || json[key] == null) return null;
+      final value = json[key];
+      if (value is! String) {
+        throw FormatException('RuntimeRelease.$key must be a string');
+      }
+      return value;
+    }
+
+    int? optionalInt(String key) {
+      if (!json.containsKey(key) || json[key] == null) return null;
+      final value = json[key];
+      if (value is! int) {
+        throw FormatException('RuntimeRelease.$key must be an integer');
+      }
+      return value;
+    }
+
     final release = RuntimeRelease(
       runtimeVersion: requireString('runtimeVersion'),
       distributionVersion: requireString('distributionVersion'),
@@ -229,7 +321,9 @@ final class RuntimeRelease {
       arch: requireString('arch'),
       uri: parsedUri,
       sizeBytes: rawSize,
-      sha256: requireString('sha256'),
+      sha256: rawSha256,
+      unpackedBytes: optionalInt('unpackedBytes'),
+      npmIntegrity: optionalString('npmIntegrity'),
     );
     release.validate();
     return release;
@@ -243,6 +337,10 @@ final class RuntimeRelease {
         'runtimeVersion must be MAJOR.MINOR.PATCH or '
         'MAJOR.MINOR.PATCH-rc.N: "$runtimeVersion"',
       );
+    }
+    if (isAndroidNpm) {
+      _validateAndroidNpm(runtime);
+      return;
     }
     final distribution = _parseDistributionVersion(distributionVersion);
     if (distribution == null) {
@@ -261,6 +359,11 @@ final class RuntimeRelease {
     if (tag == null) {
       throw FormatException(
         'unsupported runtime release platform/arch: $platform/$arch',
+      );
+    }
+    if (npmIntegrity != null || unpackedBytes != null) {
+      throw const FormatException(
+        'npmIntegrity/unpackedBytes are only valid for android/js npm releases',
       );
     }
     if (!_sha256Pattern.hasMatch(sha256)) {
@@ -284,6 +387,49 @@ final class RuntimeRelease {
     }
   }
 
+  void _validateAndroidNpm(_ParsedVersion runtime) {
+    final distribution = _parseRuntimeVersion(distributionVersion);
+    if (distribution == null || distribution.compareTo(runtime) != 0) {
+      throw FormatException(
+        'distributionVersion must equal canonical runtimeVersion '
+        'MAJOR.MINOR.PATCH or MAJOR.MINOR.PATCH-rc.N: '
+        '"$distributionVersion"',
+      );
+    }
+    if (sha256.isNotEmpty) {
+      throw const FormatException('sha256 must be empty for android npm release');
+    }
+    if (sizeBytes != 0) {
+      throw const FormatException(
+        'sizeBytes must be 0 (unknown) for android npm release',
+      );
+    }
+    final integrity = npmIntegrity;
+    if (integrity == null || !_isCanonicalSha512Integrity(integrity)) {
+      throw const FormatException(
+        'npmIntegrity must be sha512-<canonical base64 of 64 bytes>',
+      );
+    }
+    final unpacked = unpackedBytes;
+    if (unpacked == null || unpacked < 0 || unpacked > maxUnpackedBytes) {
+      throw FormatException(
+        'unpackedBytes must be 0 (unknown) or within 1..$maxUnpackedBytes bytes',
+      );
+    }
+    final expectedFileName = 'dsh-$distributionVersion.tgz';
+    final expectedUri =
+        'https://$_npmRegistryHost$_npmPackagePath$expectedFileName';
+    if (uri.scheme != 'https' ||
+        uri.host != _npmRegistryHost ||
+        uri.port != 443 ||
+        uri.userInfo.isNotEmpty ||
+        uri.hasQuery ||
+        uri.hasFragment ||
+        uri.toString() != expectedUri) {
+      throw FormatException('uri must be exactly $expectedUri');
+    }
+  }
+
   @override
   bool operator ==(Object other) =>
       other is RuntimeRelease &&
@@ -293,7 +439,9 @@ final class RuntimeRelease {
       other.arch == arch &&
       other.uri == uri &&
       other.sizeBytes == sizeBytes &&
-      other.sha256 == sha256;
+      other.sha256 == sha256 &&
+      other.unpackedBytes == unpackedBytes &&
+      other.npmIntegrity == npmIntegrity;
 
   @override
   int get hashCode => Object.hash(
@@ -304,6 +452,8 @@ final class RuntimeRelease {
         uri,
         sizeBytes,
         sha256,
+        unpackedBytes,
+        npmIntegrity,
       );
 }
 

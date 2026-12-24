@@ -839,7 +839,7 @@ void main() {
       expect(controller.events, isEmpty);
       expect(controller.contextState, isNull);
       expect(controller.contextLostNotice, isNull);
-      expect(controller.infoNotice, '已中断当前回合，会话上下文已丢失，请新建会话继续');
+      expect(controller.infoNotice, '已中断当前回合，会话上下文已丢失，本地历史仍可查看，请新建会话继续');
       expect(controller.busy, isFalse);
       expect(store.readEventsCalls, readCallsBefore, reason: '只在 host.newSession/openSession 时读事件');
       expect(controller.sessions, isNotEmpty);
@@ -876,7 +876,7 @@ void main() {
 
       await controller.stopAndRestart();
 
-      expect(controller.infoNotice, '内嵌 Agent 已重启，会话上下文已丢失，请新建会话继续');
+      expect(controller.infoNotice, '内嵌 Agent 已重启，会话上下文已丢失，本地历史仍可查看，请新建会话继续');
       expect(controller.currentSessionId, isNull);
       expect(controller.errorText, isNull);
     });
@@ -893,6 +893,19 @@ void main() {
 
       expect(controller.infoNotice, '内嵌 Agent 已重启，请新建会话继续');
       expect(controller.currentSessionId, isNull);
+    });
+
+    test('宿主切换中断后禁发原因说明本地历史仍可查看，不承诺恢复旧上下文', () async {
+      final harness = await openSeeded();
+      final controller = harness.controller;
+
+      controller.notifyHostSwapInterrupted();
+
+      expect(controller.sessionUnbound, isTrue);
+      expect(
+        controller.sendDisabledReason,
+        '会话尚未恢复，本地历史仍可查看，请重新打开或新建会话',
+      );
     });
 
     test('canStop：ready 或 turnRunning 且非 busy 时为 true', () async {
@@ -1437,7 +1450,9 @@ void main() {
       final notice = items.single as ChatNoticeItem;
       expect(notice.kind, ChatNoticeKind.interrupted);
       expect(notice.text, '回合已中断');
-      expect(notice.detail, isNotNull);
+      expect(notice.detail, contains('会丢失会话上下文'));
+      expect(notice.detail, contains('本地历史仍可查看'));
+      expect(notice.detail, isNot(contains('重启后继续')));
     });
 
     test('turn.ended completed 不产生任何项；未知 kind 生成 info 提示', () {

@@ -15,10 +15,7 @@ void main() {
       final server = await startTestServer(services);
 
       final client = await openWsClient(server.port!);
-      client.sendJson(<String, Object?>{
-        'key': 'abc',
-        'tag': wsTestSourceUrl,
-      });
+      client.sendJson(<String, Object?>{'key': 'abc', 'tag': wsTestSourceUrl});
       await client.waitClosed();
 
       expect(client.closeCode, WebSocketStatus.normalClosure);
@@ -38,7 +35,11 @@ void main() {
 
       // 中间态 10/20/30/40 与终态 1000/-1 不作为独立消息发送。
       for (final state in <String>['10', '20', '30', '40', '1000', '-1']) {
-        expect(client.messages, isNot(contains(state)), reason: '不应发送状态 $state');
+        expect(
+          client.messages,
+          isNot(contains(state)),
+          reason: '不应发送状态 $state',
+        );
       }
 
       expect(services.debugger.isBusy, isFalse);
@@ -240,18 +241,29 @@ void main() {
         () => services.debugger.isBusy && first.messages.isNotEmpty,
         reason: '首个调试会话开始',
       );
-      final firstLogCount = first.messages.length;
+      // 等启动日志（书源 / 调试 key / 开始搜索）全部到达：此后流程阻塞在被
+      // gate 拦住的 HTTP 请求上，直到放行前不会再有新日志。
+      await waitUntil(
+        () => first.messages.any((line) => line.contains('开始搜索: abc')),
+        reason: '启动日志全部到达',
+      );
 
       await first.close();
       await first.waitClosed();
-      await waitUntil(
-        () => !services.debugger.isBusy,
-        reason: '断线后释放调试通道',
-      );
+      final firstLogCount = first.messages.length;
+      await waitUntil(() => !services.debugger.isBusy, reason: '断线后释放调试通道');
 
-      // 放行被中断的旧请求：旧连接不应再收到任何日志。
+      // 放行被中断的旧请求：旧请求确实进入 HTTP 客户端后，旧连接不应再收到任何日志。
       gated.gate.complete();
-      await Future<void>.delayed(const Duration(milliseconds: 100));
+      await waitUntil(
+        () => gated.inner.requests.isNotEmpty,
+        reason: '放行后的旧调试请求进入 HTTP 客户端',
+      );
+      expect(
+        gated.inner.requests.single.url,
+        'https://example.test/search?q=abc&page=1',
+      );
+      await pumpEventQueue();
       expect(first.messages.length, firstLogCount);
 
       // 同一 tag 重连：使用发现 key 重新开始，只收到新会话日志。
@@ -290,10 +302,7 @@ void main() {
       await client.waitClosed();
       expect(client.closeCode, WebSocketStatus.goingAway);
       expect(client.closeReason, '服务停止');
-      await waitUntil(
-        () => !services.debugger.isBusy,
-        reason: '服务停止后释放调试通道',
-      );
+      await waitUntil(() => !services.debugger.isBusy, reason: '服务停止后释放调试通道');
       expect(server.isRunning, isFalse);
       gated.gate.complete();
     });

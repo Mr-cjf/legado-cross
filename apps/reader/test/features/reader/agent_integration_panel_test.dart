@@ -1924,7 +1924,7 @@ void main() {
               ),
             )
             .data,
-        '下载 dsh 运行时… · 50%',
+        '下载 dsh 运行时… · 50% · 已下载 50 B / 100 B',
       );
       expect(env.controller.embeddedReady, isFalse);
       expect(env.inners, isEmpty);

@@ -33,9 +33,17 @@ String formatRuntimeBytes(int bytes) {
   return '$bytes B';
 }
 
+typedef _PolicyOptionData = ({
+  RuntimeUpdatePolicy policy,
+  String title,
+  String description,
+});
+
 /// 三档更新策略的展示顺序与文案（默认档位排在最前）。
-const List<({RuntimeUpdatePolicy policy, String title, String description})>
-_policyOptions = [
+///
+/// [androidEmbedded] 为 true 时使用 Android 本机表述：运行时来自 npm，
+/// 下载大小随版本不同（可能未知），不写死桌面 wheel 的估算大小。
+List<_PolicyOptionData> _policyOptionsFor(bool androidEmbedded) => [
   (
     policy: RuntimeUpdatePolicy.notify,
     title: '每日检查，仅提示',
@@ -49,7 +57,9 @@ _policyOptions = [
   (
     policy: RuntimeUpdatePolicy.automatic,
     title: '自动下载并更新',
-    description: '发现新版本后自动下载并在空闲时切换；每次可能下载约 100 MB，手机流量下请注意。',
+    description: androidEmbedded
+        ? '发现新版本后自动从 npm 下载并在空闲时切换；更新包大小随版本不同，手机流量下请注意。'
+        : '发现新版本后自动下载并在空闲时切换；每次可能下载约 100 MB，手机流量下请注意。',
   ),
 ];
 
@@ -92,6 +102,7 @@ class DshRuntimeUpdateSection extends StatefulWidget {
     this.downloadBytes,
     this.progress,
     this.message,
+    this.androidEmbedded = false,
     required this.onCheckUpdate,
     required this.onApplyUpdate,
     required this.onRollback,
@@ -133,6 +144,10 @@ class DshRuntimeUpdateSection extends StatefulWidget {
 
   /// 控制器给出的检查结果 / 错误说明。
   final String? message;
+
+  /// 是否为 Android 单 APK 本机内嵌（运行时由 App 从 npm 下载并校验）；
+  /// 为 true 时展示本机模式说明，不出现伴侣或桌面包大小文案。
+  final bool androidEmbedded;
 
   final Future<void> Function() onCheckUpdate;
   final Future<void> Function() onApplyUpdate;
@@ -200,9 +215,13 @@ class _DshRuntimeUpdateSectionState extends State<DshRuntimeUpdateSection> {
     return trimmed.isEmpty ? fallback : trimmed;
   }
 
-  static String _progressText(AgentRuntimeInstallProgress progress) {
+  static String _progressText(
+    AgentRuntimeInstallProgress progress, {
+    bool androidEmbedded = false,
+  }) {
     final phaseLabel = switch (progress.phase) {
-      AgentRuntimeInstallPhase.downloading => '正在下载运行时更新',
+      AgentRuntimeInstallPhase.downloading =>
+        androidEmbedded ? '正在从 npm 下载运行时更新' : '正在下载运行时更新',
       AgentRuntimeInstallPhase.verifyingArtifact => '正在校验更新包',
       AgentRuntimeInstallPhase.extracting => '正在解压运行时更新',
       AgentRuntimeInstallPhase.verifyingPayload => '正在校验运行时文件',
@@ -210,12 +229,16 @@ class _DshRuntimeUpdateSectionState extends State<DshRuntimeUpdateSection> {
     };
     final message = progress.message?.trim() ?? '';
     final fraction = progress.fraction;
+    // Android 更新先下载主包再装依赖，百分比仅代表主包下载，须标明。
+    final mainPackageOnly = androidEmbedded &&
+        progress.phase == AgentRuntimeInstallPhase.downloading;
     final percent = fraction == null
         ? null
-        : '${(fraction.clamp(0.0, 1.0) * 100).round()}%';
+        : '${mainPackageOnly ? '主包 ' : ''}${(fraction.clamp(0.0, 1.0) * 100).round()}%';
     String? bytes;
     final received = progress.receivedBytes;
     final total = progress.totalBytes;
+    // 总量未知（0/null）时不显示字节，避免出现「0 B」；此时也只用不定进度条。
     if (progress.phase == AgentRuntimeInstallPhase.downloading &&
         received != null &&
         total != null &&
@@ -246,9 +269,17 @@ class _DshRuntimeUpdateSectionState extends State<DshRuntimeUpdateSection> {
     final message = widget.message?.trim() ?? '';
     final progress = widget.progress;
     final downloadBytes = widget.downloadBytes;
-    final applyLabel = (downloadBytes != null && downloadBytes > 0)
+    final policyOptions = _policyOptionsFor(widget.androidEmbedded);
+    // 包大小未知（null 或 0）时只写「下载并更新」，不显示「0 B」或估算值；
+    // 进度显示期间 downloadBytes 可能是已下载字节，不当作包大小展示。
+    final applyLabel = (progress == null && downloadBytes != null && downloadBytes > 0)
         ? '下载并更新（约 ${formatRuntimeBytes(downloadBytes)}）'
         : '下载并更新';
+    // 下载/校验/安装失败后仍可原地重试；Android 本机模式下明确标为「重试更新」。
+    final applyFailed = message.contains('失败');
+    final applyText = _running == _SectionAction.apply
+        ? '正在更新…'
+        : (widget.androidEmbedded && applyFailed ? '重试更新' : applyLabel);
 
     return Container(
       key: const ValueKey<String>('dsh-runtime-section'),
@@ -281,6 +312,18 @@ class _DshRuntimeUpdateSectionState extends State<DshRuntimeUpdateSection> {
                 ),
             ],
           ),
+          if (widget.androidEmbedded) ...[
+            const SizedBox(height: 6),
+            const Text(
+              'Android 本机运行时无需另装应用：首次使用会联网从 npm 下载并校验，之后可在这里独立更新。',
+              key: ValueKey<String>('dsh-runtime-android-note'),
+              style: TextStyle(
+                color: ShelfPalette.muted,
+                fontSize: 11.5,
+                height: 1.45,
+              ),
+            ),
+          ],
           const SizedBox(height: 8),
           Wrap(
             spacing: 6,
@@ -340,7 +383,7 @@ class _DshRuntimeUpdateSectionState extends State<DshRuntimeUpdateSection> {
             ),
             const SizedBox(height: 6),
             Text(
-              _progressText(progress),
+              _progressText(progress, androidEmbedded: widget.androidEmbedded),
               key: const ValueKey<String>('dsh-runtime-update-progress-text'),
               style: const TextStyle(
                 color: ShelfPalette.muted,
@@ -392,9 +435,7 @@ class _DshRuntimeUpdateSectionState extends State<DshRuntimeUpdateSection> {
                       borderRadius: BorderRadius.circular(12),
                     ),
                   ),
-                  child: Text(
-                    _running == _SectionAction.apply ? '正在更新…' : applyLabel,
-                  ),
+                  child: Text(applyText),
                 ),
               if (widget.rollbackAvailable)
                 OutlinedButton.icon(
@@ -440,17 +481,17 @@ class _DshRuntimeUpdateSectionState extends State<DshRuntimeUpdateSection> {
             ),
           ),
           const SizedBox(height: 8),
-          for (var i = 0; i < _policyOptions.length; i++) ...[
+          for (var i = 0; i < policyOptions.length; i++) ...[
             if (i > 0) const SizedBox(height: 6),
             _PolicyOption(
               key: ValueKey<String>(
-                'dsh-runtime-policy-${_policyOptions[i].policy.name}',
+                'dsh-runtime-policy-${policyOptions[i].policy.name}',
               ),
-              title: _policyOptions[i].title,
-              description: _policyOptions[i].description,
-              selected: widget.policy == _policyOptions[i].policy,
+              title: policyOptions[i].title,
+              description: policyOptions[i].description,
+              selected: widget.policy == policyOptions[i].policy,
               enabled: !locked,
-              onTap: () => unawaited(_selectPolicy(_policyOptions[i].policy)),
+              onTap: () => unawaited(_selectPolicy(policyOptions[i].policy)),
             ),
           ],
         ],

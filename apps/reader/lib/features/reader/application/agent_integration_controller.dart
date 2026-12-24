@@ -187,6 +187,9 @@ class AgentIntegrationController extends ChangeNotifier {
   final ModelCredentialsStore? _modelCredentialsStore;
 
   AgentMode _mode = AgentMode.off;
+  // 最近一次请求的目标模式（setMode/_applyMode 同步记录）：安装/启动中途被
+  // 切到 off/external 时据此放弃继续启动宿主，不覆盖随后的关停。
+  AgentMode? _requestedMode;
   bool _initialized = false;
   bool _busy = false;
   String? _actionError;
@@ -223,6 +226,9 @@ class AgentIntegrationController extends ChangeNotifier {
   bool _autoApplyPending = false;
   bool _mobileUnpairing = false;
   ResolvedRuntime? _pendingCandidate;
+  // 有副作用的运行时切换结果无法确认（如 activate/rollback 应答丢失）：
+  // 需通过 retry/重连重新定位并同步实际宿主后才能继续更新操作。
+  bool _runtimeStateUnconfirmed = false;
 
   // 模式切换串行队列：并发 setMode/重试/重启按调用顺序排队。
   Future<void> _modeQueue = Future<void>.value();
@@ -235,6 +241,11 @@ class AgentIntegrationController extends ChangeNotifier {
   MobileRuntimeBackend? get _mobileBackend {
     final backend = _updateBackend;
     return backend is MobileRuntimeBackend ? backend : null;
+  }
+
+  EmbeddedAndroidRuntime? get _embeddedAndroidBackend {
+    final backend = _updateBackend;
+    return backend is EmbeddedAndroidRuntime ? backend : null;
   }
 
   // -------------------------------------------------------------------------
@@ -318,8 +329,13 @@ class AgentIntegrationController extends ChangeNotifier {
   /// 当前运行时定位器是否支持独立更新控制。
   bool get runtimeUpdatesSupported => _updateBackend != null;
 
-  /// 当前是否为手机（通过伴侣）运行时。
-  bool get mobileRuntime => _updateBackend?.isMobile ?? false;
+  /// 当前是否为旧手机伴侣运行时（仅 [MobileRuntimeBackend]，需要配对）。
+  ///
+  /// Android 单 APK 内嵌运行时不是手机伴侣，此值为 false。
+  bool get mobileRuntime => _mobileBackend != null;
+
+  /// 当前运行时是否由 Android 单 APK 内嵌后端提供（无需配对）。
+  bool get embeddedAndroid => _embeddedAndroidBackend != null;
 
   /// 手机伴侣是否已配对。
   bool get mobilePaired => _mobilePaired;
@@ -330,6 +346,9 @@ class AgentIntegrationController extends ChangeNotifier {
   bool get runtimeUpdateAvailable => _runtimeUpdateAvailable;
 
   bool get runtimeRollbackAvailable => _runtimeRollbackAvailable;
+
+  /// 运行时切换结果是否处于无法确认状态（需重试/重新连接同步）。
+  bool get runtimeStateUnconfirmed => _runtimeStateUnconfirmed;
 
   RuntimeUpdatePolicy get runtimeUpdatePolicy => _runtimeUpdatePolicy;
 
@@ -441,6 +460,7 @@ class AgentIntegrationController extends ChangeNotifier {
   /// 定位/安装与宿主启动流程。并发调用按调用顺序串行执行，重复设置幂等。
   Future<void> setMode(AgentMode mode) {
     _modeExplicitlySet = true;
+    _requestedMode = mode;
     return _enqueueMode(() async {
       if (_disposed) return;
       _busy = true;
@@ -463,6 +483,8 @@ class AgentIntegrationController extends ChangeNotifier {
   /// 内嵌模式下重跑内嵌启动流程（而非只重启本地服务）。队列内的操作直接调内部
   /// 启动方法，避免重入同一队列造成死锁。
   Future<void> retry() {
+    // 首装/启动进行中忽略重复重试，避免排队后重复启宿主。
+    if (_disposed || _busy || _installingRuntime) return Future<void>.value();
     return _enqueueMode(() async {
       if (_disposed || _mode == AgentMode.off) return;
       _busy = true;
@@ -485,6 +507,9 @@ class AgentIntegrationController extends ChangeNotifier {
 
   /// 重新执行内嵌 Agent 启动流程（仅内嵌模式下有效）。
   Future<void> retryEmbedded() {
+    if (_disposed || _mode != AgentMode.embedded) return Future<void>.value();
+    // 首装/启动进行中忽略重复重试，避免排队后再次重启刚就绪的宿主。
+    if (_installingRuntime || _busy) return Future<void>.value();
     return _enqueueMode(() async {
       if (_disposed || _mode != AgentMode.embedded) return;
       _busy = true;
@@ -514,6 +539,7 @@ class AgentIntegrationController extends ChangeNotifier {
     _actionError = null;
     final previous = _mode;
     _mode = mode;
+    _requestedMode = mode;
     _notify();
     if (persist) {
       await _persistMode(mode);
@@ -550,7 +576,7 @@ class AgentIntegrationController extends ChangeNotifier {
       case AgentMode.embedded:
         _embeddedError = null;
         _runtimeInstallProgress = null;
-        await _startEmbedded();
+        await _startEmbedded(coldStart: true);
     }
   }
 
@@ -640,7 +666,8 @@ class AgentIntegrationController extends ChangeNotifier {
       _embeddedError = null;
       _notify();
       try {
-        await _startEmbedded(restartIfReady: true);
+        // 聊天控制器已持有切换锁（tryLockForHostSwap / 保存配置时加锁）。
+        await _startEmbedded(restartIfReady: true, chatLockHeld: true);
         final error = _embeddedError;
         if (error != null) {
           throw AgentHostException(AgentHostErrorCode.unknown, error);
@@ -652,9 +679,50 @@ class AgentIntegrationController extends ChangeNotifier {
     });
   }
 
+  /// 内嵌 Agent 启动入口：需要重启现有宿主时先确认对话空闲并持有切换锁，
+  /// 避免打断回合/审批/提问/会话切换，也避免与聊天发送产生竞态。
+  ///
+  /// [chatLockHeld] 表示调用方已持有切换锁（例如保存模型配置、轮换令牌、
+  /// 重配对流程），本方法不重复加锁也不释放。
+  /// [coldStart] 仅用于首次进入内嵌（或配对后首次启动），允许在明确的当前
+  /// 版本故障时回退到上一版本；重试与按新配置重启不得降级。
+  Future<void> _startEmbedded({
+    bool restartIfReady = false,
+    bool chatLockHeld = false,
+    bool coldStart = false,
+  }) async {
+    final chat = _chatController;
+    var acquired = false;
+    if (chat != null && !chatLockHeld) {
+      // 无论重启还是从 stopped 重新启动：只要聊天控制器存在就先确认空闲并持锁，
+      // 既避免打断回合/审批/提问/会话切换，也保证能接管上次失败残留的切换锁。
+      if (!chat.tryLockForHostSwap()) {
+        _embeddedError =
+            '当前对话尚未空闲（回合、审批、提问或会话切换进行中），请空闲后再重试启动';
+        _notify();
+        return;
+      }
+      acquired = true;
+    }
+    try {
+      await _startEmbeddedCore(restartIfReady: restartIfReady, coldStart: coldStart);
+    } finally {
+      if (acquired && !_disposed) chat!.unlockRuntimeSwap();
+    }
+  }
+
+  /// 安装/启动中途是否已被切到其它模式（如 off/external）：若是则放弃继续
+  /// 启动宿主，由随后的模式切换统一关停，避免覆盖关停或重复启宿主。
+  bool get _embeddedStartCancelled =>
+      _disposed ||
+      (_requestedMode != null && _requestedMode != AgentMode.embedded);
+
   /// 内嵌 Agent 启动流程：本地服务 → 运行时定位/安装 → 读取配置/凭证 →
   /// 构建启动参数 → 启动（或按新配置重启）宿主。
-  Future<void> _startEmbedded({bool restartIfReady = false}) async {
+  Future<void> _startEmbeddedCore({
+    required bool restartIfReady,
+    required bool coldStart,
+  }) async {
     if (_disposed) return;
     _embeddedError = null;
     if (_mobileBackend != null) {
@@ -686,35 +754,51 @@ class AgentIntegrationController extends ChangeNotifier {
       return;
     }
 
-    if (_disposed) return;
+    if (_embeddedStartCancelled) return;
 
     // 2. 定位运行时；未安装时自动下载安装后重试定位。
     final manifest = runtimeManifest;
     final locator = runtimeLocator;
     final mobileBackend = _mobileBackend;
-    if (locator == null || (manifest == null && mobileBackend == null)) {
+    final embeddedAndroid = _embeddedAndroidBackend;
+    if (locator == null ||
+        (manifest == null &&
+            mobileBackend == null &&
+            embeddedAndroid == null)) {
       _embeddedError = '缺少内嵌 Agent 运行时清单';
       _notify();
       return;
     }
     ResolvedRuntime? runtime;
-    try {
-      runtime = await locator.locate();
-    } on AgentHostException catch (error) {
-      _embeddedError = _runtimeErrorText(error);
-      _notify();
-      return;
-    } catch (error) {
-      _embeddedError = '定位内嵌 Agent 运行时失败：${_redact(_friendly(error))}';
-      _notify();
-      return;
-    }
-    if (runtime == null) {
-      if (mobileBackend != null) {
+    if (embeddedAndroid != null) {
+      // Android 单 APK 内嵌：直接以 ensureInstalled(...进度) 启动/首装，
+      // 不经 locate()（后端 locate 等价于无进度 ensureInstalled）。
+      runtime = await _ensureEmbeddedAndroidRuntime(embeddedAndroid);
+      if (_disposed) return;
+      if (_embeddedStartCancelled) return;
+      if (runtime == null) {
+        _notify();
+        return;
+      }
+    } else {
+      try {
+        runtime = await locator.locate();
+      } on AgentHostException catch (error) {
+        _embeddedError = _runtimeErrorText(error);
+        _notify();
+        return;
+      } catch (error) {
+        _embeddedError = '定位内嵌 Agent 运行时失败：${_redact(_friendly(error))}';
+        _notify();
+        return;
+      }
+      if (runtime == null && mobileBackend != null) {
         _embeddedError = '手机伴侣上未找到可用的内嵌 Agent 运行时，请先在伴侣端安装';
         _notify();
         return;
       }
+    }
+    if (runtime == null) {
       final desktopManifest = manifest!;
       if (!_manifestSupportedOnCurrentPlatform(desktopManifest)) {
         _embeddedError = '当前平台暂无内嵌 Agent 运行时（仅提供 Windows x64）';
@@ -776,7 +860,7 @@ class AgentIntegrationController extends ChangeNotifier {
       }
     }
 
-    if (_disposed) return;
+    if (_embeddedStartCancelled) return;
 
     // 3. 读取模型配置与 API Key，构建启动参数。
     final layout = _layout;
@@ -814,13 +898,11 @@ class AgentIntegrationController extends ChangeNotifier {
       return;
     }
 
-    // 手机伴侣仅接收白名单环境变量：非默认凭据引用且已存 Key 时明确提示，
-    // 避免悄悄丢失或与其他凭据串用。
-    if (mobileBackend != null &&
-        hostConfig.model.credentialRef != AgentModelConfig.defaultCredentialRef &&
-        apiKey != null &&
-        apiKey.trim().isNotEmpty) {
-      _embeddedError = '当前手机伴侣只支持默认 DEEPSEEK_API_KEY，请改用默认凭据后再启动内嵌 Agent';
+    // 手机伴侣与 Android 内嵌运行时仅接收白名单环境变量：非默认凭据引用且
+    // 已存 Key 时明确提示，避免悄悄丢失或与其他凭据串用。
+    final credentialError = _restrictedCredentialError(hostConfig, apiKey);
+    if (credentialError != null) {
+      _embeddedError = credentialError;
       _notify();
       return;
     }
@@ -847,11 +929,12 @@ class AgentIntegrationController extends ChangeNotifier {
       return;
     }
 
-    if (_disposed) return;
+    if (_embeddedStartCancelled) return;
 
     // 4. 启动（或按新配置重启）内嵌宿主。
     final launchedRuntime = runtime;
     var activeRuntime = launchedRuntime;
+    final chat = _chatController;
     try {
       if (restartIfReady) {
         await embeddedAgentHost.restartWithConfig(launchConfig);
@@ -859,6 +942,8 @@ class AgentIntegrationController extends ChangeNotifier {
         if (embeddedAgentHost.state == AgentHostState.ready) {
           _embeddedError = null;
           if (_updateBackend != null) {
+            _runtimeStateUnconfirmed = false;
+            _currentRuntimeVersion = launchedRuntime.version;
             unawaited(_runtimeUpdateOnHostReady(this, launchedRuntime));
           }
           _notify();
@@ -866,26 +951,109 @@ class AgentIntegrationController extends ChangeNotifier {
         }
         await embeddedAgentHost.start(launchConfig);
       }
+      if (_embeddedStartCancelled) return;
       _embeddedError = null;
+      _runtimeStateUnconfirmed = false;
+    } on RuntimeStateUnconfirmedException catch (error) {
+      // 切换结果无法确认：不降级、不抑制、不反切，也不声称已恢复；
+      // 会话禁发（避免旧界面把消息发往未打开会话的新宿主），允许重试/重新连接。
+      final text =
+          '无法确认内嵌 Agent 运行时状态，请重新连接后重试：${_redactBackendError(this, error)}';
+      _runtimeStateUnconfirmed = true;
+      _currentRuntimeVersion = null;
+      _runtimeUpdateMessage = text;
+      _embeddedError = text;
+      chat?.notifyHostSwapInterrupted();
+      _notify();
+      return;
     } on AgentHostException catch (error) {
-      final fallback = await _runtimeFallbackAfterStartFailure(
-        this,
-        runtime: launchedRuntime,
-        error: error,
-      );
-      if (fallback != null) {
-        activeRuntime = fallback;
-        _embeddedError = null;
-      } else {
+      if (!coldStart || restartIfReady) {
+        // 按新配置重启/重试失败：只提示错误并禁止旧会话发送，不降级、不抑制版本。
         _embeddedError = _launchErrorText(error);
+        chat?.notifyHostSwapInterrupted();
+      } else {
+        final fallback = await _runtimeFallbackAfterStartFailure(
+          this,
+          runtime: launchedRuntime,
+          error: error,
+        );
+        if (fallback != null) {
+          activeRuntime = fallback.runtime;
+        } else {
+          // 回退过程可能已写入更具体的错误（如无法确认），避免覆盖。
+          _embeddedError ??= _launchErrorText(error);
+          chat?.notifyHostSwapInterrupted();
+        }
       }
     } catch (error) {
       _embeddedError = '启动内嵌 Agent 失败：${_redact(_friendly(error))}';
+      chat?.notifyHostSwapInterrupted();
     }
-    if (_embeddedError == null && _updateBackend != null) {
-      unawaited(_runtimeUpdateOnHostReady(this, activeRuntime));
+    if (_disposed) return;
+    if (_embeddedError == null &&
+        chat != null &&
+        (restartIfReady || chat.sessionUnbound)) {
+      // 重启/恢复启动成功：在新宿主重新打开原会话，保持本地历史可见并去重，
+      // 避免旧界面把消息发往没有打开会话的新宿主。
+      await chat.rebindAfterHostSwap();
+      if (_disposed) return;
+    }
+    if (_embeddedError == null) {
+      if (_updateBackend != null) {
+        _runtimeStateUnconfirmed = false;
+        _currentRuntimeVersion = activeRuntime.version;
+        unawaited(_runtimeUpdateOnHostReady(this, activeRuntime));
+      }
     }
     _notify();
+  }
+
+  /// 受限制运行时（旧手机伴侣 / Android 单 APK 内嵌）只支持默认
+  /// DEEPSEEK_API_KEY：自定义凭据引用且已存 Key 时返回中文提示（不含键/值）。
+  String? _restrictedCredentialError(AgentHostConfig hostConfig, String? apiKey) {
+    final mobile = _mobileBackend != null;
+    final android = _embeddedAndroidBackend != null;
+    if (!mobile && !android) return null;
+    if (hostConfig.model.credentialRef == AgentModelConfig.defaultCredentialRef) {
+      return null;
+    }
+    if (apiKey == null || apiKey.trim().isEmpty) return null;
+    return mobile
+        ? '当前手机伴侣只支持默认 DEEPSEEK_API_KEY，请改用默认凭据后再启动内嵌 Agent'
+        : '当前安卓内嵌运行时只支持默认 DEEPSEEK_API_KEY，请改用默认凭据后再启动内嵌 Agent';
+  }
+
+  /// 通过 [EmbeddedAndroidRuntime.ensureInstalled] 安装/定位 Android 内嵌运行时。
+  ///
+  /// 失败写入 [embeddedError] 并返回 null，重置安装状态以允许 [retryEmbedded] 重试。
+  Future<ResolvedRuntime?> _ensureEmbeddedAndroidRuntime(
+    EmbeddedAndroidRuntime backend,
+  ) async {
+    if (_installingRuntime) return null;
+    _installingRuntime = true;
+    _runtimeInstallProgress = const AgentRuntimeInstallProgress(
+      phase: AgentRuntimeInstallPhase.downloading,
+      message: '正在准备安装内嵌 Agent 运行时…',
+    );
+    _notify();
+    try {
+      return await backend.ensureInstalled(
+        onProgress: (progress) {
+          if (_disposed) return;
+          _runtimeInstallProgress = progress;
+          _notify();
+        },
+      );
+    } on AgentHostException catch (error) {
+      _embeddedError = _runtimeErrorText(error);
+      return null;
+    } catch (error) {
+      _embeddedError = '安装内嵌 Agent 运行时失败：${_redact(_friendly(error))}';
+      return null;
+    } finally {
+      _installingRuntime = false;
+      _runtimeInstallProgress = null;
+    }
   }
 
   /// 当前平台是否与运行时清单（平台/架构）匹配：当前仅支持桌面 x64。
@@ -1093,6 +1261,17 @@ class AgentIntegrationController extends ChangeNotifier {
 
   Future<void> _rotateTokenNow({required bool mcp}) async {
     if (_disposed) return;
+    // 内嵌模式下轮换令牌会重启宿主：先确认对话空闲并持锁，避免打断回合。
+    final chat = _mode == AgentMode.embedded ? _chatController : null;
+    var chatLocked = false;
+    if (chat != null) {
+      if (!chat.tryLockForHostSwap()) {
+        _actionError = '当前对话尚未空闲（回合、审批、提问或会话切换进行中），请空闲后再轮换令牌';
+        _notify();
+        return;
+      }
+      chatLocked = true;
+    }
     _busy = true;
     _actionError = null;
     _lastSuccessMessage = null;
@@ -1130,23 +1309,27 @@ class AgentIntegrationController extends ChangeNotifier {
     } catch (error) {
       _actionError = '轮换令牌失败：${_friendly(error)}';
     } finally {
-      if (!_disposed && wasEnabled && _mode != AgentMode.off) {
-        final delay = rotateRestartDelay;
-        if (delay != null && delay > Duration.zero) {
-          await Future<void>.delayed(delay);
+      try {
+        if (!_disposed && wasEnabled && _mode != AgentMode.off) {
+          final delay = rotateRestartDelay;
+          if (delay != null && delay > Duration.zero) {
+            await Future<void>.delayed(delay);
+          }
+          try {
+            await host.start();
+          } catch (error) {
+            _actionError ??= '重启本地服务失败：${_friendly(error)}';
+          }
+          // 内嵌 Agent 的 MCP 令牌已变化：按新令牌重启内嵌宿主使其继续可用。
+          if (_mode == AgentMode.embedded && _actionError == null) {
+            await _startEmbedded(restartIfReady: true, chatLockHeld: true);
+          }
         }
-        try {
-          await host.start();
-        } catch (error) {
-          _actionError ??= '重启本地服务失败：${_friendly(error)}';
-        }
-        // 内嵌 Agent 的 MCP 令牌已变化：按新令牌重启内嵌宿主使其继续可用。
-        if (_mode == AgentMode.embedded && _actionError == null) {
-          await _startEmbedded(restartIfReady: true);
-        }
+      } finally {
+        _busy = false;
+        if (chatLocked && !_disposed) chat!.unlockRuntimeSwap();
+        _notify();
       }
-      _busy = false;
-      _notify();
     }
   }
 

@@ -1,0 +1,20 @@
+{
+  "tag": "proc-after-restart",
+  "label": "after-restart",
+  "serial": "emulator-5558",
+  "avd": "legado_release_ui",
+  "package": "dev.example.legado_cross",
+  "captured_at": "2026-12-24T02:11:43",
+  "uid": 10216,
+  "processes": [
+    {
+      "pid": 9034,
+      "name": "dev.example.legado_cross"
+    }
+  ],
+  "lib": "liblegado_node.so",
+  "lib_pids": [],
+  "denied_pids": [],
+  "verified": false,
+  "reason": "本应用进程未加载 liblegado_node.so（未验证）"
+}

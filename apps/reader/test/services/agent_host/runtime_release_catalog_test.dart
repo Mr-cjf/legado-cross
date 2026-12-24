@@ -1605,6 +1605,398 @@ void main() {
       );
     });
   });
+
+  group('RuntimeRelease.androidNpm', () {
+    String sha512Integrity([int seed = 7]) => 'sha512-${base64Encode(
+          List<int>.generate(64, (i) => (i + seed) & 0xff),
+        )}';
+
+    String npmUrl(String version) =>
+        'https://registry.npmjs.org/@deepseek-ai/dsh/-/dsh-$version.tgz';
+
+    RuntimeRelease npmRelease({
+      String version = '0.4.0-rc.1',
+      String? integrity,
+      int unpackedBytes = 0,
+      Uri? uri,
+      String? sha256,
+      int? sizeBytes,
+      String? platform,
+      String? arch,
+      String? npmIntegrity,
+    }) =>
+        RuntimeRelease(
+          runtimeVersion: version,
+          distributionVersion: version,
+          platform: platform ?? 'android',
+          arch: arch ?? 'js',
+          uri: uri ?? Uri.parse(npmUrl(version)),
+          sizeBytes: sizeBytes ?? 0,
+          sha256: sha256 ?? '',
+          unpackedBytes: unpackedBytes,
+          npmIntegrity: npmIntegrity ?? integrity ?? sha512Integrity(),
+        );
+
+    test('具名构造生成字段、fileName 与精确 URI，并可通过校验', () {
+      final release = RuntimeRelease.androidNpm(
+        version: '0.4.0-rc.1',
+        integrity: sha512Integrity(),
+      );
+      expect(release.platform, 'android');
+      expect(release.arch, 'js');
+      expect(release.isAndroidNpm, isTrue);
+      expect(release.runtimeVersion, '0.4.0-rc.1');
+      expect(release.distributionVersion, '0.4.0-rc.1');
+      expect(release.fileName, 'dsh-0.4.0-rc.1.tgz');
+      expect(release.uri.toString(), npmUrl('0.4.0-rc.1'));
+      expect(release.sha256, '');
+      expect(release.sizeBytes, 0);
+      expect(release.unpackedBytes, 0);
+      expect(release.npmIntegrity, sha512Integrity());
+      release.validate();
+
+      final stable = RuntimeRelease.androidNpm(
+        version: '1.2.3',
+        integrity: sha512Integrity(9),
+        unpackedBytes: RuntimeRelease.maxUnpackedBytes,
+      )..validate();
+      expect(stable.runtimeVersion, '1.2.3');
+      expect(stable.distributionVersion, '1.2.3');
+      expect(stable.fileName, 'dsh-1.2.3.tgz');
+      expect(stable.unpackedBytes, RuntimeRelease.maxUnpackedBytes);
+    });
+
+    test('toJson/fromJson 往返并覆盖 npm 字段，== 与 hashCode 敏感', () {
+      final release = RuntimeRelease.androidNpm(
+        version: '0.4.0-rc.1',
+        integrity: sha512Integrity(),
+        unpackedBytes: 4096,
+      )..validate();
+      final json = release.toJson();
+      expect(json['npmIntegrity'], sha512Integrity());
+      expect(json['unpackedBytes'], 4096);
+      final parsed = RuntimeRelease.fromJson(json);
+      expect(parsed, release);
+      expect(parsed.hashCode, release.hashCode);
+      expect(parsed.isAndroidNpm, isTrue);
+      expect(parsed.npmIntegrity, release.npmIntegrity);
+      expect(parsed.unpackedBytes, 4096);
+      expect(parsed.fileName, 'dsh-0.4.0-rc.1.tgz');
+      expect(
+        RuntimeRelease.fromJson(
+          jsonDecode(jsonEncode(json)) as Map<String, dynamic>,
+        ),
+        release,
+      );
+
+      final otherIntegrity = RuntimeRelease.androidNpm(
+        version: '0.4.0-rc.1',
+        integrity: sha512Integrity(8),
+        unpackedBytes: 4096,
+      );
+      expect(otherIntegrity, isNot(release));
+      expect(otherIntegrity.hashCode, isNot(release.hashCode));
+      final otherSize = RuntimeRelease.androidNpm(
+        version: '0.4.0-rc.1',
+        integrity: sha512Integrity(),
+        unpackedBytes: 4097,
+      );
+      expect(otherSize, isNot(release));
+      expect(otherSize.hashCode, isNot(release.hashCode));
+    });
+
+    test('拒绝非法或非规范版本', () {
+      for (final bad in <String>[
+        '',
+        'v0.4.0',
+        '0.4',
+        '0.4.0rc1',
+        '0.4.0-rc',
+        '0.4.0-rc.01',
+        '01.4.0',
+        '0.4.0+local',
+        '0.4.0-rc.1-extra',
+      ]) {
+        expect(
+          () => RuntimeRelease.androidNpm(
+            version: bad,
+            integrity: sha512Integrity(),
+          ).validate(),
+          throwsFormatException,
+          reason: bad,
+        );
+      }
+      expect(
+        () => npmRelease(version: '0.4.0rc1').validate(),
+        throwsFormatException,
+      );
+      // distributionVersion 与 runtimeVersion 不一致（非 rc 形式）。
+      expect(
+        () => RuntimeRelease(
+          runtimeVersion: '0.4.0',
+          distributionVersion: '0.4.0rc1',
+          platform: 'android',
+          arch: 'js',
+          uri: Uri.parse(npmUrl('0.4.0')),
+          sizeBytes: 0,
+          sha256: '',
+          npmIntegrity: sha512Integrity(),
+        ).validate(),
+        throwsFormatException,
+      );
+    });
+
+    test('拒绝非法 integrity / sha256 / 大小字段', () {
+      final good = sha512Integrity();
+      final nonCanonical = () {
+        final canonical = base64Encode(List<int>.filled(64, 0));
+        const alphabet =
+            'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+        final index = canonical.length - 3;
+        final current = alphabet.indexOf(canonical[index]);
+        final mutated = alphabet[current ^ 1];
+        return 'sha512-${canonical.substring(0, index)}$mutated'
+            '${canonical.substring(index + 1)}';
+      }();
+      final badIntegrities = <String?>[
+        null,
+        '',
+        good.substring(7),
+        'sha256-${base64Encode(List<int>.filled(32, 0))}',
+        'SHA512-${base64Encode(List<int>.filled(64, 0))}',
+        'sha512-${base64Encode(List<int>.filled(63, 0))}',
+        'sha512-${base64Encode(List<int>.filled(65, 0))}',
+        nonCanonical,
+        '$good\n',
+        '$good ',
+        good.replaceFirst('=', ''),
+        'sha512-',
+      ];
+      for (final bad in badIntegrities) {
+        expect(
+          () => RuntimeRelease(
+            runtimeVersion: '0.4.0',
+            distributionVersion: '0.4.0',
+            platform: 'android',
+            arch: 'js',
+            uri: Uri.parse(npmUrl('0.4.0')),
+            sizeBytes: 0,
+            sha256: '',
+            npmIntegrity: bad,
+          ).validate(),
+          throwsFormatException,
+          reason: '$bad',
+        );
+      }
+      expect(
+        () => npmRelease(version: '0.4.0', integrity: good).validate(),
+        returnsNormally,
+      );
+
+      expect(
+        () => npmRelease(version: '0.4.0', sha256: _sha(1)).validate(),
+        throwsFormatException,
+      );
+      expect(
+        () => npmRelease(version: '0.4.0', sha256: 'not-empty').validate(),
+        throwsFormatException,
+      );
+      for (final badSize in <int>[-1, 1, 1024]) {
+        expect(
+          () => npmRelease(version: '0.4.0', sizeBytes: badSize).validate(),
+          throwsFormatException,
+          reason: '$badSize',
+        );
+      }
+      for (final badUnpacked in <int>[
+        -1,
+        RuntimeRelease.maxUnpackedBytes + 1,
+      ]) {
+        expect(
+          () => npmRelease(version: '0.4.0', unpackedBytes: badUnpacked)
+              .validate(),
+          throwsFormatException,
+          reason: '$badUnpacked',
+        );
+      }
+      expect(
+        () => npmRelease(version: '0.4.0', unpackedBytes: 0).validate(),
+        returnsNormally,
+      );
+      expect(
+        () => npmRelease(
+          version: '0.4.0',
+          unpackedBytes: RuntimeRelease.maxUnpackedBytes,
+        ).validate(),
+        returnsNormally,
+      );
+    });
+
+    test('拒绝非精确 npm URL', () {
+      const version = '0.4.0';
+      final badUrls = <String>[
+        'http://registry.npmjs.org/@deepseek-ai/dsh/-/dsh-$version.tgz',
+        'https://evil.example/@deepseek-ai/dsh/-/dsh-$version.tgz',
+        'https://registry.npmjs.org.evil.example/@deepseek-ai/dsh/-/dsh-$version.tgz',
+        'https://user:pass@registry.npmjs.org/@deepseek-ai/dsh/-/dsh-$version.tgz',
+        'https://user@registry.npmjs.org/@deepseek-ai/dsh/-/dsh-$version.tgz',
+        'https://registry.npmjs.org:8443/@deepseek-ai/dsh/-/dsh-$version.tgz',
+        'https://registry.npmjs.org/@deepseek-ai/dsh/-/dsh-$version.tgz?token=1',
+        'https://registry.npmjs.org/@deepseek-ai/dsh/-/dsh-$version.tgz#frag',
+        'https://registry.npmjs.org/@deepseek-ai/dsh/-/dsh-0.4.1.tgz',
+        'https://registry.npmjs.org/@deepseek-ai/dsh/-/dsh-$version.tgz.sig',
+        'https://registry.npmjs.org/@deepseek-ai/other/-/dsh-$version.tgz',
+        'https://registry.npmjs.org/@deepseek-ai/dsh/-/../dsh-$version.tgz',
+        'https://registry.npmjs.org/@deepseek-ai/dsh/-/dsh-$version.tgz/',
+        'https://registry.npmjs.org/@deepseek-ai/dsh/-/dsh-$version%2Ftgz',
+        'https://registry.npmjs.org/@deepseek-ai//dsh/-/dsh-$version.tgz',
+        'https://registry.npmjs.org/@deepseek-ai/dsh/-/dsh-$version.tgz\\',
+        '/@deepseek-ai/dsh/-/dsh-$version.tgz',
+        '',
+      ];
+      for (final bad in badUrls) {
+        expect(
+          () => npmRelease(version: version, uri: Uri.parse(bad)).validate(),
+          throwsFormatException,
+          reason: bad,
+        );
+      }
+      expect(
+        () => npmRelease(
+          version: version,
+          uri: Uri.parse(npmUrl(version)),
+        ).validate(),
+        returnsNormally,
+      );
+    });
+
+    test('拒绝混合平台/元数据：android 非 js、非 android 带 npm 字段', () {
+      for (final pair in <List<String>>[
+        <String>['android', 'arm64'],
+        <String>['android', 'x64'],
+        <String>['win', 'js'],
+        <String>['linux', 'js'],
+        <String>['', 'js'],
+        <String>['android', ''],
+      ]) {
+        final release = npmRelease(
+          version: '0.4.0',
+          platform: pair[0],
+          arch: pair[1],
+        );
+        expect(release.isAndroidNpm, isFalse, reason: pair.join('/'));
+        expect(release.validate, throwsFormatException, reason: pair.join('/'));
+        expect(() => release.fileName, throwsFormatException, reason: pair.join('/'));
+      }
+
+      final winWithIntegrity = RuntimeRelease(
+        runtimeVersion: '0.4.0',
+        distributionVersion: '0.4.0',
+        platform: 'win',
+        arch: 'x64',
+        uri: Uri.parse(_artifactUrl(_fileName('0.4.0', 'win_amd64'))),
+        sizeBytes: 1024,
+        sha256: _sha(1),
+        npmIntegrity: sha512Integrity(),
+      );
+      expect(winWithIntegrity.isAndroidNpm, isFalse);
+      expect(winWithIntegrity.validate, throwsFormatException);
+
+      final winWithUnpacked = RuntimeRelease(
+        runtimeVersion: '0.4.0',
+        distributionVersion: '0.4.0',
+        platform: 'win',
+        arch: 'x64',
+        uri: Uri.parse(_artifactUrl(_fileName('0.4.0', 'win_amd64'))),
+        sizeBytes: 1024,
+        sha256: _sha(1),
+        unpackedBytes: 0,
+      );
+      expect(winWithUnpacked.validate, throwsFormatException);
+
+      // 现有 wheel 构造行为不变：无 npm 字段时正常通过。
+      final plainWin = _winRelease(
+        runtimeVersion: '0.4.0',
+        distributionVersion: '0.4.0',
+      );
+      expect(plainWin.validate, returnsNormally);
+    });
+
+    test('fromJson 覆盖 npm 字段的缺失/类型错误并拒绝 wheel 携带 npm 字段', () {
+      final good = RuntimeRelease.androidNpm(
+        version: '0.4.0-rc.1',
+        integrity: sha512Integrity(),
+        unpackedBytes: 1024,
+      ).toJson();
+      expect(RuntimeRelease.fromJson(good).isAndroidNpm, isTrue);
+
+      for (final key in <String>['npmIntegrity', 'unpackedBytes']) {
+        final missing = Map<String, dynamic>.from(good)..remove(key);
+        expect(
+          () => RuntimeRelease.fromJson(missing),
+          throwsFormatException,
+          reason: 'missing $key',
+        );
+        final wrongType = Map<String, dynamic>.from(good)
+          ..[key] = key == 'unpackedBytes' ? '1024' : 123;
+        expect(
+          () => RuntimeRelease.fromJson(wrongType),
+          throwsFormatException,
+          reason: 'wrong type $key',
+        );
+      }
+      expect(
+        () => RuntimeRelease.fromJson(
+          Map<String, dynamic>.from(good)..['npmIntegrity'] = 'sha512-bad',
+        ),
+        throwsFormatException,
+      );
+      expect(
+        () => RuntimeRelease.fromJson(
+          Map<String, dynamic>.from(good)..['unpackedBytes'] = -1,
+        ),
+        throwsFormatException,
+      );
+      expect(
+        () => RuntimeRelease.fromJson(
+          Map<String, dynamic>.from(good)..['unpackedBytes'] = 1.5,
+        ),
+        throwsFormatException,
+      );
+      expect(
+        () => RuntimeRelease.fromJson(
+          Map<String, dynamic>.from(good)..['sha256'] = _sha(1),
+        ),
+        throwsFormatException,
+      );
+      expect(
+        () => RuntimeRelease.fromJson(
+          Map<String, dynamic>.from(good)..['sizeBytes'] = 10,
+        ),
+        throwsFormatException,
+      );
+
+      final wheelJson = _winRelease(
+        runtimeVersion: '0.4.0',
+        distributionVersion: '0.4.0',
+      ).toJson();
+      expect(wheelJson.containsKey('npmIntegrity'), isFalse);
+      expect(wheelJson.containsKey('unpackedBytes'), isFalse);
+      expect(
+        () => RuntimeRelease.fromJson(
+          Map<String, dynamic>.from(wheelJson)..['npmIntegrity'] =
+              sha512Integrity(),
+        ),
+        throwsFormatException,
+      );
+      expect(
+        () => RuntimeRelease.fromJson(
+          Map<String, dynamic>.from(wheelJson)..['unpackedBytes'] = 0,
+        ),
+        throwsFormatException,
+      );
+    });
+  });
 }
 
 Future<Object?> _captureError(Future<Object?> future) async {

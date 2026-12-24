@@ -1,0 +1,22 @@
+{
+  "tag": "first-launch",
+  "serial": "emulator-5558",
+  "avd": "legado_release_ui",
+  "package": "dev.example.legado_cross",
+  "foreground": "dev.example.legado_cross",
+  "captured_at": "2026-12-24T01:44:26",
+  "nodes": [
+    {
+      "text": "Agent 接入",
+      "bounds": [
+        42,
+        588,
+        413,
+        714
+      ],
+      "clickable": true,
+      "enabled": true
+    }
+  ],
+  "screenshot": "skipped: 裁剪失败 (ProbeError)"
+}

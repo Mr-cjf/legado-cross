@@ -32,6 +32,16 @@ class _RuntimeLaunchPlan {
   final String? error;
 }
 
+class _RuntimeFallbackResult {
+  const _RuntimeFallbackResult(this.runtime);
+
+  final ResolvedRuntime runtime;
+}
+
+/// 旧宿主恢复结果：区分“宿主恢复且会话恢复”“宿主恢复但上下文/会话丢失”
+/// 与“宿主恢复失败”，用于给出如实提示。
+enum _RuntimeRestoreOutcome { restored, contextLost, unconfirmed, failed }
+
 // ---------------------------------------------------------------------------
 // 初始化与持久化
 // ---------------------------------------------------------------------------
@@ -215,6 +225,14 @@ Future<void> _runtimeCheckImpl(
   }
   if (c._updateBusy || c._mobileUnpairing) return;
   if (!manual && c._runtimeUpdatePolicy == RuntimeUpdatePolicy.manual) return;
+  if (c._runtimeStateUnconfirmed) {
+    if (manual) {
+      c._runtimeUpdateMessage =
+          '无法确认当前运行时状态，请重新连接或重试启动同步后再检查更新';
+      c._notify();
+    }
+    return;
+  }
 
   final op = _beginRuntimeOp(c);
   RuntimeRelease? autoCandidate;
@@ -251,9 +269,6 @@ Future<void> _runtimeCheckImpl(
       return;
     }
     c._currentRuntimeVersion = current.version;
-    c._runtimeLastChecked = DateTime.now();
-    await _runtimePersistLastChecked(c);
-    if (_isRuntimeOpStale(c, op)) return;
 
     RuntimeRelease? release;
     try {
@@ -280,11 +295,16 @@ Future<void> _runtimeCheckImpl(
       try {
         _runtimeValidateRelease(release, mobile: c._mobileBackend != null);
       } catch (error) {
+        // 检查失败或元数据无效不写“检查成功”时间。
         c._runtimeUpdateMessage =
             '检查运行时更新失败：${_redactBackendError(c, error)}';
         return;
       }
     }
+    // 仅在检查成功（拿到并通过校验的结果）后记录上次检查时间。
+    c._runtimeLastChecked = DateTime.now();
+    await _runtimePersistLastChecked(c);
+    if (_isRuntimeOpStale(c, op)) return;
     if (release != null) {
       c._availableRelease = release;
       c._availableRuntimeVersion = release.runtimeVersion;
@@ -300,9 +320,14 @@ Future<void> _runtimeCheckImpl(
       c._availableRuntimeVersion = null;
       c._runtimeUpdateAvailable = false;
       final currentVersion = c._currentRuntimeVersion;
+      // Android 更新源按兼容性筛选候选：无更新只代表没有更新的兼容版本，
+      // 不能断言已是最新版本（Windows 保持原提示）。
+      final latest = c._embeddedAndroidBackend != null
+          ? '已是最新兼容版本'
+          : '已是最新版本';
       c._runtimeUpdateMessage = currentVersion == null
-          ? '已是最新版本'
-          : '已是最新版本（$currentVersion）';
+          ? latest
+          : '$latest（$currentVersion）';
     }
   } finally {
     _finishRuntimeOp(c, op);
@@ -345,6 +370,12 @@ Future<_RuntimeApplyOutcome> _runtimeApplyManual(
     c._notify();
     return _RuntimeApplyOutcome.cancelled;
   }
+  if (c._runtimeStateUnconfirmed) {
+    c._runtimeUpdateMessage =
+        '无法确认当前运行时状态，请重新连接或重试启动同步后再更新运行时';
+    c._notify();
+    return _RuntimeApplyOutcome.cancelled;
+  }
   if (c._mobileBackend != null) {
     final paired = await _runtimeEnsurePairedForUpdate(c, manual: true);
     if (!paired || c._disposed || c._updateBusy || c._mobileUnpairing) {
@@ -376,6 +407,14 @@ Future<_RuntimeApplyOutcome> _runtimeApplyReleaseImpl(
   if (automatic &&
       (c._runtimeUpdatePolicy != RuntimeUpdatePolicy.automatic ||
           _isAutoSuppressed(c, release.runtimeVersion))) {
+    return _RuntimeApplyOutcome.cancelled;
+  }
+  if (c._runtimeStateUnconfirmed) {
+    if (!automatic) {
+      c._runtimeUpdateMessage =
+          '无法确认当前运行时状态，请重新连接或重试启动同步后再更新运行时';
+      c._notify();
+    }
     return _RuntimeApplyOutcome.cancelled;
   }
 
@@ -527,6 +566,10 @@ Future<_RuntimeActivateOutcome> _runtimeActivateOnQueue(
     }
     // 队列内二次空闲检查：正在进行的模式操作/安装/其他更新不抢占。
     if (c._busy || c._installingRuntime || c._mobileUnpairing) {
+      if (!automatic) {
+        c._runtimeUpdateMessage = '当前有其他操作正在进行，请空闲后再应用更新';
+        c._notify();
+      }
       return _RuntimeActivateOutcome.notIdle;
     }
     if (c.embeddedHostState != AgentHostState.ready) {
@@ -584,19 +627,15 @@ Future<_RuntimeActivateOutcome> _runtimeActivateOnQueue(
       try {
         await c.embeddedAgentHost.restartWithConfig(newPlan.config!);
       } catch (error) {
-        final failure = _runtimeLaunchFailureText(c, error);
-        final restored = await _runtimeRestoreOldHost(
+        return await _runtimeHandleSwapFailure(
           c,
-          oldPlan.config!,
+          op: op,
+          error: error,
+          failurePrefix: '新版本启动验证失败',
+          oldConfig: oldPlan.config!,
           chat: chat,
+          suppressVersion: release.runtimeVersion,
         );
-        if (!c._disposed) {
-          c._runtimeUpdateMessage =
-              '新版本启动验证失败，已恢复当前版本${restored ? '和原会话' : ''}：$failure';
-          await _markVersionSuppressed(c, release.runtimeVersion, 'failed');
-          if (!c._disposed) c._notify();
-        }
-        return _RuntimeActivateOutcome.failed;
       }
       if (_isRuntimeOpStale(c, op) || c._disposed) {
         return _RuntimeActivateOutcome.cancelled;
@@ -608,19 +647,15 @@ Future<_RuntimeActivateOutcome> _runtimeActivateOnQueue(
       try {
         await backend.activate(candidate);
       } catch (error) {
-        final failure = _redactBackendError(c, error);
-        final restored = await _runtimeRestoreOldHost(
+        return await _runtimeHandleSwapFailure(
           c,
-          oldPlan.config!,
+          op: op,
+          error: error,
+          failurePrefix: '激活新版本失败',
+          oldConfig: oldPlan.config!,
           chat: chat,
+          suppressVersion: release.runtimeVersion,
         );
-        if (!c._disposed) {
-          c._runtimeUpdateMessage =
-              '激活新版本失败，已恢复当前版本${restored ? '和原会话' : ''}：$failure';
-          await _markVersionSuppressed(c, release.runtimeVersion, 'failed');
-          if (!c._disposed) c._notify();
-        }
-        return _RuntimeActivateOutcome.failed;
       }
       if (c._disposed) return _RuntimeActivateOutcome.cancelled;
 
@@ -648,26 +683,105 @@ Future<_RuntimeActivateOutcome> _runtimeActivateOnQueue(
   });
 }
 
-Future<bool> _runtimeRestoreOldHost(
+/// 恢复旧宿主：重启旧配置并重新绑定原会话。
+///
+/// - [restored]：旧宿主就绪且原会话在新宿主上恢复成功；
+/// - [contextLost]：旧宿主已恢复，但原会话未能恢复（本地历史仍可查看，禁发）；
+/// - [unconfirmed]：旧宿主恢复结果无法确认（不重试、不声称已恢复，保持会话禁发）；
+/// - [failed]：旧宿主重启失败，不 rebind、不声称已恢复，保持停止与会话禁发。
+Future<_RuntimeRestoreOutcome> _runtimeRestoreOldHost(
   AgentIntegrationController c,
   ResolvedAgentLaunchConfig oldConfig, {
   AgentChatController? chat,
 }) async {
   try {
     await c.embeddedAgentHost.restartWithConfig(oldConfig);
-    if (chat != null) await chat.rebindAfterHostSwap();
-    return true;
+  } on RuntimeStateUnconfirmedException catch (error) {
+    debugPrint('恢复原内嵌 Agent 实例结果无法确认：${_redactBackendError(c, error)}');
+    if (chat != null) chat.notifyHostSwapInterrupted();
+    return _RuntimeRestoreOutcome.unconfirmed;
   } catch (error) {
     debugPrint('恢复原内嵌 Agent 实例失败：${_redactBackendError(c, error)}');
-    if (chat != null && !c._disposed) {
-      try {
-        await chat.rebindAfterHostSwap();
-      } catch (rebindError) {
-        debugPrint('恢复原会话失败：${_redactBackendError(c, rebindError)}');
-      }
-    }
-    return false;
+    if (chat != null) chat.notifyHostSwapInterrupted();
+    return _RuntimeRestoreOutcome.failed;
   }
+  if (chat == null || c._disposed) return _RuntimeRestoreOutcome.restored;
+  try {
+    await chat.rebindAfterHostSwap();
+  } catch (error) {
+    debugPrint('恢复原会话失败：${_redactBackendError(c, error)}');
+  }
+  if (c._disposed) return _RuntimeRestoreOutcome.restored;
+  // 仅当旧宿主就绪、会话已重新绑定且上下文实际可用时才算恢复原会话；
+  // 会话处于 lost（如 Android 不持久化）时不得声称原会话已恢复。
+  if (c.embeddedAgentHost.state == AgentHostState.ready &&
+      !chat.sessionUnbound &&
+      !chat.contextLost) {
+    return _RuntimeRestoreOutcome.restored;
+  }
+  return _RuntimeRestoreOutcome.contextLost;
+}
+
+/// 激活/回退/新版本验证中宿主切换失败后的统一处理。
+///
+/// - 切换结果无法确认（[RuntimeStateUnconfirmedException]）：不恢复、不反切、
+///   不抑制版本、不声称已恢复，标记 [runtimeStateUnconfirmed] 并禁发旧会话；
+/// - 其他失败：恢复旧宿主与原会话，按恢复结果如实提示；新版本验证/激活失败
+///   时保留失败版本抑制（自动模式不再重试，手动检查后可手动重试）。
+Future<_RuntimeActivateOutcome> _runtimeHandleSwapFailure(
+  AgentIntegrationController c, {
+  required int op,
+  required Object error,
+  required String failurePrefix,
+  required ResolvedAgentLaunchConfig oldConfig,
+  required AgentChatController? chat,
+  required String? suppressVersion,
+}) async {
+  if (error is RuntimeStateUnconfirmedException) {
+    if (_isRuntimeOpStale(c, op)) return _RuntimeActivateOutcome.cancelled;
+    final text =
+        '无法确认运行时切换状态，请重新连接后重试：${_redactBackendError(c, error)}';
+    c._runtimeStateUnconfirmed = true;
+    c._currentRuntimeVersion = null;
+    c._runtimeUpdateMessage = text;
+    chat?.notifyHostSwapInterrupted();
+    if (!c._disposed) c._notify();
+    return _RuntimeActivateOutcome.failed;
+  }
+  final failure = _runtimeLaunchFailureText(c, error);
+  final restored = await _runtimeRestoreOldHost(c, oldConfig, chat: chat);
+  if (_isRuntimeOpStale(c, op)) return _RuntimeActivateOutcome.cancelled;
+  if (restored == _RuntimeRestoreOutcome.unconfirmed) {
+    // 恢复旧实例的结果本身无法确认：不标记失败版本、不抑制、不声称恢复，
+    // 禁发旧会话并允许重试/重新连接同步。
+    if (!c._disposed) {
+      final text = '$failurePrefix，且恢复当前版本时无法确认运行时状态，请重新连接后重试';
+      c._runtimeStateUnconfirmed = true;
+      c._currentRuntimeVersion = null;
+      c._runtimeUpdateMessage = text;
+      c._notify();
+    }
+    return _RuntimeActivateOutcome.failed;
+  }
+  if (!c._disposed) {
+    final recovery = switch (restored) {
+      _RuntimeRestoreOutcome.restored => '已恢复当前版本和原会话',
+      _RuntimeRestoreOutcome.contextLost =>
+        '已恢复当前版本，但原会话未能恢复，本地历史仍可查看，请新建会话继续',
+      _RuntimeRestoreOutcome.unconfirmed => '无法确认当前运行时状态，请重新连接后重试',
+      _RuntimeRestoreOutcome.failed => '恢复当前版本也失败，内嵌 Agent 已停止，请重试启动',
+    };
+    c._runtimeUpdateMessage = '$failurePrefix，$recovery：$failure';
+    if (restored == _RuntimeRestoreOutcome.failed) {
+      // 旧宿主重启失败：不声称已恢复，置可重试错误并保持停止与会话禁发。
+      c._embeddedError = '$failurePrefix，$recovery：$failure';
+    }
+    if (suppressVersion != null) {
+      await _markVersionSuppressed(c, suppressVersion, 'failed');
+    }
+    if (!c._disposed) c._notify();
+  }
+  return _RuntimeActivateOutcome.failed;
 }
 
 Future<_RuntimeLaunchPlan> _runtimeBuildLaunchConfig(
@@ -685,14 +799,9 @@ Future<_RuntimeLaunchPlan> _runtimeBuildLaunchConfig(
     final apiKey = (await credentialsStore.read(
       hostConfig.model.credentialRef,
     ))?.value;
-    if (c._mobileBackend != null &&
-        hostConfig.model.credentialRef !=
-            AgentModelConfig.defaultCredentialRef &&
-        apiKey != null &&
-        apiKey.trim().isNotEmpty) {
-      return const _RuntimeLaunchPlan.error(
-        '当前手机伴侣只支持默认 DEEPSEEK_API_KEY，请改用默认凭据',
-      );
+    final credentialError = c._restrictedCredentialError(hostConfig, apiKey);
+    if (credentialError != null) {
+      return _RuntimeLaunchPlan.error(credentialError);
     }
     final config = buildResolvedAgentLaunchConfig(
       runtime: runtime,
@@ -720,6 +829,12 @@ Future<void> _runtimeRollback(AgentIntegrationController c) async {
   if (c._updateBusy || c._mobileUnpairing) return;
   if (c._mode != AgentMode.embedded) {
     c._runtimeUpdateMessage = '请先启用内嵌 Agent 模式后再回退运行时';
+    c._notify();
+    return;
+  }
+  if (c._runtimeStateUnconfirmed) {
+    c._runtimeUpdateMessage =
+        '无法确认当前运行时状态，请重新连接或重试启动同步后再回退运行时';
     c._notify();
     return;
   }
@@ -873,18 +988,15 @@ Future<_RuntimeActivateOutcome> _runtimeRollbackOnQueue(
       try {
         await c.embeddedAgentHost.restartWithConfig(targetPlan.config!);
       } catch (error) {
-        final failure = _runtimeLaunchFailureText(c, error);
-        final restored = await _runtimeRestoreOldHost(
+        return await _runtimeHandleSwapFailure(
           c,
-          oldPlan.config!,
+          op: op,
+          error: error,
+          failurePrefix: '回退运行时启动失败',
+          oldConfig: oldPlan.config!,
           chat: chat,
+          suppressVersion: null,
         );
-        if (!c._disposed) {
-          c._runtimeUpdateMessage =
-              '回退运行时启动失败，已恢复当前版本${restored ? '和原会话' : ''}：$failure';
-          c._notify();
-        }
-        return _RuntimeActivateOutcome.failed;
       }
       if (_isRuntimeOpStale(c, op) || c._disposed) {
         return _RuntimeActivateOutcome.cancelled;
@@ -897,18 +1009,15 @@ Future<_RuntimeActivateOutcome> _runtimeRollbackOnQueue(
       try {
         rolled = await backend.rollback();
       } catch (error) {
-        final failure = _redactBackendError(c, error);
-        final restored = await _runtimeRestoreOldHost(
+        return await _runtimeHandleSwapFailure(
           c,
-          oldPlan.config!,
+          op: op,
+          error: error,
+          failurePrefix: '回退运行时失败',
+          oldConfig: oldPlan.config!,
           chat: chat,
+          suppressVersion: null,
         );
-        if (!c._disposed) {
-          c._runtimeUpdateMessage =
-              '回退运行时失败，已恢复当前版本${restored ? '和原会话' : ''}：$failure';
-          c._notify();
-        }
-        return _RuntimeActivateOutcome.failed;
       }
       if (c._disposed) return _RuntimeActivateOutcome.cancelled;
 
@@ -928,7 +1037,11 @@ Future<_RuntimeActivateOutcome> _runtimeRollbackOnQueue(
         await chat.rebindAfterHostSwap();
       }
       if (c._disposed) return _RuntimeActivateOutcome.cancelled;
-      c._runtimeUpdateMessage = '已回退到运行时 ${target.version}';
+      final sessionLost =
+          chat != null && (chat.sessionUnbound || chat.contextLost);
+      c._runtimeUpdateMessage = sessionLost
+          ? '已回退到运行时 ${target.version}，原会话未能恢复，本地历史仍可查看，请新建会话继续'
+          : '已回退到运行时 ${target.version}';
       c._rollbackProbedAt = null;
       c._notify();
       return _RuntimeActivateOutcome.activated;
@@ -945,6 +1058,7 @@ Future<void> _runtimeRefreshRollbackAvailability(
   final backend = c._updateBackend;
   if (backend == null || c._disposed || c._mobileUnpairing) return;
   if (c._mode != AgentMode.embedded) return;
+  if (c._runtimeStateUnconfirmed) return;
   if (c._updateBusy && !force) return;
   final now = DateTime.now();
   final last = c._rollbackProbedAt;
@@ -991,8 +1105,9 @@ Future<void> _runtimeMobileStartGate(AgentIntegrationController c) async {
     }
   } catch (error) {
     if (c._disposed) return;
-    c._mobilePaired = false;
-    c._embeddedError = '检查手机配对状态失败：${_redactBackendError(c, error)}';
+    // 通信失败不等同于未配对：保留既有配对状态，只提示无法确认。
+    c._embeddedError =
+        '无法确认手机配对状态：${_redactBackendError(c, error)}，请稍后重试';
   }
 }
 
@@ -1042,24 +1157,31 @@ Future<void> _runtimePairMobile(
     c._notify();
     return;
   }
+  // 重新配对后需要按新配对重启/启动内嵌宿主：先确认对话空闲并持锁，避免打断回合。
+  final chat = c._mode == AgentMode.embedded ? c._chatController : null;
+  var chatLocked = false;
+  if (chat != null) {
+    if (!chat.tryLockForHostSwap()) {
+      c._runtimeUpdateMessage =
+          '当前对话尚未空闲（回合、审批、提问或会话切换进行中），请空闲后再重新配对';
+      c._notify();
+      return;
+    }
+    chatLocked = true;
+  }
   final op = _beginRuntimeOp(c);
   var paired = false;
   try {
     await mobile.pair(trimmed);
     if (_isRuntimeOpStale(c, op)) return;
     c._mobilePaired = true;
+    c._runtimeStateUnconfirmed = false;
     c._runtimeUpdateMessage = '手机伴侣配对成功';
     paired = true;
     c._notify();
   } catch (error) {
-    if (_isRuntimeOpStale(c, op)) return;
-    try {
-      c._mobilePaired = await mobile.isPaired();
-    } catch (_) {
-      // 配对状态读取失败时保留原值，错误文案已提示。
-    }
     if (!_isRuntimeOpStale(c, op)) {
-      // 错误提示不得回显配对码等凭证。
+      // 配对失败不改写配对状态（保留原值），错误提示不得回显配对码等凭证。
       c._runtimeUpdateMessage =
           '配对失败：${_redactBackendError(c, error, secret: trimmed)}';
       c._notify();
@@ -1067,24 +1189,32 @@ Future<void> _runtimePairMobile(
   } finally {
     _finishRuntimeOp(c, op);
   }
-  if (!paired || c._disposed) return;
-  // 配对成功后若处于内嵌模式且宿主尚未启动，自动引导内嵌启动（共用模式队列）。
-  if (c._mode == AgentMode.embedded &&
-      c.embeddedHostState != AgentHostState.ready) {
-    await c._enqueueMode(() async {
-      if (c._disposed || c._mode != AgentMode.embedded) return;
-      if (c.embeddedHostState == AgentHostState.ready) return;
-      if (c._busy || c._installingRuntime || c._mobileUnpairing) return;
-      c._busy = true;
-      c._embeddedError = null;
-      c._notify();
-      try {
-        await c._startEmbedded();
-      } finally {
-        c._busy = false;
+  try {
+    if (!paired || c._disposed) return;
+    // 配对成功后按需要启动/重启内嵌宿主（共用模式队列；切换锁仍由本次流程持有）。
+    if (c._mode == AgentMode.embedded) {
+      await c._enqueueMode(() async {
+        if (c._disposed || c._mode != AgentMode.embedded) return;
+        if (c._mobileUnpairing) return;
+        if (c._busy || c._installingRuntime) return;
+        final ready = c.embeddedHostState == AgentHostState.ready;
+        c._busy = true;
+        c._embeddedError = null;
         c._notify();
-      }
-    });
+        try {
+          await c._startEmbedded(
+            restartIfReady: ready,
+            chatLockHeld: true,
+            coldStart: !ready,
+          );
+        } finally {
+          c._busy = false;
+          c._notify();
+        }
+      });
+    }
+  } finally {
+    if (chatLocked && !c._disposed) chat!.unlockRuntimeSwap();
   }
 }
 
@@ -1152,7 +1282,7 @@ Future<void> _runtimeUpdateOnHostReady(
   AgentIntegrationController c,
   ResolvedRuntime runtime,
 ) async {
-  if (c._disposed) return;
+  if (c._disposed || c._runtimeStateUnconfirmed) return;
   try {
     final backend = c._updateBackend;
     if (backend == null) return;
@@ -1195,6 +1325,7 @@ void _runtimeUpdateOnLeaveEmbedded(AgentIntegrationController c) {
   c._updateProgress = null;
   c._runtimeDownloadBytes = null;
   c._pendingCandidate = null;
+  c._runtimeStateUnconfirmed = false;
   c._autoApplyPending = false;
   c._rollbackProbedAt = null;
   c._runtimeRollbackAvailable = false;
@@ -1251,7 +1382,8 @@ Future<_RuntimeApplyOutcome> _runtimeAutoApplyImpl(
     if (release == null || release.runtimeVersion != version) {
       return _RuntimeApplyOutcome.cancelled;
     }
-    if (c._updateBusy) {
+    // 首装/启动或其它模式操作进行中：自动更新不抢跑，等待其结束。
+    if (c._updateBusy || c._busy || c._installingRuntime) {
       await Future<void>.delayed(_runtimeBusyRetryDelay);
       continue;
     }
@@ -1313,84 +1445,125 @@ void _runtimeCancelAutoWait(AgentIntegrationController c) {
 // 冷启动握手失败的 previous 回退
 // ---------------------------------------------------------------------------
 
-Future<ResolvedRuntime?> _runtimeFallbackAfterStartFailure(
+Future<_RuntimeFallbackResult?> _runtimeFallbackAfterStartFailure(
   AgentIntegrationController c, {
   required ResolvedRuntime runtime,
   required AgentHostException error,
 }) async {
   final backend = c._updateBackend;
   if (backend == null || c._disposed) return null;
-  if (!_isManagedRuntime(runtime)) return null;
+  if (error is RuntimeStateUnconfirmedException) return null;
+  // 仅冷启动遇到明确的当前版本故障（协议不兼容 / 运行时不可用）才自动恢复；
+  // 超时、hostBusy、临时离线、未知通信或配置故障不降级、不永久抑制版本。
   switch (error.code) {
-    case AgentHostErrorCode.invalidConfig:
-    case AgentHostErrorCode.invalidArgument:
-    case AgentHostErrorCode.hostClosed:
-      return null;
-    default:
+    case AgentHostErrorCode.protocolIncompatible:
+    case AgentHostErrorCode.runtimeUnavailable:
       break;
+    default:
+      return null;
   }
+  if (!_isManagedRuntime(runtime)) return null;
   if (c._mobileUnpairing) return null;
   if (c._mobileBackend != null &&
       !await _runtimeEnsurePairedForUpdate(c, manual: false)) {
     return null;
   }
   if (c._disposed || c._mobileUnpairing) return null;
-  ResolvedRuntime? previous;
+  final op = _beginRuntimeOp(c);
   try {
-    previous = await backend.previous();
-  } catch (previousError) {
-    debugPrint('冷启动回退读取上一版本失败：${_redactBackendError(c, previousError)}');
-    return null;
-  }
-  if (c._disposed || previous == null) return null;
-  if (previous.version == runtime.version) return null;
-  if (!_isManagedRuntime(previous)) return null;
-  final plan = await _runtimeBuildLaunchConfig(c, previous);
-  if (plan.config == null) {
-    debugPrint('冷启动回退构建配置失败：${plan.error}');
-    return null;
-  }
-  try {
-    await c.embeddedAgentHost.start(plan.config!);
-  } catch (fallbackError) {
-    debugPrint('冷启动回退启动旧版本失败：${_redactBackendError(c, fallbackError)}');
-    return null;
-  }
-  if (c._disposed) return null;
-  ResolvedRuntime activePrevious = previous;
-  var rolledOk = false;
-  try {
-    final rolled = await backend.rollback();
-    if (rolled != null) activePrevious = rolled;
-    rolledOk = true;
-  } catch (rollbackError) {
-    debugPrint('冷启动回退切换默认版本失败：${_redactBackendError(c, rollbackError)}');
-  }
-  if (c._disposed) return null;
-  final chat = c._chatController;
-  if (chat != null) {
+    ResolvedRuntime? previous;
     try {
-      await chat.rebindAfterHostSwap();
-    } catch (rebindError) {
-      debugPrint('冷启动回退后恢复会话失败：${_redactBackendError(c, rebindError)}');
+      previous = await backend.previous();
+    } catch (previousError) {
+      if (!_isRuntimeOpStale(c, op)) {
+        debugPrint(
+            '冷启动回退读取上一版本失败：${_redactBackendError(c, previousError)}');
+      }
+      return null;
     }
+    if (_isRuntimeOpStale(c, op) || previous == null) return null;
+    if (previous.version == runtime.version) return null;
+    if (!_isManagedRuntime(previous)) return null;
+    final plan = await _runtimeBuildLaunchConfig(c, previous);
+    if (_isRuntimeOpStale(c, op)) return null;
+    if (plan.config == null) {
+      debugPrint('冷启动回退构建配置失败：${plan.error}');
+      return null;
+    }
+    try {
+      await c.embeddedAgentHost.start(plan.config!);
+    } on RuntimeStateUnconfirmedException catch (fallbackUncertain) {
+      if (_isRuntimeOpStale(c, op)) return null;
+      final text =
+          '无法确认内嵌 Agent 运行时状态，请重新连接后重试：${_redactBackendError(c, fallbackUncertain)}';
+      c._runtimeStateUnconfirmed = true;
+      c._currentRuntimeVersion = null;
+      c._runtimeUpdateMessage = text;
+      c._embeddedError = text;
+      c._chatController?.notifyHostSwapInterrupted();
+      if (!c._disposed) c._notify();
+      return null;
+    } catch (fallbackError) {
+      if (!_isRuntimeOpStale(c, op)) {
+        debugPrint(
+            '冷启动回退启动旧版本失败：${_redactBackendError(c, fallbackError)}');
+      }
+      return null;
+    }
+    if (_isRuntimeOpStale(c, op)) return null;
+    ResolvedRuntime activePrevious = previous;
+    var rolledOk = false;
+    try {
+      final rolled = await backend.rollback();
+      if (rolled != null) activePrevious = rolled;
+      rolledOk = true;
+    } on RuntimeStateUnconfirmedException catch (rollbackUncertain) {
+      // 旧版本已启动但默认版本切换无法确认：不声称已回退、不抑制版本，
+      // 禁发旧会话，等待重试/重新连接同步。
+      if (_isRuntimeOpStale(c, op)) return null;
+      final text =
+          '无法确认运行时切换状态，请重新连接后重试：${_redactBackendError(c, rollbackUncertain)}';
+      c._runtimeStateUnconfirmed = true;
+      c._currentRuntimeVersion = null;
+      c._runtimeUpdateMessage = text;
+      c._embeddedError = text;
+      c._chatController?.notifyHostSwapInterrupted();
+      if (!c._disposed) c._notify();
+      return null;
+    } catch (rollbackError) {
+      if (!_isRuntimeOpStale(c, op)) {
+        debugPrint(
+            '冷启动回退切换默认版本失败：${_redactBackendError(c, rollbackError)}');
+      }
+    }
+    if (_isRuntimeOpStale(c, op)) return null;
+    final chat = c._chatController;
+    if (chat != null) {
+      try {
+        await chat.rebindAfterHostSwap();
+      } catch (rebindError) {
+        debugPrint('冷启动回退后恢复会话失败：${_redactBackendError(c, rebindError)}');
+      }
+    }
+    if (_isRuntimeOpStale(c, op)) return null;
+    // 失败版本自动模式不再重试；手动检查后仍可由用户主动重试。
+    await _markVersionSuppressed(c, runtime.version, 'failed');
+    if (_isRuntimeOpStale(c, op)) return null;
+    c._runtimeUpdateMessage =
+        '新版本 ${runtime.version} 启动失败，已回退到上一版本 ${activePrevious.version} 运行；自动模式不会重试该版本';
+    c._currentRuntimeVersion = activePrevious.version;
+    if (rolledOk) {
+      c._rollbackProbedAt = null;
+      c._runtimeRollbackAvailable = true;
+    } else {
+      c._rollbackProbedAt = DateTime.now();
+      c._runtimeRollbackAvailable = false;
+    }
+    c._notify();
+    return _RuntimeFallbackResult(activePrevious);
+  } finally {
+    _finishRuntimeOp(c, op);
   }
-  if (c._disposed) return null;
-  // 失败版本自动模式不再重试；手动检查后仍可由用户主动重试。
-  await _markVersionSuppressed(c, runtime.version, 'failed');
-  if (c._disposed) return null;
-  c._runtimeUpdateMessage =
-      '新版本 ${runtime.version} 启动失败，已回退到上一版本 ${activePrevious.version} 运行；自动模式不会重试该版本';
-  c._currentRuntimeVersion = activePrevious.version;
-  if (rolledOk) {
-    c._rollbackProbedAt = null;
-    c._runtimeRollbackAvailable = true;
-  } else {
-    c._rollbackProbedAt = DateTime.now();
-    c._runtimeRollbackAvailable = false;
-  }
-  c._notify();
-  return activePrevious;
 }
 
 // ---------------------------------------------------------------------------
@@ -1447,8 +1620,9 @@ final RegExp _runtimeSha256Pattern = RegExp(r'^[0-9a-f]{64}$');
 
 /// 校验更新检查返回的发行版元数据。
 ///
-/// 桌面端沿用 [RuntimeRelease.validate]（官方 PyPI wheel 约束）；手机伴侣的
-/// 运行时为 Android 原生制品，不映射桌面 wheel，故只校验字段自洽与安全边界。
+/// 桌面端与 Android 单 APK 内嵌运行时沿用 [RuntimeRelease.validate]（严格校验，
+/// 含 [RuntimeRelease.androidNpm] 的 npm 包约束）；仅旧手机伴侣的运行时为
+/// Android 原生制品、不映射桌面 wheel，故只校验字段自洽与安全边界。
 void _runtimeValidateRelease(RuntimeRelease release, {required bool mobile}) {
   if (!mobile) {
     release.validate();

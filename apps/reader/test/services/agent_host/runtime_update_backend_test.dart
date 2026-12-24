@@ -69,6 +69,62 @@ final class _FakeMobileBackend implements MobileRuntimeBackend {
   Future<void> unpair() async {}
 }
 
+final class _FakeEmbeddedAndroidBackend implements EmbeddedAndroidRuntime {
+  @override
+  bool get isMobile => true;
+
+  @override
+  Future<ResolvedRuntime?> locate() async => null;
+
+  @override
+  Future<ResolvedRuntime> ensureInstalled({
+    void Function(AgentRuntimeInstallProgress progress)? onProgress,
+  }) async {
+    onProgress?.call(
+      const AgentRuntimeInstallProgress(
+        phase: AgentRuntimeInstallPhase.downloading,
+        receivedBytes: 1,
+        totalBytes: 4,
+      ),
+    );
+    onProgress?.call(
+      const AgentRuntimeInstallProgress(
+        phase: AgentRuntimeInstallPhase.completed,
+        receivedBytes: 4,
+        totalBytes: 4,
+      ),
+    );
+    return const ResolvedRuntime(
+      source: AgentRuntimeSource.downloaded,
+      platform: 'android',
+      arch: 'js',
+      executablePath: '/data/fake/runtimes/android-js/2.0.0/index.js',
+      version: '2.0.0',
+      verification: AgentRuntimeVerification.verified,
+    );
+  }
+
+  @override
+  Future<RuntimeRelease?> check(ResolvedRuntime current) async => null;
+
+  @override
+  Future<ResolvedRuntime> stage(
+    RuntimeRelease release, {
+    void Function(AgentRuntimeInstallProgress progress)? onProgress,
+  }) async {
+    throw UnimplementedError();
+  }
+
+  @override
+  Future<void> activate(ResolvedRuntime candidate) async {}
+
+  @override
+  Future<ResolvedRuntime?> previous() async => null;
+
+  @override
+  Future<ResolvedRuntime?> rollback() async => null;
+}
+
 void main() {
   group('RuntimeUpdatePolicy', () {
     test('枚举值固定为 manual / notify / automatic', () {
@@ -126,6 +182,25 @@ void main() {
       await backend.unpair();
       final RuntimeUpdateBackend asUpdate = backend;
       expect(asUpdate, isA<RuntimeUpdateBackend>());
+    });
+  });
+
+  group('EmbeddedAndroidRuntime 契约', () {
+    test('继承 RuntimeUpdateBackend 并提供 ensureInstalled（带进度），不是旧伴侣接口', () async {
+      final EmbeddedAndroidRuntime backend = _FakeEmbeddedAndroidBackend();
+      expect(backend, isA<RuntimeUpdateBackend>());
+      expect(backend, isA<AgentRuntimeLocator>());
+      expect(backend, isNot(isA<MobileRuntimeBackend>()));
+      expect(backend.isMobile, isTrue);
+
+      final progress = <AgentRuntimeInstallProgress>[];
+      final runtime = await backend.ensureInstalled(onProgress: progress.add);
+      expect(runtime.platform, 'android');
+      expect(runtime.arch, 'js');
+      expect(runtime.version, '2.0.0');
+      expect(progress, hasLength(2));
+      expect(progress.first.fraction, 0.25);
+      expect(progress.last.phase, AgentRuntimeInstallPhase.completed);
     });
   });
 }

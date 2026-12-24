@@ -50,6 +50,20 @@ abstract interface class RuntimeUpdateBackend implements AgentRuntimeLocator {
   Future<ResolvedRuntime?> rollback();
 }
 
+/// Android 单 APK 内嵌 dsh 宿主的更新后端契约。
+///
+/// 与 [MobileRuntimeBackend]（旧本机伴侣）不同：运行时随 APK 内置能力安装，
+/// 不需要配对；[isMobile] 仅表示移动端平台，不得用于判断是否需要配对。
+abstract interface class EmbeddedAndroidRuntime implements RuntimeUpdateBackend {
+  /// 确保内嵌运行时已安装并返回可启动的 [ResolvedRuntime]。
+  ///
+  /// 未安装时由实现下载/解包并校验，进度通过 [onProgress] 回报；失败抛
+  /// [AgentHostException]，调用方可重试。已安装时直接返回当前运行时。
+  Future<ResolvedRuntime> ensureInstalled({
+    void Function(AgentRuntimeInstallProgress progress)? onProgress,
+  });
+}
+
 /// 移动端（配对主机管理 runtime）的更新后端契约。
 abstract interface class MobileRuntimeBackend implements RuntimeUpdateBackend {
   /// 本地是否保存了配对记录。

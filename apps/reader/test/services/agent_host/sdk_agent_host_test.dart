@@ -206,6 +206,8 @@ final class _HostHarness {
     Duration shutdownTimeout = const Duration(milliseconds: 150),
     Duration terminateGrace = const Duration(milliseconds: 60),
     Duration killWait = const Duration(milliseconds: 60),
+    Future<bool> Function(String sessionId)? sessionHasHistory,
+    bool memoryOnlySessions = false,
   }) async {
     final launcher = _FakeLauncher();
     final host = SdkAgentHost(
@@ -215,6 +217,8 @@ final class _HostHarness {
       shutdownTimeout: shutdownTimeout,
       terminateGrace: terminateGrace,
       killWait: killWait,
+      sessionHasHistory: sessionHasHistory,
+      memoryOnlySessions: memoryOnlySessions,
     );
     final done = Completer<void>();
     final harness = _HostHarness._(host, launcher, done);
@@ -385,6 +389,8 @@ void main() {
     Duration shutdownTimeout = const Duration(milliseconds: 150),
     Duration terminateGrace = const Duration(milliseconds: 60),
     Duration killWait = const Duration(milliseconds: 60),
+    Future<bool> Function(String sessionId)? sessionHasHistory,
+    bool memoryOnlySessions = false,
   }) async {
     final harness = await _HostHarness.create(
       initializeTimeout: initializeTimeout,
@@ -392,6 +398,8 @@ void main() {
       shutdownTimeout: shutdownTimeout,
       terminateGrace: terminateGrace,
       killWait: killWait,
+      sessionHasHistory: sessionHasHistory,
+      memoryOnlySessions: memoryOnlySessions,
     );
     addTearDown(harness.dispose);
     return harness;
@@ -2507,6 +2515,520 @@ void main() {
       final asked = harness.events.whereType<QuestionAsked>().single;
       expect(asked.questions.single.question, isNot(contains(_apiKey)));
       expect(asked.questions.single.detail, isNot(contains(_mcpToken)));
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  group('空会话历史探测（sessionHasHistory）', () {
+    test('probe 返回 false：跳过 session/resume，active/resumed=false，保留当前会话可 prompt', () async {
+      final probed = <String>[];
+      final harness = await newHarness(
+        sessionHasHistory: (sessionId) async {
+          probed.add(sessionId);
+          return false;
+        },
+      );
+      await _startReady(harness, config);
+      final process = harness.launcher.processes.single;
+
+      final opened = await harness.host.openSession('sess-empty');
+      expect(probed, <String>['sess-empty']);
+      expect(opened.session.id, 'sess-empty');
+      expect(opened.contextState, AgentSessionContextState.active);
+      expect(opened.session.contextState, AgentSessionContextState.active);
+      expect(opened.resumed, isFalse);
+      expect(opened.notice, isNull);
+      expect(process.rpcsWithMethod('session/resume'), isEmpty);
+
+      final promptFuture = harness.host.prompt('sess-empty', 'hello');
+      await pumpEventQueue();
+      final query = process.lastRpcWithMethod('session/query')!;
+      expect((query['params'] as Map)['sessionId'], 'sess-empty');
+      process.emitJson(<String, Object?>{
+        'jsonrpc': '2.0',
+        'id': query['id'],
+        'result': <String, Object?>{'kind': 'prompt', 'messageId': 'm-empty'},
+      });
+      expect((await promptFuture).messageId, 'm-empty');
+    });
+
+    test('probe 返回 true 或抛错：保守真实 session/resume，成功 active、失败 lost 不伪装空会话', () async {
+      var probeThrows = false;
+      final harness = await newHarness(
+        sessionHasHistory: (sessionId) async {
+          if (probeThrows) throw StateError('probe failed');
+          return true;
+        },
+      );
+      await _startReady(harness, config);
+      final process = harness.launcher.processes.single;
+
+      final okFuture = harness.host.openSession('sess-history-ok');
+      await pumpEventQueue();
+      final resume = process.lastRpcWithMethod('session/resume')!;
+      expect(resume['params'], <String, Object?>{'sessionId': 'sess-history-ok'});
+      process.emitJson(<String, Object?>{
+        'jsonrpc': '2.0',
+        'id': resume['id'],
+        'result': <String, Object?>{},
+      });
+      final ok = await okFuture;
+      expect(ok.resumed, isTrue);
+      expect(ok.contextState, AgentSessionContextState.active);
+
+      final failFuture = harness.host.openSession('sess-history-lost');
+      await pumpEventQueue();
+      final resumeFail = process.lastRpcWithMethod('session/resume')!;
+      process.emitJson(<String, Object?>{
+        'jsonrpc': '2.0',
+        'id': resumeFail['id'],
+        'error': <String, Object?>{
+          'code': -32603,
+          'message': 'session "sess-history-lost" not found token=$_mcpToken',
+        },
+      });
+      final failed = await failFuture;
+      expect(failed.resumed, isFalse);
+      expect(failed.contextState, AgentSessionContextState.lost);
+      expect(failed.session.contextState, AgentSessionContextState.lost);
+      expect(failed.notice, contains('not found'));
+      expect(failed.notice, isNot(contains(_mcpToken)));
+
+      probeThrows = true;
+      final throwsFuture = harness.host.openSession('sess-probe-error');
+      await pumpEventQueue();
+      final resumeThrows = process.lastRpcWithMethod('session/resume')!;
+      expect(
+        resumeThrows['params'],
+        <String, Object?>{'sessionId': 'sess-probe-error'},
+      );
+      process.emitJson(<String, Object?>{
+        'jsonrpc': '2.0',
+        'id': resumeThrows['id'],
+        'result': <String, Object?>{},
+      });
+      final recovered = await throwsFuture;
+      expect(recovered.resumed, isTrue);
+      expect(recovered.contextState, AgentSessionContextState.active);
+    });
+
+    test('probe 等待期间 close：openSession 收敛为 hostClosed，不发送 resume，退出事件恰好一个', () async {
+      final gate = Completer<bool>();
+      final harness = await newHarness(sessionHasHistory: (_) => gate.future);
+      await _startReady(harness, config);
+      final process = harness.launcher.processes.single;
+
+      final openFuture = harness.host.openSession('sess-closing');
+      openFuture.ignore();
+      final expectation = expectLater(
+        openFuture,
+        throwsA(_hostError(AgentHostErrorCode.hostClosed)),
+      );
+      await pumpEventQueue();
+      final closeFuture = harness.host.close();
+      gate.complete(false);
+      await closeFuture;
+      await expectation;
+      await pumpEventQueue();
+
+      expect(process.rpcsWithMethod('session/resume'), isEmpty);
+      expect(harness.host.state, AgentHostState.closed);
+      final exited = harness.events.whereType<AgentHostExited>().single;
+      expect(exited.expected, isTrue);
+      expect(harness.eventsDone, isTrue);
+    });
+
+    test('probe 等待期间 stopAndRestart：openSession 抛 hostBusy，不发送 resume，重启后可再次打开空会话', () async {
+      final gate = Completer<bool>();
+      var calls = 0;
+      final harness = await newHarness(
+        sessionHasHistory: (_) {
+          calls++;
+          return calls == 1 ? gate.future : Future<bool>.value(false);
+        },
+      );
+      await _startReady(harness, config);
+      final oldProcess = harness.launcher.processes.single;
+
+      final openFuture = harness.host.openSession('sess-restart');
+      openFuture.ignore();
+      final expectation = expectLater(
+        openFuture,
+        throwsA(_hostError(AgentHostErrorCode.hostBusy)),
+      );
+      await pumpEventQueue();
+
+      final restartFuture = harness.host.stopAndRestart();
+      await pumpEventQueue();
+      gate.complete(false);
+      await expectation;
+
+      await harness.launcher.waitForLaunch(2);
+      final newProcess = harness.launcher.processes[1];
+      await pumpEventQueue();
+      _answerInitialize(newProcess);
+      await restartFuture;
+      await pumpEventQueue();
+
+      expect(oldProcess.rpcsWithMethod('session/resume'), isEmpty);
+      expect(newProcess.rpcsWithMethod('session/resume'), isEmpty);
+      expect(harness.host.state, AgentHostState.ready);
+
+      final reopened = await harness.host.openSession('sess-restart');
+      expect(calls, 2);
+      expect(reopened.resumed, isFalse);
+      expect(reopened.contextState, AgentSessionContextState.active);
+      expect(newProcess.rpcsWithMethod('session/resume'), isEmpty);
+    });
+
+    test('probe 等待期间进入新回合：openSession 抛 hostBusy，不发送 resume，原回合不受影响', () async {
+      final gate = Completer<bool>();
+      final harness = await newHarness(sessionHasHistory: (_) => gate.future);
+      await _startReady(harness, config);
+      final process = harness.launcher.processes.single;
+      final sessionId = (await harness.host.newSession()).session.id;
+
+      final openFuture = harness.host.openSession('sess-busy');
+      openFuture.ignore();
+      final expectation = expectLater(
+        openFuture,
+        throwsA(_hostError(AgentHostErrorCode.hostBusy)),
+      );
+      await pumpEventQueue();
+
+      final promptFuture = harness.host.prompt(sessionId, 'turn in progress');
+      await pumpEventQueue();
+      gate.complete(false);
+      await expectation;
+      expect(process.rpcsWithMethod('session/resume'), isEmpty);
+
+      final query = process.lastRpcWithMethod('session/query')!;
+      process.emitJson(<String, Object?>{
+        'jsonrpc': '2.0',
+        'id': query['id'],
+        'result': <String, Object?>{'kind': 'prompt', 'messageId': 'm-keep'},
+      });
+      expect((await promptFuture).messageId, 'm-keep');
+    });
+
+    test('probe 等待期间并发 newSession：旧 openSession 抛 hostBusy，当前会话保持新会话', () async {
+      final gate = Completer<bool>();
+      final harness = await newHarness(sessionHasHistory: (_) => gate.future);
+      await _startReady(harness, config);
+      final process = harness.launcher.processes.single;
+
+      final openFuture = harness.host.openSession('sess-old');
+      openFuture.ignore();
+      final expectation = expectLater(
+        openFuture,
+        throwsA(_hostError(AgentHostErrorCode.hostBusy)),
+      );
+      await pumpEventQueue();
+
+      final fresh = await harness.host.newSession();
+      gate.complete(false);
+      await expectation;
+      expect(process.rpcsWithMethod('session/resume'), isEmpty);
+
+      final promptFuture = harness.host.prompt(fresh.session.id, 'hi');
+      await pumpEventQueue();
+      final query = process.lastRpcWithMethod('session/query')!;
+      expect((query['params'] as Map)['sessionId'], fresh.session.id);
+      process.emitJson(<String, Object?>{
+        'jsonrpc': '2.0',
+        'id': query['id'],
+        'result': <String, Object?>{'kind': 'prompt', 'messageId': 'm-fresh'},
+      });
+      expect((await promptFuture).messageId, 'm-fresh');
+    });
+
+    test('probe 等待期间超长帧终止：openSession 抛 hostNotStarted，不发送 resume，退出事件恰好一个', () async {
+      final gate = Completer<bool>();
+      final harness = await newHarness(
+        sessionHasHistory: (_) => gate.future,
+        terminateGrace: const Duration(milliseconds: 120),
+      );
+      await _startReady(harness, config);
+      final process = harness.launcher.processes.single;
+
+      final openFuture = harness.host.openSession('sess-violated');
+      openFuture.ignore();
+      final expectation = expectLater(
+        openFuture,
+        throwsA(_hostError(AgentHostErrorCode.hostNotStarted)),
+      );
+      await pumpEventQueue();
+
+      process.emitLine('oversized', oversized: true);
+      await pumpEventQueue();
+      expect(harness.host.state, AgentHostState.stopped);
+
+      gate.complete(false);
+      await expectation;
+      await pumpEventQueue();
+      expect(process.rpcsWithMethod('session/resume'), isEmpty);
+      expect(harness.events.whereType<AgentHostExited>(), hasLength(1));
+      expect(harness.events.whereType<AgentHostProtocolError>(), isNotEmpty);
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  group('内存会话（memoryOnlySessions，Android sdk-minimal 无持久化）', () {
+    const lostNotice = '本地聊天记录仍可查看，请新建会话继续';
+
+    Future<void> answerQuery(
+      _FakeAgentProcess process,
+      String messageId,
+    ) async {
+      await pumpEventQueue();
+      final query = process.lastRpcWithMethod('session/query')!;
+      final sessionId = (query['params'] as Map)['sessionId'] as String;
+      process.emitJson(<String, Object?>{
+        'jsonrpc': '2.0',
+        'id': query['id'],
+        'result': <String, Object?>{'kind': 'prompt', 'messageId': messageId},
+      });
+      // 回执后回合仍为活动状态，补发 idle 结束回合以便后续操作。
+      process.emitJson(<String, Object?>{
+        'jsonrpc': '2.0',
+        'method': 'session.status',
+        'params': <String, Object?>{'sessionId': sessionId, 'status': 'idle'},
+      });
+      await pumpEventQueue();
+    }
+
+    test('同会话重选：发消息后重选跳过探测与 session/resume，保持 active 可继续 prompt', () async {
+      final probed = <String>[];
+      final harness = await newHarness(
+        memoryOnlySessions: true,
+        sessionHasHistory: (sessionId) async {
+          probed.add(sessionId);
+          return true;
+        },
+      );
+      await _startReady(harness, config);
+      final process = harness.launcher.processes.single;
+
+      final sessionId = (await harness.host.newSession()).session.id;
+      final firstPrompt = harness.host.prompt(sessionId, 'first');
+      await answerQuery(process, 'm-first');
+      expect((await firstPrompt).messageId, 'm-first');
+
+      final reopened = await harness.host.openSession(sessionId);
+      expect(reopened.session.id, sessionId);
+      expect(reopened.contextState, AgentSessionContextState.active);
+      expect(reopened.session.contextState, AgentSessionContextState.active);
+      expect(reopened.resumed, isFalse);
+      expect(reopened.notice, isNull);
+      expect(probed, isEmpty);
+      expect(process.rpcsWithMethod('session/resume'), isEmpty);
+
+      final secondPrompt = harness.host.prompt(sessionId, 'second');
+      await answerQuery(process, 'm-second');
+      expect((await secondPrompt).messageId, 'm-second');
+      expect(process.rpcsWithMethod('session/query'), hasLength(2));
+    });
+
+    test('A 发消息→B→A：切回 A 跳过 session/resume 并可继续 prompt', () async {
+      final probed = <String>[];
+      final harness = await newHarness(
+        memoryOnlySessions: true,
+        sessionHasHistory: (sessionId) async {
+          probed.add(sessionId);
+          return true;
+        },
+      );
+      await _startReady(harness, config);
+      final process = harness.launcher.processes.single;
+
+      final a = (await harness.host.newSession()).session.id;
+      final aPrompt = harness.host.prompt(a, 'hello a');
+      await answerQuery(process, 'm-a1');
+      expect((await aPrompt).messageId, 'm-a1');
+
+      final b = (await harness.host.newSession()).session.id;
+      expect(b, isNot(a));
+
+      final back = await harness.host.openSession(a);
+      expect(back.session.id, a);
+      expect(back.contextState, AgentSessionContextState.active);
+      expect(back.resumed, isFalse);
+      expect(back.notice, isNull);
+      expect(probed, isEmpty);
+      expect(process.rpcsWithMethod('session/resume'), isEmpty);
+
+      final aPrompt2 = harness.host.prompt(a, 'again a');
+      await pumpEventQueue();
+      final query = process.lastRpcWithMethod('session/query')!;
+      expect((query['params'] as Map)['sessionId'], a);
+      process.emitJson(<String, Object?>{
+        'jsonrpc': '2.0',
+        'id': query['id'],
+        'result': <String, Object?>{'kind': 'prompt', 'messageId': 'm-a2'},
+      });
+      expect((await aPrompt2).messageId, 'm-a2');
+    });
+
+    test('跨进程已发消息历史会话：按 lost 返回中文提示，不发送 session/resume', () async {
+      final harness = await newHarness(
+        memoryOnlySessions: true,
+        sessionHasHistory: (_) async => true,
+      );
+      await _startReady(harness, config);
+      final process = harness.launcher.processes.single;
+
+      final opened = await harness.host.openSession('sess-history');
+      expect(opened.contextState, AgentSessionContextState.lost);
+      expect(opened.session.contextState, AgentSessionContextState.lost);
+      expect(opened.resumed, isFalse);
+      expect(opened.notice, lostNotice);
+      expect(process.rpcsWithMethod('session/resume'), isEmpty);
+      expect(harness.host.state, AgentHostState.ready);
+
+      // 新建会话不受影响。
+      final fresh = await harness.host.newSession();
+      expect(fresh.contextState, AgentSessionContextState.active);
+    });
+
+    test('空会话不受影响：仍跳过 resume 开放 active，打开后加入活跃重选不再探测', () async {
+      final probed = <String>[];
+      final harness = await newHarness(
+        memoryOnlySessions: true,
+        sessionHasHistory: (sessionId) async {
+          probed.add(sessionId);
+          return false;
+        },
+      );
+      await _startReady(harness, config);
+      final process = harness.launcher.processes.single;
+
+      final first = await harness.host.openSession('sess-empty');
+      expect(first.contextState, AgentSessionContextState.active);
+      expect(first.resumed, isFalse);
+      expect(first.notice, isNull);
+      expect(probed, <String>['sess-empty']);
+
+      final second = await harness.host.openSession('sess-empty');
+      expect(second.contextState, AgentSessionContextState.active);
+      expect(second.resumed, isFalse);
+      expect(probed, <String>['sess-empty']);
+      expect(process.rpcsWithMethod('session/resume'), isEmpty);
+    });
+
+    test('stopAndRestart 后活跃会话清空：原会话按 lost 提示，新进程空会话仍可打开', () async {
+      final harness = await newHarness(
+        memoryOnlySessions: true,
+        sessionHasHistory: (sessionId) async => sessionId != 'sess-empty',
+      );
+      await _startReady(harness, config);
+      final first = harness.launcher.processes.single;
+      final sessionId = (await harness.host.newSession()).session.id;
+      final promptFuture = harness.host.prompt(sessionId, 'hi');
+      await answerQuery(first, 'm-1');
+      await promptFuture;
+
+      final before = await harness.host.openSession(sessionId);
+      expect(before.contextState, AgentSessionContextState.active);
+      expect(before.resumed, isFalse);
+      expect(first.rpcsWithMethod('session/resume'), isEmpty);
+
+      final restartFuture = harness.host.stopAndRestart();
+      await harness.launcher.waitForLaunch(2);
+      final second = harness.launcher.processes[1];
+      await pumpEventQueue();
+      _answerInitialize(second);
+      await restartFuture;
+      await pumpEventQueue();
+
+      final after = await harness.host.openSession(sessionId);
+      expect(after.contextState, AgentSessionContextState.lost);
+      expect(after.resumed, isFalse);
+      expect(after.notice, lostNotice);
+      expect(second.rpcsWithMethod('session/resume'), isEmpty);
+
+      final empty = await harness.host.openSession('sess-empty');
+      expect(empty.contextState, AgentSessionContextState.active);
+      expect(empty.resumed, isFalse);
+      expect(second.rpcsWithMethod('session/resume'), isEmpty);
+    });
+
+    test('异常退出后活跃会话清空：重新启动后原会话按 lost 提示', () async {
+      final harness = await newHarness(
+        memoryOnlySessions: true,
+        sessionHasHistory: (_) async => true,
+      );
+      await _startReady(harness, config);
+      final first = harness.launcher.processes.single;
+      final sessionId = (await harness.host.newSession()).session.id;
+
+      first.exit(1);
+      await pumpEventQueue();
+      expect(harness.host.state, AgentHostState.stopped);
+
+      final restarted = await _startReady(harness, config);
+      final second = harness.launcher.processes.last;
+      expect(restarted.process.processId, second.pid);
+
+      final after = await harness.host.openSession(sessionId);
+      expect(after.contextState, AgentSessionContextState.lost);
+      expect(after.resumed, isFalse);
+      expect(after.notice, lostNotice);
+      expect(second.rpcsWithMethod('session/resume'), isEmpty);
+    });
+
+    test('会话查询被拒绝且未进入回合后活跃标记失效：重选按 lost 提示', () async {
+      final harness = await newHarness(
+        memoryOnlySessions: true,
+        sessionHasHistory: (_) async => true,
+      );
+      await _startReady(harness, config);
+      final process = harness.launcher.processes.single;
+      final sessionId = (await harness.host.newSession()).session.id;
+
+      final promptFuture = harness.host.prompt(sessionId, 'hi');
+      await pumpEventQueue();
+      final query = process.lastRpcWithMethod('session/query')!;
+      process.emitJson(<String, Object?>{
+        'jsonrpc': '2.0',
+        'id': query['id'],
+        'error': <String, Object?>{
+          'code': -32603,
+          'message': 'session not found',
+        },
+      });
+      await expectLater(promptFuture, throwsA(isA<AgentHostException>()));
+
+      final reopened = await harness.host.openSession(sessionId);
+      expect(reopened.contextState, AgentSessionContextState.lost);
+      expect(reopened.resumed, isFalse);
+      expect(reopened.notice, lostNotice);
+      expect(process.rpcsWithMethod('session/resume'), isEmpty);
+    });
+
+    test('默认（Windows 桌面）保持旧规则：已发消息的会话重选仍真实 session/resume', () async {
+      final harness = await newHarness(
+        sessionHasHistory: (_) async => true,
+      );
+      await _startReady(harness, config);
+      final process = harness.launcher.processes.single;
+      final sessionId = (await harness.host.newSession()).session.id;
+      final promptFuture = harness.host.prompt(sessionId, 'hi');
+      await answerQuery(process, 'm-1');
+      await promptFuture;
+
+      final reopenFuture = harness.host.openSession(sessionId);
+      await pumpEventQueue();
+      final resume = process.lastRpcWithMethod('session/resume')!;
+      expect(resume['params'], <String, Object?>{'sessionId': sessionId});
+      process.emitJson(<String, Object?>{
+        'jsonrpc': '2.0',
+        'id': resume['id'],
+        'result': <String, Object?>{},
+      });
+      final reopened = await reopenFuture;
+      expect(reopened.contextState, AgentSessionContextState.active);
+      expect(reopened.resumed, isTrue);
+      expect(reopened.notice, isNull);
     });
   });
 }

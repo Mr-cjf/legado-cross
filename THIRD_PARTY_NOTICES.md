@@ -39,17 +39,33 @@
 > - 插件平台/工具链传递依赖：platform 3.2.0、plugin_platform_interface 2.1.8、xdg_directories 1.1.0、ffi 2.2.0、objective_c 9.6.4、jni 1.3.0、jni_flutter 1.1.1、jni_util 1.0.1、hooks 2.2.0、code_assets 2.2.0、record_use 1.1.1、package_config 3.0.0、pub_semver 2.2.1、args 2.7.0、cli_util 0.6.2、logging 1.3.0 —— BSD-3-Clause（crypto 3.0.8 同属 BSD-3-Clause，Wave 7 起已提升为直接依赖，见上表）
 > - yaml 3.1.4（工具链传递依赖）—— MIT
 
+## Android 单 APK 内置组件（随 APK 分发，Wave 7 起）
+
+Android 单 APK 已改用 `digidem/nodejs-mobile` 内置 Node 运行时；下列二进制与许可证随 APK 分发，不是"不随包分发"组件。旧伴侣路径（用户自装 Termux + proot-distro Ubuntu）与内置 PRoot 实验仅作为历史，不包含在本 APK 中。
+
+| 名称 | 版本 | 来源 | 许可 | 说明 |
+|---|---|---|---|---|
+| digidem/nodejs-mobile | v24.24.0-0（Node.js 24.24.0） | GitHub 发行包 `nodejs-mobile-android-24.24.0-0.zip`（78,653,788 B，sha256 `8d563b4b51c3308a5ae97553294c890725b0bd71d7a2d24a2ba77d74115dbbc7`） | Node.js 主许可为 MIT 式；随包 LICENSE 同时列出四十余个第三方组件（含 Apache-2.0 的 `swc`、`OpenSSL` 及 ICU、libuv、V8、zlib、nghttp2 等），**并非全部 MIT** | 构建脚本提取 `libnode.so`（默认请求 arm64-v8a、x86_64，发行包实际含 armeabi-v7a 时一并纳入）放入 `nativeLibraryDir`；上游 LICENSE 全文随 APK 置于 `assets/embedded_node/nodejs-mobile-LICENSE.txt` |
+| liblegado_node.so | 与 App 同版本 | 本项目 `scripts/dsh/android_node/build_android_node.py` 中的 CLI 入口（MIT） | MIT（本项目自有代码） | Android NDK clang++ 编译的 PIE 入口，仅调用 `node::Start(argc, argv)`，链接 `libnode.so` 与 `libc++_shared.so`；作为可执行文件放入 `nativeLibraryDir` |
+| libc++_shared.so | Android NDK 28.2.13676358 sysroot | Android NDK 工具链 | libc++ 为 MIT / Apache-2.0 WITH LLVM-exception（以 NDK NOTICE 为准，未逐项法务确认） | `libnode.so` 的 NEEDED 依赖；NDK 的 `NOTICE` 与 `sysroot/NOTICE` 由构建脚本复制为 `assets/embedded_node/ndk-llvm-libcxx-NOTICE.txt`、`ndk-sysroot-NOTICE.txt` |
+
+- 放置位置：上述许可证与 `manifest.json`（记录 zip sha256、NDK 版本、ABI 与文件哈希）由 `build_android_node.py` 的 `stage_licenses()` 写入 `assets/embedded_node/`，随 APK 的 assets 打包。App 内已在 Android 内嵌模式的 Agent 接入面板滚动区底部提供「组件来源与开源许可」入口（`apps/reader/lib/features/reader/presentation/agent_integration_panel.dart:478, 997-1036`、`dsh_licenses_page.dart`）：经 `legado/embedded_node` 通道的 `licenseText` 方法按固定枚举离线读取 `nodejs-mobile-LICENSE.txt`、`ndk-llvm-libcxx-NOTICE.txt`、`ndk-sysroot-NOTICE.txt` 三份全文，不读取任意路径、不联网；Windows 桌面内嵌运行时入口仅展示 PyPI 来源与官方项目/声明地址。该入口未在构建 APK 或真机上验证，不构成合规保证。
+- 声明义务与状态：随 APK 再分发 Node.js 二进制与 libc++ 属于再分发第三方代码，需保留版权声明、许可全文与第三方声明；当前随包保留上游 LICENSE 与 NDK NOTICE。Flutter SDK 3.50.1 沿用上表 BSD-3-Clause 条目，Flutter engine 内第三方声明未复核。Node 随包 LICENSE 文本中未检索到 GPL/LGPL/MPL 字样，但未逐组件法务确认；**不构成合规保证**。详见 `docs/evidence/wave-7/android-node-distribution.md`。
+
 ## 不随包分发的运行时组件（Wave 7，首次进入内嵌模式时由官方源下载）
 
-以下组件**不随本仓库或安装包分发**：由 App 在用户首次启用内嵌 dsh 模式时从官方源下载、校验后安装到本机应用私有目录（`<应用支持目录>/agent_store/agent_host/runtimes/`）。本仓库未重打包、未镜像、未修改其内容。
+以下组件**不随本仓库或安装包分发**：由 App 在用户首次启用内嵌 dsh 模式时从官方源下载、校验后安装到本机应用私有目录（Windows 为 `<应用支持目录>/agent_store/agent_host/runtimes/`，Android 为 App 私有目录）。本仓库未重打包、未镜像、未修改其内容。
 
 | 名称 | 版本 | 来源 | 许可 | 说明 |
 |---|---|---|---|---|
 | deepseek-harness-runtime-bin | 0.3.0rc2 | PyPI 官方包（索引 `https://pypi.org/pypi/deepseek-harness-runtime-bin/json`；下载 URL `https://files.pythonhosted.org/packages/08/8b/14c50463b89eb3da57555e471ed0a1051a85d4bb48da967fe6538f5c1082/deepseek_harness_runtime_bin-0.3.0rc2-py3-none-win_amd64.whl`） | MIT（包内 `dist-info/licenses/LICENSE`）；包内附带上游 `THIRD_PARTY_NOTICES.md`（30,466 B） | 官方预编译 Windows x64 runtime（`deepseek-harness-sdk-runtime-win-x64.exe` 与 `-rg.exe` 等共 12 文件，解包 157,809,848 B）；wheel 91,234,085 B，sha256 `869fa6783aaf9034771276c6550729380be4cb2414c80a53f5443f076ee1884c`；由 App 以 `--profile sdk --patch` 启动 |
+| @deepseek-ai/dsh 及其纯 JS 依赖（仅 Android） | 首开按内置锁清单 `apps/reader/assets/dsh/android-dsh-lock.json` 解析（schemaVersion 1，基线主包 `0.3.0-rc.3`；`packages` 84 个依赖条目，另加主包共 85 个：83 个基线包 + 代理路径补入的 `undici@8.12.4`；已剔除 `node-addon-*` 原生包并保留 `@deepseek-ai/dsh-sdk-minimal`；条目不含 license 字段；每包另含官方依赖声明表共 418 条供升级核对，undici 三表均为空、总数与基线一致，上游 dependency map 保留完整声明但不代表全部安装；锁结构、核验与规模见 `docs/evidence/wave-7/android-js-dependencies.md` 与 `android-node-trimmed.md`；**尚未经依赖审计验收**） | 官方 `https://registry.npmjs.org`（tarball 须为官方 URL，校验 npm `sha512` SRI）；undici 取自 rc.3 基线 package-lock 的官方条目 `https://registry.npmjs.org/undici/-/undici-8.12.4.tgz` | 以各包 npm 元数据与包内 LICENSE 为准：主包元数据 `license` 必须为 MIT 且要求包内存在 `LICENSE` 文件；按 `docs/evidence/wave-7/android-node-trimmed.md` 补入 undici 前的临时探针口径（83 依赖+主包=84 包：MIT 77、ISC 5、Apache-2.0 1 `jsbi`、BSD-3-Clause 1 `rrule`）并补入 undici 包内 LICENSE（MIT，`engines.node >=22.19.0`，内置 Node 24.24.0 满足），当前 85 包为 MIT 78、ISC 5、Apache-2.0 1（`jsbi`）、BSD-3-Clause 1（`rrule`）；undici 包内另有 `lib/milo/LICENSE.md`（ISC）与 `lib/web/fetch/LICENSE`（MIT），无 NOTICE；该结果不是产品验收，传递依赖未逐一审计（**不能把 npm 所有包称为 MIT**） | 仅纯 JS：归档解包拒绝 `.so`/`.node`/`.dll`/`.exe` 等原生制品，不运行 npm 安装脚本，不调用 `npm`，包内许可证随包保留；主包与子包按官方版本独立升级；安装到 App 私有目录。启用代理时 `@deepseek-ai/dsh-http-proxy` 安装 dispatcher 会动态 `import` undici，代理路径缺少它会失败（未启用代理时是否触发以运行时路径为准）。APK 内锁资产由 `scripts/dsh/android_node/check_apk.py` 的 `check_lock` 核对（`LOCK_REQUIRED_RUNTIME_PACKAGES` 已要求 `@deepseek-ai/dsh-http-proxy` 与 `undici`）；锁清单检测与待核实项见 `docs/evidence/wave-7/android-node-distribution.md`、`android-js-dependencies.md`、`android-node-trimmed.md`、`android-npm-metadata.md` 与另行负责的依赖审计清单 |
+
+- 锁统计与历史探针区别：当前锁 `packages` 为 84 条（另加主包共 85 个）；`android-node-trimmed.md` 的「84 包（83 依赖+主包）」是补入 undici 前的历史探针口径，`android-js-dependencies.md` 中未含 undici 的 83 条记录同为基线历史，均不代表当前锁规模或 Android 产品实测。undici 不带依赖声明，三张依赖声明表总数仍为 418 条（口径指向 `android-js-dependencies.md`）；当前锁结构与检测以该证据文件及 `scripts/dsh/android_node/check_apk.py` 的 `check_lock` 为准。
 
 - 合规要点：仅从官方 PyPI 下载固定版本；下载后校验 wheel 大小 + SHA-256、解包文件集合与 entry/companions SHA-256；保留上游 LICENSE 与 THIRD_PARTY_NOTICES；遥测关闭（App 注入 `DSH_TELEMETRY_MODE=DISABLED`）；不重打包、不镜像、不修改上游文件。
 - 上游 runtime 内含的弱 copyleft 第三方组件（以 `docs/evidence/wave-7/runtime-license-inventory.md` 为准；该清单口径为 dsh lock `0.2.2-rc.5` 代理，与实际下载的 `0.3.0rc2` 存在版本差，仅作风险披露，随包的上游 `THIRD_PARTY_NOTICES.md` 为最终依据）：MPL-2.0 ×6（`@deepseek-ai/libreoffice-kit*` 0.2.3）、LGPL-3.0-or-later ×10（`@img/sharp-libvips-*` 1.3.4 等）、`sharp` 组合包（Apache-2.0 AND LGPL-3.0-or-later）、`type-fest@4.41.0`（MIT OR CC0-1.0）；未发现 GPL/AGPL/SSPL 声明。完整清单、分发义务与待核实事项见 `docs/evidence/wave-7/runtime-license-inventory.md` 与 `docs/evidence/wave-7/distribution-review.md`。
-- 本仓库与安装包**不含** PRoot、rootfs、Termux 等 Android 内置资源；Android 内置 PRoot 路线因合规阻塞待 owner/法务拍板（`docs/evidence/wave-7/android-probe/report.md`）。
+- 本仓库与安装包**不含** DSH 包、Ubuntu rootfs、PRoot、Termux 等 Android 内置资源（APK 随附的是上一节的原生 Node 运行时；DSH 纯 JS 包在用户启用内嵌模式后才从官方 npm 下载）；原 Android 伴侣路径（用户自装 Termux + proot-distro Ubuntu）与内置 PRoot 实验仅作历史记录，不是官方 Android 支持。Android 单 APK 内置 Node 方案的分发核实与待核实项见 `docs/evidence/wave-7/android-node-distribution.md`；Android 端到端尚未验证。
 
 ## 素材
 - 当前无第三方素材（Flutter 模板默认资源仅占位）。

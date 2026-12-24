@@ -1,5 +1,45 @@
 package dev.example.legado_cross
 
 import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
+import java.io.File
+import java.io.IOException
 
-class MainActivity : FlutterActivity()
+class MainActivity : FlutterActivity() {
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "legado/embedded_node")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "nodePath" -> {
+                        // 原生 Node CLI 运行器随 APK 只读安装到 nativeLibraryDir。
+                        val node = File(applicationInfo.nativeLibraryDir, "liblegado_node.so")
+                        result.success(if (node.isFile && node.canExecute()) node.absolutePath else null)
+                    }
+                    "licenseText" -> {
+                        // 只允许读取随 APK 打包的三个固定许可 asset，不接受任意路径。
+                        val assetPath = when (call.argument<String>("name")) {
+                            "nodejsMobileLicense" -> "embedded_node/nodejs-mobile-LICENSE.txt"
+                            "ndkLlvmLibcxxNotice" -> "embedded_node/ndk-llvm-libcxx-NOTICE.txt"
+                            "ndkSysrootNotice" -> "embedded_node/ndk-sysroot-NOTICE.txt"
+                            else -> null
+                        }
+                        if (assetPath == null) {
+                            result.error("invalid_argument", "Unsupported license document", null)
+                        } else {
+                            try {
+                                val text = applicationContext.assets.open(assetPath)
+                                    .bufferedReader(Charsets.UTF_8)
+                                    .use { it.readText() }
+                                result.success(text)
+                            } catch (e: IOException) {
+                                result.error("unavailable", "License asset unavailable: $assetPath", null)
+                            }
+                        }
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+    }
+}

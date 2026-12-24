@@ -32,8 +32,30 @@ run() {
 
 cd "$APP_DIR"
 
+# Android 内嵌原生 Node CLI 运行器（Gradle preBuild 调用 scripts/dsh/android_node/build_android_node.py）的本地准备提示。
+# 仅输出提示、不阻止构建：NDK 缺失时由 Android Gradle Plugin 自动安装，Python 版本问题由脚本/Gradle 报错。
+show_android_node_hints() {
+  local py="${LEGADO_PYTHON:-python3}"
+  if ! command -v "$py" >/dev/null 2>&1; then
+    echo "提示: 未找到 Python（$py）；Android 内嵌 Node CLI 需要 Python 3.10+（仅标准库），请安装 Python 3 或设置 LEGADO_PYTHON。" >&2
+  else
+    local ver rc=0
+    ver="$("$py" -c 'import sys; v = sys.version_info; print("%d.%d" % v[:2]); sys.exit(0 if v >= (3, 10) else 1)' 2>/dev/null)" || rc=$?
+    if [[ -z "$ver" ]]; then
+      echo "提示: 无法执行 Python（$py）；请确认 LEGADO_PYTHON 指向可用的 Python 3.10+。" >&2
+    elif [[ $rc -ne 0 ]]; then
+      echo "提示: Python $ver 低于 3.10；Android 内嵌 Node CLI 构建脚本需要 Python 3.10+。" >&2
+    fi
+  fi
+  if [[ -z "${ANDROID_NDK_HOME:-}" && -z "${ANDROID_NDK_ROOT:-}" && -z "${NDK_HOME:-}" ]]; then
+    echo "提示: Android 内嵌 Node CLI 需要 NDK 28.2.13676358；脚本会从 ANDROID_HOME/ndk 或 local.properties 查找，缺失时由 Gradle 自动安装。"
+  fi
+  echo "提示: nodejs-mobile 发行包缓存: ${LEGADO_NODEJS_MOBILE_CACHE:-$HOME/.cache/legado-cross/nodejs-mobile}（可用 LEGADO_NODEJS_MOBILE_CACHE 覆盖，可跨构建复用）"
+}
+
 case "$PLATFORM" in
   android)
+    show_android_node_hints
     # 探测当前 FLUTTER_STORAGE_BASE_URL 是否有当前版本的 engine 制品，缺失则回退官方源
     if [[ -n "${FLUTTER_STORAGE_BASE_URL:-}" ]]; then
       FLUTTER_PATH="$(command -v "$FLUTTER_BIN" || true)"

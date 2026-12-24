@@ -16,6 +16,7 @@ import 'package:legado_cross/services/agent_host/agent_host.dart';
 import 'package:legado_cross/services/agent_host/file_agent_host_config_store.dart';
 import 'package:legado_cross/services/agent_host/file_agent_session_store.dart';
 import 'package:legado_cross/services/agent_host/file_model_credentials_store.dart';
+import 'package:legado_cross/services/agent_host/runtime_update_backend.dart';
 import 'package:legado_cross/services/debug_ws/debug_ws.dart';
 import 'package:legado_cross/services/mcp/mcp.dart';
 
@@ -1309,6 +1310,382 @@ void main() {
       expect(h.host.mcpRunning, isTrue);
       expect(h.host.debugWsRunning, isFalse);
     });
+
+    test('Android 内嵌：无清单也能首装，ensureInstalled 报告进度且不要求配对', () async {
+      final backend = _FakeAndroidRuntimeBackend();
+      final h = await _createEmbeddedHarness(
+        withManifest: false,
+        androidBackend: backend,
+      );
+      final seen = <AgentRuntimeInstallProgress>[];
+      h.controller.addListener(() {
+        final progress = h.controller.runtimeInstallProgress;
+        if (progress != null) seen.add(progress);
+      });
+
+      await h.controller.init();
+      await h.controller.setMode(AgentMode.embedded);
+
+      expect(backend.isMobile, isTrue);
+      expect(h.controller.embeddedAndroid, isTrue);
+      expect(h.controller.mobileRuntime, isFalse);
+      expect(h.controller.runtimeUpdatesSupported, isTrue);
+      expect(h.controller.mobilePaired, isFalse);
+      expect(backend.locateCalls, 0, reason: 'Android 直接以 ensureInstalled 启动，不经 locate');
+      expect(backend.ensureCalls, 1);
+      expect(h.controller.embeddedReady, isTrue);
+      expect(h.controller.embeddedError, isNull);
+      expect(h.controller.runtimeInstallProgress, isNull);
+      expect(seen.any((p) => p.fraction == 0.5), isTrue);
+      expect(seen.any((p) => p.message == '正在安装内嵌运行时'), isTrue);
+      expect(h.installer.installCalls, 0, reason: '不得访问桌面 installer');
+      expect(h.inners, hasLength(1));
+      final config = h.inners.single.configs.single;
+      expect(config.runtime.platform, 'android');
+      expect(config.runtime.arch, 'js');
+      expect(config.dshHome, h.layout.dshHomeDirectory);
+      expect(config.workingDirectory, h.layout.workspaceDirectory);
+    });
+
+    test('Android 内嵌：首装失败可重试，错误脱敏且不误报仅 Windows 或伴侣', () async {
+      final backend = _FakeAndroidRuntimeBackend();
+      final h = await _createEmbeddedHarness(
+        withManifest: false,
+        androidBackend: backend,
+      );
+      backend.ensureError = AgentHostException(
+        AgentHostErrorCode.runtimeDownloadFailed,
+        '下载失败 token=${h.credentials.current.mcpToken}',
+      );
+      await h.controller.init();
+      await h.controller.setMode(AgentMode.embedded);
+
+      expect(h.controller.embeddedReady, isFalse);
+      final error = h.controller.embeddedError!;
+      expect(error, contains('下载内嵌 Agent 运行时失败'));
+      expect(error, contains('下载失败 token=***'));
+      expect(error, isNot(contains(h.credentials.current.mcpToken)));
+      expect(error, isNot(contains('Windows')));
+      expect(error, isNot(contains('伴侣')));
+      expect(h.controller.runtimeInstallProgress, isNull);
+      expect(h.controller.installingRuntime, isFalse);
+      expect(h.inners, isEmpty);
+
+      backend.ensureError = null;
+      await h.controller.retryEmbedded();
+      expect(backend.ensureCalls, 2);
+      expect(h.controller.embeddedError, isNull);
+      expect(h.controller.embeddedReady, isTrue);
+      expect(h.inners, hasLength(1));
+    });
+
+    test('Android 内嵌：自定义凭据引用提示中文且不泄漏键/值', () async {
+      final backend = _FakeAndroidRuntimeBackend(current: _androidCurrentRuntime);
+      final h = await _createEmbeddedHarness(
+        withManifest: false,
+        androidBackend: backend,
+      );
+      await h.controller.agentHostConfigStore!.write(
+        const AgentHostConfig(
+          model: AgentModelConfig(credentialRef: 'CUSTOM_DSH_KEY'),
+        ),
+      );
+      await h.controller.modelCredentialsStore!.write(
+        'CUSTOM_DSH_KEY',
+        'sk-custom-secret-value',
+      );
+      await h.controller.init();
+      await h.controller.setMode(AgentMode.embedded);
+
+      final error = h.controller.embeddedError!;
+      expect(error, contains('当前安卓内嵌运行时只支持默认 DEEPSEEK_API_KEY'));
+      expect(error, isNot(contains('CUSTOM_DSH_KEY')));
+      expect(error, isNot(contains('sk-custom-secret-value')));
+      expect(error, isNot(contains('Windows')));
+      expect(error, isNot(contains('伴侣')));
+      expect(h.controller.mobileRuntime, isFalse);
+      expect(h.controller.embeddedAndroid, isTrue);
+      expect(h.inners, isEmpty);
+    });
+
+    test('Android 内嵌：通知发现 androidNpm 更新（严格校验）、手动应用激活并回退', () async {
+      final backend = _FakeAndroidRuntimeBackend(
+        current: _androidCurrentRuntime,
+        release: _androidRelease(),
+        previousRuntime: _androidPreviousRuntime,
+      );
+      final h = await _createEmbeddedHarness(
+        withManifest: false,
+        androidBackend: backend,
+      );
+      await h.controller.init();
+      await h.controller.setMode(AgentMode.embedded);
+
+      // 默认 notify：宿主就绪后后台检查发现更新，仅提示不自动下载。
+      for (var i = 0;
+          i < 200 &&
+              !(h.controller.runtimeUpdateAvailable &&
+                  !h.controller.updateBusy);
+          i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 1));
+      }
+      expect(backend.ensureCalls, 1);
+      expect(backend.checkCalls, 1);
+      expect(backend.stageCalls, 0);
+      expect(h.controller.availableRuntimeVersion, '2.0.0');
+      expect(h.controller.runtimeUpdateMessage, contains('发现新版本 2.0.0'));
+      expect(h.controller.runtimeUpdateMessage, contains('可手动更新'));
+      expect(h.controller.runtimeUpdateAvailable, isTrue);
+
+      final progressSeen = <AgentRuntimeInstallProgress>[];
+      h.controller.addListener(() {
+        final progress = h.controller.updateProgress;
+        if (progress != null) progressSeen.add(progress);
+      });
+      await h.controller.applyRuntimeUpdate();
+      expect(backend.stageCalls, 1);
+      expect(backend.activateCalls, 1);
+      expect(backend.activated, _androidCandidateRuntime);
+      expect(progressSeen.any((p) => p.fraction == 0.1), isTrue);
+      expect(h.controller.currentRuntimeVersion, '2.0.0');
+      expect(h.controller.runtimeUpdateMessage, '已更新到运行时 2.0.0');
+      expect(h.controller.runtimeUpdateAvailable, isFalse);
+      expect(h.inners, hasLength(2));
+      expect(h.inners.last.configs.single.runtime.version, '2.0.0');
+
+      await h.controller.rollbackRuntimeUpdate();
+      expect(backend.rollbackCalls, 1);
+      expect(h.controller.currentRuntimeVersion, '1.4.0');
+      expect(h.controller.runtimeUpdateMessage, '已回退到运行时 1.4.0');
+      expect(h.inners, hasLength(3));
+      expect(h.inners.last.configs.single.runtime.version, '1.4.0');
+    });
+
+    test('Android 内嵌：无可用更新时提示已是最新兼容版本', () async {
+      final backend = _FakeAndroidRuntimeBackend(current: _androidCurrentRuntime);
+      final h = await _createEmbeddedHarness(
+        withManifest: false,
+        androidBackend: backend,
+        initialStorage: const <String, String>{
+          'reader.agent.runtimeUpdate.policy': 'manual',
+        },
+      );
+      await h.controller.init();
+      await h.controller.setMode(AgentMode.embedded);
+      await h.controller.checkRuntimeUpdate();
+
+      expect(backend.checkCalls, 1);
+      expect(h.controller.runtimeUpdateAvailable, isFalse);
+      expect(h.controller.runtimeUpdateMessage, '已是最新兼容版本（1.5.0）');
+    });
+
+    test('Android 内嵌：automatic 策略发现 androidNpm 更新后自动安装激活', () async {
+      final backend = _FakeAndroidRuntimeBackend(
+        current: _androidCurrentRuntime,
+        release: _androidRelease(),
+        previousRuntime: _androidPreviousRuntime,
+      );
+      final h = await _createEmbeddedHarness(
+        withManifest: false,
+        androidBackend: backend,
+        initialStorage: const <String, String>{
+          'reader.agent.runtimeUpdate.policy': 'automatic',
+        },
+      );
+      await h.controller.init();
+      await h.controller.setMode(AgentMode.embedded);
+      for (var i = 0;
+          i < 400 && h.controller.currentRuntimeVersion != '2.0.0';
+          i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 2));
+      }
+      expect(backend.activateCalls, 1);
+      expect(h.controller.currentRuntimeVersion, '2.0.0');
+      expect(h.controller.runtimeUpdateMessage, '已更新到运行时 2.0.0');
+    });
+
+    test('Android 内嵌：不合法的 androidNpm 更新元数据被严格校验拒绝', () async {
+      final backend = _FakeAndroidRuntimeBackend(
+        current: _androidCurrentRuntime,
+        release: RuntimeRelease.androidNpm(
+          version: '2.0.0',
+          integrity: 'sha512-invalid',
+        ),
+      );
+      final h = await _createEmbeddedHarness(
+        withManifest: false,
+        androidBackend: backend,
+        initialStorage: const <String, String>{
+          'reader.agent.runtimeUpdate.policy': 'manual',
+        },
+      );
+      await h.controller.init();
+      await h.controller.setMode(AgentMode.embedded);
+      await h.controller.checkRuntimeUpdate();
+
+      expect(backend.checkCalls, 1);
+      expect(h.controller.runtimeUpdateAvailable, isFalse);
+      expect(h.controller.runtimeUpdateMessage, startsWith('检查运行时更新失败：'));
+    });
+
+    test('Android 内嵌：首装进行中重复点内嵌/重试不重复启宿主', () async {
+      final backend = _FakeAndroidRuntimeBackend();
+      final gate = Completer<void>();
+      backend.ensureGate = gate;
+      final h = await _createEmbeddedHarness(
+        withManifest: false,
+        androidBackend: backend,
+      );
+      await h.controller.init();
+      final first = h.controller.setMode(AgentMode.embedded);
+      await Future<void>.delayed(Duration.zero);
+      expect(h.controller.installingRuntime, isTrue);
+      expect(backend.activeEnsures, 1);
+
+      // 首装进行中：重复点内嵌、重试（排队后不得重启刚就绪的宿主）。
+      final again = h.controller.setMode(AgentMode.embedded);
+      await h.controller.retryEmbedded();
+      final retryFuture = h.controller.retry();
+      gate.complete();
+      await first;
+      await again;
+      await retryFuture;
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      expect(backend.maxConcurrentEnsures, 1);
+      expect(h.inners, hasLength(1), reason: '宿主只启动一次');
+      expect(h.controller.embeddedReady, isTrue);
+      expect(h.controller.embeddedError, isNull);
+      expect(h.controller.mode, AgentMode.embedded);
+    });
+
+    test('Android 内嵌：首装中途切到 off，首装结束不启动宿主也不覆盖关停', () async {
+      final backend = _FakeAndroidRuntimeBackend();
+      final gate = Completer<void>();
+      backend.ensureGate = gate;
+      final h = await _createEmbeddedHarness(
+        withManifest: false,
+        androidBackend: backend,
+      );
+      await h.controller.init();
+      final install = h.controller.setMode(AgentMode.embedded);
+      await Future<void>.delayed(Duration.zero);
+      expect(h.controller.installingRuntime, isTrue);
+      final off = h.controller.setMode(AgentMode.off);
+      gate.complete();
+      await install;
+      await off;
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      expect(h.controller.mode, AgentMode.off);
+      expect(h.controller.embeddedHostState, AgentHostState.stopped);
+      expect(h.controller.embeddedReady, isFalse);
+      expect(h.controller.embeddedError, isNull);
+      expect(h.controller.installingRuntime, isFalse);
+      expect(h.controller.runtimeInstallProgress, isNull);
+      expect(h.inners, isEmpty, reason: '切到 off 后首装结束不得再启动宿主');
+      expect(h.host.mcpRunning, isFalse);
+    });
+
+    test('Android 内嵌：首装中途切到 off，自动更新不抢跑也不激活', () async {
+      final backend = _FakeAndroidRuntimeBackend(
+        current: _androidCurrentRuntime,
+        release: _androidRelease(),
+        previousRuntime: _androidPreviousRuntime,
+      );
+      final gate = Completer<void>();
+      backend.ensureGate = gate;
+      final h = await _createEmbeddedHarness(
+        withManifest: false,
+        androidBackend: backend,
+        initialStorage: const <String, String>{
+          'reader.agent.runtimeUpdate.policy': 'automatic',
+        },
+      );
+      await h.controller.init();
+      final install = h.controller.setMode(AgentMode.embedded);
+      await Future<void>.delayed(Duration.zero);
+      expect(h.controller.installingRuntime, isTrue);
+      // 首装进行中手动触发一次检查，发现可用更新并调度自动应用。
+      await h.controller.checkRuntimeUpdate();
+      expect(h.controller.runtimeUpdateAvailable, isTrue);
+      expect(backend.checkCalls, 1);
+      expect(backend.stageCalls, 0);
+      expect(backend.activateCalls, 0);
+
+      final off = h.controller.setMode(AgentMode.off);
+      gate.complete();
+      await install;
+      await off;
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+
+      expect(h.controller.mode, AgentMode.off);
+      expect(backend.stageCalls, 0);
+      expect(backend.activateCalls, 0);
+      expect(backend.rollbackCalls, 0);
+      expect(h.inners, isEmpty);
+      expect(h.controller.embeddedReady, isFalse);
+      expect(h.controller.currentRuntimeVersion, isNot('2.0.0'));
+    });
+
+    test('Android 内嵌：首装期间自动更新等待首宿主就绪后再应用，不抢跑', () async {
+      final backend = _FakeAndroidRuntimeBackend(
+        current: _androidCurrentRuntime,
+        release: _androidRelease(),
+        previousRuntime: _androidPreviousRuntime,
+      );
+      final gate = Completer<void>();
+      backend.ensureGate = gate;
+      final h = await _createEmbeddedHarness(
+        withManifest: false,
+        androidBackend: backend,
+        initialStorage: const <String, String>{
+          'reader.agent.runtimeUpdate.policy': 'automatic',
+        },
+      );
+      bool? hostReadyAtStage;
+      bool? hostReadyAtActivate;
+      int? innersAtStage;
+      int? innersAtActivate;
+      backend.onStage = () {
+        hostReadyAtStage = h.controller.embeddedHostState == AgentHostState.ready;
+        innersAtStage = h.inners.length;
+      };
+      backend.onActivate = () {
+        hostReadyAtActivate =
+            h.controller.embeddedHostState == AgentHostState.ready;
+        innersAtActivate = h.inners.length;
+      };
+      await h.controller.init();
+      final install = h.controller.setMode(AgentMode.embedded);
+      await Future<void>.delayed(Duration.zero);
+      expect(h.controller.installingRuntime, isTrue);
+      await h.controller.checkRuntimeUpdate();
+      expect(h.controller.runtimeUpdateAvailable, isTrue);
+      // 首装仍挂起：自动应用不得抢跑。
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      expect(backend.stageCalls, 0);
+      expect(backend.activateCalls, 0);
+
+      gate.complete();
+      await install;
+      for (var i = 0;
+          i < 400 && h.controller.currentRuntimeVersion != '2.0.0';
+          i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 2));
+      }
+
+      expect(backend.stageCalls, 1);
+      expect(backend.activateCalls, 1);
+      expect(hostReadyAtStage, isTrue, reason: '首宿主就绪后才 stage 更新');
+      expect(innersAtStage, 1, reason: 'stage 时只有首装启动的宿主');
+      expect(hostReadyAtActivate, isTrue, reason: '激活前候选宿主已就绪');
+      expect(innersAtActivate, 2, reason: '激活前先以候选运行时验证重启一次');
+      expect(h.controller.currentRuntimeVersion, '2.0.0');
+      expect(h.inners, hasLength(2));
+      expect(h.inners.first.configs.single.runtime.version, '1.5.0');
+      expect(h.inners.last.configs.single.runtime.version, '2.0.0');
+    });
   });
 }
 
@@ -1414,6 +1791,141 @@ class _FakeLocator implements AgentRuntimeLocator {
   }
 }
 
+/// Android 单 APK 内嵌后端 fake：isMobile=true 但不是旧伴侣
+/// （不实现 [MobileRuntimeBackend]，无配对方法）。
+class _FakeAndroidRuntimeBackend implements EmbeddedAndroidRuntime {
+  _FakeAndroidRuntimeBackend({
+    this.current,
+    this.release,
+    this.previousRuntime,
+  });
+
+  @override
+  bool get isMobile => true;
+
+  ResolvedRuntime? current;
+  RuntimeRelease? release;
+  ResolvedRuntime? previousRuntime;
+  Object? ensureError;
+  Object? checkError;
+  Object? stageError;
+  Object? activateError;
+  Object? rollbackError;
+
+  /// 非空时 ensureInstalled 挂起直到 complete，用于模拟首装进行中。
+  Completer<void>? ensureGate;
+  void Function()? onStage;
+  void Function()? onActivate;
+  int activeEnsures = 0;
+  int maxConcurrentEnsures = 0;
+
+  int locateCalls = 0;
+  int ensureCalls = 0;
+  int checkCalls = 0;
+  int stageCalls = 0;
+  int activateCalls = 0;
+  int previousCalls = 0;
+  int rollbackCalls = 0;
+  ResolvedRuntime? activated;
+
+  @override
+  Future<ResolvedRuntime?> locate() async {
+    locateCalls += 1;
+    return current;
+  }
+
+  @override
+  Future<ResolvedRuntime> ensureInstalled({
+    void Function(AgentRuntimeInstallProgress progress)? onProgress,
+  }) async {
+    ensureCalls += 1;
+    activeEnsures += 1;
+    if (activeEnsures > maxConcurrentEnsures) {
+      maxConcurrentEnsures = activeEnsures;
+    }
+    try {
+      final gate = ensureGate;
+      if (gate != null) await gate.future;
+      final failure = ensureError;
+      if (failure != null) throw failure;
+      if (current == null) {
+        onProgress?.call(
+          const AgentRuntimeInstallProgress(
+            phase: AgentRuntimeInstallPhase.downloading,
+            receivedBytes: 5,
+            totalBytes: 10,
+            message: '正在安装内嵌运行时',
+          ),
+        );
+        onProgress?.call(
+          const AgentRuntimeInstallProgress(
+            phase: AgentRuntimeInstallPhase.completed,
+            receivedBytes: 10,
+            totalBytes: 10,
+          ),
+        );
+        current = _androidCurrentRuntime;
+      }
+      return current!;
+    } finally {
+      activeEnsures -= 1;
+    }
+  }
+
+  @override
+  Future<RuntimeRelease?> check(ResolvedRuntime current) async {
+    checkCalls += 1;
+    final failure = checkError;
+    if (failure != null) throw failure;
+    return release;
+  }
+
+  @override
+  Future<ResolvedRuntime> stage(
+    RuntimeRelease release, {
+    void Function(AgentRuntimeInstallProgress progress)? onProgress,
+  }) async {
+    stageCalls += 1;
+    onStage?.call();
+    final failure = stageError;
+    if (failure != null) throw failure;
+    onProgress?.call(
+      const AgentRuntimeInstallProgress(
+        phase: AgentRuntimeInstallPhase.downloading,
+        receivedBytes: 10,
+        totalBytes: 100,
+      ),
+    );
+    return _androidCandidateRuntime;
+  }
+
+  @override
+  Future<void> activate(ResolvedRuntime candidate) async {
+    activateCalls += 1;
+    onActivate?.call();
+    final failure = activateError;
+    if (failure != null) throw failure;
+    activated = candidate;
+    current = candidate;
+  }
+
+  @override
+  Future<ResolvedRuntime?> previous() async {
+    previousCalls += 1;
+    return previousRuntime;
+  }
+
+  @override
+  Future<ResolvedRuntime?> rollback() async {
+    rollbackCalls += 1;
+    final failure = rollbackError;
+    if (failure != null) throw failure;
+    final target = previousRuntime;
+    if (target != null) current = target;
+    return target;
+  }
+}
+
 class _FakeInstaller implements AgentRuntimeInstaller {
   Future<void> Function(
     AgentRuntimeManifest manifest,
@@ -1459,6 +1971,42 @@ const ResolvedRuntime _resolvedRuntime = ResolvedRuntime(
   verification: AgentRuntimeVerification.verified,
 );
 
+const ResolvedRuntime _androidCurrentRuntime = ResolvedRuntime(
+  source: AgentRuntimeSource.downloaded,
+  platform: 'android',
+  arch: 'js',
+  executablePath: '/data/fake/runtimes/android-js/1.5.0/index.js',
+  version: '1.5.0',
+  distributionVersion: '1.5.0',
+  verification: AgentRuntimeVerification.verified,
+);
+
+const ResolvedRuntime _androidCandidateRuntime = ResolvedRuntime(
+  source: AgentRuntimeSource.downloaded,
+  platform: 'android',
+  arch: 'js',
+  executablePath: '/data/fake/runtimes/android-js/2.0.0/index.js',
+  version: '2.0.0',
+  distributionVersion: '2.0.0',
+  verification: AgentRuntimeVerification.verified,
+);
+
+const ResolvedRuntime _androidPreviousRuntime = ResolvedRuntime(
+  source: AgentRuntimeSource.downloaded,
+  platform: 'android',
+  arch: 'js',
+  executablePath: '/data/fake/runtimes/android-js/1.4.0/index.js',
+  version: '1.4.0',
+  distributionVersion: '1.4.0',
+  verification: AgentRuntimeVerification.verified,
+);
+
+RuntimeRelease _androidRelease() => RuntimeRelease.androidNpm(
+  version: '2.0.0',
+  integrity: 'sha512-${base64Encode(List<int>.filled(64, 7))}',
+  unpackedBytes: 1234567,
+);
+
 HostStartInfo _fakeStartInfo() => HostStartInfo(
   process: const AgentHostProcessInfo(
     processId: 4321,
@@ -1484,6 +2032,7 @@ class _EmbeddedHarness {
     required this.inners,
     required this.locator,
     required this.installer,
+    required this.androidBackend,
     required this.layout,
     required this.startErrorBox,
   });
@@ -1496,6 +2045,7 @@ class _EmbeddedHarness {
   final List<_RecordingInnerHost> inners;
   final _FakeLocator locator;
   final _FakeInstaller installer;
+  final _FakeAndroidRuntimeBackend? androidBackend;
   final AgentHostLayout layout;
   final _StartErrorBox startErrorBox;
 
@@ -1513,6 +2063,7 @@ Future<_EmbeddedHarness> _createEmbeddedHarness({
   bool withManifest = true,
   _FakeLocator? locator,
   _FakeInstaller? installer,
+  _FakeAndroidRuntimeBackend? androidBackend,
   AgentHostConfigStore? configStore,
   ModelCredentialsStore? credentialsStore,
   AgentSessionStore? sessionStore,
@@ -1573,8 +2124,9 @@ Future<_EmbeddedHarness> _createEmbeddedHarness({
     storage: storage,
     embeddedAgentHost: embeddedHost,
     runtimeManifest: manifest,
-    runtimeLocator: manifest == null ? null : loc,
-    runtimeInstaller: manifest == null ? null : inst,
+    runtimeLocator: androidBackend ?? (manifest == null ? null : loc),
+    runtimeInstaller:
+        androidBackend != null || manifest == null ? null : inst,
     agentHostConfigStore: cfgStore,
     modelCredentialsStore: credStore,
     agentSessionStore: sessStore,
@@ -1612,6 +2164,7 @@ Future<_EmbeddedHarness> _createEmbeddedHarness({
     inners: inners,
     locator: loc,
     installer: inst,
+    androidBackend: androidBackend,
     layout: layout,
     startErrorBox: startErrorBox,
   );

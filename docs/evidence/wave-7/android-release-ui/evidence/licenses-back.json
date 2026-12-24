@@ -1,0 +1,43 @@
+{
+  "tag": "licenses-back",
+  "serial": "emulator-5558",
+  "avd": "legado_release_ui",
+  "package": "dev.example.legado_cross",
+  "foreground": "dev.example.legado_cross",
+  "captured_at": "2026-12-24T02:10:13",
+  "nodes": [
+    {
+      "text": "Agent 接入",
+      "bounds": [
+        53,
+        296,
+        796,
+        375
+      ],
+      "clickable": false,
+      "enabled": true
+    },
+    {
+      "text": "组件来源与开源许可\n查看 APK 内置 Node.js 运行器（v24.24.0-0）、NDK libc++ 与 dsh 包的来源、官方地址和许可全文；文本随 APK 打包，可离线查看。",
+      "bounds": [
+        53,
+        1259,
+        1028,
+        1668
+      ],
+      "clickable": false,
+      "enabled": true
+    },
+    {
+      "text": "查看来源与许可",
+      "bounds": [
+        92,
+        1508,
+        448,
+        1634
+      ],
+      "clickable": true,
+      "enabled": true
+    }
+  ]
+}

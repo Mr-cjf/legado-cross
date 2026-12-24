@@ -16,6 +16,7 @@ import '../application/agent_chat_controller.dart';
 import '../application/agent_integration_controller.dart';
 import 'agent_chat/agent_chat_page.dart';
 import 'agent_chat/model_config_dialog.dart';
+import 'dsh_runtime_update_section.dart' show formatRuntimeBytes;
 import 'reader_theme.dart';
 
 /// 可嵌入的内嵌 Agent 页面：顶部按需显示状态横幅，主体为 [AgentChatView]。
@@ -155,7 +156,11 @@ class _EmbeddedAgentGateState extends State<EmbeddedAgentGate> {
       external();
       return;
     }
-    final saved = await showModelConfigDialog(context, controller: widget.chatController);
+    final saved = await showModelConfigDialog(
+      context,
+      controller: widget.chatController,
+      androidEmbedded: _integration.embeddedAndroid,
+    );
     if (!mounted || saved != true) return;
     _lastApiKeyCheckSignature = null;
     _scheduleApiKeyCheck();
@@ -202,12 +207,19 @@ class _EmbeddedAgentGateState extends State<EmbeddedAgentGate> {
             ),
           if (controller.mode == AgentMode.embedded &&
               controller.runtimeInstallProgress != null)
-            _ProgressBanner(progress: controller.runtimeInstallProgress!),
+            _ProgressBanner(
+              progress: controller.runtimeInstallProgress!,
+              androidEmbedded: controller.embeddedAndroid,
+            ),
           if (controller.mode == AgentMode.embedded &&
               controller.embeddedError != null)
             _ErrorBanner(
               message: controller.embeddedError!,
               busy: controller.busy,
+              retryLabel: controller.embeddedAndroid &&
+                      _isInstallError(controller.embeddedError!)
+                  ? '重试安装'
+                  : '重试',
               onRetry: () => unawaited(controller.retryEmbedded()),
             ),
           if (controller.mode == AgentMode.embedded &&
@@ -254,7 +266,13 @@ class _EmbeddedAgentGateState extends State<EmbeddedAgentGate> {
               child: AgentChatView(
                 controller: widget.chatController,
                 onBack: widget.onBack,
-                onOpenModelConfig: widget.onOpenModelConfig,
+                // Android 本机模式即使是聊天侧「模型配置」入口也打开带本机说明的对话框；
+                // 其余形态保持原有行为（外部未接管时不额外显示入口）。
+                onOpenModelConfig:
+                    widget.onOpenModelConfig ??
+                    (_integration.embeddedAndroid
+                        ? () => unawaited(_openModelConfig())
+                        : null),
                 isDuplicateError: _isDuplicateHostError,
               ),
             ),
@@ -269,18 +287,24 @@ class _EmbeddedAgentGateState extends State<EmbeddedAgentGate> {
       state == AgentHostState.starting ||
       state == AgentHostState.restarting ||
       state == AgentHostState.closing;
+
+  /// 安装/下载/校验类错误（Android 本机模式下按钮改为「重试安装」）。
+  static bool _isInstallError(String message) =>
+      message.contains('安装') || message.contains('下载') || message.contains('校验');
 }
 
 /// 运行时安装进度横幅。
 class _ProgressBanner extends StatelessWidget {
-  const _ProgressBanner({required this.progress});
+  const _ProgressBanner({required this.progress, required this.androidEmbedded});
 
   final AgentRuntimeInstallProgress progress;
+  final bool androidEmbedded;
 
   @override
   Widget build(BuildContext context) {
     final phaseLabel = switch (progress.phase) {
-      AgentRuntimeInstallPhase.downloading => '正在下载内嵌 Agent 运行时',
+      AgentRuntimeInstallPhase.downloading =>
+        androidEmbedded ? '正在从 npm 下载内嵌 Agent 运行时' : '正在下载内嵌 Agent 运行时',
       AgentRuntimeInstallPhase.verifyingArtifact => '正在校验运行时安装包',
       AgentRuntimeInstallPhase.extracting => '正在解压运行时',
       AgentRuntimeInstallPhase.verifyingPayload => '正在校验运行时文件',
@@ -288,12 +312,26 @@ class _ProgressBanner extends StatelessWidget {
     };
     final message = progress.message?.trim() ?? '';
     final fraction = progress.fraction;
+    // Android 首装先下载主包再装依赖，百分比仅代表主包下载，须标明。
+    final mainPackageOnly = androidEmbedded &&
+        progress.phase == AgentRuntimeInstallPhase.downloading;
     final percent = fraction == null
         ? null
-        : '${(fraction.clamp(0.0, 1.0) * 100).round()}%';
+        : '${mainPackageOnly ? '主包 ' : ''}${(fraction.clamp(0.0, 1.0) * 100).round()}%';
+    String? bytes;
+    final received = progress.receivedBytes;
+    final total = progress.totalBytes;
+    // 总大小未知（null/0）时不显示字节；进度未知时由不定进度条表达。
+    if (progress.phase == AgentRuntimeInstallPhase.downloading &&
+        received != null &&
+        total != null &&
+        total > 0) {
+      bytes = '已下载 ${formatRuntimeBytes(received)} / ${formatRuntimeBytes(total)}';
+    }
     final text = <String>[
       message.isEmpty ? phaseLabel : message,
       ?percent,
+      ?bytes,
     ].join(' · ');
     return Container(
       key: const ValueKey<String>('embedded-gate-progress-banner'),
@@ -335,11 +373,13 @@ class _ErrorBanner extends StatelessWidget {
     required this.message,
     required this.busy,
     required this.onRetry,
+    this.retryLabel = '重试',
   });
 
   final String message;
   final bool busy;
   final VoidCallback onRetry;
+  final String retryLabel;
 
   @override
   Widget build(BuildContext context) {
@@ -372,7 +412,7 @@ class _ErrorBanner extends StatelessWidget {
             onPressed: busy ? null : onRetry,
             style: TextButton.styleFrom(minimumSize: const Size(44, 44)),
             icon: const Icon(Icons.refresh_rounded, size: 16),
-            label: const Text('重试'),
+            label: Text(retryLabel),
           ),
         ],
       ),

@@ -1,0 +1,15 @@
+{
+  "tag": "proc-final-after-mode",
+  "label": "final-after-mode",
+  "serial": "emulator-5558",
+  "avd": "legado_release_ui",
+  "package": "dev.example.legado_cross",
+  "captured_at": "2026-12-24T02:34:20",
+  "uid": 10216,
+  "processes": [],
+  "lib": "liblegado_node.so",
+  "lib_pids": [],
+  "denied_pids": [],
+  "verified": false,
+  "reason": "未找到目标 UID 的本应用进程（未验证）"
+}

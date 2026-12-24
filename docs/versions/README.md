@@ -97,4 +97,4 @@ git branch --show-current
 
 | 文档 | 需求 | 绑定功能分支 | 需求状态 |
 | --- | --- | --- | --- |
-| `<需求标识>/README.md` | `<一句话摘要>` | `feature/<需求标识>` | `<待填写>` |
+| `android-single-app-dsh/README.md` | Android 单 APK 内嵌 dsh 宿主、两端独立升级/回退与对话保护 | 待绑定 | 待验收 |

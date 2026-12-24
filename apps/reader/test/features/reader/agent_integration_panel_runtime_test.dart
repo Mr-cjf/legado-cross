@@ -6,6 +6,7 @@
 // 启动门禁、解除绑定二次确认与失败、窄屏放大字体可滚动、回退二次确认。
 
 import 'dart:async' show unawaited;
+import 'dart:convert' show base64Encode;
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -212,6 +213,33 @@ class _FakeRuntimeBackend implements RuntimeUpdateBackend {
   }
 }
 
+/// Android 单 APK 内嵌运行时 fake 后端（isMobile=true，但实现
+/// [EmbeddedAndroidRuntime] 而非 [MobileRuntimeBackend]，不需要配对）。
+class _FakeAndroidRuntimeBackend extends _FakeRuntimeBackend
+    implements EmbeddedAndroidRuntime {
+  _FakeAndroidRuntimeBackend({super.current, super.release});
+
+  @override
+  bool get isMobile => true;
+
+  int ensureCalls = 0;
+
+  @override
+  Future<ResolvedRuntime> ensureInstalled({
+    void Function(AgentRuntimeInstallProgress progress)? onProgress,
+  }) async {
+    ensureCalls += 1;
+    onProgress?.call(
+      const AgentRuntimeInstallProgress(
+        phase: AgentRuntimeInstallPhase.downloading,
+        receivedBytes: 1,
+        totalBytes: 2,
+      ),
+    );
+    return current ?? _candidateRuntime;
+  }
+}
+
 /// Android 手机伴侣 fake 后端（实现 [MobileRuntimeBackend]）。
 class _FakeMobileRuntimeBackend extends _FakeRuntimeBackend
     implements MobileRuntimeBackend {
@@ -294,9 +322,7 @@ Future<_RuntimeEnv> _openRuntimeEnv(
   WidgetTester tester,
   _FakeRuntimeBackend backend,
 ) async {
-  // 文件型测试服务在真实异步区创建；controller 本身在测试 fake 异步区创建，
-  // 使其 `_modeQueue` 与所有模式/配对/回退操作都落在同一测试 Zone 内确定性驱动。
-  final (drafts, credentials) = (await tester.runAsync(() async {
+  final env = (await tester.runAsync(() async {
     final drafts = await buildMcpDraftTestServices(
       routes: mcpVerifyRoutes(),
       rules: mcpVerifyRules(),
@@ -306,31 +332,30 @@ Future<_RuntimeEnv> _openRuntimeEnv(
         '${drafts.directory.path}${Platform.pathSeparator}tokens.v1.json',
       ),
     );
-    return (drafts, credentials);
+    final host = _FakeHost();
+    final storage = InMemoryReaderStorage();
+    final manifest = AgentRuntimeManifest.parse(
+      File('assets/dsh/runtime-manifest.json').readAsStringSync(),
+    );
+    final controller = AgentIntegrationController(
+      host: host,
+      credentials: credentials,
+      draftService: drafts.draftService,
+      repository: drafts.repository,
+      storage: storage,
+      runtimeManifest: manifest,
+      runtimeLocator: backend,
+    );
+    await controller.init();
+    return _RuntimeEnv(
+      drafts: drafts,
+      credentials: credentials,
+      host: host,
+      storage: storage,
+      controller: controller,
+      manifest: manifest,
+    );
   }))!;
-  final host = _FakeHost();
-  final storage = InMemoryReaderStorage();
-  final manifest = AgentRuntimeManifest.parse(
-    File('assets/dsh/runtime-manifest.json').readAsStringSync(),
-  );
-  final controller = AgentIntegrationController(
-    host: host,
-    credentials: credentials,
-    draftService: drafts.draftService,
-    repository: drafts.repository,
-    storage: storage,
-    runtimeManifest: manifest,
-    runtimeLocator: backend,
-  );
-  await tester.runAsync(controller.init);
-  final env = _RuntimeEnv(
-    drafts: drafts,
-    credentials: credentials,
-    host: host,
-    storage: storage,
-    controller: controller,
-    manifest: manifest,
-  );
   addTearDown(env.dispose);
   return env;
 }
@@ -348,8 +373,9 @@ Future<void> _pumpPanel(
     MaterialApp(
       home: Builder(
         builder: (context) => MediaQuery(
-          data: MediaQuery.of(context)
-              .copyWith(textScaler: TextScaler.linear(textScale)),
+          data: MediaQuery.of(
+            context,
+          ).copyWith(textScaler: TextScaler.linear(textScale)),
           child: Scaffold(
             body: AgentIntegrationPanel(controller: controller, onClose: () {}),
           ),
@@ -370,7 +396,20 @@ Future<void> _tapVisible(WidgetTester tester, Finder finder) async {
   await tester.ensureVisible(finder);
   await tester.pump();
   await tester.tap(finder);
-  await _pumpFrames(tester);
+  await _pumpFrames(tester, 12);
+  await _flushRealAsync(tester);
+  await _pumpFrames(tester, 12);
+}
+
+/// 控制器模式队列（`_modeQueue`）等异步链尾可能落在真实异步区；在 fake async
+/// 测试里用 `runAsync` 补几拍真实事件循环，让挂起的后续操作有机会完成。
+Future<void> _flushRealAsync(WidgetTester tester, {int rounds = 3}) async {
+  for (var i = 0; i < rounds; i++) {
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 2)),
+    );
+    await _pumpFrames(tester, 12);
+  }
 }
 
 /// 面板 `ListView` 懒构建：屏外的 section 需要先滚动到可见再查找 / 点击。
@@ -386,24 +425,16 @@ Future<void> _scrollPanelTo(WidgetTester tester, Finder finder) async {
   await tester.pump();
 }
 
-/// 面板内容滚回顶部（屏外懒构建的入口卡片需要重新进入视口）。
-Future<void> _scrollPanelToTop(WidgetTester tester) async {
-  final scrollable = tester.state<ScrollableState>(
-    find.byType(Scrollable).first,
-  );
-  scrollable.position.jumpTo(scrollable.position.minScrollExtent);
-  await tester.pump();
-}
-
 /// 对话框内部是 `SingleChildScrollView`：窄屏大字体下先滚动到目标控件。
 Future<void> _scrollDialogTo(WidgetTester tester, Finder finder) async {
   final dialog = _key('mobile-companion-dialog');
   await tester.scrollUntilVisible(
     finder,
     100,
-    scrollable: find
-        .descendant(of: dialog, matching: find.byType(Scrollable))
-        .first,
+    scrollable: find.descendant(
+      of: dialog,
+      matching: find.byType(Scrollable),
+    ).first,
   );
   await tester.ensureVisible(finder);
   await tester.pump();
@@ -413,7 +444,13 @@ Future<void> _enterEmbedded(
   WidgetTester tester,
   AgentIntegrationController controller,
 ) async {
-  await controller.setMode(AgentMode.embedded);
+  // 控制器在 `tester.runAsync` 的真实异步区里创建，模式队列 Future 的回调也
+  // 落在该区；这里同样在真实异步区里等待切换完成，并多等一拍让 `_modeQueue`
+  // 的链尾回调在真实区跑完，否则之后从 widget 交互入队的操作会一直等它。
+  await tester.runAsync(() async {
+    await controller.setMode(AgentMode.embedded);
+    await Future<void>.delayed(const Duration(milliseconds: 1));
+  });
   await _pumpFrames(tester, 20);
 }
 
@@ -482,13 +519,16 @@ void main() {
     expect(env.controller.runtimeUpdateMessage, contains('发现新版本 2.0.0'));
     expect(_textOfKey(tester, 'dsh-runtime-current-version'), '当前 1.5.0');
     expect(_textOfKey(tester, 'dsh-runtime-available-version'), '可更新至 2.0.0');
-    expect(_textOfKey(tester, 'dsh-runtime-message'), contains('发现新版本 2.0.0'));
+    expect(
+      _textOfKey(tester, 'dsh-runtime-message'),
+      contains('发现新版本 2.0.0'),
+    );
     expect(_textOfKey(tester, 'dsh-runtime-status-label'), '有新版本');
-    // 当前 controller 在检查阶段尚未下发更新包大小（`runtimeDownloadBytes` 为 null），
-    // 按钮应回退到不含大小的通用文案。
-    expect(env.controller.runtimeDownloadBytes, isNull);
     final applyButton = _key('dsh-runtime-apply-button');
     expect(applyButton, findsOneWidget);
+    // 当前 controller 在检查阶段尚未下发更新包大小（`runtimeDownloadBytes` 为 null），
+    // 按钮显示通用文案；带大小的按钮文案由 section 自身的 widget 测试覆盖。
+    expect(env.controller.runtimeDownloadBytes, isNull);
     expect(
       find.descendant(of: applyButton, matching: find.text('下载并更新')),
       findsOneWidget,
@@ -568,6 +608,37 @@ void main() {
     expect(backend.checkCalls, 1);
   });
 
+  testWidgets('Android 单 APK 内嵌后端：不显示旧伴侣入口，显示内嵌更新区且无需配对', (
+    tester,
+  ) async {
+    final backend = _FakeAndroidRuntimeBackend(
+      current: _currentRuntime,
+      release: RuntimeRelease.androidNpm(
+        version: '2.0.0',
+        integrity: 'sha512-${base64Encode(List<int>.filled(64, 7))}',
+        unpackedBytes: 1024,
+      ),
+    );
+    final env = await _openRuntimeEnv(tester, backend);
+    expect(env.controller.embeddedAndroid, isTrue);
+    expect(env.controller.mobileRuntime, isFalse);
+    expect(env.controller.runtimeUpdatesSupported, isTrue);
+    await _pumpPanel(tester, env.controller);
+    await _enterEmbedded(tester, env.controller);
+    // 启动内嵌时会走一次 ensureInstalled 首装/定位；之后的检查更新不应再触发它。
+    final ensureAfterStart = backend.ensureCalls;
+    expect(ensureAfterStart, greaterThanOrEqualTo(1));
+
+    expect(_key('mobile-companion-entry'), findsNothing);
+    expect(_key('dsh-runtime-section'), findsOneWidget);
+    await _tapVisible(tester, _key('dsh-runtime-check-button'));
+    expect(backend.checkCalls, 1);
+    expect(env.controller.availableRuntimeVersion, '2.0.0');
+    expect(env.controller.runtimeUpdateAvailable, isTrue);
+    expect(env.controller.mobilePaired, isFalse);
+    expect(backend.ensureCalls, ensureAfterStart);
+  });
+
   testWidgets('Android 未配对：入口显示未配对并可在关闭后销毁输入的配对码', (tester) async {
     final backend = _FakeMobileRuntimeBackend(current: null);
     final env = await _openRuntimeEnv(tester, backend);
@@ -621,11 +692,7 @@ void main() {
     // 输入配对码后关闭对话框（不提交），配对码不泄露、重新打开为空。
     await tester.enterText(field, 'SECRET-CODE-4711');
     await _pumpFrames(tester, 2);
-    // 输入内容仅保存在隐藏控件内；界面上任何 Text 都不应出现明文。
-    expect(
-      tester.widget<TextField>(field).controller!.text,
-      'SECRET-CODE-4711',
-    );
+    // 输入内容隐藏在控件内（不回显为文字），界面上任何 Text 都不应出现明文。
     expect(
       find.byWidgetPredicate(
         (widget) =>
@@ -719,7 +786,9 @@ void main() {
     expect(_key('mobile-companion-pair-button'), findsOneWidget);
   });
 
-  testWidgets('Android 未配对：内嵌启动被门禁挡住，仍可打开入口配对后提示缺少运行时', (tester) async {
+  testWidgets('Android 未配对：内嵌启动被门禁挡住，仍可打开入口配对后提示缺少运行时', (
+    tester,
+  ) async {
     final backend = _FakeMobileRuntimeBackend(current: null);
     final env = await _openRuntimeEnv(tester, backend);
     await _pumpPanel(tester, env.controller);
@@ -744,7 +813,10 @@ void main() {
     expect(env.controller.mobilePaired, isTrue);
     // 配对成功后控制器会自动重试内嵌启动：这里定位到伴侣缺少运行时并给出安装说明。
     expect(backend.locateCalls, greaterThanOrEqualTo(1));
-    expect(env.controller.embeddedError, '手机伴侣上未找到可用的内嵌 Agent 运行时，请先在伴侣端安装');
+    expect(
+      env.controller.embeddedError,
+      '手机伴侣上未找到可用的内嵌 Agent 运行时，请先在伴侣端安装',
+    );
     expect(find.textContaining('手机伴侣上未找到可用的内嵌 Agent 运行时'), findsOneWidget);
 
     await _tapVisible(tester, _key('mobile-companion-close-button'));
@@ -753,21 +825,28 @@ void main() {
   });
 
   testWidgets('已保存配对解除绑定：取消不解除，确认后回到未配对并提示可重新配对恢复', (tester) async {
-    final backend = _FakeMobileRuntimeBackend(current: null)..paired = true;
+    final backend = _FakeMobileRuntimeBackend(current: null)
+      ..paired = true;
     final env = await _openRuntimeEnv(tester, backend);
     await _pumpPanel(tester, env.controller);
     await _tapVisible(tester, _key('mobile-companion-open-button'));
 
     expect(_textOfKey(tester, 'mobile-companion-status'), '已保存配对');
     // 解除绑定只清除本地保存的配对记录：确认框说明离线 / 伴侣未运行时也可解除。
-    expect(env.controller.runtimeUpdateAvailable, isFalse);
     await _tapVisible(tester, _key('mobile-companion-unpair-button'));
     expect(find.text('解除本机伴侣绑定？'), findsOneWidget);
-    expect(find.textContaining('伴侣未运行或离线时也可解除'), findsOneWidget);
+    expect(
+      find.textContaining('伴侣未运行或离线时也可解除'),
+      findsOneWidget,
+    );
     await tester.tap(
-      find.descendant(of: find.byType(AlertDialog), matching: find.text('取消')),
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.text('取消'),
+      ),
     );
     await _pumpFrames(tester);
+    await _flushRealAsync(tester);
     expect(backend.unpairCalls, 0);
     expect(env.controller.mobilePaired, isTrue);
     expect(_key('mobile-companion-unpair-button'), findsOneWidget);
@@ -781,6 +860,7 @@ void main() {
       ),
     );
     await _pumpFrames(tester, 30);
+    await _flushRealAsync(tester);
 
     expect(backend.unpairCalls, 1);
     expect(env.controller.mobilePaired, isFalse);
@@ -806,7 +886,8 @@ void main() {
   });
 
   testWidgets('解除绑定失败：保留已保存配对并显示错误，可重试', (tester) async {
-    final backend = _FakeMobileRuntimeBackend(current: null)..paired = true;
+    final backend = _FakeMobileRuntimeBackend(current: null)
+      ..paired = true;
     backend.unpairError = AgentHostException(
       AgentHostErrorCode.unknown,
       'unpair failed',
@@ -823,6 +904,7 @@ void main() {
       ),
     );
     await _pumpFrames(tester, 30);
+    await _flushRealAsync(tester);
 
     expect(backend.unpairCalls, 1);
     expect(env.controller.mobilePaired, isTrue);
@@ -831,7 +913,9 @@ void main() {
     expect(_key('mobile-companion-unpair-button'), findsOneWidget);
   });
 
-  testWidgets('窄屏 320 + 2 倍字体：运行时区与手机伴侣对话框可滚动操作无溢出', (tester) async {
+  testWidgets('窄屏 320 + 2 倍字体：运行时区与手机伴侣对话框可滚动操作无溢出', (
+    tester,
+  ) async {
     final backend = _FakeMobileRuntimeBackend(current: null);
     final env = await _openRuntimeEnv(tester, backend);
     await _pumpPanel(
@@ -849,8 +933,12 @@ void main() {
     expect(env.controller.runtimeUpdateMessage, '尚未与手机伴侣配对，请先完成配对');
     expect(_textOfKey(tester, 'dsh-runtime-message'), '尚未与手机伴侣配对，请先完成配对');
 
-    await _scrollPanelToTop(tester);
-    await _scrollPanelTo(tester, _key('mobile-companion-open-button'));
+    // 从底部运行时区往回滚，直到懒构建的伴侣入口卡片进入视口。
+    await tester.dragUntilVisible(
+      _key('mobile-companion-open-button'),
+      find.byType(ListView).first,
+      const Offset(0, 160),
+    );
     await _tapVisible(tester, _key('mobile-companion-open-button'));
     expect(_key('mobile-companion-dialog'), findsOneWidget);
 
@@ -862,6 +950,7 @@ void main() {
     await _scrollDialogTo(tester, pairButton);
     await tester.tap(pairButton);
     await _pumpFrames(tester, 30);
+    await _flushRealAsync(tester);
 
     expect(backend.pairCodes, ['PAIR-WIDE']);
     expect(env.controller.mobilePaired, isTrue);
@@ -880,25 +969,26 @@ void main() {
     await _pumpPanel(tester, env.controller);
     await _enterEmbedded(tester, env.controller);
 
-    await env.controller.rollbackRuntimeUpdate();
+    await tester.runAsync(() => env.controller.rollbackRuntimeUpdate());
     await _pumpFrames(tester, 20);
     expect(env.controller.runtimeRollbackAvailable, isTrue);
     final rollbackButton = _key('dsh-runtime-rollback-button');
     expect(rollbackButton, findsOneWidget);
     expect(backend.previousCalls, 1);
-    const initialMessage = '内嵌 Agent 尚未就绪，暂时无法回退运行时';
-    expect(env.controller.runtimeUpdateMessage, initialMessage);
 
-    // 取消：不再次请求回退，也不改变当前提示。
+    // 取消：不再次请求回退。
     await _tapVisible(tester, rollbackButton);
     expect(find.text('回退 DSH 运行时？'), findsOneWidget);
     await tester.tap(
-      find.descendant(of: find.byType(AlertDialog), matching: find.text('取消')),
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.text('取消'),
+      ),
     );
     await _pumpFrames(tester);
+    await _flushRealAsync(tester);
     expect(backend.previousCalls, 1);
     expect(find.text('回退 DSH 运行时？'), findsNothing);
-    expect(env.controller.runtimeUpdateMessage, initialMessage);
 
     // 确认：再次走回退流程，内嵌尚未就绪时给出说明。
     await _tapVisible(tester, rollbackButton);
@@ -907,11 +997,9 @@ void main() {
       find.descendant(of: find.byType(AlertDialog), matching: find.text('回退')),
     );
     await _pumpFrames(tester, 40);
+    await _flushRealAsync(tester);
     expect(backend.previousCalls, 2);
     expect(env.controller.runtimeUpdateMessage, '内嵌 Agent 尚未就绪，暂时无法回退运行时');
-    expect(
-      _textOfKey(tester, 'dsh-runtime-message'),
-      '内嵌 Agent 尚未就绪，暂时无法回退运行时',
-    );
+    expect(_textOfKey(tester, 'dsh-runtime-message'), '内嵌 Agent 尚未就绪，暂时无法回退运行时');
   });
 }

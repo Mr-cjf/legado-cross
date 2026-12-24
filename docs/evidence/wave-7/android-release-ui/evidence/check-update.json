@@ -1,0 +1,88 @@
+{
+  "tag": "check-update",
+  "serial": "emulator-5558",
+  "avd": "legado_release_ui",
+  "package": "dev.example.legado_cross",
+  "foreground": "dev.example.legado_cross",
+  "captured_at": "2026-12-24T01:56:33",
+  "nodes": [
+    {
+      "text": "Agent 接入",
+      "bounds": [
+        53,
+        296,
+        626,
+        375
+      ],
+      "clickable": false,
+      "enabled": true
+    },
+    {
+      "text": "有新版本",
+      "bounds": [
+        626,
+        301,
+        791,
+        370
+      ],
+      "clickable": false,
+      "enabled": true
+    },
+    {
+      "text": "DSH 运行时\n有新版本\nAndroid 本机运行时无需另装应用：首次使用会联网从 npm 下载并校验，之后可在这里独立更新。\n当前 0.3.0-rc.3\n基线 —\n可更新至 0.3.0-rc.4\n发现新版本 0.3.0-rc.4（当前 0.3.0-rc.3），可手动更新\n更新会在内嵌 dsh 空闲时切换运行时；正在回复时请先等回复结束，以免被打断。\n更新策略\n仅影响内嵌 dsh 的运行时更新。",
+      "bounds": [
+        53,
+        433,
+        1028,
+        1523
+      ],
+      "clickable": false,
+      "enabled": true
+    },
+    {
+      "text": "检查更新",
+      "bounds": [
+        92,
+        520,
+        349,
+        646
+      ],
+      "clickable": true,
+      "enabled": true
+    },
+    {
+      "text": "下载并更新",
+      "bounds": [
+        370,
+        520,
+        608,
+        646
+      ],
+      "clickable": true,
+      "enabled": true
+    },
+    {
+      "text": "手动检查\n不自动检查；只有点击「检查更新」时才查询新版本。",
+      "bounds": [
+        92,
+        1137,
+        988,
+        1281
+      ],
+      "clickable": true,
+      "enabled": true
+    },
+    {
+      "text": "自动下载并更新\n发现新版本后自动从 npm 下载并在空闲时切换；更新包大小随版本不同，手机流量下请注意。",
+      "bounds": [
+        92,
+        1297,
+        988,
+        1488
+      ],
+      "clickable": true,
+      "enabled": true
+    }
+  ],
+  "screenshot": "skipped: 无可裁剪的局部区域"
+}
