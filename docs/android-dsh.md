@@ -3,7 +3,7 @@
 > 适用对象：在 Android 手机上使用 legado-cross 的「内嵌 dsh」模式，由 App 自己准备并运行 dsh 运行时、在 App 内对话的用户。
 > 文档核对日期：2026-12-24。界面与行为按仓库当前代码核对（`apps/reader/lib/features/reader/presentation/`、`apps/reader/lib/features/reader/application/`、`apps/reader/lib/app/app_runtime.dart` 及 Android 原生工程）。
 >
-> **当前状态：Android 内嵌 dsh 是新的集成，仍在开发中，ARM 真机尚未验收。** 专用 debug 测试入口已在 Android 16 x86_64 模拟器（`emulator-5556`）通过：真实从官方 npm 下载/校验/解包、本地模拟模型对话、真实 MCP `list_sources` 调用，以及 `0.3.0-rc.3 → 0.3.0-rc.4` 升级与回退到 `0.3.0-rc.3`（见 [android-single-app-smoke.md](evidence/wave-7/android-single-app-smoke.md)）。正常 release APK 也已在 Android 16 x86_64 全新独立 AVD 中通过正常界面完成首次联网准备、内嵌就绪、检查并下载更新（`rc.3 → rc.4`）、手动回退 `rc.3`、`am force-stop` 重开与阅读；该轮未配置模型密钥、未调用模型（见 [android-release-ui.md](evidence/wave-7/android-release-ui.md)）。ARM 真机、真实 API 模型对话、应用内正常关闭流程与商店发布尚未验证；本文是操作说明与预期行为，不代表这些未验证部分已经通过。旧的「本机伴侣（Termux + PRoot）」方案已废弃，见 [legacy-mobile-bridge.md](evidence/wave-7/legacy-mobile-bridge.md)。
+> **当前状态：Android 内嵌 dsh 是新的集成，仍在开发中，ARM 真机尚未验收。** 专用 debug 测试入口已在 Android 16 x86_64 模拟器（`emulator-5556`）通过：真实从官方 npm 下载/校验/解包、本地模拟模型对话、真实 MCP `list_sources` 调用，以及 `0.3.0-rc.3 → 0.3.0-rc.4` 升级与回退到 `0.3.0-rc.3`（见 [android-single-app-smoke.md](evidence/wave-7/android-single-app-smoke.md)）。正常 release APK 也已在 Android 16 x86_64 全新独立 AVD 中通过正常界面完成首次联网准备、内嵌就绪、检查并下载更新（`rc.3 → rc.4`）、手动回退 `rc.3`、`am force-stop` 重开与阅读；该轮未配置模型密钥、未调用模型（见 [android-release-ui.md](evidence/wave-7/android-release-ui.md)）。ARM 真机、真实 API 模型对话、应用内正常关闭流程与商店发布尚未验证；本文是操作说明与预期行为，不代表这些未验证部分已经通过。公开试用预发布（代码基线 `2594e5c`）采用测试签名，Android 的验证范围限于模拟器，尚未验证 ARM64 真机与真实模型。旧的「本机伴侣（Termux + PRoot）」方案已废弃，见 [legacy-mobile-bridge.md](evidence/wave-7/legacy-mobile-bridge.md)。
 
 ## 1. 先看清适用边界
 
@@ -17,7 +17,7 @@
 
 ## 2. 安装并启用
 
-1. 安装阅读 APK（只安装这一个应用即可）。
+1. 从 [README](../README.md) 顶部的「下载试用版」获取 `legado-cross-android.apk` 并安装，只安装这一个应用即可。公开试用预发布（代码基线 `2594e5c`）采用测试签名，与 Actions 或其他同包名测试包的签名可能不同，签名冲突时无法直接覆盖安装。安装前请先备份重要数据，遇到签名冲突时不要盲目卸载旧应用。
 2. 打开 App，进入 **书架**，点击 **Agent 接入** 入口（手机上是按钮，桌面/宽屏是侧栏或状态点），打开「Agent 接入」面板。
 3. 在面板顶部的「接入模式」中选择 **内嵌 dsh**（三档为「关闭 / 外接 dsh / 内嵌 dsh」）。
    - 面板说明为「外接 dsh 使用你自行启动的 dsh；内嵌 dsh 已内置在本 App 中。启用后仅在本机回环地址监听 MCP 与调试 WS，并校验访问令牌。」Android 另有提示「Android 本机内嵌无需另装应用：首次启用会联网从 npm 下载并校验运行时，之后可独立更新；本机模式仍需联网调用模型，模型配置（仅 DEEPSEEK_API_KEY）保存在 App 内。」
@@ -93,7 +93,7 @@
 ## 7. 安全与隐私边界
 
 - **仅本机**：内嵌 dsh 的 MCP 与调试 WebSocket 只绑定回环地址并校验访问令牌；不要试图转发到局域网或公网。
-- **明文存储**：模型配置（含 API Key）以明文保存在本机应用数据目录，项目未提供额外静态加密；应用数据目录中的 `dsh-home`、工作区、会话输出可能包含对话内容、书名、路径与工具输出，不会自动清理。不要把应用数据目录共享或备份到不可信位置。
+- **明文存储**：模型配置（含 API Key）以明文保存在本机应用数据目录，项目未提供额外静态加密；应用数据目录中的 `dsh-home`、工作区、会话输出可能包含对话内容、书名、路径与工具输出，不会自动清理。不要把应用数据目录共享或备份到不可信位置。API Key 会明文保存在本机，请只在可信设备上配置。
 - **日志不要外发**：排查问题时只提供必要片段，并先自行删除 API Key、令牌与个人信息；不要整段发到公开群组、issue 或网盘。
 - **只使用官方来源**：运行时只从官方 npm registry 下载并校验；不要安装来源不明的运行时、脚本或"加速包"。
 
