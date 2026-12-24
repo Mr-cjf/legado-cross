@@ -433,6 +433,10 @@ class AgentChatController extends ChangeNotifier {
   /// 接线层注入：模型配置或 API Key 变化后调用（通常用于重启/重建宿主，使其读取新配置）。
   final Future<void> Function()? onModelConfigSaved;
 
+  /// 最近一次 [applyHostConfig] 是否影响 active 运行时（并触发了重启）。
+  bool _lastHostConfigRestarted = false;
+  bool get lastHostConfigRestarted => _lastHostConfigRestarted;
+
   StreamSubscription<AgentHostEvent>? _subscription;
   Future<void> _eventQueue = Future<void>.value();
   bool _disposed = false;
@@ -1255,6 +1259,7 @@ class AgentChatController extends ChangeNotifier {
   }) async {
     final denied = _lockForModelSettingsChange();
     if (denied != null) return denied;
+    _lastHostConfigRestarted = false;
     var releaseLock = true;
     try {
       try {
@@ -1305,9 +1310,15 @@ class AgentChatController extends ChangeNotifier {
         return null;
       }
       final outcome = await _afterModelSettingsChanged('已保存配置');
-      if (outcome == _SettingsChangeOutcome.released) return null;
+      if (outcome == _SettingsChangeOutcome.released) {
+        _lastHostConfigRestarted = true;
+        return null;
+      }
       releaseLock = false;
-      if (outcome == _SettingsChangeOutcome.lockRetained) return null;
+      if (outcome == _SettingsChangeOutcome.lockRetained) {
+        _lastHostConfigRestarted = true;
+        return null;
+      }
       await _rollbackHostConfig(previous);
       return _errorText ?? '已保存配置，但重启内嵌 Agent 失败';
     } finally {
@@ -1336,6 +1347,7 @@ class AgentChatController extends ChangeNotifier {
   Future<String?> clearApiKey(String credentialRef) async {
     final denied = _lockForModelSettingsChange();
     if (denied != null) return denied;
+    _lastHostConfigRestarted = false;
     var releaseLock = true;
     try {
       var affectsActive = true;
@@ -1362,9 +1374,15 @@ class AgentChatController extends ChangeNotifier {
         return null;
       }
       final outcome = await _afterModelSettingsChanged('已清除 API Key');
-      if (outcome == _SettingsChangeOutcome.released) return null;
+      if (outcome == _SettingsChangeOutcome.released) {
+        _lastHostConfigRestarted = true;
+        return null;
+      }
       releaseLock = false;
-      if (outcome == _SettingsChangeOutcome.lockRetained) return null;
+      if (outcome == _SettingsChangeOutcome.lockRetained) {
+        _lastHostConfigRestarted = true;
+        return null;
+      }
       return _errorText ?? '已清除 API Key，但重启内嵌 Agent 失败';
     } finally {
       if (releaseLock && !_disposed) _unlockModelSettings();

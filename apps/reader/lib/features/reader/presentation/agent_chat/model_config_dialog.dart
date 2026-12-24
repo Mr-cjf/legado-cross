@@ -367,16 +367,15 @@ class _ModelConfigDialogState extends State<ModelConfigDialog> {
       nextProfiles = <AgentModelProfile>[
         for (final profile in _profiles)
           if (profile.id == editingId)
-            AgentModelProfile(
-              id: profile.id,
-              name: profile.name,
-              model: config,
-            )
+            AgentModelProfile(id: profile.id, name: profile.name, model: config)
           else
             profile,
       ];
     }
-    final nextConfig = _buildConfig(profiles: nextProfiles, activeId: _activeId);
+    final nextConfig = _buildConfig(
+      profiles: nextProfiles,
+      activeId: _activeId,
+    );
     setState(() {
       _mutating = true;
       _errorText = null;
@@ -419,7 +418,10 @@ class _ModelConfigDialogState extends State<ModelConfigDialog> {
             tooltip: '返回模型列表',
             onPressed: _mutating ? null : () => unawaited(_closeEditor()),
             constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
-            icon: const Icon(Icons.arrow_back_rounded, color: ShelfPalette.muted),
+            icon: const Icon(
+              Icons.arrow_back_rounded,
+              color: ShelfPalette.muted,
+            ),
           )
         else
           Container(
@@ -851,7 +853,9 @@ class _ProfileCard extends StatelessWidget {
               ),
               if (isActive)
                 Container(
-                  key: ValueKey<String>('model-config-active-badge-${profile.id}'),
+                  key: ValueKey<String>(
+                    'model-config-active-badge-${profile.id}',
+                  ),
                   padding: const EdgeInsets.symmetric(
                     horizontal: 8,
                     vertical: 2,
@@ -886,7 +890,9 @@ class _ProfileCard extends StatelessWidget {
             children: [
               if (!isActive)
                 TextButton(
-                  key: ValueKey<String>('model-config-set-active-${profile.id}'),
+                  key: ValueKey<String>(
+                    'model-config-set-active-${profile.id}',
+                  ),
                   onPressed: enabled ? onSetActive : null,
                   style: TextButton.styleFrom(
                     foregroundColor: ShelfPalette.accent,
@@ -944,9 +950,7 @@ class _AndroidNote extends StatelessWidget {
       decoration: BoxDecoration(
         color: ShelfPalette.accent.withValues(alpha: 0.10),
         borderRadius: BorderRadius.circular(10),
-        border: Border.all(
-          color: ShelfPalette.accent.withValues(alpha: 0.30),
-        ),
+        border: Border.all(color: ShelfPalette.accent.withValues(alpha: 0.30)),
       ),
       child: const Text(
         'Android 本机内嵌模式仅支持默认 DEEPSEEK_API_KEY 凭据；仍需联网调用模型。API Key 与模型配置保留在 App 内。',
@@ -973,9 +977,7 @@ class _RecoveryBanner extends StatelessWidget {
       decoration: BoxDecoration(
         color: ShelfPalette.danger.withValues(alpha: 0.10),
         borderRadius: BorderRadius.circular(10),
-        border: Border.all(
-          color: ShelfPalette.danger.withValues(alpha: 0.35),
-        ),
+        border: Border.all(color: ShelfPalette.danger.withValues(alpha: 0.35)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -991,7 +993,9 @@ class _RecoveryBanner extends StatelessWidget {
           Align(
             alignment: Alignment.centerRight,
             child: TextButton.icon(
-              key: const ValueKey<String>('model-config-use-default-credential'),
+              key: const ValueKey<String>(
+                'model-config-use-default-credential',
+              ),
               onPressed: onPressed,
               icon: const Icon(Icons.restore_rounded, size: 15),
               label: const Text('恢复默认凭据'),
@@ -1049,6 +1053,7 @@ class _ProfileEditorState extends State<_ProfileEditor> {
 
   late String _reasoning;
   late String _credentialRef;
+  bool _advancedExpanded = false;
   bool _hasStoredKey = false;
   bool _submitting = false;
   String? _errorText;
@@ -1298,85 +1303,114 @@ class _ProfileEditorState extends State<_ProfileEditor> {
             ),
           ],
         ),
-        const SizedBox(height: 12),
-        _Field(
-          label: 'Base URL（可选）',
-          hint: 'https://…',
-          controller: _baseUrl,
-          fieldKey: const ValueKey<String>('model-config-base-url'),
-          enabled: !disabled,
-          keyboardType: TextInputType.url,
+        const SizedBox(height: 8),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: TextButton.icon(
+            key: const ValueKey<String>('model-config-advanced-toggle'),
+            onPressed: disabled
+                ? null
+                : () => setState(() => _advancedExpanded = !_advancedExpanded),
+            icon: Icon(
+              _advancedExpanded
+                  ? Icons.expand_less_rounded
+                  : Icons.expand_more_rounded,
+              size: 18,
+            ),
+            label: Text(_advancedExpanded ? '收起高级设置' : '高级设置'),
+            style: TextButton.styleFrom(
+              foregroundColor: ShelfPalette.muted,
+              minimumSize: const Size(44, 44),
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+              textStyle: const TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
         ),
-        const SizedBox(height: 12),
-        _Field(
-          label: '代理 URL（可选）',
-          hint: 'http://127.0.0.1:7890',
-          controller: _proxyUrl,
-          fieldKey: const ValueKey<String>('model-config-proxy-url'),
-          enabled: !disabled,
-          keyboardType: TextInputType.url,
-        ),
-        const SizedBox(height: 12),
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const _FieldLabel('推理强度'),
-                  Container(
-                    height: 46,
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                    decoration: BoxDecoration(
-                      color: ShelfPalette.bgDeep,
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: ShelfPalette.line),
-                    ),
-                    child: DropdownButtonHideUnderline(
-                      child: DropdownButton<String>(
-                        key: const ValueKey<String>('model-config-reasoning'),
-                        value: _reasoning,
-                        isExpanded: true,
-                        dropdownColor: ShelfPalette.surfaceHigh,
+        if (_advancedExpanded) ...[
+          const SizedBox(height: 4),
+          _Field(
+            label: 'Base URL（可选）',
+            hint: 'https://…',
+            controller: _baseUrl,
+            fieldKey: const ValueKey<String>('model-config-base-url'),
+            enabled: !disabled,
+            keyboardType: TextInputType.url,
+          ),
+          const SizedBox(height: 12),
+          _Field(
+            label: '代理 URL（可选）',
+            hint: 'http://127.0.0.1:7890',
+            controller: _proxyUrl,
+            fieldKey: const ValueKey<String>('model-config-proxy-url'),
+            enabled: !disabled,
+            keyboardType: TextInputType.url,
+          ),
+          const SizedBox(height: 12),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const _FieldLabel('推理强度'),
+                    Container(
+                      height: 46,
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      decoration: BoxDecoration(
+                        color: ShelfPalette.bgDeep,
                         borderRadius: BorderRadius.circular(12),
-                        icon: const Icon(
-                          Icons.expand_more_rounded,
-                          color: ShelfPalette.muted,
+                        border: Border.all(color: ShelfPalette.line),
+                      ),
+                      child: DropdownButtonHideUnderline(
+                        child: DropdownButton<String>(
+                          key: const ValueKey<String>('model-config-reasoning'),
+                          value: _reasoning,
+                          isExpanded: true,
+                          dropdownColor: ShelfPalette.surfaceHigh,
+                          borderRadius: BorderRadius.circular(12),
+                          icon: const Icon(
+                            Icons.expand_more_rounded,
+                            color: ShelfPalette.muted,
+                          ),
+                          style: const TextStyle(
+                            color: ShelfPalette.text,
+                            fontSize: 13.5,
+                          ),
+                          items: [
+                            for (final option in _reasoningOptions)
+                              DropdownMenuItem<String>(
+                                value: option.$1,
+                                child: Text(option.$2),
+                              ),
+                          ],
+                          onChanged: disabled
+                              ? null
+                              : (value) =>
+                                    setState(() => _reasoning = value ?? ''),
                         ),
-                        style: const TextStyle(
-                          color: ShelfPalette.text,
-                          fontSize: 13.5,
-                        ),
-                        items: [
-                          for (final option in _reasoningOptions)
-                            DropdownMenuItem<String>(
-                              value: option.$1,
-                              child: Text(option.$2),
-                            ),
-                        ],
-                        onChanged: disabled
-                            ? null
-                            : (value) => setState(() => _reasoning = value ?? ''),
                       ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: _Field(
-                label: 'Max Tokens（可选）',
-                hint: '例如 4096',
-                controller: _maxTokens,
-                fieldKey: const ValueKey<String>('model-config-max-tokens'),
-                enabled: !disabled,
-                keyboardType: TextInputType.number,
+              const SizedBox(width: 10),
+              Expanded(
+                child: _Field(
+                  label: 'Max Tokens（可选）',
+                  hint: '例如 4096',
+                  controller: _maxTokens,
+                  fieldKey: const ValueKey<String>('model-config-max-tokens'),
+                  enabled: !disabled,
+                  keyboardType: TextInputType.number,
+                ),
               ),
-            ),
-          ],
-        ),
+            ],
+          ),
+        ],
         const SizedBox(height: 12),
         Row(
           children: [

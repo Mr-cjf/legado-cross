@@ -1191,6 +1191,42 @@ void main() {
       expect(gateway.clearedKeys, <String>['DEEPSEEK_API_KEY']);
       expect(gateway.apiKeys, isEmpty);
       expect(callbackCalls, 1);
+      expect(controller.lastHostConfigRestarted, isTrue);
+    });
+
+    test('clearApiKey 清除非 active 档案凭据：不触发重启回调', () async {
+      final gateway = FakeSettingsGateway(
+        hostConfig: AgentHostConfig(
+          modelProfiles: <AgentModelProfile>[
+            const AgentModelProfile(id: 'default', model: AgentModelConfig()),
+            const AgentModelProfile(
+              id: 'alt',
+              name: '备用',
+              model: AgentModelConfig(
+                provider: 'openrouter',
+                model: 'x/y',
+                credentialRef: 'OPENROUTER_API_KEY',
+              ),
+            ),
+          ],
+          activeId: 'default',
+        ),
+      );
+      gateway.apiKeys['OPENROUTER_API_KEY'] = 'sk-alt';
+      var callbackCalls = 0;
+      final controller = buildTestController(
+        gateway: gateway,
+        onModelConfigSaved: () async => callbackCalls++,
+      );
+      addTearDown(controller.dispose);
+
+      final message = await controller.clearApiKey('OPENROUTER_API_KEY');
+
+      expect(message, isNull);
+      expect(gateway.clearedKeys, <String>['OPENROUTER_API_KEY']);
+      expect(callbackCalls, 0);
+      expect(controller.lastHostConfigRestarted, isFalse);
+      expect(controller.errorText, isNull);
     });
 
     test('clearApiKey 失败：返回文案并设 errorText', () async {
@@ -1270,6 +1306,7 @@ void main() {
       );
       expect(gateway.hostConfig.modelProfiles[1].model.model, 'x/y-pro');
       expect(controller.errorText, isNull);
+      expect(controller.lastHostConfigRestarted, isFalse);
     });
 
     test('applyHostConfig 新增非 active 档案并写其专属凭据：不触发重启', () async {
@@ -1308,6 +1345,7 @@ void main() {
       expect(gateway.savedKeys.single.value, 'sk-openrouter');
       expect(gateway.hostConfig.activeId, 'default');
       expect(gateway.hostConfig.modelProfiles, hasLength(2));
+      expect(controller.lastHostConfigRestarted, isFalse);
     });
 
     test('applyHostConfig 切换 active 档案：触发重启并释放锁', () async {
@@ -1339,6 +1377,7 @@ void main() {
       expect(callbackCalls, 1);
       expect(gateway.hostConfig.activeId, 'alt');
       expect(controller.errorText, isNull);
+      expect(controller.lastHostConfigRestarted, isTrue);
 
       // 成功释放锁后下一次变更可立即进行。
       final next = await controller.applyHostConfig(
@@ -1346,6 +1385,7 @@ void main() {
       );
       expect(next, isNull);
       expect(callbackCalls, 2);
+      expect(controller.lastHostConfigRestarted, isTrue);
     });
 
     test('applyHostConfig 重启失败：回滚磁盘配置、返回错误并保留失败锁', () async {
@@ -1368,6 +1408,7 @@ void main() {
       expect(gateway.savedHostConfigs, hasLength(2));
       expect(gateway.hostConfig, initial);
       expect(gateway.hostConfig.model.model, AgentModelConfig.defaultModel);
+      expect(controller.lastHostConfigRestarted, isFalse);
     });
 
     test('applyHostConfig 重启成功但会话未恢复：不回滚、返回成功并保留切换锁', () async {
@@ -1391,6 +1432,7 @@ void main() {
       expect(controller.sessionUnbound, isTrue);
       expect(gateway.savedHostConfigs, hasLength(1));
       expect(gateway.hostConfig.model.model, 'deepseek-v4-pro');
+      expect(controller.lastHostConfigRestarted, isTrue);
 
       // 失败锁可被下一次保存接管（重试）。
       final retry = await controller.applyHostConfig(
@@ -1400,6 +1442,7 @@ void main() {
       );
       expect(retry, isNull);
       expect(gateway.savedHostConfigs, hasLength(2));
+      expect(controller.lastHostConfigRestarted, isTrue);
     });
 
     test('applyHostConfig 凭证写入失败：回滚已写配置并返回错误', () async {
@@ -1423,6 +1466,7 @@ void main() {
       expect(gateway.savedHostConfigs, hasLength(2));
       expect(gateway.hostConfig, initial);
       expect(gateway.savedKeys, isEmpty);
+      expect(controller.lastHostConfigRestarted, isFalse);
     });
   });
 

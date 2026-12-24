@@ -101,7 +101,8 @@ class _EmbeddedAgentGateState extends State<EmbeddedAgentGate> {
     if (!_integration.busy) {
       if (nextError != null) {
         _pendingHostErrorCleanup = false;
-      } else if (_pendingHostErrorCleanup && _integration.mode == AgentMode.embedded) {
+      } else if (_pendingHostErrorCleanup &&
+          _integration.mode == AgentMode.embedded) {
         _pendingHostErrorCleanup = false;
         final text = widget.chatController.errorText;
         if (text != null && _looksLikeHostError(text)) {
@@ -170,7 +171,10 @@ class _EmbeddedAgentGateState extends State<EmbeddedAgentGate> {
     messenger.showSnackBar(
       SnackBar(
         content: Text(
-          widget.chatController.onModelConfigSaved != null ? '已保存，正在重启内嵌 Agent…' : '模型配置已保存',
+          widget.chatController.onModelConfigSaved != null &&
+                  widget.chatController.lastHostConfigRestarted
+              ? '已保存，正在重启内嵌 Agent…'
+              : '模型配置已保存',
           style: const TextStyle(color: ShelfPalette.text, fontSize: 13.5),
         ),
         backgroundColor: ShelfPalette.surfaceHighest,
@@ -216,7 +220,8 @@ class _EmbeddedAgentGateState extends State<EmbeddedAgentGate> {
             _ErrorBanner(
               message: controller.embeddedError!,
               busy: controller.busy,
-              retryLabel: controller.embeddedAndroid &&
+              retryLabel:
+                  controller.embeddedAndroid &&
                       _isInstallError(controller.embeddedError!)
                   ? '重试安装'
                   : '重试',
@@ -252,7 +257,10 @@ class _EmbeddedAgentGateState extends State<EmbeddedAgentGate> {
                   foregroundColor: ShelfPalette.accent,
                   minimumSize: const Size(44, 44),
                   padding: const EdgeInsets.symmetric(horizontal: 8),
-                  textStyle: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                  textStyle: const TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                  ),
                 ),
                 child: const Text('去配置'),
               ),
@@ -290,12 +298,17 @@ class _EmbeddedAgentGateState extends State<EmbeddedAgentGate> {
 
   /// 安装/下载/校验类错误（Android 本机模式下按钮改为「重试安装」）。
   static bool _isInstallError(String message) =>
-      message.contains('安装') || message.contains('下载') || message.contains('校验');
+      message.contains('安装') ||
+      message.contains('下载') ||
+      message.contains('校验');
 }
 
 /// 运行时安装进度横幅。
 class _ProgressBanner extends StatelessWidget {
-  const _ProgressBanner({required this.progress, required this.androidEmbedded});
+  const _ProgressBanner({
+    required this.progress,
+    required this.androidEmbedded,
+  });
 
   final AgentRuntimeInstallProgress progress;
   final bool androidEmbedded;
@@ -313,7 +326,8 @@ class _ProgressBanner extends StatelessWidget {
     final message = progress.message?.trim() ?? '';
     final fraction = progress.fraction;
     // Android 首装先下载主包再装依赖，百分比仅代表主包下载，须标明。
-    final mainPackageOnly = androidEmbedded &&
+    final mainPackageOnly =
+        androidEmbedded &&
         progress.phase == AgentRuntimeInstallPhase.downloading;
     final percent = fraction == null
         ? null
@@ -326,7 +340,8 @@ class _ProgressBanner extends StatelessWidget {
         received != null &&
         total != null &&
         total > 0) {
-      bytes = '已下载 ${formatRuntimeBytes(received)} / ${formatRuntimeBytes(total)}';
+      bytes =
+          '已下载 ${formatRuntimeBytes(received)} / ${formatRuntimeBytes(total)}';
     }
     final text = <String>[
       message.isEmpty ? phaseLabel : message,
@@ -389,13 +404,19 @@ class _ErrorBanner extends StatelessWidget {
       decoration: BoxDecoration(
         color: ShelfPalette.danger.withValues(alpha: 0.12),
         border: Border(
-          bottom: BorderSide(color: ShelfPalette.danger.withValues(alpha: 0.35)),
+          bottom: BorderSide(
+            color: ShelfPalette.danger.withValues(alpha: 0.35),
+          ),
         ),
       ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
-          const Icon(Icons.error_outline_rounded, size: 16, color: ShelfPalette.danger),
+          const Icon(
+            Icons.error_outline_rounded,
+            size: 16,
+            color: ShelfPalette.danger,
+          ),
           const SizedBox(width: 8),
           Expanded(
             child: Text(
@@ -444,9 +465,7 @@ class _GateBanner extends StatelessWidget {
       padding: EdgeInsets.fromLTRB(14, 8, action == null ? 14 : 6, 8),
       decoration: BoxDecoration(
         color: color.withValues(alpha: 0.12),
-        border: Border(
-          bottom: BorderSide(color: color.withValues(alpha: 0.3)),
-        ),
+        border: Border(bottom: BorderSide(color: color.withValues(alpha: 0.3))),
       ),
       child: Row(
         children: [
