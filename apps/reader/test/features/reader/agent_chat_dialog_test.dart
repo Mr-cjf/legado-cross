@@ -29,6 +29,7 @@ Future<DialogHarness> openModelConfig(
   FakeSettingsGateway? gateway,
   Future<void> Function()? onModelConfigSaved,
   Size surface = const Size(1280, 900),
+  bool enterEditor = true,
 }) async {
   tester.view.physicalSize = surface;
   tester.view.devicePixelRatio = 1.0;
@@ -56,6 +57,10 @@ Future<DialogHarness> openModelConfig(
   await tester.tap(key('agent-chat-model-config'));
   await tester.pumpAndSettle();
   expect(key('model-config-dialog'), findsOneWidget);
+  if (enterEditor) {
+    await tester.tap(key('model-config-edit-default'));
+    await tester.pumpAndSettle();
+  }
 
   return (
     controller: controller,
@@ -77,6 +82,23 @@ Future<void> tapSave(WidgetTester tester) async {
 
 class _InvalidHistoricalMaxTokensGateway extends FakeSettingsGateway {
   @override
+  Future<AgentHostConfig> loadHostConfig() async {
+    loadConfigCalls++;
+    return AgentHostConfig.fromJson(<String, Object?>{
+      'schemaVersion': AgentHostConfig.schemaVersion,
+      'modelProfiles': <Object?>[
+        <String, Object?>{
+          'id': 'default',
+          'model': <String, Object?>{
+            'maxTokens': AgentModelConfig.maxTokensLimit + 1,
+          },
+        },
+      ],
+      'activeId': 'default',
+    });
+  }
+
+  @override
   Future<AgentModelConfig> loadConfig() async {
     loadConfigCalls++;
     return AgentModelConfig.fromJson(<String, Object?>{
@@ -87,18 +109,19 @@ class _InvalidHistoricalMaxTokensGateway extends FakeSettingsGateway {
 
 void main() {
   group('模型配置对话框', () {
-    testWidgets('打开：加载当前配置与默认值，未保存 Key 显示“未设置”', (tester) async {
+    testWidgets('打开：加载当前配置与默认值，未保存 Key 显示“未填写”', (tester) async {
       final h = await openModelConfig(tester);
 
       expect(h.gateway.loadConfigCalls, 1);
-      // 页面顶栏也有“模型配置”按钮，这里限定在对话框内查标题。
+      // 两级页：helper 已点“编辑”进入默认档案编辑页，标题为“编辑模型”。
       expect(
         find.descendant(
           of: key('model-config-dialog'),
-          matching: find.text('模型配置'),
+          matching: find.text('编辑模型'),
         ),
         findsOneWidget,
       );
+      expect(key('model-config-back'), findsOneWidget);
       expect(
         fieldText(tester, 'model-config-provider'),
         AgentModelConfig.defaultProvider,
@@ -111,15 +134,12 @@ void main() {
       expect(fieldText(tester, 'model-config-proxy-url'), isEmpty);
       expect(fieldText(tester, 'model-config-max-tokens'), isEmpty);
       expect(fieldText(tester, 'model-config-api-key'), isEmpty);
-      expect(find.text('未设置'), findsOneWidget);
+      expect(find.text('未填写'), findsOneWidget);
       expect(find.text('已保存（不显示）'), findsNothing);
       expect(key('model-config-clear-key'), findsNothing);
       expect(key('model-config-error'), findsNothing);
       // 保存前始终可见明文留存说明，且不再出现易误解为加密存储的措辞。
-      expect(
-        find.text('API Key 以明文保存在本机应用数据目录，请勿共享该目录。'),
-        findsOneWidget,
-      );
+      expect(find.text('API Key 以明文保存在本机应用数据目录，请勿共享该目录。'), findsOneWidget);
       expect(find.textContaining('本机凭据库'), findsNothing);
       expect(find.textContaining('配置仅保存在本机'), findsNothing);
       final apiKeyField = tester.widget<TextField>(key('model-config-api-key'));
@@ -130,9 +150,17 @@ void main() {
       for (final scale in <double>[1.0, 1.8]) {
         tester.platformDispatcher.textScaleFactorTestValue = scale;
         addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
-        await openModelConfig(tester, surface: const Size(320, 640));
+        await openModelConfig(
+          tester,
+          surface: const Size(320, 640),
+          enterEditor: false,
+        );
 
-        expect(tester.takeException(), isNull, reason: 'textScale=$scale 打开时溢出');
+        expect(
+          tester.takeException(),
+          isNull,
+          reason: 'textScale=$scale 打开时溢出',
+        );
         expect(
           find.text('API Key 以明文保存在本机应用数据目录，请勿共享该目录。'),
           findsOneWidget,
@@ -143,7 +171,11 @@ void main() {
 
         await tester.tap(key('model-config-cancel'));
         await tester.pumpAndSettle();
-        expect(key('model-config-dialog'), findsNothing, reason: 'textScale=$scale 取消后关闭');
+        expect(
+          key('model-config-dialog'),
+          findsNothing,
+          reason: 'textScale=$scale 取消后关闭',
+        );
       }
     });
 
@@ -159,7 +191,7 @@ void main() {
       final h = await openModelConfig(tester, gateway: gateway);
 
       expect(find.text('已保存（不显示）'), findsOneWidget);
-      expect(find.text('未设置'), findsNothing);
+      expect(find.text('未填写'), findsNothing);
       expect(key('model-config-clear-key'), findsOneWidget);
       final apiKeyField = tester.widget<TextField>(key('model-config-api-key'));
       expect(apiKeyField.obscureText, isTrue);
@@ -278,9 +310,11 @@ void main() {
         await tapSave(tester);
 
         expect(h.gateway.savedConfigs.last.maxTokens, value, reason: '$value');
-        // 重新打开继续下一轮（最后一轮后也关闭）。
+        // 重新打开继续下一轮（最后一轮后也关闭）；重新打开落在列表页，需再进编辑页。
         if (value != AgentModelConfig.maxTokensLimit) {
           await tester.tap(key('agent-chat-model-config'));
+          await tester.pumpAndSettle();
+          await tester.tap(key('model-config-edit-default'));
           await tester.pumpAndSettle();
         }
       }
@@ -375,7 +409,7 @@ void main() {
         AgentModelConfig.defaultCredentialRef,
       ]);
       expect(h.gateway.apiKeys, isEmpty);
-      expect(find.text('未设置'), findsOneWidget);
+      expect(find.text('未填写'), findsOneWidget);
       expect(find.text('已保存（不显示）'), findsNothing);
       expect(key('model-config-clear-key'), findsNothing);
       expect(key('model-config-error'), findsNothing);
@@ -386,6 +420,12 @@ void main() {
 
       await tester.enterText(key('model-config-api-key'), 'sk-should-not-save');
       await tester.pump();
+      // 第一次取消：放弃编辑并返回模型列表页（不落盘）。
+      await tester.tap(key('model-config-cancel'));
+      await tester.pumpAndSettle();
+      expect(key('model-config-current-summary'), findsOneWidget);
+      expect(key('model-config-api-key'), findsNothing);
+      // 第二次取消：关闭对话框。
       await tester.tap(key('model-config-cancel'));
       await tester.pumpAndSettle();
 
@@ -461,20 +501,35 @@ void main() {
       await tester.pumpAndSettle(const Duration(seconds: 5));
     });
 
-    testWidgets('onModelConfigSaved 抛错：保存已生效但页面显示重启失败错误条', (tester) async {
+    testWidgets('onModelConfigSaved 抛错：回滚配置、对话框内联提示重启失败', (tester) async {
       final h = await openModelConfig(
         tester,
         onModelConfigSaved: () async => throw StateError('重启失败'),
       );
+      final initial = h.gateway.hostConfig;
 
       await tester.enterText(key('model-config-api-key'), 'sk-restart-fail');
       await tester.pump();
       await tapSave(tester);
 
-      expect(h.gateway.savedConfigs, hasLength(1));
-      expect(key('model-config-dialog'), findsNothing);
-      expect(key('agent-chat-error-bar'), findsOneWidget);
-      expect(find.textContaining('重启内嵌 Agent 失败'), findsOneWidget);
+      // 先写入新配置再因重启失败回滚到原配置（savedHostConfigs 两条：写入 + 回滚）。
+      expect(h.gateway.savedHostConfigs, hasLength(2));
+      expect(h.gateway.hostConfig, initial);
+      // 新 API Key 已写入凭据存储，不随配置回滚删除（凭据写入无覆盖备份）。
+      expect(
+        h.gateway.apiKeys[AgentModelConfig.defaultCredentialRef],
+        'sk-restart-fail',
+      );
+      expect(key('model-config-dialog'), findsOneWidget);
+      expect(key('model-config-error'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: key('model-config-error'),
+          matching: find.textContaining('重启内嵌 Agent 失败'),
+        ),
+        findsOneWidget,
+      );
+      expect(h.controller.errorText, contains('重启内嵌 Agent 失败'));
       await tester.pumpAndSettle(const Duration(seconds: 5));
     });
 
@@ -576,6 +631,13 @@ void main() {
 class _PendingSaveGateway extends FakeSettingsGateway {
   final Completer<void> enteredSave = Completer<void>();
   final Completer<void> finishSaveGate = Completer<void>();
+
+  @override
+  Future<void> saveHostConfig(AgentHostConfig config) async {
+    if (!enteredSave.isCompleted) enteredSave.complete();
+    await finishSaveGate.future;
+    await super.saveHostConfig(config);
+  }
 
   @override
   Future<void> saveConfig(AgentModelConfig config) async {

@@ -126,7 +126,8 @@ void main() {
     final root = _slash(runtime.agentHostLayout.rootDirectory);
     expect(root, '${_slash(agentDir().path)}/agent_host');
     expect(runtime.agentHostLayout.dshHomeDirectory, '$root/dsh_home');
-    expect(runtime.agentHostLayout.configFile, '$root/config.v1.json');
+    expect(runtime.agentHostLayout.configFile, '$root/config.v2.json');
+    expect(runtime.agentHostLayout.legacyConfigFile, '$root/config.v1.json');
     expect(
       runtime.agentHostConfigStore,
       isA<FileAgentHostConfigStore>(),

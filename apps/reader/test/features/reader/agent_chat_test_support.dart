@@ -286,16 +286,21 @@ class FakeAgentSessionStore implements AgentSessionStore {
 
 /// 内存版设置网关。
 class FakeSettingsGateway implements AgentSettingsGateway {
-  FakeSettingsGateway({AgentModelConfig? config})
-    : config = config ?? const AgentModelConfig();
+  FakeSettingsGateway({AgentModelConfig? config, AgentHostConfig? hostConfig})
+    : config = config ?? hostConfig?.model ?? const AgentModelConfig(),
+      hostConfig =
+          hostConfig ??
+          AgentHostConfig(model: config ?? const AgentModelConfig());
 
   AgentModelConfig config;
+  AgentHostConfig hostConfig;
   final Map<String, String> apiKeys = <String, String>{};
 
   // 调用记录
   int loadConfigCalls = 0;
   int saveConfigCalls = 0;
   final List<AgentModelConfig> savedConfigs = <AgentModelConfig>[];
+  final List<AgentHostConfig> savedHostConfigs = <AgentHostConfig>[];
   final List<SavedKeyCall> savedKeys = <SavedKeyCall>[];
   final List<String> clearedKeys = <String>[];
 
@@ -305,6 +310,28 @@ class FakeSettingsGateway implements AgentSettingsGateway {
   bool failClearApiKey = false;
   bool failLoadConfig = false;
   bool failHasApiKey = false;
+
+  @override
+  Future<AgentHostConfig> loadHostConfig() async {
+    loadConfigCalls++;
+    if (failLoadConfig) {
+      throw AgentHostException(AgentHostErrorCode.storeFailure, '读取配置失败');
+    }
+    return hostConfig;
+  }
+
+  @override
+  Future<void> saveHostConfig(AgentHostConfig hostConfig) async {
+    saveConfigCalls++;
+    if (failSaveConfig) {
+      throw AgentHostException(AgentHostErrorCode.storeFailure, '保存配置失败');
+    }
+    hostConfig.validate();
+    this.hostConfig = hostConfig;
+    config = hostConfig.model;
+    savedHostConfigs.add(hostConfig);
+    savedConfigs.add(hostConfig.model);
+  }
 
   @override
   Future<AgentModelConfig> loadConfig() async {
@@ -322,7 +349,9 @@ class FakeSettingsGateway implements AgentSettingsGateway {
       throw AgentHostException(AgentHostErrorCode.storeFailure, '保存配置失败');
     }
     this.config = config;
+    hostConfig = AgentHostConfig(model: config);
     savedConfigs.add(config);
+    savedHostConfigs.add(hostConfig);
   }
 
   @override

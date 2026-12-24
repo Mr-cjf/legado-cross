@@ -147,6 +147,9 @@ class AgentIntegrationController extends ChangeNotifier {
                ? null
                : FileAgentHostConfigStore(
                    store: AtomicJsonStore(agentHostLayout.configFile),
+                   legacyStore: AtomicJsonStore(
+                     agentHostLayout.legacyConfigFile,
+                   ),
                  )),
        _modelCredentialsStore =
            modelCredentialsStore ??

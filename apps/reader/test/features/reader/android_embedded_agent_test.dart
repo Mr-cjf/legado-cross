@@ -144,10 +144,9 @@ class _FakeHost implements AgentHostControl {
   }
 }
 
-typedef _EnsureHandler =
-    Future<ResolvedRuntime> Function(
-      void Function(AgentRuntimeInstallProgress progress)? onProgress,
-    );
+typedef _EnsureHandler = Future<ResolvedRuntime> Function(
+  void Function(AgentRuntimeInstallProgress progress)? onProgress,
+);
 
 /// Android 单 APK 本机运行时 fake 后端：实现 [EmbeddedAndroidRuntime]
 /// （不是 [MobileRuntimeBackend]，因此不需要配对、不展示手机伴侣）。
@@ -347,7 +346,11 @@ class _MemCredentialsStore implements ModelCredentialsStore {
   }
 
   @override
-  Future<void> write(String credentialRef, String value, {DateTime? now}) async {
+  Future<void> write(
+    String credentialRef,
+    String value, {
+    DateTime? now,
+  }) async {
     values[credentialRef] = value;
   }
 
@@ -501,9 +504,8 @@ Future<void> _pumpPanel(
       theme: buildShelfTheme(),
       home: Builder(
         builder: (context) => MediaQuery(
-          data: MediaQuery.of(
-            context,
-          ).copyWith(textScaler: TextScaler.linear(textScale)),
+          data: MediaQuery.of(context)
+              .copyWith(textScaler: TextScaler.linear(textScale)),
           child: Scaffold(
             body: AgentIntegrationPanel(controller: controller, onClose: () {}),
           ),
@@ -528,9 +530,8 @@ Future<void> _pumpGate(
     MaterialApp(
       theme: buildShelfTheme(),
       builder: (context, child) => MediaQuery(
-        data: MediaQuery.of(
-          context,
-        ).copyWith(textScaler: TextScaler.linear(textScale)),
+        data: MediaQuery.of(context)
+            .copyWith(textScaler: TextScaler.linear(textScale)),
         child: child!,
       ),
       home: Scaffold(
@@ -566,9 +567,8 @@ Future<void> _pumpSection(
     MaterialApp(
       theme: buildShelfTheme(),
       builder: (context, child) => MediaQuery(
-        data: MediaQuery.of(
-          context,
-        ).copyWith(textScaler: TextScaler.linear(textScale)),
+        data: MediaQuery.of(context)
+            .copyWith(textScaler: TextScaler.linear(textScale)),
         child: child!,
       ),
       home: Scaffold(
@@ -749,13 +749,12 @@ void main() {
       expect(_key('dsh-runtime-android-note'), findsOneWidget);
       expect(
         _textOfKey(tester, 'dsh-runtime-android-note'),
-        allOf(
-          contains('无需另装应用'),
-          contains('从 npm 下载并校验'),
-          contains('独立更新'),
-        ),
+        allOf(contains('无需另装应用'), contains('从 npm 下载并校验'), contains('独立更新')),
       );
-      expect(_textOfKey(tester, 'dsh-runtime-android-note'), isNot(contains('伴侣')));
+      expect(
+        _textOfKey(tester, 'dsh-runtime-android-note'),
+        isNot(contains('伴侣')),
+      );
       // 自动档策略使用 npm 表述，不写死桌面 wheel 的「约 100 MB」。
       expect(find.textContaining('自动从 npm 下载'), findsOneWidget);
       expect(find.textContaining('约 100 MB'), findsNothing);
@@ -788,9 +787,7 @@ void main() {
       expect(find.textContaining('无需另装应用'), findsNothing);
     });
 
-    testWidgets('npm 下载进度：已知总量显示百分比与字节，未知总量为不定进度且无「0 B」', (
-      tester,
-    ) async {
+    testWidgets('npm 下载进度：已知总量显示百分比与字节，未知总量为不定进度且无「0 B」', (tester) async {
       await _pumpSection(
         tester,
         androidEmbedded: true,
@@ -829,7 +826,10 @@ void main() {
         _key('dsh-runtime-update-progress'),
       );
       expect(unknownBar.value, isNull);
-      final unknownText = _textOfKey(tester, 'dsh-runtime-update-progress-text');
+      final unknownText = _textOfKey(
+        tester,
+        'dsh-runtime-update-progress-text',
+      );
       expect(unknownText, '正在从 npm 下载运行时更新');
       expect(unknownText, isNot(contains('%')));
       expect(unknownText, isNot(contains(' B')));
@@ -963,9 +963,7 @@ void main() {
       expect(_key('model-config-use-default-credential'), findsNothing);
     });
 
-    testWidgets('旧自定义凭据：显式恢复为默认凭据后保存，不泄露旧键名/Key、不删旧 Key', (
-      tester,
-    ) async {
+    testWidgets('旧自定义凭据：显式恢复为默认凭据后保存，不泄露旧键名/Key、不删旧 Key', (tester) async {
       final gateway = FakeSettingsGateway(
         config: const AgentModelConfig(credentialRef: 'LEGACY_CUSTOM_KEY'),
       );
@@ -979,7 +977,6 @@ void main() {
       final all = _allText(tester);
       expect(all, isNot(contains('LEGACY_CUSTOM_KEY')));
       expect(all, isNot(contains('sk-legacy-placeholder')));
-      expect(_textOfKey(tester, 'model-config-key-status'), contains('已保存'));
       // 仅打开对话框不落盘、不迁移、不删除。
       expect(gateway.saveConfigCalls, 0);
       expect(gateway.savedKeys, isEmpty);
@@ -988,12 +985,15 @@ void main() {
       await _tapVisible(tester, _key('model-config-use-default-credential'));
       await tester.pumpAndSettle();
       expect(_key('model-config-credential-recovery'), findsNothing);
-      expect(_textOfKey(tester, 'model-config-key-status'), contains('未设置'));
+      expect(_textOfKey(tester, 'model-config-key-status'), contains('未填写'));
       expect(gateway.savedConfigs, isEmpty);
       expect(gateway.clearedKeys, isEmpty);
       expect(gateway.apiKeys['LEGACY_CUSTOM_KEY'], 'sk-legacy-placeholder');
 
-      await tester.enterText(_key('model-config-api-key'), 'sk-new-placeholder');
+      await tester.enterText(
+        _key('model-config-api-key'),
+        'sk-new-placeholder',
+      );
       await tester.pump();
       await _tapVisible(tester, _key('model-config-save'));
       await tester.pumpAndSettle();
@@ -1018,9 +1018,7 @@ void main() {
       expect(gateway.clearedKeys, isEmpty);
     });
 
-    testWidgets('旧自定义凭据 + 默认凭据已有 Key：恢复后显示已保存，留空保存不覆盖', (
-      tester,
-    ) async {
+    testWidgets('旧自定义凭据 + 默认凭据已有 Key：恢复后显示已保存，留空保存不覆盖', (tester) async {
       final gateway = FakeSettingsGateway(
         config: const AgentModelConfig(credentialRef: 'LEGACY_CUSTOM_KEY'),
       );
@@ -1053,9 +1051,7 @@ void main() {
       expect(gateway.clearedKeys, isEmpty);
     });
 
-    testWidgets('非 Android 模式：自定义凭据不显示恢复入口，保存沿用原凭据引用', (
-      tester,
-    ) async {
+    testWidgets('非 Android 模式：自定义凭据不显示恢复入口，保存沿用原凭据引用', (tester) async {
       final gateway = FakeSettingsGateway(
         config: const AgentModelConfig(credentialRef: 'LEGACY_CUSTOM_KEY'),
       );
@@ -1068,7 +1064,13 @@ void main() {
       expect(_key('model-config-credential-recovery'), findsNothing);
       expect(_key('model-config-use-default-credential'), findsNothing);
 
-      await tester.enterText(_key('model-config-api-key'), 'sk-win-placeholder');
+      await _tapVisible(tester, _key('model-config-edit-default'));
+      expect(_key('model-config-credential-recovery'), findsNothing);
+      expect(_key('model-config-use-default-credential'), findsNothing);
+      await tester.enterText(
+        _key('model-config-api-key'),
+        'sk-win-placeholder',
+      );
       await tester.pump();
       await _tapVisible(tester, _key('model-config-save'));
       await tester.pumpAndSettle();
@@ -1098,6 +1100,10 @@ void main() {
       expect(note, contains('DEEPSEEK_API_KEY'));
       expect(note, contains('仍需联网调用模型'));
       expect(note, contains('保留在 App 内'));
+      expect(_key('model-config-done'), findsOneWidget);
+      await tester.tap(_key('model-config-edit-default'));
+      await tester.pumpAndSettle();
+      expect(_key('model-config-android-note'), findsOneWidget);
       expect(_key('model-config-save'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
@@ -1116,7 +1122,110 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(_key('model-config-android-note'), findsNothing);
+      expect(_key('model-config-done'), findsOneWidget);
+      await tester.tap(_key('model-config-edit-default'));
+      await tester.pumpAndSettle();
+      expect(_key('model-config-android-note'), findsNothing);
       expect(_key('model-config-save'), findsOneWidget);
+    });
+
+    testWidgets('Android：把自定义凭据的非 active 档案设为当前被拒，不落盘', (tester) async {
+      final gateway = FakeSettingsGateway(
+        hostConfig: AgentHostConfig(
+          modelProfiles: <AgentModelProfile>[
+            const AgentModelProfile(id: 'default', model: AgentModelConfig()),
+            const AgentModelProfile(
+              id: 'alt',
+              name: '备用',
+              model: AgentModelConfig(
+                provider: 'openrouter',
+                model: 'x-ai/grok',
+                credentialRef: 'OPENROUTER_API_KEY',
+              ),
+            ),
+          ],
+          activeId: 'default',
+        ),
+      );
+      final chat = buildTestController(gateway: gateway);
+      addTearDown(chat.dispose);
+      await _pumpAndroidModelConfigDialog(tester, chat, androidEmbedded: true);
+
+      await _tapVisible(tester, _key('model-config-set-active-alt'));
+
+      expect(_key('model-config-error'), findsOneWidget);
+      expect(find.textContaining('只支持默认 DEEPSEEK_API_KEY'), findsOneWidget);
+      expect(gateway.saveConfigCalls, 0);
+      expect(gateway.hostConfig.activeId, 'default');
+
+      // 非 active 档案仍可编辑（不触碰 active 限制），取消返回后错误清除。
+      await _tapVisible(tester, _key('model-config-edit-alt'));
+      expect(_key('model-config-save'), findsOneWidget);
+      await _tapVisible(tester, _key('model-config-cancel'));
+      expect(_key('model-config-error'), findsNothing);
+    });
+
+    testWidgets('Android：active 档案仍为自定义凭据时保存被拒，改回默认凭据后可保存', (tester) async {
+      final gateway = FakeSettingsGateway(
+        config: const AgentModelConfig(credentialRef: 'LEGACY_CUSTOM_KEY'),
+      );
+      gateway.apiKeys['LEGACY_CUSTOM_KEY'] = 'sk-legacy-placeholder';
+      final chat = buildTestController(gateway: gateway);
+      addTearDown(chat.dispose);
+      await _pumpAndroidModelConfigDialog(tester, chat, androidEmbedded: true);
+
+      await _tapVisible(tester, _key('model-config-edit-default'));
+      await _tapVisible(tester, _key('model-config-save'));
+
+      expect(_key('model-config-error'), findsOneWidget);
+      expect(find.textContaining('只支持默认 DEEPSEEK_API_KEY'), findsOneWidget);
+      expect(gateway.saveConfigCalls, 0);
+      expect(gateway.savedKeys, isEmpty);
+      expect(_key('model-config-save'), findsOneWidget, reason: '仍停留在编辑页');
+
+      await _tapVisible(tester, _key('model-config-use-default-credential'));
+      expect(_key('model-config-credential-recovery'), findsNothing);
+      await _tapVisible(tester, _key('model-config-save'));
+      await tester.pumpAndSettle();
+
+      expect(gateway.savedConfigs, hasLength(1));
+      expect(
+        gateway.savedConfigs.single.credentialRef,
+        AgentModelConfig.defaultCredentialRef,
+      );
+      expect(gateway.clearedKeys, isEmpty);
+      expect(gateway.apiKeys['LEGACY_CUSTOM_KEY'], 'sk-legacy-placeholder');
+    });
+
+    testWidgets('Android：删除 active 后顺位档案为自定义凭据时被拒，不落盘', (tester) async {
+      final gateway = FakeSettingsGateway(
+        hostConfig: AgentHostConfig(
+          modelProfiles: <AgentModelProfile>[
+            const AgentModelProfile(
+              id: 'legacy',
+              name: '旧凭据',
+              model: AgentModelConfig(
+                provider: 'legacy',
+                model: 'legacy-model',
+                credentialRef: 'LEGACY_CUSTOM_KEY',
+              ),
+            ),
+            const AgentModelProfile(id: 'default', model: AgentModelConfig()),
+          ],
+          activeId: 'default',
+        ),
+      );
+      final chat = buildTestController(gateway: gateway);
+      addTearDown(chat.dispose);
+      await _pumpAndroidModelConfigDialog(tester, chat, androidEmbedded: true);
+
+      await _tapVisible(tester, _key('model-config-delete-default'));
+
+      expect(_key('model-config-error'), findsOneWidget);
+      expect(find.textContaining('只支持默认 DEEPSEEK_API_KEY'), findsOneWidget);
+      expect(gateway.saveConfigCalls, 0);
+      expect(gateway.hostConfig.modelProfiles, hasLength(2));
+      expect(gateway.hostConfig.activeId, 'default');
     });
   });
 
@@ -1199,10 +1308,7 @@ void main() {
       unawaited(env.controller.setMode(AgentMode.embedded));
       await _driveIo(
         tester,
-        until: () => find
-            .text('正在从 npm 下载内嵌 Agent 运行时')
-            .evaluate()
-            .isNotEmpty,
+        until: () => find.text('正在从 npm 下载内嵌 Agent 运行时').evaluate().isNotEmpty,
       );
 
       // 未知总大小：不定进度条、阶段文案、无百分比、无字节、无「0 B」。
@@ -1260,10 +1366,7 @@ void main() {
       await tester.ensureVisible(_key('embedded-retry'));
       await tester.pump();
       await tester.tap(_key('embedded-retry'));
-      await _driveIo(
-        tester,
-        until: () => env.controller.embeddedReady,
-      );
+      await _driveIo(tester, until: () => env.controller.embeddedReady);
 
       expect(backend.ensureCalls, 2);
       expect(env.controller.embeddedReady, isTrue);
@@ -1272,9 +1375,7 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('检查到 Android npm 新版本：显示「下载并更新」，不出现「0 B」或「约」', (
-      tester,
-    ) async {
+    testWidgets('检查到 Android npm 新版本：显示「下载并更新」，不出现「0 B」或「约」', (tester) async {
       final backend = _FakeAndroidBackend(
         current: _installedRuntime,
         release: _androidRelease(),
@@ -1326,9 +1427,7 @@ void main() {
   });
 
   group('EmbeddedAgentGate · Android 本机', () {
-    testWidgets('安装中显示 npm 下载进度与不定进度；失败为「重试安装」，重试成功并显示确定进度', (
-      tester,
-    ) async {
+    testWidgets('安装中显示 npm 下载进度与不定进度；失败为「重试安装」，重试成功并显示确定进度', (tester) async {
       final backend = _FakeAndroidBackend();
       final releaseDownload = Completer<void>();
       final releaseVerify = Completer<void>();
@@ -1365,10 +1464,7 @@ void main() {
       unawaited(env.controller.setMode(AgentMode.embedded));
       await _driveIo(
         tester,
-        until: () => find
-            .text('正在从 npm 下载内嵌 Agent 运行时')
-            .evaluate()
-            .isNotEmpty,
+        until: () => find.text('正在从 npm 下载内嵌 Agent 运行时').evaluate().isNotEmpty,
       );
 
       expect(_key('embedded-gate-progress-banner'), findsOneWidget);
@@ -1427,10 +1523,7 @@ void main() {
       expect(_zeroBytesText(), findsNothing);
 
       releaseVerify.complete();
-      await _driveIo(
-        tester,
-        until: () => env.controller.embeddedReady,
-      );
+      await _driveIo(tester, until: () => env.controller.embeddedReady);
 
       expect(backend.ensureCalls, 2);
       expect(env.controller.embeddedReady, isTrue);
@@ -1440,9 +1533,7 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('缺 API Key：打开带 Android 本机说明的模型配置对话框，取消后关闭', (
-      tester,
-    ) async {
+    testWidgets('缺 API Key：打开带 Android 本机说明的模型配置对话框，取消后关闭', (tester) async {
       final backend = _FakeAndroidBackend(current: _installedRuntime);
       final env = await _openAndroidEnv(
         tester,

@@ -13,12 +13,30 @@ class AgentSettingsGatewayImpl implements AgentSettingsGateway {
   final ModelCredentialsStore credentialsStore;
 
   @override
-  Future<AgentModelConfig> loadConfig() async => (await configStore.read()).model;
+  Future<AgentHostConfig> loadHostConfig() => configStore.read();
+
+  @override
+  Future<void> saveHostConfig(AgentHostConfig config) async {
+    config.validate();
+    await configStore.write(config);
+  }
+
+  @override
+  Future<AgentModelConfig> loadConfig() async => (await loadHostConfig()).model;
 
   @override
   Future<void> saveConfig(AgentModelConfig config) async {
     config.validate();
-    await configStore.write(AgentHostConfig(model: config));
+    final current = await loadHostConfig();
+    final profiles = <AgentModelProfile>[
+      for (final profile in current.modelProfiles)
+        if (profile.id == current.activeId)
+          AgentModelProfile(id: profile.id, name: profile.name, model: config)
+        else
+          profile,
+    ];
+    final next = current.copyWith(modelProfiles: profiles);
+    await saveHostConfig(next);
   }
 
   @override

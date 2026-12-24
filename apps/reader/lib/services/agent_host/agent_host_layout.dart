@@ -9,7 +9,10 @@ final class AgentHostLayout {
 
   final String rootDirectory;
 
-  String get configFile => _join('config.v1.json');
+  String get configFile => _join('config.v2.json');
+
+  /// 旧版单模型配置文件；仅用于迁移读取，不再写入。
+  String get legacyConfigFile => _join('config.v1.json');
 
   String get modelCredentialsFile => _join('model-credentials.v1.json');
 

@@ -186,10 +186,18 @@ void main() {
     test('initialize 加载会话列表，不自动新建或打开会话', () async {
       final store = FakeAgentSessionStore();
       store.seedSession(
-        makeSummary(id: 's1', title: '旧会话', updatedAt: DateTime.utc(2026, 12, 22)),
+        makeSummary(
+          id: 's1',
+          title: '旧会话',
+          updatedAt: DateTime.utc(2026, 12, 22),
+        ),
       );
       store.seedSession(
-        makeSummary(id: 's2', title: '新会话', updatedAt: DateTime.utc(2026, 12, 23)),
+        makeSummary(
+          id: 's2',
+          title: '新会话',
+          updatedAt: DateTime.utc(2026, 12, 23),
+        ),
       );
       final host = FakeAgentHost();
       final controller = buildTestController(host: host, store: store);
@@ -209,7 +217,10 @@ void main() {
 
     test('initialize 空存储：会话为空、无会话、不自动新建', () async {
       final host = FakeAgentHost();
-      final controller = buildTestController(host: host, store: FakeAgentSessionStore());
+      final controller = buildTestController(
+        host: host,
+        store: FakeAgentSessionStore(),
+      );
       addTearDown(controller.dispose);
 
       await controller.initialize();
@@ -243,11 +254,12 @@ void main() {
 
     test('newSession 宿主失败：errorText 给出中文原因，状态复位', () async {
       final host = FakeAgentHost()
-        ..onNewSession = () async => throw AgentHostException(
-          AgentHostErrorCode.hostBusy,
-          '宿主正在重启',
-        );
-      final controller = buildTestController(host: host, store: FakeAgentSessionStore());
+        ..onNewSession = () async =>
+            throw AgentHostException(AgentHostErrorCode.hostBusy, '宿主正在重启');
+      final controller = buildTestController(
+        host: host,
+        store: FakeAgentSessionStore(),
+      );
       addTearDown(controller.dispose);
 
       await controller.newSession();
@@ -282,10 +294,13 @@ void main() {
       expect(harness.host.openedSessionIds, <String>['s1']);
       expect(harness.controller.currentSessionId, 's1');
       expect(harness.controller.currentSession?.title, '会话一');
-      expect(harness.controller.events.map((e) => e.type), <AgentSessionEventType>[
-        AgentSessionEventType.userMessage,
-        AgentSessionEventType.assistantMessage,
-      ]);
+      expect(
+        harness.controller.events.map((e) => e.type),
+        <AgentSessionEventType>[
+          AgentSessionEventType.userMessage,
+          AgentSessionEventType.assistantMessage,
+        ],
+      );
       expect(harness.controller.contextState, AgentSessionContextState.active);
       expect(harness.controller.contextLost, isFalse);
       expect(harness.controller.contextLostNotice, isNull);
@@ -294,7 +309,10 @@ void main() {
     });
 
     test('openSession resumed=false 带 notice：提示可见，会话仍可用', () async {
-      final harness = await openSeeded(resumed: false, notice: '会话已重建，历史上下文不可用');
+      final harness = await openSeeded(
+        resumed: false,
+        notice: '会话已重建，历史上下文不可用',
+      );
       expect(harness.controller.contextState, AgentSessionContextState.active);
       expect(harness.controller.contextLost, isFalse);
       expect(harness.controller.contextLostNotice, '会话已重建，历史上下文不可用');
@@ -303,17 +321,27 @@ void main() {
     test('openSession 返回 lost：上下文丢失提示，保留历史事件但禁用输入', () async {
       final store = FakeAgentSessionStore();
       store.seedSession(
-        makeSummary(id: 's1', title: '上下文丢失的会话', contextState: AgentSessionContextState.lost),
+        makeSummary(
+          id: 's1',
+          title: '上下文丢失的会话',
+          contextState: AgentSessionContextState.lost,
+        ),
       );
       store.seedEvents('s1', <AgentSessionEventRecord>[userRecord(1, '之前的提问')]);
-      final harness = await openSeeded(store: store, contextState: AgentSessionContextState.lost);
+      final harness = await openSeeded(
+        store: store,
+        contextState: AgentSessionContextState.lost,
+      );
 
       expect(harness.controller.contextState, AgentSessionContextState.lost);
       expect(harness.controller.contextLost, isTrue);
       expect(harness.controller.contextLostNotice, kContextLostMessage);
       expect(harness.controller.events, hasLength(1));
       expect(harness.controller.sendDisabledReason, kContextLostMessage);
-      expect(harness.store.sessions['s1']?.contextState, AgentSessionContextState.lost);
+      expect(
+        harness.store.sessions['s1']?.contextState,
+        AgentSessionContextState.lost,
+      );
     });
 
     test('openSession lost 且宿主给了 notice：优先展示宿主文案', () async {
@@ -328,8 +356,10 @@ void main() {
       final store = FakeAgentSessionStore();
       store.seedSession(makeSummary(id: 's1'));
       final host = FakeAgentHost()
-        ..onOpenSession = (id) async =>
-            throw AgentHostException(AgentHostErrorCode.sessionNotFound, '会话不存在');
+        ..onOpenSession = (id) async => throw AgentHostException(
+          AgentHostErrorCode.sessionNotFound,
+          '会话不存在',
+        );
       final controller = buildTestController(host: host, store: store);
       addTearDown(controller.dispose);
 
@@ -347,8 +377,12 @@ void main() {
       await controller.initialize();
       expect(controller.sessions, isEmpty);
 
-      store.seedSession(makeSummary(id: 'a', title: 'A', updatedAt: DateTime.utc(2026, 1, 1)));
-      store.seedSession(makeSummary(id: 'b', title: 'B', updatedAt: DateTime.utc(2026, 2, 1)));
+      store.seedSession(
+        makeSummary(id: 'a', title: 'A', updatedAt: DateTime.utc(2026, 1, 1)),
+      );
+      store.seedSession(
+        makeSummary(id: 'b', title: 'B', updatedAt: DateTime.utc(2026, 2, 1)),
+      );
 
       await controller.refreshSessions();
 
@@ -370,7 +404,10 @@ void main() {
       expect(harness.host.prompts.single.sessionId, 's1');
       expect(harness.host.prompts.single.text, '帮我创建一个笔趣阁书源');
       expect(harness.store.appendDraftCalls, 1);
-      expect(harness.store.appendedDrafts.single.type, AgentSessionEventType.userMessage);
+      expect(
+        harness.store.appendedDrafts.single.type,
+        AgentSessionEventType.userMessage,
+      );
       expect(harness.store.appendedDrafts.single.sessionId, 's1');
       expect(controller.events, hasLength(1));
       expect(controller.events.single.type, AgentSessionEventType.userMessage);
@@ -379,7 +416,10 @@ void main() {
       expect(controller.busy, isFalse);
       expect(controller.errorText, isNull);
       expect(controller.currentSession?.title, '帮我创建一个笔趣阁书源');
-      expect(controller.currentSession?.lastStatus, AgentSessionLastStatus.running);
+      expect(
+        controller.currentSession?.lastStatus,
+        AgentSessionLastStatus.running,
+      );
       expect(notifications, greaterThan(0));
       expect(controller.sendDisabledReason, contains('回合进行中'));
     });
@@ -396,7 +436,10 @@ void main() {
 
     test('无会话时发送被拒绝：errorText 给出原因', () async {
       final host = FakeAgentHost();
-      final controller = buildTestController(host: host, store: FakeAgentSessionStore());
+      final controller = buildTestController(
+        host: host,
+        store: FakeAgentSessionStore(),
+      );
       addTearDown(controller.dispose);
 
       final ok = await controller.sendMessage('你好');
@@ -407,7 +450,9 @@ void main() {
     });
 
     test('宿主未就绪时发送被拒绝：errorText=sendDisabledReason', () async {
-      final harness = await openSeeded(host: FakeAgentHost(initialState: AgentHostState.stopped));
+      final harness = await openSeeded(
+        host: FakeAgentHost(initialState: AgentHostState.stopped),
+      );
       final controller = harness.controller;
       expect(controller.hostState, AgentHostState.stopped);
       final reason = controller.sendDisabledReason;
@@ -431,7 +476,9 @@ void main() {
     });
 
     test('上下文丢失的会话发送被拒绝', () async {
-      final harness = await openSeeded(contextState: AgentSessionContextState.lost);
+      final harness = await openSeeded(
+        contextState: AgentSessionContextState.lost,
+      );
       final ok = await harness.controller.sendMessage('还能发吗');
       expect(ok, isFalse);
       expect(harness.controller.errorText, kContextLostMessage);
@@ -440,10 +487,8 @@ void main() {
 
     test('prompt 失败：保留已落盘的用户消息、errorText 提示、turnRunning 复位', () async {
       final host = FakeAgentHost()
-        ..onPrompt = (String sessionId, String text) async => throw AgentHostException(
-          AgentHostErrorCode.rpcError,
-          '模型调用失败',
-        );
+        ..onPrompt = (String sessionId, String text) async =>
+            throw AgentHostException(AgentHostErrorCode.rpcError, '模型调用失败');
       final harness = await openSeeded(host: host);
 
       final ok = await harness.controller.sendMessage('帮我写个书源');
@@ -454,7 +499,10 @@ void main() {
       expect(harness.controller.errorText, '发送失败：模型调用失败');
       expect(harness.controller.turnRunning, isFalse);
       expect(harness.controller.busy, isFalse);
-      expect(harness.controller.currentSession?.lastStatus, AgentSessionLastStatus.idle);
+      expect(
+        harness.controller.currentSession?.lastStatus,
+        AgentSessionLastStatus.idle,
+      );
       expect(harness.controller.sendDisabledReason, isNull);
     });
 
@@ -496,7 +544,10 @@ void main() {
 
       expect(harness.store.appendHostEventCalls, 1);
       expect(controller.events, hasLength(1));
-      expect(controller.events.single.type, AgentSessionEventType.assistantMessage);
+      expect(
+        controller.events.single.type,
+        AgentSessionEventType.assistantMessage,
+      );
       expect(controller.events.single.payload['text'], '你好，我是内嵌 Agent');
       expect(controller.events.single.seq, 1);
     });
@@ -528,7 +579,10 @@ void main() {
       expect(controller.turnRunning, isFalse);
       expect(controller.events.last.type, AgentSessionEventType.turnEnded);
       expect(controller.errorText, isNull);
-      expect(controller.currentSession?.lastStatus, AgentSessionLastStatus.idle);
+      expect(
+        controller.currentSession?.lastStatus,
+        AgentSessionLastStatus.idle,
+      );
     });
 
     test('turn.ended error + MISSING_CREDENTIAL：给出中文 Key 提示', () async {
@@ -553,7 +607,10 @@ void main() {
           .whereType<ChatNoticeItem>()
           .where((item) => item.kind == ChatNoticeKind.error);
       expect(errorNotices.single.text, kMissingCredentialMessage);
-      expect(controller.currentSession?.lastStatus, AgentSessionLastStatus.error);
+      expect(
+        controller.currentSession?.lastStatus,
+        AgentSessionLastStatus.error,
+      );
     });
 
     test('turn.ended interrupted：不设 errorText，摘要标记 interrupted', () async {
@@ -562,12 +619,17 @@ void main() {
 
       harness.host.emit(turnStarted());
       await settleHostEvents();
-      harness.host.emit(turnEnded(kind: SessionTurnEndKind.interrupted, rawKind: 'cancelled'));
+      harness.host.emit(
+        turnEnded(kind: SessionTurnEndKind.interrupted, rawKind: 'cancelled'),
+      );
       await settleHostEvents();
 
       expect(controller.turnRunning, isFalse);
       expect(controller.errorText, isNull);
-      expect(controller.currentSession?.lastStatus, AgentSessionLastStatus.interrupted);
+      expect(
+        controller.currentSession?.lastStatus,
+        AgentSessionLastStatus.interrupted,
+      );
     });
 
     test('session.status running / idle 切换回合状态', () async {
@@ -575,13 +637,21 @@ void main() {
       final controller = harness.controller;
 
       harness.host.emit(
-        SessionStatusChanged(at: kTestNow, sessionId: 's1', status: SessionStatus.running),
+        SessionStatusChanged(
+          at: kTestNow,
+          sessionId: 's1',
+          status: SessionStatus.running,
+        ),
       );
       await settleHostEvents();
       expect(controller.turnRunning, isTrue);
 
       harness.host.emit(
-        SessionStatusChanged(at: kTestNow, sessionId: 's1', status: SessionStatus.idle),
+        SessionStatusChanged(
+          at: kTestNow,
+          sessionId: 's1',
+          status: SessionStatus.idle,
+        ),
       );
       await settleHostEvents();
       expect(controller.turnRunning, isFalse);
@@ -595,7 +665,13 @@ void main() {
       await settleHostEvents();
       expect(controller.turnRunning, isFalse);
 
-      harness.host.emit(turnEnded(sessionId: 's2', kind: SessionTurnEndKind.error, errorCode: 'X'));
+      harness.host.emit(
+        turnEnded(
+          sessionId: 's2',
+          kind: SessionTurnEndKind.error,
+          errorCode: 'X',
+        ),
+      );
       await settleHostEvents();
       expect(controller.errorText, isNull);
     });
@@ -607,7 +683,9 @@ void main() {
       await settleHostEvents();
 
       harness.host.setState(AgentHostState.stopped);
-      harness.host.emit(AgentHostExited(at: kTestNow, exitCode: 1, expected: false));
+      harness.host.emit(
+        AgentHostExited(at: kTestNow, exitCode: 1, expected: false),
+      );
       await settleHostEvents();
 
       expect(controller.errorText, kHostExitedUnexpectedMessage);
@@ -618,7 +696,9 @@ void main() {
     test('宿主预期退出：给出较温和的提示', () async {
       final harness = await openSeeded();
       harness.host.setState(AgentHostState.closed);
-      harness.host.emit(AgentHostExited(at: kTestNow, exitCode: 0, expected: true));
+      harness.host.emit(
+        AgentHostExited(at: kTestNow, exitCode: 0, expected: true),
+      );
       await settleHostEvents();
 
       expect(harness.controller.errorText, kHostExitedExpectedMessage);
@@ -675,7 +755,10 @@ void main() {
 
       expect(harness.host.approvalCalls, hasLength(1));
       expect(harness.host.approvalCalls.single.requestId.value, 'req-1');
-      expect(harness.host.approvalCalls.single.decision, ApprovalDecision.allowedOnce);
+      expect(
+        harness.host.approvalCalls.single.decision,
+        ApprovalDecision.allowedOnce,
+      );
       expect(controller.pendingApprovals, isEmpty);
       expect(controller.errorText, isNull);
       expect(controller.busy, isFalse);
@@ -687,22 +770,35 @@ void main() {
       harness.host.emit(approvalRequested());
       await settleHostEvents();
 
-      await controller.respondApproval(controller.pendingApprovals.single, ApprovalDecision.rejected);
+      await controller.respondApproval(
+        controller.pendingApprovals.single,
+        ApprovalDecision.rejected,
+      );
 
-      expect(harness.host.approvalCalls.single.decision, ApprovalDecision.rejected);
+      expect(
+        harness.host.approvalCalls.single.decision,
+        ApprovalDecision.rejected,
+      );
       expect(controller.pendingApprovals, isEmpty);
     });
 
     test('respondApproval 失败：保留 pending 并给出 errorText', () async {
       final host = FakeAgentHost()
-        ..onRespondApproval = (RpcRequestId requestId, ApprovalDecision decision) async =>
-            throw AgentHostException(AgentHostErrorCode.hostClosed, '宿主已关闭');
+        ..onRespondApproval =
+            (RpcRequestId requestId, ApprovalDecision decision) async =>
+                throw AgentHostException(
+                  AgentHostErrorCode.hostClosed,
+                  '宿主已关闭',
+                );
       final harness = await openSeeded(host: host);
       final controller = harness.controller;
       harness.host.emit(approvalRequested());
       await settleHostEvents();
 
-      await controller.respondApproval(controller.pendingApprovals.single, ApprovalDecision.allowedOnce);
+      await controller.respondApproval(
+        controller.pendingApprovals.single,
+        ApprovalDecision.allowedOnce,
+      );
 
       expect(controller.pendingApprovals, hasLength(1));
       expect(controller.errorText, '提交审批结果失败：宿主已关闭');
@@ -725,7 +821,13 @@ void main() {
       final harness = await openSeeded();
       final controller = harness.controller;
 
-      harness.host.emit(approvalRequested(sessionId: 's2', requestId: 'req-2', approvalEventId: 'evt-2'));
+      harness.host.emit(
+        approvalRequested(
+          sessionId: 's2',
+          requestId: 'req-2',
+          approvalEventId: 'evt-2',
+        ),
+      );
       await settleHostEvents();
       expect(controller.pendingApprovals, isEmpty);
 
@@ -747,7 +849,10 @@ void main() {
       expect(pending.requestId.value, 'q-req-1');
       expect(pending.questions, hasLength(1));
       expect(pending.questions.single.question, '要保存为哪类书源？');
-      expect(pending.questions.single.options?.map((o) => o.label), <String>['小说', '漫画']);
+      expect(pending.questions.single.options?.map((o) => o.label), <String>[
+        '小说',
+        '漫画',
+      ]);
 
       final answer = QuestionAnswer(
         answers: const <QuestionAnswerItem>[
@@ -758,7 +863,10 @@ void main() {
 
       expect(harness.host.questionCalls, hasLength(1));
       expect(harness.host.questionCalls.single.requestId.value, 'q-req-1');
-      expect(harness.host.questionCalls.single.answer.answers.single.selected, <String>['小说']);
+      expect(
+        harness.host.questionCalls.single.answer.answers.single.selected,
+        <String>['小说'],
+      );
       expect(harness.host.questionCalls.single.answer.cancelled, isFalse);
       expect(controller.pendingQuestions, isEmpty);
       expect(controller.errorText, isNull);
@@ -770,7 +878,10 @@ void main() {
       harness.host.emit(questionAsked());
       await settleHostEvents();
 
-      await controller.answerQuestion(controller.pendingQuestions.single, QuestionAnswer.cancelled());
+      await controller.answerQuestion(
+        controller.pendingQuestions.single,
+        QuestionAnswer.cancelled(),
+      );
 
       expect(harness.host.questionCalls.single.answer.cancelled, isTrue);
       expect(harness.host.questionCalls.single.answer.answers, isEmpty);
@@ -779,14 +890,18 @@ void main() {
 
     test('answerQuestion 失败：保留 pending 并给出 errorText', () async {
       final host = FakeAgentHost()
-        ..onAnswerQuestion = (RpcRequestId requestId, QuestionAnswer answer) async =>
-            throw AgentHostException(AgentHostErrorCode.rpcTimeout, '回答超时');
+        ..onAnswerQuestion =
+            (RpcRequestId requestId, QuestionAnswer answer) async =>
+                throw AgentHostException(AgentHostErrorCode.rpcTimeout, '回答超时');
       final harness = await openSeeded(host: host);
       final controller = harness.controller;
       harness.host.emit(questionAsked());
       await settleHostEvents();
 
-      await controller.answerQuestion(controller.pendingQuestions.single, QuestionAnswer.cancelled());
+      await controller.answerQuestion(
+        controller.pendingQuestions.single,
+        QuestionAnswer.cancelled(),
+      );
 
       expect(controller.pendingQuestions, hasLength(1));
       expect(controller.errorText, '提交回答失败：回答超时');
@@ -841,7 +956,11 @@ void main() {
       expect(controller.contextLostNotice, isNull);
       expect(controller.infoNotice, '已中断当前回合，会话上下文已丢失，本地历史仍可查看，请新建会话继续');
       expect(controller.busy, isFalse);
-      expect(store.readEventsCalls, readCallsBefore, reason: '只在 host.newSession/openSession 时读事件');
+      expect(
+        store.readEventsCalls,
+        readCallsBefore,
+        reason: '只在 host.newSession/openSession 时读事件',
+      );
       expect(controller.sessions, isNotEmpty);
     });
 
@@ -882,7 +1001,8 @@ void main() {
     });
 
     test('无会话：提示已重启可新建会话，不谎报已中断回合', () async {
-      final host = FakeAgentHost()..onStopAndRestart = () async => makeStartInfo();
+      final host = FakeAgentHost()
+        ..onStopAndRestart = () async => makeStartInfo();
       final controller = buildTestController(host: host);
       addTearDown(controller.dispose);
       await controller.refreshSessions();
@@ -902,10 +1022,7 @@ void main() {
       controller.notifyHostSwapInterrupted();
 
       expect(controller.sessionUnbound, isTrue);
-      expect(
-        controller.sendDisabledReason,
-        '会话尚未恢复，本地历史仍可查看，请重新打开或新建会话',
-      );
+      expect(controller.sendDisabledReason, '会话尚未恢复，本地历史仍可查看，请重新打开或新建会话');
     });
 
     test('canStop：ready 或 turnRunning 且非 busy 时为 true', () async {
@@ -988,12 +1105,21 @@ void main() {
       );
       addTearDown(controller.dispose);
 
-      expect(await controller.applyModelConfig(const AgentModelConfig(), newApiKey: '   '), isNull);
+      expect(
+        await controller.applyModelConfig(
+          const AgentModelConfig(),
+          newApiKey: '   ',
+        ),
+        isNull,
+      );
       expect(gateway.saveConfigCalls, 1);
       expect(gateway.savedKeys, isEmpty);
       expect(callbackCalls, 1);
 
-      expect(await controller.applyModelConfig(const AgentModelConfig()), isNull);
+      expect(
+        await controller.applyModelConfig(const AgentModelConfig()),
+        isNull,
+      );
       expect(gateway.saveConfigCalls, 2);
       expect(gateway.savedKeys, isEmpty);
       expect(callbackCalls, 2);
@@ -1008,7 +1134,9 @@ void main() {
       );
       addTearDown(controller.dispose);
 
-      final message = await controller.applyModelConfig(const AgentModelConfig());
+      final message = await controller.applyModelConfig(
+        const AgentModelConfig(),
+      );
 
       expect(message, '保存模型配置失败：保存配置失败');
       expect(controller.errorText, message);
@@ -1033,14 +1161,14 @@ void main() {
       final gateway = FakeSettingsGateway();
       final controller = buildTestController(
         gateway: gateway,
-        onModelConfigSaved: () async => throw AgentHostException(
-          AgentHostErrorCode.hostExited,
-          '宿主进程未启动',
-        ),
+        onModelConfigSaved: () async =>
+            throw AgentHostException(AgentHostErrorCode.hostExited, '宿主进程未启动'),
       );
       addTearDown(controller.dispose);
 
-      final message = await controller.applyModelConfig(const AgentModelConfig());
+      final message = await controller.applyModelConfig(
+        const AgentModelConfig(),
+      );
 
       expect(message, isNull);
       expect(gateway.savedConfigs, hasLength(1));
@@ -1091,8 +1219,210 @@ void main() {
       gateway
         ..failLoadConfig = true
         ..failHasApiKey = true;
-      expect((await controller.loadModelConfig()).model, AgentModelConfig.defaultModel);
+      expect(
+        (await controller.loadModelConfig()).model,
+        AgentModelConfig.defaultModel,
+      );
       expect(await controller.hasStoredApiKey('DEEPSEEK_API_KEY'), isFalse);
+    });
+
+    test('applyHostConfig 非 active 档案变更：保存配置但不触发重启回调', () async {
+      final gateway = FakeSettingsGateway(
+        hostConfig: AgentHostConfig(
+          modelProfiles: <AgentModelProfile>[
+            const AgentModelProfile(id: 'default', model: AgentModelConfig()),
+            const AgentModelProfile(
+              id: 'alt',
+              name: '备用',
+              model: AgentModelConfig(provider: 'openrouter', model: 'x/y'),
+            ),
+          ],
+          activeId: 'default',
+        ),
+      );
+      var callbackCalls = 0;
+      final controller = buildTestController(
+        gateway: gateway,
+        onModelConfigSaved: () async => callbackCalls++,
+      );
+      addTearDown(controller.dispose);
+      final base = gateway.hostConfig;
+      final next = base.copyWith(
+        modelProfiles: <AgentModelProfile>[
+          base.modelProfiles[0],
+          const AgentModelProfile(
+            id: 'alt',
+            name: '备用',
+            model: AgentModelConfig(provider: 'openrouter', model: 'x/y-pro'),
+          ),
+        ],
+      );
+
+      final message = await controller.applyHostConfig(next);
+
+      expect(message, isNull);
+      expect(callbackCalls, 0);
+      expect(gateway.savedHostConfigs, hasLength(1));
+      expect(gateway.hostConfig.activeId, 'default');
+      expect(
+        gateway.hostConfig.activeProfile.model.model,
+        AgentModelConfig.defaultModel,
+      );
+      expect(gateway.hostConfig.modelProfiles[1].model.model, 'x/y-pro');
+      expect(controller.errorText, isNull);
+    });
+
+    test('applyHostConfig 新增非 active 档案并写其专属凭据：不触发重启', () async {
+      final gateway = FakeSettingsGateway();
+      var callbackCalls = 0;
+      final controller = buildTestController(
+        gateway: gateway,
+        onModelConfigSaved: () async => callbackCalls++,
+      );
+      addTearDown(controller.dispose);
+      final base = gateway.hostConfig;
+      final next = base.copyWith(
+        modelProfiles: <AgentModelProfile>[
+          ...base.modelProfiles,
+          const AgentModelProfile(
+            id: 'alt',
+            name: '备用',
+            model: AgentModelConfig(
+              provider: 'openrouter',
+              model: 'x/y',
+              credentialRef: 'OPENROUTER_API_KEY',
+            ),
+          ),
+        ],
+      );
+
+      final message = await controller.applyHostConfig(
+        next,
+        newApiKey: 'sk-openrouter',
+        apiKeyCredentialRef: 'OPENROUTER_API_KEY',
+      );
+
+      expect(message, isNull);
+      expect(callbackCalls, 0);
+      expect(gateway.savedKeys.single.credentialRef, 'OPENROUTER_API_KEY');
+      expect(gateway.savedKeys.single.value, 'sk-openrouter');
+      expect(gateway.hostConfig.activeId, 'default');
+      expect(gateway.hostConfig.modelProfiles, hasLength(2));
+    });
+
+    test('applyHostConfig 切换 active 档案：触发重启并释放锁', () async {
+      final gateway = FakeSettingsGateway(
+        hostConfig: AgentHostConfig(
+          modelProfiles: <AgentModelProfile>[
+            const AgentModelProfile(id: 'default', model: AgentModelConfig()),
+            const AgentModelProfile(
+              id: 'alt',
+              name: '备用',
+              model: AgentModelConfig(provider: 'openrouter', model: 'x/y'),
+            ),
+          ],
+          activeId: 'default',
+        ),
+      );
+      var callbackCalls = 0;
+      final controller = buildTestController(
+        gateway: gateway,
+        onModelConfigSaved: () async => callbackCalls++,
+      );
+      addTearDown(controller.dispose);
+
+      final message = await controller.applyHostConfig(
+        gateway.hostConfig.copyWith(activeId: 'alt'),
+      );
+
+      expect(message, isNull);
+      expect(callbackCalls, 1);
+      expect(gateway.hostConfig.activeId, 'alt');
+      expect(controller.errorText, isNull);
+
+      // 成功释放锁后下一次变更可立即进行。
+      final next = await controller.applyHostConfig(
+        gateway.hostConfig.copyWith(activeId: 'default'),
+      );
+      expect(next, isNull);
+      expect(callbackCalls, 2);
+    });
+
+    test('applyHostConfig 重启失败：回滚磁盘配置、返回错误并保留失败锁', () async {
+      final gateway = FakeSettingsGateway();
+      final initial = gateway.hostConfig;
+      final controller = buildTestController(
+        gateway: gateway,
+        onModelConfigSaved: () async =>
+            throw AgentHostException(AgentHostErrorCode.hostExited, '宿主进程未启动'),
+      );
+      addTearDown(controller.dispose);
+      final next = gateway.hostConfig.copyWith(
+        model: const AgentModelConfig(model: 'deepseek-v4-pro'),
+      );
+
+      final message = await controller.applyHostConfig(next);
+
+      expect(message, '已保存配置，但重启内嵌 Agent 失败：宿主进程未启动');
+      expect(controller.errorText, message);
+      expect(gateway.savedHostConfigs, hasLength(2));
+      expect(gateway.hostConfig, initial);
+      expect(gateway.hostConfig.model.model, AgentModelConfig.defaultModel);
+    });
+
+    test('applyHostConfig 重启成功但会话未恢复：不回滚、返回成功并保留切换锁', () async {
+      final gateway = FakeSettingsGateway();
+      late final OpenSeededHarness harness;
+      harness = await openSeeded(
+        gateway: gateway,
+        // 模拟重启成功但旧会话未在新宿主恢复。
+        onModelConfigSaved: () async =>
+            harness.controller.notifyHostSwapInterrupted(),
+      );
+      final controller = harness.controller;
+      final next = gateway.hostConfig.copyWith(
+        model: const AgentModelConfig(model: 'deepseek-v4-pro'),
+      );
+
+      final message = await controller.applyHostConfig(next);
+
+      expect(message, isNull);
+      expect(controller.errorText, isNull);
+      expect(controller.sessionUnbound, isTrue);
+      expect(gateway.savedHostConfigs, hasLength(1));
+      expect(gateway.hostConfig.model.model, 'deepseek-v4-pro');
+
+      // 失败锁可被下一次保存接管（重试）。
+      final retry = await controller.applyHostConfig(
+        gateway.hostConfig.copyWith(
+          model: const AgentModelConfig(model: 'deepseek-v4-flash'),
+        ),
+      );
+      expect(retry, isNull);
+      expect(gateway.savedHostConfigs, hasLength(2));
+    });
+
+    test('applyHostConfig 凭证写入失败：回滚已写配置并返回错误', () async {
+      final gateway = FakeSettingsGateway()..failSaveApiKey = true;
+      final initial = gateway.hostConfig;
+      final controller = buildTestController(
+        gateway: gateway,
+        onModelConfigSaved: () async {},
+      );
+      addTearDown(controller.dispose);
+
+      final message = await controller.applyHostConfig(
+        gateway.hostConfig.copyWith(
+          model: const AgentModelConfig(model: 'deepseek-v4-pro'),
+        ),
+        newApiKey: 'sk-abc',
+      );
+
+      expect(message, '保存模型配置失败：保存凭证失败');
+      expect(controller.errorText, message);
+      expect(gateway.savedHostConfigs, hasLength(2));
+      expect(gateway.hostConfig, initial);
+      expect(gateway.savedKeys, isEmpty);
     });
   });
 
@@ -1166,7 +1496,10 @@ void main() {
 
       expect(harness.host.approvalCalls, hasLength(1));
       expect(harness.host.approvalCalls.single.requestId.value, 'req-1');
-      expect(harness.host.approvalCalls.single.decision, ApprovalDecision.rejected);
+      expect(
+        harness.host.approvalCalls.single.decision,
+        ApprovalDecision.rejected,
+      );
       expect(harness.host.questionCalls, hasLength(1));
       expect(harness.host.questionCalls.single.requestId.value, 'q-req-1');
       expect(harness.host.questionCalls.single.answer.cancelled, isTrue);
@@ -1184,7 +1517,10 @@ void main() {
       await harness.controller.newSession();
 
       expect(harness.host.approvalCalls, hasLength(1));
-      expect(harness.host.approvalCalls.single.decision, ApprovalDecision.rejected);
+      expect(
+        harness.host.approvalCalls.single.decision,
+        ApprovalDecision.rejected,
+      );
       expect(harness.controller.pendingApprovals, isEmpty);
       expect(harness.controller.currentSessionId, isNotNull);
     });
@@ -1231,11 +1567,16 @@ void main() {
         resumed: true,
       );
       await controller.openSession('s1');
-      expect(controller.events.map((e) => e.payload['text']), <Object?>['旧会话消息', '旧会话回复']);
+      expect(controller.events.map((e) => e.payload['text']), <Object?>[
+        '旧会话消息',
+        '旧会话回复',
+      ]);
 
       var checkedDuringRead = false;
       store.beforeReadEvents = () async {
-        host.emit(assistantEvent(sessionId: 's2', messageId: 'm2', text: '实时消息'));
+        host.emit(
+          assistantEvent(sessionId: 's2', messageId: 'm2', text: '实时消息'),
+        );
         await settleHostEvents();
         checkedDuringRead = true;
         // 读盘未完成期间不得仍展示上一会话的事件。
@@ -1250,7 +1591,10 @@ void main() {
       expect(checkedDuringRead, isTrue);
       expect(controller.currentSessionId, 's2');
       expect(controller.events.map((e) => e.seq), <int>[1, 2]);
-      expect(controller.events.map((e) => e.payload['text']), <Object?>['新会话历史', '实时消息']);
+      expect(controller.events.map((e) => e.payload['text']), <Object?>[
+        '新会话历史',
+        '实时消息',
+      ]);
       expect(controller.events.every((e) => e.sessionId == 's2'), isTrue);
     });
 
@@ -1271,7 +1615,10 @@ void main() {
       await settleHostEvents();
 
       expect(controller.events, hasLength(3));
-      final realSeqs = controller.events.where((e) => e.seq > 0).map((e) => e.seq).toList();
+      final realSeqs = controller.events
+          .where((e) => e.seq > 0)
+          .map((e) => e.seq)
+          .toList();
       expect(realSeqs, <int>[1, 2]);
       expect(controller.events.where((e) => e.seq < 0), hasLength(1));
       expect(
@@ -1342,7 +1689,12 @@ void main() {
     test('tool.call + tool.result(isError) → 失败卡', () {
       final items = buildChatItems(<AgentSessionEventRecord>[
         toolCallRecord(1, callId: 'call-1'),
-        toolResultRecord(2, callId: 'call-1', isError: true, textPreview: '工具执行失败'),
+        toolResultRecord(
+          2,
+          callId: 'call-1',
+          isError: true,
+          textPreview: '工具执行失败',
+        ),
       ]);
 
       final tool = items.single as ChatToolItem;
@@ -1396,7 +1748,11 @@ void main() {
           1,
           '我来调用工具',
           toolCalls: const <Map<String, Object?>>[
-            <String, Object?>{'callId': 'call-1', 'name': 'mcp_source_draft', 'argumentsPreview': '{}'},
+            <String, Object?>{
+              'callId': 'call-1',
+              'name': 'mcp_source_draft',
+              'argumentsPreview': '{}',
+            },
           ],
         ),
         toolCallRecord(2, callId: 'call-1'),
@@ -1425,7 +1781,12 @@ void main() {
 
     test('turn.ended error 其它错误：优先宿主消息，其次错误码', () {
       final withMessage = buildChatItems(<AgentSessionEventRecord>[
-        turnEndedRecord(1, kind: 'error', errorCode: 'RPC_ERROR', errorMessage: '上游超时'),
+        turnEndedRecord(
+          1,
+          kind: 'error',
+          errorCode: 'RPC_ERROR',
+          errorMessage: '上游超时',
+        ),
       ]);
       expect((withMessage.single as ChatNoticeItem).text, '上游超时');
       expect((withMessage.single as ChatNoticeItem).kind, ChatNoticeKind.error);
@@ -1433,7 +1794,10 @@ void main() {
       final withCode = buildChatItems(<AgentSessionEventRecord>[
         turnEndedRecord(2, kind: 'error', errorCode: 'MODEL_OVERLOADED'),
       ]);
-      expect((withCode.single as ChatNoticeItem).text, contains('MODEL_OVERLOADED'));
+      expect(
+        (withCode.single as ChatNoticeItem).text,
+        contains('MODEL_OVERLOADED'),
+      );
 
       final bare = buildChatItems(<AgentSessionEventRecord>[
         turnEndedRecord(3, kind: 'error'),
@@ -1457,7 +1821,9 @@ void main() {
 
     test('turn.ended completed 不产生任何项；未知 kind 生成 info 提示', () {
       expect(
-        buildChatItems(<AgentSessionEventRecord>[turnEndedRecord(1, kind: 'completed')]),
+        buildChatItems(<AgentSessionEventRecord>[
+          turnEndedRecord(1, kind: 'completed'),
+        ]),
         isEmpty,
       );
 
@@ -1482,19 +1848,29 @@ void main() {
           seq: 3,
           sessionId: 's1',
           type: AgentSessionEventType.contextResolved,
-          payload: const <String, Object?>{'provider': 'deepseek-official', 'model': 'deepseek-v4-flash'},
+          payload: const <String, Object?>{
+            'provider': 'deepseek-official',
+            'model': 'deepseek-v4-flash',
+          },
         ),
         makeRecord(
           seq: 4,
           sessionId: 's1',
           type: AgentSessionEventType.approvalRequested,
-          payload: const <String, Object?>{'requestId': 'r1', 'toolName': 't', 'reason': 'r'},
+          payload: const <String, Object?>{
+            'requestId': 'r1',
+            'toolName': 't',
+            'reason': 'r',
+          },
         ),
         makeRecord(
           seq: 5,
           sessionId: 's1',
           type: AgentSessionEventType.questionAsked,
-          payload: const <String, Object?>{'requestId': 'q1', 'questions': <Object?>[]},
+          payload: const <String, Object?>{
+            'requestId': 'q1',
+            'questions': <Object?>[],
+          },
         ),
       ]);
 
@@ -1555,7 +1931,9 @@ void main() {
 /// 让 [appendDraft] 抛错的内存 store（其余行为沿用 fake 实现）。
 class _FailingDraftStore extends FakeAgentSessionStore {
   @override
-  Future<AgentSessionEventRecord> appendDraft(AgentSessionEventDraft draft) async {
+  Future<AgentSessionEventRecord> appendDraft(
+    AgentSessionEventDraft draft,
+  ) async {
     throw AgentStoreException('写入会话事件失败');
   }
 }

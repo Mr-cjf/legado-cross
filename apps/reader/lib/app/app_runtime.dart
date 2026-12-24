@@ -244,6 +244,7 @@ class AppRuntime {
     final agentHostLayout = AgentHostLayout(_join(directory.path, 'agent_host'));
     final agentHostConfigStore = FileAgentHostConfigStore(
       store: AtomicJsonStore(agentHostLayout.configFile),
+      legacyStore: AtomicJsonStore(agentHostLayout.legacyConfigFile),
     );
     final modelCredentialsStore = FileModelCredentialsStore(
       store: AtomicJsonStore(agentHostLayout.modelCredentialsFile),

@@ -2108,7 +2108,10 @@ Future<_EmbeddedHarness> _createEmbeddedHarness({
   final inst = installer ?? _FakeInstaller();
   final cfgStore =
       configStore ??
-      FileAgentHostConfigStore(store: AtomicJsonStore(layout.configFile));
+      FileAgentHostConfigStore(
+        store: AtomicJsonStore(layout.configFile),
+        legacyStore: AtomicJsonStore(layout.legacyConfigFile),
+      );
   final credStore =
       credentialsStore ??
       FileModelCredentialsStore(
