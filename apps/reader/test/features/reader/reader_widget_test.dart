@@ -6,6 +6,7 @@ import 'package:legado_cross/features/reader/data/reader_models.dart';
 import 'package:legado_cross/features/reader/data/reader_settings.dart';
 import 'package:legado_cross/features/reader/data/reader_storage.dart';
 import 'package:legado_cross/features/reader/data/source_import_service.dart';
+import 'package:legado_cross/features/reader/presentation/reader_page.dart';
 import 'package:legado_cross/features/reader/presentation/reader_shell.dart';
 import 'package:legado_cross/features/reader/presentation/reader_style_panel.dart';
 import 'package:legado_cross/features/reader/presentation/reader_toc_panel.dart';
@@ -25,6 +26,7 @@ Future<ReaderController> _pumpReader(
   WidgetTester tester, {
   Size size = _phoneSize,
   InMemoryReaderStorage? storage,
+  bool settle = true,
 }) async {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1.0;
@@ -41,7 +43,9 @@ Future<ReaderController> _pumpReader(
   await tester.pumpWidget(
     ReaderApp(controller: controller, importService: SourceImportService(services)),
   );
-  await tester.pumpAndSettle();
+  if (settle) {
+    await tester.pumpAndSettle();
+  }
   return controller;
 }
 
@@ -86,6 +90,38 @@ Future<InMemoryReaderStorage> _seedHalfwayThroughFirstDemo() async {
     ReadingProgress(
       bookId: book.id,
       chapterIndex: 1,
+      charOffset: 0,
+      chapterLength: 0,
+      chapterCount: total,
+      updatedAt: DateTime(2026, 1, 1, 12),
+    ),
+    immediate: true,
+  );
+  await setup.flush();
+  setup.dispose();
+  return storage;
+}
+
+/// 预置书架与第 5/5 章的阅读进度（第 5 章开头，全书 80%），对应截图书架进度。
+Future<InMemoryReaderStorage> _seedLastChapterOfFirstDemo() async {
+  final storage = InMemoryReaderStorage();
+  final services = createDefaultAppServices();
+  final setup = ReaderController(
+    storage: storage,
+    services: services,
+    progressSaveDebounce: const Duration(milliseconds: 1),
+  );
+  await setup.load();
+  await setup.addDemoBooks(now: DateTime(2026, 1, 1));
+  final book = setup.books.firstWhere(
+    (candidate) => candidate.id == demoBooks.first.id,
+    orElse: () => setup.books.first,
+  );
+  final total = findDemoBook(book.id)!.chapters.length;
+  await setup.saveProgress(
+    ReadingProgress(
+      bookId: book.id,
+      chapterIndex: total - 1,
       charOffset: 0,
       chapterLength: 0,
       chapterCount: total,
@@ -228,6 +264,68 @@ void main() {
     expect(find.byTooltip('目录'), findsNothing);
     expect(find.text(demoBook.title), findsWidgets);
     expect(find.text('继续阅读'), findsWidgets);
+  });
+
+  testWidgets('第 5/5 章 80% 进度：加载与分页前逐帧不显示全书 0%，分页后显示全书 80%', (tester) async {
+    final storage = await _seedLastChapterOfFirstDemo();
+    await _pumpReader(tester, storage: storage, settle: false);
+    final total = demoBooks.first.chapters.length;
+    expect(total, 5);
+
+    // 逐帧推进：目录加载中、章节加载中、分页完成前都不能把进度误显示成 0%。
+    var sawChapter = false;
+    var sawPageLabel = false;
+    for (var frame = 0; frame < 60; frame++) {
+      await tester.pump(const Duration(milliseconds: 20));
+      expect(find.textContaining('全书 0%'), findsNothing, reason: '第 $frame 帧不应显示全书 0%');
+      if (!sawChapter && find.textContaining('第 5/5 章').evaluate().isNotEmpty) {
+        sawChapter = true;
+        expect(find.textContaining('全书 80%'), findsWidgets, reason: '分页前应回退显示已保存进度 80%');
+      }
+      if (sawChapter && find.textContaining('页 · 第 5/5 章').evaluate().isNotEmpty) {
+        sawPageLabel = true;
+        break;
+      }
+    }
+    expect(sawChapter, isTrue, reason: '应进入第 5/5 章的阅读页');
+    expect(sawPageLabel, isTrue, reason: '分页完成后应调度重建，底栏带出页码');
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('第 5/5 章'), findsWidgets);
+    expect(find.textContaining('全书 80%'), findsWidgets);
+    expect(find.textContaining('全书 0%'), findsNothing, reason: '分页完成后也不应显示全书 0%');
+    expect(find.textContaining('页 · 第 5/5 章'), findsWidgets, reason: '分页完成后底栏应带出页码');
+
+    await tester.tap(find.byTooltip('返回书架'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('第 5 章 · 全书 80%'), findsWidgets);
+  });
+
+  testWidgets('目录未加载（total == 0）：回退已保存进度 80%，不显示全书 0%', (tester) async {
+    final storage = await _seedLastChapterOfFirstDemo();
+    final services = createDefaultAppServices();
+    final controller = ReaderController(
+      storage: storage,
+      services: services,
+      progressSaveDebounce: const Duration(milliseconds: 1),
+    );
+    addTearDown(controller.dispose);
+    await controller.load();
+    final book = controller.lastReadBook!;
+    tester.view.physicalSize = _phoneSize;
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(MaterialApp(home: ReaderPage(book: book, controller: controller)));
+    // 首帧目录尚未加载（total == 0），底栏回退到已保存进度而不是 0%。
+    expect(find.textContaining('第 5/5 章'), findsNothing, reason: '目录未加载时不应显示章节计数');
+    expect(find.textContaining('全书 0%'), findsNothing, reason: '目录加载中不应误显示全书 0%');
+    expect(find.textContaining('全书 80%'), findsWidgets, reason: '目录加载中应回退到已保存进度 80%');
+
+    await tester.pumpAndSettle();
+    expect(find.textContaining('第 5/5 章'), findsWidgets);
+    expect(find.textContaining('全书 80%'), findsWidgets);
+    expect(find.textContaining('全书 0%'), findsNothing);
   });
 
   testWidgets('继续阅读卡片「从头开始」：进度重置回第一章', (tester) async {

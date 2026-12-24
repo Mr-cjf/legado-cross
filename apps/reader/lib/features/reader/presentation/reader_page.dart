@@ -66,6 +66,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
   // ---- 分页 / 滚动 ----
   ChapterPagination? _pagination;
   String? _paginationKey;
+  bool _paginationRebuildScheduled = false;
   int _pageIndex = 0;
   int _layoutColumns = 1;
   int _turnDirection = 1;
@@ -759,14 +760,22 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     final chapterLabel = total > 0 ? '第 ${(_chapterIndex + 1).clamp(1, total)}/$total 章' : '';
     final canPrev = hasContent && !_chapterLoading && _chapterIndex > 0;
     final canNext = hasContent && !_chapterLoading && total > 0 && _chapterIndex < total - 1;
+    // 目录尚未加载（total == 0）时没有章数可用，回退到已保存进度；
+    // 连保存进度也没有则不显示百分比，避免把加载状态误显示为全书 0%。
+    final savedProgress = total > 0 ? null : widget.controller.progressFor(widget.book);
+    final double? savedFraction =
+        savedProgress != null && savedProgress.chapterCount > 0 ? savedProgress.bookFraction : null;
 
     final Widget progress;
     if (mode == ReaderPageMode.scroll) {
       progress = ValueListenableBuilder<double>(
         valueListenable: _scrollFractionNotifier,
         builder: (context, fraction, _) {
-          final bookFraction = total > 0 ? ((_chapterIndex + fraction) / total).clamp(0.0, 1.0).toDouble() : 0.0;
-          return _ProgressText(top: '全书 ${percentLabel(bookFraction)}', bottom: chapterLabel, palette: palette);
+          final double? bookFraction = total > 0
+              ? ((_chapterIndex + fraction) / total).clamp(0.0, 1.0).toDouble()
+              : savedFraction;
+          final top = bookFraction != null ? '全书 ${percentLabel(bookFraction)}' : '';
+          return _ProgressText(top: top, bottom: chapterLabel, palette: palette);
         },
       );
     } else {
@@ -785,10 +794,22 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
       } else {
         pageLabel = '第 ${current + 1}/$pageCount 页 · $chapterLabel';
       }
-      final fraction = pagination != null && total > 0
-          ? ((_chapterIndex + pagination.fractionForPage(current)) / total).clamp(0.0, 1.0).toDouble()
-          : 0.0;
-      progress = _ProgressText(top: '全书 ${percentLabel(fraction)}', bottom: pageLabel, palette: palette);
+      // 分页在布局阶段完成，首帧底栏可能还没有 _pagination；
+      // 此时按当前章节与字符偏移估算全书进度，避免误显示 0%。
+      final double? fraction;
+      if (pagination != null && total > 0) {
+        fraction = ((_chapterIndex + pagination.fractionForPage(current)) / total).clamp(0.0, 1.0).toDouble();
+      } else if (total > 0) {
+        final chapterLength = _chapter?.charLength ?? 0;
+        final chapterFraction = chapterLength > 0
+            ? (_pendingOffset / chapterLength).clamp(0.0, 1.0).toDouble()
+            : 0.0;
+        fraction = ((_chapterIndex + chapterFraction) / total).clamp(0.0, 1.0).toDouble();
+      } else {
+        fraction = savedFraction;
+      }
+      final top = fraction != null ? '全书 ${percentLabel(fraction)}' : '';
+      progress = _ProgressText(top: top, bottom: pageLabel, palette: palette);
     }
 
     return Material(
@@ -890,6 +911,18 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
 
   // ---- 翻页模式 ----
 
+  /// 分页在布局阶段完成，不能直接 setState；调度一帧后重建，让底栏读到页码与真实进度。
+  /// 用标志避免同一轮布局重复调度；重建后分页键已匹配，不会再进入分页分支，不会形成循环。
+  void _schedulePaginationRebuild() {
+    if (_paginationRebuildScheduled) return;
+    _paginationRebuildScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _paginationRebuildScheduled = false;
+      if (!mounted) return;
+      setState(() {});
+    });
+  }
+
   Widget _buildPagedLayout(BoxConstraints constraints, ChapterText chapter, ReaderThemePalette palette) {
     final windowWidth = MediaQuery.sizeOf(context).width;
     final horizontalPadding = _settings.horizontalPadding(windowWidth);
@@ -920,6 +953,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
       _paginationKey = layoutKey;
       _pageIndex = pagination.pageIndexForOffset(_pendingOffset);
       _pendingOffset = pagination.offsetForPage(_pageIndex);
+      _schedulePaginationRebuild();
     }
     _layoutColumns = columns;
     final pagination = _pagination!;
