@@ -2,8 +2,14 @@
 /// 调用与异常转换成友好的中文提示。
 library;
 
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:file_picker/file_picker.dart';
+
 import '../../../core/legado_core.dart';
 import 'reader_models.dart';
+import 'source_file_picker.dart';
 
 /// 导入书源或搜索时面向界面的错误。
 class SourceImportException implements Exception {
@@ -71,16 +77,167 @@ class SourceSearchException implements Exception {
 }
 
 class SourceImportService {
-  SourceImportService(this.services, {this.maxImportBytes = 2 * 1024 * 1024});
+  SourceImportService(
+    this.services, {
+    this.maxImportBytes = 2 * 1024 * 1024,
+    this.maxFileImportBytes = defaultMaxFileImportBytes,
+    this.pickFile,
+    this.cacheDirectoryProvider,
+  });
+
+  /// 从本地文件导入书源时的默认字节上限（16 MiB）。
+  static const int defaultMaxFileImportBytes = 16 * 1024 * 1024;
 
   final AppServices services;
 
   /// 单个书源 JSON 文本的体积上限，防止误粘贴超大内容。
+  /// 仅用于粘贴/链接输入，不影响本地文件导入。
   final int maxImportBytes;
+
+  /// 本地书源文件的字节上限。
+  final int maxFileImportBytes;
+
+  /// 可注入的文件选择回调；未注入时使用系统文件选择器。
+  final SourceFilePicker? pickFile;
+
+  /// 测试可注入的 Android 应用缓存目录；默认由 `path_provider` 提供。
+  final AndroidCacheDirectoryProvider? cacheDirectoryProvider;
 
   // -------------------------------------------------------------------------
   // 导入
   // -------------------------------------------------------------------------
+
+  /// 让用户从系统选择一个 `.json` 或 `.txt` 书源文件并导入。
+  ///
+  /// - 用户取消选择时返回 `null`；
+  /// - 成功或部分成功返回 [SourceImportOutcome]，规则与 [importJsonText] 一致；
+  /// - 失败抛出 [SourceImportException]。
+  ///
+  /// 文件内容只会按书源 JSON 解析，绝不会被当作书源下载地址。
+  Future<SourceImportOutcome?> pickAndImportFile() async {
+    final PlatformFile? file;
+    try {
+      file = await (pickFile ?? pickSourceFileFromSystem)();
+    } catch (_) {
+      throw const SourceImportException(
+        '无法打开文件选择器，请确认系统支持选择文件后再试。',
+        canRetry: false,
+      );
+    }
+    if (file == null) return null;
+
+    try {
+      return await _importPickedFile(file);
+    } finally {
+      if (pickFile == null) {
+        // 仅默认系统选择器在 Android 上会生成应用缓存副本，尽力清理本次副本。
+        await cleanupAndroidPickedFileCopy(
+          file,
+          cacheDirectoryProvider: cacheDirectoryProvider,
+        );
+      }
+    }
+  }
+
+  Future<SourceImportOutcome> _importPickedFile(PlatformFile file) async {
+    if (!_isSupportedSourceFileName(file.name)) {
+      throw const SourceImportException(
+        '只支持导入 .json 或 .txt 格式的书源文件。',
+        canRetry: false,
+      );
+    }
+
+    final bytes = await _readSourceFileBytes(file);
+    if (bytes.isEmpty) {
+      throw const SourceImportException(
+        '文件内容为空，请选择包含书源 JSON 的文件。',
+        canRetry: false,
+      );
+    }
+
+    final String decoded;
+    try {
+      decoded = utf8.decode(bytes);
+    } on FormatException {
+      throw const SourceImportException(
+        '文件编码无法识别，请使用 UTF-8 编码的 JSON 或 TXT 文件。',
+        canRetry: false,
+      );
+    }
+    final text = decoded.startsWith('\uFEFF') ? decoded.substring(1) : decoded;
+    if (text.trim().isEmpty) {
+      throw const SourceImportException(
+        '文件内容为空，请选择包含书源 JSON 的文件。',
+        canRetry: false,
+      );
+    }
+    try {
+      return await _importJsonText(
+        text,
+        maxBytes: maxFileImportBytes,
+        genericValidationFailure: true,
+      );
+    } on SourceImportException catch (error) {
+      // 文件导入不透传底层解析器/仓库的原始错误细节，避免回显路径或源文本。
+      throw SourceImportException(
+        error.message,
+        canRetry: error.canRetry,
+        importedCount: error.importedCount,
+      );
+    }
+  }
+
+  /// 平台选择器可能只按 MIME 过滤，这里按文件名再次限制为 `.json` / `.txt`
+  /// （忽略大小写）。文件名为空表示不可用，交给内容校验兜底。
+  static bool _isSupportedSourceFileName(String name) {
+    final trimmed = name.trim();
+    if (trimmed.isEmpty) return true;
+    final dot = trimmed.lastIndexOf('.');
+    if (dot <= 0 || dot == trimmed.length - 1) return false;
+    final extension = trimmed.substring(dot + 1).toLowerCase();
+    return extension == 'json' || extension == 'txt';
+  }
+
+  /// 按流读取文件字节，超过 [maxFileImportBytes] 时立即中断。
+  Future<Uint8List> _readSourceFileBytes(PlatformFile file) async {
+    final int? knownLength;
+    try {
+      knownLength = file.lengthSync();
+    } catch (_) {
+      throw _readFailedError;
+    }
+    if (knownLength != null && knownLength > maxFileImportBytes) {
+      throw _fileTooLargeError();
+    }
+
+    final builder = BytesBuilder(copy: false);
+    var total = 0;
+    var exceeded = false;
+    try {
+      await for (final chunk in file.readAsByteStream()) {
+        total += chunk.length;
+        if (total > maxFileImportBytes) {
+          exceeded = true;
+          break;
+        }
+        builder.add(chunk);
+      }
+    } catch (_) {
+      throw _readFailedError;
+    }
+    if (exceeded) throw _fileTooLargeError();
+    return builder.takeBytes();
+  }
+
+  SourceImportException _fileTooLargeError() => SourceImportException(
+    '文件过大，书源文件请控制在 ${_formatBytes(maxFileImportBytes)} 以内。',
+    canRetry: false,
+  );
+
+  static const SourceImportException _readFailedError = SourceImportException(
+    '读取文件失败，请确认文件可以访问后再试。',
+    canRetry: false,
+  );
 
   /// 导入书源：输入可以是书源 JSON 文本，也可以是 `http(s)://` 开头的书源地址。
   Future<SourceImportOutcome> importFromInput(String raw) async {
@@ -130,14 +287,22 @@ class SourceImportService {
   }
 
   /// 导入 JSON 文本。支持单个书源对象或书源数组。
-  Future<SourceImportOutcome> importJsonText(String jsonText) async {
+  Future<SourceImportOutcome> importJsonText(String jsonText) {
+    return _importJsonText(jsonText, maxBytes: maxImportBytes);
+  }
+
+  Future<SourceImportOutcome> _importJsonText(
+    String jsonText, {
+    required int maxBytes,
+    bool genericValidationFailure = false,
+  }) async {
     final text = jsonText.trim();
     if (text.isEmpty) {
       throw const SourceImportException('书源内容为空。', canRetry: false);
     }
-    if (text.length > maxImportBytes) {
+    if (text.length > maxBytes) {
       throw SourceImportException(
-        '书源内容过大（${_formatBytes(text.length)}），单个文件请控制在 ${_formatBytes(maxImportBytes)} 以内。',
+        '书源内容过大（${_formatBytes(text.length)}），单个文件请控制在 ${_formatBytes(maxBytes)} 以内。',
         canRetry: false,
       );
     }
@@ -164,6 +329,13 @@ class SourceImportService {
       throw const SourceImportException('没有在内容中找到任何书源。', canRetry: false);
     }
     if (importedCount == 0) {
+      if (genericValidationFailure) {
+        // 文件导入不把校验问题里的字段原始值展示给用户。
+        throw const SourceImportException(
+          '书源校验未通过，请检查文件中的书源内容是否符合格式要求。',
+          canRetry: false,
+        );
+      }
       final first = failures.first;
       throw SourceImportException(
         failures.length == 1
@@ -242,7 +414,9 @@ class SourceImportService {
     final bookUrl = book.bookUrl.trim();
     final title = book.name.trim();
     final author = book.author.trim();
-    final intro = book.intro.trim().isNotEmpty ? book.intro.trim() : '搜索关键词：${keyword.trim()}';
+    final intro = book.intro.trim().isNotEmpty
+        ? book.intro.trim()
+        : '搜索关键词：${keyword.trim()}';
     return BookshelfBook(
       id: BookshelfBook.networkId(source.bookSourceUrl, bookUrl),
       title: title.isEmpty ? '未命名书籍' : title,
@@ -272,7 +446,10 @@ class SourceImportService {
     return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
   }
 
-  SourceImportException _fromParser(ParserException error, {required String phase}) {
+  SourceImportException _fromParser(
+    ParserException error, {
+    required String phase,
+  }) {
     final detailParts = <String>[
       error.kind.name,
       error.phase,
@@ -281,9 +458,10 @@ class SourceImportService {
       if (error.url != null) error.url!,
     ];
     final message = switch (error.kind) {
-      ParserErrorKind.http => error.statusCode != null
-          ? '$phase失败：服务器返回 HTTP ${error.statusCode}。'
-          : '$phase失败：网络连接异常，请检查网络后重试。',
+      ParserErrorKind.http =>
+        error.statusCode != null
+            ? '$phase失败：服务器返回 HTTP ${error.statusCode}。'
+            : '$phase失败：网络连接异常，请检查网络后重试。',
       ParserErrorKind.ruleMissing => '$phase失败：书源缺少搜索规则，无法按关键词找书。',
       ParserErrorKind.emptyResult => '没有找到相关书籍，换个关键词试试。',
       ParserErrorKind.invalidFormat => '$phase失败：搜索页面格式无法解析。',

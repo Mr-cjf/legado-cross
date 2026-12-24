@@ -44,8 +44,14 @@ class _AddSourceDialogState extends State<_AddSourceDialog> {
 
   _Stage _stage = _Stage.input;
   bool _busy = false;
+
+  /// 当前忙碌是否由「从文件导入」触发，用于让对应按钮显示进度。
+  bool _busyFromFile = false;
   String? _error;
   String? _errorDetail;
+
+  /// 错误是否来自文件导入：显示在文件入口旁，避免与手填输入混淆。
+  bool _errorFromFile = false;
   SourceImportOutcome? _outcome;
   List<BookSource> _sources = const <BookSource>[];
   String? _selectedSourceUrl;
@@ -81,6 +87,41 @@ class _AddSourceDialogState extends State<_AddSourceDialog> {
     return name.isEmpty ? '未命名书源' : name;
   }
 
+  Future<Set<String>> _importedSourceUrls() async {
+    final all = await widget.importService.services.repository.getAll();
+    return all.map((source) => source.bookSourceUrl).toSet();
+  }
+
+  /// 导入完成后的公共收尾：切换到搜索阶段，并优先选中本次新增的可搜索书源。
+  Future<void> _applyImportOutcome(
+    SourceImportOutcome outcome,
+    Set<String> before,
+  ) async {
+    final all = await widget.importService.services.repository.getAll();
+    if (!mounted) return;
+    final searchable = all.where(_isSearchable).toList();
+    final fresh = searchable
+        .where((source) => !before.contains(source.bookSourceUrl))
+        .toList();
+    final selected = fresh.isNotEmpty
+        ? fresh.first
+        : (searchable.isNotEmpty ? searchable.first : null);
+    setState(() {
+      _busy = false;
+      _busyFromFile = false;
+      _errorFromFile = false;
+      _outcome = outcome;
+      _sources = searchable;
+      _selectedSourceUrl = selected?.bookSourceUrl;
+      _stage = _Stage.search;
+      _results = null;
+      _searchError = null;
+      _searchErrorDetail = null;
+      _addedIds.clear();
+      _addingId = null;
+    });
+  }
+
   Future<void> _submitImport() async {
     if (_busy) return;
     final raw = _inputController.text.trim();
@@ -88,54 +129,93 @@ class _AddSourceDialogState extends State<_AddSourceDialog> {
       setState(() {
         _error = '请先粘贴书源链接或书源 JSON。';
         _errorDetail = null;
+        _errorFromFile = false;
       });
       return;
     }
     FocusScope.of(context).unfocus();
     setState(() {
       _busy = true;
+      _busyFromFile = false;
       _error = null;
       _errorDetail = null;
     });
     try {
-      final before = (await widget.importService.services.repository.getAll())
-          .map((source) => source.bookSourceUrl)
-          .toSet();
+      final before = await _importedSourceUrls();
+      if (!mounted) return;
       final outcome = await widget.importService.importFromInput(raw);
       if (!mounted) return;
-      final all = await widget.importService.services.repository.getAll();
-      final searchable = all.where(_isSearchable).toList();
-      final fresh = searchable
-          .where((source) => !before.contains(source.bookSourceUrl))
-          .toList();
-      final selected = fresh.isNotEmpty
-          ? fresh.first
-          : (searchable.isNotEmpty ? searchable.first : null);
-      setState(() {
-        _busy = false;
-        _outcome = outcome;
-        _sources = searchable;
-        _selectedSourceUrl = selected?.bookSourceUrl;
-        _stage = _Stage.search;
-        _results = null;
-        _searchError = null;
-        _searchErrorDetail = null;
-        _addedIds.clear();
-        _addingId = null;
-      });
+      await _applyImportOutcome(outcome, before);
     } on SourceImportException catch (error) {
       if (!mounted) return;
       setState(() {
         _busy = false;
+        _busyFromFile = false;
         _error = error.message;
         _errorDetail = error.detail;
+        _errorFromFile = false;
       });
     } catch (error) {
       if (!mounted) return;
       setState(() {
         _busy = false;
+        _busyFromFile = false;
         _error = '导入书源时出了点问题，请稍后重试。';
         _errorDetail = '$error';
+        _errorFromFile = false;
+      });
+    }
+  }
+
+  /// 从系统文件选择器挑选书源文件并直接导入，无需再填入文本框。
+  Future<void> _pickFile() async {
+    if (_busy) return;
+    FocusScope.of(context).unfocus();
+    final previousError = _error;
+    final previousErrorDetail = _errorDetail;
+    final previousErrorFromFile = _errorFromFile;
+    setState(() {
+      _busy = true;
+      _busyFromFile = true;
+      _error = null;
+      _errorDetail = null;
+    });
+    try {
+      final before = await _importedSourceUrls();
+      if (!mounted) return;
+      final outcome = await widget.importService.pickAndImportFile();
+      if (!mounted) return;
+      if (outcome == null) {
+        // 用户取消系统选择：留在原界面，恢复原输入、错误提示与按钮状态。
+        setState(() {
+          _busy = false;
+          _busyFromFile = false;
+          _error = previousError;
+          _errorDetail = previousErrorDetail;
+          _errorFromFile = previousErrorFromFile;
+        });
+        return;
+      }
+      await _applyImportOutcome(outcome, before);
+    } on SourceImportException catch (error) {
+      if (!mounted) return;
+      final message = error.message.trim();
+      setState(() {
+        _busy = false;
+        _busyFromFile = false;
+        _error = message.isEmpty ? '导入书源时出了点问题，请稍后重试。' : message;
+        // 不展示技术细节，避免把本机路径或堆栈暴露给用户。
+        _errorDetail = null;
+        _errorFromFile = true;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _busyFromFile = false;
+        _error = '导入书源时出了点问题，请稍后重试。';
+        _errorDetail = null;
+        _errorFromFile = true;
       });
     }
   }
@@ -232,6 +312,8 @@ class _AddSourceDialogState extends State<_AddSourceDialog> {
       _stage = _Stage.input;
       _error = null;
       _errorDetail = null;
+      _errorFromFile = false;
+      _busyFromFile = false;
       _results = null;
       _searchError = null;
       _searchErrorDetail = null;
@@ -247,44 +329,48 @@ class _AddSourceDialogState extends State<_AddSourceDialog> {
   @override
   Widget build(BuildContext context) {
     final media = MediaQuery.of(context);
-    return Dialog(
-      backgroundColor: Colors.transparent,
-      elevation: 0,
-      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
-      child: ConstrainedBox(
-        constraints: BoxConstraints(
-          maxWidth: 580,
-          maxHeight: media.size.height * 0.86,
-        ),
-        child: Container(
-          clipBehavior: Clip.antiAlias,
-          decoration: BoxDecoration(
-            color: ShelfPalette.surface,
-            borderRadius: BorderRadius.circular(22),
-            border: Border.all(color: ShelfPalette.line),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.5),
-                blurRadius: 42,
-                offset: const Offset(0, 18),
-              ),
-            ],
+    return PopScope(
+      // 忙碌时拦截返回键、Esc 与点击遮罩，避免导入仍在进行时关闭对话框。
+      canPop: !_busy,
+      child: Dialog(
+        backgroundColor: Colors.transparent,
+        elevation: 0,
+        insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxWidth: 580,
+            maxHeight: media.size.height * 0.86,
           ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              _buildHeader(),
-              Flexible(
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.fromLTRB(22, 4, 22, 20),
-                  child: _stage == _Stage.input
-                      ? _buildInputStage()
-                      : _buildSearchStage(),
+          child: Container(
+            clipBehavior: Clip.antiAlias,
+            decoration: BoxDecoration(
+              color: ShelfPalette.surface,
+              borderRadius: BorderRadius.circular(22),
+              border: Border.all(color: ShelfPalette.line),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.5),
+                  blurRadius: 42,
+                  offset: const Offset(0, 18),
                 ),
-              ),
-              _buildFooter(),
-            ],
+              ],
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _buildHeader(),
+                Flexible(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.fromLTRB(22, 4, 22, 20),
+                    child: _stage == _Stage.input
+                        ? _buildInputStage()
+                        : _buildSearchStage(),
+                  ),
+                ),
+                _buildFooter(),
+              ],
+            ),
           ),
         ),
       ),
@@ -308,9 +394,7 @@ class _AddSourceDialogState extends State<_AddSourceDialog> {
               ),
             ),
             child: Icon(
-              isInput
-                  ? Icons.add_link_rounded
-                  : Icons.travel_explore_rounded,
+              isInput ? Icons.add_link_rounded : Icons.travel_explore_rounded,
               size: 20,
               color: ShelfPalette.accent,
             ),
@@ -333,7 +417,7 @@ class _AddSourceDialogState extends State<_AddSourceDialog> {
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  isInput ? '粘贴 Legado 书源链接或 JSON' : '选一个书源，搜索关键词后把书加入书架',
+                  isInput ? '选个书源文件，或粘贴链接 / JSON。' : '选一个书源，搜索关键词后把书加入书架',
                   style: const TextStyle(
                     color: ShelfPalette.muted,
                     fontSize: 12,
@@ -364,20 +448,21 @@ class _AddSourceDialogState extends State<_AddSourceDialog> {
         decoration: const BoxDecoration(
           border: Border(top: BorderSide(color: ShelfPalette.line)),
         ),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.end,
+        child: Wrap(
+          alignment: WrapAlignment.end,
+          spacing: 8,
+          runSpacing: 8,
           children: [
             TextButton(
               onPressed: _busy ? null : _close,
               child: const Text('取消'),
             ),
-            const SizedBox(width: 8),
             FilledButton.icon(
               onPressed: _busy ? null : _submitImport,
-              icon: _busy
+              icon: _busy && !_busyFromFile
                   ? const _ButtonSpinner()
                   : const Icon(Icons.download_rounded, size: 18),
-              label: Text(_busy ? '正在导入…' : '导入书源'),
+              label: Text(_busy && !_busyFromFile ? '正在导入…' : '导入书源'),
             ),
           ],
         ),
@@ -406,19 +491,61 @@ class _AddSourceDialogState extends State<_AddSourceDialog> {
   }
 
   Widget _buildInputStage() {
+    final fileBusy = _busy && _busyFromFile;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
-        const Text(
-          '支持两种方式：\n· 书源链接：以 http(s):// 开头、返回书源 JSON 的地址\n· 书源 JSON：从 Legado 导出的书源文本（单个对象或数组）',
-          style: TextStyle(
-            color: ShelfPalette.muted,
-            fontSize: 12.5,
-            height: 1.65,
+        SizedBox(
+          width: double.infinity,
+          child: OutlinedButton.icon(
+            onPressed: _busy ? null : _pickFile,
+            style: OutlinedButton.styleFrom(
+              minimumSize: const Size.fromHeight(50),
+              backgroundColor: ShelfPalette.accent.withValues(alpha: 0.12),
+              disabledBackgroundColor: ShelfPalette.accent.withValues(
+                alpha: 0.05,
+              ),
+              foregroundColor: ShelfPalette.accent,
+              disabledForegroundColor: ShelfPalette.faint,
+              side: BorderSide(
+                color: _busy
+                    ? ShelfPalette.line
+                    : ShelfPalette.accent.withValues(alpha: 0.5),
+              ),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14),
+              ),
+              textStyle: const TextStyle(
+                fontFamilyFallback: kShelfSansFallback,
+                fontSize: 15,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            icon: fileBusy
+                ? const _ButtonSpinner(color: ShelfPalette.accent)
+                : const Icon(Icons.folder_open_rounded, size: 19),
+            label: Text(fileBusy ? '正在导入文件…' : '从文件导入'),
           ),
         ),
+        const SizedBox(height: 10),
+        Text(
+          '支持 UTF-8 编码的 .json 或 .txt 书源，'
+          '最大 ${_formatFileLimit(widget.importService.maxFileImportBytes)}。'
+          '相同地址会更新。',
+          style: const TextStyle(
+            color: ShelfPalette.faint,
+            fontSize: 11.5,
+            height: 1.5,
+          ),
+        ),
+        if (_errorFromFile && _error != null) ...[
+          const SizedBox(height: 10),
+          _ErrorBox(message: _error!, detail: _errorDetail),
+        ],
         const SizedBox(height: 16),
+        const _OrDivider(),
+        const SizedBox(height: 14),
         const _FieldLabel('书源链接或 JSON'),
         const SizedBox(height: 8),
         TextField(
@@ -440,39 +567,15 @@ class _AddSourceDialogState extends State<_AddSourceDialog> {
               setState(() {
                 _error = null;
                 _errorDetail = null;
+                _errorFromFile = false;
               });
             }
           },
         ),
-        if (_error != null) ...[
+        if (!_errorFromFile && _error != null) ...[
           const SizedBox(height: 12),
           _ErrorBox(message: _error!, detail: _errorDetail),
         ],
-        const SizedBox(height: 14),
-        const Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Padding(
-              padding: EdgeInsets.only(top: 1),
-              child: Icon(
-                Icons.info_outline_rounded,
-                size: 14,
-                color: ShelfPalette.faint,
-              ),
-            ),
-            SizedBox(width: 6),
-            Expanded(
-              child: Text(
-                '书源会保存在本机；没有网络时，内置演示书籍依然可以离线阅读。',
-                style: TextStyle(
-                  color: ShelfPalette.faint,
-                  fontSize: 11.5,
-                  height: 1.5,
-                ),
-              ),
-            ),
-          ],
-        ),
       ],
     );
   }
@@ -575,10 +678,7 @@ class _AddSourceDialogState extends State<_AddSourceDialog> {
                 enabled: !_busy,
                 textInputAction: TextInputAction.search,
                 onSubmitted: (_) => _submitSearch(),
-                style: const TextStyle(
-                  color: ShelfPalette.text,
-                  fontSize: 14,
-                ),
+                style: const TextStyle(color: ShelfPalette.text, fontSize: 14),
                 decoration: const InputDecoration(
                   hintText: '输入书名或作者，例如：剑来',
                   prefixIcon: Icon(
@@ -877,7 +977,13 @@ class _SearchResultTile extends StatelessWidget {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          BookCover(title: title, subtitle: author, width: 44, height: 60, radius: 6),
+          BookCover(
+            title: title,
+            subtitle: author,
+            width: 44,
+            height: 60,
+            radius: 6,
+          ),
           const SizedBox(width: 12),
           Expanded(
             child: Column(
@@ -954,7 +1060,9 @@ class _SearchResultTile extends StatelessWidget {
                             tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                             foregroundColor: ShelfPalette.accent,
                             side: BorderSide(
-                              color: ShelfPalette.accent.withValues(alpha: 0.55),
+                              color: ShelfPalette.accent.withValues(
+                                alpha: 0.55,
+                              ),
                             ),
                             textStyle: const TextStyle(
                               fontSize: 12.5,
@@ -1086,6 +1194,40 @@ class _FieldLabel extends StatelessWidget {
         fontWeight: FontWeight.w700,
         letterSpacing: 1.4,
       ),
+    );
+  }
+}
+
+String _formatFileLimit(int bytes) {
+  const mib = 1024 * 1024;
+  if (bytes >= mib && bytes % mib == 0) return '${bytes ~/ mib} MiB';
+  const kib = 1024;
+  if (bytes >= kib && bytes % kib == 0) return '${bytes ~/ kib} KiB';
+  return '$bytes 字节';
+}
+
+class _OrDivider extends StatelessWidget {
+  const _OrDivider();
+
+  @override
+  Widget build(BuildContext context) {
+    return const Row(
+      children: [
+        Expanded(child: Divider(height: 1, color: ShelfPalette.line)),
+        Padding(
+          padding: EdgeInsets.symmetric(horizontal: 12),
+          child: Text(
+            '或',
+            style: TextStyle(
+              color: ShelfPalette.faint,
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              height: 1.2,
+            ),
+          ),
+        ),
+        Expanded(child: Divider(height: 1, color: ShelfPalette.line)),
+      ],
     );
   }
 }

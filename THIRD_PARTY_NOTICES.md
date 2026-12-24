@@ -39,6 +39,20 @@
 > - 插件平台/工具链传递依赖：platform 3.2.0、plugin_platform_interface 2.1.8、xdg_directories 1.1.0、ffi 2.2.0、objective_c 9.6.4、jni 1.3.0、jni_flutter 1.1.1、jni_util 1.0.1、hooks 2.2.0、code_assets 2.2.0、record_use 1.1.1、package_config 3.0.0、pub_semver 2.2.1、args 2.7.0、cli_util 0.6.2、logging 1.3.0 —— BSD-3-Clause（crypto 3.0.8 同属 BSD-3-Clause，Wave 7 起已提升为直接依赖，见上表）
 > - yaml 3.1.4（工具链传递依赖）—— MIT
 
+## 系统文件选择依赖（file_picker，`apps/reader/pubspec.yaml`）
+
+| 名称 | 解析版本 | 用途 | 许可 |
+|---|---|---|---|
+| file_picker | 13.4.1（pubspec 精确锁定） | 添加书源时调用系统文件选择器从本地选择文件（单一直接依赖） | MIT |
+
+> 传递依赖（pubspec.lock 解析，均为相对上一节新增项；已逐个核对 pub cache 中各包 LICENSE 文件）：
+> - file_picker 平台实现：file_picker_platform_interface 4.3.0、android_file_picker 2.2.2、file_picker_darwin 2.5.2、file_picker_linux 2.0.5、windows_file_picker 2.0.2、file_picker_web 4.2.2 —— MIT（Copyright (c) 2018 Miguel Ruivo）
+> - cross_file 0.3.5+5 —— BSD-3-Clause（Copyright 2013 The Flutter Authors）
+> - win32 6.4.0、ffi_leak_tracker 0.1.2 —— BSD-3-Clause（Copyright (c) 2024 / 2026, Halil Durmus；windows_file_picker 经 win32 引入，win32 再引入 ffi_leak_tracker）
+> - web 1.1.2 —— BSD-3-Clause（Copyright 2023, the Dart project authors；file_picker_web 引入）
+> - flutter_web_plugins 0.0.0（Flutter SDK 内置，file_picker_web 引入）—— BSD-3-Clause
+> - dbus 0.8.1（file_picker_linux 引入，仅 Linux 代码使用）—— **Mozilla Public License 2.0（MPL-2.0，弱著佐权/文件级 copyleft，非 GPL/AGPL/LGPL）**；源码原样未改，仅随 Linux 桌面构建编译；该版源码可从 https://pub.dev/api/archives/dbus-0.8.1.tar.gz 获得，上游 https://github.com/canonical/dbus.dart 。其 NOTICES.Z 可能含跨平台许可文本，不等于编译进对应平台代码。对外分发含 Linux 的二进制时需履行 MPL-2.0 对受覆盖源码的提供义务
+
 ## Android 单 APK 内置组件（随 APK 分发，Wave 7 起）
 
 Android 单 APK 已改用 `digidem/nodejs-mobile` 内置 Node 运行时；下列二进制与许可证随 APK 分发，不是"不随包分发"组件。旧伴侣路径（用户自装 Termux + proot-distro Ubuntu）与内置 PRoot 实验仅作为历史，不包含在本 APK 中。

@@ -29,6 +29,10 @@ Android 的验证范围限于模拟器，尚未验证 ARM64 真机与真实模�
 - 集成外置 dsh Agent，通过 MCP + 调试 WebSocket 辅助生成与调试书源。
 - 自有代码默认 **MIT** 许可；不得引入 GPL/AGPL 代码（详见 `docs/licensing.md`）。
 
+## 添加书源
+
+书架「添加书源」窗口保留输入链接与粘贴 JSON 两种方式，同时支持『从文件导入』：用系统文件选择器选取 UTF-8（可含 BOM）的 `.json` 或包含 Legado 书源 JSON 结构的 `.txt` 文件，内容可为单个书源对象或数组，文件最大 16 MiB。导入只解析本地书源数据，不请求文件中的 URL；重复地址按原有规则更新，部分成功时会提示结果。取消选择会保留窗口中已有输入。该功能计划随 Android `1.0.1+2`（Windows x64 一并打包）提供，当前验证进度与验收记录见 [source-file-import](docs/versions/source-file-import/README.md)。
+
 ## 协作规范与版本文档
 
 - [AGENTS.md](AGENTS.md)：所有 Agent 与贡献者共用的任务入口、协作流程与项目专属工程规则。
