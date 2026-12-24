@@ -23,6 +23,7 @@ class JsEvaluationResult {
   const JsEvaluationResult({
     this.values = const <String>[],
     this.logs = const <String>[],
+    this.diagnostics = const <JsDiagnostic>[],
   });
 
   /// 字符串结果列表（列表规则返回多个，单值规则返回一个）。
@@ -30,11 +31,20 @@ class JsEvaluationResult {
 
   /// JS 内部 `java.log` 等产生的日志。
   final List<String> logs;
+
+  /// 结构化诊断（能力缺失、执行失败、超时等）。
+  final List<JsDiagnostic> diagnostics;
+
+  /// 五态判别结果（显式诊断优先，其次依据 [values] 是否为空）。
+  RuleOutcome get outcome =>
+      classifyRuleOutcome(hasValues: values.isNotEmpty, diagnostics: diagnostics);
 }
 
 /// 未注入 JS 引擎时的占位实现：直接报告不支持。
 class UnsupportedJsEvaluator implements JsEvaluator {
   const UnsupportedJsEvaluator();
+
+  static const String unsupportedMessage = '[js] 当前未接入 JS 引擎，@js / <js> / JS 模板暂不支持';
 
   @override
   Future<JsEvaluationResult> evaluate(
@@ -43,8 +53,15 @@ class UnsupportedJsEvaluator implements JsEvaluator {
     required RuleContext context,
     bool asTemplate = false,
   }) async {
-    return JsEvaluationResult(
-      logs: <String>['[js] 当前未接入 JS 引擎，@js / <js> / JS 模板暂不支持'],
+    return const JsEvaluationResult(
+      logs: <String>[unsupportedMessage],
+      diagnostics: <JsDiagnostic>[
+        JsDiagnostic(
+          code: RuleDiagnosticCode.capabilityUnsupported,
+          message: unsupportedMessage,
+          capability: 'js',
+        ),
+      ],
     );
   }
 }

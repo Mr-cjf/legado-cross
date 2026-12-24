@@ -1,7 +1,9 @@
+import 'dart:async';
 import 'dart:convert';
 
 import '../contracts/rule_engine.dart';
 import '../contracts/source_http_client.dart';
+import '../engine/source_rate_limiter.dart';
 import '../models/book_source.dart';
 import '../models/rules.dart';
 import 'parse_models.dart';
@@ -17,11 +19,15 @@ class SourceParser {
   SourceParser({
     required this.ruleEngine,
     required this.httpClient,
+    this.rateLimiter,
     this.maxPages = 20,
   }) : assert(maxPages > 0, 'maxPages 必须大于 0');
 
   final RuleEngine ruleEngine;
   final SourceHttpClient httpClient;
+
+  /// 书源级限速器（常驻实例）；未注入时请求行为保持不变。
+  final SourceRateLimiter? rateLimiter;
 
   /// 目录 / 正文分页抓取的最大页数（含首页）。
   final int maxPages;
@@ -39,8 +45,7 @@ class SourceParser {
     const phase = 'search';
     final searchUrl = source.searchUrl;
     if (searchUrl == null || searchUrl.trim().isEmpty) {
-      throw const ParserException(
-        kind: ParserErrorKind.ruleMissing,
+      throw _ruleMissing(
         phase: phase,
         message: '书源未配置 searchUrl',
         field: 'searchUrl',
@@ -48,15 +53,14 @@ class SourceParser {
     }
     final bookListRule = source.ruleSearch.bookList;
     if (bookListRule == null || bookListRule.trim().isEmpty) {
-      throw const ParserException(
-        kind: ParserErrorKind.ruleMissing,
+      throw _ruleMissing(
         phase: phase,
         message: '缺少规则字段 ruleSearch.bookList',
         field: 'ruleSearch.bookList',
       );
     }
     final url = expandUrlTemplate(searchUrl, key: key, page: page);
-    final response = await _fetch(phase: phase, url: url);
+    final response = await _fetch(phase: phase, url: url, source: source);
     final pageUrl = _pageUrl(response, url);
     return _parseBookList(
       source: source,
@@ -82,8 +86,7 @@ class SourceParser {
     String phase = 'explore',
   }) {
     if (raw == null || raw.trim().isEmpty) {
-      throw ParserException(
-        kind: ParserErrorKind.ruleMissing,
+      throw _ruleMissing(
         phase: phase,
         message: '书源未配置 exploreUrl',
         field: 'exploreUrl',
@@ -139,19 +142,116 @@ class SourceParser {
           url: url,
           style: map['style'],
           infoMap: map['infoMap'],
+          layout: parseExploreLayout(map['style']),
+          infoFields: parseExploreInfoFields(map['infoMap']),
         ),
       );
     }
     if (categories.isEmpty) {
-      throw ParserException(
-        kind: ParserErrorKind.emptyResult,
+      throw _diagnosticException(
+        diagnostics: const <JsDiagnostic>[],
+        hasValues: false,
         phase: phase,
-        message: 'exploreUrl 未配置任何分类',
         field: 'exploreUrl',
+        noMatchMessage: 'exploreUrl 未配置任何分类',
         rule: raw,
       );
     }
     return categories;
+  }
+
+  /// 将 exploreUrl 条目的 `style` 解释为结构化排版信息。
+  ///
+  /// 键名按 Android Flexbox 布局参数约定解释（**语义待验证**，规范未展开
+  /// `style` 语义）；全部按 JSON 声明值原样保留，不按真机渲染结果反推。
+  /// 未识别的键原样保存在 [ExploreLayout.extra]。
+  static ExploreLayout parseExploreLayout(Object? style) {
+    if (style is! Map) return ExploreLayout.none;
+    double? readDouble(String key) {
+      final value = style[key];
+      if (value is num) return value.toDouble();
+      if (value is String) return double.tryParse(value.trim());
+      return null;
+    }
+
+    int? readInt(String key) {
+      final value = style[key];
+      if (value is int) return value;
+      if (value is num) return value.round();
+      if (value is String) return int.tryParse(value.trim());
+      return null;
+    }
+
+    num? readNum(String key) {
+      final value = style[key];
+      if (value is num) return value;
+      if (value is String) return num.tryParse(value.trim());
+      return null;
+    }
+
+    bool? readBool(String key) {
+      final value = style[key];
+      if (value is bool) return value;
+      if (value is String) {
+        final normalized = value.trim().toLowerCase();
+        if (normalized == 'true' || normalized == '1') return true;
+        if (normalized == 'false' || normalized == '0') return false;
+      }
+      return null;
+    }
+
+    const knownKeys = <String>{
+      'layout_flexGrow',
+      'layout_flexShrink',
+      'layout_flexBasisPercent',
+      'layout_alignSelf',
+      'layout_order',
+      'layout_wrapBefore',
+      'layout_minWidth',
+      'layout_minHeight',
+      'layout_maxWidth',
+      'layout_maxHeight',
+      'layout_marginLeft',
+      'layout_marginTop',
+      'layout_marginRight',
+      'layout_marginBottom',
+    };
+    final extra = <String, dynamic>{};
+    for (final entry in style.entries) {
+      final key = entry.key.toString();
+      if (!knownKeys.contains(key)) extra[key] = entry.value;
+    }
+    return ExploreLayout(
+      flexGrow: readDouble('layout_flexGrow'),
+      flexShrink: readDouble('layout_flexShrink'),
+      flexBasisPercent: readDouble('layout_flexBasisPercent'),
+      alignSelf: readNum('layout_alignSelf'),
+      order: readInt('layout_order'),
+      wrapBefore: readBool('layout_wrapBefore'),
+      minWidth: readDouble('layout_minWidth'),
+      minHeight: readDouble('layout_minHeight'),
+      maxWidth: readDouble('layout_maxWidth'),
+      maxHeight: readDouble('layout_maxHeight'),
+      marginLeft: readDouble('layout_marginLeft'),
+      marginTop: readDouble('layout_marginTop'),
+      marginRight: readDouble('layout_marginRight'),
+      marginBottom: readDouble('layout_marginBottom'),
+      extra: extra,
+    );
+  }
+
+  /// 将 exploreUrl 条目的 `infoMap` 解释为键值映射（**语义待验证**：
+  /// 假设为字段名到规则/占位键的映射，仅保留标量值）。
+  static Map<String, String> parseExploreInfoFields(Object? infoMap) {
+    if (infoMap is! Map) return const <String, String>{};
+    final result = <String, String>{};
+    for (final entry in infoMap.entries) {
+      final value = entry.value;
+      if (value == null) continue;
+      if (value is Map || value is List) continue;
+      result[entry.key.toString()] = value.toString();
+    }
+    return result;
   }
 
   /// 抓取某个发现分类的第 [page] 页，按 `ruleExplore` 解析书籍列表。
@@ -162,8 +262,7 @@ class SourceParser {
   }) async {
     const phase = 'explore';
     if (category.url.trim().isEmpty) {
-      throw const ParserException(
-        kind: ParserErrorKind.ruleMissing,
+      throw _ruleMissing(
         phase: phase,
         message: '发现分类未配置 url',
         field: 'exploreUrl.url',
@@ -171,15 +270,14 @@ class SourceParser {
     }
     final bookListRule = source.ruleExplore.bookList;
     if (bookListRule == null || bookListRule.trim().isEmpty) {
-      throw const ParserException(
-        kind: ParserErrorKind.ruleMissing,
+      throw _ruleMissing(
         phase: phase,
         message: '缺少规则字段 ruleExplore.bookList',
         field: 'ruleExplore.bookList',
       );
     }
     final url = resolveUrl(source.bookSourceUrl, category.pageUrl(page));
-    final response = await _fetch(phase: phase, url: url);
+    final response = await _fetch(phase: phase, url: url, source: source);
     final pageUrl = _pageUrl(response, url);
     return _parseBookList(
       source: source,
@@ -199,8 +297,7 @@ class SourceParser {
   Future<BookInfo> bookInfo(BookSource source, String bookUrl) async {
     const phase = 'bookInfo';
     if (bookUrl.trim().isEmpty) {
-      throw const ParserException(
-        kind: ParserErrorKind.ruleMissing,
+      throw _ruleMissing(
         phase: phase,
         message: '缺少书籍详情 URL',
         field: 'bookUrl',
@@ -208,14 +305,13 @@ class SourceParser {
     }
     final rule = source.ruleBookInfo;
     if (rule.name == null || rule.name!.trim().isEmpty) {
-      throw const ParserException(
-        kind: ParserErrorKind.ruleMissing,
+      throw _ruleMissing(
         phase: phase,
         message: '缺少规则字段 ruleBookInfo.name',
         field: 'ruleBookInfo.name',
       );
     }
-    final response = await _fetch(phase: phase, url: bookUrl);
+    final response = await _fetch(phase: phase, url: bookUrl, source: source);
     final pageUrl = _pageUrl(response, bookUrl);
     final context = RuleContext(
       baseUrl: pageUrl,
@@ -233,11 +329,11 @@ class SourceParser {
       );
       final initValue = (initResponse.first ?? '').trim();
       if (initValue.isEmpty) {
-        throw ParserException(
-          kind: ParserErrorKind.emptyResult,
+        throw _responseException(
+          initResponse,
           phase: phase,
-          message: 'init 规则未匹配到详情容器',
           field: 'ruleBookInfo.init',
+          noMatchMessage: 'init 规则未匹配到详情容器',
           rule: rule.init,
           url: pageUrl,
         );
@@ -352,14 +448,23 @@ class SourceParser {
   Future<TocResult> toc(BookSource source, String tocUrl) async {
     const phase = 'toc';
     if (tocUrl.trim().isEmpty) {
-      throw const ParserException(
-        kind: ParserErrorKind.ruleMissing,
+      throw _ruleMissing(
         phase: phase,
         message: '缺少目录 URL',
         field: 'tocUrl',
       );
     }
     final rule = source.ruleToc;
+    final diagnostics = <JsDiagnostic>[];
+    // 目录阶段执行的 JS 钩子当前未接入 JS 引擎：仅在执行到本阶段时明确
+    // 诊断，不因字段存在而中断整条流水线。
+    _collectUnsupportedFieldDiagnostics(
+      diagnostics,
+      fields: <String, String?>{
+        'ruleToc.preUpdateJs': rule.preUpdateJs,
+        'ruleToc.formatJs': rule.formatJs,
+      },
+    );
     final chapters = <Chapter>[];
     final visited = <String>{};
     final pages = <String>[];
@@ -367,7 +472,11 @@ class SourceParser {
     var pageCount = 0;
     while (true) {
       if (!visited.add(currentUrl)) break;
-      final response = await _fetch(phase: phase, url: currentUrl);
+      final response = await _fetch(
+        phase: phase,
+        url: currentUrl,
+        source: source,
+      );
       final pageUrl = _pageUrl(response, currentUrl);
       pages.add(pageUrl);
       final context = RuleContext(
@@ -459,16 +568,21 @@ class SourceParser {
       currentUrl = nextUrl;
     }
     if (chapters.isEmpty) {
-      throw ParserException(
-        kind: ParserErrorKind.emptyResult,
+      throw _diagnosticException(
+        diagnostics: const <JsDiagnostic>[],
+        hasValues: false,
         phase: phase,
-        message: '目录未解析到任何章节',
         field: 'ruleToc.chapterList',
+        noMatchMessage: '目录未解析到任何章节',
         rule: rule.chapterList,
         url: pages.isEmpty ? tocUrl : pages.first,
       );
     }
-    return TocResult(chapters: chapters, pages: pages);
+    return TocResult(
+      chapters: chapters,
+      pages: pages,
+      diagnostics: diagnostics,
+    );
   }
 
   // ---------------------------------------------------------------------------
@@ -479,8 +593,7 @@ class SourceParser {
   Future<ContentResult> content(BookSource source, String chapterUrl) async {
     const phase = 'content';
     if (chapterUrl.trim().isEmpty) {
-      throw const ParserException(
-        kind: ParserErrorKind.ruleMissing,
+      throw _ruleMissing(
         phase: phase,
         message: '缺少章节 URL',
         field: 'chapterUrl',
@@ -488,13 +601,24 @@ class SourceParser {
     }
     final rule = source.ruleContent;
     if (rule.content == null || rule.content!.trim().isEmpty) {
-      throw const ParserException(
-        kind: ParserErrorKind.ruleMissing,
+      throw _ruleMissing(
         phase: phase,
         message: '缺少规则字段 ruleContent.content',
         field: 'ruleContent.content',
       );
     }
+    final diagnostics = <JsDiagnostic>[];
+    // 正文阶段依赖 JS / WebView / 加解密能力的字段当前未接入：仅在执行到
+    // 本阶段时明确诊断，不因字段存在而中断整条流水线。
+    _collectUnsupportedFieldDiagnostics(
+      diagnostics,
+      fields: <String, String?>{
+        'ruleContent.webJs': rule.webJs,
+        'ruleContent.callBackJs': rule.callBackJs,
+        'ruleContent.payAction': rule.payAction,
+        'ruleContent.imageDecode': rule.imageDecode,
+      },
+    );
     final visited = <String>{};
     final pages = <String>[];
     final segments = <String>[];
@@ -503,7 +627,11 @@ class SourceParser {
     var pageCount = 0;
     while (true) {
       if (!visited.add(currentUrl)) break;
-      final response = await _fetch(phase: phase, url: currentUrl);
+      final response = await _fetch(
+        phase: phase,
+        url: currentUrl,
+        source: source,
+      );
       final pageUrl = _pageUrl(response, currentUrl);
       pages.add(pageUrl);
       final context = RuleContext(
@@ -519,13 +647,14 @@ class SourceParser {
           context,
         );
       }
-      var pageText = await _extractContent(
+      final extraction = await _extractContent(
         rule,
         phase,
         response.body,
         pageUrl,
         context,
       );
+      var pageText = extraction.text;
       final sub = await _evalOptional(
         phase: phase,
         field: 'ruleContent.subContent',
@@ -542,11 +671,12 @@ class SourceParser {
         pageText = pageText.isEmpty ? subText : '$pageText\n$subText';
       }
       if (pageText.isEmpty) {
-        throw ParserException(
-          kind: ParserErrorKind.emptyResult,
+        throw _diagnosticException(
+          diagnostics: extraction.diagnostics,
+          hasValues: false,
           phase: phase,
-          message: '正文规则未匹配到内容',
           field: 'ruleContent.content',
+          noMatchMessage: '正文规则未匹配到内容',
           rule: rule.content,
           url: pageUrl,
         );
@@ -577,10 +707,144 @@ class SourceParser {
         field: 'ruleContent.replaceRegex',
       );
     }
+    final orderedPages = pages.isEmpty ? chapterUrl : pages.last;
+    final resources = _extractResources(
+      contentText,
+      rule.sourceRegex,
+      baseUrl: orderedPages,
+      phase: phase,
+      field: 'ruleContent.sourceRegex',
+    );
     return ContentResult(
       title: title,
       content: contentText.trim(),
       pages: pages,
+      resources: resources,
+      imageStyle: parseContentImageStyle(rule.imageStyle),
+      diagnostics: diagnostics,
+    );
+  }
+
+  /// 将 `ruleContent.imageStyle` 解析为结构化显示模式（**语义待验证**：
+  /// 规范仅列出字段名，未展开取值定义；假设为单个风格标识）。
+  static ContentImageStyle? parseContentImageStyle(String? raw) {
+    final trimmed = raw?.trim() ?? '';
+    if (trimmed.isEmpty) return null;
+    final token = trimmed.split(RegExp(r'[\s,;]+')).first.toUpperCase();
+    final mode = switch (token) {
+      'FULL' => ContentImageMode.full,
+      'TEXT' => ContentImageMode.text,
+      'NONE' || 'HIDDEN' || 'OFF' => ContentImageMode.hidden,
+      _ => ContentImageMode.unknown,
+    };
+    return ContentImageStyle(raw: trimmed, mode: mode);
+  }
+
+  // ---------------------------------------------------------------------------
+  // 段评（review）
+  // ---------------------------------------------------------------------------
+
+  /// 抓取 [reviewUrl] 并按 `ruleReview` 解析段评列表。
+  ///
+  /// 语义假设（**语义待验证**，规范只列出 `ruleReview` 字段名）：整页作为
+  /// 评论集合容器，`contentRule` 以 `all` 模式提取全部评论文本，`avatarRule`
+  /// 与 `postTimeRule` 同样以 `all` 模式提取并按出现顺序与评论文本逐条配对。
+  /// 未展开语义的 `summary*` / `reviewDetail*` / `detail*` / `reply*` 系列
+  /// 以及 JS 类字段不执行，按字段给出 [RuleDiagnosticCode.capabilityUnsupported]
+  /// 诊断；写操作 URL 字段（投票、发布、引用、删除）只保留在配置模型中，
+  /// 本读取入口不发起写请求。
+  Future<ReviewResult> review(BookSource source, String reviewUrl) async {
+    const phase = 'review';
+    final rule = source.ruleReview;
+    final diagnostics = <JsDiagnostic>[];
+    if (!rule.enabled) {
+      // 书源明确关闭段评：不静默跳过，返回可判别原因与诊断。
+      diagnostics.add(
+        const JsDiagnostic(
+          code: RuleDiagnosticCode.noMatch,
+          message: '书源已关闭段评（ruleReview.enabled=false），未抓取段评页',
+          ruleField: 'ruleReview.enabled',
+        ),
+      );
+      return ReviewResult(diagnostics: diagnostics, skipped: true);
+    }
+    if (reviewUrl.trim().isEmpty) {
+      throw _ruleMissing(
+        phase: phase,
+        message: '缺少段评 URL',
+        field: 'reviewUrl',
+      );
+    }
+    if (rule.contentRule == null || rule.contentRule!.trim().isEmpty) {
+      throw _ruleMissing(
+        phase: phase,
+        message: '缺少规则字段 ruleReview.contentRule',
+        field: 'ruleReview.contentRule',
+      );
+    }
+    _collectReviewUnsupportedDiagnostics(rule, diagnostics);
+    final response = await _fetch(phase: phase, url: reviewUrl, source: source);
+    final pageUrl = _pageUrl(response, reviewUrl);
+    final context = RuleContext(
+      baseUrl: pageUrl,
+      sourceKey: source.bookSourceUrl,
+    );
+    final contentResponse = await _eval(
+      phase: phase,
+      field: 'ruleReview.contentRule',
+      rule: rule.contentRule,
+      content: response.body,
+      context: context,
+      mode: RuleResultMode.all,
+    );
+    final contents = contentResponse.values
+        .map((v) => v.trim())
+        .where((v) => v.isNotEmpty)
+        .toList(growable: false);
+    if (contents.isEmpty) {
+      throw _responseException(
+        contentResponse,
+        phase: phase,
+        field: 'ruleReview.contentRule',
+        noMatchMessage: '段评规则未匹配到任何评论内容',
+        rule: rule.contentRule,
+        url: pageUrl,
+      );
+    }
+    final avatarResponse = await _evalOptional(
+      phase: phase,
+      field: 'ruleReview.avatarRule',
+      rule: rule.avatarRule,
+      content: response.body,
+      context: context,
+      mode: RuleResultMode.all,
+    );
+    final postTimeResponse = await _evalOptional(
+      phase: phase,
+      field: 'ruleReview.postTimeRule',
+      rule: rule.postTimeRule,
+      content: response.body,
+      context: context,
+      mode: RuleResultMode.all,
+    );
+    final avatars = avatarResponse.values.map((v) => v.trim()).toList();
+    final postTimes = postTimeResponse.values.map((v) => v.trim()).toList();
+    final items = <ReviewItem>[];
+    for (var i = 0; i < contents.length; i++) {
+      final avatarRaw = i < avatars.length ? avatars[i] : '';
+      final postTime = i < postTimes.length ? postTimes[i] : '';
+      items.add(
+        ReviewItem(
+          content: contents[i],
+          avatarUrl: avatarRaw.isEmpty ? '' : resolveUrl(pageUrl, avatarRaw),
+          postTime: postTime,
+        ),
+      );
+    }
+    return ReviewResult(
+      items: items,
+      pages: <String>[pageUrl],
+      diagnostics: diagnostics,
     );
   }
 
@@ -600,39 +864,81 @@ class SourceParser {
   // 内部实现
   // ---------------------------------------------------------------------------
 
+  SourceRequest _buildRequest({
+    required String phase,
+    required String url,
+    required BookSource source,
+  }) {
+    final split = splitUrlOptions(url, phase: phase);
+    assertNoUnsupportedUrlTemplates(split.url, phase: phase);
+    final options = parseUrlRequestOptions(
+      split.options,
+      phase: phase,
+      url: split.url,
+    );
+    final headers = mergeRequestHeaders(
+      sourceHeaders: parseSourceHeaders(source.header, phase: phase),
+      requestHeaders: options.headers,
+    );
+    return SourceRequest(
+      url: split.url,
+      method: options.method ?? SourceRequest.defaultMethod,
+      headers: headers,
+      body: options.body,
+      charset: options.charset,
+      timeout: options.timeout ?? SourceRequest.defaultTimeout,
+      followRedirects:
+          options.followRedirects ?? SourceRequest.defaultFollowRedirects,
+      proxy: options.proxy,
+      dnsIp: options.dnsIp,
+    );
+  }
+
   Future<SourceResponse> _fetch({
     required String phase,
     required String url,
+    required BookSource source,
   }) async {
+    final request = _buildRequest(phase: phase, url: url, source: source);
     final SourceResponse response;
     try {
-      response = await httpClient.send(SourceRequest(url: url));
+      response = await _sendRequest(
+        phase: phase,
+        request: request,
+        source: source,
+      );
     } on ParserException {
       rethrow;
     } catch (e) {
-      throw ParserException(
-        kind: ParserErrorKind.http,
+      throw ParserException.fromDiagnostic(
+        diagnostic: JsDiagnostic(
+          code: RuleDiagnosticCode.http,
+          message: 'HTTP 请求异常: $e',
+        ),
         phase: phase,
-        message: 'HTTP 请求异常: $e',
-        url: url,
+        url: request.url,
         cause: e,
       );
     }
-    final finalUrl = _pageUrl(response, url);
+    final finalUrl = _pageUrl(response, request.url);
     if (!response.isSuccess) {
-      throw ParserException(
-        kind: ParserErrorKind.http,
+      throw ParserException.fromDiagnostic(
+        diagnostic: JsDiagnostic(
+          code: RuleDiagnosticCode.http,
+          message: 'HTTP 状态码 ${response.statusCode}',
+        ),
         phase: phase,
-        message: 'HTTP 状态码 ${response.statusCode}',
         url: finalUrl,
         statusCode: response.statusCode,
       );
     }
     if (response.body.trim().isEmpty) {
-      throw ParserException(
-        kind: ParserErrorKind.emptyResult,
+      throw ParserException.fromDiagnostic(
+        diagnostic: const JsDiagnostic(
+          code: RuleDiagnosticCode.noMatch,
+          message: '响应正文为空',
+        ),
         phase: phase,
-        message: '响应正文为空',
         url: finalUrl,
         statusCode: response.statusCode,
       );
@@ -640,9 +946,60 @@ class SourceParser {
     return response;
   }
 
+  /// 发送请求：注入 [rateLimiter] 时先按书源 `concurrentRate` 获取限速许可。
+  ///
+  /// 现有调用路径没有取消信号可传递（HTTP 客户端的取消不暴露为 signal），
+  /// 因此只把请求超时作为等待许可的 `acquireTimeout`；等待被取消/超时的
+  /// 异常会转换为带对应诊断的 [ParserException]。
+  Future<SourceResponse> _sendRequest({
+    required String phase,
+    required SourceRequest request,
+    required BookSource source,
+  }) async {
+    final limiter = rateLimiter;
+    if (limiter == null) return httpClient.send(request);
+    var acquired = false;
+    try {
+      return await limiter.run<SourceResponse>(
+        source.bookSourceUrl,
+        source.concurrentRate,
+        () {
+          acquired = true;
+          return httpClient.send(request);
+        },
+        acquireTimeout: request.timeout,
+      );
+    } on SourceRateCancelledException catch (e) {
+      throw ParserException.fromDiagnostic(
+        diagnostic: JsDiagnostic(
+          code: RuleDiagnosticCode.cancelled,
+          message: '等待书源限速许可被取消: ${e.message}',
+          ruleField: 'concurrentRate',
+        ),
+        phase: phase,
+        field: 'concurrentRate',
+        url: request.url,
+        cause: e,
+      );
+    } on TimeoutException catch (e) {
+      if (acquired) rethrow;
+      throw ParserException.fromDiagnostic(
+        diagnostic: JsDiagnostic(
+          code: RuleDiagnosticCode.timeout,
+          message: '等待书源限速许可超时: ${e.message}',
+          ruleField: 'concurrentRate',
+        ),
+        phase: phase,
+        field: 'concurrentRate',
+        url: request.url,
+        cause: e,
+      );
+    }
+  }
+
   String _pageUrl(SourceResponse response, String requestUrl) {
     final resolved = response.url.trim();
-    return resolved.isEmpty ? requestUrl : resolved;
+    return resolved.isEmpty ? stripUrlOptions(requestUrl) : resolved;
   }
 
   Future<List<SearchBook>> _parseBookList({
@@ -669,11 +1026,11 @@ class SourceParser {
         .where((v) => v.trim().isNotEmpty)
         .toList(growable: false);
     if (items.isEmpty) {
-      throw ParserException(
-        kind: ParserErrorKind.emptyResult,
+      throw _responseException(
+        listResponse,
         phase: phase,
-        message: 'bookList 未匹配到任何条目',
         field: '$fieldPrefix.bookList',
+        noMatchMessage: 'bookList 未匹配到任何条目',
         rule: rule.bookList,
         url: pageUrl,
       );
@@ -774,11 +1131,12 @@ class SourceParser {
           )
           .toList(growable: false);
       if (matched.isEmpty) {
-        throw ParserException(
-          kind: ParserErrorKind.emptyResult,
+        throw _diagnosticException(
+          diagnostics: const <JsDiagnostic>[],
+          hasValues: false,
           phase: phase,
-          message: '搜索结果未通过 checkKeyWord 校验: $checkKeyWord',
           field: '$fieldPrefix.checkKeyWord',
+          noMatchMessage: '搜索结果未通过 checkKeyWord 校验: $checkKeyWord',
           rule: rule.checkKeyWord,
           url: pageUrl,
         );
@@ -811,11 +1169,11 @@ class SourceParser {
         .where((v) => v.trim().isNotEmpty)
         .toList(growable: false);
     if (items.isEmpty) {
-      throw ParserException(
-        kind: ParserErrorKind.emptyResult,
+      throw _responseException(
+        response,
         phase: phase,
-        message: 'chapterList 未匹配到任何章节',
         field: 'ruleToc.chapterList',
+        noMatchMessage: 'chapterList 未匹配到任何章节',
         rule: rule.chapterList,
         url: pageUrl,
       );
@@ -823,7 +1181,7 @@ class SourceParser {
     return items;
   }
 
-  Future<String> _extractContent(
+  Future<({String text, List<JsDiagnostic> diagnostics})> _extractContent(
     ContentRule rule,
     String phase,
     String body,
@@ -842,6 +1200,7 @@ class SourceParser {
         .map((v) => v.trim())
         .where((v) => v.isNotEmpty)
         .toList(growable: false);
+    final diagnostics = <JsDiagnostic>[...primary.diagnostics];
     if (values.isEmpty &&
         rule.contentBatch != null &&
         rule.contentBatch!.trim().isNotEmpty) {
@@ -853,6 +1212,7 @@ class SourceParser {
         context: context,
         mode: RuleResultMode.all,
       );
+      diagnostics.addAll(batch.diagnostics);
       final batchValues = batch.values
           .map((v) => v.trim())
           .where((v) => v.isNotEmpty)
@@ -862,7 +1222,7 @@ class SourceParser {
           ? batchValues.sublist(0, maxBatch)
           : batchValues;
     }
-    return values.join('\n');
+    return (text: values.join('\n'), diagnostics: diagnostics);
   }
 
   String _applyReplaceRegex(
@@ -872,40 +1232,138 @@ class SourceParser {
     required String field,
   }) {
     final trimmed = pattern.trim();
-    final RegExp regExp;
+    final regExp = _compileRegex(pattern, phase: phase, field: field);
     var replacement = '';
+    if (trimmed.startsWith('##')) {
+      // ##pattern##replacement 形式（replacement 可省）。
+      final parts = trimmed.split('##');
+      replacement = parts.length >= 3 ? parts.sublist(2).join('##') : '';
+    }
+    return input.replaceAll(regExp, replacement);
+  }
+
+  /// 编译正则：支持 `##pattern##replacement`、`/pattern/flags`
+  /// （i / m / s）与裸正则三种写法。
+  RegExp _compileRegex(
+    String pattern, {
+    required String phase,
+    required String field,
+  }) {
+    final trimmed = pattern.trim();
     try {
       if (trimmed.startsWith('##')) {
-        // ##pattern##replacement 形式（replacement 可省）。
         final parts = trimmed.split('##');
         final expr = parts.length >= 2 ? parts[1] : '';
-        replacement = parts.length >= 3 ? parts.sublist(2).join('##') : '';
-        regExp = RegExp(expr);
-      } else if (trimmed.startsWith('/') && trimmed.lastIndexOf('/') > 0) {
-        // /pattern/flags 形式（支持 i / m / s）。
+        return RegExp(expr);
+      }
+      if (trimmed.startsWith('/') && trimmed.lastIndexOf('/') > 0) {
         final last = trimmed.lastIndexOf('/');
         final expr = trimmed.substring(1, last);
         final flags = trimmed.substring(last + 1);
-        regExp = RegExp(
+        return RegExp(
           expr,
           caseSensitive: !flags.contains('i'),
           multiLine: flags.contains('m'),
           dotAll: flags.contains('s'),
         );
-      } else {
-        regExp = RegExp(trimmed);
       }
+      return RegExp(trimmed);
     } catch (e) {
       throw ParserException(
         kind: ParserErrorKind.invalidFormat,
         phase: phase,
-        message: 'replaceRegex 不是合法正则: $e',
+        message: '$field 不是合法正则: $e',
         field: field,
         rule: pattern,
         cause: e,
       );
     }
-    return input.replaceAll(regExp, replacement);
+  }
+
+  /// 按 `ruleContent.sourceRegex` 从正文中提取资源 URL。
+  ///
+  /// 语义假设（**语义待验证**，规范仅列出字段名）：正则含捕获组时取首个
+  /// 非空捕获组，否则取整个匹配；匹配结果解析为绝对 URL 并去重保序。
+  List<String> _extractResources(
+    String input,
+    String? pattern, {
+    required String baseUrl,
+    required String phase,
+    required String field,
+  }) {
+    final trimmed = pattern?.trim() ?? '';
+    if (trimmed.isEmpty) return const <String>[];
+    final regExp = _compileRegex(trimmed, phase: phase, field: field);
+    final resources = <String>[];
+    final seen = <String>{};
+    for (final match in regExp.allMatches(input)) {
+      var raw = '';
+      for (var i = 1; i <= match.groupCount; i++) {
+        final group = match.group(i)?.trim() ?? '';
+        if (group.isNotEmpty) {
+          raw = group;
+          break;
+        }
+      }
+      if (raw.isEmpty) raw = match.group(0)?.trim() ?? '';
+      if (raw.isEmpty) continue;
+      final resolved = resolveUrl(baseUrl, raw);
+      if (seen.add(resolved)) resources.add(resolved);
+    }
+    return resources;
+  }
+
+  /// 收集「能力未接入」字段诊断：仅对配置了非空值的字段产生，
+  /// 不中断流水线，由结果对象的 `diagnostics` 承载。
+  void _collectUnsupportedFieldDiagnostics(
+    List<JsDiagnostic> diagnostics, {
+    required Map<String, String?> fields,
+  }) {
+    for (final entry in fields.entries) {
+      final value = entry.value?.trim() ?? '';
+      if (value.isEmpty) continue;
+      diagnostics.add(
+        JsDiagnostic(
+          code: RuleDiagnosticCode.capabilityUnsupported,
+          message: '能力未接入：${entry.key} 需要尚未接入的执行能力，已跳过该字段',
+          capability: entry.key,
+          ruleField: entry.key,
+        ),
+      );
+    }
+  }
+
+  /// 段评规则内的 JS 类字段与未展开语义的系列字段（`summary*` /
+  /// `reviewDetail*` / `detail*` / `reply*`）：按字段给出「能力未接入」
+  /// 诊断，不中断段评读取。
+  void _collectReviewUnsupportedDiagnostics(
+    ReviewRule rule,
+    List<JsDiagnostic> diagnostics,
+  ) {
+    final keys = rule.extra.keys.toList()..sort();
+    for (final key in keys) {
+      final value = rule.extra[key];
+      if (value == null) continue;
+      if (value is String && value.trim().isEmpty) continue;
+      final lower = key.toLowerCase();
+      final isJsField = lower.endsWith('js');
+      final isUnverifiedSeries =
+          key.startsWith('summary') ||
+          key.startsWith('reviewDetail') ||
+          key.startsWith('detail') ||
+          key.startsWith('reply');
+      if (!isJsField && !isUnverifiedSeries) continue;
+      diagnostics.add(
+        JsDiagnostic(
+          code: RuleDiagnosticCode.capabilityUnsupported,
+          message: isJsField
+              ? '能力未接入：ruleReview.$key 需要尚未接入的 JS 执行能力，已跳过该字段'
+              : '能力未接入：ruleReview.$key 属于语义待验证的系列字段，本轮未执行该字段',
+          capability: 'ruleReview.$key',
+          ruleField: 'ruleReview.$key',
+        ),
+      );
+    }
   }
 
   Future<RuleResponse> _eval({
@@ -917,8 +1375,7 @@ class SourceParser {
     required RuleResultMode mode,
   }) async {
     if (rule == null || rule.trim().isEmpty) {
-      throw ParserException(
-        kind: ParserErrorKind.ruleMissing,
+      throw _ruleMissing(
         phase: phase,
         message: '缺少规则字段 $field',
         field: field,
@@ -1009,11 +1466,11 @@ class SourceParser {
     );
     final value = (response.first ?? '').trim();
     if (value.isEmpty) {
-      throw ParserException(
-        kind: ParserErrorKind.emptyResult,
+      throw _responseException(
+        response,
         phase: phase,
-        message: '规则未匹配到 $field',
         field: field,
+        noMatchMessage: '规则未匹配到 $field',
         rule: rule,
         url: url,
       );
@@ -1041,16 +1498,124 @@ class SourceParser {
     );
     final value = (response.first ?? '').trim();
     if (value.isEmpty) {
-      throw ParserException(
-        kind: ParserErrorKind.emptyResult,
+      throw _responseException(
+        response,
         phase: phase,
-        message: '第 ${index + 1} 个条目缺少 $field',
         field: field,
+        noMatchMessage: '第 ${index + 1} 个条目缺少 $field',
         rule: rule,
         url: pageUrl,
       );
     }
     return value;
+  }
+
+  /// 构造带 `E_RULE_MISSING` 诊断的解析异常。
+  static ParserException _ruleMissing({
+    required String phase,
+    required String message,
+    required String field,
+    String? rule,
+    String? url,
+  }) {
+    return ParserException.fromDiagnostic(
+      diagnostic: JsDiagnostic(
+        code: RuleDiagnosticCode.ruleMissing,
+        message: message,
+        ruleField: field,
+      ),
+      phase: phase,
+      field: field,
+      rule: rule,
+      url: url,
+    );
+  }
+
+  /// 按 [RuleResponse] 的五态判别构造解析异常。
+  ///
+  /// 结果为空且存在错误类诊断（能力缺失 / 执行失败 / 超时 / 缺规则）时，
+  /// 抛出携带主导诊断的 [ParserException]；否则按正常无匹配（`E_NO_MATCH`）
+  /// 使用 [noMatchMessage] 文案。
+  static ParserException _responseException(
+    RuleResponse response, {
+    required String phase,
+    required String field,
+    required String noMatchMessage,
+    String? rule,
+    String? url,
+  }) {
+    return _diagnosticException(
+      diagnostics: response.diagnostics,
+      hasValues: response.values.isNotEmpty,
+      phase: phase,
+      field: field,
+      noMatchMessage: noMatchMessage,
+      rule: rule,
+      url: url,
+    );
+  }
+
+  static ParserException _diagnosticException({
+    required Iterable<JsDiagnostic> diagnostics,
+    required bool hasValues,
+    required String phase,
+    required String field,
+    required String noMatchMessage,
+    String? rule,
+    String? url,
+  }) {
+    final outcome = classifyRuleOutcome(
+      hasValues: hasValues,
+      diagnostics: diagnostics,
+    );
+    if (outcome != RuleOutcome.matched && outcome != RuleOutcome.noMatch) {
+      final diagnostic = _dominantDiagnostic(diagnostics);
+      if (diagnostic != null) {
+        return ParserException.fromDiagnostic(
+          diagnostic: diagnostic,
+          phase: phase,
+          field: field,
+          rule: rule,
+          url: url,
+        );
+      }
+    }
+    return ParserException.fromDiagnostic(
+      diagnostic: JsDiagnostic(
+        code: RuleDiagnosticCode.noMatch,
+        message: noMatchMessage,
+        ruleField: field,
+      ),
+      phase: phase,
+      field: field,
+      rule: rule,
+      url: url,
+    );
+  }
+
+  /// 按 [classifyRuleOutcome] 的优先级挑选主导错误诊断：
+  /// 超时/取消 > 能力未接入 > 执行失败 > 缺规则 > 其他错误。
+  static JsDiagnostic? _dominantDiagnostic(
+    Iterable<JsDiagnostic> diagnostics,
+  ) {
+    JsDiagnostic? unsupported;
+    JsDiagnostic? executionFailure;
+    JsDiagnostic? missing;
+    JsDiagnostic? fallback;
+    for (final diagnostic in diagnostics) {
+      final code = diagnostic.code;
+      if (RuleDiagnosticCode.isTimeoutOrCancelled(code)) return diagnostic;
+      if (RuleDiagnosticCode.isUnsupported(code)) {
+        unsupported ??= diagnostic;
+      } else if (RuleDiagnosticCode.isExecutionFailure(code)) {
+        executionFailure ??= diagnostic;
+      } else if (RuleDiagnosticCode.isRuleMissing(code)) {
+        missing ??= diagnostic;
+      } else if (diagnostic.isError) {
+        fallback ??= diagnostic;
+      }
+    }
+    return unsupported ?? executionFailure ?? missing ?? fallback;
   }
 
   bool _parseBool(String value) {

@@ -128,3 +128,46 @@ pwsh scripts/build.ps1 -Platform windows   # Windows debug
 - 未实际构建或运行的一律标"待验证"，禁止以推断代替验证；状态同步记录到 `docs/platform-matrix.md`。
 - 仅编译未运行标"部分验证"。
 - 外置 Agent 接入约定（参考）：MCP `127.0.0.1:1236/mcp`（15 工具）、调试 WebSocket `1235`、Web 服务 `1234`；本地服务默认仅绑定回环地址。内嵌 dsh 模式（Wave 7）共用同一 MCP/调试 WS，启动官方 runtime 子进程（`--profile sdk --patch`，`DSH_HOME` 隔离、遥测关闭），详见 `docs/agent-integration.md` §11。Android 单 APK 内嵌模式以 APK 内置 Node v24.24.0 运行器（`libnode.so` + `liblegado_node.so`）执行 npm 落位的纯 JS `dsh`（`sdk-minimal` profile，rc.3 锁清单已落盘：当前权威清单与依赖表见 `docs/evidence/wave-7/android-js-dependencies.md`，含 `sdk-minimal`、`undici`，`node-addon-*` 不安装）），不下载/执行桌面 runtime 二进制，也不读取 `LEGADO_DSH_PATH` 或 PATH；仅支持默认凭据变量 `DEEPSEEK_API_KEY`（可恢复默认凭据，不迁移/不删旧 Key）；进程内可切换会话，重启后本地记录可看但上下文不可恢复、需新建会话；Android 16 x86_64 模拟器专用 debug 入口已通过（`docs/evidence/wave-7/android-single-app-smoke.md`），正式入口 release APK 已在 Android 16 x86_64 干净 AVD（5558）通过 UI 验收（`docs/evidence/wave-7/android-release-ui.md`；debug 证书、不可商店发布；无真人模型/密钥，真实 API 模型与 ARM 真机未在 Android 验证）；旧 Termux + 伴侣与 PRoot 探针不作验收依据（详见 `docs/android-dsh.md`、`docs/dsh-updates.md` §7）。
+
+## 设计稿原型结构（docs/design/modu-ui-handoff/prototype/）
+
+原型**不是单文件**，按职责拆成多文件，便于多个子代理并行修改：
+
+- `discovery.html`：骨架（head + CSP + 内联 SVG sprite + body 标记）+ 末尾按序 `<script src>`
+- `art/*.svg`：12 张（11 张书封 `01`–`11` + `fog-harbor.svg` 书架 hero 960×360），全部走 `<img>`，相对路径依赖 `discovery.html` 位置不变
+- `css/*.css`：`tokens-base`（变量 token / reset / shell）/ `shelf-discover` / `search-detail` / `sources` / `reader` / `assistant-connect` / `responsive`（含 `@media (prefers-reduced-motion)`，**必须最后加载**）
+- `js/*.js`：`01-data`（工具 + 数据 + 状态）/ `02-nav` / `03-discover` / `04-search` / `05-detail` / `06-sources` / `07-reader-text` / `08-reader-image` / `09-theme-connect` / `10-assistant` / `11-app`（事件绑定 + 启动链，**必须最后加载**）
+
+### CSP 精确值
+
+```
+default-src 'none'; img-src 'self' file: data:; style-src 'self' file: 'unsafe-inline'; script-src 'self' file: 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'
+```
+
+- `file:` **必须显式写**（`'self'` 在 `file:` 协议下各浏览器行为不一致）
+- `'unsafe-inline'` **不能删**（JS 生成大量内联 `style` 属性）
+- `connect-src 'none'` 保证零网络请求（离线自包含的核心约束，不要放宽）
+
+### 修改约束
+
+- 必须是**经典脚本**：`file://` 下 ES module 会被 CORS 拦截。不得改成 IIFE / ES module / `window.NS` 挂载（会引入数百处引用改动）
+- 每个顶层符号（`function` / `const` / `let`）**只在一个 js 文件里声明一次**（经典脚本共享全局词法环境，重复声明会 SyntaxError）
+- 每个 js 文件开头保留 `'use strict';`
+- `<script src>` 放在 `</body>` 前，顺序严格 `01` → `02` → … → `11`（无 `DOMContentLoaded`、无 `defer`，启动链依赖最后执行）
+- SVG sprite 留在 `discovery.html` 内联，**不要外置**（`<use href="art/icons.svg#i-x">` 在 `file://` 下同源判定未确认）
+- 纯结构重排时：不得改变任何逻辑、标识符、类名、`data-*`、元素 id、样式规则内容与顺序、样例数据
+
+### 文档锚点约定
+
+四份配套文档**不用行号引用 prototype**：
+
+- `flows.json`：457 条源码子串断言（不是行号），由 `validate_flows.py` 读取 `discovery.html` + `css/*.css` + `js/*.js` 的**合并文本**后做子串断言
+- `visual-spec.md`：CSS 选择器 / `data-*` / `.class`
+- `verification.md`：元素 id / `VIEW-*`
+- `flutter-map.md`：`:NNN` 全部指 **Dart 源码**（`reader_page.dart`、`add_source_dialog.dart` 等），与 prototype 无关
+
+因此 prototype 拆分或增删文件**不需要改文档锚点**，只需保持 `validate_flows.py` 的合并读取逻辑。
+
+### 已知基线缺陷
+
+`flow-source-switch` 的 `t-source-switch-open-detail.anchors[1]` = `"sourceIds.length<2?'disabled':''"` 在原型中已缺失，`validate_flows.py` 当前会报这一项失败。这是既有基线，不是新引入的回归。

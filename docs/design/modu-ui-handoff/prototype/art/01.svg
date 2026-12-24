@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="300" height="430" viewBox="0 0 300 430" role="img" aria-labelledby="title desc">
+  <title id="title">雾港来信 · 林屿</title>
+  <desc id="desc">孔雀青海湾，朱橙落日与白色灯塔；海风吹过远岛与层层水纹。</desc>
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1"><stop stop-color="#123c40"/><stop offset="1" stop-color="#518481"/></linearGradient>
+    <linearGradient id="sea" x2="0" y2="1"><stop stop-color="#62908b"/><stop offset="1" stop-color="#133e45"/></linearGradient>
+    <pattern id="paper" width="37" height="41" patternUnits="userSpaceOnUse"><path d="M3 5h1m18 12h1m-15 16h1m24-4h1M15 3v1m13 34v1" stroke="#e2eee1" stroke-width=".6" opacity=".18"/></pattern>
+  </defs>
+  <rect width="300" height="430" fill="url(#sky)"/>
+  <circle cx="230" cy="107" r="35" fill="#e77953"/>
+  <path d="M179 118h98M193 124h63M209 130h42" stroke="#edbaa0" stroke-width=".7" opacity=".4"/>
+  <path d="M-18 215Q22 189 70 203T166 200Q199 190 225 203T317 194V283H-18Z" fill="#82a5a0" opacity=".39"/>
+  <path d="M-20 240Q38 217 67 224L117 203 163 225 209 220 267 239 315 220V285H-20Z" fill="#4f7c79"/>
+  <path d="M-15 257Q39 242 74 250T155 247T240 253T315 242V430H-15Z" fill="url(#sea)"/>
+  <path d="M-10 235Q46 231 92 239T195 235T311 237M-10 247Q71 242 136 249T306 246" fill="none" stroke="#c6d9cb" stroke-width="3" opacity=".23"/>
+  <path d="M119 302 157 284 192 283 212 270 246 277 270 290 308 295V327L264 320 224 311 164 313Z" fill="#183f41"/>
+  <path d="m172 287 34-5 14-10 25 6-27 5-19 9Z" fill="#a6b7a0" opacity=".8"/>
+  <path d="m204 277 6-91h17l8 94Z" fill="#ecebd9"/>
+  <path d="m219 187 8-1 8 94-13-3Z" fill="#aac7bd"/>
+  <path d="M207 190h24v-5h-24Z" fill="#153c3e"/>
+  <path d="M210 184v-17h17v17" fill="#f8dc9c" stroke="#153c3e" stroke-width="2.3"/>
+  <path d="M218.5 166v19m-13-19 13-10 13 10Z" fill="#153c3e" stroke="#153c3e" stroke-width="1.5"/>
+  <path d="M219 154v-7m-2 0h4" stroke="#d9e6d6" stroke-width="1.3"/>
+  <path d="m210 172-60 9 60-3m17-6 61 9-61-3" fill="#f7e3a8" opacity=".18"/>
+  <path d="M214 202h5v9h-5zm-1 30h5v10h-5zm-2 32h7v14h-7z" fill="#245457"/>
+  <path d="M201 279h39m-38 3h39m-38 3h35" stroke="#d6dcc9" stroke-width="1" opacity=".65"/>
+  <g fill="none" stroke="#a7c3b5" stroke-width="1" opacity=".52">
+    <path d="M-8 285q49-11 94-1m-64 12q44-7 77-1m-118 20q59-9 110-3m139 20q47-10 85-2M-10 349q63-14 128-1m-87 15q81-13 164-1m-9-21q39-6 69-2M-13 394q51-10 96-1m75-8q68-10 135 1m-189 25q67-11 130-1"/>
+  </g>
+  <path d="m92 255 15 1-4 4h-8Z" fill="#153d41"/>
+  <path d="M100 254v-15l-8 15Z" fill="#dce3d1"/>
+  <path d="m145 160 6-3 6 2m9-12 5-2 5 1m-40 4 4-2 4 1" fill="none" stroke="#dce5d8" stroke-width="1.3" stroke-linecap="round"/>
+  <g fill="#f0eedc" font-family="'Songti SC','Noto Serif CJK SC','SimSun',serif">
+    <text x="28" y="76" font-size="49" font-weight="700" letter-spacing="7">雾港</text>
+    <text x="28" y="132" font-size="49" font-weight="700" letter-spacing="7">来信</text>
+    <text x="33" y="163" font-family="'Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif" font-size="20" font-weight="600" letter-spacing="2">林屿 著</text>
+  </g>
+  <path d="M34 181h34" stroke="#deaa7e" stroke-width="1"/>
+  <text x="34" y="199" fill="#bbcec0" font-family="Georgia,serif" font-size="7.4" letter-spacing="2.1">LETTERS FROM THE FOG</text>
+  <text x="28" y="407" fill="#d4d9c7" font-family="'Microsoft YaHei',sans-serif" font-size="7" letter-spacing="3">海风文库</text>
+  <path d="M249 396h23m-23 4h23" stroke="#d4d9c7" stroke-width=".6" opacity=".6"/>
+  <rect width="300" height="430" fill="url(#paper)"/>
+</svg>

@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="300" height="430" viewBox="0 0 300 430" role="img" aria-labelledby="title desc">
+  <title id="title">失重花园 · 周遥</title>
+  <desc id="desc">暮紫太空中，一座球形轨道温室包裹着舒展的青绿植物与珊瑚橙花，细根、水珠与种子在失重中漂浮。</desc>
+  <defs>
+    <linearGradient id="space" x2=".7" y2="1"><stop stop-color="#302d48"/><stop offset="1" stop-color="#1d2b3d"/></linearGradient>
+    <radialGradient id="glass" cx=".28" cy=".23" r=".85"><stop stop-color="#adbfb0" stop-opacity=".42"/><stop offset=".55" stop-color="#81a69c" stop-opacity=".2"/><stop offset="1" stop-color="#668e98" stop-opacity=".04"/></radialGradient>
+    <linearGradient id="leaf" x2="1" y2="1"><stop stop-color="#d6d4a4"/><stop offset=".5" stop-color="#83b29b"/><stop offset="1" stop-color="#4f8e85"/></linearGradient>
+    <pattern id="grain" width="41" height="37" patternUnits="userSpaceOnUse"><path d="M3 9h1m12 21h.7m19-20h.8m-9 20h1" stroke="#e3d9bf" stroke-width=".65" opacity=".12"/></pattern>
+  </defs>
+  <rect width="300" height="430" fill="url(#space)"/>
+  <path d="M159-10q18 81 69 117t84 133M185-10q-2 77 45 113t82 130" fill="none" stroke="#a2a69b" stroke-width=".65" opacity=".18"/>
+  <g fill="#c9cfbc">
+    <circle cx="227" cy="27" r=".9"/><circle cx="277" cy="43" r=".7"/><circle cx="192" cy="70" r=".65"/><circle cx="256" cy="106" r="1"/><circle cx="231" cy="136" r=".7"/><circle cx="33" cy="196" r=".8"/><circle cx="20" cy="275" r=".7"/><circle cx="42" cy="340" r="1"/><circle cx="271" cy="388" r=".8"/><circle cx="214" cy="412" r=".7"/><circle cx="92" cy="385" r=".7"/>
+  </g>
+  <path d="M245 56v10m-5-5h10M25 231v7m-3.5-3.5h7m-4 138v8m-4-4h8m249-65v7m-3.5-3.5h7" fill="none" stroke="#c3c8b5" stroke-width=".7"/>
+  <path d="M238 180a110 110 0 0 1-94 203A111 111 0 0 0 238 180Z" fill="#7fa59d" opacity=".15"/>
+  <circle cx="170" cy="277" r="109" fill="url(#glass)" stroke="#b4c6b2" stroke-width="1.1"/>
+  <circle cx="170" cy="277" r="113" fill="none" stroke="#9caea4" stroke-width=".5" opacity=".3"/>
+  <ellipse cx="170" cy="277" rx="58" ry="109" transform="rotate(-18 170 277)" fill="none" stroke="#b1c0af" stroke-width=".65" opacity=".34"/>
+  <ellipse cx="170" cy="277" rx="109" ry="36" transform="rotate(-18 170 277)" fill="none" stroke="#a3bbad" stroke-width=".65" opacity=".35"/>
+  <path d="M80 229a109 109 0 0 1 137-51" fill="none" stroke="#d8d6b8" stroke-width="2.4" opacity=".75"/>
+  <path d="M75 231a109 109 0 0 0 83 154m105-154a109 109 0 0 1-14 121" fill="none" stroke="#b5c2ac" stroke-width=".7"/>
+  <path d="M85 347q49 36 113 14t72-66" fill="none" stroke="#132f3a" stroke-width="11" opacity=".3"/>
+  <path d="M85 345q54 36 113 14t72-66" fill="none" stroke="#96b6a3" stroke-width="1.6"/>
+  <path d="m93 349-5 8m31 0-2 7m29-3 1 7m27-9 2 7m24-17 4 6m21-20 4 4m17-23 6 2" fill="none" stroke="#c4cbb1" stroke-width=".7"/>
+  <path d="M159 324c-8-21 5-42 20-58 21-22 21-46 39-65M173 278q-25-10-40-38m55 13q29-6 47-25" fill="none" stroke="#b6c89a" stroke-width="2.3" stroke-linecap="round"/>
+  <path d="M168 289c-42 1-59-16-62-43 33-1 58 9 62 43Z" fill="url(#leaf)"/>
+  <path d="M168 288c-18-6-42-24-62-42" fill="none" stroke="#d1d8ab" stroke-width=".9"/>
+  <path d="m145 276-1-14m-11 7-3-13m22 25-15 0" fill="none" stroke="#568d7f" stroke-width=".7"/>
+  <path d="M177 277c10-33 37-39 60-31-8 26-26 37-60 31Z" fill="#79a48c"/>
+  <path d="m180 274 51-26m-35 19 5-13m3 8 17 2" fill="none" stroke="#c4d0a2" stroke-width=".8"/>
+  <path d="M188 247c-30-11-40-34-35-54 28 11 42 30 35 54Z" fill="url(#leaf)"/>
+  <path d="m185 241-29-43m12 23 11 1m-6 9-11-1" fill="none" stroke="#d2d6a8" stroke-width=".75"/>
+  <path d="M202 230c0-30 19-47 40-51 4 26-13 46-40 51Z" fill="#518e7d"/>
+  <path d="m204 225 33-39m-20 24 15-4m-10-2 1-12" fill="none" stroke="#a5c49b" stroke-width=".8"/>
+  <path d="M156 324q-11 8-25 7m29-5q-4 14-19 23m22-23q9 11 7 23m-7-26q19 7 26 22m-31-13q-10 12-23 12m14-5-3 13m23-19 7 14m-43-16-5 8" fill="none" stroke="#d6cbb0" stroke-width=".9" stroke-linecap="round"/>
+  <ellipse cx="159" cy="324" rx="7" ry="4" transform="rotate(-23 159 324)" fill="#b3ad83"/>
+  <g transform="translate(220 208)">
+    <path d="M-2 0C-24-5-23-25-9-24 2-24 3-13 0-4 9-26 27-22 25-10 23 0 11 3 3 3 27 7 22 25 10 23 0 22-2 11-2 5-12 28-30 15-22 4-18-1-9-1-2 0Z" fill="#ce806d"/>
+    <path d="M-1 0C-13-4-14-17-6-16 1-15 2-8 1-2 9-16 19-12 16-5 13 2 7 3 3 3 17 8 10 18 4 14-2 11-2 7-2 5-13 16-20 7-14 2-10 0-5 1-1 0Z" fill="#e9b585"/>
+    <circle r="5" fill="#633f3f"/><circle cx="-1" cy="-1" r="2.4" fill="#f4d69b"/>
+    <path d="m-1-7-2-4m9 9 4-1m-7 7 1 4m-9-6-4 1" stroke="#ecd0a0" stroke-width=".8"/>
+  </g>
+  <circle cx="110" cy="214" r="6" fill="#a8c4b8" opacity=".5"/><path d="M107 211q4-3 6 1" fill="none" stroke="#e6e0bd" stroke-width=".9"/>
+  <circle cx="242" cy="303" r="4.5" fill="#a7c1b1" opacity=".5"/><circle cx="131" cy="362" r="2.5" fill="#b9cab1"/>
+  <path d="m111 308 8 3-4 5-8-3Zm81-129 5-4 3 7-7 3Zm44 157 5-3 6 3-4 5Z" fill="#baa782"/>
+  <path d="M79 198H49v-15m188 170h24v17" fill="none" stroke="#adbba7" stroke-width=".6" opacity=".6"/>
+  <g fill="#eee3c8" font-family="'Noto Serif SC','Songti SC','SimSun',serif" font-size="45" font-weight="700" letter-spacing="5">
+    <text x="27" y="72">失重</text><text x="27" y="124">花园</text>
+  </g>
+  <text x="31" y="155" fill="#dedfc3" font-family="'Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif" font-size="20" font-weight="600" letter-spacing="1.5">周遥 著</text>
+  <text x="30" y="407" fill="#c1c7b0" font-family="Georgia,serif" font-size="7" letter-spacing="2.2">A GARDEN WITHOUT GRAVITY</text>
+  <path d="M260 401h13m-6.5-6.5v13" stroke="#a0b7a8" stroke-width=".65"/>
+  <rect width="300" height="430" fill="url(#grain)"/>
+</svg>

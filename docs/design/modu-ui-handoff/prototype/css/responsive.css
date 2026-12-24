@@ -1,0 +1,454 @@
+    @container (max-width:990px) {
+      .discovery-layout { grid-template-columns:minmax(210px,245px) minmax(0,1fr); gap:24px; }
+      .discovery-results { padding-left:24px; }
+      .result-cover { width:69px; }
+      .discovery-book-main { gap:14px; }
+      .result-book-copy h4 { font-size:17px; }
+      .source-select-label>span { display:none; }
+      .source-select-label select { max-width:112px; }
+    }
+    @container (max-width:760px) {
+      .discovery-layout { --discover-single-column:1; display:block; }
+      .discovery-results { border-left:0; padding-left:0; }
+      .discovery-layout[data-mode="catalog"] .discovery-results { display:none; }
+      .discovery-layout[data-mode="results"] .discovery-sources { display:none; }
+      .discovery-layout[data-mode="results"] .results-back { display:flex; margin-bottom:7px; }
+      .source-accordion-heading { padding:20px 2px; }
+      .source-body { padding:0 0 23px 50px; }
+      .source-entry-list { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); }
+      .source-entry { min-width:0; min-height:44px; padding:0 15px; font-size:11px; overflow-wrap:anywhere; }
+      .source-local-search { max-width:300px; }
+      .source-section+.source-section { margin-top:19px; }
+      .source-section-label { font-size:11px; }
+      .result-cover { width:84px; }
+      .discovery-book-main { gap:20px; }
+      .result-book-copy h4 { font-size:20px; }
+      .source-select-label>span { display:inline; }
+      .source-select-label select { max-width:140px; }
+      .source-entry-list { gap:8px; }
+    }
+    @media (max-width:599px) {
+      .discovery-intro { margin:9px 0 19px; align-items:flex-start; gap:8px; }
+      .discovery-intro h2 { font-size:23px; letter-spacing:1px; }
+      .discovery-intro p { font-size:10px; margin-top:8px; }
+      .discovery-intro .button { min-height:44px; padding:0 9px; font-size:10px; gap:5px; margin-top:1px; }
+      .discovery-intro .button .icon { width:15px; height:15px; }
+      .discovery-intro .offline-label { display:none; }
+      .source-filter-bar { padding-bottom:13px; }
+      .source-accordion-heading { padding:20px 0; gap:12px; min-height:81px; }
+      .source-symbol { width:35px; height:40px; }
+      .source-heading-copy strong { font-size:17px; }
+      .source-heading-copy small { font-size:9px; }
+      .source-body { padding:0 0 23px 0; }
+      .source-entry { padding:0 12px; font-size:11px; min-height:44px; }
+      .source-section-label { font-size:10px; margin-bottom:9px; }
+      .source-entry-list { gap:7px; }
+      .source-local-search { max-width:none; margin-top:13px; font-size:11px; }
+      .result-breadcrumb { margin-top:0; font-size:9px; }
+      .result-title-row h3 { font-size:24px; }
+      .source-select-label>span { display:none; }
+      .source-select-label select { max-width:117px; font-size:10px; }
+      .result-facets { gap:6px; margin-top:16px; }
+      .result-facets button { font-size:10px; min-height:44px; padding:0 12px; }
+      .source-book-search { margin-top:12px; }
+      .source-book-search input { font-size:16px; }
+      .results-summary { font-size:8px; }
+      .result-cover { width:70px; }
+      .discovery-book-main { gap:15px; padding:20px 0; }
+      .result-book-copy h4 { font-size:18px; letter-spacing:.5px; }
+      .result-book-byline { font-size:9px; gap:6px; }
+      .result-book-copy p { margin-top:10px; font-size:10px; -webkit-line-clamp:2; }
+      .result-book-bottom { font-size:9px; margin-top:10px; }
+      .rank-number { font-size:20px; width:17px; }
+      .discovery-book-main:has(.rank-number) { gap:10px; }
+      .discovery-book-main:has(.rank-number) .result-cover { width:61px; }
+      .detail-book>.detail-cover { width:96px; }
+      .detail-source { font-size:9px; }
+      .source-management-actions { gap:4px; }
+      .source-management-actions .text-button { font-size:10px; gap:4px; }
+      .source-management-actions .switch-hit { width:44px; }
+      .source-row:has(.source-management-actions) { flex-wrap:wrap; }
+      .source-row:has(.source-management-actions) .source-info { flex-basis:calc(100% - 58px); }
+      .source-row .source-management-actions { margin-left:53px; min-height:40px; }
+      .source-row .source-management-actions .switch-hit { margin-left:14px; }
+      .external-state p { font-size:11px; }
+      .bottom-nav button { font-size:9px; }
+    }
+    @media (max-height:560px) and (min-width:600px) { .navigation { gap:5px; } .sidebar .navigation { gap:6px; } .sidebar .nav-item { min-height:44px; height:44px; } .discovery-intro { margin-bottom:16px; } }
+    @keyframes arrive { from { opacity:0; transform:translateY(8px); } to { opacity:1; transform:translateY(0); } }
+    @keyframes dialog-in { from { opacity:0; translate:0 8px; } to { opacity:1; translate:0 0; } }
+    @container (min-width:1320px) { .book-grid { grid-template-columns:repeat(7,minmax(0,1fr)); } }
+    @container (max-width:930px) { .book-grid { grid-template-columns:repeat(5,minmax(0,1fr)); column-gap:27px; } .search-trigger { min-width:230px; } .header-actions { gap:12px; } }
+    @container (max-width:780px) { .book-grid { grid-template-columns:repeat(4,minmax(0,1fr)); column-gap:25px; } .search-trigger { min-width:180px; } .search-trigger kbd { display:none; } .continue-card { height:208px; } .appbar { gap:16px; } }
+    @container (max-width:600px) { .book-grid { grid-template-columns:repeat(3,minmax(0,1fr)); column-gap:24px; } .search-trigger { min-width:0; width:44px; padding:0; justify-content:center; border-color:transparent; } .search-trigger span { display:none; } .appbar-title h1 { font-size:27px; } .continue-copy { padding-left:25px; width:68%; } .continue-copy h2 { font-size:28px; } }
+    @media (min-width:600px) and (max-width:1199px) {
+      .shell { grid-template-columns:80px minmax(0,1fr); }
+      .sidebar { width:80px; padding:29px 13px 18px; align-items:center; }
+      .sidebar .brand-copy,.nav-label,.nav-item span,.sidebar-note,.sidebar-footer .local-state { display:none; }
+      .brand-mark { width:36px; height:40px; }
+      .sidebar .navigation { margin-top:45px; width:100%; gap:19px; }
+      .nav-item { width:52px; height:52px; padding:0; justify-content:center; border-radius:9px; }
+      .nav-item.active:before { left:0; top:20px; bottom:20px; }
+      .sidebar-footer { margin-top:auto; padding-top:18px; width:48px; justify-content:center; }
+      .page-wrap { padding:0 30px 40px; }
+      .appbar { min-height:112px; }
+      .shelf-toolbar { margin-top:27px; }
+      .shelf-tools .icon-button { width:44px; height:44px; }
+      .source-import { flex-wrap:wrap; }
+      .source-import .button { margin-left:52px; }
+    }
+    @media (max-width:599px) {
+      .shell { display:block; }
+      .sidebar { display:none; }
+      .workspace { display:block; }
+      .page-wrap { padding:0 20px calc(103px + env(safe-area-inset-bottom)); }
+      .appbar { gap:10px; min-height:calc(79px + env(safe-area-inset-top)); padding-top:env(safe-area-inset-top); }
+      .appbar-title { display:none; }
+      .mobile-brand { display:flex; align-items:center; gap:9px; }
+      .mobile-brand .brand-mark { width:27px; height:30px; border-radius:2px 2px 6px 2px; }
+      .mobile-brand .brand-mark span { font-size:19px; }
+      .mobile-brand .brand-mark:after { inset:3px; }
+      .mobile-brand-name { font:600 23px var(--serif); color:var(--ink); letter-spacing:3px; }
+      .header-actions { gap:4px; }
+      .search-trigger { width:44px; height:44px; min-width:44px; justify-content:center; padding:0; border:0; }
+      .search-trigger span,.search-trigger kbd { display:none; }
+      .search-trigger .icon { width:21px; height:21px; color:var(--ink); }
+      .add-trigger { width:44px; min-height:44px; padding:0; justify-content:center; background:transparent; color:var(--ink); }
+      .add-trigger .icon { width:22px; height:22px; }
+      .add-trigger span { display:none; }
+      .continue-card { height:171px; border-radius:9px; }
+      .hero-art { width:100%; object-position:73% 52%; }
+      .continue-card:after { background:linear-gradient(90deg,var(--hero) 0%,var(--hero) 12%,transparent 68%); }
+      .continue-copy { width:68%; padding:17px 19px; }
+      .continue-eyebrow { font-size:8px; letter-spacing:1px; }
+      .continue-copy h2 { font-size:24px; letter-spacing:2px; margin:7px 0 3px; }
+      .continue-chapter { font-size:9px; letter-spacing:0; white-space:nowrap; }
+      .continue-bottom { gap:12px; }
+      .continue-bottom .button { min-height:44px; padding:0 13px; font-size:10px; gap:7px; }
+      .continue-progress { font-size:8px; min-width:35px; }
+      .continue-progress .mini-track { width:34px; margin-top:5px; }
+      .shelf-toolbar { margin:22px 0 20px; gap:10px; min-height:44px; }
+      .filters { gap:21px; }
+      .filter { font-size:12px; min-height:44px; gap:4px; }
+      .filter-count { font-size:9px; }
+      .shelf-tools { gap:0; margin-bottom:2px; margin-right:-8px; }
+      .shelf-tools .icon-button { width:44px; height:44px; }
+      .tool-separator { display:none; }
+      .book-grid { column-gap:20px; row-gap:25px; }
+      .book-title { margin-top:12px; font-size:12px; padding-right:19px; letter-spacing:0; }
+      .book-author { font-size:9px; margin-top:3px; }
+      .book-meta { font-size:8px; margin-top:9px; }
+      .book-meta .progress-track { width:23px; }
+      .book-more { width:44px; height:44px; right:-13px; top:calc(100% - 63px); }
+      .book-more .icon { width:14px; height:14px; }
+      .shelf-end { margin-top:35px; font-size:9px; }
+      .bottom-nav { position:fixed; left:0; right:0; bottom:0; z-index:30; display:flex; padding:8px 11px calc(8px + env(safe-area-inset-bottom)); min-height:70px; background:var(--paper); border-top:1px solid var(--line); }
+      .bottom-nav button { flex:1; min-width:0; min-height:51px; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:4px; color:var(--muted); font-size:9px; letter-spacing:.5px; }
+      .bottom-nav button .icon { width:21px; height:21px; }
+      .bottom-nav button.active { color:var(--green); }
+      .bottom-nav button.active .icon { stroke-width:2; }
+      .bottom-nav button.active:after { content:""; position:absolute; width:4px; height:2px; border-radius:2px; bottom:calc(8px + env(safe-area-inset-bottom)); background:var(--green); }
+      .section-intro { margin:14px 0 25px; }
+      .section-intro h2 { font-size:24px; }
+      .section-intro p { font-size:11px; }
+      .section-intro>.button { display:none; }
+      .source-row { gap:13px; padding:20px 0; }
+      .source-monogram { width:40px; height:47px; font-size:22px; }
+      .source-info h3 { font-size:12px; }
+      .source-info h3 .tag { font-size:8px; margin-left:5px; padding:2px 5px; }
+      .source-info p { font-size:10px; }
+      .source-row>.text-button { font-size:10px; }
+      .source-import { padding:23px 18px; align-items:flex-start; gap:13px; flex-wrap:wrap; }
+      .source-import>.icon { width:25px; height:25px; }
+      .source-import>div { width:calc(100% - 38px); }
+      .source-import h3 { font-size:17px; }
+      .source-import p { font-size:10px; }
+      .source-import .button { margin-left:38px; margin-top:3px; font-size:11px; }
+      .assistant-layout { min-height:calc(100dvh - 180px - env(safe-area-inset-bottom)); }
+      .assistant-head { padding:5px 0 16px; }
+      .assistant-head .button { font-size:11px; padding:0 13px; min-height:39px; }
+      .assistant-head p { font-size:9px; }
+      .assistant-welcome { padding:36px 0 15px; }
+      .assistant-welcome h2 { font-size:24px; }
+      .assistant-welcome p { font-size:11px; }
+      .suggestions { gap:8px; margin-top:23px; }
+      .suggestion { font-size:10px; min-height:40px; }
+      .composer-area { padding-top:19px; }
+      .composer { padding:9px; }
+      .composer textarea { font-size:16px; }
+      .composer-caption { font-size:8px; }
+      .message { max-width:96%; padding:15px 17px; font-size:12px; }
+      .profile-head { margin:15px 0 31px; }
+      .profile-stamp { width:56px; height:60px; font-size:31px; }
+      .profile-head h2 { font-size:23px; }
+      .settings-row { gap:14px; min-height:80px; }
+      .settings-row strong { font-size:12px; }
+      .settings-row p { font-size:10px; }
+      dialog { width:100%; max-width:100%; max-height:88dvh; margin:auto 0 0; border-radius:18px 18px 0 0; border-bottom:0; padding-bottom:env(safe-area-inset-bottom); }
+      .dialog-head { padding:17px 17px 9px 23px; }
+      .dialog-head h2 { font-size:21px; }
+      .dialog-body { padding:6px 24px 27px; }
+      .dialog-intro { font-size:11px; }
+      .dialog-actions .button { padding:0 12px; font-size:12px; }
+      .search-dialog { margin:0; height:100dvh; max-height:100dvh; border:0; border-radius:0; }
+      .search-field-row { padding:calc(14px + env(safe-area-inset-top)) 14px 14px 23px; gap:10px; }
+      .search-field-row input { font-size:16px; }
+      .field { font-size:16px; }
+      .search-results { padding:17px 23px 23px; max-height:calc(100dvh - 90px); }
+      .detail-book { gap:22px; margin-top:8px; }
+      .detail-book img { width:96px; }
+      .detail-book h3 { font-size:22px; }
+      .detail-intro { font-size:13px; }
+      .reader-topbar { height:calc(66px + env(safe-area-inset-top)); padding:env(safe-area-inset-top) 16px 0; gap:10px; }
+      .reader-back { gap:5px; min-width:44px; justify-content:center; }
+      .reader-back span { display:none; }
+      .reader-book-title { font-size:11px; letter-spacing:1px; max-width:46%; }
+      .reader-top-actions { gap:0; }
+      .reader-top-actions .icon-button { width:40px; height:44px; }
+      .reader-top-actions .theme-reader { display:none; }
+      .reading-article { width:auto; margin:0 25px; padding:calc(108px + env(safe-area-inset-top)) 0 145px; }
+      .chapter-kicker { font-size:9px; letter-spacing:2px; margin-bottom:13px; }
+      .reading-article h1 { font-size:28px; margin-bottom:29px; letter-spacing:3px; }
+      .prose { letter-spacing:.25px; }
+      .prose p { margin-bottom:1em; }
+      .reader-dock { left:0; bottom:0; width:100%; transform:none; border-radius:14px 14px 0 0; border:0; border-top:1px solid #83947733; min-height:87px; padding:9px 19px calc(15px + env(safe-area-inset-bottom)); gap:14px; }
+      .reader.controls-hidden .reader-dock { transform:translateY(100%); }
+      .dock-button { min-width:42px; font-size:9px; }
+      .reader-status { width:calc(100% - 50px); bottom:calc(6px + env(safe-area-inset-bottom)); z-index:4; font-size:8px; }
+      .contents-dialog { width:100%; height:82dvh; max-height:82dvh; margin:auto 0 0; border-radius:18px 18px 0 0; }
+      .contents-dialog .dialog-head { padding:22px 18px 15px 25px; }
+      .style-dialog { width:100%; inset:auto 0 0; margin:0; max-height:86dvh; }
+      .style-dialog .dialog-body { padding-bottom:30px; }
+      .toast { bottom:calc(87px + env(safe-area-inset-bottom)); font-size:11px; }
+      body:has(.reader:not([hidden])) .toast { bottom:calc(108px + env(safe-area-inset-bottom)); }
+    }
+    @media (max-width:359px) {
+      .page-wrap { padding-left:16px; padding-right:16px; }
+      .continue-copy { padding:17px 16px; width:72%; }
+      .continue-copy h2 { font-size:23px; letter-spacing:1px; }
+      .continue-progress { display:none; }
+      .filters { gap:18px; }
+      .filter { font-size:11px; }
+      .filter-count { display:none; }
+      .book-grid { column-gap:16px; }
+      .book-title { font-size:11px; }
+      .book-meta { font-size:8px; }
+      .book-meta .progress-track { width:18px; }
+      .reading-article { margin:0 21px; }
+      .reader-dock { gap:10px; padding-left:14px; padding-right:14px; }
+      .style-slider { width:149px; }
+      .detail-book h3 { font-size:20px; }
+    }
+    @media (max-height:560px) and (min-width:600px) {
+      .sidebar { padding-top:16px; padding-bottom:10px; }
+      .sidebar .navigation { margin-top:21px; gap:7px; }
+      .sidebar-note { display:none; }
+      .nav-label { margin-top:24px; }
+      .sidebar-footer { padding-top:8px; }
+      .appbar { min-height:86px; }
+      .continue-card { height:158px; }
+      .continue-copy { padding-top:14px; padding-bottom:14px; }
+      .continue-copy h2 { font-size:26px; margin-top:4px; }
+      .continue-bottom .button { min-height:44px; }
+      .shelf-toolbar { margin-top:15px; }
+      .style-dialog { bottom:15px; max-height:calc(100dvh - 30px); }
+      .reading-article { padding-top:100px; }
+    }
+    .discovery-intro { margin:0 0 14px; padding-bottom:8px; border-bottom:1px solid var(--line); }
+    .discovery-intro p { margin:0; color:var(--muted); font:15px var(--serif); letter-spacing:1px; }
+    .discovery-intro .text-button { font-size:11px; min-height:36px; }
+    .source-filter-bar { border-bottom:0; min-height:25px; padding-bottom:4px; }
+    .small-clear { min-height:44px; padding:0; color:var(--green); font-size:9px; }
+    .source-section-label { font-size:11px; letter-spacing:1px; }
+    .source-entry { min-height:44px; }
+    .source-accordion-heading { min-height:77px; padding-top:17px; padding-bottom:17px; }
+    .result-book-bottom { flex-wrap:wrap; }
+    .source-management-actions .text-button { font-size:11px; }
+    @media (max-width:599px) { .image-reader-dock { bottom:0; padding-bottom:calc(20px + env(safe-area-inset-bottom)); } }
+    @container (max-width:1050px) { .book-search-layout { grid-template-columns:minmax(0,1fr); } .search-side-note { display:none; } .source-flags { gap:14px; } }
+    @container (max-width:760px) { #view-discover:has(.discovery-layout[data-mode="results"]) .discovery-intro { display:none; } }
+    @media (max-width:1199px) { .managed-source-bottom { padding-left:0; } .source-flags { gap:14px; } }
+    @media (max-width:599px) {
+      .appbar,[data-view="discover"] .appbar,[data-view="search"] .appbar { min-height:calc(72px + env(safe-area-inset-top)); }
+      .mobile-brand { min-height:44px; }
+      .search-trigger { width:auto; min-width:66px; gap:5px; padding:0 7px; }
+      .search-trigger span { display:inline; font-size:11px; color:var(--ink); }
+      .search-trigger span:before { content:"搜书"; }
+      .search-trigger span { font-size:0; }
+      .search-trigger span:before { font-size:11px; }
+      .search-trigger .icon { width:19px; height:19px; }
+      .discovery-intro { margin:0 0 13px; padding:0 0 8px; gap:4px; min-height:45px; align-items:center; }
+      .discovery-intro p { font:11px var(--serif); letter-spacing:.3px; }
+      .discovery-intro .text-button { font-size:10px; white-space:nowrap; }
+      .discovery-source-controls { flex-wrap:nowrap; }
+      .source-name-field input { font-size:16px; }
+      .source-name-field input::placeholder { font-size:11px; }
+      .source-group-field select { max-width:115px; font-size:11px; }
+      .source-filter-bar { padding-bottom:0; }
+      .source-accordion-heading { padding-top:16px; padding-bottom:16px; min-height:73px; }
+      .source-section-label { font-size:11px; }
+      .source-body { padding-top:1px; }
+      .source-section+.source-section { margin-top:17px; }
+      .source-list-note { font-size:9px; }
+      .book-search-form { flex-wrap:wrap; gap:10px; }
+      .book-search-form .source-book-search { flex-basis:100%; }
+      .search-scope { width:100%; justify-content:space-between; font-size:11px; }
+      .search-scope select { flex:1; max-width:233px; min-width:0; font-size:11px; min-height:44px; }
+      .search-suggestions { gap:6px; padding-top:13px; }
+      .search-suggestions button { min-height:40px; font-size:9px; padding:0 10px; }
+      .search-scope-note { gap:5px; font-size:8px; margin-bottom:6px; min-height:50px; }
+      .search-scope-note .text-button { font-size:9px; white-space:nowrap; }
+      .search-ready { padding-top:28px; }
+      .search-ready h2 { font-size:25px; }
+      .search-ready p { font-size:11px; }
+      .management-controls { flex-wrap:wrap; gap:9px; }
+      .management-controls .source-name-field { max-width:none; }
+      .management-controls>span { flex-basis:100%; text-align:right; font-size:9px; margin-top:0; }
+      .managed-source .source-row { flex-wrap:nowrap; }
+      .managed-source-bottom { display:block; padding-left:0; margin-top:7px; }
+      .source-flags { justify-content:flex-start; gap:15px; }
+      .source-flags label { font-size:10px; gap:4px; }
+      .managed-source .source-management-actions { margin-left:0; justify-content:flex-start; gap:25px; padding-left:0; }
+      .source-management-actions .text-button { font-size:11px; }
+      .source-flags .switch { transform:none; margin-right:0; }
+      .detail-source-selector { font-size:10px; gap:12px; }
+      .detail-source-selector select { font-size:12px; }
+      .detail-statline { gap:8px; font-size:9px; }
+      .detail-catalogue>div { max-height:27dvh; }
+      .preserve-import { font-size:10px; }
+      .import-review-row { gap:10px; }
+      .results-summary { font-size:9px; }
+      .shelf-tools { gap:0; }
+      .shelf-tools .icon-button { width:38px; }
+      .shelf-toolbar { gap:6px; }
+      .filters { gap:16px; }
+      .filter { font-size:11px; }
+      .filter-count { display:none; }
+      .reader-book-title { max-width:43%; }
+      .reader:has(#reader-add:not([hidden])) .reader-book-title { max-width:38%; left:43%; }
+    }
+    @media (max-height:560px) and (min-width:600px) {
+      .appbar,[data-view="discover"] .appbar,[data-view="search"] .appbar { min-height:64px; }
+      .appbar-title h1 { font-size:25px; }
+      .appbar-title p { display:none; }
+      .discovery-intro { min-height:40px; padding-bottom:4px; margin-bottom:10px; }
+      .continue-card { height:136px; }
+      .continue-copy { padding:11px 25px; }
+      .continue-copy h2 { font-size:24px; line-height:1.2; margin:5px 0; }
+      .continue-eyebrow { font-size:9px; }
+      .continue-chapter { font-size:10px; }
+      .continue-bottom .button { min-height:38px; }
+      .shelf-toolbar { margin:10px 0 13px; }
+      .sidebar .navigation { margin-top:16px; gap:3px; }
+      .sidebar .nav-item { width:48px; height:44px; min-height:44px; }
+      .sidebar-footer { padding-top:6px; }
+      .source-body { padding-left:0; }
+      .reader-topbar { height:54px; }
+      .reader-dock { min-height:58px; padding:5px 15px; bottom:9px; }
+      .dock-button { min-height:44px; }
+      .reading-article { padding-top:82px; }
+      .reading-article h1 { margin-bottom:22px; }
+      .book-search-form { gap:10px; }
+      .search-scope>span { display:none; }
+      .search-ready { padding-top:16px; }
+    }
+    @media (prefers-reduced-motion:reduce) { *,*:before,*:after { scroll-behavior:auto !important; animation:none !important; transition:none !important; } }
+    /* 新增结构断点适配（只追加，不改既有规则） */
+    @container (max-width:760px) {
+      .discover-count { margin-top:14px; font-size:11px; }
+      .discover-load-more { margin-top:10px; }
+    }
+    @media (min-width:600px) and (max-width:1199px) {
+      #image-toolbar.image-toolbar { padding:max(12px,env(safe-area-inset-top)) 14px calc(60px + env(safe-area-inset-bottom)); }
+      .image-toolbar [data-group="meta"] { flex-wrap:wrap; gap:4px 10px; }
+      .image-toolbar .image-source-name { margin-left:auto; }
+      .image-toolbar [data-group="brightness"] { position:static; transform:none; flex-direction:row; align-self:stretch; gap:10px; padding:6px 14px; border-radius:10px; }
+      .image-toolbar [data-group="brightness"] input { writing-mode:horizontal-tb; direction:ltr; width:auto; height:28px; flex:1; min-width:0; }
+      .image-toolbar [data-group="zoom"] { position:static; transform:none; flex-direction:row; align-self:flex-end; margin-top:auto; }
+      .image-toolbar [data-group="nav"] { margin-top:6px; }
+      .assistant-stream-preview { max-width:94%; }
+    }
+    @media (max-width:599px) {
+      /* 图片工具栏：顶栏与 Dock 保留，meta 折行，亮度与四圆按钮横向排布避免遮挡图片 */
+      #image-toolbar.image-toolbar { padding:max(10px,env(safe-area-inset-top)) 10px calc(56px + env(safe-area-inset-bottom)); gap:8px; }
+      .image-toolbar [data-group="top"] { gap:4px; }
+      .image-toolbar [data-group="top"] .text-button { padding:0 6px; font-size:11px; }
+      .image-toolbar [data-group="meta"] { flex-wrap:wrap; gap:2px 8px; font-size:10px; }
+      #image-volume-name { max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+      .image-toolbar .image-chapter-url { flex:1 1 100%; order:3; }
+      .image-toolbar .image-source-name { margin-left:auto; padding:0 8px; }
+      .image-toolbar [data-group="brightness"] { position:static; transform:none; flex-direction:row; align-self:stretch; gap:8px; padding:6px 12px; border-radius:10px; }
+      .image-toolbar [data-group="brightness"] input { writing-mode:horizontal-tb; direction:ltr; width:auto; height:28px; flex:1; min-width:0; }
+      .image-toolbar [data-group="zoom"] { position:static; transform:none; flex-direction:row; align-self:flex-end; margin-top:auto; }
+      .image-toolbar [data-group="nav"] { margin-top:6px; padding:6px 10px; gap:8px; }
+      .image-toolbar [data-group="dock"] { gap:8px; padding:6px 10px; min-height:56px; }
+      /* 六 Tab 编辑器：占满视口高度并可内部滚动，Tab 横向滚动不挤压文字 */
+      #source-editor { width:100%; max-width:100%; height:100dvh; max-height:100dvh; margin:0; border:0; border-radius:0; padding:calc(18px + env(safe-area-inset-top)) 20px calc(20px + env(safe-area-inset-bottom)); }
+      #source-editor .editor-tablist { flex-wrap:nowrap; overflow-x:auto; overscroll-behavior-x:contain; -webkit-overflow-scrolling:touch; scrollbar-width:thin; }
+      #source-editor .editor-tablist [role="tab"] { padding:0 11px; font-size:12px; white-space:nowrap; }
+      #source-editor [role="tabpanel"] { padding:14px 0 4px; }
+      /* 书源上下文菜单：不超出视口，菜单项保持 44px 最小高度 */
+      #source-menu { min-width:0; width:max-content; max-width:calc(100vw - 16px); max-height:calc(100dvh - 16px); overflow-y:auto; }
+      #source-menu [role="menuitem"] { min-height:44px; white-space:nowrap; }
+      /* AI 流式预览/状态/停止与重试：不挤压输入框 */
+      .assistant-stream-preview { max-width:96%; margin:14px 0; padding:14px 16px; font-size:12px; line-height:1.8; }
+      .assistant-status { margin-top:10px; font-size:11px; }
+      .assistant-stop,.assistant-retry { margin-top:10px; padding:0 16px; font-size:12px; }
+      /* Agent 接入：三行服务状态不横向溢出 */
+      .connection-panel { gap:8px; }
+      .connection-demo-note { padding:7px 10px; font-size:11px; }
+      .connection-state { font-size:11px; }
+      .service-state-row { flex-wrap:wrap; gap:2px 10px; padding:6px 0; }
+      .service-state-row>span:first-child { min-width:0; overflow-wrap:anywhere; }
+      .service-state { font-size:11px; }
+      /* 加载圆环：尺寸保持 16×16 不变，只调间距与对齐 */
+      .region-status { gap:6px; }
+      .region-status-text { font-size:11px; }
+      #view-shelf>.region-status { margin-top:20px; }
+      #discover-results>.region-status { margin-bottom:10px; }
+      /* 发现滚动追加：计数与按钮居中不溢出 */
+      .discover-count { margin:14px 0 0; padding:0 4px; font-size:11px; }
+      .discover-load-more { margin:10px auto 0; padding:0 16px; font-size:12px; }
+      /* 详情页移出书架：与手机档对话框内边距对齐，不挤出对话框 */
+      .detail-remove-from-shelf { width:calc(100% - 48px); margin:0 24px 24px; }
+    }
+    @media (max-width:359px) {
+      #source-editor { padding-left:16px; padding-right:16px; }
+      .service-state-row { font-size:11px; }
+      .service-state { font-size:10px; }
+      .assistant-stream-preview { padding:12px 14px; }
+    }
+    @media (max-height:560px) and (min-width:600px) {
+      /* 图片工具栏：整体更紧凑，按钮降到 40px 仍可点，不遮图片主体 */
+      #image-toolbar.image-toolbar { padding:max(6px,env(safe-area-inset-top)) 12px calc(30px + env(safe-area-inset-bottom)); gap:4px; }
+      .image-toolbar [data-group="top"] { gap:4px; min-height:40px; }
+      .image-toolbar .icon-button { width:40px; height:40px; min-width:40px; min-height:40px; }
+      .image-toolbar [data-group="top"] .text-button { min-height:40px; padding:0 8px; font-size:11px; }
+      .image-toolbar [data-group="meta"] { gap:2px 8px; font-size:10px; }
+      .image-toolbar [data-group="brightness"] { position:static; transform:none; flex-direction:row; align-self:stretch; gap:8px; padding:3px 10px; border-radius:10px; }
+      .image-toolbar [data-group="brightness"] input { writing-mode:horizontal-tb; direction:ltr; width:auto; height:24px; flex:1; min-width:0; }
+      .image-toolbar [data-group="zoom"] { position:static; transform:none; flex-direction:row; align-self:flex-end; margin-top:auto; gap:4px; }
+      .image-toolbar [data-group="zoom"] button { width:40px; height:40px; }
+      .image-toolbar [data-group="nav"] { margin-top:4px; padding:3px 10px; gap:6px; }
+      .image-toolbar [data-group="dock"] { min-height:48px; padding:2px 10px; gap:8px; width:min(320px,100%); }
+      .image-toolbar [data-group="dock"] button { min-width:44px; min-height:44px; }
+      .image-reader .image-page-indicator { bottom:calc(4px + env(safe-area-inset-bottom)); font-size:10px; }
+      /* 编辑器：紧凑高度，内部仍可滚动 */
+      #source-editor { padding:12px 20px 16px; }
+      #source-editor .editor-tablist { margin-top:8px; }
+      #source-editor .editor-tablist [role="tab"] { min-height:40px; padding:0 10px; font-size:12px; }
+      /* 书源菜单：纵向兜底 */
+      #source-menu { max-height:calc(100dvh - 16px); overflow-y:auto; }
+      /* 流式预览：限高避免挤压输入框 */
+      .assistant-stream-preview { margin:10px 0; padding:10px 14px; max-height:26dvh; overflow-y:auto; }
+      .assistant-status { margin-top:8px; }
+      .assistant-stop,.assistant-retry { margin-top:8px; }
+      /* Agent 接入：紧凑行高 */
+      .connection-panel { gap:6px; }
+      .service-state-row { min-height:28px; padding:4px 0; }
+      /* 加载圆环间距 */
+      #view-shelf>.region-status { margin-top:12px; }
+      /* 发现滚动追加 */
+      .discover-count { margin-top:10px; }
+      .discover-load-more { margin-top:8px; min-height:40px; }
+    }

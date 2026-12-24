@@ -1,0 +1,23 @@
+{
+  "bookSourceUrl": "https://liubai.invalid",
+  "bookSourceName": "留白书局",
+  "bookSourceGroup": "随笔",
+  "bookSourceType": 0,
+  "enabled": true,
+  "enabledExplore": false,
+  "lastUpdateTime": 1700000000000,
+  "searchUrl": "https://liubai.invalid/search?q={{key}}",
+  "exploreUrl": "[{\"title\":\"编辑推荐\"},{\"title\":\"最新上架\",\"url\":\"/explore/latest\"}]",
+  "ruleSearch": {
+    "bookList": "class.book-list@tag.li",
+    "name": "tag.a@text",
+    "author": "class.author@text",
+    "bookUrl": "tag.a@href"
+  },
+  "ruleExplore": {
+    "bookList": "class.book-list@tag.li",
+    "name": "tag.a@text",
+    "author": "class.author@text",
+    "bookUrl": "tag.a@href"
+  }
+}

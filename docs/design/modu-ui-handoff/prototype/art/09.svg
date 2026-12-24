@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="300" height="430" viewBox="0 0 300 430" role="img" aria-labelledby="title desc">
+  <title id="title">松下问剑 · 谢知微</title>
+  <desc id="desc">云气、古松与峭壁之间，一柄寒光长剑斜立于青黑山石，朱红剑穗随风舒展，竖排书名留白于右侧。</desc>
+  <defs>
+    <linearGradient id="mist" x2="0" y2="1"><stop stop-color="#e9e4d3" stop-opacity="0"/><stop offset="1" stop-color="#e9e4d3"/></linearGradient>
+    <linearGradient id="steel" x1="0" y1="0" x2="1" y2=".2"><stop stop-color="#8aaba3"/><stop offset=".45" stop-color="#f5f1dc"/><stop offset=".51" stop-color="#c8d3bf"/><stop offset="1" stop-color="#6f948b"/></linearGradient>
+    <pattern id="grain" width="37" height="31" patternUnits="userSpaceOnUse"><path d="M4 7h1m12 18h1m13-20h.8m-8 17h1" stroke="#5f7564" stroke-width=".65" opacity=".14"/></pattern>
+    <pattern id="rock" width="27" height="39" patternUnits="userSpaceOnUse"><path d="m3 6 7 21m6-21 7 24m-18 3 5 9" stroke="#80937c" stroke-width=".7" opacity=".28"/></pattern>
+  </defs>
+  <rect width="300" height="430" fill="#e9e4d3"/>
+  <circle cx="79" cy="115" r="49" fill="#d6be8d" opacity=".55"/>
+  <path d="m161 430 8-173 22-51 13 28 14 83 20-21 18-83 20 38 24-69v248Z" fill="#c3c9b3"/>
+  <path d="m172 430 18-140 16-23 10 49 20 39 21-55 14 28 29-57v159Z" fill="#a5b39d"/>
+  <path d="M183 300q34-18 63-4t65-7v93H166Z" fill="url(#mist)"/>
+  <path d="M202 364q46-8 105 14m-123-4q64-2 118 16m-103 2q43 1 99 14" fill="none" stroke="#b8c2aa" stroke-width=".8"/>
+  <path d="M-15 395q57-65 71-141 7-42 43-74 21-20 19-67l14-5q7 50-18 78-35 39-33 79-3 69-57 151Z" fill="#2c4539"/>
+  <path d="M-5 397q50-64 63-133 11-57 46-82 24-31 18-72M49 308q7-52 24-72m-8 25q8-39 32-63m-42 91-4 31" fill="none" stroke="#78836b" stroke-width="1.5" opacity=".7"/>
+  <path d="M75 228q-36-26-82-23m95 3q28-11 64-8m-44-29q36-23 79-18M109 172q-14-31-43-44m52 18q30-37 70-39M92 194q-28-30-63-29" fill="none" stroke="#2e473a" stroke-width="5" stroke-linecap="round"/>
+  <path d="m-12 206 25-18 22 3 16 15-24-3-23 9Zm36-43 20-17 26 2 15 14-24-2-18 9Zm27-35 21-20 26 2 17 16-27-3-23 13Zm77 23 25-19 27 3 17 16-28-2-23 9Zm22-43 22-19 25 2 17 15-25-2-23 13Zm-23 88 21-18 24 1 20 15-27-1-19 9Z" fill="#345642"/>
+  <g fill="none" stroke="#8c9978" stroke-width=".7" opacity=".75">
+    <path d="m-3 204 19-9 21 5m-22-8-6 10m34-41 12-6 17 3m-11-7-4 8m16-33 16-8 21 5m-7-7-5 9m55 25 17-9 24 6m-9-11-8 12m-1-37 15-9 22 5m-6-8-8 11m-29 86 18-8 22 5"/>
+  </g>
+  <path d="M-8 376 9 354l36 7 16-31 47 11 21-15 35 24 24 80H-8Z" fill="#2a443a"/>
+  <path d="m9 354 36 7-14 28-25 6m55-65 13 48 34-37m21-15-6 46 41-22m-41 22 13 40" fill="none" stroke="#6d826a" stroke-width="1.1"/>
+  <path d="M0 350h183v80H0Z" fill="url(#rock)"/>
+  <path d="m145 205 13-32-2 35-32 105-11-3Z" fill="#172e2d" opacity=".25"/>
+  <path d="m150 167 4 38-31 105-14-5 32-105Z" fill="url(#steel)"/>
+  <path d="m150 167-9 33-32 105 7 3 32-107Z" fill="#ecedd6"/>
+  <path d="m150 176-2 25-30 100" fill="none" stroke="#fcf5da" stroke-width=".75"/>
+  <path d="m101 301 34 10-3 9-34-10 1-6Z" fill="#a49462" stroke="#d8c598" stroke-width=".7"/>
+  <path d="m109 313 13 4-11 37-12-4Z" fill="#344c40" stroke="#b0ae7f" stroke-width="1"/>
+  <path d="m108 319 11 4m-13 3 11 4m-13 3 11 4m-13 3 11 4m-13 3 11 4" stroke="#d1c69c" stroke-width="1.5"/>
+  <path d="m99 349 13 4-1 7-14-4Z" fill="#aa9762"/>
+  <path d="M104 358q15 18 35 14 25-5 40 15-22-14-39-6t-34-11" fill="#a94c3d"/>
+  <path d="M104 358q-6 25 9 35t-2 27q28-17 12-33-11-12-19-29" fill="#bd5c44"/>
+  <path d="M106 363q1 22 12 29m-5-20q29 11 56 12" fill="none" stroke="#ddb28a" stroke-width=".7"/>
+  <path d="M49 403q16-6 22-3m-36 15q25-10 43-5m77 8 12-1" stroke="#8d9b7b" stroke-width="1" opacity=".6"/>
+  <g fill="#2c4939" font-family="'Noto Serif SC','Songti SC','SimSun',serif" font-size="43" font-weight="700" text-anchor="middle">
+    <text x="230" y="66">松</text><text x="230" y="116">下</text><text x="230" y="166">问</text><text x="230" y="216">剑</text>
+  </g>
+  <g fill="#3c5641" font-family="'Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif" font-size="20" font-weight="600" text-anchor="middle">
+    <text x="275" y="65">谢</text><text x="275" y="90">知</text><text x="275" y="115">微</text><text x="275" y="142" font-size="12" font-weight="400">著</text>
+  </g>
+  <path d="M223 239h15v25h-15Z" fill="#b9684d"/><path d="M227 244h7m-7 4h7m-7 5h7m-5-10v15" stroke="#e6d4af" stroke-width=".7"/>
+  <text x="27" y="42" fill="#7a8467" font-family="Georgia,serif" font-size="7" letter-spacing="1.6">BENEATH THE PINES</text>
+  <rect width="300" height="430" fill="url(#grain)"/>
+</svg>

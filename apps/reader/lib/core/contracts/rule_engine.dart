@@ -1,3 +1,277 @@
+/// 规则求值诊断错误码（字符串常量，供跨层传递与序列化）。
+///
+/// 调用方通过 [RuleDiagnosticCode] 的分类辅助方法（或 [JsDiagnostic.isError]）
+/// 进行编程判别，不要匹配 [JsDiagnostic.message] 文案。
+abstract final class RuleDiagnosticCode {
+  // ---------------------------------------------------------- 能力未接入
+  /// 通用能力未接入（如 JS 引擎、WebView）。
+  static const String capabilityUnsupported = 'E_CAPABILITY_UNSUPPORTED';
+
+  /// 宿主类未接入（如 `Packages.java.*`）。
+  static const String classUnsupported = 'E_CLASS_UNSUPPORTED';
+
+  /// 宿主类成员未接入。
+  static const String memberUnsupported = 'E_MEMBER_UNSUPPORTED';
+
+  /// 同成员的重载不存在。
+  static const String overloadNotFound = 'E_OVERLOAD_NOT_FOUND';
+
+  /// 权限不足（文件、网络、存储等宿主能力被拒绝）。
+  static const String permissionDenied = 'E_PERMISSION_DENIED';
+
+  // ---------------------------------------------------------- 执行失败
+  /// JS 脚本执行异常（语法错误、运行时抛出等）。
+  static const String jsException = 'E_JS_EXCEPTION';
+
+  /// 规则内 HTTP 请求失败。
+  static const String http = 'E_HTTP';
+
+  /// 加解密能力执行失败。
+  static const String crypto = 'E_CRYPTO';
+
+  /// 存储能力执行失败。
+  static const String storage = 'E_STORAGE';
+
+  /// 资源超限（内存、调用次数、结果大小等）。
+  static const String resourceLimit = 'E_RESOURCE_LIMIT';
+
+  // ---------------------------------------------------------- 超时与取消
+  /// 求值超时。
+  static const String timeout = 'E_TIMEOUT';
+
+  /// 脚本预算（时间/步数）耗尽。
+  static const String budgetExceeded = 'E_BUDGET_EXCEEDED';
+
+  /// 宿主调用超时。
+  static const String hostTimeout = 'E_HOST_TIMEOUT';
+
+  /// 求值被取消。
+  static const String cancelled = 'E_CANCELLED';
+
+  // ---------------------------------------------------------- 规则层
+  /// 缺少规则配置（配置里没有该规则字段）。
+  static const String ruleMissing = 'E_RULE_MISSING';
+
+  /// 规则执行成功但没有匹配结果（正常无匹配，不算错误）。
+  static const String noMatch = 'E_NO_MATCH';
+
+  /// 能力未接入类错误码集合。
+  static const Set<String> unsupportedCodes = <String>{
+    capabilityUnsupported,
+    classUnsupported,
+    memberUnsupported,
+    overloadNotFound,
+    permissionDenied,
+  };
+
+  /// 执行失败类错误码集合。
+  static const Set<String> executionFailureCodes = <String>{
+    jsException,
+    http,
+    crypto,
+    storage,
+    resourceLimit,
+  };
+
+  /// 超时与取消类错误码集合。
+  static const Set<String> timeoutOrCancelledCodes = <String>{
+    timeout,
+    budgetExceeded,
+    hostTimeout,
+    cancelled,
+  };
+
+  /// 该错误码是否属于「能力未接入」。
+  static bool isUnsupported(String code) => unsupportedCodes.contains(code);
+
+  /// 该错误码是否属于「执行失败」。
+  static bool isExecutionFailure(String code) =>
+      executionFailureCodes.contains(code);
+
+  /// 该错误码是否属于「超时与取消」。
+  static bool isTimeoutOrCancelled(String code) =>
+      timeoutOrCancelledCodes.contains(code);
+
+  /// 该错误码是否属于「缺规则」。
+  static bool isRuleMissing(String code) => code == ruleMissing;
+
+  /// 该错误码是否属于「正常无匹配」（不算错误）。
+  static bool isNoMatch(String code) => code == noMatch;
+
+  /// 该错误码是否代表一种错误（[noMatch] 不算错误）。
+  static bool isError(String code) => code != noMatch;
+}
+
+/// 规则求值五态（外加成功态 [matched]）的编程判别枚举。
+///
+/// 五态：缺规则 [ruleMissing]、正常无匹配 [noMatch]、能力缺失
+/// [capabilityUnsupported]、执行错误 [executionError]、超时 [timeout]。
+enum RuleOutcome {
+  /// 规则执行成功且有结果。
+  matched,
+
+  /// 规则执行成功但结果为空（正常无匹配，不算错误）。
+  noMatch,
+
+  /// 配置里没有该规则字段。
+  ruleMissing,
+
+  /// 所需能力未接入（JS 引擎、宿主类/成员、权限等）。
+  capabilityUnsupported,
+
+  /// 规则执行失败（HTTP、JS 异常、格式非法、正则异常等）。
+  executionError,
+
+  /// 求值超预算或被中断（超时、取消等）。
+  timeout,
+}
+
+/// 根据诊断与结果值判别求值五态。
+///
+/// 优先级：超时 > 能力缺失 > 执行错误 > 缺规则 > 有值成功 > 正常无匹配。
+/// [hasValues] 为 true 且没有错误类诊断时返回 [RuleOutcome.matched]。
+RuleOutcome classifyRuleOutcome({
+  required bool hasValues,
+  Iterable<JsDiagnostic> diagnostics = const <JsDiagnostic>[],
+}) {
+  var unsupported = false;
+  var failed = false;
+  var missing = false;
+  var timedOut = false;
+  for (final diagnostic in diagnostics) {
+    final code = diagnostic.code;
+    if (RuleDiagnosticCode.isTimeoutOrCancelled(code)) {
+      timedOut = true;
+    } else if (RuleDiagnosticCode.isUnsupported(code)) {
+      unsupported = true;
+    } else if (RuleDiagnosticCode.isExecutionFailure(code)) {
+      failed = true;
+    } else if (RuleDiagnosticCode.isRuleMissing(code)) {
+      missing = true;
+    }
+    // E_NO_MATCH 不算错误：不改变下面的成功/空结果判定。
+  }
+  if (timedOut) return RuleOutcome.timeout;
+  if (unsupported) return RuleOutcome.capabilityUnsupported;
+  if (failed) return RuleOutcome.executionError;
+  if (missing) return RuleOutcome.ruleMissing;
+  if (hasValues) return RuleOutcome.matched;
+  // 显式 E_NO_MATCH 或未产生任何诊断的空结果，都归为正常无匹配。
+  return RuleOutcome.noMatch;
+}
+
+/// 结构化求值诊断：跨规则引擎、JS 求值器与解析层传递。
+class JsDiagnostic {
+  const JsDiagnostic({
+    required this.code,
+    required this.message,
+    this.capability,
+    this.className,
+    this.member,
+    this.ruleField,
+    this.scriptLine,
+    this.scriptCol,
+    this.elapsedMs,
+    this.jsStack,
+  });
+
+  /// 错误码，取值见 [RuleDiagnosticCode]。
+  final String code;
+
+  /// 面向调试通道/日志的说明文案（调用方不应据文案判别）。
+  final String message;
+
+  /// 涉及的能力标识（如 `js`、`http`、`storage`、`webview`）。
+  final String? capability;
+
+  /// 涉及的宿主类名（如 `Packages.java.*` 的类名）。
+  final String? className;
+
+  /// 涉及的宿主类成员名。
+  final String? member;
+
+  /// 书源规则字段路径，如 `ruleSearch.bookList`。
+  final String? ruleField;
+
+  /// JS 脚本行号（1 起）。
+  final int? scriptLine;
+
+  /// JS 脚本列号（1 起）。
+  final int? scriptCol;
+
+  /// 本次求值耗时（毫秒）。
+  final int? elapsedMs;
+
+  /// JS 栈帧（如有）。
+  final List<String>? jsStack;
+
+  /// 是否代表错误（[RuleDiagnosticCode.noMatch] 不算错误）。
+  bool get isError => RuleDiagnosticCode.isError(code);
+
+  /// 该诊断单独对应的求值结果态（无结果值上下文）。
+  RuleOutcome get outcome =>
+      classifyRuleOutcome(hasValues: false, diagnostics: <JsDiagnostic>[this]);
+
+  @override
+  String toString() {
+    final buffer = StringBuffer('JsDiagnostic($code)');
+    if (capability != null) buffer.write(' capability=$capability');
+    if (className != null) buffer.write(' class=$className');
+    if (member != null) buffer.write(' member=$member');
+    if (ruleField != null) buffer.write(' field=$ruleField');
+    if (scriptLine != null) {
+      buffer.write(' line=$scriptLine');
+      if (scriptCol != null) buffer.write(':$scriptCol');
+    }
+    if (elapsedMs != null) buffer.write(' elapsed=${elapsedMs}ms');
+    buffer.write(': $message');
+    return buffer.toString();
+  }
+}
+
+/// 规则求值阶段标识（与解析器阶段一致）。
+enum RulePhase { search, explore, bookInfo, toc, content }
+
+/// 会话内共享的可变变量作用域。
+///
+/// 为后续 `@put:` / `@get:` 的会话传递与隔离预留：每个求值会话持有独立的
+/// 作用域实例，会话之间不共享写入；初始值由 [RuleContext.variables] 复制而来。
+abstract interface class RuleVariableScope {
+  /// 读取变量，不存在时返回 null。
+  Object? read(String key);
+
+  /// 变量是否存在。
+  bool contains(String key);
+
+  /// 写入变量（`@put:` 等使用）。
+  void write(String key, Object? value);
+
+  /// 当前作用域快照（只读视图，供调试与结果回传）。
+  Map<String, Object?> snapshot();
+}
+
+/// 规则求值会话契约：阶段标识、可变变量作用域与诊断收集入口。
+///
+/// 后续 Wave A2.5 接入时，求值调用方为每个阶段创建会话，将 [RuleRequest.session]
+/// 透传给规则引擎与 JS 求值器；`@put:` 写入 [variables]，`@get:` 从 [variables]
+/// 读取，诊断经 [addDiagnostic] 汇集。
+abstract interface class RuleEvaluationSession {
+  /// 当前阶段标识。
+  RulePhase get phase;
+
+  /// 当前会话独享的可变变量作用域。
+  RuleVariableScope get variables;
+
+  /// 会话内已收集的诊断（按产生顺序）。
+  List<JsDiagnostic> get diagnostics;
+
+  /// 追加一条诊断。
+  void addDiagnostic(JsDiagnostic diagnostic);
+
+  /// 追加多条诊断。
+  void addDiagnostics(Iterable<JsDiagnostic> diagnostics);
+}
+
 /// 规则求值上下文：一次规则求值所需的页面与书源运行环境。
 ///
 /// 仅定义契约，具体求值由后续 Wave 3B/3C 实现（XPath / CSS / JSONPath / 正则 / JS）。
@@ -50,6 +324,7 @@ class RuleRequest {
     required this.content,
     this.context = const RuleContext(),
     this.mode = RuleResultMode.first,
+    this.session,
   });
 
   /// 规则字符串（Legado 规则语法，见规范第 1 节「规则语法」）。
@@ -60,6 +335,9 @@ class RuleRequest {
 
   final RuleContext context;
   final RuleResultMode mode;
+
+  /// 所属求值会话（可选；Wave A2.5 接入前由调用方按需传入）。
+  final RuleEvaluationSession? session;
 }
 
 /// 规则求值响应。
@@ -67,6 +345,7 @@ class RuleResponse {
   const RuleResponse({
     this.values = const <String>[],
     this.logs = const <String>[],
+    this.diagnostics = const <JsDiagnostic>[],
   });
 
   /// 求值得到的字符串结果列表（单值模式最多一个）。
@@ -75,8 +354,15 @@ class RuleResponse {
   /// 求值过程日志（供调试通道输出）。
   final List<String> logs;
 
+  /// 结构化诊断（空列表表示无诊断）。
+  final List<JsDiagnostic> diagnostics;
+
   bool get isEmpty => values.isEmpty;
   String? get first => values.isEmpty ? null : values.first;
+
+  /// 五态判别结果。
+  RuleOutcome get outcome =>
+      classifyRuleOutcome(hasValues: values.isNotEmpty, diagnostics: diagnostics);
 }
 
 /// 规则执行引擎契约（Wave 3B/3C 实现）。

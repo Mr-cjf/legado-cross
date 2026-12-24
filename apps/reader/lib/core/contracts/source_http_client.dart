@@ -6,23 +6,33 @@ import 'dart:typed_data';
 class SourceRequest {
   const SourceRequest({
     required this.url,
-    this.method = 'GET',
+    this.method = defaultMethod,
     this.headers = const <String, String>{},
     this.body,
     this.bodyBytes,
     this.charset,
-    this.timeout = const Duration(seconds: 30),
-    this.followRedirects = true,
+    this.timeout = defaultTimeout,
+    this.followRedirects = defaultFollowRedirects,
     this.proxy,
     this.dnsIp,
   });
+
+  /// 默认 HTTP 方法。
+  static const String defaultMethod = 'GET';
+
+  /// 默认请求超时时间。
+  static const Duration defaultTimeout = Duration(seconds: 30);
+
+  /// 默认是否跟随重定向。
+  static const bool defaultFollowRedirects = true;
 
   final String url;
 
   /// HTTP 方法，如 GET / POST / HEAD。
   final String method;
 
-  /// 请求头（书源 header 合并后的结果由调用方或实现负责）。
+  /// 请求头：书源级 `header` 与 URL 尾随选项 `headers` 经大小写不敏感
+  /// 合并、请求级覆盖书源级后的最终结果。
   final Map<String, String> headers;
 
   /// 请求体文本（与 [bodyBytes] 二选一，优先 [bodyBytes]）。

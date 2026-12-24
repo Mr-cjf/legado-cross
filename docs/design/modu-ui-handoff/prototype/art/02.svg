@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="300" height="430" viewBox="0 0 300 430" role="img" aria-labelledby="title desc">
+  <title id="title">长安夜行录 · 陆行舟</title>
+  <desc id="desc">赭红长安夜，饱满米月照见重重飞檐和街巷灯火。</desc>
+  <defs>
+    <linearGradient id="night" x2="0" y2="1"><stop stop-color="#842f2c"/><stop offset="1" stop-color="#c46342"/></linearGradient>
+    <pattern id="grain" width="43" height="37" patternUnits="userSpaceOnUse"><path d="M3 7h1m12 18h1m18-10h1M25 3v1m-17 29v1m30-2v1" stroke="#f6d99f" stroke-width=".8" opacity=".16"/></pattern>
+    <pattern id="tiles" width="13" height="7" patternUnits="userSpaceOnUse"><path d="M0 6h13M4 0v6" fill="none" stroke="#ba6f4e" stroke-width=".5" opacity=".7"/></pattern>
+  </defs>
+  <rect width="300" height="430" fill="url(#night)"/>
+  <circle cx="211" cy="188" r="79" fill="#eecf91"/>
+  <circle cx="211" cy="188" r="72" fill="none" stroke="#f7deaa" stroke-width=".5" opacity=".65"/>
+  <path d="M151 176q34-5 60 0m15-17q25-4 42 0m-88 55q32-4 70 1m-56 18q30-3 50 1" fill="none" stroke="#d8b578" stroke-width=".8" opacity=".5"/>
+  <path d="m0 183 54-7 34 6 24-3m123-73 31 1 34-7M-2 133l29-4 23 5" fill="none" stroke="#ebaa72" stroke-width="1" opacity=".4"/>
+  <path d="m142 181 6-3 6 2m15-12 5-2 5 1" fill="none" stroke="#8f4931" stroke-width="1"/>
+  <g fill="#803e31">
+    <path d="M0 283h300v147H0Z"/>
+    <path d="M29 280v-50h30v50m-39-44q24-3 29-17 6 14 29 17Zm104 48v-74h47v74m-57-67q38-5 44-19 6 14 44 19Z"/>
+    <path d="M231 286v-48h37v48m-52-43q34-3 35-15 7 12 36 15Z"/>
+  </g>
+  <path d="M-12 331q44-23 76-37l49 5 54-31 55 14 94 38v110H-12Z" fill="#4e302b"/>
+  <g fill="#eeb86d">
+    <path d="M35 251h3v12h-3zm10 0h3v12h-3zm10 0h3v12h-3zm79-18h4v18h-4zm11 0h4v18h-4zm11 0h4v18h-4zm86 17h3v13h-3zm11 0h3v13h-3z"/>
+    <path d="m73 306 3-5 3 5v13h-6zm83-27 3-4 3 4v12h-6zm79 40 3-5 3 5v16h-6z"/>
+  </g>
+  <path d="m32 358 113-39 7 3-70 108H32Z" fill="#bf7851"/>
+  <path d="m82 430 76-110 5 5-50 105Z" fill="#e0a66c" opacity=".55"/>
+  <g fill="#2e2725">
+    <path d="M-12 279q44 9 78-30 32 41 83 44l-13 12H0Zm18 24h114v127H6Z"/>
+    <path d="M157 307q54-1 85-44 21 39 69 34v16H166Zm26 4h117v119H183Z"/>
+    <path d="m37 349 14-10h40l23 13H37Zm165-5 16-8h40l25 12h-81Z"/>
+  </g>
+  <path d="M-12 279q44 9 78-30 32 41 83 44m8 14q54-1 85-44 21 39 69 34M-3 294q56 2 70-26 33 33 68 32m29 10q56-2 77-28 25 26 61 24" fill="none" stroke="#b76a47" stroke-width="1.1"/>
+  <path d="M15 286q24-4 52-27l58 34Zm165 16 61-32 46 30Z" fill="url(#tiles)"/>
+  <g fill="#d99a56">
+    <path d="M20 324h4v106h-4zm82-6h4v112h-4zm91 6h4v106h-4zm88-2h4v108h-4z"/>
+    <path d="M35 363h52v44H35zm177-5h55v49h-55z"/>
+  </g>
+  <path d="M38 378h46m-46 14h46m-34-28v41m20-41v41m146-33h49m-49 15h49m-35-28v46m20-46v46" stroke="#52332a" stroke-width="3"/>
+  <g fill="#eeaa60" stroke="#6d3829" stroke-width="1">
+    <path d="M115 328v-20m-5 20h10v17h-10Z"/>
+    <path d="M174 343v-29m-5 29h10v18h-10Z"/>
+  </g>
+  <g fill="#f3dfb3" font-family="'Songti SC','Noto Serif CJK SC','SimSun',serif">
+    <text x="28" y="70" font-size="47" font-weight="700" letter-spacing="5">长安</text>
+    <text x="29" y="120" font-size="40" font-weight="700" letter-spacing="3">夜行录</text>
+    <text x="33" y="150" font-family="'Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif" font-size="20" font-weight="600" letter-spacing="2">陆行舟 著</text>
+  </g>
+  <path d="M34 170h29m-29 4h17" stroke="#e3b578" stroke-width=".7"/>
+  <text x="275" y="46" transform="rotate(90 275 46)" fill="#e5b77b" font-family="Georgia,serif" font-size="7" letter-spacing="2.6">CHANG'AN AFTER DARK</text>
+  <rect width="300" height="430" fill="url(#grain)"/>
+</svg>

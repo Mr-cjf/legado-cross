@@ -10,14 +10,27 @@ import 'charset_decoder.dart';
 
 /// 基于 `dart:io HttpClient` 的书源 HTTP 客户端实现。
 ///
-/// 已支持：自定义方法/请求头、文本与二进制请求体、字符集解码（显式 > 响应头 >
-/// BOM > meta > UTF-8）、超时、重定向开关、Set-Cookie 收集与 [CookieStore] 注入。
+/// 已支持：
+/// - 自定义方法/请求头、文本与二进制请求体（`bodyBytes` 优先于 `body`）
+/// - 字符集解码（显式 > 响应头 > BOM > meta > UTF-8）、超时、`close()`
+/// - 手动逐跳跟随重定向（最多 [_maxRedirects] 次）；逐跳收集并保存
+///   `Set-Cookie`，最终响应的 `setCookieHeaders` 包含链路各跳的 `Set-Cookie`
+/// - HTTP 代理（[SourceRequest.proxy]）：明文 HTTP 代理，HTTPS 目标经
+///   `CONNECT` 隧道转发并仍按目标域名校验证书
+/// - 指定解析 IP（[SourceRequest.dnsIp]）：直连该 IP，Host 头与 TLS
+///   SNI/证书校验仍使用 URL 原域名
 ///
-/// 暂不支持（TODO）：
-/// - `proxy`（HTTP/SOCKS5 代理）
-/// - `dnsIp`（指定解析 IP）
-/// - 重定向链中间响应的 Set-Cookie（dart:io 自动跟随重定向时仅返回最终响应头，
-///   需要时请使用 `followRedirects: false` 自行处理）
+/// 明确拒绝（抛错而非静默降级）：
+/// - `socks*://` 代理、`https://` 代理：dart:io `HttpClient` 原生不支持，
+///   抛 [UnsupportedError]
+/// - `proxy` 与 `dnsIp` 同时指定：互斥，抛 [ArgumentError]
+/// - 无法解析的代理地址、非 IP 的 `dnsIp`：抛 [ArgumentError]
+/// - 重定向次数超过 [_maxRedirects]：抛 [RedirectException]
+///
+/// 平台说明：[SourceRequest.dnsIp] 基于 dart:io 公共能力
+/// `HttpClient.connectionFactory` 与 `Socket.startConnect`，Android / iOS /
+/// Windows / macOS / Linux 均可用，未使用平台专属 API；HarmonyOS 沿用
+/// dart:io 实现。
 class DartIoSourceHttpClient implements SourceHttpClient {
   DartIoSourceHttpClient({HttpClient? httpClient, this.cookieStore})
       : _client = httpClient ?? HttpClient();
@@ -27,6 +40,8 @@ class DartIoSourceHttpClient implements SourceHttpClient {
   /// 可选 Cookie 存储；非空时自动附加 Cookie 请求头并保存响应 Set-Cookie。
   final CookieStore? cookieStore;
 
+  static const int _maxRedirects = 5;
+
   static const Set<String> _restrictedHeaders = <String>{
     'content-length',
     'host',
@@ -34,100 +49,48 @@ class DartIoSourceHttpClient implements SourceHttpClient {
     'connection',
   };
 
+  /// 跨源重定向时剥离的敏感请求头。
+  static const Set<String> _sensitiveHeaders = <String>{
+    'authorization',
+    'www-authenticate',
+    'proxy-authorization',
+    'proxy-authenticate',
+    'cookie',
+    'cookie2',
+  };
+
   @override
   Future<SourceResponse> send(SourceRequest request) async {
     final stopwatch = Stopwatch()..start();
-    final uri = Uri.parse(request.url);
-    HttpClientRequest? httpReq;
-
-    Future<SourceResponse> run() async {
-      // TODO: request.proxy / request.dnsIp 暂未实现（需要平台网络能力）
-      final req = await _client.openUrl(request.method, uri);
-      httpReq = req;
-      req.followRedirects = request.followRedirects;
-      req.maxRedirects = 5;
-
-      // 请求头
-      String? existingCookie;
-      for (final entry in request.headers.entries) {
-        final name = entry.key;
-        final lower = name.toLowerCase();
-        if (lower == 'cookie') {
-          existingCookie = entry.value;
-          continue;
-        }
-        if (_restrictedHeaders.contains(lower)) continue;
-        req.headers.set(name, entry.value, preserveHeaderCase: true);
-      }
-
-      // Cookie 注入
-      final storeCookie = cookieStore?.getCookieHeader(request.url);
-      if (storeCookie != null && storeCookie.isNotEmpty) {
-        req.headers.set(
-          HttpHeaders.cookieHeader,
-          existingCookie != null && existingCookie.isNotEmpty
-              ? '$existingCookie; $storeCookie'
-              : storeCookie,
-        );
-      } else if (existingCookie != null && existingCookie.isNotEmpty) {
-        req.headers.set(HttpHeaders.cookieHeader, existingCookie);
-      }
-
-      // 请求体
-      if (request.bodyBytes != null) {
-        final bytes = request.bodyBytes!;
-        req.contentLength = bytes.length;
-        req.add(bytes);
-      } else if (request.body != null) {
-        final bytes = _encodeBody(request.body!, request.charset);
-        req.contentLength = bytes.length;
-        req.add(bytes);
-        _applyBodyCharset(req, request.charset);
-      } else if (_methodAllowsBody(request.method)) {
-        req.contentLength = 0;
-      }
-
-      final res = await req.close();
-      final builder = BytesBuilder(copy: false);
-      await for (final chunk in res) {
-        builder.add(chunk);
-      }
-      final bytes = builder.takeBytes();
-      stopwatch.stop();
-
-      final headers = <String, String>{};
-      res.headers.forEach((name, values) {
-        if (name.toLowerCase() == 'set-cookie') return;
-        headers[name] = values.join(', ');
-      });
-      final setCookieHeaders = res.headers['set-cookie'] ?? const <String>[];
-      final contentType = res.headers.contentType?.toString();
-      final decoded = CharsetDecoder.decode(
-        bytes,
-        explicitCharset: request.charset,
-        contentType: contentType,
-      );
-
-      final finalUrl = _resolveFinalUrl(request.url, res.redirects);
-      if (setCookieHeaders.isNotEmpty) {
-        cookieStore?.saveFromResponse(finalUrl, setCookieHeaders);
-      }
-
-      return SourceResponse(
-        url: finalUrl,
-        statusCode: res.statusCode,
-        body: decoded.text,
-        headers: headers,
-        setCookieHeaders: setCookieHeaders,
-        contentType: contentType,
-        charset: decoded.charset,
-        bodyBytes: bytes,
-        duration: stopwatch.elapsed,
-      );
+    final proxyDirective = _buildProxyDirective(request.proxy);
+    final dnsIp = _normalizeDnsIp(request.dnsIp);
+    if (proxyDirective != null && dnsIp != null) {
+      throw ArgumentError('proxy 与 dnsIp 互斥，不能同时指定');
     }
 
+    HttpClient? ephemeral;
+    if (proxyDirective != null) {
+      ephemeral = HttpClient()..findProxy = (_) => proxyDirective;
+    } else if (dnsIp != null) {
+      final address = _parseIpLiteral(dnsIp);
+      ephemeral = HttpClient()
+        ..findProxy = (_) {
+          return 'DIRECT';
+        }
+        ..connectionFactory = (Uri uri, String? proxyHost, int? proxyPort) {
+          return _connectViaIp(address, uri);
+        };
+    }
+    final client = ephemeral ?? _client;
+    HttpClientRequest? httpReq;
+
     try {
-      return await run().timeout(request.timeout);
+      return await _run(
+        request,
+        client,
+        stopwatch,
+        onRequest: (req) => httpReq = req,
+      ).timeout(request.timeout);
     } on TimeoutException {
       _safeAbort(httpReq);
       final uri = Uri.tryParse(request.url);
@@ -140,12 +103,167 @@ class DartIoSourceHttpClient implements SourceHttpClient {
     } catch (_) {
       _safeAbort(httpReq);
       rethrow;
+    } finally {
+      ephemeral?.close(force: true);
     }
   }
 
   @override
   void close() {
     _client.close(force: true);
+  }
+
+  Future<SourceResponse> _run(
+    SourceRequest request,
+    HttpClient client,
+    Stopwatch stopwatch, {
+    required void Function(HttpClientRequest request) onRequest,
+  }) async {
+    final collectedSetCookies = <String>[];
+    var currentUri = Uri.parse(request.url);
+    var currentUrl = request.url;
+    var currentMethod = request.method;
+    var currentBody = request.body;
+    var currentBodyBytes = request.bodyBytes;
+    var currentHeaders = Map<String, String>.from(request.headers);
+    var followedRedirects = 0;
+
+    while (true) {
+      final req = await client.openUrl(currentMethod, currentUri);
+      onRequest(req);
+      // 重定向由本实现手动逐跳处理，以便收集链路中间响应的 Set-Cookie。
+      req.followRedirects = false;
+
+      // 请求头
+      String? manualCookie;
+      for (final entry in currentHeaders.entries) {
+        final name = entry.key;
+        final lower = name.toLowerCase();
+        if (lower == 'cookie') {
+          manualCookie = entry.value;
+          continue;
+        }
+        if (_restrictedHeaders.contains(lower)) continue;
+        req.headers.set(name, entry.value, preserveHeaderCase: true);
+      }
+
+      // Cookie 注入（请求头中的手动 Cookie 与 CookieStore 合并）
+      final mergedCookie = _mergeCookies(
+        manualCookie,
+        cookieStore?.getCookieHeader(currentUrl),
+      );
+      if (mergedCookie != null) {
+        req.headers.set(HttpHeaders.cookieHeader, mergedCookie);
+      }
+
+      // 请求体（bodyBytes 优先于 body，与契约一致）
+      if (currentBodyBytes != null) {
+        req.contentLength = currentBodyBytes.length;
+        req.add(currentBodyBytes);
+      } else if (currentBody != null) {
+        final bytes = _encodeBody(currentBody, request.charset);
+        req.contentLength = bytes.length;
+        req.add(bytes);
+        _applyBodyCharset(req, request.charset);
+      } else if (_methodAllowsBody(currentMethod)) {
+        req.contentLength = 0;
+      }
+
+      final res = await req.close();
+
+      // 逐跳收集 Set-Cookie（含中间跳与最终响应），并写入 CookieStore。
+      final hopSetCookies = res.headers['set-cookie'] ?? const <String>[];
+      if (hopSetCookies.isNotEmpty) {
+        collectedSetCookies.addAll(hopSetCookies);
+        cookieStore?.saveFromResponse(currentUrl, hopSetCookies);
+      }
+
+      final location = res.headers.value(HttpHeaders.locationHeader)?.trim();
+      if (request.followRedirects &&
+          location != null &&
+          location.isNotEmpty &&
+          _isRedirectResponse(currentMethod, res.statusCode)) {
+        await res.drain<void>();
+        if (followedRedirects >= _maxRedirects) {
+          throw RedirectException(
+            '重定向次数超过上限（$_maxRedirects 次）',
+            const <RedirectInfo>[],
+          );
+        }
+        followedRedirects++;
+
+        final Uri nextUri;
+        try {
+          nextUri = currentUri.resolve(location);
+        } on FormatException {
+          throw RedirectException(
+            '无法解析重定向地址: $location',
+            const <RedirectInfo>[],
+          );
+        }
+        if (!nextUri.isScheme('http') && !nextUri.isScheme('https')) {
+          throw RedirectException(
+            '不支持的重定向协议: ${nextUri.scheme}',
+            const <RedirectInfo>[],
+          );
+        }
+
+        final status = res.statusCode;
+        final methodUpper = currentMethod.toUpperCase();
+        if (status == HttpStatus.seeOther && methodUpper != 'HEAD') {
+          currentMethod = 'GET';
+        }
+        // 301/302/303 不再重发请求体；307/308 保留方法与请求体。
+        if (status != HttpStatus.temporaryRedirect &&
+            status != HttpStatus.permanentRedirect) {
+          currentBody = null;
+          currentBodyBytes = null;
+        }
+        // 跨源重定向时剥离敏感请求头。
+        if (!_sameOrigin(currentUri, nextUri)) {
+          currentHeaders = <String, String>{
+            for (final entry in currentHeaders.entries)
+              if (!_sensitiveHeaders.contains(entry.key.toLowerCase()))
+                entry.key: entry.value,
+          };
+        }
+
+        currentUri = nextUri;
+        currentUrl = nextUri.toString();
+        continue;
+      }
+
+      final builder = BytesBuilder(copy: false);
+      await for (final chunk in res) {
+        builder.add(chunk);
+      }
+      final bytes = builder.takeBytes();
+      stopwatch.stop();
+
+      final headers = <String, String>{};
+      res.headers.forEach((name, values) {
+        if (name.toLowerCase() == 'set-cookie') return;
+        headers[name] = values.join(', ');
+      });
+      final contentType = res.headers.contentType?.toString();
+      final decoded = CharsetDecoder.decode(
+        bytes,
+        explicitCharset: request.charset,
+        contentType: contentType,
+      );
+
+      return SourceResponse(
+        url: currentUrl,
+        statusCode: res.statusCode,
+        body: decoded.text,
+        headers: headers,
+        setCookieHeaders: collectedSetCookies,
+        contentType: contentType,
+        charset: decoded.charset,
+        bodyBytes: bytes,
+        duration: stopwatch.elapsed,
+      );
+    }
   }
 
   static void _safeAbort(HttpClientRequest? req) {
@@ -155,6 +273,107 @@ class DartIoSourceHttpClient implements SourceHttpClient {
     } catch (_) {
       // 请求可能已结束，忽略
     }
+  }
+
+  static String? _mergeCookies(String? manual, String? fromStore) {
+    final hasManual = manual != null && manual.isNotEmpty;
+    final hasStore = fromStore != null && fromStore.isNotEmpty;
+    if (hasManual && hasStore) return '$manual; $fromStore';
+    if (hasManual) return manual;
+    if (hasStore) return fromStore;
+    return null;
+  }
+
+  /// 与 dart:io 自动重定向一致的可跟随判定：
+  /// GET/HEAD 跟随 301/302/303/307/308；POST 仅跟随 303（转为 GET）。
+  static bool _isRedirectResponse(String method, int statusCode) {
+    final m = method.toUpperCase();
+    if (m == 'GET' || m == 'HEAD') {
+      return statusCode == HttpStatus.movedPermanently ||
+          statusCode == HttpStatus.found ||
+          statusCode == HttpStatus.seeOther ||
+          statusCode == HttpStatus.temporaryRedirect ||
+          statusCode == HttpStatus.permanentRedirect;
+    }
+    if (m == 'POST') {
+      return statusCode == HttpStatus.seeOther;
+    }
+    return false;
+  }
+
+  static bool _sameOrigin(Uri a, Uri b) =>
+      a.scheme == b.scheme && a.host == b.host && a.port == b.port;
+
+  /// 将 `proxy` 解析为 `HttpClient.findProxy` 指令（如 `PROXY host:port`）。
+  ///
+  /// 支持 `http://host:port`、`host:port`（端口默认 80）及
+  /// `http://user:password@host:port`；其他协议抛 [UnsupportedError]。
+  static String? _buildProxyDirective(String? rawProxy) {
+    final trimmed = rawProxy?.trim();
+    if (trimmed == null || trimmed.isEmpty) return null;
+
+    var text = trimmed;
+    if (!text.contains('://')) {
+      text = 'http://$text';
+    }
+    final uri = Uri.tryParse(text);
+    if (uri == null || uri.host.isEmpty) {
+      throw ArgumentError.value(rawProxy, 'proxy', '无法解析代理地址');
+    }
+    final scheme = uri.scheme.toLowerCase();
+    if (scheme.startsWith('socks')) {
+      throw UnsupportedError('不支持 SOCKS 代理（${uri.scheme}），请使用 HTTP 代理');
+    }
+    if (scheme == 'https') {
+      throw UnsupportedError('不支持到代理服务器的 HTTPS（TLS）连接，请使用 HTTP 代理');
+    }
+    if (scheme != 'http') {
+      throw UnsupportedError('不支持的代理协议: ${uri.scheme}');
+    }
+    final port = uri.hasPort ? uri.port : 80;
+    final host = uri.host.contains(':') ? '[${uri.host}]' : uri.host;
+    final userInfo = uri.userInfo;
+    if (userInfo.isEmpty) {
+      return 'PROXY $host:$port';
+    }
+    final colon = userInfo.indexOf(':');
+    if (colon <= 0 || colon == userInfo.length - 1) {
+      throw ArgumentError.value(rawProxy, 'proxy', '代理认证需要 user:password 格式');
+    }
+    return 'PROXY $userInfo@$host:$port';
+  }
+
+  static String? _normalizeDnsIp(String? raw) {
+    final value = raw?.trim();
+    if (value == null || value.isEmpty) return null;
+    return value;
+  }
+
+  static InternetAddress _parseIpLiteral(String value) {
+    var text = value;
+    if (text.startsWith('[') && text.endsWith(']')) {
+      text = text.substring(1, text.length - 1);
+    }
+    final address = InternetAddress.tryParse(text);
+    if (address == null) {
+      throw ArgumentError.value(value, 'dnsIp', '需要合法的 IP 地址');
+    }
+    return address;
+  }
+
+  /// 直连指定 IP；HTTPS 目标在此完成 TLS 握手，SNI 与证书校验使用原域名。
+  static Future<ConnectionTask<Socket>> _connectViaIp(
+    InternetAddress address,
+    Uri uri,
+  ) {
+    final port = uri.port;
+    return Socket.startConnect(address, port).then((task) {
+      if (!uri.isScheme('https')) return task;
+      final secure = task.socket.then<Socket>(
+        (socket) => SecureSocket.secure(socket, host: uri.host),
+      );
+      return ConnectionTask.fromSocket<Socket>(secure, task.cancel);
+    });
   }
 
   static bool _methodAllowsBody(String method) {
@@ -185,18 +404,5 @@ class DartIoSourceHttpClient implements SourceHttpClient {
       HttpHeaders.contentTypeHeader,
       '$contentType; charset=${charset.trim()}',
     );
-  }
-
-  static String _resolveFinalUrl(String originalUrl, List<RedirectInfo> redirects) {
-    var current = originalUrl;
-    for (final r in redirects) {
-      final base = Uri.tryParse(current);
-      final target = r.location;
-      if (base == null) continue;
-      current = target.isAbsolute
-          ? target.toString()
-          : base.resolveUri(target).toString();
-    }
-    return current;
   }
 }

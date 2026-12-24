@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="300" height="430" viewBox="0 0 300 430" role="img" aria-labelledby="title desc">
+  <title id="title">山海之间 · 沈岚</title>
+  <desc id="desc">米白宣纸上的淡绿群峰、云海与舒展的松枝，山水留白装帧。</desc>
+  <defs>
+    <linearGradient id="mountain" x2=".7" y2="1"><stop stop-color="#7c9880"/><stop offset="1" stop-color="#c4d1b6"/></linearGradient>
+    <linearGradient id="mist" x2="0" y2="1"><stop stop-color="#ecebd9" stop-opacity="0"/><stop offset="1" stop-color="#ecebd9"/></linearGradient>
+    <pattern id="paper" width="29" height="31" patternUnits="userSpaceOnUse"><path d="M2 8h1m13 13h1m9-17h1m-5 22h1M8 1v1m-5 25v1" stroke="#6a806a" stroke-width=".65" opacity=".16"/></pattern>
+    <pattern id="rock" width="21" height="37" patternUnits="userSpaceOnUse"><path d="m3 3-2 19m10-14-3 24m9-18-2 19" stroke="#4e715d" stroke-width=".6" opacity=".22"/></pattern>
+  </defs>
+  <rect width="300" height="430" fill="#eeeddd"/>
+  <circle cx="119" cy="90" r="33" fill="#dfcaa4" opacity=".5"/>
+  <path d="m-17 203 40-58 12 13 36-56 26 45 27-34 22 33 24-18 29 52 28-20 42 56 36-16v102H-17Z" fill="#d0d7bf"/>
+  <path d="m-12 276 36-67 17 12 32-59 13 11 36-81 21 71 22-17 17 56 24-21 31 64 43-35 35 54v97H-12Z" fill="#b5c7ac"/>
+  <path d="m35 289 28-50 13 8 29-54 9 14 16-50 12 39 13-9 17 63 15-9 43 64 45-28 38 44v104H35Z" fill="#8eac90"/>
+  <path d="m-10 270 24-59 15 8 17-45 20-6 17 42 13 13 18 71 30 37-11 99H-10Z" fill="url(#mountain)"/>
+  <path d="m19 233 11-13 15-43 3 35 17-32 5 39 10 2 14 57-18-11-12-38-7 14-10-26-9 38-7-12-8 23M116 194l14-37 4 40 8-1 11 49m-44-20 6-20 10 9-5 50m28-53 3-16 19 61" fill="none" stroke="#537b64" stroke-width="1" opacity=".6"/>
+  <path d="m0 268 29-94 20-7 39 94 28 39-7 107H0Z" fill="url(#rock)"/>
+  <path d="M-8 300q61-26 120-5t138-6l60 17v79H-8Z" fill="#e4e6d2" opacity=".9"/>
+  <path d="M-8 279q87-19 145 8t172-6v63H-8Z" fill="url(#mist)"/>
+  <path d="M75 346q65-30 131-6t109-10v100H75Z" fill="#d1ddc3"/>
+  <path d="M105 372q67-22 145-6t59-1M86 385q84-20 167-4m-103 20q69-15 151-3" fill="none" stroke="#8da98d" stroke-width=".8" opacity=".5"/>
+  <path d="M-15 430V365l32-13 20 15 38-8 29 21 41 9 41 41Z" fill="#527961"/>
+  <path d="M-7 420q37-65 53-119 11-36 0-67m-12 96q23-9 54-14m-43-15q-12-25-32-36m32 21q18-17 42-23m-40-3q-13-16-10-36" fill="none" stroke="#3f624e" stroke-width="5" stroke-linecap="round"/>
+  <path d="M-7 420q39-67 55-121" fill="none" stroke="#a5b69a" stroke-width="1.4"/>
+  <g fill="#3f6a54">
+    <path d="m5 268 15-14 18 3 9 12-21-2-17 8Zm23-34 8-13 17 2 10 11-18-1-11 7Zm19 31 12-15 24-2 17 12-23-1-14 10Zm23 48 15-15 23 2 12 12-25-2-15 9Zm-43-12-18-15-18 5-5 12 23-4 15 8Z"/>
+  </g>
+  <g fill="none" stroke="#90a68a" stroke-width=".7" opacity=".7"><path d="m10 267 19-4 12 3m-5-33 11-5 11 4m1 27 19-5 15 5m-10 48 16-3 14 6"/></g>
+  <path d="m167 291 11 1-4 3h-4Z" fill="#65795f"/>
+  <path d="m173 292-1-10m-2 0 4 0" stroke="#65795f" stroke-width=".7"/>
+  <g font-family="'Songti SC','Noto Serif CJK SC','SimSun',serif" fill="#2e5745">
+    <text x="234" y="73" font-size="42" font-weight="700" text-anchor="middle">山</text>
+    <text x="234" y="122" font-size="42" font-weight="700" text-anchor="middle">海</text>
+    <text x="234" y="171" font-size="42" font-weight="700" text-anchor="middle">之</text>
+    <text x="234" y="220" font-size="42" font-weight="700" text-anchor="middle">间</text>
+    <text x="273" y="69" font-family="'Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif" font-size="20" font-weight="600" text-anchor="middle">沈</text><text x="273" y="94" font-family="'Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif" font-size="20" font-weight="600" text-anchor="middle">岚</text><text x="273" y="122" font-size="12" text-anchor="middle">著</text>
+  </g>
+  <path d="M231 242h16v23h-16Z" fill="#b9664d"/>
+  <text x="239" y="251" fill="#eee7cf" font-family="'SimSun',serif" font-size="7" text-anchor="middle">山</text><text x="239" y="261" fill="#eee7cf" font-family="'SimSun',serif" font-size="7" text-anchor="middle">水</text>
+  <text x="32" y="47" fill="#67836a" font-family="Georgia,serif" font-size="7" letter-spacing="1.9">BEYOND THE MOUNTAINS</text>
+  <rect width="300" height="430" fill="url(#paper)"/>
+</svg>

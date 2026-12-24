@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="300" height="430" viewBox="0 0 300 430" role="img" aria-labelledby="title desc">
+  <title id="title">槐里茶铺 · 林小满</title>
+  <desc id="desc">午后槐荫下的小茶铺，绿格门、陶壶、两只白瓷茶盏与空着的竹凳，光斑落在石阶和圆茶桌上。</desc>
+  <defs>
+    <linearGradient id="wall" x2=".6" y2="1"><stop stop-color="#eee4c6"/><stop offset="1" stop-color="#d4c797"/></linearGradient>
+    <linearGradient id="table" x2="1" y2="1"><stop stop-color="#9da77f"/><stop offset="1" stop-color="#70866c"/></linearGradient>
+    <pattern id="grain" width="33" height="37" patternUnits="userSpaceOnUse"><path d="M4 7h.8m12 22h1m12-17h.7m-20 21h1" stroke="#6f805a" stroke-width=".65" opacity=".16"/></pattern>
+    <pattern id="tiles" width="71" height="39" patternUnits="userSpaceOnUse" patternTransform="skewX(-18)"><path d="M0 38h71M35 0v38" fill="none" stroke="#948d6c" stroke-width=".8" opacity=".45"/></pattern>
+    <clipPath id="doorClip"><path d="M204 155h84v136h-84Z"/></clipPath>
+  </defs>
+  <rect width="300" height="430" fill="url(#wall)"/>
+  <path d="M164 119h136v186H164Z" fill="#7f8d69" opacity=".09"/>
+  <path d="m176 159 118-21v164H176Z" fill="#c5b77f"/>
+  <path d="M195 150h105v150H195Z" fill="#7d8060"/>
+  <path d="M202 155h88v137h-88Z" fill="#405f4d"/>
+  <g clip-path="url(#doorClip)">
+    <path d="M208 160h75v112h-75Z" fill="#aeb591"/>
+    <path d="M209 163h72v89h-72Z" fill="#d9d1a4"/>
+    <path d="M207 165h77m-77 27h77m-77 28h77m-77 29h77M229 160v92m27-92v92M209 165l74 84m-74-56 48 56m-17-84 43 49m-74 30 70-79m-49 84 53-61" fill="none" stroke="#52694f" stroke-width="3"/>
+    <path d="M206 260h79v30h-79Z" fill="#48614a"/>
+    <path d="M220 263v23m50-23v23" stroke="#91a17b" stroke-width="1"/>
+    <path d="m209 225 45-65h23l-68 92Z" fill="#eee5bb" opacity=".28"/>
+  </g>
+  <path d="M198 151v145m91-145v145M246 158v132" stroke="#314e3e" stroke-width="5"/>
+  <circle cx="253" cy="265" r="2.4" fill="#b5ab70"/>
+  <path d="M191 294h109v10H191Z" fill="#9f9d76"/><path d="M179 304h121v12H179Z" fill="#b9b28a"/>
+  <path d="M0 278q96-12 179 16v22h121v114H0Z" fill="#d6cba5"/>
+  <path d="M0 291q100-7 177 18m-173-8q82-5 151 15" fill="none" stroke="#e7dcb6" stroke-width="1"/>
+  <path d="M0 316h300v114H0Z" fill="url(#tiles)"/>
+  <path d="m258 290 42 10v130H83l66-37 46-47Z" fill="#7c8f71" opacity=".14"/>
+  <path d="m296-6-25 47-34 36-16 44m27-59-23-12m10 31 25-2m-39 43-26-12m26 3 29 9m22-82 13-2" fill="none" stroke="#768557" stroke-width="2"/>
+  <g fill="#647e51">
+    <path d="M272 35q-22-1-25-18 18-4 25 18Zm2-2q-7-19 7-30 12 16-7 30ZM252 62q-24 0-25-17 19-4 25 17Zm3-2q-3-22 14-25 7 18-14 25ZM235 81q-25-1-26-18 19-4 26 18Zm3-2q3-21 20-21 2 18-20 21ZM225 106q-24-1-27-18 19-4 27 18Zm3-2q7-19 24-15-2 18-24 15ZM215 131q-21-4-21-20 18-1 21 20Z"/>
+  </g>
+  <g fill="#8b9c62">
+    <path d="M291 16q-18 1-24-13 16-6 24 13ZM264 47q-21-3-20-19 18 1 20 19Zm-13 29q5-19 21-15-1 17-21 15ZM228 92q-22-1-25-16 18-3 25 16Zm-6 28q7-18 22-13-2 16-22 13Z"/>
+  </g>
+  <path d="m282 40-4-17m-23 38-15-11m-4 31-15-10m6 34-17-11m-1 32-9-10" fill="none" stroke="#b7bd80" stroke-width=".65" opacity=".8"/>
+  <path d="M38 214q-7 25 7 38m-7-22-15-10m18 18 16-17" fill="none" stroke="#607852" stroke-width="1.5"/>
+  <path d="M36 227q-19 0-20-16 16-1 20 16Zm7 11q2-22 20-24 1 18-20 24Zm-6-18q-11-15 2-28 11 14-2 28Z" fill="#7f925f"/>
+  <path d="M26 247h29l-5 32H31Z" fill="#b57652"/><ellipse cx="40.5" cy="247" rx="15" ry="4" fill="#885a3f"/><path d="M31 253h19m-17 15h15" stroke="#d2a072" stroke-width=".8"/>
+  <ellipse cx="151" cy="369" rx="104" ry="29" fill="#8d9678" opacity=".2"/>
+  <path d="M103 334h14l-9 96H96Zm82-1h13l12 97h-12Z" fill="#5e7158"/>
+  <path d="M109 364h86" stroke="#9c9e74" stroke-width="5"/>
+  <ellipse cx="148" cy="325" rx="91" ry="54" fill="#566d53"/>
+  <ellipse cx="148" cy="319" rx="91" ry="54" fill="url(#table)" stroke="#d3caa1" stroke-width="1.2"/>
+  <ellipse cx="148" cy="317" rx="84" ry="48" fill="none" stroke="#b6b995" stroke-width=".7"/>
+  <path d="M76 291q49-24 111-6m-121 28q42-18 107-9m-99 30q38-16 108-10m-80 24q35-10 84-5" fill="none" stroke="#aebb96" stroke-width=".65" opacity=".48"/>
+  <path d="m78 311 27-22 39 14-24 27Z" fill="#e9debb"/><path d="m86 312 17-16 28 9m-24-3 20 7m-25-2 20 8m-26-2 20 8" fill="none" stroke="#8d9875" stroke-width=".8" opacity=".8"/>
+  <ellipse cx="156" cy="323" rx="29" ry="10" fill="#405d4c" opacity=".3"/>
+  <path d="M168 304q24-9 24 5-1 12-22 12" fill="none" stroke="#85533c" stroke-width="7"/>
+  <path d="M167 305q23-8 23 5" fill="none" stroke="#c29769" stroke-width="1.2"/>
+  <path d="M134 305q-11 3-21-9 5 17 24 25Z" fill="#a16b48"/>
+  <path d="m114 298 7 4" stroke="#d8b17d" stroke-width="1"/>
+  <ellipse cx="154" cy="310" rx="23" ry="17" fill="#ad7650"/>
+  <path d="M134 310q19 12 41-3-1 18-21 20-17-1-20-17Z" fill="#9b6545"/>
+  <ellipse cx="154" cy="299" rx="17" ry="5.5" fill="#c19162" stroke="#8e6144" stroke-width=".7"/>
+  <ellipse cx="154" cy="293" rx="4.2" ry="3" fill="#986044"/>
+  <path d="M140 305q0 7 5 9" fill="none" stroke="#d6a877" stroke-width="1.2"/>
+  <ellipse cx="201" cy="333" rx="20" ry="10" fill="#485f4d" opacity=".25"/>
+  <ellipse cx="199" cy="329" rx="17" ry="9" fill="#d6d8b7"/>
+  <path d="M187 321h25q-1 15-13 15t-12-15Z" fill="#eff0d4"/>
+  <ellipse cx="199.5" cy="321" rx="12.5" ry="6" fill="#cad3b3"/><ellipse cx="199.5" cy="321" rx="9" ry="3.8" fill="#a8a767"/>
+  <ellipse cx="111" cy="345" rx="16" ry="7" fill="#dcdec0"/><path d="M100 337h22q-1 13-11 13t-11-13Z" fill="#f0eed4"/><ellipse cx="111" cy="337" rx="11" ry="5" fill="#b8b683"/>
+  <path d="M153 282c-16-12 10-17 1-30m4 22c-7-9 10-14 6-23" fill="none" stroke="#f5ebcd" stroke-width="1.1" opacity=".8"/>
+  <path d="M13 378h44l-4 52h-7l1-40H23l-2 40h-7Z" fill="#9a8a5d"/><ellipse cx="35" cy="376" rx="29" ry="13" fill="#bdb184" stroke="#e0d4aa" stroke-width="1"/><path d="m18 371 32 9m-26-12 29 8m-38-2 30 9" stroke="#8c865c" stroke-width=".8"/>
+  <path d="M248 370h42l-1 60h-7l-1-47h-23l-2 47h-7Z" fill="#8a8157"/><ellipse cx="269" cy="368" rx="27" ry="12" fill="#beb58a" stroke="#dfd4ae" stroke-width="1"/><path d="m252 365 30 8m-24-11 28 8m-34-2 24 8" stroke="#8c865c" stroke-width=".8"/>
+  <path d="M167 278q4 12 20 12-3-14-20-12Zm33 64q3 12 19 10-5-12-19-10Zm34-21q4 13 19 11-5-13-19-11ZM80 361q-14 1-17 12 14 3 17-12Zm-4 52q-14-1-19 9 12 5 19-9Z" fill="#6f885b" opacity=".18"/>
+  <g fill="#344e38" font-family="'Noto Serif SC','Songti SC','SimSun',serif" font-size="45" font-weight="700" letter-spacing="5">
+    <text x="27" y="73">槐里</text><text x="27" y="126">茶铺</text>
+  </g>
+  <text x="31" y="158" fill="#40573d" font-family="'Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif" font-size="20" font-weight="600" letter-spacing="1">林小满 著</text>
+  <path d="M32 178h58m-58 3h21" stroke="#a5a775" stroke-width=".7"/>
+  <text x="31" y="195" fill="#687b54" font-family="Georgia,serif" font-size="7" letter-spacing="1.5">AN AFTERNOON FOR TEA</text>
+  <rect width="300" height="430" fill="url(#grain)"/>
+</svg>

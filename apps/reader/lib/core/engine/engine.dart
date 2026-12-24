@@ -13,3 +13,4 @@ export 'js_evaluator.dart';
 export 'json_path.dart';
 export 'regex_rule.dart';
 export 'rule_parser.dart';
+export 'source_rate_limiter.dart';

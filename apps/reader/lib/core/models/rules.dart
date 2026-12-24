@@ -153,10 +153,15 @@ class TocRule {
     this.extra = const <String, dynamic>{},
   });
 
+  /// 目录更新前执行的 JS：当前未接入 JS 引擎，解析层在 toc 阶段对其配置
+  /// 非空值生成 `E_CAPABILITY_UNSUPPORTED` 诊断（不中断目录解析）。
   final String? preUpdateJs;
   final String? chapterList;
   final String? chapterName;
   final String? chapterUrl;
+
+  /// 章节格式化 JS：当前未接入 JS 引擎，解析层在 toc 阶段对其配置非空值
+  /// 生成 `E_CAPABILITY_UNSUPPORTED` 诊断（不中断目录解析）。
   final String? formatJs;
   final String? isVolume;
   final String? isVip;
@@ -225,12 +230,30 @@ class ContentRule {
   final String? subContent;
   final String? title;
   final String? nextContentUrl;
+
+  /// WebView 正文 JS：当前未接入 WebView / JS 引擎，解析层在 content 阶段
+  /// 对其配置非空值生成 `E_CAPABILITY_UNSUPPORTED` 诊断（不中断正文解析）。
   final String? webJs;
+
+  /// 资源 URL 正则：解析层按此正则从正文提取资源 URL，结果写入
+  /// `ContentResult.resources`（多捕获组取首个非空组，去重保序）。
   final String? sourceRegex;
   final String? replaceRegex;
+
+  /// 图片显示样式：解析层解释为结构化显示模式，渲染留给 UI
+  /// （取值语义待验证，见 `ContentImageStyle` / `ContentImageMode`）。
   final String? imageStyle;
+
+  /// 图片解密 JS：依赖尚未引入的加解密能力，解析层在 content 阶段对其
+  /// 配置非空值生成 `E_CAPABILITY_UNSUPPORTED` 诊断（不中断正文解析）。
   final String? imageDecode;
+
+  /// 付费操作地址：依赖尚未接入的付费交互能力，解析层在 content 阶段对
+  /// 其配置非空值生成 `E_CAPABILITY_UNSUPPORTED` 诊断（不中断正文解析）。
   final String? payAction;
+
+  /// 正文回调 JS：当前未接入 JS 引擎，解析层在 content 阶段对其配置非空值
+  /// 生成 `E_CAPABILITY_UNSUPPORTED` 诊断（不中断正文解析）。
   final String? callBackJs;
   final String? contentBatch;
   final int? maxBatchSize;
@@ -281,6 +304,13 @@ class ContentRule {
 /// 规范列出的 `summary*`、`reviewDetail*`、`detail*`、`reply*` 系列字段
 /// 未在规范中逐一展开，这里通过 [extra] 原样保留（导入导出不丢失），
 /// 待后续阶段按锁定上游版本确认键名后再补强类型字段。
+///
+/// 解析执行：`SourceParser.review` 读取 [enabled]、[reviewUrl]、
+/// [contentRule]、[avatarRule]、[postTimeRule] 提取段评列表；[extra] 中
+/// 的 JS 类字段与上述系列字段不静默忽略，按字段生成
+/// `E_CAPABILITY_UNSUPPORTED` 诊断。写操作 URL 字段（[reviewQuoteUrl]、
+/// [voteUpUrl]、[voteDownUrl]、[postReviewUrl]、[postQuoteUrl]、
+/// [deleteUrl]）属于交互写接口，读取入口不发起写请求。
 class ReviewRule {
   const ReviewRule({
     this.reviewUrl,

@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="300" height="430" viewBox="0 0 300 430" role="img" aria-labelledby="title desc">
+  <title id="title">远星回响 · 纪川</title>
+  <desc id="desc">深靛宇宙中的巨大行星与倾斜星环，极光穿过寂静星野。</desc>
+  <defs>
+    <linearGradient id="space" x2="1" y2="1"><stop stop-color="#101e3e"/><stop offset="1" stop-color="#101528"/></linearGradient>
+    <radialGradient id="planet" cx=".25" cy=".23" r=".9"><stop stop-color="#afc6c0"/><stop offset=".3" stop-color="#6d9b9c"/><stop offset=".65" stop-color="#2c4d65"/><stop offset="1" stop-color="#121f38"/></radialGradient>
+    <linearGradient id="ring"><stop stop-color="#7996a4" stop-opacity=".05"/><stop offset=".4" stop-color="#91bebd"/><stop offset=".7" stop-color="#d6c5a9"/><stop offset="1" stop-color="#a3bdb7" stop-opacity=".15"/></linearGradient>
+    <linearGradient id="aurora" x2="0" y2="1"><stop stop-color="#6ea99d" stop-opacity=".01"/><stop offset=".7" stop-color="#76b4aa" stop-opacity=".25"/><stop offset="1" stop-color="#76b4aa" stop-opacity="0"/></linearGradient>
+    <clipPath id="planetClip"><circle cx="210" cy="251" r="104"/></clipPath>
+    <pattern id="grain" width="41" height="43" patternUnits="userSpaceOnUse"><path d="M3 3h.7m12 26h.7m18-16h.7m-8 24h.7" stroke="#d1e1dc" stroke-width=".6" opacity=".13"/></pattern>
+  </defs>
+  <rect width="300" height="430" fill="url(#space)"/>
+  <path d="M-30 129Q68 213 151 131T334 96v77Q242 120 165 184T-30 184Z" fill="url(#aurora)"/>
+  <path d="M-12 157Q69 215 153 155T311 133M-12 163Q69 221 153 161T311 139" fill="none" stroke="#6fbbb2" stroke-width=".6" opacity=".4"/>
+  <g fill="#bdd4d5">
+    <circle cx="26" cy="24" r=".8"/><circle cx="79" cy="31" r=".6"/><circle cx="159" cy="39" r=".8"/><circle cx="252" cy="26" r=".8"/><circle cx="278" cy="87" r="1"/><circle cx="231" cy="119" r=".6"/><circle cx="186" cy="94" r=".7"/><circle cx="26" cy="178" r=".7"/><circle cx="72" cy="205" r="1"/><circle cx="37" cy="258" r=".6"/><circle cx="89" cy="286" r=".7"/><circle cx="31" cy="345" r="1"/><circle cx="75" cy="386" r=".7"/><circle cx="153" cy="373" r="1"/><circle cx="248" cy="390" r=".8"/><circle cx="270" cy="355" r=".6"/><circle cx="205" cy="411" r=".5"/>
+  </g>
+  <g fill="none" stroke="#b0caca" stroke-width=".65">
+    <path d="M252 63v10m-5-5h10M51 231v8m-4-4h8m151-91v6m-3-3h6M105 353v6m-3-3h6"/>
+    <path d="m34 297 17 30 24-7 17 18" opacity=".23"/>
+  </g>
+  <ellipse cx="210" cy="251" rx="170" ry="43" transform="rotate(-32 210 251)" fill="none" stroke="#779f9e" stroke-width="17" opacity=".18"/>
+  <ellipse cx="210" cy="251" rx="174" ry="42" transform="rotate(-32 210 251)" fill="none" stroke="url(#ring)" stroke-width="7"/>
+  <ellipse cx="210" cy="251" rx="185" ry="47" transform="rotate(-32 210 251)" fill="none" stroke="#9caaa6" stroke-width=".8" opacity=".5"/>
+  <circle cx="210" cy="251" r="104" fill="url(#planet)"/>
+  <g clip-path="url(#planetClip)" fill="none" stroke-linecap="round">
+    <path d="M74 211q105-69 245 12M75 224q110-68 245 14M80 236q122-54 241 15M79 250q119-48 246 19M84 267q135-28 236 19M96 288q114-23 229 18M101 307q119-13 211 15" stroke="#b8d0c5" stroke-width="2" opacity=".14"/>
+    <path d="M88 214q110-57 221 16m-230 11q125-56 240 16M91 275q119-31 228 19" stroke="#c8d6c4" stroke-width="7" opacity=".09"/>
+    <path d="M180 144q-65 54-33 134t103 79" stroke="#cfdecf" stroke-width=".8" opacity=".2"/>
+  </g>
+  <path d="M111 217a104 104 0 0 1 139-64" fill="none" stroke="#b7d5ca" stroke-width="1.2" opacity=".8"/>
+  <path d="M66 288q1 24 49 20 92-10 207-105" fill="none" stroke="#0d1c33" stroke-width="12" opacity=".75"/>
+  <path d="M65 285q1 25 49 21 92-10 209-105" fill="none" stroke="url(#ring)" stroke-width="7"/>
+  <path d="M59 290q2 27 55 23 93-10 214-108M72 286q6 18 43 14 89-9 205-101" fill="none" stroke="#c8d3bf" stroke-width=".8" opacity=".6"/>
+  <circle cx="74" cy="163" r="5" fill="#9eaeac"/><path d="M72 159a5 5 0 0 0 4 8" fill="#4d697a"/>
+  <g fill="#e3e8d9" font-family="'Songti SC','Noto Serif CJK SC','SimSun',serif" font-weight="700">
+    <text x="27" y="75" font-size="45" letter-spacing="7">远星</text>
+    <text x="27" y="127" font-size="45" letter-spacing="7">回响</text>
+  </g>
+  <text x="33" y="158" fill="#d1ded6" font-family="'Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif" font-size="20" font-weight="600" letter-spacing="2">纪川 著</text>
+  <text x="33" y="384" fill="#c5d1ca" font-family="Georgia,serif" font-size="8" letter-spacing="3.5">ECHOES</text>
+  <text x="33" y="399" fill="#8fa9ae" font-family="Georgia,serif" font-size="6.5" letter-spacing="2.3">FROM A DISTANT STAR</text>
+  <path d="M272 385v18m-5-18h10m-10 18h10" stroke="#91adaa" stroke-width=".7"/>
+  <rect width="300" height="430" fill="url(#grain)"/>
+</svg>

@@ -21,6 +21,7 @@ Android 的验证范围限于模拟器，尚未验证 ARM64 真机与真实模�
 - **开发者本机构建产物**，`build/legado-cross-android.apk` 与 `build/legado-cross-windows-x64.zip` 是开发者在本机构建的产物路径，供开发与验证使用。Android 使用说明见 [android-dsh.md](docs/android-dsh.md)，Windows x64 安装、卸载与数据位置见 [windows-install.md](docs/windows-install.md)。
 - **运行时更新与回退**：Android 与 Windows 的发行源、基线和更新规则见 [dsh-updates.md](docs/dsh-updates.md)。
 - **验收状态**：当前锁清单与依赖表以 `docs/evidence/wave-7/android-js-dependencies.md` 为权威。Android 单 APK 的 npm 安装/升级/回退已在 Windows 临时副本用 Android 安装/更新代码通过阶段 4（最终锁，见 `docs/evidence/wave-7/android-npm-install-smoke.md` 阶段 4；早期阶段 3 作为历史保留），非手机设备结果。Android 16 x86_64 模拟器（emulator-5556）已用专用 debug 入口通过真实 AppRuntime、内置 Node、官方 npm 干净安装、真实 MCP `list_sources`（本地模拟模型）、rc.3→rc.4→回退 rc.3 与退出释放 PID/端口（`docs/evidence/wave-7/android-single-app-smoke.md`）；正式入口 release APK 仅安装一次，在 Android 16 x86_64 干净 AVD（5558）通过首次安装、书架演示书离线阅读、内嵌 npm 准备、UI 独立更新 rc.3→rc.4→回退 rc.3、许可页、重开与模式切换（`docs/evidence/wave-7/android-release-ui.md`；重开为 force-stop 后重开，原生库映射未核验；debug 证书、仅本地验收、不可商店发布；无真人模型/密钥，真实 API 模型与 ARM 真机未在 Android 验证）；专用 debug 入口为模拟模型 + 真实 MCP `list_sources`。新版构建 v3 APK 已通过静态检查（`docs/evidence/wave-7/android-single-app-build.md` 第 12 节），仍为 debug 签名。现有 Android 设备实测证据（`docs/evidence/wave-6/android.md`、`android-current.md` 与 `docs/evidence/wave-7/android-node-smoke.md`）单列，不代表本路线正式验收。公开下载区提供的是试用版，上述验收状态与未验证部分保持不变。
+- [墨读三端书源交互样稿与开发交接](docs/design/modu-ui-handoff/README.md) 可离线预览，附页面流程、Flutter 接入位置与验收用例。
 
 ## 定位与目标
 

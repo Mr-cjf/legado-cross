@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="300" height="430" viewBox="0 0 300 430" role="img" aria-labelledby="title desc">
+  <title id="title">春日来迟 · 温禾</title>
+  <desc id="desc">奶黄纸面上舒展的橘粉山茶与深绿叶片，明丽而温柔的植物版画。</desc>
+  <defs>
+    <pattern id="paper" width="31" height="37" patternUnits="userSpaceOnUse"><path d="M2 5h1m12 22h1m12-18h1m-7 23h1M7 15v1m13-12v1" stroke="#947b4c" stroke-width=".65" opacity=".18"/></pattern>
+    <linearGradient id="petal" x2=".7" y2="1"><stop stop-color="#efa18a"/><stop offset="1" stop-color="#d85f4c"/></linearGradient>
+  </defs>
+  <rect width="300" height="430" fill="#f1e4b8"/>
+  <path d="M228-12C189 53 176 111 202 165s23 99-17 156-78 73-89 125" fill="none" stroke="#527456" stroke-width="3.5"/>
+  <path d="M208 130q-68-12-82-61 63-9 82 61Zm-7 28q71-23 87-79-72 11-87 79ZM205 206q-69-45-121-17 31 57 121 17Zm2 29q80-9 108-62-82-5-108 62ZM161 342q-47-49-112-33 25 65 112 33Zm-32 29q70 15 121-31-68-29-121 31Z" fill="#315b45"/>
+  <path d="M207 129q-35-28-67-51m61 79q47-37 76-65m-73 113q-54-17-104-13m108 43q59-30 92-49M159 341q-45-23-96-24m69 54q48-5 101-25" fill="none" stroke="#a0af71" stroke-width="1"/>
+  <path d="m160 99 7 18m-21-27 6 18m87 16-17 1m35-20-15 2m-116 91 12 13m13-13 14 14m77 8-1-14m19 5 1-14m-162 117 10 16m15-8 8 14m82 6-3 12m23-16-4 12" stroke="#93a367" stroke-width=".65" opacity=".6"/>
+  <path d="M201 163q-3-24 13-40m-16 39q-19-13-24-31" fill="none" stroke="#527456" stroke-width="2"/>
+  <path d="M212 128q-8-22 9-33 26 8 16 32-9 11-25 1Z" fill="#d66f58"/>
+  <path d="M213 129q11-10 24-2l-10 8-16 2Z" fill="#3d6749"/>
+  <g transform="translate(204 267)">
+    <path d="M-8-28C-39-69-72-45-62-13c-44 9-24 53 9 52-2 40 39 49 62 20 29 27 62 7 53-26 42-18 27-59-9-57 4-37-40-54-61-4Z" fill="#d66650"/>
+    <path d="M-9-24C-38-62-65-43-54-15L-21 8C-53-9-79 3-68 25c10 21 34 20 50 7-19 22-13 47 10 45 21-2 30-24 24-43 13 30 38 32 45 10 5-16-9-33-28-36 30 2 49-13 36-31-14-18-38-8-49 9 11-31-7-52-24-37-10 8-12 19-5 27Z" fill="url(#petal)"/>
+    <path d="M-1-13c-14-29-39-21-36-1 2 17 21 20 30 21-28 2-36 24-15 31 15 5 24-10 28-18-7 28 16 41 29 25 10-14-5-28-14-34 27 13 43-6 30-20C39-23 23-9 16-2 33-25 9-41-1-13Z" fill="#efab8b"/>
+    <path d="M-8 1q-3-16 9-16 13 1 10 15 14-9 20 4 4 13-13 16 5 16-8 17-15-1-14-17-17 5-18-7Q-23 1-8 1Z" fill="#cc6047"/>
+    <path d="M-46-33q9 12 21 21M-57 22q16-3 29-1M-3 57q8-13 9-23m43-11q-12-5-23-6M40-31 24-15" fill="none" stroke="#f6c19a" stroke-width="1" opacity=".7"/>
+    <g stroke="#f7d691" stroke-width="1.5" stroke-linecap="round"><path d="m-3 9 11 1m-7-7 7 7m9-9-9 9m12 5-12-5m3 13-3-13m-7 11 7-11"/></g>
+    <g fill="#f9dc8b"><circle cx="-3" cy="9" r="2"/><circle cx="1" cy="3" r="2"/><circle cx="17" cy="1" r="2"/><circle cx="20" cy="15" r="2"/><circle cx="11" cy="23" r="2"/><circle cx="1" cy="21" r="2"/><circle cx="8" cy="10" r="3"/></g>
+  </g>
+  <g transform="translate(287 34) rotate(-18) scale(.62)">
+    <path d="M-8-28C-39-69-72-45-62-13c-44 9-24 53 9 52-2 40 39 49 62 20 29 27 62 7 53-26 42-18 27-59-9-57 4-37-40-54-61-4Z" fill="#dd7a61"/>
+    <path d="M-1-13c-14-29-39-21-36-1 2 17 21 20 30 21-28 2-36 24-15 31 15 5 24-10 28-18-7 28 16 41 29 25 10-14-5-28-14-34 27 13 43-6 30-20C39-23 23-9 16-2 33-25 9-41-1-13Z" fill="#f1b08e"/>
+    <circle cx="7" cy="10" r="11" fill="#be6248"/><path d="M0 10h15M7 3v14m-5-12 11 10m0-10L2 15" stroke="#f7d493" stroke-width="2"/>
+  </g>
+  <g fill="#34553f" font-family="'Songti SC','Noto Serif CJK SC','SimSun',serif">
+    <text x="29" y="83" font-size="47" font-weight="700" letter-spacing="5">春日</text>
+    <text x="29" y="138" font-size="47" font-weight="700" letter-spacing="5">来迟</text>
+    <text x="34" y="171" font-family="'Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif" font-size="20" font-weight="600" letter-spacing="2">温禾 著</text>
+  </g>
+  <path d="M34 190h30" stroke="#a17c48" stroke-width=".8"/>
+  <text x="33" y="209" fill="#7e8459" font-family="Georgia,serif" font-size="7.5" letter-spacing="1.7">A LITTLE LATE, SPRING</text>
+  <text x="28" y="406" fill="#61704b" font-family="'Microsoft YaHei',sans-serif" font-size="7" letter-spacing="3">草木来信 · 植物与生活</text>
+  <path d="M260 394v11m-5-8q5 1 5 8m5-8q-5 1-5 8" fill="none" stroke="#61704b" stroke-width=".9"/>
+  <rect width="300" height="430" fill="url(#paper)"/>
+</svg>

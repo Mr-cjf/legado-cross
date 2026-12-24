@@ -1,4 +1,5 @@
 import '../contracts/book_source_validator.dart';
+import '../engine/source_rate_limiter.dart';
 import '../json_reader.dart';
 import '../models/book_source.dart';
 import '../models/rules.dart';
@@ -134,8 +135,6 @@ class DefaultBookSourceValidator implements BookSourceValidator {
         'ruleReview': _reviewRuleFields,
       };
 
-  static final RegExp _concurrentRatePattern = RegExp(r'^\d+(/\d+)?$');
-
   @override
   ValidationResult validate(BookSource source) {
     final issues = <ValidationIssue>[];
@@ -170,12 +169,15 @@ class DefaultBookSourceValidator implements BookSourceValidator {
     }
 
     final rate = source.concurrentRate;
-    if (rate != null && rate.isNotEmpty && !_concurrentRatePattern.hasMatch(rate)) {
+    if (rate != null &&
+        rate.isNotEmpty &&
+        !ConcurrentRate.hasValidFormat(rate)) {
       issues.add(
         ValidationIssue(
           field: 'concurrentRate',
           message:
-              '格式错误：应为 "间隔毫秒" 或 "次数/时间窗口毫秒"'
+              '格式错误：${_describeConcurrentRateError(rate)}；'
+              '应为 "间隔毫秒" 或 "次数/时间窗口毫秒"'
               '（如 "1000" 或 "20/60000"），实际为 "$rate"',
         ),
       );
@@ -419,6 +421,21 @@ class DefaultBookSourceValidator implements BookSourceValidator {
       // 其余为未知字段（含 ReviewRule 的 summary*/reviewDetail*/detail*/reply* 系列），
       // 不做类型约束，原样保留。
     }
+  }
+
+  /// 给出 `concurrentRate` 非法格式的具体原因（只用于报错文案，不改变判定）。
+  static String _describeConcurrentRateError(String raw) {
+    if (raw.trim().isEmpty) return '内容不能为空白';
+    if (raw.contains('-')) return '不能包含负号';
+    final slashCount = '/'.allMatches(raw).length;
+    if (slashCount > 1) return '只能使用一个 "/" 分隔次数与时间窗口';
+    if (slashCount == 1) {
+      final parts = raw.split('/');
+      if (parts[0].isEmpty) return '"/" 前缺少次数';
+      if (parts[1].isEmpty) return '"/" 后缺少时间窗口毫秒数';
+    }
+    if (RegExp(r'[^0-9/]').hasMatch(raw)) return '只能包含数字与 "/"';
+    return '应为纯数字，或 "次数/时间窗口毫秒" 形式';
   }
 
   static bool _isBoolLike(Object value) {

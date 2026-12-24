@@ -1,0 +1,541 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light">
+  <meta name="theme-color" content="#f8f7f2">
+  <title>墨读 · 离线交互稿</title>
+  <style>
+    :root {
+      --paper: #f8f7f2;
+      --canvas: #e9eee8;
+      --ink: #263e35;
+      --green: #2a5142;
+      --green-soft: #e4ece3;
+      --muted: #5d6d60;
+      --line: #dce2d7;
+      --focus: #976b3d;
+      --inset: 24px;
+      --serif: "Noto Serif SC", "Songti SC", "STSong", "SimSun", serif;
+      font: 14px/1.6 "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+      color: var(--ink);
+      background: var(--canvas);
+      font-synthesis: none;
+      -webkit-font-smoothing: antialiased;
+    }
+    * { box-sizing: border-box; }
+    html, body { width: 100%; height: 100%; margin: 0; }
+    body { display: flex; flex-direction: column; height: 100dvh; overflow: hidden; }
+    button, select, input { font: inherit; }
+    button, a, select, label { -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
+    button, a, select { outline-offset: 3px; }
+    button, select { cursor: pointer; }
+    button { color: inherit; }
+    a { color: var(--green); }
+    :focus-visible { outline: 3px solid var(--focus); }
+    h1, h2, h3, p { margin: 0; }
+    [hidden] { display: none !important; }
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+      border: 0;
+    }
+    .icons { position: absolute; width: 0; height: 0; overflow: hidden; }
+    .icon { width: 19px; height: 19px; flex-shrink: 0; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+    .topbar {
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr) auto;
+      align-items: center;
+      gap: 16px 24px;
+      flex-shrink: 0;
+      padding: 16px 24px;
+      border-bottom: 1px solid var(--line);
+      background: var(--paper);
+    }
+    .identity { display: flex; align-items: center; gap: 11px; }
+    .brand-mark {
+      display: grid;
+      place-items: center;
+      width: 37px;
+      height: 41px;
+      flex-shrink: 0;
+      border-radius: 3px 3px 9px 3px;
+      color: var(--paper);
+      background: var(--green);
+      font: 24px/1 var(--serif);
+      box-shadow: inset 0 0 0 4px var(--green), inset 0 0 0 5px #b6c9b4;
+    }
+    h1 { font: 600 24px/1.35 var(--serif); letter-spacing: .15em; }
+    .page-label { display: block; margin-top: 2px; font-size: 11px; letter-spacing: .1em; color: var(--muted); }
+    .document-links { display: flex; flex-wrap: wrap; align-items: center; justify-self: center; gap: 6px; }
+    .document-links a {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 44px;
+      padding: 8px 12px;
+      border-radius: 7px;
+      font-size: 12px;
+      text-decoration: none;
+      white-space: nowrap;
+    }
+    .document-links a:hover { background: var(--green-soft); }
+    .header-actions { display: flex; align-items: center; gap: 8px; }
+    .action {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      min-height: 44px;
+      padding: 8px 12px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: transparent;
+      font-size: 12px;
+      text-decoration: none;
+      white-space: nowrap;
+    }
+    .action:hover { background: var(--green-soft); border-color: #b9cbb7; }
+    .action[aria-expanded="true"] { background: var(--green-soft); border-color: #c3d1bd; }
+    .open-link { border-color: transparent; }
+    .open-link .icon { width: 16px; height: 16px; }
+    .workspace { display: grid; grid-template-columns: minmax(0, 1fr) 316px; flex: 1; min-width: 0; min-height: 0; }
+    .workspace[data-guide-open="false"] { grid-template-columns: minmax(0, 1fr); }
+    .preview-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+    .preview-tools { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; padding: 14px 22px 8px; }
+    .device-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+    .device-picker { display: flex; gap: 3px; margin: 0; padding: 3px; border: 1px solid #d6dfd3; border-radius: 10px; background: #f1f3ec; }
+    .device-option { position: relative; display: flex; }
+    .device-option input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+    .device-option span { display: flex; align-items: center; justify-content: center; gap: 7px; min-height: 44px; padding: 8px 15px; border-radius: 6px; color: var(--muted); font-size: 12px; cursor: pointer; }
+    .device-option input:checked + span { color: #fffdf5; background: var(--green); }
+    .device-option input:focus-visible + span { outline: 3px solid var(--focus); outline-offset: 3px; }
+    .device-option:hover span { box-shadow: inset 0 0 0 1px #a7b9a2; }
+    .rotate-button { min-width: 105px; border-color: transparent; }
+    .rotate-button .icon { width: 17px; height: 17px; }
+    .zoom-control { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; }
+    select { min-height: 44px; padding: 8px 28px 8px 11px; border: 1px solid #cbd7c6; border-radius: 7px; color: var(--green); background: var(--paper); }
+    .preview-meta { display: flex; align-items: center; justify-content: space-between; flex-shrink: 0; flex-wrap: wrap; gap: 4px 14px; padding: 4px 24px 10px; font-size: 11px; color: var(--muted); }
+    .dimensions { color: var(--ink); font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .dimensions small { margin-left: 4px; color: var(--muted); font-size: 10px; }
+    .scale-readout { font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .stage {
+      position: relative;
+      flex: 1;
+      min-width: 0;
+      min-height: 0;
+      overflow: auto;
+      overscroll-behavior: contain;
+      background-image: radial-gradient(#8ca28a47 .65px, transparent .65px);
+      background-size: 14px 14px;
+      scrollbar-width: thin;
+      scrollbar-color: #aabca6 transparent;
+    }
+    .stage:focus-visible { outline-offset: -4px; }
+    .stage-track { display: flex; align-items: center; justify-content: center; width: max-content; min-width: 100%; min-height: 100%; padding: var(--inset); }
+    .viewport-frame { position: relative; flex-shrink: 0; width: 1440px; height: 900px; overflow: hidden; border-radius: 3px; background: var(--paper); outline: 1px solid #55735033; box-shadow: 0 18px 48px -16px #28462d38; }
+    .preview-frame { position: absolute; inset: 0 auto auto 0; display: block; width: 1440px; height: 900px; border: 0; background: var(--paper); transform-origin: top left; }
+    .canvas-footer { display: flex; justify-content: space-between; flex-wrap: wrap; flex-shrink: 0; gap: 3px 16px; padding: 10px 24px 13px; color: var(--muted); font-size: 10px; }
+    .canvas-footer p:first-child::before { display: inline-block; width: 5px; height: 5px; margin-right: 7px; border-radius: 50%; background: #75916d; content: ""; vertical-align: 1px; }
+    .guide { min-width: 0; min-height: 0; overflow: auto; overscroll-behavior: contain; border-left: 1px solid #d5dfcf; background: var(--paper); scrollbar-width: thin; }
+    .guide-top { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 16px 18px 12px 22px; border-bottom: 1px solid var(--line); background: var(--paper); }
+    h2 { font: 600 18px/1.4 var(--serif); letter-spacing: .08em; }
+    .close-button { display: inline-flex; align-items: center; justify-content: center; width: 44px; min-height: 44px; border: 0; border-radius: 7px; background: transparent; }
+    .close-button:hover { background: var(--green-soft); }
+    .guide-body { padding: 18px 22px 24px; }
+    .guide-intro { padding: 11px 12px; border-left: 2px solid #7e9877; border-radius: 0 5px 5px 0; color: #486040; background: #edf1e7; font-size: 12px; line-height: 1.8; }
+    .guide-start { margin-top: 12px; color: var(--muted); font-size: 11px; line-height: 1.8; }
+    .task-label { display: block; margin: 21px 0 7px; color: var(--muted); font-size: 11px; }
+    .task-picker { width: 100%; font-size: 12px; }
+    .task-panel { margin-top: 22px; }
+    h3 { font: 600 20px/1.5 var(--serif); letter-spacing: .03em; }
+    .route { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin: 12px 0 18px; }
+    .route code { padding: 3px 5px; border: 1px solid #d7dfd0; border-radius: 4px; background: #f0f3ea; font: 10px/1.5 Consolas, "SFMono-Regular", monospace; color: #40613e; white-space: nowrap; }
+    .route span { color: #647b5c; font-size: 12px; }
+    .section-label { margin: 20px 0 7px; color: var(--green); font-size: 11px; font-weight: 600; letter-spacing: .08em; }
+    .steps { margin: 0; padding-left: 18px; color: #435342; font-size: 12px; line-height: 1.85; }
+    .steps li + li { margin-top: 8px; }
+    .steps li::marker { color: #7b8f72; }
+    .expectation { color: #435342; font-size: 12px; line-height: 1.85; }
+    .sample-note { margin-top: 18px; padding: 12px; border: 1px solid #e2dfce; border-radius: 7px; color: #706144; background: #f3f0e4; font-size: 11px; line-height: 1.8; }
+    .sample-note strong { display: block; margin-bottom: 3px; font-weight: 600; }
+    .handoff-note { margin-top: 24px; padding-top: 16px; border-top: 1px solid var(--line); color: var(--muted); font-size: 11px; line-height: 1.85; }
+    .handoff-note p + p { margin-top: 7px; }
+    .drawer-scrim { position: fixed; z-index: 20; inset: 0; width: 100%; height: 100%; padding: 0; border: 0; background: #18362766; cursor: pointer; }
+    .noscript-note { position: fixed; z-index: 40; bottom: 16px; left: 16px; right: 16px; padding: 14px 18px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); font-size: 12px; }
+    @media (max-width: 1119px) {
+      .topbar { grid-template-columns: minmax(0, 1fr) auto; gap: 6px 12px; padding: 12px 20px 8px; }
+      .document-links { grid-column: 1 / -1; grid-row: 2; justify-self: stretch; justify-content: center; }
+      .workspace { grid-template-columns: minmax(0, 1fr); }
+      .guide { position: fixed; z-index: 30; top: 12px; right: 12px; bottom: 12px; width: min(360px, calc(100% - 24px)); border: 1px solid #cbd6c4; border-radius: 12px; box-shadow: 0 16px 70px #10291b38; }
+    }
+    @media (max-width: 600px) {
+      :root { --inset: 16px; }
+      .topbar { padding: 10px 12px 4px; }
+      .identity { gap: 8px; }
+      .brand-mark { width: 32px; height: 37px; font-size: 22px; }
+      h1 { font-size: 21px; }
+      .page-label { font-size: 10px; letter-spacing: .06em; }
+      .header-actions { gap: 2px; }
+      .header-actions .action { gap: 5px; padding-inline: 9px; }
+      .open-wide { display: none; }
+      .document-links { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0; }
+      .document-links a { padding-inline: 5px; font-size: 11px; }
+      .preview-tools { gap: 7px; padding: 10px 12px 6px; }
+      .device-controls { justify-content: space-between; width: 100%; gap: 5px; }
+      .device-picker { flex: 1; }
+      .device-option { flex: 1; }
+      .device-option span { width: 100%; padding: 8px 9px; gap: 5px; }
+      .device-option .icon { width: 17px; height: 17px; }
+      .rotate-button { min-width: 91px; padding-inline: 8px; }
+      .zoom-control { width: 100%; justify-content: flex-end; font-size: 11px; }
+      .zoom-control select { min-height: 44px; padding-block: 6px; font-size: 12px; }
+      .preview-meta { padding: 1px 16px 7px; gap: 4px 8px; font-size: 10px; }
+      .canvas-footer { padding: 8px 16px 10px; font-size: 10px; }
+      .canvas-footer p:last-child { display: none; }
+      .guide-top { padding: 11px 13px 9px 20px; }
+      .guide-body { padding: 16px 20px 24px; }
+    }
+    @media (max-width: 359px) {
+      .header-actions .action { padding-inline: 7px; font-size: 11px; }
+      .identity { gap: 6px; }
+      .brand-mark { width: 28px; }
+      .device-option span { padding-inline: 7px; }
+      .device-option .icon { display: none; }
+    }
+    @media (max-height: 520px) and (min-width: 601px) {
+      :root { --inset: 12px; }
+      .topbar { padding-block: 6px; }
+      .preview-tools { padding-block: 6px 2px; }
+      .canvas-footer { padding-block: 5px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { scroll-behavior: auto !important; }
+    }
+  </style>
+</head>
+<body>
+  <svg class="icons" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <defs>
+      <symbol id="icon-desktop" viewBox="0 0 24 24"><rect x="3" y="3.5" width="18" height="13" rx="1.5"/><path d="M12 16.5V21m-4 0h8"/></symbol>
+      <symbol id="icon-tablet" viewBox="0 0 24 24"><rect x="4.5" y="2.5" width="15" height="19" rx="2"/><path d="M10.5 18h3"/></symbol>
+      <symbol id="icon-phone" viewBox="0 0 24 24"><rect x="6.5" y="2" width="11" height="20" rx="2"/><path d="M10.5 5h3m-2 14h1"/></symbol>
+      <symbol id="icon-rotate" viewBox="0 0 24 24"><path d="M5 8V3H1m4 0L2 6m17 10v5h4m-4 0 3-3M9.7 3.8l10.5 10.5a1.5 1.5 0 0 1 0 2.1l-3.8 3.8a1.5 1.5 0 0 1-2.1 0L3.8 9.7a1.5 1.5 0 0 1 0-2.1l3.8-3.8a1.5 1.5 0 0 1 2.1 0Z"/></symbol>
+      <symbol id="icon-open" viewBox="0 0 24 24"><path d="M14 3h7v7m0-7L10 14M10 4H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2v-5"/></symbol>
+      <symbol id="icon-guide" viewBox="0 0 24 24"><path d="M5 3.5h14v17H5zM9 3.5v17m3-12h4m-4 4h4m-4 4h3"/></symbol>
+      <symbol id="icon-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    </defs>
+  </svg>
+
+  <header id="topbar" class="topbar">
+    <div class="identity">
+      <span class="brand-mark" aria-hidden="true">墨</span>
+      <div><h1>墨读</h1><span class="page-label">离线交互稿</span></div>
+    </div>
+    <nav class="document-links" aria-label="开发交接材料，在新标签页打开">
+      <a href="./README.md" target="_blank" rel="noopener" title="查看 README.md，开发和 AI 先读">README.md</a>
+      <a href="./flows.json" target="_blank" rel="noopener" title="查看 flows.json，视图与交互流程">flows.json</a>
+      <a href="./flutter-map.md" target="_blank" rel="noopener" title="查看 flutter-map.md，Flutter 实现映射">flutter-map.md</a>
+    </nav>
+    <div class="header-actions">
+      <a class="action open-link" href="./prototype/discovery.html" target="_blank" rel="noopener" aria-label="在新标签页独立打开原型初始页" title="独立打开原型初始页 · 发现">
+        <span><span class="open-wide">独立打开</span>原型</span><svg class="icon" aria-hidden="true"><use href="#icon-open"/></svg>
+      </a>
+      <button id="guide-toggle" class="action" type="button" aria-expanded="true" aria-controls="interaction-guide">
+        <svg class="icon" aria-hidden="true"><use href="#icon-guide"/></svg><span>交互说明</span>
+      </button>
+    </div>
+  </header>
+
+  <main id="workspace" class="workspace" data-guide-open="true">
+    <section id="preview-pane" class="preview-pane" aria-label="原型预览">
+      <div class="preview-tools">
+        <div class="device-controls">
+          <fieldset class="device-picker">
+            <legend class="sr-only">选择原型视口尺寸</legend>
+            <label class="device-option"><input type="radio" name="device" value="desktop" checked aria-controls="preview-frame"><span><svg class="icon" aria-hidden="true"><use href="#icon-desktop"/></svg>桌面</span></label>
+            <label class="device-option"><input type="radio" name="device" value="tablet" aria-controls="preview-frame"><span><svg class="icon" aria-hidden="true"><use href="#icon-tablet"/></svg>平板</span></label>
+            <label class="device-option"><input type="radio" name="device" value="phone" aria-controls="preview-frame"><span><svg class="icon" aria-hidden="true"><use href="#icon-phone"/></svg>手机</span></label>
+          </fieldset>
+          <button id="rotate-button" class="action rotate-button" type="button" aria-controls="preview-frame" title="交换视口宽高，保留当前交互">
+            <svg class="icon" aria-hidden="true"><use href="#icon-rotate"/></svg><span id="rotate-label">转为竖屏</span>
+          </button>
+        </div>
+        <label class="zoom-control" for="zoom-select">缩放
+          <select id="zoom-select" aria-controls="preview-frame">
+            <option value="fit">适应画布</option>
+            <option value="0.5">50%</option>
+            <option value="0.75">75%</option>
+            <option value="1">100%</option>
+            <option value="1.25">125%</option>
+          </select>
+        </label>
+      </div>
+      <div class="preview-meta">
+        <p class="dimensions"><span id="device-label">桌面</span> · <span id="dimensions">1440 × 900</span><small>CSS px</small> · <span id="orientation">横屏</span></p>
+        <p class="scale-readout">显示比例 <span id="scale-value">100%</span></p>
+      </div>
+      <div id="stage" class="stage" role="region" aria-label="可滚动的原型画布" aria-describedby="canvas-help" tabindex="0">
+        <div class="stage-track">
+          <div id="viewport-frame" class="viewport-frame">
+            <iframe id="preview-frame" class="preview-frame" src="./prototype/discovery.html" title="墨读原型，桌面视口 1440 × 900" width="1440" height="900"></iframe>
+          </div>
+        </div>
+      </div>
+      <footer class="canvas-footer">
+        <p>切换画幅保留当前交互</p>
+        <p>原型初始页为发现 · 离线示例</p>
+      </footer>
+    </section>
+
+    <aside id="interaction-guide" class="guide" aria-labelledby="guide-title">
+      <div class="guide-top">
+        <h2 id="guide-title">交互说明</h2>
+        <button id="guide-close" class="close-button" type="button" aria-label="收起交互说明" title="收起交互说明"><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button>
+      </div>
+      <div class="guide-body">
+        <p class="guide-intro">手工走查说明<br>切换任务只更换说明，不跳转原型。请在左侧画布内操作，小屏可先收起说明。</p>
+        <p class="guide-start">以下计数以全新示例状态为准，建议依次走查。原型会记住本地操作，重新验收前请按 README.md 准备全新状态。</p>
+        <label class="task-label" for="task-select">选择用户任务</label>
+        <select id="task-select" class="task-picker" aria-controls="task-browse task-search task-read task-sources">
+          <option value="task-browse">按书源逛分类</option>
+          <option value="task-search">搜书选来源</option>
+          <option value="task-read">试读后决定是否加架</option>
+          <option value="task-sources">管理和复用已有源</option>
+        </select>
+
+        <section id="task-browse" class="task-panel" aria-labelledby="title-browse">
+          <h3 id="title-browse">按书源逛分类</h3>
+          <p class="route" aria-label="视图路径"><code>VIEW-DISCOVER</code><span>→</span><code>VIEW-LIST</code><span>→</span><code>VIEW-DETAIL</code></p>
+          <p class="section-label">怎么走</p>
+          <ol class="steps">
+            <li>在发现页的书源筛选框输入“琅灯”，确认“琅灯书房”已展开，选择“海港与悬疑”。</li>
+            <li>在书单打开《潮汐档案》，核对“当前来源”为“琅灯书房”。</li>
+            <li>返回原书单；容器内容盒宽 ≤760 时点“书源目录”，更宽时点面包屑“发现”，回到书源目录核对筛选仍为“琅灯”。</li>
+          </ol>
+          <p class="section-label">预期看到</p>
+          <p class="expectation">筛选后只列出匹配的书源。书单对应“海港与悬疑”，详情承接琅灯来源；返回后保留书源筛选与书单状态。</p>
+          <p class="sample-note"><strong>离线示例</strong>书源、分类与书目来自随稿样本，不会请求真实书源站点。已入架的书再次打开时会沿用保存的来源。</p>
+        </section>
+
+        <section id="task-search" class="task-panel" aria-labelledby="title-search" hidden>
+          <h3 id="title-search">搜书选来源</h3>
+          <p class="route" aria-label="视图路径"><code>VIEW-SEARCH</code><span>→</span><code>VIEW-DETAIL</code></p>
+          <p class="section-label">怎么走</p>
+          <ol class="steps">
+            <li>从顶栏进入“搜书”，在全部参与搜书的源中输入“潮汐档案”并搜索。</li>
+            <li>打开标有“3 个可选书源”的结果。在详情的“当前来源”中选择“星舟档案”。</li>
+            <li>核对所选来源，再返回搜书结果。下一条试读任务可从这里再次打开详情。</li>
+          </ol>
+          <p class="section-label">预期看到</p>
+          <p class="expectation">同书名、同作者合并为 1 本，搜索命中琅灯书房、星舟档案和纸间索引 3 个来源。详情另可列出未参与本次搜索的已有来源，选择星舟后当前来源对应变化，返回后搜索结果仍在。</p>
+          <p class="sample-note"><strong>离线示例</strong>搜索匹配本地样本，示例来源共用同一份正文。不会执行互联网搜索或实时站点检测。</p>
+        </section>
+
+        <section id="task-read" class="task-panel" aria-labelledby="title-read" hidden>
+          <h3 id="title-read">试读后决定是否加架</h3>
+          <p class="route" aria-label="视图路径"><code>VIEW-DETAIL</code><span>→</span><code>VIEW-READER</code><span>→</span><code>VIEW-SHELF</code></p>
+          <p class="section-label">怎么走</p>
+          <ol class="steps">
+            <li>从搜书结果打开未入架的《潮汐档案》，先在详情“当前来源”选择“星舟档案”，再展开详情内目录点“堤岸上的刻痕”，直接打开第二章（不必点“开始阅读”）。</li>
+            <li>返回来处，在退出确认中选“暂不加入，返回”。回到原详情后关闭它，进入书架，确认仍为 7 本。</li>
+            <li>从搜书结果重新打开未入架详情并重选“星舟档案”，再次从详情内目录打开第二章。退出时选“加入并返回”，关闭详情后进入书架，核对为 8 本，打开《潮汐档案》续读第二章与星舟来源。</li>
+          </ol>
+          <p class="section-label">预期看到</p>
+          <p class="expectation">放弃分支返回原详情，书架无新增（仍为 7 本），重新试读需在新的详情重选“星舟档案”。加架后详情显示“已在书架”，书架由 7 本变为 8 本，续读保留第二章、阅读进度与星舟来源。第二章章首未滚动时进度显示 33%，滚动后不做固定百分比核对。</p>
+          <p class="sample-note"><strong>离线示例</strong>未入架的试读进度与书签只在临时会话中保留，放弃即清空。加架后保存在当前浏览器。正文为随稿短章，不提供在线下载。</p>
+        </section>
+
+        <section id="task-sources" class="task-panel" aria-labelledby="title-sources" hidden>
+          <h3 id="title-sources">管理和复用已有源</h3>
+          <p class="route" aria-label="视图路径，可往返"><code>VIEW-SOURCES</code><span>↔</span><code>VIEW-IMPORT</code></p>
+          <p class="section-label">怎么走</p>
+          <ol class="steps">
+            <li>进入“书源”，只关闭琅灯书房的“开启发现”，保留“参与搜书”开启。</li>
+            <li>从主导航进入“发现”；必要时先返回目录（容器内容盒宽 ≤760 时点“书源目录”，更宽时点面包屑“发现”），点“清除筛选”，核对计数为“3 / 3 个发现书源”，目录只剩松风文库、星舟档案、慢页茶屋。</li>
+            <li>从顶栏进入搜书，在搜索范围选择“全部参与搜书的源”，全选替换搜索词为“潮汐档案”并搜索。核对结果仍标“3 个可选书源”（候选 lamp、star、paper）；回“书源”核对琅灯书房的“参与搜书”仍开启、“开启发现”仍关闭。</li>
+            <li>之后可从已有源“去搜书”复用；进入导入视图后点“暂不添加”取消返回，列表不变；也可用“导入示例书源”加入“南窗小集”，再“在此搜书”复用。</li>
+          </ol>
+          <p class="section-label">预期看到</p>
+          <p class="expectation">两个开关互不影响，关闭发现后全量搜书仍包含琅灯。先用主导航与全量搜索核对开关，不得用发现目录快捷入口验证关闭状态（它会重新开启发现），再体验已有源快捷搜书、取消与内置南窗小集。“去搜书”会开启参与搜书，“去逛逛”会开启发现。导入取消时列表不变，确认示例导入后可继续找书。</p>
+          <p class="sample-note"><strong>离线示例</strong>南窗小集是内置示例源，使用本地书目；先核对开关，再验证已有源快捷搜书、取消与内置南窗小集。外部文件导入另设独立场景，详见 <a href="./fixtures/README.md" target="_blank" rel="noopener">fixtures/README.md</a>，只做静态结构识别，不执行规则、不请求站点，也不生成联网书籍。</p>
+        </section>
+
+        <div class="handoff-note">
+          <p>视图 ID 用于对照交接文件。各视图请在原型中手动进入，具体入口与文案以原型为准。</p>
+          <p>开发者与 AI 先读顶部的 README.md，再结合 flows.json 和 flutter-map.md。离线原型不代表 Flutter 已实现，实现范围与数据保存规则以这些材料为准。</p>
+        </div>
+      </div>
+    </aside>
+  </main>
+
+  <button id="drawer-scrim" class="drawer-scrim" type="button" tabindex="-1" aria-label="关闭交互说明" hidden></button>
+  <p id="canvas-help" class="sr-only">切换设备会改变同一个原型的真实布局尺寸，不重载页面。可交换横竖屏。桌面预设旋转为 900 × 1440，采用 80px 侧栏。适应画布完整显示视口，固定缩放时可滚动；缩放只改变画布显示比例。设备选项支持方向键，交互说明支持 Escape 收起。</p>
+  <p id="layout-status" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
+  <p id="task-status" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
+  <noscript><p class="noscript-note">画幅切换与说明抽屉需要 JavaScript。可<a href="./prototype/discovery.html">独立打开原型</a>，交接材料也可直接打开。</p></noscript>
+
+  <script>
+    (() => {
+      'use strict';
+
+      // Only the outer viewport changes. The prototype remains the same iframe.
+      const presets = {
+        desktop: { label: '桌面', width: 1440, height: 900 },
+        tablet: { label: '平板', width: 820, height: 1180 },
+        phone: { label: '手机', width: 390, height: 844 }
+      };
+      const stage = document.getElementById('stage');
+      const viewportFrame = document.getElementById('viewport-frame');
+      const previewFrame = document.getElementById('preview-frame');
+      const deviceInputs = [...document.querySelectorAll('input[name="device"]')];
+      const zoomSelect = document.getElementById('zoom-select');
+      const rotateButton = document.getElementById('rotate-button');
+      const guide = document.getElementById('interaction-guide');
+      const guideToggle = document.getElementById('guide-toggle');
+      const guideClose = document.getElementById('guide-close');
+      const scrim = document.getElementById('drawer-scrim');
+      const topbar = document.getElementById('topbar');
+      const previewPane = document.getElementById('preview-pane');
+      const workspace = document.getElementById('workspace');
+      const compact = window.matchMedia('(max-width: 1119px)');
+      const guideChoices = { wide: true, compact: false };
+      const rotations = { desktop: false, tablet: false, phone: false };
+      let device = window.innerWidth <= 600 ? 'phone' : compact.matches ? 'tablet' : 'desktop';
+      let renderRequest = 0;
+
+      function renderViewport() {
+        renderRequest = 0;
+        const preset = presets[device];
+        const width = rotations[device] ? preset.height : preset.width;
+        const height = rotations[device] ? preset.width : preset.height;
+        const inset = parseFloat(getComputedStyle(stage).getPropertyValue('--inset')) || 24;
+        const fit = Math.min(1, Math.max(1, stage.clientWidth - inset * 2) / width, Math.max(1, stage.clientHeight - inset * 2) / height);
+        const scale = zoomSelect.value === 'fit' ? fit : Number(zoomSelect.value);
+        const orientation = width > height ? '横屏' : '竖屏';
+
+        previewFrame.style.width = `${width}px`;
+        previewFrame.style.height = `${height}px`;
+        previewFrame.width = width;
+        previewFrame.height = height;
+        previewFrame.style.transform = `scale(${scale})`;
+        previewFrame.title = `墨读原型，${preset.label}视口 ${width} × ${height}`;
+        viewportFrame.style.width = `${width * scale}px`;
+        viewportFrame.style.height = `${height * scale}px`;
+        document.getElementById('device-label').textContent = preset.label;
+        document.getElementById('dimensions').textContent = `${width} × ${height}`;
+        document.getElementById('orientation').textContent = orientation;
+        document.getElementById('scale-value').textContent = `${Math.round(scale * 100)}%`;
+        document.getElementById('rotate-label').textContent = width > height ? '转为竖屏' : '转为横屏';
+        rotateButton.setAttribute('aria-label', `切换为${width > height ? '竖屏' : '横屏'}，保留当前交互`);
+        deviceInputs.forEach(input => { input.checked = input.value === device; });
+      }
+
+      function scheduleViewport() {
+        if (!renderRequest) renderRequest = window.requestAnimationFrame(renderViewport);
+      }
+
+      function announceViewport() {
+        const preset = presets[device];
+        const width = rotations[device] ? preset.height : preset.width;
+        const height = rotations[device] ? preset.width : preset.height;
+        const zoom = zoomSelect.selectedOptions[0].textContent;
+        document.getElementById('layout-status').textContent = `${preset.label}视口 ${width} × ${height}，${zoom}。当前交互继续保留。`;
+      }
+
+      deviceInputs.forEach(input => input.addEventListener('change', () => {
+        if (!input.checked) return;
+        device = input.value;
+        stage.scrollTo(0, 0);
+        scheduleViewport();
+        announceViewport();
+      }));
+      rotateButton.addEventListener('click', () => {
+        rotations[device] = !rotations[device];
+        stage.scrollTo(0, 0);
+        scheduleViewport();
+        announceViewport();
+      });
+      zoomSelect.addEventListener('change', () => {
+        stage.scrollTo(0, 0);
+        scheduleViewport();
+        announceViewport();
+      });
+
+      function isGuideOpen() {
+        return guideChoices[compact.matches ? 'compact' : 'wide'];
+      }
+
+      function syncGuide(moveFocus = false) {
+        const open = isGuideOpen();
+        const modal = open && compact.matches;
+        const focusWasInside = guide.contains(document.activeElement);
+        guide.hidden = !open;
+        scrim.hidden = !modal;
+        guideToggle.setAttribute('aria-expanded', String(open));
+        guideToggle.title = open ? '收起交互说明' : '展开交互说明';
+        workspace.dataset.guideOpen = String(open && !compact.matches);
+        topbar.inert = modal;
+        previewPane.inert = modal;
+        if (modal) {
+          guide.setAttribute('role', 'dialog');
+          guide.setAttribute('aria-modal', 'true');
+          if (moveFocus || !focusWasInside) guideClose.focus();
+        } else {
+          guide.removeAttribute('role');
+          guide.removeAttribute('aria-modal');
+          if (!open && (moveFocus || focusWasInside)) guideToggle.focus();
+        }
+        scheduleViewport();
+      }
+
+      function setGuide(open) {
+        guideChoices[compact.matches ? 'compact' : 'wide'] = open;
+        syncGuide(true);
+      }
+
+      guideToggle.addEventListener('click', () => setGuide(!isGuideOpen()));
+      guideClose.addEventListener('click', () => setGuide(false));
+      scrim.addEventListener('click', () => setGuide(false));
+      compact.addEventListener('change', () => syncGuide());
+      document.addEventListener('keydown', event => {
+        if (!isGuideOpen()) return;
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          setGuide(false);
+        } else if (event.key === 'Tab' && compact.matches) {
+          const controls = [...guide.querySelectorAll('button, select, a[href]')].filter(control => !control.disabled && control.getClientRects().length);
+          const first = controls[0];
+          const last = controls[controls.length - 1];
+          if (event.shiftKey && document.activeElement === first) {
+            event.preventDefault();
+            last.focus();
+          } else if (!event.shiftKey && document.activeElement === last) {
+            event.preventDefault();
+            first.focus();
+          }
+        }
+      });
+
+      const taskSelect = document.getElementById('task-select');
+      const taskPanels = [...guide.querySelectorAll('.task-panel')];
+      taskSelect.addEventListener('change', () => {
+        taskPanels.forEach(panel => { panel.hidden = panel.id !== taskSelect.value; });
+        document.getElementById('task-status').textContent = `已显示“${taskSelect.selectedOptions[0].textContent}”的手工走查说明。请在原型中自行操作。`;
+      });
+
+      if ('ResizeObserver' in window) new ResizeObserver(scheduleViewport).observe(stage);
+      window.addEventListener('resize', scheduleViewport);
+      syncGuide();
+      renderViewport();
+    })();
+  </script>
+</body>
+</html>

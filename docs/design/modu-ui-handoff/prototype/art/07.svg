@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="300" height="430" viewBox="0 0 300 430" role="img" aria-labelledby="title desc">
+  <title id="title">旧巷书店 · 许知南</title>
+  <desc id="desc">暖黄老街的拱形书屋橱窗，窗内有书架、吊灯和一只安静的猫。</desc>
+  <defs>
+    <linearGradient id="wall" x2="1" y2="1"><stop stop-color="#d5b779"/><stop offset="1" stop-color="#b58a55"/></linearGradient>
+    <radialGradient id="light" cx=".5" cy=".25" r=".9"><stop stop-color="#efce83"/><stop offset="1" stop-color="#a27244"/></radialGradient>
+    <pattern id="paper" width="41" height="37" patternUnits="userSpaceOnUse"><path d="M3 7h1m12 18h1m18-10h1M25 3v1m-17 29v1m30-2v1" stroke="#f8e6b2" stroke-width=".75" opacity=".2"/></pattern>
+    <pattern id="brick" width="64" height="23" patternUnits="userSpaceOnUse"><path d="M0 22h64M32 0v22" fill="none" stroke="#795c3d" stroke-width=".7" opacity=".18"/></pattern>
+    <clipPath id="windowClip"><path d="M55 356V234a95 95 0 0 1 190 0v122Z"/></clipPath>
+  </defs>
+  <rect width="300" height="430" fill="url(#wall)"/>
+  <rect width="300" height="430" fill="url(#brick)"/>
+  <path d="M0 0h12v430H0Zm287 0h13v430h-13Z" fill="#927147" opacity=".4"/>
+  <path d="M25 116q125-12 250 0v15q-125-11-250 0Z" fill="#a47c4e"/>
+  <path d="M25 119q125-12 250 0" fill="none" stroke="#ead29a" stroke-width="2"/>
+  <path d="M45 363V234a105 105 0 0 1 210 0v129Z" fill="#e6cc95" stroke="#7a6040" stroke-width="1.2"/>
+  <path d="M54 356V234a96 96 0 0 1 192 0v122Z" fill="#4b5140"/>
+  <g clip-path="url(#windowClip)">
+    <rect x="55" y="138" width="190" height="218" fill="url(#light)"/>
+    <path d="M61 142v214m177-214v214" stroke="#7b5c38" stroke-width="8"/>
+    <path d="M64 214h172v8H64Zm0 49h172v7H64Zm0 49h172v8H64Z" fill="#685439"/>
+    <path d="M65 214h170m-170 49h170m-170 49h170" stroke="#e2bc75" stroke-width="1.4"/>
+    <g fill="#666e50"><path d="M72 184h9v30h-9zm17-6h8v36h-8zm53 9h10v27h-10zm49-4h9v31h-9zm21 1h8v30h-8zM73 232h9v31h-9zm52 4h10v27h-10zm44-6h9v33h-9zm41-1h11v34h-11zM90 280h11v32H90zm32 4h8v28h-8zm58-6h11v34h-11zm29 2h10v32h-10z"/></g>
+    <g fill="#a35e43"><path d="M83 184h5v30h-5zm17-5h11v35h-11zm64 4h7v31h-7zm37-1h8v32h-8zM84 235h7v28h-7zm26-2h11v30h-11zm28-7h8v37h-8zm62 7h7v30h-7zM76 280h11v32H76zm28 7h8v25h-8zm51-6h12v31h-12zm40-4h10v35h-10z"/></g>
+    <g fill="#dfb875"><path d="M115 189h8v25h-8zm10-6h12v31h-12zm29 3h6v28h-6zm19-1h14v29h-14zM94 231h11v32H94zm57 1h13v31h-13zm31 1h13v30h-13zM114 279h6v33h-6zm19 5h10v28h-10zm13-6h6v34h-6zm77 8h8v26h-8z"/></g>
+    <path d="M76 191h4m11-4h4m8 1h6m17 5h8m10 2h6m22-1h9m12-3h5m-126 49h6m7 2h4m8-5h7m9 1h7m19-5h5m9 7h8m37-1h7m-133 50h7m8 0h6m8 6h6m24-2h7m16-1h8m17-5h7m8 0h6" stroke="#f2d395" stroke-width=".6" opacity=".65"/>
+    <path d="M149 140v33m-17 15 17-17 18 17Z" fill="#5b5d42" stroke="#5b5d42" stroke-width="1.5"/>
+    <ellipse cx="149" cy="189" rx="18" ry="3" fill="#f6df9d"/>
+    <path d="m140 192-16 62h53l-18-62Z" fill="#ffe6a6" opacity=".09"/>
+    <path d="M59 331h180v25H59Z" fill="#98663b"/>
+    <path d="M66 341h51v7H66zm8-7h39v7H74Z" fill="#e3c48c" stroke="#6e5a3c" stroke-width="1"/>
+    <path d="M78 334h33m-44 8h47" stroke="#b19462" stroke-width=".7"/>
+    <path d="M175 349q-13-4-8-18l7-5q7-5 16 2l8 14q11 2 10-8 0-8 5-4 4 16-14 18Z" fill="#3e493c"/>
+    <path d="m167 330 1-12 8 6 8-7 3 12" fill="#3e493c"/>
+    <path d="m172 330 2 0m7 0h2" stroke="#dfc88e" stroke-width="1" stroke-linecap="round"/>
+    <path d="M62 260 180 143h21L65 281Z" fill="#fff5cf" opacity=".1"/>
+  </g>
+  <path d="M150 142v214M57 222h187M55 320h190" fill="none" stroke="#4c5340" stroke-width="6"/>
+  <path d="M149 144v211M58 223h184" fill="none" stroke="#c8b982" stroke-width="1" opacity=".6"/>
+  <path d="M39 359h222v9H39Z" fill="#66593d"/>
+  <path d="M35 368h230v7H35Z" fill="#c2a474"/>
+  <path d="M0 391h300v39H0Z" fill="#857653"/>
+  <path d="M0 398h300M0 419h300m-252-21-13 21m81-21-7 21m83-21 5 21m64-21 15 21" stroke="#b5a27a" stroke-width=".8" opacity=".7"/>
+  <path d="M25 255v115m-8-71h16v31H17Zm-3-4 11-7 11 7Z" fill="#6a6649"/>
+  <path d="M20 302h10v23H20Z" fill="#edcc82"/>
+  <path d="M24 302v23m-4-12h10" stroke="#8d7749" stroke-width="1"/>
+  <g fill="#343d32" font-family="'Songti SC','Noto Serif CJK SC','SimSun',serif">
+    <text x="150" y="64" text-anchor="middle" font-size="40" font-weight="700" letter-spacing="4">旧巷书店</text>
+    <text x="150" y="96" text-anchor="middle" fill="#343d32" font-family="'Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif" font-size="20" font-weight="600" letter-spacing="2">许知南 著</text>
+  </g>
+  <path d="M50 97h36m128 0h36" stroke="#7e734c" stroke-width=".7"/>
+  <text x="150" y="413" text-anchor="middle" fill="#e6d0a0" font-family="Georgia,serif" font-size="7" letter-spacing="2.5">THE BOOKSHOP IN THE OLD LANE</text>
+  <rect width="300" height="430" fill="url(#paper)"/>
+</svg>

@@ -1,0 +1,63 @@
+[
+  {
+    "bookSourceUrl": "https://search-only.invalid",
+    "bookSourceName": "仅搜索测试源",
+    "bookSourceGroup": "混合批次",
+    "bookSourceType": 0,
+    "enabled": true,
+    "enabledExplore": false,
+    "lastUpdateTime": 1735000001000,
+    "searchUrl": "https://search-only.invalid/s?q={{key}}",
+    "ruleSearch": {
+      "bookList": "class.book-list@tag.li",
+      "name": "tag.a@text",
+      "author": "class.author@text",
+      "bookUrl": "tag.a@href"
+    }
+  },
+  {
+    "bookSourceUrl": "https://explore-only.invalid",
+    "bookSourceName": "仅发现测试源",
+    "bookSourceGroup": "混合批次",
+    "bookSourceType": 0,
+    "enabled": true,
+    "enabledExplore": true,
+    "lastUpdateTime": 1735000002000,
+    "exploreUrl": "[{\"title\":\"全部\",\"url\":\"/all\"}]",
+    "ruleExplore": {
+      "bookList": "class.book-list@tag.li",
+      "name": "tag.a@text",
+      "author": "class.author@text",
+      "bookUrl": "tag.a@href"
+    }
+  },
+  {
+    "bookSourceUrl": "https://missing-rule.invalid",
+    "bookSourceName": "有地址缺规则测试源",
+    "bookSourceGroup": "混合批次",
+    "bookSourceType": 0,
+    "enabled": true,
+    "lastUpdateTime": 1735000003000,
+    "searchUrl": "https://missing-rule.invalid/s?q={{key}}",
+    "ruleSearch": {
+      "name": "tag.a@text",
+      "author": "class.author@text",
+      "bookUrl": "tag.a@href"
+    }
+  },
+  {
+    "bookSourceUrl": "https://missing-name.invalid",
+    "bookSourceName": "",
+    "bookSourceGroup": "混合批次",
+    "bookSourceType": 0,
+    "enabled": true,
+    "lastUpdateTime": 1735000004000,
+    "searchUrl": "https://missing-name.invalid/s?q={{key}}",
+    "ruleSearch": {
+      "bookList": "class.book-list@tag.li",
+      "name": "tag.a@text",
+      "author": "class.author@text",
+      "bookUrl": "tag.a@href"
+    }
+  }
+]

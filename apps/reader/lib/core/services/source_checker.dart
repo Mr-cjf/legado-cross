@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import '../contracts/book_source_repository.dart';
+import '../contracts/rule_engine.dart';
 import '../models/book_source.dart';
 import '../parser/parser.dart';
 
@@ -211,17 +212,25 @@ class SourceChecker {
     }
 
     final failures = <String>[];
-    var timedOut = false;
+    var allFailuresAreTimeout = true;
+
+    void recordFailure(String label, Object error) {
+      if (_outcomeOf(error) == RuleOutcome.timeout) {
+        failures.add('$label超时（${timeout.inMilliseconds}ms）');
+      } else {
+        allFailuresAreTimeout = false;
+        failures.add('$label失败: ${_describe(error)}');
+      }
+    }
 
     if (hasSearch) {
       try {
         await parser.search(source, searchKeyword).timeout(timeout);
         return result(SourceCheckStatus.passed);
-      } on TimeoutException {
-        timedOut = true;
-        failures.add('搜索校验超时（${timeout.inMilliseconds}ms）');
+      } on TimeoutException catch (error) {
+        recordFailure('搜索校验', error);
       } catch (error) {
-        failures.add('搜索校验失败: ${_describe(error)}');
+        recordFailure('搜索校验', error);
       }
     }
 
@@ -234,18 +243,17 @@ class SourceChecker {
         );
         await parser.exploreBooks(source, category).timeout(timeout);
         return result(SourceCheckStatus.passed);
-      } on TimeoutException {
-        timedOut = true;
-        failures.add('发现校验超时（${timeout.inMilliseconds}ms）');
+      } on TimeoutException catch (error) {
+        recordFailure('发现校验', error);
       } catch (error) {
-        failures.add('发现校验失败: ${_describe(error)}');
+        recordFailure('发现校验', error);
       }
     }
 
     if (failures.isEmpty) {
       return result(SourceCheckStatus.unverifiable, '未配置可校验的入口');
     }
-    if (timedOut && failures.every((item) => item.contains('超时'))) {
+    if (allFailuresAreTimeout) {
       return result(SourceCheckStatus.unfinished, failures.join('；'));
     }
     return result(SourceCheckStatus.failed, failures.join('；'));
@@ -253,6 +261,13 @@ class SourceChecker {
 
   static bool _nonEmpty(String? value) =>
       value != null && value.trim().isNotEmpty;
+
+  /// 按结构化结果判别异常态，不依赖错误文案。
+  static RuleOutcome _outcomeOf(Object error) {
+    if (error is TimeoutException) return RuleOutcome.timeout;
+    if (error is ParserException) return error.outcome;
+    return RuleOutcome.executionError;
+  }
 
   static String _describe(Object error) {
     if (error is ParserException) {

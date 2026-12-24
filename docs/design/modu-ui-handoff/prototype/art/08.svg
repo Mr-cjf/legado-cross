@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="300" height="430" viewBox="0 0 300 430" role="img" aria-labelledby="title desc">
+  <title id="title">潮汐档案 · 许青川</title>
+  <desc id="desc">深青潮水上的旧海岸档案，斜置纸页中的海崖、潮线、码头和朱砂标记，带有航海测绘与纸张印刷细节。</desc>
+  <defs>
+    <linearGradient id="sea" x2=".35" y2="1"><stop stop-color="#16383c"/><stop offset="1" stop-color="#0e292f"/></linearGradient>
+    <linearGradient id="chart" x2=".8" y2="1"><stop stop-color="#e6ddbf"/><stop offset="1" stop-color="#b9bfaa"/></linearGradient>
+    <pattern id="grain" width="31" height="37" patternUnits="userSpaceOnUse"><path d="M3 8h.7m11 19h1m12-15h.8m-9 21h.7M9 2v.8" stroke="#d9dfc6" stroke-width=".7" opacity=".15"/></pattern>
+    <pattern id="soundings" width="21" height="25" patternUnits="userSpaceOnUse"><path d="M4 6h3m-1.5-1.5v3m9 10h2" stroke="#aec0b1" stroke-width=".5" opacity=".35"/></pattern>
+    <clipPath id="chartClip"><path d="M61 195 249 164l34 199-190 33-1-8-8 1Z"/></clipPath>
+  </defs>
+  <rect width="300" height="430" fill="url(#sea)"/>
+  <path d="M-11 202q90-25 129-9t91-24 106-6M-12 216q92-27 133-10t93-24 101-5M-12 231q96-31 137-11t93-22 97-3M-12 247q96-31 140-13t94-19 93-1M-12 264q98-35 142-15t94-17 91 0M-12 282q99-35 145-19t93-13 89 3M-12 301q98-34 148-21t93-9 86 5" fill="none" stroke="#87a89f" stroke-width=".7" opacity=".22"/>
+  <path d="M39 350c-27 14-17 37 26 41s52 23 30 36M45 359c-16 13-8 26 29 31s45 23 32 36M-5 387q33-21 58-9m-62 34q21-12 40-11" fill="none" stroke="#95b3a4" stroke-width=".8" opacity=".28"/>
+  <g fill="none" stroke="#d5d5b8" opacity=".55">
+    <path d="M257 35v85m-16-42h32" stroke-width=".6"/>
+    <path d="m257 45 5 33-5 24-5-24Z" stroke-width=".7"/>
+    <circle cx="257" cy="78" r="15" stroke-width=".6"/>
+    <path d="m243 50 3 3m23 48 3 3m-32-1 4-4m24-44 4-4" stroke-width=".5"/>
+  </g>
+  <path d="m69 203 185-31 36 197-191 37Z" fill="#061d23" opacity=".5"/>
+  <path d="M61 195 249 164l34 199-190 33-1-8-8 1Z" fill="url(#chart)"/>
+  <g clip-path="url(#chartClip)">
+    <path d="m70 207 169-28 30 173-169 29Z" fill="none" stroke="#7b8c7c" stroke-width=".65"/>
+    <path d="M159 168q-38 54-19 87t-15 66-2 74l184-30-37-204Z" fill="#547f7e"/>
+    <path d="M174 168q-40 53-24 85t-12 66-3 74M185 165q-38 55-22 86t-11 68-2 72M197 163q-37 56-20 86t-11 70 0 70M211 160q-36 58-18 86t-10 73 1 67M227 157q-36 60-18 87t-10 75 3 65M245 155q-36 59-18 87t-10 77 4 62" fill="none" stroke="#b0c8b8" stroke-width=".8" opacity=".62"/>
+    <path d="M156 171q-35 50-18 83t-15 66-1 76" fill="none" stroke="#f0e7c8" stroke-width="3"/>
+    <path d="m133 224-11 9 6 18 11 5 5-13-6-7Zm-11 67-14 12 7 14 11 5 6-18Zm4 54-11 6 4 15 8 3 3-13Z" fill="#798b76"/>
+    <path d="M114 198q-17 24-9 44t-9 53-6 61m36-153q-15 19-6 37m-8 28-5 15m-1 48-7 18m-3 13 2 10" fill="none" stroke="#84967e" stroke-width=".7"/>
+    <path d="m142 276 37-6 2 8-37 6Z" fill="#243e40"/>
+    <path d="m148 276 1 7m7-8 1 6m7-8 1 7m7-8 1 7" stroke="#dcd5b7" stroke-width=".8"/>
+    <path d="m172 268 3-4 7 1 3 11-5 2-4-8Z" fill="#29474a"/>
+    <path d="M198 198v177m-110-83 186-31M104 209l143 145" fill="none" stroke="#efe5c1" stroke-width=".5" stroke-dasharray="3 5" opacity=".5"/>
+    <path d="M196 307q-16 11-8 27t29 8 2-29-23-6Z" fill="#244f56"/>
+    <path d="M192 312q-11 10-3 20t23 4" fill="none" stroke="#c2c9ab" stroke-width="1"/>
+    <path d="M87 201h11m-9 4h6m11 155h7m-7 4h11m28-140h4m56 12h6m-40 120h4m58-63h5" stroke="#4d716e" stroke-width="1"/>
+    <path d="M86 174h193v226H86Z" fill="url(#soundings)"/>
+  </g>
+  <path d="m90 183 38-6 4 18-39 6Z" fill="#bb684e" opacity=".9"/>
+  <path d="m96 188 27-4m-26 8 27-4" stroke="#dfb38d" stroke-width=".7" opacity=".65"/>
+  <path d="M179 274q-1 40 46 46t22 42" fill="none" stroke="#c56f55" stroke-width="1.5"/>
+  <circle cx="179" cy="274" r="4" fill="#c86d4c" stroke="#f2d7ae" stroke-width="1"/>
+  <circle cx="247" cy="361" r="21" fill="#b85f47"/>
+  <circle cx="247" cy="361" r="17" fill="none" stroke="#e2ba91" stroke-width=".7"/>
+  <path d="M236 358h22m-19 7h16" stroke="#e5c299" stroke-width=".7"/>
+  <text x="247" y="356" text-anchor="middle" fill="#f0d3a7" font-family="Georgia,serif" font-size="8" letter-spacing="1">037</text>
+  <path d="M28 174h43m-43 3h16M29 390h26m-26 5h10" stroke="#b2bd9f" stroke-width=".7" opacity=".6"/>
+  <g fill="#e9e3cb" font-family="'Noto Serif SC','Songti SC','SimSun',serif" font-size="46" font-weight="700" letter-spacing="5">
+    <text x="26" y="71">潮汐</text><text x="26" y="124">档案</text>
+  </g>
+  <text x="30" y="155" fill="#d9dfc5" font-family="'Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif" font-size="20" font-weight="600" letter-spacing="1.4">许青川 著</text>
+  <text x="29" y="416" fill="#a9bba9" font-family="Georgia,serif" font-size="7" letter-spacing="2.2">THE TIDAL ARCHIVES</text>
+  <rect width="300" height="430" fill="url(#grain)"/>
+</svg>

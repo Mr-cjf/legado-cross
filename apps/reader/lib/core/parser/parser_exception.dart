@@ -1,3 +1,5 @@
+import '../contracts/rule_engine.dart';
+
 /// 解析层错误类别。
 enum ParserErrorKind {
   /// HTTP 请求失败（非 2xx、网络异常等）。
@@ -27,7 +29,31 @@ class ParserException implements Exception {
     this.url,
     this.statusCode,
     this.cause,
+    this.diagnostic,
   });
+
+  /// 由结构化诊断构造解析层异常：按诊断推算 [kind]，并保留原诊断。
+  factory ParserException.fromDiagnostic({
+    required JsDiagnostic diagnostic,
+    required String phase,
+    String? field,
+    String? rule,
+    String? url,
+    int? statusCode,
+    Object? cause,
+  }) {
+    return ParserException(
+      kind: kindFromDiagnostic(diagnostic),
+      phase: phase,
+      message: diagnostic.message,
+      field: field ?? diagnostic.ruleField,
+      rule: rule,
+      url: url,
+      statusCode: statusCode,
+      cause: cause,
+      diagnostic: diagnostic,
+    );
+  }
 
   final ParserErrorKind kind;
 
@@ -46,6 +72,42 @@ class ParserException implements Exception {
   final int? statusCode;
   final Object? cause;
 
+  /// 原始结构化诊断（如有）。
+  final JsDiagnostic? diagnostic;
+
+  /// 五态判别：有诊断时以诊断分类为准，否则按 [kind] 粗略映射。
+  RuleOutcome get outcome {
+    final d = diagnostic;
+    if (d != null) {
+      return classifyRuleOutcome(
+        hasValues: kind != ParserErrorKind.emptyResult,
+        diagnostics: <JsDiagnostic>[d],
+      );
+    }
+    return switch (kind) {
+      ParserErrorKind.ruleMissing => RuleOutcome.ruleMissing,
+      ParserErrorKind.emptyResult => RuleOutcome.noMatch,
+      ParserErrorKind.http ||
+      ParserErrorKind.ruleEvaluation ||
+      ParserErrorKind.invalidFormat => RuleOutcome.executionError,
+    };
+  }
+
+  /// 将结构化诊断映射到现有 [ParserErrorKind]。
+  static ParserErrorKind kindFromDiagnostic(JsDiagnostic diagnostic) {
+    return switch (diagnostic.outcome) {
+      RuleOutcome.matched ||
+      RuleOutcome.noMatch => ParserErrorKind.emptyResult,
+      RuleOutcome.ruleMissing => ParserErrorKind.ruleMissing,
+      RuleOutcome.capabilityUnsupported ||
+      RuleOutcome.executionError ||
+      RuleOutcome.timeout =>
+        diagnostic.code == RuleDiagnosticCode.http
+            ? ParserErrorKind.http
+            : ParserErrorKind.ruleEvaluation,
+    };
+  }
+
   @override
   String toString() {
     final buffer = StringBuffer('ParserException(${kind.name})[$phase]');
@@ -53,6 +115,7 @@ class ParserException implements Exception {
     if (rule != null) buffer.write(' rule=$rule');
     if (url != null) buffer.write(' url=$url');
     if (statusCode != null) buffer.write(' status=$statusCode');
+    if (diagnostic != null) buffer.write(' code=${diagnostic!.code}');
     buffer.write(': $message');
     return buffer.toString();
   }

@@ -1,0 +1,1789 @@
+{
+  "schema": "modu-ui-handoff/flows@1",
+  "version": "1.0.0",
+  "boundary": {
+    "prototype": "prototype/discovery.html",
+    "formalApp": "apps/reader（Flutter 工程）",
+    "import": "原型仅对导入内容做本地静态结构识别（parseSources / parseExplore），只保存名称、地址、分组、能力标记与静态发现入口；原始配置不写入存储，不执行书源规则、不请求站点、不访问网络。",
+    "offline": "原型是离线 HTML 样稿，localStorage 键为 modu-discovery-offline-v1。用例定义描述原型交互，浏览器历史结果见 verification.md，Legado 录屏实测见 recordedRoutes，Flutter 现状见 flutter-map.md。",
+    "fixtures": [
+      "fixtures/01-liubai-single.json",
+      "fixtures/02-liubai-update.json",
+      "fixtures/03-mixed-batch.json"
+    ]
+  },
+  "recordedRoutes": {
+    "evidence": "verification.md#legado-真机录屏实测",
+    "capture": "Legado 真机「图库漫画」，竖屏 1216×2688，33.79 秒。",
+    "discoverToDetail": {
+      "views": ["VIEW-DISCOVER", "VIEW-LIST", "VIEW-DETAIL"],
+      "categoryConfig": {"style.layout_flexBasisPercent": 0.25},
+      "observation": "配置 0.25 表示 25% 基准宽度，对应每行四项；实测每行三项，每列约 26–27% 屏宽。结果为单列横向条目，左封面约占 21% 屏宽，标题约为元信息字号的 1.5 倍，显示「作者:」与「简介: 暂无简介」。ruleBookInfo 为空时封面和书名由发现条目兜底；书籍信息保留作者、最新的空值行，来源取书源名，分组默认未分组，目录异步加载。可见换源、设置分组、查看目录，以及底部固定的放入书架与阅读。",
+      "pending": ["发现页滚动与分页", "分类结果页滚动与分页", "目录页"],
+      "prototype": "C ≤760 时分类每行三项，结果呈现为单列横向条目。慢页茶屋 → 图像短篇 → 山野图记演示空字段。"
+    },
+    "searchAndSources": {
+      "views": ["VIEW-SOURCES", "VIEW-SEARCH"],
+      "observation": "进入搜索页时未显示当前书源名。书源菜单为无图标的编辑、置顶、搜索、刷新、删除。编辑书源有基本、搜索、发现、详情、目录、正文六个 Tab；基本含源 URL、源名称、源分组、源注释、登录 URL、登录 UI、登录检查 JS、封面解密、书籍 URL 正则、请求头、类型下拉及启用、发现、CookieJar 三个复选。",
+      "pending": ["搜索结果页（未输入关键词）", "编辑页其余五个 Tab 的内容和行为"],
+      "prototype": "琅灯书房 → 书源菜单 → 搜索或编辑。单源范围显示「单个书源」；编辑基本页可保存本地源名称、源分组和发现开关。"
+    },
+    "imageReading": {
+      "views": ["VIEW-DETAIL", "VIEW-READER"],
+      "observation": "全屏纯文字「加载数据中...」，页脚「1/0 0.0%」，无圆环、骨架、占位图或重试按钮，约 9 秒为单次观测。随后左「第1卷」、右「1/~1 0.0%」，~ 表示总页数未知。工具栏有返回、书名、换源、刷新、下载、⋮；第二行是卷名、章节 URL、书源名按钮；左侧竖向亮度条；四个圆形按钮；上一章/进度条/下一章；底部目录、朗读、界面、设置四个 Tab。",
+      "pending": ["缩放与翻页手势", "图片加载失败与重试", "夜间模式切换"],
+      "prototype": "《山野图记》详情 → 阅读。加载本地插图后显示卷名与未知总页数示例，点击插图展开工具栏。"
+    }
+  },
+  "idPolicy": {
+    "viewIds": [
+      "VIEW-SHELF",
+      "VIEW-DISCOVER",
+      "VIEW-LIST",
+      "VIEW-SEARCH",
+      "VIEW-DETAIL",
+      "VIEW-READER",
+      "VIEW-SOURCES",
+      "VIEW-IMPORT"
+    ],
+    "viewIdMeaning": "VIEW-* 是交接文档的稳定索引编号，不是 Flutter 路由名，也不新增原型路由；一个 VIEW 可对应 hash 路由、嵌套区域或对话框。",
+    "hashRoutes": {
+      "VIEW-SHELF": "#shelf",
+      "VIEW-DISCOVER": "#discover",
+      "VIEW-LIST": "无独立 hash（嵌套于 VIEW-DISCOVER 的 #discover-results，由 discovery.mode='results' 呈现）",
+      "VIEW-SEARCH": "#search",
+      "VIEW-DETAIL": "无独立 hash（#main-dialog 中的「书籍详情」对话框）",
+      "VIEW-READER": "#reader",
+      "VIEW-SOURCES": "#sources",
+      "VIEW-IMPORT": "无独立 hash（#main-dialog 中的「添加书源 / 确认导入书源」对话框）"
+    },
+    "flowIds": "flow-* 唯一；transition id 为 t-* 全局唯一；case id 为 CASE-* 全局唯一。",
+    "anchors": "anchors 数组中的每个字符串都是原型 HTML 原文中的字面子串（CSS 选择器、data-* 属性片段、id、函数名、提示文案、CSS 断点），用于定位与回归校验，不得凭空改写。",
+    "nonGoals": "流程与用例以原型控件、字段、文案和路由为准；Legado 录屏实测与 Flutter 现状分别见 recordedRoutes 与 flutter-map.md。"
+  },
+  "stateKeys": {
+    "storage": {
+      "key": "modu-discovery-offline-v1",
+      "anchor": "const storageKey = 'modu-discovery-offline-v1';",
+      "notes": "启动时读取 localStorage 并与 defaultState 合并；save() 写回。state.shelf 强制并集 [1..7] 去重；sources 为空时回退 sourceTemplates。"
+    },
+    "persistent": {
+      "theme": {
+        "type": "'light' | 'dark'",
+        "default": "light",
+        "writers": ["toggleTheme()", "[data-action=\"theme\"]"],
+        "anchors": ["toggleTheme()", "document.documentElement.dataset.theme=state.theme"]
+      },
+      "filter": {
+        "type": "'all' | 'reading' | 'finished'",
+        "default": "all",
+        "writers": ["[data-filter]"],
+        "anchors": ["data-filter=\"all\"", "state.filter=button.dataset.filter"]
+      },
+      "layout": {
+        "type": "'grid' | 'list'",
+        "default": "grid",
+        "writers": ["#layout-toggle"],
+        "anchors": ["id=\"layout-toggle\"", "state.layout=state.layout==='grid'?'list':'grid'"]
+      },
+      "sort": {
+        "type": "'recent' | 'title' | 'progress'",
+        "default": "recent",
+        "writers": ["[data-sort]"],
+        "anchors": ["state.sort=button.dataset.sort", "function showSort()"]
+      },
+      "lastBook": {
+        "type": "number（book id）",
+        "default": 1,
+        "writers": ["openReader()", "addBook()"],
+        "anchors": ["state.lastBook=book.id", "id=\"continue-reading\""]
+      },
+      "shelf": {
+        "type": "number[]（book id）",
+        "default": "[1,2,3,4,5,6,7]",
+        "writers": ["addBook()"],
+        "anchors": ["state.shelf.push(book.id)", "const inShelf = book => state.shelf.includes"]
+      },
+      "bookState": {
+        "type": "Record<bookId, {progress, chapter, sourceId, scrollRatio, lastRead}>",
+        "default": "{}",
+        "writers": ["rememberBook()（在架时写入）", "changeBookSource()", "addBook()"],
+        "anchors": ["const rememberBook = (book, changes) =>", "state.bookState[book.id]"]
+      },
+      "sources": {
+        "type": "Array<Source>",
+        "default": "structuredClone(sourceTemplates)（7 个本地示例源）",
+        "writers": ["applyImport()", "confirmSample()", "navigateSource()", "[data-source-search] / [data-source-discover]", "saveSourceEditor() / [data-editor-save]"],
+        "anchors": ["const defaultState =", "sourceTemplates.map(source=>structuredClone(source))"]
+      },
+      "settings": {
+        "type": "{size:16..30, line:1.4..2.4, font:'serif'|'sans', paper:'white'|'sand'|'celadon'|'night'}",
+        "default": "{size:20, line:1.95, font:'serif', paper:'white'}",
+        "writers": ["#font-smaller", "#font-larger", "#line-height", "[data-font]", "[data-paper-choice]", "#reader-night"],
+        "anchors": ["settings:{size:20,line:1.95,font:'serif',paper:'white'}", "function applyReadingStyle()"]
+      },
+      "bookmarks": {
+        "type": "Record<bookId, number[]>",
+        "default": "{}",
+        "writers": ["toggleBookmark()（在架写入）", "addBook()（从 trialSession 迁入）"],
+        "anchors": ["state.bookmarks[currentBook.id]=next", "state.bookmarks[book.id]=[...trialSession.bookmarks]"]
+      },
+      "agentMode": {
+        "type": "'embedded' | 'external' | 'off'",
+        "default": "embedded",
+        "writers": ["[data-agent-mode]"],
+        "anchors": ["data-agent-mode=", "state.agentMode=button.dataset.agentMode"]
+      }
+    },
+    "ephemeral": {
+      "currentView": {
+        "type": "'shelf'|'discover'|'search'|'sources'|'assistant'|'profile'",
+        "notes": "go(view) 维护；html[data-view] 同步。",
+        "anchors": ["let currentView='discover'", "document.documentElement.dataset.view=view;"]
+      },
+      "currentBook": {
+        "type": "book 对象",
+        "notes": "阅读器当前书。",
+        "anchors": ["currentBook=book"]
+      },
+      "currentChapter": {
+        "type": "number（0 基章节下标）",
+        "notes": "阅读器当前章节。",
+        "anchors": ["currentChapter=Number.isInteger(chapter)?chapter:bookState(book).chapter"]
+      },
+      "catalogueTab": {
+        "type": "'chapters' | 'bookmarks'",
+        "notes": "目录对话框标签。",
+        "anchors": ["let currentView='discover', currentBook=books[0], currentChapter=11, catalogueTab='chapters'"]
+      },
+      "discovery": {
+        "type": "{name, group, expanded:Set, source, entry, mode:'catalog'|'results', facet:'all'|'new'|'shelf', option:'all'|'story'|'essay', page, catalogScroll}",
+        "notes": "发现目录与书单状态；chooseEntry 进入 results；discover-catalog 回 catalog。",
+        "anchors": ["const discovery={name:'',group:'all',expanded:new Set(['lamp']),source:'lamp',entry:'harbor',mode:'catalog',facet:'all',option:'all',page:1,catalogScroll:0};"]
+      },
+      "search": {
+        "type": "{query, scope:'all'|'group:<g>'|'source:<id>', page, submitted}",
+        "notes": "跨源搜书状态；与发现、书架内查找独立。",
+        "anchors": ["const search={query:'',scope:'all',page:1,submitted:false};"]
+      },
+      "manager": {
+        "type": "{name, group}",
+        "notes": "书源管理列表筛选。",
+        "anchors": ["const manager={name:'',group:'all'};"]
+      },
+      "detailContext": {
+        "type": "{id, sourceId, candidates, origin, scroll}",
+        "notes": "书籍详情对话框上下文；origin 决定返回按钮文案（书架/原书单/搜书结果/书源/我的）。",
+        "anchors": ["detailContext={id:book.id,sourceId:sourceId||'original'", "'原书单'", "'搜书结果'"]
+      },
+      "trialSession": {
+        "type": "{id, info:{progress,chapter,scrollRatio,sourceId,lastRead}, bookmarks:number[]} | null",
+        "notes": "未入架临时阅读；仅在内存；finishExitReader() 置 null；addBook() 时迁移到 state。",
+        "anchors": ["let detailContext=null,trialSession=null,readerReturn=null,pendingImport=null,exitPending=false;"]
+      },
+      "readerReturn": {
+        "type": "{view, scroll, detail:detailContext|null}",
+        "notes": "进入阅读器时的来处快照，退出时恢复原列表/详情。",
+        "anchors": ["readerReturn={view:currentView,scroll:window.scrollY"]
+      },
+      "pendingImport": {
+        "type": "Array<{source, existingId, status:'new'|'update'|'existing'}> | null",
+        "notes": "导入预览队列；applyImport() 后置 null。",
+        "anchors": ["pendingImport=imported.map(source=>"]
+      },
+      "exitPending": {
+        "type": "boolean",
+        "notes": "临时阅读退出确认对话框开关；main-dialog close 时复位。",
+        "anchors": ["exitPending=true", "if(dialog.id==='main-dialog')exitPending=false"]
+      },
+      "viewScroll": {
+        "type": "Record<view, number>",
+        "notes": "各视图滚动位置记忆。",
+        "anchors": ["const viewScroll={};", "viewScroll[currentView]=window.scrollY"]
+      },
+      "readerOrigin": {
+        "type": "Element | null",
+        "notes": "进入阅读器前的焦点元素，退出后恢复焦点。",
+        "anchors": ["readerOrigin?.isConnected"]
+      }
+    }
+  },
+  "views": {
+    "VIEW-SHELF": {
+      "label": "书架",
+      "route": "#shelf",
+      "root": "#view-shelf",
+      "parent": null,
+      "entry": ["主导航 data-nav=\"shelf\"", "移动端 .mobile-brand", "#continue-reading"],
+      "functions": ["go(view,options={})", "renderBooks()", "openReader(id,chapter)", "addBook(id,sourceId)", "openShelfSearch()", "renderSearch(query)", "showSort()"],
+      "state": ["state.filter", "state.layout", "state.sort", "state.shelf", "state.bookState", "state.lastBook", "state.bookmarks"],
+      "summary": "展示在架书籍网格/列表、继续阅读卡片、筛选与排序；书架内查找只筛选已加入书架的书籍（#search-dialog），不等于跨源搜书。",
+      "anchors": [
+        "id=\"view-shelf\"",
+        "id=\"continue-reading\"",
+        "id=\"book-grid\"",
+        "id=\"layout-toggle\"",
+        "id=\"search-dialog\"",
+        "function renderBooks()"
+      ],
+      "boundary": "原型书架默认 7 本原创书；Flutter 书架能力已存在，但原型筛选/布局/搜索示例不代表 Flutter 逐项已验证。"
+    },
+    "VIEW-DISCOVER": {
+      "label": "发现",
+      "route": "#discover",
+      "root": "#view-discover",
+      "parent": null,
+      "entry": ["主导航 data-nav=\"discover\"", "搜书侧注 data-nav=\"discover\"", "初始无 hash 时默认进入并 replaceState 为 #discover"],
+      "functions": ["renderDiscovery()", "chooseEntry(sourceId,entryId)", "go(view,options={})"],
+      "state": ["discovery.name", "discovery.group", "discovery.expanded", "discovery.source", "discovery.entry", "discovery.mode", "discovery.facet", "discovery.option", "discovery.page", "discovery.catalogScroll"],
+      "summary": "发现书源可按名称/分组筛选并展开分类。容器内容盒宽 C ≤760 时分类入口每行三项，目录与书单按 data-mode 切换，选入口滚到顶部；C >760 时目录与结果同时显示。",
+      "anchors": [
+        "id=\"view-discover\"",
+        "id=\"discovery-layout\"",
+        "data-mode=\"catalog\"",
+        "id=\"discover-source-list\"",
+        "id=\"discover-source-name\"",
+        "id=\"discover-group\"",
+        "--discover-single-column:1",
+        "grid-template-columns:repeat(3,minmax(0,1fr))",
+        "function renderDiscovery()"
+      ],
+      "boundary": "原型发现浏览是离线本地示例；Flutter 目前只有 exploreUrl 解析与请求入口，尚无正式发现浏览界面。"
+    },
+    "VIEW-LIST": {
+      "label": "书单（发现结果列表）",
+      "route": "无独立 hash（VIEW-DISCOVER 内 discovery.mode='results' 的结果区域）",
+      "root": "#discover-results",
+      "parent": "VIEW-DISCOVER",
+      "entry": ["[data-entry] 触发 chooseEntry()", "面包屑/返回书源目录 data-action=\"discover-catalog\""],
+      "functions": ["chooseEntry(sourceId,entryId)", "renderDiscovery()", "resultRow(book,{sourceId,candidates,rank,discoveryResult})", "pagination(page,count,kind)"],
+      "state": ["discovery.source", "discovery.entry", "discovery.mode", "discovery.facet", "discovery.option", "discovery.page"],
+      "summary": "分类结果为单列横向条目，左封面，右标题、作者与简介；缺作者时保留标签，缺简介显示「简介: 暂无简介」。本地示例另有题材筛选、facets、来源标签与每页 3 本分页；点条目进入 VIEW-DETAIL。",
+      "anchors": [
+        "id=\"discover-results\"",
+        "data-discover-facet=",
+        "data-${kind}-page=",
+        "data-action=\"discover-catalog\"",
+        "data-action=\"clear-result-filter\"",
+        "function resultRow(book,{sourceId='',candidates=[],rank=0,discoveryResult=false}={})",
+        "作者: ${author}",
+        "简介: ${intro}"
+      ],
+      "boundary": "VIEW-LIST 不是独立 hash 路由，仅是 VIEW-DISCOVER 的结果态；在容器内容盒宽 C ≤760 时 .discovery-sources 隐藏、.results-back 显示，C >760 时双栏同时显示。"
+    },
+    "VIEW-SEARCH": {
+      "label": "搜书",
+      "route": "#search",
+      "root": "#view-search",
+      "parent": null,
+      "entry": ["顶栏 data-action=\"search\"", "Ctrl/Cmd+K", "/", "搜书侧注 data-nav=\"discover\"", "搜书空结果 data-action=\"reset-search-scope\" 或 data-action=\"sample-import\"", "书源管理 data-search-source 触发 navigateSource(id,'search')"],
+      "functions": ["openSearch(scope)", "searchScopeOptions()", "renderBookSearch()", "submitSearch(query)", "resultRow(book,{sourceId,candidates,rank,discoveryResult})"],
+      "state": ["search.query", "search.scope", "search.page", "search.submitted"],
+      "summary": "按书名/作者搜索，范围为 all / group:<g> / source:<id>，选中单源时范围控件显示「单个书源」。仅 searchEnabled && searchCapable 的书源参与；local 结果按 title+\\u0000+author 合并，external 源仅计数。",
+      "anchors": [
+        "id=\"view-search\"",
+        "id=\"book-search-form\"",
+        "id=\"book-search-input\"",
+        "id=\"search-scope\"",
+        "单个书源",
+        "id=\"book-search-results\"",
+        "data-query=\"潮汐档案\"",
+        "function submitSearch(query)",
+        "function renderBookSearch()"
+      ],
+      "boundary": "原型搜索只匹配本地示例书源 inventory；Flutter 当前仅单源搜索，尚无跨源聚合。"
+    },
+    "VIEW-DETAIL": {
+      "label": "书籍详情",
+      "route": "无独立 hash（#main-dialog 的「书籍详情」对话框）",
+      "root": "#main-dialog",
+      "parent": null,
+      "entry": ["书架 .book-more[data-detail]", "发现/搜书 .discovery-book-main[data-detail]", "阅读器 #reader-details"],
+      "functions": ["openDetails(id,options={})", "renderDetails()", "changeBookSource(id)", "addBook(id,sourceId)"],
+      "state": ["detailContext", "trialSession", "state.shelf", "state.bookState"],
+      "summary": "详情沿用条目封面和书名；书籍信息含作者、来源与换源、最新、分组与设置分组、目录与查看目录。作者和最新缺值时保留标签；书籍分组默认未分组。图片示例异步填充本地目录。底部操作为「放入书架」「阅读」，已入架和续读时显示相应状态。",
+      "anchors": [
+        "id=\"main-dialog\"",
+        "id=\"dialog-title\"",
+        "id=\"detail-source\"",
+        "id=\"detail-info-title\"",
+        "class=\"dialog-actions detail-actions\"",
+        "查看目录",
+        "data-add-book=",
+        "data-mark=",
+        "data-read=",
+        "data-from-detail=\"true\"",
+        "function openDetails(id,options={})",
+        "function changeBookSource(id)"
+      ],
+      "boundary": "详情对话框与来源切换是原型交互；Flutter 目前无换源迁移入口。"
+    },
+    "VIEW-READER": {
+      "label": "阅读器",
+      "route": "#reader",
+      "root": "#reader",
+      "parent": null,
+      "entry": ["书架 data-read / #continue-reading", "详情 data-read", "详情目录 data-detail-chapter", "搜书/发现结果经详情进入"],
+      "functions": ["openReader(id,chapter)", "exitReader()", "finishExitReader()", "renderChapter()", "renderImageChapter()", "setChapter(index)", "storeReaderPosition()", "toggleBookmark()", "openContents()", "applyReadingStyle()"],
+      "state": ["currentBook", "currentChapter", "trialSession", "readerReturn", "state.bookState", "state.bookmarks", "state.settings", "state.lastBook"],
+      "summary": "全屏阅读器有文本正文与图片示例两种模式。文本模式有目录、书签、样式和夜读；图片模式显示纯文字加载态、页脚和图片工具栏。未入架书籍创建内存 trialSession，退出时确认加入或放弃。",
+      "anchors": [
+        "id=\"reader\"",
+        "id=\"image-reader\"",
+        "id=\"image-reader-controls\"",
+        "id=\"image-reader-footer\"",
+        "加载数据中...",
+        "1/0 0.0%",
+        "const total = count > 0 ? count : `~${index + 1}`;",
+        "id=\"exit-reader\"",
+        "id=\"reader-details\"",
+        "id=\"reader-add\"",
+        "data-action=\"add-current-book\"",
+        "data-action=\"discard-trial\"",
+        "data-action=\"add-trial-exit\"",
+        "data-action=\"resume-trial\"",
+        "function openReader(id,chapter)",
+        "function finishExitReader()"
+      ],
+      "boundary": "原型使用本地短章和插图，图片栏部分控件仅展示形态。图片手势、失败和夜间切换的录屏边界见 verification.md。"
+    },
+    "VIEW-SOURCES": {
+      "label": "书源管理",
+      "route": "#sources",
+      "root": "#view-sources",
+      "parent": null,
+      "entry": ["主导航 data-nav=\"sources\"", "发现页 data-nav=\"sources\"", "搜书范围说明 data-nav=\"sources\"", "导入保存后 go('sources',{top:0})"],
+      "functions": ["renderSources()", "navigateSource(id,purpose)", "openSourceMenu(id)", "editSource(id)", "sourceCapabilityNote(source)", "importSample()", "confirmSample()", "openImport()"],
+      "state": ["state.sources", "manager.name", "manager.group"],
+      "summary": "书源管理保留两个独立开关与筛选、快捷入口、导入。源卡片 ⋮ 打开五项文字菜单，编辑页显示六个 Tab，基本页可保存源名称、源分组与发现开关。",
+      "anchors": [
+        "id=\"view-sources\"",
+        "id=\"source-list\"",
+        "data-source-menu=",
+        "class=\"source-menu\"",
+        "data-source-editor-tab=",
+        "id=\"edit-source-type\"",
+        "id=\"manage-source-name\"",
+        "id=\"manage-group\"",
+        "data-source-search=",
+        "data-source-discover=",
+        "data-search-source=",
+        "data-browse-source=",
+        "data-action=\"import\"",
+        "data-action=\"sample-import\"",
+        "function renderSources()",
+        "function navigateSource(id,purpose)"
+      ],
+      "boundary": "原型开关仅控制离线示例用途；外部源显示「尚未连接」。Flutter 当前导入对话框每次从导入阶段打开，不提供此独立管理页。"
+    },
+    "VIEW-IMPORT": {
+      "label": "导入书源",
+      "route": "无独立 hash（#main-dialog 的「添加书源 / 确认导入书源 / 书源已保存」等对话框）",
+      "root": "#main-dialog",
+      "parent": null,
+      "entry": ["顶栏 data-action=\"import\"", "书源页 data-action=\"import\"", "书源页/空态 data-action=\"sample-import\"", "发现/搜书空态 data-action=\"sample-import\""],
+      "functions": ["openImport()", "importSources()", "parseSources(text)", "parseExplore(value)", "showImportReview()", "applyImport()", "importSample()", "confirmSample()"],
+      "state": ["pendingImport", "state.sources", "state.bookmarks", "state.bookState"],
+      "summary": "选择 JSON/TXT 文件（≤2MB）或粘贴内容；parseSources() 解析并规范化地址、去重同批 URL、计算 new/update/existing；预览确认勾选与 #preserve-import 后 applyImport() 保存。另提供内置示例源「南窗小集」导入。",
+      "anchors": [
+        "id=\"confirm-import\"",
+        "id=\"source-content\"",
+        "id=\"choose-source-file\"",
+        "id=\"source-file\"",
+        "id=\"preserve-import\"",
+        "id=\"import-error\"",
+        "id=\"import-review-error\"",
+        "data-action=\"apply-import\"",
+        "data-action=\"import-back\"",
+        "data-action=\"sample-import\"",
+        "data-action=\"confirm-sample\"",
+        "function openImport()",
+        "function parseSources(text)",
+        "function applyImport()"
+      ],
+      "boundary": "原型只做静态结构识别并保存摘要，不校验/执行书源规则；Flutter 当前导入保存整条记录并替换同地址记录，无导入前覆盖预览。"
+    }
+  },
+  "flows": [
+    {
+      "id": "flow-catalog-browse",
+      "title": "分类找书：按书源浏览分类与书单并进入详情",
+      "goal": "对应 README「按分类逛书」：VIEW-DISCOVER → VIEW-LIST → VIEW-DETAIL，再返回原书单。",
+      "transitions": [
+        {
+          "id": "t-catalog-enter",
+          "from": "VIEW-SHELF",
+          "to": "VIEW-DISCOVER",
+          "action": "点击主导航 data-nav=\"discover\"，或直接加载无 hash / #discover",
+          "precondition": "页面已初始化；默认 sourceTemplates 中存在 discoverEnabled && discoverCapable && 有入口的书源（lamp、pine、star、slow）。",
+          "expect": "go('discover') 切换 #view-discover，documentElement.dataset.view='discover'，hash 推入 #discover；#discovery-layout[data-mode=\"catalog\"]；#discover-source-count 显示 `${visible.length} / ${enabled.length} 个发现书源`；默认展开 lamp 并选中 lamp/harbor，右侧展示首入口书单。",
+          "stateWrite": "无持久化写入；临时 currentView='discover'；hash=#discover；discovery.mode 沿用当前值（默认 'catalog'）；viewScroll 记录上一视图滚动位置。",
+          "recovery": "无 hash 初始加载时默认回退 discover 并 history.replaceState(null,'','#discover')；hash 非白名单值不切换；发现源为空时显示空态并提供 data-action=\"clear-discover-filter\" 或 data-action=\"sample-import\"。",
+          "anchors": [
+            "data-nav=\"discover\"",
+            "function go(view,options={})",
+            "history.pushState(null,'',`#${view}`)",
+            "document.documentElement.dataset.view=view;",
+            "history.replaceState(null,'','#discover')"
+          ]
+        },
+        {
+          "id": "t-catalog-expand",
+          "from": "VIEW-DISCOVER",
+          "to": "VIEW-DISCOVER",
+          "action": "点击书源折叠标题 .source-accordion-heading[data-expand]（如 lamp）",
+          "precondition": "该源在 discoverSources() 可见列表中。",
+          "expect": "仅切换 discovery.expanded 中该 source id，aria-expanded 与 #entries-<id> hidden 同步；不改变 discovery.source / discovery.entry / 当前书单。",
+          "stateWrite": "临时 discovery.expanded（Set add/delete）；无持久化写入。",
+          "recovery": "再次点击同一标题恢复展开/折叠；切换书源不会清空其他展开项。",
+          "anchors": [
+            "data-expand=",
+            "aria-expanded=\"${expanded}\"",
+            "discovery.expanded.delete(id)"
+          ]
+        },
+        {
+          "id": "t-catalog-choose-entry",
+          "from": "VIEW-DISCOVER",
+          "to": "VIEW-LIST",
+          "action": "点击分类入口按钮 .source-entry[data-entry][data-entry-source]，触发 chooseEntry(sourceId,entryId)",
+          "precondition": "source 与 entry 存在于 state.sources；例如 lamp / harbor（「海港与悬疑」）。",
+          "expect": "discovery.source/entry 更新，expanded 加入该源，discovery.mode='results'，page=1，facet='all'，option='all'；#discover-results 以单列横向条目显示每页至多 3 本。C ≤760 时隐藏目录，显示 .results-back 和面包屑，并滚到顶部；C >760 时两栏并显。",
+          "stateWrite": "临时 discovery.{catalogScroll, source, entry, expanded, mode, page, facet, option}；无持久化写入；hash 保持 #discover。",
+          "recovery": "若 discovery.source 不在可见列表，renderDiscovery() 回退 visible[0] 首个入口并重置 page/facet/option；书单无匹配时提供 data-action=\"clear-result-filter\"；点击 .results-back / 面包屑 data-action=\"discover-catalog\" 回到目录。",
+          "anchors": [
+            "data-entry=",
+            "data-entry-source=",
+            "function chooseEntry(sourceId,entryId)",
+            "discovery.mode='results'",
+            "discovery.catalogScroll=window.scrollY"
+          ]
+        },
+        {
+          "id": "t-list-filter",
+          "from": "VIEW-LIST",
+          "to": "VIEW-LIST",
+          "action": "点击结果 facets [data-discover-facet=\"all|new|shelf\"]，或切换 #discover-option（仅 lamp picker：all/story/essay）",
+          "precondition": "当前入口存在本地示例书单（source.local 且 entry.ids 非空）。",
+          "expect": "列表按 discovery.facet（已在书架/未加入书架）与 discovery.option（叙事作品=排除 [3,6,12]；散文行记=仅 [3,6,12]）过滤，page 重置 1；无结果时显示「这一格，暂时留白」与 data-action=\"clear-result-filter\"；active 状态与 aria-pressed 同步。",
+          "stateWrite": "临时 discovery.facet / discovery.option / discovery.page；无持久化写入。",
+          "recovery": "点击「清除书单筛选」data-action=\"clear-result-filter\" 重置 facet='all'、option='all'、page=1；翻页页码被 clamp 到有效页数。",
+          "anchors": [
+            "data-discover-facet=",
+            "id=\"discover-option\"",
+            "discovery.facet=button.dataset.discoverFacet",
+            "data-action=\"clear-result-filter\"",
+            "这一格，暂时留白"
+          ]
+        },
+        {
+          "id": "t-list-next-page",
+          "from": "VIEW-LIST",
+          "to": "VIEW-LIST",
+          "action": "点击分页按钮 data-${kind}-page（kind='discover'，dataset.discoverPage）",
+          "precondition": "当前结果数量 > 3，pagination() 生成多页。",
+          "expect": "discovery.page 更新并重新 renderDiscovery()，列表显示对应切片，页面滚动到 #discover-results 顶部。",
+          "stateWrite": "临时 discovery.page；无持久化写入。",
+          "recovery": "页码越界由 renderDiscovery() clamp 到 Math.ceil(found.length/3)||1；单页时 pagination() 返回空字符串。",
+          "anchors": [
+            "data-${kind}-page=",
+            "button.dataset.discoverPage",
+            "function pagination(page,count,kind)"
+          ]
+        },
+        {
+          "id": "t-list-open-detail",
+          "from": "VIEW-LIST",
+          "to": "VIEW-DETAIL",
+          "action": "点击书单条目 .discovery-book-main[data-detail][data-source][data-candidates]",
+          "precondition": "点击的书存在于 books 数组（例如《潮汐档案》id=8）。",
+          "expect": "openDetails(id,{sourceId,candidates}) 打开「书籍详情」，显示条目封面与书名、书籍信息、简介、目录、进度、底部操作与「返回原书单」。图片示例保留空的作者和最新字段，目录异步填充。",
+          "stateWrite": "临时 detailContext={id,sourceId,candidates,origin:'discover',scroll}；无持久化写入（除非后续加入书架/切换来源）。",
+          "recovery": "关闭对话框（data-close / Esc / 点击遮罩）回到 VIEW-LIST，保留 discovery 的 entry/facet/option/page；点击「返回原书单」按钮同样关闭并返回。",
+          "anchors": [
+            "data-detail=",
+            "data-source=",
+            "data-candidates=",
+            "function openDetails(id,options={})",
+            "function renderDetails()",
+            "'原书单'"
+          ]
+        },
+        {
+          "id": "t-detail-return-list",
+          "from": "VIEW-DETAIL",
+          "to": "VIEW-LIST",
+          "action": "点击 .detail-return[data-close] 或对话框关闭按钮（文案「返回原书单」）",
+          "precondition": "detailContext.origin='discover' 且详情对话框打开。",
+          "expect": "closeDialog 关闭 #main-dialog，页面回到 VIEW-LIST（discovery.mode='results'），原书单状态保持不变。",
+          "stateWrite": "无状态写入；临时 detailContext 保留到下次 openDetails。",
+          "recovery": "若直接切换导航 data-nav，go() 会 closeAllDialogs() 并保存 viewScroll。",
+          "anchors": [
+            "data-close",
+            "class=\"detail-return\"",
+            "'原书单'"
+          ]
+        },
+        {
+          "id": "t-list-back-catalog",
+          "from": "VIEW-LIST",
+          "to": "VIEW-DISCOVER",
+          "action": "容器内容盒宽 C ≤760 时点击 .results-back（文案「书源目录」），更宽时点击面包屑「发现」按钮（均为 data-action=\"discover-catalog\"）",
+          "precondition": "discovery.mode='results'。C ≤760 时目录栏隐藏，「书源目录」和面包屑「发现」均可见；C >760 时双栏并显，返回入口为面包屑「发现」。",
+          "expect": "discovery.mode='catalog'，renderDiscovery()；C ≤760 时仅显示目录，C >760 时两栏并显。窗口滚回 discovery.catalogScroll。",
+          "stateWrite": "临时 discovery.mode='catalog'；无持久化写入。",
+          "recovery": "再次选择任意入口可重新进入 VIEW-LIST；目录展开状态与筛选保留。",
+          "anchors": [
+            "书源目录</button>",
+            "discovery.mode='catalog'",
+            "window.scrollTo({top:discovery.catalogScroll,behavior:'instant'})"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "flow-cross-source-search",
+      "title": "跨源搜《潮汐档案》：合并同书名同作者并选择来源",
+      "goal": "对应 README「指定书名找书」：VIEW-SEARCH → VIEW-DETAIL，查看同书名、同作者合并后的结果并选择一个来源。",
+      "transitions": [
+        {
+          "id": "t-search-open",
+          "from": "VIEW-SHELF",
+          "to": "VIEW-SEARCH",
+          "action": "点击顶栏 .search-trigger[data-action=\"search\"]，或按 Ctrl/Cmd+K、/；也可点击搜书侧注 data-nav=\"discover\" 切去发现",
+          "precondition": "无对话框打开且阅读器隐藏（快捷键条件）；默认 state.sources 中 lamp/pine/star/paper/flow 满足 searchEnabled && searchCapable。",
+          "expect": "openSearch() → go('search',{top:0})，hash=#search；#book-search-input 获得焦点；#search-scope 生成「全部参与搜书的源」、分组与单源选项；未提交时 #book-search-results 显示 search-ready 与按钮 data-query=\"潮汐档案\"。",
+          "stateWrite": "无持久化写入；临时 currentView='search'；hash=#search；search 状态保留（默认 {query:'',scope:'all',page:1,submitted:false}）。",
+          "recovery": "若当前在搜书侧注或空态按钮，直接切到 #search；从其他视图可通过主导航 data-nav=\"sources\" 调整范围。",
+          "anchors": [
+            "data-action=\"search\"",
+            "function openSearch(scope)",
+            "id=\"book-search-input\"",
+            "data-query=\"潮汐档案\"",
+            "class=\"search-ready\""
+          ]
+        },
+        {
+          "id": "t-search-submit",
+          "from": "VIEW-SEARCH",
+          "to": "VIEW-SEARCH",
+          "action": "点击 [data-query=\"潮汐档案\"]（或输入书名/作者后提交 #book-search-form）",
+          "precondition": "至少 1 个书源参与搜书：默认参与搜书的五个源均为本地源 lamp/pine/star/paper/flow（searchCapable 与 searchEnabled 均为 true）；slow 无搜索能力（searchCapable=false）不参与，old 默认停用（searchEnabled=false）不参与。",
+          "expect": "submitSearch() 设置 search.query='潮汐档案'、submitted=true、page=1；renderBookSearch() 对 participating 中 local 源按 inventory 匹配书名+作者，并按 title+'\\u0000'+author 合并：结果为 1 本《潮汐档案》（许青川），候选来源默认 lamp、star、paper（3 个可选书源），行元素带 data-source=\"lamp\" 与 data-candidates=\"lamp,star,paper\"；#book-search-summary 显示「“潮汐档案” · 找到 1 本作品」与「同名、同作者已合并」；external 源只在 #search-scope-note 计为「个外部源仅静态记录」，不产生结果。",
+          "stateWrite": "临时 search.{query, submitted, page}；无持久化写入。",
+          "recovery": "空结果在 flow-no-result-recovery 处理；提交时 query trim 并截断 100 字符；未输入时保持 ready 状态。",
+          "anchors": [
+            "data-query=\"潮汐档案\"",
+            "id=\"book-search-form\"",
+            "function submitSearch(query)",
+            "function renderBookSearch()",
+            "${sources.length} 个可选书源",
+            "同名、同作者已合并"
+          ]
+        },
+        {
+          "id": "t-search-scope",
+          "from": "VIEW-SEARCH",
+          "to": "VIEW-SEARCH",
+          "action": "切换 #search-scope 下拉（all / group:<group> / source:<id>）",
+          "precondition": "searchScopeOptions() 已根据 searchSources() 生成选项。",
+          "expect": "search.scope 更新、page=1，重新 renderBookSearch()。source:lamp 仅 lamp 参与，范围显示「单个书源」；group:综合 仅 paper。#search-scope-note 显示参与源数量。",
+          "stateWrite": "临时 search.{scope, page}；无持久化写入。",
+          "recovery": "若 scope 不在有效选项内自动回退 'all'；空结果按钮 data-action=\"reset-search-scope\" 可重置为全部参与源。",
+          "anchors": [
+            "id=\"search-scope\"",
+            "function searchScopeOptions()",
+            "search.scope=event.target.value",
+            "if(!options.some(option=>option.id===search.scope))search.scope='all';"
+          ]
+        },
+        {
+          "id": "t-search-open-detail",
+          "from": "VIEW-SEARCH",
+          "to": "VIEW-DETAIL",
+          "action": "点击搜索结果 .discovery-book-main[data-detail][data-candidates]",
+          "precondition": "当前有搜索结果行，例如《潮汐档案》候选 lamp,star,paper。",
+          "expect": "openDetails(id,{sourceId,candidates}) 以 detailContext.origin='search' 打开 #main-dialog；《潮汐档案》未入架时 #detail-source 含琅灯书房、星舟档案、纸间索引和旧渡藏书，默认选中首个候选。详情显示「本次找到 3 个来处。」与「返回搜书结果」。",
+          "stateWrite": "临时 detailContext={id,sourceId,candidates,origin:'search',scroll}；无持久化写入。",
+          "recovery": "关闭对话框或点击「返回搜书结果」回到 VIEW-SEARCH，search.query/submitted/结果保持不变。",
+          "anchors": [
+            "data-candidates=",
+            "function openDetails(id,options={})",
+            "本次找到 ${detailContext.candidates.length} 个来处。",
+            "'搜书结果'"
+          ]
+        },
+        {
+          "id": "t-detail-return-search",
+          "from": "VIEW-DETAIL",
+          "to": "VIEW-SEARCH",
+          "action": "点击 .detail-return[data-close] 或关闭按钮（文案「返回搜书结果」）",
+          "precondition": "detailContext.origin='search'。",
+          "expect": "关闭详情对话框回到 VIEW-SEARCH；search 对象未被清理，仍显示《潮汐档案》结果与来源标签。",
+          "stateWrite": "无状态写入；仅关闭对话框。",
+          "recovery": "可再次点击结果重开详情，或切换 #search-scope 调整范围。",
+          "anchors": [
+            "data-close",
+            "'搜书结果'"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "flow-independent-switches",
+      "title": "独立开关：参与搜书与开启发现互不影响",
+      "goal": "对应 README「复用与管理」与 source-research 验收目标：两个开关互不影响；能力不足时对应开关禁用。",
+      "transitions": [
+        {
+          "id": "t-switch-enter-sources",
+          "from": "VIEW-DISCOVER",
+          "to": "VIEW-SOURCES",
+          "action": "点击主导航 data-nav=\"sources\"，或发现页「管理书源」data-nav=\"sources\"",
+          "precondition": "state.sources 已加载（默认 7 个本地示例源）。",
+          "expect": "#view-sources 显示；#source-list 渲染每个源卡片，含 data-source-search、data-source-discover 两个 role=\"switch\" 开关，以及可用的去搜书/去逛逛入口；能力不足的开关带 disabled。",
+          "stateWrite": "无持久化写入；临时 currentView='sources'；hash=#sources。",
+          "recovery": "筛选无结果时提供 data-action=\"clear-manager-filter\"；书源列表始终至少含默认示例源（localStorage 为空 sources 时回退 sourceTemplates）。",
+          "anchors": [
+            "data-nav=\"sources\"",
+            "id=\"view-sources\"",
+            "id=\"source-list\"",
+            "function renderSources()",
+            "data-action=\"clear-manager-filter\""
+          ]
+        },
+        {
+          "id": "t-switch-search-toggle",
+          "from": "VIEW-SOURCES",
+          "to": "VIEW-SOURCES",
+          "action": "点击某个源的「参与搜书」开关 button[data-source-search]（例如 lamp）",
+          "precondition": "source.searchCapable 为 true（lamp 有 searchUrl 与 ruleSearch.bookList）；否则开关 disabled 不触发。",
+          "expect": "仅翻转该源 searchEnabled（lamp: true→false），discoverEnabled 不变；aria-checked 与提示同步，toast 显示「琅灯书房已关闭参与搜书」；searchSources() 立即排除 lamp，但 discoverSources() 仍包含 lamp（若 discoverEnabled 为 true）。",
+          "stateWrite": "持久化 state.sources[i].searchEnabled，save() 写 localStorage；manager 筛选不变。",
+          "recovery": "再次点击同一开关恢复；或点击 data-search-source 触发 navigateSource(id,'search') 会强制 searchEnabled=true；无 searchCapable 的源（slow）开关保持 disabled。",
+          "anchors": [
+            "data-source-search=",
+            "key=searchFlag?'searchEnabled':'discoverEnabled'",
+            "source[key]=!source[key]",
+            "source.searchEnabled&&source.searchCapable",
+            "source.searchCapable?'':'disabled'"
+          ]
+        },
+        {
+          "id": "t-switch-discover-toggle",
+          "from": "VIEW-SOURCES",
+          "to": "VIEW-SOURCES",
+          "action": "点击某个源的「开启发现」开关 button[data-source-discover]（例如 lamp）",
+          "precondition": "source.discoverCapable 为 true（lamp 有静态发现入口与 ruleExplore.bookList）；否则开关 disabled。",
+          "expect": "仅翻转该源 discoverEnabled，searchEnabled 不变；toast 显示「琅灯书房已关闭发现」；discoverSources() 立即排除 lamp（发现页不再展示该源），但 searchSources() 仍包含 lamp（若 searchEnabled 为 true）。",
+          "stateWrite": "持久化 state.sources[i].discoverEnabled，save()；无其他持久化字段变化。",
+          "recovery": "再次点击恢复；或 data-browse-source 触发 navigateSource(id,'discover') 会强制 discoverEnabled=true 并打开首入口；paper（仅搜索）、flow（动态发现不可用）等 discoverCapable=false 时不可开启。",
+          "anchors": [
+            "data-source-discover=",
+            "key=searchFlag?'searchEnabled':'discoverEnabled'",
+            "source[key]=!source[key]",
+            "source.discoverEnabled&&source.discoverCapable",
+            "source.discoverCapable?'':'disabled'"
+          ]
+        },
+        {
+          "id": "t-switch-capability-disabled",
+          "from": "VIEW-SOURCES",
+          "to": "VIEW-SOURCES",
+          "action": "查看或点击能力不足的开关（paper 的开启发现、slow 的参与搜书、flow 的开启发现）",
+          "precondition": "对应 source.searchCapable 或 source.discoverCapable 为 false。",
+          "expect": "按钮渲染 disabled，点击不改变 state；能力文案按 sourceCapabilityNote() 显示：paper「5 本本地原创 · 仅搜索」，slow「5 本本地原创 · 仅发现」，flow「2 本本地原创 · 动态发现入口暂不可用」；外部源显示「尚未连接」。",
+          "stateWrite": "无状态写入（disabled 按钮无 click 处理）。",
+          "recovery": "能力来自静态结构；修改源需重新导入或编辑名称/分组，不能通过开关补出能力。",
+          "anchors": [
+            "function sourceCapabilityNote(source)",
+            "· 仅搜索",
+            "· 仅发现",
+            "动态发现入口暂不可用",
+            "尚未连接"
+          ]
+        },
+        {
+          "id": "t-switch-reflect-discover",
+          "from": "VIEW-SOURCES",
+          "to": "VIEW-DISCOVER",
+          "action": "关闭 lamp 的发现开关后，点击主导航 data-nav=\"discover\" 进入发现页；若停在书单/结果态先点返回目录，再视需要点 data-action=\"clear-discover-filter\"（「清除筛选」）",
+          "precondition": "lamp.discoverEnabled=false（lamp.searchEnabled 仍为 true）；其他发现源仍有发现能力（pine、star、slow），发现源为 3 个。",
+          "expect": "从主导航进入 VIEW-DISCOVER；必要时返回目录（C ≤760 点「书源目录」，C >760 点面包屑「发现」）并点「清除筛选」后，#discover-source-count 显示「3 / 3 个发现书源」，书源目录只剩松风文库、星舟档案、慢页茶屋（lamp 不再出现，discoverSources() 过滤）；若 discovery.source 原为 lamp，则回退到 visible[0] 并重置首入口；再从顶栏 data-action=\"search\" 进入 #search，在 #search-scope 选择「全部参与搜书的源」并提交后，候选仍为 lamp、star、paper，琅灯「参与搜书」仍为 true、「开启发现」仍为 false。不得用 data-browse-source 验证关闭状态（navigateSource(id,'discover') 会强制重新开启发现）。",
+          "stateWrite": "临时 discovery.source/entry/page/facet/option 可能因回退更新；仅切换 search.scope 时临时改写；无持久化写入。",
+          "recovery": "重新开启 lamp 发现开关后回到目录核对；若全部发现源关闭则显示「还没有可展示的发现书源」空态。",
+          "anchors": [
+            "data-nav=\"discover\"",
+            "discoverSources = () => state.sources.filter",
+            "if(!visible.some(item=>item.id===source?.id))",
+            "还没有可展示的发现书源。去管理页开启发现，或导入含本地书籍的示例源。"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "flow-reuse-existing-source",
+      "title": "已有源复用：从已有书源直接搜书、逛书单或导入示例源",
+      "goal": "对应 README「复用与管理」：从已有书源直接找书；只关闭发现入口后仍能参与搜书；导入示例源后直接去搜书/去逛逛。",
+      "transitions": [
+        {
+          "id": "t-reuse-search-from-sources",
+          "from": "VIEW-SOURCES",
+          "to": "VIEW-SEARCH",
+          "action": "点击源卡片上的「去搜书」button[data-search-source]（如已关闭发现的 lamp）",
+          "precondition": "source.searchCapable 为 true；不要求 searchEnabled 或 discoverEnabled 已为 true。",
+          "expect": "navigateSource(id,'search') 强制 source.searchEnabled=true 并 save()，不改变 discoverEnabled，随后 openSearch(`source:${id}`)：hash=#search，search.scope='source:lamp'，#search-scope 选中「琅灯书房」，输入框聚焦；搜索范围只含该源，可继续搜《潮汐档案》。",
+          "stateWrite": "持久化 state.sources[i].searchEnabled=true；临时 search.scope='source:<id>'、currentView='search'、hash=#search。",
+          "recovery": "若 source 不存在或 searchCapable=false 则直接 return；在搜书页可通过 #search-scope 切回 all/group，或 data-nav=\"sources\" 返回管理。",
+          "anchors": [
+            "data-search-source=",
+            "function navigateSource(id,purpose)",
+            "if(purpose==='search'){if(!source.searchCapable)return;source.searchEnabled=true;save();openSearch(`source:${id}`);return;}",
+            "search.scope===`source:${source.id}`"
+          ]
+        },
+        {
+          "id": "t-reuse-search-from-discover",
+          "from": "VIEW-DISCOVER",
+          "to": "VIEW-SEARCH",
+          "action": "展开有搜索能力的发现源，点击「在这个书源里搜书」.source-local-search[data-search-source]",
+          "precondition": "source.searchCapable && source.searchEnabled 为 true（如 lamp/pine/star）。",
+          "expect": "与 t-reuse-search-from-sources 相同：强制 searchEnabled=true、不改变 discoverEnabled，进入 #search 并限定 source:<id>；若该源 searchEnabled 被关闭，该按钮不再渲染。",
+          "stateWrite": "持久化 state.sources[i].searchEnabled=true（navigateSource 内）；临时 search.scope='source:<id>'。",
+          "recovery": "若源无搜索能力或未开启搜索，先到 VIEW-SOURCES 开启「参与搜书」；搜书页空结果可 reset-search-scope。",
+          "anchors": [
+            "source-local-search",
+            "source.searchCapable&&source.searchEnabled",
+            "data-search-source=",
+            "openSearch(`source:${id}`)"
+          ]
+        },
+        {
+          "id": "t-reuse-browse-source",
+          "from": "VIEW-SOURCES",
+          "to": "VIEW-LIST",
+          "action": "点击源卡片上的「去逛逛」button[data-browse-source]",
+          "precondition": "source.discoverCapable 为 true；若当前 discoverEnabled=false 也会被强制开启。",
+          "expect": "navigateSource(id,'discover') 置 source.discoverEnabled=true 并 save()，不改变 searchEnabled；清空 discovery.name/group，调用 chooseEntry(id, source.sections[0].entries[0].id) 展开该源并重置 page=1、facet='all'、option='all'；进入 VIEW-DISCOVER（mode='results'）即 VIEW-LIST，展示该源首个入口书单。",
+          "stateWrite": "持久化 state.sources[i].discoverEnabled=true；临时 discovery.{name,group,source,entry,mode,page,facet,option,catalogScroll,expanded}；hash=#discover。",
+          "recovery": "若 discoverCapable=false 则 return；若发现列表/入口异常，renderDiscovery() 回退 visible[0] 首入口；可点击 data-action=\"discover-catalog\" 回到目录。",
+          "anchors": [
+            "data-browse-source=",
+            "if(!source.discoverCapable)return;source.discoverEnabled=true;save();discovery.name='';discovery.group='all';chooseEntry(id,source.sections[0].entries[0].id);",
+            "discovery.mode='results'"
+          ]
+        },
+        {
+          "id": "t-reuse-sample-import",
+          "from": "VIEW-SOURCES",
+          "to": "VIEW-SOURCES",
+          "action": "在「导入本地示例书源」确认框点击 data-action=\"confirm-sample\"（确认导入）",
+          "precondition": "已从书源页底部或可用的空态、导入入口（data-action=\"sample-import\"，如书源页底部按钮、openImport 对话框「先试用含本地书籍的示例书源」）打开「导入本地示例书源」确认框；内置 sampleSource（南窗小集，url https://south.modu.example/）尚未以本地源存在，或同地址为外部记录。",
+          "expect": "confirmSample() 将 sampleSource 加入或替换同地址记录（保留原 id），save() 并 go('sources',{top:0}) 进入 #sources，随后弹出「南窗小集已导入」成功提示对话框，提供 data-search-source 与 data-browse-source 两个后续入口；示例源含 inventory [8,11,14] 与三个发现入口。",
+          "stateWrite": "持久化 state.sources 新增或替换同地址记录（全新状态 id='south'，否则沿用原 id）；临时 currentView='sources'、hash=#sources。",
+          "recovery": "若已存在本地示例，importSample() 改显示「南窗小集已在书源中」并提供去搜书/去逛逛；同地址外部记录会被替换为本地示例并提示。",
+          "anchors": [
+            "data-action=\"sample-import\"",
+            "data-action=\"confirm-sample\"",
+            "function importSample()",
+            "function confirmSample()",
+            "南窗小集已导入",
+            "南窗小集已在书源中"
+          ]
+        },
+        {
+          "id": "t-reuse-sample-search",
+          "from": "VIEW-SOURCES",
+          "to": "VIEW-SEARCH",
+          "action": "在「南窗小集已导入」对话框点击 data-search-source（在此搜书）或书源列表点击南窗小集「去搜书」",
+          "precondition": "南窗小集已作为本地源存在且 searchCapable=true、searchEnabled=true；全新状态导入时记录 id='south'，同地址外部记录被替换时沿用其原 id。",
+          "expect": "进入 #search 且 search.scope='source:<实际 id>'（全新状态导入的南窗小集 id='south'，故为 source:south；若沿用同地址原记录 id，则 scope 为该实际 id）；搜索《潮汐档案》可由该已有源返回结果（候选含该源 id）。",
+          "stateWrite": "持久化 state.sources 对应 searchEnabled=true；临时 search.scope='source:<实际 id>'。",
+          "recovery": "若 scope 已失效，searchScopeOptions() 自动回退 all；可通过 #search-scope 调整范围。",
+          "anchors": [
+            "data-search-source=\"${existing.id}\"",
+            "data-search-source=\"${id}\"",
+            "function navigateSource(id,purpose)",
+            "search.scope===`source:${source.id}`"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "flow-trial-read",
+      "title": "临时阅读：先读再决定，放弃清理或加入书架",
+      "goal": "对应 README「先读再决定」：VIEW-DETAIL → VIEW-READER → 放弃回原处（书架未变）/ 加架回书架续读。",
+      "transitions": [
+        {
+          "id": "t-trial-open-from-detail",
+          "from": "VIEW-DETAIL",
+          "to": "VIEW-READER",
+          "action": "先在未入架书籍详情通过 #detail-source 选择来源「星舟档案」，再展开详情内目录 .detail-catalogue，点击 data-detail-chapter=\"1\" 的「堤岸上的刻痕」（不点 data-read）",
+          "precondition": "book 不在 state.shelf（例如 id=8《潮汐档案》）；detailContext 来源候选含 star（星舟档案）；详情目录共 3 章，index 1 标题「堤岸上的刻痕」。",
+          "expect": "openReader(id,1) 直接以第二章打开；选定星舟后 detailContext.sourceId='star'，创建 trialSession={id,info:{progress:0,chapter:0,scrollRatio:0,sourceId:'star'},bookmarks:[]}；closeAllDialogs 后 #reader 显示、#app-shell inert；随后 trialSession.info 更新为 chapter=1、scrollRatio=0、progress=33（33% 仅在章首未滚动时核对），#chapter-progress-label 显示「第 2 / 3 章」；hash 推入 #reader；readerReturn 记录 {view:currentView, scroll, detail}（进入阅读器前 #main-dialog 正显示同一本书详情时才有 detail，从书卡/继续阅读直接进入则为 null）；#reader-add 与 #reader-add-footer 可见（因不在架）；state.shelf 不含该书。",
+          "stateWrite": "仅临时 trialSession（含 chapter=1、sourceId='star'）、readerReturn、currentBook、currentChapter；无持久化写入（rememberBook 在 !inShelf 时只写 trialSession）。",
+          "recovery": "点击 #exit-reader 或 hash 回退进入退出确认；关闭阅读器不影响原书架。",
+          "anchors": [
+            "data-detail-chapter=",
+            "id=\"detail-source\"",
+            "function openReader(id,chapter)",
+            "if(!inShelf(book)){if(!trialSession||trialSession.id!==book.id)",
+            "if(location.hash!=='#reader')history.pushState({reader:true},'','#reader');"
+          ]
+        },
+        {
+          "id": "t-trial-read-chapter",
+          "from": "VIEW-READER",
+          "to": "VIEW-READER",
+          "action": "点击 #next-chapter / #previous-chapter、拖动 #chapter-progress、键盘 ArrowRight/ArrowLeft，或打开目录 #open-contents 选择章节",
+          "precondition": "阅读器打开且章节在 0..readingChapters-1 范围内。",
+          "expect": "setChapter() 更新 currentChapter 与 trialSession.info（章节标题、正文、进度、滑块同步）；《潮汐档案》共 3 章（extraStories[8]），读到第二章（index 1，标题「堤岸上的刻痕」）时 trialSession.info.chapter=1，章首未滚动时 progress=33%（仅此条件可核对 33%），滚动后由滚动位置与分章计算，不做固定百分比断言；#reader-status-progress 与 #chapter-progress-label「第 2 / 3 章」更新。",
+          "stateWrite": "临时 trialSession.info.{chapter, scrollRatio, progress}（未入架不写 state.bookState）；无持久化写入。",
+          "recovery": "越界章节被 clamp；加载失败/首末章对应按钮 disabled；放弃退出时 finishExitReader() 置 trialSession=null。",
+          "anchors": [
+            "id=\"next-chapter\"",
+            "id=\"chapter-progress\"",
+            "id=\"open-contents\"",
+            "function setChapter(index)",
+            "function renderChapter()"
+          ]
+        },
+        {
+          "id": "t-trial-exit-request",
+          "from": "VIEW-READER",
+          "to": "VIEW-READER",
+          "action": "点击 #exit-reader（「返回来处」），或触发 hash 回退 / routeHash 中非 reader hash",
+          "precondition": "当前书不在 state.shelf；exitPending 为 false。",
+          "expect": "exitReader() 先 storeReaderPosition()，置 exitPending=true，hash 保持/替换为 #reader，并显示 #main-dialog「把这本书留在书架？」：预览书名、当前章与已读百分比，提供 data-action=\"discard-trial\"（暂不加入，返回）、data-action=\"add-trial-exit\"（加入并返回）、data-action=\"resume-trial\"（再读一会儿）。",
+          "stateWrite": "临时 exitPending=true、trialSession.info 更新滚动进度；无持久化写入。",
+          "recovery": "点击「再读一会儿」或按 Esc/关闭对话框（main-dialog close 事件）复位 exitPending=false，留在阅读器；再次点击 #exit-reader 可重新弹框。",
+          "anchors": [
+            "id=\"exit-reader\"",
+            "function exitReader()",
+            "把这本书留在书架？",
+            "data-action=\"discard-trial\"",
+            "data-action=\"add-trial-exit\"",
+            "data-action=\"resume-trial\""
+          ]
+        },
+        {
+          "id": "t-trial-resume",
+          "from": "VIEW-READER",
+          "to": "VIEW-READER",
+          "action": "在退出确认对话框点击 data-action=\"resume-trial\"（再读一会儿）",
+          "precondition": "退出确认对话框打开，exitPending=true。",
+          "expect": "exitPending=false，closeDialog(#main-dialog) 关闭对话框；#reader 保持打开，章节与临时进度保留。",
+          "stateWrite": "临时 exitPending=false；trialSession 不变；无持久化写入。",
+          "recovery": "可继续阅读或再次点击 #exit-reader 重新确认。",
+          "anchors": [
+            "data-action=\"resume-trial\"",
+            "exitPending=false;closeDialog($('#main-dialog'))"
+          ]
+        },
+        {
+          "id": "t-trial-discard",
+          "from": "VIEW-READER",
+          "to": "VIEW-SEARCH",
+          "action": "在退出确认对话框点击 data-action=\"discard-trial\"（暂不加入，返回）",
+          "precondition": "当前书未入架（trialSession.id===currentBook.id）；readerReturn 记录来处（示例：从 VIEW-SEARCH 详情进入，则 destination.view='search' 且恢复详情）。",
+          "expect": "finishExitReader() 关闭 #reader、解除 #app-shell inert、closeAllDialogs、trialSession=null；state.shelf 与 state.bookState 均未写入该书；history.replaceState 到 #<destination.view> 并 go(destination.view,{noHash:true,top:destination.scroll})；若 readerReturn.detail 存在（进入阅读器前已打开同一本书详情）则重开该详情对话框，否则焦点回到 readerOrigin、不重开详情；书架原状未变。",
+          "stateWrite": "临时 trialSession=null、exitPending=false、currentView=destination.view、hash=#<destination.view>；无持久化写入。",
+          "recovery": "若误点放弃，可重新从原结果/书单进入详情再读；点击对话框关闭/Esc 则复位 exitPending 留在阅读器。",
+          "anchors": [
+            "data-action=\"discard-trial\"",
+            "function finishExitReader()",
+            "trialSession=null;syncLocks()",
+            "history.replaceState(null,'',`#${destination.view}`)",
+            "if(destination.detail)"
+          ]
+        },
+        {
+          "id": "t-trial-add",
+          "from": "VIEW-READER",
+          "to": "VIEW-SEARCH",
+          "action": "在退出确认对话框点击 data-action=\"add-trial-exit\"（加入并返回）",
+          "precondition": "当前书未入架且处于 trialSession；来处以从 VIEW-SEARCH 详情进入为例。",
+          "expect": "addBook(currentBook.id, bookState(currentBook).sourceId) 将书加入 state.shelf、写入 state.bookState（保留章节、进度、来源与 lastRead）、迁移 trialSession.bookmarks、置 state.lastBook=book.id、清空 trialSession，toast「已放入书架，阅读进度一并保留」；finishExitReader() 返回 readerReturn.view（示例为 VIEW-SEARCH），若进入阅读器前已打开该书详情则重开详情并显示「已在书架」，从书卡/继续阅读进入则不重开详情、仅回来处并恢复焦点。",
+          "stateWrite": "持久化 state.shelf、state.bookState[book.id]、state.bookmarks[book.id]、state.lastBook；临时 trialSession=null、exitPending=false；hash=#<destination.view>。",
+          "recovery": "若书已在架（并发/重复）addBook 提前提示并返回；加入后可随时通过导航切到 #shelf 续读。",
+          "anchors": [
+            "data-action=\"add-trial-exit\"",
+            "addBook(currentBook.id,bookState(currentBook).sourceId);finishExitReader();",
+            "state.shelf.push(book.id)",
+            "已放入书架，阅读进度一并保留",
+            "state.bookmarks[book.id]=[...trialSession.bookmarks]"
+          ]
+        },
+        {
+          "id": "t-trial-shelf-continue",
+          "from": "VIEW-SEARCH",
+          "to": "VIEW-SHELF",
+          "action": "加架后点击主导航 data-nav=\"shelf\"（或继续阅读卡片 #continue-reading / 书卡 data-read）",
+          "precondition": "该书已在 state.shelf 且 state.bookState 保留进度。",
+          "expect": "VIEW-SHELF 书卡出现《潮汐档案》，显示对应进度；#continue-title/#continue-chapter/#continue-percent 反映 lastBook；点击书卡或 #continue-reading 以 #reader 续读原章节与来源。",
+          "stateWrite": "无新增持久化写入（读取 state.shelf/bookState/lastBook）；临时 currentView='shelf'、hash=#shelf。",
+          "recovery": "若书架筛选隐藏该书，点击 data-filter=\"all\" 恢复；打开阅读器后 #reader-add 与 #reader-add-footer 因已在架而隐藏。",
+          "anchors": [
+            "data-nav=\"shelf\"",
+            "id=\"continue-reading\"",
+            "function renderBooks()",
+            "id=\"book-grid\"",
+            "function syncReaderAdd()"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "flow-source-switch",
+      "title": "换源保章节和进度",
+      "goal": "在详情或阅读器切换来源时保留当前章节与进度，并更新记录的 sourceId。",
+      "transitions": [
+        {
+          "id": "t-source-switch-open-detail",
+          "from": "VIEW-SEARCH",
+          "to": "VIEW-DETAIL",
+          "action": "在跨源搜索结果打开《潮汐档案》详情，确认 #detail-source 可用",
+          "precondition": "book 有至少 2 个来源选项：detailContext.sourceId 与 candidates/candidateSources 合并后 sourceIds.length≥2（如 lamp、star、paper）。",
+          "expect": "未入架《潮汐档案》的「来源:」下拉 #detail-source 含琅灯书房、星舟档案、纸间索引和旧渡藏书，可切换。显示「本次找到 3 个来处。」和「示例来源共用同一份正文；切换保留当前章节与进度。」；来源少于两个时下拉与换源禁用。",
+          "stateWrite": "临时 detailContext；无持久化写入。",
+          "recovery": "来源少于 2 个时下拉禁用，不能换源；可先导入/开启更多含该书的本地示例源。",
+          "anchors": [
+            "id=\"detail-source\"",
+            "const canSwitch=sourceIds.length>1",
+            "示例来源共用同一份正文；切换保留当前章节与进度。"
+          ]
+        },
+        {
+          "id": "t-source-switch-change",
+          "from": "VIEW-DETAIL",
+          "to": "VIEW-DETAIL",
+          "action": "切换 #detail-source 下拉（触发 change → changeBookSource(value)）",
+          "precondition": "目标 id==='original'，或目标 source 存在且 source.local && source.inventory.includes(book.id)。",
+          "expect": "换源前记录原来源、章节与阅读进度（detailContext/bookState/trialSession 的 sourceId、chapter、progress、scrollRatio）；切换后 detailContext.sourceId=id，若书在架或处于 trialSession，则 rememberBook(book,{sourceId:id}) 仅改 sourceId，保留原 chapter、progress、scrollRatio（不重算为固定百分比）；重新 renderDetails()，toast 显示「已换到星舟档案，章节与进度已保留」（示例）；不重置章节或进度。",
+          "stateWrite": "临时 detailContext.sourceId；持久化 state.bookState[book.id].sourceId（在架）或临时 trialSession.info.sourceId（未入架）；save()。",
+          "recovery": "非法目标（外部源/不含该书的源）直接 return 不修改；再次切换可切回原来源；关闭对话框不丢已选来源。",
+          "anchors": [
+            "id=\"detail-source\"",
+            "function changeBookSource(id)",
+            "detailContext.sourceId=id",
+            "rememberBook(book,{sourceId:id})",
+            "已换到${sourceLabel(id)}，章节与进度已保留"
+          ]
+        },
+        {
+          "id": "t-source-switch-read",
+          "from": "VIEW-DETAIL",
+          "to": "VIEW-READER",
+          "action": "换源后点击 data-read（阅读或继续阅读）",
+          "precondition": "detailContext 已选定目标 sourceId；书籍存在。",
+          "expect": "openReader(book.id) 使用 detailContext.sourceId 作为 trialSession/阅读来源；换源前已记录来源/章节/阅读进度，重新打开同一本后若已入架则沿用 bookState 中 chapter 与 progress，确认新来源、章节和进度保留，不因换源重置；跳到下一章时 progress 由滚动位置与分章计算，不做固定百分比断言。",
+          "stateWrite": "临时 currentBook/currentChapter/trialSession 或读取 state.bookState；hash=#reader；无新增持久化写入（在架 rememberBook 更新 lastRead）。",
+          "recovery": "若阅读内容缺失/失败，可返回详情重新选择来源或从目录切换章节。",
+          "anchors": [
+            "data-read=",
+            "data-from-detail=\"true\"",
+            "function openReader(id,chapter)",
+            "sourceId:detailContext?.id===book.id?detailContext.sourceId:candidateSources(book)[0]?.id"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "flow-duplicate-add",
+      "title": "重复加架：已在书架时不重复加入",
+      "goal": "重复加架被拦截并给出提示；详情与阅读器按钮状态同步。",
+      "transitions": [
+        {
+          "id": "t-dup-add-guard",
+          "from": "VIEW-DETAIL",
+          "to": "VIEW-DETAIL",
+          "action": "对已在架的书再次触发加入逻辑（addBook(id,sourceId)，或详情按钮状态核对）",
+          "precondition": "state.shelf 已包含该书 id。",
+          "expect": "详情底部的 data-add-book 显示「已在书架」，另有 data-mark 可切换已读状态。重复加架命中 inShelf(book) 并提示「这本书已经在书架上了」，state.shelf、state.bookState/lastRead 保持。",
+          "stateWrite": "无状态写入；无持久化写入。",
+          "recovery": "返回 VIEW-SHELF 查看唯一书卡；如需状态切换使用 data-mark（在读完与在读间切换）。",
+          "anchors": [
+            "function addBook(id,sourceId)",
+            "if(inShelf(book)){toast('这本书已经在书架上了');return;}",
+            "data-mark=",
+            "data-add-book=",
+            "已在书架"
+          ]
+        },
+        {
+          "id": "t-dup-add-reader-sync",
+          "from": "VIEW-READER",
+          "to": "VIEW-READER",
+          "action": "打开已在架书籍的阅读器，检查 #reader-add 与 #reader-add-footer",
+          "precondition": "当前书已存在于 state.shelf。",
+          "expect": "syncReaderAdd() 将 #reader-add 与 #reader-add-footer 设为 hidden；data-action=\"add-current-book\" 不可见，不会产生重复加入入口。",
+          "stateWrite": "无状态写入；仅更新按钮 hidden 属性。",
+          "recovery": "未入架临时阅读时按钮重新可见；已在架书可在详情用 data-mark 切换读完/在读。",
+          "anchors": [
+            "function syncReaderAdd()",
+            "$('#reader-add').hidden=hidden",
+            "data-action=\"add-current-book\"",
+            "id=\"reader-add-footer\""
+          ]
+        }
+      ]
+    },
+    {
+      "id": "flow-import-same-url-update",
+      "title": "同地址导入更新：按地址识别重复并比较更新时间",
+      "goal": "用 fixtures/01 与 02 依次导入：同地址更新输入识别为「可更新」，预览选择与保留项生效。",
+      "transitions": [
+        {
+          "id": "t-import-open",
+          "from": "VIEW-SOURCES",
+          "to": "VIEW-IMPORT",
+          "action": "点击书源页 data-action=\"import\" 或顶栏 .add-trigger[data-action=\"import\"]",
+          "precondition": "无其他对话框阻塞。",
+          "expect": "openImport() 置 pendingImport=null，打开 #main-dialog「添加书源」：含 #choose-source-file、#source-file、#source-content、#confirm-import、#import-error 与 data-action=\"sample-import\"；说明只保存名称、地址、分组与识别结果。",
+          "stateWrite": "临时 pendingImport=null；无持久化写入。",
+          "recovery": "点击 data-close 关闭；点击 data-action=\"sample-import\" 改用示例源导入；点击 data-action=\"import-back\" 可回到本对话框。",
+          "anchors": [
+            "data-action=\"import\"",
+            "function openImport()",
+            "id=\"confirm-import\"",
+            "id=\"source-content\"",
+            "pendingImport=null;"
+          ]
+        },
+        {
+          "id": "t-import-read-file",
+          "from": "VIEW-IMPORT",
+          "to": "VIEW-IMPORT",
+          "action": "点击 #choose-source-file 选择 fixtures/01-liubai-single.json（或 02-liubai-update.json）",
+          "precondition": "文件为 UTF-8 JSON/TXT 且 ≤2MB。",
+          "expect": "#source-file change 读取文件文本写入 #source-content，#import-error 显示「文件已读取，确认后导入。」；文件 >2MB 时显示「请选择小于 2 MB 的书源文件。」且不填充；读取失败提示「没有读到文件内容，请重新选择。」",
+          "stateWrite": "无持久化写入；仅 DOM 输入值更新。",
+          "recovery": "也可直接在 #source-content 粘贴内容；文件过大或失败时重新选择。",
+          "anchors": [
+            "id=\"choose-source-file\"",
+            "id=\"source-file\"",
+            "文件已读取，确认后导入。",
+            "请选择小于 2 MB 的书源文件。",
+            "没有读到文件内容，请重新选择。"
+          ]
+        },
+        {
+          "id": "t-import-parse-single",
+          "from": "VIEW-IMPORT",
+          "to": "VIEW-IMPORT",
+          "action": "点击 #confirm-import（「识别并预览」）解析 01-liubai-single.json",
+          "precondition": "首次导入，state.sources 尚无 https://liubai.invalid。",
+          "expect": "importSources()→parseSources() 解析出留白书局：url=https://liubai.invalid、group=随笔、local=false、searchCapable=true（有 searchUrl 与 ruleSearch.bookList）、discoverCapable=true（exploreUrl 数组含「编辑推荐」仅标题与「最新上架」相对 URL，且 ruleExplore.bookList 存在）、searchEnabled=true、discoverEnabled=false（enabledExplore=false）、updatedAt=1700000000000、sections 含发现入口；同批 URL 去重；status='new'；showImportReview() 显示「确认导入书源」、勾选框 data-import-index 默认勾选、标签「新增」与能力摘要。",
+          "stateWrite": "临时 pendingImport；无持久化写入。",
+          "recovery": "JSON 不完整/地址非法/超过 100 项由 #import-error 提示整批错误，修正 #source-content 后重新点击 #confirm-import。",
+          "anchors": [
+            "function importSources()",
+            "function parseSources(text)",
+            "function showImportReview()",
+            "searchCapable=!!(source.searchUrl&&source.ruleSearch",
+            "discoverCapable=!!(explored.sections.length&&source.ruleExplore",
+            "data-import-index="
+          ]
+        },
+        {
+          "id": "t-import-apply-new",
+          "from": "VIEW-IMPORT",
+          "to": "VIEW-SOURCES",
+          "action": "在「确认导入书源」点击 data-action=\"apply-import\"（保存所选书源）",
+          "precondition": "至少勾选 1 个 data-import-index。",
+          "expect": "applyImport() 将未匹配记录 push 到 state.sources（id 形如 external-...），save()，go('sources',{top:0})；对话框「书源已保存」显示「新增 1 个书源」及「已保存静态识别结果。外部源尚未连接，不会在这份离线预览中产生书籍。」；#source-list 出现留白书局（分组随笔，能力「已识别搜索结构 · 已识别发现入口 · 尚未连接」）。",
+          "stateWrite": "持久化 state.sources；临时 pendingImport=null、currentView='sources'、hash=#sources。",
+          "recovery": "未勾选任何项时 #import-review-error 显示「请勾选至少一个需要保存的书源。」且不关闭；点击「重新选择」data-action=\"import-back\" 回到添加对话框。",
+          "anchors": [
+            "data-action=\"apply-import\"",
+            "function applyImport()",
+            "go('sources',{top:0})",
+            "已保存静态识别结果。外部源尚未连接，不会在这份离线预览中产生书籍。",
+            "请勾选至少一个需要保存的书源。"
+          ]
+        },
+        {
+          "id": "t-import-parse-update",
+          "from": "VIEW-IMPORT",
+          "to": "VIEW-IMPORT",
+          "action": "再次打开导入对话框，选择 02-liubai-update.json 并点击 #confirm-import",
+          "precondition": "01 已保存，state.sources 中存在 url=https://liubai.invalid、updatedAt=1700000000000 的记录。",
+          "expect": "parseSources() 解析 02：同 url，group=旧书，enabled=false → searchEnabled=false，enabledExplore=true → discoverEnabled=true，updatedAt=1735000000000；importSources() 找到 existingId，因 source.updatedAt>Number(existing.updatedAt||0) 判定 status='update'；预览显示标签「可更新」、默认勾选、并出现已勾选的 #preserve-import「保留本地名称、分组及搜索 / 发现开关」；提示「缺失的能力不会补成可用规则；同地址替换也不会继承示例书籍。」",
+          "stateWrite": "临时 pendingImport（status='update'、existingId）；无持久化写入直到 applyImport()。",
+          "recovery": "若再次导入旧于或等于现有 updatedAt 的 01，则 status='existing' 且默认不勾选；同批重复 URL 只保留首个。",
+          "anchors": [
+            "source.updatedAt>Number(existing.updatedAt||0)?'update':'existing'",
+            "id=\"preserve-import\"",
+            "保留本地名称、分组及搜索 / 发现开关",
+            "status==='existing'?'':'checked'",
+            "缺失的能力不会补成可用规则；同地址替换也不会继承示例书籍。"
+          ]
+        },
+        {
+          "id": "t-import-apply-update",
+          "from": "VIEW-IMPORT",
+          "to": "VIEW-SOURCES",
+          "action": "在可更新预览中保持/取消 #preserve-import 后点击 data-action=\"apply-import\"",
+          "precondition": "02 对应条目已勾选；existingId 指向 01 记录。",
+          "expect": "applyImport() 用 {...source,id:existing.id} 替换原记录，更新 updatedAt、url、sections 与能力；若保持 #preserve-import 勾选（默认），保留原 name、group，并将 searchEnabled 设为 !!existing.searchEnabled&&source.searchCapable、discoverEnabled 设为 !!existing.discoverEnabled&&source.discoverCapable；若取消勾选，则采用 02 的分组「旧书」与开关（searchEnabled=false、discoverEnabled=true）；对话框显示「替换 1 个书源」；不新增重复记录。",
+          "stateWrite": "持久化 state.sources（替换对应项）；临时 pendingImport=null、currentView='sources'、hash=#sources。",
+          "recovery": "替换后可在 VIEW-SOURCES 用 data-edit-source 调整名称/分组或开关；若要回到 01 的配置，重新导入 01（同地址已存在且更新时间更早时标「已存在」且默认不勾选，需手动勾选条目；要采用 01 的分组与开关还需取消 #preserve-import）后保存。",
+          "anchors": [
+            "next.searchEnabled=!!existing.searchEnabled&&source.searchCapable",
+            "next.discoverEnabled=!!existing.discoverEnabled&&source.discoverCapable",
+            "$('#preserve-import')?.checked!==false",
+            "替换 ${updated} 个",
+            "data-action=\"import-back\""
+          ]
+        },
+        {
+          "id": "t-import-back",
+          "from": "VIEW-IMPORT",
+          "to": "VIEW-IMPORT",
+          "action": "在预览对话框点击 data-action=\"import-back\"（重新选择）",
+          "precondition": "pendingImport 已存在。",
+          "expect": "openImport() 重置 pendingImport=null 并重新显示「添加书源」对话框，#source-content 清空，#import-error 清空。",
+          "stateWrite": "临时 pendingImport=null；无持久化写入。",
+          "recovery": "重新选择文件或粘贴内容后再次识别。",
+          "anchors": [
+            "data-action=\"import-back\"",
+            "function openImport()",
+            "pendingImport=null;"
+          ]
+        },
+        {
+          "id": "t-import-error",
+          "from": "VIEW-IMPORT",
+          "to": "VIEW-IMPORT",
+          "action": "在 #source-content 输入空内容、非法 JSON、非 http(s) 地址、带用户名密码的地址或超过 100 项后点击 #confirm-import",
+          "precondition": "输入违反 parseSources()/canonicalURL() 校验。",
+          "expect": "importSources() 捕获异常并写入 #import-error，整批不进入 pendingImport、不保存任何记录；错误文案分别为「请先选择文件，或粘贴书源内容。」「JSON 格式似乎不完整，请检查逗号与括号后重试。」「书源地址需要以 http:// 或 https:// 开头。」「书源地址不能包含用户名或密码。」「一次最多导入 100 个书源，请分批添加。」「第 N 个书源：...」等。",
+          "stateWrite": "无状态写入；仅 #import-error 文本更新。",
+          "recovery": "修正内容后重新点击 #confirm-import；当前原型对单条格式错误（如非对象或非法 URL）整批报错，不做部分成功。",
+          "anchors": [
+            "$('#import-error').textContent=error.message;",
+            "请先选择文件，或粘贴书源内容。",
+            "JSON 格式似乎不完整，请检查逗号与括号后重试。",
+            "书源地址需要以 http:// 或 https:// 开头。",
+            "书源地址不能包含用户名或密码。",
+            "一次最多导入 100 个书源，请分批添加。"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "flow-import-mixed-static",
+      "title": "混合导入静态限制：部分能力识别与外部源仅静态记录",
+      "goal": "用 fixtures/03-mixed-batch.json 验证混合批次的结构识别、预览、保存与静态限制，并说明与 Flutter 导入实现的边界。",
+      "transitions": [
+        {
+          "id": "t-mixed-preview",
+          "from": "VIEW-IMPORT",
+          "to": "VIEW-IMPORT",
+          "action": "粘贴或选择 fixtures/03-mixed-batch.json 后点击 #confirm-import",
+          "precondition": "文件为 4 项数组，地址均为 .invalid；state.sources 尚无这些地址。",
+          "expect": "parseSources() 返回 4 条 local=false 外部记录：第 1 项有搜索结构、无发现结构（searchEnabled=true，discoverEnabled=false）；第 2 项无搜索结构、有 1 个发现入口「全部」（searchCapable=false，discoverEnabled=true）；第 3 项有 searchUrl 但缺 ruleSearch.bookList → searchCapable=false、discoverCapable=false；第 4 项 bookSourceName 为空 → 原型以 new URL(url).hostname 回退为 missing-name.invalid 并通过解析，因带 searchUrl 与 ruleSearch.bookList 仍识别搜索结构（searchCapable=true、searchEnabled=true、discoverCapable=false）；预览 4 条均标「新增」并展示能力摘要（第 1/4 项「有搜索结构」，第 2 项「1 个发现入口」，第 3 项「未识别搜索结构 · 未识别静态发现入口」）。",
+          "stateWrite": "临时 pendingImport（4 条，status='new'）；无持久化写入。",
+          "recovery": "若整批 JSON 语法错误或任一 URL 非法，importSources() 整批报错到 #import-error，不保存；修正后可重试。",
+          "anchors": [
+            "function parseSources(text)",
+            "source.bookSourceName||source.name||new URL(url).hostname",
+            "local:false,searchCapable,discoverCapable",
+            "inventory:[]",
+            "未识别搜索结构",
+            "未识别静态发现入口"
+          ]
+        },
+        {
+          "id": "t-mixed-apply",
+          "from": "VIEW-IMPORT",
+          "to": "VIEW-SOURCES",
+          "action": "在预览勾选所需条目并点击 data-action=\"apply-import\"",
+          "precondition": "至少勾选 1 项。",
+          "expect": "applyImport() 将 4 条外部记录加入 state.sources（id 形如 external-<base36>-<index>），save()，go('sources',{top:0})；对话框显示「新增 4 个书源」及静态识别说明；#source-list 中外部源无「示例」标签，能力行分别为：第 1、4 项「已识别搜索结构 · 未识别静态发现入口 · 尚未连接」，第 2 项「未识别搜索结构 · 已识别发现入口 · 尚未连接」，第 3 项「未识别搜索结构 · 未识别静态发现入口 · 尚未连接」；第 1、4 项提供去搜书入口，第 2 项提供去逛逛入口，第 3 项无可用入口。",
+          "stateWrite": "持久化 state.sources；临时 pendingImport=null、currentView='sources'、hash=#sources。",
+          "recovery": "外部源不会生成书籍；需要可浏览/可读示例时点击 data-action=\"sample-import\" 导入本地示例源；可在书源页关闭开关或重新导入替换。",
+          "anchors": [
+            "data-action=\"apply-import\"",
+            "external-${Date.now().toString(36)}-${index}",
+            "function sourceCapabilityNote(source)",
+            "尚未连接",
+            "已保存静态识别结果。外部源尚未连接，不会在这份离线预览中产生书籍。"
+          ]
+        },
+        {
+          "id": "t-mixed-search-limit",
+          "from": "VIEW-SOURCES",
+          "to": "VIEW-SEARCH",
+          "action": "对导入的外部源点击 data-search-source（或进入 #search 并选择该外部源范围）",
+          "precondition": "第 1、4 项 searchCapable=true 且 searchEnabled=true（提供 data-search-source）；第 2、3 项 searchCapable=false（不提供 data-search-source）；第 2 项提供 data-browse-source。",
+          "expect": "进入 #search 且 search.scope='source:<外部源 id>'；#search-scope-note 计入参与源并显示「N 个源参与搜书 · M 个外部源仅静态记录」；搜索任意词（如《潮汐档案》）时 external 源不参与本地结果合并，结果为空时提示「暂时没找到这本书」，并追加「外部真实源尚未连接，不会生成模拟搜索结果。」；第 2、3 项不提供去搜书入口。",
+          "stateWrite": "持久化 state.sources 对应 searchEnabled=true（navigateSource）；临时 search.scope、currentView='search'、hash=#search。",
+          "recovery": "空结果按钮 data-action=\"reset-search-scope\" 可切回全部参与源；需要真实/示例结果时导入本地示例源或切回本地源范围。",
+          "anchors": [
+            "const participating=searchScopeOptions(),local=participating.filter(source=>source.local),external=participating.filter(source=>!source.local);",
+            "个外部源仅静态记录",
+            "外部真实源尚未连接，不会生成模拟搜索结果。",
+            "暂时没找到这本书",
+            "data-action=\"reset-search-scope\">搜索全部参与源</button>"
+          ]
+        },
+        {
+          "id": "t-mixed-discover-limit",
+          "from": "VIEW-SOURCES",
+          "to": "VIEW-DISCOVER",
+          "action": "对第 2 项（仅发现）点击 data-browse-source，或在发现页展开该外部源并点击入口「全部」",
+          "precondition": "第 2 项 discoverCapable=true 且 discoverEnabled=true；第 1/3/4 项无静态发现入口。",
+          "expect": "外部源出现在 #discover-source-list（带「已静态识别 1 个发现入口。离线预览不会执行规则或访问站点。」说明，无「本地示例」标记）；点击入口进入 VIEW-LIST 区域时，标题下显示 external-state「入口已记录，尚未连接书源」与说明「这份离线预览不会执行书源规则，因而没有可展示的联网书籍。」，无书籍结果，提供 data-action=\"sample-import\" 按钮。",
+          "stateWrite": "持久化 state.sources[i].discoverEnabled=true（navigateSource）；临时 discovery.{source,entry,mode,page,facet,option}、currentView='discover'、hash=#discover。",
+          "recovery": "点击「试用含本地书籍的示例源」data-action=\"sample-import\" 导入南窗小集获得离线可读书籍；或返回 data-nav=\"sources\" 调整开关。",
+          "anchors": [
+            "离线预览不会执行规则或访问站点。",
+            "入口已记录，尚未连接书源",
+            "这份离线预览不会执行书源规则，因而没有可展示的联网书籍。",
+            "data-action=\"sample-import\"",
+            "data-browse-source="
+          ]
+        },
+        {
+          "id": "t-mixed-invalid-batch",
+          "from": "VIEW-IMPORT",
+          "to": "VIEW-IMPORT",
+          "action": "混合批次中任一项格式错误（非对象、非法 URL、缺少有效地址）时点击 #confirm-import",
+          "precondition": "parseSources() 映射过程中抛出错误。",
+          "expect": "importSources() 捕获异常整批拒绝并写入 #import-error（如「第 N 个书源：书源地址需要以 http:// 或 https:// 开头。」），pendingImport 不生成，无任何部分保存；不会静默通过。",
+          "stateWrite": "无状态写入；仅 #import-error 更新。",
+          "recovery": "按错误提示修正该条目后重试；原型对非法 URL/JSON 等解析错误整批拒绝，不做部分成功；第 4 项空名称会以 hostname 回退并继续导入，见 t-mixed-preview。",
+          "anchors": [
+            "$('#import-error').textContent=error.message;",
+            "第 ${index+1} 个书源：${error.message||'缺少有效的网址。'}",
+            "一次最多导入 100 个书源，请分批添加。"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "flow-no-result-recovery",
+      "title": "无结果恢复：搜书、发现筛选、书单筛选与无可用源",
+      "goal": "各空态提供明确恢复入口并恢复可用状态。",
+      "transitions": [
+        {
+          "id": "t-search-empty-reset",
+          "from": "VIEW-SEARCH",
+          "to": "VIEW-SEARCH",
+          "action": "提交无匹配查询（如不存在的书名），再点击空态 data-action=\"reset-search-scope\"（搜索全部参与源）",
+          "precondition": "participating.length>0（至少一个 searchEnabled && searchCapable 源）。",
+          "expect": "空态显示「暂时没找到这本书」与提示「试试作者名、缩短书名，或换一个范围。」，若含 external 源追加「外部真实源尚未连接，不会生成模拟搜索结果。」；摘要显示找到 0 本作品；点击按钮将 search.scope 重置为 'all'、page=1 并重新渲染，若全部源下有结果则恢复列表。",
+          "stateWrite": "临时 search.{query,submitted,page,scope}；无持久化写入。",
+          "recovery": "改用作者名（如「许青川」）或缩短书名；或通过 #search-scope 调整范围；仍无结果可导入示例源。",
+          "anchors": [
+            "暂时没找到这本书",
+            "reset-search-scope",
+            "search.scope='all';search.page=1;renderBookSearch();",
+            "外部真实源尚未连接，不会生成模拟搜索结果。"
+          ]
+        },
+        {
+          "id": "t-search-no-source",
+          "from": "VIEW-SEARCH",
+          "to": "VIEW-IMPORT",
+          "action": "当所有可搜源被关闭或不存在时提交搜索，点击空态 data-action=\"sample-import\"（导入示例书源）",
+          "precondition": "searchSources() 为空（participating.length===0）。",
+          "expect": "空态显示「还没有参与搜书的源」与说明「去管理页开启“参与搜书”，或导入本地示例源。」；按钮为「导入示例书源」并触发 importSample() 打开示例源确认框。",
+          "stateWrite": "无持久化写入（进入导入确认后由 confirmSample 写入）；临时 currentView 保持 search 直到确认导入后 go('sources')。",
+          "recovery": "在 VIEW-SOURCES 打开任一源「参与搜书」开关，或确认导入南窗小集后通过 data-search-source 返回搜书。",
+          "anchors": [
+            "还没有参与搜书的源",
+            "导入示例书源",
+            "data-action=\"sample-import\"",
+            "function importSample()"
+          ]
+        },
+        {
+          "id": "t-discover-filter-empty",
+          "from": "VIEW-DISCOVER",
+          "to": "VIEW-DISCOVER",
+          "action": "在 #discover-source-name 输入不匹配名称或在 #discover-group 选择无结果分组，再点击 data-action=\"clear-discover-filter\"",
+          "precondition": "discoverSources() 至少 1 个，但过滤后 visible.length===0。",
+          "expect": "空态显示「没有匹配的书源。试试更短的名称或其他分组。」，按钮「清除筛选」；点击后 discovery.name=''、discovery.group='all'，renderDiscovery() 恢复全部发现源并选中可见首个源。",
+          "stateWrite": "临时 discovery.{name,group,source,entry,page,facet,option}；无持久化写入。",
+          "recovery": "清除筛选按钮始终可见（#discover-source-count 旁 data-action=\"clear-discover-filter\"）；缩短关键词重试。",
+          "anchors": [
+            "没有匹配的书源。试试更短的名称或其他分组。",
+            "data-action=\"clear-discover-filter\"",
+            "discovery.name='';discovery.group='all';renderDiscovery();"
+          ]
+        },
+        {
+          "id": "t-discover-no-source",
+          "from": "VIEW-DISCOVER",
+          "to": "VIEW-IMPORT",
+          "action": "当所有源 discoverEnabled=false 或 discoverCapable=false 时进入发现页，点击 data-action=\"sample-import\"（导入示例书源）",
+          "precondition": "discoverSources() 为空。",
+          "expect": "左侧空态显示「还没有可展示的发现书源。去管理页开启发现，或导入含本地书籍的示例源。」，按钮触发 importSample()；右侧 #discover-results 显示 external-state「循着书源，遇见下一本」与 data-nav=\"sources\" 管理书源按钮。",
+          "stateWrite": "无持久化写入（确认导入示例源后由 confirmSample 写入 state.sources）。",
+          "recovery": "到 VIEW-SOURCES 开启任一源「开启发现」，或确认导入南窗小集（本地示例可浏览）。",
+          "anchors": [
+            "还没有可展示的发现书源。去管理页开启发现，或导入含本地书籍的示例源。",
+            "data-nav=\"sources\"",
+            "data-action=\"sample-import\"",
+            "function importSample()"
+          ]
+        },
+        {
+          "id": "t-list-filter-empty",
+          "from": "VIEW-LIST",
+          "to": "VIEW-LIST",
+          "action": "在书单选择导致 0 结果的 facet/题材组合，再点击 data-action=\"clear-result-filter\"",
+          "precondition": "当前入口 found 经过 facet/option 过滤后为空。",
+          "expect": "空态显示「这一格，暂时留白」与「当前入口中没有符合筛选的书籍。」及清除按钮；点击后 discovery.facet='all'、discovery.option='all'、page=1，renderDiscovery() 恢复该入口全部书籍。",
+          "stateWrite": "临时 discovery.{facet,option,page}；无持久化写入。",
+          "recovery": "清除筛选；或点击 data-action=\"discover-catalog\" 返回书源目录选择其他入口。",
+          "anchors": [
+            "这一格，暂时留白",
+            "当前入口中没有符合筛选的书籍。",
+            "data-action=\"clear-result-filter\"",
+            "discovery.facet='all';discovery.option='all';discovery.page=1;"
+          ]
+        },
+        {
+          "id": "t-discover-external-empty",
+          "from": "VIEW-LIST",
+          "to": "VIEW-IMPORT",
+          "action": "打开外部静态源的发现入口（无本地书籍），点击 data-action=\"sample-import\"（试用含本地书籍的示例源）",
+          "precondition": "source.local=false 且 discoverCapable=true（如导入的 03 第 2 项）。",
+          "expect": "结果区显示 external-state「入口已记录，尚未连接书源」、说明「这份离线预览不会执行书源规则，因而没有可展示的联网书籍。」与按钮；点击按钮打开示例源导入确认框（importSample()）。",
+          "stateWrite": "无持久化写入（确认导入后写入 state.sources）；临时 discovery 状态保持。",
+          "recovery": "导入南窗小集后可通过 data-browse-source 进入可读书单；或返回 VIEW-SOURCES 关闭外部源发现开关。",
+          "anchors": [
+            "入口已记录，尚未连接书源",
+            "这份离线预览不会执行书源规则，因而没有可展示的联网书籍。",
+            "data-action=\"sample-import\"",
+            "function importSample()"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "flow-viewport-switch",
+      "title": "视口切换：桌面双栏、平板图标栏、手机单栏与 hash 恢复",
+      "goal": "容器内容盒宽 C 与视口断点下保持状态一致：发现单双栏按容器内容盒宽 C ≤760 / C >760 切换目录与书单，≤599px 隐藏侧栏显示底部导航，600–1199px 图标侧栏；hash/popstate 恢复视图。",
+      "transitions": [
+        {
+          "id": "t-viewport-mobile-results",
+          "from": "VIEW-DISCOVER",
+          "to": "VIEW-LIST",
+          "action": "在容器内容盒宽 C ≤760 时点击发现入口 [data-entry]（chooseEntry）",
+          "precondition": "容器内容盒宽 C ≤760（命中 @container (max-width:760px)，不按视口宽度判断）；当前 discovery.mode='catalog'。",
+          "expect": "discovery.mode='results'，#discovery-layout[data-mode=\"results\"]。C ≤760 时 CSS 隐藏目录，显示 .results-back 和面包屑；chooseEntry() 读取同一 @container 设置的 --discover-single-column 并滚到顶部。",
+          "stateWrite": "临时 discovery.mode='results'、discovery.source/entry/page/facet/option/catalogScroll；无持久化写入。",
+          "recovery": "点击 .results-back（data-action=\"discover-catalog\"）回目录；将容器内容盒宽调到 C >760 时两栏同时显示，仍可点击面包屑返回。",
+          "anchors": [
+            "@container (max-width:760px)",
+            ".discovery-layout[data-mode=\"results\"] .discovery-sources { display:none; }",
+            ".discovery-layout[data-mode=\"results\"] .results-back { display:flex; margin-bottom:7px; }",
+            "--discover-single-column:1",
+            "getPropertyValue('--discover-single-column')"
+          ]
+        },
+        {
+          "id": "t-viewport-mobile-back",
+          "from": "VIEW-LIST",
+          "to": "VIEW-DISCOVER",
+          "action": "容器内容盒宽 C ≤760 时在书单视图点击 .results-back（文案「书源目录」），C >760 时点击面包屑「发现」（data-action=\"discover-catalog\"）",
+          "precondition": "discovery.mode='results'；C ≤760 时 .results-back 显示、.discovery-sources 隐藏。",
+          "expect": "discovery.mode='catalog'；#discovery-layout[data-mode=\"catalog\"] 隐藏 .discovery-results，重新显示书源目录；窗口滚回 discovery.catalogScroll。",
+          "stateWrite": "临时 discovery.mode='catalog'；无持久化写入。",
+          "recovery": "再次选择入口可回书单；C >760 时两栏同时可见。",
+          "anchors": [
+            ".discovery-layout[data-mode=\"catalog\"] .discovery-results { display:none; }",
+            "data-action=\"discover-catalog\"",
+            "discovery.mode='catalog'",
+            "window.scrollTo({top:discovery.catalogScroll,behavior:'instant'})"
+          ]
+        },
+        {
+          "id": "t-viewport-desktop-split",
+          "from": "VIEW-LIST",
+          "to": "VIEW-LIST",
+          "action": "将容器内容盒宽调整到 C >760（如桌面宽屏）",
+          "precondition": "无状态变化，仅容器内容盒宽变化引起响应式布局切换；断点按容器内容盒宽 C，不按视口宽度。",
+          "expect": "发现页恢复双栏网格（左侧目录、右侧结果），不再依赖 data-mode 隐藏任一栏；@container (max-width:990px) 时缩小栏宽与结果封面/字号；页面状态、选中入口、筛选与滚动位置保持。",
+          "stateWrite": "无状态写入（纯 CSS 响应式，不改 discovery/state）。",
+          "recovery": "缩回 C ≤760 时按当前 discovery.mode 恢复单栏显示。",
+          "anchors": [
+            "grid-template-columns:minmax(230px,300px) minmax(0,1fr)",
+            "@container (max-width:990px)",
+            "discovery.mode='results'"
+          ]
+        },
+        {
+          "id": "t-viewport-phone-nav",
+          "from": "VIEW-DISCOVER",
+          "to": "VIEW-SHELF",
+          "action": "在 ≤599px 手机视口点击底部导航 .bottom-nav button[data-nav=\"shelf\"]",
+          "precondition": "视口宽度 ≤599px，命中 @media (max-width:599px)；.sidebar 隐藏，.bottom-nav 显示。",
+          "expect": "侧栏隐藏、底部导航可见（class=\"bottom-nav\"）；data-nav 按钮与桌面共用同一 click 委托 → go('shelf')；#view-shelf 显示、hash=#shelf；页面底部 padding 为底部导航留出空间。",
+          "stateWrite": "无持久化写入；临时 currentView='shelf'、hash=#shelf。",
+          "recovery": "任意视图可通过底部导航切回；手机顶栏保留 data-action=\"search\" 与 data-action=\"import\" 图标入口。",
+          "anchors": [
+            "@media (max-width:599px)",
+            ".sidebar { display:none; }",
+            "class=\"bottom-nav\"",
+            "data-nav=\"shelf\""
+          ]
+        },
+        {
+          "id": "t-viewport-tablet-rail",
+          "from": "VIEW-SOURCES",
+          "to": "VIEW-SOURCES",
+          "action": "将视口调整到 600–1199px（平板）并点击图标侧栏 data-nav=\"sources\"",
+          "precondition": "命中 @media (min-width:600px) and (max-width:1199px)。",
+          "expect": ".shell 网格变为 80px 图标侧栏；.sidebar 仅显示图标与品牌标记，文字标签隐藏；导航仍通过 data-nav 切换，当前视图不变、状态不重置。",
+          "stateWrite": "无状态写入（纯布局变化；点击导航时仅 currentView/hash 按 go() 更新）。",
+          "recovery": "调整到 ≥1200px 恢复完整侧栏；≤599px 切到底部导航。",
+          "anchors": [
+            "@media (min-width:600px) and (max-width:1199px)",
+            "grid-template-columns:80px minmax(0,1fr)",
+            "data-nav=\"sources\""
+          ]
+        },
+        {
+          "id": "t-viewport-hash-route",
+          "from": "VIEW-SHELF",
+          "to": "VIEW-DISCOVER",
+          "action": "浏览器前进/后退或修改 hash（如 #discover、#sources、#reader），触发 popstate / hashchange → routeHash()",
+          "precondition": "阅读器隐藏时对普通视图 hash 生效；#reader 在阅读器隐藏时用 openReader(state.lastBook) 打开。",
+          "expect": "routeHash() 读取 location.hash：合法视图 hash 调用 go(hash,{noHash:true})；#reader 若阅读器隐藏则打开 lastBook，若已显示在阅读器则非 reader hash 走 exitReader() 退出确认；非法 hash 不切换视图；窗口 resize 不改变 currentView。",
+          "stateWrite": "无持久化写入；临时 currentView、hash、viewScroll 随 go()/openReader()/exitReader() 更新。",
+          "recovery": "非法 hash 保持当前视图；从阅读器后退触发临时阅读退出确认，可 resume-trial 留在阅读器。",
+          "anchors": [
+            "function routeHash()",
+            "window.addEventListener('popstate',routeHash);window.addEventListener('hashchange',routeHash);",
+            "if(hash==='reader')",
+            "['shelf','discover','search','sources','assistant','profile'].includes(initialView)?initialView:'discover'"
+          ]
+        }
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "id": "CASE-CATALOG-BROWSE",
+      "title": "分类找书",
+      "views": ["VIEW-DISCOVER", "VIEW-LIST", "VIEW-DETAIL"],
+      "flows": ["flow-catalog-browse"],
+      "transitions": ["t-catalog-enter", "t-catalog-expand", "t-catalog-choose-entry", "t-list-filter", "t-list-open-detail", "t-detail-return-list", "t-list-back-catalog"],
+      "precondition": "全新样稿状态（localStorage 无记录或已清空）；#discover 默认选中 lamp / harbor。",
+      "steps": [
+        "从书架点击 data-nav=\"discover\" 进入发现页。",
+        "在书源目录展开/折叠 lamp（data-expand），再点击入口「海港与悬疑」（data-entry=\"harbor\" data-entry-source=\"lamp\"）。",
+        "在书单切换 facets（data-discover-facet=\"shelf\" / \"new\" / \"all\"）并翻页。",
+        "点击任一书籍结果打开详情，核对来源、目录与「返回原书单」。",
+        "关闭详情并点击 data-action=\"discover-catalog\" 回到书源目录。"
+      ],
+      "expect": [
+        "#view-discover 显示，左侧 discoverSources() 仅含 lamp/pine/star/slow（paper 仅搜索、flow 动态发现不可用、old 两开关关闭）。",
+        "选择入口后 #discovery-layout[data-mode=\"results\"]，书单显示「海港与悬疑」的本地书籍（id 8/1/7/12 按 facet 过滤，每页 3 本）。",
+        "详情标题为「书籍详情」，显示书籍信息、底部操作和「返回原书单」。",
+        "返回目录后 data-mode=\"catalog\"，展开状态与目录滚动保持。"
+      ],
+      "recovery": "书单筛选为空时用「清除书单筛选」data-action=\"clear-result-filter\"；发现筛选为空用 data-action=\"clear-discover-filter\"；全部发现源关闭时用 data-action=\"sample-import\"。",
+      "boundary": "仅原型离线本地示例书单；Flutter 尚无正式发现浏览界面，不代表 Flutter 已实现。",
+      "anchors": ["id=\"view-discover\"", "data-entry=", "id=\"discover-results\"", "data-action=\"discover-catalog\"", "function chooseEntry(sourceId,entryId)"]
+    },
+    {
+      "id": "CASE-CROSS-SOURCE-SEARCH",
+      "title": "跨源搜《潮汐档案》",
+      "views": ["VIEW-SEARCH", "VIEW-DETAIL"],
+      "flows": ["flow-cross-source-search"],
+      "transitions": ["t-search-open", "t-search-submit", "t-search-scope", "t-search-open-detail", "t-detail-return-search"],
+      "precondition": "全新样稿状态；默认参与搜书的本地源为 lamp/pine/star/paper/flow（slow 无 searchCapable，old 关闭 searchEnabled）。",
+      "steps": [
+        "点击顶栏 data-action=\"search\"（或 Ctrl+K / /）进入 #search。",
+        "点击 data-query=\"潮汐档案\"（或输入后提交 #book-search-form）。",
+        "核对合并结果与来源标签，切换 #search-scope 到 source:lamp 再切回 all。",
+        "点击《潮汐档案》结果打开详情，核对来源选择并返回。"
+      ],
+      "expect": [
+        "结果 1 本《潮汐档案》（许青川），summary 含「同名、同作者已合并」。",
+        "默认候选来源为 lamp、star、paper，行元素 data-source=\"lamp\" data-candidates=\"lamp,star,paper\"，标签显示「3 个可选书源」。",
+        "切到 source:lamp 后仅 1 个来源；切到 all 恢复 3 个候选；external 源仅计入「个外部源仅静态记录」。",
+        "详情显示「本次找到 3 个来处。」，返回后搜索状态仍在。"
+      ],
+      "recovery": "无结果或范围过窄按 CASE-NO-RESULT-RECOVERY 处理；外部源不生成模拟结果。",
+      "boundary": "原型跨源合并只针对本地示例 inventory；Flutter 当前仅单源搜索，无跨源聚合。",
+      "anchors": ["data-query=\"潮汐档案\"", "同名、同作者已合并", "data-candidates=", "个外部源仅静态记录", "function submitSearch(query)"]
+    },
+    {
+      "id": "CASE-INDEPENDENT-SWITCHES",
+      "title": "独立开关",
+      "views": ["VIEW-SOURCES", "VIEW-DISCOVER", "VIEW-SEARCH"],
+      "flows": ["flow-independent-switches"],
+      "transitions": ["t-switch-enter-sources", "t-switch-search-toggle", "t-switch-discover-toggle", "t-switch-capability-disabled", "t-switch-reflect-discover"],
+      "precondition": "全新样稿状态；lamp 的 searchCapable/discoverCapable 均为 true 且两开关初始均为 true。",
+      "steps": [
+        "进入 #sources，点击 lamp 的「开启发现」开关（data-source-discover）关闭发现。",
+        "再点击 lamp 的「参与搜书」开关（data-source-search）观察独立变化，然后再恢复。",
+        "检查 paper（仅搜索）、slow（仅发现）、flow（动态发现不可用）的 disabled 开关。",
+        "从主导航 data-nav=\"discover\" 进入 #discover；必要时先返回目录（容器内容盒宽 C ≤760 点「书源目录」，C >760 点面包屑「发现」），点「清除筛选」（data-action=\"clear-discover-filter\"），核对 #discover-source-count 为「3 / 3 个发现书源」，只剩松风文库、星舟档案、慢页茶屋三源（lamp 不再出现）。不得用 data-browse-source 验证关闭状态（该快捷入口会强制重新开启发现）。",
+        "从顶栏 data-action=\"search\" 进入 #search，在 #search-scope 选择「全部参与搜书的源」，若搜索词不一致先全选替换搜索词并提交，核对候选为 lamp、star、paper，并核对琅灯两个开关状态：参与搜书开启、开启发现关闭。"
+      ],
+      "expect": [
+        "关闭发现只改 discoverEnabled：lamp 从 discoverSources() 消失，但仍在 searchSources()；从主导航进发现并在必要处点「清除筛选」后显示「3 / 3 个发现书源」，只剩松风文库、星舟档案、慢页茶屋。",
+        "关闭参与搜书只改 searchEnabled：lamp 从搜索范围消失，但发现开关值不变。",
+        "toast 分别显示「琅灯书房已关闭发现」「琅灯书房已关闭参与搜书」。",
+        "能力不足开关带 disabled 且文案含「仅搜索」「仅发现」「动态发现入口暂不可用」。",
+        "从顶栏进入搜书选择「全部参与搜书的源」并全选替换搜索词提交后，候选仍为 lamp、star、paper，琅灯「参与搜书」为 true、「开启发现」为 false；data-browse-source 会重新开启发现，不能用来验证关闭状态。"
+      ],
+      "recovery": "再次点击开关恢复；data-search-source 会强制 searchEnabled=true，data-browse-source 会强制 discoverEnabled=true；全部发现源关闭后空态提供 sample-import。",
+      "boundary": "原型开关只影响离线示例用途；Flutter 目前没有独立书源管理页与这两项开关。",
+      "anchors": ["data-source-search=", "data-source-discover=", "key=searchFlag?'searchEnabled':'discoverEnabled'", "· 仅搜索", "· 仅发现"]
+    },
+    {
+      "id": "CASE-REUSE-EXISTING-SOURCE",
+      "title": "已有源复用",
+      "views": ["VIEW-SOURCES", "VIEW-SEARCH", "VIEW-DISCOVER", "VIEW-LIST", "VIEW-IMPORT"],
+      "flows": ["flow-reuse-existing-source"],
+      "transitions": ["t-reuse-search-from-sources", "t-reuse-search-from-discover", "t-reuse-browse-source", "t-reuse-sample-import", "t-reuse-sample-search"],
+      "precondition": "全新样稿状态；或已按 CASE-INDEPENDENT-SWITCHES 关闭 lamp 发现开关。",
+      "steps": [
+        "在 #sources 关闭 lamp「开启发现」，点击 lamp 的「去搜书」data-search-source。",
+        "在 #search 用 source:lamp 搜索《潮汐档案》，确认仍能返回结果。",
+        "回到 #sources 点击 pine 的「去逛逛」data-browse-source，确认进入其首入口书单。",
+        "在 #sources 从书源页底部或可用的空态、导入入口点击 data-action=\"sample-import\" 打开「导入本地示例书源」确认框，点击 data-action=\"confirm-sample\" 导入「南窗小集」；保存后进入 #sources 并弹出成功提示，点击 data-search-source 或 data-browse-source 复用。"
+      ],
+      "expect": [
+        "去搜书强制 searchEnabled=true（不改变 discoverEnabled）并进入 #search，search.scope='source:lamp'。",
+        "仅关闭发现不阻断搜书；搜索《潮汐档案》仍可找到 1 本并带 lamp 候选。",
+        "去逛逛强制 discoverEnabled=true（不改变 searchEnabled），清空发现名称/分组筛选，展开目标源并进入其首入口（VIEW-LIST），page=1、facet='all'、option='all'。",
+        "南窗小集导入后出现「南窗小集已导入」并提供在此搜书/去逛逛；重复导入提示「南窗小集已在书源中」。"
+      ],
+      "recovery": "源无能力时 navigateSource 直接 return；范围失效由 searchScopeOptions 回退 all；发现页空态提供 sample-import。",
+      "boundary": "原型示例源复用为离线行为；Flutter 目前没有独立书源管理页/去逛逛入口，且导入对话框每次重开都从输入阶段开始，必须本次先成功导入，才可从书源下拉中选择已有旧源，无法直接复用已有源。",
+      "anchors": ["data-search-source=", "data-browse-source=", "function navigateSource(id,purpose)", "data-action=\"sample-import\"", "function confirmSample()"]
+    },
+    {
+      "id": "CASE-TRIAL-READ-DISCARD",
+      "title": "临时阅读放弃",
+      "views": ["VIEW-SEARCH", "VIEW-DETAIL", "VIEW-READER", "VIEW-SHELF"],
+      "flows": ["flow-trial-read"],
+      "transitions": ["t-search-open", "t-search-submit", "t-search-open-detail", "t-trial-open-from-detail", "t-trial-read-chapter", "t-trial-exit-request", "t-trial-discard"],
+      "precondition": "全新样稿状态；《潮汐档案》id=8 不在默认 state.shelf [1..7]。",
+      "steps": [
+        "在 #search 搜《潮汐档案》并打开详情。",
+        "先在详情 #detail-source 选择来源「星舟档案」，再展开详情内目录 .detail-catalogue，点击「堤岸上的刻痕」（data-detail-chapter=\"1\"）直接从详情目录打开第二章（不点 data-read）。",
+        "核对阅读器在第二章章首、未滚动时的进度为 33%（33% 仅在章首未滚动时核对）；点击 #exit-reader 触发「把这本书留在书架？」对话框。",
+        "点击 data-action=\"discard-trial\"（暂不加入，返回）。",
+        "核对 #shelf 仍为 7 本且无《潮汐档案》；再从 #search 搜书结果重开未入架《潮汐档案》详情，重选「星舟档案」，再次展开详情内目录点「堤岸上的刻痕」（data-detail-chapter=\"1\"）直开第二章（不点 data-read）。"
+      ],
+      "expect": [
+        "进入阅读器时 #reader-add 与 #reader-add-footer 可见，state.shelf 仍为 7 本。",
+        "从详情目录直开第二章：trialSession.info.chapter=1、sourceId='star'、scrollRatio=0，#chapter-progress-label 显示「第 2 / 3 章」；章首未滚动时为 33%（仅此条件核对 33%），滚动后按位置与分章计算。",
+        "退出确认框显示书名、当前章与已读百分比，含三个动作。",
+        "放弃后 trialSession=null、#reader 隐藏，返回 readerReturn 的来处并重开该详情（回到 #search 并恢复详情对话框）；#shelf 仍为 7 本且未新增《潮汐档案》，进度与书签未写入持久化 state。",
+        "从搜书结果重开未入架详情并重选星舟后，仍可经详情目录直接打开第二章试读（detailContext.sourceId='star'，trialSession.info.chapter=1）。"
+      ],
+      "recovery": "误放弃可重新从结果/书单打开详情再读；在退出框点「再读一会儿」或关闭对话框可留在阅读器。",
+      "boundary": "临时阅读状态仅在原型内存；Flutter 现有实现未提供该临时会话与退出确认流程，不代表已实现。",
+      "anchors": ["data-read=", "id=\"exit-reader\"", "把这本书留在书架？", "data-action=\"discard-trial\"", "function finishExitReader()"]
+    },
+    {
+      "id": "CASE-TRIAL-READ-ADD",
+      "title": "临时阅读加架",
+      "views": ["VIEW-DETAIL", "VIEW-READER", "VIEW-SEARCH", "VIEW-SHELF"],
+      "flows": ["flow-trial-read"],
+      "transitions": ["t-trial-open-from-detail", "t-trial-read-chapter", "t-trial-exit-request", "t-trial-add", "t-trial-shelf-continue"],
+      "precondition": "《潮汐档案》id=8 不在书架；从搜书结果的未入架详情开始临时阅读，先在详情选择来源「星舟档案」。",
+      "steps": [
+        "在 #search 搜《潮汐档案》并打开详情，在 #detail-source 选择来源「星舟档案」，再展开详情内目录 .detail-catalogue，点击「堤岸上的刻痕」（data-detail-chapter=\"1\"）直接从详情目录打开第二章（不点 data-read）。",
+        "核对第二章章首未滚动时进度为 33%（33% 仅在章首未滚动时核对）；点击 #exit-reader，在「把这本书留在书架？」点击 data-action=\"add-trial-exit\"（加入并返回）。",
+        "检查返回的来处详情状态，再导航到 #shelf 查看《潮汐档案》与进度。",
+        "点击书卡或 #continue-reading 续读，核对章节与来源。"
+      ],
+      "expect": [
+        "addBook 后 state.shelf 为 8 本（包含 id=8），state.bookState[8] 保留 chapter=1、progress、sourceId='star' 与 lastRead；trialSession 清空并迁移书签。",
+        "toast「已放入书架，阅读进度一并保留」；finishExitReader 返回 readerReturn 来处，若从详情进入则重开详情并显示「已在书架」（从书卡/继续阅读进入则直接回来处，不重开详情）。",
+        "#shelf 出现《潮汐档案》（共 8 本），进度与继续阅读卡片一致；续读从原章节（第二章）与来源星舟开始，不回到第一章。"
+      ],
+      "recovery": "重复加入由 addBook 守卫拦截并提示「这本书已经在书架上了」；未入架时按钮状态由 syncReaderAdd 控制。",
+      "boundary": "加架与进度保留是原型离线行为；Flutter 的加架与阅读实现不同，需按 flutter-map 另行核对。",
+      "anchors": ["data-action=\"add-trial-exit\"", "已放入书架，阅读进度一并保留", "state.shelf.push(book.id)", "state.bookmarks[book.id]=[...trialSession.bookmarks]", "id=\"continue-reading\""]
+    },
+    {
+      "id": "CASE-SOURCE-SWITCH-PRESERVE",
+      "title": "换源保章节和进度",
+      "views": ["VIEW-SEARCH", "VIEW-DETAIL", "VIEW-READER"],
+      "flows": ["flow-source-switch"],
+      "transitions": ["t-search-open", "t-search-submit", "t-search-open-detail", "t-source-switch-open-detail", "t-source-switch-change", "t-source-switch-read"],
+      "precondition": "《潮汐档案》搜索结果含候选 lamp/star/paper；若已加架或临时阅读，已有章节/进度可验证。",
+      "steps": [
+        "打开《潮汐档案》详情，确认 #detail-source 可用（至少 2 个来源）。",
+        "换源前记录来源/章节/阅读进度；在阅读器读到第二章后点击 #reader-details 打开同一本书详情（不退出临时阅读），切换 #detail-source 到另一来源（如 star）。",
+        "核对 toast 与「当前来源」；换源后重新打开同一本（关闭详情后点击 data-read，或从书架续读），确认新来源、章节和进度保留。",
+        "跳到下一章，核对进度按滚动位置与分章变化，不做固定百分比断言。"
+      ],
+      "expect": [
+        "换源前记录来源/章节/阅读进度；切换来源仅改 sourceId（detailContext 与 bookState/trialSession），chapter、progress、scrollRatio 保持原值。",
+        "toast 显示「已换到星舟档案，章节与进度已保留」。",
+        "详情说明「示例来源共用同一份正文；切换保留当前章节与进度。」，目录与进度文案仍对应同一章。",
+        "换源后重新打开同一本，确认新来源、章节和进度保留，不重置到第一章；跳到下一章进度取决于滚动位置与分章，不做固定百分比断言。"
+      ],
+      "recovery": "非法来源目标被忽略；来源少于 2 个时下拉 disabled；可切回原来源。",
+      "boundary": "原型示例来源共用正文；Flutter 尚无换源迁移入口，不能视为已实现。",
+      "anchors": ["id=\"detail-source\"", "function changeBookSource(id)", "rememberBook(book,{sourceId:id})", "已换到${sourceLabel(id)}，章节与进度已保留", "示例来源共用同一份正文；切换保留当前章节与进度。"]
+    },
+    {
+      "id": "CASE-DUPLICATE-ADD",
+      "title": "重复加架",
+      "views": ["VIEW-SHELF", "VIEW-DETAIL", "VIEW-READER"],
+      "flows": ["flow-duplicate-add"],
+      "transitions": ["t-dup-add-guard", "t-dup-add-reader-sync"],
+      "precondition": "《雾港来信》id=1 已在默认书架中（或按 CASE-TRIAL-READ-ADD 已加入《潮汐档案》）。",
+      "steps": [
+        "从 #shelf 打开已入架书籍详情，观察加入按钮状态。",
+        "核对 addBook 重复调用路径（或详情按钮 data-mark）。",
+        "打开该书的阅读器，检查 #reader-add 与 #reader-add-footer 是否隐藏。"
+      ],
+      "expect": [
+        "详情的 data-add-book 按钮显示「已在书架」，另有 data-mark 可标为已读完或在读。",
+        "addBook 在 inShelf 时提前 return 并 toast「这本书已经在书架上了」，书架不产生重复条目。",
+        "阅读器中 #reader-add 与 #reader-add-footer hidden=true。"
+      ],
+      "recovery": "使用 data-mark 切换读完/在读；重复提示不影响已有进度。",
+      "boundary": "原型去重基于 book id + shelf 数组；Flutter 按书源地址与书址去重，规则不同。",
+      "anchors": ["function addBook(id,sourceId)", "if(inShelf(book)){toast('这本书已经在书架上了');return;}", "data-mark=", "function syncReaderAdd()", "$('#reader-add').hidden=hidden"]
+    },
+    {
+      "id": "CASE-IMPORT-UPDATE-SAME-URL",
+      "title": "同地址导入更新",
+      "views": ["VIEW-IMPORT", "VIEW-SOURCES"],
+      "flows": ["flow-import-same-url-update"],
+      "transitions": ["t-import-open", "t-import-read-file", "t-import-parse-single", "t-import-apply-new", "t-import-parse-update", "t-import-apply-update", "t-import-back", "t-import-error"],
+      "fixtures": ["fixtures/01-liubai-single.json", "fixtures/02-liubai-update.json"],
+      "precondition": "全新样稿状态；依次导入 01 与 02（两者 bookSourceUrl 均为 https://liubai.invalid）。",
+      "steps": [
+        "在 #sources 点击 data-action=\"import\" 打开添加书源，选择或粘贴 01-liubai-single.json，点击 #confirm-import。",
+        "核对预览标签「新增」与能力摘要后点击 data-action=\"apply-import\"，确认「新增 1 个书源」并查看列表（分组随笔，searchEnabled=true，discoverEnabled=false）。",
+        "再次打开导入，选择 02-liubai-update.json 并点击 #confirm-import，停在预览：核对标签「可更新」、条目默认勾选、#preserve-import 默认勾选。",
+        "保持 #preserve-import 勾选点击 data-action=\"apply-import\"：保留 01 的名称/分组与开关；重新以全新样稿状态重走 01→02（或在同地址已存在时手动勾选并取消 #preserve-import）再保存，对比采用 02 的分组与开关。"
+      ],
+      "expect": [
+        "01 首次导入：解析 searchCapable=true、discoverCapable=true、searchEnabled=true、discoverEnabled=false（enabledExplore=false）、group=随笔、updatedAt=1700000000000，预览 1 条「新增」，保存后 #source-list 出现留白书局且标注「尚未连接」。",
+        "02 同地址导入：因 updatedAt=1735000000000 大于 01，status='update'，标签「可更新」；同地址不新增重复记录。",
+        "保持 #preserve-import 勾选：保留 01 的名称「留白书局」与分组「随笔」，开关按新能力裁剪（01 原 discoverEnabled=false 则保持 false；searchEnabled 保持 true）；对话框显示「替换 1 个书源」。",
+        "取消 #preserve-import：采用 02 的分组「旧书」、searchEnabled=false、discoverEnabled=true；对话框显示「替换 1 个书源」。",
+        "同地址已存在且新输入更新时间不晚于现有记录（如 02 已保存后再导入 01）：status='existing'，条目默认不勾选；手动勾选后仍可替换。"
+      ],
+      "recovery": "错误输入在 #import-error 显示明确提示且不保存；预览未勾选任何项提示「请勾选至少一个需要保存的书源。」；点击 data-action=\"import-back\" 可重新选择。",
+      "boundary": "原型同地址更新按 bookSourceUrl 匹配、比较 lastUpdateTime 判定可更新；预览默认勾选非已存在条目并显示默认勾选的 #preserve-import，保留原名称/分组并把开关限制在新能力内，取消勾选才采用新记录的分组与开关；保存只写静态摘要、不验证连通性。Flutter 当前同地址导入按地址整体替换整条记录，且导入前无覆盖预览，新内容缺省字段按默认值补齐（source-research.md），与原型不同。",
+      "anchors": ["source.updatedAt>Number(existing.updatedAt||0)?'update':'existing'", "id=\"preserve-import\"", "next.searchEnabled=!!existing.searchEnabled&&source.searchCapable", "替换 ${updated} 个", "已保存静态识别结果。外部源尚未连接，不会在这份离线预览中产生书籍。"]
+    },
+    {
+      "id": "CASE-IMPORT-MIXED-STATIC",
+      "title": "混合导入静态限制",
+      "views": ["VIEW-IMPORT", "VIEW-SOURCES", "VIEW-SEARCH", "VIEW-DISCOVER", "VIEW-LIST"],
+      "flows": ["flow-import-mixed-static"],
+      "transitions": ["t-import-open", "t-mixed-preview", "t-mixed-apply", "t-mixed-search-limit", "t-mixed-discover-limit", "t-mixed-invalid-batch"],
+      "fixtures": ["fixtures/03-mixed-batch.json"],
+      "precondition": "全新样稿状态；使用 03-mixed-batch.json 4 项混合数组（地址均 https://*.invalid）。",
+      "steps": [
+        "打开导入对话框，粘贴/选择 03-mixed-batch.json，点击 #confirm-import 查看预览。",
+        "核对 4 条能力摘要与标签后点击 data-action=\"apply-import\" 保存。",
+        "在 #sources 核对 4 个外部源能力行均含「尚未连接」。",
+        "对第 1、4 项确认提供去搜书，对第 2 项去逛逛，对第 3 项确认无可用入口，观察外部源静态限制。",
+        "另用非法 URL/坏 JSON 验证整批错误提示。"
+      ],
+      "expect": [
+        "预览 4 条均标「新增」：第 1 项有搜索结构、无发现结构；第 2 项无搜索结构、有 1 个发现入口；第 3 项有 searchUrl 但缺 ruleSearch.bookList → 未识别搜索结构；第 4 项 bookSourceName 为空时原型以 hostname 回退为 missing-name.invalid 并被接受，且因带 searchUrl 与 ruleSearch.bookList 仍识别搜索结构。",
+        "保存后 state.sources 新增 4 条 local=false、inventory=[] 的外部记录，列表标注「尚未连接」，无「示例」标签；第 1、4 项提供去搜书入口，第 2 项提供去逛逛入口，第 3 项无可用入口。",
+        "外部源搜索：仅计入「个外部源仅静态记录」，不生成结果；空态追加「外部真实源尚未连接，不会生成模拟搜索结果。」",
+        "外部发现入口：显示「入口已记录，尚未连接书源」，无书籍，提供 sample-import。",
+        "非法批次整批报错到 #import-error，不保存任何项。"
+      ],
+      "recovery": "导入本地示例源获得可离线阅读内容；修正非法批次后重试；第 3 项缺失规则不会在原型中补成可用能力。",
+      "boundary": "原型导入只做静态结构识别，不执行规则、不联网；空 bookSourceName 回退为 URL 主机名，非法 URL/JSON 整批拒绝，外部源仅保存摘要并显示「尚未连接」。Flutter 当前支持书源链接、粘贴与 UTF-8 .json/.txt 导入，批量允许部分成功，保存完整书源记录，并在搜索时按 searchUrl 与搜索列表规则解析（source-research.md），与原型不同。",
+      "anchors": ["function parseSources(text)", "source.bookSourceName||source.name||new URL(url).hostname", "尚未连接", "外部真实源尚未连接，不会生成模拟搜索结果。", "入口已记录，尚未连接书源"]
+    },
+    {
+      "id": "CASE-NO-RESULT-RECOVERY",
+      "title": "无结果恢复",
+      "views": ["VIEW-SEARCH", "VIEW-DISCOVER", "VIEW-LIST", "VIEW-IMPORT"],
+      "flows": ["flow-no-result-recovery"],
+      "transitions": ["t-search-empty-reset", "t-search-no-source", "t-discover-filter-empty", "t-discover-no-source", "t-list-filter-empty", "t-discover-external-empty"],
+      "precondition": "全新样稿状态；分别构造无结果场景。",
+      "steps": [
+        "在 #search 提交不存在的书名，点击 data-action=\"reset-search-scope\"。",
+        "关闭全部参与搜书开关后再次搜索，观察空态并点击 data-action=\"sample-import\"。",
+        "在 #discover 输入不匹配书源名，点击 data-action=\"clear-discover-filter\"；再关闭全部发现开关观察空态。",
+        "在书单选择导致 0 结果的 facet/题材组合，点击 data-action=\"clear-result-filter\"。",
+        "打开外部静态源发现入口，点击 data-action=\"sample-import\"。"
+      ],
+      "expect": [
+        "搜书空态显示「暂时没找到这本书」，重置按钮恢复 scope='all' 并重新查询。",
+        "无参与源时空态显示「还没有参与搜书的源」并提供「导入示例书源」。",
+        "发现筛选空态显示「没有匹配的书源。试试更短的名称或其他分组。」，清除后恢复全部可见源。",
+        "无发现源时空态显示「还没有可展示的发现书源。去管理页开启发现，或导入含本地书籍的示例源。」。",
+        "书单空态显示「这一格，暂时留白」，清除筛选后恢复入口全部书籍。",
+        "外部源入口显示「入口已记录，尚未连接书源」且可转去导入示例源。"
+      ],
+      "recovery": "各空态均提供对应清除/重置/导入示例源按钮；筛选和范围调整后结果即时刷新。",
+      "boundary": "原型空态文案与恢复按钮为离线样稿；Flutter 现有空态与错误提示不同，需另行实现与验证。",
+      "anchors": ["暂时没找到这本书", "还没有参与搜书的源", "没有匹配的书源。试试更短的名称或其他分组。", "还没有可展示的发现书源。去管理页开启发现，或导入含本地书籍的示例源。", "这一格，暂时留白", "入口已记录，尚未连接书源"]
+    },
+    {
+      "id": "CASE-VIEWPORT-SWITCH",
+      "title": "视口切换",
+      "views": ["VIEW-SHELF", "VIEW-DISCOVER", "VIEW-LIST", "VIEW-SOURCES"],
+      "flows": ["flow-viewport-switch"],
+      "transitions": ["t-viewport-mobile-results", "t-viewport-mobile-back", "t-viewport-desktop-split", "t-viewport-phone-nav", "t-viewport-tablet-rail", "t-viewport-hash-route"],
+      "precondition": "全新样稿状态；在浏览器中调整容器内容盒宽 C（发现单双栏按 C ≤760 / C >760 切换，不按视口宽）并操作发现入口与 hash；视口断点另行核对。",
+      "steps": [
+        "在容器内容盒宽 C ≤760 下进入 #discover，选择入口进入书单，再点 .results-back（「书源目录」）返回目录。",
+        "将容器内容盒宽调整到 C >760（桌面），确认发现页双栏同时显示且状态保留。",
+        "视口调整到 600–1199px，确认侧栏变为 80px 图标栏。",
+        "视口调整到 ≤599px，确认侧栏隐藏、底部 .bottom-nav 显示并可切换视图。",
+        "使用浏览器后退/前进或修改 hash（#shelf/#discover/#sources/#reader）观察 routeHash()。"
+      ],
+      "expect": [
+        "C ≤760 时分类入口每行三项，选入口进入结果态并滚顶，显示「书源目录」与面包屑；返回目录恢复滚动位置。",
+        "C >760 时目录和书单并显，可用面包屑返回；选中项、筛选与页码随尺寸调整保留。",
+        "600–1199px：.shell 变为 80px 图标侧栏，导航仍可用。",
+        "≤599px：.sidebar display:none，.bottom-nav 显示，data-nav 切换正常，顶栏保留搜索/导入入口。",
+        "hash 变化触发 routeHash()：合法视图切换；#reader 打开 lastBook 或退出确认；非法 hash 不切换。"
+      ],
+      "recovery": "调整容器内容盒宽恢复原布局；书单/目录可用 .results-back 与 data-action=\"discover-catalog\" 切换；非法 hash 保持当前视图。",
+      "boundary": "发现单双栏、单栏分类三项与选入口滚顶共用容器查询 C ≤760；990px 是发现栏收窄条件，599/1199px 是视口导航断点。修订后的原型断点待验证。",
+      "anchors": ["@container (max-width:760px)", "--discover-single-column:1", "@media (max-width:599px)", "@media (min-width:600px) and (max-width:1199px)", "class=\"bottom-nav\"", "function routeHash()"]
+    }
+  ],
+  "bindings": {
+    "prototype": "prototype/discovery.html",
+    "prototypeResolvedFrom": "docs/design/modu-ui-handoff",
+    "storageKey": "modu-discovery-offline-v1",
+    "hashRoutes": ["#shelf", "#discover", "#search", "#sources", "#assistant", "#profile", "#reader"],
+    "initialRoute": "无 hash 时默认 discover，并 history.replaceState(null,'','#discover')；初始 hash 为 reader 时 openReader(state.lastBook)。",
+    "entryFunctions": {
+      "VIEW-SHELF": "renderBooks()",
+      "VIEW-DISCOVER": "renderDiscovery()",
+      "VIEW-LIST": "chooseEntry(sourceId,entryId) / renderDiscovery()",
+      "VIEW-SEARCH": "openSearch(scope) / submitSearch(query) / renderBookSearch()",
+      "VIEW-DETAIL": "openDetails(id,options={}) / renderDetails()",
+      "VIEW-READER": "openReader(id,chapter) / renderImageChapter() / exitReader() / finishExitReader()",
+      "VIEW-SOURCES": "renderSources() / openSourceMenu(id) / editSource(id) / navigateSource(id,purpose)",
+      "VIEW-IMPORT": "openImport() / importSources() / showImportReview() / applyImport()"
+    },
+    "eventDelegation": {
+      "click": "统一委托 data-close / data-nav / data-read / data-detail / data-add-book / data-detail-chapter / data-expand / data-entry / data-discover-facet / data-${kind}-page / data-search-source / data-browse-source / data-query / data-source-menu / data-edit-source / data-source-pin / data-source-refresh / data-source-delete / data-confirm-source-delete / data-source-search / data-source-discover / data-filter / data-mark / data-sort / data-chapter / data-catalogue / data-paper-choice / data-font / data-agent-mode / data-prompt / data-action。图片页、返回、刷新和目录按钮直接绑定。",
+      "change": "document.addEventListener('change',...) 处理 #discover-option 与 #detail-source",
+      "formsAndInputs": "#book-search-form submit→submitSearch；#detail-group-form submit 保存本地分组；#search-input input→renderSearch；#discover-source-name input / #discover-group change；#manage-source-name input / #manage-group change；#source-file change；#search-scope change；#chat-form submit",
+      "keyboard": "Escape 关闭最上层 dialog 或切换阅读工具栏，图片加载中则退出阅读；Ctrl/Cmd+K 与 / 打开搜书；文字阅读中 Ctrl/Cmd+B 切换书签、ArrowLeft/ArrowRight 切章",
+      "history": "popstate / hashchange → routeHash()"
+    },
+    "fixtures": {
+      "01-liubai-single.json": "fixtures/01-liubai-single.json",
+      "02-liubai-update.json": "fixtures/02-liubai-update.json",
+      "03-mixed-batch.json": "fixtures/03-mixed-batch.json"
+    },
+    "notFlutterEvidence": "原型用例是交接预期，recordedRoutes 是 Legado 录屏观察；Flutter 实现状态见 flutter-map.md，实测边界见 verification.md。"
+  }
+}
