@@ -28,7 +28,7 @@
 |---|---|
 | `scripts/build.ps1` | Windows / PowerShell 构建入口：`-Platform android\|ios\|windows\|macos\|linux\|harmony`，`-Mode debug\|release`，`-TargetPlatform`（透传 `--target-platform`），`-FlutterStorageBaseUrl`（覆盖 engine 制品源）。Android 构建会探测当前 `FLUTTER_STORAGE_BASE_URL` 是否含当前版本 engine 制品，缺失时自动回退官方源并告警。已实测：`pwsh scripts/build.ps1 -Platform android -TargetPlatform android-arm64` 成功（自动回退官方源，9.3s，产物存在）；Windows debug/release 构建成功（`docs/evidence/wave-6/windows.md` 第 1 节） |
 | `scripts/build.sh` | macOS / Linux / Git Bash 构建入口：`scripts/build.sh <platform> [debug\|release] [target-platform]`，逻辑与 ps1 一致。已通过 `wsl bash -n` 语法检查，未实际执行构建 |
-| `.github/workflows/ci.yml` | 六端 CI 定义：analyze-test、Android APK(debug)、Windows、Linux、macOS、iOS(no-codesign) 六个 job；HarmonyOS job 以注释占位（需自托管 runner 带 DevEco 工具链）。**未实测**：仅创建文件，未建远程仓库、未 push、未在 GitHub Actions 运行 |
+| `.github/workflows/ci.yml` | 自动构建 CI 定义：5 个平台构建（Android APK、Windows、Linux、macOS、iOS，均为 debug，iOS 不签名）+ 代码分析与测试，共 6 个构建/检查 job；末尾 `build-summary` 仅用 `needs.<id>.result` 生成中文结果汇总表写入运行页 Summary（不改变各任务行为与原生 GitHub 通知）。GitHub 原生通知的固定状态文字与按钮无法通过工作流翻译；中文失败项出现在汇总任务名，完整中文结果表在运行页。HarmonyOS job 以注释占位（需自托管 runner 带 DevEco 工具链）。**中文汇总未在 GitHub Actions 上实测** |
 
 ## HarmonyOS 可行性评估（Wave 2，2026-12-23）
 

@@ -1,6 +1,7 @@
-# legado-cross CI：六端构建矩阵（仅文件定义，尚未在远程仓库实际运行验证）
+# legado-cross CI：5 个平台构建 + 代码分析与测试 + 结果汇总
 # 触发：push 到 main / PR / 手动
-name: ci
+# GitHub 原生通知的固定状态文字与按钮无法通过工作流翻译；中文失败项见汇总任务名，完整中文结果表在运行页 Summary（中文汇总未在 GitHub Actions 上实测）
+name: 自动构建
 
 on:
   push:
@@ -47,7 +48,7 @@ jobs:
         run: python3 -m unittest discover -s scripts/dsh -p 'test_mobile*.py' -v
 
   build-android:
-    name: Android APK (debug)
+    name: Android APK 调试版
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -68,7 +69,7 @@ jobs:
           path: apps/reader/build/app/outputs/flutter-apk/app-debug.apk
 
   build-windows:
-    name: Windows (debug)
+    name: Windows 调试版
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -85,7 +86,7 @@ jobs:
           path: apps/reader/build/windows/x64/runner/Debug/
 
   build-linux:
-    name: Linux (debug)
+    name: Linux 调试版
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -106,7 +107,7 @@ jobs:
           path: apps/reader/build/linux/x64/debug/bundle/
 
   build-macos:
-    name: macOS (debug)
+    name: macOS 调试版
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -123,7 +124,7 @@ jobs:
           path: apps/reader/build/macos/Build/Products/Debug/
 
   build-ios:
-    name: iOS (no codesign)
+    name: iOS 调试版（不签名）
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -138,6 +139,58 @@ jobs:
         with:
           name: ios-debug
           path: apps/reader/build/ios/iphoneos/Runner.app
+
+  build-summary:
+    name: >-
+      ${{ contains(needs.*.result, 'failure') && format('失败项汇总{0}{1}{2}{3}{4}{5}',
+      needs.analyze-test.result == 'failure' && ' · 检查与测试' || '',
+      needs.build-android.result == 'failure' && ' · Android APK' || '',
+      needs.build-windows.result == 'failure' && ' · Windows' || '',
+      needs.build-linux.result == 'failure' && ' · Linux' || '',
+      needs.build-macos.result == 'failure' && ' · macOS' || '',
+      needs.build-ios.result == 'failure' && ' · iOS' || '')
+      || contains(needs.*.result, 'cancelled') && '结果汇总 · 有任务取消'
+      || contains(needs.*.result, 'skipped') && '结果汇总 · 有任务跳过'
+      || (needs.analyze-test.result == 'success' && needs.build-android.result == 'success'
+      && needs.build-windows.result == 'success' && needs.build-linux.result == 'success'
+      && needs.build-macos.result == 'success' && needs.build-ios.result == 'success')
+      && '结果汇总 · 全部通过'
+      || '结果汇总 · 部分任务未完成' }}
+    needs: [analyze-test, build-android, build-windows, build-linux, build-macos, build-ios]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: 生成结果汇总表
+        working-directory: ${{ github.workspace }}
+        env:
+          R_CHECK: ${{ needs.analyze-test.result }}
+          R_ANDROID: ${{ needs.build-android.result }}
+          R_WINDOWS: ${{ needs.build-windows.result }}
+          R_LINUX: ${{ needs.build-linux.result }}
+          R_MACOS: ${{ needs.build-macos.result }}
+          R_IOS: ${{ needs.build-ios.result }}
+        run: |
+          label() {
+            case "$1" in
+              success) printf '✅ 成功' ;;
+              failure) printf '❌ 失败' ;;
+              cancelled) printf '🚫 已取消' ;;
+              skipped) printf '⏭️ 已跳过' ;;
+              *) printf '❔ 未知' ;;
+            esac
+          }
+          {
+            printf '| 任务 | 结果 |\n'
+            printf '| --- | --- |\n'
+            printf '| 检查与测试 | %s |\n' "$(label "$R_CHECK")"
+            printf '| Android APK | %s |\n' "$(label "$R_ANDROID")"
+            printf '| Windows | %s |\n' "$(label "$R_WINDOWS")"
+            printf '| Linux | %s |\n' "$(label "$R_LINUX")"
+            printf '| macOS | %s |\n' "$(label "$R_MACOS")"
+            printf '| iOS | %s |\n' "$(label "$R_IOS")"
+          } >> "$GITHUB_STEP_SUMMARY"
 
   # HarmonyOS 构建未启用：
   # - 需要 Flutter-OH SDK（CPF-Flutter/flutter_flutter，最新稳定 3.44.9+ohos-1.0.0，落后当前 3.50.1）
