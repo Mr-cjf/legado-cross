@@ -183,18 +183,18 @@ node scripts/agent-smoke/mcp-smoke.mjs --token '<token>' --expect-tools 15
 ### 11.1 首次使用与开启方式（Windows x64）
 1. 在书架点「Agent 接入」，把接入模式选为**内嵌 dsh**。若本机没有可用运行时（未设置 `LEGADO_DSH_PATH`、没有已校验的下载 runtime，且 PATH 中没有开发期 `dsh`），首次进入会从官方 PyPI 下载约 91 MB 的 wheel 并校验（wheel 大小与 SHA-256、解包文件集合及 entry/companions 校验，进度显示在横幅）；之后的进入直接复用已安装 runtime。
 2. 回到书架点「AI 助手」进入会话页。尚未保存 API Key 时，顶部横幅会提示并提供「去配置」；也可在会话页顶栏点「模型配置」打开同一对话框。
-3. 在模型配置对话框确认 Provider 为 `deepseek-official`、Model 为 `deepseek-v4-flash`；使用官方端点时 Base URL 可留空（Base URL 如填写须为绝对 http(s) URL，不含 userinfo/query/fragment；明文 http 会明文传输 API Key，建议 https）。代理 URL、推理强度、Max Tokens 均可留空。API Key 必填，保存后不回显；已有保存的 API Key 时留空表示沿用，清除需二次确认。配置仅保存在本机。
-4. 内嵌模式已启用时，保存模型配置会自动重启内嵌宿主并生效，**无需重启 App**；重启可能打断正在进行的会话，重新打开历史会话时会尝试恢复（`session/resume`，失败按新会话打开并提示上下文丢失）。
+3. 模型配置对话框分为**模型列表页**与**编辑页**两级（多模型配置档案见 §11.8；该能力位于开发中的功能分支 `feature/multi-model-profiles-v2`，尚未合并/发布）。列表页显示当前使用模型，可「添加模型」、对非当前档案「设为当前」、编辑或删除档案；编辑页填写 Provider（默认 `deepseek-official`）与 Model（默认 `deepseek-v4-flash`），Base URL、代理 URL、推理强度、Max Tokens 收在默认折叠的「高级设置」中，均可留空（Base URL 如填写须为绝对 http(s) URL，不含 userinfo/query/fragment，路径为空或 `/`；明文 http 会明文传输 API Key，建议 https）。API Key 必填，保存后不回显（已保存时显示「已保存（不显示）」，留空表示沿用）；清除需二次确认。配置仅保存在本机。
+4. 内嵌模式已启用时，**只有影响当前使用模型（active）的保存才会自动重启内嵌宿主并生效**（设为当前、编辑当前模型参数、写入或清除当前模型的 API Key），**无需重启 App**；新增档案、编辑/删除非当前档案、清除其他档案的 Key 只保存不重启。重启会中断正在进行的回合并丢失会话上下文，本地历史仍可查看，需新建会话继续（重新打开历史会话时会尝试 `session/resume`，失败按新会话打开并提示上下文丢失）。
 - **运行时更新与手机路径（Wave 7 验收后的新工作）**：当前发布基线为 `0.3.0rc2` / `0.3.0-rc.2`（不表示用户机已完成升级）。Windows x64 受管运行时支持应用内独立更新、激活与回退，保留旧版与数据；`LEGADO_DSH_PATH` 或 PATH 等未托管路径不参与更新和回退。Android 需用户自装 Termux + proot-distro Ubuntu 24.04 并配对同一台手机上的可信本机伴侣才能运行内嵌模式；App 不打包、不下载、不执行 Linux x64/arm64 runtime 二进制，不新增 Android 权限；该路线属实验性，UI 与真实组合未完整验收、真机未端到端验证，不构成官方 Android 支持，iOS 不承诺。详见 [dsh-updates.md](dsh-updates.md)、[android-dsh.md](android-dsh.md)。
 - 书源草案确认：在书架「Agent 接入」面板底部「书源草案」区查看 Agent 生成的草案——未验证的点「调试」，通过后显示「已验证」，再点「确认保存」才写入正式书源库（Agent 不能自动写入正式库）；验证已过期显示「需重新调试」；覆盖已有书源、取消/删除草案均有二次确认。草案生命周期细节见 §5。
-- App 不会自动导入 CC Switch 的配置，也不会把 App 内的模型设置或 API Key 发给外接 dsh；外接模式仍按 §1–§10 自行启动与配置。
+- App 不会自动导入 CC Switch 的配置，也不会把 App 内的模型设置或 API Key 发给外接 dsh；外接模式仍按 §1–§10 自行启动与配置。App 亦不支持账号登录或模型列表自动发现，Provider/Model 由用户手动填写。
 - 模型可选项说明（Wave 7 修复后）：`推理强度` 可选 `不设置 / off / low / high / max`，`Max Tokens` 可选（正整数且不超过 `9007199254740991`）。只有显式选择/填写的值才会在 `initialize` 顶层下发给 runtime；留空保存为 `null` 并在重启后的宿主中省略该键，由运行时/模型决定默认值（关闭遥测的离线实测见 `docs/evidence/wave-7/sdk-model-options.md`）。`off` 是显式关闭推理，与“不设置”不同。历史越界配置不会被静默改写，打开对话框会提示原因并允许重新填写保存（不支持的值会以 `invalidConfig` 报错，不启动 runtime）。
 - 旧版开关 `reader.agent.v1` 自动迁移为 `external`/`off`；外接模式保留 §1–§10 的面板与草案流程，**不带会话 UI**。
 - 存储提醒：真实模型验收 harness 使用只读内存凭据存储，**不代表正式应用的实际存储方式**。正式应用把 API Key 以明文 JSON 保存在 `<应用支持目录>/agent_store/agent_host/model-credentials.v1.json`（MCP/WS 令牌在 `agent_store/tokens.v1.json`，与 `agent_host/` 并列），请勿分享数据目录。
 
 ### 11.2 数据目录
 `<应用支持目录>/agent_store/` 下：`drafts.v1.json`（书源草案）、`tokens.v1.json`（MCP/调试 WS 令牌）、`agent_host/`（内嵌宿主私有目录）。
-`<应用支持目录>/agent_store/agent_host/` 下：`config.v1.json`（模型配置）、`model-credentials.v1.json`（API Key，明文 JSON）、`sessions/index.v1.json` 与 `<sessionId>.events.v1.jsonl`、`dsh_home/`（`DSH_HOME`）、`runtimes/<platform>-<arch>/<runtimeVersion>/`、`patches/legado-mcp.patch.yml`、`downloads/`、`workspace/`、`resource_cache/`。这些文件均为明文，请勿分享数据目录。
+`<应用支持目录>/agent_store/agent_host/` 下：`config.v2.json`（多模型配置：`modelProfiles` + `activeId`，顶层 `model` 为当前档案投影；原子写备份 `config.v2.json.bak`）、`config.v1.json`（旧版单模型配置，仅当 v2 主文件与备份均缺失时迁移读取，不再写入/修改）、`model-credentials.v1.json`（API Key，明文 JSON，按 `credentialRef` 键保存）、`sessions/index.v1.json` 与 `<sessionId>.events.v1.jsonl`、`dsh_home/`（`DSH_HOME`）、`runtimes/<platform>-<arch>/<runtimeVersion>/`、`patches/legado-mcp.patch.yml`、`downloads/`、`workspace/`、`resource_cache/`。这些文件均为明文，请勿分享数据目录。
 
 ### 11.3 runtime 下载与定位
 - 内嵌 runtime **不随仓库/安装包分发**。首次进入内嵌模式时从官方 PyPI 下载 wheel `deepseek-harness-runtime-bin 0.3.0rc2`（MIT；`deepseek_harness_runtime_bin-0.3.0rc2-py3-none-win_amd64.whl`，91,234,085 B，sha256 `869fa6783aaf9034771276c6550729380be4cb2414c80a53f5443f076ee1884c`），按 `apps/reader/assets/dsh/runtime-manifest.json` 校验 wheel 大小/SHA-256、解包后 entry 与 companions（含 `-rg.exe`）SHA-256 及许可文件存在，再原子移入 `runtimes/`。安装需要联网访问 `files.pythonhosted.org`。
@@ -245,3 +245,33 @@ node scripts/agent-smoke/mcp-smoke.mjs --token '<token>' --expect-tools 15
 - `scripts/dsh/stub-model-server.mjs`、`scripts/dsh/runtime-manifest.json`、`apps/reader/assets/dsh/runtime-manifest.json`、`scripts/android-probe/`（Android 探测产物）。
 - 测试与证据：`docs/evidence/wave-7/acceptance-real-model.md`、`docs/evidence/wave-7/logs/real/`、`docs/evidence/wave-7/sdk-model-options.md`、`docs/evidence/wave-7/acceptance-k.md`、`docs/evidence/wave-7/logs/k/`、[embedded-shutdown.md](evidence/wave-7/embedded-shutdown.md)（关闭后端口重绑独立离线补验），以及 `runtime-probe.md`、`protocol-probe.md`、`runtime-license-inventory.md`、`distribution-review.md`、`android-probe/report.md`。
 - 验收 harness：`apps/reader/test/integration/embedded_agent_acceptance_test.dart`（stub）、`embedded_agent_real_model_test.dart`（真实模型），均默认跳过，见 §11.6。
+
+### 11.8 多模型配置档案（分支 `feature/multi-model-profiles-v2`，开发中）
+
+> 该能力在功能分支 `feature/multi-model-profiles-v2` 上实现，**尚未合并、未发布**；本节按当前分支实际代码描述，不承诺已发布行为。需求记录见 [versions/multi-model-profiles-v2/README.md](versions/multi-model-profiles-v2/README.md)。
+
+**配置与 active**
+- `config.v2.json`（schemaVersion 2）保存 `modelProfiles`（至少一个、`id` 唯一、`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`，`name` 可空、展示名回退为 `model` 字符串）、`activeId`（指向当前使用档案，默认 `default`）和顶层 `model`（active 档案投影）；未知顶层字段保留。每个档案含 provider、model、credentialRef（默认 `DEEPSEEK_API_KEY`）、baseURL、proxyURL、reasoningEffort、maxTokens。
+- `activeId` 指向的档案是运行时实际使用的模型：启动/重启宿主按 active 生成模型参数与 `DEEPSEEK_API_KEY`/`DEEPSEEK_BASE_URL`/`HTTP(S)_PROXY`，API Key 取自 active 的 `credentialRef`。非 active 档案只保存备用，可增删改与清除其 Key 而不重启；设为当前后才影响宿主。界面不修改 `credentialRef`，新增档案均用默认 `DEEPSEEK_API_KEY`，因此多档案默认共用同一已保存 Key；清除 Key 作用于该 `credentialRef` 下的所有档案。
+
+**入口与操作**
+- 会话页顶栏「模型配置」与未保存 Key 横幅「去配置」打开两级对话框：列表页（当前使用摘要、添加模型、当前项「当前使用」徽章、非当前项「设为当前」、所有项「编辑」「删除」、取消/完成）与编辑页（Provider/Model、默认折叠的「高级设置」含 Base URL/代理 URL/推理强度/Max Tokens、API Key 输入与状态「已保存（不显示）」/「未填写」、清除 API Key、取消/保存）。已存 Key 不回显，留空表示不修改；保存进行中禁止返回/遮罩关闭。新增档案 `id` 自动取首个未使用的 `profile-N`。
+- 设为当前、编辑 active、为 active 写入或清除 Key 会重启内嵌宿主并提示「已保存，正在重启内嵌 Agent…」；新增、编辑/删除非当前档案、清除其他档案的 Key 不重启，关闭后提示「模型配置已保存」。
+- 删除档案需确认（「删除模型配置？」/「将删除「<展示名>」；不会删除已保存的 API Key。」）：删除不清理已存 Key；删除非当前档案不重启；删除当前档案顺位取剩余第一个为新 active 并重启；仅剩一个时拒绝并提示「至少保留一个模型配置」。清除 Key 需确认（「清除已保存的 API Key？」/「清除后需要重新填写并保存 API Key，内嵌 Agent 才能调用模型。」），清除后需重新填写保存才能调用模型。
+
+**存储、迁移与损坏**
+- 读取顺序：`config.v2.json`（主文件损坏时可回退有效 `config.v2.json.bak`）→ 仅当 v2 主文件与备份均不存在时读 `config.v1.json` → 均不存在时用默认单档案（`deepseek-official`/`deepseek-v4-flash`/`DEEPSEEK_API_KEY`）。
+- 只读 v1 迁移：仅 v1 时迁移为单个 `default` 档案（`name` 空，展示名为 model 值），保留 v1 的模型字段与未知顶层字段；不写、不改 `config.v1.json`，读取不生成 v2。**首次保存**（添加/编辑/设为当前/删除等）才原子写入 `config.v2.json` 并把有效旧主文件轮转为 `.bak`；之后优先读 v2，v1 不再读取或更新。
+- v2 存在但损坏或结构非法（schemaVersion 非 2、`modelProfiles` 缺失/为空、`activeId` 缺失或不存在等）→ `invalidConfig`（`agent host config is corrupt/invalid: ...`），**不回退 v1、不覆盖原文件**；v1 损坏/非法同样报错。启动内嵌读取失败时不启动宿主，Gate 显示「读取内嵌 Agent 模型配置失败：…」可点「去配置」；对话框显示「读取模型配置失败：…」并以默认值展示，允许重新填写保存（写入新的 v2）。
+- **v2 文件缺失会再次按 v1/default 读取**：`config.v2.json` 与其 `.bak` 均不存在时重新读取 v1（存在时）或默认配置；v1 保持迁移前内容，迁移后的多档案改动不会保留。
+- **单向降级语义**：仅 v1→v2 单向迁移，无 v2→v1 回写，v1 永不被更新；不认识 v2 的旧版只会读到未更新的 v1 快照，回退旧版不会得到多档案或迁移后的改动；删除 v2 回到 v1/default 不等于降级写回 v1。
+
+**重启、历史与失败**
+- 影响 active 的保存/切换/清除会重启宿主：当前回合被中断、会话上下文丢失，本地历史仍可查看，需新建会话继续（提示「内嵌 Agent 已重启，会话上下文已丢失，本地历史仍可查看，请新建会话继续」/「已中断当前回合，…」）；重启后重新打开历史会话仍尝试 `session/resume`，失败按新会话打开并提示。宿主已重启但原会话未恢复时新配置已生效且不回滚，界面保留切换锁、旧会话视图禁止发送，直到重新打开或新建会话。
+- 配置与凭据保存失败：配置写盘失败 →「保存模型配置失败：…」，不写 Key、不重启；Key 写入失败 → 尽力回滚先前配置并报错，不重启；清除 Key 失败 →「清除 API Key 失败：…」，Key 保留。错误在对话框/会话错误区展示，对话框保持打开。
+- 重启失败：修改 active/切 active/写 Key 后失败 → 回滚到先前配置并提示「已保存配置，但重启内嵌 Agent 失败…」；仅清除 active Key 后失败 → 配置未变不回滚（Key 已清除），提示「已清除 API Key，但重启内嵌 Agent 失败…」；回滚本身失败仅记调试日志；残留切换锁可由下一次模型配置保存接管重试。
+
+**Android 约束**
+- Android 本机内嵌只支持默认凭据 `DEEPSEEK_API_KEY`：active 的 `credentialRef` 非默认且该凭据已存 Key 时启动被拒（「当前安卓内嵌运行时只支持默认 DEEPSEEK_API_KEY，请改用默认凭据后再启动内嵌 Agent」）。对话框显示本机凭据/联网说明；active 使用非默认凭据时显示恢复横幅，「恢复默认凭据」只把 active 的 `credentialRef` 改回默认（不迁移/不删除旧 Key、不显示旧键名、不自动保存），恢复后仍需确认/填写 API Key 并保存（默认凭据已有 Key 时显示「已保存（不显示）」，留空不覆盖）。
+- Android 下把非默认凭据档案设为当前、保存仍为非默认凭据的 active、删除 active 后顺位为非默认凭据均被拒且不落盘；非 active 档案编辑不触发该限制，非 Android 模式不显示恢复入口并沿用原 `credentialRef`。现有 Android 模拟器证据（`docs/evidence/wave-7/android-single-app-smoke.md`、`android-release-ui.md`）沿用，真实 API 模型与 ARM 真机未在 Android 验证。
+- 相关测试：`apps/reader/test/services/agent_host/contract_test.dart`、`file_agent_host_config_store_test.dart`、`test/features/reader/agent_chat_controller_test.dart`、`agent_chat_dialog_test.dart`、`android_embedded_agent_test.dart`。
