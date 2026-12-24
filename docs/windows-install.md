@@ -2,7 +2,7 @@
 
 本文面向使用 Windows x64 试用预发布压缩包 `legado-cross-windows-x64.zip` 的用户，说明安装、首次运行、内嵌 dsh 的联网与更新边界，以及哪些数据不会被删除。公开下载入口见 [README](../README.md) 顶部的「下载试用版」。Agent 接入协议见 [agent-integration.md](agent-integration.md)，内嵌运行时更新机制见 [dsh-updates.md](dsh-updates.md)，第三方许可见 [licensing.md](licensing.md)。
 
-> 适用范围为公开试用预发布 `preview-2594e5c` 的 `legado-cross-windows-x64.zip`（Windows x64，未签名，代码基线 `2594e5c`，Wave 7 构建产物）。下载入口见 [README](../README.md) 顶部，校验文件为 [SHA256SUMS.txt](https://github.com/Mr-cjf/legado-cross/releases/download/preview-2594e5c/SHA256SUMS.txt)，预发布页面见 [preview-2594e5c](https://github.com/Mr-cjf/legado-cross/releases/tag/preview-2594e5c)。开发者本机构建产物路径为 `build/legado-cross-windows-x64.zip`，与公开下载区分开。构建与校验记录见 [evidence/wave-7/windows-build.md](evidence/wave-7/windows-build.md)。其它平台不在本文范围。
+> 适用范围为公开试用预发布 `preview-9bfabb4` 的 `legado-cross-windows-x64.zip`（Windows x64，未签名，代码基线 `9bfabb4`）。下载入口见 [README](../README.md) 顶部，校验文件为 [SHA256SUMS.txt](https://github.com/Mr-cjf/legado-cross/releases/download/preview-9bfabb4/SHA256SUMS.txt)，预发布页面见 [preview-9bfabb4](https://github.com/Mr-cjf/legado-cross/releases/tag/preview-9bfabb4)。开发者本机构建产物路径为 `build/legado-cross-windows-x64.zip`，与公开下载区分开。历史构建与校验记录见 [evidence/wave-7/windows-build.md](evidence/wave-7/windows-build.md)。其它平台不在本文范围。
 >
 > **试用预发布与未签名提醒** 本压缩包为公开试用预发布版本，程序未签名，Windows 可能提示未知发布者。本版尚未完成 Windows 净环境验收。首次使用内嵌 dsh 需要联网，模型 API Key 会明文保存在本机，请只在可信设备上配置。
 
