@@ -145,3 +145,8 @@ kotlin {
 flutter {
     source = "../.."
 }
+
+dependencies {
+    // FileProvider 用于应用内更新 APK 的只读临时授权（androidx.core 为 Flutter 传递依赖，显式声明以保证编译可见）。
+    implementation("androidx.core:core:1.13.1")
+}

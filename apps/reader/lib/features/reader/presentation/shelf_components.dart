@@ -29,7 +29,11 @@ class ShelfLogo extends StatelessWidget {
           gradient: const LinearGradient(
             begin: Alignment.topLeft,
             end: Alignment.bottomRight,
-            colors: [Color(0xFFF4BC7C), ShelfPalette.accent, ShelfPalette.accentDeep],
+            colors: [
+              Color(0xFFF4BC7C),
+              ShelfPalette.accent,
+              ShelfPalette.accentDeep,
+            ],
           ),
           boxShadow: [
             BoxShadow(
@@ -56,7 +60,11 @@ class ShelfLogo extends StatelessWidget {
 
 /// 品牌行：印章 + 「墨读」+ 英文副标；trailing 可放页面级操作。
 class ShelfBrandRow extends StatelessWidget {
-  const ShelfBrandRow({super.key, this.subtitle = 'LEGADO-CROSS READER', this.trailing});
+  const ShelfBrandRow({
+    super.key,
+    this.subtitle = 'LEGADO-CROSS READER',
+    this.trailing,
+  });
 
   final String subtitle;
   final Widget? trailing;
@@ -133,17 +141,26 @@ class _AmbientGlow extends StatelessWidget {
         Positioned(
           top: -170,
           right: -130,
-          child: _Glow(size: 460, color: ShelfPalette.accent.withValues(alpha: 0.10)),
+          child: _Glow(
+            size: 460,
+            color: ShelfPalette.accent.withValues(alpha: 0.10),
+          ),
         ),
         Positioned(
           bottom: -220,
           left: -150,
-          child: _Glow(size: 520, color: ShelfPalette.celadon.withValues(alpha: 0.07)),
+          child: _Glow(
+            size: 520,
+            color: ShelfPalette.celadon.withValues(alpha: 0.07),
+          ),
         ),
         Positioned(
           top: 220,
           left: -210,
-          child: _Glow(size: 380, color: ShelfPalette.accentDeep.withValues(alpha: 0.06)),
+          child: _Glow(
+            size: 380,
+            color: ShelfPalette.accentDeep.withValues(alpha: 0.06),
+          ),
         ),
       ],
     );
@@ -316,7 +333,9 @@ class _ShelfBookCardState extends State<ShelfBookCard> {
                               color: statusColor,
                               fontSize: 11.5,
                               fontWeight: FontWeight.w700,
-                              fontFeatures: const [FontFeature.tabularFigures()],
+                              fontFeatures: const [
+                                FontFeature.tabularFigures(),
+                              ],
                             ),
                           ),
                         ],
@@ -703,9 +722,7 @@ class _FilterPill extends StatelessWidget {
                 Text(
                   label,
                   style: TextStyle(
-                    color: selected
-                        ? ShelfPalette.accent
-                        : ShelfPalette.muted,
+                    color: selected ? ShelfPalette.accent : ShelfPalette.muted,
                     fontSize: 13,
                     fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
                   ),
@@ -742,6 +759,7 @@ class ShelfSidebar extends StatelessWidget {
     required this.offlineChapters,
     this.agentController,
     this.onOpenAgent,
+    this.onCheckAppUpdate,
   });
 
   static const double width = 268;
@@ -757,6 +775,9 @@ class ShelfSidebar extends StatelessWidget {
   /// Agent 接入控制器；为 null 时不显示 AGENT 接入块。
   final AgentIntegrationController? agentController;
   final VoidCallback? onOpenAgent;
+
+  /// 阅读 App 自身更新入口；为 null 时不显示（非 Android / Windows）。
+  final VoidCallback? onCheckAppUpdate;
 
   IconData _iconFor(ShelfFilter filter) {
     return switch (filter) {
@@ -782,107 +803,34 @@ class ShelfSidebar extends StatelessWidget {
         ),
         border: Border(right: BorderSide(color: ShelfPalette.line)),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          const Padding(
-            padding: EdgeInsets.fromLTRB(24, 28, 24, 24),
-            child: ShelfBrandRow(),
-          ),
-          Expanded(
-            child: SingleChildScrollView(
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final minHeight = constraints.hasBoundedHeight
+              ? constraints.maxHeight
+              : 0.0;
+          // 整栏可滚动：窗口足够高时品牌/导航与动作/页脚分居两端；
+          // 窄高或大字号时整栏滚动，底部入口变多也不会溢出。
+          return SingleChildScrollView(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(minHeight: minHeight),
               child: Column(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  const Padding(
-                    padding: EdgeInsets.symmetric(horizontal: 24),
-                    child: Text(
-                      '书架',
-                      style: TextStyle(
-                        color: ShelfPalette.faint,
-                        fontSize: 11,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: 1.8,
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      const Padding(
+                        padding: EdgeInsets.fromLTRB(24, 28, 24, 24),
+                        child: ShelfBrandRow(),
                       ),
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                    child: Column(
-                      children: [
-                        for (final item in ShelfFilter.values)
-                          _SidebarNavItem(
-                            icon: _iconFor(item),
-                            label: _labelFor(item),
-                            count: controller.countFor(item),
-                            selected: item == filter,
-                            onTap: () => onFilterChanged(item),
-                          ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 20),
-                  const Padding(
-                    padding: EdgeInsets.symmetric(horizontal: 24),
-                    child: Divider(
-                      height: 1,
-                      thickness: 1,
-                      color: ShelfPalette.line,
-                    ),
-                  ),
-                  const SizedBox(height: 18),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 24),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Text(
-                          '本机数据',
-                          style: TextStyle(
-                            color: ShelfPalette.faint,
-                            fontSize: 11,
-                            fontWeight: FontWeight.w700,
-                            letterSpacing: 1.8,
-                          ),
-                        ),
-                        const SizedBox(height: 12),
-                        _StatRow(
-                          icon: Icons.menu_book_rounded,
-                          label: '书架藏书',
-                          value: '${controller.books.length} 本',
-                        ),
-                        const SizedBox(height: 9),
-                        _StatRow(
-                          icon: Icons.cloud_off_rounded,
-                          label: '本地缓存',
-                          value: offlineChapters == null
-                              ? '…'
-                              : '$offlineChapters 章',
-                        ),
-                      ],
-                    ),
-                  ),
-                  if (agentController != null) ...[
-                    const SizedBox(height: 20),
-                    const Padding(
-                      padding: EdgeInsets.symmetric(horizontal: 24),
-                      child: Divider(
-                        height: 1,
-                        thickness: 1,
-                        color: ShelfPalette.line,
-                      ),
-                    ),
-                    const SizedBox(height: 18),
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 12),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
                           const Padding(
-                            padding: EdgeInsets.symmetric(horizontal: 12),
+                            padding: EdgeInsets.symmetric(horizontal: 24),
                             child: Text(
-                              'AGENT 接入',
+                              '书架',
                               style: TextStyle(
                                 color: ShelfPalette.faint,
                                 fontSize: 11,
@@ -891,60 +839,186 @@ class ShelfSidebar extends StatelessWidget {
                               ),
                             ),
                           ),
-                          const SizedBox(height: 10),
-                          _AgentSidebarTile(
-                            controller: agentController!,
-                            onTap: onOpenAgent,
+                          const SizedBox(height: 8),
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 12),
+                            child: Column(
+                              children: [
+                                for (final item in ShelfFilter.values)
+                                  _SidebarNavItem(
+                                    icon: _iconFor(item),
+                                    label: _labelFor(item),
+                                    count: controller.countFor(item),
+                                    selected: item == filter,
+                                    onTap: () => onFilterChanged(item),
+                                  ),
+                              ],
+                            ),
                           ),
+                          const SizedBox(height: 20),
+                          const Padding(
+                            padding: EdgeInsets.symmetric(horizontal: 24),
+                            child: Divider(
+                              height: 1,
+                              thickness: 1,
+                              color: ShelfPalette.line,
+                            ),
+                          ),
+                          const SizedBox(height: 18),
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 24),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Text(
+                                  '本机数据',
+                                  style: TextStyle(
+                                    color: ShelfPalette.faint,
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w700,
+                                    letterSpacing: 1.8,
+                                  ),
+                                ),
+                                const SizedBox(height: 12),
+                                _StatRow(
+                                  icon: Icons.menu_book_rounded,
+                                  label: '书架藏书',
+                                  value: '${controller.books.length} 本',
+                                ),
+                                const SizedBox(height: 9),
+                                _StatRow(
+                                  icon: Icons.cloud_off_rounded,
+                                  label: '本地缓存',
+                                  value: offlineChapters == null
+                                      ? '…'
+                                      : '$offlineChapters 章',
+                                ),
+                              ],
+                            ),
+                          ),
+                          if (agentController != null) ...[
+                            const SizedBox(height: 20),
+                            const Padding(
+                              padding: EdgeInsets.symmetric(horizontal: 24),
+                              child: Divider(
+                                height: 1,
+                                thickness: 1,
+                                color: ShelfPalette.line,
+                              ),
+                            ),
+                            const SizedBox(height: 18),
+                            Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  const Padding(
+                                    padding: EdgeInsets.symmetric(
+                                      horizontal: 12,
+                                    ),
+                                    child: Text(
+                                      'AGENT 接入',
+                                      style: TextStyle(
+                                        color: ShelfPalette.faint,
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w700,
+                                        letterSpacing: 1.8,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(height: 10),
+                                  _AgentSidebarTile(
+                                    controller: agentController!,
+                                    onTap: onOpenAgent,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                          const SizedBox(height: 18),
                         ],
                       ),
-                    ),
-                  ],
-                  const SizedBox(height: 18),
+                    ],
+                  ),
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(20, 0, 20, 14),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            FilledButton.icon(
+                              onPressed: busy ? null : onAddDemo,
+                              icon: busy
+                                  ? const SizedBox(
+                                      width: 16,
+                                      height: 16,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                        color: ShelfPalette.onAccent,
+                                      ),
+                                    )
+                                  : const Icon(
+                                      Icons.auto_stories_rounded,
+                                      size: 18,
+                                    ),
+                              label: Text(busy ? '正在添加…' : '加入演示书籍'),
+                            ),
+                            const SizedBox(height: 10),
+                            OutlinedButton.icon(
+                              onPressed: onAddSource,
+                              icon: const Icon(
+                                Icons.add_link_rounded,
+                                size: 18,
+                              ),
+                              label: const Text('添加书源'),
+                            ),
+                            if (onCheckAppUpdate != null) ...[
+                              const SizedBox(height: 14),
+                              const Divider(
+                                height: 1,
+                                thickness: 1,
+                                color: ShelfPalette.line,
+                              ),
+                              const SizedBox(height: 12),
+                              AppUpdateEntryButton(
+                                desktop: true,
+                                onPressed: onCheckAppUpdate!,
+                              ),
+                              const SizedBox(height: 8),
+                              const Text(
+                                '仅更新阅读 App 本身，与 AI 助手（dsh）分开。',
+                                style: TextStyle(
+                                  color: ShelfPalette.faint,
+                                  fontSize: 10.5,
+                                  height: 1.5,
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                      const Padding(
+                        padding: EdgeInsets.fromLTRB(24, 0, 24, 20),
+                        child: Text(
+                          '所有数据仅保存在本机，离线可读\nlegado-cross · Wave 4A',
+                          style: TextStyle(
+                            color: ShelfPalette.faint,
+                            fontSize: 10.5,
+                            height: 1.7,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ],
               ),
             ),
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 0, 20, 14),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                FilledButton.icon(
-                  onPressed: busy ? null : onAddDemo,
-                  icon: busy
-                      ? const SizedBox(
-                          width: 16,
-                          height: 16,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: ShelfPalette.onAccent,
-                          ),
-                        )
-                      : const Icon(Icons.auto_stories_rounded, size: 18),
-                  label: Text(busy ? '正在添加…' : '加入演示书籍'),
-                ),
-                const SizedBox(height: 10),
-                OutlinedButton.icon(
-                  onPressed: onAddSource,
-                  icon: const Icon(Icons.add_link_rounded, size: 18),
-                  label: const Text('添加书源'),
-                ),
-              ],
-            ),
-          ),
-          const Padding(
-            padding: EdgeInsets.fromLTRB(24, 0, 24, 20),
-            child: Text(
-              '所有数据仅保存在本机，离线可读\nlegado-cross · Wave 4A',
-              style: TextStyle(
-                color: ShelfPalette.faint,
-                fontSize: 10.5,
-                height: 1.7,
-              ),
-            ),
-          ),
-        ],
+          );
+        },
       ),
     );
   }
@@ -1054,7 +1128,10 @@ class AgentStatusDot extends StatelessWidget {
                 onTap: onTap,
                 borderRadius: BorderRadius.circular(999),
                 child: ConstrainedBox(
-                  constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+                  constraints: const BoxConstraints(
+                    minWidth: 44,
+                    minHeight: 44,
+                  ),
                   child: Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 10),
                     child: Row(
@@ -1277,7 +1354,11 @@ class _SidebarNavItem extends StatelessWidget {
 }
 
 class _StatRow extends StatelessWidget {
-  const _StatRow({required this.icon, required this.label, required this.value});
+  const _StatRow({
+    required this.icon,
+    required this.label,
+    required this.value,
+  });
 
   final IconData icon;
   final String label;
@@ -1524,9 +1605,7 @@ class ShelfFilteredEmptyState extends StatelessWidget {
           ),
           const SizedBox(height: 6),
           Text(
-            reading
-                ? '打开一本书开始阅读，进度会自动记在这里。'
-                : '把一本书读到最后一章，它就会出现在这里。',
+            reading ? '打开一本书开始阅读，进度会自动记在这里。' : '把一本书读到最后一章，它就会出现在这里。',
             textAlign: TextAlign.center,
             style: const TextStyle(
               color: ShelfPalette.muted,
@@ -1619,6 +1698,104 @@ class ShelfSplash extends StatelessWidget {
             ),
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// 阅读 App 自身更新入口（与 AI 助手 dsh 的更新分开）。
+///
+/// 默认显示带字的「检查应用更新」；[iconOnly] 为 true 时收成一个 44×44 的
+/// 系统更新图标，保留 tooltip 与语义标签，适合极窄屏或大字号品牌行。
+class AppUpdateEntryButton extends StatelessWidget {
+  const AppUpdateEntryButton({
+    super.key,
+    required this.onPressed,
+    this.iconOnly = false,
+    this.desktop = false,
+  });
+
+  static const String label = '检查应用更新';
+  static const String tooltip = '检查阅读 App 本身是否有新版本（与 AI 助手 dsh 的更新无关）';
+
+  final VoidCallback onPressed;
+  final bool iconOnly;
+
+  /// 桌面侧栏底部使用：更宽松的按钮与 celadon 强调色。
+  final bool desktop;
+
+  @override
+  Widget build(BuildContext context) {
+    if (iconOnly) {
+      return Tooltip(
+        message: tooltip,
+        child: Semantics(
+          button: true,
+          label: label,
+          child: Material(
+            color: Colors.transparent,
+            child: InkWell(
+              key: const ValueKey<String>('app-update-entry'),
+              onTap: onPressed,
+              borderRadius: BorderRadius.circular(13),
+              child: Container(
+                width: 44,
+                height: 44,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(13),
+                  color: ShelfPalette.surface.withValues(alpha: 0.8),
+                  border: Border.all(color: ShelfPalette.line),
+                ),
+                child: const Icon(
+                  Icons.system_update_rounded,
+                  size: 20,
+                  color: ShelfPalette.accent,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+    final style = desktop
+        ? OutlinedButton.styleFrom(
+            foregroundColor: ShelfPalette.celadon,
+            side: BorderSide(
+              color: ShelfPalette.celadon.withValues(alpha: 0.42),
+            ),
+            minimumSize: const Size(44, 46),
+            padding: const EdgeInsets.symmetric(horizontal: 14),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(13),
+            ),
+            textStyle: const TextStyle(
+              fontSize: 13.5,
+              fontWeight: FontWeight.w700,
+            ),
+          )
+        : OutlinedButton.styleFrom(
+            minimumSize: const Size(44, 44),
+            padding: const EdgeInsets.symmetric(horizontal: 14),
+            tapTargetSize: MaterialTapTargetSize.padded,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+            ),
+            textStyle: const TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w700,
+            ),
+          );
+    return Tooltip(
+      message: tooltip,
+      child: OutlinedButton.icon(
+        key: ValueKey<String>(
+          desktop ? 'app-update-entry-desktop' : 'app-update-entry',
+        ),
+        onPressed: onPressed,
+        style: style,
+        icon: const Icon(Icons.system_update_alt_rounded, size: 18),
+        label: const Text(label),
       ),
     );
   }

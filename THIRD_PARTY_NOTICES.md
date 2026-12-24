@@ -53,6 +53,14 @@
 > - flutter_web_plugins 0.0.0（Flutter SDK 内置，file_picker_web 引入）—— BSD-3-Clause
 > - dbus 0.8.1（file_picker_linux 引入，仅 Linux 代码使用）—— **Mozilla Public License 2.0（MPL-2.0，弱著佐权/文件级 copyleft，非 GPL/AGPL/LGPL）**；源码原样未改，仅随 Linux 桌面构建编译；该版源码可从 https://pub.dev/api/archives/dbus-0.8.1.tar.gz 获得，上游 https://github.com/canonical/dbus.dart 。其 NOTICES.Z 可能含跨平台许可文本，不等于编译进对应平台代码。对外分发含 Linux 的二进制时需履行 MPL-2.0 对受覆盖源码的提供义务
 
+## Android 应用内更新安装依赖（androidx.core:core，`apps/reader/android`）
+
+| 名称 | 声明版本 | 用途 | 许可 |
+|---|---|---|---|
+| androidx.core:core | 1.13.1（Gradle 显式声明；依赖协调可能解析为更高的版本，未以构建产物固定声明前的实际解析版本） | 应用内更新时通过其 FileProvider 向 Android 系统安装器临时只读共享已校验的新版 APK | Apache-2.0 |
+
+> 来源与出处：AndroidX（Google Maven `https://dl.google.com/dl/android/maven2/androidx/core/core/`；源码 https://android.googlesource.com/platform/frameworks/support；发布说明 https://developer.android.com/jetpack/androidx/releases/core）。许可全文 Apache License 2.0：https://www.apache.org/licenses/LICENSE-2.0 。上表版本为 Gradle 声明版本，未记录本次构建的实际解析版本。
+
 ## Android 单 APK 内置组件（随 APK 分发，Wave 7 起）
 
 Android 单 APK 已改用 `digidem/nodejs-mobile` 内置 Node 运行时；下列二进制与许可证随 APK 分发，不是"不随包分发"组件。旧伴侣路径（用户自装 Termux + proot-distro Ubuntu）与内置 PRoot 实验仅作为历史，不包含在本 APK 中。

@@ -7,8 +7,14 @@ import java.io.File
 import java.io.IOException
 
 class MainActivity : FlutterActivity() {
+    private var appUpdateChannel: AppUpdateChannel? = null
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        val updateChannel = AppUpdateChannel(this)
+        appUpdateChannel = updateChannel
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "legado/app_update")
+            .setMethodCallHandler(updateChannel)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "legado/embedded_node")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
@@ -41,5 +47,11 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    override fun onDestroy() {
+        appUpdateChannel?.dispose()
+        appUpdateChannel = null
+        super.onDestroy()
     }
 }

@@ -3,12 +3,14 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../services/agent_host/agent_host.dart' show AgentMode;
+import '../../../services/app_update/app_update_service.dart';
 import '../application/agent_integration_controller.dart';
 import '../data/reader_controller.dart';
 import '../data/reader_models.dart';
 import '../data/source_import_service.dart';
 import 'add_source_dialog.dart';
 import 'agent_integration_panel.dart';
+import 'app_update_dialog.dart';
 import 'embedded_agent_gate.dart';
 import 'reader_theme.dart';
 import 'shelf_components.dart';
@@ -31,6 +33,7 @@ class ShelfPage extends StatefulWidget {
     required this.importService,
     required this.onOpenBook,
     this.agentController,
+    this.appUpdateService,
   });
 
   final ReaderController controller;
@@ -39,6 +42,10 @@ class ShelfPage extends StatefulWidget {
 
   /// Agent 接入控制器；为 null 时不显示 Agent 接入入口。
   final AgentIntegrationController? agentController;
+
+  /// 阅读 App 自身更新服务；为 null 时由 [createAppUpdateService] 按平台解析，
+  /// 解析结果为 null（非 Android / Windows）则不显示更新入口。
+  final AppUpdateService? appUpdateService;
 
   @override
   State<ShelfPage> createState() => _ShelfPageState();
@@ -54,13 +61,31 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
   /// 上一次的书架签名，用于只在书架变化时刷新离线统计。
   String? _shelfSignature;
 
+  /// 当前平台可用的应用更新服务；不支持的平台为 null。
+  AppUpdateService? _appUpdateService;
+
+  /// 更新对话框是否已打开，用于防止连点重复弹出。
+  bool _appUpdateDialogOpen = false;
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     widget.controller.addListener(_onControllerChanged);
     _shelfSignature = _signatureOf(widget.controller.books);
+    _appUpdateService = _resolveAppUpdateService();
     unawaited(_refreshOfflineCount());
+  }
+
+  AppUpdateService? _resolveAppUpdateService() {
+    final injected = widget.appUpdateService;
+    if (injected != null) return injected;
+    try {
+      return createAppUpdateService();
+    } catch (_) {
+      // 平台通道不可用时静默隐藏入口，不影响书架其余功能。
+      return null;
+    }
   }
 
   @override
@@ -79,6 +104,9 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
       widget.controller.addListener(_onControllerChanged);
       _shelfSignature = _signatureOf(widget.controller.books);
       unawaited(_refreshOfflineCount());
+    }
+    if (oldWidget.appUpdateService != widget.appUpdateService) {
+      setState(() => _appUpdateService = _resolveAppUpdateService());
     }
   }
 
@@ -140,17 +168,25 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
     setState(() => _filter = filter);
   }
 
+  /// 点击应用更新入口：立即开始检查并弹出更新对话框（防连点重复弹出）。
+  Future<void> _onCheckAppUpdate() async {
+    final service = _appUpdateService;
+    if (service == null || _appUpdateDialogOpen) return;
+    _appUpdateDialogOpen = true;
+    try {
+      await showAppUpdateDialog(context, service: service);
+    } finally {
+      _appUpdateDialogOpen = false;
+    }
+  }
+
   Future<void> _onAddDemo() async {
     if (_busy) return;
     setState(() => _busy = true);
     try {
       final added = await widget.controller.addDemoBooks();
       if (!mounted) return;
-      _showSnack(
-        added > 0
-            ? '已加入 $added 本演示书籍，断网也能读。'
-            : '演示书籍已经在书架上了，直接点开读吧。',
-      );
+      _showSnack(added > 0 ? '已加入 $added 本演示书籍，断网也能读。' : '演示书籍已经在书架上了，直接点开读吧。');
     } catch (_) {
       if (!mounted) return;
       _showSnack('加入演示书籍时出了点问题，请稍后重试。');
@@ -236,9 +272,7 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
             ),
             TextButton(
               onPressed: () => Navigator.of(dialogContext).pop(true),
-              style: TextButton.styleFrom(
-                foregroundColor: ShelfPalette.danger,
-              ),
+              style: TextButton.styleFrom(foregroundColor: ShelfPalette.danger),
               child: const Text('移除'),
             ),
           ],
@@ -310,6 +344,9 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
           offlineChapters: _offlineChapters,
           agentController: widget.agentController,
           onOpenAgent: _onOpenAgent,
+          onCheckAppUpdate: _appUpdateService == null
+              ? null
+              : _onCheckAppUpdate,
         ),
         Expanded(
           child: Center(
@@ -364,9 +401,7 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
       ),
       ShelfFilter.finished => (
         '已读完',
-        finished == 0
-            ? '读完一本书后，它会出现在这里。'
-            : '共 $finished 本已读完，随时可以重新翻开。',
+        finished == 0 ? '读完一本书后，它会出现在这里。' : '共 $finished 本已读完，随时可以重新翻开。',
       ),
     };
 
@@ -405,7 +440,9 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
           if (widget.agentController?.mode == AgentMode.embedded) ...[
             const SizedBox(width: 12),
             OutlinedButton.icon(
-              key: const ValueKey<String>('shelf-embedded-agent-button-desktop'),
+              key: const ValueKey<String>(
+                'shelf-embedded-agent-button-desktop',
+              ),
               onPressed: _onOpenEmbeddedAgent,
               icon: const Icon(Icons.smart_toy_outlined, size: 18),
               label: const Text('AI 助手'),
@@ -417,6 +454,33 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
   }
 
   /// <1024 手机与平板：单栏滚动。
+  /// 手机 / 平板品牌行尾部：阅读 App 更新入口（极窄屏或大字号时收成图标），
+  /// 平板档再加上 dsh 的 Agent 状态点，顺序为「更新入口、Agent 状态」。
+  Widget? _buildShelfTrailing(ReaderFormFactor formFactor) {
+    final service = _appUpdateService;
+    final showAgentDot = formFactor.isMedium && widget.agentController != null;
+    if (service == null && !showAgentDot) return null;
+    final media = MediaQuery.of(context);
+    final textScale = media.textScaler.scale(14) / 14;
+    final iconOnly = media.size.width < 340 || textScale > 1.3;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (service != null)
+          AppUpdateEntryButton(
+            iconOnly: iconOnly,
+            onPressed: _onCheckAppUpdate,
+          ),
+        if (service != null && showAgentDot) const SizedBox(width: 6),
+        if (showAgentDot)
+          AgentStatusDot(
+            controller: widget.agentController!,
+            onTap: _onOpenAgent,
+          ),
+      ],
+    );
+  }
+
   Widget _buildSingleColumnBody(
     ReaderFormFactor formFactor,
     List<BookshelfBook> visibleBooks,
@@ -443,15 +507,7 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    ShelfBrandRow(
-                      trailing:
-                          formFactor.isMedium && widget.agentController != null
-                          ? AgentStatusDot(
-                              controller: widget.agentController!,
-                              onTap: _onOpenAgent,
-                            )
-                          : null,
-                    ),
+                    ShelfBrandRow(trailing: _buildShelfTrailing(formFactor)),
                     const SizedBox(height: 22),
                     const Text(
                       '我的书架',
@@ -484,7 +540,10 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
                           onPressed: _busy ? null : _onAddDemo,
                           icon: _busy
                               ? const _ButtonSpinner()
-                              : const Icon(Icons.auto_stories_rounded, size: 18),
+                              : const Icon(
+                                  Icons.auto_stories_rounded,
+                                  size: 18,
+                                ),
                           label: Text(_busy ? '正在添加…' : '加入演示书籍'),
                         ),
                         OutlinedButton.icon(
@@ -499,14 +558,21 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
                           ),
                         if (widget.agentController?.mode == AgentMode.embedded)
                           OutlinedButton.icon(
-                            key: const ValueKey<String>('shelf-embedded-agent-button'),
+                            key: const ValueKey<String>(
+                              'shelf-embedded-agent-button',
+                            ),
                             onPressed: _onOpenEmbeddedAgent,
-                            icon: const Icon(Icons.smart_toy_outlined, size: 18),
+                            icon: const Icon(
+                              Icons.smart_toy_outlined,
+                              size: 18,
+                            ),
                             label: const Text('AI 助手'),
                           ),
                       ],
                     ),
-                    if (canContinue && progress != null && progress.hasStarted) ...[
+                    if (canContinue &&
+                        progress != null &&
+                        progress.hasStarted) ...[
                       const SizedBox(height: 18),
                       ShelfContinueCard(
                         book: continueBook,
@@ -601,22 +667,19 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
                 crossAxisSpacing: spacing,
                 mainAxisSpacing: spacing + 6,
               ),
-              delegate: SliverChildBuilderDelegate(
-                (context, index) {
-                  final book = visibleBooks[index];
-                  return MediaQuery.withClampedTextScaling(
-                    maxScaleFactor: 1.15,
-                    child: ShelfBookCard(
-                      book: book,
-                      progress: controller.progressFor(book),
-                      onTap: () => widget.onOpenBook(book),
-                      onRemove: () => _onRemove(book),
-                      formFactor: formFactor,
-                    ),
-                  );
-                },
-                childCount: visibleBooks.length,
-              ),
+              delegate: SliverChildBuilderDelegate((context, index) {
+                final book = visibleBooks[index];
+                return MediaQuery.withClampedTextScaling(
+                  maxScaleFactor: 1.15,
+                  child: ShelfBookCard(
+                    book: book,
+                    progress: controller.progressFor(book),
+                    onTap: () => widget.onOpenBook(book),
+                    onRemove: () => _onRemove(book),
+                    formFactor: formFactor,
+                  ),
+                );
+              }, childCount: visibleBooks.length),
             );
           },
         ),
