@@ -569,6 +569,7 @@ Future<_EmbeddedEnv> _buildEmbeddedEnv(
       runtimeInstaller: installer,
       agentHostConfigStore: FileAgentHostConfigStore(
         store: AtomicJsonStore(layout.configFile),
+        legacyStore: AtomicJsonStore(layout.legacyConfigFile),
       ),
       modelCredentialsStore: modelCredentials,
       agentSessionStore: FileAgentSessionStore(layout: layout),

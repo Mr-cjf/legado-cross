@@ -776,35 +776,104 @@ void main() {
   });
 
   group('(e) AgentHostConfig', () {
-    test('defaults 与往返', () {
+    test('defaults 与多档案往返', () {
       final defaults = AgentHostConfig.defaults();
       expect(defaults.model, const AgentModelConfig());
-      expect(AgentHostConfig.schemaVersion, 1);
-      expect(AgentHostConfig.fileName, 'config.v1.json');
+      expect(defaults.activeId, AgentHostConfig.defaultProfileId);
+      expect(defaults.modelProfiles.length, 1);
+      expect(AgentHostConfig.schemaVersion, 2);
+      expect(AgentHostConfig.fileName, 'config.v2.json');
+      expect(AgentHostConfig.legacyFileName, 'config.v1.json');
       expect(defaults.toJson(), <String, Object?>{
-        'schemaVersion': 1,
+        'schemaVersion': 2,
         'model': const AgentModelConfig().toJson(),
+        'modelProfiles': <Object?>[
+          <String, Object?>{
+            'id': AgentHostConfig.defaultProfileId,
+            'model': const AgentModelConfig().toJson(),
+          },
+        ],
+        'activeId': AgentHostConfig.defaultProfileId,
       });
       final restored = AgentHostConfig.fromJson(defaults.toJson());
       expect(restored, defaults);
       expect(restored.hashCode, defaults.hashCode);
+
+      final multi = AgentHostConfig(
+        modelProfiles: const <AgentModelProfile>[
+          AgentModelProfile(
+            id: 'default',
+            model: AgentModelConfig(provider: 'deepseek'),
+          ),
+          AgentModelProfile(
+            id: 'profile-1',
+            name: '备用',
+            model: AgentModelConfig(model: 'deepseek-v4-pro', maxTokens: 8),
+          ),
+        ],
+        activeId: 'profile-1',
+        extra: const <String, Object?>{
+          'future': <String, Object?>{'x': 1},
+        },
+      );
+      expect(multi.model.model, 'deepseek-v4-pro');
+      expect(multi.activeProfile.id, 'profile-1');
+      final parsed = AgentHostConfig.fromJson(multi.toJson());
+      expect(parsed, multi);
+      expect(parsed.toJson()['model'], multi.activeProfile.model.toJson());
+      expect(parsed.extra, <String, Object?>{
+        'future': <String, Object?>{'x': 1},
+      });
     });
 
-    test('非法输入抛 invalidConfig', () {
+    test('非法 v2 输入抛 invalidConfig', () {
       for (final json in <Map<String, Object?>>[
-        <String, Object?>{'schemaVersion': 2, 'model': <String, Object?>{}},
+        <String, Object?>{'schemaVersion': 1, 'model': <String, Object?>{}},
         <String, Object?>{'model': <String, Object?>{}},
-        <String, Object?>{'schemaVersion': '1', 'model': <String, Object?>{}},
-        <String, Object?>{'schemaVersion': 1},
-        <String, Object?>{'schemaVersion': 1, 'model': <Object?>[]},
-        <String, Object?>{'schemaVersion': 1, 'model': 'x'},
+        <String, Object?>{'schemaVersion': '2'},
+        <String, Object?>{'schemaVersion': 2},
+        <String, Object?>{'schemaVersion': 2, 'modelProfiles': <Object?>[]},
+        <String, Object?>{'schemaVersion': 2, 'modelProfiles': 'x'},
         <String, Object?>{
-          'schemaVersion': 1,
-          'model': <String, Object?>{'baseURL': 'ftp://x'},
+          'schemaVersion': 2,
+          'modelProfiles': <Object?>[
+            <String, Object?>{'id': 'default', 'model': <String, Object?>{}},
+          ],
         },
         <String, Object?>{
-          'schemaVersion': 1,
-          'model': <String, Object?>{'reasoningEffort': 'medium'},
+          'schemaVersion': 2,
+          'modelProfiles': <Object?>[
+            <String, Object?>{'id': 'default', 'model': <String, Object?>{}},
+          ],
+          'activeId': 'missing',
+        },
+        <String, Object?>{
+          'schemaVersion': 2,
+          'modelProfiles': <Object?>[
+            <String, Object?>{'id': 'default', 'model': <String, Object?>{}},
+            <String, Object?>{'id': 'default', 'model': <String, Object?>{}},
+          ],
+          'activeId': 'default',
+        },
+        <String, Object?>{
+          'schemaVersion': 2,
+          'modelProfiles': <Object?>[
+            <String, Object?>{
+              'id': 'default',
+              'model': <String, Object?>{'baseURL': 'ftp://x'},
+            },
+          ],
+          'activeId': 'default',
+        },
+        <String, Object?>{
+          'schemaVersion': 2,
+          'modelProfiles': <Object?>[
+            <String, Object?>{
+              'id': 'default',
+              'model': <String, Object?>{'reasoningEffort': 'medium'},
+            },
+          ],
+          'activeId': 'default',
         },
       ]) {
         expect(
@@ -813,6 +882,164 @@ void main() {
           reason: json.toString(),
         );
       }
+    });
+
+    test('旧版 v1 解析为单个默认档案并保留未知字段', () {
+      final legacy = AgentHostConfig.fromLegacyJson(<String, Object?>{
+        'schemaVersion': 1,
+        'model': <String, Object?>{
+          'provider': 'deepseek',
+          'model': 'legacy-model',
+          'maxTokens': 16,
+        },
+        'unknownKey': 'keep-me',
+      });
+      expect(legacy.modelProfiles.length, 1);
+      expect(legacy.activeId, AgentHostConfig.defaultProfileId);
+      expect(legacy.activeProfile.id, 'default');
+      expect(legacy.model.model, 'legacy-model');
+      expect(legacy.model.maxTokens, 16);
+      expect(legacy.extra, <String, Object?>{'unknownKey': 'keep-me'});
+      expect(legacy.toJson()['schemaVersion'], 2);
+      expect(legacy.toJson()['unknownKey'], 'keep-me');
+
+      for (final json in <Map<String, Object?>>[
+        <String, Object?>{'schemaVersion': 2, 'model': <String, Object?>{}},
+        <String, Object?>{'model': <String, Object?>{}},
+        <String, Object?>{'schemaVersion': '1'},
+        <String, Object?>{'schemaVersion': 1},
+        <String, Object?>{'schemaVersion': 1, 'model': <Object?>[]},
+        <String, Object?>{
+          'schemaVersion': 1,
+          'model': <String, Object?>{'credentialRef': 'lower'},
+        },
+      ]) {
+        expect(
+          () => AgentHostConfig.fromLegacyJson(json),
+          _throwsErrorCode(AgentHostErrorCode.invalidConfig),
+          reason: json.toString(),
+        );
+      }
+    });
+
+    test('凭据存储标识与运行时环境变量名分离且稳定', () {
+      final pattern = RegExp(r'^[A-Z][A-Z0-9_]{0,63}$');
+      const defaultProfile = AgentModelProfile(
+        id: 'default',
+        model: AgentModelConfig(),
+      );
+      const nameA = AgentModelProfile(
+        id: 'profile-1',
+        model: AgentModelConfig(model: 'deepseek-v4-pro'),
+      );
+      const nameB = AgentModelProfile(
+        id: 'profile-2',
+        model: AgentModelConfig(model: 'deepseek-v4-pro'),
+      );
+      const customProfile = AgentModelProfile(
+        id: 'profile-3',
+        model: AgentModelConfig(
+          provider: 'openrouter',
+          model: 'x/y',
+          credentialRef: 'OPENROUTER_API_KEY',
+        ),
+      );
+      const customDefault = AgentModelProfile(
+        id: 'default',
+        model: AgentModelConfig(credentialRef: 'LEGACY_CUSTOM_KEY'),
+      );
+
+      // v1/default 与旧自定义 ref 保持原有存储标识。
+      expect(defaultProfile.credentialStorageRef, 'DEEPSEEK_API_KEY');
+      expect(customDefault.credentialStorageRef, 'LEGACY_CUSTOM_KEY');
+      expect(customProfile.credentialStorageRef, 'OPENROUTER_API_KEY');
+      // 非默认档案不共享默认 Key，按 profile id 派生且合法、稳定。
+      expect(nameA.credentialStorageRef, isNot('DEEPSEEK_API_KEY'));
+      expect(nameA.credentialStorageRef, matches(pattern));
+      expect(nameA.credentialStorageRef, nameA.credentialStorageRef);
+      expect(nameA.credentialStorageRef, isNot(nameB.credentialStorageRef));
+      // 运行时环境变量名不因存储标识改变。
+      expect(nameA.model.credentialRef, AgentModelConfig.defaultCredentialRef);
+      expect(customProfile.model.credentialRef, 'OPENROUTER_API_KEY');
+
+      final config = AgentHostConfig(
+        modelProfiles: const [defaultProfile, nameA, nameB],
+        activeId: 'profile-1',
+      );
+      expect(config.activeCredentialStorageRef, nameA.credentialStorageRef);
+      expect(
+        config.copyWith(activeId: 'default').activeCredentialStorageRef,
+        'DEEPSEEK_API_KEY',
+      );
+    });
+
+    test('v2 下 copyWith(model:) 仅更新当前档案且不丢其他档案', () {
+      final config = AgentHostConfig(
+        modelProfiles: const [
+          AgentModelProfile(
+            id: 'default',
+            model: AgentModelConfig(provider: 'deepseek'),
+          ),
+          AgentModelProfile(
+            id: 'profile-1',
+            name: '备用',
+            model: AgentModelConfig(
+              provider: 'openrouter',
+              model: 'x/y',
+              credentialRef: 'OPENROUTER_API_KEY',
+            ),
+          ),
+          AgentModelProfile(
+            id: 'profile-2',
+            model: AgentModelConfig(model: 'deepseek-v4-pro'),
+          ),
+        ],
+        activeId: 'profile-1',
+      );
+      final updated = config.copyWith(
+        model: const AgentModelConfig(
+          provider: 'openrouter',
+          model: 'x/z',
+          credentialRef: 'OPENROUTER_API_KEY',
+        ),
+      );
+      expect(updated.modelProfiles.length, 3);
+      expect(updated.activeId, 'profile-1');
+      expect(updated.activeProfile.name, '备用');
+      expect(updated.activeProfile.model.model, 'x/z');
+      expect(updated.modelProfiles[0], config.modelProfiles[0]);
+      expect(updated.modelProfiles[2], config.modelProfiles[2]);
+
+      // 同时切换 activeId 时，新 active 档案采用传入 model。
+      final switched = config.copyWith(
+        model: const AgentModelConfig(model: 'deepseek-v4-pro'),
+        activeId: 'profile-2',
+      );
+      expect(switched.activeProfile.model.model, 'deepseek-v4-pro');
+      expect(switched.modelProfiles[1], config.modelProfiles[1]);
+    });
+
+    test('非法 activeId 不在构造或序列化时静默纠正', () {
+      final invalid = AgentHostConfig(
+        modelProfiles: const [
+          AgentModelProfile(id: 'default', model: AgentModelConfig()),
+          AgentModelProfile(id: 'profile-1', model: AgentModelConfig()),
+        ],
+        activeId: 'missing',
+      );
+      expect(invalid.activeId, 'missing');
+      expect(
+        invalid.toJson,
+        _throwsErrorCode(AgentHostErrorCode.invalidConfig),
+      );
+      final renamed = invalid.copyWith(
+        model: const AgentModelConfig(model: 'deepseek-v4-pro'),
+      );
+      expect(renamed.activeId, 'missing');
+      expect(
+        renamed.toJson,
+        _throwsErrorCode(AgentHostErrorCode.invalidConfig),
+      );
     });
   });
 
@@ -2547,6 +2774,10 @@ void main() {
       expect(layout.rootDirectory, '/data/app/agent_store/agent_host');
       expect(
         layout.configFile,
+        '/data/app/agent_store/agent_host/config.v2.json',
+      );
+      expect(
+        layout.legacyConfigFile,
         '/data/app/agent_store/agent_host/config.v1.json',
       );
       expect(
@@ -2615,7 +2846,8 @@ void main() {
       );
 
       const trailing = AgentHostLayout('/data/root/');
-      expect(trailing.configFile, '/data/root/config.v1.json');
+      expect(trailing.configFile, '/data/root/config.v2.json');
+      expect(trailing.legacyConfigFile, '/data/root/config.v1.json');
       expect(
         trailing.sessionEventsFile('session-a'),
         '/data/root/sessions/session-a.events.v1.jsonl',
@@ -2626,6 +2858,10 @@ void main() {
       );
       expect(
         windows.configFile,
+        'C:/Users/me/AppData/legado/agent_store/agent_host/config.v2.json',
+      );
+      expect(
+        windows.legacyConfigFile,
         'C:/Users/me/AppData/legado/agent_store/agent_host/config.v1.json',
       );
     });
@@ -3145,7 +3381,7 @@ void main() {
       final configStore = _FakeConfigStore();
       expect(configStore, isA<AgentHostConfigStore>());
       final config = await configStore.read();
-      expect(AgentHostConfig.schemaVersion, 1);
+      expect(AgentHostConfig.schemaVersion, 2);
       expect(config.model, const AgentModelConfig());
       await configStore.write(config);
       await configStore.close();

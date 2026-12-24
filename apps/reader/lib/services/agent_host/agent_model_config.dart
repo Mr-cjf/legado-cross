@@ -8,6 +8,41 @@ final RegExp _windowsAbsolutePathPattern = RegExp(r'^[A-Za-z]:[\\/]');
 final RegExp _loopbackIPv4Pattern = RegExp(r'^127(?:\.\d{1,3}){3}$');
 final RegExp _controlCharPattern = RegExp(r'[\x00-\x1F\x7F]');
 
+/// 由档案 id 派生合法且稳定的凭据存储标识（`PROFILE_` + 16 位十六进制）。
+///
+/// 仅用于凭据存储层，绝不作为环境变量名传给宿主进程。
+String derivedProfileCredentialStorageRef(String profileId) {
+  var fnv = 0x811c9dc5;
+  var djb = 0x1505;
+  for (final unit in profileId.codeUnits) {
+    fnv = ((fnv ^ unit) * 0x01000193) & 0xFFFFFFFF;
+    djb = ((djb * 33) + unit) & 0xFFFFFFFF;
+  }
+  final hex =
+      '${fnv.toRadixString(16).padLeft(8, '0')}'
+      '${djb.toRadixString(16).padLeft(8, '0')}';
+  return 'PROFILE_${hex.toUpperCase()}';
+}
+
+/// 集中计算档案运行时环境变量名对应的凭据存储标识。
+///
+/// - 旧自定义 `credentialRef`（非默认值）原样作为存储标识，保留旧自定义能力；
+/// - 默认档案 `default` 保持 `DEEPSEEK_API_KEY`，沿用旧 v1/default 已保存 Key；
+/// - 其他档案由稳定不变的档案 id 派生独立存储标识，互不覆盖、也不回退读取
+///   默认 Key。
+String effectiveCredentialStorageRef({
+  required String profileId,
+  required String credentialRef,
+}) {
+  if (credentialRef != AgentModelConfig.defaultCredentialRef) {
+    return credentialRef;
+  }
+  if (profileId == AgentHostConfig.defaultProfileId) {
+    return AgentModelConfig.defaultCredentialRef;
+  }
+  return derivedProfileCredentialStorageRef(profileId);
+}
+
 AgentHostException _invalidConfig(String message) =>
     AgentHostException(AgentHostErrorCode.invalidConfig, message);
 
@@ -224,48 +259,348 @@ void _validateProxyURL(String value) {
   }
 }
 
+final RegExp _modelProfileIdPattern = RegExp(
+  r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$',
+);
+
+/// 本地模型配置档案：仅包含模型参数，不包含 API Key（凭据单独存放）。
+final class AgentModelProfile {
+  const AgentModelProfile({
+    required this.id,
+    this.name = '',
+    required this.model,
+  });
+
+  final String id;
+
+  /// 可选展示名；为空时 UI 使用 [model] 的模型名展示。
+  final String name;
+
+  final AgentModelConfig model;
+
+  String get displayName {
+    final trimmed = name.trim();
+    return trimmed.isNotEmpty ? trimmed : model.model;
+  }
+
+  /// 该档案的凭据存储标识（与运行时环境变量名 [AgentModelConfig.credentialRef] 分离）。
+  String get credentialStorageRef => effectiveCredentialStorageRef(
+    profileId: id,
+    credentialRef: model.credentialRef,
+  );
+
+  void validate() {
+    if (!_modelProfileIdPattern.hasMatch(id)) {
+      throw _invalidConfig(
+        r'model profile id must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$',
+      );
+    }
+    model.validate();
+  }
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'id': id,
+    if (name.isNotEmpty) 'name': name,
+    'model': model.toJson(),
+  };
+
+  factory AgentModelProfile.fromJson(Map<String, Object?> json) {
+    final rawId = json['id'];
+    if (rawId is! String) {
+      throw _invalidConfig('model profile id must be a string');
+    }
+    final rawName = json['name'];
+    if (rawName != null && rawName is! String) {
+      throw _invalidConfig('model profile name must be a string');
+    }
+    final profile = AgentModelProfile(
+      id: rawId,
+      name: rawName is String ? rawName : '',
+      model: AgentModelConfig.fromJson(_modelMap(json['model'], 'model')),
+    );
+    profile.validate();
+    return profile;
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is AgentModelProfile &&
+      other.id == id &&
+      other.name == name &&
+      other.model == model;
+
+  @override
+  int get hashCode => Object.hash(id, name, model);
+}
+
+Map<String, Object?> _modelMap(Object? raw, String field) {
+  if (raw is! Map) {
+    throw _invalidConfig('$field must be an object');
+  }
+  final map = <String, Object?>{};
+  for (final entry in raw.entries) {
+    if (entry.key is! String) {
+      throw _invalidConfig('$field keys must be strings');
+    }
+    map[entry.key as String] = entry.value;
+  }
+  return map;
+}
+
+/// Agent Host 配置（`config.v2.json`）：`modelProfiles` + `activeId` 存储多模型，
+/// 顶层 `model` 继续作为当前档案投影，旧版 `config.v1.json` 由
+/// [AgentHostConfig.fromLegacyJson] 迁移读取为单个默认档案。
 final class AgentHostConfig {
-  const AgentHostConfig({required this.model});
+  const AgentHostConfig({
+    AgentModelConfig model = const AgentModelConfig(),
+    List<AgentModelProfile>? modelProfiles,
+    this.activeId = defaultProfileId,
+    Map<String, Object?> extra = const <String, Object?>{},
+  }) : _legacyModel = model,
+       // 公开命名参数即模型档案/额外字段的对外 API，不能改用私有初始化形参。
+       // ignore: prefer_initializing_formals
+       _modelProfiles = modelProfiles,
+       // ignore: prefer_initializing_formals
+       _extra = extra;
+
+  const AgentHostConfig.singleModel({
+    required AgentModelConfig model,
+    String activeId = defaultProfileId,
+  }) : this(model: model, activeId: activeId);
 
   factory AgentHostConfig.defaults() =>
       const AgentHostConfig(model: AgentModelConfig());
 
-  static const int schemaVersion = 1;
+  static const int schemaVersion = 2;
 
-  static const String fileName = 'config.v1.json';
+  static const String fileName = 'config.v2.json';
 
-  final AgentModelConfig model;
+  static const String legacyFileName = 'config.v1.json';
 
-  Map<String, Object?> toJson() => <String, Object?>{
-    'schemaVersion': schemaVersion,
-    'model': model.toJson(),
-  };
+  static const int legacySchemaVersion = 1;
+
+  static const String defaultProfileId = 'default';
+
+  final AgentModelConfig _legacyModel;
+
+  final List<AgentModelProfile>? _modelProfiles;
+
+  final String activeId;
+
+  final Map<String, Object?> _extra;
+
+  Map<String, Object?> get extra => _extra;
+
+  AgentHostConfig copyWith({
+    AgentModelConfig? model,
+    List<AgentModelProfile>? modelProfiles,
+    String? activeId,
+  }) {
+    final nextActiveId = activeId ?? this.activeId;
+    var nextProfiles = modelProfiles ?? _modelProfiles;
+    if (modelProfiles == null && model != null && nextProfiles != null) {
+      // 多档案模式下改变当前模型：只替换 activeId 对应档案的模型，保留其他档案。
+      var matched = false;
+      nextProfiles = List<AgentModelProfile>.unmodifiable(
+        nextProfiles.map((profile) {
+          if (profile.id != nextActiveId) return profile;
+          matched = true;
+          return AgentModelProfile(
+            id: profile.id,
+            name: profile.name,
+            model: model,
+          );
+        }),
+      );
+      if (!matched) {
+        // 非法 activeId 不静默回退或改写，保留原档案列表交由 validate 拒绝。
+        nextProfiles = _modelProfiles;
+      }
+    }
+    return AgentHostConfig(
+      model: model ?? _legacyModel,
+      modelProfiles: nextProfiles,
+      activeId: nextActiveId,
+      extra: _extra,
+    );
+  }
+
+  /// 档案列表；旧构造/旧文件未提供时归一化为单个默认档案。
+  List<AgentModelProfile> get modelProfiles =>
+      _modelProfiles ??
+      <AgentModelProfile>[
+        AgentModelProfile(id: defaultProfileId, model: _legacyModel),
+      ];
+
+  AgentModelProfile get activeProfile {
+    final profiles = modelProfiles;
+    for (final profile in profiles) {
+      if (profile.id == activeId) return profile;
+    }
+    return profiles.first;
+  }
+
+  /// 当前激活模型（顶层 `model` 投影与运行时启动均使用它）。
+  AgentModelConfig get model => activeProfile.model;
+
+  /// 当前激活档案的凭据存储标识（读取/写入/清除 API Key 时使用）。
+  String get activeCredentialStorageRef => activeProfile.credentialStorageRef;
+
+  void validate() {
+    final profiles = modelProfiles;
+    if (profiles.isEmpty) {
+      throw _invalidConfig('modelProfiles must not be empty');
+    }
+    final ids = <String>{};
+    for (final profile in profiles) {
+      profile.validate();
+      if (!ids.add(profile.id)) {
+        throw _invalidConfig('duplicate model profile id: ${profile.id}');
+      }
+    }
+    if (!ids.contains(activeId)) {
+      throw _invalidConfig('activeId must reference an existing model profile');
+    }
+  }
+
+  Map<String, Object?> toJson() {
+    // 非法 activeId 等状态不得在序列化时被静默纠正，直接拒绝写出。
+    validate();
+    final profiles = modelProfiles;
+    final active = activeProfile;
+    final out = <String, Object?>{..._extra};
+    out['schemaVersion'] = schemaVersion;
+    out['model'] = active.model.toJson();
+    out['modelProfiles'] = <Object?>[
+      for (final profile in profiles) profile.toJson(),
+    ];
+    out['activeId'] = active.id;
+    return out;
+  }
 
   factory AgentHostConfig.fromJson(Map<String, Object?> json) {
     final schema = json['schemaVersion'];
     if (schema is! int || schema != schemaVersion) {
       throw _invalidConfig('unsupported config schemaVersion: $schema');
     }
-    final rawModel = json['model'];
-    if (rawModel is! Map) {
-      throw _invalidConfig('model must be an object');
-    }
-    final modelMap = <String, Object?>{};
-    for (final entry in rawModel.entries) {
-      if (entry.key is! String) {
-        throw _invalidConfig('model keys must be strings');
+    final extra = <String, Object?>{};
+    for (final entry in json.entries) {
+      if (entry.key == 'schemaVersion' ||
+          entry.key == 'model' ||
+          entry.key == 'modelProfiles' ||
+          entry.key == 'activeId') {
+        continue;
       }
-      modelMap[entry.key as String] = entry.value;
+      extra[entry.key] = entry.value;
     }
-    return AgentHostConfig(model: AgentModelConfig.fromJson(modelMap));
+    final rawProfiles = json['modelProfiles'];
+    if (rawProfiles is! List) {
+      throw _invalidConfig('modelProfiles must be a list');
+    }
+    if (rawProfiles.isEmpty) {
+      throw _invalidConfig('modelProfiles must not be empty');
+    }
+    final profiles = <AgentModelProfile>[];
+    for (final raw in rawProfiles) {
+      profiles.add(
+        AgentModelProfile.fromJson(_modelMap(raw, 'modelProfiles entry')),
+      );
+    }
+    final rawActiveId = json['activeId'];
+    if (rawActiveId is! String || rawActiveId.isEmpty) {
+      throw _invalidConfig('activeId must reference an existing model profile');
+    }
+    final config = AgentHostConfig(
+      modelProfiles: List<AgentModelProfile>.unmodifiable(profiles),
+      activeId: rawActiveId,
+      extra: Map<String, Object?>.unmodifiable(extra),
+    );
+    config.validate();
+    return config;
+  }
+
+  /// 读取旧版 `config.v1.json`（schemaVersion 1、单 `model`）为单个默认档案。
+  ///
+  /// 旧文件中除 `schemaVersion`/`model` 外的未知字段保留在 [extra] 中。
+  factory AgentHostConfig.fromLegacyJson(Map<String, Object?> json) {
+    final schema = json['schemaVersion'];
+    if (schema is! int || schema != legacySchemaVersion) {
+      throw _invalidConfig('unsupported legacy config schemaVersion: $schema');
+    }
+    final extra = <String, Object?>{};
+    for (final entry in json.entries) {
+      if (entry.key == 'schemaVersion' || entry.key == 'model') continue;
+      extra[entry.key] = entry.value;
+    }
+    final rawModel = json['model'];
+    final model = AgentModelConfig.fromJson(_modelMap(rawModel, 'model'));
+    return AgentHostConfig(
+      model: model,
+      extra: Map<String, Object?>.unmodifiable(extra),
+    );
   }
 
   @override
   bool operator ==(Object other) =>
-      other is AgentHostConfig && other.model == model;
+      other is AgentHostConfig &&
+      other.activeId == activeId &&
+      _listEquals(other.modelProfiles, modelProfiles) &&
+      _deepEquals(other._extra, _extra);
 
   @override
-  int get hashCode => model.hashCode;
+  int get hashCode => Object.hash(
+    Object.hashAll(modelProfiles),
+    activeId,
+    Object.hashAllUnordered(
+      _extra.entries.map(
+        (entry) => Object.hash(entry.key, _deepHash(entry.value)),
+      ),
+    ),
+  );
+}
+
+/// 与 [_deepEquals] 契约一致：Map/List 按内容哈希，而非对象标识。
+int _deepHash(Object? value) {
+  if (value is Map) {
+    return Object.hashAllUnordered(
+      value.entries.map(
+        (entry) => Object.hash(entry.key, _deepHash(entry.value)),
+      ),
+    );
+  }
+  if (value is List) {
+    return Object.hashAll(value.map(_deepHash));
+  }
+  return value.hashCode;
+}
+
+bool _listEquals<T>(List<T> a, List<T> b) {
+  if (identical(a, b)) return true;
+  if (a.length != b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    if (a[i] != b[i]) return false;
+  }
+  return true;
+}
+
+bool _deepEquals(Object? a, Object? b) {
+  if (identical(a, b)) return true;
+  if (a is Map && b is Map) {
+    if (a.length != b.length) return false;
+    for (final entry in a.entries) {
+      if (!b.containsKey(entry.key)) return false;
+      if (!_deepEquals(entry.value, b[entry.key])) return false;
+    }
+    return true;
+  }
+  if (a is List && b is List) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (!_deepEquals(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  return a == b;
 }
 
 /// Agent Host 配置存储接口（由 7D 实现）。

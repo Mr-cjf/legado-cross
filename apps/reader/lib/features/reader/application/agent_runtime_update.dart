@@ -797,7 +797,7 @@ Future<_RuntimeLaunchPlan> _runtimeBuildLaunchConfig(
   try {
     final hostConfig = await configStore.read();
     final apiKey = (await credentialsStore.read(
-      hostConfig.model.credentialRef,
+      hostConfig.activeCredentialStorageRef,
     ))?.value;
     final credentialError = c._restrictedCredentialError(hostConfig, apiKey);
     if (credentialError != null) {

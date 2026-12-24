@@ -75,7 +75,8 @@ class AgentChatView extends StatefulWidget {
 }
 
 class _AgentChatViewState extends State<AgentChatView> {
-  final GlobalKey<ScaffoldMessengerState> _messengerKey = GlobalKey<ScaffoldMessengerState>();
+  final GlobalKey<ScaffoldMessengerState> _messengerKey =
+      GlobalKey<ScaffoldMessengerState>();
   final ScrollController _scrollController = ScrollController();
   final TextEditingController _inputController = TextEditingController();
   final FocusNode _focusNode = FocusNode();
@@ -267,7 +268,10 @@ class _AgentChatViewState extends State<AgentChatView> {
     if (!mounted) return;
     if (saved == true) {
       _showSnack(
-        _controller.onModelConfigSaved != null ? '已保存，正在重启内嵌 Agent…' : '模型配置已保存',
+        _controller.onModelConfigSaved != null &&
+                _controller.lastHostConfigRestarted
+            ? '已保存，正在重启内嵌 Agent…'
+            : '模型配置已保存',
       );
     }
   }
@@ -358,8 +362,11 @@ class _AgentChatViewState extends State<AgentChatView> {
                           _CountBadge(count: controller.sessions.length),
                           const Spacer(),
                           TextButton.icon(
-                            key: const ValueKey<String>('agent-chat-sheet-new-session'),
-                            onPressed: controller.busy || controller.runtimeSwapLocked
+                            key: const ValueKey<String>(
+                              'agent-chat-sheet-new-session',
+                            ),
+                            onPressed:
+                                controller.busy || controller.runtimeSwapLocked
                                 ? null
                                 : () {
                                     Navigator.of(sheetContext).pop();
@@ -375,13 +382,23 @@ class _AgentChatViewState extends State<AgentChatView> {
                           IconButton(
                             tooltip: '关闭',
                             onPressed: () => Navigator.of(sheetContext).pop(),
-                            constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
-                            icon: const Icon(Icons.close_rounded, color: ShelfPalette.muted),
+                            constraints: const BoxConstraints(
+                              minWidth: 44,
+                              minHeight: 44,
+                            ),
+                            icon: const Icon(
+                              Icons.close_rounded,
+                              color: ShelfPalette.muted,
+                            ),
                           ),
                         ],
                       ),
                     ),
-                    const Divider(height: 1, thickness: 1, color: ShelfPalette.line),
+                    const Divider(
+                      height: 1,
+                      thickness: 1,
+                      color: ShelfPalette.line,
+                    ),
                     Expanded(
                       child: SessionListView(
                         sessions: controller.sessions,
@@ -476,8 +493,15 @@ class _AgentChatViewState extends State<AgentChatView> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                _SidebarHeader(controller: controller, onNewSession: _handleNewSession),
-                const Divider(height: 1, thickness: 1, color: ShelfPalette.line),
+                _SidebarHeader(
+                  controller: controller,
+                  onNewSession: _handleNewSession,
+                ),
+                const Divider(
+                  height: 1,
+                  thickness: 1,
+                  color: ShelfPalette.line,
+                ),
                 Expanded(
                   child: SessionListView(
                     sessions: controller.sessions,
@@ -520,7 +544,9 @@ class _AgentChatViewState extends State<AgentChatView> {
   bool _isErrorShownInStream(AgentChatController controller, String message) {
     if (controller.currentSessionId == null) return false;
     for (final item in buildChatItems(controller.events)) {
-      if (item is ChatNoticeItem && item.kind == ChatNoticeKind.error && item.text == message) {
+      if (item is ChatNoticeItem &&
+          item.kind == ChatNoticeKind.error &&
+          item.text == message) {
         return true;
       }
     }
@@ -529,7 +555,8 @@ class _AgentChatViewState extends State<AgentChatView> {
 
   Widget _buildConversationColumn(AgentChatController controller) {
     final errorText = controller.errorText;
-    final showErrorBar = errorText != null &&
+    final showErrorBar =
+        errorText != null &&
         !(widget.isDuplicateError?.call(errorText) ?? false) &&
         !_isErrorShownInStream(controller, errorText);
     return Column(
@@ -572,10 +599,20 @@ class _AgentChatViewState extends State<AgentChatView> {
     }
     final items = buildChatItems(controller.events);
     final approvals = controller.pendingApprovals
-        .where((item) => item.sessionId == null || item.sessionId!.isEmpty || item.sessionId == sessionId)
+        .where(
+          (item) =>
+              item.sessionId == null ||
+              item.sessionId!.isEmpty ||
+              item.sessionId == sessionId,
+        )
         .toList();
     final questions = controller.pendingQuestions
-        .where((item) => item.sessionId == null || item.sessionId!.isEmpty || item.sessionId == sessionId)
+        .where(
+          (item) =>
+              item.sessionId == null ||
+              item.sessionId!.isEmpty ||
+              item.sessionId == sessionId,
+        )
         .toList();
 
     final children = <Widget>[];
@@ -594,7 +631,10 @@ class _AgentChatViewState extends State<AgentChatView> {
         ),
       );
     }
-    if (items.isEmpty && approvals.isEmpty && questions.isEmpty && !controller.turnRunning) {
+    if (items.isEmpty &&
+        approvals.isEmpty &&
+        questions.isEmpty &&
+        !controller.turnRunning) {
       children.add(
         ConversationEmptyState(
           onPickSuggestion: _fillInput,
@@ -614,7 +654,8 @@ class _AgentChatViewState extends State<AgentChatView> {
             child: ApprovalCard(
               approval: approval,
               busy: controller.busy,
-              onDecide: (decision) => unawaited(controller.respondApproval(approval, decision)),
+              onDecide: (decision) =>
+                  unawaited(controller.respondApproval(approval, decision)),
             ),
           ),
         ),
@@ -629,7 +670,8 @@ class _AgentChatViewState extends State<AgentChatView> {
             child: QuestionCard(
               pending: question,
               busy: controller.busy,
-              onSubmit: (answer) => unawaited(controller.answerQuestion(question, answer)),
+              onSubmit: (answer) =>
+                  unawaited(controller.answerQuestion(question, answer)),
             ),
           ),
         ),
@@ -667,7 +709,10 @@ class _AgentChatViewState extends State<AgentChatView> {
                 foregroundColor: ShelfPalette.accent,
                 side: const BorderSide(color: ShelfPalette.line),
               ),
-              icon: const Icon(Icons.keyboard_double_arrow_down_rounded, size: 22),
+              icon: const Icon(
+                Icons.keyboard_double_arrow_down_rounded,
+                size: 22,
+              ),
             ),
           ),
       ],
@@ -683,7 +728,9 @@ class _AgentChatViewState extends State<AgentChatView> {
       ChatNoticeItem(:final text) => ChatNoticeRow(
         key: key,
         item: item,
-        onOpenModelConfig: text == kMissingCredentialMessage ? _openModelConfig : null,
+        onOpenModelConfig: text == kMissingCredentialMessage
+            ? _openModelConfig
+            : null,
       ),
     };
   }
@@ -717,27 +764,47 @@ class _AgentChatViewState extends State<AgentChatView> {
                       maxLines: 5,
                       keyboardType: TextInputType.multiline,
                       textInputAction: TextInputAction.newline,
-                      style: const TextStyle(color: ShelfPalette.text, fontSize: 14, height: 1.5),
+                      style: const TextStyle(
+                        color: ShelfPalette.text,
+                        fontSize: 14,
+                        height: 1.5,
+                      ),
                       decoration: InputDecoration(
-                        hintText: lost ? '上下文已丢失，新建会话后可继续输入' : '描述你想让 Agent 做的事…',
-                        hintStyle: const TextStyle(color: ShelfPalette.faint, fontSize: 13.5),
+                        hintText: lost
+                            ? '上下文已丢失，新建会话后可继续输入'
+                            : '描述你想让 Agent 做的事…',
+                        hintStyle: const TextStyle(
+                          color: ShelfPalette.faint,
+                          fontSize: 13.5,
+                        ),
                         isDense: true,
                         filled: true,
                         fillColor: ShelfPalette.bgDeep,
-                        contentPadding: const EdgeInsets.symmetric(horizontal: 13, vertical: 12),
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 13,
+                          vertical: 12,
+                        ),
                         enabledBorder: OutlineInputBorder(
                           borderRadius: BorderRadius.circular(14),
-                          borderSide: const BorderSide(color: ShelfPalette.line),
+                          borderSide: const BorderSide(
+                            color: ShelfPalette.line,
+                          ),
                         ),
                         disabledBorder: OutlineInputBorder(
                           borderRadius: BorderRadius.circular(14),
-                          borderSide: const BorderSide(color: ShelfPalette.line),
+                          borderSide: const BorderSide(
+                            color: ShelfPalette.line,
+                          ),
                         ),
                         focusedBorder: OutlineInputBorder(
                           borderRadius: BorderRadius.circular(14),
-                          borderSide: BorderSide(color: ShelfPalette.accent.withValues(alpha: 0.7)),
+                          borderSide: BorderSide(
+                            color: ShelfPalette.accent.withValues(alpha: 0.7),
+                          ),
                         ),
-                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(14),
+                        ),
                       ),
                     ),
                   ),
@@ -745,7 +812,10 @@ class _AgentChatViewState extends State<AgentChatView> {
                   ValueListenableBuilder<TextEditingValue>(
                     valueListenable: _inputController,
                     builder: (context, value, _) {
-                      final canSend = disabledReason == null && !controller.busy && value.text.trim().isNotEmpty;
+                      final canSend =
+                          disabledReason == null &&
+                          !controller.busy &&
+                          value.text.trim().isNotEmpty;
                       return SizedBox(
                         height: 46,
                         child: FilledButton(
@@ -754,12 +824,18 @@ class _AgentChatViewState extends State<AgentChatView> {
                           style: FilledButton.styleFrom(
                             backgroundColor: ShelfPalette.accent,
                             foregroundColor: ShelfPalette.onAccent,
-                            disabledBackgroundColor: ShelfPalette.surfaceHighest,
+                            disabledBackgroundColor:
+                                ShelfPalette.surfaceHighest,
                             disabledForegroundColor: ShelfPalette.faint,
                             minimumSize: const Size(44, 46),
                             padding: const EdgeInsets.symmetric(horizontal: 14),
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                            textStyle: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(14),
+                            ),
+                            textStyle: const TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w700,
+                            ),
                           ),
                           child: const Row(
                             mainAxisSize: MainAxisSize.min,
@@ -780,13 +856,23 @@ class _AgentChatViewState extends State<AgentChatView> {
                   padding: const EdgeInsets.only(top: 6, left: 2, right: 2),
                   child: Row(
                     children: [
-                      const Icon(Icons.info_outline_rounded, size: 13, color: ShelfPalette.faint),
+                      const Icon(
+                        Icons.info_outline_rounded,
+                        size: 13,
+                        color: ShelfPalette.faint,
+                      ),
                       const SizedBox(width: 5),
                       Expanded(
                         child: Text(
                           disabledReason,
-                          key: const ValueKey<String>('agent-chat-send-disabled-reason'),
-                          style: const TextStyle(color: ShelfPalette.faint, fontSize: 11.5, height: 1.35),
+                          key: const ValueKey<String>(
+                            'agent-chat-send-disabled-reason',
+                          ),
+                          style: const TextStyle(
+                            color: ShelfPalette.faint,
+                            fontSize: 11.5,
+                            height: 1.35,
+                          ),
                         ),
                       ),
                     ],
@@ -839,7 +925,10 @@ class _AgentChatHeader extends StatelessWidget {
             tooltip: '返回',
             onPressed: onBack,
             constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
-            icon: const Icon(Icons.arrow_back_rounded, color: ShelfPalette.muted),
+            icon: const Icon(
+              Icons.arrow_back_rounded,
+              color: ShelfPalette.muted,
+            ),
           );
 
     final Widget content;
@@ -881,13 +970,19 @@ class _AgentChatHeader extends StatelessWidget {
                 TextButton.icon(
                   key: const ValueKey<String>('agent-chat-sessions-toggle'),
                   onPressed: onSessionsTap,
-                  icon: const Icon(Icons.format_list_bulleted_rounded, size: 17),
+                  icon: const Icon(
+                    Icons.format_list_bulleted_rounded,
+                    size: 17,
+                  ),
                   label: const Text('会话列表'),
                   style: TextButton.styleFrom(
                     foregroundColor: ShelfPalette.muted,
                     minimumSize: const Size(44, 44),
                     padding: const EdgeInsets.symmetric(horizontal: 8),
-                    textStyle: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                    textStyle: const TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
                 ),
               const Spacer(),
@@ -895,7 +990,9 @@ class _AgentChatHeader extends StatelessWidget {
                 key: const ValueKey<String>('agent-chat-new-session'),
                 tooltip: '新建会话',
                 icon: Icons.add_rounded,
-                onPressed: controller.busy || controller.runtimeSwapLocked ? null : onNewSession,
+                onPressed: controller.busy || controller.runtimeSwapLocked
+                    ? null
+                    : onNewSession,
               ),
               _HeaderIconButton(
                 key: const ValueKey<String>('agent-chat-model-config'),
@@ -937,7 +1034,9 @@ class _AgentChatHeader extends StatelessWidget {
           const Spacer(),
           OutlinedButton.icon(
             key: const ValueKey<String>('agent-chat-new-session'),
-            onPressed: controller.busy || controller.runtimeSwapLocked ? null : onNewSession,
+            onPressed: controller.busy || controller.runtimeSwapLocked
+                ? null
+                : onNewSession,
             icon: const Icon(Icons.add_rounded, size: 17),
             label: const Text('新建会话'),
             style: _headerOutlinedStyle(ShelfPalette.accent),
@@ -960,11 +1059,18 @@ class _AgentChatHeader extends StatelessWidget {
               label: const Text('停止并重启'),
               style: OutlinedButton.styleFrom(
                 foregroundColor: ShelfPalette.danger,
-                disabledForegroundColor: ShelfPalette.faint.withValues(alpha: 0.45),
+                disabledForegroundColor: ShelfPalette.faint.withValues(
+                  alpha: 0.45,
+                ),
                 minimumSize: const Size(44, 44),
                 padding: const EdgeInsets.symmetric(horizontal: 12),
-                side: BorderSide(color: ShelfPalette.danger.withValues(alpha: 0.5)),
-                textStyle: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                side: BorderSide(
+                  color: ShelfPalette.danger.withValues(alpha: 0.5),
+                ),
+                textStyle: const TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w700,
+                ),
               ),
             ),
           ),
@@ -977,7 +1083,12 @@ class _AgentChatHeader extends StatelessWidget {
         color: ShelfPalette.bg,
         border: Border(bottom: BorderSide(color: ShelfPalette.line)),
       ),
-      padding: EdgeInsets.fromLTRB(dense ? 6 : 16, dense ? 4 : 10, dense ? 6 : 14, dense ? 2 : 10),
+      padding: EdgeInsets.fromLTRB(
+        dense ? 6 : 16,
+        dense ? 4 : 10,
+        dense ? 6 : 14,
+        dense ? 2 : 10,
+      ),
       child: content,
     );
   }
@@ -1014,7 +1125,12 @@ class _HeaderIconButton extends StatelessWidget {
       tooltip: tooltip,
       onPressed: onPressed,
       constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
-      icon: Icon(icon, color: onPressed == null ? ShelfPalette.faint.withValues(alpha: 0.45) : color),
+      icon: Icon(
+        icon,
+        color: onPressed == null
+            ? ShelfPalette.faint.withValues(alpha: 0.45)
+            : color,
+      ),
     );
   }
 }
@@ -1046,14 +1162,19 @@ class _SidebarHeader extends StatelessWidget {
           const Spacer(),
           TextButton.icon(
             key: const ValueKey<String>('agent-chat-sidebar-new'),
-            onPressed: controller.busy || controller.runtimeSwapLocked ? null : onNewSession,
+            onPressed: controller.busy || controller.runtimeSwapLocked
+                ? null
+                : onNewSession,
             icon: const Icon(Icons.add_rounded, size: 17),
             label: const Text('新建'),
             style: TextButton.styleFrom(
               foregroundColor: ShelfPalette.accent,
               minimumSize: const Size(44, 44),
               padding: const EdgeInsets.symmetric(horizontal: 8),
-              textStyle: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+              textStyle: const TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w700,
+              ),
             ),
           ),
         ],
@@ -1078,7 +1199,12 @@ class _CountBadge extends StatelessWidget {
       ),
       child: Text(
         '$count',
-        style: const TextStyle(color: ShelfPalette.faint, fontSize: 11, fontWeight: FontWeight.w700, height: 1.3),
+        style: const TextStyle(
+          color: ShelfPalette.faint,
+          fontSize: 11,
+          fontWeight: FontWeight.w700,
+          height: 1.3,
+        ),
       ),
     );
   }
@@ -1098,7 +1224,11 @@ class _LocalOnlyFootnote extends StatelessWidget {
           Expanded(
             child: Text(
               '会话记录仅保存在本机',
-              style: TextStyle(color: ShelfPalette.faint, fontSize: 11.5, height: 1.3),
+              style: TextStyle(
+                color: ShelfPalette.faint,
+                fontSize: 11.5,
+                height: 1.3,
+              ),
             ),
           ),
         ],

@@ -100,3 +100,4 @@ git branch --show-current
 | `android-single-app-dsh/README.md` | Android 单 APK 内嵌 dsh 宿主、两端独立升级/回退与对话保护 | 待绑定 | 待验收 |
 | `source-file-import/README.md` | 书架「添加书源」支持从本地 JSON / TXT 文件导入书源 | 待绑定（用户明确授权直接使用 `main`） | 开发中 |
 | `app-self-update/README.md` | 书架手动「检查应用更新」，Android 应用内下载校验后调起系统安装，Windows x64 引导下载新版 ZIP | 待绑定（用户明确授权直接使用 `main`） | 开发中 |
+| `multi-model-profiles-v2/README.md` | 内嵌 dsh 多模型配置档案（v2 配置存储、只读 v1 迁移、按档案隔离的本地 API Key 与重启一致性） | `feature/multi-model-profiles-v2` | 开发中（`1.0.2+3` 试用版候选：已实现并在本地验证，等待发版；修复 `c5eb3c0` 已合入集成分支候选） |

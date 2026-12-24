@@ -35,7 +35,7 @@ zip 顶层目录为 `legado-cross-windows-x64/`，完整解压后包含：
 - 「Agent 接入」默认是「关闭」模式（`关闭 / 外接 dsh / 内嵌 dsh` 三选一），此时不启动本地服务，也不会下载 dsh 运行时。
 - **只有选择「内嵌 dsh」才需要下载 dsh 运行时**：当本机没有可用运行时（未设置 `LEGADO_DSH_PATH`、没有已校验的已下载运行时、`PATH` 中也没有 `dsh`）时，首次启用会联网从官方 PyPI（`https://pypi.org` 与 `https://files.pythonhosted.org`）下载 `deepseek-harness-runtime-bin` 的 Windows x64 wheel（基线 `0.3.0rc2` / `0.3.0-rc.2`，约 91 MB），校验 SHA-256 后安装到应用支持目录；下载期间界面显示「正在下载内嵌 Agent 运行时」。安装一次后可复用，不需要每次启动重新下载。
 - 选择「关闭」或「外接 dsh」时**不会**下载 dsh 运行时；「外接 dsh」使用的是你自行安装并启动的 dsh。
-- 内嵌 dsh 对话需要联网调用模型。未配置模型 API Key 时界面提示「尚未配置模型 API Key，可在「模型配置」中填写后直接对话。」，点击「去配置」（或「AI 助手」页的「模型配置」）填写；API Key 仅保存在本机应用支持目录（明文，见 [agent-integration.md](agent-integration.md) §11），请只在可信设备上配置。
+- 内嵌 dsh 对话需要联网调用模型。未配置模型 API Key 时界面提示「尚未配置模型 API Key，可在「模型配置」中填写后直接对话。」，点击「去配置」（或「AI 助手」页的「模型配置」）填写；保存新模型后会关闭配置窗口，需要重新打开「模型配置」，选中该模型并点「设为当前」才会切换到它。Base URL 只能填写服务根地址（如 `https://…`），不支持带 `/v1` 的路径，也不承诺兼容任意模型接口，请按你实际使用的服务填写。API Key 仅保存在本机应用支持目录（明文，见 [agent-integration.md](agent-integration.md) §11），请只在可信设备上配置。
 
 操作入口：书架页「Agent 接入」→「接入模式」选择「关闭 / 外接 dsh / 内嵌 dsh」。面板说明原文：
 

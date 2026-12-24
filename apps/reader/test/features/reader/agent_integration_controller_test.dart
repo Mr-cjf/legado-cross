@@ -25,17 +25,15 @@ import '../../services/mcp/mcp_test_support.dart';
 
 /// 可编程 fake 宿主：记录调用顺序，不监听任何端口。
 class FakeAgentHost implements AgentHostControl {
-  FakeAgentHost({
-    McpServerConfig? mcpConfig,
-    DebugWsConfig? debugWsConfig,
-  }) : mcpConfig =
-           mcpConfig ?? const McpServerConfig(token: 'mcp-token-initial'),
-       debugWsConfig =
-           debugWsConfig ??
-           const DebugWsConfig(
-             accessToken: 'ws-token-initial',
-             tokenRequired: true,
-           );
+  FakeAgentHost({McpServerConfig? mcpConfig, DebugWsConfig? debugWsConfig})
+    : mcpConfig =
+          mcpConfig ?? const McpServerConfig(token: 'mcp-token-initial'),
+      debugWsConfig =
+          debugWsConfig ??
+          const DebugWsConfig(
+            accessToken: 'ws-token-initial',
+            tokenRequired: true,
+          );
 
   @override
   McpServerConfig mcpConfig;
@@ -67,7 +65,8 @@ class FakeAgentHost implements AgentHostControl {
   final List<String> calls = <String>[];
 
   @override
-  String get mcpEndpoint => 'http://${mcpConfig.host}:${mcpConfig.port}${mcpConfig.path}';
+  String get mcpEndpoint =>
+      'http://${mcpConfig.host}:${mcpConfig.port}${mcpConfig.path}';
 
   @override
   int get mcpPort => mcpConfig.port;
@@ -149,7 +148,10 @@ class _ThrowingRepository implements BookSourceRepository {
   }
 
   @override
-  Future<String> exportJson({Iterable<String>? urls, bool pretty = true}) async {
+  Future<String> exportJson({
+    Iterable<String>? urls,
+    bool pretty = true,
+  }) async {
     throw StateError('磁盘读取失败');
   }
 
@@ -273,7 +275,8 @@ class _DelayedReaderStorage implements ReaderStorage {
   }
 }
 
-Future<SourceDraft> _createVerifiedDraft(_ControllerHarness h) async {  final draft = await h.draftService.createDraft(mcpVerifyCandidate());
+Future<SourceDraft> _createVerifiedDraft(_ControllerHarness h) async {
+  final draft = await h.draftService.createDraft(mcpVerifyCandidate());
   await h.draftService.verifyDraft(draft.id);
   return (await h.draftService.get(draft.id))!;
 }
@@ -1343,7 +1346,11 @@ void main() {
       expect(h.controller.mobileRuntime, isFalse);
       expect(h.controller.runtimeUpdatesSupported, isTrue);
       expect(h.controller.mobilePaired, isFalse);
-      expect(backend.locateCalls, 0, reason: 'Android 直接以 ensureInstalled 启动，不经 locate');
+      expect(
+        backend.locateCalls,
+        0,
+        reason: 'Android 直接以 ensureInstalled 启动，不经 locate',
+      );
       expect(backend.ensureCalls, 1);
       expect(h.controller.embeddedReady, isTrue);
       expect(h.controller.embeddedError, isNull);
@@ -1392,7 +1399,9 @@ void main() {
     });
 
     test('Android 内嵌：自定义凭据引用提示中文且不泄漏键/值', () async {
-      final backend = _FakeAndroidRuntimeBackend(current: _androidCurrentRuntime);
+      final backend = _FakeAndroidRuntimeBackend(
+        current: _androidCurrentRuntime,
+      );
       final h = await _createEmbeddedHarness(
         withManifest: false,
         androidBackend: backend,
@@ -1420,6 +1429,194 @@ void main() {
       expect(h.inners, isEmpty);
     });
 
+    test('Windows 内嵌：非默认档案使用自身派生 Key，仅以 DEEPSEEK_API_KEY 注入 active', () async {
+      final h = await _createEmbeddedHarness();
+      const active = AgentModelProfile(
+        id: 'profile-1',
+        model: AgentModelConfig(model: 'custom-model'),
+      );
+      final storageRef = active.credentialStorageRef;
+      expect(storageRef, isNot(AgentModelConfig.defaultCredentialRef));
+      await h.controller.agentHostConfigStore!.write(
+        AgentHostConfig(
+          activeId: active.id,
+          modelProfiles: const <AgentModelProfile>[
+            AgentModelProfile(
+              id: 'default',
+              model: AgentModelConfig(model: 'deepseek-v4-flash'),
+            ),
+            active,
+          ],
+        ),
+      );
+      await h.controller.modelCredentialsStore!.write(
+        AgentModelConfig.defaultCredentialRef,
+        'sk-default-other',
+      );
+      await h.controller.modelCredentialsStore!.write(
+        storageRef,
+        'sk-active-profile',
+      );
+      await h.controller.init();
+      await h.controller.setMode(AgentMode.embedded);
+
+      expect(h.controller.embeddedError, isNull);
+      final config = h.inners.single.configs.single;
+      expect(config.apiKey, 'sk-active-profile');
+      expect(
+        config.environment[AgentModelConfig.defaultCredentialRef],
+        'sk-active-profile',
+      );
+      expect(
+        config.environment.containsKey(storageRef),
+        isFalse,
+        reason: '存储标识不能作为运行时环境变量名',
+      );
+      expect(
+        config.environment.values,
+        isNot(contains('sk-default-other')),
+        reason: '非 active 档案的默认 Key 不应注入',
+      );
+    });
+
+    test('Android 内嵌：非默认档案使用自身派生 Key，仅以 DEEPSEEK_API_KEY 注入 active', () async {
+      final backend = _FakeAndroidRuntimeBackend(
+        current: _androidCurrentRuntime,
+      );
+      final h = await _createEmbeddedHarness(
+        withManifest: false,
+        androidBackend: backend,
+      );
+      const active = AgentModelProfile(
+        id: 'profile-1',
+        model: AgentModelConfig(model: 'custom-model'),
+      );
+      final storageRef = active.credentialStorageRef;
+      expect(storageRef, isNot(AgentModelConfig.defaultCredentialRef));
+      await h.controller.agentHostConfigStore!.write(
+        AgentHostConfig(
+          activeId: active.id,
+          modelProfiles: const <AgentModelProfile>[
+            AgentModelProfile(
+              id: 'default',
+              model: AgentModelConfig(model: 'deepseek-v4-flash'),
+            ),
+            active,
+          ],
+        ),
+      );
+      await h.controller.modelCredentialsStore!.write(
+        AgentModelConfig.defaultCredentialRef,
+        'sk-default-other',
+      );
+      await h.controller.modelCredentialsStore!.write(
+        storageRef,
+        'sk-active-profile',
+      );
+      await h.controller.init();
+      await h.controller.setMode(AgentMode.embedded);
+
+      expect(h.controller.embeddedError, isNull);
+      expect(h.controller.embeddedAndroid, isTrue);
+      final config = h.inners.single.configs.single;
+      expect(config.apiKey, 'sk-active-profile');
+      expect(
+        config.environment[AgentModelConfig.defaultCredentialRef],
+        'sk-active-profile',
+      );
+      expect(config.environment.containsKey(storageRef), isFalse);
+      expect(config.environment.values, isNot(contains('sk-default-other')));
+    });
+
+    test('v1 升级后新增 B 切换再切回 A：普通启动与运行时失败回退均使用 A 的 Key', () async {
+      final backend = _FakeAndroidRuntimeBackend(
+        current: _androidCurrentRuntime,
+        release: _androidRelease(),
+      );
+      final h = await _createEmbeddedHarness(
+        withManifest: false,
+        androidBackend: backend,
+        initialStorage: const <String, String>{
+          'reader.agent.runtimeUpdate.policy': 'manual',
+        },
+      );
+      File(h.layout.legacyConfigFile).writeAsStringSync(
+        '{"schemaVersion":1,"model":{"provider":"deepseek","model":"deepseek-chat","credentialRef":"DEEPSEEK_API_KEY"}}',
+      );
+      await h.controller.modelCredentialsStore!.write(
+        'DEEPSEEK_API_KEY',
+        'sk-v1-default',
+      );
+      await h.controller.init();
+      await h.controller.setMode(AgentMode.embedded);
+      expect(h.controller.embeddedError, isNull);
+      final migrated = await h.controller.agentHostConfigStore!.read();
+      expect(migrated.activeId, AgentHostConfig.defaultProfileId);
+
+      final chat = h.controller.ensureChatController();
+      const b = AgentModelProfile(
+        id: 'profile-1',
+        name: 'B',
+        model: AgentModelConfig(model: 'deepseek-chat'),
+      );
+      final added = AgentHostConfig(
+        activeId: migrated.activeId,
+        modelProfiles: <AgentModelProfile>[...migrated.modelProfiles, b],
+      );
+      expect(
+        await chat.applyHostConfig(
+          added,
+          newApiKey: 'sk-b-profile',
+          apiKeyCredentialRef: b.credentialStorageRef,
+        ),
+        isNull,
+      );
+      expect(
+        await chat.applyHostConfig(
+          AgentHostConfig(activeId: b.id, modelProfiles: added.modelProfiles),
+        ),
+        isNull,
+      );
+      expect(
+        await chat.applyHostConfig(
+          AgentHostConfig(
+            activeId: migrated.activeId,
+            modelProfiles: added.modelProfiles,
+          ),
+        ),
+        isNull,
+      );
+
+      // 普通宿主启动：当前 A 取回 v1 默认 Key，不带入 B 的 Key。
+      var config = h.inners.last.configs.single;
+      expect(config.apiKey, 'sk-v1-default');
+      expect(
+        config.environment[AgentModelConfig.defaultCredentialRef],
+        'sk-v1-default',
+      );
+      expect(config.environment.values, isNot(contains('sk-b-profile')));
+      expect(config.environment.containsKey(b.credentialStorageRef), isFalse);
+
+      // 运行时更新激活失败回退：恢复的旧宿主同样按当前 A 的档案取 Key。
+      await h.controller.checkRuntimeUpdate();
+      expect(h.controller.runtimeUpdateAvailable, isTrue);
+      backend.activateError = AgentHostException(
+        AgentHostErrorCode.unknown,
+        'activate failed',
+      );
+      await h.controller.applyRuntimeUpdate();
+      expect(h.controller.runtimeUpdateMessage, contains('已恢复当前版本'));
+      config = h.inners.last.configs.single;
+      expect(config.runtime.version, _androidCurrentRuntime.version);
+      expect(config.apiKey, 'sk-v1-default');
+      expect(
+        config.environment[AgentModelConfig.defaultCredentialRef],
+        'sk-v1-default',
+      );
+      expect(config.environment.values, isNot(contains('sk-b-profile')));
+      expect(config.environment.containsKey(b.credentialStorageRef), isFalse);
+    });
+
     test('Android 内嵌：通知发现 androidNpm 更新（严格校验）、手动应用激活并回退', () async {
       final backend = _FakeAndroidRuntimeBackend(
         current: _androidCurrentRuntime,
@@ -1434,11 +1631,12 @@ void main() {
       await h.controller.setMode(AgentMode.embedded);
 
       // 默认 notify：宿主就绪后后台检查发现更新，仅提示不自动下载。
-      for (var i = 0;
-          i < 200 &&
-              !(h.controller.runtimeUpdateAvailable &&
-                  !h.controller.updateBusy);
-          i++) {
+      for (
+        var i = 0;
+        i < 200 &&
+            !(h.controller.runtimeUpdateAvailable && !h.controller.updateBusy);
+        i++
+      ) {
         await Future<void>.delayed(const Duration(milliseconds: 1));
       }
       expect(backend.ensureCalls, 1);
@@ -1474,7 +1672,9 @@ void main() {
     });
 
     test('Android 内嵌：无可用更新时提示已是最新兼容版本', () async {
-      final backend = _FakeAndroidRuntimeBackend(current: _androidCurrentRuntime);
+      final backend = _FakeAndroidRuntimeBackend(
+        current: _androidCurrentRuntime,
+      );
       final h = await _createEmbeddedHarness(
         withManifest: false,
         androidBackend: backend,
@@ -1506,9 +1706,11 @@ void main() {
       );
       await h.controller.init();
       await h.controller.setMode(AgentMode.embedded);
-      for (var i = 0;
-          i < 400 && h.controller.currentRuntimeVersion != '2.0.0';
-          i++) {
+      for (
+        var i = 0;
+        i < 400 && h.controller.currentRuntimeVersion != '2.0.0';
+        i++
+      ) {
         await Future<void>.delayed(const Duration(milliseconds: 2));
       }
       expect(backend.activateCalls, 1);
@@ -1660,7 +1862,8 @@ void main() {
       int? innersAtStage;
       int? innersAtActivate;
       backend.onStage = () {
-        hostReadyAtStage = h.controller.embeddedHostState == AgentHostState.ready;
+        hostReadyAtStage =
+            h.controller.embeddedHostState == AgentHostState.ready;
         innersAtStage = h.inners.length;
       };
       backend.onActivate = () {
@@ -1681,9 +1884,11 @@ void main() {
 
       gate.complete();
       await install;
-      for (var i = 0;
-          i < 400 && h.controller.currentRuntimeVersion != '2.0.0';
-          i++) {
+      for (
+        var i = 0;
+        i < 400 && h.controller.currentRuntimeVersion != '2.0.0';
+        i++
+      ) {
         await Future<void>.delayed(const Duration(milliseconds: 2));
       }
 
@@ -1962,10 +2167,8 @@ class _FakeInstaller implements AgentRuntimeInstaller {
 
 class _ThrowingConfigStore implements AgentHostConfigStore {
   @override
-  Future<AgentHostConfig> read() async => throw AgentHostException(
-    AgentHostErrorCode.invalidConfig,
-    '配置损坏',
-  );
+  Future<AgentHostConfig> read() async =>
+      throw AgentHostException(AgentHostErrorCode.invalidConfig, '配置损坏');
 
   @override
   Future<void> write(AgentHostConfig config) async {}
@@ -2108,7 +2311,10 @@ Future<_EmbeddedHarness> _createEmbeddedHarness({
   final inst = installer ?? _FakeInstaller();
   final cfgStore =
       configStore ??
-      FileAgentHostConfigStore(store: AtomicJsonStore(layout.configFile));
+      FileAgentHostConfigStore(
+        store: AtomicJsonStore(layout.configFile),
+        legacyStore: AtomicJsonStore(layout.legacyConfigFile),
+      );
   final credStore =
       credentialsStore ??
       FileModelCredentialsStore(
@@ -2138,8 +2344,7 @@ Future<_EmbeddedHarness> _createEmbeddedHarness({
     embeddedAgentHost: embeddedHost,
     runtimeManifest: manifest,
     runtimeLocator: androidBackend ?? (manifest == null ? null : loc),
-    runtimeInstaller:
-        androidBackend != null || manifest == null ? null : inst,
+    runtimeInstaller: androidBackend != null || manifest == null ? null : inst,
     agentHostConfigStore: cfgStore,
     modelCredentialsStore: credStore,
     agentSessionStore: sessStore,

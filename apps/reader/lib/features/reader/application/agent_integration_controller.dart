@@ -147,6 +147,9 @@ class AgentIntegrationController extends ChangeNotifier {
                ? null
                : FileAgentHostConfigStore(
                    store: AtomicJsonStore(agentHostLayout.configFile),
+                   legacyStore: AtomicJsonStore(
+                     agentHostLayout.legacyConfigFile,
+                   ),
                  )),
        _modelCredentialsStore =
            modelCredentialsStore ??
@@ -892,7 +895,7 @@ class AgentIntegrationController extends ChangeNotifier {
     String? apiKey;
     try {
       apiKey = (await credentialsStore.read(
-        hostConfig.model.credentialRef,
+        hostConfig.activeCredentialStorageRef,
       ))?.value;
     } on AgentHostException catch (error) {
       _embeddedError = '读取模型 API Key 失败：${_redact(_friendly(error))}';

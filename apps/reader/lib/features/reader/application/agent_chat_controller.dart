@@ -1,11 +1,28 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart' show ChangeNotifier, debugPrint, immutable;
+import 'package:flutter/foundation.dart'
+    show ChangeNotifier, debugPrint, immutable;
 
 import '../../../services/agent_host/agent_host.dart';
 
+/// 模型配置与凭据变更的存储层快照。
+///
+/// 快照在网关内部保存变更前的配置与凭据（明文不暴露给控制器或界面）；
+/// 写入或重启真正失败时恢复原状，原本不存在的凭据会被删除。
+abstract interface class AgentSettingsSnapshot {
+  /// 恢复快照时的配置与凭据；失败抛异常。
+  Future<void> restore();
+
+  /// 变更成功或已处理完毕，释放快照持有的备份。
+  void dispose();
+}
+
 /// 模型配置与凭证读写的网关。由接线层（7H）实现，控制器不直接接触设置/安全存储。
 abstract interface class AgentSettingsGateway {
+  Future<AgentHostConfig> loadHostConfig();
+
+  Future<void> saveHostConfig(AgentHostConfig config);
+
   Future<AgentModelConfig> loadConfig();
 
   Future<void> saveConfig(AgentModelConfig config);
@@ -15,6 +32,12 @@ abstract interface class AgentSettingsGateway {
   Future<void> saveApiKey(String credentialRef, String value);
 
   Future<void> clearApiKey(String credentialRef);
+
+  /// 在存储层创建限时快照，捕获当前宿主配置与 [credentialRefs] 对应凭据
+  /// （包括原本不存在的情况），用于写入或重启失败时恢复。
+  Future<AgentSettingsSnapshot> snapshotHostConfig({
+    required Set<String> credentialRefs,
+  });
 }
 
 /// 回合因缺少模型凭证失败时的统一中文提示（同时用于错误条与对话内错误行）。
@@ -50,7 +73,21 @@ String turnErrorMessage({String? errorCode, String? errorMessage}) {
 String modelConfigErrorText(AgentHostException error) {
   final raw = error.message;
   final lower = raw.toLowerCase();
-  if (lower.contains('baseurl') || lower.contains('base url') || lower.contains('base_url')) {
+  if (lower.contains('activeid')) {
+    return '当前选中的模型配置不存在';
+  }
+  if (lower.contains('duplicate') && lower.contains('profile')) {
+    return '模型配置标识重复';
+  }
+  if (lower.contains('modelprofiles')) {
+    return '至少保留一个模型配置';
+  }
+  if (lower.contains('profile id')) {
+    return '模型配置标识格式不正确';
+  }
+  if (lower.contains('baseurl') ||
+      lower.contains('base url') ||
+      lower.contains('base_url')) {
     return 'Base URL 须为 http(s) 绝对地址，且不能包含查询参数或片段';
   }
   if (lower.contains('proxy')) {
@@ -59,7 +96,9 @@ String modelConfigErrorText(AgentHostException error) {
   if (lower.contains('reasoning')) {
     return '推理强度仅支持 off / low / high / max，或留空不设置';
   }
-  if (lower.contains('maxtokens') || lower.contains('max_tokens') || lower.contains('max tokens')) {
+  if (lower.contains('maxtokens') ||
+      lower.contains('max_tokens') ||
+      lower.contains('max tokens')) {
     return '最大 Token 数必须为正整数';
   }
   if (lower.contains('credential')) {
@@ -91,7 +130,8 @@ class PendingApproval {
   final String? sessionId;
 
   @override
-  bool operator ==(Object other) => other is PendingApproval && other.requestId == requestId;
+  bool operator ==(Object other) =>
+      other is PendingApproval && other.requestId == requestId;
 
   @override
   int get hashCode => requestId.hashCode;
@@ -113,7 +153,8 @@ class PendingQuestion {
   final String? sessionId;
 
   @override
-  bool operator ==(Object other) => other is PendingQuestion && other.requestId == requestId;
+  bool operator ==(Object other) =>
+      other is PendingQuestion && other.requestId == requestId;
 
   @override
   int get hashCode => requestId.hashCode;
@@ -133,7 +174,11 @@ sealed class ChatItem {
 }
 
 final class ChatUserItem extends ChatItem {
-  const ChatUserItem({required super.at, required super.seq, required this.text});
+  const ChatUserItem({
+    required super.at,
+    required super.seq,
+    required this.text,
+  });
 
   final String text;
 
@@ -227,7 +272,8 @@ final class ChatNoticeItem extends ChatItem {
   String get itemKey => 'notice-$seq';
 }
 
-String _stringOf(Object? value) => value is String ? value : (value == null ? '' : value.toString());
+String _stringOf(Object? value) =>
+    value is String ? value : (value == null ? '' : value.toString());
 
 int _intOf(Object? value) {
   if (value is int) return value;
@@ -250,7 +296,9 @@ List<ChatItem> buildChatItems(List<AgentSessionEventRecord> events) {
 
   void placeTool(ChatToolItem item) {
     final existingIndex = toolIndexByCallId[item.callId];
-    if (existingIndex != null && existingIndex < items.length && items[existingIndex] is ChatToolItem) {
+    if (existingIndex != null &&
+        existingIndex < items.length &&
+        items[existingIndex] is ChatToolItem) {
       items[existingIndex] = item;
     } else {
       toolIndexByCallId[item.callId] = items.length;
@@ -295,7 +343,9 @@ List<ChatItem> buildChatItems(List<AgentSessionEventRecord> events) {
         final isError = payload['isError'] == true;
         final textPreview = _stringOf(payload['textPreview']);
         final existing = toolIndexByCallId[callId];
-        if (existing != null && existing < items.length && items[existing] is ChatToolItem) {
+        if (existing != null &&
+            existing < items.length &&
+            items[existing] is ChatToolItem) {
           final previous = items[existing] as ChatToolItem;
           items[existing] = previous.copyWith(
             status: isError ? ToolCallStatus.failed : ToolCallStatus.success,
@@ -338,8 +388,7 @@ List<ChatItem> buildChatItems(List<AgentSessionEventRecord> events) {
               seq: record.seq,
               kind: ChatNoticeKind.interrupted,
               text: '回合已中断',
-              detail:
-                  '内嵌 SDK 暂不支持取消单个回合；可停止并重启，但会丢失会话上下文，本地历史仍可查看，需新建会话继续。',
+              detail: '内嵌 SDK 暂不支持取消单个回合；可停止并重启，但会丢失会话上下文，本地历史仍可查看，需新建会话继续。',
             ),
           );
         } else if (kind == 'unknown') {
@@ -401,6 +450,10 @@ class AgentChatController extends ChangeNotifier {
 
   /// 接线层注入：模型配置或 API Key 变化后调用（通常用于重启/重建宿主，使其读取新配置）。
   final Future<void> Function()? onModelConfigSaved;
+
+  /// 最近一次 [applyHostConfig] 是否影响 active 运行时（并触发了重启）。
+  bool _lastHostConfigRestarted = false;
+  bool get lastHostConfigRestarted => _lastHostConfigRestarted;
 
   StreamSubscription<AgentHostEvent>? _subscription;
   Future<void> _eventQueue = Future<void>.value();
@@ -555,13 +608,13 @@ class AgentChatController extends ChangeNotifier {
   }
 
   static String hostStateLabel(AgentHostState state) => switch (state) {
-        AgentHostState.ready => '已就绪',
-        AgentHostState.starting => '启动中',
-        AgentHostState.restarting => '重启中',
-        AgentHostState.stopped => '已停止',
-        AgentHostState.closing => '关闭中',
-        AgentHostState.closed => '已关闭',
-      };
+    AgentHostState.ready => '已就绪',
+    AgentHostState.starting => '启动中',
+    AgentHostState.restarting => '重启中',
+    AgentHostState.stopped => '已停止',
+    AgentHostState.closing => '关闭中',
+    AgentHostState.closed => '已关闭',
+  };
 
   // --- 内部工具 ---
 
@@ -707,7 +760,8 @@ class AgentChatController extends ChangeNotifier {
     for (final record in _events) {
       bySeq.putIfAbsent(record.seq, () => record);
     }
-    final merged = bySeq.values.toList()..sort((a, b) => a.seq.compareTo(b.seq));
+    final merged = bySeq.values.toList()
+      ..sort((a, b) => a.seq.compareTo(b.seq));
     return List.unmodifiable(merged);
   }
 
@@ -907,14 +961,23 @@ class AgentChatController extends ChangeNotifier {
     try {
       try {
         final record = await store.appendDraft(
-          AgentSessionEventDraft.userMessage(sessionId: sessionId, text: trimmed, at: DateTime.now()),
+          AgentSessionEventDraft.userMessage(
+            sessionId: sessionId,
+            text: trimmed,
+            at: DateTime.now(),
+          ),
         );
-        _events = List.unmodifiable(<AgentSessionEventRecord>[..._events, record]);
+        _events = List.unmodifiable(<AgentSessionEventRecord>[
+          ..._events,
+          record,
+        ]);
         persisted = true;
         await _updateSessionLocal(
           sessionId,
           (current) => current.copyWith(
-            title: current.title.trim().isEmpty ? _titleFromPrompt(trimmed) : current.title,
+            title: current.title.trim().isEmpty
+                ? _titleFromPrompt(trimmed)
+                : current.title,
             lastStatus: AgentSessionLastStatus.running,
             updatedAt: DateTime.now(),
           ),
@@ -931,7 +994,10 @@ class AgentChatController extends ChangeNotifier {
         _errorText = '发送失败：${_friendly(error)}';
         await _updateSessionLocal(
           sessionId,
-          (current) => current.copyWith(lastStatus: AgentSessionLastStatus.idle, updatedAt: DateTime.now()),
+          (current) => current.copyWith(
+            lastStatus: AgentSessionLastStatus.idle,
+            updatedAt: DateTime.now(),
+          ),
         );
       }
     } finally {
@@ -946,7 +1012,10 @@ class AgentChatController extends ChangeNotifier {
 
   // --- 审批 / 提问 ---
 
-  Future<void> respondApproval(PendingApproval approval, ApprovalDecision decision) async {
+  Future<void> respondApproval(
+    PendingApproval approval,
+    ApprovalDecision decision,
+  ) async {
     if (_disposed || _busy || _runtimeSwapLocked) return;
     _busy = true;
     _errorText = null;
@@ -969,7 +1038,10 @@ class AgentChatController extends ChangeNotifier {
     }
   }
 
-  Future<void> answerQuestion(PendingQuestion question, QuestionAnswer answer) async {
+  Future<void> answerQuestion(
+    PendingQuestion question,
+    QuestionAnswer answer,
+  ) async {
     if (_disposed || _busy || _runtimeSwapLocked) return;
     _busy = true;
     _errorText = null;
@@ -1026,8 +1098,8 @@ class AgentChatController extends ChangeNotifier {
           _infoNotice = interruptedTurn
               ? '已中断当前回合，会话上下文已丢失，本地历史仍可查看，请新建会话继续'
               : hadSession
-                  ? '内嵌 Agent 已重启，会话上下文已丢失，本地历史仍可查看，请新建会话继续'
-                  : '内嵌 Agent 已重启，请新建会话继续';
+              ? '内嵌 Agent 已重启，会话上下文已丢失，本地历史仍可查看，请新建会话继续'
+              : '内嵌 Agent 已重启，请新建会话继续';
         }
         _busy = false;
         _refreshHostState();
@@ -1139,13 +1211,19 @@ class AgentChatController extends ChangeNotifier {
     _notify();
   }
 
-  /// 校验并保存模型配置；`newApiKey` 非空时才写入 API Key。
+  /// 校验并保存模型配置；`newApiKey` 非空时才写入当前生效档案的 API Key。
   ///
-  /// 返回 null 表示保存成功；否则返回可内联展示的中文错误文案。
-  Future<String?> applyModelConfig(AgentModelConfig config, {String? newApiKey}) async {
+  /// 写入或重启失败时恢复原配置与原 Key；返回 null 表示保存成功，否则返回
+  /// 可内联展示的中文错误文案。
+  Future<String?> applyModelConfig(
+    AgentModelConfig config, {
+    String? newApiKey,
+  }) async {
     final denied = _lockForModelSettingsChange();
     if (denied != null) return denied;
+    _lastHostConfigRestarted = false;
     var releaseLock = true;
+    AgentSettingsSnapshot? snapshot;
     try {
       try {
         config.validate();
@@ -1154,57 +1232,409 @@ class AgentChatController extends ChangeNotifier {
       } catch (error) {
         return '模型配置无效：${_friendly(error)}';
       }
+      AgentHostConfig? previous;
       try {
+        previous = await gateway.loadHostConfig();
+      } catch (_) {
+        previous = null;
+      }
+      final activeProfileId =
+          previous?.activeProfile.id ?? AgentHostConfig.defaultProfileId;
+      final targetRef = effectiveCredentialStorageRef(
+        profileId: activeProfileId,
+        credentialRef: config.credentialRef,
+      );
+      final key = newApiKey?.trim() ?? '';
+      final guard = await _checkStoredKeyReuse(
+        previousProfile: previous?.activeProfile,
+        nextProfile: AgentModelProfile(id: activeProfileId, model: config),
+        targetStorageRef: targetRef,
+        hasNewApiKey: key.isNotEmpty,
+      );
+      if (guard != null) return guard;
+      try {
+        snapshot = await gateway.snapshotHostConfig(
+          credentialRefs: <String>{targetRef},
+        );
         await gateway.saveConfig(config);
-        final key = newApiKey?.trim() ?? '';
         if (key.isNotEmpty) {
-          await gateway.saveApiKey(config.credentialRef, key);
+          await gateway.saveApiKey(targetRef, key);
         }
       } catch (error) {
-        final message = '保存模型配置失败：${_friendly(error)}';
+        final rollbackOk = await _restoreSnapshotBestEffort(snapshot);
+        final message = _withRollbackHint(
+          '保存模型配置失败：${_friendly(error)}',
+          rollbackOk,
+        );
         if (!_disposed) {
           _errorText = message;
           _notify();
         }
         return message;
       }
-      releaseLock = await _afterModelSettingsChanged('已保存配置');
-      return null;
+      final outcome = await _afterModelSettingsChanged('已保存配置');
+      if (outcome == _SettingsChangeOutcome.released) {
+        _lastHostConfigRestarted = true;
+        return null;
+      }
+      releaseLock = false;
+      if (outcome == _SettingsChangeOutcome.lockRetained) {
+        _lastHostConfigRestarted = true;
+        return null;
+      }
+      final rollbackOk = await _restoreSnapshotBestEffort(snapshot);
+      return _finalizeRollbackError(
+        _errorText ?? '已保存配置，但重启内嵌 Agent 失败',
+        rollbackOk,
+      );
     } finally {
+      snapshot?.dispose();
       if (releaseLock && !_disposed) _unlockModelSettings();
     }
   }
 
-  /// 清除已保存的 API Key（同样会触发 [onModelConfigSaved]）。
+  /// 加载完整宿主配置（多模型档案 + activeId）；失败抛原始异常。
+  Future<AgentHostConfig> loadHostConfigStrict() => gateway.loadHostConfig();
+
+  /// 加载完整宿主配置；失败回退到默认单模型配置。
+  Future<AgentHostConfig> loadHostConfig() async {
+    try {
+      return await gateway.loadHostConfig();
+    } catch (_) {
+      return AgentHostConfig.defaults();
+    }
+  }
+
+  /// 校验并保存完整多模型配置；`newApiKey` 非空时写入 [apiKeyCredentialRef]
+  /// （凭据存储标识）对应的 Key。
+  ///
+  /// 仅当当前生效模型（active 档案或其凭据 Key）发生变化时才重启宿主；
+  /// 仅修改非 active 档案不打断当前宿主（但仍需空闲并持切换锁）。
+  /// 写入或重启真正失败时按存储层快照恢复原配置与原 Key 并返回可展示错误；
+  /// 若重启成功但旧会话尚未恢复，配置保持生效、返回 null 并保留切换锁。
+  Future<String?> applyHostConfig(
+    AgentHostConfig config, {
+    String? newApiKey,
+    String? apiKeyCredentialRef,
+    String? editedProfileId,
+  }) async {
+    final denied = _lockForModelSettingsChange();
+    if (denied != null) return denied;
+    _lastHostConfigRestarted = false;
+    var releaseLock = true;
+    AgentSettingsSnapshot? snapshot;
+    try {
+      try {
+        config.validate();
+      } on AgentHostException catch (error) {
+        return modelConfigErrorText(error);
+      } catch (error) {
+        return '模型配置无效：${_friendly(error)}';
+      }
+      AgentHostConfig? previous;
+      try {
+        previous = await gateway.loadHostConfig();
+      } catch (_) {
+        previous = null;
+      }
+      final key = newApiKey?.trim() ?? '';
+      final targetStorageRef = _resolveTargetCredentialStorageRef(
+        previous: previous,
+        next: config,
+        explicit: apiKeyCredentialRef,
+      );
+      final nextProfile = _resolveEditedProfile(
+        previous: previous,
+        next: config,
+        explicitProfileId: editedProfileId,
+        targetStorageRef: targetStorageRef,
+      );
+      if (nextProfile != null) {
+        final guard = await _checkStoredKeyReuse(
+          previousProfile: _findProfile(previous, nextProfile.id),
+          nextProfile: nextProfile,
+          targetStorageRef: targetStorageRef,
+          hasNewApiKey: key.isNotEmpty,
+        );
+        if (guard != null) return guard;
+      }
+      final affectsActive = _hostConfigAffectsActiveRuntime(
+        previous: previous,
+        next: config,
+        hasNewApiKey: key.isNotEmpty,
+        apiKeyCredentialRef: targetStorageRef,
+      );
+      try {
+        snapshot = await gateway.snapshotHostConfig(
+          credentialRefs: <String>{targetStorageRef},
+        );
+        await gateway.saveHostConfig(config);
+        if (key.isNotEmpty) {
+          await gateway.saveApiKey(targetStorageRef, key);
+        }
+      } catch (error) {
+        final rollbackOk = await _restoreSnapshotBestEffort(snapshot);
+        final message = _withRollbackHint(
+          '保存模型配置失败：${_friendly(error)}',
+          rollbackOk,
+        );
+        if (!_disposed) {
+          _errorText = message;
+          _notify();
+        }
+        return message;
+      }
+      if (!affectsActive) {
+        _failedSwapLock = false;
+        if (!_disposed) _notify();
+        return null;
+      }
+      final outcome = await _afterModelSettingsChanged('已保存配置');
+      if (outcome == _SettingsChangeOutcome.released) {
+        _lastHostConfigRestarted = true;
+        return null;
+      }
+      releaseLock = false;
+      if (outcome == _SettingsChangeOutcome.lockRetained) {
+        _lastHostConfigRestarted = true;
+        return null;
+      }
+      final rollbackOk = await _restoreSnapshotBestEffort(snapshot);
+      return _finalizeRollbackError(
+        _errorText ?? '已保存配置，但重启内嵌 Agent 失败',
+        rollbackOk,
+      );
+    } finally {
+      snapshot?.dispose();
+      if (releaseLock && !_disposed) _unlockModelSettings();
+    }
+  }
+
+  bool _hostConfigAffectsActiveRuntime({
+    required AgentHostConfig? previous,
+    required AgentHostConfig next,
+    required bool hasNewApiKey,
+    required String? apiKeyCredentialRef,
+  }) {
+    if (previous == null) return true;
+    if (previous.activeId != next.activeId) return true;
+    if (previous.activeProfile.model != next.activeProfile.model) return true;
+    if (hasNewApiKey) {
+      final targetRef = apiKeyCredentialRef ?? next.activeCredentialStorageRef;
+      if (targetRef == next.activeCredentialStorageRef) return true;
+    }
+    return false;
+  }
+
+  String _resolveTargetCredentialStorageRef({
+    required AgentHostConfig? previous,
+    required AgentHostConfig next,
+    required String? explicit,
+  }) {
+    final trimmed = explicit?.trim();
+    if (trimmed != null && trimmed.isNotEmpty) return trimmed;
+    if (previous != null) {
+      final previousById = <String, AgentModelProfile>{
+        for (final profile in previous.modelProfiles) profile.id: profile,
+      };
+      final changed = <AgentModelProfile>[];
+      for (final profile in next.modelProfiles) {
+        final old = previousById[profile.id];
+        if (old == null || old != profile) changed.add(profile);
+      }
+      if (changed.length == 1) return changed.single.credentialStorageRef;
+    }
+    return next.activeCredentialStorageRef;
+  }
+
+  AgentModelProfile? _resolveEditedProfile({
+    required AgentHostConfig? previous,
+    required AgentHostConfig next,
+    required String? explicitProfileId,
+    required String targetStorageRef,
+  }) {
+    if (explicitProfileId != null) {
+      final explicit = _findProfile(next, explicitProfileId);
+      if (explicit != null) return explicit;
+    }
+    if (previous != null && previous.activeId != next.activeId) {
+      // 仅切换 active 时以新 active 档案为准，避免多个档案共用旧自定义 ref 时误判。
+      return next.activeProfile;
+    }
+    if (previous != null) {
+      final previousById = <String, AgentModelProfile>{
+        for (final profile in previous.modelProfiles) profile.id: profile,
+      };
+      final changed = <AgentModelProfile>[];
+      for (final profile in next.modelProfiles) {
+        final old = previousById[profile.id];
+        if (old == null || old != profile) changed.add(profile);
+      }
+      if (changed.length == 1) return changed.single;
+    }
+    for (final profile in next.modelProfiles) {
+      if (profile.credentialStorageRef == targetStorageRef) return profile;
+    }
+    return null;
+  }
+
+  AgentModelProfile? _findProfile(AgentHostConfig? config, String? id) {
+    if (config == null || id == null) return null;
+    for (final profile in config.modelProfiles) {
+      if (profile.id == id) return profile;
+    }
+    return null;
+  }
+
+  bool _modelEndpointChanged(AgentModelConfig previous, AgentModelConfig next) {
+    if (previous.provider.trim() != next.provider.trim()) return true;
+    return _normalizedBaseUrl(previous.baseURL) !=
+        _normalizedBaseUrl(next.baseURL);
+  }
+
+  String _normalizedBaseUrl(String? raw) {
+    final value = raw?.trim() ?? '';
+    if (value.isEmpty) return '';
+    final uri = Uri.tryParse(value);
+    if (uri == null) return value;
+    final scheme = uri.scheme.toLowerCase();
+    final host = uri.host.toLowerCase();
+    final port = uri.port;
+    final defaultPort = scheme == 'http' ? 80 : (scheme == 'https' ? 443 : 0);
+    final portPart = port != 0 && port != defaultPort ? ':$port' : '';
+    final path = uri.path.replaceFirst(RegExp(r'/+$'), '');
+    return '$scheme://$host$portPart$path';
+  }
+
+  /// 禁止把旧地址已保存的 Key 静默用于新地址，也禁止新档案继承遗留旧 Key。
+  Future<String?> _checkStoredKeyReuse({
+    required AgentModelProfile? previousProfile,
+    required AgentModelProfile nextProfile,
+    required String targetStorageRef,
+    required bool hasNewApiKey,
+  }) async {
+    if (hasNewApiKey) return null;
+    if (previousProfile == null) {
+      if (nextProfile.id == AgentHostConfig.defaultProfileId) return null;
+      try {
+        if (await gateway.hasApiKey(targetStorageRef)) {
+          return '该模型档案对应的旧 API Key 仍被保留；请填写新的 API Key，或先清除原 API Key 后再保存。';
+        }
+      } catch (error) {
+        return '无法确认旧 API Key 状态，请稍后重试：${_friendly(error)}';
+      }
+      return null;
+    }
+    if (!_modelEndpointChanged(previousProfile.model, nextProfile.model)) {
+      return null;
+    }
+    try {
+      if (await gateway.hasApiKey(targetStorageRef)) {
+        return '已更换模型提供方或服务地址，不能继续使用原地址保存的 API Key。请填写新的 API Key，或先清除原 API Key 后再保存。';
+      }
+    } catch (error) {
+      return '无法确认原地址的 API Key 状态，请稍后重试：${_friendly(error)}';
+    }
+    return null;
+  }
+
+  /// 清除已保存的 API Key（[credentialRef] 为凭据存储标识）；
+  /// 仅当清除的是当前 active 档案的凭据时才重启宿主。
   Future<String?> clearApiKey(String credentialRef) async {
     final denied = _lockForModelSettingsChange();
     if (denied != null) return denied;
+    _lastHostConfigRestarted = false;
     var releaseLock = true;
+    AgentSettingsSnapshot? snapshot;
     try {
+      var affectsActive = true;
       try {
+        final current = await gateway.loadHostConfig();
+        affectsActive = credentialRef == current.activeCredentialStorageRef;
+      } catch (_) {
+        affectsActive = true;
+      }
+      try {
+        snapshot = await gateway.snapshotHostConfig(
+          credentialRefs: <String>{credentialRef},
+        );
         await gateway.clearApiKey(credentialRef);
       } catch (error) {
-        final message = '清除 API Key 失败：${_friendly(error)}';
+        final rollbackOk = await _restoreSnapshotBestEffort(snapshot);
+        final message = _withRollbackHint(
+          '清除 API Key 失败：${_friendly(error)}',
+          rollbackOk,
+        );
         if (!_disposed) {
           _errorText = message;
           _notify();
         }
         return message;
       }
-      releaseLock = await _afterModelSettingsChanged('已清除 API Key');
-      return null;
+      if (!affectsActive) {
+        _failedSwapLock = false;
+        if (!_disposed) _notify();
+        return null;
+      }
+      final outcome = await _afterModelSettingsChanged('已清除 API Key');
+      if (outcome == _SettingsChangeOutcome.released) {
+        _lastHostConfigRestarted = true;
+        return null;
+      }
+      releaseLock = false;
+      if (outcome == _SettingsChangeOutcome.lockRetained) {
+        _lastHostConfigRestarted = true;
+        return null;
+      }
+      final rollbackOk = await _restoreSnapshotBestEffort(snapshot);
+      return _finalizeRollbackError(
+        _errorText ?? '已清除 API Key，但重启内嵌 Agent 失败',
+        rollbackOk,
+      );
     } finally {
+      snapshot?.dispose();
       if (releaseLock && !_disposed) _unlockModelSettings();
     }
   }
 
-  /// 返回是否释放切换锁：仅当宿主就绪且会话已恢复（或无需恢复）时为 true。
-  Future<bool> _afterModelSettingsChanged(String doneLabel) async {
+  /// 按存储层快照恢复配置与 Key；失败只记录日志并返回 false。
+  Future<bool> _restoreSnapshotBestEffort(
+    AgentSettingsSnapshot? snapshot,
+  ) async {
+    if (snapshot == null) return true;
+    try {
+      await snapshot.restore();
+      return true;
+    } catch (error) {
+      debugPrint('恢复模型配置与 API Key 失败：${_friendly(error)}');
+      return false;
+    }
+  }
+
+  String _withRollbackHint(String message, bool rollbackOk) {
+    if (rollbackOk) return message;
+    return '$message；自动恢复原配置与 API Key 失败，请打开模型配置确认当前配置与 API Key 后重新保存';
+  }
+
+  /// 重启失败并执行回滚后，把最终（可能带恢复失败提示）文案同步到 errorText。
+  String _finalizeRollbackError(String message, bool rollbackOk) {
+    final finalMessage = _withRollbackHint(message, rollbackOk);
+    if (!_disposed && _errorText != finalMessage) {
+      _errorText = finalMessage;
+      _notify();
+    }
+    return finalMessage;
+  }
+
+  /// 区分“已释放锁 / 重启成功但会话未恢复保留锁 / 重启失败需回滚”。
+  Future<_SettingsChangeOutcome> _afterModelSettingsChanged(
+    String doneLabel,
+  ) async {
     final callback = onModelConfigSaved;
     if (callback == null) {
       _failedSwapLock = false;
       if (!_disposed) _notify();
-      return true;
+      return _SettingsChangeOutcome.released;
     }
     try {
       await callback();
@@ -1215,11 +1645,10 @@ class AgentChatController extends ChangeNotifier {
         _refreshHostState();
         _notify();
       }
-      // 配置与凭证已写入成功，只是重启失败：失败原因通过 [errorText] 展示；
       // 保留切换锁（标记为失败锁以便下一次重试/重新保存接管），
       // 避免旧界面把消息发往失败后已停止的宿主。
       _failedSwapLock = true;
-      return false;
+      return _SettingsChangeOutcome.restartFailed;
     }
     if (!_disposed) {
       _refreshHostState();
@@ -1227,28 +1656,37 @@ class AgentChatController extends ChangeNotifier {
     }
     if (!_disposed && !_sessionUnbound && _hostState == AgentHostState.ready) {
       _failedSwapLock = false;
-      return true;
+      return _SettingsChangeOutcome.released;
     }
-    // 宿主恢复但会话未恢复时继续持锁，避免旧 UI 发往没有打开会话的新宿主。
+    // 宿主恢复但会话未恢复时继续持锁，避免旧 UI 发往没有打开会话的新宿主；
+    // 此时新配置已在宿主生效，不能回滚磁盘配置。
     _failedSwapLock = true;
-    return false;
+    return _SettingsChangeOutcome.lockRetained;
   }
 
   // --- 宿主事件 ---
 
   void _onHostEvent(AgentHostEvent event) {
     if (_disposed) return;
-    _eventQueue = _eventQueue.then<void>((_) async {
-      await _handleHostEvent(event);
-    }).catchError((Object error, StackTrace stackTrace) {
-      debugPrint('处理宿主事件失败：$error');
-    });
+    _eventQueue = _eventQueue
+        .then<void>((_) async {
+          await _handleHostEvent(event);
+        })
+        .catchError((Object error, StackTrace stackTrace) {
+          debugPrint('处理宿主事件失败：$error');
+        });
   }
 
   void _addPendingApproval(ApprovalRequested event) {
     final sessionId = event.sessionId;
-    if (sessionId.isNotEmpty && _currentSessionId != null && sessionId != _currentSessionId) return;
-    if (_pendingApprovals.any((item) => item.requestId == event.requestId)) return;
+    if (sessionId.isNotEmpty &&
+        _currentSessionId != null &&
+        sessionId != _currentSessionId) {
+      return;
+    }
+    if (_pendingApprovals.any((item) => item.requestId == event.requestId)) {
+      return;
+    }
     _pendingApprovals = List.unmodifiable(<PendingApproval>[
       ..._pendingApprovals,
       PendingApproval(
@@ -1270,8 +1708,12 @@ class AgentChatController extends ChangeNotifier {
     final remaining = <PendingApproval>[];
     var removed = false;
     for (final item in before) {
-      final matchesById = eventId != null && eventId.isNotEmpty && item.approvalEventId == eventId;
-      final matchesByCall = callId != null && callId.isNotEmpty && item.callId == callId;
+      final matchesById =
+          eventId != null &&
+          eventId.isNotEmpty &&
+          item.approvalEventId == eventId;
+      final matchesByCall =
+          callId != null && callId.isNotEmpty && item.callId == callId;
       if (matchesById || matchesByCall) {
         removed = true;
         continue;
@@ -1288,8 +1730,14 @@ class AgentChatController extends ChangeNotifier {
 
   void _addPendingQuestion(QuestionAsked event) {
     final sessionId = event.sessionId;
-    if (sessionId.isNotEmpty && _currentSessionId != null && sessionId != _currentSessionId) return;
-    if (_pendingQuestions.any((item) => item.requestId == event.requestId)) return;
+    if (sessionId.isNotEmpty &&
+        _currentSessionId != null &&
+        sessionId != _currentSessionId) {
+      return;
+    }
+    if (_pendingQuestions.any((item) => item.requestId == event.requestId)) {
+      return;
+    }
     _pendingQuestions = List.unmodifiable(<PendingQuestion>[
       ..._pendingQuestions,
       PendingQuestion(
@@ -1304,11 +1752,15 @@ class AgentChatController extends ChangeNotifier {
   bool _resolveQuestion(QuestionAnswered event) {
     final before = _pendingQuestions;
     if (before.isEmpty) return false;
-    var remaining = before.where((item) => item.requestId != event.requestId).toList();
+    var remaining = before
+        .where((item) => item.requestId != event.requestId)
+        .toList();
     var removed = remaining.length != before.length;
     final businessId = event.businessRequestId;
     if (!removed && businessId != null && businessId.isNotEmpty) {
-      remaining = before.where((item) => item.businessRequestId != businessId).toList();
+      remaining = before
+          .where((item) => item.businessRequestId != businessId)
+          .toList();
       removed = remaining.length != before.length;
     }
     if (!removed && event.cancelled) {
@@ -1319,13 +1771,19 @@ class AgentChatController extends ChangeNotifier {
     return removed;
   }
 
-  Future<void> _touchSessionFromEvent(String sessionId, AgentHostEvent event) async {
+  Future<void> _touchSessionFromEvent(
+    String sessionId,
+    AgentHostEvent event,
+  ) async {
     if (_disposed) return;
     final current = _currentSession;
     if (current == null || current.id != sessionId) return;
     var next = current.copyWith(updatedAt: event.at);
     if (event is SessionTurnStarted) {
-      next = next.copyWith(lastStatus: AgentSessionLastStatus.running, updatedAt: event.at);
+      next = next.copyWith(
+        lastStatus: AgentSessionLastStatus.running,
+        updatedAt: event.at,
+      );
     } else if (event is SessionTurnEnded) {
       next = next.copyWith(
         lastStatus: switch (event.kind) {
@@ -1338,9 +1796,16 @@ class AgentChatController extends ChangeNotifier {
       );
     } else if (event is SessionStatusChanged) {
       if (event.status == SessionStatus.running) {
-        next = next.copyWith(lastStatus: AgentSessionLastStatus.running, updatedAt: event.at);
-      } else if (event.status == SessionStatus.idle && current.lastStatus == AgentSessionLastStatus.running) {
-        next = next.copyWith(lastStatus: AgentSessionLastStatus.idle, updatedAt: event.at);
+        next = next.copyWith(
+          lastStatus: AgentSessionLastStatus.running,
+          updatedAt: event.at,
+        );
+      } else if (event.status == SessionStatus.idle &&
+          current.lastStatus == AgentSessionLastStatus.running) {
+        next = next.copyWith(
+          lastStatus: AgentSessionLastStatus.idle,
+          updatedAt: event.at,
+        );
       }
     }
     try {
@@ -1363,7 +1828,9 @@ class AgentChatController extends ChangeNotifier {
       changed = true;
     } else if (event is AgentHostExited) {
       _refreshHostState();
-      _errorText = event.expected ? kHostExitedExpectedMessage : kHostExitedUnexpectedMessage;
+      _errorText = event.expected
+          ? kHostExitedExpectedMessage
+          : kHostExitedUnexpectedMessage;
       _turnRunning = false;
       _pendingApprovals = const [];
       _pendingQuestions = const [];
@@ -1436,7 +1903,9 @@ class AgentChatController extends ChangeNotifier {
           _turnRunning = nextTurnRunning;
           changed = true;
         }
-        if (event is AssistantMessage || event is ToolCallStarted || event is ToolResultReceived) {
+        if (event is AssistantMessage ||
+            event is ToolCallStarted ||
+            event is ToolResultReceived) {
           changed = true;
         }
       }
@@ -1457,4 +1926,16 @@ class AgentChatController extends ChangeNotifier {
     }
     super.dispose();
   }
+}
+
+/// 模型设置保存后的重启/恢复结果。
+enum _SettingsChangeOutcome {
+  /// 宿主就绪且会话无需恢复：可以释放切换锁。
+  released,
+
+  /// 重启成功但宿主未就绪或旧会话尚未恢复：继续保留切换锁，配置不回滚。
+  lockRetained,
+
+  /// 重启本身失败：调用方回滚已写入的配置并保留失败的切换锁。
+  restartFailed,
 }

@@ -910,10 +910,13 @@ void main() {
       final error = await chat.applyModelConfig(
         const AgentModelConfig(model: 'deepseek-chat'),
       );
-      expect(error, isNull);
+      expect(error, contains('已保存配置，但重启内嵌 Agent 失败'));
       expect(chat.errorText, contains('已保存配置，但重启内嵌 Agent 失败'));
-      // 配置已写入。
-      expect(env.configStore.config.model.model, 'deepseek-chat');
+      // 重启真正失败：恢复原配置，不假成功。
+      expect(
+        env.configStore.config.model.model,
+        AgentModelConfig.defaultModel,
+      );
       // 不走旧版本回退、不标记失败/抑制、不切换默认版本。
       expect(backend.rollbackCalls, 0);
       expect(backend.previousCalls, previousBefore);

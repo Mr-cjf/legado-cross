@@ -107,6 +107,11 @@ pwsh scripts/build.ps1 -Platform windows   # Windows debug
   - ABI 默认 `arm64-v8a`/`x86_64`/`armeabi-v7a`（minSdk 24）；`libc++_shared.so` 与 `liblegado_node.so` 通过 `jniLibs` 以 legacy packaging 随 APK 打包。
 - `apps/reader/pubspec.lock` 需要入库；签名材料、`local.properties`、`.env*` 不入库。
 
+## 试用版发布
+- 一个独立可验收的功能或 Bug 修复通过相关验证后，就单独发一个 GitHub 试用版（pre-release），不攒多项一起发；发版仍按现有流程与授权人工执行，不自动发版。
+- 发布前按 [app-self-update 发布与维护说明](docs/versions/app-self-update/README.md) 的检查项执行：`preview-<7位提交>` 与独占行版本标记、Android 版本与构建号递增、同包名与签名、双端包与校验、公开链接实测、同步 `updates/preview.json` 和下载入口。
+- 每个试用版反馈给用户时包含：直接下载入口、本次更新点、最短验证路径；不改动已发布版本与历史标记。
+
 ## 许可与合规红线
 - 自有代码 MIT。
 - **禁止复制上游 Legado 的 Kotlin 代码、界面资源、字体图标等**；净室实现，只以公开格式与外部行为为输入。
