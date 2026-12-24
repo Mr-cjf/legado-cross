@@ -74,20 +74,37 @@ Future<void> _withChat(
   }
 }
 
+/// 同名 B 档案：provider/model/name 与旧 B 一致，仅 id 不同。
+AgentModelProfile _profileB(String id) => AgentModelProfile(
+  id: id,
+  model: const AgentModelConfig(model: _modelB),
+);
+
 /// 对应对话框新增档案：默认 provider、另一 model、空 Key。
-Future<void> _addBWithEmptyKey(AgentChatController c) async {
+Future<void> _addBWithEmptyKey(
+  AgentChatController c, {
+  String id = 'profile-1',
+}) async {
   final config = await c.loadHostConfigStrict();
-  const b = AgentModelProfile(
-    id: 'profile-1',
-    model: AgentModelConfig(model: _modelB),
-  );
+  final b = _profileB(id);
   final error = await c.applyHostConfig(
     config.copyWith(
       modelProfiles: <AgentModelProfile>[...config.modelProfiles, b],
     ),
     apiKeyCredentialRef: b.credentialStorageRef,
+    editedProfileId: b.id,
   );
   expect(error, isNull, reason: '新增空 Key 档案 B 应成功');
+}
+
+/// 读取模型凭据文件中某存储标识的值（不存在返回 null）。
+Future<String?> _storedKey(AgentHostLayout l, String storageRef) async {
+  final cred = _credStore(l);
+  try {
+    return (await cred.read(storageRef))?.value;
+  } finally {
+    await cred.close();
+  }
 }
 
 Future<void> _setActive(AgentChatController c, String id) async {
@@ -275,25 +292,91 @@ void main() {
     _expectOwnKey(launchB, _keyB);
     _expectNoSecret(launchB, <String>[_keyA]);
 
-    // 删除非当前 B 后重建同名档案（id 复用 profile-1）且不填 Key。
+    // 删除非当前 B（删除档案不会清除旧 Key 记录）。
     await _withChat(layout, (c) async {
       await _setActive(c, AgentHostConfig.defaultProfileId);
       await _deleteProfile(c, 'profile-1');
-      // 删除档案不会清除旧 Key：直接重建空 Key 同名档案必须被拒绝，不能静默复用旧 Key。
+      final afterDelete = await c.loadHostConfigStrict();
+      expect(afterDelete.modelProfiles.map((p) => p.id), <String>[
+        AgentHostConfig.defaultProfileId,
+      ]);
+      // 复用旧编号 profile-1 重建空 Key 同名档案必须被拒绝，不能静默复用旧 Key。
       final before = await c.loadHostConfigStrict();
-      const b = AgentModelProfile(
+      final reuseOldId = _profileB('profile-1');
+      final rejected = await c.applyHostConfig(
+        before.copyWith(
+          modelProfiles: <AgentModelProfile>[
+            ...before.modelProfiles,
+            reuseOldId,
+          ],
+        ),
+        apiKeyCredentialRef: reuseOldId.credentialStorageRef,
+        editedProfileId: reuseOldId.id,
+      );
+      expect(rejected, isNotNull, reason: '旧 Key 仍保留时重建同名空 Key 档案应被拒绝');
+
+      // 旧 B 的 Key 记录仍保留时，按控制器契约用全新唯一标识 profile-2 重建同名 B
+      // （provider/model/name 与旧 B 一致）：直接空 Key 保存应成功。
+      const oldB = AgentModelProfile(
         id: 'profile-1',
         model: AgentModelConfig(model: _modelB),
       );
-      final rejected = await c.applyHostConfig(
-        before.copyWith(
-          modelProfiles: <AgentModelProfile>[...before.modelProfiles, b],
-        ),
-        apiKeyCredentialRef: b.credentialStorageRef,
+      final freshB = _profileB('profile-2');
+      expect(freshB.id == oldB.id, isFalse);
+      expect(freshB.model.provider == oldB.model.provider, isTrue);
+      expect(freshB.model.model == oldB.model.model, isTrue);
+      expect(freshB.name == oldB.name, isTrue);
+      await _addBWithEmptyKey(c, id: 'profile-2');
+      await _setActive(c, 'profile-2');
+      final config = await c.loadHostConfigStrict();
+      expect(config.activeId, 'profile-2');
+      expect(config.modelProfiles.map((p) => p.id), <String>[
+        AgentHostConfig.defaultProfileId,
+        'profile-2',
+      ]);
+      expect(config.activeProfile.model.provider, oldB.model.provider);
+      expect(config.activeProfile.model.model, oldB.model.model);
+      expect(config.activeProfile.name, oldB.name);
+    });
+
+    // 重建 controller/磁盘重开：新 B 是空 Key，不得取得旧 B 或 A 的 Key；
+    // 同时持久层旧 B（profile-1）的 Key 记录仍保留，新 B（profile-2）未写入 Key。
+    final launchFreshB = await start();
+    expect(launchFreshB.model.model, _modelB);
+    _expectNoSecret(launchFreshB, <String>[_keyA, _keyB]);
+    final oldBStored = await _storedKey(
+      layout,
+      _profileB('profile-1').credentialStorageRef,
+    );
+    expect(oldBStored == _keyB, isTrue, reason: '删除与重建不应清除旧 B 的 Key 记录');
+    final freshBStored = await _storedKey(
+      layout,
+      _profileB('profile-2').credentialStorageRef,
+    );
+    expect(freshBStored, isNull, reason: '新 B 的存储标识不应有 Key');
+
+    // 切回 A 重开：A 仍只取得自己的 Key，原 B 记录保留且不串用。
+    await _withChat(
+      layout,
+      (c) => _setActive(c, AgentHostConfig.defaultProfileId),
+    );
+    final launchAAgain = await start();
+    expect(launchAAgain.model.model, _modelA);
+    _expectOwnKey(launchAAgain, _keyA);
+    _expectNoSecret(launchAAgain, <String>[_keyB]);
+    final aStored = await _storedKey(
+      layout,
+      AgentHostConfig.defaults().activeProfile.credentialStorageRef,
+    );
+    expect(aStored == _keyA, isTrue, reason: 'A 的 Key 记录应保持为原值');
+
+    // 保留清除旧 Key 后的重建流程：切回 A 后删除非当前 profile-2，
+    // 按提示先清除原 API Key，再用旧编号 profile-1 重建空 Key 档案应成功。
+    await _withChat(layout, (c) async {
+      await _deleteProfile(c, 'profile-2');
+      final cleared = await c.clearApiKey(
+        _profileB('profile-1').credentialStorageRef,
       );
-      expect(rejected, isNotNull, reason: '旧 Key 仍保留时重建同名空 Key 档案应被拒绝');
-      // 按提示先清除原 API Key，再重建空 Key 档案应成功。
-      final cleared = await c.clearApiKey(b.credentialStorageRef);
       expect(cleared, isNull, reason: '清除旧 API Key 应成功');
       await _addBWithEmptyKey(c);
       await _setActive(c, 'profile-1');
