@@ -43,6 +43,33 @@ String effectiveCredentialStorageRef({
   return derivedProfileCredentialStorageRef(profileId);
 }
 
+/// 归一化模型服务根地址，仅用于判断提供方/服务地址是否等价。
+///
+/// 忽略域名大小写、默认端口与尾斜杠；scheme、host、端口、路径或非法文本
+/// 不同则结果不同，保持严格拦截。
+String normalizedModelBaseUrl(String? raw) {
+  final value = raw?.trim() ?? '';
+  if (value.isEmpty) return '';
+  final uri = Uri.tryParse(value);
+  if (uri == null) return value;
+  final scheme = uri.scheme.toLowerCase();
+  final host = uri.host.toLowerCase();
+  final port = uri.port;
+  final defaultPort = scheme == 'http' ? 80 : (scheme == 'https' ? 443 : 0);
+  final portPart = port != 0 && port != defaultPort ? ':$port' : '';
+  final path = uri.path.replaceFirst(RegExp(r'/+$'), '');
+  return '$scheme://$host$portPart$path';
+}
+
+/// 判断模型的提供方或服务根地址是否发生变化。
+///
+/// UI 提示与网关拦截共用此判定，避免等价地址误提示或拦截放行不一致。
+bool modelEndpointChanged(AgentModelConfig previous, AgentModelConfig next) {
+  if (previous.provider.trim() != next.provider.trim()) return true;
+  return normalizedModelBaseUrl(previous.baseURL) !=
+      normalizedModelBaseUrl(next.baseURL);
+}
+
 AgentHostException _invalidConfig(String message) =>
     AgentHostException(AgentHostErrorCode.invalidConfig, message);
 

@@ -142,6 +142,7 @@ class _ModelConfigDialogState extends State<ModelConfigDialog> {
       final config = await widget.controller.loadHostConfigStrict();
       if (!mounted) return;
       setState(() {
+        _loadError = null;
         _profiles = List<AgentModelProfile>.unmodifiable(config.modelProfiles);
         _activeId = config.activeId;
         _extra = config.extra;
@@ -156,21 +157,32 @@ class _ModelConfigDialogState extends State<ModelConfigDialog> {
       final reason = error is AgentHostException
           ? modelConfigErrorText(error)
           : '$error';
-      final fallback = AgentHostConfig.defaults();
       setState(() {
         _loading = false;
         _loadError = '读取模型配置失败：$reason';
-        _profiles = List<AgentModelProfile>.unmodifiable(
-          fallback.modelProfiles,
-        );
-        _activeId = fallback.activeId;
-        _extra = fallback.extra;
-        _profileSequence = _computeInitialProfileSequence(
-          fallback.modelProfiles,
-          fallback.extra,
-        );
+        // 不回退默认值、不进入编辑/保存：避免把默认配置或旧凭据写回、覆盖原数据。
+        _profiles = const <AgentModelProfile>[];
+        _activeId = AgentHostConfig.defaultProfileId;
+        _extra = const <String, Object?>{};
+        _profileSequence = 1;
+        _editing = false;
+        _editingProfileId = null;
+        _pendingNewProfileId = null;
+        _editingInitial = null;
+        _forcedDefaultCredential = false;
+        _errorText = null;
       });
     }
+  }
+
+  Future<void> _retryLoad() async {
+    if (_mutating || _loading) return;
+    setState(() {
+      _loading = true;
+      _loadError = null;
+      _errorText = null;
+    });
+    await _load();
   }
 
   AgentModelProfile get _activeProfile {
@@ -200,7 +212,7 @@ class _ModelConfigDialogState extends State<ModelConfigDialog> {
           AgentModelConfig.defaultCredentialRef;
 
   void _openAddEditor() {
-    if (_mutating) return;
+    if (_mutating || _loadError != null) return;
     final nextId = _allocateProfileId();
     setState(() {
       _editing = true;
@@ -213,7 +225,7 @@ class _ModelConfigDialogState extends State<ModelConfigDialog> {
   }
 
   void _openEditProfile(AgentModelProfile profile) {
-    if (_mutating) return;
+    if (_mutating || _loadError != null) return;
     setState(() {
       _editing = true;
       _editingProfileId = profile.id;
@@ -254,7 +266,7 @@ class _ModelConfigDialogState extends State<ModelConfigDialog> {
   }
 
   Future<void> _setActive(String id) async {
-    if (_mutating || id == _activeId) return;
+    if (_mutating || _loadError != null || id == _activeId) return;
     for (final profile in _profiles) {
       if (profile.id != id) continue;
       final blocked = _androidCredentialBlocked(profile.model);
@@ -292,7 +304,7 @@ class _ModelConfigDialogState extends State<ModelConfigDialog> {
   }
 
   Future<void> _deleteProfile(AgentModelProfile profile) async {
-    if (_mutating) return;
+    if (_mutating || _loadError != null) return;
     if (_profiles.length <= 1) {
       setState(() => _errorText = '至少保留一个模型配置');
       return;
@@ -393,6 +405,7 @@ class _ModelConfigDialogState extends State<ModelConfigDialog> {
     String? newApiKey,
   ) async {
     if (_mutating) return '正在保存，请稍候';
+    if (_loadError != null) return '读取模型配置失败，请先重试读取后再保存';
     final editingId = _editingProfileId;
     if (editingId != null && editingId == _activeId) {
       final blocked = _androidCredentialBlocked(config);
@@ -536,6 +549,8 @@ class _ModelConfigDialogState extends State<ModelConfigDialog> {
           ],
         ),
       );
+    } else if (_loadError != null) {
+      body = _buildLoadFailure();
     } else if (_editing) {
       body = _ProfileEditor(
         key: _editorKey,
@@ -557,7 +572,9 @@ class _ModelConfigDialogState extends State<ModelConfigDialog> {
     }
 
     final Widget footer;
-    if (_editing) {
+    if (_loadError != null && !_loading) {
+      footer = const SizedBox.shrink();
+    } else if (_editing) {
       footer = Padding(
         padding: const EdgeInsets.fromLTRB(16, 8, 12, 8),
         child: Row(
@@ -698,24 +715,104 @@ class _ModelConfigDialogState extends State<ModelConfigDialog> {
                 child: body,
               ),
             ),
-            if (_loadError != null)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                child: Text(
-                  _loadError!,
-                  key: const ValueKey<String>('model-config-load-error'),
-                  style: const TextStyle(
-                    color: ShelfPalette.accent,
-                    fontSize: 12,
-                    height: 1.4,
-                  ),
-                ),
-              ),
             const Divider(height: 1, thickness: 1, color: ShelfPalette.line),
             footer,
           ],
         ),
       ),
+    );
+  }
+
+  Widget _buildLoadFailure() {
+    return Column(
+      key: const ValueKey<String>('model-config-load-failure'),
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          decoration: BoxDecoration(
+            color: ShelfPalette.danger.withValues(alpha: 0.12),
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(
+              color: ShelfPalette.danger.withValues(alpha: 0.4),
+            ),
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Padding(
+                padding: EdgeInsets.only(top: 1),
+                child: Icon(
+                  Icons.error_outline_rounded,
+                  size: 15,
+                  color: ShelfPalette.danger,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  _loadError!,
+                  key: const ValueKey<String>('model-config-load-error'),
+                  style: const TextStyle(
+                    color: ShelfPalette.danger,
+                    fontSize: 12.5,
+                    height: 1.4,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 10),
+        const Text(
+          '为避免把默认值误写回、错误绑定旧凭据或清除原有 API Key，当前已暂停编辑与保存，不会修改任何配置或凭据。',
+          style: TextStyle(
+            color: ShelfPalette.muted,
+            fontSize: 12.5,
+            height: 1.5,
+          ),
+        ),
+        const SizedBox(height: 6),
+        const Text(
+          '请点击“重试”重新读取；如需退出，可点击“关闭”，原配置与已保存的 API Key 保持不变。',
+          style: TextStyle(
+            color: ShelfPalette.faint,
+            fontSize: 11.5,
+            height: 1.45,
+          ),
+        ),
+        const SizedBox(height: 8),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.end,
+          children: [
+            TextButton(
+              key: const ValueKey<String>('model-config-load-close'),
+              onPressed: _mutating
+                  ? null
+                  : () => Navigator.of(context).pop(_changed),
+              style: TextButton.styleFrom(
+                foregroundColor: ShelfPalette.muted,
+                minimumSize: const Size(44, 44),
+                padding: const EdgeInsets.symmetric(horizontal: 14),
+              ),
+              child: const Text('关闭'),
+            ),
+            const SizedBox(width: 4),
+            FilledButton(
+              key: const ValueKey<String>('model-config-load-retry'),
+              onPressed: _mutating ? null : () => unawaited(_retryLoad()),
+              style: FilledButton.styleFrom(
+                backgroundColor: ShelfPalette.accent,
+                foregroundColor: ShelfPalette.onAccent,
+                minimumSize: const Size(44, 44),
+                padding: const EdgeInsets.symmetric(horizontal: 18),
+              ),
+              child: const Text('重试'),
+            ),
+          ],
+        ),
+      ],
     );
   }
 
@@ -1160,10 +1257,14 @@ class _ProfileEditorState extends State<_ProfileEditor> {
   );
 
   bool get _endpointEdited {
-    final initial = widget.initialConfig;
-    final initialBase = (initial.baseURL ?? '').trim();
-    return _provider.text.trim() != initial.provider.trim() ||
-        _baseUrl.text.trim() != initialBase;
+    return modelEndpointChanged(
+      widget.initialConfig,
+      AgentModelConfig(
+        provider: _provider.text.trim(),
+        model: _model.text.trim(),
+        baseURL: _trimmedOrNull(_baseUrl),
+      ),
+    );
   }
 
   Future<void> _loadKeyStatus() async {

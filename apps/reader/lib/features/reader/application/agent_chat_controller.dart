@@ -1173,8 +1173,8 @@ class AgentChatController extends ChangeNotifier {
     }
   }
 
-  /// 供模型配置对话框读取配置：读取失败时抛出原始错误（由对话框展示“读取模型配置失败”
-  /// 并回退默认值）；与 [loadModelConfig] 的静默兜底区分开。
+  /// 供模型配置对话框读取配置：读取失败时抛出原始错误（由对话框展示读取失败并
+  /// 阻止编辑/保存，不覆盖原数据）；与 [loadModelConfig] 的静默兜底区分开。
   Future<AgentModelConfig> loadModelConfigStrict() => gateway.loadConfig();
 
   Future<bool> hasStoredApiKey(String credentialRef) async {
@@ -1486,26 +1486,6 @@ class AgentChatController extends ChangeNotifier {
     return null;
   }
 
-  bool _modelEndpointChanged(AgentModelConfig previous, AgentModelConfig next) {
-    if (previous.provider.trim() != next.provider.trim()) return true;
-    return _normalizedBaseUrl(previous.baseURL) !=
-        _normalizedBaseUrl(next.baseURL);
-  }
-
-  String _normalizedBaseUrl(String? raw) {
-    final value = raw?.trim() ?? '';
-    if (value.isEmpty) return '';
-    final uri = Uri.tryParse(value);
-    if (uri == null) return value;
-    final scheme = uri.scheme.toLowerCase();
-    final host = uri.host.toLowerCase();
-    final port = uri.port;
-    final defaultPort = scheme == 'http' ? 80 : (scheme == 'https' ? 443 : 0);
-    final portPart = port != 0 && port != defaultPort ? ':$port' : '';
-    final path = uri.path.replaceFirst(RegExp(r'/+$'), '');
-    return '$scheme://$host$portPart$path';
-  }
-
   /// 禁止把旧地址已保存的 Key 静默用于新地址，也禁止新档案继承遗留旧 Key。
   Future<String?> _checkStoredKeyReuse({
     required AgentModelProfile? previousProfile,
@@ -1525,7 +1505,7 @@ class AgentChatController extends ChangeNotifier {
       }
       return null;
     }
-    if (!_modelEndpointChanged(previousProfile.model, nextProfile.model)) {
+    if (!modelEndpointChanged(previousProfile.model, nextProfile.model)) {
       return null;
     }
     try {

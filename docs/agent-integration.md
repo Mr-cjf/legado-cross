@@ -248,11 +248,11 @@ node scripts/agent-smoke/mcp-smoke.mjs --token '<token>' --expect-tools 15
 
 ### 11.8 多模型配置档案（`1.0.2+3` 试用版候选，尚未发布）
 
-> 该能力在 `feature/multi-model-profiles-v2` 实现（基线 `dcb4e03`、`ca703e8`、`b96b5e6`、`929891f`，版本 `1.0.2+3`），按 `1.0.2+3` 试用版候选在集成分支准备，含各档案本地 API Key 隔离与接口地址变更防误用旧 Key（修复 `c5eb3c0` 已无损合入集成分支候选）；**尚未发布，不承诺已发布行为**。本地验证结果见验收点与 [versions/multi-model-profiles-v2/README.md](versions/multi-model-profiles-v2/README.md)；真机与真实 API 模型未验证。本节按当前实现与文档口径描述。需求记录见 [versions/multi-model-profiles-v2/README.md](versions/multi-model-profiles-v2/README.md)。
+> 该能力在 `feature/multi-model-profiles-v2` 实现（基线 `dcb4e03`、`ca703e8`、`b96b5e6`、`929891f`，版本 `1.0.2+3`），按 `1.0.2+3` 试用版候选在集成分支准备，含各档案本地 API Key 隔离与接口地址变更防误用旧 Key（修复 `c5eb3c0`、`6ff7256` 已无损合入集成分支候选）；**尚未发布，不承诺已发布行为**。本地验证结果见验收点与 [versions/multi-model-profiles-v2/README.md](versions/multi-model-profiles-v2/README.md)；真机与真实 API 模型未验证。本节按当前实现与文档口径描述。需求记录见 [versions/multi-model-profiles-v2/README.md](versions/multi-model-profiles-v2/README.md)。
 
 **配置与 active**
 - `config.v2.json`（schemaVersion 2）保存 `modelProfiles`（至少一个、`id` 唯一、`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`，`name` 可空、展示名回退为 `model` 字符串）、`activeId`（指向当前使用档案，默认 `default`）和顶层 `model`（active 档案投影）；未知顶层字段保留。每个档案含 provider、model、credentialRef（默认 `DEEPSEEK_API_KEY`）、baseURL、proxyURL、reasoningEffort、maxTokens。
-- `activeId` 指向的档案是运行时实际使用的模型：启动/重启宿主按 active 生成模型参数与 `DEEPSEEK_API_KEY`/`DEEPSEEK_BASE_URL`/`HTTP(S)_PROXY`，API Key 取自 active 的 `credentialRef`。非 active 档案只保存备用，可增删改与清除其 Key 而不重启；设为当前后才影响宿主。各档案的本地 API Key 相互隔离：每档案保存、读取并清除自己的 Key；清除 Key 只影响该档案，不影响其它档案；删除配置不删除已保存的 Key（删除配置不等于清除 Key）；变更接口地址（Base URL）后不自动沿用变更前地址的旧 Key，需重新填写并保存（防止误用旧 Key）；Android 启动仍只把当前 active 档案的 Key 注入默认环境变量名 `DEEPSEEK_API_KEY`。Key 的存储标识由档案计算（`effectiveCredentialStorageRef`）：自定义非默认 `credentialRef` 原样作存储标识（仍按运行时环境变量名传给宿主）；`default` 档案用 `DEEPSEEK_API_KEY`（沿用旧 v1/default 已保存 Key）；其它使用默认 `credentialRef` 的档案用按档案 `id` 派生的 `PROFILE_` + 16 位十六进制标识（仅用于凭据存储，不传给宿主进程）。保存时若新档案（非 `default`）的存储位置已保留旧 Key（如删除后重建同名档案）且未填新 Key，或已有档案变更提供方/服务地址（provider 或 Base URL 变化）且旧 Key 仍保留，保存被拒并提示需填写新 Key 或先清除原 Key（提示文本见 [versions/multi-model-profiles-v2/README.md](versions/multi-model-profiles-v2/README.md)）。
+- `activeId` 指向的档案是运行时实际使用的模型：启动/重启宿主按 active 生成模型参数与 `DEEPSEEK_API_KEY`/`DEEPSEEK_BASE_URL`/`HTTP(S)_PROXY`，API Key 取自 active 的 `credentialRef`。非 active 档案只保存备用，可增删改与清除其 Key 而不重启；设为当前后才影响宿主。各档案的本地 API Key 相互隔离：每档案保存、读取并清除自己的 Key；清除 Key 只影响该档案，不影响其它档案；删除配置不删除已保存的 Key（删除配置不等于清除 Key）；变更接口地址（Base URL）后不自动沿用变更前地址的旧 Key，需重新填写并保存（防止误用旧 Key）；提供方/服务地址是否变化由 `modelEndpointChanged` 统一判定（对话框提示与保存拦截共用）：忽略域名大小写、默认端口与尾斜杠的等价地址不提示、不拦截、不要求重填 Key，scheme/host/非默认端口/路径或非法文本不同判为变化并拦截，仅改 model 名不算换地址；Android 启动仍只把当前 active 档案的 Key 注入默认环境变量名 `DEEPSEEK_API_KEY`。Key 的存储标识由档案计算（`effectiveCredentialStorageRef`）：自定义非默认 `credentialRef` 原样作存储标识（仍按运行时环境变量名传给宿主）；`default` 档案用 `DEEPSEEK_API_KEY`（沿用旧 v1/default 已保存 Key）；其它使用默认 `credentialRef` 的档案用按档案 `id` 派生的 `PROFILE_` + 16 位十六进制标识（仅用于凭据存储，不传给宿主进程）。保存时若新档案（非 `default`）的存储位置已保留旧 Key（如删除后重建同名档案）且未填新 Key，或已有档案变更提供方/服务地址（provider 或 Base URL 变化）且旧 Key 仍保留，保存被拒并提示需填写新 Key 或先清除原 Key（提示文本见 [versions/multi-model-profiles-v2/README.md](versions/multi-model-profiles-v2/README.md)）。
 
 **入口与操作**
 - 会话页顶栏「模型配置」与未保存 Key 横幅「去配置」打开两级对话框：列表页（当前使用摘要、添加模型、当前项「当前使用」徽章、非当前项「设为当前」、所有项「编辑」「删除」、取消/完成）与编辑页（Provider/Model、默认折叠的「高级设置」含 Base URL/代理 URL/推理强度/Max Tokens、API Key 输入与状态（针对该档案自己的 Key：「已保存（不显示）」/「未填写」）、清除 API Key、取消/保存）。已存 Key 不回显，留空表示不修改；保存进行中禁止返回/遮罩关闭。新增档案 `id` 自动取首个未使用的 `profile-N`。
@@ -262,7 +262,7 @@ node scripts/agent-smoke/mcp-smoke.mjs --token '<token>' --expect-tools 15
 **存储、迁移与损坏**
 - 读取顺序：`config.v2.json`（主文件损坏时可回退有效 `config.v2.json.bak`）→ 仅当 v2 主文件与备份均不存在时读 `config.v1.json` → 均不存在时用默认单档案（`deepseek-official`/`deepseek-v4-flash`/`DEEPSEEK_API_KEY`）。
 - 只读 v1 迁移：仅 v1 时迁移为单个 `default` 档案（`name` 空，展示名为 model 值），保留 v1 的模型字段与未知顶层字段；不写、不改 `config.v1.json`，读取不生成 v2。**首次保存**（添加/编辑/设为当前/删除等）才原子写入 `config.v2.json` 并把有效旧主文件轮转为 `.bak`；之后优先读 v2，v1 不再读取或更新。
-- v2 存在但损坏或结构非法（schemaVersion 非 2、`modelProfiles` 缺失/为空、`activeId` 缺失或不存在等）→ `invalidConfig`（`agent host config is corrupt/invalid: ...`），**不回退 v1、不覆盖原文件**；v1 损坏/非法同样报错。启动内嵌读取失败时不启动宿主，Gate 显示「读取内嵌 Agent 模型配置失败：…」可点「去配置」；对话框显示「读取模型配置失败：…」并以默认值展示，允许重新填写保存（写入新的 v2）。
+- v2 存在但损坏或结构非法（schemaVersion 非 2、`modelProfiles` 缺失/为空、`activeId` 缺失或不存在等）→ `invalidConfig`（`agent host config is corrupt/invalid: ...`），**不回退 v1、不覆盖原文件**；v1 损坏/非法同样报错。启动内嵌读取失败时不启动宿主，Gate 显示「读取内嵌 Agent 模型配置失败：…」可点「去配置」；对话框显示「读取模型配置失败：…」，不进入编辑/保存、不写入默认值也不清除已存 Key、不覆盖原数据，只提供「重试」「关闭」，重试成功后恢复原档案；读取失败期间保存被阻止并提示先重试读取。
 - **v2 文件缺失会再次按 v1/default 读取**：`config.v2.json` 与其 `.bak` 均不存在时重新读取 v1（存在时）或默认配置；v1 保持迁移前内容，迁移后的多档案改动不会保留。
 - **单向降级语义**：仅 v1→v2 单向迁移，无 v2→v1 回写，v1 永不被更新；不认识 v2 的旧版只会读到未更新的 v1 快照，回退旧版不会得到多档案或迁移后的改动；删除 v2 回到 v1/default 不等于降级写回 v1。
 
@@ -270,14 +270,15 @@ node scripts/agent-smoke/mcp-smoke.mjs --token '<token>' --expect-tools 15
 - 影响 active 的保存/切换/清除会重启宿主：当前回合被中断、会话上下文丢失，本地历史仍可查看，需新建会话继续（提示「内嵌 Agent 已重启，会话上下文已丢失，本地历史仍可查看，请新建会话继续」/「已中断当前回合，…」）；重启后重新打开历史会话仍尝试 `session/resume`，失败按新会话打开并提示。宿主已重启但原会话未恢复时新配置已生效且不回滚，界面保留切换锁、旧会话视图禁止发送，直到重新打开或新建会话。
 - 配置与凭据保存失败：配置写盘失败 →「保存模型配置失败：…」，不写 Key、不重启；Key 写入失败 → 尽力回滚先前配置并报错，不重启；清除 Key 失败 →「清除 API Key 失败：…」，Key 保留。错误在对话框/会话错误区展示，对话框保持打开。
 - 重启失败：修改 active/切 active/写 Key 后失败 → 回滚到先前配置并提示「已保存配置，但重启内嵌 Agent 失败…」；仅清除 active Key 后失败 → 配置未变不回滚（Key 已清除），提示「已清除 API Key，但重启内嵌 Agent 失败…」；回滚本身失败仅记调试日志；残留切换锁可由下一次模型配置保存接管重试。
+- 配置读取失败：模型配置对话框读取配置失败（v2 损坏/非法、字段越界如 maxTokens 超出范围等）→ 显示「读取模型配置失败：…」，不进入编辑/保存，不写入默认值或清除已存 Key，不覆盖原数据，只提供「重试」「关闭」；重试成功后恢复原档案；读取失败期间保存被阻止并提示先重试读取。
 
 **试用路径与真实限制**
 - 首次启用最短路径：书架 → 「Agent 接入」→ 选择「内嵌 dsh」→ 等待联网准备（下载/安装运行时或 npm 包）→ 关闭 → 书架「AI 助手」→ 会话页顶栏「模型配置」。旧版（如 `1.0.1+2`）已启用内嵌 dsh 时运行时已准备，跳过重新准备，直接从「AI 助手」→「模型配置」开始。
 - 真实模型请求不是必需：只验证配置档案的添加、编辑、设为当前、删除、保存与重启提示时不需要发起模型对话；只有实际发送消息验证模型切换效果才需要联网与真实 API Key。
 - 真实限制：API Key 以明文 JSON 保存在本机（未加密），请勿分享数据目录；删除配置不等于清除 Key；影响 active 的保存/切换/删除会重启内嵌宿主，当前回合可能被中断且会话上下文可能丢失（本地历史仍可查看，需新建会话继续）。
-- `1.0.2+3` 候选已实现并在本地验证（修复 `c5eb3c0`），尚未发布，真机与真实 API 模型未验证。
+- `1.0.2+3` 候选已实现并在本地验证（修复 `c5eb3c0`、`6ff7256`），尚未发布，真机与真实 API 模型未验证。
 
 **Android 约束**
 - Android 启动仍只把当前 active 档案的 Key 注入默认环境变量名 `DEEPSEEK_API_KEY`；Android 本机内嵌只支持默认凭据 `DEEPSEEK_API_KEY`：active 的 `credentialRef` 非默认且该凭据已存 Key 时启动被拒（「当前安卓内嵌运行时只支持默认 DEEPSEEK_API_KEY，请改用默认凭据后再启动内嵌 Agent」）。对话框显示本机凭据/联网说明；active 使用非默认凭据时显示恢复横幅，「恢复默认凭据」只把 active 的 `credentialRef` 改回默认（不迁移/不删除旧 Key、不显示旧键名、不自动保存），恢复后仍需确认/填写 API Key 并保存（默认凭据已有 Key 时显示「已保存（不显示）」，留空不覆盖）。
 - Android 下把非默认凭据档案设为当前、保存仍为非默认凭据的 active、删除 active 后顺位为非默认凭据均被拒且不落盘；非 active 档案编辑不触发该限制，非 Android 模式不显示恢复入口并沿用原 `credentialRef`。现有 Android 模拟器证据（`docs/evidence/wave-7/android-single-app-smoke.md`、`android-release-ui.md`）沿用，真实 API 模型与 ARM 真机未在 Android 验证。
-- 相关测试：`apps/reader/test/services/agent_host/contract_test.dart`、`file_agent_host_config_store_test.dart`、`test/features/reader/agent_chat_controller_test.dart`、`agent_chat_dialog_test.dart`、`android_embedded_agent_test.dart`、`test/features/reader/model_profile_key_reopen_blackbox_test.dart`（黑盒独立测试）等；按档案隔离 Key、删除不清除 Key、接口地址变更防误用旧 Key、遗留旧 Key 拒绝复用与失败恢复已由这些测试覆盖，`flutter analyze --no-pub` 与全量 `flutter test --no-pub --concurrency=2 -r expanded` 本地通过（通过 2051、跳过 9、失败 0；修复 `c5eb3c0`）。真机与真实 API 模型未验证，尚未发布。
+- 相关测试：`apps/reader/test/services/agent_host/contract_test.dart`、`file_agent_host_config_store_test.dart`、`test/features/reader/agent_chat_controller_test.dart`、`agent_chat_dialog_test.dart`、`test/services/agent_host/agent_model_endpoint_test.dart`、`android_embedded_agent_test.dart`、`test/features/reader/model_profile_key_reopen_blackbox_test.dart`（黑盒独立测试）等；按档案隔离 Key、删除不清除 Key、接口地址变更防误用旧 Key、遗留旧 Key 拒绝复用与失败恢复已由这些测试覆盖，`flutter analyze --no-pub` 与全量 `flutter test --no-pub --concurrency=2 -r expanded` 本地通过（本轮通过 2057、跳过 9、失败 0；前一轮 2051/9/0；修复 `c5eb3c0`、`6ff7256`）。真机与真实 API 模型未验证，尚未发布。

@@ -398,24 +398,45 @@ void main() {
       expect(h.gateway.config.maxTokens, isNull);
     });
 
-    testWidgets('历史配置 maxTokens 越界：读取失败回退默认，用户仍可清空/改值保存', (tester) async {
+    testWidgets('历史配置 maxTokens 越界：读取失败不进入编辑保存，不覆盖原数据，可关闭', (tester) async {
       final gateway = _InvalidHistoricalMaxTokensGateway();
-      final h = await openModelConfig(tester, gateway: gateway);
+      await openModelConfig(tester, gateway: gateway, enterEditor: false);
 
+      expect(key('model-config-load-failure'), findsOneWidget);
       expect(find.textContaining('读取模型配置失败：最大 Token 数必须为正整数'), findsOneWidget);
-      expect(
-        fieldText(tester, 'model-config-provider'),
-        AgentModelConfig.defaultProvider,
-      );
-      await expandAdvanced(tester);
-      expect(fieldText(tester, 'model-config-max-tokens'), isEmpty);
+      // 不回退默认值、不进入编辑/保存：避免误把默认配置写回原数据。
+      expect(key('model-config-load-error'), findsOneWidget);
+      expect(key('model-config-provider'), findsNothing);
+      expect(key('model-config-api-key'), findsNothing);
+      expect(key('model-config-save'), findsNothing);
+      expect(key('model-config-done'), findsNothing);
+      expect(key('model-config-current-summary'), findsNothing);
+      expect(key('model-config-edit-default'), findsNothing);
+      expect(key('model-config-add-profile'), findsNothing);
+      expect(gateway.loadConfigCalls, 1);
+      expect(gateway.savedHostConfigs, isEmpty);
+      expect(gateway.savedConfigs, isEmpty);
 
-      await tester.enterText(key('model-config-max-tokens'), '512');
-      await tester.pump();
-      await tapSave(tester);
+      // 重试仍失败：继续保持阻断，不落盘、不清除。
+      await tester.tap(key('model-config-load-retry'));
+      await tester.pumpAndSettle();
+      expect(gateway.loadConfigCalls, 2);
+      expect(key('model-config-load-failure'), findsOneWidget);
+      expect(key('model-config-save'), findsNothing);
+      expect(gateway.savedHostConfigs, isEmpty);
+      expect(gateway.savedKeys, isEmpty);
+      expect(gateway.clearedKeys, isEmpty);
+      expect(gateway.snapshotCalls, 0);
+      expect(gateway.restoreSnapshotCalls, 0);
 
-      expect(h.gateway.savedConfigs.single.maxTokens, 512);
-      expect(h.gateway.config.maxTokens, 512);
+      // 关闭后对话框消失，未写入或清除任何数据。
+      await tester.tap(key('model-config-load-close'));
+      await tester.pumpAndSettle();
+      expect(key('model-config-dialog'), findsNothing);
+      expect(gateway.savedHostConfigs, isEmpty);
+      expect(gateway.savedKeys, isEmpty);
+      expect(gateway.clearedKeys, isEmpty);
+      expect(gateway.snapshotCalls, 0);
     });
 
     testWidgets('清除 API Key：二次确认取消不删，确认后删除并显示“未设置”', (tester) async {
@@ -498,29 +519,66 @@ void main() {
       expect(fieldText(tester, 'model-config-api-key'), 'sk-new-key');
     });
 
-    testWidgets('读取配置失败：显示读取错误并回退默认 provider/model，仍可填写保存', (tester) async {
-      final gateway = FakeSettingsGateway()..failLoadConfig = true;
-      final h = await openModelConfig(tester, gateway: gateway);
+    testWidgets('读取配置失败：不写入默认值或清除原 Key，重试成功后恢复原档案', (tester) async {
+      const alt = AgentModelProfile(
+        id: 'profile-1',
+        name: '备用',
+        model: AgentModelConfig(provider: 'openrouter', model: 'x/y'),
+      );
+      final gateway = FakeSettingsGateway(
+        hostConfig: const AgentHostConfig(
+          modelProfiles: [
+            AgentModelProfile(id: 'default', model: AgentModelConfig()),
+            alt,
+          ],
+          activeId: 'profile-1',
+        ),
+      );
+      gateway.apiKeys['DEEPSEEK_API_KEY'] = 'sk-default-existing';
+      gateway.apiKeys[alt.credentialStorageRef] = 'sk-alt-existing';
+      gateway.failLoadConfig = true;
+      await openModelConfig(tester, gateway: gateway, enterEditor: false);
 
+      expect(key('model-config-load-failure'), findsOneWidget);
       expect(key('model-config-load-error'), findsOneWidget);
       expect(find.textContaining('读取模型配置失败'), findsOneWidget);
-      expect(
-        fieldText(tester, 'model-config-provider'),
-        AgentModelConfig.defaultProvider,
-      );
-      expect(
-        fieldText(tester, 'model-config-model'),
-        AgentModelConfig.defaultModel,
-      );
+      expect(key('model-config-provider'), findsNothing);
+      expect(key('model-config-model'), findsNothing);
+      expect(key('model-config-api-key'), findsNothing);
+      expect(key('model-config-save'), findsNothing);
+      expect(key('model-config-current-summary'), findsNothing);
+      expect(key('model-config-add-profile'), findsNothing);
+      // 读取失败期间不能触发任何写入/清除/快照。
+      expect(gateway.savedHostConfigs, isEmpty);
+      expect(gateway.savedConfigs, isEmpty);
+      expect(gateway.savedKeys, isEmpty);
+      expect(gateway.clearedKeys, isEmpty);
+      expect(gateway.snapshotCalls, 0);
 
-      await tester.enterText(key('model-config-api-key'), 'sk-after-load-fail');
-      await tester.pump();
-      await tapSave(tester);
+      gateway.failLoadConfig = false;
+      await tester.tap(key('model-config-load-retry'));
+      await tester.pumpAndSettle();
 
-      expect(h.gateway.savedConfigs, hasLength(1));
-      expect(h.gateway.savedKeys.single.value, 'sk-after-load-fail');
-      expect(key('model-config-dialog'), findsNothing);
-      await tester.pumpAndSettle(const Duration(seconds: 5));
+      expect(key('model-config-load-failure'), findsNothing);
+      expect(key('model-config-load-error'), findsNothing);
+      expect(key('model-config-current-summary'), findsOneWidget);
+      expect(key('model-config-edit-profile-1'), findsOneWidget);
+      expect(key('model-config-profile-default'), findsOneWidget);
+      expect(gateway.hostConfig.activeId, 'profile-1');
+      expect(gateway.apiKeys['DEEPSEEK_API_KEY'], 'sk-default-existing');
+      expect(gateway.apiKeys[alt.credentialStorageRef], 'sk-alt-existing');
+      expect(gateway.savedHostConfigs, isEmpty);
+      expect(gateway.savedConfigs, isEmpty);
+      expect(gateway.savedKeys, isEmpty);
+      expect(gateway.clearedKeys, isEmpty);
+      expect(gateway.snapshotCalls, 0);
+
+      // 重试恢复后正常进入编辑并显示已保存状态（不回显 Key）。
+      await tester.tap(key('model-config-edit-profile-1'));
+      await tester.pumpAndSettle();
+      expect(fieldText(tester, 'model-config-provider'), 'openrouter');
+      expect(find.text('已保存（不显示）'), findsOneWidget);
+      expect(find.text('sk-alt-existing'), findsNothing);
     });
 
     testWidgets('注入 onModelConfigSaved：保存后触发回调并提示正在重启', (tester) async {
@@ -1066,6 +1124,95 @@ void main() {
       expect(gateway.savedHostConfigs, isEmpty);
       expect(gateway.apiKeys['OPENROUTER_API_KEY'], 'sk-openrouter');
       expect(h.controller.lastHostConfigRestarted, isFalse);
+    });
+
+    testWidgets('等价地址不误提示，换 provider 或不同服务根地址仍拦截', (tester) async {
+      final gateway = FakeSettingsGateway(
+        hostConfig: const AgentHostConfig(
+          modelProfiles: [
+            AgentModelProfile(id: 'default', model: AgentModelConfig()),
+            AgentModelProfile(
+              id: 'alt',
+              name: '备用',
+              model: AgentModelConfig(
+                provider: 'openrouter',
+                model: 'x/y',
+                baseURL: 'https://API.Example.com/',
+                credentialRef: 'OPENROUTER_API_KEY',
+              ),
+            ),
+          ],
+          activeId: 'default',
+        ),
+      );
+      gateway.apiKeys['DEEPSEEK_API_KEY'] = 'sk-default-existing';
+      gateway.apiKeys['OPENROUTER_API_KEY'] = 'sk-openrouter';
+      var callbackCalls = 0;
+      await openModelConfig(
+        tester,
+        gateway: gateway,
+        onModelConfigSaved: () async => callbackCalls++,
+        enterEditor: false,
+      );
+
+      await tester.tap(key('model-config-edit-alt'));
+      await tester.pumpAndSettle();
+      await expandAdvanced(tester);
+      expect(find.textContaining('已更换提供方或 Base URL'), findsNothing);
+
+      // 域名小写 + 默认端口 + 尾斜杠与初始地址等价：不显示换地址警告。
+      await tester.enterText(
+        key('model-config-base-url'),
+        'https://api.example.com:443/',
+      );
+      await tester.pump();
+      expect(find.textContaining('已更换提供方或 Base URL'), findsNothing);
+      expect(find.textContaining('已保存的 API Key 不会回显'), findsOneWidget);
+
+      // 换 provider：提示并要求重输或先清除，保存被拦截。
+      await tester.enterText(key('model-config-provider'), 'anthropic');
+      await tester.pump();
+      expect(find.textContaining('已更换提供方或 Base URL'), findsOneWidget);
+      await tapSave(tester);
+      expect(key('model-config-dialog'), findsOneWidget);
+      expect(find.textContaining('不能继续使用原地址保存的 API Key'), findsOneWidget);
+      expect(gateway.savedHostConfigs, isEmpty);
+      expect(gateway.apiKeys['OPENROUTER_API_KEY'], 'sk-openrouter');
+
+      // 换不同服务根地址（scheme 不同）：仍然提示并拦截。
+      await tester.enterText(key('model-config-provider'), 'openrouter');
+      await tester.enterText(
+        key('model-config-base-url'),
+        'http://api.example.com',
+      );
+      await tester.pump();
+      expect(find.textContaining('已更换提供方或 Base URL'), findsOneWidget);
+      await tapSave(tester);
+      expect(key('model-config-dialog'), findsOneWidget);
+      expect(gateway.savedHostConfigs, isEmpty);
+      expect(gateway.apiKeys['OPENROUTER_API_KEY'], 'sk-openrouter');
+
+      // 改回等价地址：不误提示，允许保存且不触发非 active 重启。
+      await tester.enterText(
+        key('model-config-base-url'),
+        'https://api.example.com',
+      );
+      await tester.pump();
+      expect(find.textContaining('已更换提供方或 Base URL'), findsNothing);
+      await tapSave(tester);
+      expect(key('model-config-dialog'), findsNothing);
+      expect(gateway.savedHostConfigs, hasLength(1));
+      expect(
+        gateway.hostConfig.modelProfiles[1].model.baseURL,
+        'https://api.example.com',
+      );
+      expect(
+        gateway.hostConfig.modelProfiles[1].model.credentialRef,
+        'OPENROUTER_API_KEY',
+      );
+      expect(gateway.apiKeys['OPENROUTER_API_KEY'], 'sk-openrouter');
+      expect(gateway.apiKeys['DEEPSEEK_API_KEY'], 'sk-default-existing');
+      expect(callbackCalls, 0);
     });
 
     testWidgets('保存写入失败：回滚配置与 Key 并在界面提示失败', (tester) async {

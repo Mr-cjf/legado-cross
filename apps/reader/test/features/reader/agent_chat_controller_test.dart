@@ -1645,6 +1645,99 @@ void main() {
       expect(callbackCalls, 0);
     });
 
+    test('applyHostConfig 等价地址不要求重输 Key，不同根地址/scheme/provider 仍拒绝', () async {
+      const oldProfile = AgentModelProfile(
+        id: 'profile-1',
+        name: '第三方',
+        model: AgentModelConfig(
+          provider: 'openrouter',
+          model: 'x/y',
+          baseURL: 'https://API.Example.com/',
+        ),
+      );
+      final gateway = FakeSettingsGateway(
+        hostConfig: const AgentHostConfig(
+          modelProfiles: [
+            AgentModelProfile(id: 'default', model: AgentModelConfig()),
+            oldProfile,
+          ],
+          activeId: 'default',
+        ),
+      );
+      gateway.apiKeys[oldProfile.credentialStorageRef] = 'sk-old-address';
+      var callbackCalls = 0;
+      final controller = buildTestController(
+        gateway: gateway,
+        onModelConfigSaved: () async => callbackCalls++,
+      );
+      addTearDown(controller.dispose);
+
+      AgentHostConfig configWith(AgentModelConfig model) =>
+          gateway.hostConfig.copyWith(
+            modelProfiles: [
+              const AgentModelProfile(id: 'default', model: AgentModelConfig()),
+              AgentModelProfile(id: 'profile-1', name: '第三方', model: model),
+            ],
+          );
+
+      const equivalent = AgentModelConfig(
+        provider: '  openrouter ',
+        model: 'x/y-pro',
+        baseURL: 'https://api.example.com:443/',
+      );
+      final saved = await controller.applyHostConfig(
+        configWith(equivalent),
+        editedProfileId: 'profile-1',
+      );
+      expect(saved, isNull);
+      expect(gateway.savedHostConfigs, hasLength(1));
+      expect(
+        gateway.hostConfig.modelProfiles[1].model.baseURL,
+        'https://api.example.com:443/',
+      );
+      expect(
+        gateway.apiKeys[oldProfile.credentialStorageRef],
+        'sk-old-address',
+      );
+      expect(callbackCalls, 0);
+
+      final beforeCount = gateway.savedHostConfigs.length;
+      for (final changed in const [
+        AgentModelConfig(
+          provider: 'anthropic',
+          model: 'x/y-pro',
+          baseURL: 'https://api.example.com',
+        ),
+        AgentModelConfig(
+          provider: 'openrouter',
+          model: 'x/y-pro',
+          baseURL: 'http://api.example.com',
+        ),
+        AgentModelConfig(
+          provider: 'openrouter',
+          model: 'x/y-pro',
+          baseURL: 'https://other.example.com',
+        ),
+        AgentModelConfig(
+          provider: 'openrouter',
+          model: 'x/y-pro',
+          baseURL: 'https://api.example.com:8443',
+        ),
+      ]) {
+        final denied = await controller.applyHostConfig(
+          configWith(changed),
+          editedProfileId: 'profile-1',
+        );
+        expect(denied, contains('不能继续使用原地址保存的 API Key'));
+      }
+      expect(gateway.savedHostConfigs.length, beforeCount);
+      expect(
+        gateway.apiKeys[oldProfile.credentialStorageRef],
+        'sk-old-address',
+      );
+      expect(callbackCalls, 0);
+    });
+
     test('applyHostConfig 变更地址：先清除原 Key 后允许保存', () async {
       const oldProfile = AgentModelProfile(
         id: 'profile-1',
