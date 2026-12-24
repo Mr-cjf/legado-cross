@@ -573,6 +573,7 @@ Future<_EmbeddedEnv> _buildEmbeddedEnv(
       modelCredentialsStore: modelCredentials,
       agentSessionStore: FileAgentSessionStore(layout: layout),
       agentHostLayout: layout,
+      operatingSystem: 'windows',
     );
     await controller.init();
     return _EmbeddedEnv(

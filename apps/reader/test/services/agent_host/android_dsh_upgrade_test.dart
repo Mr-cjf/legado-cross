@@ -2064,6 +2064,33 @@ void main() {
       expect(stopwatch.elapsed, lessThan(const Duration(seconds: 5)));
     });
 
+    test('request timeout retries while total budget remains', () async {
+      final pending = Completer<String>();
+      var attempt = 0;
+      final transport = _FakeTransport((uri) {
+        attempt++;
+        if (attempt == 1) return pending.future;
+        final name = uri.pathSegments[0];
+        return Future<String>.value(
+          jsonEncode(_manifest(name: name, version: _next)),
+        );
+      });
+      final upgrade = AndroidDshUpgrade(
+        transport: transport,
+        maxRetries: 2,
+        retryDelay: Duration.zero,
+        requestTimeout: const Duration(milliseconds: 20),
+        totalTimeout: const Duration(seconds: 10),
+      );
+      final result = await upgrade.resolve(
+        packages: <dynamic>[_lockEntry('@deepseek-ai/dsh-headless')],
+        baselineVersion: _baseline,
+        version: _next,
+      );
+      expect(transport.requests, hasLength(2));
+      expect((result.single as Map)['version'], _next);
+    });
+
     test('rejects oversized metadata payload', () async {
       final transport = _FakeTransport(
         (_) async => 'x' * (androidDshUpgradeMaxMetadataBytes + 1),

@@ -1005,7 +1005,9 @@ final class AndroidDshUpgrade {
       onProgress?.call(0, 0);
       return List<dynamic>.of(packages);
     }
-    final deadline = DateTime.now().add(totalTimeout);
+    // 使用单调时钟计量整批预算：墙钟可能跳变，且 Windows 上 DateTime.now()
+    // 只有毫秒级粒度；Stopwatch 为微秒级单调时间，避免预算被拉长或提前耗尽。
+    final batchClock = Stopwatch()..start();
     var nextIndex = 0;
     var completed = 0;
     var aborted = false;
@@ -1018,7 +1020,7 @@ final class AndroidDshUpgrade {
         nextIndex = index + 1;
         final target = targets[index];
         try {
-          final text = await _fetchManifestText(target, version, deadline);
+          final text = await _fetchManifestText(target, version, batchClock);
           final entry = _ManifestVerifier(
             target,
             version,
@@ -1055,18 +1057,22 @@ final class AndroidDshUpgrade {
   Future<String> _fetchManifestText(
     _Target target,
     String version,
-    DateTime deadline,
+    Stopwatch batchClock,
   ) async {
     final uri = _versionMetadataUri(target.name, version);
     Object? lastError;
     var attempts = 0;
     while (true) {
       attempts++;
-      final remaining = deadline.difference(DateTime.now());
+      final remaining = totalTimeout - batchClock.elapsed;
       if (remaining <= Duration.zero) {
         throw _totalTimeoutError(target, version, lastError);
       }
-      final limit = remaining < requestTimeout ? remaining : requestTimeout;
+      // Dart 的 Timer 以毫秒为粒度截断（亚毫秒时长会立即触发），因此按整批
+      // 剩余预算限定的请求可能在截止前不到 1ms 就抛出 TimeoutException；
+      // 此时预算已视为耗尽，直接按整批超时失败，不再据此新发请求。
+      final boundedByTotal = remaining < requestTimeout;
+      final limit = boundedByTotal ? remaining : requestTimeout;
       try {
         final text = await transport.fetch(uri).timeout(limit);
         if (text.length > androidDshUpgradeMaxMetadataBytes) {
@@ -1086,8 +1092,12 @@ final class AndroidDshUpgrade {
       } on HttpException catch (error) {
         lastError = error;
       }
+      // 被整批剩余预算截断的请求一旦超时，说明整批预算已耗尽：不再重试。
+      if (boundedByTotal && lastError is TimeoutException) {
+        throw _totalTimeoutError(target, version, lastError);
+      }
       if (attempts > maxRetries) break;
-      final remainingBeforeRetry = deadline.difference(DateTime.now());
+      final remainingBeforeRetry = totalTimeout - batchClock.elapsed;
       if (remainingBeforeRetry <= Duration.zero) break;
       var delay = retryDelay * attempts;
       if (delay > remainingBeforeRetry) delay = remainingBeforeRetry;
@@ -1095,7 +1105,7 @@ final class AndroidDshUpgrade {
         await Future<void>.delayed(delay);
       }
     }
-    if (DateTime.now().compareTo(deadline) >= 0) {
+    if (batchClock.elapsed >= totalTimeout) {
       throw _totalTimeoutError(target, version, lastError);
     }
     if (lastError is AndroidDshCatalogException) throw lastError;

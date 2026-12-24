@@ -132,6 +132,7 @@ class AgentIntegrationController extends ChangeNotifier {
     ModelCredentialsStore? modelCredentialsStore,
     AgentHostLayout? agentHostLayout,
     this.chatControllerFactory,
+    String? operatingSystem,
   }) : embeddedAgentHost = embeddedAgentHost ?? EmbeddedAgentHost(),
        _ownsEmbeddedHost = embeddedAgentHost == null,
        _layout = agentHostLayout,
@@ -155,7 +156,8 @@ class AgentIntegrationController extends ChangeNotifier {
                    store: AtomicJsonStore(
                      agentHostLayout.modelCredentialsFile,
                    ),
-                 ));
+                 )),
+       _operatingSystem = operatingSystem ?? Platform.operatingSystem;
 
   /// 模式持久化键（v2）；兼容迁移旧 `reader.agent.v1`。
   static const String storageKey = AgentModeSettings.v2Key;
@@ -176,6 +178,10 @@ class AgentIntegrationController extends ChangeNotifier {
   final AgentRuntimeManifest? runtimeManifest;
   final AgentRuntimeLocator? runtimeLocator;
   final AgentRuntimeInstaller? runtimeInstaller;
+
+  /// 当前操作系统标识（仅用于桌面运行时清单的平台判定）；默认取
+  /// [Platform.operatingSystem]，测试可注入以在任意宿主机验证平台映射。
+  final String _operatingSystem;
 
   /// 测试可注入聊天控制器工厂；默认创建真实 [AgentChatController]。
   final AgentChatController Function(AgentIntegrationController controller)?
@@ -1057,9 +1063,9 @@ class AgentIntegrationController extends ChangeNotifier {
   }
 
   /// 当前平台是否与运行时清单（平台/架构）匹配：当前仅支持桌面 x64。
-  static bool _manifestSupportedOnCurrentPlatform(AgentRuntimeManifest manifest) {
+  bool _manifestSupportedOnCurrentPlatform(AgentRuntimeManifest manifest) {
     if (manifest.arch != 'x64') return false;
-    final os = Platform.operatingSystem;
+    final os = _operatingSystem;
     if (os == 'windows') return manifest.platform == 'win';
     if (os == 'macos') return manifest.platform == 'mac';
     if (os == 'linux') return manifest.platform == 'linux';

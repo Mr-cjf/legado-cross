@@ -404,6 +404,7 @@ Future<_GateEnv> _buildEnv({
     agentHostLayout: AgentHostLayout(
       '${drafts.directory.path}${Platform.pathSeparator}agent_host',
     ),
+    operatingSystem: 'windows',
   );
   await agent.init();
   return _GateEnv(

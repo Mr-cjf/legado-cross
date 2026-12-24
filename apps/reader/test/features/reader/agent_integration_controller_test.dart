@@ -1106,6 +1106,18 @@ void main() {
       expect(h.inners, isEmpty);
     });
 
+    test('模拟 Linux 平台 + Windows x64 清单 → 拒绝安装且 installer 不执行', () async {
+      final h = await _createEmbeddedHarness(operatingSystem: 'linux');
+      h.locator.result = null;
+      await h.controller.init();
+      await h.controller.setMode(AgentMode.embedded);
+
+      expect(h.installer.installCalls, 0);
+      expect(h.controller.embeddedError, '当前平台暂无内嵌 Agent 运行时（仅提供 Windows x64）');
+      expect(h.controller.embeddedReady, isFalse);
+      expect(h.inners, isEmpty);
+    });
+
     test('宿主启动失败 → embeddedError；重试后成功', () async {
       final h = await _createEmbeddedHarness();
       h.pendingStartError = AgentHostException(
@@ -2069,6 +2081,7 @@ Future<_EmbeddedHarness> _createEmbeddedHarness({
   AgentSessionStore? sessionStore,
   String? initialApiKey,
   Map<String, String> initialStorage = const <String, String>{},
+  String operatingSystem = 'windows',
 }) async {
   final dir = await Directory.systemTemp.createTemp('legado_embedded_ctrl_');
   final layout = AgentHostLayout(dir.path);
@@ -2131,6 +2144,7 @@ Future<_EmbeddedHarness> _createEmbeddedHarness({
     modelCredentialsStore: credStore,
     agentSessionStore: sessStore,
     agentHostLayout: layout,
+    operatingSystem: operatingSystem,
   );
   addTearDown(() async {
     controller.dispose();
