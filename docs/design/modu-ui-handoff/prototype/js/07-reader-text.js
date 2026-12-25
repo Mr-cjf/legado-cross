@@ -2,6 +2,7 @@
 
     function chineseNumber(number) {const digits='零一二三四五六七八九';return number<10?digits[number]:number===10?'十':number<20?'十'+digits[number%10]:digits[Math.floor(number/10)]+'十'+(number%10?digits[number%10]:'');}
     function getChapterTitle(book,index) {
+      if(bookChapters(book))return chapterTitle(book,index)||'';
       if(book.imagePage)return '第1卷';
       if(extraStories[book.id])return extraStories[book.id][index]?.title||extraStories[book.id][0].title;
       if(book.id===1)return chapterTitles[index]||chapterTitles[0];
@@ -19,32 +20,47 @@
       $$('[data-font]').forEach(button=>{const active=button.dataset.font===state.settings.font;button.classList.toggle('active',active);button.setAttribute('aria-pressed',String(active));});
     }
     function openStyle() {applyReadingStyle();openDialog('#style-dialog');}
+    // 返程快照：图库漫画（bookSourceType 2）退出后回到来处的分类/搜索/页码；文字阅读沿用原 view/scroll/detail 语义。
+    function captureReaderOrigin(book) {
+      return {view:currentView,scroll:window.scrollY,sourceId:effectiveSourceId(book),discover:structuredClone(discovery),search:structuredClone(search)};
+    }
+    function restoreReaderOrigin(origin) {
+      if(origin.discover)Object.assign(discovery,origin.discover);
+      if(origin.search)Object.assign(search,origin.search);
+      history.replaceState(null,'',`#${origin.view}`);
+      go(origin.view,{noHash:true,top:origin.scroll});
+    }
     function openReader(id,chapter) {
-      const book=books.find(item=>item.id===Number(id))||books[0];
-      if($('#reader').hidden){readerOrigin=document.activeElement;readerReturn={view:currentView,scroll:window.scrollY,detail:$('#main-dialog').open&&$('#dialog-title').textContent==='书籍详情'&&detailContext?.id===book.id?structuredClone(detailContext):null};}
-      if(!inShelf(book)&&trialSession?.id!==book.id)trialSession={id:book.id,info:{progress:0,chapter:0,scrollRatio:0,sourceId:detailContext?.id===book.id?detailContext.sourceId:candidateSources(book)[0]?.id},bookmarks:[]};
-      closeAllDialogs();currentBook=book;currentChapter=Number.isInteger(chapter)?chapter:bookState(book).chapter;
-      currentChapter=Math.max(0,Math.min(readingChapters(book)-1,currentChapter));if(inShelf(book))state.lastBook=book.id;
-      if(Number.isInteger(chapter))rememberBook(book,{chapter:currentChapter,scrollRatio:0,progress:book.imagePage?0.1:Math.max(1,Math.round(currentChapter/readingChapters(book)*100))});
-      const info=bookState(book);rememberBook(book,{lastRead:Date.now(),progress:info.progress||(book.imagePage?0.1:1)});
-      $('#reader').hidden=false;$('#reader').dataset.mode=book.imagePage?'image':'text';$('#image-reader').hidden=!book.imagePage;
+      const book=findBook(id)||books[0];
+      if($('#reader').hidden){readerOrigin=document.activeElement;readerReturn={view:currentView,scroll:window.scrollY,detail:$('#main-dialog').open&&$('#dialog-title').textContent==='书籍详情'&&detailContext?.id===book.id?structuredClone(detailContext):null,origin:captureReaderOrigin(book)};}
+      // 类型分流：只看有效来源的 bookSourceType（2 图文流 / 其余文字排版）
+      const imageMode=isImageSourceBook(book),total=bookChapterCount(book);
+      const explicit=chapter!==undefined&&chapter!==null&&chapter!=='';
+      if(!inShelf(book)&&trialSession?.id!==book.id)trialSession={id:book.id,info:{progress:0,chapter:0,scrollRatio:0,sourceId:detailContext?.id===book.id?detailContext.sourceId:imageMode?effectiveSourceId(book):candidateSources(book)[0]?.id},bookmarks:[]};
+      closeAllDialogs();currentBook=book;currentChapter=explicit?chapterIndex(book,chapter,0):bookState(book).chapter;
+      currentChapter=Math.max(0,Math.min(total-1,currentChapter));if(inShelf(book))state.lastBook=book.id;
+      if(explicit)rememberBook(book,{chapter:currentChapter,scrollRatio:0,progress:imageMode?0.1:Math.max(1,Math.round(currentChapter/total*100))});
+      const info=bookState(book);rememberBook(book,{lastRead:Date.now(),progress:info.progress||(imageMode?0.1:1)});
+      $('#reader').hidden=false;$('#reader').dataset.mode=imageMode?'image':'text';$('#image-reader').hidden=!imageMode;$('#reader').dataset.bookUrl=book.bookUrl||'';
       $('#reader').classList.remove('controls-hidden');$('#app-shell').inert=true;applyReadingStyle();
-      if(book.imagePage)renderImageChapter();else {showTextReaderState('loading');renderChapter();}
+      if(imageMode)renderImageChapter();else {showTextReaderState('loading');renderChapter();}
       syncReaderAdd();syncLocks();
       if(location.hash!=='#reader')history.pushState({reader:true},'','#reader');
-      if(!book.imagePage)$('#exit-reader').focus({preventScroll:true});
+      if(!imageMode)$('#exit-reader').focus({preventScroll:true});
     }
     function exitReader() {
       if($('#reader').hidden||exitPending)return;storeReaderPosition();
-      if(!inShelf(currentBook)){exitPending=true;if(location.hash!=='#reader')history.replaceState(null,'','#reader');showDialog('把这本书留在书架？',`<div class="exit-book-preview"><span>${coverHTML(currentBook)}</span><div><strong>${currentBook.title}</strong><p>${currentBook.imagePage?getChapterTitle(currentBook,currentChapter):`第${chineseNumber(currentChapter+1)}章 · ${getChapterTitle(currentBook,currentChapter)}`}</p><small>已读 ${bookState(currentBook).progress}%</small></div></div><p class="dialog-intro">加入书架后，会保留这次阅读的章节、进度和来源。也可以直接返回，给下一次相遇留一点空白。</p><div class="dialog-actions"><button class="button outline" data-action="discard-trial">暂不加入，返回</button><button class="button primary" data-action="add-trial-exit">加入并返回</button></div><button class="detail-return" data-action="resume-trial">${icon('back','small')}再读一会儿</button>`);return;}
+      if(!inShelf(currentBook)){exitPending=true;if(location.hash!=='#reader')history.replaceState(null,'','#reader');showDialog('把这本书留在书架？',`<div class="exit-book-preview"><span>${coverHTML(currentBook)}</span><div><strong>${currentBook.title}</strong><p>${$('#reader').dataset.mode==='image'?getChapterTitle(currentBook,currentChapter):`第${chineseNumber(currentChapter+1)}章 · ${getChapterTitle(currentBook,currentChapter)}`}</p><small>已读 ${bookState(currentBook).progress}%</small></div></div><p class="dialog-intro">加入书架后，会保留这次阅读的章节、进度和来源。也可以直接返回，给下一次相遇留一点空白。</p><div class="dialog-actions"><button class="button outline" data-action="discard-trial">暂不加入，返回</button><button class="button primary" data-action="add-trial-exit">加入并返回</button></div><button class="detail-return" data-action="resume-trial">${icon('back','small')}再读一会儿</button>`);return;}
       finishExitReader();
     }
     // Restore the exact originating list/detail; declining clears only the temporary session.
     function finishExitReader() {
       const destination=readerReturn||{view:'shelf',scroll:0,detail:null};clearTimeout(progressTimer);exitPending=false;
       $('#reader').hidden=true;$('#app-shell').inert=false;closeAllDialogs();trialSession=null;syncLocks();renderBooks();
-      history.replaceState(null,'',`#${destination.view}`);go(destination.view,{noHash:true,top:destination.scroll});
-      if(destination.detail){detailContext=destination.detail;if(inShelf(destination.detail.id))detailContext.sourceId=bookState(books.find(book=>book.id===destination.detail.id)).sourceId||detailContext.sourceId;renderDetails();}
+      const imageOrigin=destination.origin&&Number(sourceById(destination.origin.sourceId)?.bookSourceType)===2?destination.origin:null;
+      if(imageOrigin)restoreReaderOrigin(imageOrigin);
+      else {history.replaceState(null,'',`#${destination.view}`);go(destination.view,{noHash:true,top:destination.scroll});}
+      if(destination.detail){detailContext=destination.detail;const restoredBook=findBook(destination.detail.id);if(restoredBook&&inShelf(restoredBook))detailContext.sourceId=bookState(restoredBook).sourceId||detailContext.sourceId;renderDetails();}
       else if(readerOrigin?.isConnected)readerOrigin.focus({preventScroll:true});
     }
     function textReaderRegion() { return $('#prose'); }
@@ -68,9 +84,10 @@
       if(chapterFailed){$('#prose').innerHTML='';showTextReaderState('error');}
       else if(!paragraphs||!paragraphs.length){$('#prose').innerHTML='';showTextReaderState('empty');}
       else{showTextReaderState('clear');$('#prose').innerHTML=paragraphs.map(text=>`<p>${escapeHTML(text)}</p>`).join('');}
-      $('#contents-meta').textContent=`${currentBook.title} · 共 ${readingChapters(currentBook)} 章`;
-      $('#chapter-progress').max=readingChapters(currentBook);$('#chapter-progress').value=currentChapter+1;$('#chapter-progress-label').textContent=`第 ${currentChapter+1} / ${readingChapters(currentBook)} 章`;
-      $('#previous-chapter').disabled=currentChapter===0;$('#next-chapter').disabled=currentChapter===readingChapters(currentBook)-1;
+      const total=bookChapterCount(currentBook);
+      $('#contents-meta').textContent=`${currentBook.title} · 共 ${total} 章`;
+      $('#chapter-progress').max=total;$('#chapter-progress').value=currentChapter+1;$('#chapter-progress-label').textContent=`第 ${currentChapter+1} / ${total} 章`;
+      $('#previous-chapter').disabled=currentChapter===0;$('#next-chapter').disabled=currentChapter===total-1;
       $('#reader-status-progress').textContent=bookState(currentBook).progress+'%';
       suppressProgress=true;readerMoved=false;
       $('#reading-scroll').scrollTop=0;renderBookmark();
@@ -79,16 +96,17 @@
       requestAnimationFrame(()=>{const scroller=$('#reading-scroll');scroller.scrollTop=Math.max(0,scroller.scrollHeight-scroller.clientHeight)*savedRatio;requestAnimationFrame(()=>suppressProgress=false);});
     }
     function storeReaderPosition() {
-      if($('#reader').hidden||currentBook.imagePage||suppressProgress||!readerMoved)return;
+      if($('#reader').hidden||$('#reader').dataset.mode==='image'||suppressProgress||!readerMoved)return;
       const scroller=$('#reading-scroll'),distance=scroller.scrollHeight-scroller.clientHeight,ratio=distance>0?Math.max(0,Math.min(1,scroller.scrollTop/distance)):0;
-      const progress=Math.max(1,Math.min(100,Math.round((currentChapter+ratio)/readingChapters(currentBook)*100)));
+      const progress=Math.max(1,Math.min(100,Math.round((currentChapter+ratio)/bookChapterCount(currentBook)*100)));
       rememberBook(currentBook,{chapter:currentChapter,scrollRatio:ratio,progress});
       $('#reader-status-progress').textContent=progress+'%';
     }
     function setChapter(index) {
-      if(currentBook.imagePage)return;
-      currentChapter=Math.max(0,Math.min(readingChapters(currentBook)-1,Number(index)));
-      rememberBook(currentBook,{chapter:currentChapter,scrollRatio:0,progress:Math.round((currentChapter+.5)/readingChapters(currentBook)*100)||1});
+      if($('#reader').dataset.mode==='image')return;
+      const total=bookChapterCount(currentBook);
+      currentChapter=Math.max(0,Math.min(total-1,Number(index)));
+      rememberBook(currentBook,{chapter:currentChapter,scrollRatio:0,progress:Math.round((currentChapter+.5)/total*100)||1});
       renderChapter();
     }
     const currentBookmarks = () => trialSession?.id===currentBook.id?trialSession.bookmarks:state.bookmarks[currentBook.id]||[];

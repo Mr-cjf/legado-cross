@@ -111,12 +111,6 @@
     /* 表单提示与错误汇总：.field-error 已有规则保留，此处只覆盖文字色与行高 */
     .field-error { color:var(--error-ink); line-height:20px; }
     .field-hint { font-size:11px; line-height:18px; color:var(--muted); }
-    .editor-errors { color:var(--error-ink); border:1px solid var(--line); border-radius:7px; padding:10px 12px; margin-top:12px; }
-    .editor-errors:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
-    .editor-errors ul,.editor-errors ol { margin:0; padding:0; list-style:none; }
-    .editor-errors li { padding:4px 6px; border-radius:5px; cursor:pointer; }
-    .editor-errors li:hover { background:var(--soft); text-decoration:underline; }
-    .editor-errors li:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
     /* 忙碌态：降低视觉权重，不隐藏也不屏蔽交互 */
     [aria-busy="true"] { opacity:.65; }
     /* 图片阅读工具条基础布局（外观细节留给 reader.css） */

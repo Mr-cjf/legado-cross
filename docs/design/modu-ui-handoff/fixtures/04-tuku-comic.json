@@ -1,0 +1,2576 @@
+{
+  "bookSourceGroup": "漫画",
+  "bookSourceName": "图库漫画",
+  "bookSourceType": 2,
+  "bookSourceUrl": "https://www.tuku.cc/",
+  "customOrder": -99823,
+  "enabled": true,
+  "enabledCookieJar": true,
+  "enabledExplore": true,
+  "exploreUrl": "[\n    {\n        \"title\": \"连载中\",\n        \"url\": \"\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 1,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"热血-港台\",\n        \"url\": \"/comics-region1-tag1-status1-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"恋爱-港台\",\n        \"url\": \"/comics-region1-tag2-status1-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"百合-港台\",\n        \"url\": \"/comics-region1-tag4-status1-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"彩虹-港台\",\n        \"url\": \"/comics-region1-tag5-status1-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"冒险-港台\",\n        \"url\": \"/comics-region1-tag6-status1-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"后宫-港台\",\n        \"url\": \"/comics-region1-tag9-status1-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"治愈-港台\",\n        \"url\": \"/comics-region1-tag10-status1-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"悬疑-港台\",\n        \"url\": \"/comics-region1-tag16-status1-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"搞笑-港台\",\n        \"url\": \"/comics-region1-tag18-status1-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"奇幻-港台\",\n        \"url\": \"/comics-region1-tag19-status1-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"历史-港台\",\n        \"url\": \"/comics-region1-tag24-status1-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"古风-港台\",\n        \"url\": \"/comics-region1-tag31-status1-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"都市-港台\",\n        \"url\": \"/comics-region1-tag33-status1-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"热血-日本\",\n        \"url\": \"/comics-region2-tag1-status1-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"恋爱-日本\",\n        \"url\": \"/comics-region2-tag2-status1-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"百合-日本\",\n        \"url\": \"/comics-region2-tag4-status1-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"彩虹-日本\",\n        \"url\": \"/comics-region2-tag5-status1-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"冒险-日本\",\n        \"url\": \"/comics-region2-tag6-status1-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"后宫-日本\",\n        \"url\": \"/comics-region2-tag9-status1-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"治愈-日本\",\n        \"url\": \"/comics-region2-tag10-status1-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"悬疑-日本\",\n        \"url\": \"/comics-region2-tag16-status1-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"搞笑-日本\",\n        \"url\": \"/comics-region2-tag18-status1-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"奇幻-日本\",\n        \"url\": \"/comics-region2-tag19-status1-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"历史-日本\",\n        \"url\": \"/comics-region2-tag24-status1-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"古风-日本\",\n        \"url\": \"/comics-region2-tag31-status1-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"都市-日本\",\n        \"url\": \"/comics-region2-tag33-status1-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"热血-韩国\",\n        \"url\": \"/comics-region3-tag1-status1-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"恋爱-韩国\",\n        \"url\": \"/comics-region3-tag2-status1-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"百合-韩国\",\n        \"url\": \"/comics-region3-tag4-status1-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"彩虹-韩国\",\n        \"url\": \"/comics-region3-tag5-status1-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"冒险-韩国\",\n        \"url\": \"/comics-region3-tag6-status1-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"后宫-韩国\",\n        \"url\": \"/comics-region3-tag9-status1-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"治愈-韩国\",\n        \"url\": \"/comics-region3-tag10-status1-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"悬疑-韩国\",\n        \"url\": \"/comics-region3-tag16-status1-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"搞笑-韩国\",\n        \"url\": \"/comics-region3-tag18-status1-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"奇幻-韩国\",\n        \"url\": \"/comics-region3-tag19-status1-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"历史-韩国\",\n        \"url\": \"/comics-region3-tag24-status1-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"古风-韩国\",\n        \"url\": \"/comics-region3-tag31-status1-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"都市-韩国\",\n        \"url\": \"/comics-region3-tag33-status1-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"热血-大陆\",\n        \"url\": \"/comics-region4-tag1-status1-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"恋爱-大陆\",\n        \"url\": \"/comics-region4-tag2-status1-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"百合-大陆\",\n        \"url\": \"/comics-region4-tag4-status1-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"彩虹-大陆\",\n        \"url\": \"/comics-region4-tag5-status1-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"冒险-大陆\",\n        \"url\": \"/comics-region4-tag6-status1-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"后宫-大陆\",\n        \"url\": \"/comics-region4-tag9-status1-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"治愈-大陆\",\n        \"url\": \"/comics-region4-tag10-status1-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"悬疑-大陆\",\n        \"url\": \"/comics-region4-tag16-status1-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"搞笑-大陆\",\n        \"url\": \"/comics-region4-tag18-status1-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"奇幻-大陆\",\n        \"url\": \"/comics-region4-tag19-status1-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"历史-大陆\",\n        \"url\": \"/comics-region4-tag24-status1-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"古风-大陆\",\n        \"url\": \"/comics-region4-tag31-status1-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"都市-大陆\",\n        \"url\": \"/comics-region4-tag33-status1-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"热血-欧美\",\n        \"url\": \"/comics-region5-tag1-status1-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"恋爱-欧美\",\n        \"url\": \"/comics-region5-tag2-status1-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"百合-欧美\",\n        \"url\": \"/comics-region5-tag4-status1-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"彩虹-欧美\",\n        \"url\": \"/comics-region5-tag5-status1-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"冒险-欧美\",\n        \"url\": \"/comics-region5-tag6-status1-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"后宫-欧美\",\n        \"url\": \"/comics-region5-tag9-status1-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"治愈-欧美\",\n        \"url\": \"/comics-region5-tag10-status1-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"悬疑-欧美\",\n        \"url\": \"/comics-region5-tag16-status1-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"搞笑-欧美\",\n        \"url\": \"/comics-region5-tag18-status1-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"奇幻-欧美\",\n        \"url\": \"/comics-region5-tag19-status1-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"历史-欧美\",\n        \"url\": \"/comics-region5-tag24-status1-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"古风-欧美\",\n        \"url\": \"/comics-region5-tag31-status1-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"都市-欧美\",\n        \"url\": \"/comics-region5-tag33-status1-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"已完结\",\n        \"url\": \"\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 1,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"热血-港台\",\n        \"url\": \"/comics-region1-tag1-status2-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"恋爱-港台\",\n        \"url\": \"/comics-region1-tag2-status2-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"百合-港台\",\n        \"url\": \"/comics-region1-tag4-status2-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"彩虹-港台\",\n        \"url\": \"/comics-region1-tag5-status2-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"冒险-港台\",\n        \"url\": \"/comics-region1-tag6-status2-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"后宫-港台\",\n        \"url\": \"/comics-region1-tag9-status2-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"治愈-港台\",\n        \"url\": \"/comics-region1-tag10-status2-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"悬疑-港台\",\n        \"url\": \"/comics-region1-tag16-status2-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"搞笑-港台\",\n        \"url\": \"/comics-region1-tag18-status2-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"奇幻-港台\",\n        \"url\": \"/comics-region1-tag19-status2-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"历史-港台\",\n        \"url\": \"/comics-region1-tag24-status2-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"古风-港台\",\n        \"url\": \"/comics-region1-tag31-status2-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"都市-港台\",\n        \"url\": \"/comics-region1-tag33-status2-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"热血-日本\",\n        \"url\": \"/comics-region2-tag1-status2-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"恋爱-日本\",\n        \"url\": \"/comics-region2-tag2-status2-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"百合-日本\",\n        \"url\": \"/comics-region2-tag4-status2-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"彩虹-日本\",\n        \"url\": \"/comics-region2-tag5-status2-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"冒险-日本\",\n        \"url\": \"/comics-region2-tag6-status2-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"后宫-日本\",\n        \"url\": \"/comics-region2-tag9-status2-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"治愈-日本\",\n        \"url\": \"/comics-region2-tag10-status2-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"悬疑-日本\",\n        \"url\": \"/comics-region2-tag16-status2-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"搞笑-日本\",\n        \"url\": \"/comics-region2-tag18-status2-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"奇幻-日本\",\n        \"url\": \"/comics-region2-tag19-status2-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"历史-日本\",\n        \"url\": \"/comics-region2-tag24-status2-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"古风-日本\",\n        \"url\": \"/comics-region2-tag31-status2-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"都市-日本\",\n        \"url\": \"/comics-region2-tag33-status2-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"热血-韩国\",\n        \"url\": \"/comics-region3-tag1-status2-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"恋爱-韩国\",\n        \"url\": \"/comics-region3-tag2-status2-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"百合-韩国\",\n        \"url\": \"/comics-region3-tag4-status2-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"彩虹-韩国\",\n        \"url\": \"/comics-region3-tag5-status2-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"冒险-韩国\",\n        \"url\": \"/comics-region3-tag6-status2-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"后宫-韩国\",\n        \"url\": \"/comics-region3-tag9-status2-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"治愈-韩国\",\n        \"url\": \"/comics-region3-tag10-status2-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"悬疑-韩国\",\n        \"url\": \"/comics-region3-tag16-status2-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"搞笑-韩国\",\n        \"url\": \"/comics-region3-tag18-status2-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"奇幻-韩国\",\n        \"url\": \"/comics-region3-tag19-status2-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"历史-韩国\",\n        \"url\": \"/comics-region3-tag24-status2-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"古风-韩国\",\n        \"url\": \"/comics-region3-tag31-status2-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"都市-韩国\",\n        \"url\": \"/comics-region3-tag33-status2-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"热血-大陆\",\n        \"url\": \"/comics-region4-tag1-status2-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"恋爱-大陆\",\n        \"url\": \"/comics-region4-tag2-status2-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"百合-大陆\",\n        \"url\": \"/comics-region4-tag4-status2-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"彩虹-大陆\",\n        \"url\": \"/comics-region4-tag5-status2-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"冒险-大陆\",\n        \"url\": \"/comics-region4-tag6-status2-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"后宫-大陆\",\n        \"url\": \"/comics-region4-tag9-status2-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"治愈-大陆\",\n        \"url\": \"/comics-region4-tag10-status2-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"悬疑-大陆\",\n        \"url\": \"/comics-region4-tag16-status2-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"搞笑-大陆\",\n        \"url\": \"/comics-region4-tag18-status2-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"奇幻-大陆\",\n        \"url\": \"/comics-region4-tag19-status2-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"历史-大陆\",\n        \"url\": \"/comics-region4-tag24-status2-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"古风-大陆\",\n        \"url\": \"/comics-region4-tag31-status2-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"都市-大陆\",\n        \"url\": \"/comics-region4-tag33-status2-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"热血-欧美\",\n        \"url\": \"/comics-region5-tag1-status2-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"恋爱-欧美\",\n        \"url\": \"/comics-region5-tag2-status2-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"百合-欧美\",\n        \"url\": \"/comics-region5-tag4-status2-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"彩虹-欧美\",\n        \"url\": \"/comics-region5-tag5-status2-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"冒险-欧美\",\n        \"url\": \"/comics-region5-tag6-status2-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"后宫-欧美\",\n        \"url\": \"/comics-region5-tag9-status2-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"治愈-欧美\",\n        \"url\": \"/comics-region5-tag10-status2-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"悬疑-欧美\",\n        \"url\": \"/comics-region5-tag16-status2-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"搞笑-欧美\",\n        \"url\": \"/comics-region5-tag18-status2-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"奇幻-欧美\",\n        \"url\": \"/comics-region5-tag19-status2-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"历史-欧美\",\n        \"url\": \"/comics-region5-tag24-status2-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"古风-欧美\",\n        \"url\": \"/comics-region5-tag31-status2-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    },\n    {\n        \"title\": \"都市-欧美\",\n        \"url\": \"/comics-region5-tag33-status2-p{{page}}/\",\n        \"style\": {\n            \"layout_flexBasisPercent\": 0.25,\n            \"layout_flexGrow\": 1\n        }\n    }\n]",
+  "header": "{\n    \"User-Agent\": \"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36 Edg/147.0.0.0\",\n    \"Referer\": \"https://www.tuku.cc/\",\n    \"DNT\": \"1\"\n}",
+  "lastUpdateTime": 1780321285166,
+  "respondTime": 180000,
+  "ruleContent": {
+    "content": "class.content@tag.img@data-original\n@js:\nresult = result.split(\"\\n\");\nvar list = '';\nfor (var i = 0; i < result.length; i++) {\n    if (result[i] != ''){\n        list += \"　　<img src=\\\"\" + result[i] + \"\\\">\\n\";\n    }\n}\nlist;"
+  },
+  "ruleExplore": {
+    "bookList": "class.swiper-card-item-img",
+    "bookUrl": "href",
+    "coverUrl": "tag.img@data-original",
+    "name": "title"
+  },
+  "ruleSearch": {
+    "bookList": "class.hidden@class.swiper-card-item",
+    "bookUrl": "class.swiper-card-item-img@href",
+    "checkKeyWord": "和青梅竹马之间不会有恋爱喜剧",
+    "coverUrl": "class.swiper-card-item-img@tag.img@src",
+    "name": "class.swiper-card-item-img@title"
+  },
+  "ruleToc": {
+    "chapterList": "class.manga-chapter-wrap@class.manga-chapter-item",
+    "chapterName": "class.i-b@text",
+    "chapterUrl": "href"
+  },
+  "searchUrl": "search?title={{key}}",
+  "weight": 0,
+  "ruleBookInfo": {},
+  "bookSourceComment": "【离线回放样例 TUKU-OFFLINE-SAMPLE-v1】本文件是 legado-cross 设计交接稿的离线回放夹具：书源顶层字段与规则取自真实样本 S0「图库漫画」原文，本地回放的书目/章节/正文均为演示数据，不是真实抓取结果。仅当存在离线样例标记（bookSourceComment 含 TUKU-OFFLINE-SAMPLE-v1 或 offlineSample.marker）且 URL 使用 /offline-sample/ 专用路径时才关联离线数据；普通同址导入 https://www.tuku.cc/ 不会自动获得样例书目。",
+  "offlineSample": {
+    "marker": "TUKU-OFFLINE-SAMPLE-v1",
+    "demoData": true,
+    "note": "本对象是离线回放夹具元数据与演示数据，不属于 Legado 书源字段。书源顶层字段与规则取自真实样本 S0「图库漫画」（shareBookSource.json）原文；但本地回放用的书目名、封面、简介、章节与正文/图片块均为演示数据，不是真实抓取结果。",
+    "siteUrl": "https://www.tuku.cc/",
+    "replayPathPrefix": "/offline-sample/",
+    "imageReferer": "https://www.tuku.cc/",
+    "reservedStyleKeys": [
+      "layout_wrapBefore"
+    ],
+    "reservedStyleKeysNote": "S0 未使用；该键见于样本 S1 的 jsLib（bool），契约预留。",
+    "dimensions": {
+      "combinations": 130,
+      "statuses": [
+        {
+          "id": "status1",
+          "status": 1,
+          "label": "连载中"
+        },
+        {
+          "id": "status2",
+          "status": 2,
+          "label": "已完结"
+        }
+      ],
+      "regions": [
+        {
+          "id": "region1",
+          "region": 1,
+          "label": "港台"
+        },
+        {
+          "id": "region2",
+          "region": 2,
+          "label": "日本"
+        },
+        {
+          "id": "region3",
+          "region": 3,
+          "label": "韩国"
+        },
+        {
+          "id": "region4",
+          "region": 4,
+          "label": "大陆"
+        },
+        {
+          "id": "region5",
+          "region": 5,
+          "label": "欧美"
+        }
+      ],
+      "genres": [
+        {
+          "id": "tag1",
+          "tag": 1,
+          "label": "热血"
+        },
+        {
+          "id": "tag2",
+          "tag": 2,
+          "label": "恋爱"
+        },
+        {
+          "id": "tag4",
+          "tag": 4,
+          "label": "百合"
+        },
+        {
+          "id": "tag5",
+          "tag": 5,
+          "label": "彩虹"
+        },
+        {
+          "id": "tag6",
+          "tag": 6,
+          "label": "冒险"
+        },
+        {
+          "id": "tag9",
+          "tag": 9,
+          "label": "后宫"
+        },
+        {
+          "id": "tag10",
+          "tag": 10,
+          "label": "治愈"
+        },
+        {
+          "id": "tag16",
+          "tag": 16,
+          "label": "悬疑"
+        },
+        {
+          "id": "tag18",
+          "tag": 18,
+          "label": "搞笑"
+        },
+        {
+          "id": "tag19",
+          "tag": 19,
+          "label": "奇幻"
+        },
+        {
+          "id": "tag24",
+          "tag": 24,
+          "label": "历史"
+        },
+        {
+          "id": "tag31",
+          "tag": 31,
+          "label": "古风"
+        },
+        {
+          "id": "tag33",
+          "tag": 33,
+          "label": "都市"
+        }
+      ],
+      "note": "2 状态 × 5 地区 × 13 题材 = 130 组合；exploreUrl 为真实 S0 原文（132 条 = 2 个状态标题 + 130 个组合），组合键 region{R}-tag{T}-status{S} 由条目 url 提取。"
+    },
+    "books": [
+      {
+        "id": "tk-g01-1",
+        "name": "热血短篇 一",
+        "coverUrl": "art/03.svg",
+        "bookUrl": "/offline-sample/comic/tk-g01-1/"
+      },
+      {
+        "id": "tk-g01-2",
+        "name": "热血短篇 二",
+        "coverUrl": "art/04.svg",
+        "bookUrl": "/offline-sample/comic/tk-g01-2/"
+      },
+      {
+        "id": "tk-g01-3",
+        "name": "热血短篇 三",
+        "coverUrl": "art/05.svg",
+        "bookUrl": "/offline-sample/comic/tk-g01-3/"
+      },
+      {
+        "id": "tk-g01-4",
+        "name": "热血短篇 四",
+        "coverUrl": "art/06.svg",
+        "bookUrl": "/offline-sample/comic/tk-g01-4/"
+      },
+      {
+        "id": "tk-g01-5",
+        "name": "热血短篇 五",
+        "coverUrl": "art/07.svg",
+        "bookUrl": "/offline-sample/comic/tk-g01-5/"
+      },
+      {
+        "id": "tk-g01-6",
+        "name": "热血短篇 六",
+        "coverUrl": "art/08.svg",
+        "bookUrl": "/offline-sample/comic/tk-g01-6/"
+      },
+      {
+        "id": "tk-g02-1",
+        "name": "和青梅竹马之间不会有恋爱喜剧",
+        "coverUrl": "art/09.svg",
+        "bookUrl": "/offline-sample/comic/tk-g02-1/"
+      },
+      {
+        "id": "tk-g02-2",
+        "name": "恋爱短篇 二",
+        "coverUrl": "art/10.svg",
+        "bookUrl": "/offline-sample/comic/tk-g02-2/"
+      },
+      {
+        "id": "tk-g02-3",
+        "name": "恋爱短篇 三",
+        "coverUrl": "art/11.svg",
+        "bookUrl": "/offline-sample/comic/tk-g02-3/"
+      },
+      {
+        "id": "tk-g02-4",
+        "name": "恋爱短篇 四",
+        "coverUrl": "art/03.svg",
+        "bookUrl": "/offline-sample/comic/tk-g02-4/"
+      },
+      {
+        "id": "tk-g02-5",
+        "name": "恋爱短篇 五",
+        "coverUrl": "art/04.svg",
+        "bookUrl": "/offline-sample/comic/tk-g02-5/"
+      },
+      {
+        "id": "tk-g02-6",
+        "name": "恋爱短篇 六",
+        "coverUrl": "art/05.svg",
+        "bookUrl": "/offline-sample/comic/tk-g02-6/"
+      },
+      {
+        "id": "tk-g03-1",
+        "name": "百合短篇 一",
+        "coverUrl": "art/06.svg",
+        "bookUrl": "/offline-sample/comic/tk-g03-1/"
+      },
+      {
+        "id": "tk-g03-2",
+        "name": "百合短篇 二",
+        "coverUrl": "art/07.svg",
+        "bookUrl": "/offline-sample/comic/tk-g03-2/"
+      },
+      {
+        "id": "tk-g03-3",
+        "name": "百合短篇 三",
+        "coverUrl": "art/08.svg",
+        "bookUrl": "/offline-sample/comic/tk-g03-3/"
+      },
+      {
+        "id": "tk-g03-4",
+        "name": "百合短篇 四",
+        "coverUrl": "art/09.svg",
+        "bookUrl": "/offline-sample/comic/tk-g03-4/"
+      },
+      {
+        "id": "tk-g03-5",
+        "name": "百合短篇 五",
+        "coverUrl": "art/10.svg",
+        "bookUrl": "/offline-sample/comic/tk-g03-5/"
+      },
+      {
+        "id": "tk-g03-6",
+        "name": "百合短篇 六",
+        "coverUrl": "art/11.svg",
+        "bookUrl": "/offline-sample/comic/tk-g03-6/"
+      },
+      {
+        "id": "tk-g04-1",
+        "name": "彩虹短篇 一",
+        "coverUrl": "art/03.svg",
+        "bookUrl": "/offline-sample/comic/tk-g04-1/"
+      },
+      {
+        "id": "tk-g04-2",
+        "name": "彩虹短篇 二",
+        "coverUrl": "art/04.svg",
+        "bookUrl": "/offline-sample/comic/tk-g04-2/"
+      },
+      {
+        "id": "tk-g04-3",
+        "name": "彩虹短篇 三",
+        "coverUrl": "art/05.svg",
+        "bookUrl": "/offline-sample/comic/tk-g04-3/"
+      },
+      {
+        "id": "tk-g04-4",
+        "name": "彩虹短篇 四",
+        "coverUrl": "art/06.svg",
+        "bookUrl": "/offline-sample/comic/tk-g04-4/"
+      },
+      {
+        "id": "tk-g04-5",
+        "name": "彩虹短篇 五",
+        "coverUrl": "art/07.svg",
+        "bookUrl": "/offline-sample/comic/tk-g04-5/"
+      },
+      {
+        "id": "tk-g04-6",
+        "name": "彩虹短篇 六",
+        "coverUrl": "art/08.svg",
+        "bookUrl": "/offline-sample/comic/tk-g04-6/"
+      },
+      {
+        "id": "tk-g05-1",
+        "name": "冒险短篇 一",
+        "coverUrl": "art/09.svg",
+        "bookUrl": "/offline-sample/comic/tk-g05-1/"
+      },
+      {
+        "id": "tk-g05-2",
+        "name": "冒险短篇 二",
+        "coverUrl": "art/10.svg",
+        "bookUrl": "/offline-sample/comic/tk-g05-2/"
+      },
+      {
+        "id": "tk-g05-3",
+        "name": "冒险短篇 三",
+        "coverUrl": "art/11.svg",
+        "bookUrl": "/offline-sample/comic/tk-g05-3/"
+      },
+      {
+        "id": "tk-g05-4",
+        "name": "冒险短篇 四",
+        "coverUrl": "art/03.svg",
+        "bookUrl": "/offline-sample/comic/tk-g05-4/"
+      },
+      {
+        "id": "tk-g05-5",
+        "name": "冒险短篇 五",
+        "coverUrl": "art/04.svg",
+        "bookUrl": "/offline-sample/comic/tk-g05-5/"
+      },
+      {
+        "id": "tk-g05-6",
+        "name": "冒险短篇 六",
+        "coverUrl": "art/05.svg",
+        "bookUrl": "/offline-sample/comic/tk-g05-6/"
+      },
+      {
+        "id": "tk-g06-1",
+        "name": "后宫短篇 一",
+        "coverUrl": "art/06.svg",
+        "bookUrl": "/offline-sample/comic/tk-g06-1/"
+      },
+      {
+        "id": "tk-g06-2",
+        "name": "后宫短篇 二",
+        "coverUrl": "art/07.svg",
+        "bookUrl": "/offline-sample/comic/tk-g06-2/"
+      },
+      {
+        "id": "tk-g06-3",
+        "name": "后宫短篇 三",
+        "coverUrl": "art/08.svg",
+        "bookUrl": "/offline-sample/comic/tk-g06-3/"
+      },
+      {
+        "id": "tk-g06-4",
+        "name": "后宫短篇 四",
+        "coverUrl": "art/09.svg",
+        "bookUrl": "/offline-sample/comic/tk-g06-4/"
+      },
+      {
+        "id": "tk-g06-5",
+        "name": "后宫短篇 五",
+        "coverUrl": "art/10.svg",
+        "bookUrl": "/offline-sample/comic/tk-g06-5/"
+      },
+      {
+        "id": "tk-g06-6",
+        "name": "后宫短篇 六",
+        "coverUrl": "art/11.svg",
+        "bookUrl": "/offline-sample/comic/tk-g06-6/"
+      },
+      {
+        "id": "tk-g07-1",
+        "name": "治愈短篇 一",
+        "coverUrl": "art/03.svg",
+        "bookUrl": "/offline-sample/comic/tk-g07-1/"
+      },
+      {
+        "id": "tk-g07-2",
+        "name": "治愈短篇 二",
+        "coverUrl": "art/04.svg",
+        "bookUrl": "/offline-sample/comic/tk-g07-2/"
+      },
+      {
+        "id": "tk-g07-3",
+        "name": "治愈短篇 三",
+        "coverUrl": "art/05.svg",
+        "bookUrl": "/offline-sample/comic/tk-g07-3/"
+      },
+      {
+        "id": "tk-g07-4",
+        "name": "治愈短篇 四",
+        "coverUrl": "art/06.svg",
+        "bookUrl": "/offline-sample/comic/tk-g07-4/"
+      },
+      {
+        "id": "tk-g07-5",
+        "name": "治愈短篇 五",
+        "coverUrl": "art/07.svg",
+        "bookUrl": "/offline-sample/comic/tk-g07-5/"
+      },
+      {
+        "id": "tk-g07-6",
+        "name": "治愈短篇 六",
+        "coverUrl": "art/08.svg",
+        "bookUrl": "/offline-sample/comic/tk-g07-6/"
+      },
+      {
+        "id": "tk-g08-1",
+        "name": "悬疑短篇 一",
+        "coverUrl": "art/09.svg",
+        "bookUrl": "/offline-sample/comic/tk-g08-1/"
+      },
+      {
+        "id": "tk-g08-2",
+        "name": "悬疑短篇 二",
+        "coverUrl": "art/10.svg",
+        "bookUrl": "/offline-sample/comic/tk-g08-2/"
+      },
+      {
+        "id": "tk-g08-3",
+        "name": "悬疑短篇 三",
+        "coverUrl": "art/11.svg",
+        "bookUrl": "/offline-sample/comic/tk-g08-3/"
+      },
+      {
+        "id": "tk-g08-4",
+        "name": "悬疑短篇 四",
+        "coverUrl": "art/03.svg",
+        "bookUrl": "/offline-sample/comic/tk-g08-4/"
+      },
+      {
+        "id": "tk-g08-5",
+        "name": "悬疑短篇 五",
+        "coverUrl": "art/04.svg",
+        "bookUrl": "/offline-sample/comic/tk-g08-5/"
+      },
+      {
+        "id": "tk-g08-6",
+        "name": "悬疑短篇 六",
+        "coverUrl": "art/05.svg",
+        "bookUrl": "/offline-sample/comic/tk-g08-6/"
+      },
+      {
+        "id": "tk-g09-1",
+        "name": "搞笑短篇 一",
+        "coverUrl": "art/06.svg",
+        "bookUrl": "/offline-sample/comic/tk-g09-1/"
+      },
+      {
+        "id": "tk-g09-2",
+        "name": "搞笑短篇 二",
+        "coverUrl": "art/07.svg",
+        "bookUrl": "/offline-sample/comic/tk-g09-2/"
+      },
+      {
+        "id": "tk-g09-3",
+        "name": "搞笑短篇 三",
+        "coverUrl": "art/08.svg",
+        "bookUrl": "/offline-sample/comic/tk-g09-3/"
+      },
+      {
+        "id": "tk-g09-4",
+        "name": "搞笑短篇 四",
+        "coverUrl": "art/09.svg",
+        "bookUrl": "/offline-sample/comic/tk-g09-4/"
+      },
+      {
+        "id": "tk-g09-5",
+        "name": "搞笑短篇 五",
+        "coverUrl": "art/10.svg",
+        "bookUrl": "/offline-sample/comic/tk-g09-5/"
+      },
+      {
+        "id": "tk-g09-6",
+        "name": "搞笑短篇 六",
+        "coverUrl": "art/11.svg",
+        "bookUrl": "/offline-sample/comic/tk-g09-6/"
+      },
+      {
+        "id": "tk-g10-1",
+        "name": "奇幻短篇 一",
+        "coverUrl": "art/03.svg",
+        "bookUrl": "/offline-sample/comic/tk-g10-1/"
+      },
+      {
+        "id": "tk-g10-2",
+        "name": "奇幻短篇 二",
+        "coverUrl": "art/04.svg",
+        "bookUrl": "/offline-sample/comic/tk-g10-2/"
+      },
+      {
+        "id": "tk-g10-3",
+        "name": "奇幻短篇 三",
+        "coverUrl": "art/05.svg",
+        "bookUrl": "/offline-sample/comic/tk-g10-3/"
+      },
+      {
+        "id": "tk-g10-4",
+        "name": "奇幻短篇 四",
+        "coverUrl": "art/06.svg",
+        "bookUrl": "/offline-sample/comic/tk-g10-4/"
+      },
+      {
+        "id": "tk-g10-5",
+        "name": "奇幻短篇 五",
+        "coverUrl": "art/07.svg",
+        "bookUrl": "/offline-sample/comic/tk-g10-5/"
+      },
+      {
+        "id": "tk-g10-6",
+        "name": "奇幻短篇 六",
+        "coverUrl": "art/08.svg",
+        "bookUrl": "/offline-sample/comic/tk-g10-6/"
+      },
+      {
+        "id": "tk-g11-1",
+        "name": "历史短篇 一",
+        "coverUrl": "art/09.svg",
+        "bookUrl": "/offline-sample/comic/tk-g11-1/"
+      },
+      {
+        "id": "tk-g11-2",
+        "name": "历史短篇 二",
+        "coverUrl": "art/10.svg",
+        "bookUrl": "/offline-sample/comic/tk-g11-2/"
+      },
+      {
+        "id": "tk-g11-3",
+        "name": "历史短篇 三",
+        "coverUrl": "art/11.svg",
+        "bookUrl": "/offline-sample/comic/tk-g11-3/"
+      },
+      {
+        "id": "tk-g11-4",
+        "name": "历史短篇 四",
+        "coverUrl": "art/03.svg",
+        "bookUrl": "/offline-sample/comic/tk-g11-4/"
+      },
+      {
+        "id": "tk-g11-5",
+        "name": "历史短篇 五",
+        "coverUrl": "art/04.svg",
+        "bookUrl": "/offline-sample/comic/tk-g11-5/"
+      },
+      {
+        "id": "tk-g11-6",
+        "name": "历史短篇 六",
+        "coverUrl": "art/05.svg",
+        "bookUrl": "/offline-sample/comic/tk-g11-6/"
+      },
+      {
+        "id": "tk-g12-1",
+        "name": "古风短篇 一",
+        "coverUrl": "art/06.svg",
+        "bookUrl": "/offline-sample/comic/tk-g12-1/"
+      },
+      {
+        "id": "tk-g12-2",
+        "name": "古风短篇 二",
+        "coverUrl": "art/07.svg",
+        "bookUrl": "/offline-sample/comic/tk-g12-2/"
+      },
+      {
+        "id": "tk-g12-3",
+        "name": "古风短篇 三",
+        "coverUrl": "art/08.svg",
+        "bookUrl": "/offline-sample/comic/tk-g12-3/"
+      },
+      {
+        "id": "tk-g12-4",
+        "name": "古风短篇 四",
+        "coverUrl": "art/09.svg",
+        "bookUrl": "/offline-sample/comic/tk-g12-4/"
+      },
+      {
+        "id": "tk-g12-5",
+        "name": "古风短篇 五",
+        "coverUrl": "art/10.svg",
+        "bookUrl": "/offline-sample/comic/tk-g12-5/"
+      },
+      {
+        "id": "tk-g12-6",
+        "name": "古风短篇 六",
+        "coverUrl": "art/11.svg",
+        "bookUrl": "/offline-sample/comic/tk-g12-6/"
+      },
+      {
+        "id": "tk-g13-1",
+        "name": "都市短篇 一",
+        "coverUrl": "art/03.svg",
+        "bookUrl": "/offline-sample/comic/tk-g13-1/"
+      },
+      {
+        "id": "tk-g13-2",
+        "name": "都市短篇 二",
+        "coverUrl": "art/04.svg",
+        "bookUrl": "/offline-sample/comic/tk-g13-2/"
+      },
+      {
+        "id": "tk-g13-3",
+        "name": "都市短篇 三",
+        "coverUrl": "art/05.svg",
+        "bookUrl": "/offline-sample/comic/tk-g13-3/"
+      },
+      {
+        "id": "tk-g13-4",
+        "name": "都市短篇 四",
+        "coverUrl": "art/06.svg",
+        "bookUrl": "/offline-sample/comic/tk-g13-4/"
+      },
+      {
+        "id": "tk-g13-5",
+        "name": "都市短篇 五",
+        "coverUrl": "art/07.svg",
+        "bookUrl": "/offline-sample/comic/tk-g13-5/"
+      },
+      {
+        "id": "tk-g13-6",
+        "name": "都市短篇 六",
+        "coverUrl": "art/08.svg",
+        "bookUrl": "/offline-sample/comic/tk-g13-6/"
+      }
+    ],
+    "booksNote": "书目池共 78 本（13 题材 × 6）；引用类型为 bookId。回放时按 bookId 取 {name, coverUrl, bookUrl} 三个字段，避免在 130 个分类里复制 780 份书目对象。",
+    "categoryResults": {
+      "region1-tag1-status1": {
+        "page1": [
+          "tk-g01-1",
+          "tk-g01-2",
+          "tk-g01-3"
+        ],
+        "page2": [
+          "tk-g01-4",
+          "tk-g01-5",
+          "tk-g01-6"
+        ]
+      },
+      "region1-tag2-status1": {
+        "page1": [
+          "tk-g02-1",
+          "tk-g02-2",
+          "tk-g02-3"
+        ],
+        "page2": [
+          "tk-g02-4",
+          "tk-g02-5",
+          "tk-g02-6"
+        ]
+      },
+      "region1-tag4-status1": {
+        "page1": [
+          "tk-g03-1",
+          "tk-g03-2",
+          "tk-g03-3"
+        ],
+        "page2": [
+          "tk-g03-4",
+          "tk-g03-5",
+          "tk-g03-6"
+        ]
+      },
+      "region1-tag5-status1": {
+        "page1": [
+          "tk-g04-1",
+          "tk-g04-2",
+          "tk-g04-3"
+        ],
+        "page2": [
+          "tk-g04-4",
+          "tk-g04-5",
+          "tk-g04-6"
+        ]
+      },
+      "region1-tag6-status1": {
+        "page1": [
+          "tk-g05-1",
+          "tk-g05-2",
+          "tk-g05-3"
+        ],
+        "page2": [
+          "tk-g05-4",
+          "tk-g05-5",
+          "tk-g05-6"
+        ]
+      },
+      "region1-tag9-status1": {
+        "page1": [
+          "tk-g06-1",
+          "tk-g06-2",
+          "tk-g06-3"
+        ],
+        "page2": [
+          "tk-g06-4",
+          "tk-g06-5",
+          "tk-g06-6"
+        ]
+      },
+      "region1-tag10-status1": {
+        "page1": [
+          "tk-g07-1",
+          "tk-g07-2",
+          "tk-g07-3"
+        ],
+        "page2": [
+          "tk-g07-4",
+          "tk-g07-5",
+          "tk-g07-6"
+        ]
+      },
+      "region1-tag16-status1": {
+        "page1": [
+          "tk-g08-1",
+          "tk-g08-2",
+          "tk-g08-3"
+        ],
+        "page2": [
+          "tk-g08-4",
+          "tk-g08-5",
+          "tk-g08-6"
+        ]
+      },
+      "region1-tag18-status1": {
+        "page1": [
+          "tk-g09-1",
+          "tk-g09-2",
+          "tk-g09-3"
+        ],
+        "page2": [
+          "tk-g09-4",
+          "tk-g09-5",
+          "tk-g09-6"
+        ]
+      },
+      "region1-tag19-status1": {
+        "page1": [
+          "tk-g10-1",
+          "tk-g10-2",
+          "tk-g10-3"
+        ],
+        "page2": [
+          "tk-g10-4",
+          "tk-g10-5",
+          "tk-g10-6"
+        ]
+      },
+      "region1-tag24-status1": {
+        "page1": [
+          "tk-g11-1",
+          "tk-g11-2",
+          "tk-g11-3"
+        ],
+        "page2": [
+          "tk-g11-4",
+          "tk-g11-5",
+          "tk-g11-6"
+        ]
+      },
+      "region1-tag31-status1": {
+        "page1": [
+          "tk-g12-1",
+          "tk-g12-2",
+          "tk-g12-3"
+        ],
+        "page2": [
+          "tk-g12-4",
+          "tk-g12-5",
+          "tk-g12-6"
+        ]
+      },
+      "region1-tag33-status1": {
+        "page1": [
+          "tk-g13-1",
+          "tk-g13-2",
+          "tk-g13-3"
+        ],
+        "page2": [
+          "tk-g13-4",
+          "tk-g13-5",
+          "tk-g13-6"
+        ]
+      },
+      "region2-tag1-status1": {
+        "page1": [
+          "tk-g01-2",
+          "tk-g01-3",
+          "tk-g01-4"
+        ],
+        "page2": [
+          "tk-g01-5",
+          "tk-g01-6",
+          "tk-g01-1"
+        ]
+      },
+      "region2-tag2-status1": {
+        "page1": [
+          "tk-g02-2",
+          "tk-g02-3",
+          "tk-g02-4"
+        ],
+        "page2": [
+          "tk-g02-5",
+          "tk-g02-6",
+          "tk-g02-1"
+        ]
+      },
+      "region2-tag4-status1": {
+        "page1": [
+          "tk-g03-2",
+          "tk-g03-3",
+          "tk-g03-4"
+        ],
+        "page2": [
+          "tk-g03-5",
+          "tk-g03-6",
+          "tk-g03-1"
+        ]
+      },
+      "region2-tag5-status1": {
+        "page1": [
+          "tk-g04-2",
+          "tk-g04-3",
+          "tk-g04-4"
+        ],
+        "page2": [
+          "tk-g04-5",
+          "tk-g04-6",
+          "tk-g04-1"
+        ]
+      },
+      "region2-tag6-status1": {
+        "page1": [
+          "tk-g05-2",
+          "tk-g05-3",
+          "tk-g05-4"
+        ],
+        "page2": [
+          "tk-g05-5",
+          "tk-g05-6",
+          "tk-g05-1"
+        ]
+      },
+      "region2-tag9-status1": {
+        "page1": [
+          "tk-g06-2",
+          "tk-g06-3",
+          "tk-g06-4"
+        ],
+        "page2": [
+          "tk-g06-5",
+          "tk-g06-6",
+          "tk-g06-1"
+        ]
+      },
+      "region2-tag10-status1": {
+        "page1": [
+          "tk-g07-2",
+          "tk-g07-3",
+          "tk-g07-4"
+        ],
+        "page2": [
+          "tk-g07-5",
+          "tk-g07-6",
+          "tk-g07-1"
+        ]
+      },
+      "region2-tag16-status1": {
+        "page1": [
+          "tk-g08-2",
+          "tk-g08-3",
+          "tk-g08-4"
+        ],
+        "page2": [
+          "tk-g08-5",
+          "tk-g08-6",
+          "tk-g08-1"
+        ]
+      },
+      "region2-tag18-status1": {
+        "page1": [
+          "tk-g09-2",
+          "tk-g09-3",
+          "tk-g09-4"
+        ],
+        "page2": [
+          "tk-g09-5",
+          "tk-g09-6",
+          "tk-g09-1"
+        ]
+      },
+      "region2-tag19-status1": {
+        "page1": [
+          "tk-g10-2",
+          "tk-g10-3",
+          "tk-g10-4"
+        ],
+        "page2": [
+          "tk-g10-5",
+          "tk-g10-6",
+          "tk-g10-1"
+        ]
+      },
+      "region2-tag24-status1": {
+        "page1": [
+          "tk-g11-2",
+          "tk-g11-3",
+          "tk-g11-4"
+        ],
+        "page2": [
+          "tk-g11-5",
+          "tk-g11-6",
+          "tk-g11-1"
+        ]
+      },
+      "region2-tag31-status1": {
+        "page1": [
+          "tk-g12-2",
+          "tk-g12-3",
+          "tk-g12-4"
+        ],
+        "page2": [
+          "tk-g12-5",
+          "tk-g12-6",
+          "tk-g12-1"
+        ]
+      },
+      "region2-tag33-status1": {
+        "page1": [
+          "tk-g13-2",
+          "tk-g13-3",
+          "tk-g13-4"
+        ],
+        "page2": [
+          "tk-g13-5",
+          "tk-g13-6",
+          "tk-g13-1"
+        ]
+      },
+      "region3-tag1-status1": {
+        "page1": [
+          "tk-g01-3",
+          "tk-g01-4",
+          "tk-g01-5"
+        ],
+        "page2": [
+          "tk-g01-6",
+          "tk-g01-1",
+          "tk-g01-2"
+        ]
+      },
+      "region3-tag2-status1": {
+        "page1": [
+          "tk-g02-3",
+          "tk-g02-4",
+          "tk-g02-5"
+        ],
+        "page2": [
+          "tk-g02-6",
+          "tk-g02-1",
+          "tk-g02-2"
+        ]
+      },
+      "region3-tag4-status1": {
+        "page1": [
+          "tk-g03-3",
+          "tk-g03-4",
+          "tk-g03-5"
+        ],
+        "page2": [
+          "tk-g03-6",
+          "tk-g03-1",
+          "tk-g03-2"
+        ]
+      },
+      "region3-tag5-status1": {
+        "page1": [
+          "tk-g04-3",
+          "tk-g04-4",
+          "tk-g04-5"
+        ],
+        "page2": [
+          "tk-g04-6",
+          "tk-g04-1",
+          "tk-g04-2"
+        ]
+      },
+      "region3-tag6-status1": {
+        "page1": [
+          "tk-g05-3",
+          "tk-g05-4",
+          "tk-g05-5"
+        ],
+        "page2": [
+          "tk-g05-6",
+          "tk-g05-1",
+          "tk-g05-2"
+        ]
+      },
+      "region3-tag9-status1": {
+        "page1": [
+          "tk-g06-3",
+          "tk-g06-4",
+          "tk-g06-5"
+        ],
+        "page2": [
+          "tk-g06-6",
+          "tk-g06-1",
+          "tk-g06-2"
+        ]
+      },
+      "region3-tag10-status1": {
+        "page1": [
+          "tk-g07-3",
+          "tk-g07-4",
+          "tk-g07-5"
+        ],
+        "page2": [
+          "tk-g07-6",
+          "tk-g07-1",
+          "tk-g07-2"
+        ]
+      },
+      "region3-tag16-status1": {
+        "page1": [
+          "tk-g08-3",
+          "tk-g08-4",
+          "tk-g08-5"
+        ],
+        "page2": [
+          "tk-g08-6",
+          "tk-g08-1",
+          "tk-g08-2"
+        ]
+      },
+      "region3-tag18-status1": {
+        "page1": [
+          "tk-g09-3",
+          "tk-g09-4",
+          "tk-g09-5"
+        ],
+        "page2": [
+          "tk-g09-6",
+          "tk-g09-1",
+          "tk-g09-2"
+        ]
+      },
+      "region3-tag19-status1": {
+        "page1": [
+          "tk-g10-3",
+          "tk-g10-4",
+          "tk-g10-5"
+        ],
+        "page2": [
+          "tk-g10-6",
+          "tk-g10-1",
+          "tk-g10-2"
+        ]
+      },
+      "region3-tag24-status1": {
+        "page1": [
+          "tk-g11-3",
+          "tk-g11-4",
+          "tk-g11-5"
+        ],
+        "page2": [
+          "tk-g11-6",
+          "tk-g11-1",
+          "tk-g11-2"
+        ]
+      },
+      "region3-tag31-status1": {
+        "page1": [
+          "tk-g12-3",
+          "tk-g12-4",
+          "tk-g12-5"
+        ],
+        "page2": [
+          "tk-g12-6",
+          "tk-g12-1",
+          "tk-g12-2"
+        ]
+      },
+      "region3-tag33-status1": {
+        "page1": [
+          "tk-g13-3",
+          "tk-g13-4",
+          "tk-g13-5"
+        ],
+        "page2": [
+          "tk-g13-6",
+          "tk-g13-1",
+          "tk-g13-2"
+        ]
+      },
+      "region4-tag1-status1": {
+        "page1": [
+          "tk-g01-4",
+          "tk-g01-5",
+          "tk-g01-6"
+        ],
+        "page2": [
+          "tk-g01-1",
+          "tk-g01-2",
+          "tk-g01-3"
+        ]
+      },
+      "region4-tag2-status1": {
+        "page1": [
+          "tk-g02-4",
+          "tk-g02-5",
+          "tk-g02-6"
+        ],
+        "page2": [
+          "tk-g02-1",
+          "tk-g02-2",
+          "tk-g02-3"
+        ]
+      },
+      "region4-tag4-status1": {
+        "page1": [
+          "tk-g03-4",
+          "tk-g03-5",
+          "tk-g03-6"
+        ],
+        "page2": [
+          "tk-g03-1",
+          "tk-g03-2",
+          "tk-g03-3"
+        ]
+      },
+      "region4-tag5-status1": {
+        "page1": [
+          "tk-g04-4",
+          "tk-g04-5",
+          "tk-g04-6"
+        ],
+        "page2": [
+          "tk-g04-1",
+          "tk-g04-2",
+          "tk-g04-3"
+        ]
+      },
+      "region4-tag6-status1": {
+        "page1": [
+          "tk-g05-4",
+          "tk-g05-5",
+          "tk-g05-6"
+        ],
+        "page2": [
+          "tk-g05-1",
+          "tk-g05-2",
+          "tk-g05-3"
+        ]
+      },
+      "region4-tag9-status1": {
+        "page1": [
+          "tk-g06-4",
+          "tk-g06-5",
+          "tk-g06-6"
+        ],
+        "page2": [
+          "tk-g06-1",
+          "tk-g06-2",
+          "tk-g06-3"
+        ]
+      },
+      "region4-tag10-status1": {
+        "page1": [
+          "tk-g07-4",
+          "tk-g07-5",
+          "tk-g07-6"
+        ],
+        "page2": [
+          "tk-g07-1",
+          "tk-g07-2",
+          "tk-g07-3"
+        ]
+      },
+      "region4-tag16-status1": {
+        "page1": [
+          "tk-g08-4",
+          "tk-g08-5",
+          "tk-g08-6"
+        ],
+        "page2": [
+          "tk-g08-1",
+          "tk-g08-2",
+          "tk-g08-3"
+        ]
+      },
+      "region4-tag18-status1": {
+        "page1": [
+          "tk-g09-4",
+          "tk-g09-5",
+          "tk-g09-6"
+        ],
+        "page2": [
+          "tk-g09-1",
+          "tk-g09-2",
+          "tk-g09-3"
+        ]
+      },
+      "region4-tag19-status1": {
+        "page1": [
+          "tk-g10-4",
+          "tk-g10-5",
+          "tk-g10-6"
+        ],
+        "page2": [
+          "tk-g10-1",
+          "tk-g10-2",
+          "tk-g10-3"
+        ]
+      },
+      "region4-tag24-status1": {
+        "page1": [
+          "tk-g11-4",
+          "tk-g11-5",
+          "tk-g11-6"
+        ],
+        "page2": [
+          "tk-g11-1",
+          "tk-g11-2",
+          "tk-g11-3"
+        ]
+      },
+      "region4-tag31-status1": {
+        "page1": [
+          "tk-g12-4",
+          "tk-g12-5",
+          "tk-g12-6"
+        ],
+        "page2": [
+          "tk-g12-1",
+          "tk-g12-2",
+          "tk-g12-3"
+        ]
+      },
+      "region4-tag33-status1": {
+        "page1": [
+          "tk-g13-4",
+          "tk-g13-5",
+          "tk-g13-6"
+        ],
+        "page2": [
+          "tk-g13-1",
+          "tk-g13-2",
+          "tk-g13-3"
+        ]
+      },
+      "region5-tag1-status1": {
+        "page1": [
+          "tk-g01-5",
+          "tk-g01-6",
+          "tk-g01-1"
+        ],
+        "page2": [
+          "tk-g01-2",
+          "tk-g01-3",
+          "tk-g01-4"
+        ]
+      },
+      "region5-tag2-status1": {
+        "page1": [
+          "tk-g02-5",
+          "tk-g02-6",
+          "tk-g02-1"
+        ],
+        "page2": [
+          "tk-g02-2",
+          "tk-g02-3",
+          "tk-g02-4"
+        ]
+      },
+      "region5-tag4-status1": {
+        "page1": [
+          "tk-g03-5",
+          "tk-g03-6",
+          "tk-g03-1"
+        ],
+        "page2": [
+          "tk-g03-2",
+          "tk-g03-3",
+          "tk-g03-4"
+        ]
+      },
+      "region5-tag5-status1": {
+        "page1": [
+          "tk-g04-5",
+          "tk-g04-6",
+          "tk-g04-1"
+        ],
+        "page2": [
+          "tk-g04-2",
+          "tk-g04-3",
+          "tk-g04-4"
+        ]
+      },
+      "region5-tag6-status1": {
+        "page1": [
+          "tk-g05-5",
+          "tk-g05-6",
+          "tk-g05-1"
+        ],
+        "page2": [
+          "tk-g05-2",
+          "tk-g05-3",
+          "tk-g05-4"
+        ]
+      },
+      "region5-tag9-status1": {
+        "page1": [
+          "tk-g06-5",
+          "tk-g06-6",
+          "tk-g06-1"
+        ],
+        "page2": [
+          "tk-g06-2",
+          "tk-g06-3",
+          "tk-g06-4"
+        ]
+      },
+      "region5-tag10-status1": {
+        "page1": [
+          "tk-g07-5",
+          "tk-g07-6",
+          "tk-g07-1"
+        ],
+        "page2": [
+          "tk-g07-2",
+          "tk-g07-3",
+          "tk-g07-4"
+        ]
+      },
+      "region5-tag16-status1": {
+        "page1": [
+          "tk-g08-5",
+          "tk-g08-6",
+          "tk-g08-1"
+        ],
+        "page2": [
+          "tk-g08-2",
+          "tk-g08-3",
+          "tk-g08-4"
+        ]
+      },
+      "region5-tag18-status1": {
+        "page1": [
+          "tk-g09-5",
+          "tk-g09-6",
+          "tk-g09-1"
+        ],
+        "page2": [
+          "tk-g09-2",
+          "tk-g09-3",
+          "tk-g09-4"
+        ]
+      },
+      "region5-tag19-status1": {
+        "page1": [
+          "tk-g10-5",
+          "tk-g10-6",
+          "tk-g10-1"
+        ],
+        "page2": [
+          "tk-g10-2",
+          "tk-g10-3",
+          "tk-g10-4"
+        ]
+      },
+      "region5-tag24-status1": {
+        "page1": [
+          "tk-g11-5",
+          "tk-g11-6",
+          "tk-g11-1"
+        ],
+        "page2": [
+          "tk-g11-2",
+          "tk-g11-3",
+          "tk-g11-4"
+        ]
+      },
+      "region5-tag31-status1": {
+        "page1": [
+          "tk-g12-5",
+          "tk-g12-6",
+          "tk-g12-1"
+        ],
+        "page2": [
+          "tk-g12-2",
+          "tk-g12-3",
+          "tk-g12-4"
+        ]
+      },
+      "region5-tag33-status1": {
+        "page1": [
+          "tk-g13-5",
+          "tk-g13-6",
+          "tk-g13-1"
+        ],
+        "page2": [
+          "tk-g13-2",
+          "tk-g13-3",
+          "tk-g13-4"
+        ]
+      },
+      "region1-tag1-status2": {
+        "page1": [
+          "tk-g01-2",
+          "tk-g01-3",
+          "tk-g01-4"
+        ],
+        "page2": [
+          "tk-g01-5",
+          "tk-g01-6",
+          "tk-g01-1"
+        ]
+      },
+      "region1-tag2-status2": {
+        "page1": [
+          "tk-g02-2",
+          "tk-g02-3",
+          "tk-g02-4"
+        ],
+        "page2": [
+          "tk-g02-5",
+          "tk-g02-6",
+          "tk-g02-1"
+        ]
+      },
+      "region1-tag4-status2": {
+        "page1": [
+          "tk-g03-2",
+          "tk-g03-3",
+          "tk-g03-4"
+        ],
+        "page2": [
+          "tk-g03-5",
+          "tk-g03-6",
+          "tk-g03-1"
+        ]
+      },
+      "region1-tag5-status2": {
+        "page1": [
+          "tk-g04-2",
+          "tk-g04-3",
+          "tk-g04-4"
+        ],
+        "page2": [
+          "tk-g04-5",
+          "tk-g04-6",
+          "tk-g04-1"
+        ]
+      },
+      "region1-tag6-status2": {
+        "page1": [
+          "tk-g05-2",
+          "tk-g05-3",
+          "tk-g05-4"
+        ],
+        "page2": [
+          "tk-g05-5",
+          "tk-g05-6",
+          "tk-g05-1"
+        ]
+      },
+      "region1-tag9-status2": {
+        "page1": [
+          "tk-g06-2",
+          "tk-g06-3",
+          "tk-g06-4"
+        ],
+        "page2": [
+          "tk-g06-5",
+          "tk-g06-6",
+          "tk-g06-1"
+        ]
+      },
+      "region1-tag10-status2": {
+        "page1": [
+          "tk-g07-2",
+          "tk-g07-3",
+          "tk-g07-4"
+        ],
+        "page2": [
+          "tk-g07-5",
+          "tk-g07-6",
+          "tk-g07-1"
+        ]
+      },
+      "region1-tag16-status2": {
+        "page1": [
+          "tk-g08-2",
+          "tk-g08-3",
+          "tk-g08-4"
+        ],
+        "page2": [
+          "tk-g08-5",
+          "tk-g08-6",
+          "tk-g08-1"
+        ]
+      },
+      "region1-tag18-status2": {
+        "page1": [
+          "tk-g09-2",
+          "tk-g09-3",
+          "tk-g09-4"
+        ],
+        "page2": [
+          "tk-g09-5",
+          "tk-g09-6",
+          "tk-g09-1"
+        ]
+      },
+      "region1-tag19-status2": {
+        "page1": [
+          "tk-g10-2",
+          "tk-g10-3",
+          "tk-g10-4"
+        ],
+        "page2": [
+          "tk-g10-5",
+          "tk-g10-6",
+          "tk-g10-1"
+        ]
+      },
+      "region1-tag24-status2": {
+        "page1": [
+          "tk-g11-2",
+          "tk-g11-3",
+          "tk-g11-4"
+        ],
+        "page2": [
+          "tk-g11-5",
+          "tk-g11-6",
+          "tk-g11-1"
+        ]
+      },
+      "region1-tag31-status2": {
+        "page1": [
+          "tk-g12-2",
+          "tk-g12-3",
+          "tk-g12-4"
+        ],
+        "page2": [
+          "tk-g12-5",
+          "tk-g12-6",
+          "tk-g12-1"
+        ]
+      },
+      "region1-tag33-status2": {
+        "page1": [
+          "tk-g13-2",
+          "tk-g13-3",
+          "tk-g13-4"
+        ],
+        "page2": [
+          "tk-g13-5",
+          "tk-g13-6",
+          "tk-g13-1"
+        ]
+      },
+      "region2-tag1-status2": {
+        "page1": [
+          "tk-g01-3",
+          "tk-g01-4",
+          "tk-g01-5"
+        ],
+        "page2": [
+          "tk-g01-6",
+          "tk-g01-1",
+          "tk-g01-2"
+        ]
+      },
+      "region2-tag2-status2": {
+        "page1": [
+          "tk-g02-3",
+          "tk-g02-4",
+          "tk-g02-5"
+        ],
+        "page2": [
+          "tk-g02-6",
+          "tk-g02-1",
+          "tk-g02-2"
+        ]
+      },
+      "region2-tag4-status2": {
+        "page1": [
+          "tk-g03-3",
+          "tk-g03-4",
+          "tk-g03-5"
+        ],
+        "page2": [
+          "tk-g03-6",
+          "tk-g03-1",
+          "tk-g03-2"
+        ]
+      },
+      "region2-tag5-status2": {
+        "page1": [
+          "tk-g04-3",
+          "tk-g04-4",
+          "tk-g04-5"
+        ],
+        "page2": [
+          "tk-g04-6",
+          "tk-g04-1",
+          "tk-g04-2"
+        ]
+      },
+      "region2-tag6-status2": {
+        "page1": [
+          "tk-g05-3",
+          "tk-g05-4",
+          "tk-g05-5"
+        ],
+        "page2": [
+          "tk-g05-6",
+          "tk-g05-1",
+          "tk-g05-2"
+        ]
+      },
+      "region2-tag9-status2": {
+        "page1": [
+          "tk-g06-3",
+          "tk-g06-4",
+          "tk-g06-5"
+        ],
+        "page2": [
+          "tk-g06-6",
+          "tk-g06-1",
+          "tk-g06-2"
+        ]
+      },
+      "region2-tag10-status2": {
+        "page1": [
+          "tk-g07-3",
+          "tk-g07-4",
+          "tk-g07-5"
+        ],
+        "page2": [
+          "tk-g07-6",
+          "tk-g07-1",
+          "tk-g07-2"
+        ]
+      },
+      "region2-tag16-status2": {
+        "page1": [
+          "tk-g08-3",
+          "tk-g08-4",
+          "tk-g08-5"
+        ],
+        "page2": [
+          "tk-g08-6",
+          "tk-g08-1",
+          "tk-g08-2"
+        ]
+      },
+      "region2-tag18-status2": {
+        "page1": [
+          "tk-g09-3",
+          "tk-g09-4",
+          "tk-g09-5"
+        ],
+        "page2": [
+          "tk-g09-6",
+          "tk-g09-1",
+          "tk-g09-2"
+        ]
+      },
+      "region2-tag19-status2": {
+        "page1": [
+          "tk-g10-3",
+          "tk-g10-4",
+          "tk-g10-5"
+        ],
+        "page2": [
+          "tk-g10-6",
+          "tk-g10-1",
+          "tk-g10-2"
+        ]
+      },
+      "region2-tag24-status2": {
+        "page1": [
+          "tk-g11-3",
+          "tk-g11-4",
+          "tk-g11-5"
+        ],
+        "page2": [
+          "tk-g11-6",
+          "tk-g11-1",
+          "tk-g11-2"
+        ]
+      },
+      "region2-tag31-status2": {
+        "page1": [
+          "tk-g12-3",
+          "tk-g12-4",
+          "tk-g12-5"
+        ],
+        "page2": [
+          "tk-g12-6",
+          "tk-g12-1",
+          "tk-g12-2"
+        ]
+      },
+      "region2-tag33-status2": {
+        "page1": [
+          "tk-g13-3",
+          "tk-g13-4",
+          "tk-g13-5"
+        ],
+        "page2": [
+          "tk-g13-6",
+          "tk-g13-1",
+          "tk-g13-2"
+        ]
+      },
+      "region3-tag1-status2": {
+        "page1": [
+          "tk-g01-4",
+          "tk-g01-5",
+          "tk-g01-6"
+        ],
+        "page2": [
+          "tk-g01-1",
+          "tk-g01-2",
+          "tk-g01-3"
+        ]
+      },
+      "region3-tag2-status2": {
+        "page1": [
+          "tk-g02-4",
+          "tk-g02-5",
+          "tk-g02-6"
+        ],
+        "page2": [
+          "tk-g02-1",
+          "tk-g02-2",
+          "tk-g02-3"
+        ]
+      },
+      "region3-tag4-status2": {
+        "page1": [
+          "tk-g03-4",
+          "tk-g03-5",
+          "tk-g03-6"
+        ],
+        "page2": [
+          "tk-g03-1",
+          "tk-g03-2",
+          "tk-g03-3"
+        ]
+      },
+      "region3-tag5-status2": {
+        "page1": [
+          "tk-g04-4",
+          "tk-g04-5",
+          "tk-g04-6"
+        ],
+        "page2": [
+          "tk-g04-1",
+          "tk-g04-2",
+          "tk-g04-3"
+        ]
+      },
+      "region3-tag6-status2": {
+        "page1": [
+          "tk-g05-4",
+          "tk-g05-5",
+          "tk-g05-6"
+        ],
+        "page2": [
+          "tk-g05-1",
+          "tk-g05-2",
+          "tk-g05-3"
+        ]
+      },
+      "region3-tag9-status2": {
+        "page1": [
+          "tk-g06-4",
+          "tk-g06-5",
+          "tk-g06-6"
+        ],
+        "page2": [
+          "tk-g06-1",
+          "tk-g06-2",
+          "tk-g06-3"
+        ]
+      },
+      "region3-tag10-status2": {
+        "page1": [
+          "tk-g07-4",
+          "tk-g07-5",
+          "tk-g07-6"
+        ],
+        "page2": [
+          "tk-g07-1",
+          "tk-g07-2",
+          "tk-g07-3"
+        ]
+      },
+      "region3-tag16-status2": {
+        "page1": [
+          "tk-g08-4",
+          "tk-g08-5",
+          "tk-g08-6"
+        ],
+        "page2": [
+          "tk-g08-1",
+          "tk-g08-2",
+          "tk-g08-3"
+        ]
+      },
+      "region3-tag18-status2": {
+        "page1": [
+          "tk-g09-4",
+          "tk-g09-5",
+          "tk-g09-6"
+        ],
+        "page2": [
+          "tk-g09-1",
+          "tk-g09-2",
+          "tk-g09-3"
+        ]
+      },
+      "region3-tag19-status2": {
+        "page1": [
+          "tk-g10-4",
+          "tk-g10-5",
+          "tk-g10-6"
+        ],
+        "page2": [
+          "tk-g10-1",
+          "tk-g10-2",
+          "tk-g10-3"
+        ]
+      },
+      "region3-tag24-status2": {
+        "page1": [
+          "tk-g11-4",
+          "tk-g11-5",
+          "tk-g11-6"
+        ],
+        "page2": [
+          "tk-g11-1",
+          "tk-g11-2",
+          "tk-g11-3"
+        ]
+      },
+      "region3-tag31-status2": {
+        "page1": [
+          "tk-g12-4",
+          "tk-g12-5",
+          "tk-g12-6"
+        ],
+        "page2": [
+          "tk-g12-1",
+          "tk-g12-2",
+          "tk-g12-3"
+        ]
+      },
+      "region3-tag33-status2": {
+        "page1": [
+          "tk-g13-4",
+          "tk-g13-5",
+          "tk-g13-6"
+        ],
+        "page2": [
+          "tk-g13-1",
+          "tk-g13-2",
+          "tk-g13-3"
+        ]
+      },
+      "region4-tag1-status2": {
+        "page1": [
+          "tk-g01-5",
+          "tk-g01-6",
+          "tk-g01-1"
+        ],
+        "page2": [
+          "tk-g01-2",
+          "tk-g01-3",
+          "tk-g01-4"
+        ]
+      },
+      "region4-tag2-status2": {
+        "page1": [
+          "tk-g02-5",
+          "tk-g02-6",
+          "tk-g02-1"
+        ],
+        "page2": [
+          "tk-g02-2",
+          "tk-g02-3",
+          "tk-g02-4"
+        ]
+      },
+      "region4-tag4-status2": {
+        "page1": [
+          "tk-g03-5",
+          "tk-g03-6",
+          "tk-g03-1"
+        ],
+        "page2": [
+          "tk-g03-2",
+          "tk-g03-3",
+          "tk-g03-4"
+        ]
+      },
+      "region4-tag5-status2": {
+        "page1": [
+          "tk-g04-5",
+          "tk-g04-6",
+          "tk-g04-1"
+        ],
+        "page2": [
+          "tk-g04-2",
+          "tk-g04-3",
+          "tk-g04-4"
+        ]
+      },
+      "region4-tag6-status2": {
+        "page1": [
+          "tk-g05-5",
+          "tk-g05-6",
+          "tk-g05-1"
+        ],
+        "page2": [
+          "tk-g05-2",
+          "tk-g05-3",
+          "tk-g05-4"
+        ]
+      },
+      "region4-tag9-status2": {
+        "page1": [
+          "tk-g06-5",
+          "tk-g06-6",
+          "tk-g06-1"
+        ],
+        "page2": [
+          "tk-g06-2",
+          "tk-g06-3",
+          "tk-g06-4"
+        ]
+      },
+      "region4-tag10-status2": {
+        "page1": [
+          "tk-g07-5",
+          "tk-g07-6",
+          "tk-g07-1"
+        ],
+        "page2": [
+          "tk-g07-2",
+          "tk-g07-3",
+          "tk-g07-4"
+        ]
+      },
+      "region4-tag16-status2": {
+        "page1": [
+          "tk-g08-5",
+          "tk-g08-6",
+          "tk-g08-1"
+        ],
+        "page2": [
+          "tk-g08-2",
+          "tk-g08-3",
+          "tk-g08-4"
+        ]
+      },
+      "region4-tag18-status2": {
+        "page1": [
+          "tk-g09-5",
+          "tk-g09-6",
+          "tk-g09-1"
+        ],
+        "page2": [
+          "tk-g09-2",
+          "tk-g09-3",
+          "tk-g09-4"
+        ]
+      },
+      "region4-tag19-status2": {
+        "page1": [
+          "tk-g10-5",
+          "tk-g10-6",
+          "tk-g10-1"
+        ],
+        "page2": [
+          "tk-g10-2",
+          "tk-g10-3",
+          "tk-g10-4"
+        ]
+      },
+      "region4-tag24-status2": {
+        "page1": [
+          "tk-g11-5",
+          "tk-g11-6",
+          "tk-g11-1"
+        ],
+        "page2": [
+          "tk-g11-2",
+          "tk-g11-3",
+          "tk-g11-4"
+        ]
+      },
+      "region4-tag31-status2": {
+        "page1": [
+          "tk-g12-5",
+          "tk-g12-6",
+          "tk-g12-1"
+        ],
+        "page2": [
+          "tk-g12-2",
+          "tk-g12-3",
+          "tk-g12-4"
+        ]
+      },
+      "region4-tag33-status2": {
+        "page1": [
+          "tk-g13-5",
+          "tk-g13-6",
+          "tk-g13-1"
+        ],
+        "page2": [
+          "tk-g13-2",
+          "tk-g13-3",
+          "tk-g13-4"
+        ]
+      },
+      "region5-tag1-status2": {
+        "page1": [
+          "tk-g01-6",
+          "tk-g01-1",
+          "tk-g01-2"
+        ],
+        "page2": [
+          "tk-g01-3",
+          "tk-g01-4",
+          "tk-g01-5"
+        ]
+      },
+      "region5-tag2-status2": {
+        "page1": [
+          "tk-g02-6",
+          "tk-g02-1",
+          "tk-g02-2"
+        ],
+        "page2": [
+          "tk-g02-3",
+          "tk-g02-4",
+          "tk-g02-5"
+        ]
+      },
+      "region5-tag4-status2": {
+        "page1": [
+          "tk-g03-6",
+          "tk-g03-1",
+          "tk-g03-2"
+        ],
+        "page2": [
+          "tk-g03-3",
+          "tk-g03-4",
+          "tk-g03-5"
+        ]
+      },
+      "region5-tag5-status2": {
+        "page1": [
+          "tk-g04-6",
+          "tk-g04-1",
+          "tk-g04-2"
+        ],
+        "page2": [
+          "tk-g04-3",
+          "tk-g04-4",
+          "tk-g04-5"
+        ]
+      },
+      "region5-tag6-status2": {
+        "page1": [
+          "tk-g05-6",
+          "tk-g05-1",
+          "tk-g05-2"
+        ],
+        "page2": [
+          "tk-g05-3",
+          "tk-g05-4",
+          "tk-g05-5"
+        ]
+      },
+      "region5-tag9-status2": {
+        "page1": [
+          "tk-g06-6",
+          "tk-g06-1",
+          "tk-g06-2"
+        ],
+        "page2": [
+          "tk-g06-3",
+          "tk-g06-4",
+          "tk-g06-5"
+        ]
+      },
+      "region5-tag10-status2": {
+        "page1": [
+          "tk-g07-6",
+          "tk-g07-1",
+          "tk-g07-2"
+        ],
+        "page2": [
+          "tk-g07-3",
+          "tk-g07-4",
+          "tk-g07-5"
+        ]
+      },
+      "region5-tag16-status2": {
+        "page1": [
+          "tk-g08-6",
+          "tk-g08-1",
+          "tk-g08-2"
+        ],
+        "page2": [
+          "tk-g08-3",
+          "tk-g08-4",
+          "tk-g08-5"
+        ]
+      },
+      "region5-tag18-status2": {
+        "page1": [
+          "tk-g09-6",
+          "tk-g09-1",
+          "tk-g09-2"
+        ],
+        "page2": [
+          "tk-g09-3",
+          "tk-g09-4",
+          "tk-g09-5"
+        ]
+      },
+      "region5-tag19-status2": {
+        "page1": [
+          "tk-g10-6",
+          "tk-g10-1",
+          "tk-g10-2"
+        ],
+        "page2": [
+          "tk-g10-3",
+          "tk-g10-4",
+          "tk-g10-5"
+        ]
+      },
+      "region5-tag24-status2": {
+        "page1": [
+          "tk-g11-6",
+          "tk-g11-1",
+          "tk-g11-2"
+        ],
+        "page2": [
+          "tk-g11-3",
+          "tk-g11-4",
+          "tk-g11-5"
+        ]
+      },
+      "region5-tag31-status2": {
+        "page1": [
+          "tk-g12-6",
+          "tk-g12-1",
+          "tk-g12-2"
+        ],
+        "page2": [
+          "tk-g12-3",
+          "tk-g12-4",
+          "tk-g12-5"
+        ]
+      },
+      "region5-tag33-status2": {
+        "page1": [
+          "tk-g13-6",
+          "tk-g13-1",
+          "tk-g13-2"
+        ],
+        "page2": [
+          "tk-g13-3",
+          "tk-g13-4",
+          "tk-g13-5"
+        ]
+      }
+    },
+    "categoryResultsNote": "键 region{R}-tag{T}-status{S} 对应 exploreUrl 中 /comics-region{R}-tag{T}-status{S}-p{{page}}/ 条目；page1/page2 为 bookId 数组，每页 3 本且两页不重叠。",
+    "search": {
+      "note": "演示：hit 的查询词包含 ruleSearch.checkKeyWord 的完整书名，可搜到目标书；unknown 与 keyword-mismatch 均返回 0 结果。",
+      "checkKeyWord": "和青梅竹马之间不会有恋爱喜剧",
+      "cases": [
+        {
+          "id": "hit",
+          "query": "和青梅竹马之间不会有恋爱喜剧",
+          "match": "checkKeyWord-hit",
+          "results": [
+            {
+              "name": "和青梅竹马之间不会有恋爱喜剧",
+              "coverUrl": "art/09.svg",
+              "bookUrl": "/offline-sample/comic/tk-g02-1/"
+            }
+          ]
+        },
+        {
+          "id": "unknown",
+          "query": "不存在的漫画",
+          "match": "no-result",
+          "results": []
+        },
+        {
+          "id": "keyword-mismatch",
+          "query": "潮汐档案",
+          "match": "checkKeyWord-miss",
+          "reason": "查询词不包含 ruleSearch.checkKeyWord「和青梅竹马之间不会有恋爱喜剧」，按 checkKeyWord 不命中处理",
+          "results": []
+        }
+      ]
+    },
+    "detail": {
+      "name": "和青梅竹马之间不会有恋爱喜剧",
+      "author": "青叶遥（演示）",
+      "intro": "从小一起长大的邻家两人，升入同一所高中后，被分到了相邻的座位。明明只是熟悉得不能再熟悉的青梅竹马，周围人却总爱起哄。两人一边维持着「只是朋友」的默契，一边在日常里慢慢发现彼此的心意……（演示简介）",
+      "status": "连载中",
+      "chapters": [
+        {
+          "title": "第1话 一起长大的早晨",
+          "chapterUrl": "/offline-sample/comic/tk-g02-1/chapter-1/",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "（演示旁白）青梅竹马的早晨，总是从同一班电车开始。"
+            },
+            {
+              "type": "image",
+              "src": "art/03.svg",
+              "source": "dom-html",
+              "selector": "img@html",
+              "sample": "S3",
+              "referer": "https://www.tuku.cc/"
+            },
+            {
+              "type": "image",
+              "src": "art/04.svg",
+              "source": "attr-js",
+              "selector": "class.content@tag.img@data-original",
+              "sample": "S0",
+              "referer": "https://www.tuku.cc/"
+            },
+            {
+              "type": "image",
+              "src": "art/05.svg",
+              "source": "api-json",
+              "selector": "JSON.parse(result).data.pages.docs[].media.path",
+              "sample": "S1",
+              "referer": "https://www.tuku.cc/"
+            },
+            {
+              "type": "image",
+              "src": "art/06.svg",
+              "source": "api-json",
+              "selector": "data.data.image_list[].toDataUrl",
+              "sample": "S4",
+              "encoding": "base64-data-url",
+              "referer": "https://www.tuku.cc/",
+              "note": "演示：回放 src 使用本地素材；真实形态为 JS 生成的 data:image/...;base64 URL"
+            },
+            {
+              "type": "image",
+              "src": "art/07.svg",
+              "source": "attr-js",
+              "selector": "java.getElements('.chaptercontent div img').attr('src')",
+              "sample": "S8",
+              "referer": "https://www.tuku.cc/"
+            },
+            {
+              "type": "image",
+              "src": "art/08.svg",
+              "source": "attr-js",
+              "selector": "class.content@tag.img@data-original",
+              "sample": "S0",
+              "referer": "https://www.tuku.cc/"
+            }
+          ]
+        },
+        {
+          "title": "第2话 邻座的约定",
+          "chapterUrl": "/offline-sample/comic/tk-g02-1/chapter-2/",
+          "blocks": [
+            {
+              "type": "image",
+              "src": "art/09.svg",
+              "source": "dom-html",
+              "selector": "class.comic-contain@html##<amp-img.*src=\"##<amp-img src=\"",
+              "sample": "S11",
+              "referer": "https://www.tuku.cc/"
+            },
+            {
+              "type": "image",
+              "src": "art/10.svg",
+              "source": "attr-js",
+              "selector": "class.content@tag.img@data-original",
+              "sample": "S0",
+              "referer": "https://www.tuku.cc/"
+            },
+            {
+              "type": "image",
+              "src": "art/11.svg",
+              "source": "api-json",
+              "selector": "JSON.parse(result).data.pages.docs[].media.path",
+              "sample": "S1",
+              "referer": "https://www.tuku.cc/"
+            }
+          ]
+        },
+        {
+          "title": "第3话 便当与心跳",
+          "chapterUrl": "/offline-sample/comic/tk-g02-1/chapter-3/",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "（演示）这一话开始进入日常篇。"
+            },
+            {
+              "type": "image",
+              "src": "art/03.svg",
+              "source": "attr-js",
+              "selector": "class.content@tag.img@data-original",
+              "sample": "S0",
+              "referer": "https://www.tuku.cc/"
+            }
+          ]
+        },
+        {
+          "title": "第4话 文化祭前夜",
+          "chapterUrl": "/offline-sample/comic/tk-g02-1/chapter-4/",
+          "blocks": [
+            {
+              "type": "image",
+              "src": "art/04.svg",
+              "source": "api-json",
+              "selector": "JSON.parse(result).data.pages.docs[].media.path",
+              "sample": "S1",
+              "referer": "https://www.tuku.cc/"
+            }
+          ]
+        },
+        {
+          "title": "第5话 雨天的伞",
+          "chapterUrl": "/offline-sample/comic/tk-g02-1/chapter-5/",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "（演示）雨天的伞下，两人谁也没有先开口。"
+            },
+            {
+              "type": "image",
+              "src": "art/05.svg",
+              "source": "dom-html",
+              "selector": "img@html",
+              "sample": "S3",
+              "referer": "https://www.tuku.cc/"
+            }
+          ]
+        },
+        {
+          "title": "第6话 被误会的关系",
+          "chapterUrl": "/offline-sample/comic/tk-g02-1/chapter-6/",
+          "blocks": [
+            {
+              "type": "image",
+              "src": "art/06.svg",
+              "source": "attr-js",
+              "selector": "class.content@tag.img@data-original",
+              "sample": "S0",
+              "referer": "https://www.tuku.cc/"
+            }
+          ]
+        },
+        {
+          "title": "第7话 社团合宿",
+          "chapterUrl": "/offline-sample/comic/tk-g02-1/chapter-7/",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "（演示）社团合宿的夜晚，灯火比平时更亮。"
+            },
+            {
+              "type": "image",
+              "src": "art/07.svg",
+              "source": "api-json",
+              "selector": "JSON.parse(result).data.pages.docs[].media.path",
+              "sample": "S1",
+              "referer": "https://www.tuku.cc/"
+            }
+          ]
+        },
+        {
+          "title": "第8话 补习的夜晚",
+          "chapterUrl": "/offline-sample/comic/tk-g02-1/chapter-8/",
+          "blocks": [
+            {
+              "type": "image",
+              "src": "art/08.svg",
+              "source": "dom-html",
+              "selector": "class.comic-contain@html##<amp-img.*src=\"##<amp-img src=\"",
+              "sample": "S11",
+              "referer": "https://www.tuku.cc/"
+            }
+          ]
+        },
+        {
+          "title": "第9话 初恋的传闻",
+          "chapterUrl": "/offline-sample/comic/tk-g02-1/chapter-9/",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "（演示）关于初恋的传闻，在教室里悄悄传开。"
+            },
+            {
+              "type": "image",
+              "src": "art/09.svg",
+              "source": "attr-js",
+              "selector": "class.content@tag.img@data-original",
+              "sample": "S0",
+              "referer": "https://www.tuku.cc/"
+            }
+          ]
+        },
+        {
+          "title": "第10话 夏日的烟花",
+          "chapterUrl": "/offline-sample/comic/tk-g02-1/chapter-10/",
+          "blocks": [
+            {
+              "type": "image",
+              "src": "art/10.svg",
+              "source": "api-json",
+              "selector": "JSON.parse(result).data.pages.docs[].media.path",
+              "sample": "S1",
+              "referer": "https://www.tuku.cc/"
+            }
+          ]
+        },
+        {
+          "title": "第11话 说不出口的话",
+          "chapterUrl": "/offline-sample/comic/tk-g02-1/chapter-11/",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "（演示）有些话，始终没能说出口。"
+            },
+            {
+              "type": "image",
+              "src": "art/11.svg",
+              "source": "dom-html",
+              "selector": "img@html",
+              "sample": "S3",
+              "referer": "https://www.tuku.cc/"
+            }
+          ]
+        },
+        {
+          "title": "第12话 恋人未满",
+          "chapterUrl": "/offline-sample/comic/tk-g02-1/chapter-12/",
+          "blocks": [
+            {
+              "type": "image",
+              "src": "art/03.svg",
+              "source": "attr-js",
+              "selector": "class.content@tag.img@data-original",
+              "sample": "S0",
+              "referer": "https://www.tuku.cc/"
+            }
+          ]
+        }
+      ]
+    },
+    "variants": {
+      "emptyChapter": {
+        "title": "第13话 休刊号（空章·演示）",
+        "chapterUrl": "/offline-sample/comic/tk-g02-1/chapter-13/",
+        "blocks": []
+      },
+      "brokenImageChapter": {
+        "title": "第14话 图源失效（演示）",
+        "chapterUrl": "/offline-sample/comic/tk-g02-1/chapter-14/",
+        "blocks": [
+          {
+            "type": "text",
+            "text": "（演示）下面的图片块刻意指向不存在的素材，用于验证图片加载失败状态。"
+          },
+          {
+            "type": "image",
+            "src": "art/99-missing.svg",
+            "source": "attr-js",
+            "selector": "class.content@tag.img@data-original",
+            "sample": "S0",
+            "referer": "https://www.tuku.cc/",
+            "intendedError": true,
+            "note": "演示：素材路径故意不存在，触发图片加载失败状态"
+          },
+          {
+            "type": "image",
+            "src": "art/04.svg",
+            "source": "attr-js",
+            "selector": "class.content@tag.img@data-original",
+            "sample": "S0",
+            "referer": "https://www.tuku.cc/"
+          }
+        ]
+      }
+    },
+    "layoutWeightCases": [
+      {
+        "id": "equal-quarter",
+        "label": "四项各占 25%",
+        "entry": {
+          "title": "热血-港台",
+          "url": "/comics-region1-tag1-status1-p{{page}}/",
+          "style": {
+            "layout_flexBasisPercent": 0.25,
+            "layout_flexGrow": 1
+          }
+        },
+        "note": "S0 全部 130 个组合条目均为该形态（真实 exploreUrl 原文）；两个状态标题条目为 layout_flexBasisPercent:1、layout_flexGrow:1。"
+      },
+      {
+        "id": "grow-weight",
+        "label": "有剩余空间时按不同权重分配",
+        "entry": {
+          "title": "编辑推荐",
+          "url": "/offline-sample/discover/weighted-p{{page}}/",
+          "style": {
+            "layout_flexBasisPercent": 0.15,
+            "layout_flexGrow": 2
+          }
+        },
+        "note": "演示条目（非 S0 原文）：不同 layout_flexGrow 在剩余空间按权重分配；真实 S0 未配置此项。"
+      },
+      {
+        "id": "no-weight",
+        "label": "无权重时自由换行",
+        "entry": {
+          "title": "最新上架",
+          "url": "/offline-sample/discover/free-p{{page}}/"
+        },
+        "note": "演示条目（非 S0 原文）：无 style 字段，无 layout_flexBasisPercent / layout_flexGrow，自由换行。"
+      }
+    ],
+    "blockSources": [
+      {
+        "source": "dom-html",
+        "meaning": "规则在 DOM 内嵌 HTML 中取图（如 img@html，或把 amp-img 改写为 img）",
+        "sample": "S3 / S11",
+        "selectorExample": "img@html"
+      },
+      {
+        "source": "attr-js",
+        "meaning": "选择器取图片属性，再用 @js 拼接 <img> 标签（S0 真实 ruleContent.content 即此形态）",
+        "sample": "S0 / S5 / S8",
+        "selectorExample": "class.content@tag.img@data-original"
+      },
+      {
+        "source": "api-json",
+        "meaning": "从 JSON API 图片数组取 URL 再拼 <img>，或由 JS 生成 base64 data URL（encoding=base64-data-url）",
+        "sample": "S1 / S2 / S4",
+        "selectorExample": "JSON.parse(result).data.pages.docs[].media.path"
+      }
+    ]
+  }
+}

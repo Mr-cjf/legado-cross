@@ -1,7 +1,7 @@
 'use strict';
 
     function toast(message) { const node=$('#toast'); clearTimeout(toastTimer); node.textContent=message; node.classList.add('visible'); toastTimer=setTimeout(()=>node.classList.remove('visible'),2800); }
-    function syncLocks() { const editor=$('#source-editor'); document.body.style.overflow=(!$('#reader').hidden || (editor && !editor.hidden) || $$('dialog[open]').length)?'hidden':''; }
+    function syncLocks() { document.body.style.overflow=(!$('#reader').hidden || $$('dialog[open]').length)?'hidden':''; }
     function openDialog(id) { const dialog=$(id); if(!dialog.open)dialog.showModal(); syncLocks(); return dialog; }
     function closeDialog(dialog) { if(dialog?.open)dialog.close(); syncLocks(); }
     function closeAllDialogs() { $$('dialog[open]').forEach(dialog=>dialog.close()); syncLocks(); }
@@ -29,12 +29,16 @@
       else visible.sort((a,b)=>(bookState(b).lastRead||0)-(bookState(a).lastRead||0));
       $('#book-grid').classList.toggle('list',state.layout==='list');
       $('#book-grid').innerHTML=visible.map(book=>{const progress=bookState(book).progress;return `<div class="book"><button class="book-read" data-read="${book.id}" aria-label="阅读《${book.title}》，${book.author}">${coverHTML(book)}<span class="book-title">${book.title}</span><span class="book-author">${book.author}</span><span class="book-meta"><span>${progress===100?'已读完':progress===0?'未开始':`已读 ${progress}%`}</span><span class="progress-track"><span style="width:${progress}%"></span></span></span></button><button class="book-more" data-detail="${book.id}" aria-label="查看《${book.title}》详情" title="书籍详情">${icon('more')}</button></div>`;}).join('');
-      $('#shelf-empty').hidden=visible.length>0;
+      const shelfEmpty=library.length===0;
+      $('#shelf-empty').hidden=!shelfEmpty;
+      $('#shelf-filter-empty').hidden=shelfEmpty||visible.length>0;
       const toggle=$('#layout-toggle'); toggle.innerHTML=icon(state.layout==='grid'?'list':'grid'); toggle.setAttribute('aria-label',state.layout==='grid'?'切换列表视图':'切换网格视图'); toggle.title=toggle.getAttribute('aria-label');
-      const last=library.find(book=>book.id===Number(state.lastBook))||books[0], lastState=bookState(last);
+      const last=library.find(book=>book.id===Number(state.lastBook))||library[0];
+      $('#continue-card').hidden=!last;
+      if(last){const lastState=bookState(last);
       $('#continue-title').textContent=last.title;
       $('#continue-chapter').textContent=`${last.author} · 第${chineseNumber(lastState.chapter+1)}章 ${getChapterTitle(last,lastState.chapter)}`;
-      $('#continue-percent').textContent=`已读 ${lastState.progress}%`; $('#continue-track').style.width=`${lastState.progress}%`;
+      $('#continue-percent').textContent=`已读 ${lastState.progress}%`; $('#continue-track').style.width=`${lastState.progress}%`;}
     }
 
     // ===== 区域状态控制（加载环 / 空态 / 失败态）。03–10 共用接口，只在此处声明一次 =====

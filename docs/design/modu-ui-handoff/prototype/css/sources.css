@@ -47,10 +47,6 @@
     .source-menu { display:grid; }
     .source-menu button { min-height:44px; text-align:left; border-bottom:1px solid var(--line); font-size:12px; }
     .source-menu button:hover { color:var(--green); }
-    .source-editor-tabs { display:flex; flex-wrap:wrap; gap:0 12px; border-bottom:1px solid var(--line); }
-    .source-editor-tabs .text-button[aria-pressed="true"] { color:var(--green); border-bottom:2px solid var(--green); }
-    .source-editor-checks { display:flex; flex-wrap:wrap; gap:16px; }
-    .source-editor-checks label { display:flex; align-items:center; gap:6px; min-height:44px; font-size:11px; color:var(--muted); }
     .management-controls { margin:20px 0 18px; }
     .management-controls .source-name-field { max-width:265px; }
     .management-controls>span { margin-left:auto; font-size:10px; color:var(--muted); white-space:nowrap; }
@@ -74,18 +70,4 @@
     #source-menu button[data-action="delete"]:hover { text-decoration:underline; }
     /* 书源区两个加载环（#source-list 后、.source-import 后）的间距与对齐 */
     #view-sources > .region-status { margin:12px 0 0; }
-    /* 书源编辑器模态容器（#style-dialog 等其他 dialog 样式不动） */
-    #source-editor { position:fixed; inset:0; margin:auto; z-index:120; width:min(500px,calc(100vw - 40px)); height:max-content; max-height:calc(100dvh - 64px); overflow:auto; padding:21px 28px 28px; background:var(--surface); border:1px solid var(--line); border-radius:16px; box-shadow:var(--shadow),0 0 0 100vmax #10251c55; }
-    #source-editor h2 { color:var(--ink); font:600 22px var(--serif); letter-spacing:2px; margin:0 0 4px; }
-    .editor-dirty { margin-top:8px; font-size:12px; line-height:1.6; color:var(--accent); }
-    .editor-tablist { display:flex; gap:2px; margin-top:12px; border-bottom:1px solid var(--line); }
-    .editor-tablist [role="tab"] { flex:0 0 auto; min-height:44px; padding:0 14px; margin-bottom:-1px; border-bottom:2px solid transparent; color:var(--muted); font-size:13px; }
-    .editor-tablist [role="tab"]:hover { color:var(--ink); }
-    .editor-tablist [role="tab"][aria-selected="true"] { color:var(--green); border-bottom-color:var(--green); }
-    [role="tabpanel"] { padding:16px 0 4px; }
-    [role="tabpanel"][hidden] { display:none; }
-    [role="tabpanel"]:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
-    .source-editor .field-error { margin-top:8px; }
-    .source-editor .field-hint { margin-top:4px; }
-    .editor-errors button { display:block; width:100%; padding:0; border:0; background:none; color:inherit; text-align:left; }
-    .editor-errors button:hover, .editor-errors button:focus-visible { text-decoration:underline; }
+

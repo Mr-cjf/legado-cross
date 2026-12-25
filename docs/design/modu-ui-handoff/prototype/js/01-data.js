@@ -74,6 +74,10 @@
       {id:'flow',name:'流光试验室',group:'幻想',url:'https://flow.modu.example/',local:true,searchCapable:true,discoverCapable:false,searchEnabled:true,discoverEnabled:false,dynamicDiscover:true,updatedAt:20261201,inventory:[10,14],sections:[]}
     ];
     const sampleSource = {id:'south',name:'南窗小集',group:'日常',url:'https://south.modu.example/',local:true,searchCapable:true,discoverCapable:true,searchEnabled:true,discoverEnabled:true,updatedAt:20261224,inventory:[8,11,14],sections:[{title:'窗边小选',entries:[{id:'tide',title:'潮声与旧事',ids:[8]},{id:'tea',title:'一壶茶的日常',ids:[11]},{id:'tomorrow',title:'寄往明天',ids:[14]}]}]};
+    // 数据契约（第一轮改版）：bookSourceType 标记书源类型，0=文本、2=图片/漫画。
+    // 现有 7 个本地示例源与单源样例均为文本源，与文件末尾的图库漫画样例源 tukuComicSource（bookSourceType: 2）并列。
+    sourceTemplates.forEach(source => { source.bookSourceType = 0; });
+    sampleSource.bookSourceType = 0;
     const chapterTitles = ['雾中的来信','旧邮局的钟','海盐与纸张','未寄出的名字','南岸的修船人','雨停以前','第三次潮汐','旧地图上的岛','风从灯塔来','留在窗边的光','一封没有日期的信','灯塔来客','海面之下','错过的航班','沿岸而行','冬日的明信片','听见远方','拾贝的人','昨日的船票','雾散的清晨','最后一班渡轮','一盏灯的距离','潮声作答','等一场晴天','回到那年夏天','邮差的口信','北方的雪','未完成的航线','靠岸','藏在信里的春天','有人为你留灯','所有来信，终会抵达'];
     const proseByBook = {
       1:[
@@ -179,6 +183,14 @@
     ];
     const readingChapters = book => book.imagePage?1:extraStories[book.id]?.length || (book.id===1?32:6);
     books.forEach(book=>{if(book.id>1&&book.id<=7)book.chapter=book.id===2?1:book.id===3?3:book.id===5?5:0;});
+    // 数据契约（第一轮改版）：status 为独立字段（'连载中' | '已完结'），不是 tag 文本；由 complete 派生并保留 complete 以兼容现有渲染（03-discover.js / 05-detail.js 仍读 complete）。
+    // 同时补 { name, coverUrl, bookUrl } 结果字段别名（name/coverUrl 对应 title/art；本地文本源无 bookUrl，置空字符串）。
+    books.forEach(book => {
+      if (!book.status) book.status = book.complete === false ? '连载中' : '已完结';
+      if (book.name === undefined) book.name = book.title;
+      if (book.coverUrl === undefined) book.coverUrl = book.art || '';
+      if (book.bookUrl === undefined) book.bookUrl = '';
+    });
     const shortStoryPassages = {
       2:[
         null,
@@ -248,7 +260,7 @@
     if (!state.bookmarks || typeof state.bookmarks!=='object') state.bookmarks={};
     state.settings.size=Math.max(16,Math.min(30,Number(state.settings.size)||20));
     state.settings.line=Math.max(1.4,Math.min(2.4,Number(state.settings.line)||1.95));
-    let currentView='discover', currentBook=books[0], currentChapter=11, catalogueTab='chapters', toastTimer, readerOrigin, progressTimer, suppressProgress=false, readerMoved=false;
+    let currentView='shelf', currentBook=books[0], currentChapter=11, catalogueTab='chapters', toastTimer, readerOrigin, progressTimer, suppressProgress=false, readerMoved=false;
     // Source-name filtering, global book search and shelf lookup keep independent state.
     const discovery={name:'',group:'all',expanded:new Set(['lamp']),source:'lamp',entry:'harbor',mode:'catalog',facet:'all',option:'all',page:1,catalogScroll:0};
     const search={query:'',scope:'all',page:1,submitted:false};
@@ -327,20 +339,8 @@
       return { volume: String(volumeLabel ?? '') || '第1卷', progress: `${index + 1}/${total} ${percent}%` };
     }
 
-    // D. 书源菜单与六 Tab 编辑器状态及固定文案（文案与 discovery.html 内已有静态文本一致）。
+    // D. 书源菜单状态。
     const sourceMenuState = { open: false, sourceId: null, pinned: false };
-    const sourceEditorState = { open: false, sourceId: null, activeTab: 'basic', dirty: false, errors: [], structureOk: false };
-    const sourceEditorTabs = [
-      { id: 'basic',    label: '基本' },
-      { id: 'search',   label: '搜索' },
-      { id: 'discover', label: '发现' },
-      { id: 'detail',   label: '详情' },
-      { id: 'toc',      label: '目录' },
-      { id: 'content',  label: '正文' },
-    ];
-    const editorValidationNote = '无法在离线预览中校验执行结果，规则将按文本保存';
-    const editorStructureOkText = '格式与结构已检查';
-    const editorDirtyText = '有未保存的更改';
 
     // E. 发现页滚动追加状态与判定（sentinel 距视口底 160px 内触发追加）。
     const discoverFeedState = { shown: 0, total: 0, loading: false, exhausted: false, pageSize: 3 };
@@ -383,18 +383,21 @@
     }
 
     // H. 样例数据补充（不改动已有样例字段）。图片书多卷：卷名 + 每卷页数组（页数 3 / 2 / 4，第 1 卷第 1 页与 imagePage 一致）。
+    // 注意：volumes[].pages[] 是图片阅读器（08-reader-image.js）的「卷 + 横向页数组」；
+    // 数据契约里的章节 blocks[] 是纵向图文流（有序文字块 / 图片块），两者结构不同，不要混用（图库漫画样例见文件末尾）。
     imagePreviewBook.volumes = [
       { name: '第1卷', pages: ['art/03.svg', 'art/04.svg', 'art/05.svg'] },
       { name: '第2卷', pages: ['art/06.svg', 'art/07.svg'] },
       { name: '第3卷', pages: ['art/08.svg', 'art/09.svg', 'art/10.svg', 'art/11.svg'] },
     ];
-    // 书源列表样例：type 0=文本、2=图片；lamp 置顶、old 禁用、slow 为图片类型。
+    // 书源列表样例：type / bookSourceType 0=文本、2=图片；lamp 置顶、old 禁用、slow 为图片类型；tuku 为图库漫画离线样例源。
     const sourceListSamples = [
-      { id: 'lamp', name: '琅灯书房', group: '文学', enabled: true,  pinned: true,  type: 0 },
-      { id: 'pine', name: '松风文库', group: '江湖', enabled: true,  pinned: false, type: 0 },
-      { id: 'slow', name: '慢页茶屋', group: '日常', enabled: true,  pinned: false, type: 2 },
-      { id: 'star', name: '星舟档案', group: '幻想', enabled: true,  pinned: false, type: 0 },
-      { id: 'old',  name: '旧渡藏书', group: '文学', enabled: false, pinned: false, type: 0 },
+      { id: 'lamp', name: '琅灯书房', group: '文学', enabled: true,  pinned: true,  type: 0, bookSourceType: 0 },
+      { id: 'pine', name: '松风文库', group: '江湖', enabled: true,  pinned: false, type: 0, bookSourceType: 0 },
+      { id: 'slow', name: '慢页茶屋', group: '日常', enabled: true,  pinned: false, type: 2, bookSourceType: 2 },
+      { id: 'star', name: '星舟档案', group: '幻想', enabled: true,  pinned: false, type: 0, bookSourceType: 0 },
+      { id: 'old',  name: '旧渡藏书', group: '文学', enabled: false, pinned: false, type: 0, bookSourceType: 0 },
+      { id: 'tuku', name: '图库漫画', group: '漫画', enabled: true,  pinned: false, type: 2, bookSourceType: 2 },
     ];
     // 发现页分类入口样例：6 个，一行 3 个排布；icon 取自 discovery.html 内联 sprite。
     const discoverCategories = [
@@ -416,3 +419,240 @@
       { book: books.find(book => book.id === 12), sourceId: 'slow' },
       { book: books.find(book => book.id === 10), sourceId: 'star' },
     ];
+
+    // ===== 图库漫画离线样例（数据契约第一轮改版，与 fixtures/04-tuku-comic.json 同源）=====
+    // 站点 https://www.tuku.cc/：bookSourceType 2（图片类）样例源，与 sourceTemplates 中的文本源（bookSourceType 0）并列，供后续按类型分流。
+    // 离线回放约定：标记 TUKU-OFFLINE-SAMPLE-v1 + 专用路径 /offline-sample/；普通同址导入不会自动获得样例书目。
+    // 130 组合 = 2 状态 × 5 地区 × 13 题材：由维度表生成发现条目与结果键，分类结果只存 bookId（引用 tukuComicBooks 池），不是 130 份重复数据。
+    // 与 imagePreviewBook.volumes[].pages[] 的关系：volumes 是 08-reader-image.js 使用的「卷 + 横向页数组」；
+    // 本样例的章节 blocks[] 是纵向图文流（有序文字块 / 图片块），二者结构不同，不要混用。
+    const TUKU_OFFLINE_MARKER = 'TUKU-OFFLINE-SAMPLE-v1';
+    const TUKU_REPLAY_PREFIX = '/offline-sample/';
+    const TUKU_IMAGE_REFERER = 'https://www.tuku.cc/';
+    const TUKU_TARGET_NAME = '和青梅竹马之间不会有恋爱喜剧';
+    const TUKU_TARGET_BOOK_ID = 'tk-g02-1';
+    const TUKU_SELECTOR_S0 = 'class.content@tag.img@data-original';
+    const TUKU_SELECTOR_S11 = 'class.comic-contain@html##<amp-img.*src="##<amp-img src="';
+    const TUKU_SELECTOR_S8 = "java.getElements('.chaptercontent div img').attr('src')";
+    const TUKU_SELECTOR_S1 = 'JSON.parse(result).data.pages.docs[].media.path';
+    const TUKU_SELECTOR_S4 = 'data.data.image_list[].toDataUrl';
+    const tukuComicDimensions = {
+      statuses: [
+        { id: 'status1', status: 1, label: '连载中' },
+        { id: 'status2', status: 2, label: '已完结' },
+      ],
+      regions: [
+        { id: 'region1', region: 1, label: '港台' },
+        { id: 'region2', region: 2, label: '日本' },
+        { id: 'region3', region: 3, label: '韩国' },
+        { id: 'region4', region: 4, label: '大陆' },
+        { id: 'region5', region: 5, label: '欧美' },
+      ],
+      genres: [
+        { id: 'tag1', tag: 1, label: '热血' },
+        { id: 'tag2', tag: 2, label: '恋爱' },
+        { id: 'tag4', tag: 4, label: '百合' },
+        { id: 'tag5', tag: 5, label: '彩虹' },
+        { id: 'tag6', tag: 6, label: '冒险' },
+        { id: 'tag9', tag: 9, label: '后宫' },
+        { id: 'tag10', tag: 10, label: '治愈' },
+        { id: 'tag16', tag: 16, label: '悬疑' },
+        { id: 'tag18', tag: 18, label: '搞笑' },
+        { id: 'tag19', tag: 19, label: '奇幻' },
+        { id: 'tag24', tag: 24, label: '历史' },
+        { id: 'tag31', tag: 31, label: '古风' },
+        { id: 'tag33', tag: 33, label: '都市' },
+      ],
+    };
+    // 发现条目契约：{ title, url, style: { layout_flexBasisPercent, layout_flexGrow } }；url 含 {{page}}。
+    // 结构与真实 S0 exploreUrl 的 132 条一致（2 个状态标题 + 130 个组合），S0 原文以 JSON 字符串保存在 tukuComicSource.exploreUrl。
+    const tukuComicExploreEntries = (() => {
+      const entries = [];
+      tukuComicDimensions.statuses.forEach(status => {
+        entries.push({ title: status.label, url: '', style: { layout_flexBasisPercent: 1, layout_flexGrow: 1 } });
+        tukuComicDimensions.regions.forEach(region => {
+          tukuComicDimensions.genres.forEach(genre => {
+            entries.push({
+              title: `${genre.label}-${region.label}`,
+              url: `/comics-region${region.region}-tag${genre.tag}-status${status.status}-p{{page}}/`,
+              style: { layout_flexBasisPercent: 0.25, layout_flexGrow: 1 },
+            });
+          });
+        });
+      });
+      return entries;
+    })();
+    // 书目池：13 题材 × 6 本 = 78（含搜索命中的完整书名《和青梅竹马之间不会有恋爱喜剧》= tk-g02-1）。
+    // 结果契约：{ name, coverUrl, bookUrl }；池内额外带 id 供分类结果按 bookId 引用。
+    const tukuComicBooks = (() => {
+      const pool = [];
+      const nums = ['一', '二', '三', '四', '五', '六'];
+      tukuComicDimensions.genres.forEach((genre, gi) => {
+        for (let n = 1; n <= 6; n += 1) {
+          const id = `tk-g${String(gi + 1).padStart(2, '0')}-${n}`;
+          const k = gi * 6 + (n - 1);
+          pool.push({
+            id,
+            name: gi === 1 && n === 1 ? TUKU_TARGET_NAME : `${genre.label}短篇 ${nums[n - 1]}`,
+            coverUrl: `art/${String(3 + (k % 9)).padStart(2, '0')}.svg`,
+            bookUrl: `${TUKU_REPLAY_PREFIX}comic/${id}/`,
+          });
+        }
+      });
+      return pool;
+    })();
+    const tukuComicBookById = id => tukuComicBooks.find(book => book.id === id);
+    const tukuComicBookResult = book => ({ name: book.name, coverUrl: book.coverUrl, bookUrl: book.bookUrl });
+    // 分类结果：键 region{R}-tag{T}-status{S} 对应 explore 条目 url；每分类两页、每页 3 本、两页不重叠（只存 bookId）。
+    const tukuComicCategoryResults = (() => {
+      const map = {};
+      tukuComicDimensions.statuses.forEach((status, si) => {
+        tukuComicDimensions.regions.forEach((region, ri) => {
+          tukuComicDimensions.genres.forEach((genre, gi) => {
+            const shift = (ri + si) % 6;
+            const genreBooks = tukuComicBooks.slice(gi * 6, gi * 6 + 6);
+            const pick = offset => [0, 1, 2].map(i => genreBooks[(offset + i) % 6].id);
+            map[`region${region.region}-tag${genre.tag}-status${status.status}`] = { page1: pick(shift), page2: pick(shift + 3) };
+          });
+        });
+      });
+      return map;
+    })();
+    const tukuComicResultsFor = (categoryKey, page) => {
+      const entry = tukuComicCategoryResults[categoryKey];
+      const ids = entry ? entry[page === 2 ? 'page2' : 'page1'] : [];
+      return ids.map(tukuComicBookById).filter(Boolean).map(tukuComicBookResult);
+    };
+    // 搜索用例：完整书名命中 checkKeyWord；另备未知词与 checkKeyWord 不匹配词，均返回 0 结果。
+    const tukuComicSearchCases = [
+      { id: 'hit', query: TUKU_TARGET_NAME, match: 'checkKeyWord-hit', results: [tukuComicBookResult(tukuComicBookById(TUKU_TARGET_BOOK_ID))] },
+      { id: 'unknown', query: '不存在的漫画', match: 'no-result', results: [] },
+      { id: 'keyword-mismatch', query: '潮汐档案', match: 'checkKeyWord-miss', reason: '查询词不包含 ruleSearch.checkKeyWord「和青梅竹马之间不会有恋爱喜剧」，按 checkKeyWord 不命中处理', results: [] },
+    ];
+    // 章节契约：{ title, chapterUrl, blocks[] }；图片块带 src 与来源形态 source（dom-html / attr-js / api-json），并标明 Referer 需求。
+    const tukuComicTextBlock = text => ({ type: 'text', text });
+    const tukuComicImageBlock = (src, source, extra) => Object.assign({ type: 'image', src, source, referer: TUKU_IMAGE_REFERER }, extra || {});
+    const tukuComicChapter = (index, title, blocks) => ({ title, chapterUrl: `${TUKU_REPLAY_PREFIX}comic/${TUKU_TARGET_BOOK_ID}/chapter-${index}/`, blocks });
+    // 详情与阅读器共用同一份完整章节数组 tukuComicChapters（12 话；首话 6 图、第 2 话 3 图，足以演示首章/末章/键盘打开）。
+    const tukuComicChapters = [
+      tukuComicChapter(1, '第1话 一起长大的早晨', [
+        tukuComicTextBlock('（演示旁白）青梅竹马的早晨，总是从同一班电车开始。'),
+        tukuComicImageBlock('art/03.svg', 'dom-html', { selector: 'img@html', sample: 'S3' }),
+        tukuComicImageBlock('art/04.svg', 'attr-js', { selector: TUKU_SELECTOR_S0, sample: 'S0' }),
+        tukuComicImageBlock('art/05.svg', 'api-json', { selector: TUKU_SELECTOR_S1, sample: 'S1' }),
+        tukuComicImageBlock('art/06.svg', 'api-json', { selector: TUKU_SELECTOR_S4, sample: 'S4', encoding: 'base64-data-url', note: '演示：回放 src 使用本地素材；真实形态为 JS 生成的 data:image/...;base64 URL' }),
+        tukuComicImageBlock('art/07.svg', 'attr-js', { selector: TUKU_SELECTOR_S8, sample: 'S8' }),
+        tukuComicImageBlock('art/08.svg', 'attr-js', { selector: TUKU_SELECTOR_S0, sample: 'S0' }),
+      ]),
+      tukuComicChapter(2, '第2话 邻座的约定', [
+        tukuComicImageBlock('art/09.svg', 'dom-html', { selector: TUKU_SELECTOR_S11, sample: 'S11' }),
+        tukuComicImageBlock('art/10.svg', 'attr-js', { selector: TUKU_SELECTOR_S0, sample: 'S0' }),
+        tukuComicImageBlock('art/11.svg', 'api-json', { selector: TUKU_SELECTOR_S1, sample: 'S1' }),
+      ]),
+      tukuComicChapter(3, '第3话 便当与心跳', [
+        tukuComicTextBlock('（演示）这一话开始进入日常篇。'),
+        tukuComicImageBlock('art/03.svg', 'attr-js', { selector: TUKU_SELECTOR_S0, sample: 'S0' }),
+      ]),
+      tukuComicChapter(4, '第4话 文化祭前夜', [
+        tukuComicImageBlock('art/04.svg', 'api-json', { selector: TUKU_SELECTOR_S1, sample: 'S1' }),
+      ]),
+      tukuComicChapter(5, '第5话 雨天的伞', [
+        tukuComicTextBlock('（演示）雨天的伞下，两人谁也没有先开口。'),
+        tukuComicImageBlock('art/05.svg', 'dom-html', { selector: 'img@html', sample: 'S3' }),
+      ]),
+      tukuComicChapter(6, '第6话 被误会的关系', [
+        tukuComicImageBlock('art/06.svg', 'attr-js', { selector: TUKU_SELECTOR_S0, sample: 'S0' }),
+      ]),
+      tukuComicChapter(7, '第7话 社团合宿', [
+        tukuComicTextBlock('（演示）社团合宿的夜晚，灯火比平时更亮。'),
+        tukuComicImageBlock('art/07.svg', 'api-json', { selector: TUKU_SELECTOR_S1, sample: 'S1' }),
+      ]),
+      tukuComicChapter(8, '第8话 补习的夜晚', [
+        tukuComicImageBlock('art/08.svg', 'dom-html', { selector: TUKU_SELECTOR_S11, sample: 'S11' }),
+      ]),
+      tukuComicChapter(9, '第9话 初恋的传闻', [
+        tukuComicTextBlock('（演示）关于初恋的传闻，在教室里悄悄传开。'),
+        tukuComicImageBlock('art/09.svg', 'attr-js', { selector: TUKU_SELECTOR_S0, sample: 'S0' }),
+      ]),
+      tukuComicChapter(10, '第10话 夏日的烟花', [
+        tukuComicImageBlock('art/10.svg', 'api-json', { selector: TUKU_SELECTOR_S1, sample: 'S1' }),
+      ]),
+      tukuComicChapter(11, '第11话 说不出口的话', [
+        tukuComicTextBlock('（演示）有些话，始终没能说出口。'),
+        tukuComicImageBlock('art/11.svg', 'dom-html', { selector: 'img@html', sample: 'S3' }),
+      ]),
+      tukuComicChapter(12, '第12话 恋人未满', [
+        tukuComicImageBlock('art/03.svg', 'attr-js', { selector: TUKU_SELECTOR_S0, sample: 'S0' }),
+      ]),
+    ];
+    // 详情契约：{ name, author, intro, status, chapters[] }；status 为独立字段（'连载中' | '已完结'），不是 tag。
+    const tukuComicDetail = {
+      name: TUKU_TARGET_NAME,
+      author: '青叶遥（演示）',
+      intro: '从小一起长大的邻家两人，升入同一所高中后，被分到了相邻的座位。明明只是熟悉得不能再熟悉的青梅竹马，周围人却总爱起哄。两人一边维持着「只是朋友」的默契，一边在日常里慢慢发现彼此的心意……（演示简介）',
+      status: '连载中',
+      chapters: tukuComicChapters,
+    };
+    // 状态测试变体：空章 / 图片加载失败（src 故意指向不存在的素材）。
+    const tukuComicChapterVariants = {
+      emptyChapter: tukuComicChapter(13, '第13话 休刊号（空章·演示）', []),
+      brokenImageChapter: tukuComicChapter(14, '第14话 图源失效（演示）', [
+        tukuComicTextBlock('（演示）下面的图片块刻意指向不存在的素材，用于验证图片加载失败状态。'),
+        tukuComicImageBlock('art/99-missing.svg', 'attr-js', { selector: TUKU_SELECTOR_S0, sample: 'S0', intendedError: true, note: '演示：素材路径故意不存在，触发图片加载失败状态' }),
+        tukuComicImageBlock('art/04.svg', 'attr-js', { selector: TUKU_SELECTOR_S0, sample: 'S0' }),
+      ]),
+    };
+    // 布局权重三种情况：四项各占 25% / 有剩余空间按不同权重分配 / 无权重自由换行。
+    const tukuComicLayoutCases = [
+      { id: 'equal-quarter', label: '四项各占 25%', entry: { title: '热血-港台', url: '/comics-region1-tag1-status1-p{{page}}/', style: { layout_flexBasisPercent: 0.25, layout_flexGrow: 1 } }, note: 'S0 全部 130 个组合条目均为该形态（真实 exploreUrl 原文）；两个状态标题条目为 layout_flexBasisPercent:1、layout_flexGrow:1。' },
+      { id: 'grow-weight', label: '有剩余空间时按不同权重分配', entry: { title: '编辑推荐', url: `${TUKU_REPLAY_PREFIX}discover/weighted-p{{page}}/`, style: { layout_flexBasisPercent: 0.15, layout_flexGrow: 2 } }, note: '演示条目（非 S0 原文）：不同 layout_flexGrow 在剩余空间按权重分配；真实 S0 未配置此项。' },
+      { id: 'no-weight', label: '无权重时自由换行', entry: { title: '最新上架', url: `${TUKU_REPLAY_PREFIX}discover/free-p{{page}}/` }, note: '演示条目（非 S0 原文）：无 style 字段，无 layout_flexBasisPercent / layout_flexGrow，自由换行。' },
+    ];
+    // 图片块来源形态：A DOM 内嵌 HTML、B 属性 + @js 拼标签（S0 真实形态）、C JSON API 数组 / base64 data URL。
+    const tukuComicBlockSources = [
+      { source: 'dom-html', meaning: '规则在 DOM 内嵌 HTML 中取图（如 img@html，或把 amp-img 改写为 img）', sample: 'S3 / S11', selectorExample: 'img@html' },
+      { source: 'attr-js', meaning: '选择器取图片属性，再用 @js 拼接 <img> 标签（S0 真实 ruleContent.content 即此形态）', sample: 'S0 / S5 / S8', selectorExample: TUKU_SELECTOR_S0 },
+      { source: 'api-json', meaning: '从 JSON API 图片数组取 URL 再拼 <img>，或由 JS 生成 base64 data URL（encoding=base64-data-url）', sample: 'S1 / S2 / S4', selectorExample: TUKU_SELECTOR_S1 },
+    ];
+    // 图库漫画样例源：bookSourceType 2（图片 / 漫画）；字段对齐真实 S0，离线标记 + 专用路径用于关联本地回放数据。
+    const tukuComicSource = {
+      id: 'tuku',
+      name: '图库漫画',
+      group: '漫画',
+      url: 'https://www.tuku.cc/',
+      bookSourceType: 2,
+      local: true,
+      offlineSample: true,
+      sampleMarker: TUKU_OFFLINE_MARKER,
+      replayPathPrefix: TUKU_REPLAY_PREFIX,
+      searchUrl: 'search?title={{key}}',
+      checkKeyWord: TUKU_TARGET_NAME,
+      exploreUrl: JSON.stringify(tukuComicExploreEntries),
+      searchCapable: true,
+      discoverCapable: true,
+      searchEnabled: true,
+      discoverEnabled: true,
+      updatedAt: 1780321285166,
+      inventory: [],
+      sections: [],
+      ruleExplore: { bookList: 'class.swiper-card-item-img', bookUrl: 'href', coverUrl: 'tag.img@data-original', name: 'title' },
+      ruleSearch: { bookList: 'class.hidden@class.swiper-card-item', bookUrl: 'class.swiper-card-item-img@href', checkKeyWord: TUKU_TARGET_NAME, coverUrl: 'class.swiper-card-item-img@tag.img@src', name: 'class.swiper-card-item-img@title' },
+      ruleToc: { chapterList: 'class.manga-chapter-wrap@class.manga-chapter-item', chapterName: 'class.i-b@text', chapterUrl: 'href' },
+      ruleContent: {
+        content: String.raw`class.content@tag.img@data-original
+@js:
+result = result.split("\n");
+var list = '';
+for (var i = 0; i < result.length; i++) {
+    if (result[i] != ''){
+        list += "　　<img src=\"" + result[i] + "\">\n";
+    }
+}
+list;`,
+      },
+      ruleBookInfo: {},
+      header: JSON.stringify({ 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36 Edg/147.0.0.0', Referer: 'https://www.tuku.cc/', DNT: '1' }),
+      bookSourceComment: '【离线回放样例 TUKU-OFFLINE-SAMPLE-v1】本地回放书目/章节/正文均为演示数据，非真实抓取结果；仅带离线标记并使用 /offline-sample/ 路径的 URL 才关联离线数据。',
+    };
+    // 与文本源（bookSourceType: 0 的 sourceTemplates）并列，供后续按 bookSourceType 分流。
+    const comicSourceTemplates = [tukuComicSource];

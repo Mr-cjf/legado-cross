@@ -1,8 +1,8 @@
 # modu-ui-handoff 导入夹具
 
-本目录的 3 个 JSON 是外部导入测试输入，仅供导入与更新预览验收使用。全部是使用 `.invalid` 域名的虚构书源，不能联网，请勿替换为真实地址。2026-12-24 已用隔离 Chrome 对当前原型页面做过实测（见“原型实测”）；Flutter 侧差异来自现有校验/导入/解析代码与兼容规格，本轮没有在 Flutter 运行。
+本目录的 4 个 JSON 中，`01`–`03` 是外部导入测试输入，仅供导入与更新预览验收使用，全部是使用 `.invalid` 域名的虚构书源，不能联网，请勿替换为真实地址；`04-tuku-comic.json` 是「图库漫画」离线回放的数据契约，用于原型数据脚本与客户端对照，同样不联网（见文末“04-tuku-comic.json”）。2026-12-24 已用隔离 Chrome 对当前原型页面做过实测（见“原型实测”）；Flutter 侧差异来自现有校验/导入/解析代码与兼容规格，本轮没有在 Flutter 运行。
 
-入口口径：内置“南窗小集”属于原型内置示例，随预览器可用；本目录的三份外部文件用于独立的“外部文件导入”场景，需按本目录说明自行准备文件后导入。预览器任务说明与路线四中的素材口径以此为准——先核对开关，再验证已有源快捷搜书、取消与内置南窗小集；外部文件导入另设独立场景。
+入口口径：内置“南窗小集”属于原型内置示例，随预览器可用；本目录的 `01`–`03` 三份外部文件用于独立的“外部文件导入”场景，需按本目录说明自行准备文件后导入；`04` 不参与导入，由原型数据脚本直接引用。预览器任务说明与路线四中的素材口径以此为准——先核对开关，再验证已有源快捷搜书、取消与内置南窗小集；外部文件导入另设独立场景。
 
 ## 用户可操作步骤
 
@@ -95,3 +95,28 @@
 ## 与原型内置可搜样本的区别
 
 这些文件是需通过导入入口提供的外部 JSON 输入，不会被预置；站点均为 `.invalid`，导入后只显示静态识别结果，不会产生真实联网结果。原型内置可搜样本（如“潮汐档案”等）由原型自带、可直接搜索，二者不要混用；本目录文件不替代内置可搜样本。
+
+## 04-tuku-comic.json（图库漫画离线夹具）
+
+`04-tuku-comic.json`（2576 行，92,618 字节）不是外部导入夹具，而是原型「图库漫画」离线回放的数据契约。它以真实 S0「图库漫画」书源（`https://www.tuku.cc/`、`bookSourceType: 2`）的全部 18 个真实字段为基础，补齐真实 S0 无此键的 `ruleBookInfo`（按需求补 `{}`）、`bookSourceComment`、`offlineSample`；`exploreUrl` 原样保留真实 132 条（2 条状态分组入口 + 130 条组合入口）。
+
+`offlineSample` 子结构：
+
+| 键 | 内容 |
+|---|---|
+| `marker` | 离线回放标记（与原型 `TUKU_OFFLINE_MARKER` 对应） |
+| `siteUrl` | `https://www.tuku.cc/` |
+| `replayPathPrefix` | `/offline-sample/` |
+| `reservedStyleKeys` | 预留 `layout_wrapBefore` |
+| `dimensions` | 2 状态 × 5 地区 × 13 题材 = 130 组 |
+| `books` | 78 本书池 |
+| `categoryResults` | 130 键，每键 `page1` / `page2` 书目 id 数组 |
+| `search` | 3 个搜索用例（hit / unknown / keyword-mismatch） |
+| `detail` | 目标书名、作者、简介、章节与独立 `status` |
+| `variants` | `emptyChapter`（`blocks: []`）、`brokenImageChapter`（`art/99-missing.svg`，带 `intendedError: true`） |
+| `layoutWeightCases` | 3 种布局权重情况（各占 25% / 剩余空间按权重 / 无权重自由换行） |
+| `blockSources` | 图片块的 `source` 形态样例（`dom-html` / `attr-js` / `api-json`，另有一例 `encoding: 'base64-data-url'`） |
+
+- 回放路径：章节 URL 形如 `/offline-sample/comic/tk-g02-1/chapter-N/`，详情 `bookUrl` 形如 `/offline-sample/comic/<id>/`，全部为离线回放路径，不产生网络请求。
+- 素材：`art/03.svg`–`art/11.svg` 全部存在，仅 `art/99-missing.svg` 刻意缺失，用于 `brokenImageChapter` 的坏图变体。
+- 数据契约的字段形状、130 组合、书池与运行时 JS 全局见 [sample-data.md](../sample-data.md) 的「图库漫画离线样例」；`@js:` 在夹具里只是数据形态，原型不执行脚本。

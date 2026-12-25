@@ -75,7 +75,7 @@
            <div class="header-actions"><button class="search-trigger" data-action="search" title="搜书：按书名或作者搜索书源" aria-label="搜书：按书名或作者搜索书源"><svg class="icon"><use href="#i-search"/></svg><span>搜书名、作者</span><kbd>Ctrl K</kbd></button><button class="add-trigger" data-action="import" title="添加书源" aria-label="添加书源"><svg class="icon"><use href="#i-plus"/></svg><span>添加书源</span></button></div>
         </header>
         <section class="view" id="view-shelf" aria-label="我的书架">
-          <div class="continue-card">
+          <div class="continue-card" id="continue-card">
             <img class="hero-art" src="art/fog-harbor.svg" alt="薄雾中的港湾与远处的灯塔">
             <div class="continue-copy"><div class="continue-eyebrow"><span class="state-dot"></span>在故事停下的地方，继续</div><h2 id="continue-title">雾港来信</h2><p class="continue-chapter" id="continue-chapter">林屿 · 第十二章 灯塔来客</p><div class="continue-bottom"><button class="button" id="continue-reading">继续阅读<svg class="icon"><use href="#i-arrow"/></svg></button><div class="continue-progress"><span id="continue-percent">已读 36%</span><div class="mini-track"><span id="continue-track"></span></div></div></div></div>
           </div>
@@ -113,7 +113,6 @@
           <div id="source-list"></div>
           <div class="region-status" role="status" aria-live="polite"><span class="region-spinner" aria-hidden="true"></span><span class="region-status-text"></span></div>
           <div id="source-menu" class="source-menu" role="menu" hidden>
-            <button type="button" role="menuitem" data-action="edit">编辑</button>
             <button type="button" role="menuitem" data-action="pin">置顶</button>
             <button type="button" role="menuitem" data-action="search">搜索</button>
             <button type="button" role="menuitem" data-action="refresh">刷新</button>
@@ -141,127 +140,22 @@
     <div class="reader-dock"><button class="dock-button" id="open-contents"><svg class="icon"><use href="#i-list"/></svg><span>目录</span></button><div class="dock-separator"></div><div class="reading-progress"><label for="chapter-progress" id="chapter-progress-label">第 12 / 32 章</label><input id="chapter-progress" type="range" min="1" max="32" value="12" aria-label="章节进度"></div><div class="dock-separator"></div><button class="dock-button" data-action="style"><span class="aa">Aa</span><span>阅读样式</span></button></div>
     <div class="reader-status"><span id="reader-status-title">雾港来信</span><span id="reader-status-progress">36%</span></div>
     <div class="image-reader" id="image-reader" hidden>
-      <p class="image-reader-loading" id="image-reader-loading" role="status">加载数据中...</p>
-      <div id="image-reader-error" class="image-reader-error" role="alert" hidden><p>图片加载失败</p><button type="button" class="button primary" id="image-retry">重试</button><button type="button" class="button outline" id="image-error-back">返回</button></div>
-      <div id="image-reader-empty" class="image-reader-empty" hidden><p>本卷暂无可读图片</p><button type="button" class="button outline" id="image-empty-toc">回目录</button></div>
-      <button class="image-reader-page" id="image-reader-page" aria-label="显示或隐藏图片阅读工具" aria-expanded="false" aria-controls="image-reader-controls" hidden><img id="image-reader-art" alt="山野图记本地示例插图" draggable="false"></button>
-      <div id="image-toolbar" class="image-toolbar" hidden>
-        <div class="image-tool-group" data-group="top">
-          <button type="button" class="icon-button" id="image-back" aria-label="返回"><svg class="icon"><use href="#i-back"/></svg></button>
-          <span class="image-book-title" id="image-book-title"></span>
-          <button type="button" class="text-button" id="image-switch-source"><svg class="icon small"><use href="#i-source"/></svg>换源</button>
-          <button type="button" class="icon-button" id="image-refresh" aria-label="刷新"><svg class="icon"><use href="#i-update"/></svg></button>
-          <button type="button" class="icon-button" id="image-download" aria-label="下载"><svg class="icon"><use href="#i-download"/></svg></button>
-          <button type="button" class="icon-button" id="image-more" aria-label="更多" aria-haspopup="menu" aria-expanded="false"><svg class="icon"><use href="#i-more"/></svg></button>
-          <div id="image-more-menu" class="image-more-menu" role="menu" hidden>
-            <button type="button" role="menuitem" data-action="detail"><svg class="icon small"><use href="#i-info"/></svg>书籍详情</button>
-            <button type="button" role="menuitem" data-action="night"><svg class="icon small"><use href="#i-moon"/></svg>夜读</button>
-            <button type="button" role="menuitem" data-action="shelf" id="image-more-shelf"><svg class="icon small"><use href="#i-plus"/></svg>加入书架</button>
-          </div>
-        </div>
-        <div class="image-tool-group" data-group="meta">
-          <span id="image-volume-name"></span>
-          <span id="image-chapter-url" class="image-chapter-url"></span>
-          <button type="button" id="image-source-name" class="image-source-name"></button>
-        </div>
-        <div class="image-tool-group" data-group="brightness">
-          <input type="range" id="image-brightness" min="40" max="100" step="1" value="100" aria-orientation="vertical" aria-label="图片亮度">
-          <output id="image-brightness-value" for="image-brightness">100%</output>
-          <svg class="icon"><use href="#i-sun"/></svg>
-        </div>
-        <div class="image-tool-group" data-group="zoom">
-          <button type="button" class="icon-button" id="image-zoom-out" aria-label="缩小"><svg class="icon"><use href="#i-zoom-out"/></svg></button>
-          <button type="button" class="icon-button" id="image-zoom-in" aria-label="放大"><svg class="icon"><use href="#i-zoom-in"/></svg></button>
-          <button type="button" class="icon-button" id="image-fit" aria-label="适合窗口"><svg class="icon"><use href="#i-fit"/></svg></button>
-          <button type="button" class="icon-button" id="image-bookmark" aria-label="本卷书签"><svg class="icon"><use href="#i-bookmark"/></svg></button>
-        </div>
-        <div class="image-tool-group" data-group="nav">
-          <button type="button" class="text-button" id="image-prev-chapter" aria-label="上一章">上一章</button>
-          <input type="range" id="image-volume-progress" min="1" max="1" step="1" value="1" aria-label="卷进度">
-          <span id="image-volume-progress-text">第 1 / 1 卷</span>
-          <button type="button" class="text-button" id="image-next-chapter" aria-label="下一章">下一章</button>
-        </div>
-        <div class="image-tool-group" data-group="dock">
-          <button type="button" class="text-button" id="image-toc"><svg class="icon"><use href="#i-list"/></svg>目录</button>
-          <button type="button" class="text-button" id="image-tts" disabled aria-disabled="true">朗读</button>
-          <button type="button" class="icon-button" id="image-style" aria-label="界面"><svg class="icon"><use href="#i-type"/></svg></button>
-          <button type="button" class="icon-button" id="image-settings" aria-label="设置"><svg class="icon"><use href="#i-filter"/></svg></button>
-        </div>
+      <header id="image-flow-toolbar" class="image-flow-toolbar" aria-label="图文阅读工具">
+        <button type="button" class="text-button" id="image-flow-back">返回</button>
+        <button type="button" class="text-button" id="image-flow-toc">目录</button>
+        <h1 class="image-flow-title" id="image-flow-title" aria-live="polite"></h1>
+        <select class="image-flow-chapters" id="image-flow-chapters" aria-label="章节切换"></select>
+      </header>
+      <div id="image-flow-scroll" class="reading-scroll image-flow-scroll" role="region" aria-labelledby="image-flow-title" tabindex="0">
+        <p id="image-flow-loading" class="image-flow-status" role="status" hidden></p>
+        <article id="image-flow-blocks" class="image-flow-blocks"></article>
       </div>
-      <div id="image-reader-controls" hidden>
-        <header class="reader-topbar image-reader-topbar">
-          <div><button class="icon-button" id="exit-image-reader" aria-label="返回来处"><svg class="icon"><use href="#i-back"/></svg></button><span class="reader-book-title" id="image-reader-title"></span><button class="text-button" data-action="image-source">换源</button><button class="text-button" id="refresh-image-reader">刷新</button><button class="text-button" disabled>下载</button><button class="icon-button" aria-label="更多" disabled><svg class="icon"><use href="#i-more"/></svg></button></div>
-          <div class="image-reader-meta"><span id="image-reader-chapter"></span><span id="image-reader-url"></span><button class="text-button" id="image-reader-source" data-action="image-source"></button></div>
-        </header>
-        <div class="image-reader-brightness"><input type="range" aria-label="亮度" min="0" max="100" value="100" disabled></div>
-        <div class="reader-dock image-reader-dock">
-          <div class="image-reader-tools" aria-label="阅读工具"><button class="icon-button" aria-label="阅读工具 1" disabled></button><button class="icon-button" aria-label="阅读工具 2" disabled></button><button class="icon-button" aria-label="阅读工具 3" disabled></button><button class="icon-button" aria-label="阅读工具 4" disabled></button></div>
-          <div><button class="text-button" disabled>上一章</button><input type="range" aria-label="章节进度" min="1" max="1" value="1" disabled><button class="text-button" disabled>下一章</button></div>
-          <div role="group" aria-label="图片阅读选项"><button class="text-button" id="image-reader-contents">目录</button><button class="text-button" disabled>朗读</button><button class="text-button" disabled>界面</button><button class="text-button" disabled>设置</button></div>
-        </div>
-      </div>
-      <p id="image-page-indicator" class="image-page-indicator" role="status"></p>
-      <div class="reader-status" id="image-reader-footer"><span id="image-reader-volume"></span><span id="image-reader-progress">1/0 0.0%</span></div>
     </div>
   </section>
   <dialog id="search-dialog" class="search-dialog" aria-label="只在我的书架中查找"><div class="search-field-row"><svg class="icon"><use href="#i-shelf"/></svg><label class="sr-only" for="search-input">书架内查找</label><input id="search-input" type="search" placeholder="只查找书架内的书名、作者" autocomplete="off"><button class="icon-button" data-close aria-label="关闭书架查找"><svg class="icon"><use href="#i-close"/></svg></button></div><div class="search-results"><div class="results-label"><span>我的书架</span><span id="search-count">7 本书</span></div><div id="search-results"></div><div class="empty" id="search-empty" hidden><h3>书架里还没有这本书</h3><p>可以到书源中继续找找。</p><button class="button outline" data-action="search">去搜书</button></div><p class="search-footer">此处仅筛选已加入书架的书籍。</p></div></dialog>
   <dialog id="main-dialog" aria-labelledby="dialog-title"><div class="dialog-head"><h2 id="dialog-title"></h2><button class="icon-button" data-close aria-label="关闭"><svg class="icon"><use href="#i-close"/></svg></button></div><div class="dialog-body" id="dialog-content"></div><button type="button" id="detail-remove-from-shelf" class="button outline detail-remove-from-shelf" hidden>移出书架</button></dialog>
   <dialog id="contents-dialog" class="contents-dialog" aria-labelledby="contents-title"><div class="dialog-head"><div><h2 id="contents-title">目录</h2><p class="contents-meta" id="contents-meta">雾港来信 · 共 32 章</p></div><button class="icon-button" data-close aria-label="关闭目录"><svg class="icon"><use href="#i-close"/></svg></button></div><div class="contents-tabs"><button class="active" data-catalogue="chapters">全部章节</button><button data-catalogue="bookmarks">我的书签</button></div><div class="chapter-list" id="chapter-list"></div></dialog>
   <dialog id="style-dialog" class="style-dialog" aria-labelledby="style-title"><div class="dialog-head"><h2 id="style-title">阅读样式</h2><button class="icon-button" data-close aria-label="关闭阅读样式"><svg class="icon"><use href="#i-close"/></svg></button></div><div class="dialog-body"><div class="style-row"><span class="style-label">字号</span><div class="stepper"><button id="font-smaller" aria-label="减小字号">A−</button><output id="font-size-output">20</output><button id="font-larger" aria-label="增大字号">A+</button></div></div><div class="style-row"><label class="style-label" for="line-height">行距</label><div class="style-slider"><input id="line-height" type="range" min="1.4" max="2.4" step="0.05" value="1.95"><output id="line-height-output">1.95</output></div></div><div class="style-row"><span class="style-label">字体</span><div class="font-options"><button class="font-option active serif" data-font="serif">书宋</button><button class="font-option" data-font="sans">黑体</button></div></div><div style="padding-top:19px"><p class="style-label">纸张与心情</p><div class="paper-options"><button class="paper-choice active" data-paper-choice="white"><span class="swatch" style="background:#f8f5ec;color:#394238">文</span>纸白</button><button class="paper-choice" data-paper-choice="sand"><span class="swatch" style="background:#efe5cf;color:#514a39">文</span>柔沙</button><button class="paper-choice" data-paper-choice="celadon"><span class="swatch" style="background:#e8eee5;color:#374e3d">文</span>青瓷</button><button class="paper-choice" data-paper-choice="night"><span class="swatch" style="background:#16251f;color:#c5d2c0">文</span>夜读</button></div></div><p class="quiet" style="font-size:9px;margin-top:23px">调整会即时生效，并记住在这个浏览器中。</p></div></dialog>
-  <div id="source-editor" class="source-editor" role="dialog" aria-modal="true" aria-labelledby="source-editor-title" hidden>
-    <h2 id="source-editor-title">编辑书源</h2>
-    <div id="source-editor-errors" class="editor-errors" role="alert" tabindex="-1" hidden></div>
-    <p id="source-editor-dirty" class="editor-dirty" hidden>有未保存的更改</p>
-    <div class="editor-tablist" role="tablist">
-      <button type="button" role="tab" id="tab-basic" aria-controls="panel-basic" aria-selected="true" data-tab="basic">基本</button>
-      <button type="button" role="tab" id="tab-search" aria-controls="panel-search" aria-selected="false" data-tab="search">搜索</button>
-      <button type="button" role="tab" id="tab-discover" aria-controls="panel-discover" aria-selected="false" data-tab="discover">发现</button>
-      <button type="button" role="tab" id="tab-detail" aria-controls="panel-detail" aria-selected="false" data-tab="detail">详情</button>
-      <button type="button" role="tab" id="tab-toc" aria-controls="panel-toc" aria-selected="false" data-tab="toc">目录</button>
-      <button type="button" role="tab" id="tab-content" aria-controls="panel-content" aria-selected="false" data-tab="content">正文</button>
-    </div>
-    <div role="tabpanel" id="panel-basic" aria-labelledby="tab-basic" tabindex="0">
-      <label class="field-label" for="edit-source-url">源 URL</label><input class="field" id="edit-source-url" readonly>
-      <p class="field-error" id="err-edit-source-url" hidden></p>
-      <label class="field-label" for="edit-source-name">源名称</label><input class="field" id="edit-source-name" maxlength="80">
-      <p class="field-error" id="err-edit-source-name" hidden></p>
-      <label class="field-label" for="edit-source-group">源分组</label><input class="field" id="edit-source-group" maxlength="40">
-      <p class="field-error" id="err-edit-source-group" hidden></p>
-      <label class="field-label" for="edit-source-field-0">源注释</label><input class="field" id="edit-source-field-0" readonly>
-      <p class="field-error" id="err-edit-source-field-0" hidden></p>
-      <label class="field-label" for="edit-source-field-1">登录 URL</label><input class="field" id="edit-source-field-1" readonly>
-      <p class="field-error" id="err-edit-source-field-1" hidden></p>
-      <p class="field-hint">无法在离线预览中校验执行结果，规则将按文本保存</p>
-      <label class="field-label" for="edit-source-field-2">登录 UI</label><input class="field" id="edit-source-field-2" readonly>
-      <p class="field-error" id="err-edit-source-field-2" hidden></p>
-      <p class="field-hint">无法在离线预览中校验执行结果，规则将按文本保存</p>
-      <label class="field-label" for="edit-source-field-3">登录检查 JS</label><input class="field" id="edit-source-field-3" readonly>
-      <p class="field-error" id="err-edit-source-field-3" hidden></p>
-      <p class="field-hint">无法在离线预览中校验执行结果，规则将按文本保存</p>
-      <label class="field-label" for="edit-source-field-4">封面解密</label><input class="field" id="edit-source-field-4" readonly>
-      <p class="field-error" id="err-edit-source-field-4" hidden></p>
-      <p class="field-hint">无法在离线预览中校验执行结果，规则将按文本保存</p>
-      <label class="field-label" for="edit-source-field-5">书籍 URL 正则</label><input class="field" id="edit-source-field-5" readonly>
-      <p class="field-error" id="err-edit-source-field-5" hidden></p>
-      <p class="field-hint">无法在离线预览中校验执行结果，规则将按文本保存</p>
-      <label class="field-label" for="edit-source-field-6">请求头</label><input class="field" id="edit-source-field-6" readonly>
-      <p class="field-error" id="err-edit-source-field-6" hidden></p>
-      <label class="field-label" for="edit-source-type">类型</label><select class="field" id="edit-source-type" disabled><option>文本</option><option>音频</option><option>图片</option><option>文件</option><option>视频</option></select>
-      <p class="field-error" id="err-edit-source-type" hidden></p>
-      <div class="source-editor-checks">
-        <label><input type="checkbox">启用</label>
-        <label><input type="checkbox" id="edit-source-discover">发现</label>
-        <label><input type="checkbox">CookieJar</label>
-      </div>
-    </div>
-    <div role="tabpanel" id="panel-search" aria-labelledby="tab-search" tabindex="0" hidden><p class="dialog-intro">搜索规则待验证。</p></div>
-    <div role="tabpanel" id="panel-discover" aria-labelledby="tab-discover" tabindex="0" hidden><p class="dialog-intro">发现规则待验证。</p></div>
-    <div role="tabpanel" id="panel-detail" aria-labelledby="tab-detail" tabindex="0" hidden><p class="dialog-intro">详情规则待验证。</p></div>
-    <div role="tabpanel" id="panel-toc" aria-labelledby="tab-toc" tabindex="0" hidden><p class="dialog-intro">目录规则待验证。</p></div>
-    <div role="tabpanel" id="panel-content" aria-labelledby="tab-content" tabindex="0" hidden><p class="dialog-intro">正文规则待验证。</p></div>
-    <p class="field-error" id="edit-source-error" role="alert"></p>
-    <p id="editor-structure-ok" class="field-hint" hidden>格式与结构已检查</p>
-  </div>
   <div id="connection-panel" class="connection-panel" hidden>
     <p id="connection-demo-note" class="connection-demo-note">设计示意 · 未实际连接</p>
     <p id="connection-state" class="connection-state" role="status" aria-live="polite">未连接</p>

@@ -2,7 +2,7 @@
 
 书名、作者、正文、书源及阅读状态是墨读原型的演示数据。交接包还保留了 Legado 真机录屏的文字记录和墨读原型的历史浏览器验收记录。修改样例时，请按下文的变量与选择器定位数据，并核对静态锚点及走查预期。[交接索引](./README.md) · [取证与实测记录](./verification.md)
 
-本文件使用 `sample-data.md`，因为 `fixtures/README.md` 已用于说明三份外部 JSON 的导入步骤与预期结果。[导入样例说明](./fixtures/README.md)
+本文件使用 `sample-data.md`，因为 `fixtures/README.md` 已用于说明本目录四份 JSON（`01`–`03` 导入夹具与 `04` 图库漫画离线夹具）的导入步骤、数据契约与预期结果。[导入样例说明](./fixtures/README.md)
 
 ## 一、虚构样例清单
 
@@ -103,7 +103,29 @@
 | `03-mixed-batch.json` | 有地址缺规则测试源 / 混合批次 | `https://missing-rule.invalid`。搜书 `https://missing-rule.invalid/s?q={{key}}`，缺 `ruleSearch.bookList`。`lastUpdateTime:1735000003000`，`enabled:true`，省略 `enabledExplore` |
 | `03-mixed-batch.json` | 空名称 / 混合批次 | `https://missing-name.invalid`。搜书 `https://missing-name.invalid/s?q={{key}}`，显示名回退到 `missing-name.invalid`。`lastUpdateTime:1735000004000`，`enabled:true`，省略 `enabledExplore` |
 
-三份文件里的 `bookSourceType` 均为 `0`（文本）。完整的搜书或发现规则以 `class.book-list@tag.li`、`tag.a@text`、`class.author@text`、`tag.a@href` 分别填入 `bookList`、`name`、`author`、`bookUrl`。`parseExplore()` 将无 URL 的「编辑推荐」作为分组标题，有 URL 的条目存为静态入口。保存时写入规范化地址、名称、分组、能力、开关和静态分类等元数据。[导入样例说明](./fixtures/README.md) · [书源脚本](./prototype/js/06-sources.js)
+`01`–`03` 三份导入文件里的 `bookSourceType` 均为 `0`（文本）；`04-tuku-comic.json` 为 `2`（图片类），见下一小节。完整的搜书或发现规则以 `class.book-list@tag.li`、`tag.a@text`、`class.author@text`、`tag.a@href` 分别填入 `bookList`、`name`、`author`、`bookUrl`。`parseExplore()` 将无 URL 的「编辑推荐」作为分组标题，有 URL 的条目存为静态入口。保存时写入规范化地址、名称、分组、能力、开关和静态分类等元数据。[导入样例说明](./fixtures/README.md) · [书源脚本](./prototype/js/06-sources.js)
+
+### 图库漫画离线样例（`fixtures/04-tuku-comic.json`）
+
+原型数据脚本里有与 `fixtures/04-tuku-comic.json` 同源的图库漫画离线样例：`tukuComicSource`（`id: 'tuku'`、`name: '图库漫画'`、`group: '漫画'`、`url: 'https://www.tuku.cc/'`、`bookSourceType: 2`）与 `comicSourceTemplates`。离线回放只走本地素材与 `/offline-sample/` 路径，不产生网络请求。`tukuComicSource` 使用工程内部短键（`name` / `group` / `url` / `updatedAt` 对应夹具里的 `bookSourceName` / `bookSourceGroup` / `bookSourceUrl` / `lastUpdateTime`），规则字段名保持 Legado；含 `offlineSample: true`、`sampleMarker`、`replayPathPrefix`、`searchCapable` / `discoverCapable`，`ruleContent.content` 用 `String.raw` 保留真实 `@js:` 文本。
+
+| 数据形状 | 字段 |
+|---|---|
+| 发现条目 | `{title, url, style: {layout_flexBasisPercent, layout_flexGrow}}`（`layout_wrapBefore` 预留） |
+| 结果 | `{name, coverUrl, bookUrl}`（`tukuComicBookResult`） |
+| 详情 | `{name, author, intro, status, chapters[]}`，`status` 为独立字段（`'连载中'` / `'已完结'`） |
+| 章节 | `{title, chapterUrl, blocks[]}` |
+| 文字块 | `{type: 'text', text}` |
+| 图片块 | `{type: 'image', src, source, referer, selector, sample, ...}`；`source` 取 `dom-html` / `attr-js` / `api-json`，另有一例 `encoding: 'base64-data-url'`；`referer` 均为 `https://www.tuku.cc/` |
+
+- **130 组合**：组合只在 `exploreUrl` 表达（`tukuComicExploreEntries` 共 132 条 = 2 条状态分组入口 + 130 条组合入口）。状态序 `status1`（连载中）→ `status2`（已完结）；每状态内为地区 `region1`–`region5`（港台、日本、韩国、大陆、欧美）× 题材序（热血 1、恋爱 2、百合 4、彩虹 5、冒险 6、后宫 9、治愈 10、悬疑 16、搞笑 18、奇幻 19、历史 24、古风 31、都市 33）。URL 模板 `/comics-region{R}-tag{T}-status{S}-p{{page}}/`，`style` 为 `{layout_flexBasisPercent: 0.25, layout_flexGrow: 1}`；2 条状态分组入口为 `{layout_flexBasisPercent: 1, layout_flexGrow: 1}`。
+- **78 本书池**：13 题材 × 6 本，id `tk-g{01..13}-{1..6}`，封面在 `art/03.svg`–`art/11.svg` 间循环。`categoryResults` 130 键每页 3 个 id，页内按 `(regionIdx + statusIdx) % 6` 平移，`page1` 与 `page2` 不重叠；运行时 `tukuComicCategoryResults` 只存 id，`tukuComicResultsFor(key, page)` 还原为结果。
+- **目标书**：「和青梅竹马之间不会有恋爱喜剧」（id `tk-g02-1`），落在 `region2-tag2-status1` 的 `page2`，并出现在 3 个搜索用例 `tukuComicSearchCases`（`hit` / `unknown` / `keyword-mismatch`）。
+- **章节**：`tukuComicChapters` 共 12 话；A5 验收用的两话为第 1 话 6 张（`art/03.svg`–`art/08.svg`）、第 2 话 3 张（`art/09.svg`–`art/11.svg`）。
+- **变体**：`tukuComicChapterVariants` 的 `emptyChapter`（`blocks: []`，第 13 话）与 `brokenImageChapter`（`art/99-missing.svg`，带 `intendedError: true`，第 14 话）。
+- **布局权重三情况**（`tukuComicLayoutCases`）：四项各占 25%（`{0.25, 1}`）、有剩余空间按不同权重（`{0.15, 2}`）、无权重自由换行（条目无 `style` 键）。
+- **运行时 JS 全局**（`prototype/js/01-data.js` L439–658）：`tukuComicDimensions`、`tukuComicExploreEntries`（132 条）、`tukuComicBooks`（78）、`tukuComicBookById`、`tukuComicBookResult`、`tukuComicCategoryResults`（130 键只存 id）、`tukuComicResultsFor(key, page)`、`tukuComicSearchCases`、`tukuComicTextBlock`、`tukuComicImageBlock`、`tukuComicChapter`、`tukuComicChapters`、`tukuComicDetail`、`tukuComicChapterVariants`、`tukuComicLayoutCases`、`tukuComicBlockSources`、`tukuComicSource`、`comicSourceTemplates`。
+- **类型标注**：原有 7 个 `sourceTemplates` 与 `sampleSource` 统一标注 `bookSourceType: 0`（`prototype/js/01-data.js:79-80`）；`sourceListSamples` 原 5 项补 `bookSourceType` 并新增 `tuku`（`type: 2, bookSourceType: 2`），其中 `slow` 也标为 `type: 2, bookSourceType: 2`，仅作书源列表的类型标注样例。`imagePreviewBook.volumes[].pages[]`（卷 + 横向页）与新 `blocks[]`（纵向图文流）是两种不同结构；`imagePreviewBook` 的来源取自 `state.sources`（统一 `bookSourceType: 0`），因此旧图片卷页在详情/阅读入口已降级为文字排版，仍由 `#image-reader-*` 演示旧的横向页结构。
 
 ## 二、Legado 录屏证据与对应演示
 
@@ -135,7 +157,7 @@
 
 | 保留的字面值或表达式 | 锚点来源与原型落点 |
 |---|---|
-| `settings:{size:20,line:1.95,font:'serif',paper:'white'}` 和 `let currentView='discover', currentBook=books[0], currentChapter=11, catalogueTab='chapters'` | `stateKeys.persistent.settings`、`stateKeys.ephemeral.catalogueTab`，见 `defaultState` 与阅读器初始状态。 |
+| `settings:{size:20,line:1.95,font:'serif',paper:'white'}` 和 `let currentView='shelf', currentBook=books[0], currentChapter=11, catalogueTab='chapters'` | `stateKeys.persistent.settings`、`stateKeys.ephemeral.catalogueTab`，见 `defaultState` 与阅读器初始状态。 |
 | `const discovery={name:'',group:'all',expanded:new Set(['lamp']),source:'lamp',entry:'harbor',mode:'catalog',facet:'all',option:'all',page:1,catalogScroll:0};` | `stateKeys.ephemeral.discovery`，见 `discovery`。 |
 | `const search={query:'',scope:'all',page:1,submitted:false};`、`const manager={name:'',group:'all'};` | `stateKeys.ephemeral.search`、`stateKeys.ephemeral.manager`，见 `search`、`manager`。 |
 | `detailContext={id:book.id,sourceId:sourceId\|\|'original'`、`'原书单'`、`'搜书结果'` | `stateKeys.ephemeral.detailContext`，见 `openDetails()` 与 `renderDetails()`。 |
@@ -149,7 +171,7 @@
 | `source.updatedAt>Number(existing.updatedAt\|\|0)?'update':'existing'`、`source.bookSourceName\|\|source.name\|\|new URL(url).hostname`、`local:false,searchCapable,discoverCapable`、`inventory:[]`、「未识别搜索结构」「未识别静态发现入口」「保留本地名称、分组及搜索 / 发现开关」「缺失的能力不会补成可用规则；同地址替换也不会继承示例书籍。」 | `CASE-IMPORT-UPDATE-SAME-URL`、`CASE-IMPORT-MIXED-STATIC` 及 `t-import-*`、`t-mixed-preview`，见 `parseSources()`、`showImportReview()`、`applyImport()` 与 `#preserve-import`。 |
 | 存储键 `modu-discovery-offline-v1`、三列 `grid-template-columns:repeat(3,minmax(0,1fr))` | `stateKeys.storage.anchor` 和 `VIEW-DISCOVER`，见 `storageKey` 与 `.source-entry-list`。 |
 
-三份 fixtures 的相对路径由 `boundary.fixtures`、`bindings.fixtures` 和用例引用固定，脚本检查文件存在且为有效 JSON。书源名、时间戳和能力组合由导入走查核对。其余书名、作者、章名、书单顺序、阅读进度、图片卷名「第1卷」等演示值要核对下表的流程预期。`flows.json` 中的 `expect`、`stateWrite` 与 `recordedRoutes` 分别记录流程预期、状态和取证。[流程定义](./flows.json) · [导入走查](./fixtures/README.md)
+`01`–`03` 三份 fixtures 的相对路径由 `boundary.fixtures`、`bindings.fixtures` 和用例引用固定，脚本检查文件存在且为有效 JSON；`04-tuku-comic.json` 不参与这些流程，由原型数据脚本直接引用。书源名、时间戳和能力组合由导入走查核对。其余书名、作者、章名、书单顺序、阅读进度、图片卷名「第1卷」等演示值要核对下表的流程预期。`flows.json` 中的 `expect`、`stateWrite` 与 `recordedRoutes` 分别记录流程预期、状态和取证。[流程定义](./flows.json) · [导入走查](./fixtures/README.md)
 
 本次静态核对发现一个已有缺口。`flow-source-switch` 的 `t-source-switch-open-detail` 仍查找 `sourceIds.length<2?'disabled':''`，`renderDetails()` 已用 `canSwitch=sourceIds.length>1` 和对应的按钮条件渲染。这里记录现有差异，源代码中的位置为 `#detail-source`。[流程定义](./flows.json) · [详情脚本](./prototype/js/05-detail.js)
 
@@ -164,7 +186,7 @@
 | `VIEW-SEARCH` | `#view-search`、`#book-search-form`、`#book-search-input`、`#search-scope`、`#book-search-results`、`[data-query="潮汐档案"]` | 初始 5 个源参与搜书，范围下拉有 10 项。搜「潮汐档案」合并为 1 本，候选 `lamp,star,paper`，单源 `source:paper` 仍命中。导入 `south` 后 6 个源参与，候选增加 `south`。单独导入混合批次后，范围下拉有 13 项，外部源只贡献可选范围。 |
 | `VIEW-DETAIL` | `#main-dialog`、`#dialog-title`、`#detail-source`、`#detail-info-title`、`#detail-chapters`、`[data-detail-chapter][data-chapter-book]` | 《潮汐档案》可见 4 个来源，含未参与本次搜书的 `old`，note 显示「本次找到 3 个来处。」。换至 `star` 显示星舟档案并保留进度。目录为 3 章，可直开第二章「堤岸上的刻痕」或读到末章「仍然亮着的窗」。 |
 | `VIEW-READER` | `#reader`、`#chapter-heading`、`#chapter-progress`、`#chapter-progress-label`、`#reader-status-progress`、`#reader-details`、`#reader-add`、`#exit-reader`、`#image-reader`、`#image-reader-controls`、`#image-reader-footer` | 直开《潮汐档案》第二章时 `trialSession.id=8`、`chapter:1`、`progress:33`、`scrollRatio:0`，历史换源后为 `sourceId:star`，试读书签为 `[1]`。放弃清除临时状态，加入将来源、进度、书签写入书架状态。图片路线用《山野图记》的一卷及第二节列出的页脚文案。 |
-| `VIEW-SOURCES` | `#view-sources`、`#source-list`、`#manage-source-name`、`#manage-group`、`#edit-source-type`、`[data-source-menu]`、`[data-source-search]`、`[data-source-discover]`、`[data-search-source]`、`[data-browse-source]` | 管理初始 7 源。`paper` 仅搜索，`slow` 仅发现，`flow` 动态发现不可用，`old` 两项能力均有且开关默认关闭。单独切换 `lamp` 开关与复用 `south` 的搜书、书单是走查输入。历史复测 B 的 `slow` 本地书数为 4，当前初始化补入《山野图记》后为 5。 |
+| `VIEW-SOURCES` | `#view-sources`、`#source-list`、`#manage-source-name`、`#manage-group`、`[data-source-menu]`、`[data-source-search]`、`[data-source-discover]`、`[data-search-source]`、`[data-browse-source]` | 管理初始 7 源。`paper` 仅搜索，`slow` 仅发现，`flow` 动态发现不可用，`old` 两项能力均有且开关默认关闭。单独切换 `lamp` 开关与复用 `south` 的搜书、书单是走查输入。历史复测 B 的 `slow` 本地书数为 4，当前初始化补入《山野图记》后为 5。 |
 | `VIEW-IMPORT` | `#source-content`、`#source-file`、`#preserve-import`、`#import-error`、`[data-import-index]`、`[data-action="apply-import"]` | 留白书局 01 和 02 同址、不同时间戳，存为 `https://liubai.invalid/`。预览依次覆盖新增、可更新、重导较旧版时已存在。保留本地设置时沿用「随笔」及原开关。取消保留时改用「旧书」及 02 的开关。03 的 4 种静态结构、域名回退、外部发现 0 本和坏 JSON 行内错误均有历史走查。 |
 
 另有几组由走查输入产生的历史值。发现目录回退检查使用 `catalogScroll=100`。阅读器后退、前进及刷新检查使用在架《雾港来信》第十二章「灯塔来客」、36%、`sourceId:old`、`scrollRatio:0.4198`（`readerScrollTop:563`）及书架「在读」筛选下的 3 本。导入错误恢复记录使用 `https://pasted.example/`、恢复测试源 `https://recovered-source.invalid/`，并以「没有这个书源zzz」与 `0 / 5` 核对发现筛选空态。这些值保存在历史观测中，原型定义以第一节的初始数据为准。[历史覆盖矩阵与后退、前进、刷新记录](./verification.md)
@@ -179,24 +201,24 @@
 
 ## 五、静态外部源的用途
 
-三份外部导入样例是演示用的静态外部源。导入成功表示原型已保存静态元数据。外部源的 `local:false`、`inventory:[]`，其发现页 `#discover-results .external-state` 显示「入口已记录，尚未连接书源」，全局搜书将其计为「外部源仅静态记录」。页面的 CSP 使用 `connect-src 'none'`。真实可用的书源样本在仓库其他位置。[导入样例说明](./fixtures/README.md) · [原型页面](./prototype/discovery.html) · [书源脚本](./prototype/js/06-sources.js)
+三份外部导入样例是演示用的静态外部源。导入成功表示原型已保存静态元数据。外部源的 `local:false`、`inventory:[]`，其发现页 `#discover-results .external-state` 显示「入口已记录，尚未连接书源」，全局搜书将其计为「外部源仅静态记录」。页面的 CSP 使用 `connect-src 'none'`。`04-tuku-comic.json` 不通过导入入口提供，也不进入全局搜书的外部源统计，它是内置离线样例 `tukuComicSource` 的数据契约。真实可用的书源样本在仓库其他位置。[导入样例说明](./fixtures/README.md) · [原型页面](./prototype/discovery.html) · [书源脚本](./prototype/js/06-sources.js)
 
 内置书源及通过 `confirmSample()` 加入的「南窗小集」使用预置本地书目和原创正文，支持走查发现、搜书、阅读与换源。[交接索引](./README.md) · [研究记录](./source-research.md)
 
 ## 六、与真实书源运行能力的差距
 
-书源内容样例覆盖文本类、免登录、静态成功路径。导入也带有静态结构诊断和错误样例，图片路线使用本地插图演示阅读器状态。源编辑页 `#edit-source-type` 显示的「图片」对应 `slow` 的演示标记。[导入样例说明](./fixtures/README.md) · [书源脚本](./prototype/js/06-sources.js) · [图片阅读脚本](./prototype/js/08-reader-image.js) · [Flutter 映射](./flutter-map.md)
+样例覆盖两种书源类型：`01`–`03` 是文本类（`bookSourceType: 0`）、免登录、静态成功路径的导入样例；`04-tuku-comic.json` 与 `tukuComicSource` 是图片类（`bookSourceType: 2`）的真实 S0 结构，但内容全部走 `/offline-sample/` 与本地素材离线回放，仍是离线样例，不是联网运行。`@js:` 在夹具里以数据形态保留（`ruleContent.content` 的 `String.raw` 文本与 `tukuComicBlockSources` 的 `attr-js` 样例），原型不执行脚本、不解析 JavaScript、不发起请求。源编辑页（六 Tab 编辑器）已在本轮删除，原 `#edit-source-type` 不再存在。[导入样例说明](./fixtures/README.md) · [书源脚本](./prototype/js/06-sources.js) · [图片阅读脚本](./prototype/js/08-reader-image.js) · [Flutter 映射](./flutter-map.md)
 
 以下是真实书源运行可能用到、演示数据与离线原型均未覆盖的能力。表中同时列出界面上容易被当成运行能力的占位。[Legado 兼容规范](../../compat/legado-compat-spec.md) · [能力矩阵](../../compat/legado-capability-matrix.md)
 
 | 真实书源能力 | 原型中的对应位置或状态 |
 |---|---|
-| 登录与会话校验 `loginUrl`、`loginUi`、`loginCheckJs` | `editSource()` 显示空的只读登录字段。登录执行未在原型中找到。 |
-| 书源 JS 引擎、`java.getString`、`java.ajax`、`java.startBrowserAwait` 与 `Packages.java.*` JVM 类直调 | `parseSources()`、`parseExplore()` 只读取可静态识别的结构。书源脚本执行和 JVM 桥接未在原型中找到。 |
-| Cookie 管理，例如 `enabledCookieJar` 和会话 Cookie | `editSource()` 中 `CookieJar` 为禁用的展示项。书源 Cookie 管理未在原型中找到。 |
-| 响应或图片内容解密，包括 `ruleContent.imageDecode` | `#image-reader-art` 使用本地 SVG，`renderImageChapter()` 等待浏览器图片解码。书源响应解密未在原型中找到。 |
+| 登录与会话校验 `loginUrl`、`loginUi`、`loginCheckJs` | 书源编辑界面已删除，登录字段只存在于书源 JSON 数据中；真实 S0 夹具保留 `header` 等字段。登录执行未在原型中找到。 |
+| 书源 JS 引擎、`java.getString`、`java.ajax`、`java.startBrowserAwait` 与 `Packages.java.*` JVM 类直调 | `@js:` 仅在 `ruleContent.content`（`tukuComicSource`）与 `blockSources`（`attr-js`）中作为数据形态出现；`parseSources()`、`parseExplore()` 只读取可静态识别的结构，不执行脚本。JS 沙箱、规则执行和 JVM 桥接未在原型中找到。 |
+| Cookie 管理，例如 `enabledCookieJar` 和会话 Cookie | 书源编辑界面已删除，`enabledCookieJar` 等只在书源 JSON 中保留字段；书源 Cookie 管理未在原型中找到。 |
+| 响应或图片内容解密，包括 `ruleContent.imageDecode` | 图片块 `src` 使用本地 SVG 素材（`art/03.svg`–`art/11.svg`），`brokenImageChapter` 用缺失的 `art/99-missing.svg` 演示失败；`encoding: 'base64-data-url'` 只是块数据形态，没有真实解码。书源响应解密未在原型中找到。 |
 | 多线路轮换 | `#detail-source` 在虚构来源之间切换，候选共用本地正文。请求线路轮换和故障回退未在原型中找到。 |
-| 并发限速 `concurrentRate` | `renderBookSearch()` 遍历本地书目。书源请求调度与限速未在原型中找到。 |
-| 动态 `exploreUrl`（例如 `@js:`） | `parseExplore()` 识别并跳过动态入口，`flow.dynamicDiscover:true` 仅展示「动态发现入口暂不可用」。动态分类执行未在原型中找到。 |
+| 并发限速 `concurrentRate` | 搜索走 `searchReplayFor` 的本地回放用例，发现走 `tukuComicResultsFor`；书源请求调度与限速未在原型中找到。 |
+| 动态 `exploreUrl`（例如 `@js:`） | `tukuComicSource.exploreUrl` 是真实 S0 的静态 132 条 JSON；`@js:` 只出现在 `ruleContent.content` 的数据形态中。`flow.dynamicDiscover:true` 仅展示「动态发现入口暂不可用」，动态分类执行未在原型中找到。 |
 
-这是交接原型的已知边界，交接范围是离线呈现交互与状态。[研究记录](./source-research.md) · [Flutter 映射](./flutter-map.md)
+这是交接原型的已知边界，交接范围是离线呈现交互与状态：原型支持的是 `exploreUrl` 静态入口、`{{page}}` 翻页与 `checkKeyWord` 的本地回放语义，不是可执行的书源运行时。[研究记录](./source-research.md) · [Flutter 映射](./flutter-map.md)

@@ -51,11 +51,11 @@
 
 2. 已上架的书打开时按记录里的书源地址取源（[apps/reader/lib/features/reader/data/reader_content_repository.dart:350-361](../../../apps/reader/lib/features/reader/data/reader_content_repository.dart)），这一步不看开关，停用书源不会阻止老书继续读。缓存又先于请求（[同文件:76-83,199-209](../../../apps/reader/lib/features/reader/data/reader_content_repository.dart)），书源被移除后，目录和目标章节若都已缓存仍能继续阅读，否则会提示重新添加原书源。更新书源不会自动清掉旧缓存，书架也没有换源迁移入口。
 
-3. 默认规则引擎没有接入 JS 运行时（[apps/reader/lib/core/services/app_services.dart:115](../../../apps/reader/lib/core/services/app_services.dart)），JS 求值器当前只返回不支持（[apps/reader/lib/core/engine/js_evaluator.dart:35-49](../../../apps/reader/lib/core/engine/js_evaluator.dart)）。带 JS 的规则可能顺利导入，到执行搜索或正文时才失败，检查服务对纯 JS 书源也只报不可校验（[apps/reader/lib/core/services/source_checker.dart:200-210](../../../apps/reader/lib/core/services/source_checker.dart)），所以一次失败不足以把整个书源判死。当前墨读没有网页登录和媒体阅读，Agent 草案可用于验证链路，还不算日常管理入口。
+3. 默认规则引擎没有接入 JS 运行时：[apps/reader/lib/core/services/app_services.dart:116](../../../apps/reader/lib/core/services/app_services.dart) 直接构造 `DefaultRuleEngine()`（未注入 `JsEvaluator`），`@js:` / `<js>` 走 [apps/reader/lib/core/engine/default_rule_engine.dart:427-447](../../../apps/reader/lib/core/engine/default_rule_engine.dart) 的 `_evalJs` 并记录「当前未接入 JS 引擎」；JS 求值器只有桩实现（[apps/reader/lib/core/engine/js_evaluator.dart:44-47](../../../apps/reader/lib/core/engine/js_evaluator.dart) 的 `UnsupportedJsEvaluator`，`lib` 其他位置未 grep 到直接引用）。带 JS 的规则可能顺利导入，到执行搜索或正文时才失败，检查服务对纯 JS 书源也只报不可校验（[apps/reader/lib/core/services/source_checker.dart:200-210](../../../apps/reader/lib/core/services/source_checker.dart)），所以一次失败不足以把整个书源判死。当前墨读没有网页登录和媒体阅读，Agent 草案可用于验证链路，还不算日常管理入口。
 
 ## 当前交接样稿的四条路径
 
-下面四条对应当前交接样稿的复现与验收路径。样稿已交付，并包含发现页按书源浏览分类书单、跨源搜索合并同书名同作者并选择来源、换源保留章节与进度等离线演示；请按 [README.md](./README.md) 复现，以 [verification.md](./verification.md) 的实测记录区分已验证与待验证行为。以下不描述当前 Flutter 工程已有的能力：Flutter 目前尚无独立的发现浏览、跨源搜索聚合与换源入口，仍待开发。样稿不要求分组编辑和编辑书源，参考应用提供这些能力已在前面研究结论中记录。
+下面四条对应当前交接样稿的复现与验收路径。样稿已交付，并包含发现页按书源浏览分类书单、跨源搜索合并同书名同作者并选择来源、换源保留章节与进度等离线演示；图库漫画改版后又加入 `bookSourceType: 2` 的离线样例（`fixtures/04-tuku-comic.json` 与 `tukuComicSource`）：发现页 130 个分类组合、`{{page}}` 翻页、独立状态字段、纵向图文流阅读器（文字块 / 图片块、空章与坏图变体、布局权重三情况）。请按 [README.md](./README.md) 复现，以 [verification.md](./verification.md) 的实测记录区分已验证与待验证行为。以下不描述当前 Flutter 工程已有的能力：Flutter 目前尚无独立的发现浏览、跨源搜索聚合与换源入口，仍待开发。样稿不要求分组编辑和编辑书源，六 Tab 编辑器已在本轮删除，参考应用提供这些能力已在前面研究结论中记录。样稿里的 `@js:` 只作为数据形态保留（`ruleContent.content` 的 `String.raw` 文本、`tukuComicBlockSources` 的 `attr-js` 样例），不执行脚本、不发起网络请求。
 
 | 场景 | 验收目标 |
 | --- | --- |
@@ -63,3 +63,17 @@
 | 有书名 | 能跨源搜索并在结果中选择来源 |
 | 管理已有书源 | 重开能直接浏览或搜已有书源，单独控制是否参与搜书与是否显示在发现，两个开关互不影响 |
 | 未入架阅读 | 退出时能选择保留进书架，或放弃并清理临时阅读 |
+
+## 字段体系与交接稿实际覆盖
+
+| 统计口径 | 数值或范围 |
+|---|---|
+| Legado 书源完整字段 | 35 个顶层字段 + 6 个规则对象 |
+| 真实 tuku.cc S0 用到的顶层字段 | 18 个 |
+| 改版前稿子实际用到的顶层字段 | 12–13 个；`ruleSearch` / `ruleExplore` 各 4 个子字段 |
+| 改版前缺席的规则对象 | `ruleBookInfo` / `ruleToc` / `ruleContent` 及其几十个子字段（Wave 2–4 已补 `ruleContent.content` 与 `ruleBookInfo` 空对象） |
+| 稿子曾有而需求未要求的界面能力 | 20 项（书源管理、分组、调试、编辑规则等），其中六 Tab 编辑器已在本轮删除 |
+
+**需求说明的定位**：`docs/versions/multi-model-profiles-v2/` 下用户提供的 81 行文档把目标写成「多站点聚合阅读客户端，站点适配以外部规则文件（书源）形式下发」，首批站点 tuku.cc（漫画）。该文档未在当前工作树中找到（该目录下仅有 `README.md`，为「内嵌 dsh 多模型配置档案」需求，与此无关；全文 grep「多站点聚合 / 图文流模式 / 首批站点」仅命中本节）。界面清单只有搜索结果列表、发现/分类页、详情页、目录页、阅读页（文本模式 / 图文流模式）；功能能力 5 项（搜索 / 发现 / 详情 / 目录 / 正文），规则表达力 6 条（选择器语法、多值拼接、JS 后处理管道、URL 模板变量、请求态控制、容错），验收标准 5 条，并明确区分文本类与图片类书源。需求说明全文未提章节校验、换源、优先级/排序/评分、分类/标签/更新时间/字数/评分/是否完结、App 内编辑规则/实时调试/诊断、删除/更新/备份/分享/导出。
+
+**三态区分**：`@js:` 在 `04-tuku-comic.json` 与 `tukuComicSource.ruleContent.content` 里只是数据形态，原型不执行脚本，仍是离线回放、没有真实网络请求；Flutter 侧默认规则引擎同样没有 JS 运行时：`AppServices` 在 [apps/reader/lib/core/services/app_services.dart:116](../../../apps/reader/lib/core/services/app_services.dart) 构造 `DefaultRuleEngine()` 未注入求值器，`@js:` 在 [apps/reader/lib/core/engine/default_rule_engine.dart:427-447](../../../apps/reader/lib/core/engine/default_rule_engine.dart) 只记「当前未接入 JS 引擎」，求值器接口仅有桩 [apps/reader/lib/core/engine/js_evaluator.dart:44-47](../../../apps/reader/lib/core/engine/js_evaluator.dart) 的 `UnsupportedJsEvaluator`。两侧目前都没有可执行的 JS 沙箱。

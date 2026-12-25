@@ -245,7 +245,7 @@
       <a href="./flutter-map.md" target="_blank" rel="noopener" title="查看 flutter-map.md，Flutter 实现映射">flutter-map.md</a>
     </nav>
     <div class="header-actions">
-      <a class="action open-link" href="./prototype/discovery.html" target="_blank" rel="noopener" aria-label="在新标签页独立打开原型初始页" title="独立打开原型初始页 · 发现">
+      <a class="action open-link" href="./prototype/discovery.html" target="_blank" rel="noopener" aria-label="在新标签页独立打开原型初始页" title="独立打开原型初始页 · 书架">
         <span><span class="open-wide">独立打开</span>原型</span><svg class="icon" aria-hidden="true"><use href="#icon-open"/></svg>
       </a>
       <button id="guide-toggle" class="action" type="button" aria-expanded="true" aria-controls="interaction-guide">
@@ -291,7 +291,7 @@
       </div>
       <footer class="canvas-footer">
         <p>切换画幅保留当前交互</p>
-        <p>原型初始页为发现 · 离线示例</p>
+        <p>原型初始页为书架 · 离线示例</p>
       </footer>
     </section>
 
@@ -301,28 +301,28 @@
         <button id="guide-close" class="close-button" type="button" aria-label="收起交互说明" title="收起交互说明"><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button>
       </div>
       <div class="guide-body">
-        <p class="guide-intro">手工走查说明<br>切换任务只更换说明，不跳转原型。请在左侧画布内操作，小屏可先收起说明。</p>
-        <p class="guide-start">以下计数以全新示例状态为准，建议依次走查。原型会记住本地操作，重新验收前请按 README.md 准备全新状态。</p>
+        <p class="guide-intro">在画布内按步骤操作。切换任务只更换说明，小屏可先收起说明。</p>
+        <p class="guide-start">计数以全新示例状态为准。复验前可按 README.md 重置本地示例状态。</p>
         <label class="task-label" for="task-select">选择用户任务</label>
         <select id="task-select" class="task-picker" aria-controls="task-browse task-search task-read task-sources">
-          <option value="task-browse">按书源逛分类</option>
+          <option value="task-browse">导入书源到阅读</option>
           <option value="task-search">搜书选来源</option>
           <option value="task-read">试读后决定是否加架</option>
           <option value="task-sources">管理和复用已有源</option>
         </select>
 
         <section id="task-browse" class="task-panel" aria-labelledby="title-browse">
-          <h3 id="title-browse">按书源逛分类</h3>
-          <p class="route" aria-label="视图路径"><code>VIEW-DISCOVER</code><span>→</span><code>VIEW-LIST</code><span>→</span><code>VIEW-DETAIL</code></p>
-          <p class="section-label">怎么走</p>
+          <h3 id="title-browse">导入书源到阅读</h3>
+          <p class="route" aria-label="视图路径"><code>VIEW-SOURCES</code><span>→</span><code>VIEW-IMPORT</code><span>→</span><code>VIEW-DISCOVER</code><span>→</span><code>VIEW-LIST</code><span>→</span><code>VIEW-DETAIL</code><span>→</span><code>VIEW-READER</code></p>
           <ol class="steps">
-            <li>在发现页的书源筛选框输入“琅灯”，确认“琅灯书房”已展开，选择“海港与悬疑”。</li>
-            <li>在书单打开《潮汐档案》，核对“当前来源”为“琅灯书房”。</li>
-            <li>返回原书单；容器内容盒宽 ≤760 时点“书源目录”，更宽时点面包屑“发现”，回到书源目录核对筛选仍为“琅灯”。</li>
+            <li>进「书源」→「导入书源」，选择「从文件导入 JSON / TXT」，或复制夹具的 JSON 到输入框。点「识别并预览」，核对「图库漫画」、地址与「图片 · 已启用」，点「保存所选书源」。<a href="./fixtures/04-tuku-comic.json" target="_blank" rel="noopener">图库漫画离线夹具</a></li>
+            <li>点「看分类」。若显示书源目录，在已展开的「图库漫画」下点「热血-港台」进入书单。保持「连载中」，选地区「日本」和题材「恋爱」。说明中显示 130 个分类组合及当前 URL。</li>
+            <li>点「下一页」，核对「第 2 / 2 页」。点《和青梅竹马之间不会有恋爱喜剧》卡片下的「详情链接」。核对作者下方的「状态」，展开「查看目录」，点「第1话 一起长大的早晨」。</li>
+            <li>沿图文流向下滚动，依次查看旁白和六张图。通过工具栏的「目录」或章节选择器切换章节。横屏时正文区仍可滚到末图。</li>
+            <li>图文流点「返回」，试读确认选「暂不加入，返回」。恢复详情后点「返回原书单」，核对仍为该分类第 2 页。</li>
+            <li>点「书源目录」或面包屑「发现」，在「琅灯书房」下点「海港与悬疑」。若书源已收起，先展开。打开《潮汐档案》，从「查看目录」点「堤岸上的刻痕」进入文字阅读。点「返回来处」→「暂不加入，返回」→「返回原书单」，核对返回文字书单。</li>
           </ol>
-          <p class="section-label">预期看到</p>
-          <p class="expectation">筛选后只列出匹配的书源。书单对应“海港与悬疑”，详情承接琅灯来源；返回后保留书源筛选与书单状态。</p>
-          <p class="sample-note"><strong>离线示例</strong>书源、分类与书目来自随稿样本，不会请求真实书源站点。已入架的书再次打开时会沿用保存的来源。</p>
+          <p class="sample-note"><strong>离线回放</strong>分类来自导入源的声明条目，图文和文字正文取自本地夹具。</p>
         </section>
 
         <section id="task-search" class="task-panel" aria-labelledby="title-search" hidden>
@@ -331,7 +331,7 @@
           <p class="section-label">怎么走</p>
           <ol class="steps">
             <li>从顶栏进入“搜书”，在全部参与搜书的源中输入“潮汐档案”并搜索。</li>
-            <li>打开标有“3 个可选书源”的结果。在详情的“当前来源”中选择“星舟档案”。</li>
+            <li>打开标有「3 个来源」的结果。在详情的「来源」一行选择「星舟档案」。</li>
             <li>核对所选来源，再返回搜书结果。下一条试读任务可从这里再次打开详情。</li>
           </ol>
           <p class="section-label">预期看到</p>
@@ -344,7 +344,7 @@
           <p class="route" aria-label="视图路径"><code>VIEW-DETAIL</code><span>→</span><code>VIEW-READER</code><span>→</span><code>VIEW-SHELF</code></p>
           <p class="section-label">怎么走</p>
           <ol class="steps">
-            <li>从搜书结果打开未入架的《潮汐档案》，先在详情“当前来源”选择“星舟档案”，再展开详情内目录点“堤岸上的刻痕”，直接打开第二章（不必点“开始阅读”）。</li>
+            <li>从搜书结果打开未入架的《潮汐档案》，在详情的「来源」一行选择「星舟档案」，再展开「查看目录」，点「堤岸上的刻痕」打开第二章。</li>
             <li>返回来处，在退出确认中选“暂不加入，返回”。回到原详情后关闭它，进入书架，确认仍为 7 本。</li>
             <li>从搜书结果重新打开未入架详情并重选“星舟档案”，再次从详情内目录打开第二章。退出时选“加入并返回”，关闭详情后进入书架，核对为 8 本，打开《潮汐档案》续读第二章与星舟来源。</li>
           </ol>
@@ -359,18 +359,17 @@
           <p class="section-label">怎么走</p>
           <ol class="steps">
             <li>进入“书源”，只关闭琅灯书房的“开启发现”，保留“参与搜书”开启。</li>
-            <li>从主导航进入“发现”；必要时先返回目录（容器内容盒宽 ≤760 时点“书源目录”，更宽时点面包屑“发现”），点“清除筛选”，核对计数为“3 / 3 个发现书源”，目录只剩松风文库、星舟档案、慢页茶屋。</li>
-            <li>从顶栏进入搜书，在搜索范围选择“全部参与搜书的源”，全选替换搜索词为“潮汐档案”并搜索。核对结果仍标“3 个可选书源”（候选 lamp、star、paper）；回“书源”核对琅灯书房的“参与搜书”仍开启、“开启发现”仍关闭。</li>
+            <li>从主导航进「发现」。必要时点「书源目录」或面包屑「发现」返回目录，点「清除筛选」，核对目录中琅灯书房已消失。</li>
+            <li>从顶栏进入搜书，在范围内选择「全部参与搜书的源」，用「潮汐档案」替换搜索词并提交。核对结果仍标「3 个来源」。回到「书源」，核对琅灯书房参与搜书、关闭发现。</li>
             <li>之后可从已有源“去搜书”复用；进入导入视图后点“暂不添加”取消返回，列表不变；也可用“导入示例书源”加入“南窗小集”，再“在此搜书”复用。</li>
           </ol>
           <p class="section-label">预期看到</p>
           <p class="expectation">两个开关互不影响，关闭发现后全量搜书仍包含琅灯。先用主导航与全量搜索核对开关，不得用发现目录快捷入口验证关闭状态（它会重新开启发现），再体验已有源快捷搜书、取消与内置南窗小集。“去搜书”会开启参与搜书，“去逛逛”会开启发现。导入取消时列表不变，确认示例导入后可继续找书。</p>
-          <p class="sample-note"><strong>离线示例</strong>南窗小集是内置示例源，使用本地书目；先核对开关，再验证已有源快捷搜书、取消与内置南窗小集。外部文件导入另设独立场景，详见 <a href="./fixtures/README.md" target="_blank" rel="noopener">fixtures/README.md</a>，只做静态结构识别，不执行规则、不请求站点，也不生成联网书籍。</p>
+          <p class="sample-note"><strong>导入夹具</strong>南窗小集使用内置书目。新增、同址更新和混合批次可按夹具说明分别复验。<a href="./fixtures/README.md" target="_blank" rel="noopener">夹具说明</a></p>
         </section>
 
         <div class="handoff-note">
-          <p>视图 ID 用于对照交接文件。各视图请在原型中手动进入，具体入口与文案以原型为准。</p>
-          <p>开发者与 AI 先读顶部的 README.md，再结合 flows.json 和 flutter-map.md。离线原型不代表 Flutter 已实现，实现范围与数据保存规则以这些材料为准。</p>
+          <p>用视图编号对照交接索引，组件尺寸和 Flutter 接入位置见顶部文档。</p>
         </div>
       </div>
     </aside>

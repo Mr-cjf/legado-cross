@@ -1,5 +1,18 @@
 'use strict';
 
+    // 图库漫画单源搜索回放：展开 searchUrl 的 {{key}}（已编码），按 ruleSearch.checkKeyWord 核对；不匹配返回 0 条。
+    function searchReplayFor(source,rawQuery) {
+      if(!source||source.offlineSample!==true||String(source.sampleMarker||'')!==TUKU_OFFLINE_MARKER||!String(source.replayPathPrefix||'').trim())return null;
+      const keyword=String(source?.checkKeyWord||source?.ruleSearch?.checkKeyWord||'').trim(),template=String(source?.searchUrl||'').trim();
+      if(!keyword||!template)return null;
+      const expanded=template.replace(/\{\{key\}\}/g,encodeURIComponent(rawQuery));
+      let key=rawQuery;
+      try { const first=new URL(expanded,'https://offline.invalid/').searchParams.values().next(); if(!first.done)key=first.value; } catch (_) {}
+      const matched=String(key).toLocaleLowerCase().includes(keyword.toLocaleLowerCase());
+      const cases=typeof tukuComicSearchCases!=='undefined'?tukuComicSearchCases:[];
+      const hit=cases.find(item=>item.match==='checkKeyWord-hit');
+      return {expanded,results:matched&&hit?hit.results||[]:[]};
+    }
     function openSearch(scope) {if(scope)search.scope=scope;go('search',{top:0});requestAnimationFrame(()=>$('#book-search-input').focus({preventScroll:true}));}
     function openShelfSearch() {$('#search-input').value='';renderSearch('');openDialog('#search-dialog');requestAnimationFrame(()=>$('#search-input').focus());}
     function renderSearch(query) {
@@ -26,10 +39,14 @@
         $('#search-suggestions').innerHTML=['潮汐档案','许青川','松下问剑','失重花园'].map(query=>`<button data-query="${query}">${query}</button>`).join('');
         $('#search-scope-note').innerHTML=`${icon('source','small')}<span>${participating.length} 个源参与搜书${external.length?` · ${external.length} 个外部源仅静态记录`:''}</span><button class="text-button" data-nav="sources">调整范围</button>`;
         if(!search.submitted||!search.query.trim()) {$('#book-search-summary').textContent='';$('#book-search-results').innerHTML=`<div class="search-ready"><span class="eyebrow">一本书的来处</span><h2>把惦记的书，找回来。</h2><p>输入书名或作者，在所选书源中查找。<br>也可以先从《潮汐档案》开始。</p><button class="button outline" data-query="潮汐档案">找找《潮汐档案》${icon('arrow','small')}</button></div>`;$('#book-search-pagination').innerHTML='';clearRegionState(container);clearRegionStatus(container);return;}
-        const query=search.query.trim().toLocaleLowerCase(),rawResults=[];
+        const rawQuery=search.query.trim(),query=rawQuery.toLocaleLowerCase(),rawResults=[];
         local.forEach(source=>(source.inventory||[]).forEach(id=>{const book=books.find(item=>item.id===id);if(!book||!(book.title+book.author).toLocaleLowerCase().includes(query))return;rawResults.push({book,sourceId:source.id});}));
+        // 图库漫画单源回放：searchUrl 展开已编码的 {{key}}，按 ruleSearch.checkKeyWord 核对后取本地结果。
+        let replayUrl='';
+        participating.forEach(source=>{const replay=searchReplayFor(source,rawQuery);if(!replay)return;if(!replayUrl)replayUrl=replay.expanded;replay.results.forEach(book=>rawResults.push({book,sourceId:source.id}));});
         const results=mergeSearchResults(rawResults);search.page=Math.max(1,Math.min(search.page,Math.ceil(results.length/3)||1));
         $('#book-search-summary').innerHTML=`<span>“${escapeHTML(search.query)}” · 找到 ${results.length} 本作品</span><span>同名、同作者已合并</span>`;
+        $('#book-search-summary').dataset.searchQueryUrl=replayUrl;
         if(!results.length) {
           $('#book-search-results').innerHTML='';$('#book-search-pagination').innerHTML='';
           const appendEmptyAction=html=>{const block=findRegionStatus(container)?.nextElementSibling;if(block)block.insertAdjacentHTML('beforeend',html);};

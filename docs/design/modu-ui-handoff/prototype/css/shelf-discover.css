@@ -84,7 +84,7 @@
     .source-section+.source-section { margin-top:19px; }
     .source-section-label { display:flex; align-items:center; gap:7px; color:var(--muted); font-size:10px; margin-bottom:8px; font-weight:400; }
     .source-section-label:before { content:""; width:10px; height:1px; background:var(--accent); }
-    .source-entry-list { display:flex; flex-wrap:wrap; gap:6px; }
+    .source-entry-list { --entry-gap:6px; display:flex; flex-wrap:wrap; gap:var(--entry-gap); }
     .source-entry { padding:0 10px; min-height:40px; border:1px solid var(--line); border-radius:5px; font-size:10px; color:var(--text); flex:1 0 auto; text-align:center; transition:background .15s; }
     .source-entry:hover { border-color:#849c79; background:var(--soft); }
     .source-entry.active { border-color:#8ca480; background:var(--green-soft); color:var(--green); }
@@ -158,9 +158,21 @@
     #view-shelf>.region-status { display:flex; justify-content:center; margin-top:24px; }
     #view-discover .discovery-sources>.region-status { margin:12px 0 0; }
     #discover-results>.region-status { display:flex; margin-bottom:14px; }
-    /* 发现页分类入口：每行 3 个 */
-    .source-entry-list { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); }
-    .source-entry-list .source-entry { min-width:0; overflow-wrap:anywhere; }
+    /* 发现页分类入口：不再固定三列，改按条目 style 的 flex-basis / flex-grow 排布（间距计入条目盒宽） */
+    .source-entry-list { display:flex; flex-wrap:wrap; gap:var(--entry-gap); }
+    .source-entry-list .source-entry { min-width:0; overflow-wrap:anywhere; box-sizing:border-box; }
+    .source-entry[data-wrap-before="1"] { flex-basis:100%; }
+    /* 图库漫画两级分类：状态 → 地区 → 题材 */
+    .comic-picker { border:1px solid var(--line); border-radius:8px; padding:14px 15px 11px; margin:15px 0 16px; background:var(--surface); display:flex; flex-direction:column; gap:10px; }
+    .comic-picker-row { display:flex; align-items:flex-start; gap:10px; }
+    .comic-picker-label { flex:0 0 34px; font-size:10px; color:var(--muted); line-height:44px; }
+    .comic-chip-list { display:flex; flex-wrap:wrap; gap:var(--entry-gap,6px); flex:1; min-width:0; }
+    .comic-chip { min-height:40px; padding:0 13px; border:1px solid var(--line); border-radius:20px; font-size:10px; color:var(--text); }
+    .comic-chip.active { color:var(--green); border-color:#91a586; background:var(--green-soft); font-weight:600; }
+    .comic-genre-list { flex:1; min-width:0; }
+    .comic-picker-note { font-size:9px; color:var(--muted); margin:0; }
+    /* 图库漫画结果卡的详情链接（保留 bookUrl） */
+    .result-detail-link { display:inline-flex; align-items:center; min-height:36px; margin:0 0 14px; font-size:10px; color:var(--green); text-decoration:underline; text-underline-offset:3px; overflow-wrap:anywhere; }
     /* 发现页分类结果：单列横向条目，封面约占 21% 宽 */
     :where(.discovery-results) .result-cover { width:21%; }
     /* 发现页滚动追加：哨兵、计数与加载更多按钮 */
