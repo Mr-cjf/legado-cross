@@ -17,9 +17,11 @@ typedef SavedKeyCall = ({String credentialRef, String value});
 
 /// 可编程的 fake [AgentHost]：不启动任何进程，仅在内存里记录调用并手动推事件。
 class FakeAgentHost implements AgentHost {
-  FakeAgentHost({AgentHostState initialState = AgentHostState.ready, DateTime? clock})
-    : _state = initialState,
-      clock = clock ?? kTestNow;
+  FakeAgentHost({
+    AgentHostState initialState = AgentHostState.ready,
+    DateTime? clock,
+  }) : _state = initialState,
+       clock = clock ?? kTestNow;
 
   final DateTime clock;
   AgentHostState _state;
@@ -82,7 +84,12 @@ class FakeAgentHost implements AgentHost {
     if (custom != null) return custom();
     final id = 'session-${++_idSeed}';
     return SessionOpenResult(
-      session: makeSummary(id: id, title: '新会话', createdAt: clock, updatedAt: clock),
+      session: makeSummary(
+        id: id,
+        title: '新会话',
+        createdAt: clock,
+        updatedAt: clock,
+      ),
       contextState: AgentSessionContextState.active,
       resumed: false,
     );
@@ -110,13 +117,19 @@ class FakeAgentHost implements AgentHost {
   }
 
   @override
-  Future<void> respondApproval(RpcRequestId requestId, ApprovalDecision decision) async {
+  Future<void> respondApproval(
+    RpcRequestId requestId,
+    ApprovalDecision decision,
+  ) async {
     approvalCalls.add((requestId: requestId, decision: decision));
     await onRespondApproval?.call(requestId, decision);
   }
 
   @override
-  Future<void> answerQuestion(RpcRequestId requestId, QuestionAnswer answer) async {
+  Future<void> answerQuestion(
+    RpcRequestId requestId,
+    QuestionAnswer answer,
+  ) async {
     questionCalls.add((requestId: requestId, answer: answer));
     await onAnswerQuestion?.call(requestId, answer);
   }
@@ -144,7 +157,8 @@ class FakeAgentSessionStore implements AgentSessionStore {
   FakeAgentSessionStore({DateTime? clock}) : clock = clock ?? kTestNow;
 
   final DateTime clock;
-  final Map<String, AgentSessionSummary> sessions = <String, AgentSessionSummary>{};
+  final Map<String, AgentSessionSummary> sessions =
+      <String, AgentSessionSummary>{};
   final Map<String, List<AgentSessionEventRecord>> eventsBySession =
       <String, List<AgentSessionEventRecord>>{};
   final Map<String, int> _seqs = <String, int>{};
@@ -154,7 +168,8 @@ class FakeAgentSessionStore implements AgentSessionStore {
   int appendDraftCalls = 0;
   int readEventsCalls = 0;
   int updateSessionCalls = 0;
-  final List<AgentSessionEventDraft> appendedDrafts = <AgentSessionEventDraft>[];
+  final List<AgentSessionEventDraft> appendedDrafts =
+      <AgentSessionEventDraft>[];
 
   // 故障开关
   bool failAppendHostEvent = false;
@@ -226,7 +241,9 @@ class FakeAgentSessionStore implements AgentSessionStore {
   }
 
   @override
-  Future<List<AgentSessionEventRecord>> appendHostEvent(AgentHostEvent event) async {
+  Future<List<AgentSessionEventRecord>> appendHostEvent(
+    AgentHostEvent event,
+  ) async {
     appendHostEventCalls++;
     if (failAppendHostEvent) {
       throw AgentStoreException('写入事件失败');
@@ -238,7 +255,9 @@ class FakeAgentSessionStore implements AgentSessionStore {
   }
 
   @override
-  Future<AgentSessionEventRecord> appendDraft(AgentSessionEventDraft draft) async {
+  Future<AgentSessionEventRecord> appendDraft(
+    AgentSessionEventDraft draft,
+  ) async {
     appendDraftCalls++;
     appendedDrafts.add(draft);
     return _storeDraft(draft);
@@ -255,7 +274,9 @@ class FakeAgentSessionStore implements AgentSessionStore {
       type: draft.type,
       payload: draft.payload,
     );
-    eventsBySession.putIfAbsent(sessionId, () => <AgentSessionEventRecord>[]).add(record);
+    eventsBySession
+        .putIfAbsent(sessionId, () => <AgentSessionEventRecord>[])
+        .add(record);
     return record;
   }
 
@@ -310,6 +331,31 @@ class FakeSettingsGateway implements AgentSettingsGateway {
   bool failClearApiKey = false;
   bool failLoadConfig = false;
   bool failHasApiKey = false;
+  bool failSnapshot = false;
+  bool failRestoreSnapshot = false;
+  int snapshotCalls = 0;
+  int restoreSnapshotCalls = 0;
+
+  @override
+  Future<AgentSettingsSnapshot> snapshotHostConfig({
+    required Set<String> credentialRefs,
+  }) async {
+    snapshotCalls++;
+    if (failSnapshot) {
+      throw AgentHostException(AgentHostErrorCode.storeFailure, '读取配置失败');
+    }
+    final previousHostConfig = hostConfig;
+    final previousConfig = config;
+    final previousKeys = <String, String?>{
+      for (final ref in credentialRefs) ref: apiKeys[ref],
+    };
+    return _FakeSettingsSnapshot(
+      gateway: this,
+      previousHostConfig: previousHostConfig,
+      previousConfig: previousConfig,
+      previousKeys: previousKeys,
+    );
+  }
 
   @override
   Future<AgentHostConfig> loadHostConfig() async {
@@ -349,7 +395,16 @@ class FakeSettingsGateway implements AgentSettingsGateway {
       throw AgentHostException(AgentHostErrorCode.storeFailure, '保存配置失败');
     }
     this.config = config;
-    hostConfig = AgentHostConfig(model: config);
+    final current = hostConfig;
+    hostConfig = current.copyWith(
+      modelProfiles: [
+        for (final profile in current.modelProfiles)
+          if (profile.id == current.activeId)
+            AgentModelProfile(id: profile.id, name: profile.name, model: config)
+          else
+            profile,
+      ],
+    );
     savedConfigs.add(config);
     savedHostConfigs.add(hostConfig);
   }
@@ -379,6 +434,46 @@ class FakeSettingsGateway implements AgentSettingsGateway {
     }
     apiKeys.remove(credentialRef);
     clearedKeys.add(credentialRef);
+  }
+}
+
+class _FakeSettingsSnapshot implements AgentSettingsSnapshot {
+  _FakeSettingsSnapshot({
+    required this.gateway,
+    required this.previousHostConfig,
+    required this.previousConfig,
+    required this.previousKeys,
+  });
+
+  final FakeSettingsGateway gateway;
+  final AgentHostConfig previousHostConfig;
+  final AgentModelConfig previousConfig;
+  final Map<String, String?> previousKeys;
+  bool _restored = false;
+
+  @override
+  Future<void> restore() async {
+    if (_restored) return;
+    gateway.restoreSnapshotCalls++;
+    if (gateway.failRestoreSnapshot) {
+      throw AgentHostException(AgentHostErrorCode.storeFailure, '恢复配置失败');
+    }
+    _restored = true;
+    gateway.hostConfig = previousHostConfig;
+    gateway.config = previousConfig;
+    for (final entry in previousKeys.entries) {
+      final value = entry.value;
+      if (value == null) {
+        gateway.apiKeys.remove(entry.key);
+      } else {
+        gateway.apiKeys[entry.key] = value;
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    previousKeys.clear();
   }
 }
 
@@ -426,13 +521,16 @@ AgentSessionEventRecord makeRecord({
 }
 
 /// 常用事件记录构造器。
-AgentSessionEventRecord userRecord(int seq, String text, {String sessionId = 's1'}) =>
-    makeRecord(
-      seq: seq,
-      sessionId: sessionId,
-      type: AgentSessionEventType.userMessage,
-      payload: <String, Object?>{'text': text},
-    );
+AgentSessionEventRecord userRecord(
+  int seq,
+  String text, {
+  String sessionId = 's1',
+}) => makeRecord(
+  seq: seq,
+  sessionId: sessionId,
+  type: AgentSessionEventType.userMessage,
+  payload: <String, Object?>{'text': text},
+);
 
 AgentSessionEventRecord assistantRecord(
   int seq,
@@ -497,13 +595,16 @@ AgentSessionEventRecord toolResultRecord(
   },
 );
 
-AgentSessionEventRecord turnStartedRecord(int seq, {String sessionId = 's1', int turn = 1}) =>
-    makeRecord(
-      seq: seq,
-      sessionId: sessionId,
-      type: AgentSessionEventType.turnStarted,
-      payload: <String, Object?>{'turn': turn},
-    );
+AgentSessionEventRecord turnStartedRecord(
+  int seq, {
+  String sessionId = 's1',
+  int turn = 1,
+}) => makeRecord(
+  seq: seq,
+  sessionId: sessionId,
+  type: AgentSessionEventType.turnStarted,
+  payload: <String, Object?>{'turn': turn},
+);
 
 AgentSessionEventRecord turnEndedRecord(
   int seq, {

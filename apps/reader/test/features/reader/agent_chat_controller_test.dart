@@ -1157,8 +1157,9 @@ void main() {
       expect(gateway.savedKeys, isEmpty);
     });
 
-    test('onModelConfigSaved 抛错：配置已保存视为成功（返回 null），errorText 提示重启失败', () async {
+    test('onModelConfigSaved 抛错：回滚配置与 API Key、返回错误并提示重启失败', () async {
       final gateway = FakeSettingsGateway();
+      final initial = gateway.hostConfig;
       final controller = buildTestController(
         gateway: gateway,
         onModelConfigSaved: () async =>
@@ -1167,12 +1168,16 @@ void main() {
       addTearDown(controller.dispose);
 
       final message = await controller.applyModelConfig(
-        const AgentModelConfig(),
+        const AgentModelConfig(model: 'deepseek-v4-pro'),
+        newApiKey: 'sk-abc',
       );
 
-      expect(message, isNull);
+      expect(message, '已保存配置，但重启内嵌 Agent 失败：宿主进程未启动');
+      expect(controller.errorText, message);
       expect(gateway.savedConfigs, hasLength(1));
-      expect(controller.errorText, '已保存配置，但重启内嵌 Agent 失败：宿主进程未启动');
+      expect(gateway.hostConfig, initial);
+      expect(gateway.apiKeys, isEmpty);
+      expect(controller.lastHostConfigRestarted, isFalse);
     });
 
     test('clearApiKey：调网关并触发回调', () async {
@@ -1405,7 +1410,8 @@ void main() {
 
       expect(message, '已保存配置，但重启内嵌 Agent 失败：宿主进程未启动');
       expect(controller.errorText, message);
-      expect(gateway.savedHostConfigs, hasLength(2));
+      expect(gateway.savedHostConfigs, hasLength(1));
+      expect(gateway.restoreSnapshotCalls, 1);
       expect(gateway.hostConfig, initial);
       expect(gateway.hostConfig.model.model, AgentModelConfig.defaultModel);
       expect(controller.lastHostConfigRestarted, isFalse);
@@ -1463,10 +1469,453 @@ void main() {
 
       expect(message, '保存模型配置失败：保存凭证失败');
       expect(controller.errorText, message);
-      expect(gateway.savedHostConfigs, hasLength(2));
+      expect(gateway.savedHostConfigs, hasLength(1));
+      expect(gateway.restoreSnapshotCalls, 1);
       expect(gateway.hostConfig, initial);
       expect(gateway.savedKeys, isEmpty);
       expect(controller.lastHostConfigRestarted, isFalse);
+    });
+
+    test('applyHostConfig 新增非 active 档案：Key 写入派生存储标识，不覆盖默认 Key', () async {
+      final gateway = FakeSettingsGateway();
+      gateway.apiKeys['DEEPSEEK_API_KEY'] = 'sk-default-existing';
+      var callbackCalls = 0;
+      final controller = buildTestController(
+        gateway: gateway,
+        onModelConfigSaved: () async => callbackCalls++,
+      );
+      addTearDown(controller.dispose);
+      const added = AgentModelProfile(
+        id: 'profile-1',
+        name: '新模型',
+        model: AgentModelConfig(model: 'deepseek-v4-pro'),
+      );
+      final next = gateway.hostConfig.copyWith(
+        modelProfiles: [...gateway.hostConfig.modelProfiles, added],
+      );
+      final storageRef = added.credentialStorageRef;
+      expect(storageRef, isNot('DEEPSEEK_API_KEY'));
+
+      final message = await controller.applyHostConfig(
+        next,
+        newApiKey: 'sk-new-profile',
+        apiKeyCredentialRef: storageRef,
+        editedProfileId: 'profile-1',
+      );
+
+      expect(message, isNull);
+      expect(gateway.savedKeys.single.credentialRef, storageRef);
+      expect(gateway.savedKeys.single.value, 'sk-new-profile');
+      expect(gateway.apiKeys['DEEPSEEK_API_KEY'], 'sk-default-existing');
+      expect(gateway.apiKeys[storageRef], 'sk-new-profile');
+      expect(callbackCalls, 0);
+      expect(controller.lastHostConfigRestarted, isFalse);
+    });
+
+    test('applyHostConfig 新增未填 Key 档案：不读取默认 Key，切换后也不回退默认 Key', () async {
+      final gateway = FakeSettingsGateway();
+      gateway.apiKeys['DEEPSEEK_API_KEY'] = 'sk-default-existing';
+      var callbackCalls = 0;
+      final controller = buildTestController(
+        gateway: gateway,
+        onModelConfigSaved: () async => callbackCalls++,
+      );
+      addTearDown(controller.dispose);
+      const added = AgentModelProfile(
+        id: 'profile-1',
+        model: AgentModelConfig(model: 'deepseek-v4-pro'),
+      );
+      final next = gateway.hostConfig.copyWith(
+        modelProfiles: [...gateway.hostConfig.modelProfiles, added],
+      );
+      expect(
+        await controller.hasStoredApiKey(added.credentialStorageRef),
+        isFalse,
+      );
+
+      final saved = await controller.applyHostConfig(
+        next,
+        apiKeyCredentialRef: added.credentialStorageRef,
+        editedProfileId: 'profile-1',
+      );
+      expect(saved, isNull);
+      expect(gateway.savedKeys, isEmpty);
+      expect(gateway.apiKeys['DEEPSEEK_API_KEY'], 'sk-default-existing');
+
+      final switched = await controller.applyHostConfig(
+        next.copyWith(activeId: 'profile-1'),
+      );
+      expect(switched, isNull);
+      expect(gateway.savedHostConfigs.last.activeId, 'profile-1');
+      expect(gateway.savedKeys, isEmpty);
+      expect(gateway.apiKeys['DEEPSEEK_API_KEY'], 'sk-default-existing');
+      expect(
+        await controller.hasStoredApiKey(added.credentialStorageRef),
+        isFalse,
+      );
+      expect(callbackCalls, 1);
+      expect(controller.lastHostConfigRestarted, isTrue);
+    });
+
+    test('applyHostConfig 变更提供方或地址且旧 Key 未清：拒绝保存并要求重输或先清除', () async {
+      const oldProfile = AgentModelProfile(
+        id: 'profile-1',
+        name: '第三方',
+        model: AgentModelConfig(provider: 'openrouter', model: 'x/y'),
+      );
+      final gateway = FakeSettingsGateway(
+        hostConfig: const AgentHostConfig(
+          modelProfiles: [
+            AgentModelProfile(id: 'default', model: AgentModelConfig()),
+            oldProfile,
+          ],
+          activeId: 'default',
+        ),
+      );
+      gateway.apiKeys[oldProfile.credentialStorageRef] = 'sk-old-address';
+      var callbackCalls = 0;
+      final controller = buildTestController(
+        gateway: gateway,
+        onModelConfigSaved: () async => callbackCalls++,
+      );
+      addTearDown(controller.dispose);
+      // 仅修改 model 名称应允许。
+      const renamedModel = AgentModelProfile(
+        id: 'profile-1',
+        name: '第三方',
+        model: AgentModelConfig(provider: 'openrouter', model: 'x/y-pro'),
+      );
+      final rename = await controller.applyHostConfig(
+        gateway.hostConfig.copyWith(
+          modelProfiles: const [
+            AgentModelProfile(id: 'default', model: AgentModelConfig()),
+            renamedModel,
+          ],
+        ),
+        editedProfileId: 'profile-1',
+      );
+      expect(rename, isNull);
+      expect(
+        gateway.apiKeys[oldProfile.credentialStorageRef],
+        'sk-old-address',
+      );
+
+      // 变更 baseURL 但不重输/不先清除 → 拒绝，不落盘。
+      const movedProfile = AgentModelProfile(
+        id: 'profile-1',
+        name: '第三方',
+        model: AgentModelConfig(
+          provider: 'openrouter',
+          model: 'x/y-pro',
+          baseURL: 'https://other.example.com',
+        ),
+      );
+      final beforeCount = gateway.savedHostConfigs.length;
+      final denied = await controller.applyHostConfig(
+        gateway.hostConfig.copyWith(
+          modelProfiles: const [
+            AgentModelProfile(id: 'default', model: AgentModelConfig()),
+            movedProfile,
+          ],
+        ),
+        editedProfileId: 'profile-1',
+      );
+      expect(denied, contains('不能继续使用原地址保存的 API Key'));
+      expect(gateway.savedHostConfigs.length, beforeCount);
+      expect(callbackCalls, 0);
+      expect(gateway.restoreSnapshotCalls, 0);
+
+      // 重新输入 Key 后允许，并写入同一档案存储标识。
+      final allowed = await controller.applyHostConfig(
+        gateway.hostConfig.copyWith(
+          modelProfiles: const [
+            AgentModelProfile(id: 'default', model: AgentModelConfig()),
+            movedProfile,
+          ],
+        ),
+        newApiKey: 'sk-new-address',
+        apiKeyCredentialRef: movedProfile.credentialStorageRef,
+        editedProfileId: 'profile-1',
+      );
+      expect(allowed, isNull);
+      expect(
+        gateway.apiKeys[movedProfile.credentialStorageRef],
+        'sk-new-address',
+      );
+      expect(callbackCalls, 0);
+    });
+
+    test('applyHostConfig 等价地址不要求重输 Key，不同根地址/scheme/provider 仍拒绝', () async {
+      const oldProfile = AgentModelProfile(
+        id: 'profile-1',
+        name: '第三方',
+        model: AgentModelConfig(
+          provider: 'openrouter',
+          model: 'x/y',
+          baseURL: 'https://API.Example.com/',
+        ),
+      );
+      final gateway = FakeSettingsGateway(
+        hostConfig: const AgentHostConfig(
+          modelProfiles: [
+            AgentModelProfile(id: 'default', model: AgentModelConfig()),
+            oldProfile,
+          ],
+          activeId: 'default',
+        ),
+      );
+      gateway.apiKeys[oldProfile.credentialStorageRef] = 'sk-old-address';
+      var callbackCalls = 0;
+      final controller = buildTestController(
+        gateway: gateway,
+        onModelConfigSaved: () async => callbackCalls++,
+      );
+      addTearDown(controller.dispose);
+
+      AgentHostConfig configWith(AgentModelConfig model) =>
+          gateway.hostConfig.copyWith(
+            modelProfiles: [
+              const AgentModelProfile(id: 'default', model: AgentModelConfig()),
+              AgentModelProfile(id: 'profile-1', name: '第三方', model: model),
+            ],
+          );
+
+      const equivalent = AgentModelConfig(
+        provider: '  openrouter ',
+        model: 'x/y-pro',
+        baseURL: 'https://api.example.com:443/',
+      );
+      final saved = await controller.applyHostConfig(
+        configWith(equivalent),
+        editedProfileId: 'profile-1',
+      );
+      expect(saved, isNull);
+      expect(gateway.savedHostConfigs, hasLength(1));
+      expect(
+        gateway.hostConfig.modelProfiles[1].model.baseURL,
+        'https://api.example.com:443/',
+      );
+      expect(
+        gateway.apiKeys[oldProfile.credentialStorageRef],
+        'sk-old-address',
+      );
+      expect(callbackCalls, 0);
+
+      final beforeCount = gateway.savedHostConfigs.length;
+      for (final changed in const [
+        AgentModelConfig(
+          provider: 'anthropic',
+          model: 'x/y-pro',
+          baseURL: 'https://api.example.com',
+        ),
+        AgentModelConfig(
+          provider: 'openrouter',
+          model: 'x/y-pro',
+          baseURL: 'http://api.example.com',
+        ),
+        AgentModelConfig(
+          provider: 'openrouter',
+          model: 'x/y-pro',
+          baseURL: 'https://other.example.com',
+        ),
+        AgentModelConfig(
+          provider: 'openrouter',
+          model: 'x/y-pro',
+          baseURL: 'https://api.example.com:8443',
+        ),
+      ]) {
+        final denied = await controller.applyHostConfig(
+          configWith(changed),
+          editedProfileId: 'profile-1',
+        );
+        expect(denied, contains('不能继续使用原地址保存的 API Key'));
+      }
+      expect(gateway.savedHostConfigs.length, beforeCount);
+      expect(
+        gateway.apiKeys[oldProfile.credentialStorageRef],
+        'sk-old-address',
+      );
+      expect(callbackCalls, 0);
+    });
+
+    test('applyHostConfig 变更地址：先清除原 Key 后允许保存', () async {
+      const oldProfile = AgentModelProfile(
+        id: 'profile-1',
+        model: AgentModelConfig(provider: 'openrouter', model: 'x/y'),
+      );
+      final gateway = FakeSettingsGateway(
+        hostConfig: const AgentHostConfig(
+          modelProfiles: [
+            AgentModelProfile(id: 'default', model: AgentModelConfig()),
+            oldProfile,
+          ],
+          activeId: 'default',
+        ),
+      );
+      gateway.apiKeys[oldProfile.credentialStorageRef] = 'sk-old';
+      final controller = buildTestController(
+        gateway: gateway,
+        onModelConfigSaved: () async {},
+      );
+      addTearDown(controller.dispose);
+
+      // 非 active 档案清除 Key 不触发重启回调。
+      var callbackCalls = 0;
+      final controllerWithCallback = buildTestController(
+        gateway: gateway,
+        onModelConfigSaved: () async => callbackCalls++,
+      );
+      addTearDown(controllerWithCallback.dispose);
+      final cleared = await controllerWithCallback.clearApiKey(
+        oldProfile.credentialStorageRef,
+      );
+      expect(cleared, isNull);
+      expect(callbackCalls, 0);
+      expect(await gateway.hasApiKey(oldProfile.credentialStorageRef), isFalse);
+
+      const movedProfile = AgentModelProfile(
+        id: 'profile-1',
+        model: AgentModelConfig(
+          provider: 'openrouter',
+          model: 'x/y',
+          baseURL: 'https://other.example.com',
+        ),
+      );
+      final saved = await controller.applyHostConfig(
+        gateway.hostConfig.copyWith(
+          modelProfiles: const [
+            AgentModelProfile(id: 'default', model: AgentModelConfig()),
+            movedProfile,
+          ],
+        ),
+        editedProfileId: 'profile-1',
+      );
+      expect(saved, isNull);
+      expect(callbackCalls, 0);
+    });
+
+    test('applyHostConfig 重启失败：恢复原配置与原 Key（含原本不存在与回滚失败提示）', () async {
+      const alt = AgentModelProfile(
+        id: 'profile-1',
+        model: AgentModelConfig(provider: 'openrouter', model: 'x/y'),
+      );
+      final gateway = FakeSettingsGateway(
+        hostConfig: const AgentHostConfig(
+          modelProfiles: [
+            AgentModelProfile(id: 'default', model: AgentModelConfig()),
+            alt,
+          ],
+          activeId: 'profile-1',
+        ),
+      );
+      gateway.apiKeys[alt.credentialStorageRef] = 'sk-original';
+      final initial = gateway.hostConfig;
+      final controller = buildTestController(
+        gateway: gateway,
+        onModelConfigSaved: () async =>
+            throw AgentHostException(AgentHostErrorCode.hostExited, '启动失败'),
+      );
+      addTearDown(controller.dispose);
+      final next = initial.copyWith(
+        modelProfiles: const [
+          AgentModelProfile(id: 'default', model: AgentModelConfig()),
+          AgentModelProfile(
+            id: 'profile-1',
+            model: AgentModelConfig(
+              provider: 'openrouter',
+              model: 'x/y',
+              baseURL: 'https://new.example.com',
+            ),
+          ),
+        ],
+      );
+
+      final failed = await controller.applyHostConfig(
+        next,
+        newApiKey: 'sk-new',
+        apiKeyCredentialRef: alt.credentialStorageRef,
+        editedProfileId: 'profile-1',
+      );
+      expect(failed, contains('重启内嵌 Agent 失败'));
+      expect(gateway.hostConfig, initial);
+      expect(gateway.apiKeys[alt.credentialStorageRef], 'sk-original');
+      expect(gateway.restoreSnapshotCalls, 1);
+
+      // 原本不存在的 Key：失败后应被删除。
+      final gateway2 = FakeSettingsGateway();
+      final initial2 = gateway2.hostConfig;
+      final controller2 = buildTestController(
+        gateway: gateway2,
+        onModelConfigSaved: () async =>
+            throw AgentHostException(AgentHostErrorCode.hostExited, '启动失败'),
+      );
+      addTearDown(controller2.dispose);
+      await controller2.applyHostConfig(
+        initial2.copyWith(
+          model: const AgentModelConfig(model: 'deepseek-v4-pro'),
+        ),
+        newApiKey: 'sk-created',
+      );
+      expect(gateway2.hostConfig, initial2);
+      expect(gateway2.apiKeys, isEmpty);
+
+      // 回滚本身失败：明确提示，不假成功。
+      final gateway3 = FakeSettingsGateway()..failRestoreSnapshot = true;
+      final controller3 = buildTestController(
+        gateway: gateway3,
+        onModelConfigSaved: () async =>
+            throw AgentHostException(AgentHostErrorCode.hostExited, '启动失败'),
+      );
+      addTearDown(controller3.dispose);
+      final failed3 = await controller3.applyHostConfig(
+        gateway3.hostConfig.copyWith(
+          model: const AgentModelConfig(model: 'deepseek-v4-pro'),
+        ),
+        newApiKey: 'sk-created',
+      );
+      expect(failed3, contains('自动恢复原配置与 API Key 失败'));
+      expect(controller3.errorText, failed3);
+    });
+
+    test('applyModelConfig 在 v2 档案下写当前档案派生 Key，不丢其他档案', () async {
+      const alt = AgentModelProfile(
+        id: 'profile-1',
+        model: AgentModelConfig(model: 'deepseek-v4-pro'),
+      );
+      final gateway = FakeSettingsGateway(
+        hostConfig: const AgentHostConfig(
+          modelProfiles: [
+            AgentModelProfile(id: 'default', model: AgentModelConfig()),
+            alt,
+          ],
+          activeId: 'profile-1',
+        ),
+      );
+      gateway.apiKeys['DEEPSEEK_API_KEY'] = 'sk-default';
+      final controller = buildTestController(gateway: gateway);
+      addTearDown(controller.dispose);
+
+      final message = await controller.applyModelConfig(
+        const AgentModelConfig(model: 'deepseek-v4-flash'),
+        newApiKey: 'sk-alt-new',
+      );
+
+      expect(message, isNull);
+      expect(gateway.hostConfig.modelProfiles, hasLength(2));
+      expect(gateway.hostConfig.activeId, 'profile-1');
+      expect(gateway.hostConfig.activeProfile.model.model, 'deepseek-v4-flash');
+      expect(gateway.savedKeys.single.credentialRef, alt.credentialStorageRef);
+      expect(gateway.apiKeys['DEEPSEEK_API_KEY'], 'sk-default');
+      expect(gateway.apiKeys[alt.credentialStorageRef], 'sk-alt-new');
+
+      // 换地址且旧 Key 保留 → 拒绝。
+      final denied = await controller.applyModelConfig(
+        const AgentModelConfig(
+          model: 'deepseek-v4-flash',
+          baseURL: 'https://other.example.com',
+        ),
+      );
+      expect(denied, contains('不能继续使用原地址保存的 API Key'));
     });
   });
 

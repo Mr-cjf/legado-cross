@@ -185,7 +185,7 @@
 
 `01`–`03` 三份 fixtures 的相对路径由 `boundary.fixtures`、`bindings.fixtures` 和用例引用固定，脚本检查文件存在且为有效 JSON；`04-tuku-comic.json` 不参与这些流程，由原型数据脚本直接引用；`05-dynamic-explore.json` 在 `boundary.fixtures` 与 `bindings.fixtures` 声明（脚本校验其存在且为有效 JSON），但不被任何导入用例引用，同样不参与导入。书源名、时间戳和能力组合由导入走查核对。其余书名、作者、章名、书单顺序、阅读进度、图片卷名「第1卷」等演示值要核对下表的流程预期。`flows.json` 中的 `expect`、`stateWrite` 与 `recordedRoutes` 分别记录流程预期、状态和取证。[流程定义](./flows.json) · [导入走查](./fixtures/README.md)
 
-本次静态核对发现一个已有缺口。`flow-source-switch` 的 `t-source-switch-open-detail` 仍查找 `sourceIds.length<2?'disabled':''`，`renderDetails()` 已用 `canSwitch=sourceIds.length>1` 和对应的按钮条件渲染。这里记录现有差异，源代码中的位置为 `#detail-source`。[流程定义](./flows.json) · [详情脚本](./prototype/js/05-detail.js)
+此前静态核对记录的缺口已消除：`flow-source-switch` 的 `t-source-switch-open-detail` 已改用 `sourceAnchors` 定位 `renderDetails()` 的 `canSwitch=sourceIds.length>1` 与按钮条件渲染（`#detail-source`），`validate_flows.py` 静态检查当前实测通过（2026-12-25）。[流程定义](./flows.json) · [详情脚本](./prototype/js/05-detail.js)
 
 ### `VIEW-*` 的元素标识与历史走查值
 

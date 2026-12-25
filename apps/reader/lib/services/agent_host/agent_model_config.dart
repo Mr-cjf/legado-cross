@@ -8,6 +8,68 @@ final RegExp _windowsAbsolutePathPattern = RegExp(r'^[A-Za-z]:[\\/]');
 final RegExp _loopbackIPv4Pattern = RegExp(r'^127(?:\.\d{1,3}){3}$');
 final RegExp _controlCharPattern = RegExp(r'[\x00-\x1F\x7F]');
 
+/// 由档案 id 派生合法且稳定的凭据存储标识（`PROFILE_` + 16 位十六进制）。
+///
+/// 仅用于凭据存储层，绝不作为环境变量名传给宿主进程。
+String derivedProfileCredentialStorageRef(String profileId) {
+  var fnv = 0x811c9dc5;
+  var djb = 0x1505;
+  for (final unit in profileId.codeUnits) {
+    fnv = ((fnv ^ unit) * 0x01000193) & 0xFFFFFFFF;
+    djb = ((djb * 33) + unit) & 0xFFFFFFFF;
+  }
+  final hex =
+      '${fnv.toRadixString(16).padLeft(8, '0')}'
+      '${djb.toRadixString(16).padLeft(8, '0')}';
+  return 'PROFILE_${hex.toUpperCase()}';
+}
+
+/// 集中计算档案运行时环境变量名对应的凭据存储标识。
+///
+/// - 旧自定义 `credentialRef`（非默认值）原样作为存储标识，保留旧自定义能力；
+/// - 默认档案 `default` 保持 `DEEPSEEK_API_KEY`，沿用旧 v1/default 已保存 Key；
+/// - 其他档案由稳定不变的档案 id 派生独立存储标识，互不覆盖、也不回退读取
+///   默认 Key。
+String effectiveCredentialStorageRef({
+  required String profileId,
+  required String credentialRef,
+}) {
+  if (credentialRef != AgentModelConfig.defaultCredentialRef) {
+    return credentialRef;
+  }
+  if (profileId == AgentHostConfig.defaultProfileId) {
+    return AgentModelConfig.defaultCredentialRef;
+  }
+  return derivedProfileCredentialStorageRef(profileId);
+}
+
+/// 归一化模型服务根地址，仅用于判断提供方/服务地址是否等价。
+///
+/// 忽略域名大小写、默认端口与尾斜杠；scheme、host、端口、路径或非法文本
+/// 不同则结果不同，保持严格拦截。
+String normalizedModelBaseUrl(String? raw) {
+  final value = raw?.trim() ?? '';
+  if (value.isEmpty) return '';
+  final uri = Uri.tryParse(value);
+  if (uri == null) return value;
+  final scheme = uri.scheme.toLowerCase();
+  final host = uri.host.toLowerCase();
+  final port = uri.port;
+  final defaultPort = scheme == 'http' ? 80 : (scheme == 'https' ? 443 : 0);
+  final portPart = port != 0 && port != defaultPort ? ':$port' : '';
+  final path = uri.path.replaceFirst(RegExp(r'/+$'), '');
+  return '$scheme://$host$portPart$path';
+}
+
+/// 判断模型的提供方或服务根地址是否发生变化。
+///
+/// UI 提示与网关拦截共用此判定，避免等价地址误提示或拦截放行不一致。
+bool modelEndpointChanged(AgentModelConfig previous, AgentModelConfig next) {
+  if (previous.provider.trim() != next.provider.trim()) return true;
+  return normalizedModelBaseUrl(previous.baseURL) !=
+      normalizedModelBaseUrl(next.baseURL);
+}
+
 AgentHostException _invalidConfig(String message) =>
     AgentHostException(AgentHostErrorCode.invalidConfig, message);
 
@@ -248,6 +310,12 @@ final class AgentModelProfile {
     return trimmed.isNotEmpty ? trimmed : model.model;
   }
 
+  /// 该档案的凭据存储标识（与运行时环境变量名 [AgentModelConfig.credentialRef] 分离）。
+  String get credentialStorageRef => effectiveCredentialStorageRef(
+    profileId: id,
+    credentialRef: model.credentialRef,
+  );
+
   void validate() {
     if (!_modelProfileIdPattern.hasMatch(id)) {
       throw _invalidConfig(
@@ -355,10 +423,31 @@ final class AgentHostConfig {
     List<AgentModelProfile>? modelProfiles,
     String? activeId,
   }) {
+    final nextActiveId = activeId ?? this.activeId;
+    var nextProfiles = modelProfiles ?? _modelProfiles;
+    if (modelProfiles == null && model != null && nextProfiles != null) {
+      // 多档案模式下改变当前模型：只替换 activeId 对应档案的模型，保留其他档案。
+      var matched = false;
+      nextProfiles = List<AgentModelProfile>.unmodifiable(
+        nextProfiles.map((profile) {
+          if (profile.id != nextActiveId) return profile;
+          matched = true;
+          return AgentModelProfile(
+            id: profile.id,
+            name: profile.name,
+            model: model,
+          );
+        }),
+      );
+      if (!matched) {
+        // 非法 activeId 不静默回退或改写，保留原档案列表交由 validate 拒绝。
+        nextProfiles = _modelProfiles;
+      }
+    }
     return AgentHostConfig(
       model: model ?? _legacyModel,
-      modelProfiles: modelProfiles ?? _modelProfiles,
-      activeId: activeId ?? this.activeId,
+      modelProfiles: nextProfiles,
+      activeId: nextActiveId,
       extra: _extra,
     );
   }
@@ -381,6 +470,9 @@ final class AgentHostConfig {
   /// 当前激活模型（顶层 `model` 投影与运行时启动均使用它）。
   AgentModelConfig get model => activeProfile.model;
 
+  /// 当前激活档案的凭据存储标识（读取/写入/清除 API Key 时使用）。
+  String get activeCredentialStorageRef => activeProfile.credentialStorageRef;
+
   void validate() {
     final profiles = modelProfiles;
     if (profiles.isEmpty) {
@@ -399,6 +491,8 @@ final class AgentHostConfig {
   }
 
   Map<String, Object?> toJson() {
+    // 非法 activeId 等状态不得在序列化时被静默纠正，直接拒绝写出。
+    validate();
     final profiles = modelProfiles;
     final active = activeProfile;
     final out = <String, Object?>{..._extra};

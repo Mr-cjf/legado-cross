@@ -5,6 +5,18 @@ import 'package:flutter/foundation.dart'
 
 import '../../../services/agent_host/agent_host.dart';
 
+/// 模型配置与凭据变更的存储层快照。
+///
+/// 快照在网关内部保存变更前的配置与凭据（明文不暴露给控制器或界面）；
+/// 写入或重启真正失败时恢复原状，原本不存在的凭据会被删除。
+abstract interface class AgentSettingsSnapshot {
+  /// 恢复快照时的配置与凭据；失败抛异常。
+  Future<void> restore();
+
+  /// 变更成功或已处理完毕，释放快照持有的备份。
+  void dispose();
+}
+
 /// 模型配置与凭证读写的网关。由接线层（7H）实现，控制器不直接接触设置/安全存储。
 abstract interface class AgentSettingsGateway {
   Future<AgentHostConfig> loadHostConfig();
@@ -20,6 +32,12 @@ abstract interface class AgentSettingsGateway {
   Future<void> saveApiKey(String credentialRef, String value);
 
   Future<void> clearApiKey(String credentialRef);
+
+  /// 在存储层创建限时快照，捕获当前宿主配置与 [credentialRefs] 对应凭据
+  /// （包括原本不存在的情况），用于写入或重启失败时恢复。
+  Future<AgentSettingsSnapshot> snapshotHostConfig({
+    required Set<String> credentialRefs,
+  });
 }
 
 /// 回合因缺少模型凭证失败时的统一中文提示（同时用于错误条与对话内错误行）。
@@ -1155,8 +1173,8 @@ class AgentChatController extends ChangeNotifier {
     }
   }
 
-  /// 供模型配置对话框读取配置：读取失败时抛出原始错误（由对话框展示“读取模型配置失败”
-  /// 并回退默认值）；与 [loadModelConfig] 的静默兜底区分开。
+  /// 供模型配置对话框读取配置：读取失败时抛出原始错误（由对话框展示读取失败并
+  /// 阻止编辑/保存，不覆盖原数据）；与 [loadModelConfig] 的静默兜底区分开。
   Future<AgentModelConfig> loadModelConfigStrict() => gateway.loadConfig();
 
   Future<bool> hasStoredApiKey(String credentialRef) async {
@@ -1193,16 +1211,19 @@ class AgentChatController extends ChangeNotifier {
     _notify();
   }
 
-  /// 校验并保存模型配置；`newApiKey` 非空时才写入 API Key。
+  /// 校验并保存模型配置；`newApiKey` 非空时才写入当前生效档案的 API Key。
   ///
-  /// 返回 null 表示保存成功；否则返回可内联展示的中文错误文案。
+  /// 写入或重启失败时恢复原配置与原 Key；返回 null 表示保存成功，否则返回
+  /// 可内联展示的中文错误文案。
   Future<String?> applyModelConfig(
     AgentModelConfig config, {
     String? newApiKey,
   }) async {
     final denied = _lockForModelSettingsChange();
     if (denied != null) return denied;
+    _lastHostConfigRestarted = false;
     var releaseLock = true;
+    AgentSettingsSnapshot? snapshot;
     try {
       try {
         config.validate();
@@ -1211,25 +1232,63 @@ class AgentChatController extends ChangeNotifier {
       } catch (error) {
         return '模型配置无效：${_friendly(error)}';
       }
+      AgentHostConfig? previous;
       try {
+        previous = await gateway.loadHostConfig();
+      } catch (_) {
+        previous = null;
+      }
+      final activeProfileId =
+          previous?.activeProfile.id ?? AgentHostConfig.defaultProfileId;
+      final targetRef = effectiveCredentialStorageRef(
+        profileId: activeProfileId,
+        credentialRef: config.credentialRef,
+      );
+      final key = newApiKey?.trim() ?? '';
+      final guard = await _checkStoredKeyReuse(
+        previousProfile: previous?.activeProfile,
+        nextProfile: AgentModelProfile(id: activeProfileId, model: config),
+        targetStorageRef: targetRef,
+        hasNewApiKey: key.isNotEmpty,
+      );
+      if (guard != null) return guard;
+      try {
+        snapshot = await gateway.snapshotHostConfig(
+          credentialRefs: <String>{targetRef},
+        );
         await gateway.saveConfig(config);
-        final key = newApiKey?.trim() ?? '';
         if (key.isNotEmpty) {
-          await gateway.saveApiKey(config.credentialRef, key);
+          await gateway.saveApiKey(targetRef, key);
         }
       } catch (error) {
-        final message = '保存模型配置失败：${_friendly(error)}';
+        final rollbackOk = await _restoreSnapshotBestEffort(snapshot);
+        final message = _withRollbackHint(
+          '保存模型配置失败：${_friendly(error)}',
+          rollbackOk,
+        );
         if (!_disposed) {
           _errorText = message;
           _notify();
         }
         return message;
       }
-      releaseLock =
-          await _afterModelSettingsChanged('已保存配置') ==
-          _SettingsChangeOutcome.released;
-      return null;
+      final outcome = await _afterModelSettingsChanged('已保存配置');
+      if (outcome == _SettingsChangeOutcome.released) {
+        _lastHostConfigRestarted = true;
+        return null;
+      }
+      releaseLock = false;
+      if (outcome == _SettingsChangeOutcome.lockRetained) {
+        _lastHostConfigRestarted = true;
+        return null;
+      }
+      final rollbackOk = await _restoreSnapshotBestEffort(snapshot);
+      return _finalizeRollbackError(
+        _errorText ?? '已保存配置，但重启内嵌 Agent 失败',
+        rollbackOk,
+      );
     } finally {
+      snapshot?.dispose();
       if (releaseLock && !_disposed) _unlockModelSettings();
     }
   }
@@ -1246,21 +1305,24 @@ class AgentChatController extends ChangeNotifier {
     }
   }
 
-  /// 校验并保存完整多模型配置；`newApiKey` 非空时写入其凭据引用对应的 Key。
+  /// 校验并保存完整多模型配置；`newApiKey` 非空时写入 [apiKeyCredentialRef]
+  /// （凭据存储标识）对应的 Key。
   ///
   /// 仅当当前生效模型（active 档案或其凭据 Key）发生变化时才重启宿主；
   /// 仅修改非 active 档案不打断当前宿主（但仍需空闲并持切换锁）。
-  /// 重启失败时回滚磁盘配置并返回可展示的错误；若重启成功但旧会话尚未恢复，
-  /// 配置保持生效、返回 null 并保留切换锁。
+  /// 写入或重启真正失败时按存储层快照恢复原配置与原 Key 并返回可展示错误；
+  /// 若重启成功但旧会话尚未恢复，配置保持生效、返回 null 并保留切换锁。
   Future<String?> applyHostConfig(
     AgentHostConfig config, {
     String? newApiKey,
     String? apiKeyCredentialRef,
+    String? editedProfileId,
   }) async {
     final denied = _lockForModelSettingsChange();
     if (denied != null) return denied;
     _lastHostConfigRestarted = false;
     var releaseLock = true;
+    AgentSettingsSnapshot? snapshot;
     try {
       try {
         config.validate();
@@ -1276,28 +1338,46 @@ class AgentChatController extends ChangeNotifier {
         previous = null;
       }
       final key = newApiKey?.trim() ?? '';
+      final targetStorageRef = _resolveTargetCredentialStorageRef(
+        previous: previous,
+        next: config,
+        explicit: apiKeyCredentialRef,
+      );
+      final nextProfile = _resolveEditedProfile(
+        previous: previous,
+        next: config,
+        explicitProfileId: editedProfileId,
+        targetStorageRef: targetStorageRef,
+      );
+      if (nextProfile != null) {
+        final guard = await _checkStoredKeyReuse(
+          previousProfile: _findProfile(previous, nextProfile.id),
+          nextProfile: nextProfile,
+          targetStorageRef: targetStorageRef,
+          hasNewApiKey: key.isNotEmpty,
+        );
+        if (guard != null) return guard;
+      }
       final affectsActive = _hostConfigAffectsActiveRuntime(
         previous: previous,
         next: config,
         hasNewApiKey: key.isNotEmpty,
-        apiKeyCredentialRef: apiKeyCredentialRef,
+        apiKeyCredentialRef: targetStorageRef,
       );
       try {
+        snapshot = await gateway.snapshotHostConfig(
+          credentialRefs: <String>{targetStorageRef},
+        );
         await gateway.saveHostConfig(config);
         if (key.isNotEmpty) {
-          final targetRef =
-              apiKeyCredentialRef ?? config.activeProfile.model.credentialRef;
-          try {
-            await gateway.saveApiKey(targetRef, key);
-          } catch (_) {
-            // 配置已写入但凭证写入失败：回滚已写入的配置，避免磁盘配置与
-            // 实际未更新的凭据不一致。
-            await _rollbackHostConfig(previous);
-            rethrow;
-          }
+          await gateway.saveApiKey(targetStorageRef, key);
         }
       } catch (error) {
-        final message = '保存模型配置失败：${_friendly(error)}';
+        final rollbackOk = await _restoreSnapshotBestEffort(snapshot);
+        final message = _withRollbackHint(
+          '保存模型配置失败：${_friendly(error)}',
+          rollbackOk,
+        );
         if (!_disposed) {
           _errorText = message;
           _notify();
@@ -1319,9 +1399,13 @@ class AgentChatController extends ChangeNotifier {
         _lastHostConfigRestarted = true;
         return null;
       }
-      await _rollbackHostConfig(previous);
-      return _errorText ?? '已保存配置，但重启内嵌 Agent 失败';
+      final rollbackOk = await _restoreSnapshotBestEffort(snapshot);
+      return _finalizeRollbackError(
+        _errorText ?? '已保存配置，但重启内嵌 Agent 失败',
+        rollbackOk,
+      );
     } finally {
+      snapshot?.dispose();
       if (releaseLock && !_disposed) _unlockModelSettings();
     }
   }
@@ -1334,34 +1418,133 @@ class AgentChatController extends ChangeNotifier {
   }) {
     if (previous == null) return true;
     if (previous.activeId != next.activeId) return true;
-    final nextActive = next.activeProfile.model;
-    if (previous.activeProfile.model != nextActive) return true;
+    if (previous.activeProfile.model != next.activeProfile.model) return true;
     if (hasNewApiKey) {
-      final targetRef = apiKeyCredentialRef ?? nextActive.credentialRef;
-      if (targetRef == nextActive.credentialRef) return true;
+      final targetRef = apiKeyCredentialRef ?? next.activeCredentialStorageRef;
+      if (targetRef == next.activeCredentialStorageRef) return true;
     }
     return false;
   }
 
-  /// 清除已保存的 API Key；仅当清除的是当前 active 模型的凭据引用时才重启宿主。
+  String _resolveTargetCredentialStorageRef({
+    required AgentHostConfig? previous,
+    required AgentHostConfig next,
+    required String? explicit,
+  }) {
+    final trimmed = explicit?.trim();
+    if (trimmed != null && trimmed.isNotEmpty) return trimmed;
+    if (previous != null) {
+      final previousById = <String, AgentModelProfile>{
+        for (final profile in previous.modelProfiles) profile.id: profile,
+      };
+      final changed = <AgentModelProfile>[];
+      for (final profile in next.modelProfiles) {
+        final old = previousById[profile.id];
+        if (old == null || old != profile) changed.add(profile);
+      }
+      if (changed.length == 1) return changed.single.credentialStorageRef;
+    }
+    return next.activeCredentialStorageRef;
+  }
+
+  AgentModelProfile? _resolveEditedProfile({
+    required AgentHostConfig? previous,
+    required AgentHostConfig next,
+    required String? explicitProfileId,
+    required String targetStorageRef,
+  }) {
+    if (explicitProfileId != null) {
+      final explicit = _findProfile(next, explicitProfileId);
+      if (explicit != null) return explicit;
+    }
+    if (previous != null && previous.activeId != next.activeId) {
+      // 仅切换 active 时以新 active 档案为准，避免多个档案共用旧自定义 ref 时误判。
+      return next.activeProfile;
+    }
+    if (previous != null) {
+      final previousById = <String, AgentModelProfile>{
+        for (final profile in previous.modelProfiles) profile.id: profile,
+      };
+      final changed = <AgentModelProfile>[];
+      for (final profile in next.modelProfiles) {
+        final old = previousById[profile.id];
+        if (old == null || old != profile) changed.add(profile);
+      }
+      if (changed.length == 1) return changed.single;
+    }
+    for (final profile in next.modelProfiles) {
+      if (profile.credentialStorageRef == targetStorageRef) return profile;
+    }
+    return null;
+  }
+
+  AgentModelProfile? _findProfile(AgentHostConfig? config, String? id) {
+    if (config == null || id == null) return null;
+    for (final profile in config.modelProfiles) {
+      if (profile.id == id) return profile;
+    }
+    return null;
+  }
+
+  /// 禁止把旧地址已保存的 Key 静默用于新地址，也禁止新档案继承遗留旧 Key。
+  Future<String?> _checkStoredKeyReuse({
+    required AgentModelProfile? previousProfile,
+    required AgentModelProfile nextProfile,
+    required String targetStorageRef,
+    required bool hasNewApiKey,
+  }) async {
+    if (hasNewApiKey) return null;
+    if (previousProfile == null) {
+      if (nextProfile.id == AgentHostConfig.defaultProfileId) return null;
+      try {
+        if (await gateway.hasApiKey(targetStorageRef)) {
+          return '该模型档案对应的旧 API Key 仍被保留；请填写新的 API Key，或先清除原 API Key 后再保存。';
+        }
+      } catch (error) {
+        return '无法确认旧 API Key 状态，请稍后重试：${_friendly(error)}';
+      }
+      return null;
+    }
+    if (!modelEndpointChanged(previousProfile.model, nextProfile.model)) {
+      return null;
+    }
+    try {
+      if (await gateway.hasApiKey(targetStorageRef)) {
+        return '已更换模型提供方或服务地址，不能继续使用原地址保存的 API Key。请填写新的 API Key，或先清除原 API Key 后再保存。';
+      }
+    } catch (error) {
+      return '无法确认原地址的 API Key 状态，请稍后重试：${_friendly(error)}';
+    }
+    return null;
+  }
+
+  /// 清除已保存的 API Key（[credentialRef] 为凭据存储标识）；
+  /// 仅当清除的是当前 active 档案的凭据时才重启宿主。
   Future<String?> clearApiKey(String credentialRef) async {
     final denied = _lockForModelSettingsChange();
     if (denied != null) return denied;
     _lastHostConfigRestarted = false;
     var releaseLock = true;
+    AgentSettingsSnapshot? snapshot;
     try {
       var affectsActive = true;
       try {
         final current = await gateway.loadHostConfig();
-        affectsActive =
-            credentialRef == current.activeProfile.model.credentialRef;
+        affectsActive = credentialRef == current.activeCredentialStorageRef;
       } catch (_) {
         affectsActive = true;
       }
       try {
+        snapshot = await gateway.snapshotHostConfig(
+          credentialRefs: <String>{credentialRef},
+        );
         await gateway.clearApiKey(credentialRef);
       } catch (error) {
-        final message = '清除 API Key 失败：${_friendly(error)}';
+        final rollbackOk = await _restoreSnapshotBestEffort(snapshot);
+        final message = _withRollbackHint(
+          '清除 API Key 失败：${_friendly(error)}',
+          rollbackOk,
+        );
         if (!_disposed) {
           _errorText = message;
           _notify();
@@ -1383,20 +1566,44 @@ class AgentChatController extends ChangeNotifier {
         _lastHostConfigRestarted = true;
         return null;
       }
-      return _errorText ?? '已清除 API Key，但重启内嵌 Agent 失败';
+      final rollbackOk = await _restoreSnapshotBestEffort(snapshot);
+      return _finalizeRollbackError(
+        _errorText ?? '已清除 API Key，但重启内嵌 Agent 失败',
+        rollbackOk,
+      );
     } finally {
+      snapshot?.dispose();
       if (releaseLock && !_disposed) _unlockModelSettings();
     }
   }
 
-  /// 用 [previous] 回滚已写入的宿主配置；失败只记录日志，不覆盖主错误。
-  Future<void> _rollbackHostConfig(AgentHostConfig? previous) async {
-    if (previous == null) return;
+  /// 按存储层快照恢复配置与 Key；失败只记录日志并返回 false。
+  Future<bool> _restoreSnapshotBestEffort(
+    AgentSettingsSnapshot? snapshot,
+  ) async {
+    if (snapshot == null) return true;
     try {
-      await gateway.saveHostConfig(previous);
+      await snapshot.restore();
+      return true;
     } catch (error) {
-      debugPrint('回滚模型配置失败：${_friendly(error)}');
+      debugPrint('恢复模型配置与 API Key 失败：${_friendly(error)}');
+      return false;
     }
+  }
+
+  String _withRollbackHint(String message, bool rollbackOk) {
+    if (rollbackOk) return message;
+    return '$message；自动恢复原配置与 API Key 失败，请打开模型配置确认当前配置与 API Key 后重新保存';
+  }
+
+  /// 重启失败并执行回滚后，把最终（可能带恢复失败提示）文案同步到 errorText。
+  String _finalizeRollbackError(String message, bool rollbackOk) {
+    final finalMessage = _withRollbackHint(message, rollbackOk);
+    if (!_disposed && _errorText != finalMessage) {
+      _errorText = finalMessage;
+      _notify();
+    }
+    return finalMessage;
   }
 
   /// 区分“已释放锁 / 重启成功但会话未恢复保留锁 / 重启失败需回滚”。

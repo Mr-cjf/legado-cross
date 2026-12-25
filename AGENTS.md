@@ -168,6 +168,6 @@ default-src 'none'; img-src 'self' file: data:; style-src 'self' file: 'unsafe-i
 
 因此 prototype 拆分或增删文件**不需要改文档锚点**，只需保持 `validate_flows.py` 的合并读取逻辑。
 
-### 已知基线缺陷
+### 已知基线状态
 
-`flow-source-switch` 的 `t-source-switch-open-detail.anchors[1]` = `"sourceIds.length<2?'disabled':''"` 在原型中已缺失，`validate_flows.py` 当前会报这一项失败。这是既有基线，不是新引入的回归。
+`validate_flows.py` 当前实测通过（2026-12-25，0 失败；真实 DOM 锚点 76/76、源码定位 355/355）；早期记录的 `t-source-switch-open-detail` 锚点 `"sourceIds.length<2?'disabled':''"` 缺失问题已随 `flows.json` 改用 `sourceAnchors` 消除，不再是当前基线缺陷。

@@ -1,0 +1,25 @@
+[
+  {
+    "tag_name": "preview-9bfabb4",
+    "name": "legado-cross 1.0.1 试用版 · 书源文件导入和应用更新",
+    "body": "<!-- legado-cross-version: 1.0.1+2 -->",
+    "draft": false,
+    "prerelease": true,
+    "assets": [
+      {
+        "name": "legado-cross-android.apk",
+        "state": "uploaded",
+        "size": 99714252,
+        "digest": "sha256:d02cb7226410c65af184dfa4f9da90aa023ce6a304d8cb1c6f9c0d82522f72c1",
+        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/preview-9bfabb4/legado-cross-android.apk"
+      },
+      {
+        "name": "legado-cross-windows-x64.zip",
+        "state": "uploaded",
+        "size": 14745674,
+        "digest": "sha256:e15df42f9d0c639708c0b39585962287e20c7fcb60e8d3bc03247624c86c6101",
+        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/preview-9bfabb4/legado-cross-windows-x64.zip"
+      }
+    ]
+  }
+]

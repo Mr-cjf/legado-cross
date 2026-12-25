@@ -137,7 +137,9 @@ class _EmbeddedAgentGateState extends State<EmbeddedAgentGate> {
       final credentialsStore = _integration.modelCredentialsStore;
       if (configStore == null || credentialsStore == null) return;
       final config = await configStore.read();
-      final entry = await credentialsStore.read(config.model.credentialRef);
+      final entry = await credentialsStore.read(
+        config.activeCredentialStorageRef,
+      );
       final configured = entry != null && entry.value.trim().isNotEmpty;
       if (!mounted || configured == _apiKeyConfigured) return;
       setState(() => _apiKeyConfigured = configured);

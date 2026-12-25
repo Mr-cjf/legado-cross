@@ -87,11 +87,49 @@ class _ModelConfigDialogState extends State<ModelConfigDialog> {
   String? _errorText;
   String? _loadError;
 
+  /// 下一个可用档案序号（持久化在 config.extra）：确保删除档案后不再复用其
+  /// id，避免新档案继承已删除档案保留的 API Key。
+  int _profileSequence = 1;
+
   /// 正在编辑的档案 id；null 表示新增；`_editing` 为 false 时展示列表页。
   bool _editing = false;
   String? _editingProfileId;
+  String? _pendingNewProfileId;
   AgentModelConfig? _editingInitial;
   bool _forcedDefaultCredential = false;
+
+  static const String _profileSequenceExtraKey = 'profileIdSequence';
+
+  int _computeInitialProfileSequence(
+    List<AgentModelProfile> profiles,
+    Map<String, Object?> extra,
+  ) {
+    var sequence = 1;
+    final stored = extra[_profileSequenceExtraKey];
+    if (stored is int && stored > sequence) sequence = stored;
+    final pattern = RegExp(r'^profile-(\d+)$');
+    for (final profile in profiles) {
+      final match = pattern.firstMatch(profile.id);
+      if (match == null) continue;
+      final index = int.tryParse(match.group(1)!) ?? 0;
+      if (index >= sequence) sequence = index + 1;
+    }
+    return sequence;
+  }
+
+  String _allocateProfileId() {
+    final existing = _profiles.map((profile) => profile.id).toSet();
+    var index = _profileSequence;
+    while (existing.contains('profile-$index')) {
+      index++;
+    }
+    _profileSequence = index + 1;
+    _extra = <String, Object?>{
+      ..._extra,
+      _profileSequenceExtraKey: _profileSequence,
+    };
+    return 'profile-$index';
+  }
 
   @override
   void initState() {
@@ -104,9 +142,14 @@ class _ModelConfigDialogState extends State<ModelConfigDialog> {
       final config = await widget.controller.loadHostConfigStrict();
       if (!mounted) return;
       setState(() {
+        _loadError = null;
         _profiles = List<AgentModelProfile>.unmodifiable(config.modelProfiles);
         _activeId = config.activeId;
         _extra = config.extra;
+        _profileSequence = _computeInitialProfileSequence(
+          config.modelProfiles,
+          config.extra,
+        );
         _loading = false;
       });
     } catch (error) {
@@ -114,17 +157,32 @@ class _ModelConfigDialogState extends State<ModelConfigDialog> {
       final reason = error is AgentHostException
           ? modelConfigErrorText(error)
           : '$error';
-      final fallback = AgentHostConfig.defaults();
       setState(() {
         _loading = false;
         _loadError = '读取模型配置失败：$reason';
-        _profiles = List<AgentModelProfile>.unmodifiable(
-          fallback.modelProfiles,
-        );
-        _activeId = fallback.activeId;
-        _extra = fallback.extra;
+        // 不回退默认值、不进入编辑/保存：避免把默认配置或旧凭据写回、覆盖原数据。
+        _profiles = const <AgentModelProfile>[];
+        _activeId = AgentHostConfig.defaultProfileId;
+        _extra = const <String, Object?>{};
+        _profileSequence = 1;
+        _editing = false;
+        _editingProfileId = null;
+        _pendingNewProfileId = null;
+        _editingInitial = null;
+        _forcedDefaultCredential = false;
+        _errorText = null;
       });
     }
+  }
+
+  Future<void> _retryLoad() async {
+    if (_mutating || _loading) return;
+    setState(() {
+      _loading = true;
+      _loadError = null;
+      _errorText = null;
+    });
+    await _load();
   }
 
   AgentModelProfile get _activeProfile {
@@ -145,15 +203,6 @@ class _ModelConfigDialogState extends State<ModelConfigDialog> {
     );
   }
 
-  String _nextProfileId(List<AgentModelProfile> profiles) {
-    final existing = profiles.map((profile) => profile.id).toSet();
-    var index = 1;
-    while (existing.contains('profile-$index')) {
-      index++;
-    }
-    return 'profile-$index';
-  }
-
   /// 仅 Android 本机内嵌模式：当前使用配置为非默认凭据引用时给出恢复入口。
   bool get _showRecoveryBanner =>
       widget.androidEmbedded &&
@@ -163,10 +212,12 @@ class _ModelConfigDialogState extends State<ModelConfigDialog> {
           AgentModelConfig.defaultCredentialRef;
 
   void _openAddEditor() {
-    if (_mutating) return;
+    if (_mutating || _loadError != null) return;
+    final nextId = _allocateProfileId();
     setState(() {
       _editing = true;
       _editingProfileId = null;
+      _pendingNewProfileId = nextId;
       _editingInitial = null;
       _forcedDefaultCredential = false;
       _errorText = null;
@@ -174,10 +225,11 @@ class _ModelConfigDialogState extends State<ModelConfigDialog> {
   }
 
   void _openEditProfile(AgentModelProfile profile) {
-    if (_mutating) return;
+    if (_mutating || _loadError != null) return;
     setState(() {
       _editing = true;
       _editingProfileId = profile.id;
+      _pendingNewProfileId = null;
       _editingInitial = profile.model;
       _forcedDefaultCredential = false;
       _errorText = null;
@@ -197,6 +249,7 @@ class _ModelConfigDialogState extends State<ModelConfigDialog> {
     setState(() {
       _editing = false;
       _editingProfileId = null;
+      _pendingNewProfileId = null;
       _editingInitial = null;
       _forcedDefaultCredential = false;
       _errorText = null;
@@ -213,7 +266,7 @@ class _ModelConfigDialogState extends State<ModelConfigDialog> {
   }
 
   Future<void> _setActive(String id) async {
-    if (_mutating || id == _activeId) return;
+    if (_mutating || _loadError != null || id == _activeId) return;
     for (final profile in _profiles) {
       if (profile.id != id) continue;
       final blocked = _androidCredentialBlocked(profile.model);
@@ -251,7 +304,7 @@ class _ModelConfigDialogState extends State<ModelConfigDialog> {
   }
 
   Future<void> _deleteProfile(AgentModelProfile profile) async {
-    if (_mutating) return;
+    if (_mutating || _loadError != null) return;
     if (_profiles.length <= 1) {
       setState(() => _errorText = '至少保留一个模型配置');
       return;
@@ -352,16 +405,19 @@ class _ModelConfigDialogState extends State<ModelConfigDialog> {
     String? newApiKey,
   ) async {
     if (_mutating) return '正在保存，请稍候';
+    if (_loadError != null) return '读取模型配置失败，请先重试读取后再保存';
     final editingId = _editingProfileId;
     if (editingId != null && editingId == _activeId) {
       final blocked = _androidCredentialBlocked(config);
       if (blocked != null) return blocked;
     }
+    final targetProfileId =
+        editingId ?? _pendingNewProfileId ?? _allocateProfileId();
     final List<AgentModelProfile> nextProfiles;
     if (editingId == null) {
       nextProfiles = <AgentModelProfile>[
         ..._profiles,
-        AgentModelProfile(id: _nextProfileId(_profiles), model: config),
+        AgentModelProfile(id: targetProfileId, model: config),
       ];
     } else {
       nextProfiles = <AgentModelProfile>[
@@ -376,6 +432,10 @@ class _ModelConfigDialogState extends State<ModelConfigDialog> {
       profiles: nextProfiles,
       activeId: _activeId,
     );
+    final targetStorageRef = effectiveCredentialStorageRef(
+      profileId: targetProfileId,
+      credentialRef: config.credentialRef,
+    );
     setState(() {
       _mutating = true;
       _errorText = null;
@@ -384,7 +444,8 @@ class _ModelConfigDialogState extends State<ModelConfigDialog> {
       final error = await widget.controller.applyHostConfig(
         nextConfig,
         newApiKey: newApiKey,
-        apiKeyCredentialRef: config.credentialRef,
+        apiKeyCredentialRef: targetStorageRef,
+        editedProfileId: targetProfileId,
       );
       if (!mounted) return error;
       setState(() => _mutating = false);
@@ -488,11 +549,17 @@ class _ModelConfigDialogState extends State<ModelConfigDialog> {
           ],
         ),
       );
+    } else if (_loadError != null) {
+      body = _buildLoadFailure();
     } else if (_editing) {
       body = _ProfileEditor(
         key: _editorKey,
         controller: widget.controller,
         androidEmbedded: widget.androidEmbedded,
+        profileId:
+            _editingProfileId ??
+            _pendingNewProfileId ??
+            AgentHostConfig.defaultProfileId,
         initialConfig: _editingInitial ?? const AgentModelConfig(),
         forceDefaultCredential: _forcedDefaultCredential,
         busy: _mutating,
@@ -505,7 +572,9 @@ class _ModelConfigDialogState extends State<ModelConfigDialog> {
     }
 
     final Widget footer;
-    if (_editing) {
+    if (_loadError != null && !_loading) {
+      footer = const SizedBox.shrink();
+    } else if (_editing) {
       footer = Padding(
         padding: const EdgeInsets.fromLTRB(16, 8, 12, 8),
         child: Row(
@@ -646,24 +715,104 @@ class _ModelConfigDialogState extends State<ModelConfigDialog> {
                 child: body,
               ),
             ),
-            if (_loadError != null)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                child: Text(
-                  _loadError!,
-                  key: const ValueKey<String>('model-config-load-error'),
-                  style: const TextStyle(
-                    color: ShelfPalette.accent,
-                    fontSize: 12,
-                    height: 1.4,
-                  ),
-                ),
-              ),
             const Divider(height: 1, thickness: 1, color: ShelfPalette.line),
             footer,
           ],
         ),
       ),
+    );
+  }
+
+  Widget _buildLoadFailure() {
+    return Column(
+      key: const ValueKey<String>('model-config-load-failure'),
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          decoration: BoxDecoration(
+            color: ShelfPalette.danger.withValues(alpha: 0.12),
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(
+              color: ShelfPalette.danger.withValues(alpha: 0.4),
+            ),
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Padding(
+                padding: EdgeInsets.only(top: 1),
+                child: Icon(
+                  Icons.error_outline_rounded,
+                  size: 15,
+                  color: ShelfPalette.danger,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  _loadError!,
+                  key: const ValueKey<String>('model-config-load-error'),
+                  style: const TextStyle(
+                    color: ShelfPalette.danger,
+                    fontSize: 12.5,
+                    height: 1.4,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 10),
+        const Text(
+          '为避免把默认值误写回、错误绑定旧凭据或清除原有 API Key，当前已暂停编辑与保存，不会修改任何配置或凭据。',
+          style: TextStyle(
+            color: ShelfPalette.muted,
+            fontSize: 12.5,
+            height: 1.5,
+          ),
+        ),
+        const SizedBox(height: 6),
+        const Text(
+          '请点击“重试”重新读取；如需退出，可点击“关闭”，原配置与已保存的 API Key 保持不变。',
+          style: TextStyle(
+            color: ShelfPalette.faint,
+            fontSize: 11.5,
+            height: 1.45,
+          ),
+        ),
+        const SizedBox(height: 8),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.end,
+          children: [
+            TextButton(
+              key: const ValueKey<String>('model-config-load-close'),
+              onPressed: _mutating
+                  ? null
+                  : () => Navigator.of(context).pop(_changed),
+              style: TextButton.styleFrom(
+                foregroundColor: ShelfPalette.muted,
+                minimumSize: const Size(44, 44),
+                padding: const EdgeInsets.symmetric(horizontal: 14),
+              ),
+              child: const Text('关闭'),
+            ),
+            const SizedBox(width: 4),
+            FilledButton(
+              key: const ValueKey<String>('model-config-load-retry'),
+              onPressed: _mutating ? null : () => unawaited(_retryLoad()),
+              style: FilledButton.styleFrom(
+                backgroundColor: ShelfPalette.accent,
+                foregroundColor: ShelfPalette.onAccent,
+                minimumSize: const Size(44, 44),
+                padding: const EdgeInsets.symmetric(horizontal: 18),
+              ),
+              child: const Text('重试'),
+            ),
+          ],
+        ),
+      ],
     );
   }
 
@@ -1021,6 +1170,7 @@ class _ProfileEditor extends StatefulWidget {
     super.key,
     required this.controller,
     required this.androidEmbedded,
+    required this.profileId,
     required this.initialConfig,
     required this.forceDefaultCredential,
     required this.busy,
@@ -1031,6 +1181,9 @@ class _ProfileEditor extends StatefulWidget {
 
   final AgentChatController controller;
   final bool androidEmbedded;
+
+  /// 正在编辑（或新增）的档案 id，用于集中计算凭据存储标识。
+  final String profileId;
   final AgentModelConfig initialConfig;
   final bool forceDefaultCredential;
   final bool busy;
@@ -1074,11 +1227,20 @@ class _ProfileEditorState extends State<_ProfileEditor> {
     _credentialRef = widget.forceDefaultCredential
         ? AgentModelConfig.defaultCredentialRef
         : config.credentialRef;
+    _provider.addListener(_onEndpointTextChanged);
+    _baseUrl.addListener(_onEndpointTextChanged);
     _loadKeyStatus();
+  }
+
+  void _onEndpointTextChanged() {
+    if (!mounted) return;
+    setState(() {});
   }
 
   @override
   void dispose() {
+    _provider.removeListener(_onEndpointTextChanged);
+    _baseUrl.removeListener(_onEndpointTextChanged);
     _provider.dispose();
     _model.dispose();
     _baseUrl.dispose();
@@ -1088,9 +1250,26 @@ class _ProfileEditorState extends State<_ProfileEditor> {
     super.dispose();
   }
 
+  /// 当前编辑中的档案凭据存储标识（与运行时环境变量名分离）。
+  String get _storageRef => effectiveCredentialStorageRef(
+    profileId: widget.profileId,
+    credentialRef: _credentialRef,
+  );
+
+  bool get _endpointEdited {
+    return modelEndpointChanged(
+      widget.initialConfig,
+      AgentModelConfig(
+        provider: _provider.text.trim(),
+        model: _model.text.trim(),
+        baseURL: _trimmedOrNull(_baseUrl),
+      ),
+    );
+  }
+
   Future<void> _loadKeyStatus() async {
     try {
-      final hasKey = await widget.controller.hasStoredApiKey(_credentialRef);
+      final hasKey = await widget.controller.hasStoredApiKey(_storageRef);
       if (!mounted) return;
       setState(() => _hasStoredKey = hasKey);
     } catch (_) {
@@ -1115,7 +1294,7 @@ class _ProfileEditorState extends State<_ProfileEditor> {
       _hasStoredKey = false;
       _errorText = null;
     });
-    final hasKey = await widget.controller.hasStoredApiKey(defaultRef);
+    final hasKey = await widget.controller.hasStoredApiKey(_storageRef);
     if (!mounted || _credentialRef != defaultRef) return;
     setState(() => _hasStoredKey = hasKey);
   }
@@ -1239,7 +1418,7 @@ class _ProfileEditorState extends State<_ProfileEditor> {
       _errorText = null;
     });
     try {
-      final error = await widget.controller.clearApiKey(_credentialRef);
+      final error = await widget.controller.clearApiKey(_storageRef);
       if (!mounted) return;
       setState(() {
         _submitting = false;
@@ -1480,9 +1659,11 @@ class _ProfileEditorState extends State<_ProfileEditor> {
           children: [
             Expanded(
               child: Text(
-                _hasStoredKey
+                _endpointEdited && _hasStoredKey
+                    ? '已更换提供方或 Base URL：原地址保存的 API Key 不能用于新地址，请填写新的 API Key，或先清除原 API Key 后再保存。'
+                    : _hasStoredKey
                     ? '已保存的 API Key 不会回显；留空表示保持不变。'
-                    : '保存前请填写 API Key，否则内嵌 Agent 无法调用模型。',
+                    : '该模型尚未保存 API Key（不会复用其他模型或默认 Key）；请填写 API Key，否则内嵌 Agent 无法调用模型。',
                 style: const TextStyle(
                   color: ShelfPalette.faint,
                   fontSize: 11.5,
