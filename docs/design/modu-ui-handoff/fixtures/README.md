@@ -1,8 +1,8 @@
 # modu-ui-handoff 导入夹具
 
-本目录的 4 个 JSON 中，`01`–`03` 是外部导入测试输入，仅供导入与更新预览验收使用，全部是使用 `.invalid` 域名的虚构书源，不能联网，请勿替换为真实地址；`04-tuku-comic.json` 是「图库漫画」离线回放的数据契约，用于原型数据脚本与客户端对照，同样不联网（见文末“04-tuku-comic.json”）。2026-12-24 已用隔离 Chrome 对当前原型页面做过实测（见“原型实测”）；Flutter 侧差异来自现有校验/导入/解析代码与兼容规格，本轮没有在 Flutter 运行。
+本目录的 5 个 JSON 中，`01`–`03` 是外部导入测试输入，仅供导入与更新预览验收使用，全部是使用 `.invalid` 域名的虚构书源，不能联网，请勿替换为真实地址；`04-tuku-comic.json` 是「图库漫画」离线回放的数据契约，`05-dynamic-explore.json` 是动态发现（`<js>` exploreUrl）的离线回放数据契约，二者都用于原型数据脚本与客户端对照，同样不联网（见文末“04-tuku-comic.json”与“05-dynamic-explore.json”）。2026-12-24 已用隔离 Chrome 对当前原型页面做过实测（见“原型实测”）；Flutter 侧差异来自现有校验/导入/解析代码与兼容规格，本轮没有在 Flutter 运行。
 
-入口口径：内置“南窗小集”属于原型内置示例，随预览器可用；本目录的 `01`–`03` 三份外部文件用于独立的“外部文件导入”场景，需按本目录说明自行准备文件后导入；`04` 不参与导入，由原型数据脚本直接引用。预览器任务说明与路线四中的素材口径以此为准——先核对开关，再验证已有源快捷搜书、取消与内置南窗小集；外部文件导入另设独立场景。
+入口口径：内置“南窗小集”属于原型内置示例，随预览器可用；本目录的 `01`–`03` 三份外部文件用于独立的“外部文件导入”场景，需按本目录说明自行准备文件后导入；`04`、`05` 不参与导入，由原型数据脚本直接引用。预览器任务说明与路线四中的素材口径以此为准——先核对开关，再验证已有源快捷搜书、取消与内置南窗小集；外部文件导入另设独立场景。
 
 ## 用户可操作步骤
 
@@ -120,3 +120,19 @@
 - 回放路径：章节 URL 形如 `/offline-sample/comic/tk-g02-1/chapter-N/`，详情 `bookUrl` 形如 `/offline-sample/comic/<id>/`，全部为离线回放路径，不产生网络请求。
 - 素材：`art/03.svg`–`art/11.svg` 全部存在，仅 `art/99-missing.svg` 刻意缺失，用于 `brokenImageChapter` 的坏图变体。
 - 数据契约的字段形状、130 组合、书池与运行时 JS 全局见 [sample-data.md](../sample-data.md) 的「图库漫画离线样例」；`@js:` 在夹具里只是数据形态，原型不执行脚本。
+
+## 05-dynamic-explore.json（动态发现离线夹具）
+
+`05-dynamic-explore.json` 不是外部导入夹具，而是动态发现（`exploreUrl` 以 `<js>` 开头）离线回放的数据契约，对应原型数据脚本里的 `DYNAMIC_EXPLORE_FIXTURE`。它只由 `dynamicExploreFixture(source)` 按站点地址与 `exploreUrl` 特征命中，不走 `#source-file` / `#source-content` 导入，也不计入外部源统计。
+
+| 键 | 内容 |
+|---|---|
+| `marker` | `WN-DYNAMIC-EXPLORE-OFFLINE-v1`（离线回放标记） |
+| `source` | 一份真实 Legado 书源原文（`bookSourceType: 2`、`exploreUrl` 为 `<js>`、含 `searchUrl`），逐字保留 |
+| `exploreItems` | 35 项静态提取结果（index 0–34）：**9 项 `type:'title'` 分组标题 + 25 项 `type:'link'` 分类入口 + 1 项 `type:'button'` 维护按钮**（「清图片线路缓存」） |
+| `sampleResults` | 合成书单（离线演示 · 合成数据），键为分类 `title`，同名分类用 `title@index` |
+
+- 提取口径：`exploreItems` 是 `source.exploreUrl` 里 `G()/B()/W()` 调用的静态提取结果，不是执行 JS 的产物；原型不执行脚本、不访问站点。`title` 项 `style` 为 `{layout_flexBasisPercent:1, layout_wrapBefore:true, layout_justifySelf:'flex_start'}`，`link` / `button` 项为 `{layout_flexBasisPercent:0.23}`；`button` 项的 `action` 来自 `W(t,a)` 的拼接结果，只做离线演示。
+- 已收录的合成书单：`最近更新`（`page1` 6 本 / `page2` 4 本）、`日榜`（`page1` 5 本）、`全部@2`、`全部@22`（各 `page1` 6 本）、`短篇@11` / `短篇@16` / `短篇@20`（`page1` 为空数组，表示空结果）。`年榜`（index 7）等未出现在 `sampleResults` 中的分类表示「未收录」，界面显示「离线演示未收录该分类」，与空数组的「该分类暂无内容」区分；缺少 `page2` 键表示该分类未收录第 2 页。
+- 书籍字段为 `id` / `title` / `author` / `cover` / `url` / `intro` / `kind`，封面使用 `art/` 现有占位 SVG，`url` 带 `/offline-sample/` 前缀，不产生网络请求。
+- 字段形状、9 组 / 25 分类 / 1 维护按钮与合成书单口径见 [sample-data.md](../sample-data.md) 的「能力识别与离线发现」。

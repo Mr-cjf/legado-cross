@@ -148,9 +148,16 @@
         }
       };
 
+      const src = block.src;
+      // 缺失 / 非字符串 / 空白 src 不发起请求，直接复用同一失败收尾（首图收起加载态、后续图继续推进队列）。
+      if (typeof src !== 'string' || !src.trim()) {
+        finish({ type: 'error' });
+        return;
+      }
+
       image.addEventListener('load', finish, { signal });
       image.addEventListener('error', finish, { signal });
-      image.src = block.src;
+      image.src = src;
     }
 
     function drainImageFlow(chapter) {

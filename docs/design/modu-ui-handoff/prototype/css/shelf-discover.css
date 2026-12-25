@@ -126,7 +126,7 @@
     .result-book-bottom .icon { width:13px; height:13px; }
     .rank-number { font:23px/1.2 Georgia,serif; width:22px; color:var(--muted); flex-shrink:0; text-align:center; padding-top:4px; }
     .discovery-book:nth-child(-n+3) .rank-number { color:var(--accent); }
-    .discovery-book-main:hover h4 { color:var(--green); }
+    button.discovery-book-main:hover h4 { color:var(--green); }
     .type-cover { color:var(--cover-ink,#f4efe3); background:var(--cover-bg,#54675c); display:flex; align-items:center; flex-direction:column; justify-content:space-between; container-type:inline-size; padding:0; overflow:hidden; }
     .type-cover .cover-imprint { font:400 6.5cqw var(--sans); letter-spacing:1.5px; padding-top:11%; opacity:.65; }
     .type-cover .cover-ornament { position:absolute; width:84%; height:60%; top:29%; left:8%; opacity:.23; color:inherit; stroke:currentColor; fill:none; stroke-width:.7; }
@@ -162,6 +162,15 @@
     .source-entry-list { display:flex; flex-wrap:wrap; gap:var(--entry-gap); }
     .source-entry-list .source-entry { min-width:0; overflow-wrap:anywhere; box-sizing:border-box; }
     .source-entry[data-wrap-before="1"] { flex-basis:100%; }
+    .discover-group-title { width:100%; margin-bottom:8px; padding:5px 11px; border-radius:999px; background:var(--green-soft); color:var(--green); font-size:11px; font-weight:600; overflow-wrap:anywhere; }
+    .discover-entry-grid>.source-entry { display:flex; align-items:center; justify-content:center; gap:4px; flex:0 0 var(--discover-entry-width,calc(25% - var(--entry-gap) * 0.75)); min-height:44px; padding:5px; border-radius:8px; line-height:1.4; }
+    .discover-entry-grid>.source-entry[data-wrap-before="1"] { flex-basis:100%; }
+    .discover-entry-grid>.source-entry>.icon { width:13px; height:13px; }
+    .discover-entry-grid>.source-entry>span { min-width:0; }
+    .discover-entry-grid>.source-entry.active { border-color:var(--green); background:var(--green); color:var(--on-green); font-weight:600; }
+    .discover-entry-grid>.discover-entry-action { border-color:var(--accent); color:var(--green); }
+    .discover-entry-grid>.discover-entry-action:not(:disabled):hover { border-color:var(--accent); background:var(--accent-soft); }
+    .discover-entry-grid>.source-entry:disabled { border-color:var(--line); border-style:dashed; background:var(--soft); color:var(--muted); opacity:1; }
     /* 图库漫画两级分类：状态 → 地区 → 题材 */
     .comic-picker { border:1px solid var(--line); border-radius:8px; padding:14px 15px 11px; margin:15px 0 16px; background:var(--surface); display:flex; flex-direction:column; gap:10px; }
     .comic-picker-row { display:flex; align-items:flex-start; gap:10px; }

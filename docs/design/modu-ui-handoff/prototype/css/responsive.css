@@ -73,6 +73,12 @@
       .external-state p { font-size:11px; }
       .bottom-nav button { font-size:9px; }
     }
+    @media (max-width:480px) {
+      .discover-entry-grid { --discover-entry-width:calc((100% - var(--entry-gap) * 2) / 3); }
+    }
+    @media (max-width:360px) {
+      .discover-entry-grid { --discover-entry-width:calc((100% - var(--entry-gap)) / 2); }
+    }
     @media (max-height:560px) and (min-width:600px) { .navigation { gap:5px; } .sidebar .navigation { gap:6px; } .sidebar .nav-item { min-height:44px; height:44px; } .discovery-intro { margin-bottom:16px; } }
     @keyframes arrive { from { opacity:0; transform:translateY(8px); } to { opacity:1; transform:translateY(0); } }
     @keyframes dialog-in { from { opacity:0; translate:0 8px; } to { opacity:1; translate:0 0; } }
@@ -163,20 +169,16 @@
       .source-import h3 { font-size:17px; }
       .source-import p { font-size:10px; }
       .source-import .button { margin-left:38px; margin-top:3px; font-size:11px; }
-      .assistant-layout { min-height:calc(100dvh - 180px - env(safe-area-inset-bottom)); }
-      .assistant-head { padding:5px 0 16px; }
-      .assistant-head .button { font-size:11px; padding:0 13px; min-height:39px; }
-      .assistant-head p { font-size:9px; }
-      .assistant-welcome { padding:36px 0 15px; }
+      #view-assistant .assistant-head { gap:4px 8px; }
+      #view-assistant .assistant-head p { flex-basis:0; }
+      #view-assistant .assistant-head .button { padding-inline:8px; font-size:12px; }
+      #view-assistant:has(#assistant-body[data-assistant-pane="chat"]) .text-button.assistant-back { display:inline-flex; font-size:12px; }
+      #view-assistant:has(#assistant-body[data-assistant-pane="chat"]) .assistant-head p { order:1; flex-basis:100%; }
       .assistant-welcome h2 { font-size:24px; }
       .assistant-welcome p { font-size:11px; }
-      .suggestions { gap:8px; margin-top:23px; }
-      .suggestion { font-size:10px; min-height:40px; }
-      .composer-area { padding-top:19px; }
-      .composer { padding:9px; }
-      .composer textarea { font-size:16px; }
+      .suggestions { gap:8px; }
+      .suggestion { font-size:10px; }
       .composer-caption { font-size:8px; }
-      .message { max-width:96%; padding:15px 17px; font-size:12px; }
       .profile-head { margin:15px 0 31px; }
       .profile-stamp { width:56px; height:60px; font-size:31px; }
       .profile-head h2 { font-size:23px; }
@@ -222,6 +224,8 @@
       body:has(.reader:not([hidden])) .toast { bottom:calc(108px + env(safe-area-inset-bottom)); }
     }
     @media (max-width:359px) {
+      #view-assistant .assistant-head .button .icon { display:none; }
+      #view-assistant .text-button.assistant-back { gap:4px; padding-inline:6px; }
       .page-wrap { padding-left:16px; padding-right:16px; }
       .continue-copy { padding:17px 16px; width:72%; }
       .continue-copy h2 { font-size:23px; letter-spacing:1px; }
@@ -316,6 +320,9 @@
       .detail-catalogue>div { max-height:27dvh; }
       .preserve-import { font-size:10px; }
       .import-review-row { gap:10px; }
+      .import-review-item .import-review-row { flex-wrap:wrap; row-gap:4px; }
+      .import-review-item .import-review-summary { flex-basis:9rem; }
+      .import-review-item .import-review-row>[data-import-preview] { margin-inline-start:auto; }
       .results-summary { font-size:9px; }
       .shelf-tools { gap:0; }
       .shelf-tools .icon-button { width:38px; }
@@ -365,7 +372,6 @@
       .image-toolbar [data-group="brightness"] input { writing-mode:horizontal-tb; direction:ltr; width:auto; height:28px; flex:1; min-width:0; }
       .image-toolbar [data-group="zoom"] { position:static; transform:none; flex-direction:row; align-self:flex-end; margin-top:auto; }
       .image-toolbar [data-group="nav"] { margin-top:6px; }
-      .assistant-stream-preview { max-width:94%; }
     }
     @media (max-width:599px) {
       /* 图片工具栏：顶栏与 Dock 保留，meta 折行，亮度与四圆按钮横向排布避免遮挡图片 */
@@ -384,11 +390,22 @@
       /* 书源上下文菜单：不超出视口，菜单项保持 44px 最小高度 */
       #source-menu { min-width:0; width:max-content; max-width:calc(100vw - 16px); max-height:calc(100dvh - 16px); overflow-y:auto; }
       #source-menu [role="menuitem"] { min-height:44px; white-space:nowrap; }
-      /* AI 流式预览/状态/停止与重试：不挤压输入框 */
-      .assistant-stream-preview { max-width:96%; margin:14px 0; padding:14px 16px; font-size:12px; line-height:1.8; }
-      .assistant-status { margin-top:10px; font-size:11px; }
-      .assistant-stop,.assistant-retry { margin-top:10px; padding:0 16px; font-size:12px; }
-      /* Agent 接入：三行服务状态不横向溢出 */
+      #main-dialog[data-mode="source-rules"],
+      #main-dialog[data-mode="source-debug"],
+      #main-dialog[data-mode="import-review"] { width:100%; }
+      #main-dialog:is([data-mode="source-rules"],[data-mode="source-debug"],[data-mode="import-review"]) .dialog-body { padding-inline:16px; }
+      .rule-check,.rule-debug { gap:10px; }
+      .rule-field-group,.rule-group-body,.import-preview { padding:8px; }
+      #rule-debug-controls label { flex-basis:100%; }
+      #rule-debug-controls :is(#rule-debug-key,#rule-debug-url) { font-size:16px; }
+      .debug-steps { padding-inline-start:20px; }
+      .debug-step[data-debug-step="request"] table { min-width:20rem; }
+      .debug-step[data-debug-step="request"] :is(th,td) { padding:5px 6px; }
+      pre.rule-value,.debug-step pre,.import-preview pre { max-height:min(12rem,32dvh); font-size:11px; }
+      /* AI 流式预览字号与状态行：不挤压输入框 */
+      .assistant-stream-preview { font-size:12px; line-height:1.8; }
+      .assistant-status { font-size:11px; }
+      /* Agent 接入：服务状态不横向溢出 */
       .connection-panel { gap:8px; }
       .connection-demo-note { padding:7px 10px; font-size:11px; }
       .connection-state { font-size:11px; }
@@ -409,7 +426,6 @@
     @media (max-width:359px) {
       .service-state-row { font-size:11px; }
       .service-state { font-size:10px; }
-      .assistant-stream-preview { padding:12px 14px; }
     }
     @media (max-height:560px) and (min-width:600px) {
       /* 图片工具栏：整体更紧凑，按钮降到 40px 仍可点，不遮图片主体 */
@@ -428,10 +444,6 @@
       .image-reader .image-page-indicator { bottom:calc(4px + env(safe-area-inset-bottom)); font-size:10px; }
       /* 书源菜单：纵向兜底 */
       #source-menu { max-height:calc(100dvh - 16px); overflow-y:auto; }
-      /* 流式预览：限高避免挤压输入框 */
-      .assistant-stream-preview { margin:10px 0; padding:10px 14px; max-height:26dvh; overflow-y:auto; }
-      .assistant-status { margin-top:8px; }
-      .assistant-stop,.assistant-retry { margin-top:8px; }
       /* Agent 接入：紧凑行高 */
       .connection-panel { gap:6px; }
       .service-state-row { min-height:28px; padding:4px 0; }
@@ -440,4 +452,13 @@
       /* 发现滚动追加 */
       .discover-count { margin-top:10px; }
       .discover-load-more { margin-top:8px; min-height:40px; }
+    }
+    @media (max-height:560px) {
+      #main-dialog[data-mode="source-rules"],
+      #main-dialog[data-mode="source-debug"],
+      #main-dialog[data-mode="import-review"] { max-height:calc(100dvh - 16px); }
+      #main-dialog:is([data-mode="source-rules"],[data-mode="source-debug"],[data-mode="import-review"]) .dialog-head { padding-block:8px 4px; }
+      #main-dialog:is([data-mode="source-rules"],[data-mode="source-debug"],[data-mode="import-review"]) .dialog-body { padding-block:4px 16px; }
+      #import-review .import-review { max-height:48dvh; }
+      pre.rule-value,.debug-step pre,.import-preview pre { max-height:min(10rem,30dvh); }
     }

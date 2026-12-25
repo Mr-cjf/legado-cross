@@ -197,6 +197,7 @@ python docs/design/modu-ui-handoff/validate_flows.py
 
 ## 六、记录
 
+- 2026-12-25：走查能力识别 / 动态发现 / 助手回归（headless Chrome + CDP 脚本，7 项全部脚本通过，未改动原型源码）；复跑 `validate_flows.py` 退出码 0（`fixtures=4 anchors=76 失败=0`）。详见「九、2026-12-25 走查记录」。
 - 本次交接稿修订补记 Legado 真机录屏的三条路线、发现分类配置与实测的差异、加载耗时单次观测及待验证项目。修订后的原型和文档待复测。[Legado 真机录屏实测](#legado-真机录屏实测)
 - 2026-12-24：补充直接打开原型的纯键盘复核（独立无头 Chrome，Ctrl+K → 输入「潮汐档案」→ Enter 提交 → Tab 聚焦搜索结果按钮 → Enter 打开「书籍详情」，1 轮通过，未用鼠标点击结果、未调用 `.click()`）；澄清此前 ZIP 验收中「Enter 未打开详情」为旧验收脚本焦点/按键投递误差，不是页面键盘阻断。
 - 2026-12-24：首次写入。依据第一轮 headless 浏览器（46 项交互断言、84 项布局检查）、第二轮直接打开原型的真实点击复核（Windows Chrome 159，四视口，33 次点击）、第三轮预览器集成验收（Windows Chrome 159.0.8154.113，四条说明路线、四视口、五档缩放、触控模拟与外壳链接/焦点/布局检查；错误 0、HTTP(S) 0、重载 0）、第四轮外部 JSON 文件导入（headless Chrome 159，3 份样例，166/166 项通过，HTTP(S) 0）、Python 3.12.10 静态检查（8 视图、11 流程、60 转移、12 用例、3 样例、437 次锚点检查）。
@@ -231,3 +232,25 @@ python docs/design/modu-ui-handoff/validate_flows.py
 6. 发现页分类 `city` 在可见源里无对应 entry，实际渲染 5 个（`discoverCategories` 定义 6 项）。
 7. `C≤760` 契约不一致 —— 单双栏按容器宽 760 切换，滚顶分支用 `matchMedia('(max-width:840px)')` 按视口宽，两者未统一。
 8. `04-search.js` 双来源文案 —— 空结果标题「没有找到匹配的书」、来源数「N 个来源」，文档已同步但需走查确认。
+
+## 九、2026-12-25 走查记录：能力识别 / 动态发现 / 助手回归
+
+- 方式：headless Chrome（`C:/Program Files/Google/Chrome/Application/chrome.exe`，`--headless=new --remote-debugging-port=0`，全新临时 profile，离线 `file://` 打开 `prototype/discovery.html`，桌面视口 1440×900；`focusAssistantPane` 段用 CDP `Emulation.setDeviceMetricsOverride` 切到 390×844 手机视口并启用 `Emulation.setFocusEmulationEnabled`）。通过 CDP `Runtime.evaluate` 调用页面函数、读取 DOM 状态，并以 `element.click()` 触发事件委托。脚本与结果在临时目录（`C:\Users\14023\AppData\Local\Temp\opencode\walkthrough-1225\run.mjs`、`results.json`），未入库；本轮未改动原型源码，未新增仓库脚本。
+- 局限：合成 `.click()` 与 `focus()` 不等同真实鼠标 / 键盘 / 触控输入；headless 未做像素与视觉核对；桌面 Chrome 人工点击与移动真机触控仍为「待人工浏览器走查」。首轮脚本出现的 3 处失败均定位为脚本自身问题（reload 后注入变量丢失、恢复只读初值导致重试被拦、前序重试流定时器弹出的模态 `#main-dialog` 阻挡焦点），修正后重跑，非原型缺陷。
+
+| 检查项 | 结果 | 证据 |
+| --- | --- | --- |
+| 1. 原附件首次导入 | 通过（headless 脚本） | `shareBookSource.json` 经 `parseSources` 得「绅士漫画（动态域名版）」/ `https://www.wn10.shop/`，`searchCapable`/`discoverCapable`/`searchEnabled`/`discoverEnabled` 均为 true，`sections=9`、`exploreEntries=26`、`dynamicDiscover=true`；书源卡片两开关 `disabled=false`、`aria-checked=true`，无「未配置搜索」「未配置发现」，显示「分类」按钮而非「浏览」按钮。代码：`prototype/js/01-data.js:281-297`、`06-sources.js:56`。 |
+| 2. 旧记录迁移 | 通过（headless 脚本） | 旧记录 `discoverCapable:false` + url `https://www.wn10.shop/` + `exploreUrl:'<js>return [];</js>'` 调 `migrateSourceCapabilities()`（`11-app.js:155`）后 `discoverCapable=true`；`discoverEnabled:true` 保持 true、`discoverEnabled:false` 保持 false；`local:true` 且 `offlineSample:false` 的模板源保持 `discoverCapable=false`；`searchCapable` 保持 false（该 url 无搜索规则）。 |
+| 3. 夹具命中与数据 | 通过（headless 脚本） | `dynamicExploreFixture` 命中 `fixtures/05-dynamic-explore.json`（`sameSource:true`，35 条 `exploreItems`）；`sourceDiscoverCategories` → 9 section（🆕 更新 / 🔥 排行 / 🈶 汉化 / 🇯🇵 日语 / 🇬🇧 英语 / 🇰🇷 韩漫 / 🎨 图集 / 🏷 标签 / 🛠 维护）、26 entry（25 link + 1 button）；`discoverCategoryBooks`：`entry-1` p1=6、p2=4、p3=unrecorded，`entry-2`/`entry-22` p1=6，`entry-11`/`entry-16`/`entry-20` p1=empty(0)，`entry-7` unrecorded；`discoverEntryAction(entry-34)` → `{ok:true,kind:'clear-image-host'}`（title「清图片线路缓存」）。代码：`01-data.js:794/804/835/851`。 |
+| 4. 无夹具的动态源 | 通过（headless 脚本；视觉呈现待人工） | 自造 `exploreUrl:'<js>return [];</js>'`、`discoverCapable:true` 的源，`sourceDiscoverCategories` 返回 `[]`；发现页卡片与结果区均显示「已声明 0 组分类（离线演示）」（`03-discover.js:102`），`#view-discover` 可见，无 pageError / consoleError。文案与布局的视觉呈现待人工浏览器走查。 |
+| 5. 回归 | 通过（headless 脚本） | 全新状态（`localStorage.clear()` + reload）：`discoverSources()` = lamp / pine / star / slow；模板源 lamp / pine / star 搜索与发现能力均 true；slow `searchCapable=false`、`searchEnabled=false`、`discoverCapable=true`；local 且 `offlineSample:false` 的模板源能力均为 false。`CASE-CATALOG-BROWSE`：lamp 默认展开 → 点 `[data-expand=lamp]` 折叠 → 再点展开 → 点 `harbor` 入口 → 模式 results、标题「海港与悬疑」、3 行（潮汐档案 / 雾港来信 / 旧巷书店）、摘要「4 本 · 琅灯书房原创书籍 · 离线可读」；「已在书架」筛选 = [雾港来信, 旧巷书店]、「未加入书架」= [潮汐档案, 雨停在岛上]；点 `.discovery-book-main` 打开 `#main-dialog`「书籍详情」（含「返回原书单」）；点 `[data-action="discover-catalog"]` 回 catalog，lamp 仍展开。`fixtures/04-tuku-comic.json`：「图库漫画」`offlineSample=true`，四项能力/开关均 true，2 section / 130 entry；`openSourceCategories` 进 catalog；`chooseEntry(entry-1)` → results「热血-港台」、`.comic-picker` 存在、3 本（热血短篇 一 / 二 / 三）、分页「第 1 / 2 页」、`categoryKey=region1-tag1-status1`。搜书开关：lamp `[data-source-search=lamp]` 点击 true→false（`aria-checked=false`），再点恢复 true；slow 开关 `disabled=true`，点击后 `searchEnabled` 仍 false；`openSearch('source:lamp')` 后 `#view-search` 可见。 |
+| 6. 助手回归（A8/A9） | 通过（headless 脚本；触控/真机待人工） | `assistantTurnAwaitingKind`（`10-assistant.js:730`）：approval→approval、question→question、空→draft、已批准 approval→draft、question+approval→approval（approval 优先）。`assistantConnectionReadonly`（`:792`）与 `blockAssistantIfReadonly`（`:805`）：只读时 `sendMessage` 不新建会话、toast「当前会话只读，连接后才能发送消息」，重试被拦 toast「当前会话只读，连接后才能重试」；非只读返回 false。`retryAssistantStream`（`:1166`）：尾部 system / agent 消息被移除、保留 user、状态回到 thinking 并重新开始流（items = `message:user`，count 1）。`focusAssistantPane`（`11-app.js:123`，390×844 手机视口、接入模式 external 且已连接、无模态对话框）：pane=chat 时焦点落 `#chat-input`；pane=list 时焦点落活动会话的 `[data-assistant-open]`（「走查会话」）；点 `[data-assistant-open]` 后 pane=chat 且焦点在 `#chat-input`；点 `[data-assistant-back]` 后 pane=list 且焦点回到 `[data-assistant-open]`。`node --check` 8 个文件（01-data、03-discover、06-sources、09-theme-connect、10-assistant、10b-assistant-drafts、10c-assistant-embedded、11-app）全部退出码 0。 |
+| 7. 无外部请求 | 通过（headless 脚本） | 全程 CDP `Network.requestWillBeSent` 共 94 条，`nonLocal=[]`（全部 `file://` 资源，无 http / https / ws）；`pageErrors=[]`、`consoleErrors=[]`；本轮未新增 fetch / XHR / WebSocket，CSP 仍 `connect-src 'none'`。 |
+
+命令输出摘要：
+
+- `python docs/design/modu-ui-handoff/validate_flows.py` → 退出码 0：`views=8 flows=11 transitions=60 cases=12 fixtures=4 anchors=76 真实DOM通过=76 失败=0 | 源码定位=355（含改写=4）通过=355 失败=0 | 动态待浏览器验证=70 | 已删除记录=14 | 合计=515`（本轮无源码改动，复跑确认 0 失败）。
+- `node --check`（8 个改过的 JS）→ 退出码 0。
+
+待人工浏览器走查：第 4 项「已声明 0 组分类（离线演示）」的视觉呈现与布局；第 6 项 `focusAssistantPane` 的真实触控 / 键盘焦点流与移动端观感；动态发现页在真实鼠标点击下的交互（脚本使用合成 `.click()`）。

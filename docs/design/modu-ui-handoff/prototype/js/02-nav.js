@@ -5,7 +5,7 @@
     function openDialog(id) { const dialog=$(id); if(!dialog.open)dialog.showModal(); syncLocks(); return dialog; }
     function closeDialog(dialog) { if(dialog?.open)dialog.close(); syncLocks(); }
     function closeAllDialogs() { $$('dialog[open]').forEach(dialog=>dialog.close()); syncLocks(); }
-    function showDialog(title,html) { const node=$('#main-dialog'); $('#dialog-title').textContent=title; $('#dialog-content').innerHTML=html; if(!node.open)openDialog('#main-dialog'); return node; }
+    function showDialog(title,html) { const node=$('#main-dialog'); node.dataset.mode='dialog'; node.removeAttribute('data-source-id'); node.removeAttribute('data-stage'); $('#dialog-title').textContent=title; $('#dialog-content').innerHTML=html; const removeButton=$('#detail-remove-from-shelf'); if(removeButton)removeButton.hidden=true; if(!node.open)openDialog('#main-dialog'); return node; }
     function go(view,options={}) {
       if(!['shelf','discover','search','sources','assistant','profile'].includes(view))return;
       viewScroll[currentView]=window.scrollY;closeAllDialogs();currentView=view;

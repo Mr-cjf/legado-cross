@@ -9,7 +9,8 @@
     "fixtures": [
       "fixtures/01-liubai-single.json",
       "fixtures/02-liubai-update.json",
-      "fixtures/03-mixed-batch.json"
+      "fixtures/03-mixed-batch.json",
+      "fixtures/05-dynamic-explore.json"
     ]
   },
   "recordedRoutes": {
@@ -525,6 +526,10 @@
       "functions": [
         "renderDiscovery()",
         "chooseEntry(sourceId,entryId)",
+        "discoverySections(source)",
+        "discoverCategoryBooks(source,entryId,page)",
+        "discoverEntryAction(source,entry)",
+        "renderRecordedDiscovery(source,heading,result,hasNext)",
         "go(view,options={})"
       ],
       "state": [
@@ -539,8 +544,8 @@
         "discovery.page",
         "discovery.catalogScroll"
       ],
-      "summary": "发现书源可按名称/分组筛选并展开分类。容器内容盒宽 C ≤760 时分类入口每行三项，目录与书单按 data-mode 切换，选入口滚到顶部；C >760 时目录与结果同时显示。",
-      "boundary": "原型发现浏览是离线本地示例；Flutter 目前只有 exploreUrl 解析与请求入口，尚无正式发现浏览界面。",
+      "summary": "发现书源可按名称/分组筛选并展开分类。入口按分组标题（.discover-group-title）排成网格（.discover-entry-grid），夹具 05 动态源提取为 9 组标题 / 25 个分类入口 / 1 个维护按钮（index 0–34），type='button' 的维护项用 data-discovery-entry 渲染为 .discover-entry-action 并只弹离线 toast；静态分类结果经 discoverCategoryBooks 回放，带 data-discover-page 分页与「离线演示 · 合成数据」标注，空分类显示「该分类暂无内容」、未收录显示「离线演示未收录该分类」；容器内容盒宽 C ≤760 时分类入口每行三项（.discover-entry-grid 两列/三列断点），目录与书单按 data-mode 切换，选入口滚到顶部；C >760 时目录与结果同时显示。",
+      "boundary": "原型发现浏览是离线本地示例；动态 exploreUrl（<js>/@js:）只按静态提取结果回放（见 fixtures/05-dynamic-explore.json），不执行 JS、不联网。外部静态源不展示书籍，只显示「已声明 N 组分类（离线演示）」与「试用含本地书籍的示例源」。Flutter 目前只有 exploreUrl 解析与请求入口，尚无正式发现浏览界面。",
       "anchors": [
         "id=\"view-discover\"",
         "id=\"discovery-layout\"",
@@ -552,10 +557,39 @@
       "sourceAnchors": {
         "prototype/css/responsive.css": [
           "--discover-single-column:1",
-          "grid-template-columns:repeat(3,minmax(0,1fr))"
+          "grid-template-columns:repeat(3,minmax(0,1fr))",
+          ".discover-entry-grid { --discover-entry-width:calc((100% - var(--entry-gap) * 2) / 3); }"
+        ],
+        "prototype/css/shelf-discover.css": [
+          ".discover-group-title {",
+          ".discover-entry-grid>.source-entry {",
+          ".discover-entry-grid>.discover-entry-action {"
+        ],
+        "prototype/js/01-data.js": [
+          "const DYNAMIC_EXPLORE_FIXTURE = {",
+          "marker: \"WN-DYNAMIC-EXPLORE-OFFLINE-v1\",",
+          "function dynamicExploreFixture(source) {",
+          "function sourceDiscoverCategories(source) {",
+          "function discoverEntry(source, entryId) {",
+          "function discoverCategoryBooks(source, entryId, page) {",
+          "function discoverEntryAction(source, entry) {"
         ],
         "prototype/js/03-discover.js": [
-          "function renderDiscovery()"
+          "function renderDiscovery()",
+          "function discoverySections(source) {",
+          "if(typeof sourceDiscoverCategories==='function')return sourceDiscoverCategories(source);",
+          "function discoverySectionCount(sections) {",
+          "<h3 class=\"discover-group-title\">",
+          "const entryAttr=action?'data-discovery-entry':'data-entry';",
+          "discover-entry-grid",
+          "if(entry&&typeof discoverCategoryBooks==='function'){",
+          "function renderRecordedDiscovery(source,heading,result,hasNext) {",
+          "data-discover-page=\"${page+1}\"",
+          "离线演示未收录该分类",
+          "该分类暂无内容",
+          "试用含本地书籍的示例源",
+          "const maintenanceButton=event.target?.closest?.('[data-discovery-entry]');",
+          "已清除演示缓存（离线演示）"
         ]
       }
     },
@@ -571,7 +605,7 @@
       "functions": [
         "chooseEntry(sourceId,entryId)",
         "renderDiscovery()",
-        "resultRow(book,{sourceId,candidates,rank,discoveryResult})",
+        "resultRow(book,{sourceId,candidates,rank,discoveryResult,showDetails})",
         "pagination(page,count,kind)"
       ],
       "state": [
@@ -582,7 +616,7 @@
         "discovery.option",
         "discovery.page"
       ],
-      "summary": "分类结果为单列横向条目，左封面，右标题、作者与简介；缺作者时保留标签，缺简介显示「简介: 暂无简介」。本地示例另有题材筛选、facets、来源标签与每页 3 本分页；点条目进入 VIEW-DETAIL。",
+      "summary": "分类结果为单列横向条目，左封面，右标题、作者与简介；缺作者时保留标签，缺简介显示「简介: 暂无简介」。本地示例另有题材筛选、facets、来源标签与每页 3 本分页；离线回放（discoverCategoryBooks）的结果行传 showDetails:false，只显示标题，并带「离线演示 · 合成数据」标注与第 N 页分页；点条目进入 VIEW-DETAIL。",
       "boundary": "VIEW-LIST 不是独立 hash 路由，仅是 VIEW-DISCOVER 的结果态；在容器内容盒宽 C ≤760 时 .discovery-sources 隐藏、.results-back 显示，C >760 时双栏同时显示。",
       "anchors": [
         "id=\"discover-results\""
@@ -593,7 +627,9 @@
           "data-${kind}-page=",
           "data-action=\"discover-catalog\"",
           "data-action=\"clear-result-filter\"",
-          "function resultRow(book,{sourceId='',candidates=[],rank=0,discoveryResult=false}={})",
+          "function resultRow(book,{sourceId='',candidates=[],rank=0,discoveryResult=false,showDetails=true}={})",
+          "showDetails:false",
+          "aria-current=\"page\"",
           "作者: ${author}",
           "简介: ${intro}"
         ]
@@ -775,6 +811,8 @@
         "navigateSource(id,purpose)",
         "openSourceMenu(id)",
         "openSourceCategories(id)",
+        "parseExplore(value)",
+        "sourceCapabilityNote(source,kind)",
         "importSample()",
         "confirmSample()",
         "openImport()"
@@ -784,8 +822,8 @@
         "manager.name",
         "manager.group"
       ],
-      "summary": "书源管理保留两个独立开关与筛选、快捷入口、导入。源卡片 ⋮ 打开置顶、搜索、刷新、删除组成的文字菜单；能力不足的开关渲染 disabled，能力由导入时的静态结构识别决定。",
-      "boundary": "原型开关仅控制离线示例用途；外部源显示「尚未连接」。Flutter 当前导入对话框每次从导入阶段打开，不提供此独立管理页。",
+      "summary": "书源管理保留两个独立开关与筛选、快捷入口、导入。源卡片 ⋮ 打开置顶、搜索、刷新、删除组成的文字菜单；能力由 sourceHasSearchCapability / sourceHasDiscoverCapability 判定（searchUrl 或 ruleSearch.bookList、exploreUrl 或 ruleExplore.bookList 非空，或本地源声明），能力不足的开关渲染 disabled 并在旁显示 .source-switch-note「未配置搜索」/「未配置发现」；parseExplore 保留 <js>/@js: 的 dynamic 标记并把 type='button' 项归组，动态源在渲染与「看分类」时用 sourceDiscoverCategories 补齐分类。",
+      "boundary": "原型开关仅控制离线示例用途；外部源显示「尚未连接」。动态发现入口只做静态提取回放，不执行 JS。Flutter 当前导入对话框每次从导入阶段打开，不提供此独立管理页。",
       "anchors": [
         "id=\"view-sources\"",
         "id=\"source-list\"",
@@ -802,7 +840,29 @@
           "data-source-discover=",
           "data-browse-source=",
           "function renderSources()",
-          "function navigateSource(id,purpose)"
+          "function navigateSource(id,purpose)",
+          "function parseExplore(value) {",
+          "const isDynamic=/^\\s*(?:@js:|<js>|javascript:)/i.test(url);",
+          "searchCapable=sourceHasSearchCapability(source)",
+          "discoverCapable=sourceHasDiscoverCapability(",
+          "if(dynamicExploreFixture(built)){",
+          "sourceHasSearchCapability(source)?'':'disabled'",
+          "sourceHasDiscoverCapability(source)?'':'disabled'",
+          "<small class=\"source-switch-note\">",
+          "const categories=sourceDiscoverCategories(source);"
+        ],
+        "prototype/js/01-data.js": [
+          "function sourceHasSearchCapability(source) {",
+          "function sourceHasDiscoverCapability(source) {",
+          "function sourceCapabilityNote(source, kind) {",
+          "source.searchEnabled&&sourceHasSearchCapability(source)",
+          "source.discoverEnabled&&sourceHasDiscoverCapability(source)"
+        ],
+        "prototype/js/11-app.js": [
+          "function migrateSourceCapabilities() {"
+        ],
+        "prototype/css/sources.css": [
+          ".source-switch-note {"
         ],
         "prototype/js/03-discover.js": [
           "data-search-source="
@@ -1232,17 +1292,20 @@
           "from": "VIEW-SOURCES",
           "to": "VIEW-SOURCES",
           "action": "点击某个源的「参与搜书」开关 button[data-source-search]（例如 lamp）",
-          "precondition": "source.searchCapable 为 true（lamp 有 searchUrl 与 ruleSearch.bookList）；否则开关 disabled 不触发。",
+          "precondition": "sourceHasSearchCapability(source) 为 true（lamp 有 searchUrl 与 ruleSearch.bookList）；否则开关 disabled 不触发。",
           "expect": "仅翻转该源 searchEnabled（lamp: true→false），discoverEnabled 不变；aria-checked 与提示同步，toast 显示「琅灯书房已关闭参与搜书」；searchSources() 立即排除 lamp，但 discoverSources() 仍包含 lamp（若 discoverEnabled 为 true）。",
           "stateWrite": "持久化 state.sources[i].searchEnabled，save() 写 localStorage；manager 筛选不变。",
           "recovery": "再次点击同一开关恢复；或点击 data-search-source 触发 navigateSource(id,'search') 会强制 searchEnabled=true；无 searchCapable 的源（slow）开关保持 disabled。",
           "sourceAnchors": {
             "prototype/js/06-sources.js": [
               "data-source-search=",
-              "source.searchCapable?'':'disabled'"
+              "sourceHasSearchCapability(source)?'':'disabled'"
             ],
             "prototype/js/01-data.js": [
-              "source.searchEnabled&&source.searchCapable"
+              "source.searchEnabled&&sourceHasSearchCapability(source)"
+            ],
+            "prototype/js/11-app.js": [
+              "if(searchFlag?!sourceHasSearchCapability(source):!sourceHasDiscoverCapability(source)){"
             ]
           },
           "runtime": [
@@ -1263,17 +1326,20 @@
           "from": "VIEW-SOURCES",
           "to": "VIEW-SOURCES",
           "action": "点击某个源的「开启发现」开关 button[data-source-discover]（例如 lamp）",
-          "precondition": "source.discoverCapable 为 true（lamp 有静态发现入口与 ruleExplore.bookList）；否则开关 disabled。",
+          "precondition": "sourceHasDiscoverCapability(source) 为 true（lamp 有静态发现入口与 ruleExplore.bookList）；否则开关 disabled。",
           "expect": "仅翻转该源 discoverEnabled，searchEnabled 不变；toast 显示「琅灯书房已关闭发现」；discoverSources() 立即排除 lamp（发现页不再展示该源），但 searchSources() 仍包含 lamp（若 searchEnabled 为 true）。",
           "stateWrite": "持久化 state.sources[i].discoverEnabled，save()；无其他持久化字段变化。",
           "recovery": "再次点击恢复；或 data-browse-source 触发 navigateSource(id,'discover') 会强制 discoverEnabled=true 并打开首入口；paper（仅搜索）、flow（动态发现不可用）等 discoverCapable=false 时不可开启。",
           "sourceAnchors": {
             "prototype/js/06-sources.js": [
               "data-source-discover=",
-              "source.discoverCapable?'':'disabled'"
+              "sourceHasDiscoverCapability(source)?'':'disabled'"
             ],
             "prototype/js/01-data.js": [
-              "source.discoverEnabled&&source.discoverCapable"
+              "source.discoverEnabled&&sourceHasDiscoverCapability(source)"
+            ],
+            "prototype/js/11-app.js": [
+              "toast(searchFlag?'未配置搜索':'未配置发现');"
             ]
           },
           "runtime": [
@@ -1295,30 +1361,39 @@
           "to": "VIEW-SOURCES",
           "action": "查看或点击能力不足的开关（paper 的开启发现、slow 的参与搜书、flow 的开启发现）",
           "precondition": "对应 source.searchCapable 或 source.discoverCapable 为 false。",
-          "expect": "按钮渲染 disabled，点击不改变 state；卡片只显示书源类型与启用状态（06-sources.js:90），不再显示能力文案；paper 的开启发现、slow 的参与搜书、flow 的开启发现均保持 disabled；外部源仍显示「尚未连接」。",
+          "expect": "按钮渲染 disabled，点击不改变 state（11-app.js 的委托在写入前再用 sourceHasSearchCapability/sourceHasDiscoverCapability 校验，能力不足时 toast「未配置搜索」/「未配置发现」）；卡片状态行显示书源类型与启停状态，能力不足的开关旁显示 <small class=\"source-switch-note\">「未配置搜索」或「未配置发现」（sourceCapabilityNote）；paper 的开启发现、slow 的参与搜书、flow 的开启发现均保持 disabled；外部源仍显示「尚未连接」。",
           "stateWrite": "无状态写入（disabled 按钮无 click 处理）。",
           "recovery": "能力来自静态结构；修改源需重新导入或编辑名称/分组，不能通过开关补出能力。",
           "sourceAnchors": {
-            "prototype/js/03-discover.js": [
-              "尚未连接"
+            "prototype/js/06-sources.js": [
+              "尚未连接",
+              "<small class=\"source-switch-note\">",
+              "sourceCapabilityNote(source,'search')",
+              "sourceCapabilityNote(source,'discover')"
+            ],
+            "prototype/js/01-data.js": [
+              "function sourceCapabilityNote(source, kind) {"
+            ],
+            "prototype/js/11-app.js": [
+              "toast(searchFlag?'未配置搜索':'未配置发现');"
             ]
           },
           "removedAnchors": [
             {
               "anchor": "function sourceCapabilityNote(source)",
-              "reason": "能力提示函数 sourceCapabilityNote 随六 Tab 编辑器删除（零残留）；能力改由 06-sources.js:45 的 searchCapable/discoverCapable 推导，06-sources.js:90 以开关 disabled 表达"
+              "reason": "旧单参数 sourceCapabilityNote(source) 已不存在；现为 sourceCapabilityNote(source, kind)，由 06-sources.js 在开关旁渲染为 .source-switch-note「未配置搜索」/「未配置发现」，能力判定改由 01-data.js 的 sourceHasSearchCapability/sourceHasDiscoverCapability 推导"
             },
             {
               "anchor": "· 仅搜索",
-              "reason": "能力提示文案随 sourceCapabilityNote 删除（零残留），无替代文案；仅可搜索的源改由 06-sources.js:90 的 data-source-discover 开关 disabled 表达"
+              "reason": "能力提示文案「· 仅搜索」随六 Tab 编辑器删除（零残留）；现改由 data-source-discover 开关 disabled 加 .source-switch-note「未配置发现」表达"
             },
             {
               "anchor": "· 仅发现",
-              "reason": "能力提示文案随 sourceCapabilityNote 删除（零残留），无替代文案；仅可发现的源改由 06-sources.js:90 的 data-source-search 开关 disabled 表达"
+              "reason": "能力提示文案「· 仅发现」随六 Tab 编辑器删除（零残留）；现改由 data-source-search 开关 disabled 加 .source-switch-note「未配置搜索」表达"
             },
             {
               "anchor": "动态发现入口暂不可用",
-              "reason": "动态发现提示文案随 sourceCapabilityNote 删除（零残留）；dynamicDiscover 标记仍在 01-data.js:74 与 06-sources.js:50"
+              "reason": "该提示文案已删除（零残留）；动态地址入口在 03-discover.js 渲染为 disabled title=\"动态地址，离线演示不可用\"，动态源分类由 01-data.js 的 dynamicExploreFixture / sourceDiscoverCategories 补齐"
             }
           ]
         },
@@ -1328,7 +1403,7 @@
           "to": "VIEW-DISCOVER",
           "action": "关闭 lamp 的发现开关后，点击主导航 data-nav=\"discover\" 进入发现页；若停在书单/结果态先点返回目录，再视需要点 data-action=\"clear-discover-filter\"（「清除筛选」）",
           "precondition": "lamp.discoverEnabled=false（lamp.searchEnabled 仍为 true）；其他发现源仍有发现能力（pine、star、slow），发现源为 3 个。",
-          "expect": "从主导航进入 VIEW-DISCOVER；必要时返回目录（C ≤760 点「书源目录」，C >760 点面包屑「发现」）并点「清除筛选」后，#discover-source-count 显示「3 / 3 个发现书源」，书源目录只剩松风文库、星舟档案、慢页茶屋（lamp 不再出现，discoverSources() 过滤）；若 discovery.source 原为 lamp，则回退到 visible[0] 并重置首入口；再从顶栏 data-action=\"search\" 进入 #search，在 #search-scope 选择「全部参与搜书的源」并提交后，候选仍为 lamp、star、paper，琅灯「参与搜书」仍为 true、「开启发现」仍为 false。不得用 data-browse-source 验证关闭状态（navigateSource(id,'discover') 会强制重新开启发现）。",
+          "expect": "从主导航进入 VIEW-DISCOVER；必要时返回目录（C ≤760 点「书源目录」，C >760 点面包屑「发现」）并点「清除筛选」后，#discover-source-count 显示「3 / 3 个发现书源」，书源目录只剩松风文库、星舟档案、慢页茶屋（lamp 不再出现，discoverSources() 过滤）；若 discovery.source 原为 lamp，则回退到 visible[0]（const source=visible.find(item=>item.id===discovery.source)||visible[0]）并用 firstDiscoverEntry() 重置首入口；再从顶栏 data-action=\"search\" 进入 #search，在 #search-scope 选择「全部参与搜书的源」并提交后，候选仍为 lamp、star、paper，琅灯「参与搜书」仍为 true、「开启发现」仍为 false。不得用 data-browse-source 验证关闭状态（navigateSource(id,'discover') 会强制重新开启发现）。",
           "stateWrite": "临时 discovery.source/entry/page/facet/option 可能因回退更新；仅切换 search.scope 时临时改写；无持久化写入。",
           "recovery": "重新开启 lamp 发现开关后回到目录核对；若全部发现源关闭则显示「还没有可展示的发现书源」空态。",
           "anchors": [
@@ -1336,10 +1411,12 @@
           ],
           "sourceAnchors": {
             "prototype/js/01-data.js": [
-              "discoverSources = () => state.sources.filter"
+              "discoverSources = () => state.sources.filter",
+              "source.discoverEnabled&&sourceHasDiscoverCapability(source)"
             ],
             "prototype/js/03-discover.js": [
-              "if(!visible.some(item=>item.id===source?.id))",
+              "const source=visible.find(item=>item.id===discovery.source)||visible[0];",
+              "if(source&&!isDiscoverLink(entry)){",
               "还没有可展示的发现书源。去管理页开启发现，或导入含本地书籍的示例源。"
             ]
           }
@@ -1877,8 +1954,8 @@
               "function importSources()",
               "function parseSources(text)",
               "function showImportReview()",
-              "searchCapable=!!(source.searchUrl&&source.ruleSearch",
-              "discoverCapable=!!(explored.sections.length&&source.ruleExplore",
+              "searchCapable=sourceHasSearchCapability(source)",
+              "discoverCapable=sourceHasDiscoverCapability({...source,exploreUrl:rawExplore,sections:explored.sections})",
               "data-import-index="
             ]
           }
@@ -2053,17 +2130,18 @@
           "to": "VIEW-SOURCES",
           "action": "在预览勾选所需条目并点击 data-action=\"apply-import\"",
           "precondition": "至少勾选 1 项。",
-          "expect": "applyImport() 将 4 条外部记录加入 state.sources（id 形如 external-<base36>-<index>），save()，go('sources',{top:0})；对话框显示「新增 4 个书源」及静态识别说明；#source-list 中外部源无「示例」标签，卡片状态行为书源类型与启停状态（不显示能力文案）；第 1、4 项 data-search-source 可用，第 2 项 data-browse-source 可用，第 3 项两个能力开关 disabled 且无快捷入口。",
+          "expect": "applyImport() 将 4 条外部记录加入 state.sources（id 形如 external-<base36>-<index>），save()，go('sources',{top:0})；对话框显示「新增 4 个书源」及静态识别说明；#source-list 中外部源无「示例」标签，卡片状态行为书源类型与启停状态（能力不足的开关旁有 .source-switch-note「未配置搜索」/「未配置发现」）；第 1、4 项 data-search-source 可用，第 2 项 data-browse-source 可用，第 3 项两个能力开关 disabled 且无快捷入口。",
           "stateWrite": "持久化 state.sources；临时 pendingImport=null、currentView='sources'、hash=#sources。",
           "recovery": "外部源不会生成书籍；需要可浏览/可读示例时点击 data-action=\"sample-import\" 导入本地示例源；可在书源页关闭开关或重新导入替换。",
           "sourceAnchors": {
             "prototype/js/06-sources.js": [
               "data-action=\"apply-import\"",
               "external-${Date.now().toString(36)}-${index}",
-              "已保存静态识别结果。外部源尚未连接，不会在这份离线预览中产生书籍。"
+              "已保存静态识别结果。外部源尚未连接，不会在这份离线预览中产生书籍。",
+              "尚未连接"
             ],
             "prototype/js/03-discover.js": [
-              "尚未连接"
+              "试用含本地书籍的示例源"
             ]
           },
           "removedAnchors": [
@@ -2098,7 +2176,7 @@
           "to": "VIEW-DISCOVER",
           "action": "对第 2 项（仅发现）点击 data-browse-source，或在发现页展开该外部源并点击入口「全部」",
           "precondition": "第 2 项 discoverCapable=true 且 discoverEnabled=true；第 1/3/4 项无静态发现入口。",
-          "expect": "外部源出现在 #discover-source-list（带「已静态识别 1 个发现入口。离线预览不会执行规则或访问站点。」说明，无「本地示例」标记）；点击入口进入 VIEW-LIST 区域时，标题下显示 external-state「入口已记录，尚未连接书源」与说明「这份离线预览不会执行书源规则，因而没有可展示的联网书籍。」，无书籍结果，提供 data-action=\"sample-import\" 按钮。",
+          "expect": "外部源出现在 #discover-source-list（无「本地示例」标记），折叠行注释为 discoverySectionCount() 的「已声明 1 组分类（离线演示）」；点击入口进入 VIEW-LIST 区域时，标题下显示 external-state，标题同为「已声明 1 组分类（离线演示）」，无书籍结果，提供 data-action=\"sample-import\" 的「试用含本地书籍的示例源」按钮。",
           "stateWrite": "持久化 state.sources[i].discoverEnabled=true（navigateSource）；临时 discovery.{source,entry,mode,page,facet,option}、currentView='discover'、hash=#discover。",
           "recovery": "点击「试用含本地书籍的示例源」data-action=\"sample-import\" 导入南窗小集获得离线可读书籍；或返回 data-nav=\"sources\" 调整开关。",
           "anchors": [
@@ -2106,9 +2184,9 @@
           ],
           "sourceAnchors": {
             "prototype/js/03-discover.js": [
-              "离线预览不会执行规则或访问站点。",
-              "入口已记录，尚未连接书源",
-              "这份离线预览不会执行书源规则，因而没有可展示的联网书籍。"
+              "function discoverySectionCount(sections) {",
+              "已声明 ${sections.length} 组分类（离线演示）",
+              "试用含本地书籍的示例源"
             ],
             "prototype/js/06-sources.js": [
               "data-browse-source="
@@ -2270,7 +2348,7 @@
           "to": "VIEW-IMPORT",
           "action": "打开外部静态源的发现入口（无本地书籍），点击 data-action=\"sample-import\"（试用含本地书籍的示例源）",
           "precondition": "source.local=false 且 discoverCapable=true（如导入的 03 第 2 项）。",
-          "expect": "结果区显示 external-state「入口已记录，尚未连接书源」、说明「这份离线预览不会执行书源规则，因而没有可展示的联网书籍。」与按钮；点击按钮打开示例源导入确认框（importSample()）。",
+          "expect": "结果区显示 external-state，标题为「已声明 1 组分类（离线演示）」与「试用含本地书籍的示例源」按钮（data-action=\"sample-import\"）；点击按钮打开示例源导入确认框（importSample()）。",
           "stateWrite": "无持久化写入（确认导入后写入 state.sources）；临时 discovery 状态保持。",
           "recovery": "导入南窗小集后可通过 data-browse-source 进入可读书单；或返回 VIEW-SOURCES 关闭外部源发现开关。",
           "anchors": [
@@ -2278,8 +2356,8 @@
           ],
           "sourceAnchors": {
             "prototype/js/03-discover.js": [
-              "入口已记录，尚未连接书源",
-              "这份离线预览不会执行书源规则，因而没有可展示的联网书籍。"
+              "已声明 ${sections.length} 组分类（离线演示）",
+              "试用含本地书籍的示例源"
             ],
             "prototype/js/06-sources.js": [
               "function importSample()"
@@ -2375,7 +2453,7 @@
           "to": "VIEW-SHELF",
           "action": "在 ≤599px 手机视口点击底部导航 .bottom-nav button[data-nav=\"shelf\"]",
           "precondition": "视口宽度 ≤599px，命中 @media (max-width:599px)；.sidebar 隐藏，.bottom-nav 显示。",
-          "expect": "侧栏隐藏、底部导航可见（class=\"bottom-nav\"）；data-nav 按钮与桌面共用同一 click 委托 → go('shelf')；#view-shelf 显示、hash=#shelf；页面底部 padding 为底部导航留出空间。",
+          "expect": "侧栏隐藏、底部导航可见（class=\"bottom-nav\"）；data-nav 按钮与桌面共用同一 click 委托 → go('shelf')；#view-shelf 显示、hash=#shelf；页面底部 padding 为底部导航留出空间；手机面板切到助手时由 focusAssistantPane() 处理焦点（A9）。",
           "stateWrite": "无持久化写入；临时 currentView='shelf'、hash=#shelf。",
           "recovery": "任意视图可通过底部导航切回；手机顶栏保留 data-action=\"search\" 与 data-action=\"import\" 图标入口。",
           "anchors": [
@@ -2386,6 +2464,9 @@
             "prototype/css/responsive.css": [
               "@media (max-width:599px)",
               ".sidebar { display:none; }"
+            ],
+            "prototype/js/11-app.js": [
+              "function focusAssistantPane(pane){"
             ]
           }
         },
@@ -2931,15 +3012,15 @@
       "steps": [
         "打开导入对话框，粘贴/选择 03-mixed-batch.json，点击 #confirm-import 查看预览。",
         "核对 4 条能力摘要与标签后点击 data-action=\"apply-import\" 保存。",
-        "在 #sources 核对 4 个外部源能力行均含「尚未连接」。",
+        "在 #sources 核对 4 个外部源卡片状态行均含「尚未连接」，能力不足的开关旁有 .source-switch-note「未配置搜索」/「未配置发现」。",
         "对第 1、4 项确认提供去搜书，对第 2 项去逛逛，对第 3 项确认无可用入口，观察外部源静态限制。",
         "另用非法 URL/坏 JSON 验证整批错误提示。"
       ],
       "expect": [
         "预览 4 条均标「新增」：第 1 项有搜索结构、无发现结构；第 2 项无搜索结构、有 1 个发现入口；第 3 项有 searchUrl 但缺 ruleSearch.bookList → searchCapable=false；第 4 项 bookSourceName 为空时原型以 hostname 回退为 missing-name.invalid 并被接受，且因带 searchUrl 与 ruleSearch.bookList 仍识别搜索结构。",
-        "保存后 state.sources 新增 4 条 local=false、inventory=[] 的外部记录，卡片状态行显示书源类型与启停状态、不显示能力文案，详情与发现空态仍显示「尚未连接」，无「示例」标签；第 1、4 项提供去搜书入口，第 2 项提供去逛逛入口，第 3 项无可用入口。",
+        "保存后 state.sources 新增 4 条 local=false、inventory=[] 的外部记录，卡片状态行显示书源类型与启停状态并带「尚未连接」（能力不足的开关 disabled 且旁有 .source-switch-note「未配置搜索」/「未配置发现」），无「示例」标签；第 1、4 项提供去搜书入口，第 2 项提供去逛逛入口，第 3 项无可用入口。",
         "外部源搜索：仅计入「个外部源仅静态记录」，不生成结果；空态追加「外部真实源尚未连接，不会生成模拟搜索结果。」",
-        "外部发现入口：显示「入口已记录，尚未连接书源」，无书籍，提供 sample-import。",
+        "外部发现入口：结果区 external-state 标题为「已声明 1 组分类（离线演示）」，无书籍，提供「试用含本地书籍的示例源」（data-action=\"sample-import\"）。",
         "非法批次整批报错到 #import-error，不保存任何项。"
       ],
       "recovery": "导入本地示例源获得可离线阅读内容；修正非法批次后重试；第 3 项缺失规则不会在原型中补成可用能力。",
@@ -2947,11 +3028,16 @@
       "sourceAnchors": {
         "prototype/js/06-sources.js": [
           "function parseSources(text)",
-          "source.bookSourceName||source.name||new URL(url).hostname"
+          "source.bookSourceName||source.name||new URL(url).hostname",
+          "尚未连接"
+        ],
+        "prototype/js/01-data.js": [
+          "function sourceHasSearchCapability(source) {",
+          "function sourceHasDiscoverCapability(source) {"
         ],
         "prototype/js/03-discover.js": [
-          "尚未连接",
-          "入口已记录，尚未连接书源"
+          "已声明 ${sections.length} 组分类（离线演示）",
+          "试用含本地书籍的示例源"
         ],
         "prototype/js/04-search.js": [
           "外部真实源尚未连接，不会生成模拟搜索结果。"
@@ -2992,7 +3078,7 @@
         "发现筛选空态显示「没有匹配的书源。试试更短的名称或其他分组。」，清除后恢复全部可见源。",
         "无发现源时空态显示「还没有可展示的发现书源。去管理页开启发现，或导入含本地书籍的示例源。」。",
         "书单空态显示「这一格，暂时留白」，清除筛选后恢复入口全部书籍。",
-        "外部源入口显示「入口已记录，尚未连接书源」且可转去导入示例源。"
+        "外部源入口显示「已声明 1 组分类（离线演示）」与「试用含本地书籍的示例源」按钮，可转去导入示例源。"
       ],
       "recovery": "各空态均提供对应清除/重置/导入示例源按钮；筛选和范围调整后结果即时刷新。",
       "boundary": "原型空态文案与恢复按钮为离线样稿；Flutter 现有空态与错误提示不同，需另行实现与验证。",
@@ -3004,7 +3090,8 @@
         "prototype/js/03-discover.js": [
           "没有匹配的书源。试试更短的名称或其他分组。",
           "还没有可展示的发现书源。去管理页开启发现，或导入含本地书籍的示例源。",
-          "入口已记录，尚未连接书源"
+          "已声明 ${sections.length} 组分类（离线演示）",
+          "试用含本地书籍的示例源"
         ],
         "prototype/js/01-data.js": [
           "这一格，暂时留白"
@@ -3089,7 +3176,7 @@
       "VIEW-IMPORT": "openImport() / importSources() / showImportReview() / applyImport()"
     },
     "eventDelegation": {
-      "click": "统一委托 data-close / data-nav / data-read / data-detail / data-add-book / data-detail-chapter / data-expand / data-entry / data-discover-facet / data-${kind}-page / data-search-source / data-browse-source / data-query / data-source-menu / data-category-source / data-source-pin / data-source-refresh / data-source-delete / data-confirm-source-delete / data-source-search / data-source-discover / data-filter / data-mark / data-sort / data-chapter / data-catalogue / data-paper-choice / data-font / data-agent-mode / data-prompt / data-action。图文流返回（#image-flow-back）、目录（#image-flow-toc）、章节选择（#image-flow-chapters）及 #exit-reader、#layout-toggle、#continue-reading 等按钮直接绑定。",
+      "click": "统一委托 data-close / data-nav / data-read / data-detail / data-add-book / data-detail-chapter / data-expand / data-entry / data-discovery-entry / data-discover-facet / data-${kind}-page / data-search-source / data-browse-source / data-query / data-source-menu / data-category-source / data-source-pin / data-source-refresh / data-source-delete / data-confirm-source-delete / data-source-search / data-source-discover / data-filter / data-mark / data-sort / data-chapter / data-catalogue / data-paper-choice / data-font / data-agent-mode / data-prompt / data-action。图文流返回（#image-flow-back）、目录（#image-flow-toc）、章节选择（#image-flow-chapters）及 #exit-reader、#layout-toggle、#continue-reading 等按钮直接绑定。",
       "change": "document.addEventListener('change',...) 处理 #discover-option 与 #detail-source",
       "formsAndInputs": "#book-search-form submit→submitSearch；#detail-group-form submit 保存本地分组；#search-input input→renderSearch；#discover-source-name input / #discover-group change；#manage-source-name input / #manage-group change；#source-file change；#search-scope change；#chat-form submit",
       "keyboard": "Escape 关闭最上层 dialog 或切换阅读工具栏，图片加载中则退出阅读；Ctrl/Cmd+K 与 / 打开搜书；文字阅读中 Ctrl/Cmd+B 切换书签、ArrowLeft/ArrowRight 切章",
@@ -3098,7 +3185,8 @@
     "fixtures": {
       "01-liubai-single.json": "fixtures/01-liubai-single.json",
       "02-liubai-update.json": "fixtures/02-liubai-update.json",
-      "03-mixed-batch.json": "fixtures/03-mixed-batch.json"
+      "03-mixed-batch.json": "fixtures/03-mixed-batch.json",
+      "05-dynamic-explore.json": "fixtures/05-dynamic-explore.json"
     },
     "notFlutterEvidence": "原型用例是交接预期，recordedRoutes 是 Legado 录屏观察；Flutter 实现状态见 flutter-map.md，实测边界见 verification.md。"
   }

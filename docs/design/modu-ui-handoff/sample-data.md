@@ -2,7 +2,7 @@
 
 书名、作者、正文、书源及阅读状态是墨读原型的演示数据。交接包还保留了 Legado 真机录屏的文字记录和墨读原型的历史浏览器验收记录。修改样例时，请按下文的变量与选择器定位数据，并核对静态锚点及走查预期。[交接索引](./README.md) · [取证与实测记录](./verification.md)
 
-本文件使用 `sample-data.md`，因为 `fixtures/README.md` 已用于说明本目录四份 JSON（`01`–`03` 导入夹具与 `04` 图库漫画离线夹具）的导入步骤、数据契约与预期结果。[导入样例说明](./fixtures/README.md)
+本文件使用 `sample-data.md`，因为 `fixtures/README.md` 已用于说明本目录五份 JSON（`01`–`03` 导入夹具、`04` 图库漫画离线夹具与 `05` 动态发现离线夹具）的导入步骤、数据契约与预期结果。[导入样例说明](./fixtures/README.md)
 
 ## 一、虚构样例清单
 
@@ -127,6 +127,18 @@
 - **运行时 JS 全局**（`prototype/js/01-data.js` L439–658）：`tukuComicDimensions`、`tukuComicExploreEntries`（132 条）、`tukuComicBooks`（78）、`tukuComicBookById`、`tukuComicBookResult`、`tukuComicCategoryResults`（130 键只存 id）、`tukuComicResultsFor(key, page)`、`tukuComicSearchCases`、`tukuComicTextBlock`、`tukuComicImageBlock`、`tukuComicChapter`、`tukuComicChapters`、`tukuComicDetail`、`tukuComicChapterVariants`、`tukuComicLayoutCases`、`tukuComicBlockSources`、`tukuComicSource`、`comicSourceTemplates`。
 - **类型标注**：原有 7 个 `sourceTemplates` 与 `sampleSource` 统一标注 `bookSourceType: 0`（`prototype/js/01-data.js:79-80`）；`sourceListSamples` 原 5 项补 `bookSourceType` 并新增 `tuku`（`type: 2, bookSourceType: 2`），其中 `slow` 也标为 `type: 2, bookSourceType: 2`，仅作书源列表的类型标注样例。`imagePreviewBook.volumes[].pages[]`（卷 + 横向页）与新 `blocks[]`（纵向图文流）是两种不同结构；`imagePreviewBook` 的来源取自 `state.sources`（统一 `bookSourceType: 0`），因此旧图片卷页在详情/阅读入口已降级为文字排版，仍由 `#image-reader-*` 演示旧的横向页结构。
 
+### 能力识别与离线发现（`fixtures/05-dynamic-explore.json`）
+
+能力判定口径集中在 `sourceHasSearchCapability(source)` 与 `sourceHasDiscoverCapability(source)`（`prototype/js/01-data.js`）：搜索能力取 `searchUrl` 非空或 `ruleSearch.bookList` 非空，发现能力取 `exploreUrl` 非空、`ruleExplore.bookList` 非空或 `sections` 至少有一个入口；两者都额外接受本地示例源 `local:true` 且自带 `searchCapable`/`discoverCapable` 的声明。`sourceCapabilityNote(source, kind)` 在能力缺失时返回「未配置搜索」/「未配置发现」，`renderSources()` 把它渲染为开关旁的 `<small class="source-switch-note">`；`discoverSources()`、`searchSources()`，以及 `parseSources()` 写入的 `searchCapable`/`discoverCapable` 初值，都改用这两个判定函数，所以开关 disabled、卡片提示与参与统计不会再互相矛盾。
+
+动态 `<js>` 源：`parseExplore()` 识别 `<js>`、`@js:`、`javascript:` 开头的 `exploreUrl`，不再当成普通静态入口；`type:'button'` 的条目单独归组。渲染时 `dynamic:true` 的入口是 `disabled title="动态地址，离线演示不可用"`，维护按钮用 `data-discovery-entry` 渲染为 `.discover-entry-action`，点击只在 11-app.js 里弹离线 toast（「已清除演示缓存（离线演示）」），不执行任何脚本。
+
+`fixtures/05-dynamic-explore.json` 是内置离线夹具 `DYNAMIC_EXPLORE_FIXTURE` 的数据契约（与 `04-tuku-comic.json` 一样不通过导入入口提供）：`marker` 为 `WN-DYNAMIC-EXPLORE-OFFLINE-v1`；`source` 是一份 `exploreUrl` 以 `<js>` 开头的书源原文；`exploreItems` 是 `G()/B()/W()` 的静态提取结果，共 35 项（index 0–34）= **9 组标题 + 25 个分类入口 + 1 个维护按钮**（「清图片线路缓存」）。运行时 `dynamicExploreFixture(source)` 按站点地址与 `exploreUrl` 是否含 `getBookSourceUrl`/`<js>` 命中夹具，`sourceDiscoverCategories(source)` 把 9 组标题还原为分组、25 个入口还原为分类（空分组被过滤），`discoverEntry(source, entryId)` 取单条，`discoverEntryAction(source, entry)` 只对「清图片线路缓存」返回 `{ok:true}`。动态源没有静态 `sections` 时，`openSourceCategories()`（「看分类」）会用这些分类补齐后再进发现目录。
+
+合成书单与未收录：`sampleResults` 的键是分类标题，同名分类用 `title@index` 区分。夹具收录 `最近更新`（page1 6 本 / page2 4 本）、`日榜`（page1 5 本）、`全部@2`、`全部@22`（page1 各 6 本）与 `短篇@11`/`短篇@16`/`短篇@20`（page1 为空数组，表示空结果）；键缺失表示「未收录」，界面显示「离线演示未收录该分类」，空数组显示「该分类暂无内容」，两者不要混用。书单结果行传 `showDetails:false`，摘要标注「离线演示 · 合成数据」，分页复用 `data-discover-page`。
+
+旧记录迁移：`migrateSourceCapabilities()`（`prototype/js/11-app.js`）在启动读取 localStorage 后，只把「能力标记为 false 但规则实际具备能力」的旧记录补成 true，不擅自打开 `searchEnabled`/`discoverEnabled`，内置模板源（`local:true` 且非离线样例）不参与。
+
 ## 二、Legado 录屏证据与对应演示
 
 真机记录来自 Android 上「图库漫画」书源的一次操作，竖屏 1216×2688、录屏 33.79 秒。左列为取证记录中的单次观测，右列为墨读为界面走查准备的实现和假数据。真机数值仅用于描述这次观测。[录屏覆盖](./verification.md#legado-真机录屏实测) · [流程证据 `recordedRoutes`](./flows.json) · [视觉交接](./visual-spec.md)
@@ -153,7 +165,7 @@
 
 ### `flows.json` 字面断言
 
-当前 `flows.json` 定义 457 次 `anchor` / `anchors` 子串检查，其中有 287 个不同子串。`validate_flows.py` 按 `discovery.html` 的引用顺序合并 HTML 与本地 CSS、JS 文本，再检查字面匹配。改动下列值、文案或其所在表达式时需同步核对断言。其余结构锚点见 `stateKeys`、`VIEW-*`、转移 `t-*` 和 `CASE-*`。[流程定义](./flows.json) · [静态校验脚本](./validate_flows.py)
+当前 `flows.json` 共有 515 条锚点记录：76 条 DOM `anchors`、355 条 `sourceAnchors`（含 4 条 `rewrittenAnchors`）、70 条 `runtime` 动态断言与 14 条 `removedAnchors`。`validate_flows.py` 按 `discovery.html` 的引用顺序合并 HTML 与本地 CSS、JS 文本，再检查字面匹配。改动下列值、文案或其所在表达式时需同步核对断言。其余结构锚点见 `stateKeys`、`VIEW-*`、转移 `t-*` 和 `CASE-*`。[流程定义](./flows.json) · [静态校验脚本](./validate_flows.py)
 
 | 保留的字面值或表达式 | 锚点来源与原型落点 |
 |---|---|
@@ -162,7 +174,7 @@
 | `const search={query:'',scope:'all',page:1,submitted:false};`、`const manager={name:'',group:'all'};` | `stateKeys.ephemeral.search`、`stateKeys.ephemeral.manager`，见 `search`、`manager`。 |
 | `detailContext={id:book.id,sourceId:sourceId\|\|'original'`、`'原书单'`、`'搜书结果'` | `stateKeys.ephemeral.detailContext`，见 `openDetails()` 与 `renderDetails()`。 |
 | `data-query="潮汐档案"`、「单个书源」、「同名、同作者已合并」、`${sources.length} 个可选书源`、`本次找到 ${detailContext.candidates.length} 个来处。` | `VIEW-SEARCH`、`CASE-CROSS-SOURCE-SEARCH` 及 `t-search-*`，见 `#book-search-results`、`#search-scope` 与 `.source-change-note`。 |
-| 「南窗小集已导入」「南窗小集已在书源中」、`· 仅搜索`、`· 仅发现`、「动态发现入口暂不可用」「尚未连接」 | `t-reuse-sample-import`、`t-switch-capability-disabled` 等，见 `confirmSample()`、`sourceCapabilityNote()` 与 `#source-list`。 |
+| 「南窗小集已导入」「南窗小集已在书源中」、「尚未连接」、`.source-switch-note` 的「未配置搜索」「未配置发现」、`toast(searchFlag?'未配置搜索':'未配置发现')` | `t-reuse-sample-import`、`t-switch-capability-disabled` 等，见 `confirmSample()`、`sourceCapabilityNote(source, kind)`、`renderSources()` 与 `#source-list`；旧的 `· 仅搜索`、`· 仅发现`、「动态发现入口暂不可用」已删除，改用开关 disabled 加 `.source-switch-note`。 |
 | 「加载数据中...」、`1/0 0.0%`、`1/~1 0.0%` | `VIEW-READER`，见 `#image-reader-loading`、`#image-reader-progress` 与 `renderImageChapter()`。 |
 | `作者: ${author}`、`简介: ${intro}`、「查看目录」、「示例来源共用同一份正文；切换保留当前章节与进度。」、`已换到${sourceLabel(id)}，章节与进度已保留` | `VIEW-LIST`、`VIEW-DETAIL`、`CASE-SOURCE-SWITCH-PRESERVE`，见 `resultRow()`、`renderDetails()`、`changeBookSource()` 与 `#detail-source`。 |
 | 「把这本书留在书架？」「已放入书架，阅读进度一并保留」「已在书架」「这本书已经在书架上了」 | `t-trial-exit-request`、`t-trial-add`、`t-dup-add-guard` 等，见 `exitReader()` 与 `addBook()`。 |
@@ -171,7 +183,7 @@
 | `source.updatedAt>Number(existing.updatedAt\|\|0)?'update':'existing'`、`source.bookSourceName\|\|source.name\|\|new URL(url).hostname`、`local:false,searchCapable,discoverCapable`、`inventory:[]`、「未识别搜索结构」「未识别静态发现入口」「保留本地名称、分组及搜索 / 发现开关」「缺失的能力不会补成可用规则；同地址替换也不会继承示例书籍。」 | `CASE-IMPORT-UPDATE-SAME-URL`、`CASE-IMPORT-MIXED-STATIC` 及 `t-import-*`、`t-mixed-preview`，见 `parseSources()`、`showImportReview()`、`applyImport()` 与 `#preserve-import`。 |
 | 存储键 `modu-discovery-offline-v1`、三列 `grid-template-columns:repeat(3,minmax(0,1fr))` | `stateKeys.storage.anchor` 和 `VIEW-DISCOVER`，见 `storageKey` 与 `.source-entry-list`。 |
 
-`01`–`03` 三份 fixtures 的相对路径由 `boundary.fixtures`、`bindings.fixtures` 和用例引用固定，脚本检查文件存在且为有效 JSON；`04-tuku-comic.json` 不参与这些流程，由原型数据脚本直接引用。书源名、时间戳和能力组合由导入走查核对。其余书名、作者、章名、书单顺序、阅读进度、图片卷名「第1卷」等演示值要核对下表的流程预期。`flows.json` 中的 `expect`、`stateWrite` 与 `recordedRoutes` 分别记录流程预期、状态和取证。[流程定义](./flows.json) · [导入走查](./fixtures/README.md)
+`01`–`03` 三份 fixtures 的相对路径由 `boundary.fixtures`、`bindings.fixtures` 和用例引用固定，脚本检查文件存在且为有效 JSON；`04-tuku-comic.json` 不参与这些流程，由原型数据脚本直接引用；`05-dynamic-explore.json` 在 `boundary.fixtures` 与 `bindings.fixtures` 声明（脚本校验其存在且为有效 JSON），但不被任何导入用例引用，同样不参与导入。书源名、时间戳和能力组合由导入走查核对。其余书名、作者、章名、书单顺序、阅读进度、图片卷名「第1卷」等演示值要核对下表的流程预期。`flows.json` 中的 `expect`、`stateWrite` 与 `recordedRoutes` 分别记录流程预期、状态和取证。[流程定义](./flows.json) · [导入走查](./fixtures/README.md)
 
 本次静态核对发现一个已有缺口。`flow-source-switch` 的 `t-source-switch-open-detail` 仍查找 `sourceIds.length<2?'disabled':''`，`renderDetails()` 已用 `canSwitch=sourceIds.length>1` 和对应的按钮条件渲染。这里记录现有差异，源代码中的位置为 `#detail-source`。[流程定义](./flows.json) · [详情脚本](./prototype/js/05-detail.js)
 
@@ -186,7 +198,7 @@
 | `VIEW-SEARCH` | `#view-search`、`#book-search-form`、`#book-search-input`、`#search-scope`、`#book-search-results`、`[data-query="潮汐档案"]` | 初始 5 个源参与搜书，范围下拉有 10 项。搜「潮汐档案」合并为 1 本，候选 `lamp,star,paper`，单源 `source:paper` 仍命中。导入 `south` 后 6 个源参与，候选增加 `south`。单独导入混合批次后，范围下拉有 13 项，外部源只贡献可选范围。 |
 | `VIEW-DETAIL` | `#main-dialog`、`#dialog-title`、`#detail-source`、`#detail-info-title`、`#detail-chapters`、`[data-detail-chapter][data-chapter-book]` | 《潮汐档案》可见 4 个来源，含未参与本次搜书的 `old`，note 显示「本次找到 3 个来处。」。换至 `star` 显示星舟档案并保留进度。目录为 3 章，可直开第二章「堤岸上的刻痕」或读到末章「仍然亮着的窗」。 |
 | `VIEW-READER` | `#reader`、`#chapter-heading`、`#chapter-progress`、`#chapter-progress-label`、`#reader-status-progress`、`#reader-details`、`#reader-add`、`#exit-reader`、`#image-reader`、`#image-reader-controls`、`#image-reader-footer` | 直开《潮汐档案》第二章时 `trialSession.id=8`、`chapter:1`、`progress:33`、`scrollRatio:0`，历史换源后为 `sourceId:star`，试读书签为 `[1]`。放弃清除临时状态，加入将来源、进度、书签写入书架状态。图片路线用《山野图记》的一卷及第二节列出的页脚文案。 |
-| `VIEW-SOURCES` | `#view-sources`、`#source-list`、`#manage-source-name`、`#manage-group`、`[data-source-menu]`、`[data-source-search]`、`[data-source-discover]`、`[data-search-source]`、`[data-browse-source]` | 管理初始 7 源。`paper` 仅搜索，`slow` 仅发现，`flow` 动态发现不可用，`old` 两项能力均有且开关默认关闭。单独切换 `lamp` 开关与复用 `south` 的搜书、书单是走查输入。历史复测 B 的 `slow` 本地书数为 4，当前初始化补入《山野图记》后为 5。 |
+| `VIEW-SOURCES` | `#view-sources`、`#source-list`、`#manage-source-name`、`#manage-group`、`[data-source-menu]`、`[data-source-search]`、`[data-source-discover]`、`[data-search-source]`、`[data-browse-source]`、`[data-category-source]`、`.source-switch-note` | 管理初始 7 源。`paper` 仅搜索（发现开关 disabled 并标「未配置发现」），`slow` 仅发现（搜书开关 disabled 并标「未配置搜索」），`flow` 无发现结构，`old` 两项能力均有且开关默认关闭。单独切换 `lamp` 开关与复用 `south` 的搜书、书单是走查输入。历史复测 B 的 `slow` 本地书数为 4，当前初始化补入《山野图记》后为 5。 |
 | `VIEW-IMPORT` | `#source-content`、`#source-file`、`#preserve-import`、`#import-error`、`[data-import-index]`、`[data-action="apply-import"]` | 留白书局 01 和 02 同址、不同时间戳，存为 `https://liubai.invalid/`。预览依次覆盖新增、可更新、重导较旧版时已存在。保留本地设置时沿用「随笔」及原开关。取消保留时改用「旧书」及 02 的开关。03 的 4 种静态结构、域名回退、外部发现 0 本和坏 JSON 行内错误均有历史走查。 |
 
 另有几组由走查输入产生的历史值。发现目录回退检查使用 `catalogScroll=100`。阅读器后退、前进及刷新检查使用在架《雾港来信》第十二章「灯塔来客」、36%、`sourceId:old`、`scrollRatio:0.4198`（`readerScrollTop:563`）及书架「在读」筛选下的 3 本。导入错误恢复记录使用 `https://pasted.example/`、恢复测试源 `https://recovered-source.invalid/`，并以「没有这个书源zzz」与 `0 / 5` 核对发现筛选空态。这些值保存在历史观测中，原型定义以第一节的初始数据为准。[历史覆盖矩阵与后退、前进、刷新记录](./verification.md)
@@ -219,6 +231,6 @@
 | 响应或图片内容解密，包括 `ruleContent.imageDecode` | 图片块 `src` 使用本地 SVG 素材（`art/03.svg`–`art/11.svg`），`brokenImageChapter` 用缺失的 `art/99-missing.svg` 演示失败；`encoding: 'base64-data-url'` 只是块数据形态，没有真实解码。书源响应解密未在原型中找到。 |
 | 多线路轮换 | `#detail-source` 在虚构来源之间切换，候选共用本地正文。请求线路轮换和故障回退未在原型中找到。 |
 | 并发限速 `concurrentRate` | 搜索走 `searchReplayFor` 的本地回放用例，发现走 `tukuComicResultsFor`；书源请求调度与限速未在原型中找到。 |
-| 动态 `exploreUrl`（例如 `@js:`） | `tukuComicSource.exploreUrl` 是真实 S0 的静态 132 条 JSON；`@js:` 只出现在 `ruleContent.content` 的数据形态中。`flow.dynamicDiscover:true` 仅展示「动态发现入口暂不可用」，动态分类执行未在原型中找到。 |
+| 动态 `exploreUrl`（例如 `@js:`） | `tukuComicSource.exploreUrl` 是真实 S0 的静态 132 条 JSON；`@js:` 只出现在 `ruleContent.content` 的数据形态中。`05-dynamic-explore.json` / `DYNAMIC_EXPLORE_FIXTURE` 的 `<js>` 分类与合成书单是静态提取结果（`sourceDiscoverCategories` / `discoverCategoryBooks`），`type:'button'` 的维护动作只弹离线 toast；真正的 JS 执行与动态分类求值仍未在原型中找到。 |
 
 这是交接原型的已知边界，交接范围是离线呈现交互与状态：原型支持的是 `exploreUrl` 静态入口、`{{page}}` 翻页与 `checkKeyWord` 的本地回放语义，不是可执行的书源运行时。[研究记录](./source-research.md) · [Flutter 映射](./flutter-map.md)

@@ -14,6 +14,7 @@
   <link rel="stylesheet" href="css/sources.css">
   <link rel="stylesheet" href="css/reader.css">
   <link rel="stylesheet" href="css/assistant-connect.css">
+  <link rel="stylesheet" href="css/assistant-session.css">
   <link rel="stylesheet" href="css/responsive.css">
 </head>
 <body>
@@ -115,6 +116,8 @@
           <div id="source-menu" class="source-menu" role="menu" hidden>
             <button type="button" role="menuitem" data-action="pin">置顶</button>
             <button type="button" role="menuitem" data-action="search">搜索</button>
+            <button type="button" role="menuitem" data-action="rule-check" title="离线静态检查五组规则">规则检查</button>
+            <button type="button" role="menuitem" data-action="rule-debug" title="离线演示 · 预置结果">规则调试</button>
             <button type="button" role="menuitem" data-action="refresh">刷新</button>
             <button type="button" role="menuitem" data-action="delete">删除</button>
           </div>
@@ -123,7 +126,59 @@
           <div class="info-note"><svg class="icon small"><use href="#i-info"/></svg><span>“参与搜书”与“开启发现”分别控制两种用途。此页所有示例均为虚构本地书源；自行导入的源只识别结构，不代表已连接或验证。</span></div>
         </section>
         <section class="view" id="view-assistant" aria-label="AI 阅读助手" hidden>
-          <div class="assistant-layout"><div class="assistant-head"><p><span class="state-dot"></span>本地示例 · 未连接模型</p><button class="button outline" data-action="connect"><svg class="icon small"><use href="#i-connect"/></svg>Agent 接入</button></div><div class="assistant-welcome" id="assistant-welcome"><div class="assistant-seal"><svg class="icon"><use href="#i-spark"/></svg></div><h2>读到有趣的地方，<br>我们聊一聊。</h2><p>回望故事的线索，也为下一本好书找一点灵感。</p><div class="suggestions"><button class="suggestion" data-prompt="帮我回顾《雾港来信》的故事">回顾刚才的故事<svg class="icon small"><use href="#i-arrow"/></svg></button><button class="suggestion" data-prompt="推荐一本安静一点的书">找一本安静的书<svg class="icon small"><use href="#i-arrow"/></svg></button><button class="suggestion" data-prompt="帮我整理书架里还没读的书">整理我的待读<svg class="icon small"><use href="#i-arrow"/></svg></button></div></div><div class="messages" id="messages" role="log" aria-live="polite"></div><div id="assistant-stream-preview" class="assistant-stream-preview" aria-live="off" hidden></div><p id="assistant-status" class="assistant-status" role="status" aria-live="polite"></p><button type="button" id="assistant-stop" class="assistant-stop" hidden>停止</button><button type="button" id="assistant-retry" class="assistant-retry" hidden>重试</button><div class="composer-area"><form class="composer" id="chat-form"><label class="sr-only" for="chat-input">与阅读助手对话</label><textarea id="chat-input" rows="2" maxlength="1000" placeholder="关于书的任何想法，都可以写在这里…"></textarea><button class="icon-button" type="submit" aria-label="发送消息" title="发送消息"><svg class="icon"><use href="#i-send"/></svg></button></form><p class="composer-caption">此处为离线阅读示例，消息不会发送到任何服务。</p></div></div>
+          <div class="assistant-layout">
+            <div class="assistant-head" id="assistant-head">
+              <button type="button" class="text-button assistant-back" data-assistant-back aria-label="返回会话列表"><svg class="icon small" aria-hidden="true"><use href="#i-back"/></svg><span>会话列表</span></button>
+              <p role="status"><span class="state-dot" aria-hidden="true"></span>本地示例 · 未连接模型</p>
+              <div class="assistant-head-actions">
+                <button type="button" class="button outline" data-action="connect"><svg class="icon small" aria-hidden="true"><use href="#i-connect"/></svg>Agent 接入</button>
+                <button type="button" class="button outline" id="assistant-model-open" data-assistant-model-open>模型配置</button>
+              </div>
+            </div>
+            <div id="assistant-workspace-tabs" class="assistant-workspaces" role="tablist" aria-label="助手工作区">
+              <button type="button" class="assistant-workspace-tab" role="tab" id="assistant-tab-source" data-assistant-workspace="source" aria-controls="assistant-chat" aria-selected="false" tabindex="-1">书源调试</button>
+              <button type="button" class="assistant-workspace-tab active" role="tab" id="assistant-tab-reader" data-assistant-workspace="reader" aria-controls="assistant-chat" aria-selected="true" tabindex="0">阅读助手</button>
+            </div>
+            <div id="assistant-body" class="assistant-body" data-assistant-pane="list">
+              <aside id="assistant-sessions" class="assistant-sessions" aria-label="会话列表">
+                <div class="assistant-sessions-head">
+                  <button type="button" class="button primary assistant-new-session" id="assistant-new" data-assistant-new>新建会话</button>
+                  <button type="button" class="text-button assistant-clear-sessions" data-assistant-clear-all>清空全部</button>
+                </div>
+                <p id="assistant-session-empty" class="assistant-session-empty">还没有会话。点「新建会话」开始。</p>
+                <ul id="assistant-session-list" class="assistant-session-list"></ul>
+              </aside>
+              <section id="assistant-chat" class="assistant-chat" role="tabpanel" aria-label="对话">
+                <div class="assistant-welcome" id="assistant-welcome" data-workspace="reader">
+                  <div class="assistant-seal" aria-hidden="true"><svg class="icon"><use href="#i-spark"/></svg></div>
+                  <div data-workspace-copy="reader">
+                    <h2>读到有趣的地方，<br>我们聊一聊。</h2>
+                    <p>回望故事的线索，也为下一本好书找一点灵感。</p>
+                  </div>
+                  <div data-workspace-copy="source">
+                    <h2>调试书源规则</h2>
+                    <p>新建书源，或输入 @ 引用已有书源来修复规则。</p>
+                  </div>
+                  <div class="suggestions"><button class="suggestion" data-prompt="帮我回顾《雾港来信》的故事">回顾刚才的故事<svg class="icon small"><use href="#i-arrow"/></svg></button><button class="suggestion" data-prompt="推荐一本安静一点的书">找一本安静的书<svg class="icon small"><use href="#i-arrow"/></svg></button><button class="suggestion" data-prompt="帮我整理书架里还没读的书">整理我的待读<svg class="icon small"><use href="#i-arrow"/></svg></button></div>
+                </div>
+                <div class="messages" id="messages" role="log" aria-live="polite"></div>
+                <div id="assistant-stream-preview" class="assistant-stream-preview" aria-live="off" hidden></div>
+                <p id="assistant-status" class="assistant-status" role="status" aria-live="polite"></p>
+                <button type="button" id="assistant-stop" class="assistant-stop" data-legacy="true" hidden>停止</button>
+                <button type="button" id="assistant-retry" class="assistant-retry" data-legacy="true" hidden>重试</button>
+                <div id="assistant-awaiting-hint" class="assistant-awaiting-hint" role="status" hidden></div>
+                <div class="composer-area">
+                  <p id="assistant-connection-note" class="assistant-status assistant-connection-note" role="status" aria-live="polite" hidden></p>
+                  <form class="composer" id="chat-form">
+                    <label class="sr-only" for="chat-input">消息内容</label>
+                    <textarea id="chat-input" rows="2" maxlength="1000" placeholder="输入消息"></textarea>
+                    <button type="submit" class="icon-button" id="assistant-send" aria-label="发送消息" title="发送消息"><svg class="icon" aria-hidden="true"><use href="#i-send"/></svg></button>
+                  </form>
+                  <p class="composer-caption">离线演示 · 消息只在本地处理</p>
+                </div>
+              </section>
+            </div>
+          </div>
         </section>
         <section class="view" id="view-profile" aria-label="我的阅读设置" hidden>
           <div class="profile-head"><div class="profile-stamp" aria-hidden="true">读</div><div><h2>在书里，遇见自己。</h2><p>你的书架、偏好与阅读时光，都安放在这里。</p></div></div>
@@ -135,7 +190,7 @@
     <nav class="bottom-nav" aria-label="主导航"><button class="active" data-nav="shelf" aria-current="page"><svg class="icon"><use href="#i-shelf"/></svg><span>书架</span></button><button data-nav="discover"><svg class="icon"><use href="#i-compass"/></svg><span>发现</span></button><button data-nav="sources"><svg class="icon"><use href="#i-source"/></svg><span>书源</span></button><button data-nav="assistant"><svg class="icon"><use href="#i-spark"/></svg><span>AI 助手</span></button><button data-nav="profile"><svg class="icon"><use href="#i-user"/></svg><span>我的</span></button></nav>
   </div>
   <section class="reader" id="reader" data-paper="white" aria-label="阅读器" hidden>
-    <div class="reading-scroll" id="reading-scroll"><article class="reading-article" id="reading-article"><div class="chapter-kicker" id="chapter-kicker">第十二章</div><h1 id="chapter-heading">灯塔来客</h1><div class="prose" id="prose"></div><div class="chapter-end">本章完</div><div class="chapter-pagination"><button id="previous-chapter"><svg class="icon small"><use href="#i-back"/></svg>上一章</button><button id="next-chapter">下一章<svg class="icon small"><use href="#i-arrow"/></svg></button></div><div class="reader-add-footer" id="reader-add-footer" hidden><p>把这段故事，留在自己的书架。</p><button class="button" data-action="add-current-book">加入书架<svg class="icon small"><use href="#i-plus"/></svg></button></div></article></div>
+    <div class="reading-scroll" id="reading-scroll"><article class="reading-article" id="reading-article"><div class="chapter-kicker" id="chapter-kicker">第十二章</div><h1 id="chapter-heading">灯塔来客</h1><div class="prose" id="prose"></div><div class="region-status" id="text-reader-status" role="status" aria-live="polite"><span class="region-spinner" aria-hidden="true"></span><span class="region-status-text"></span></div><div class="chapter-end">本章完</div><div class="chapter-pagination"><button id="previous-chapter"><svg class="icon small"><use href="#i-back"/></svg>上一章</button><button id="next-chapter">下一章<svg class="icon small"><use href="#i-arrow"/></svg></button></div><div class="reader-add-footer" id="reader-add-footer" hidden><p>把这段故事，留在自己的书架。</p><button class="button" data-action="add-current-book">加入书架<svg class="icon small"><use href="#i-plus"/></svg></button></div></article></div>
     <header class="reader-topbar"><button class="reader-back" id="exit-reader" aria-label="返回来处"><svg class="icon"><use href="#i-back"/></svg><span>返回来处</span></button><div class="reader-book-title" id="reader-book-title">雾港来信 · 林屿</div><div class="reader-top-actions"><button class="icon-button" id="reader-add" data-action="add-current-book" aria-label="加入书架" title="加入书架" hidden><svg class="icon"><use href="#i-plus"/></svg></button><button class="icon-button theme-reader" id="reader-night" aria-label="切换阅读夜间主题" title="夜间主题"><svg class="icon"><use href="#i-moon"/></svg></button><button class="icon-button" id="bookmark-button" aria-label="添加书签" title="添加书签" aria-pressed="false"><svg class="icon"><use href="#i-bookmark"/></svg></button><button class="icon-button" id="reader-details" aria-label="查看书籍详情" title="书籍详情"><svg class="icon"><use href="#i-more"/></svg></button></div></header>
     <div class="reader-dock"><button class="dock-button" id="open-contents"><svg class="icon"><use href="#i-list"/></svg><span>目录</span></button><div class="dock-separator"></div><div class="reading-progress"><label for="chapter-progress" id="chapter-progress-label">第 12 / 32 章</label><input id="chapter-progress" type="range" min="1" max="32" value="12" aria-label="章节进度"></div><div class="dock-separator"></div><button class="dock-button" data-action="style"><span class="aa">Aa</span><span>阅读样式</span></button></div>
     <div class="reader-status"><span id="reader-status-title">雾港来信</span><span id="reader-status-progress">36%</span></div>
@@ -161,7 +216,6 @@
     <p id="connection-state" class="connection-state" role="status" aria-live="polite">未连接</p>
     <p class="service-state-row"><span>MCP 127.0.0.1:1236/mcp</span><span class="service-state" data-service="mcp" id="service-mcp"></span></p>
     <p class="service-state-row"><span>调试 WebSocket 127.0.0.1:1235</span><span class="service-state" data-service="debug" id="service-debug"></span></p>
-    <p class="service-state-row"><span>Web 服务 127.0.0.1:1234</span><span class="service-state" data-service="web" id="service-web"></span></p>
   </div>
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
   <input type="file" id="source-file" accept=".json,.txt,application/json,text/plain" hidden>
@@ -175,6 +229,9 @@
   <script src="js/08-reader-image.js"></script>
   <script src="js/09-theme-connect.js"></script>
   <script src="js/10-assistant.js"></script>
+  <script src="js/10a-source-diagnostics.js"></script>
+  <script src="js/10b-assistant-drafts.js"></script>
+  <script src="js/10c-assistant-embedded.js"></script>
   <script src="js/11-app.js"></script>
 </body>
 </html>

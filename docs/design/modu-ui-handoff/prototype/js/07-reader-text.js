@@ -43,7 +43,7 @@
       const info=bookState(book);rememberBook(book,{lastRead:Date.now(),progress:info.progress||(imageMode?0.1:1)});
       $('#reader').hidden=false;$('#reader').dataset.mode=imageMode?'image':'text';$('#image-reader').hidden=!imageMode;$('#reader').dataset.bookUrl=book.bookUrl||'';
       $('#reader').classList.remove('controls-hidden');$('#app-shell').inert=true;applyReadingStyle();
-      if(imageMode)renderImageChapter();else {showTextReaderState('loading');renderChapter();}
+      if(imageMode)renderImageChapter();else renderChapter();
       syncReaderAdd();syncLocks();
       if(location.hash!=='#reader')history.pushState({reader:true},'','#reader');
       if(!imageMode)$('#exit-reader').focus({preventScroll:true});
@@ -63,37 +63,49 @@
       if(destination.detail){detailContext=destination.detail;const restoredBook=findBook(destination.detail.id);if(restoredBook&&inShelf(restoredBook))detailContext.sourceId=bookState(restoredBook).sourceId||detailContext.sourceId;renderDetails();}
       else if(readerOrigin?.isConnected)readerOrigin.focus({preventScroll:true});
     }
-    function textReaderRegion() { return $('#prose'); }
+    // 状态宿主：#text-reader-status（与 #prose 同级、同在 #reading-article 内）；缺失时退回 #reading-article。正文仍写 #prose。
+    function textReaderRegion() { return $('#text-reader-status')||$('#reading-article'); }
     function textReaderStatus() { return typeof findRegionStatus==='function'?findRegionStatus(textReaderRegion()):null; }
     // kind: 'loading' | 'empty' | 'error' | 'clear'。接口来自 02-nav.js，缺失或容器无 .region-status 时静默跳过。
     function showTextReaderState(kind) {
       const container=textReaderRegion();
-      if(kind==='loading'){ if(textReaderStatus()&&typeof setRegionLoading==='function')setRegionLoading(container); return; }
-      if(kind==='empty'){ if(typeof setRegionEmpty==='function')setRegionEmpty(container,'本节暂无正文'); return; }
-      if(kind==='error'){ if(typeof setRegionError==='function')setRegionError(container,{message:stateCopy.error.region,cacheNote:stateCopy.error.regionCacheNote,onRetry:renderChapter}); return; }
-      if(typeof clearRegionStatus==='function')clearRegionStatus(container);
-      if(typeof clearRegionState==='function')clearRegionState(container);
+      if(kind==='loading'){ if(textReaderStatus()&&typeof setRegionLoading==='function')setRegionLoading(container,0); return; }
+      if(kind==='empty'){ if(typeof setRegionEmpty==='function')setRegionEmpty(container,'本节暂无正文',0); return; }
+      if(kind==='error'){ if(typeof setRegionError==='function')setRegionError(container,{message:stateCopy.error.region,cacheNote:'',onRetry:renderChapter},0); return; }
+      if(typeof clearRegionStatus==='function')clearRegionStatus(container,0);
+      if(typeof clearRegionState==='function')clearRegionState(container,0);
     }
+    let textReaderRenderToken=0;
     function renderChapter() {
-      $('#chapter-kicker').textContent=`第${chineseNumber(currentChapter+1)}章`;
-      $('#chapter-heading').textContent=getChapterTitle(currentBook,currentChapter);
-      $('#reader-book-title').textContent=`${currentBook.title} · ${currentBook.author}`;
-      $('#reader-status-title').textContent=currentBook.title;
-      let paragraphs, chapterFailed=false;
-      try{paragraphs=extraStories[currentBook.id]?.[currentChapter]?.paragraphs||(currentBook.id===1?(currentChapter===11?proseByBook[1]:harborChapters[currentChapter]):(shortStoryPassages[currentBook.id][currentChapter]||proseByBook[currentBook.id]));}catch(error){chapterFailed=true;}
-      if(chapterFailed){$('#prose').innerHTML='';showTextReaderState('error');}
-      else if(!paragraphs||!paragraphs.length){$('#prose').innerHTML='';showTextReaderState('empty');}
-      else{showTextReaderState('clear');$('#prose').innerHTML=paragraphs.map(text=>`<p>${escapeHTML(text)}</p>`).join('');}
-      const total=bookChapterCount(currentBook);
-      $('#contents-meta').textContent=`${currentBook.title} · 共 ${total} 章`;
-      $('#chapter-progress').max=total;$('#chapter-progress').value=currentChapter+1;$('#chapter-progress-label').textContent=`第 ${currentChapter+1} / ${total} 章`;
-      $('#previous-chapter').disabled=currentChapter===0;$('#next-chapter').disabled=currentChapter===total-1;
-      $('#reader-status-progress').textContent=bookState(currentBook).progress+'%';
-      suppressProgress=true;readerMoved=false;
-      $('#reading-scroll').scrollTop=0;renderBookmark();
-      rememberBook(currentBook,{chapter:currentChapter});
-      const savedRatio=bookState(currentBook).scrollRatio||0;
-      requestAnimationFrame(()=>{const scroller=$('#reading-scroll');scroller.scrollTop=Math.max(0,scroller.scrollHeight-scroller.clientHeight)*savedRatio;requestAnimationFrame(()=>suppressProgress=false);});
+      const token=++textReaderRenderToken;
+      const book=currentBook, chapter=currentChapter;
+      $('#chapter-kicker').textContent=`第${chineseNumber(chapter+1)}章`;
+      $('#chapter-heading').textContent=getChapterTitle(book,chapter);
+      $('#reader-book-title').textContent=`${book.title} · ${book.author}`;
+      $('#reader-status-title').textContent=book.title;
+      const host=textReaderRegion();
+      if(typeof clearRegionState==='function')clearRegionState(host,0);
+      showTextReaderState('loading');
+      const commit=()=>{
+        if(token!==textReaderRenderToken)return;
+        if($('#reader').hidden||$('#reader').dataset.mode!=='text'||book!==currentBook||chapter!==currentChapter)return;
+        let paragraphs, chapterFailed=false;
+        try{paragraphs=extraStories[book.id]?.[chapter]?.paragraphs||(book.id===1?(chapter===11?proseByBook[1]:harborChapters[chapter]):(shortStoryPassages[book.id][chapter]||proseByBook[book.id]));}catch(error){chapterFailed=true;}
+        if(chapterFailed){$('#prose').innerHTML='';showTextReaderState('error');}
+        else if(!paragraphs||!paragraphs.length){$('#prose').innerHTML='';showTextReaderState('empty');}
+        else{showTextReaderState('clear');$('#prose').innerHTML=paragraphs.map(text=>`<p>${escapeHTML(text)}</p>`).join('');}
+        const total=bookChapterCount(book);
+        $('#contents-meta').textContent=`${book.title} · 共 ${total} 章`;
+        $('#chapter-progress').max=total;$('#chapter-progress').value=chapter+1;$('#chapter-progress-label').textContent=`第 ${chapter+1} / ${total} 章`;
+        $('#previous-chapter').disabled=chapter===0;$('#next-chapter').disabled=chapter===total-1;
+        $('#reader-status-progress').textContent=bookState(book).progress+'%';
+        suppressProgress=true;readerMoved=false;
+        $('#reading-scroll').scrollTop=0;renderBookmark();
+        rememberBook(book,{chapter});
+        const savedRatio=bookState(book).scrollRatio||0;
+        requestAnimationFrame(()=>{const scroller=$('#reading-scroll');scroller.scrollTop=Math.max(0,scroller.scrollHeight-scroller.clientHeight)*savedRatio;requestAnimationFrame(()=>suppressProgress=false);});
+      };
+      if(typeof requestAnimationFrame==='function')requestAnimationFrame(commit);else setTimeout(commit,0);
     }
     function storeReaderPosition() {
       if($('#reader').hidden||$('#reader').dataset.mode==='image'||suppressProgress||!readerMoved)return;

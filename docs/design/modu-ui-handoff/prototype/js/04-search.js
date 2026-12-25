@@ -20,10 +20,11 @@
       $('#search-count').textContent=`${results.length} 本书`;$('#search-empty').hidden=results.length>0;
       $('#search-results').innerHTML=results.map(book=>`<button class="search-result" data-detail="${book.id}"><span class="mini-cover">${coverHTML(book)}</span><div><h3>${book.title}</h3><p>${book.author} · ${book.genre}</p></div><span class="quiet">${icon('right','small')}</span></button>`).join('');
     }
+    let searchScopeFallbackFrom='';
     function searchScopeOptions() {
       const enabled=searchSources(),groups=[...new Set(enabled.map(source=>source.group).filter(Boolean))];
       const options=[{id:'all',label:'全部参与搜书的源'},...groups.map(group=>({id:`group:${group}`,label:`分组 · ${group}`})),...enabled.map(source=>({id:`source:${source.id}`,label:source.name}))];
-      if(!options.some(option=>option.id===search.scope))search.scope='all';
+      if(!options.some(option=>option.id===search.scope)){searchScopeFallbackFrom=search.scope;search.scope='all';search.page=1;}else if(search.scope!=='all')searchScopeFallbackFrom='';
       $('#search-scope').innerHTML=options.map(option=>{
         const selected=search.scope===option.id;
         const label=selected&&option.id.startsWith('source:')?'单个书源':option.label;
@@ -37,7 +38,7 @@
         const participating=searchScopeOptions(),local=participating.filter(source=>source.local),external=participating.filter(source=>!source.local);
         $('#book-search-input').value=search.query;
         $('#search-suggestions').innerHTML=['潮汐档案','许青川','松下问剑','失重花园'].map(query=>`<button data-query="${query}">${query}</button>`).join('');
-        $('#search-scope-note').innerHTML=`${icon('source','small')}<span>${participating.length} 个源参与搜书${external.length?` · ${external.length} 个外部源仅静态记录`:''}</span><button class="text-button" data-nav="sources">调整范围</button>`;
+        $('#search-scope-note').innerHTML=`${icon('source','small')}<span>${participating.length} 个源参与搜书${external.length?` · ${external.length} 个外部源仅静态记录`:''}${searchScopeFallbackFrom?' · 所选书源已停用，已切换到全部参与搜书的源。':''}</span><button class="text-button" data-nav="sources">调整范围</button>`;
         if(!search.submitted||!search.query.trim()) {$('#book-search-summary').textContent='';$('#book-search-results').innerHTML=`<div class="search-ready"><span class="eyebrow">一本书的来处</span><h2>把惦记的书，找回来。</h2><p>输入书名或作者，在所选书源中查找。<br>也可以先从《潮汐档案》开始。</p><button class="button outline" data-query="潮汐档案">找找《潮汐档案》${icon('arrow','small')}</button></div>`;$('#book-search-pagination').innerHTML='';clearRegionState(container);clearRegionStatus(container);return;}
         const rawQuery=search.query.trim(),query=rawQuery.toLocaleLowerCase(),rawResults=[];
         local.forEach(source=>(source.inventory||[]).forEach(id=>{const book=books.find(item=>item.id===id);if(!book||!(book.title+book.author).toLocaleLowerCase().includes(query))return;rawResults.push({book,sourceId:source.id});}));
@@ -70,3 +71,4 @@
       }
     }
     function submitSearch(query) {search.query=String(query??$('#book-search-input').value).trim().slice(0,100);search.submitted=true;search.page=1;setRegionLoading($('.book-search-main'));renderBookSearch();}
+    $('#search-scope')?.addEventListener('change',()=>{searchScopeFallbackFrom='';});

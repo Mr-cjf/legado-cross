@@ -9,22 +9,33 @@
     const sourceTypeLabel = source => Number(source.bookSourceType)===2?'图片':'文本';
     const canonicalURL = value => {const url=new URL(String(value).trim());if(!['http:','https:'].includes(url.protocol))throw new Error('书源地址需要以 http:// 或 https:// 开头。');if(url.username||url.password)throw new Error('书源地址不能包含用户名或密码。');url.hash='';return url.href;};
     // Read only declarative metadata; imported JavaScript and network rules are never evaluated.
-    // 保留全部发现条目（不再截断）：title / url / style 原样供发现页读取布局权重与翻页；
-    // style 预留 layout_wrapBefore 键（真实样本 S1 的 jsLib 会产出它，S0 没有）。无效节点跳过，其余入口保留。
+    // 保留全部发现条目（不再截断）：title / url / style 供发现页读取布局权重与翻页；
+    // style 预留 layout_wrapBefore 键；动态 url（@js:/<js>/javascript:）保留并标 dynamic；button 归入当前分组。
     function parseExplore(value) {
       let entries=value;
       if(typeof entries==='string'){const text=entries.trim();if(!text)return {sections:[],entries:[],dynamic:false};try{entries=JSON.parse(text);}catch(_){return {sections:[],entries:[],dynamic:true};}}
       if(!Array.isArray(entries))return {sections:[],entries:[],dynamic:!!entries};
-      const sections=[],kept=[];let section={title:'发现入口',entries:[]},dynamic=false;
+      const sections=[],kept=[];let section={title:'',entries:[]},dynamic=false;
+      const styleOf=entry=>{const raw=entry.style&&typeof entry.style==='object'?entry.style:{};return {layout_flexBasisPercent:raw.layout_flexBasisPercent,layout_flexGrow:raw.layout_flexGrow,layout_wrapBefore:raw.layout_wrapBefore};};
       entries.forEach((entry,index)=>{
         if(!entry||typeof entry!=='object')return;
-        const title=cleanLabel(entry.title||entry.name,50),url=String(entry.url||'').trim();
+        const title=cleanLabel(entry.title||entry.name,50),url=String(entry.url||'').trim(),isButton=entry.type==='button';
         if(!title)return;
-        if(!url){if(section.entries.length)sections.push(section);section={title,entries:[]};return;}
-        if(/^\s*(?:@js:|<js>|javascript:)/i.test(url)){dynamic=true;return;}
-        const raw=entry.style&&typeof entry.style==='object'?entry.style:{};
         const id=`entry-${index}`;
-        kept.push({id,title,url,style:{layout_flexBasisPercent:raw.layout_flexBasisPercent,layout_flexGrow:raw.layout_flexGrow,layout_wrapBefore:raw.layout_wrapBefore}});
+        if(isButton){
+          kept.push({id,title,type:'button',action:String(entry.action||''),style:styleOf(entry)});
+          section.entries.push({id,title});
+          return;
+        }
+        if(!url){
+          if(section.entries.length)sections.push(section);
+          section={title,entries:[]};
+          if(entry.style&&typeof entry.style==='object')section.style=styleOf(entry);
+          return;
+        }
+        const isDynamic=/^\s*(?:@js:|<js>|javascript:)/i.test(url);
+        if(isDynamic)dynamic=true;
+        kept.push({id,title,type:'link',url,style:styleOf(entry),dynamic:isDynamic||undefined});
         section.entries.push({id,title});
       });
       if(section.entries.length)sections.push(section);
@@ -42,7 +53,7 @@
       return list.map((source,index)=>{
         if(!source||typeof source!=='object')throw new Error(`第 ${index+1} 个书源格式不正确。`);
         let url;try{url=canonicalURL(source.bookSourceUrl||source.url||'');}catch(error){throw new Error(`第 ${index+1} 个书源：${error.message||'缺少有效的网址。'}`);}
-        const rawExplore=source.exploreUrl??source.discoverUrl,explored=parseExplore(rawExplore),searchCapable=!!(source.searchUrl&&source.ruleSearch&&typeof source.ruleSearch==='object'&&source.ruleSearch.bookList),discoverCapable=!!(explored.sections.length&&source.ruleExplore&&typeof source.ruleExplore==='object'&&source.ruleExplore.bookList);
+        const rawExplore=source.exploreUrl??source.discoverUrl,explored=parseExplore(rawExplore),searchCapable=sourceHasSearchCapability(source),discoverCapable=sourceHasDiscoverCapability({...source,exploreUrl:rawExplore,sections:explored.sections});
         const exploreUrl=typeof rawExplore==='string'?rawExplore.trim():(rawExplore==null?'':JSON.stringify(rawExplore));
         const ruleSearch=source.ruleSearch&&typeof source.ruleSearch==='object'?source.ruleSearch:null;
         // 真实夹具（04-tuku-comic.json）把离线标记放在 offlineSample 对象里：提取到来源顶层，兼容顶层写法。
@@ -50,19 +61,31 @@
         const sampleMarker=String(source.sampleMarker||sampleMeta?.marker||''),replayPathPrefix=String(source.replayPathPrefix||sampleMeta?.replayPathPrefix||'').trim();
         // 离线回放仅在三项标记齐全时启用；普通同址导入不会获得样例书目。
         const offlineSample=(source.offlineSample===true||!!sampleMeta)&&sampleMarker===TUKU_OFFLINE_MARKER&&!!replayPathPrefix;
-        return {id:`external-${Date.now().toString(36)}-${index}`,name:cleanLabel(source.bookSourceName||source.name||new URL(url).hostname),group:cleanLabel(source.bookSourceGroup||source.group||'未分组',40),url,local:offlineSample,bookSourceType:Number(source.bookSourceType)||0,enabled:source.enabled!==false,searchCapable,discoverCapable,searchEnabled:searchCapable&&source.enabled!==false,discoverEnabled:discoverCapable&&source.enabledExplore!==false,updatedAt:Number(source.lastUpdateTime||source.updatedAt)||0,dynamicDiscover:explored.dynamic,inventory:[],sections:discoverCapable?explored.sections:[],exploreUrl,exploreEntries:explored.entries,searchUrl:String(source.searchUrl||'').trim(),ruleSearch,checkKeyWord:String(ruleSearch?.checkKeyWord||source.checkKeyWord||'').trim(),offlineSample,sampleMarker:offlineSample?sampleMarker:'',replayPathPrefix:offlineSample?replayPathPrefix:''};
+        const built={id:`external-${Date.now().toString(36)}-${index}`,name:cleanLabel(source.bookSourceName||source.name||new URL(url).hostname),group:cleanLabel(source.bookSourceGroup||source.group||'未分组',40),url,local:offlineSample,bookSourceType:Number(source.bookSourceType)||0,enabled:source.enabled!==false,searchCapable,discoverCapable,searchEnabled:typeof source.enabledSearch==='boolean'?source.enabledSearch:searchCapable&&source.enabled!==false,discoverEnabled:typeof source.enabledExplore==='boolean'?source.enabledExplore:discoverCapable&&source.enabledExplore!==false,updatedAt:Number(source.lastUpdateTime||source.updatedAt)||0,dynamicDiscover:explored.dynamic,inventory:[],sections:discoverCapable?explored.sections:[],exploreUrl,exploreEntries:explored.entries,searchUrl:String(source.searchUrl||'').trim(),ruleSearch,checkKeyWord:String(ruleSearch?.checkKeyWord||source.checkKeyWord||'').trim(),offlineSample,sampleMarker:offlineSample?sampleMarker:'',replayPathPrefix:offlineSample?replayPathPrefix:''};
+        // 动态发现夹具（<js> exploreUrl，静态解析为空）：用夹具静态提取的 exploreItems 生成分类，供发现页目录与回放使用。
+        if(dynamicExploreFixture(built)){const categories=sourceDiscoverCategories(built);built.sections=categories;built.exploreEntries=categories.flatMap(section=>section.entries);}
+        if(typeof recordSourceRuleSnapshot === 'function'){const read=recordSourceRuleSnapshot(source,built);if(read)sourceImportRead[built.url]=read;}
+        return built;
       });
     }
     function importSources() {
+      const trigger=$('#confirm-import');
+      const setBusy=busy=>{if(!trigger)return;if(busy){trigger.setAttribute('aria-busy','true');trigger.disabled=true;trigger.textContent='正在解析书源…';}else{trigger.removeAttribute('aria-busy');trigger.disabled=false;trigger.textContent='识别并预览';}};
+      setBusy(true);
       try{
         const seen=new Set(),imported=parseSources($('#source-content').value).filter(source=>{if(seen.has(source.url))return false;seen.add(source.url);return true;});
-        pendingImport=imported.map(source=>{const existing=state.sources.find(item=>item.url===source.url);return {source,existingId:existing?.id,status:!existing?'new':source.updatedAt>Number(existing.updatedAt||0)?'update':'existing'};});
+        pendingImport=imported.map(source=>{const existing=state.sources.find(item=>item.url===source.url);return {source,existingId:existing?.id,status:!existing?'new':source.updatedAt>Number(existing.updatedAt||0)?'update':'existing',read:sourceImportRead[source.url]||{present:[],retained:[],dropped:[],open:false}};});
         showImportReview();
       }catch(error){$('#import-error').textContent=error.message;showSourceImportError(error&&(error.kind==='network'||error.kind==='file')?error.kind:'format');}
+      finally{setBusy(false);}
     }
     function showImportReview() {
-      if(!pendingImport)return;
-      showDialog('确认导入书源',`<p class="dialog-intro">按书源地址判断重复，再比较配置中的更新时间。选择需要保存的项目。</p><div class="import-review">${pendingImport.map((item,index)=>`<label class="import-review-row"><input type="checkbox" data-import-index="${index}" ${item.status==='existing'?'':'checked'}><span><strong>${escapeHTML(item.source.name)}</strong><small>${escapeHTML(item.source.url)}</small><small>${sourceTypeLabel(item.source)} · ${item.source.enabled!==false?'已启用':'已停用'}</small>${item.existingId&&sourceById(item.existingId)?.local?'<small class="import-caution">此地址现为本地示例。替换后会成为外部静态源，不再关联示例书。</small>':''}</span><span class="tag">${{new:'新增',update:'可更新',existing:'已存在'}[item.status]}</span></label>`).join('')}</div>${pendingImport.some(item=>item.existingId)?'<label class="preserve-import"><input type="checkbox" id="preserve-import" checked>保留本地名称、分组及搜索 / 发现开关</label>':''}<p class="import-privacy quiet">只识别配置结构，尚未连接或验证。缺失的能力不会补成可用规则；同地址替换也不会继承示例书籍。</p><div class="dialog-actions"><button class="button outline" data-action="import-back">重新选择</button><button class="button primary" data-action="apply-import">保存所选书源</button></div><p class="field-error" id="import-review-error" role="alert"></p>`);
+      if(!pendingImport)return false;
+      const bodyHtml=`<div id="import-review" class="import-review-shell" data-mode="import-review" data-count="${pendingImport.length}"><p class="dialog-intro">逐条预览解析结果；格式错误仍整批拒绝，不做部分导入。</p><div class="import-review">${pendingImport.map((item,index)=>`<div class="import-review-item" data-import-row="${index}" data-import-open="false"><div class="import-review-row"><input type="checkbox" data-import-index="${index}" ${item.status==='existing'?'':'checked'}><div class="import-review-summary"><strong>${escapeHTML(item.source.name)}</strong><span class="tag">${{new:'新增',update:'可更新',existing:'已存在'}[item.status]}</span><span class="import-review-url">${escapeHTML(item.source.url)}</span><span class="import-review-meta">${sourceTypeLabel(item.source)} · ${item.source.enabled!==false?'已启用':'已停用'}</span>${item.existingId&&sourceById(item.existingId)?.local?'<small class="import-caution">此地址现为本地示例。替换后会成为外部静态源，不再关联示例书。</small>':''}<button type="button" class="text-button" data-import-preview="${index}" aria-expanded="false" aria-controls="import-preview-${index}">预览</button></div></div><div class="import-preview" id="import-preview-${index}" data-import-panel="${index}" hidden></div></div>`).join('')}</div>${pendingImport.some(item=>item.existingId)?'<label class="preserve-import"><input type="checkbox" id="preserve-import" checked>保留本地名称、分组及搜索 / 发现开关</label>':''}<p class="import-privacy quiet">只识别配置结构，尚未连接或验证。缺失的能力不会补成可用规则；同地址替换也不会继承示例书籍。</p></div>`;
+      const footerHtml=`<div class="dialog-actions"><button type="button" class="button outline" data-dialog-nav="sources">返回书源列表</button><button type="button" class="button outline" data-action="import-back">重新选择</button><button type="button" class="button primary" data-action="apply-import" id="confirm-import">保存所选书源</button></div><p class="field-error" id="import-review-error" role="alert"></p>`;
+      if(typeof openMainDialogFrame === 'function')return !!openMainDialogFrame('import-review','确认导入书源',bodyHtml,footerHtml,{sourceId:null});
+      showDialog('确认导入书源',bodyHtml+footerHtml);
+      return true;
     }
     function applyImport() {
       if(!pendingImport)return;const selected=$$('[data-import-index]:checked').map(input=>pendingImport[Number(input.dataset.importIndex)]),preserve=$('#preserve-import')?.checked!==false;
@@ -90,19 +113,14 @@
       const visible=state.sources.filter(source=>(manager.group==='all'||source.group===manager.group)&&source.name.toLocaleLowerCase().includes(manager.name.toLocaleLowerCase()));
       visible.sort((left,right)=>Number(!!right.pinned)-Number(!!left.pinned));
       $('#source-count').textContent=`${visible.length} / ${state.sources.length} 个书源`;
-      $('#source-list').innerHTML=state.sources.length?visible.map(source=>`<article class="managed-source" data-source-id="${escapeHTML(source.id)}" tabindex="0"><div class="source-row"><div class="source-monogram">${escapeHTML(source.name.slice(0,1)||'书')}</div><div class="source-info"><h3>${escapeHTML(source.name)}<span class="tag">${escapeHTML(source.group||'未分组')}</span>${source.local?'<span class="tag">示例</span>':''}</h3><p>${sourceTypeLabel(source)} · ${source.enabled!==false?'已启用':'已停用'}</p><p class="source-address">${escapeHTML(source.url)}</p></div><button class="icon-button" data-source-menu="${escapeHTML(source.id)}" aria-haspopup="menu" aria-controls="source-menu" aria-expanded="false" aria-label="${escapeHTML(source.name)}的书源菜单" title="书源菜单">${icon('more')}</button></div><div class="managed-source-bottom"><div class="source-flags"><label><button class="switch" data-source-search="${escapeHTML(source.id)}" role="switch" aria-checked="${!!source.searchEnabled}" aria-label="${escapeHTML(source.name)}参与搜书" ${source.searchCapable?'':'disabled'}></button><span>参与搜书</span></label><label><button class="switch" data-source-discover="${escapeHTML(source.id)}" role="switch" aria-checked="${!!source.discoverEnabled}" aria-label="${escapeHTML(source.name)}开启发现" ${source.discoverCapable?'':'disabled'}></button><span>开启发现</span></label></div><div class="source-management-actions">${source.searchCapable?`<button class="text-button" data-search-source="${escapeHTML(source.id)}">去搜书${icon('search','small')}</button>`:''}${source.discoverCapable?`<button class="text-button" ${source.offlineSample||Number(source.bookSourceType)===2?`data-category-source="${escapeHTML(source.id)}">看分类`:`data-browse-source="${escapeHTML(source.id)}">去逛逛`}${icon('arrow','small')}</button>`:''}</div></div></article>`).join('')||`<div class="empty"><h3>没有匹配的书源</h3><p>换个分组，或清除名称筛选。</p><button class="button outline" data-action="clear-manager-filter">清除筛选</button></div>`:'';
+      $('#source-list').innerHTML=state.sources.length?visible.map(source=>`<article class="managed-source${source.enabled===false?' is-disabled':''}" data-source-id="${escapeHTML(source.id)}" data-source-enabled="${source.enabled!==false}" tabindex="0"><div class="source-row"><div class="source-monogram">${escapeHTML(source.name.slice(0,1)||'书')}</div><div class="source-info"><h3>${escapeHTML(source.name)}<span class="tag">${escapeHTML(source.group||'未分组')}</span>${source.local?'<span class="tag">示例</span>':''}</h3><p>${sourceTypeLabel(source)} · ${source.enabled!==false?'已启用':'已停用'}${source.local?'':' · 尚未连接'}</p><p class="source-address">${escapeHTML(source.url)}</p></div><button class="icon-button" data-source-menu="${escapeHTML(source.id)}" aria-haspopup="menu" aria-controls="source-menu" aria-expanded="false" aria-label="${escapeHTML(source.name)}的书源菜单" title="书源菜单">${icon('more')}</button></div><div class="managed-source-bottom"><div class="source-flags"><label><button class="switch" data-source-search="${escapeHTML(source.id)}" role="switch" aria-checked="${!!source.searchEnabled}" aria-label="${sourceCapabilityNote(source,'search')||escapeHTML(source.name)+'参与搜书'}" title="${sourceCapabilityNote(source,'search')||escapeHTML(source.name)+'参与搜书'}" ${sourceHasSearchCapability(source)?'':'disabled'}></button><span>参与搜书</span>${sourceCapabilityNote(source,'search')?`<small class="source-switch-note">${sourceCapabilityNote(source,'search')}</small>`:''}</label><label><button class="switch" data-source-discover="${escapeHTML(source.id)}" role="switch" aria-checked="${!!source.discoverEnabled}" aria-label="${sourceCapabilityNote(source,'discover')||escapeHTML(source.name)+'开启发现'}" title="${sourceCapabilityNote(source,'discover')||escapeHTML(source.name)+'开启发现'}" ${sourceHasDiscoverCapability(source)?'':'disabled'}></button><span>开启发现</span>${sourceCapabilityNote(source,'discover')?`<small class="source-switch-note">${sourceCapabilityNote(source,'discover')}</small>`:''}</label></div><div class="source-management-actions">${source.searchCapable?`<button class="text-button" data-search-source="${escapeHTML(source.id)}">去搜书${icon('search','small')}</button>`:''}${source.discoverCapable?`<button class="text-button" ${source.offlineSample||Number(source.bookSourceType)===2?`data-category-source="${escapeHTML(source.id)}">看分类`:`data-browse-source="${escapeHTML(source.id)}">去逛逛`}${icon('arrow','small')}</button>`:''}</div></div></article>`).join('')||`<div class="empty"><h3>没有匹配的书源</h3><p>换个分组，或清除名称筛选。</p><button class="button outline" data-action="clear-manager-filter">清除筛选</button></div>`:'';
       if(!state.sources.length){setRegionEmpty(sourceRegionContainer,'还没有书源，先导入一个吧。',0);}
       else{clearRegionStatus(sourceRegionContainer,0);clearRegionState(sourceRegionContainer,0);}
     }
     function openSourceMenu(id) {
       const source=sourceById(id);if(!source)return;
-      const key=escapeHTML(id);
-      showDialog(source.name,`<div class="source-menu">
-        <button data-source-pin="${key}" aria-pressed="${!!source.pinned}">置顶</button>
-        <button data-search-source="${key}" ${source.searchCapable?'':'disabled'}>搜索</button>
-        <button data-source-refresh="${key}">刷新</button>
-        <button data-source-delete="${key}">删除</button>
-      </div>`);
+      const anchor=$$('[data-source-menu]').find(button=>button.getAttribute('data-source-menu')===id)||null;
+      openSourceMenuLayer(id,anchor);
     }
     function confirmSourceDeletion(id) {
       const source=sourceById(id);if(!source)return;
@@ -116,7 +134,10 @@
     // 看分类：打开发现页的书源目录，定位并展开该源的全部分类入口（图库漫画等图片源用）。
     function openSourceCategories(id) {
       const source=sourceById(id);if(!source||!source.discoverCapable)return;
-      source.discoverEnabled=true;save();
+      source.discoverEnabled=true;
+      // 静态分类为空（动态发现源）：用夹具分类补齐 sections，避免目录为空；无可用分类时保持现有跳转行为。
+      if(!source.sections?.length){const categories=sourceDiscoverCategories(source);if(categories.length){source.sections=categories;if(!source.exploreEntries?.length)source.exploreEntries=categories.flatMap(section=>section.entries);}}
+      save();
       discovery.name='';discovery.group='all';discovery.source=id;discovery.entry=source.sections[0]?.entries[0]?.id??'';discovery.expanded.add(id);discovery.mode='catalog';discovery.page=1;
       if(currentView!=='discover')go('discover',{top:0});else{renderDiscovery();window.scrollTo({top:0,behavior:'instant'});}
     }
@@ -213,6 +234,8 @@
     function handleSourceMenuAction(action) {
       const id = sourceMenuState.sourceId;
       if (!id) { closeSourceMenu(); return; }
+      if (action === 'rule-check') { closeSourceMenu(true); openRuleCheck(id); return; }
+      if (action === 'rule-debug') { closeSourceMenu(true); openRuleDebug(id); return; }
       const source = sourceById(id);
       closeSourceMenu(false);
       if (action === 'pin') {

@@ -241,7 +241,7 @@
         ['拆迁通知贴上巷口那天，书店里坐满了人。有人带来旧照片，有人带来年轻时在这里买的书，还有人只带来一个一直想说的故事。','许知南拿出一本空白册子，请每个人写一页。他不再着急为书店寻找下一块招牌，先把眼前这些声音认真收好。','最后一页留给了女孩。她写：一家书店走过的路，不只在街上，也在许多人的心里。窗边的灯亮着，直到巷子里最后一个人回家。']
       ]
     };
-    const defaultState = {theme:'light',filter:'all',layout:'grid',sort:'recent',lastBook:1,shelf:[1,2,3,4,5,6,7],bookState:{},sources:sourceTemplates.map(source=>structuredClone(source)),settings:{size:20,line:1.95,font:'serif',paper:'white'},bookmarks:{},agentMode:'embedded'};
+    const defaultState = {theme:'light',filter:'all',layout:'grid',sort:'recent',lastBook:1,shelf:[1,2,3,4,5,6,7],bookState:{},sources:sourceTemplates.map(source=>structuredClone(source)),settings:{size:20,line:1.95,font:'serif',paper:'white'},bookmarks:{},agentMode:'off',assistant:{sessions:[],selectedByWorkspace:{source:null,reader:null},sourceEnterToSend:true,modelProfiles:[],activeId:null,demoKeyConfigured:false}};
     let saved = {};
     try { saved = JSON.parse(localStorage.getItem(storageKey) || '{}') || {}; } catch (_) {}
     let state = {...defaultState,...saved,settings:{...defaultState.settings,...saved.settings}};
@@ -267,17 +267,42 @@
     const manager={name:'',group:'all'};
     const viewScroll={};
     let detailContext=null,trialSession=null,readerReturn=null,pendingImport=null,exitPending=false;
+    // 第二轮改稿：书源规则检查 / 规则调试 / 离线回放的会话态。不进 state、不走 save()、不写 localStorage。
+    let sourceRuleSnapshots = Object.create(null);
+    let sourceRuleSession = null;
+    let sourceCheckStats = Object.create(null);
+    let sourceImportRead = Object.create(null);
+    let sourceReplayScenario = null;
     const save = () => { try { localStorage.setItem(storageKey,JSON.stringify(state)); } catch (_) {} };
     const inShelf = book => state.shelf.includes(Number(typeof book==='object'?book.id:book));
     const shelfBooks = () => books.filter(book=>inShelf(book));
     const sourceById = id => state.sources.find(source=>source.id===id);
-    const discoverSources = () => state.sources.filter(source=>source.discoverEnabled&&source.discoverCapable&&source.sections?.some(section=>section.entries?.length));
-    const searchSources = () => state.sources.filter(source=>source.searchEnabled&&source.searchCapable);
+    // 书源能力按书源自身配置判定：规则字段非空，或本地示例源声明的能力。
+    function sourceHasSearchCapability(source) {
+      if (!source || typeof source !== 'object') return false;
+      if (String(source.searchUrl ?? '').trim()) return true;
+      if (source.ruleSearch && typeof source.ruleSearch === 'object' && String(source.ruleSearch.bookList ?? '').trim()) return true;
+      return source.local === true && source.searchCapable === true;
+    }
+    function sourceHasDiscoverCapability(source) {
+      if (!source || typeof source !== 'object') return false;
+      if (String(source.exploreUrl ?? '').trim()) return true;
+      if (source.ruleExplore && typeof source.ruleExplore === 'object' && String(source.ruleExplore.bookList ?? '').trim()) return true;
+      if (Array.isArray(source.sections) && source.sections.some(section => Array.isArray(section?.entries) && section.entries.length)) return true;
+      return source.local === true && source.discoverCapable === true;
+    }
+    function sourceCapabilityNote(source, kind) {
+      if (kind === 'discover') return sourceHasDiscoverCapability(source) ? '' : '未配置发现';
+      return sourceHasSearchCapability(source) ? '' : '未配置搜索';
+    }
+    // 全局 enabled===false 的源不进入发现 / 搜书 / 候选；searchEnabled / discoverEnabled 仍保留各自参与开关的原值语义。
+    const discoverSources = () => state.sources.filter(source=>source.enabled!==false&&source.discoverEnabled&&sourceHasDiscoverCapability(source));
+    const searchSources = () => state.sources.filter(source=>source.enabled!==false&&source.searchEnabled&&sourceHasSearchCapability(source));
     const bookState = book => {const info={progress:book.progress,chapter:book.chapter,sourceId:book.id<=7?'original':null,...state.bookState[book.id],...(trialSession?.id===book.id?trialSession.info:{})};info.chapter=Math.max(0,Math.min(readingChapters(book)-1,Number(info.chapter)||0));return info;};
     // An unshelved book stays in memory until addBook commits its source and reading position.
     const rememberBook = (book, changes) => {if(!inShelf(book)){if(!trialSession||trialSession.id!==book.id)trialSession={id:book.id,info:{progress:0,chapter:0,sourceId:detailContext?.sourceId||null},bookmarks:[]};trialSession.info={...bookState(book),...changes};return;}state.bookState[book.id]={...bookState(book),...changes};save();};
     const sourceLabel = id => id==='original'?'墨读原创书库':sourceById(id)?.name||'本地示例书源';
-    const candidateSources = book => state.sources.filter(source=>source.local&&source.inventory?.includes(book.id));
+    const candidateSources = book => state.sources.filter(source=>source.enabled!==false&&source.local&&source.inventory?.includes(book.id));
     const getEntry = (source,id) => source?.sections?.flatMap(section=>section.entries||[]).find(entry=>entry.id===id);
     const coverHTML = (book,cls='') => book.art?`<span class="cover ${cls}"><img src="${book.art}" alt="《${escapeHTML(book.title)}》书封" width="300" height="430" draggable="false"></span>`:`<span class="cover type-cover ${cls}" style="--cover-bg:${book.coverBg};--cover-ink:${book.coverInk}"><span class="cover-imprint">墨读 · 小集</span><svg class="cover-ornament" viewBox="0 0 160 220" aria-hidden="true"><path d="M0 172C44 112 82 189 160 112M0 191C59 126 107 204 160 146M19 70V34h121v36M80 28v30"/><circle cx="80" cy="108" r="37"/><path d="M57 119c19-32 30-36 48-19M70 140c-3-40 8-50 19-65"/></svg><span class="type-title">${escapeHTML(book.title)}</span><span class="type-author">${escapeHTML(book.author)} 著</span></span>`;
     function groupOptions(sources,value='all'){return `<option value="all">全部分组</option>`+[...new Set(sources.map(source=>source.group).filter(Boolean))].map(group=>`<option value="${escapeHTML(group)}" ${value===group?'selected':''}>${escapeHTML(group)}</option>`).join('');}
@@ -309,12 +334,11 @@
       },
     };
 
-    // B. Agent 接入六态、三个本地服务与固定演示说明。
-    const connectionStates = ['未连接', '连接中', '已连接', '降级', '断线重连', '错误'];
+    // B. Agent 接入六态、两个本地服务与固定演示说明。
+    const connectionStates = ['未连接', '连接中', '已连接', '降级', '断开重连中', '连接失败'];
     const connectionServices = [
       { id: 'mcp',   label: 'MCP',          address: '127.0.0.1:1236/mcp' },
       { id: 'debug', label: '调试 WebSocket', address: '127.0.0.1:1235' },
-      { id: 'web',   label: 'Web 服务',      address: '127.0.0.1:1234' },
     ];
     const connectionDemoNote = '设计示意 · 未实际连接';
 
@@ -656,3 +680,610 @@ list;`,
     };
     // 与文本源（bookSourceType: 0 的 sourceTemplates）并列，供后续按 bookSourceType 分流。
     const comicSourceTemplates = [tukuComicSource];
+    // ===== 动态发现离线夹具（与 fixtures/05-dynamic-explore.json 同源，只保留匹配与回放所需字段）=====
+    // 来源：shareBookSource.json「绅士漫画（动态域名版）」，exploreUrl 以 <js> 开头；原型不执行 JS，
+    // exploreItems 是对 <js> 文本中 G()/B()/W() 调用的静态提取（35 项 = 9 标题 + 25 链接 + 1 按钮）；
+    // sampleResults 为合成演示数据（离线演示 · 合成数据），键 = 分类 title 或 title@index（同名分类用 @index 区分）；
+    // 缺键 = 该分类未收录（unrecorded），空数组 = 已收录但无结果（empty），缺 page2 键 = 未收录第 2 页。
+    const DYNAMIC_EXPLORE_FIXTURE = {
+      marker: "WN-DYNAMIC-EXPLORE-OFFLINE-v1",
+      source: {
+        bookSourceName: "绅士漫画（动态域名版）",
+        bookSourceGroup: "18漫画",
+        bookSourceType: 2,
+        bookSourceUrl: "https://www.wn10.shop/",
+        enabledExplore: true,
+        exploreUrl: "<js>var U='{{source.getBookSourceUrl()}}';var k=[];function G(t){k.push({title:t,style:{layout_flexBasisPercent:1,layout_wrapBefore:true,layout_justifySelf:'flex_start'}});}function B(t,u){k.push({title:t,url:U+u,style:{layout_flexBasisPercent:0.23}});}function W(t,a){k.push({title:t,type:'button',action:a,style:{layout_flexBasisPercent:0.23}});}var C=String.fromCharCode(39);G('🆕 更新');B('最近更新','albums-index-page-{{page}}.html');B('全部','albums-index-page-{{page}}-cate-5.html');G('🔥 排行');B('日榜','albums-favorite_ranking-page-{{page}}-type-day.html');B('周榜','albums-favorite_ranking-page-{{page}}-type-week.html');B('月榜','albums-favorite_ranking-page-{{page}}-type-month.html');B('年榜','albums-favorite_ranking-page-{{page}}-type-year.html');G('🈶 汉化');B('同人誌','albums-index-page-{{page}}-cate-1.html');B('单行本','albums-index-page-{{page}}-cate-9.html');B('短篇','albums-index-page-{{page}}-cate-10.html');B('韩漫','albums-index-page-{{page}}-cate-20.html');G('🇯🇵 日语');B('同人誌','albums-index-page-{{page}}-cate-12.html');B('单行本','albums-index-page-{{page}}-cate-13.html');B('短篇','albums-index-page-{{page}}-cate-14.html');G('🇬🇧 英语');B('同人誌','albums-index-page-{{page}}-cate-16.html');B('单行本','albums-index-page-{{page}}-cate-17.html');B('短篇','albums-index-page-{{page}}-cate-18.html');G('🇰🇷 韩漫');B('全部','albums-index-page-{{page}}-cate-19.html');B('生肉','albums-index-page-{{page}}-cate-21.html');G('🎨 图集');B('CG画集','albums-index-page-{{page}}-cate-2.html');B('Cosplay','albums-index-page-{{page}}-cate-3.html');B('3D','albums-index-page-{{page}}-cate-22.html');B('AI图集','albums-index-page-{{page}}-cate-37.html');G('🏷 标签');B('全彩','albums-index-tag-%E5%85%A8%E5%BD%A9-page-{{page}}.html');B('DL版','albums-index-tag-DL%E7%89%88-page-{{page}}.html');B('韩漫','albums-index-tag-%E9%9F%93%E6%BC%AB-page-{{page}}.html');G('🛠 维护');W('清图片线路缓存','source.put('+C+'imgH'+C+','+C+C+');java.toast('+C+'已清除,重进章节将自动重测线路'+C+')');JSON.stringify(k);</js>",
+      },
+      exploreItems: [
+        {"index":0,"type":"title","title":"🆕 更新","style":{"layout_flexBasisPercent":1,"layout_wrapBefore":true,"layout_justifySelf":"flex_start"}},
+        {"index":1,"type":"link","title":"最近更新","url":"{{source.getBookSourceUrl()}}albums-index-page-{{page}}.html","style":{"layout_flexBasisPercent":0.23}},
+        {"index":2,"type":"link","title":"全部","url":"{{source.getBookSourceUrl()}}albums-index-page-{{page}}-cate-5.html","style":{"layout_flexBasisPercent":0.23}},
+        {"index":3,"type":"title","title":"🔥 排行","style":{"layout_flexBasisPercent":1,"layout_wrapBefore":true,"layout_justifySelf":"flex_start"}},
+        {"index":4,"type":"link","title":"日榜","url":"{{source.getBookSourceUrl()}}albums-favorite_ranking-page-{{page}}-type-day.html","style":{"layout_flexBasisPercent":0.23}},
+        {"index":5,"type":"link","title":"周榜","url":"{{source.getBookSourceUrl()}}albums-favorite_ranking-page-{{page}}-type-week.html","style":{"layout_flexBasisPercent":0.23}},
+        {"index":6,"type":"link","title":"月榜","url":"{{source.getBookSourceUrl()}}albums-favorite_ranking-page-{{page}}-type-month.html","style":{"layout_flexBasisPercent":0.23}},
+        {"index":7,"type":"link","title":"年榜","url":"{{source.getBookSourceUrl()}}albums-favorite_ranking-page-{{page}}-type-year.html","style":{"layout_flexBasisPercent":0.23}},
+        {"index":8,"type":"title","title":"🈶 汉化","style":{"layout_flexBasisPercent":1,"layout_wrapBefore":true,"layout_justifySelf":"flex_start"}},
+        {"index":9,"type":"link","title":"同人誌","url":"{{source.getBookSourceUrl()}}albums-index-page-{{page}}-cate-1.html","style":{"layout_flexBasisPercent":0.23}},
+        {"index":10,"type":"link","title":"单行本","url":"{{source.getBookSourceUrl()}}albums-index-page-{{page}}-cate-9.html","style":{"layout_flexBasisPercent":0.23}},
+        {"index":11,"type":"link","title":"短篇","url":"{{source.getBookSourceUrl()}}albums-index-page-{{page}}-cate-10.html","style":{"layout_flexBasisPercent":0.23}},
+        {"index":12,"type":"link","title":"韩漫","url":"{{source.getBookSourceUrl()}}albums-index-page-{{page}}-cate-20.html","style":{"layout_flexBasisPercent":0.23}},
+        {"index":13,"type":"title","title":"🇯🇵 日语","style":{"layout_flexBasisPercent":1,"layout_wrapBefore":true,"layout_justifySelf":"flex_start"}},
+        {"index":14,"type":"link","title":"同人誌","url":"{{source.getBookSourceUrl()}}albums-index-page-{{page}}-cate-12.html","style":{"layout_flexBasisPercent":0.23}},
+        {"index":15,"type":"link","title":"单行本","url":"{{source.getBookSourceUrl()}}albums-index-page-{{page}}-cate-13.html","style":{"layout_flexBasisPercent":0.23}},
+        {"index":16,"type":"link","title":"短篇","url":"{{source.getBookSourceUrl()}}albums-index-page-{{page}}-cate-14.html","style":{"layout_flexBasisPercent":0.23}},
+        {"index":17,"type":"title","title":"🇬🇧 英语","style":{"layout_flexBasisPercent":1,"layout_wrapBefore":true,"layout_justifySelf":"flex_start"}},
+        {"index":18,"type":"link","title":"同人誌","url":"{{source.getBookSourceUrl()}}albums-index-page-{{page}}-cate-16.html","style":{"layout_flexBasisPercent":0.23}},
+        {"index":19,"type":"link","title":"单行本","url":"{{source.getBookSourceUrl()}}albums-index-page-{{page}}-cate-17.html","style":{"layout_flexBasisPercent":0.23}},
+        {"index":20,"type":"link","title":"短篇","url":"{{source.getBookSourceUrl()}}albums-index-page-{{page}}-cate-18.html","style":{"layout_flexBasisPercent":0.23}},
+        {"index":21,"type":"title","title":"🇰🇷 韩漫","style":{"layout_flexBasisPercent":1,"layout_wrapBefore":true,"layout_justifySelf":"flex_start"}},
+        {"index":22,"type":"link","title":"全部","url":"{{source.getBookSourceUrl()}}albums-index-page-{{page}}-cate-19.html","style":{"layout_flexBasisPercent":0.23}},
+        {"index":23,"type":"link","title":"生肉","url":"{{source.getBookSourceUrl()}}albums-index-page-{{page}}-cate-21.html","style":{"layout_flexBasisPercent":0.23}},
+        {"index":24,"type":"title","title":"🎨 图集","style":{"layout_flexBasisPercent":1,"layout_wrapBefore":true,"layout_justifySelf":"flex_start"}},
+        {"index":25,"type":"link","title":"CG画集","url":"{{source.getBookSourceUrl()}}albums-index-page-{{page}}-cate-2.html","style":{"layout_flexBasisPercent":0.23}},
+        {"index":26,"type":"link","title":"Cosplay","url":"{{source.getBookSourceUrl()}}albums-index-page-{{page}}-cate-3.html","style":{"layout_flexBasisPercent":0.23}},
+        {"index":27,"type":"link","title":"3D","url":"{{source.getBookSourceUrl()}}albums-index-page-{{page}}-cate-22.html","style":{"layout_flexBasisPercent":0.23}},
+        {"index":28,"type":"link","title":"AI图集","url":"{{source.getBookSourceUrl()}}albums-index-page-{{page}}-cate-37.html","style":{"layout_flexBasisPercent":0.23}},
+        {"index":29,"type":"title","title":"🏷 标签","style":{"layout_flexBasisPercent":1,"layout_wrapBefore":true,"layout_justifySelf":"flex_start"}},
+        {"index":30,"type":"link","title":"全彩","url":"{{source.getBookSourceUrl()}}albums-index-tag-%E5%85%A8%E5%BD%A9-page-{{page}}.html","style":{"layout_flexBasisPercent":0.23}},
+        {"index":31,"type":"link","title":"DL版","url":"{{source.getBookSourceUrl()}}albums-index-tag-DL%E7%89%88-page-{{page}}.html","style":{"layout_flexBasisPercent":0.23}},
+        {"index":32,"type":"link","title":"韩漫","url":"{{source.getBookSourceUrl()}}albums-index-tag-%E9%9F%93%E6%BC%AB-page-{{page}}.html","style":{"layout_flexBasisPercent":0.23}},
+        {"index":33,"type":"title","title":"🛠 维护","style":{"layout_flexBasisPercent":1,"layout_wrapBefore":true,"layout_justifySelf":"flex_start"}},
+        {"index":34,"type":"button","title":"清图片线路缓存","action":"source.put('imgH','');java.toast('已清除,重进章节将自动重测线路')","style":{"layout_flexBasisPercent":0.23}},
+      ],
+      sampleResults: {
+        "最近更新": {
+          page1: [
+            {"id":"wn-01","title":"雾港日常 一","author":"临海（演示）","cover":"art/03.svg","url":"/offline-sample/wn/wn-01/","intro":"（离线演示 · 合成数据）雾港的清晨从一班渡船开始，码头边的小店刚刚开门。","kind":"同人誌·汉化"},
+            {"id":"wn-02","title":"雾港日常 二","author":"临海（演示）","cover":"art/04.svg","url":"/offline-sample/wn/wn-02/","intro":"（离线演示 · 合成数据）雾港的午后落了一场小雨，旧钟楼的钟慢了半拍。","kind":"同人誌·汉化"},
+            {"id":"wn-03","title":"夏夜列车 一","author":"夏川（演示）","cover":"art/05.svg","url":"/offline-sample/wn/wn-03/","intro":"（离线演示 · 合成数据）末班列车驶出站台，车窗外的灯一盏一盏往后退。","kind":"单行本·汉化"},
+            {"id":"wn-04","title":"夏夜列车 二","author":"夏川（演示）","cover":"art/06.svg","url":"/offline-sample/wn/wn-04/","intro":"（离线演示 · 合成数据）车厢里只剩两位乘客，广播报出一个不存在的小站。","kind":"单行本·汉化"},
+            {"id":"wn-05","title":"海风信箱 一","author":"汐见（演示）","cover":"art/07.svg","url":"/offline-sample/wn/wn-05/","intro":"（离线演示 · 合成数据）海边的旧信箱里躺着一封没有寄出的信。","kind":"同人誌·日语"},
+            {"id":"wn-06","title":"海风信箱 二","author":"汐见（演示）","cover":"art/08.svg","url":"/offline-sample/wn/wn-06/","intro":"（离线演示 · 合成数据）信纸背面写着一个日期，正好是今天。","kind":"同人誌·日语"},
+          ],
+          page2: [
+            {"id":"wn-07","title":"旧城书店 一","author":"叶栖（演示）","cover":"art/09.svg","url":"/offline-sample/wn/wn-07/","intro":"（离线演示 · 合成数据）旧城巷口的书店只在傍晚营业，店主记得每位常客的口味。","kind":"韩漫·汉化"},
+            {"id":"wn-08","title":"旧城书店 二","author":"叶栖（演示）","cover":"art/10.svg","url":"/offline-sample/wn/wn-08/","intro":"（离线演示 · 合成数据）书架最上层的一本旧书，扉页上写着一行陌生的字。","kind":"韩漫·汉化"},
+            {"id":"wn-09","title":"星图工坊 一","author":"岚（演示）","cover":"art/11.svg","url":"/offline-sample/wn/wn-09/","intro":"（离线演示 · 合成数据）工坊的天花板画满星图，每一颗都对应一段草稿。","kind":"CG画集"},
+            {"id":"wn-10","title":"星图工坊 二","author":"岚（演示）","cover":"art/03.svg","url":"/offline-sample/wn/wn-10/","intro":"（离线演示 · 合成数据）新画集的第一页留白，等待下一个故事落笔。","kind":"CG画集"},
+          ],
+        },
+        "日榜": {
+          page1: [
+            {"id":"wn-03","title":"夏夜列车 一","author":"夏川（演示）","cover":"art/05.svg","url":"/offline-sample/wn/wn-03/","intro":"（离线演示 · 合成数据）末班列车驶出站台，车窗外的灯一盏一盏往后退。","kind":"单行本·汉化"},
+            {"id":"wn-01","title":"雾港日常 一","author":"临海（演示）","cover":"art/03.svg","url":"/offline-sample/wn/wn-01/","intro":"（离线演示 · 合成数据）雾港的清晨从一班渡船开始，码头边的小店刚刚开门。","kind":"同人誌·汉化"},
+            {"id":"wn-05","title":"海风信箱 一","author":"汐见（演示）","cover":"art/07.svg","url":"/offline-sample/wn/wn-05/","intro":"（离线演示 · 合成数据）海边的旧信箱里躺着一封没有寄出的信。","kind":"同人誌·日语"},
+            {"id":"wn-07","title":"旧城书店 一","author":"叶栖（演示）","cover":"art/09.svg","url":"/offline-sample/wn/wn-07/","intro":"（离线演示 · 合成数据）旧城巷口的书店只在傍晚营业，店主记得每位常客的口味。","kind":"韩漫·汉化"},
+            {"id":"wn-09","title":"星图工坊 一","author":"岚（演示）","cover":"art/11.svg","url":"/offline-sample/wn/wn-09/","intro":"（离线演示 · 合成数据）工坊的天花板画满星图，每一颗都对应一段草稿。","kind":"CG画集"},
+          ],
+        },
+        "全部@2": {
+          page1: [
+            {"id":"wn-01","title":"雾港日常 一","author":"临海（演示）","cover":"art/03.svg","url":"/offline-sample/wn/wn-01/","intro":"（离线演示 · 合成数据）雾港的清晨从一班渡船开始，码头边的小店刚刚开门。","kind":"同人誌·汉化"},
+            {"id":"wn-02","title":"雾港日常 二","author":"临海（演示）","cover":"art/04.svg","url":"/offline-sample/wn/wn-02/","intro":"（离线演示 · 合成数据）雾港的午后落了一场小雨，旧钟楼的钟慢了半拍。","kind":"同人誌·汉化"},
+            {"id":"wn-03","title":"夏夜列车 一","author":"夏川（演示）","cover":"art/05.svg","url":"/offline-sample/wn/wn-03/","intro":"（离线演示 · 合成数据）末班列车驶出站台，车窗外的灯一盏一盏往后退。","kind":"单行本·汉化"},
+            {"id":"wn-04","title":"夏夜列车 二","author":"夏川（演示）","cover":"art/06.svg","url":"/offline-sample/wn/wn-04/","intro":"（离线演示 · 合成数据）车厢里只剩两位乘客，广播报出一个不存在的小站。","kind":"单行本·汉化"},
+            {"id":"wn-05","title":"海风信箱 一","author":"汐见（演示）","cover":"art/07.svg","url":"/offline-sample/wn/wn-05/","intro":"（离线演示 · 合成数据）海边的旧信箱里躺着一封没有寄出的信。","kind":"同人誌·日语"},
+            {"id":"wn-06","title":"海风信箱 二","author":"汐见（演示）","cover":"art/08.svg","url":"/offline-sample/wn/wn-06/","intro":"（离线演示 · 合成数据）信纸背面写着一个日期，正好是今天。","kind":"同人誌·日语"},
+          ],
+        },
+        "全部@22": {
+          page1: [
+            {"id":"wn-01","title":"雾港日常 一","author":"临海（演示）","cover":"art/03.svg","url":"/offline-sample/wn/wn-01/","intro":"（离线演示 · 合成数据）雾港的清晨从一班渡船开始，码头边的小店刚刚开门。","kind":"同人誌·汉化"},
+            {"id":"wn-02","title":"雾港日常 二","author":"临海（演示）","cover":"art/04.svg","url":"/offline-sample/wn/wn-02/","intro":"（离线演示 · 合成数据）雾港的午后落了一场小雨，旧钟楼的钟慢了半拍。","kind":"同人誌·汉化"},
+            {"id":"wn-03","title":"夏夜列车 一","author":"夏川（演示）","cover":"art/05.svg","url":"/offline-sample/wn/wn-03/","intro":"（离线演示 · 合成数据）末班列车驶出站台，车窗外的灯一盏一盏往后退。","kind":"单行本·汉化"},
+            {"id":"wn-04","title":"夏夜列车 二","author":"夏川（演示）","cover":"art/06.svg","url":"/offline-sample/wn/wn-04/","intro":"（离线演示 · 合成数据）车厢里只剩两位乘客，广播报出一个不存在的小站。","kind":"单行本·汉化"},
+            {"id":"wn-05","title":"海风信箱 一","author":"汐见（演示）","cover":"art/07.svg","url":"/offline-sample/wn/wn-05/","intro":"（离线演示 · 合成数据）海边的旧信箱里躺着一封没有寄出的信。","kind":"同人誌·日语"},
+            {"id":"wn-06","title":"海风信箱 二","author":"汐见（演示）","cover":"art/08.svg","url":"/offline-sample/wn/wn-06/","intro":"（离线演示 · 合成数据）信纸背面写着一个日期，正好是今天。","kind":"同人誌·日语"},
+          ],
+        },
+        "短篇@11": {
+          page1: [],
+        },
+        "短篇@16": {
+          page1: [],
+        },
+        "短篇@20": {
+          page1: [],
+        },
+      },
+    };
+
+    // 动态发现夹具匹配：地址规范化为 https://www.wn10.shop，且 exploreUrl 为 <js> 动态表达式（含 getBookSourceUrl 或 <js>）。
+    function dynamicExploreFixture(source) {
+      if (!source || typeof source !== 'object') return null;
+      const site = String(source.url || source.bookSourceUrl || '').trim().replace(/\/+$/, '').toLowerCase();
+      if (site !== 'https://www.wn10.shop') return null;
+      const exploreUrl = String(source.exploreUrl ?? '');
+      if (!exploreUrl.includes('getBookSourceUrl') && !exploreUrl.includes('<js>')) return null;
+      return DYNAMIC_EXPLORE_FIXTURE;
+    }
+    // 发现分类：夹具源由 exploreItems 生成与 parseExplore 同形状的 sections（title 项作 section 标题）；其他源返回现有静态 sections。
+    // 注：全局已有 const discoverCategories（发现页 6 个样例分类，03-discover.js 作为数组使用），故函数名用 sourceDiscoverCategories。
+    function sourceDiscoverCategories(source) {
+      const fixture = dynamicExploreFixture(source);
+      if (!fixture) return Array.isArray(source?.sections) ? source.sections : [];
+      const sections = [];
+      let section = null;
+      fixture.exploreItems.forEach(item => {
+        const id = `entry-${item.index}`;
+        if (item.type === 'title') {
+          section = { title: item.title, style: { layout_flexBasisPercent: 1, layout_wrapBefore: true }, entries: [] };
+          sections.push(section);
+          return;
+        }
+        if (!section) { section = { title: '', entries: [] }; sections.push(section); }
+        if (item.type === 'button') {
+          section.entries.push({ id, title: item.title, type: 'button', action: item.action, style: { layout_flexBasisPercent: 0.23 } });
+          return;
+        }
+        const dynamic = /^\s*(?:@js:|<js>|javascript:)/i.test(String(item.url || ''));
+        section.entries.push({ id, title: item.title, type: 'link', url: item.url, style: { layout_flexBasisPercent: 0.23 }, dynamic: dynamic || undefined });
+      });
+      return sections.filter(item => item.entries.length);
+    }
+    function discoverEntry(source, entryId) {
+      if (!source || typeof source !== 'object' || !entryId) return null;
+      for (const section of sourceDiscoverCategories(source)) {
+        const entry = (section.entries || []).find(item => item.id === entryId);
+        if (entry) return { section, entry };
+      }
+      return null;
+    }
+    // 夹具分类结果回放：sampleResults 键 = 分类 title（同名分类用 title@index）；缺键或该页未收录 = unrecorded，空数组 = empty。
+    function discoverCategoryBooks(source, entryId, page) {
+      const fixture = dynamicExploreFixture(source);
+      if (!fixture) return null;
+      const match = discoverEntry(source, entryId);
+      if (!match || match.entry.type !== 'link') return null;
+      const entry = match.entry;
+      const index = Number(String(entry.id).replace(/^entry-/, ''));
+      const duplicated = fixture.exploreItems.filter(item => item.type === 'link' && item.title === entry.title).length > 1;
+      const record = fixture.sampleResults[duplicated ? `${entry.title}@${index}` : entry.title];
+      const pageKey = `page${Math.max(1, Math.floor(Number(page) || 1))}`;
+      const books = record && record[pageKey];
+      if (!Array.isArray(books)) return { state: 'unrecorded' };
+      if (!books.length) return { state: 'empty' };
+      return { state: 'ok', books };
+    }
+    // 夹具按钮动作：仅「清图片线路缓存」可离线演示；非 button 返回 null。
+    function discoverEntryAction(source, entry) {
+      if (!entry || entry.type !== 'button') return null;
+      if (dynamicExploreFixture(source) && entry.title === '清图片线路缓存') return { ok: true, kind: 'clear-image-host' };
+      return { ok: false, reason: '未知动作，离线演示不可用' };
+    }
+
+    // ===== 第二轮改稿：书源字段分组、规则对象元数据与离线演示案例（只读常量，不进 state）=====
+    // 规则对象元数据：顺序 ruleSearch → ruleExplore → ruleBookInfo → ruleToc → ruleContent；keyField 为判断该对象是否有内容的关键字段。
+    const sourceRuleObjectDefs = [
+      { key: 'ruleSearch', title: '搜索规则', keyField: 'bookList', fields: ['bookList', 'bookUrl', 'coverUrl', 'name', 'checkKeyWord', 'author', 'kind', 'lastChapter', 'intro', 'wordCount', 'updateTime'] },
+      { key: 'ruleExplore', title: '发现规则', keyField: 'bookList', fields: ['bookList', 'bookUrl', 'coverUrl', 'name', 'author', 'kind', 'lastChapter', 'intro', 'wordCount', 'updateTime'] },
+      { key: 'ruleBookInfo', title: '详情规则', keyField: 'name', fields: ['author', 'coverUrl', 'intro', 'kind', 'name', 'init', 'lastChapter', 'tocUrl', 'wordCount', 'canReName', 'downloadUrls', 'updateTime'] },
+      { key: 'ruleToc', title: '目录规则', keyField: 'chapterList', fields: ['chapterList', 'chapterName', 'chapterUrl', 'updateTime', 'preUpdateJs', 'nextTocUrl', 'isVolume', 'isPay', 'isVip'] },
+      { key: 'ruleContent', title: '正文规则', keyField: 'content', fields: ['content', 'imageStyle', 'nextContentUrl', 'imageDecode', 'replaceRegex', 'sourceRegex', 'title', 'payAction'] },
+    ];
+    // 顶层字段分组映射：key 用作 data-field-group 取值；fields[].raw 为书源原字段，app 为 app 侧字段名（— 表示该侧无对应字段）。
+    const sourceFieldGroups = [
+      {
+        key: 'identity',
+        title: '基础标识',
+        fields: [
+          { raw: 'bookSourceName', app: 'name' },
+          { raw: 'bookSourceUrl', app: 'url' },
+          { raw: 'bookSourceGroup', app: 'group' },
+          { raw: 'bookSourceType', app: 'bookSourceType' },
+          { raw: 'bookSourceComment', app: '—' },
+          { raw: 'lastUpdateTime', app: 'updatedAt' },
+        ],
+      },
+      {
+        key: 'request',
+        title: '地址与请求',
+        fields: [
+          { raw: 'searchUrl', app: 'searchUrl' },
+          { raw: 'exploreUrl', app: 'exploreUrl' },
+          { raw: 'checkKeyWord', app: 'checkKeyWord' },
+          { raw: 'header', app: 'header' },
+          { raw: 'jsLib', app: '—' },
+          { raw: 'loginUrl', app: '—' },
+        ],
+      },
+      {
+        key: 'state',
+        title: '启停与能力',
+        fields: [
+          { raw: 'enabled', app: 'enabled' },
+          { raw: 'enabledExplore', app: 'discoverEnabled' },
+          { raw: '—', app: 'searchEnabled', note: '仅 app' },
+          { raw: '—', app: 'searchCapable', note: '派生' },
+          { raw: '—', app: 'discoverCapable', note: '派生' },
+          { raw: '—', app: 'local', note: '本地示例' },
+          { raw: 'offlineSample / sampleMarker / replayPathPrefix', app: '—', note: '原型内部 · 仅离线回放' },
+        ],
+      },
+      {
+        key: 'rules',
+        title: '规则对象索引',
+        fields: sourceRuleObjectDefs.map(def => ({ raw: def.key, app: def.key, note: `${def.title}存在性摘要` })),
+      },
+    ];
+    // 规则检查 / 规则调试的固定文案（精确文本）。
+    const sourceDebugCopy = {
+      badge: '离线演示 · 预置结果',
+      empty: '演示案例已命中，但返回结果为空。',
+      unknown: '该输入暂无演示案例，请尝试示例关键词或 URL。',
+      failed: '预置演示失败（未发起真实请求）。',
+      loading: '加载演示结果…',
+      retry: '重试',
+      disabledNote: '该来源已停用；规则检查与规则调试不受启停影响。',
+      noSearchNote: '未识别搜索结构，规则检查仅展示已保存字段。',
+      unknownSourceNote: '该来源暂无内置演示场景。',
+      requestNotSent: '演示请求描述（未发送）',
+      jsNotExecuted: '离线演示，不执行 JS 后处理',
+      retainedNote: '原文未保留',
+    };
+    // 预置调试案例（常量数据，不进 state）。snippet.text 为脱敏/裁剪后的短片段（≤120 字符，truncated:true）；
+    // postprocess.executed 恒为 false：离线演示不执行 JS 后处理，@js: 片段仅作数据形态展示。
+    // 字段覆盖六类规则表达力：选择器 / 多值拼接 / JS 后处理 / URL 模板变量 / 请求态控制 / 容错。
+    const sourceDebugCases = [
+      // ---- 文字主线：南窗小集（south）----
+      {
+        id: 'south-search-ok',
+        mainline: 'text',
+        sourceUrl: 'https://south.modu.example/',
+        match: { key: '潮汐档案', urlContains: '/search', keyIncludes: '潮汐' },
+        input: { key: '潮汐档案', url: '' },
+        request: {
+          method: 'GET',
+          url: 'https://south.modu.example/search?q={{key}}',
+          headers: { Accept: 'text/html' },
+          note: '演示请求描述（未发送）',
+        },
+        snippet: {
+          label: '搜索结果列表片段',
+          origin: 'fixtures/01-liubai-single.json 同构结构节选（脱敏/裁剪）',
+          text: '<li class="book"><a href="/book/8">潮汐档案</a><span class="author">许青川</span></li>',
+          truncated: true,
+        },
+        hit: { field: 'ruleSearch.bookList', selector: 'class.book-list@tag.li', value: '列表命中 1 条' },
+        postprocess: { kind: 'none', summary: '无后处理', code: '', executed: false },
+        final: { label: '最终结果', value: '《潮汐档案》', items: ['潮汐档案 · 许青川'] },
+        outcome: 'ok',
+        failure: null,
+      },
+      {
+        id: 'south-search-empty',
+        mainline: 'text',
+        sourceUrl: 'https://south.modu.example/',
+        match: { key: '雾中灯塔' },
+        input: { key: '雾中灯塔', url: '' },
+        request: { method: 'GET', url: 'https://south.modu.example/search?q={{key}}', headers: {}, note: '演示请求描述（未发送）' },
+        snippet: {
+          label: '搜索结果列表片段',
+          origin: 'fixtures/01-liubai-single.json 同构结构节选（脱敏/裁剪）',
+          text: '<ul class="book-list"></ul>',
+          truncated: true,
+        },
+        hit: { field: 'ruleSearch.bookList', selector: 'class.book-list@tag.li', value: '列表命中 0 条' },
+        postprocess: { kind: 'none', summary: '无后处理', code: '', executed: false },
+        final: { label: '最终结果', value: '0 条', items: [] },
+        outcome: 'empty',
+        failure: null,
+      },
+      {
+        id: 'south-search-failed',
+        mainline: 'text',
+        sourceUrl: 'https://south.modu.example/',
+        match: { urlContains: '/search?fail' },
+        input: { key: '', url: 'https://south.modu.example/search?fail=1' },
+        request: { method: 'GET', url: 'https://south.modu.example/search?fail=1', headers: {}, note: '演示请求描述（未发送）' },
+        snippet: {
+          label: '搜索结果列表片段',
+          origin: '预置失败样例（脱敏/裁剪）',
+          text: '<div class="notice">演示：站点暂时不可用（预置失败）</div>',
+          truncated: true,
+        },
+        hit: { field: 'ruleSearch.bookList', selector: 'class.book-list@tag.li', value: '未命中' },
+        postprocess: { kind: 'none', summary: '无后处理', code: '', executed: false },
+        final: { label: '最终结果', value: '未得到结果', items: [] },
+        outcome: 'failed',
+        failure: { reason: '预置演示：站点返回 503，未取得搜索列表', retryable: true },
+      },
+      {
+        id: 'south-multi-value',
+        mainline: 'text',
+        sourceUrl: 'https://south.modu.example/',
+        match: { key: '多值拼接' },
+        input: { key: '多值拼接', url: '' },
+        request: { method: 'GET', url: 'https://south.modu.example/search?q={{key}}', headers: {}, note: '演示请求描述（未发送）' },
+        snippet: {
+          label: '搜索结果列表片段',
+          origin: '多值拼接表达力样例（脱敏/裁剪）',
+          text: '<div class="list-item"><span class="author">作者：许青川</span><span class="name">潮汐档案</span></div>',
+          truncated: true,
+        },
+        hit: {
+          field: 'ruleSearch.author',
+          selector: '.list-col||.list-item||.thumb-overlay-guess_likes@text&&class.author@text##作者：(.*)##$1##',
+          value: '作者字段：许青川（多值拼接与替换）',
+        },
+        postprocess: { kind: 'replace', summary: '正则替换 ##作者：(.*)##$1##（离线演示，不执行）', code: '##作者：(.*)##$1##', executed: false },
+        final: { label: '最终结果', value: '《潮汐档案》', items: ['潮汐档案 · 许青川'] },
+        outcome: 'ok',
+        failure: null,
+      },
+      {
+        id: 'south-text-nodes',
+        mainline: 'text',
+        sourceUrl: 'https://south.modu.example/',
+        match: { urlContains: '/chapter/' },
+        input: { key: '', url: 'https://south.modu.example/chapter/8/1' },
+        request: { method: 'GET', url: 'https://south.modu.example/chapter/8/1', headers: {}, note: '演示请求描述（未发送）' },
+        snippet: {
+          label: '正文 HTML 片段',
+          origin: '正文选择器表达力样例（脱敏/裁剪）',
+          text: '<div id="chaptercontent"><p>潮位站的钥匙比许照想象中沉。</p><p>她把它插进锁孔，转了两次。</p></div>',
+          truncated: true,
+        },
+        hit: { field: 'ruleContent.content', selector: '#chaptercontent@textNodes', value: '正文节点 2 段' },
+        postprocess: { kind: 'none', summary: '无后处理', code: '', executed: false },
+        final: { label: '最终结果', value: '潮位站的钥匙比许照想象中沉。她把它插进锁孔，转了两次。', items: ['第 1 段', '第 2 段'] },
+        outcome: 'ok',
+        failure: null,
+      },
+      {
+        id: 'south-jsonpath',
+        mainline: 'text',
+        sourceUrl: 'https://south.modu.example/',
+        match: { urlContains: '/api/search' },
+        input: { key: '潮汐档案', url: 'https://south.modu.example/api/search?q=潮汐档案' },
+        request: { method: 'GET', url: 'https://south.modu.example/api/search?q={{key}}', headers: { Accept: 'application/json' }, note: '演示请求描述（未发送）' },
+        snippet: {
+          label: 'JSON 结果片段',
+          origin: 'JSON API 返回节选（脱敏/裁剪）',
+          text: '[{"name":"潮汐档案","author":"许青川"},{"name":"雾港来信","author":"林屿"}]',
+          truncated: true,
+        },
+        hit: { field: 'ruleSearch.bookList', selector: '$[*]', value: 'JSONPath 命中 2 条' },
+        postprocess: { kind: 'none', summary: '无后处理', code: '', executed: false },
+        final: { label: '最终结果', value: '《潮汐档案》等 2 本', items: ['潮汐档案 · 许青川', '雾港来信 · 林屿'] },
+        outcome: 'ok',
+        failure: null,
+      },
+      {
+        id: 'south-js-postprocess',
+        mainline: 'text',
+        sourceUrl: 'https://south.modu.example/',
+        match: { urlContains: '/chapter/8/3' },
+        input: { key: '', url: 'https://south.modu.example/chapter/8/3' },
+        request: { method: 'GET', url: 'https://south.modu.example/chapter/8/3', headers: {}, note: '演示请求描述（未发送）' },
+        snippet: {
+          label: '正文图片地址片段',
+          origin: 'JS 后处理表达力样例（脱敏/裁剪）',
+          text: '<div class="content"><img data-original="art/03.svg"></div>',
+          truncated: true,
+        },
+        hit: { field: 'ruleContent.content', selector: 'class.content@tag.img@data-original', value: '图片地址 1 条' },
+        postprocess: {
+          kind: 'js-demo',
+          summary: '@js: 将图片地址拼成 img 标签（离线演示，不执行）',
+          code: 'list += "<img src=\\"" + result[i] + "\\">";',
+          executed: false,
+        },
+        final: { label: '最终结果', value: '<img src="art/03.svg">', items: ['art/03.svg'] },
+        outcome: 'ok',
+        failure: null,
+      },
+      {
+        id: 'south-url-template',
+        mainline: 'text',
+        sourceUrl: 'https://south.modu.example/',
+        match: { key: '潮汐档案', urlContains: '/search?q=' },
+        input: { key: '潮汐档案', url: 'https://south.modu.example/search?q=潮汐档案' },
+        request: {
+          method: 'GET',
+          url: "https://south.modu.example/search?q={{key}}&page={{page}}&offset={{(page - 1) * 20}}&host={{bhost()}}&from={{Get('url')}}",
+          headers: {},
+          note: '演示请求描述（未发送）',
+        },
+        snippet: {
+          label: '搜索结果列表片段',
+          origin: 'URL 模板变量表达力样例（脱敏/裁剪）',
+          text: '<li class="book"><a href="/book/8">潮汐档案</a><span class="author">许青川</span></li>',
+          truncated: true,
+        },
+        hit: { field: 'ruleSearch.bookList', selector: 'class.book-list@tag.li', value: '列表命中 1 条' },
+        postprocess: { kind: 'none', summary: '无后处理', code: '', executed: false },
+        final: { label: '最终结果', value: '《潮汐档案》', items: ['潮汐档案 · 许青川'] },
+        outcome: 'ok',
+        failure: null,
+      },
+      {
+        id: 'south-url-template-empty',
+        mainline: 'text',
+        sourceUrl: 'https://south.modu.example/',
+        match: { key: '空模板' },
+        input: { key: '空模板', url: '' },
+        request: { method: 'GET', url: 'https://south.modu.example/search?q={{@@}}', headers: {}, note: '演示请求描述（未发送）' },
+        snippet: {
+          label: '搜索结果列表片段',
+          origin: '空模板异常样例（脱敏/裁剪）',
+          text: '<ul class="book-list"><li class="book">（未生成结果）</li></ul>',
+          truncated: true,
+        },
+        hit: { field: 'ruleSearch.bookList', selector: 'class.book-list@tag.li', value: '未命中（URL 模板为空）' },
+        postprocess: { kind: 'none', summary: '无后处理', code: '', executed: false },
+        final: { label: '最终结果', value: '未得到结果', items: [] },
+        outcome: 'failed',
+        failure: { reason: 'URL 模板变量 {{@@}} 为空，演示请求未生成', retryable: false },
+      },
+      {
+        id: 'south-request-controls',
+        mainline: 'text',
+        sourceUrl: 'https://south.modu.example/',
+        match: { key: '请求态', keyIncludes: '请求' },
+        input: { key: '请求态', url: '' },
+        request: {
+          method: 'POST',
+          url: 'https://south.modu.example/search',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded', Referer: 'https://south.modu.example/' },
+          body: 'q={{key}}&page={{page}}',
+          charset: 'GBK',
+          webView: true,
+          concurrentRate: '2次/秒',
+          note: '演示请求描述（未发送）',
+        },
+        snippet: {
+          label: '搜索结果列表片段',
+          origin: '请求态控制表达力样例（脱敏/裁剪）',
+          text: '<li class="book"><a href="/book/8">潮汐档案</a><span class="author">许青川</span></li>',
+          truncated: true,
+        },
+        hit: { field: 'ruleSearch.bookList', selector: 'class.book-list@tag.li', value: '列表命中 1 条' },
+        postprocess: { kind: 'none', summary: '无后处理', code: '', executed: false },
+        final: { label: '最终结果', value: '《潮汐档案》', items: ['潮汐档案 · 许青川'] },
+        outcome: 'ok',
+        failure: null,
+      },
+      {
+        id: 'south-fault-tolerance',
+        mainline: 'text',
+        sourceUrl: 'https://south.modu.example/',
+        match: { key: '容错' },
+        input: { key: '容错', url: '' },
+        request: { method: 'GET', url: 'https://south.modu.example/search?q={{key}}', headers: {}, note: '演示请求描述（未发送）' },
+        snippet: {
+          label: '容错规则片段',
+          origin: '容错表达力样例（脱敏/裁剪）',
+          text: 'try{ list = class.book-list@tag.li || class.list-item@tag.li }catch(e){ list = [] } result || "默认书名"',
+          truncated: true,
+        },
+        hit: { field: 'ruleSearch.bookList', selector: 'class.book-list@tag.li||class.list-item@tag.li', value: '列表命中 1 条（备选选择器）' },
+        postprocess: {
+          kind: 'js-demo',
+          summary: 'try/catch 与 result||默认值（离线演示，不执行）',
+          code: 'try { result = result.match(/…/)[1]; } catch (e) { result = ""; } result || "默认书名";',
+          executed: false,
+        },
+        final: { label: '最终结果', value: '《潮汐档案》', items: ['潮汐档案 · 许青川'] },
+        outcome: 'ok',
+        failure: null,
+      },
+      // ---- 图片主线：图库漫画（tuku）----
+      {
+        id: 'tuku-search-ok',
+        mainline: 'image',
+        sourceUrl: 'https://www.tuku.cc/',
+        match: { key: '和青梅竹马之间不会有恋爱喜剧', urlContains: '/search', keyIncludes: '青梅竹马' },
+        input: { key: '和青梅竹马之间不会有恋爱喜剧', url: '' },
+        request: {
+          method: 'GET',
+          url: 'https://www.tuku.cc/search?title={{key}}',
+          headers: { Referer: 'https://www.tuku.cc/' },
+          note: '演示请求描述（未发送）',
+        },
+        snippet: {
+          label: '搜索结果列表片段',
+          origin: 'fixtures/04-tuku-comic.json · search.hit 节选（脱敏/裁剪）',
+          text: '<div class="swiper-card-item" title="和青梅竹马之间不会有恋爱喜剧"><a href="/offline-sample/comic/tk-g02-1/"></a></div>',
+          truncated: true,
+        },
+        hit: { field: 'ruleSearch.bookList', selector: 'class.hidden@class.swiper-card-item', value: '列表命中 1 条' },
+        postprocess: { kind: 'none', summary: '无后处理', code: '', executed: false },
+        final: { label: '最终结果', value: '《和青梅竹马之间不会有恋爱喜剧》', items: ['和青梅竹马之间不会有恋爱喜剧 · 青叶遥（演示）'] },
+        outcome: 'ok',
+        failure: null,
+      },
+      {
+        id: 'tuku-comics-card',
+        mainline: 'image',
+        sourceUrl: 'https://www.tuku.cc/',
+        match: { urlContains: '/comics-region' },
+        input: { key: '', url: 'https://www.tuku.cc/comics-region1-tag1-status1-p1/' },
+        request: {
+          method: 'GET',
+          url: 'https://www.tuku.cc/comics-region1-tag1-status1-p{{page}}/',
+          headers: { Referer: 'https://www.tuku.cc/' },
+          note: '演示请求描述（未发送）',
+        },
+        snippet: {
+          label: '分类结果卡片片段',
+          origin: '分类卡片选择器表达力样例（脱敏/裁剪）',
+          text: '<a class="comics-card" href="/comic/tk-g01-1/"><span class="comics-title">热血短篇 一</span></a>',
+          truncated: true,
+        },
+        hit: { field: 'ruleExplore.bookList', selector: 'class.comics-card', value: '列表命中 1 条' },
+        postprocess: { kind: 'none', summary: '无后处理', code: '', executed: false },
+        final: { label: '最终结果', value: '《热血短篇 一》', items: ['热血短篇 一'] },
+        outcome: 'ok',
+        failure: null,
+      },
+      {
+        id: 'tuku-search-empty',
+        mainline: 'image',
+        sourceUrl: 'https://www.tuku.cc/',
+        match: { key: '不存在的漫画' },
+        input: { key: '不存在的漫画', url: '' },
+        request: { method: 'GET', url: 'https://www.tuku.cc/search?title={{key}}', headers: {}, note: '演示请求描述（未发送）' },
+        snippet: {
+          label: '搜索结果列表片段',
+          origin: 'fixtures/04-tuku-comic.json · search.unknown 节选（脱敏/裁剪）',
+          text: '<div class="hidden"></div>',
+          truncated: true,
+        },
+        hit: { field: 'ruleSearch.bookList', selector: 'class.hidden@class.swiper-card-item', value: '列表命中 0 条' },
+        postprocess: { kind: 'none', summary: '无后处理', code: '', executed: false },
+        final: { label: '最终结果', value: '0 条', items: [] },
+        outcome: 'empty',
+        failure: null,
+      },
+      {
+        id: 'tuku-search-failed',
+        mainline: 'image',
+        sourceUrl: 'https://www.tuku.cc/',
+        match: { key: '潮汐档案' },
+        input: { key: '潮汐档案', url: '' },
+        request: { method: 'GET', url: 'https://www.tuku.cc/search?title={{key}}', headers: {}, note: '演示请求描述（未发送）' },
+        snippet: {
+          label: '搜索结果列表片段',
+          origin: '预置失败样例（脱敏/裁剪）',
+          text: '<div class="comic-cover"><img src="art/99-missing.svg"></div>',
+          truncated: true,
+        },
+        hit: { field: 'ruleSearch.coverUrl', selector: 'class.swiper-card-item-img@tag.img@src', value: '封面地址缺失' },
+        postprocess: { kind: 'none', summary: '无后处理', code: '', executed: false },
+        final: { label: '最终结果', value: '未得到结果', items: [] },
+        outcome: 'failed',
+        failure: { reason: '样例图片地址缺失（art/99-missing.svg，预置失败）', retryable: true },
+      },
+      {
+        id: 'tuku-js-postprocess',
+        mainline: 'image',
+        sourceUrl: 'https://www.tuku.cc/',
+        match: { urlContains: '/offline-sample/comic/' },
+        input: { key: '', url: 'https://www.tuku.cc/offline-sample/comic/tk-g02-1/chapter-1/' },
+        request: {
+          method: 'GET',
+          url: 'https://www.tuku.cc/offline-sample/comic/tk-g02-1/chapter-1/',
+          headers: { Referer: 'https://www.tuku.cc/' },
+          note: '演示请求描述（未发送）',
+        },
+        snippet: {
+          label: '正文图片地址片段',
+          origin: 'fixtures/04-tuku-comic.json · ruleContent.content 节选（脱敏/裁剪）',
+          text: '<div class="content"><img data-original="art/03.svg"><img data-original="art/04.svg"></div>',
+          truncated: true,
+        },
+        hit: { field: 'ruleContent.content', selector: 'class.content@tag.img@data-original', value: '图片地址 2 条' },
+        postprocess: {
+          kind: 'js-demo',
+          summary: '@js: 将图片地址逐行拼成 img 标签（离线演示，不执行）',
+          code: 'result = result.split("\\n"); list += "　　<img src=\\"" + result[i] + "\\">\\n";',
+          executed: false,
+        },
+        final: { label: '最终结果', value: '<img src="art/03.svg">', items: ['art/03.svg', 'art/04.svg'] },
+        outcome: 'ok',
+        failure: null,
+      },
+    ];

@@ -1,0 +1,670 @@
+{
+  "_fixture": {
+    "marker": "WN-DYNAMIC-EXPLORE-OFFLINE-v1",
+    "demoData": true,
+    "note": "本文件是 legado-cross 设计交接稿的离线回放夹具。source 为用户上传的真实 Legado 书源「绅士漫画（动态域名版）」（shareBookSource.json）原文，全部字段逐字保留，供「同址重导」与「原附件识别」使用；exploreItems 是对 source.exploreUrl 的 <js> 文本中 G()/B()/W() 调用的静态提取结果，不是真实执行 JS 的产物；sampleResults 的书籍全部为合成演示数据（离线演示 · 合成数据），不是真实抓取结果。原型不执行 JS，也不访问站点。",
+    "sourceFile": "shareBookSource.json",
+    "sourceName": "绅士漫画（动态域名版）",
+    "siteUrl": "https://www.wn10.shop/",
+    "replayPathPrefix": "/offline-sample/",
+    "exploreUrlKind": "js",
+    "exploreUrlKindNote": "source.exploreUrl 以 <js> 开头（Legado 动态发现表达式，函数 G()/B()/W() 生成分类网格后 JSON.stringify(k)）。原型不执行 JS；exploreItems 为静态提取结果，供回放时直接读取。",
+    "exploreItemsNote": "唯一事实来源是 source.exploreUrl 的 <js> 文本，按 G()/B()/W() 的实际出现顺序提取，index 从 0 起，共 35 项（9 个 title + 25 个 link + 1 个 button）。G(t) 生成 title 项（style 含 layout_flexBasisPercent:1、layout_wrapBefore:true、layout_justifySelf:'flex_start'）；B(t,u) 生成 link 项，url 为 U+u 的拼接结果，U='{{source.getBookSourceUrl()}}'，保留模板变量与 {{page}} 原文，style 为 {layout_flexBasisPercent:0.23}；W(t,a) 生成 button 项，action 为按 C=String.fromCharCode(39)（单引号）拼接后的值，JS 原文片段为 'source.put('+C+'imgH'+C+','+C+C+');java.toast('+C+'已清除,重进章节将自动重测线路'+C+')'，style 为 {layout_flexBasisPercent:0.23}。title 项与 button 项没有结果数据。",
+    "sampleResultsNote": "合成演示数据（离线演示 · 合成数据），非真实抓取结果。键规则：link 项按分类 title 取键；同名分类用 title@index 区分（index 为 exploreItems 的 index）。重名情况：全部(2/22)、同人誌(9/14/18)、单行本(10/15/19)、短篇(11/16/20)、韩漫(12/32)，本夹具收录了请求分类的全部同名条目（全部@2、全部@22、短篇@11、短篇@16、短篇@20）。已收录：最近更新(page1 6 本、page2 4 本)、日榜(page1 5 本)、全部@2 与 全部@22(page1 各 6 本)、短篇@11/短篇@16/短篇@20(page1 为空数组，表示空结果)。年榜（index 7）及其余分类未出现在本对象中，表示「未收录」，回放时不要与空结果混淆；缺 page2 键表示该分类未收录第 2 页。书籍字段为 id/title/author/cover/url/intro/kind；cover 使用原型 art/ 下现有占位 svg 路径；url 为 /offline-sample/ 前缀的离线回放路径，不产生网络请求。"
+  },
+  "source": {
+    "bookSourceComment": "绅士漫画(wnacg家族 MeiuPic)·动态域名版 2026-09-11c\n【图床线路】img1~5.wnimg2.cfd同一存储,verify不绑主机;部分网络对CF个别IP段RST导致图片不显示。正文规则自动探测可达线路并缓存于变量imgH(host|ts|协议,TTL6h,fail冷却30min);换线路=换URL=换缓存key绕开坏缓存。详情页简介内置线路卡片:打开即实测各线路连通性与延迟,点一行固定该线路,🔄改回自动,📶重新测速;发现页🛠维护组可一键清缓存。\nUA硬性要求(无UA403,按PC模板勿改)。正文为空已修:page_url数组提取+直出阅读页。发现页<js>生成分组网格。\n匿名可读,登录仅书架收藏。换域名只改源URL,发布页 https://wn01.link/ 成人内容注意场景。",
+    "bookSourceGroup": "18漫画",
+    "bookSourceName": "绅士漫画（动态域名版）",
+    "bookSourceType": 2,
+    "bookSourceUrl": "https://www.wn10.shop/",
+    "bookUrlPattern": "https?://[^/]+/photos-index-aid-[0-9]+[.]html",
+    "concurrentRate": "1/1200",
+    "customOrder": -92874,
+    "enabled": true,
+    "enabledCookieJar": true,
+    "enabledExplore": true,
+    "exploreUrl": "<js>var U='{{source.getBookSourceUrl()}}';var k=[];function G(t){k.push({title:t,style:{layout_flexBasisPercent:1,layout_wrapBefore:true,layout_justifySelf:'flex_start'}});}function B(t,u){k.push({title:t,url:U+u,style:{layout_flexBasisPercent:0.23}});}function W(t,a){k.push({title:t,type:'button',action:a,style:{layout_flexBasisPercent:0.23}});}var C=String.fromCharCode(39);G('🆕 更新');B('最近更新','albums-index-page-{{page}}.html');B('全部','albums-index-page-{{page}}-cate-5.html');G('🔥 排行');B('日榜','albums-favorite_ranking-page-{{page}}-type-day.html');B('周榜','albums-favorite_ranking-page-{{page}}-type-week.html');B('月榜','albums-favorite_ranking-page-{{page}}-type-month.html');B('年榜','albums-favorite_ranking-page-{{page}}-type-year.html');G('🈶 汉化');B('同人誌','albums-index-page-{{page}}-cate-1.html');B('单行本','albums-index-page-{{page}}-cate-9.html');B('短篇','albums-index-page-{{page}}-cate-10.html');B('韩漫','albums-index-page-{{page}}-cate-20.html');G('🇯🇵 日语');B('同人誌','albums-index-page-{{page}}-cate-12.html');B('单行本','albums-index-page-{{page}}-cate-13.html');B('短篇','albums-index-page-{{page}}-cate-14.html');G('🇬🇧 英语');B('同人誌','albums-index-page-{{page}}-cate-16.html');B('单行本','albums-index-page-{{page}}-cate-17.html');B('短篇','albums-index-page-{{page}}-cate-18.html');G('🇰🇷 韩漫');B('全部','albums-index-page-{{page}}-cate-19.html');B('生肉','albums-index-page-{{page}}-cate-21.html');G('🎨 图集');B('CG画集','albums-index-page-{{page}}-cate-2.html');B('Cosplay','albums-index-page-{{page}}-cate-3.html');B('3D','albums-index-page-{{page}}-cate-22.html');B('AI图集','albums-index-page-{{page}}-cate-37.html');G('🏷 标签');B('全彩','albums-index-tag-%E5%85%A8%E5%BD%A9-page-{{page}}.html');B('DL版','albums-index-tag-DL%E7%89%88-page-{{page}}.html');B('韩漫','albums-index-tag-%E9%9F%93%E6%BC%AB-page-{{page}}.html');G('🛠 维护');W('清图片线路缓存','source.put('+C+'imgH'+C+','+C+C+');java.toast('+C+'已清除,重进章节将自动重测线路'+C+')');JSON.stringify(k);</js>",
+    "header": "{\"User-Agent\":\"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36\",\"Referer\":\"https://www.wn10.shop/\",\"Accept-Language\":\"zh-CN,zh;q=0.9\"}",
+    "lastUpdateTime": 1789145812873,
+    "loginUi": "<js>var W={layout_flexGrow:1,layout_flexShrink:1};var pub='';try{pub=String(source.get('pub'));}catch(e){pub='';}if(pub=='null'||pub=='undefined'||!pub){pub='https://wn01.link/';}var usr='';try{usr=String(source.get('user'));}catch(e){usr='';}if(usr=='null'||usr=='undefined'){usr='';}var r=[];r.push({name:'账号',type:'text',default:usr,style:W});r.push({name:'密码',type:'password',default:'',style:W});r.push({name:'发布页地址',type:'text',default:pub,style:W});r.push({name:'① 登录并保存会话',type:'button',action:'login()',style:W});r.push({name:'② 检查登录状态',type:'button',action:'wnChk()',style:W});r.push({name:'③ 调起浏览器·发布页',type:'button',action:'wnPubOpen()',style:W});r.push({name:'④ 取发布页最新地址',type:'button',action:'wnDom()',style:W});JSON.stringify(r);</js>",
+    "loginUrl": "var WN_PUB='https://wn01.link/';function wnB(){var s=String(source.getBookSourceUrl()||'');while(s.length&&s.charAt(s.length-1)=='/'){s=s.substring(0,s.length-1);}return s||'https://www.wn10.shop';}function wnV(k){var v='';try{v=String(result.get(k));}catch(e){v='';}if(v=='null'||v=='undefined'){v='';}return v;}function wnP(){var v=wnV('发布页地址');if(!v){try{v=String(source.get('pub'));}catch(e){v='';}}if(v=='null'||v=='undefined'){v='';}if(!v){v=WN_PUB;}return v;}function wnLinks(h){var r=[],i=0,ok='abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_';while(true){i=h.indexOf('http',i);if(i<0)break;var j=i;while(j<h.length&&ok.indexOf(h.charAt(j))>=0){j++;}var s=h.substring(i,j);if(s.length>12&&s.indexOf('wn')>=0&&s.indexOf('wnimg')<0&&r.indexOf(s)<0){r.push(s);}i=j;}return r;}function login(){var u=wnV('账号'),p=wnV('密码');try{source.put('pub',wnP());}catch(e){}if(!u||!p){java.toast('已保存发布页地址。未填账号密码,跳过登录(本站正文无需登录)');return;}var body='normal=1&login_name='+encodeURIComponent(u)+'&login_pass='+encodeURIComponent(p)+'&submit=%E7%99%BB%E9%8C%84';var o={method:'POST',body:body,headers:{'Content-Type':'application/x-www-form-urlencoded; charset=UTF-8','X-Requested-With':'XMLHttpRequest','Referer':wnB()+'/users-login.html'}};var r=String(java.ajax(wnB()+'/users-check_login.html,'+JSON.stringify(o))||'');var ok=false;try{ok=(JSON.parse(r).ret===true);}catch(e){}if(ok){try{source.put('user',u);}catch(e){}java.toast('✅ 登录成功,会话Cookie已保存(用于书架收藏同步)');}else{java.toast('❌ 登录失败:'+r.substring(0,60)+' | 正文无需登录,不影响阅读');}}function wnChk(){var h='';try{h=String(java.ajax(wnB()+'/,'+JSON.stringify({retry:2,timeout:15000}))||'');}catch(e){}if(h.length<600){java.toast('⚠️ 无法访问站点,域名可能已失效:'+wnB());return;}var ok=h.indexOf('users-logout')>=0,u='';try{u=String(source.get('user'));if(u=='null'){u='';}}catch(e){}if(ok){java.toast('✅ 已登录'+(u?'('+u+')':'')+',书架收藏可同步');}else{java.toast('⚪ 未登录。本站正文/目录/发现均匿名可读,登录仅用于书架收藏');}}function wnOpen(x,t){try{java.startBrowser(x,t);return;}catch(e){}try{java.openUrl(x);return;}catch(e2){}try{java.copyText(x);java.toast('无法调起浏览器,已复制链接:'+x);}catch(e3){}}function wnPubOpen(){var p=wnP();try{source.put('pub',p);}catch(e){}wnOpen(p,'绅士漫画·地址发布页');}function wnDom(){var h='';try{h=String(java.ajax(wnP()+','+JSON.stringify({retry:2,timeout:20000}))||'');}catch(e){}var L=wnLinks(h);if(!L.length){java.toast('❌ 未从发布页取到新地址,请点调起浏览器·发布页手动查看');return;}try{java.copyText(L.join(String.fromCharCode(10)))}catch(e){}java.longToast('📋 发布页最新地址(已复制,替换源URL即整体迁移):'+String.fromCharCode(10)+L.join(String.fromCharCode(10)));}function wnUC(u,t){try{var c=Packages.java.net.URL(u).openConnection();c.setConnectTimeout(t||5000);c.setReadTimeout(t||5000);c.setRequestProperty('User-Agent','Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36');var r=c.getResponseCode();try{c.disconnect();}catch(e){}return r;}catch(e2){return -1;}}function wnImgSpd(){var HS=['img1.wnimg2.cfd','img2.wnimg2.cfd','img3.wnimg2.cfd','img4.wnimg2.cfd','img5.wnimg2.cfd'],rs=[],best='',bs='',i,j;for(i=0;i<HS.length;i++){var a=Date.now();if(wnUC('https://'+HS[i]+'/',6000)!=-1){rs.push(HS[i]+' https OK '+(Date.now()-a)+'ms');if(!best){best=HS[i];bs='s';}}else rs.push(HS[i]+' https X');}if(!best){for(j=0;j<HS.length;j++){if(wnUC('http://'+HS[j]+'/',6000)!=-1){best=HS[j];bs='h';rs[j]=rs[j]+' | http OK';break;}}}var NL=String.fromCharCode(10);if(best){try{source.put('imgH',best+'|'+Date.now()+'|'+bs);}catch(e){}java.longToast('📶 已选图片线路 '+best+' ('+(bs=='s'?'https':'http')+'),重进章节生效'+NL+rs.join(NL));}else{try{source.put('imgH','fail|'+Date.now());}catch(e2){}java.longToast('❌ 全部图片线路不通,需换网络或开代理'+NL+rs.join(NL));}}function wnImgClr(){try{source.put('imgH','');}catch(e){}java.toast('✔ 已清除图片线路缓存,重进章节自动重测');}",
+    "respondTime": 185598,
+    "ruleBookInfo": {
+      "author": "//div[@id='bodywrap']/h2/text()@js:var s=String(result),r='';if(s.charAt(0)=='['){var k=s.indexOf(']');if(k>1){var g=s.substring(1,k);var p=Math.max(g.lastIndexOf('('),g.lastIndexOf('（'));if(p>0){r=g.substring(p+1);if(r.charAt(r.length-1)==')'||r.charAt(r.length-1)=='）')r=r.substring(0,r.length-1);}else{r=g;}}}String(r.replace(/^[ ]+|[ ]+$/g,''));",
+      "coverUrl": "//div[@class='asTB']/div[@class='asTBcell uwthumb']/img/@src##////##https://",
+      "intro": "@js:var Q=String.fromCharCode(34);function esc(s){s=String(s==null?'':s);s=s.split('&').join('&amp;');s=s.split('<').join('&lt;');s=s.split('>').join('&gt;');s=s.split(String.fromCharCode(10)).join('<br>');return s;}var doc=Packages.org.jsoup.Jsoup.parse(String(src));var desc='';try{var ps=doc.select('div.asTBcell.uwconn p');for(var i=0;i<ps.size();i++){var t=String(ps.get(i).text()).replace(/^[ ]+|[ ]+$/g,'');if(t&&t!='簡介：'&&t!='简介：'){desc=desc?desc+'<br>'+esc(t):esc(t);}}}catch(e){}if(desc.length>500){desc=desc.substring(0,500)+'…';}var tag='';try{var els=doc.select('div.uwconn div.addtags a.tagshow');var tt=[];for(var j=0;j<els.size();j++){tt.push(String(els.get(j).text()));}if(tt.length){tag='<br>📌 '+esc(tt.join('  '));}}catch(e){}var HS=['img1','img2','img3','img4','img5'],rows='';for(var r=0;r<HS.length;r++){rows=rows+'<div class=row onclick=sel('+r+')>'+HS[r]+'.wnimg2.cfd <span id=s'+r+'>测速中…</span></div>';}var PH='<div>@DESC@</div><hr><div>🛖 图床线路 <span>(点一行=固定该线路,重进章节生效)</span> 当前:<span id=cur>…</span></div>@ROWS@<div class=btns><button onclick=auto()>🔄 改回自动</button><button onclick=probe(0)>📶 重新测速</button></div><style>#cur{color:#0a58ca;font-weight:bold}.row{padding:7px;border-bottom:1px solid #e5e5e5}.row:active{background:#eee}.ok{color:#087f23}.bad{color:#c0392b}.btns{margin-top:9px}button{margin-right:8px;padding:6px 10px}</style><script>var HS=[@q@img1@q@,@q@img2@q@,@q@img3@q@,@q@img4@q@,@q@img5@q@];function gv(){try{var v=source.get(@q@imgH@q@);return v==null?@q@@q@:String(v)}catch(e){return @q@@q@}}function sv(v){try{source.put(@q@imgH@q@,v)}catch(e){}}function nm(i){return HS[i]+@q@.wnimg2.cfd@q@}function showCur(){var v=gv();var el=document.getElementById(@q@cur@q@);if(!v){el.innerText=@q@自动(进章节时探测)@q@;return}var p=v.split(@q@|@q@);var age=Date.now()-(parseInt(p[1])||0);if(p[0]==@q@fail@q@){el.innerText=@q@全部线路不通(需代理/换网络)·@q@+age+@q@前记录@q@}else{el.innerText=p[0];if(age>21600000){el.innerText=el.innerText+@q@ ·缓存过期将重测@q@}}}function probe(i){if(i>=HS.length){showCur();return}var t=Date.now();var r=null;try{r=java.head(@q@https://@q@+nm(i)+@q@/@q@,@q@{}@q@,3000)}catch(e){}var dt=Date.now()-t;var ok=r&&String(r).length>5;var el=document.getElementById(@q@s@q@+i);if(el){el.innerHTML=ok?@q@<b class=ok>✔ 通 @q@+dt+@q@ms</b>@q@:@q@<b class=bad>✘ 不通</b>@q@}setTimeout(function(){probe(i+1)},80)}function sel(i){sv(nm(i)+@q@|@q@+Date.now()+@q@|s@q@);java.toast(@q@已固定 @q@+nm(i)+@q@,重进章节生效@q@);showCur()}function auto(){sv(@q@@q@);java.toast(@q@已改回自动:进章节时自动探测选线@q@);showCur()}showCur();setTimeout(function(){probe(0)},300);';'<useweb>'+PH.split('@DESC@').join(desc+tag).split('@ROWS@').join(rows).split('@q@').join(Q)+'</scr'+'ipt></useweb>';",
+      "kind": "@js:var v='';try{var els=Packages.org.jsoup.Jsoup.parse(String(src)).select('div.asTBcell.uwconn > label');for(var i=0;i<els.size();i++){var t=String(els.get(i).text());if(t.indexOf('分類')>=0||t.indexOf('分类')>=0){var p=t.split(/[：:]/);if(p.length>1)v=p[1];break;}}}catch(e){}String(v).replace(/／/g,'/').replace(/^[ ]+|[ ]+$/g,'');",
+      "name": "//div[@id='bodywrap']/h2/text()",
+      "wordCount": "//div[@class='asTBcell uwconn']/label/text()@js:var m=String(result).match(/頁數[：: ]*([0-9]+)/)||String(result).match(/页数[：: ]*([0-9]+)/);m?m[1]+'页':'';"
+    },
+    "ruleContent": {
+      "content": "@js:var Q=String.fromCharCode(34),NL=String.fromCharCode(10),SQ=String.fromCharCode(39),BS=String.fromCharCode(92);function grab(s){var i=s.indexOf('page_url');if(i<0)return[];var b=s.indexOf('[',i);if(b<0)return[];var e=s.indexOf(']',b);if(e<b)return[];var a=s.substring(b+1,e).split(','),r=[];for(var k=0;k<a.length;k++){var x=a[k].split(BS).join('').split(Q).join('').split(SQ).join('').replace(/^[ ]+|[ ]+$/g,'');if(x.length>5)r.push(x);}return r;}function gv(k){var v='';try{v=String(source.get(k));}catch(e){}if(v=='null'||v=='undefined'){v='';}return v;}function sv(k,v){try{source.put(k,v);}catch(e){}}function hg(u){var i=u.indexOf('://');if(i<0)return '';var j=u.indexOf('/',i+3);if(j<0)j=u.length;return u.substring(i+3,j);}function pt(u){var i=u.indexOf('://');if(i<0)return '/';var j=u.indexOf('/',i+3);return j<0?'/':u.substring(j);}function pcd(u){try{var c=Packages.java.net.URL(u).openConnection();c.setConnectTimeout(4000);c.setReadTimeout(4000);c.setRequestProperty('User-Agent','Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36');var r=c.getResponseCode();try{c.disconnect();}catch(e){}return r;}catch(e){return -1;}}var d=String(result||''),ps=grab(d);if(!ps.length){var m=String(baseUrl||'').match(/aid-([0-9]+)/);if(m){var q1=String(baseUrl||'').split('/');ps=grab(String(java.ajax(q1[0]+'//'+q1[2]+'/photos-item-aid-'+m[1]+'.html,'+JSON.stringify({retry:3}))||''));}}if(!ps.length)throw new Error('正文解析失败:未取到图片列表,站点可能改版或域名失效,请到发布页查新地址,或在书源登录界面点图片测速');var u0=ps[0];if(u0.indexOf('//')===0)u0='https:'+u0;var oh=hg(u0),useH=oh,useS=(u0.indexOf('https:')===0?'https:':'http:'),ok=0;var cv=gv('imgH'),cp=cv?cv.split('|'):[];if(cp[0]){var age=Date.now()-(parseInt(cp[1])||0);if(cp[0]!='fail'&&age<21600000){useH=cp[0];useS=(cp[2]=='h'?'http:':'https:');ok=1;}else if(cp[0]=='fail'&&age<1800000){ok=1;}}if(!ok){var L=[oh],HS=['img1.wnimg2.cfd','img2.wnimg2.cfd','img3.wnimg2.cfd','img4.wnimg2.cfd','img5.wnimg2.cfd'];for(var t=0;t<HS.length;t++){if(HS[t]!=oh)L.push(HS[t]);}var pick='',sc='';for(var t2=0;t2<L.length;t2++){if(pcd('https://'+L[t2]+'/')!=-1){pick=L[t2];sc='s';break;}}if(!pick){for(var t3=0;t3<L.length;t3++){if(pcd('http://'+L[t3]+'/')!=-1){pick=L[t3];sc='h';break;}}}if(pick){useH=pick;useS=(sc=='h'?'http:':'https:');sv('imgH',pick+'|'+Date.now()+'|'+sc);}else{sv('imgH','fail|'+Date.now());}}var o=[];for(var n=0;n<ps.length;n++){var p=ps[n];if(p.indexOf('//')===0)p='https:'+p;o.push('<img src='+Q+useS+'//'+useH+pt(p)+Q+'>');}o.join(NL);",
+      "imageStyle": "FULL"
+    },
+    "ruleExplore": {
+      "bookList": "//div[@class='gallary_wrap']/ul/li",
+      "bookUrl": "//div[@class='info']/div[@class='title']/a/@href",
+      "coverUrl": "//li/div[1]/a/img/@src",
+      "intro": "//li/div[@class='info']/div[@class='info_col']/text()@js:var t=String(result).split(String.fromCharCode(10)).join(' ');var d=t.match(/(20[0-9][0-9]-[0-9][0-9]-[0-9][0-9])/);var p=t.match(/([0-9]+)[^0-9]{0,8}[張张]/);var o=[];if(p)o.push('📄'+p[1]+'页');if(d)o.push('🕒'+d[1]);o.join('  ');",
+      "kind": "@js:var h=String(result),bu=String(baseUrl),m=h.match(/cate-([0-9]+)/)||bu.match(/cate-([0-9]+)/);var MAP={'1':'汉化','5':'同人誌','6':'单行本','7':'短篇','12':'日语','16':'英语','19':'韩漫','20':'韩漫·汉化','21':'韩漫·生肉','2':'CG画集','3':'Cosplay','22':'3D','37':'AI绘','9':'单行本·汉化','10':'短篇·汉化'};var label=MAP[m?m[1]:'']||'';if(!label&&bu.indexOf('ranking')>=0)label='排行榜';if(!label&&bu.indexOf('-tag-')>=0)label='标签';if(!label){if(/繁体|繁體/.test(h))label='繁体中文';else if(/汉化|漢化|翻訳|翻译/.test(h))label='汉化';else if(h.indexOf('title')>=0)label='日语';}String(label);",
+      "name": "//div[@class='info']/div[@class='title']/a//text()@js:String(result).split(String.fromCharCode(10)).join('')",
+      "wordCount": "//li/div[@class='info']/div[@class='info_col']/text()@js:var m=String(result).match(/([0-9]+)[^0-9]{0,8}[張张]/);m?m[1]+'页':'';"
+    },
+    "ruleSearch": {
+      "bookList": "//div[@class='gallary_wrap']/ul/li",
+      "bookUrl": "//div[@class='info']/div[@class='title']/a/@href",
+      "checkKeyWord": "全彩",
+      "coverUrl": "//li/div[1]/a/img/@src",
+      "intro": "//li/div[@class='info']/div[@class='info_col']/text()@js:var t=String(result).split(String.fromCharCode(10)).join(' ');var d=t.match(/(20[0-9][0-9]-[0-9][0-9]-[0-9][0-9])/);var p=t.match(/([0-9]+)[^0-9]{0,8}[張张]/);var o=[];if(p)o.push('📄'+p[1]+'页');if(d)o.push('🕒'+d[1]);o.join('  ');",
+      "kind": "@js:var h=String(result),bu=String(baseUrl),m=h.match(/cate-([0-9]+)/)||bu.match(/cate-([0-9]+)/);var MAP={'1':'同人誌·中文','12':'同人誌·日文','16':'同人誌·英文','5':'同人誌','2':'CG画集','3':'Cosplay','22':'3D','37':'AI绘','6':'单行本','9':'单行本·中文','13':'单行本·日文','17':'单行本·英文','7':'短篇','10':'短篇·中文','19':'韩漫','20':'韩漫·中文','21':'韩漫·原版'};var label=MAP[m?m[1]:'']||'';if(!label&&bu.indexOf('ranking')>=0)label='排行榜';if(!label&&bu.indexOf('-tag-')>=0)label='标签';if(!label){if(/繁体|繁體/.test(h))label='繁体中文';else if(/汉化|漢化|翻訳|翻译|中国語|嵌字/.test(h))label='汉化';else if(/English/i.test(h))label='英语';else if(h.indexOf('title')>=0)label='日语';}String(label);",
+      "name": "//div[@class='info']/div[@class='title']/a//text()@js:String(result).split(String.fromCharCode(10)).join('')",
+      "wordCount": "//li/div[@class='info']/div[@class='info_col']/text()@js:var m=String(result).match(/([0-9]+)[^0-9]{0,8}[張张]/);m?m[1]+'页':'';"
+    },
+    "ruleToc": {
+      "chapterList": "//div[@class='asTB']",
+      "chapterName": "@js:'全本'",
+      "chapterUrl": "@js:var u=String(baseUrl),m=u.match(/aid-([0-9]+)/),r=u;if(m){var p=u.split('/');r=p[0]+'//'+p[2]+'/photos-item-aid-'+m[1]+'.html';}r;"
+    },
+    "searchUrl": "{{source.getBookSourceUrl()}}search/?q={{key}}&f=_all&s=create_time_DESC&syn=yes&p={{page}}",
+    "weight": 500
+  },
+  "exploreItems": [
+    {
+      "index": 0,
+      "type": "title",
+      "title": "🆕 更新",
+      "style": {
+        "layout_flexBasisPercent": 1,
+        "layout_wrapBefore": true,
+        "layout_justifySelf": "flex_start"
+      }
+    },
+    {
+      "index": 1,
+      "type": "link",
+      "title": "最近更新",
+      "url": "{{source.getBookSourceUrl()}}albums-index-page-{{page}}.html",
+      "style": {
+        "layout_flexBasisPercent": 0.23
+      }
+    },
+    {
+      "index": 2,
+      "type": "link",
+      "title": "全部",
+      "url": "{{source.getBookSourceUrl()}}albums-index-page-{{page}}-cate-5.html",
+      "style": {
+        "layout_flexBasisPercent": 0.23
+      }
+    },
+    {
+      "index": 3,
+      "type": "title",
+      "title": "🔥 排行",
+      "style": {
+        "layout_flexBasisPercent": 1,
+        "layout_wrapBefore": true,
+        "layout_justifySelf": "flex_start"
+      }
+    },
+    {
+      "index": 4,
+      "type": "link",
+      "title": "日榜",
+      "url": "{{source.getBookSourceUrl()}}albums-favorite_ranking-page-{{page}}-type-day.html",
+      "style": {
+        "layout_flexBasisPercent": 0.23
+      }
+    },
+    {
+      "index": 5,
+      "type": "link",
+      "title": "周榜",
+      "url": "{{source.getBookSourceUrl()}}albums-favorite_ranking-page-{{page}}-type-week.html",
+      "style": {
+        "layout_flexBasisPercent": 0.23
+      }
+    },
+    {
+      "index": 6,
+      "type": "link",
+      "title": "月榜",
+      "url": "{{source.getBookSourceUrl()}}albums-favorite_ranking-page-{{page}}-type-month.html",
+      "style": {
+        "layout_flexBasisPercent": 0.23
+      }
+    },
+    {
+      "index": 7,
+      "type": "link",
+      "title": "年榜",
+      "url": "{{source.getBookSourceUrl()}}albums-favorite_ranking-page-{{page}}-type-year.html",
+      "style": {
+        "layout_flexBasisPercent": 0.23
+      }
+    },
+    {
+      "index": 8,
+      "type": "title",
+      "title": "🈶 汉化",
+      "style": {
+        "layout_flexBasisPercent": 1,
+        "layout_wrapBefore": true,
+        "layout_justifySelf": "flex_start"
+      }
+    },
+    {
+      "index": 9,
+      "type": "link",
+      "title": "同人誌",
+      "url": "{{source.getBookSourceUrl()}}albums-index-page-{{page}}-cate-1.html",
+      "style": {
+        "layout_flexBasisPercent": 0.23
+      }
+    },
+    {
+      "index": 10,
+      "type": "link",
+      "title": "单行本",
+      "url": "{{source.getBookSourceUrl()}}albums-index-page-{{page}}-cate-9.html",
+      "style": {
+        "layout_flexBasisPercent": 0.23
+      }
+    },
+    {
+      "index": 11,
+      "type": "link",
+      "title": "短篇",
+      "url": "{{source.getBookSourceUrl()}}albums-index-page-{{page}}-cate-10.html",
+      "style": {
+        "layout_flexBasisPercent": 0.23
+      }
+    },
+    {
+      "index": 12,
+      "type": "link",
+      "title": "韩漫",
+      "url": "{{source.getBookSourceUrl()}}albums-index-page-{{page}}-cate-20.html",
+      "style": {
+        "layout_flexBasisPercent": 0.23
+      }
+    },
+    {
+      "index": 13,
+      "type": "title",
+      "title": "🇯🇵 日语",
+      "style": {
+        "layout_flexBasisPercent": 1,
+        "layout_wrapBefore": true,
+        "layout_justifySelf": "flex_start"
+      }
+    },
+    {
+      "index": 14,
+      "type": "link",
+      "title": "同人誌",
+      "url": "{{source.getBookSourceUrl()}}albums-index-page-{{page}}-cate-12.html",
+      "style": {
+        "layout_flexBasisPercent": 0.23
+      }
+    },
+    {
+      "index": 15,
+      "type": "link",
+      "title": "单行本",
+      "url": "{{source.getBookSourceUrl()}}albums-index-page-{{page}}-cate-13.html",
+      "style": {
+        "layout_flexBasisPercent": 0.23
+      }
+    },
+    {
+      "index": 16,
+      "type": "link",
+      "title": "短篇",
+      "url": "{{source.getBookSourceUrl()}}albums-index-page-{{page}}-cate-14.html",
+      "style": {
+        "layout_flexBasisPercent": 0.23
+      }
+    },
+    {
+      "index": 17,
+      "type": "title",
+      "title": "🇬🇧 英语",
+      "style": {
+        "layout_flexBasisPercent": 1,
+        "layout_wrapBefore": true,
+        "layout_justifySelf": "flex_start"
+      }
+    },
+    {
+      "index": 18,
+      "type": "link",
+      "title": "同人誌",
+      "url": "{{source.getBookSourceUrl()}}albums-index-page-{{page}}-cate-16.html",
+      "style": {
+        "layout_flexBasisPercent": 0.23
+      }
+    },
+    {
+      "index": 19,
+      "type": "link",
+      "title": "单行本",
+      "url": "{{source.getBookSourceUrl()}}albums-index-page-{{page}}-cate-17.html",
+      "style": {
+        "layout_flexBasisPercent": 0.23
+      }
+    },
+    {
+      "index": 20,
+      "type": "link",
+      "title": "短篇",
+      "url": "{{source.getBookSourceUrl()}}albums-index-page-{{page}}-cate-18.html",
+      "style": {
+        "layout_flexBasisPercent": 0.23
+      }
+    },
+    {
+      "index": 21,
+      "type": "title",
+      "title": "🇰🇷 韩漫",
+      "style": {
+        "layout_flexBasisPercent": 1,
+        "layout_wrapBefore": true,
+        "layout_justifySelf": "flex_start"
+      }
+    },
+    {
+      "index": 22,
+      "type": "link",
+      "title": "全部",
+      "url": "{{source.getBookSourceUrl()}}albums-index-page-{{page}}-cate-19.html",
+      "style": {
+        "layout_flexBasisPercent": 0.23
+      }
+    },
+    {
+      "index": 23,
+      "type": "link",
+      "title": "生肉",
+      "url": "{{source.getBookSourceUrl()}}albums-index-page-{{page}}-cate-21.html",
+      "style": {
+        "layout_flexBasisPercent": 0.23
+      }
+    },
+    {
+      "index": 24,
+      "type": "title",
+      "title": "🎨 图集",
+      "style": {
+        "layout_flexBasisPercent": 1,
+        "layout_wrapBefore": true,
+        "layout_justifySelf": "flex_start"
+      }
+    },
+    {
+      "index": 25,
+      "type": "link",
+      "title": "CG画集",
+      "url": "{{source.getBookSourceUrl()}}albums-index-page-{{page}}-cate-2.html",
+      "style": {
+        "layout_flexBasisPercent": 0.23
+      }
+    },
+    {
+      "index": 26,
+      "type": "link",
+      "title": "Cosplay",
+      "url": "{{source.getBookSourceUrl()}}albums-index-page-{{page}}-cate-3.html",
+      "style": {
+        "layout_flexBasisPercent": 0.23
+      }
+    },
+    {
+      "index": 27,
+      "type": "link",
+      "title": "3D",
+      "url": "{{source.getBookSourceUrl()}}albums-index-page-{{page}}-cate-22.html",
+      "style": {
+        "layout_flexBasisPercent": 0.23
+      }
+    },
+    {
+      "index": 28,
+      "type": "link",
+      "title": "AI图集",
+      "url": "{{source.getBookSourceUrl()}}albums-index-page-{{page}}-cate-37.html",
+      "style": {
+        "layout_flexBasisPercent": 0.23
+      }
+    },
+    {
+      "index": 29,
+      "type": "title",
+      "title": "🏷 标签",
+      "style": {
+        "layout_flexBasisPercent": 1,
+        "layout_wrapBefore": true,
+        "layout_justifySelf": "flex_start"
+      }
+    },
+    {
+      "index": 30,
+      "type": "link",
+      "title": "全彩",
+      "url": "{{source.getBookSourceUrl()}}albums-index-tag-%E5%85%A8%E5%BD%A9-page-{{page}}.html",
+      "style": {
+        "layout_flexBasisPercent": 0.23
+      }
+    },
+    {
+      "index": 31,
+      "type": "link",
+      "title": "DL版",
+      "url": "{{source.getBookSourceUrl()}}albums-index-tag-DL%E7%89%88-page-{{page}}.html",
+      "style": {
+        "layout_flexBasisPercent": 0.23
+      }
+    },
+    {
+      "index": 32,
+      "type": "link",
+      "title": "韩漫",
+      "url": "{{source.getBookSourceUrl()}}albums-index-tag-%E9%9F%93%E6%BC%AB-page-{{page}}.html",
+      "style": {
+        "layout_flexBasisPercent": 0.23
+      }
+    },
+    {
+      "index": 33,
+      "type": "title",
+      "title": "🛠 维护",
+      "style": {
+        "layout_flexBasisPercent": 1,
+        "layout_wrapBefore": true,
+        "layout_justifySelf": "flex_start"
+      }
+    },
+    {
+      "index": 34,
+      "type": "button",
+      "title": "清图片线路缓存",
+      "action": "source.put('imgH','');java.toast('已清除,重进章节将自动重测线路')",
+      "style": {
+        "layout_flexBasisPercent": 0.23
+      }
+    }
+  ],
+  "sampleResults": {
+    "最近更新": {
+      "page1": [
+        {
+          "id": "wn-01",
+          "title": "雾港日常 一",
+          "author": "临海（演示）",
+          "cover": "art/03.svg",
+          "url": "/offline-sample/wn/wn-01/",
+          "intro": "（离线演示 · 合成数据）雾港的清晨从一班渡船开始，码头边的小店刚刚开门。",
+          "kind": "同人誌·汉化"
+        },
+        {
+          "id": "wn-02",
+          "title": "雾港日常 二",
+          "author": "临海（演示）",
+          "cover": "art/04.svg",
+          "url": "/offline-sample/wn/wn-02/",
+          "intro": "（离线演示 · 合成数据）雾港的午后落了一场小雨，旧钟楼的钟慢了半拍。",
+          "kind": "同人誌·汉化"
+        },
+        {
+          "id": "wn-03",
+          "title": "夏夜列车 一",
+          "author": "夏川（演示）",
+          "cover": "art/05.svg",
+          "url": "/offline-sample/wn/wn-03/",
+          "intro": "（离线演示 · 合成数据）末班列车驶出站台，车窗外的灯一盏一盏往后退。",
+          "kind": "单行本·汉化"
+        },
+        {
+          "id": "wn-04",
+          "title": "夏夜列车 二",
+          "author": "夏川（演示）",
+          "cover": "art/06.svg",
+          "url": "/offline-sample/wn/wn-04/",
+          "intro": "（离线演示 · 合成数据）车厢里只剩两位乘客，广播报出一个不存在的小站。",
+          "kind": "单行本·汉化"
+        },
+        {
+          "id": "wn-05",
+          "title": "海风信箱 一",
+          "author": "汐见（演示）",
+          "cover": "art/07.svg",
+          "url": "/offline-sample/wn/wn-05/",
+          "intro": "（离线演示 · 合成数据）海边的旧信箱里躺着一封没有寄出的信。",
+          "kind": "同人誌·日语"
+        },
+        {
+          "id": "wn-06",
+          "title": "海风信箱 二",
+          "author": "汐见（演示）",
+          "cover": "art/08.svg",
+          "url": "/offline-sample/wn/wn-06/",
+          "intro": "（离线演示 · 合成数据）信纸背面写着一个日期，正好是今天。",
+          "kind": "同人誌·日语"
+        }
+      ],
+      "page2": [
+        {
+          "id": "wn-07",
+          "title": "旧城书店 一",
+          "author": "叶栖（演示）",
+          "cover": "art/09.svg",
+          "url": "/offline-sample/wn/wn-07/",
+          "intro": "（离线演示 · 合成数据）旧城巷口的书店只在傍晚营业，店主记得每位常客的口味。",
+          "kind": "韩漫·汉化"
+        },
+        {
+          "id": "wn-08",
+          "title": "旧城书店 二",
+          "author": "叶栖（演示）",
+          "cover": "art/10.svg",
+          "url": "/offline-sample/wn/wn-08/",
+          "intro": "（离线演示 · 合成数据）书架最上层的一本旧书，扉页上写着一行陌生的字。",
+          "kind": "韩漫·汉化"
+        },
+        {
+          "id": "wn-09",
+          "title": "星图工坊 一",
+          "author": "岚（演示）",
+          "cover": "art/11.svg",
+          "url": "/offline-sample/wn/wn-09/",
+          "intro": "（离线演示 · 合成数据）工坊的天花板画满星图，每一颗都对应一段草稿。",
+          "kind": "CG画集"
+        },
+        {
+          "id": "wn-10",
+          "title": "星图工坊 二",
+          "author": "岚（演示）",
+          "cover": "art/03.svg",
+          "url": "/offline-sample/wn/wn-10/",
+          "intro": "（离线演示 · 合成数据）新画集的第一页留白，等待下一个故事落笔。",
+          "kind": "CG画集"
+        }
+      ]
+    },
+    "日榜": {
+      "page1": [
+        {
+          "id": "wn-03",
+          "title": "夏夜列车 一",
+          "author": "夏川（演示）",
+          "cover": "art/05.svg",
+          "url": "/offline-sample/wn/wn-03/",
+          "intro": "（离线演示 · 合成数据）末班列车驶出站台，车窗外的灯一盏一盏往后退。",
+          "kind": "单行本·汉化"
+        },
+        {
+          "id": "wn-01",
+          "title": "雾港日常 一",
+          "author": "临海（演示）",
+          "cover": "art/03.svg",
+          "url": "/offline-sample/wn/wn-01/",
+          "intro": "（离线演示 · 合成数据）雾港的清晨从一班渡船开始，码头边的小店刚刚开门。",
+          "kind": "同人誌·汉化"
+        },
+        {
+          "id": "wn-05",
+          "title": "海风信箱 一",
+          "author": "汐见（演示）",
+          "cover": "art/07.svg",
+          "url": "/offline-sample/wn/wn-05/",
+          "intro": "（离线演示 · 合成数据）海边的旧信箱里躺着一封没有寄出的信。",
+          "kind": "同人誌·日语"
+        },
+        {
+          "id": "wn-07",
+          "title": "旧城书店 一",
+          "author": "叶栖（演示）",
+          "cover": "art/09.svg",
+          "url": "/offline-sample/wn/wn-07/",
+          "intro": "（离线演示 · 合成数据）旧城巷口的书店只在傍晚营业，店主记得每位常客的口味。",
+          "kind": "韩漫·汉化"
+        },
+        {
+          "id": "wn-09",
+          "title": "星图工坊 一",
+          "author": "岚（演示）",
+          "cover": "art/11.svg",
+          "url": "/offline-sample/wn/wn-09/",
+          "intro": "（离线演示 · 合成数据）工坊的天花板画满星图，每一颗都对应一段草稿。",
+          "kind": "CG画集"
+        }
+      ]
+    },
+    "全部@2": {
+      "page1": [
+        {
+          "id": "wn-01",
+          "title": "雾港日常 一",
+          "author": "临海（演示）",
+          "cover": "art/03.svg",
+          "url": "/offline-sample/wn/wn-01/",
+          "intro": "（离线演示 · 合成数据）雾港的清晨从一班渡船开始，码头边的小店刚刚开门。",
+          "kind": "同人誌·汉化"
+        },
+        {
+          "id": "wn-02",
+          "title": "雾港日常 二",
+          "author": "临海（演示）",
+          "cover": "art/04.svg",
+          "url": "/offline-sample/wn/wn-02/",
+          "intro": "（离线演示 · 合成数据）雾港的午后落了一场小雨，旧钟楼的钟慢了半拍。",
+          "kind": "同人誌·汉化"
+        },
+        {
+          "id": "wn-03",
+          "title": "夏夜列车 一",
+          "author": "夏川（演示）",
+          "cover": "art/05.svg",
+          "url": "/offline-sample/wn/wn-03/",
+          "intro": "（离线演示 · 合成数据）末班列车驶出站台，车窗外的灯一盏一盏往后退。",
+          "kind": "单行本·汉化"
+        },
+        {
+          "id": "wn-04",
+          "title": "夏夜列车 二",
+          "author": "夏川（演示）",
+          "cover": "art/06.svg",
+          "url": "/offline-sample/wn/wn-04/",
+          "intro": "（离线演示 · 合成数据）车厢里只剩两位乘客，广播报出一个不存在的小站。",
+          "kind": "单行本·汉化"
+        },
+        {
+          "id": "wn-05",
+          "title": "海风信箱 一",
+          "author": "汐见（演示）",
+          "cover": "art/07.svg",
+          "url": "/offline-sample/wn/wn-05/",
+          "intro": "（离线演示 · 合成数据）海边的旧信箱里躺着一封没有寄出的信。",
+          "kind": "同人誌·日语"
+        },
+        {
+          "id": "wn-06",
+          "title": "海风信箱 二",
+          "author": "汐见（演示）",
+          "cover": "art/08.svg",
+          "url": "/offline-sample/wn/wn-06/",
+          "intro": "（离线演示 · 合成数据）信纸背面写着一个日期，正好是今天。",
+          "kind": "同人誌·日语"
+        }
+      ]
+    },
+    "全部@22": {
+      "page1": [
+        {
+          "id": "wn-01",
+          "title": "雾港日常 一",
+          "author": "临海（演示）",
+          "cover": "art/03.svg",
+          "url": "/offline-sample/wn/wn-01/",
+          "intro": "（离线演示 · 合成数据）雾港的清晨从一班渡船开始，码头边的小店刚刚开门。",
+          "kind": "同人誌·汉化"
+        },
+        {
+          "id": "wn-02",
+          "title": "雾港日常 二",
+          "author": "临海（演示）",
+          "cover": "art/04.svg",
+          "url": "/offline-sample/wn/wn-02/",
+          "intro": "（离线演示 · 合成数据）雾港的午后落了一场小雨，旧钟楼的钟慢了半拍。",
+          "kind": "同人誌·汉化"
+        },
+        {
+          "id": "wn-03",
+          "title": "夏夜列车 一",
+          "author": "夏川（演示）",
+          "cover": "art/05.svg",
+          "url": "/offline-sample/wn/wn-03/",
+          "intro": "（离线演示 · 合成数据）末班列车驶出站台，车窗外的灯一盏一盏往后退。",
+          "kind": "单行本·汉化"
+        },
+        {
+          "id": "wn-04",
+          "title": "夏夜列车 二",
+          "author": "夏川（演示）",
+          "cover": "art/06.svg",
+          "url": "/offline-sample/wn/wn-04/",
+          "intro": "（离线演示 · 合成数据）车厢里只剩两位乘客，广播报出一个不存在的小站。",
+          "kind": "单行本·汉化"
+        },
+        {
+          "id": "wn-05",
+          "title": "海风信箱 一",
+          "author": "汐见（演示）",
+          "cover": "art/07.svg",
+          "url": "/offline-sample/wn/wn-05/",
+          "intro": "（离线演示 · 合成数据）海边的旧信箱里躺着一封没有寄出的信。",
+          "kind": "同人誌·日语"
+        },
+        {
+          "id": "wn-06",
+          "title": "海风信箱 二",
+          "author": "汐见（演示）",
+          "cover": "art/08.svg",
+          "url": "/offline-sample/wn/wn-06/",
+          "intro": "（离线演示 · 合成数据）信纸背面写着一个日期，正好是今天。",
+          "kind": "同人誌·日语"
+        }
+      ]
+    },
+    "短篇@11": {
+      "page1": []
+    },
+    "短篇@16": {
+      "page1": []
+    },
+    "短篇@20": {
+      "page1": []
+    }
+  }
+}
