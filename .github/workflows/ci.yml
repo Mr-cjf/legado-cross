@@ -29,7 +29,8 @@ env:
 jobs:
   select-targets:
     name: 选择打包平台
-    if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+    # 保证非 main 的手动运行也进入 job，由首步明确失败，而不是静默跳过。
+    if: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-latest
     defaults:
       run:

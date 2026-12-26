@@ -129,6 +129,9 @@ class SigningWorkflowContractTest(unittest.TestCase):
 
     def test_only_main_and_non_pr_callers(self):
         self.assertIn("github.ref == 'refs/heads/main'", self.ci_text)
+        selector = self.ci_text.split("select-targets:", 1)[1].split("analyze-test:", 1)[0]
+        self.assertIn("if: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}", selector)
+        self.assertNotIn("github.ref == 'refs/heads/main' && (github.event_name", selector)
         self.assertIn("uses: ./.github/workflows/android-signing.yml", self.ci_text)
         caller = self.ci_text.split("sign-android:", 1)[1].split("build-windows:", 1)[0]
         self.assertNotIn("pull_request", caller)
