@@ -12,7 +12,7 @@ import '../contracts/rule_engine.dart';
 /// 解析，失败或普通 HTML 片段时用 HTML5 解析后转换为 XML 树。
 ///
 /// 文本结果通过 [nodeToText] 提取：属性取属性值，文本 / CDATA 取内容，元素
-/// 取聚合文本（`innerText`）；注释（`XmlComment`）、处理指令（`XmlProcessing`）、
+/// 取序列化后的 XML/HTML（便于对选中条目继续执行字段规则）；注释（`XmlComment`）、处理指令（`XmlProcessing`）、
 /// 文档类型（`XmlDoctype`）、XML 声明（`XmlDeclaration`）、文档节点
 /// （`XmlDocument`）等无语义文本节点明确返回 `null`，由调用方跳过。
 ///
@@ -30,6 +30,7 @@ class HtmlXPath {
     required bool all,
     required List<String> logs,
     List<JsDiagnostic>? diagnostics,
+    bool elementAsXml = false,
   }) {
     if (content == null) return const <String>[];
     final expr = xpath.trim();
@@ -55,7 +56,7 @@ class HtmlXPath {
     final out = <String>[];
     try {
       for (final node in doc.xpath(expr)) {
-        final value = nodeToText(node);
+        final value = nodeToText(node, elementAsXml: elementAsXml);
         if (value == null) continue;
         final trimmed = value.trim();
         if (trimmed.isEmpty) continue;
@@ -133,7 +134,10 @@ class HtmlXPath {
     final attributes = <XmlAttribute>[];
     el.attributes.forEach((key, value) {
       attributes.add(
-        XmlAttribute(XmlName(_sanitizeName(key.toString())), _sanitizeText(value)),
+        XmlAttribute(
+          XmlName(_sanitizeName(key.toString())),
+          _sanitizeText(value),
+        ),
       );
     });
     final children = <XmlNode>[];
@@ -156,17 +160,20 @@ class HtmlXPath {
     return null;
   }
 
-  static final RegExp _invalidNameChars =
-      RegExp(r'[^A-Za-z0-9_.\-:\u00B7-\uFFFF]');
+  static final RegExp _invalidNameChars = RegExp(
+    r'[^A-Za-z0-9_.\-:\u00B7-\uFFFF]',
+  );
 
-  static final RegExp _invalidTextChars =
-      RegExp(r'[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]');
+  static final RegExp _invalidTextChars = RegExp(
+    r'[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]',
+  );
 
   static String _sanitizeName(String raw) {
     var name = raw.replaceAll(_invalidNameChars, '_');
     if (name.isEmpty) return 'node';
     final first = name.codeUnitAt(0);
-    final isAlpha = (first >= 0x41 && first <= 0x5A) ||
+    final isAlpha =
+        (first >= 0x41 && first <= 0x5A) ||
         (first >= 0x61 && first <= 0x7A) ||
         first == 0x5F;
     if (!isAlpha) name = '_$name';
@@ -179,17 +186,20 @@ class HtmlXPath {
 
   /// 取 XPath 节点的文本值；无文本语义的节点返回 `null`。
   ///
-  /// 有意行为：仅对有明确文本语义的节点返回文本（属性取属性值、文本与 CDATA
-  /// 取内容、元素取聚合文本 `innerText`），其余节点（注释、处理指令、文档
-  /// 类型等）返回 `null` 由调用方跳过（[HtmlXPath.evaluate] 中对 `null` 与
-  /// trim 后空串一视同仁地 `continue`）。**不要改回对未知节点返回
-  /// `innerText` 的兜底**；且 [parseHtmlAsXml] 的 `_convertNode` 不产出
+  /// 有意行为：属性取属性值、文本与 CDATA 取内容；元素节点在
+  /// [elementAsXml] 为 true 时取序列化后的 XML/HTML（列表/容器字段选中的
+  /// 条目元素作为后续字段规则的内容），否则取元素文本（标量字段不应把标签
+  /// 当作取值）；其余节点（注释、处理指令、文档类型等）返回 `null` 由调用方
+  /// 跳过（[HtmlXPath.evaluate] 中对 `null` 与 trim 后空串一视同仁地
+  /// `continue`）。且 [parseHtmlAsXml] 的 `_convertNode` 不产出
   /// PI/Doctype/注释节点。
-  static String? nodeToText(XmlNode node) {
+  static String? nodeToText(XmlNode node, {bool elementAsXml = false}) {
     if (node is XmlAttribute) return node.value;
     if (node is XmlText) return node.value;
     if (node is XmlCDATA) return node.value;
-    if (node is XmlElement) return node.innerText;
+    if (node is XmlElement) {
+      return elementAsXml ? node.toXmlString() : node.innerText;
+    }
     if (node is XmlComment) return null;
     if (node is XmlProcessing) return null;
     if (node is XmlDoctype) return null;

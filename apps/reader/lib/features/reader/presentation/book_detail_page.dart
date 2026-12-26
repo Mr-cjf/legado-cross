@@ -3,6 +3,8 @@ import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/models/book_source.dart';
+import '../../../core/models/static_source.dart';
 import '../../../core/parser/offline_sample.dart';
 import '../../../core/parser/parse_models.dart';
 import '../../../core/parser/search_merger.dart';
@@ -11,7 +13,8 @@ import '../data/reader_controller.dart';
 import '../data/reader_models.dart';
 import '../data/source_import_service.dart';
 import 'book_result_row.dart';
-import 'book_search_page.dart' show searchBookSources;
+import 'book_search_page.dart'
+    show SourceSearchIssue, searchBookSources, showSourceSearchIssues;
 import 'reader_theme.dart';
 import 'region_status.dart';
 import 'shelf_components.dart' show confirmShelfBookRemoval;
@@ -62,7 +65,12 @@ class _BookDetailPageState extends State<BookDetailPage> {
   final _sourceFocus = FocusNode(debugLabel: '详情换源');
   final _directoryFocus = FocusNode(debugLabel: '详情目录');
   final _readFocus = FocusNode(debugLabel: '详情阅读');
+
+  /// 键为来源键（[BookSource.sourceKey]，旧书源即 bookSourceUrl）。
   final _sources = <String, SearchBook>{};
+
+  /// 来源键到真实 bookSourceUrl 的映射，仅用于展示兜底，不显示内部键。
+  final _sourceUrls = <String, String>{};
   late SearchBook _entry;
   late BookshelfBook _book;
   BookInfo? _info;
@@ -79,6 +87,7 @@ class _BookDetailPageState extends State<BookDetailPage> {
   bool _searchedSources = false;
   bool _pickingSource = false;
   bool _searchingSources = false;
+  List<SourceSearchIssue> _sourceSearchIssues = const [];
   int _searchOriginCount = 0;
   String? _actionError;
   String? _actionNotice;
@@ -133,7 +142,7 @@ class _BookDetailPageState extends State<BookDetailPage> {
     });
   }
 
-  /// 来源同一性按 trim 后比较；书架/搜索条目原始字段保持原样不改写。
+  /// 来源键按 trim 后比较；书架/搜索条目原始字段保持原样不改写。
   static String _sourceKey(String sourceUrl) => sourceUrl.trim();
 
   void _initBook() {
@@ -261,6 +270,7 @@ class _BookDetailPageState extends State<BookDetailPage> {
     _directoryError = null;
     _actionError = null;
     _actionNotice = null;
+    _sourceSearchIssues = const [];
     _loadingInfo = true;
     _loadingDirectory = true;
     unawaited(_loadInfo(ref, generation));
@@ -278,7 +288,13 @@ class _BookDetailPageState extends State<BookDetailPage> {
     }
     if (ref.sourceUrl.isNotEmpty) {
       try {
-        sourceName = await _repository.sourceNameFor(ref.sourceUrl);
+        final source = await _repository.findSource(ref.sourceUrl);
+        if (source != null) {
+          sourceName = source.bookSourceName.trim();
+          final key = _sourceKey(source.sourceKey);
+          final url = source.bookSourceUrl.trim();
+          if (key.isNotEmpty && url.isNotEmpty) _sourceUrls[key] = url;
+        }
       } catch (_) {
         // 书源名查找失败时沿用条目快照。
       }
@@ -355,14 +371,33 @@ class _BookDetailPageState extends State<BookDetailPage> {
       if (willSearch) {
         final sources = await service.services.repository.getAll();
         if (!isCurrent()) return;
-        final alternatives = sources
-            .where(
-              (source) =>
-                  !_sources.containsKey(_sourceKey(source.bookSourceUrl)) &&
-                  source.enabled &&
-                  sourceHasSearchCapability(source),
-            )
-            .toList();
+        for (final source in sources) {
+          final key = _sourceKey(source.sourceKey);
+          if (key.isNotEmpty) {
+            _sourceUrls[key] = source.bookSourceUrl.trim();
+          }
+        }
+        final alternatives = <BookSource>[];
+        final unavailable = <SourceSearchIssue>[];
+        for (final source in sources) {
+          if (!source.enabled ||
+              _sources.containsKey(_sourceKey(source.sourceKey))) {
+            continue;
+          }
+          final reason =
+              service.services.staticExternalSources &&
+                  isStaticExternalSource(source)
+              ? staticSourceSearchUnavailableMessage
+              : sourceSearchUnavailableReason(source);
+          if (reason == null) {
+            alternatives.add(source);
+          } else {
+            unavailable.add((
+              sourceName: sourceSearchDisplayName(source),
+              reason: reason,
+            ));
+          }
+        }
         final result = await searchBookSources(
           service,
           alternatives,
@@ -381,9 +416,16 @@ class _BookDetailPageState extends State<BookDetailPage> {
         }
         if (!isCurrent()) return;
         // 查找结束：选择面板打开后不再显示查找中的反馈。
-        setState(() => _searchingSources = false);
+        setState(() {
+          _searchingSources = false;
+          _sourceSearchIssues = [...unavailable, ...result.failures];
+        });
         if (_sources.length <= 1 && result.failedSources > 0) {
-          setState(() => _actionError = '部分书源查找失败，请重试换源。');
+          setState(() {
+            _actionError = result.failedSources == alternatives.length
+                ? '换源查找失败，请重试。'
+                : '部分书源查找失败，请重试换源。';
+          });
           return;
         }
       }
@@ -420,6 +462,11 @@ class _BookDetailPageState extends State<BookDetailPage> {
     }
   }
 
+  Widget _sourceSearchDetails(BuildContext context) => TextButton(
+    onPressed: () => showSourceSearchIssues(context, _sourceSearchIssues),
+    child: const Text('查看明细'),
+  );
+
   Future<SearchBook?> _showSources() {
     final currentSource = _sourceKey(_book.sourceUrl);
     Widget choices(BuildContext context) => Column(
@@ -429,7 +476,7 @@ class _BookDetailPageState extends State<BookDetailPage> {
         for (final MapEntry(key: sourceUrl, value: entry) in _sources.entries)
           ListTile(
             key: ValueKey(('detail-source', sourceUrl)),
-            title: Text(_firstText(entry.originName, sourceUrl)),
+            title: Text(_sourceLabel(entry.originName, sourceUrl)),
             subtitle: sourceUrl == currentSource ? const Text('当前来源') : null,
             selected: sourceUrl == currentSource,
             enabled: sourceUrl != currentSource,
@@ -438,6 +485,7 @@ class _BookDetailPageState extends State<BookDetailPage> {
                 ? null
                 : () => Navigator.pop(context, entry),
           ),
+        if (_sourceSearchIssues.isNotEmpty) _sourceSearchDetails(context),
       ],
     );
     if (MediaQuery.sizeOf(context).width < 600) {
@@ -545,7 +593,10 @@ class _BookDetailPageState extends State<BookDetailPage> {
           final name = _firstText(
             _book.sourceName,
             _entry.originName,
-            _book.sourceUrl,
+            sourceFallbackLabel(
+              _sourceUrls[_book.sourceUrl.trim()],
+              _book.sourceUrl,
+            ),
           );
           _actionNotice = keepsProgress && hadProgress
               ? '已换到$name，阅读进度已保留。'
@@ -691,9 +742,21 @@ class _BookDetailPageState extends State<BookDetailPage> {
     return '';
   }
 
+  /// 展示书源：名称优先；缺失时仅真实 bookSourceUrl 可辨认才展示网址，
+  /// 内部来源键缺失对应书源时展示缺源文案。
+  String _sourceLabel(String? name, String key) =>
+      _firstText(name, sourceFallbackLabel(_sourceUrls[key.trim()], key));
+
   String get _sourceName => _book.isDemo
       ? '本地演示'
-      : _firstText(_book.sourceName, _entry.originName, _book.sourceUrl);
+      : _firstText(
+          _book.sourceName,
+          _entry.originName,
+          sourceFallbackLabel(
+            _sourceUrls[_book.sourceUrl.trim()],
+            _book.sourceUrl,
+          ),
+        );
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -974,6 +1037,14 @@ class _BookDetailPageState extends State<BookDetailPage> {
           Semantics(liveRegion: true, child: Text(_actionNotice!)),
         if (_actionError != null)
           Semantics(liveRegion: true, child: Text(_actionError!)),
+        if (!_pickingSource && _sourceSearchIssues.isNotEmpty) ...[
+          if (_sourceSearchIssues.length == 1)
+            Text(
+              '${_sourceSearchIssues.single.sourceName}：'
+              '${_sourceSearchIssues.single.reason}',
+            ),
+          _sourceSearchDetails(context),
+        ],
         Wrap(
           spacing: 12,
           runSpacing: 8,

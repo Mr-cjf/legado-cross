@@ -173,7 +173,7 @@ class _ReaderShellState extends State<ReaderShell> {
     }
     if (!mounted) return;
     setState(() {
-      _discoverInitialSourceUrl = source.bookSourceUrl;
+      _discoverInitialSourceUrl = source.sourceKey;
       _discoverJumpRevision++;
       _visitedTabs.add(_discoverTab);
       _tab = _discoverTab;
@@ -217,7 +217,7 @@ class _ReaderShellState extends State<ReaderShell> {
       onOpenBook: _openDiscoverBook,
       onManageSources: () => _selectTab(_sourcesTab),
       onSearchSource: (source) =>
-          unawaited(_pushSearchRoute(initialSourceUrl: source.bookSourceUrl)),
+          unawaited(_pushSearchRoute(initialSourceUrl: source.sourceKey)),
       isInShelf: _isInShelf,
     );
   }
@@ -232,7 +232,7 @@ class _ReaderShellState extends State<ReaderShell> {
         validator: services.validator,
         onImport: _importSources,
         onSearchSource: (source) =>
-            unawaited(_pushSearchRoute(initialSourceUrl: source.bookSourceUrl)),
+            unawaited(_pushSearchRoute(initialSourceUrl: source.sourceKey)),
         onDiscoverSource: _handleDiscoverSource,
         onSourcesChanged: _notifySourcesChanged,
         refreshRevision: revision,
@@ -242,7 +242,8 @@ class _ReaderShellState extends State<ReaderShell> {
   }
 
   bool _isInShelf(SearchBook book, BookSource source) {
-    final sourceUrl = source.bookSourceUrl.trim();
+    // 书源身份使用 sourceKey（旧书源即 bookSourceUrl）。
+    final sourceUrl = source.sourceKey.trim();
     final bookUrl = book.bookUrl.trim();
     if (sourceUrl.isEmpty || bookUrl.isEmpty) return false;
     return widget.controller.books.any(
@@ -301,7 +302,7 @@ class _ReaderShellState extends State<ReaderShell> {
           onSearchSource: (source) => unawaited(
             _pushSearchRoute(
               navigator: navigator,
-              initialSourceUrl: source.bookSourceUrl,
+              initialSourceUrl: source.sourceKey,
             ),
           ),
           onDiscoverSource: _handleDiscoverSource,
@@ -333,7 +334,7 @@ class _ReaderShellState extends State<ReaderShell> {
       updateTime: book.updateTime,
       coverUrl: book.coverUrl,
       wordCount: book.wordCount,
-      origin: source.bookSourceUrl,
+      origin: source.sourceKey,
       originName: source.bookSourceName,
     );
     unawaited(_pushDetail(searchBook: searchBook));

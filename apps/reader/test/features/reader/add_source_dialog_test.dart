@@ -14,12 +14,14 @@ import '../../support/modu_tuku_fixture.dart';
 const String _fileSourceJson =
     '{"bookSourceUrl":"https://example.test/from-file",'
     '"bookSourceName":"文件书源",'
-    '"searchUrl":"https://example.test/file/s?q={{key}}"}';
+    '"searchUrl":"https://example.test/file/s?q={{key}}",'
+    '"ruleSearch":{"bookList":"books"}}';
 
 const String _oldSourceJson =
     '{"bookSourceUrl":"https://example.test/old",'
     '"bookSourceName":"旧书源",'
-    '"searchUrl":"https://example.test/old/s?q={{key}}"}';
+    '"searchUrl":"https://example.test/old/s?q={{key}}",'
+    '"ruleSearch":{"bookList":"books"}}';
 
 const String _invalidSourceJson =
     '{"bookSourceUrl":"","bookSourceName":"无效书源"}';
@@ -28,7 +30,8 @@ const String _disabledSourceJson =
     '{"bookSourceUrl":"https://example.test/disabled",'
     '"bookSourceName":"停用书源",'
     '"enabled":false,'
-    '"searchUrl":"https://example.test/disabled/s?q={{key}}"}';
+    '"searchUrl":"https://example.test/disabled/s?q={{key}}",'
+    '"ruleSearch":{"bookList":"books"}}';
 
 const String _noSearchSourceJson =
     '{"bookSourceUrl":"https://example.test/no-search",'
@@ -49,7 +52,7 @@ const String _imageSourceJson = '''{
 const String _manualInput = 'https://example.test/manual.json';
 const String _updateJson = '''{
   "bookSourceUrl":"HTTPS://EXAMPLE.TEST/update#ignore",
-  "bookSourceName":"远端名称",
+  "bookSourceName":"本地名称",
   "bookSourceGroup":"远端分组",
   "searchUrl":"/new?q={{key}}",
   "ruleSearch":{"bookList":"class.result"},
@@ -118,13 +121,15 @@ class _ControlledSourceRepository extends InMemoryBookSourceRepository {
     this.delayFirstGetAll = false,
     this.throwOnFirstGetAll = false,
     this.throwOnFirstCommit = false,
-    this.failGetAllCalls = const <int>{},
+    this.failFirstGetAllAfterCommit = false,
   });
 
   final bool delayFirstGetAll;
   final bool throwOnFirstGetAll;
   final bool throwOnFirstCommit;
-  final Set<int> failGetAllCalls;
+  final bool failFirstGetAllAfterCommit;
+  bool failNextGetAll = false;
+  bool _failedGetAllAfterCommit = false;
   final Completer<List<BookSource>> firstGetAll = Completer<List<BookSource>>();
   int getAllCalls = 0;
   int commitCalls = 0;
@@ -132,7 +137,14 @@ class _ControlledSourceRepository extends InMemoryBookSourceRepository {
   @override
   Future<List<BookSource>> getAll() async {
     getAllCalls += 1;
-    if (failGetAllCalls.contains(getAllCalls)) {
+    if (failNextGetAll) {
+      failNextGetAll = false;
+      throw StateError('书源仓库读取失败');
+    }
+    if (failFirstGetAllAfterCommit &&
+        commitCalls > 0 &&
+        !_failedGetAllAfterCommit) {
+      _failedGetAllAfterCommit = true;
       throw StateError('书源仓库读取失败');
     }
     if (getAllCalls == 1) {
@@ -423,7 +435,7 @@ void main() {
       await _previewInput(tester, '''[
         $_fileSourceJson,
         $_updateJson,
-        {"bookSourceUrl":"https://example.test/existing","bookSourceName":"同址条目"},
+        {"bookSourceUrl":"https://example.test/existing","bookSourceName":"原有条目"},
         $_fileSourceJson,
         $_invalidSourceJson
       ]''');
@@ -741,7 +753,7 @@ void main() {
       await _previewInput(tester, '''[
         $_fileSourceJson,
         $_updateJson,
-        {"bookSourceUrl":"https://example.test/existing","bookSourceName":"同址条目"},
+        {"bookSourceUrl":"https://example.test/existing","bookSourceName":"原有条目"},
         $_fileSourceJson,
         $_invalidSourceJson
       ]''');
@@ -845,12 +857,64 @@ void main() {
       expect(repository.commitCalls, 1);
       expect(committedCalls, 1);
       expect(saved.bookSourceUrl, _localUpdateSource.bookSourceUrl);
-      expect(saved.bookSourceName, '远端名称');
+      expect(saved.sourceKey, _localUpdateSource.sourceKey);
+      expect(saved.bookSourceName, '本地名称');
       expect(saved.bookSourceGroup, '远端分组');
       expect(saved.enabled, isTrue);
       expect(saved.enabledExplore, isFalse);
       expect(find.text('成功更新 1 个。'), findsOneWidget);
       expect(find.text('搜索关键词'), findsOneWidget);
+    });
+
+    testWidgets('同址异名导入按新增保存并保留原书源', (tester) async {
+      final repository = _ControlledSourceRepository(
+        initialSources: [_localUpdateSource],
+      );
+      var committedCalls = 0;
+      await _pumpHost(
+        tester,
+        repository: repository,
+        onSourcesCommitted: () => committedCalls += 1,
+      );
+      await _openAddSourceDialog(tester);
+      await _previewInput(
+        tester,
+        _updateJson.replaceFirst(
+          '"bookSourceName":"本地名称"',
+          '"bookSourceName":"远端名称"',
+        ),
+      );
+      expect(find.text('新增 1'), findsOneWidget);
+      expect(find.text('可更新 1'), findsNothing);
+      expect(find.text('已选：新增 1 个，替换 0 个'), findsOneWidget);
+      expect(_previewCheckbox(tester, 0).value, isTrue);
+
+      await _confirmPreview(tester);
+      expect(repository.commitCalls, 1);
+      expect(committedCalls, 1);
+      expect(find.text('成功导入 1 个书源。'), findsOneWidget);
+
+      final sources = await repository.getAll();
+      expect(sources, hasLength(2));
+      final keptLocal = sources.firstWhere(
+        (item) => item.sourceKey == _localUpdateSource.sourceKey,
+      );
+      expect(keptLocal.bookSourceName, '本地名称');
+      expect(keptLocal.bookSourceGroup, '本地分组');
+      expect(keptLocal.enabled, isFalse);
+      expect(keptLocal.enabledExplore, isTrue);
+      expect(keptLocal.lastUpdateTime, 100);
+
+      final added = sources.firstWhere(
+        (item) => item.sourceKey != _localUpdateSource.sourceKey,
+      );
+      expect(added.sourceKey, isNot(_localUpdateSource.sourceKey));
+      expect(added.bookSourceUrl, _localUpdateSource.bookSourceUrl);
+      expect(added.bookSourceName, '远端名称');
+      expect(added.bookSourceGroup, '远端分组');
+      expect(added.enabled, isTrue);
+      expect(added.enabledExplore, isFalse);
+      expect(added.lastUpdateTime, 200);
     });
 
     testWidgets('重新选择保留输入，关闭未确认预览时无仓库写入', (tester) async {
@@ -933,6 +997,57 @@ void main() {
       expect(opened?.enabledExplore, isTrue);
       await tester.pump();
       expect(discoverCalls, 1);
+    });
+
+    testWidgets('导入不可搜的漫画源保留选择与发现，需主动换源才能搜索', (tester) async {
+      final repository = _ControlledSourceRepository();
+      final requests = <String>[];
+      BookSource? discovered;
+      await _pumpHost(
+        tester,
+        repository: repository,
+        initialJson: const [_oldSourceJson],
+        onSearch: (source, _) async {
+          requests.add(source.sourceKey);
+          return const [];
+        },
+        onDiscoverSource: (source) => discovered = source,
+      );
+      await _openAddSourceDialog(tester);
+      await tester.tap(find.text('再导入一个'));
+      await tester.pumpAndSettle();
+      await _previewInput(
+        tester,
+        _imageSourceJson.replaceFirst('{{key}}', '{{java.privateSearch()}}'),
+      );
+      expect(find.textContaining('不支持'), findsOneWidget);
+      expect(find.textContaining('privateSearch'), findsNothing);
+      await _confirmPreview(tester);
+
+      final saved = (await repository.getAll()).singleWhere(
+        (source) => source.bookSourceName == '漫画新源',
+      );
+      expect(_selectedDropdownValue(tester), saved.sourceKey);
+      expect(saved.enabled, isTrue);
+      expect(saved.enabledExplore, isTrue);
+      expect(find.textContaining('不支持'), findsOneWidget);
+      expect(_isEnabled(tester, '搜索'), isFalse);
+      expect(find.text('在此搜书'), findsNothing);
+      expect(_isEnabled(tester, '看分类'), isTrue);
+      expect(requests, isEmpty);
+
+      await _selectSource(tester, '旧书源');
+      await tester.enterText(find.byType(TextField), '雾港');
+      await tester.tap(find.text('搜索'));
+      await tester.pumpAndSettle();
+      expect(requests, ['https://example.test/old']);
+      expect(find.text('找到 0 本书。换个关键词或书源试试。'), findsOneWidget);
+
+      await tester.ensureVisible(find.text('看分类'));
+      await tester.tap(find.text('看分类'));
+      await tester.pumpAndSettle();
+      expect(discovered?.sourceKey, saved.sourceKey);
+      expect(requests, ['https://example.test/old']);
     });
 
     testWidgets('确认成功但入架 0 时通知书源提交一次并返回 0', (tester) async {
@@ -1024,7 +1139,7 @@ void main() {
   group('添加书源 · 搜索阶段边界', () {
     testWidgets('已保存列表读取失败后重试成功恢复可操作状态', (tester) async {
       final repository = _ControlledSourceRepository(
-        failGetAllCalls: const <int>{3},
+        failFirstGetAllAfterCommit: true,
       );
       await _pumpHost(
         tester,
@@ -1043,7 +1158,8 @@ void main() {
       await _previewInput(tester, _fileSourceJson);
       await _confirmPreview(tester);
 
-      expect(repository.getAllCalls, 3);
+      expect(repository.commitCalls, 1);
+      expect(repository.getAllCalls, 4);
       expect(find.text('书源已保存，无法读取书源列表'), findsOneWidget);
       expect(find.text('重试'), findsOneWidget);
       expect(find.text('搜索关键词'), findsNothing);
@@ -1051,7 +1167,7 @@ void main() {
       await tester.tap(find.text('重试'));
       await tester.pumpAndSettle();
 
-      expect(repository.getAllCalls, 4);
+      expect(repository.getAllCalls, 5);
       expect(find.text('书源已保存，无法读取书源列表'), findsNothing);
       expect(find.text('搜索关键词'), findsOneWidget);
       expect(_isEnabled(tester, '搜索'), isTrue);
@@ -1060,6 +1176,28 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('重试结果'), findsWidgets);
       expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('保存前读取现有书源失败留在预览且不当作已保存', (tester) async {
+      final repository = _ControlledSourceRepository();
+      var committedCalls = 0;
+      await _pumpHost(
+        tester,
+        repository: repository,
+        onSourcesCommitted: () => committedCalls += 1,
+      );
+      await _openAddSourceDialog(tester);
+      await _previewInput(tester, _fileSourceJson);
+      repository.failNextGetAll = true;
+      await _confirmPreview(tester);
+
+      expect(repository.commitCalls, 0);
+      expect(committedCalls, 0);
+      expect(find.text('导入书源失败：读取现有书源时出现异常。'), findsOneWidget);
+      expect(find.text('书源已保存，无法读取书源列表'), findsNothing);
+      expect(find.text('确认导入书源'), findsOneWidget);
+      expect(find.text('搜索并加入书架'), findsNothing);
+      expect(await repository.getAll(), isEmpty);
     });
 
     testWidgets('切换书源清理旧结果，迟到成功或错误不污染新书源', (tester) async {
@@ -1084,7 +1222,7 @@ void main() {
               ),
             ];
           }
-          throw const SourceSearchException('搜索失败示例');
+          throw const SourceSearchException('token=private-error');
         },
       );
       await _openAddSourceDialog(tester);
@@ -1111,9 +1249,9 @@ void main() {
       await tester.pump();
       expect(find.text('正在搜索书源…'), findsOneWidget);
       await _selectSource(tester, '旧书源');
-      second.completeError(const SourceSearchException('旧源搜索失败'));
+      second.completeError(TimeoutException('token=stale'));
       await tester.pumpAndSettle();
-      expect(find.text('旧源搜索失败'), findsNothing);
+      expect(find.text('搜索超时，请稍后重试。'), findsNothing);
       expect(find.text('正在搜索书源…'), findsNothing);
       expect(_selectedDropdownValue(tester), 'https://example.test/old');
 
@@ -1130,9 +1268,10 @@ void main() {
       await tester.enterText(find.byType(TextField), '触发失败');
       await tester.tap(find.text('搜索'));
       await tester.pumpAndSettle();
-      expect(find.text('搜索失败示例'), findsOneWidget);
+      expect(find.text('搜索时出了点问题，请稍后重试。'), findsOneWidget);
+      expect(find.textContaining('token=private-error'), findsNothing);
       await _selectSource(tester, '旧书源');
-      expect(find.text('搜索失败示例'), findsNothing);
+      expect(find.text('搜索时出了点问题，请稍后重试。'), findsNothing);
       expect(tester.takeException(), isNull);
     });
 
@@ -1141,7 +1280,7 @@ void main() {
         tester,
         initialJson: const [_oldSourceJson],
         onSearch: (source, keyword) async {
-          throw const SourceSearchException('旧源搜索失败');
+          throw TimeoutException('token=private');
         },
       );
       await _openAddSourceDialog(tester);
@@ -1158,12 +1297,13 @@ void main() {
       await tester.enterText(find.byType(TextField), '关键词');
       await tester.tap(find.text('搜索'));
       await tester.pumpAndSettle();
-      expect(find.text('旧源搜索失败'), findsOneWidget);
+      expect(find.text('搜索超时，请稍后重试。'), findsOneWidget);
+      expect(find.textContaining('token=private'), findsNothing);
 
       await tester.tap(find.text('在此搜书'));
       await tester.pumpAndSettle();
       expect(_selectedDropdownValue(tester), 'https://example.test/comic');
-      expect(find.text('旧源搜索失败'), findsNothing);
+      expect(find.text('搜索超时，请稍后重试。'), findsNothing);
       final field = tester.widget<TextField>(find.byType(TextField));
       expect(field.focusNode?.hasFocus, isTrue);
       expect(tester.takeException(), isNull);
@@ -1333,6 +1473,131 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
+    testWidgets('同址异名书源分别展示并独立选中后搜索', (tester) async {
+      const base = BookSource(
+        bookSourceUrl: 'https://shared.example.test/source',
+        bookSourceName: '同址甲书局',
+        searchUrl: '/search?q={{key}}',
+        ruleSearch: BookListRule(bookList: 'tag.li'),
+      );
+      const variantRaw = BookSource(
+        bookSourceUrl: 'https://shared.example.test/source',
+        bookSourceName: '同址乙书局',
+        searchUrl: '/search?q={{key}}',
+        ruleSearch: BookListRule(bookList: 'tag.li'),
+      );
+      final variant = variantRaw.copyWith(
+        sourceKey: BookSource.allocateSourceKey(
+          variantRaw.bookSourceUrl,
+          variantRaw.bookSourceName,
+          {base.sourceKey},
+        ),
+      );
+      final repository = _ControlledSourceRepository(
+        initialSources: [base, variant],
+      );
+      final searched = <BookSource>[];
+      await _pumpHost(
+        tester,
+        repository: repository,
+        onSearch: (source, keyword) async {
+          searched.add(source);
+          return const <SearchBook>[];
+        },
+      );
+      await _openAddSourceDialog(tester);
+      expect(_selectedDropdownValue(tester), base.sourceKey);
+      expect(find.text(base.bookSourceName), findsOneWidget);
+
+      await _selectSource(tester, variant.bookSourceName);
+      expect(_selectedDropdownValue(tester), variant.sourceKey);
+      expect(find.text(variant.bookSourceName), findsOneWidget);
+
+      await tester.enterText(find.byType(TextField), '关键词');
+      await tester.tap(find.text('搜索'));
+      await tester.pumpAndSettle();
+      expect(searched, hasLength(1));
+      expect(searched.single.sourceKey, variant.sourceKey);
+      expect(searched.single.bookSourceName, variant.bookSourceName);
+      expect(searched.single.bookSourceUrl, base.bookSourceUrl);
+
+      await _selectSource(tester, base.bookSourceName);
+      expect(_selectedDropdownValue(tester), base.sourceKey);
+      await tester.tap(find.text('搜索'));
+      await tester.pumpAndSettle();
+      expect(searched, hasLength(2));
+      expect(searched.last.sourceKey, base.sourceKey);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('同址异名只选一条保存后搜索复用精确选中实际保存书源', (tester) async {
+      final repository = _ControlledSourceRepository();
+      final searched = <BookSource>[];
+      await _pumpHost(
+        tester,
+        repository: repository,
+        initialJson: const [_oldSourceJson],
+        onSearch: (source, keyword) async {
+          searched.add(source);
+          return const <SearchBook>[];
+        },
+      );
+      await _openAddSourceDialog(tester);
+      expect(find.text('搜索并加入书架'), findsOneWidget);
+      await tester.tap(find.text('再导入一个'));
+      await tester.pumpAndSettle();
+
+      await _previewInput(tester, '''[
+          {
+            "bookSourceUrl":"https://shared.example.test/source",
+            "bookSourceName":"同址新甲",
+            "searchUrl":"/search?q={{key}}",
+            "ruleSearch":{"bookList":"tag.li"}
+          },
+          {
+            "bookSourceUrl":"https://shared.example.test/source",
+            "bookSourceName":"同址新乙",
+            "searchUrl":"/search?q={{key}}",
+            "ruleSearch":{"bookList":"tag.li"}
+          }
+        ]''');
+      expect(find.text('已选：新增 2 个，替换 0 个'), findsOneWidget);
+      await _togglePreviewChoice(tester, 0);
+      expect(_previewCheckbox(tester, 0).value, isFalse);
+      expect(_previewCheckbox(tester, 1).value, isTrue);
+      expect(find.text('已选：新增 1 个，替换 0 个'), findsOneWidget);
+
+      await _confirmPreview(tester);
+      expect(find.text('搜索并加入书架'), findsOneWidget);
+      expect(find.text('同址新甲'), findsNothing);
+
+      final sources = await repository.getAll();
+      expect(sources, hasLength(2));
+      expect(
+        sources.where((source) => source.bookSourceName == '同址新甲'),
+        isEmpty,
+      );
+      final savedB = sources.singleWhere(
+        (source) => source.bookSourceName == '同址新乙',
+      );
+      expect(savedB.bookSourceUrl, 'https://shared.example.test/source');
+      expect(savedB.sourceKey, 'https://shared.example.test/source');
+      expect(_selectedDropdownValue(tester), savedB.sourceKey);
+      expect(_selectedDropdownValue(tester), isNot('https://example.test/old'));
+
+      await tester.enterText(find.byType(TextField), '关键词');
+      await tester.tap(find.text('搜索'));
+      await tester.pumpAndSettle();
+      expect(searched, hasLength(1));
+      expect(searched.single.sourceKey, savedB.sourceKey);
+      expect(searched.single.bookSourceName, '同址新乙');
+      expect(
+        searched.single.bookSourceUrl,
+        'https://shared.example.test/source',
+      );
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('全部书源停用时停在输入阶段并提示停用', (tester) async {
       final repository = _ControlledSourceRepository();
       await _pumpHost(
@@ -1441,6 +1706,7 @@ void main() {
         'bookSourceUrl': 'https://example.test/old',
         'bookSourceName': '旧书源',
         'searchUrl': 'https://example.test/old/s?q={{key}}',
+        'ruleSearch': {'bookList': 'books'},
       });
       final repository = _ControlledSourceRepository(
         initialSources: <BookSource>[initialSource],

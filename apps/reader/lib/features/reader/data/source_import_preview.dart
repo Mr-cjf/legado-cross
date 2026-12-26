@@ -1,10 +1,11 @@
 /// 书源导入预览的数据模型与纯函数（不访问仓库、不写盘）。
 ///
 /// 状态与判定口径对应交接稿 fixtures（01/02/03）与 prototype `showImportReview`：
+/// 身份按（规范化地址, 去空白名称）判定，同址异名视为独立书源；
 /// - `add`：新书源（默认勾选）；
-/// - `update`：已有同址书源，且传入的 `lastUpdateTime` 较新（默认勾选）；
-/// - `existing`：已有同址书源，传入的 `lastUpdateTime` 不较新（默认不勾选）；
-/// - `conflict`：同一批次内地址重复（保留首项，后续项为冲突）；
+/// - `update`：已有同址同名书源，且传入的 `lastUpdateTime` 较新（默认勾选）；
+/// - `existing`：已有同址同名书源，传入的 `lastUpdateTime` 不较新（默认不勾选）；
+/// - `conflict`：同一批次内地址与名称均重复（保留首项，后续项为冲突）；
 /// - `invalid`：非对象条目、校验未通过或地址不可用（不可勾选）。
 library;
 
@@ -37,10 +38,41 @@ String canonicalSourceUrl(String raw) {
   return withoutFragment.toString();
 }
 
-/// 是否具备关键词搜索结构：`searchUrl` 与 `ruleSearch.bookList` 均非空。
-bool sourceHasSearchCapability(BookSource source) =>
-    (source.searchUrl ?? '').trim().isNotEmpty &&
-    (source.ruleSearch.bookList ?? '').trim().isNotEmpty;
+String? _missingSearchConfiguration(BookSource source) {
+  if (source.searchUrl?.trim().isNotEmpty != true) return '未配置搜索';
+  if (source.ruleSearch.bookList?.trim().isNotEmpty != true) {
+    return '未配置搜索书籍列表规则';
+  }
+  return null;
+}
+
+/// 导入合并本地开关时使用原有的配置判定，保留暂不支持的配置及其开关。
+bool sourceHasSearchConfiguration(BookSource source) =>
+    _missingSearchConfiguration(source) == null;
+
+/// 给出关键词搜索配置的可展示原因。
+///
+/// 静态记录保留原有的配置判定，由调用方展示尚未连接的状态。
+String? sourceSearchUnavailableReason(
+  BookSource source, {
+  bool staticExternal = false,
+}) =>
+    _missingSearchConfiguration(source) ??
+    (staticExternal
+        ? null
+        : searchUrlUnsupportedReason(source.searchUrl!, source.bookSourceUrl));
+
+bool sourceHasSearchCapability(
+  BookSource source, {
+  bool staticExternal = false,
+}) =>
+    sourceSearchUnavailableReason(source, staticExternal: staticExternal) ==
+    null;
+
+String sourceSearchDisplayName(BookSource source) {
+  final name = source.bookSourceName.trim();
+  return name.isEmpty || name.contains('://') ? '未命名书源' : name;
+}
 
 /// 是否有静态发现入口：`exploreUrl` 非空（仅 `ruleExplore.bookList` 不算）。
 bool sourceHasDiscoverCapability(BookSource source) =>
@@ -76,11 +108,15 @@ class SourceImportPreviewItem {
 
   final SourceImportPreviewStatus status;
 
-  /// 解析后的新书源（地址已规范化）；`invalid`/`conflict` 为 null。
+  /// 解析后的新书源（地址已规范化，并携带规划后的本地 `sourceKey`）；
+  /// `invalid`/`conflict` 为 null。
   final BookSource? source;
 
-  /// 仓库中同址的已有书源；仅 `update` / `existing` 存在。
+  /// 仓库中同址同名的已有书源；仅 `update` / `existing` 存在。
   final BookSource? existing;
+
+  /// 本条目对应的本地书源键；无有效书源时为 null。
+  String? get sourceKey => source?.sourceKey;
 
   /// `invalid` / `conflict` 的原因。
   final List<ValidationIssue> issues;
@@ -126,13 +162,15 @@ class SourceImportPreviewItem {
 
   String get enabledLabel => enabled ? '已启用' : '已停用';
 
-  bool get searchCapable =>
-      source != null && sourceHasSearchCapability(source!);
+  String? get searchUnavailableReason =>
+      source == null ? '未配置搜索' : sourceSearchUnavailableReason(source!);
+
+  bool get searchCapable => searchUnavailableReason == null;
 
   bool get discoverCapable =>
       source != null && sourceHasDiscoverCapability(source!);
 
-  /// 有效搜索开关：书源启用且具备搜索结构。
+  /// 有效搜索开关：书源启用且支持关键词搜索。
   bool get searchEnabled => source != null && enabled && searchCapable;
 
   /// 有效发现开关：`enabledExplore` 且具备静态发现入口。

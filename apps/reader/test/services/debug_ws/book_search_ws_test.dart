@@ -67,6 +67,19 @@ class _ThrowingGetAllRepository implements BookSourceRepository {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+/// 按列表原样返回全部书源的仓库（保留同址异名条目，不被地址去重折叠）。
+class _StaticSourcesRepository implements BookSourceRepository {
+  _StaticSourcesRepository(this._sources);
+
+  final List<BookSource> _sources;
+
+  @override
+  Future<List<BookSource>> getAll() async => _sources;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 void main() {
   group('/searchBook', () {
     test('返回 SearchBook 数组 JSON 并 close 1000 Search finish；禁用/坏源被跳过', () async {
@@ -87,7 +100,10 @@ void main() {
       addTearDown(services.close);
       final server = await startTestServer(services);
 
-      final client = await openWsClient(server.port!, path: WsRoutes.searchBook);
+      final client = await openWsClient(
+        server.port!,
+        path: WsRoutes.searchBook,
+      );
       client.sendJson(<String, Object?>{'key': 'abc'});
       await client.waitClosed();
 
@@ -130,6 +146,42 @@ void main() {
       }
     });
 
+    test('同址异名书源：对外 origin 输出真实书源地址，不泄露内部键并保留 originName', () async {
+      final sourceA = wsTestSource(name: '同址源A');
+      final variantKey = BookSource.variantKey(sourceA.bookSourceUrl, '同址源B');
+      final sourceB = sourceA.copyWith(
+        sourceKey: variantKey,
+        bookSourceName: '同址源B',
+      );
+      final services = buildWsTestServices(
+        repository: _StaticSourcesRepository(<BookSource>[sourceA, sourceB]),
+      );
+      addTearDown(services.close);
+      final server = await startTestServer(services);
+
+      final client = await openWsClient(
+        server.port!,
+        path: WsRoutes.searchBook,
+      );
+      client.sendJson(<String, Object?>{'key': 'abc'});
+      await client.waitClosed();
+
+      expect(client.closeCode, WebSocketStatus.normalClosure);
+      expect(client.closeReason, 'Search finish');
+      final decoded = (jsonDecode(client.messages.single) as List<dynamic>)
+          .cast<Map<String, dynamic>>();
+      // 2 个同址书源 × 每源 2 本。
+      expect(decoded, hasLength(4));
+      expect(decoded.map((b) => b['origin']).toSet(), <Object?>{
+        wsTestSourceUrl,
+      });
+      expect(decoded.map((b) => b['originName']).toSet(), <Object?>{
+        '同址源A',
+        '同址源B',
+      });
+      expect(client.messages.single, isNot(contains(variantKey)));
+    });
+
     test('全部书源失败：返回空数组并 close 1000 Search finish', () async {
       final services = buildWsTestServices(
         sources: <BookSource>[brokenSource()],
@@ -137,7 +189,10 @@ void main() {
       addTearDown(services.close);
       final server = await startTestServer(services);
 
-      final client = await openWsClient(server.port!, path: WsRoutes.searchBook);
+      final client = await openWsClient(
+        server.port!,
+        path: WsRoutes.searchBook,
+      );
       client.sendJson(<String, Object?>{'key': 'abc'});
       await client.waitClosed();
 
@@ -173,7 +228,10 @@ void main() {
       addTearDown(services.close);
       final server = await startTestServer(services);
 
-      final client = await openWsClient(server.port!, path: WsRoutes.searchBook);
+      final client = await openWsClient(
+        server.port!,
+        path: WsRoutes.searchBook,
+      );
       client.sendText('not-json');
       await client.waitClosed();
       expect(client.messages, isEmpty);
@@ -189,7 +247,10 @@ void main() {
         authTimeout: const Duration(milliseconds: 200),
       );
 
-      final client = await openWsClient(server.port!, path: WsRoutes.searchBook);
+      final client = await openWsClient(
+        server.port!,
+        path: WsRoutes.searchBook,
+      );
       await client.waitClosed(const Duration(seconds: 3));
       expect(client.messages, isEmpty);
       expect(client.closeCode, WebSocketStatus.policyViolation);
@@ -197,7 +258,9 @@ void main() {
     });
 
     test('单书源超时/失败不中断整体：其他书源结果照常返回', () async {
-      final http = _HangingFirstHttpClient(FakeSourceHttpClient(wsTestRoutes()));
+      final http = _HangingFirstHttpClient(
+        FakeSourceHttpClient(wsTestRoutes()),
+      );
       final services = buildWsTestServices(
         httpClient: http,
         sources: <BookSource>[
@@ -211,7 +274,10 @@ void main() {
         searchSourceTimeout: const Duration(milliseconds: 200),
       );
 
-      final client = await openWsClient(server.port!, path: WsRoutes.searchBook);
+      final client = await openWsClient(
+        server.port!,
+        path: WsRoutes.searchBook,
+      );
       client.sendJson(<String, Object?>{'key': 'abc'});
       await client.waitClosed();
 
@@ -239,7 +305,10 @@ void main() {
       addTearDown(services.close);
       final server = await startTestServer(services, searchConcurrency: 2);
 
-      final client = await openWsClient(server.port!, path: WsRoutes.searchBook);
+      final client = await openWsClient(
+        server.port!,
+        path: WsRoutes.searchBook,
+      );
       client.sendJson(<String, Object?>{'key': 'abc'});
       await client.waitClosed();
 
@@ -258,7 +327,10 @@ void main() {
       addTearDown(services.close);
       final server = await startTestServer(services);
 
-      final client = await openWsClient(server.port!, path: WsRoutes.searchBook);
+      final client = await openWsClient(
+        server.port!,
+        path: WsRoutes.searchBook,
+      );
       client.sendJson(<String, Object?>{'key': 'abc'});
       await client.waitClosed();
 

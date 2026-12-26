@@ -68,7 +68,22 @@ class SourceParser {
         field: 'ruleSearch.bookList',
       );
     }
-    final url = expandUrlTemplate(searchUrl, key: key, page: page);
+    final String url;
+    try {
+      url = buildSearchUrl(
+        searchUrl: searchUrl,
+        bookSourceUrl: source.bookSourceUrl,
+        key: key,
+        page: page,
+      );
+    } on DynamicUrlTemplateException catch (e) {
+      throw ParserException(
+        kind: ParserErrorKind.invalidFormat,
+        phase: phase,
+        message: e.reason,
+        field: 'searchUrl',
+      );
+    }
     final response = await _fetch(phase: phase, url: url, source: source);
     final pageUrl = _pageUrl(response, url);
     return _parseBookList(
@@ -354,7 +369,28 @@ class SourceParser {
         field: 'ruleExplore.bookList',
       );
     }
-    final url = resolveUrl(source.bookSourceUrl, category.pageUrl(page));
+    final String expandedUrl;
+    try {
+      expandedUrl = category.pageUrl(page, bookSourceUrl: source.bookSourceUrl);
+    } on DynamicUrlTemplateException catch (e) {
+      throw ParserException(
+        kind: ParserErrorKind.invalidFormat,
+        phase: phase,
+        message: e.reason,
+        field: 'exploreUrl.url',
+      );
+    }
+    final String url;
+    try {
+      url = resolveUrl(source.bookSourceUrl, expandedUrl);
+    } catch (_) {
+      throw ParserException(
+        kind: ParserErrorKind.invalidFormat,
+        phase: phase,
+        message: '发现分类地址无法解析',
+        field: 'exploreUrl.url',
+      );
+    }
     final response = await _fetch(phase: phase, url: url, source: source);
     final pageUrl = _pageUrl(response, url);
     return _parseBookList(
@@ -1334,7 +1370,7 @@ class SourceParser {
           updateTime: updateTime,
           coverUrl: coverRaw.isEmpty ? '' : resolveUrl(pageUrl, coverRaw),
           wordCount: wordCount,
-          origin: source.bookSourceUrl,
+          origin: source.sourceKey,
           originName: source.bookSourceName,
         ),
       );
@@ -1604,7 +1640,12 @@ class SourceParser {
     }
     try {
       return await ruleEngine.evaluate(
-        RuleRequest(rule: rule, content: content, context: context, mode: mode),
+        RuleRequest(
+          rule: rule,
+          content: content,
+          context: context.withXPathElementAsXml(_isXPathContainerField(field)),
+          mode: mode,
+        ),
       );
     } on ParserException {
       rethrow;
@@ -1837,4 +1878,13 @@ class SourceParser {
     if (normalized == 'false' || normalized == '0') return false;
     return true;
   }
+}
+
+/// 解析层字段中，XPath 选中元素节点时需保留序列化 XML（供后续字段规则
+/// 继续解析子元素）的列表/容器字段：搜索结果列表、发现列表、目录列表与
+/// 详情 `init`（列表首项）。其余字段（正文、段评、下载链接等）按标量文本取用。
+bool _isXPathContainerField(String field) {
+  return field == 'ruleBookInfo.init' ||
+      field == 'ruleToc.chapterList' ||
+      field.endsWith('.bookList');
 }

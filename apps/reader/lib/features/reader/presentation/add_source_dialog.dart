@@ -3,6 +3,7 @@ import 'dart:collection' show IterableExtensions;
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/legado_core.dart';
+import '../../../core/models/static_source.dart';
 import '../../../core/parser/offline_sample.dart';
 import '../data/reader_controller.dart';
 import '../data/source_import_service.dart';
@@ -94,7 +95,7 @@ class _AddSourceDialogState extends State<_AddSourceDialog> {
   /// 复用已有书源失败（无可用书源）时显示的空态提示；有可搜书源时为 null。
   String? _emptyHint;
   List<BookSource> _sources = const <BookSource>[];
-  String? _selectedSourceUrl;
+  String? _selectedSourceKey;
   List<SearchBook>? _results;
   String? _searchError;
   int _searchRequest = 0;
@@ -141,13 +142,15 @@ class _AddSourceDialogState extends State<_AddSourceDialog> {
         _inputController.text.trim().isNotEmpty) {
       return;
     }
-    final searchable = all.where(_isSearchable).toList();
-    if (searchable.isNotEmpty) {
+    final candidates = all.where(_isSearchCandidate).toList();
+    if (candidates.isNotEmpty) {
+      final selected =
+          candidates.where(_isSearchable).firstOrNull ?? candidates.first;
       setState(() {
         _emptyHint = null;
-        _sources = searchable;
-        _savedSources = searchable;
-        _selectedSourceUrl = searchable.first.bookSourceUrl;
+        _sources = candidates;
+        _savedSources = candidates;
+        _selectedSourceKey = selected.sourceKey;
         _stage = _Stage.search;
         _results = null;
         _searchError = null;
@@ -169,21 +172,30 @@ class _AddSourceDialogState extends State<_AddSourceDialog> {
     });
   }
 
-  bool _isSearchable(BookSource source) =>
+  bool _isSearchCandidate(BookSource source) =>
       source.enabled && (source.searchUrl ?? '').trim().isNotEmpty;
 
-  BookSource? get _selectedSource {
-    if (_sources.isEmpty) return null;
-    for (final source in _sources) {
-      if (source.bookSourceUrl == _selectedSourceUrl) return source;
-    }
-    return _sources.first;
+  bool _isStaticExternalSource(BookSource source) =>
+      widget.importService.services.staticExternalSources &&
+      isStaticExternalSource(source);
+
+  String? _searchUnavailableReason(BookSource source) {
+    final staticExternal = _isStaticExternalSource(source);
+    final configuration = sourceSearchUnavailableReason(
+      source,
+      staticExternal: staticExternal,
+    );
+    if (configuration != null) return configuration;
+    if (!source.enabled) return '该书源已停用。';
+    return staticExternal ? staticSourceSearchUnavailableMessage : null;
   }
 
-  String _sourceLabel(BookSource source) {
-    final name = source.bookSourceName.trim();
-    return name.isEmpty ? '未命名书源' : name;
-  }
+  bool _isSearchable(BookSource source) =>
+      _searchUnavailableReason(source) == null;
+
+  BookSource? get _selectedSource => _sources
+      .where((source) => source.sourceKey == _selectedSourceKey)
+      .firstOrNull;
 
   void _focusAfterBuild(FocusNode node) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -199,20 +211,32 @@ class _AddSourceDialogState extends State<_AddSourceDialog> {
     try {
       final all = await widget.importService.services.repository.getAll();
       if (!mounted) return;
-      final searchable = all.where(_isSearchable).toList();
+      final saved = all
+          .where((source) => _savedUrls.contains(source.sourceKey))
+          .toList();
+      final candidates = all
+          .where(
+            (source) =>
+                _savedUrls.contains(source.sourceKey) ||
+                _isSearchCandidate(source),
+          )
+          .toList();
+      final added = saved.where(
+        (source) => _newUrls.contains(source.sourceKey),
+      );
       final selected =
-          searchable
-              .where((source) => _newUrls.contains(source.bookSourceUrl))
-              .firstOrNull ??
-          searchable.firstOrNull;
+          added.where(_isSearchable).firstOrNull ??
+          added.firstOrNull ??
+          saved.where(_isSearchable).firstOrNull ??
+          saved.firstOrNull ??
+          candidates.where(_isSearchable).firstOrNull ??
+          candidates.firstOrNull;
       setState(() {
         _busy = false;
         _savedReadFailed = false;
-        _sources = searchable;
-        _savedSources = all
-            .where((source) => _savedUrls.contains(source.bookSourceUrl))
-            .toList();
-        _selectedSourceUrl = selected?.bookSourceUrl;
+        _sources = candidates;
+        _savedSources = saved;
+        _selectedSourceKey = selected?.sourceKey;
       });
     } catch (_) {
       if (!mounted) return;
@@ -313,9 +337,6 @@ class _AddSourceDialogState extends State<_AddSourceDialog> {
       _busy = true;
       _error = null;
     });
-    final selection = preview.items
-        .where((item) => _selectedIndexes.contains(item.index))
-        .toList();
     final SourceImportOutcome outcome;
     try {
       outcome = await widget.importService.confirmPreview(
@@ -334,19 +355,16 @@ class _AddSourceDialogState extends State<_AddSourceDialog> {
     if (!mounted) return;
     setState(() {
       _outcome = outcome;
-      _savedUrls = {
-        for (final item in selection)
-          item.existing?.bookSourceUrl ?? item.source!.bookSourceUrl,
-      };
+      // 以确认后的实际保存结果为准，避免预览阶段的规划键与落库键不同。
+      _savedUrls = {for (final item in outcome.itemResults) item.sourceKey};
       _newUrls = {
-        for (final item in selection)
-          if (item.status == SourceImportPreviewStatus.add)
-            item.source!.bookSourceUrl,
+        for (final item in outcome.itemResults)
+          if (item.isAdded) item.sourceKey,
       };
       _stage = _Stage.search;
       _sources = const [];
       _savedSources = const [];
-      _selectedSourceUrl = null;
+      _selectedSourceKey = null;
       _results = null;
       _searchError = null;
       _addedIds.clear();
@@ -367,6 +385,8 @@ class _AddSourceDialogState extends State<_AddSourceDialog> {
 
   Future<void> _submitSearch() async {
     if (_blocked) return;
+    final source = _selectedSource;
+    if (source == null || !_isSearchable(source)) return;
     final keyword = _keywordController.text.trim();
     if (keyword.isEmpty) {
       setState(() {
@@ -375,8 +395,6 @@ class _AddSourceDialogState extends State<_AddSourceDialog> {
       });
       return;
     }
-    final source = _selectedSource;
-    if (source == null) return;
     final request = ++_searchRequest;
     FocusScope.of(context).unfocus();
     setState(() {
@@ -393,23 +411,13 @@ class _AddSourceDialogState extends State<_AddSourceDialog> {
         _busy = false;
         _results = books;
       });
-    } on SourceSearchException catch (error) {
+    } catch (error) {
       if (!mounted || request != _searchRequest) return;
+      final reason = sourceSearchFailureMessage(error);
       setState(() {
         _busy = false;
-        _searchError = error.message;
-      });
-    } on SourceImportException catch (error) {
-      if (!mounted || request != _searchRequest) return;
-      setState(() {
-        _busy = false;
-        _searchError = error.message;
-      });
-    } catch (_) {
-      if (!mounted || request != _searchRequest) return;
-      setState(() {
-        _busy = false;
-        _searchError = '搜索时出了点问题，请稍后重试。';
+        _searchError = reason;
+        if (reason == null) _results = const [];
       });
     }
   }
@@ -837,8 +845,11 @@ class _AddSourceDialogState extends State<_AddSourceDialog> {
             itemCount: preview.items.length,
             itemBuilder: (context, index) {
               final item = preview.items[index];
+              final source = item.source;
               return _ImportPreviewRow(
                 item: item,
+                staticExternal:
+                    source != null && _isStaticExternalSource(source),
                 selected: _selectedIndexes.contains(item.index),
                 onChanged: !item.isSelectable || _busy
                     ? null
@@ -884,6 +895,9 @@ class _AddSourceDialogState extends State<_AddSourceDialog> {
 
   Widget _buildSearchStage() {
     final source = _selectedSource;
+    final unavailable = source == null
+        ? null
+        : _searchUnavailableReason(source);
     final outcome = _outcome;
     final imageSource = _savedSources
         .where((source) => source.bookSourceType == 2)
@@ -917,7 +931,7 @@ class _AddSourceDialogState extends State<_AddSourceDialog> {
                   onPressed: _blocked
                       ? null
                       : () {
-                          _chooseSource(imageSource.bookSourceUrl);
+                          _chooseSource(imageSource.sourceKey);
                           _focusAfterBuild(_keywordFocus);
                         },
                   child: const Text('在此搜书'),
@@ -954,13 +968,14 @@ class _AddSourceDialogState extends State<_AddSourceDialog> {
               child: DropdownButtonHideUnderline(
                 child: DropdownButton<String>(
                   isExpanded: true,
-                  value: source.bookSourceUrl,
+                  value: source.sourceKey,
                   items: [
                     for (final source in _sources)
                       DropdownMenuItem(
-                        value: source.bookSourceUrl,
+                        value: source.sourceKey,
                         child: Text(
-                          _sourceLabel(source),
+                          '${sourceSearchDisplayName(source)}'
+                          '${_isSearchable(source) ? '' : '（不可搜）'}',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                         ),
@@ -973,13 +988,15 @@ class _AddSourceDialogState extends State<_AddSourceDialog> {
           else
             InputDecorator(
               decoration: const InputDecoration(labelText: '书源'),
-              child: Text(_sourceLabel(source)),
+              child: Text(sourceSearchDisplayName(source)),
             ),
           const SizedBox(height: 12),
+          if (unavailable != null)
+            _InlineNotice(message: unavailable, error: false),
           TextField(
             controller: _keywordController,
             focusNode: _keywordFocus,
-            enabled: !_blocked,
+            enabled: !_blocked && unavailable == null,
             textInputAction: TextInputAction.search,
             onSubmitted: (_) => _submitSearch(),
             onChanged: (_) {
@@ -995,7 +1012,7 @@ class _AddSourceDialogState extends State<_AddSourceDialog> {
           Align(
             alignment: AlignmentDirectional.centerEnd,
             child: FilledButton(
-              onPressed: _blocked ? null : _submitSearch,
+              onPressed: _blocked || unavailable != null ? null : _submitSearch,
               child: const Text('搜索'),
             ),
           ),
@@ -1025,7 +1042,7 @@ class _AddSourceDialogState extends State<_AddSourceDialog> {
   void _chooseSource(String? value) {
     setState(() {
       _searchRequest += 1;
-      _selectedSourceUrl = value;
+      _selectedSourceKey = value;
       _results = null;
       _searchError = null;
       _busy = false;
@@ -1165,11 +1182,13 @@ class _DashedFileBorder extends CustomPainter {
 class _ImportPreviewRow extends StatelessWidget {
   const _ImportPreviewRow({
     required this.item,
+    required this.staticExternal,
     required this.selected,
     this.onChanged,
   });
 
   final SourceImportPreviewItem item;
+  final bool staticExternal;
   final bool selected;
   final ValueChanged<bool>? onChanged;
 
@@ -1186,7 +1205,8 @@ class _ImportPreviewRow extends StatelessWidget {
       if (source != null) ...[
         bookSourceTypeLabel(source.bookSourceType),
         item.enabledLabel,
-        item.searchCapable ? '有搜索结构' : '未配置搜索',
+        sourceSearchUnavailableReason(source, staticExternal: staticExternal) ??
+            (staticExternal ? staticSourceSearchUnavailableMessage : '支持搜索'),
         item.discoverCapable ? '有发现入口' : '未配置发现',
       ],
     ];

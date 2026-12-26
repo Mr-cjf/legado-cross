@@ -5,6 +5,7 @@
 > 本轮已确证：`reader_shell_navigation_test` 7 条全过（原发现/开关与搜书试读 4 条，加上在架/试读/图文三组「阅读器→详情选章实际跳转、退出重开与同章重复指令」）；`reader_shell_switch_source_test` 2 条均过（滚动模式偏移 43；默认分页模式真实 UI 翻到非首页后换源、回书架重开仍同一章同一非首页）；`discover_page_test` 20 条（含双栏重复激活聚焦不重拉/不丢页码与滚动、图库选择器键盘、同源显式跳转、静态外部源、04 回放及「还没有可展示的发现书源」空态文案/读屏语义/管理按钮）与 `category_book_list_test` 7 条；更早 `discover_page_test` + `category_book_list_test` + `reader_tuku_flow_test` 三文件合跑 25 条是测试条数，不是 25 种组合（130 为组合总数，代表性筛选动作有测试）；`reader_shell_sources_flow_test` 7 条全过（第 7 条为真实 ReaderApp 01→同址 02 更新：默认勾选保留后手动取消保存，弹窗显示「成功导入 1 个书源。」「成功更新 1 个。」，仓库仅 1 份并按 02 配置（分组「旧书」、停用搜索、开启发现），管理与发现即时刷新、0 请求、空书架；03 精确提示「成功导入 3 个书源，另有 1 个未通过校验。」；保留勾选分支由测试宿主覆盖而非完整 ReaderApp）、`reader_shell_responsive_test` 7 条、`reader_controls_flow_test` 5 条、`reader_tuku_flow_test` 04 真实 ReaderApp 回放（非零滚动恢复误差 ≤0.5、退出后零 HttpClient / 规则 / 网络）、`offline_sample` 解析器组、`add_source_dialog_test` 复用 04 可搜可看分类但禁入架、`reader_persistence_test` 04 拒入架/拒切源与重启保护、各页面 widget 测试（发现/书单/搜书/详情/图文/书源管理/书架/响应式/控件）。
 > 导入统计口径：成功统计仅在导入弹窗 `_ImportSummaryBox` 显示，测试断言的精确文案为「成功导入 1 个书源。」（01 新增）、「成功更新 1 个。」（02 同址更新）、「成功导入 3 个书源，另有 1 个未通过校验。」（03 混合批次）；无额外壳层 SnackBar 要求。
 > 全量口径：全量分析/测试/静态校验已通过（早于第 7 条补测），详见 [README 验收记录](README.md#阶段成果)，本文不重复数字、不将静态校验等同业务测试。仍缺项仅为人工走查：`visual-spec.md` 四条录屏路线人工走查未完成（未标为通过），见 [§5.2](#52-人工走查与口径边界)。
+> 新覆盖范围（2026-12-26，`fix/reader-same-url-sources`，开发中，待复验）：判重/更新改为按「规范 URL」与「去除两端空格后的名称」都相同判定，同址异名书源可同时展示与导入，本文原有同址更新与重复判定结论仅适用于同名同址场景；新需求与验证目标见 [reader-same-url-sources](../reader-same-url-sources/README.md)，实际结果待复验后回填。
 
 ## 0. 总览
 

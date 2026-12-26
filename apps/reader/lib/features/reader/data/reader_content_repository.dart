@@ -53,8 +53,9 @@ class ContentBookRef {
 
   /// 从搜索/发现/详情条目构建（尚未加入书架）。
   ///
-  /// [sourceUrl] 缺省时使用条目的 `origin`；[id] 缺省为
-  /// [BookshelfBook.networkId]，与之后加入书架的书架 id 保持一致。
+  /// [sourceUrl] 为来源键（`BookSource.sourceKey`），缺省时使用条目的
+  /// `origin`；[id] 缺省为 [BookshelfBook.networkId]，与之后加入书架的
+  /// 书架 id 保持一致。
   factory ContentBookRef.fromSearchBook(
     SearchBook book, {
     String? sourceUrl,
@@ -75,6 +76,8 @@ class ContentBookRef {
 
   /// 目录与正文缓存的主键，同时也是加入书架后的书架 id。
   final String id;
+
+  /// 来源键 `BookSource.sourceKey`（旧书源即 `bookSourceUrl`）。
   final String sourceUrl;
   final String bookUrl;
   final String tocUrl;
@@ -278,7 +281,9 @@ class ReaderContentRepository {
 
     final key = chapterKey(ref.id, index);
     final memo = _chapterMemo[key];
-    if (memo != null && (memo.content.isNotEmpty || memo.hasBlocks)) return memo;
+    if (memo != null && (memo.content.isNotEmpty || memo.hasBlocks)) {
+      return memo;
+    }
 
     final cached = await _readStoredChapter(ref.id, index);
     if (cached != null) {
@@ -493,16 +498,31 @@ class ReaderContentRepository {
     );
   }
 
-  /// 按 `bookSourceUrl` 查找书源（不存在或没有书源服务时返回 null）。
-  Future<BookSource?> findSource(String sourceUrl) async {
+  /// 按来源键 `BookSource.sourceKey` 查找书源（旧书源即 `bookSourceUrl`；
+  /// 不存在或没有书源服务时返回 null，不回退取同址另一条）。
+  Future<BookSource?> findSource(String sourceUrl) => _sourceByKey(sourceUrl);
+
+  /// 按来源键精确读取：优先 `getBySourceKey`；对只实现兼容 `getByUrl` 的
+  /// 轻量测试替身，校验返回项的 `sourceKey` 必须与请求键一致，避免同址
+  /// 另一条书源被误当作缺失项。
+  Future<BookSource?> _sourceByKey(String sourceKey) async {
     final services = _services;
     if (services == null) return null;
-    final trimmed = sourceUrl.trim();
+    final trimmed = sourceKey.trim();
     if (trimmed.isEmpty) return null;
-    return services.repository.getByUrl(trimmed);
+    final repository = services.repository;
+    final BookSourceKeyRepository? keyRepository =
+        repository is BookSourceKeyRepository
+        ? repository as BookSourceKeyRepository
+        : null;
+    final source = keyRepository != null
+        ? await keyRepository.getBySourceKey(trimmed)
+        : await repository.getByUrl(trimmed);
+    if (source == null || source.sourceKey.trim() != trimmed) return null;
+    return source;
   }
 
-  /// 书源名称快照（找不到时返回空串）。
+  /// 书源名称快照（[sourceUrl] 为来源键；找不到时返回空串）。
   Future<String> sourceNameFor(String sourceUrl) async =>
       (await findSource(sourceUrl))?.bookSourceName.trim() ?? '';
 
@@ -534,12 +554,8 @@ class ReaderContentRepository {
   }
 
   Future<BookSource> _requireSource(String sourceUrl) async {
-    final services = _requireServices();
-    final trimmed = sourceUrl.trim();
-    BookSource? source;
-    if (trimmed.isNotEmpty) {
-      source = await services.repository.getByUrl(trimmed);
-    }
+    _requireServices();
+    final source = await _sourceByKey(sourceUrl);
     if (source == null) {
       throw const ReaderLoadException('这本书所属的书源已被删除，请重新添加书源。', canRetry: false);
     }
@@ -559,10 +575,7 @@ class ReaderContentRepository {
     if (!services.staticExternalSources || !isStaticExternalSource(source)) {
       return;
     }
-    throw const ReaderLoadException(
-      '尚未连接书源，只能阅读已缓存的内容。',
-      canRetry: false,
-    );
+    throw const ReaderLoadException('尚未连接书源，只能阅读已缓存的内容。', canRetry: false);
   }
 
   ReaderLoadException _fromParser(
@@ -578,9 +591,10 @@ class ReaderContentRepository {
     ];
     final detail = detailParts.join(' · ');
     final message = switch (error.kind) {
-      ParserErrorKind.http => error.statusCode != null
-          ? '$phase加载失败：服务器返回 HTTP ${error.statusCode}。'
-          : '$phase加载失败：网络连接异常，请检查网络后重试。',
+      ParserErrorKind.http =>
+        error.statusCode != null
+            ? '$phase加载失败：服务器返回 HTTP ${error.statusCode}。'
+            : '$phase加载失败：网络连接异常，请检查网络后重试。',
       ParserErrorKind.ruleMissing => '$phase加载失败：书源缺少必要的规则配置。',
       ParserErrorKind.emptyResult => '$phase加载失败：规则没有匹配到内容，书源可能已失效。',
       ParserErrorKind.invalidFormat => '$phase加载失败：页面格式无法解析。',

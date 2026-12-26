@@ -14,8 +14,19 @@ import 'reader_theme.dart';
 import 'region_status.dart';
 import 'shelf_components.dart' show splitBookSourceGroups;
 
+typedef SourceSearchIssue = ({String sourceName, String reason});
+
+class SourceSearchResults {
+  const SourceSearchResults(this.books, this.failures);
+
+  final List<SearchBook> books;
+  final List<SourceSearchIssue> failures;
+
+  int get failedSources => failures.length;
+}
+
 /// 同一次查询按书源顺序收集结果，供搜书和详情的候选来源查询共用。
-Future<({List<SearchBook> books, int failedSources})> searchBookSources(
+Future<SourceSearchResults> searchBookSources(
   SourceImportService service,
   List<BookSource> sources,
   String keyword, {
@@ -25,21 +36,31 @@ Future<({List<SearchBook> books, int failedSources})> searchBookSources(
       ? sources.where((source) => !isStaticExternalSource(source)).toList()
       : sources;
   final results = List<List<SearchBook>?>.filled(queue.length, null);
+  final failures = List<SourceSearchIssue?>.filled(queue.length, null);
   var next = 0;
-  var failedSources = 0;
 
   Future<void> runWorker() async {
     while (isCurrent() && next < queue.length) {
       final index = next++;
+      final source = queue[index];
+      final unavailable = sourceSearchUnavailableReason(source);
+      if (unavailable != null) {
+        failures[index] = (
+          sourceName: sourceSearchDisplayName(source),
+          reason: unavailable,
+        );
+        continue;
+      }
       try {
-        results[index] = await service.search(queue[index], keyword);
-      } on SourceImportException catch (error) {
-        // 搜索规则返回零条匹配也可能由单源服务报告为 emptyResult。
-        if (error.detail?.startsWith('emptyResult · ') != true) {
-          failedSources++;
+        results[index] = await service.search(source, keyword);
+      } catch (error) {
+        final reason = sourceSearchFailureMessage(error);
+        if (reason != null) {
+          failures[index] = (
+            sourceName: sourceSearchDisplayName(source),
+            reason: reason,
+          );
         }
-      } catch (_) {
-        failedSources++;
       }
     }
   }
@@ -49,11 +70,45 @@ Future<({List<SearchBook> books, int failedSources})> searchBookSources(
     for (var i = 0; i < queue.length && i < maxConcurrentSources; i++)
       runWorker(),
   ]);
-  return (
-    books: results.nonNulls.expand((books) => books).toList(),
-    failedSources: failedSources,
+  return SourceSearchResults(
+    results.nonNulls.expand((books) => books).toList(),
+    failures.nonNulls.toList(),
   );
 }
+
+Future<void> showSourceSearchIssues(
+  BuildContext context,
+  List<SourceSearchIssue> issues,
+) => showDialog<void>(
+  context: context,
+  animationStyle: MediaQuery.disableAnimationsOf(context)
+      ? AnimationStyle.noAnimation
+      : null,
+  builder: (context) => AlertDialog(
+    title: const Text('书源搜索明细'),
+    scrollable: true,
+    content: SizedBox(
+      width: 360,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final issue in issues)
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              title: Text(issue.sourceName),
+              subtitle: Text(issue.reason),
+            ),
+        ],
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('关闭'),
+      ),
+    ],
+  ),
+);
 
 /// 跨源搜书。由调用方打开详情并保留本页的查询、范围和页码。
 class BookSearchPage extends StatefulWidget {
@@ -104,13 +159,14 @@ class _BookSearchPageState extends State<BookSearchPage> {
     skipTraversal: true,
   );
   List<BookSource> _sources = const [];
+  List<BookSource> _participatingSources = const [];
   List<SearchBookGroup> _groups = const [];
+  List<SourceSearchIssue> _failures = const [];
   String _scope = _allSources;
   String? _submitted;
   String? _fieldError;
   int _generation = 0;
   int _page = 0;
-  int _failedSources = 0;
   bool _loadingSources = true;
   bool _sourcesFailed = false;
   bool _searching = false;
@@ -131,7 +187,7 @@ class _BookSearchPageState extends State<BookSearchPage> {
       _query.text = widget.initialQuery;
       _submitted = null;
       _groups = const [];
-      _failedSources = 0;
+      _failures = const [];
       _fieldError = null;
       unawaited(_loadSources());
     }
@@ -160,6 +216,12 @@ class _BookSearchPageState extends State<BookSearchPage> {
         : isStaticExternalSource(source);
   }
 
+  String? _searchUnavailableReason(BookSource source) =>
+      sourceSearchUnavailableReason(
+        source,
+        staticExternal: _isStaticExternalSource(source),
+      );
+
   Future<void> _loadSources({bool keepScope = false}) async {
     final generation = ++_generation;
     setState(() {
@@ -178,20 +240,30 @@ class _BookSearchPageState extends State<BookSearchPage> {
       final sources = await widget.importService.services.repository.getAll();
       if (!mounted || generation != _generation) return;
       setState(() {
-        _sources = sources
+        _sources = sources;
+        _participatingSources = sources
             .where(
-              (source) => source.enabled && sourceHasSearchCapability(source),
+              (source) =>
+                  source.enabled && _searchUnavailableReason(source) == null,
             )
             .toList();
-        if (_scope != _allSources && _scopedSources.isEmpty) {
+        if (_scope != _allSources &&
+            _scopedSources.isEmpty &&
+            _scopeUnavailableReason == null) {
           _scope = _allSources;
           _scopeReset = true;
+          _submitted = null;
+          _groups = const [];
+          _failures = const [];
         } else {
           _scopeReset = false;
         }
         _loadingSources = false;
       });
-      if (_query.text.trim().isNotEmpty) unawaited(_search(_query.text));
+      final query = keepScope ? _submitted : _query.text;
+      if (!_scopeReset && query != null && query.trim().isNotEmpty) {
+        unawaited(_search(query));
+      }
     } catch (_) {
       if (!mounted || generation != _generation) return;
       setState(() {
@@ -217,10 +289,19 @@ class _BookSearchPageState extends State<BookSearchPage> {
     }
   }
 
+  BookSource? get _scopedSource => _scope.startsWith('source:')
+      ? _sources.where((s) => s.sourceKey == _scope.substring(7)).firstOrNull
+      : null;
+
+  String? get _scopeUnavailableReason {
+    final source = _scopedSource;
+    return source == null ? null : _searchUnavailableReason(source);
+  }
+
   List<BookSource> get _scopedSources => switch (_scope) {
-    _allSources => _sources,
+    _allSources => _participatingSources,
     _ when _scope.startsWith('group:') =>
-      _sources
+      _participatingSources
           .where(
             (source) =>
                 splitBookSourceGroups(source.bookSourceGroup)
@@ -228,8 +309,8 @@ class _BookSearchPageState extends State<BookSearchPage> {
           )
           .toList(),
     _ =>
-      _sources
-          .where((source) => source.bookSourceUrl == _scope.substring(7))
+      _participatingSources
+          .where((source) => source.sourceKey == _scope.substring(7))
           .toList(),
   };
 
@@ -308,7 +389,7 @@ class _BookSearchPageState extends State<BookSearchPage> {
       _fieldError = null;
       _submitted = keyword;
       _searching = sources.isNotEmpty;
-      _failedSources = 0;
+      _failures = const [];
       if (!retry) {
         _groups = const [];
         _page = 0;
@@ -330,8 +411,8 @@ class _BookSearchPageState extends State<BookSearchPage> {
 
     setState(() {
       _searching = false;
-      _failedSources = outcome.failedSources;
-      if (_failedSources < sources.length || _groups.isEmpty) {
+      _failures = outcome.failures;
+      if (_failures.length < sources.length || _groups.isEmpty) {
         _groups = mergeSearchResults(outcome.books);
       }
       _page = _page.clamp(0, _pageCount - 1).toInt();
@@ -347,6 +428,14 @@ class _BookSearchPageState extends State<BookSearchPage> {
     });
     final submitted = _submitted;
     if (submitted != null) unawaited(_search(submitted));
+  }
+
+  void _searchAllSources() {
+    final hadSubmission = _submitted != null;
+    _setScope(_allSources);
+    if (!hadSubmission && _query.text.trim().isNotEmpty) {
+      unawaited(_search(_query.text));
+    }
   }
 
   int get _pageCount =>
@@ -523,7 +612,8 @@ class _BookSearchPageState extends State<BookSearchPage> {
                     '${staticExternalCount > 0 ? ' · $staticExternalCount 个外部源仅静态记录' : ''}',
                     style: TextStyle(color: palette.muted),
                   ),
-                  if (sourceCount > 0 && widget.onOpenSources != null)
+                  if ((sourceCount > 0 || _scopeUnavailableReason != null) &&
+                      widget.onOpenSources != null)
                     TextButton(
                       onPressed: _openSources,
                       child: const Text('调整范围'),
@@ -543,7 +633,7 @@ class _BookSearchPageState extends State<BookSearchPage> {
                 child: Focus(
                   focusNode: _resultSummaryFocus,
                   child: Semantics(
-                    liveRegion: _groups.isNotEmpty && _failedSources == 0,
+                    liveRegion: _groups.isNotEmpty && _failures.isEmpty,
                     child: Text(
                       '${_groups.length} 部作品 · '
                       '${_groups.fold<int>(0, (count, group) => count + group.sourceCount)} 个候选来源',
@@ -560,7 +650,7 @@ class _BookSearchPageState extends State<BookSearchPage> {
 
   Widget _buildScope() {
     final groups =
-        _sources
+        _participatingSources
             .expand((source) => splitBookSourceGroups(source.bookSourceGroup))
             .toSet()
             .toList()
@@ -569,7 +659,11 @@ class _BookSearchPageState extends State<BookSearchPage> {
       _allSources: '全部参与源',
       for (final group in groups) 'group:$group': '分组 · $group',
       for (final source in _sources)
-        'source:${source.bookSourceUrl}': source.bookSourceName,
+        if ((source.enabled && sourceHasSearchConfiguration(source)) ||
+            source == _scopedSource)
+          'source:${source.sourceKey}':
+              '${sourceSearchDisplayName(source)}'
+              '${_searchUnavailableReason(source) == null ? '' : '（不可搜）'}',
     };
     return InputDecorator(
       decoration: const InputDecoration(labelText: '搜索范围', isDense: true),
@@ -606,6 +700,7 @@ class _BookSearchPageState extends State<BookSearchPage> {
   ) {
     final submitted = _submitted;
     final results = _groups.isEmpty ? null : _buildRows(workspace);
+    final unavailable = _scopeUnavailableReason;
     late final RegionStatusKind kind;
     String? message;
     String? description;
@@ -619,18 +714,34 @@ class _BookSearchPageState extends State<BookSearchPage> {
       kind = RegionStatusKind.error;
       message = '书源列表加载失败';
       action = () => _loadSources(keepScope: true);
-    } else if (_sources.isEmpty) {
+    } else if (unavailable != null) {
+      kind = RegionStatusKind.empty;
+      message = '此书源无法搜书';
+      description = unavailable;
+      if (_participatingSources.isNotEmpty) {
+        actionLabel = '搜索全部参与源';
+        action = _searchAllSources;
+      }
+    } else if (_participatingSources.isEmpty) {
       kind = RegionStatusKind.empty;
       message = '还没有参与搜书的源';
       description = '启用支持关键词搜索的书源后即可搜书。';
       actionLabel = '管理书源';
       action = widget.onOpenSources == null ? null : _openSources;
-    } else if (_failedSources > 0) {
+    } else if (_failures.isNotEmpty) {
       kind = RegionStatusKind.error;
-      message = _failedSources == searchableCount
+      message = _failures.length == searchableCount
           ? '搜书失败'
-          : '$_failedSources 个书源搜索失败';
-      description = results == null ? null : '已显示可用来源的结果。';
+          : '${_failures.length} 个书源搜索失败';
+      final failure = _failures.first;
+      final lines = [
+        '${failure.sourceName}：${failure.reason}',
+        if (results != null)
+          '已显示可用来源的结果。'
+        else if (_failures.length < searchableCount)
+          '其余书源未找到匹配的书。',
+      ];
+      description = lines.join('\n');
       action = submitted == null ? null : () => _search(submitted, retry: true);
     } else if (submitted != null && results == null) {
       kind = RegionStatusKind.empty;
@@ -654,29 +765,40 @@ class _BookSearchPageState extends State<BookSearchPage> {
       actionLabel: actionLabel,
       returnFocusNode: _submitFocus,
       fallbackFocusNode: _queryFocus,
-      child:
-          results ??
-          (kind == RegionStatusKind.idle && submitted == null
-              ? Wrap(
-                  spacing: 8,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    const Text('试试搜索'),
-                    TextButton(
-                      onPressed: () {
-                        _query.text = '雾港来信';
-                        unawaited(_search(_query.text));
-                      },
-                      child: const Text('雾港来信'),
-                    ),
-                    if (workspace <= 1050 && widget.onOpenDiscover != null)
-                      TextButton(
-                        onPressed: widget.onOpenDiscover,
-                        child: const Text('去发现'),
-                      ),
-                  ],
-                )
-              : null),
+      child: kind == RegionStatusKind.error && _failures.isNotEmpty
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                TextButton(
+                  onPressed: () => showSourceSearchIssues(context, _failures),
+                  child: const Text('查看明细'),
+                ),
+                ?results,
+              ],
+            )
+          : results ??
+                (kind == RegionStatusKind.idle && submitted == null
+                    ? Wrap(
+                        spacing: 8,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          const Text('试试搜索'),
+                          TextButton(
+                            onPressed: () {
+                              _query.text = '雾港来信';
+                              unawaited(_search(_query.text));
+                            },
+                            child: const Text('雾港来信'),
+                          ),
+                          if (workspace <= 1050 &&
+                              widget.onOpenDiscover != null)
+                            TextButton(
+                              onPressed: widget.onOpenDiscover,
+                              child: const Text('去发现'),
+                            ),
+                        ],
+                      )
+                    : null),
     );
   }
 

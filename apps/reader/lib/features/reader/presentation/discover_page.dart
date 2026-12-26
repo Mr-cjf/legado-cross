@@ -7,11 +7,13 @@ import 'package:material_ui/material_ui.dart';
 import '../../../core/contracts/book_source_repository.dart';
 import '../../../core/models/book_source.dart';
 import '../../../core/models/static_source.dart';
+import '../../../core/parser/dynamic_url_template.dart';
 import '../../../core/parser/parse_models.dart';
 import '../../../core/parser/parser_exception.dart';
 import '../../../core/parser/source_dispatch.dart';
 import '../../../core/parser/source_parser.dart';
-import '../../../core/parser/url_utils.dart' show resolveUrl;
+import '../../../core/parser/url_utils.dart' show resolveUrl, splitUrlOptions;
+import '../data/source_import_preview.dart' show sourceSearchUnavailableReason;
 import 'category_book_list.dart';
 import 'reader_theme.dart';
 import 'region_status.dart';
@@ -39,7 +41,7 @@ class DiscoverPage extends StatefulWidget {
   final ValueChanged<BookSource>? onSearchSource;
   final bool Function(SearchBook book, BookSource source)? isInShelf;
 
-  /// 从管理页进入时在目录中展开此书源。
+  /// 来源键 [BookSource.sourceKey]（旧书源即 bookSourceUrl）；从管理页进入时在目录中展开此书源。
   final String? initialSourceUrl;
 
   /// 父级每次明确要求跳转到 [initialSourceUrl] 时递增，消费后不再复用。
@@ -124,7 +126,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
 
   _DiscoverSource? _sourceFor(String? url) {
     for (final source in _sources) {
-      if (source.url == url) return source;
+      if (source.key == url) return source;
     }
     return null;
   }
@@ -132,11 +134,11 @@ class _DiscoverPageState extends State<DiscoverPage> {
   void _selectExplicitTarget(_DiscoverSource target) {
     final hadResults = _showResults;
     setState(() {
-      if (_active?.$1 != target.url) {
+      if (_active?.$1 != target.key) {
         _active = null;
         _catalogOrigin = null;
       }
-      _expanded.add(target.url);
+      _expanded.add(target.key);
       _query.clear();
       _group = '';
       _showResults = false;
@@ -200,7 +202,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
       _sources = catalog;
       _invalidSources = invalidSources;
       _loading = false;
-      _expanded.retainAll(catalog.map((source) => source.url));
+      _expanded.retainAll(catalog.map((source) => source.key));
       if (!catalog.any((source) => source.groups.contains(_group))) _group = '';
       if (active != null) {
         final current = _sourceFor(active.$1);
@@ -214,16 +216,16 @@ class _DiscoverPageState extends State<DiscoverPage> {
       final target = _sourceFor(focusSource);
       _pendingSourceUrl = null;
       if (target != null) {
-        if (_active?.$1 != target.url) {
+        if (_active?.$1 != target.key) {
           _active = null;
           _catalogOrigin = null;
         }
-        _expanded.add(target.url);
+        _expanded.add(target.key);
         _query.clear();
         _group = '';
         _showResults = false;
       } else if (firstCatalog && catalog.isNotEmpty) {
-        _expanded.add(catalog.first.url);
+        _expanded.add(catalog.first.key);
       }
     });
     if (hadResults && !_showResults) _focusAfterBuild(_catalogHeading);
@@ -260,14 +262,14 @@ class _DiscoverPageState extends State<DiscoverPage> {
     bool narrow = true,
     String? pickerFocus,
   }) {
-    final next = (source.url, index);
+    final next = (source.key, index);
     if (_active == next) {
       // 重复激活已选分类：不重建书单，仅恢复结果区可见并归位焦点，双栏不再滚回顶部。
       final restore = !_showResults || (fromCatalog && _catalogOrigin != next);
       if (restore) {
         setState(() {
           if (fromCatalog) _catalogOrigin = next;
-          _expanded.add(source.url);
+          _expanded.add(source.key);
           _showResults = true;
         });
       }
@@ -277,13 +279,13 @@ class _DiscoverPageState extends State<DiscoverPage> {
     setState(() {
       _active = next;
       if (fromCatalog) _catalogOrigin = next;
-      _expanded.add(source.url);
+      _expanded.add(source.key);
       _showResults = true;
     });
     if (fromCatalog) {
       _focusAfterBuild(_resultHeading, scrollToTop: true);
     } else if (pickerFocus != null) {
-      final node = _pickerFocus[(source.url, pickerFocus)];
+      final node = _pickerFocus[(source.key, pickerFocus)];
       _focusAfterBuild(node ?? _resultHeading, fallback: _resultHeading);
     }
   }
@@ -501,7 +503,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
                 childCount: matches.length,
                 findChildIndexCallback: (key) {
                   final index = matches.indexWhere(
-                    (source) => ValueKey(source.url) == key,
+                    (source) => ValueKey(source.key) == key,
                   );
                   return index < 0 ? null : index;
                 },
@@ -520,15 +522,18 @@ class _DiscoverPageState extends State<DiscoverPage> {
     bool phone,
     ModuPalette palette,
   ) {
-    final expanded = _expanded.contains(entry.url);
-    final selected = _active?.$1 == entry.url;
+    final expanded = _expanded.contains(entry.key);
+    final selected = _active?.$1 == entry.key;
     final detail = '${entry.groupLabel} · ${entry.entryCount} 个入口';
-    final showSearch =
-        widget.onSearchSource != null &&
-        entry.source.enabled &&
-        (entry.source.searchUrl?.trim().isNotEmpty ?? false);
+    final showSearch = widget.onSearchSource != null && entry.source.enabled;
+    final searchUnavailable = showSearch
+        ? sourceSearchUnavailableReason(
+            entry.source,
+            staticExternal: entry.staticExternal,
+          )
+        : null;
     return DecoratedBox(
-      key: ValueKey(entry.url),
+      key: ValueKey(entry.key),
       decoration: BoxDecoration(
         border: Border(top: BorderSide(color: palette.line)),
       ),
@@ -541,7 +546,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
               child: ModuAction(
                 label: '${entry.name}，$detail',
                 onPressed: () => setState(() {
-                  if (!_expanded.remove(entry.url)) _expanded.add(entry.url);
+                  if (!_expanded.remove(entry.key)) _expanded.add(entry.key);
                 }),
                 child: Padding(
                   padding: const EdgeInsets.symmetric(
@@ -626,7 +631,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
                       ),
                     );
                   }
-                  final identity = (entry.url, index);
+                  final identity = (entry.key, index);
                   final unavailable = _unavailableReason(category);
                   final action = category.isButton;
                   return _DiscoverChoice(
@@ -649,7 +654,15 @@ class _DiscoverPageState extends State<DiscoverPage> {
                 },
               ),
             ),
-          if (expanded && showSearch)
+          if (expanded && showSearch && searchUnavailable != null)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: Text(
+                searchUnavailable,
+                style: TextStyle(color: palette.muted),
+              ),
+            ),
+          if (expanded && showSearch && searchUnavailable == null)
             Align(
               alignment: Alignment.centerLeft,
               child: ModuAction(
@@ -711,7 +724,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
 
     final index = active.$2;
     final source = entry.source;
-    final category = _requestCategory(source, entry.entries[index]);
+    final category = entry.entries[index];
     final header = _resultHeader(
       entry,
       category,
@@ -749,6 +762,8 @@ class _DiscoverPageState extends State<DiscoverPage> {
     final isImage = readingKindOf(source) == SourceReadingKind.image;
     final parser = widget.parser;
     final isInShelf = widget.isInShelf;
+    final firstPageUrl = _expandedCategoryUrl(source, category, 1);
+    final secondPageUrl = _expandedCategoryUrl(source, category, 2);
     return Semantics(
       container: true,
       explicitChildNodes: true,
@@ -761,11 +776,16 @@ class _DiscoverPageState extends State<DiscoverPage> {
           sourceName: entry.name,
           workspaceWidth: contentWidth,
           ranked: _isRanked(category),
-          hasPageTemplate: category.pageUrl(1) != category.pageUrl(2),
+          hasPageTemplate:
+              firstPageUrl != null &&
+              secondPageUrl != null &&
+              firstPageUrl != secondPageUrl,
           usePager: isImage,
           pageUrl: isImage
-              ? (page) =>
-                    resolveUrl(source.bookSourceUrl, category.pageUrl(page))
+              ? (page) => _categoryAddressPreview(
+                  _expandedCategoryUrl(source, category, page),
+                  baseUrl: source.bookSourceUrl,
+                )
               : null,
           loadPage: (page) => parser.exploreBooks(source, category, page: page),
           onOpenBook: (book) => widget.onOpenBook(book, source),
@@ -821,7 +841,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
             model: comic,
             active: index,
             focusNodeFor: (key) =>
-                _pickerFocus.putIfAbsent((entry.url, key), () => FocusNode()),
+                _pickerFocus.putIfAbsent((entry.key, key), () => FocusNode()),
             onSelect: (next, focusKey) =>
                 _choose(entry, next, pickerFocus: focusKey),
           ),
@@ -916,7 +936,12 @@ class _DiscoverSource {
   final BookSource source;
   final List<ExploreCategory> entries;
   final bool staticExternal;
+
+  /// 真实请求地址（解析、展示、请求用）。
   String get url => source.bookSourceUrl;
+
+  /// 稳定书源身份键（同址异名用于区分）。
+  String get key => source.sourceKey;
   String get name {
     final label = source.bookSourceName.trim();
     if (label.isNotEmpty) return label;
@@ -952,8 +977,10 @@ class _DiscoverSource {
 bool _isHeading(ExploreCategory category) =>
     category.type == ExploreEntryType.title || category.isGroupHeader;
 
-String _entryTitle(ExploreCategory category) =>
-    category.title.trim().isEmpty ? category.url : category.title;
+String _entryTitle(ExploreCategory category) {
+  if (category.title.trim().isNotEmpty) return category.title;
+  return _categoryAddressPreview(category.url) ?? '未命名分类';
+}
 
 String? _unavailableReason(ExploreCategory category) {
   if (category.isButton) return '此维护操作需要脚本支持。';
@@ -971,20 +998,33 @@ bool _isRanked(ExploreCategory category) {
   };
 }
 
-ExploreCategory _requestCategory(BookSource source, ExploreCategory category) {
-  // G/B/W 静态提取会保留 U 里的来源地址占位符。
-  const placeholder = '{{source.getBookSourceUrl()}}';
-  if (!category.url.contains(placeholder)) return category;
-  return ExploreCategory(
-    title: category.title,
-    url: category.url.replaceAll(placeholder, source.bookSourceUrl),
-    type: category.type,
-    action: category.action,
-    style: category.style,
-    infoMap: category.infoMap,
-    layout: category.layout,
-    infoFields: category.infoFields,
-  );
+String? _expandedCategoryUrl(
+  BookSource source,
+  ExploreCategory category,
+  int page,
+) {
+  try {
+    return category.pageUrl(page, bookSourceUrl: source.bookSourceUrl);
+  } on DynamicUrlTemplateException {
+    return null;
+  }
+}
+
+String? _categoryAddressPreview(String? url, {String? baseUrl}) {
+  if (url == null ||
+      url.trim().isEmpty ||
+      url.contains('{{') ||
+      isDynamicScriptUrlTemplate(url)) {
+    return null;
+  }
+  try {
+    final address = splitUrlOptions(url, phase: 'explore').url;
+    return baseUrl == null ? address : resolveUrl(baseUrl, address);
+  } on ParserException {
+    return null;
+  } on FormatException {
+    return null;
+  }
 }
 
 TextStyle _titleStyle(ModuPalette palette, double size) => TextStyle(

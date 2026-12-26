@@ -201,7 +201,7 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
       if (!mounted || request != _sourceRequest) return;
       setState(
         () => _sources = {
-          for (final source in sources) source.bookSourceUrl.trim(): source,
+          for (final source in sources) source.sourceKey.trim(): source,
         },
       );
     } catch (_) {
@@ -214,11 +214,13 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
   };
 
   String _sourceNameOf(BookshelfBook book) {
-    final name = _sources[book.sourceUrl.trim()]?.bookSourceName.trim();
+    // book.sourceUrl 为来源键 sourceKey（旧书源即 bookSourceUrl）。
+    final source = _sources[book.sourceUrl.trim()];
+    final name = source?.bookSourceName.trim();
     if (name != null && name.isNotEmpty) return name;
-    return book.sourceName.trim().isNotEmpty
-        ? book.sourceName.trim()
-        : book.sourceUrl.trim();
+    if (book.sourceName.trim().isNotEmpty) return book.sourceName.trim();
+    // 仅真实 bookSourceUrl 可辨认时展示网址；内部键缺失时展示缺源文案。
+    return sourceFallbackLabel(source?.bookSourceUrl, book.sourceUrl);
   }
 
   bool _matchesShelfQuery(BookshelfBook book, String query) =>

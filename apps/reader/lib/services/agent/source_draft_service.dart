@@ -106,6 +106,10 @@ class SourceDraftService {
   /// 当前支持的草案文件 schemaVersion。
   static const int schemaVersion = 1;
 
+  /// URL 命中多条同址书源时的失败提示：旧草案协议只按 URL 定位、
+  /// 没有来源键选择，无法区分用户确认目标，必须拒绝保存/删除。
+  static const String ambiguousSourceMessage = '该地址对应多个书源，请在书源管理中选择具体书源。';
+
   final AtomicJsonStore _store;
   final FileBookSourceRepository _repository;
   final SourceDebugger _debugger;
@@ -171,7 +175,9 @@ class SourceDraftService {
   ) {
     final schema = raw['schemaVersion'];
     if (schema is! int || schema != schemaVersion) {
-      throw DraftStoreException('草案存储 schemaVersion 不支持: $schema（仅支持 $schemaVersion）');
+      throw DraftStoreException(
+        '草案存储 schemaVersion 不支持: $schema（仅支持 $schemaVersion）',
+      );
     }
     final revision = raw['revision'];
     if (revision is! int || revision < 0) {
@@ -418,85 +424,87 @@ class SourceDraftService {
     final now = DateTime.now();
     final next = _cloneMap();
     final SourceDraft updated;
-    if (draft.operation == DraftOperation.delete) {
-      final targetExists =
-          await _repository.getByUrl(draft.bookSourceUrl) != null;
+    final matches = await _sourcesByUrl(draft.bookSourceUrl);
+    checkCancelled();
+    if (matches.length > 1) {
+      // 同址多条：旧协议无法区分确认目标，直接验证失败且不改写正式库。
+      updated = _ambiguousFailure(draft, now);
+    } else if (draft.operation == DraftOperation.delete) {
+      final targetExists = matches.isNotEmpty;
       checkCancelled();
       updated = draft.copyWith(
-            status: DraftStatus.verified,
-            verification: CandidateVerification(
-              verified: true,
-              stages: <VerificationStage>[
-                VerificationStage(
-                  stage: 'delete',
-                  ok: true,
-                  message: targetExists
-                      ? '目标书源存在，确认时将删除'
-                      : '目标书源不存在，确认时按无操作处理',
-                ),
-              ],
-              checkedAt: now,
+        status: DraftStatus.verified,
+        verification: CandidateVerification(
+          verified: true,
+          stages: <VerificationStage>[
+            VerificationStage(
+              stage: 'delete',
+              ok: true,
+              message: targetExists ? '目标书源存在，确认时将删除' : '目标书源不存在，确认时按无操作处理',
             ),
-            verifiedAgainstRevision: _repository.revision,
-            lastError: null,
-            updatedAt: now,
-          );
-        } else {
-          final candidate = draft.candidate;
-          if (candidate == null) {
-            throw StateError('upsert 草案缺少候选书源: $id');
-          }
-          CandidateVerification verification;
-          try {
-            verification = await _debugger.verifyCandidate(
-              candidate,
-              timeout: timeout,
-              searchKeyword: _searchKeyword,
-              isCancelled: isCancelled,
-            );
-          } on VerificationCancelledException {
-            // 取消：不修改草案状态、不写盘。
-            throw DraftVerificationCancelledException(id);
-          } catch (error) {
-            verification = CandidateVerification(
-              verified: false,
-              stages: <VerificationStage>[
-                VerificationStage(
-                  stage: SourceDebugger.verifyStageSearch,
-                  ok: false,
-                  message: HttpLogSanitizer.redactBody('验证执行异常: $error'),
-                ),
-              ],
-              checkedAt: now,
-            );
-          }
-          if (verification.verified) {
-            updated = draft.copyWith(
-              status: DraftStatus.verified,
-              verification: verification,
-              verifiedAgainstRevision: _repository.revision,
-              lastError: null,
-              updatedAt: now,
-            );
-          } else {
-            final failed = verification.stages
-                .where((stage) => !stage.ok)
-                .map((stage) => '${stage.stage}: ${stage.message}')
-                .join('；');
-            updated = draft.copyWith(
-              status: DraftStatus.failed,
-              verification: verification,
-              verifiedAgainstRevision: null,
-              lastError: failed.isEmpty ? '候选验证未通过' : failed,
-              updatedAt: now,
-            );
-          }
-        }
-        checkCancelled();
-        next[id] = updated;
-        await _commit(next);
-        return _copyDraft(updated);
-      });
+          ],
+          checkedAt: now,
+        ),
+        verifiedAgainstRevision: _repository.revision,
+        lastError: null,
+        updatedAt: now,
+      );
+    } else {
+      final candidate = draft.candidate;
+      if (candidate == null) {
+        throw StateError('upsert 草案缺少候选书源: $id');
+      }
+      CandidateVerification verification;
+      try {
+        verification = await _debugger.verifyCandidate(
+          candidate,
+          timeout: timeout,
+          searchKeyword: _searchKeyword,
+          isCancelled: isCancelled,
+        );
+      } on VerificationCancelledException {
+        // 取消：不修改草案状态、不写盘。
+        throw DraftVerificationCancelledException(id);
+      } catch (error) {
+        verification = CandidateVerification(
+          verified: false,
+          stages: <VerificationStage>[
+            VerificationStage(
+              stage: SourceDebugger.verifyStageSearch,
+              ok: false,
+              message: HttpLogSanitizer.redactBody('验证执行异常: $error'),
+            ),
+          ],
+          checkedAt: now,
+        );
+      }
+      if (verification.verified) {
+        updated = draft.copyWith(
+          status: DraftStatus.verified,
+          verification: verification,
+          verifiedAgainstRevision: _repository.revision,
+          lastError: null,
+          updatedAt: now,
+        );
+      } else {
+        final failed = verification.stages
+            .where((stage) => !stage.ok)
+            .map((stage) => '${stage.stage}: ${stage.message}')
+            .join('；');
+        updated = draft.copyWith(
+          status: DraftStatus.failed,
+          verification: verification,
+          verifiedAgainstRevision: null,
+          lastError: failed.isEmpty ? '候选验证未通过' : failed,
+          updatedAt: now,
+        );
+      }
+    }
+    checkCancelled();
+    next[id] = updated;
+    await _commit(next);
+    return _copyDraft(updated);
+  });
 
   // ---------------------------------------------------------------------------
   // 确认
@@ -544,6 +552,17 @@ class SourceDraftService {
     final verifiedAgainst = draft.verifiedAgainstRevision;
     if (draft.status != DraftStatus.verified || verifiedAgainst == null) {
       throw DraftNotVerifiedException(id: id, status: draft.status);
+    }
+
+    // 3.5) 同址多条：旧协议只按 URL 定位，无法区分用户确认目标，
+    // 包括升级前已验证通过的旧草案；置 failed 并拒绝提交，正式库不改动。
+    final matches = await _sourcesByUrl(draft.bookSourceUrl);
+    if (matches.length > 1) {
+      final now = DateTime.now();
+      final next = _cloneMap();
+      next[id] = _ambiguousFailure(draft, now);
+      await _commit(next);
+      throw DraftNotVerifiedException(id: id, status: DraftStatus.failed);
     }
 
     // 4) 自愈规则：
@@ -595,15 +614,22 @@ class SourceDraftService {
     }
 
     // 6) 条件提交：以验证时的仓库 revision 作为 CAS 依据。
+    // 唯一目标（含仅剩同址非 URL 内部键的 B）按该条目的 sourceKey 精确提交，
+    // 避免候选丢失内部键后覆盖 URL 主条目或制造同名副本。
+    final targetKey = matches.isEmpty ? null : matches.single.sourceKey;
     try {
       if (draft.operation == DraftOperation.upsert) {
+        final candidate = draft.candidate!;
+        final source = targetKey == null || targetKey == candidate.sourceKey
+            ? candidate
+            : candidate.copyWith(sourceKey: targetKey);
         await _repository.commitConditional(
           expectedRevision: verifiedAgainst,
-          upserts: <BookSource>[draft.candidate!],
+          upserts: <BookSource>[source],
         );
       } else {
-        await _repository.deleteByUrlConditional(
-          draft.bookSourceUrl,
+        await _repository.deleteBySourceKeyConditional(
+          targetKey ?? draft.bookSourceUrl,
           expectedRevision: verifiedAgainst,
         );
       }
@@ -638,9 +664,7 @@ class SourceDraftService {
       applied: true,
       alreadyApplied: false,
       repositoryRevision: appliedRevision,
-      message: draft.operation == DraftOperation.delete
-          ? '已确认删除书源'
-          : '已确认保存书源',
+      message: draft.operation == DraftOperation.delete ? '已确认删除书源' : '已确认保存书源',
     );
   });
 
@@ -716,7 +740,40 @@ class SourceDraftService {
     ],
   };
 
-  Map<String, SourceDraft> _cloneMap() => Map<String, SourceDraft>.from(_drafts);
+  Map<String, SourceDraft> _cloneMap() =>
+      Map<String, SourceDraft>.from(_drafts);
+
+  /// 正式库中 bookSourceUrl 与 [url] 完全相同的全部书源（同址异名可能有多个）。
+  Future<List<BookSource>> _sourcesByUrl(String url) async {
+    final all = await _repository.getAll();
+    return <BookSource>[
+      for (final source in all)
+        if (source.bookSourceUrl == url) source,
+    ];
+  }
+
+  /// 同址多条歧义时的失败草案状态（upsert 与 delete 共用）。
+  SourceDraft _ambiguousFailure(SourceDraft draft, DateTime now) {
+    return draft.copyWith(
+      status: DraftStatus.failed,
+      verification: CandidateVerification(
+        verified: false,
+        stages: <VerificationStage>[
+          VerificationStage(
+            stage: draft.operation == DraftOperation.delete
+                ? 'delete'
+                : 'bookSourceUrl',
+            ok: false,
+            message: ambiguousSourceMessage,
+          ),
+        ],
+        checkedAt: now,
+      ),
+      verifiedAgainstRevision: null,
+      lastError: ambiguousSourceMessage,
+      updatedAt: now,
+    );
+  }
 
   SourceDraft? _findByUrl(Map<String, SourceDraft> drafts, String url) {
     for (final draft in drafts.values) {
@@ -727,8 +784,7 @@ class SourceDraftService {
 
   String _nextId(Map<String, SourceDraft> drafts) {
     while (true) {
-      final id =
-          'draft-${DateTime.now().microsecondsSinceEpoch}-${++_idSeq}';
+      final id = 'draft-${DateTime.now().microsecondsSinceEpoch}-${++_idSeq}';
       if (!drafts.containsKey(id)) return id;
     }
   }
@@ -745,15 +801,11 @@ class SourceDraftService {
 
   static BookSource _cloneSource(BookSource source) {
     final decoded = jsonDecode(jsonEncode(source.toJson()));
-    return BookSource.fromJson(
-      Map<String, dynamic>.from(decoded as Map),
-    );
+    return BookSource.fromJson(Map<String, dynamic>.from(decoded as Map));
   }
 
   static SourceDraft _copyDraft(SourceDraft draft) {
     final decoded = jsonDecode(jsonEncode(draft.toJson()));
-    return SourceDraft.fromJson(
-      Map<String, dynamic>.from(decoded as Map),
-    );
+    return SourceDraft.fromJson(Map<String, dynamic>.from(decoded as Map));
   }
 }

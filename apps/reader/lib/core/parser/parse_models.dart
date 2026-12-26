@@ -28,7 +28,8 @@ class SearchBook {
   final String coverUrl;
   final String wordCount;
 
-  /// 来源书源的 `bookSourceUrl`；未知时为空串。
+  /// 来源书源的唯一键（`BookSource.sourceKey`，旧书源默认等于
+  /// `bookSourceUrl`，同址异名书源为内部键）；未知时为空串。
   final String origin;
 
   /// 来源书源的 `bookSourceName`；未知时为空串。
@@ -210,7 +211,22 @@ class ExploreCategory {
   );
 
   /// 构造第 [page] 页的 URL。
-  String pageUrl(int page) => expandUrlTemplate(url, page: page);
+  ///
+  /// 不传 [bookSourceUrl] 时保持旧行为（仅展开 `{{page}}`，其余占位符原样
+  /// 保留）；传入时改用与搜索共用的白名单动态模板展开（仅支持 `{{page}}` 与
+  /// `{{source.getBookSourceUrl()}}`，其他未知表达式抛出
+  /// [DynamicUrlTemplateException]）。
+  String pageUrl(int page, {String? bookSourceUrl}) {
+    if (bookSourceUrl == null) return expandUrlTemplate(url, page: page);
+    if (isDynamicUrl) {
+      throw const DynamicUrlTemplateException('分类地址是动态脚本地址，当前版本不支持');
+    }
+    return expandUrlTemplateWithContext(
+      url,
+      page: page,
+      bookSourceUrl: bookSourceUrl,
+    );
+  }
 }
 
 /// 书籍详情解析结果。

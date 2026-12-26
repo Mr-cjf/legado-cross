@@ -136,7 +136,7 @@ class _BookSourcesPageState extends State<BookSourcesPage> {
     try {
       final sources = await widget.repository.getAll();
       if (!mounted || request != _loadRequest) return;
-      final urls = sources.map((source) => source.bookSourceUrl).toSet();
+      final urls = sources.map((source) => source.sourceKey).toSet();
       final groups = sources.expand(_groups).toSet();
       setState(() {
         _sources = sources;
@@ -254,12 +254,27 @@ class _BookSourcesPageState extends State<BookSourcesPage> {
     );
   }
 
+  // 精确按 sourceKey 查找，避免仓库按 URL 回退到同址兄弟书源。
+  Future<BookSource?> _findExactSource(
+    BookSourceRepository repository,
+    String sourceKey,
+  ) async {
+    final keyRepository = repository is BookSourceKeyRepository
+        ? repository as BookSourceKeyRepository
+        : null;
+    if (keyRepository != null) {
+      return keyRepository.getBySourceKey(sourceKey);
+    }
+    final legacy = await repository.getByUrl(sourceKey);
+    return legacy != null && legacy.sourceKey == sourceKey ? legacy : null;
+  }
+
   Future<void> _edit([BookSource? source]) async {
     await _operate(
       (repository) async {
         BookSource? current;
         if (source != null) {
-          current = await repository.getByUrl(source.bookSourceUrl);
+          current = await _findExactSource(repository, source.sourceKey);
           if (current == null) {
             return const _SourceOperationResult(message: '该书源已移除。');
           }
@@ -285,25 +300,32 @@ class _BookSourcesPageState extends State<BookSourcesPage> {
     );
   }
 
+  bool _isStaticExternalSource(BookSource source) =>
+      widget.staticExternalSources && isStaticExternalSource(source);
+
   Future<void> _setEnabled(
     BookSource source,
     bool value, {
     required bool discover,
   }) async {
     await _operate((repository) async {
-      final current = await repository.getByUrl(source.bookSourceUrl);
+      final current = await _findExactSource(repository, source.sourceKey);
       if (current == null) {
         return const _SourceOperationResult(message: '该书源已移除。');
       }
-      final field = discover ? 'enabledExplore' : 'enabled';
-      if (value &&
-          !(discover
-              ? sourceHasDiscoverCapability(current)
-              : sourceHasSearchCapability(current))) {
-        return _SourceOperationResult(message: discover ? '未配置发现' : '未配置搜索');
+      final unavailable = discover
+          ? (sourceHasDiscoverCapability(current) ? null : '未配置发现')
+          : sourceSearchUnavailableReason(
+              current,
+              staticExternal: _isStaticExternalSource(current),
+            );
+      if (value && unavailable != null) {
+        return _SourceOperationResult(message: unavailable);
       }
       await repository.save(
-        BookSource.fromJson({...current.toJson(), field: value}),
+        discover
+            ? current.copyWith(enabledExplore: value)
+            : current.copyWith(enabled: value),
       );
       return const _SourceOperationResult(changed: true);
     }, failure: '开关保存失败，请重试。');
@@ -313,22 +335,26 @@ class _BookSourcesPageState extends State<BookSourcesPage> {
     final callback = discover ? widget.onDiscoverSource : widget.onSearchSource;
     if (callback == null || _busy) return;
     await _operate((repository) async {
-      final current = await repository.getByUrl(source.bookSourceUrl);
+      final current = await _findExactSource(repository, source.sourceKey);
       if (current == null) {
         return const _SourceOperationResult(message: '该书源已移除。');
       }
-      final capable = discover
-          ? sourceHasDiscoverCapability(current)
-          : sourceHasSearchCapability(current);
-      if (!capable) {
-        return _SourceOperationResult(message: discover ? '未配置发现' : '未配置搜索');
+      final unavailable = discover
+          ? (sourceHasDiscoverCapability(current) ? null : '未配置发现')
+          : sourceSearchUnavailableReason(
+              current,
+              staticExternal: _isStaticExternalSource(current),
+            );
+      if (unavailable != null) {
+        return _SourceOperationResult(message: unavailable);
       }
       final enabled = discover ? current.enabledExplore : current.enabled;
       if (enabled) {
         return _SourceOperationResult(onSuccess: () => callback(current));
       }
-      final field = discover ? 'enabledExplore' : 'enabled';
-      final updated = BookSource.fromJson({...current.toJson(), field: true});
+      final updated = discover
+          ? current.copyWith(enabledExplore: true)
+          : current.copyWith(enabled: true);
       await repository.save(updated);
       return _SourceOperationResult(
         changed: true,
@@ -341,7 +367,7 @@ class _BookSourcesPageState extends State<BookSourcesPage> {
     await _operate((repository) async {
       final sources = await repository.getAll();
       final current = sources
-          .where((item) => item.bookSourceUrl == source.bookSourceUrl)
+          .where((item) => item.sourceKey == source.sourceKey)
           .firstOrNull;
       if (current == null) {
         return const _SourceOperationResult(message: '该书源已移除。');
@@ -354,9 +380,7 @@ class _BookSourcesPageState extends State<BookSourcesPage> {
         }
         order -= 1;
       }
-      await repository.save(
-        BookSource.fromJson({...current.toJson(), 'customOrder': order}),
-      );
+      await repository.save(current.copyWith(customOrder: order));
       return _SourceOperationResult(
         changed: true,
         message: pinned ? '已取消置顶。' : '已置顶「${_sourceName(current)}」。',
@@ -365,9 +389,16 @@ class _BookSourcesPageState extends State<BookSourcesPage> {
   }
 
   Future<void> _export() async {
-    final urls = _selecting ? _selected.toList() : null;
+    final selectedKeys = _selecting ? _selected.toList() : null;
     await _operate((repository) async {
-      final json = await repository.exportJson(urls: urls);
+      final multi = repository is BookSourceMultiSourceRepository
+          ? repository as BookSourceMultiSourceRepository
+          : null;
+      final json = selectedKeys == null
+          ? await repository.exportJson()
+          : multi != null
+          ? await multi.exportJson(sourceKeys: selectedKeys)
+          : await repository.exportJson(urls: selectedKeys);
       try {
         await Clipboard.setData(ClipboardData(text: json));
       } catch (_) {
@@ -416,15 +447,34 @@ class _BookSourcesPageState extends State<BookSourcesPage> {
       return;
     }
     await _operate((repository) async {
+      // 选择可能已过期（如外部删除了选中项）：只保留仍精确存在的 sourceKey，
+      // 避免仓库按同 URL 回退误删同址的另一条书源。
+      final existingKeys = <String>{
+        for (final source in await repository.getAll()) source.sourceKey,
+      };
+      final liveKeys = urls.where(existingKeys.contains).toList();
+      if (liveKeys.isEmpty) {
+        return const _SourceOperationResult(
+          changed: true,
+          message: '已移除 0 个书源。',
+        );
+      }
       final int count;
       if (urls.length == 1) {
-        count = await repository.deleteByUrl(urls.single) ? 1 : 0;
+        final key = liveKeys.single;
+        final keyRepository = repository is BookSourceKeyRepository
+            ? repository as BookSourceKeyRepository
+            : null;
+        final deleted = keyRepository != null
+            ? await keyRepository.deleteBySourceKey(key)
+            : await repository.deleteByUrl(key);
+        count = deleted ? 1 : 0;
       } else {
         if (repository is! BookSourceBatchRepository) {
           return const _SourceOperationResult(message: '当前仓库不支持批量移除，请逐个移除书源。');
         }
         count = (await (repository as BookSourceBatchRepository).commitBatch(
-          deleteUrls: urls,
+          deleteUrls: liveKeys,
         )).removed;
       }
       return _SourceOperationResult(changed: true, message: '已移除 $count 个书源。');
@@ -465,13 +515,13 @@ class _BookSourcesPageState extends State<BookSourcesPage> {
       visible.add(source);
     }
     final insertionOrder = {
-      for (var i = 0; i < all.length; i++) all[i].bookSourceUrl: i,
+      for (var i = 0; i < all.length; i++) all[i].sourceKey: i,
     };
     return visible..sort((first, second) {
       final order = first.customOrder.compareTo(second.customOrder);
       if (order != 0) return order;
-      return insertionOrder[first.bookSourceUrl]!.compareTo(
-        insertionOrder[second.bookSourceUrl]!,
+      return insertionOrder[first.sourceKey]!.compareTo(
+        insertionOrder[second.sourceKey]!,
       );
     });
   }
@@ -680,7 +730,7 @@ class _BookSourcesPageState extends State<BookSourcesPage> {
     final all = _sources ?? const <BookSource>[];
     final visible = _visibleSources(all);
     final indexes = {
-      for (var i = 0; i < visible.length; i++) visible[i].bookSourceUrl: i,
+      for (var i = 0; i < visible.length; i++) visible[i].sourceKey: i,
     };
     final viewport = MediaQuery.sizeOf(context);
     final width = viewport.width;
@@ -720,23 +770,21 @@ class _BookSourcesPageState extends State<BookSourcesPage> {
                   delegate: SliverChildBuilderDelegate(
                     (context, index) {
                       final source = visible[index];
-                      final url = source.bookSourceUrl;
+                      final sourceKey = source.sourceKey;
                       return _SourceRow(
-                        key: ValueKey(url),
+                        key: ValueKey(sourceKey),
                         source: source,
-                        staticExternal:
-                            widget.staticExternalSources &&
-                            isStaticExternalSource(source),
+                        staticExternal: _isStaticExternalSource(source),
                         phone: phone,
                         desktop: desktop,
                         busy: _busy,
                         selecting: _selecting,
-                        selected: _selected.contains(url),
+                        selected: _selected.contains(sourceKey),
                         onSelect: (value) => setState(() {
                           if (value) {
-                            _selected.add(url);
+                            _selected.add(sourceKey);
                           } else {
-                            _selected.remove(url);
+                            _selected.remove(sourceKey);
                           }
                         }),
                         onSearchEnabled: (value) =>
@@ -758,7 +806,7 @@ class _BookSourcesPageState extends State<BookSourcesPage> {
                           ),
                           _SourceAction.refresh => _refresh(),
                           _SourceAction.delete => _remove([
-                            url,
+                            sourceKey,
                           ], name: _sourceName(source)),
                         },
                       );
@@ -860,7 +908,12 @@ class _SourceRowState extends State<_SourceRow> {
         ),
         PopupMenuItem(
           value: _SourceAction.search,
-          enabled: widget.onSearch != null && sourceHasSearchCapability(source),
+          enabled:
+              widget.onSearch != null &&
+              sourceHasSearchCapability(
+                source,
+                staticExternal: widget.staticExternal,
+              ),
           child: const Text('搜索'),
         ),
         const PopupMenuItem(value: _SourceAction.refresh, child: Text('刷新')),
@@ -888,7 +941,7 @@ class _SourceRowState extends State<_SourceRow> {
       mainAxisSize: MainAxisSize.min,
       children: [
         Switch(
-          key: ValueKey((widget.source.bookSourceUrl, label)),
+          key: ValueKey((widget.source.sourceKey, label)),
           value: value,
           materialTapTargetSize: MaterialTapTargetSize.padded,
           onChanged: capable && !widget.busy && !widget.selecting
@@ -920,7 +973,11 @@ class _SourceRowState extends State<_SourceRow> {
     final source = widget.source;
     final name = _sourceName(source);
     final groups = _groups(source);
-    final searchable = sourceHasSearchCapability(source);
+    final searchUnavailable = sourceSearchUnavailableReason(
+      source,
+      staticExternal: widget.staticExternal,
+    );
+    final searchable = searchUnavailable == null;
     final discoverable = sourceHasDiscoverCapability(source);
     final actionStyle = TextButton.styleFrom(minimumSize: _tapSize);
     return FocusableActionDetector(
@@ -1094,7 +1151,7 @@ class _SourceRowState extends State<_SourceRow> {
                               _switch(
                                 name: name,
                                 label: '参与搜书',
-                                unavailable: '未配置搜索',
+                                unavailable: searchUnavailable ?? '',
                                 value: source.enabled,
                                 capable: searchable,
                                 onChanged: widget.onSearchEnabled,

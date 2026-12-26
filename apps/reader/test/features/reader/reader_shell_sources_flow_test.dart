@@ -47,12 +47,14 @@ class _RecordingImportService extends SourceImportService {
   _RecordingImportService(super.services, {this.onSearch});
 
   final List<(String url, String keyword)> requests = <(String, String)>[];
+  final List<String> sourceKeys = <String>[];
   final List<SearchBook> Function(BookSource source, String keyword)? onSearch;
 
   @override
   Future<List<SearchBook>> search(BookSource source, String keyword) async {
     final normalized = keyword.trim();
     requests.add((source.bookSourceUrl, normalized));
+    sourceKeys.add(source.sourceKey);
     return onSearch?.call(source, normalized) ?? const <SearchBook>[];
   }
 }
@@ -1165,6 +1167,418 @@ void main() {
     expect(find.text('你的书架还是空的'), findsOneWidget);
     expect(find.byType(ShelfBookCard), findsNothing);
     expect(find.textContaining('已加入'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('真实 ReaderApp 壳层：同址异名书源一次与分批新增并存、独立复用与搜索选择、导入互不覆盖', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(412, 2000);
+    addTearDown(tester.view.reset);
+
+    const twinUrl = 'https://twin.example';
+    const twinKey = 'https://twin.example/';
+
+    Map<String, dynamic> twinSource({
+      required String name,
+      required String group,
+      required String path,
+      required int lastUpdateTime,
+      bool enabled = true,
+      bool enabledExplore = false,
+    }) => <String, dynamic>{
+      'bookSourceUrl': twinUrl,
+      'bookSourceName': name,
+      'bookSourceGroup': group,
+      'bookSourceType': 0,
+      'enabled': enabled,
+      'enabledExplore': enabledExplore,
+      'lastUpdateTime': lastUpdateTime,
+      'searchUrl': '$twinUrl/search/$path?q={{key}}',
+      'ruleSearch': <String, dynamic>{
+        'bookList': 'class.book-list@tag.li',
+        'name': 'tag.a@text',
+        'author': 'class.author@text',
+        'bookUrl': 'tag.a@href',
+      },
+    };
+
+    String fingerprint(BookSource source) => <Object?>[
+      source.sourceKey,
+      source.bookSourceUrl,
+      source.bookSourceName,
+      source.bookSourceGroup,
+      source.enabled,
+      source.enabledExplore,
+      source.lastUpdateTime,
+      source.searchUrl,
+    ].join('|');
+
+    Map<String, String> fingerprints(List<BookSource> sources) =>
+        <String, String>{
+          for (final source in sources) source.sourceKey: fingerprint(source),
+        };
+
+    final client = FakeSourceHttpClient(const <String, Object>{});
+    final repository = InMemoryBookSourceRepository(initialSources: const []);
+    final services = createDefaultAppServices(
+      repository: repository,
+      innerHttpClient: client,
+    );
+    addTearDown(services.close);
+    final importService = _RecordingImportService(
+      services,
+      onSearch: (source, keyword) {
+        if (keyword != '雾港') return const <SearchBook>[];
+        final bookName = switch (source.bookSourceName.trim()) {
+          '同址甲' => '甲之书',
+          '同址乙' => '乙之书',
+          '同址丙' => '丙之书',
+          _ => '未知之书',
+        };
+        return <SearchBook>[
+          SearchBook(
+            name: bookName,
+            author: '雾港作者',
+            bookUrl: '$twinKey/book/${source.sourceKey}',
+            origin: source.sourceKey,
+            originName: source.bookSourceName,
+          ),
+        ];
+      },
+    );
+    final controller = ReaderController(
+      storage: InMemoryReaderStorage(),
+      services: services,
+    );
+    addTearDown(controller.dispose);
+    await controller.load();
+
+    await tester.pumpWidget(
+      ReaderApp(controller: controller, importService: importService),
+    );
+    await tester.pumpAndSettle();
+
+    // --- 第一轮：空书架一次导入同址异名两条 + 同址同名重复项，新增 2、冲突 1 ---
+    expect(find.text('你的书架还是空的'), findsOneWidget);
+    await _tap(tester, find.widgetWithText(OutlinedButton, '添加书源').first);
+    expect(find.byType(Dialog), findsOneWidget);
+    expect(_dialogFinder(find.text('添加书源')), findsOneWidget);
+    await tester.enterText(
+      _dialogFinder(find.byType(TextField)),
+      jsonEncode(<Map<String, dynamic>>[
+        twinSource(
+          name: '同址甲',
+          group: '甲组',
+          path: 'alpha',
+          lastUpdateTime: 1700000000000,
+        ),
+        twinSource(
+          name: '同址乙',
+          group: '乙组',
+          path: 'beta',
+          lastUpdateTime: 1700000001000,
+        ),
+        twinSource(
+          name: '同址甲',
+          group: '重复组',
+          path: 'alpha-dup',
+          lastUpdateTime: 1700000002000,
+        ),
+      ]),
+    );
+    await tester.pump();
+    await _tap(tester, _dialogFinder(find.text('识别并预览')));
+    expect(_dialogFinder(find.text('确认导入书源')), findsOneWidget);
+    expect(_dialogFinder(find.text('新增 2')), findsOneWidget);
+    expect(_dialogFinder(find.text('可更新 0')), findsOneWidget);
+    expect(_dialogFinder(find.text('已存在 0')), findsOneWidget);
+    expect(_dialogFinder(find.text('冲突 1')), findsOneWidget);
+    expect(_dialogFinder(find.text('无效 0')), findsOneWidget);
+    expect(_dialogFinder(find.text('已选：新增 2 个，替换 0 个')), findsOneWidget);
+    expect(_dialogFinder(find.text('保留本地名称、分组及搜索 / 发现开关')), findsNothing);
+    await _tap(tester, _dialogFinder(find.text('保存所选书源')));
+    expect(_dialogFinder(find.text('搜索并加入书架')), findsOneWidget);
+    expect(_dialogFinder(find.text('成功导入 2 个书源，另有 1 个未通过校验。')), findsOneWidget);
+    expect(_dialogFinder(find.textContaining('已加入')), findsNothing);
+    expect(controller.books, isEmpty);
+    await _tap(tester, _dialogFinder(find.text('完成')));
+    expect(find.byType(Dialog), findsNothing);
+
+    // 两条同址记录各占独立 identity：首条沿用规范 URL 键，第二条使用非 HTTP 本地键。
+    var all = await repository.getAll();
+    expect(all, hasLength(2));
+    expect(all.map((source) => source.bookSourceName).toSet(), <String>{
+      '同址甲',
+      '同址乙',
+    });
+    final first = all.firstWhere((source) => source.bookSourceName == '同址甲');
+    final second = all.firstWhere((source) => source.bookSourceName == '同址乙');
+    for (final source in <BookSource>[first, second]) {
+      expect(source.bookSourceUrl, twinKey);
+      expect(source.enabled, isTrue);
+      expect(source.enabledExplore, isFalse);
+    }
+    expect(first.bookSourceGroup, '甲组');
+    expect(second.bookSourceGroup, '乙组');
+    expect(first.lastUpdateTime, 1700000000000);
+    expect(second.lastUpdateTime, 1700000001000);
+    expect(first.sourceKey, twinKey);
+    expect(second.sourceKey, isNot(twinKey));
+    expect(second.sourceKey.startsWith('http'), isFalse);
+
+    // 书源管理页并列显示两条同址书源，各自拥有独立开关。
+    await _tap(tester, _navTab('书源'));
+    expect(find.byType(BookSourcesPage), findsOneWidget);
+    expect(find.text('显示 2 / 2 个书源'), findsOneWidget);
+    expect(find.text('同址甲'), findsOneWidget);
+    expect(find.text('同址乙'), findsOneWidget);
+    expect(find.text('文本 · 已启用'), findsNWidgets(2));
+    expect(find.text(twinKey), findsNWidgets(2));
+    expect(find.byKey(ValueKey(first.sourceKey)), findsOneWidget);
+    expect(find.byKey(ValueKey(second.sourceKey)), findsOneWidget);
+    expect(
+      tester.widget<Switch>(_switchFor(first.sourceKey, '参与搜书')).value,
+      isTrue,
+    );
+    expect(
+      tester.widget<Switch>(_switchFor(second.sourceKey, '参与搜书')).value,
+      isTrue,
+    );
+
+    // 关闭一条的参与搜书不影响同址的另一条。
+    await _tap(tester, _switchFor(first.sourceKey, '参与搜书'));
+    expect((await repository.getByUrl(first.sourceKey))!.enabled, isFalse);
+    expect((await repository.getByUrl(second.sourceKey))!.enabled, isTrue);
+    expect(
+      tester.widget<Switch>(_switchFor(first.sourceKey, '参与搜书')).value,
+      isFalse,
+    );
+    expect(
+      tester.widget<Switch>(_switchFor(second.sourceKey, '参与搜书')).value,
+      isTrue,
+    );
+    await _tap(tester, _switchFor(first.sourceKey, '参与搜书'));
+    expect((await repository.getByUrl(first.sourceKey))!.enabled, isTrue);
+    expect((await repository.getByUrl(second.sourceKey))!.enabled, isTrue);
+
+    // 管理页复用第二条「去搜书」：搜索范围锁定该 sourceKey，只请求该条。
+    await _tap(
+      tester,
+      find.descendant(
+        of: find.byKey(ValueKey(second.sourceKey)),
+        matching: find.text('去搜书'),
+      ),
+    );
+    expect(find.byType(BookSearchPage), findsOneWidget);
+    expect(
+      tester.widget<DropdownButton<String>>(_scope).value,
+      'source:${second.sourceKey}',
+    );
+    expect(find.text('1 个书源参与搜书'), findsOneWidget);
+    await _keyboardSearch(tester, '雾港');
+    expect(importService.sourceKeys, <String>[second.sourceKey]);
+    expect(importService.requests, <(String, String)>[(twinKey, '雾港')]);
+    expect(find.text('乙之书'), findsWidgets);
+    expect(find.text('甲之书'), findsNothing);
+    expect(find.text('1 部作品 · 1 个候选来源'), findsOneWidget);
+    await _tap(tester, find.byTooltip('返回'));
+    expect(find.byType(BookSearchPage), findsNothing);
+    expect(find.byType(BookSourcesPage), findsOneWidget);
+
+    // 书架去搜书为全量范围：两个源各自独立出书，可切换来源范围单选。
+    await _tap(tester, _navTab('书架'));
+    expect(find.text('你的书架还是空的'), findsOneWidget);
+    await _tap(tester, find.widgetWithText(OutlinedButton, '搜书'));
+    expect(find.byType(BookSearchPage), findsOneWidget);
+    expect(tester.widget<DropdownButton<String>>(_scope).value, 'all');
+    expect(find.text('2 个书源参与搜书'), findsOneWidget);
+    final beforeAll = importService.sourceKeys.length;
+    await _keyboardSearch(tester, '雾港');
+    final allKeys = importService.sourceKeys.sublist(beforeAll);
+    expect(allKeys, hasLength(2));
+    expect(allKeys.toSet(), <String>{first.sourceKey, second.sourceKey});
+    expect(find.text('甲之书'), findsWidgets);
+    expect(find.text('乙之书'), findsWidgets);
+    expect(find.text('1 个来源'), findsNWidgets(2));
+    expect(find.text('2 部作品 · 2 个候选来源'), findsOneWidget);
+
+    final beforeScope = importService.sourceKeys.length;
+    await tester.tap(_scope);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('同址甲').last);
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<DropdownButton<String>>(_scope).value,
+      'source:${first.sourceKey}',
+    );
+    expect(importService.sourceKeys.sublist(beforeScope), <String>[
+      first.sourceKey,
+    ]);
+    expect(find.text('甲之书'), findsWidgets);
+    expect(find.text('乙之书'), findsNothing);
+    expect(find.text('1 部作品 · 1 个候选来源'), findsOneWidget);
+    await _tap(tester, find.byTooltip('返回'));
+    expect(find.byType(BookSearchPage), findsNothing);
+
+    // --- 第二轮：已存在两条同址源后，从书源页分批导入同址第三名，不覆盖前两条 ---
+    await _tap(tester, _navTab('书源'));
+    expect(find.byType(BookSourcesPage), findsOneWidget);
+    final beforeBatch = fingerprints(all);
+    await _tap(tester, find.text('导入书源'));
+    expect(find.byType(Dialog), findsOneWidget);
+    expect(_dialogFinder(find.text('搜索并加入书架')), findsOneWidget);
+    await _tap(tester, _dialogFinder(find.text('再导入一个')));
+    expect(_dialogFinder(find.text('添加书源')), findsOneWidget);
+    await tester.enterText(
+      _dialogFinder(find.byType(TextField)),
+      jsonEncode(
+        twinSource(
+          name: '同址丙',
+          group: '丙组',
+          path: 'gamma',
+          lastUpdateTime: 1740000000000,
+        ),
+      ),
+    );
+    await tester.pump();
+    await _tap(tester, _dialogFinder(find.text('识别并预览')));
+    expect(_dialogFinder(find.text('确认导入书源')), findsOneWidget);
+    expect(_dialogFinder(find.text('新增 1')), findsOneWidget);
+    expect(_dialogFinder(find.text('可更新 0')), findsOneWidget);
+    expect(_dialogFinder(find.text('已存在 0')), findsOneWidget);
+    expect(_dialogFinder(find.text('冲突 0')), findsOneWidget);
+    expect(_dialogFinder(find.text('无效 0')), findsOneWidget);
+    expect(_dialogFinder(find.text('已选：新增 1 个，替换 0 个')), findsOneWidget);
+    await _tap(tester, _dialogFinder(find.text('保存所选书源')));
+    expect(_dialogFinder(find.text('成功导入 1 个书源。')), findsOneWidget);
+    await _tap(tester, _dialogFinder(find.text('完成')));
+    expect(find.byType(Dialog), findsNothing);
+
+    all = await repository.getAll();
+    expect(all, hasLength(3));
+    final third = all.firstWhere((source) => source.bookSourceName == '同址丙');
+    expect(third.bookSourceUrl, twinKey);
+    expect(third.bookSourceGroup, '丙组');
+    expect(third.lastUpdateTime, 1740000000000);
+    expect(<String>{
+      first.sourceKey,
+      second.sourceKey,
+      third.sourceKey,
+    }, hasLength(3));
+    expect(third.sourceKey.startsWith('http'), isFalse);
+    var afterBatch = fingerprints(all);
+    expect(afterBatch[first.sourceKey], beforeBatch[first.sourceKey]);
+    expect(afterBatch[second.sourceKey], beforeBatch[second.sourceKey]);
+    expect(afterBatch[third.sourceKey], isNot(beforeBatch[first.sourceKey]));
+    expect(find.text('显示 3 / 3 个书源'), findsOneWidget);
+    expect(find.text('同址甲'), findsOneWidget);
+    expect(find.text('同址乙'), findsOneWidget);
+    expect(find.text('同址丙'), findsOneWidget);
+    expect(find.text('文本 · 已启用'), findsNWidgets(3));
+
+    // --- 第三轮：同址同名（含首尾空白）较新配置仍按更新处理，保留本地名称/分组/开关 ---
+    await _tap(tester, find.text('导入书源'));
+    expect(_dialogFinder(find.text('搜索并加入书架')), findsOneWidget);
+    await _tap(tester, _dialogFinder(find.text('再导入一个')));
+    expect(_dialogFinder(find.text('添加书源')), findsOneWidget);
+    await tester.enterText(
+      _dialogFinder(find.byType(TextField)),
+      jsonEncode(
+        twinSource(
+          name: ' 同址甲 ',
+          group: '新甲组',
+          path: 'alpha-v2',
+          lastUpdateTime: 1750000000000,
+          enabled: false,
+          enabledExplore: true,
+        ),
+      ),
+    );
+    await tester.pump();
+    await _tap(tester, _dialogFinder(find.text('识别并预览')));
+    expect(_dialogFinder(find.text('确认导入书源')), findsOneWidget);
+    expect(_dialogFinder(find.text('可更新 1')), findsOneWidget);
+    expect(_dialogFinder(find.text('新增 0')), findsOneWidget);
+    expect(_dialogFinder(find.text('已存在 0')), findsOneWidget);
+    expect(_dialogFinder(find.text('冲突 0')), findsOneWidget);
+    expect(_dialogFinder(find.text('无效 0')), findsOneWidget);
+    expect(_dialogFinder(find.text('已选：新增 0 个，替换 1 个')), findsOneWidget);
+    final preserve = find.ancestor(
+      of: find.text('保留本地名称、分组及搜索 / 发现开关'),
+      matching: find.byType(CheckboxListTile),
+    );
+    expect(preserve, findsOneWidget);
+    expect(tester.widget<CheckboxListTile>(preserve).value, isTrue);
+    await _tap(tester, _dialogFinder(find.text('保存所选书源')));
+    expect(_dialogFinder(find.text('成功更新 1 个。')), findsOneWidget);
+    expect(_dialogFinder(find.textContaining('已加入')), findsNothing);
+    await _tap(tester, _dialogFinder(find.text('完成')));
+    expect(find.byType(Dialog), findsNothing);
+
+    all = await repository.getAll();
+    expect(all, hasLength(3));
+    final updated = all.firstWhere(
+      (source) => source.sourceKey == first.sourceKey,
+    );
+    expect(updated.bookSourceUrl, twinKey);
+    expect(updated.bookSourceName, '同址甲');
+    expect(updated.bookSourceGroup, '甲组');
+    expect(updated.enabled, isTrue);
+    expect(updated.enabledExplore, isFalse);
+    expect(updated.searchUrl, '$twinUrl/search/alpha-v2?q={{key}}');
+    expect(updated.lastUpdateTime, 1750000000000);
+    final afterUpdate = fingerprints(all);
+    expect(afterUpdate[second.sourceKey], afterBatch[second.sourceKey]);
+    expect(afterUpdate[third.sourceKey], afterBatch[third.sourceKey]);
+    expect(afterUpdate.keys.toSet(), afterBatch.keys.toSet());
+    expect(afterUpdate[first.sourceKey], isNot(afterBatch[first.sourceKey]));
+    expect(find.text('显示 3 / 3 个书源'), findsOneWidget);
+    expect(find.text('文本 · 已启用'), findsNWidgets(3));
+    expect(find.textContaining('新甲组'), findsNothing);
+
+    // --- 第四轮：同址同名较旧配置归为已存在，默认不勾选，关闭后不写入 ---
+    final beforeExisting = fingerprints(all);
+    await _tap(tester, find.text('导入书源'));
+    expect(_dialogFinder(find.text('搜索并加入书架')), findsOneWidget);
+    await _tap(tester, _dialogFinder(find.text('再导入一个')));
+    expect(_dialogFinder(find.text('添加书源')), findsOneWidget);
+    await tester.enterText(
+      _dialogFinder(find.byType(TextField)),
+      jsonEncode(
+        twinSource(
+          name: '同址乙',
+          group: '乙组新',
+          path: 'beta-old',
+          lastUpdateTime: 1000,
+        ),
+      ),
+    );
+    await tester.pump();
+    await _tap(tester, _dialogFinder(find.text('识别并预览')));
+    expect(_dialogFinder(find.text('确认导入书源')), findsOneWidget);
+    expect(_dialogFinder(find.text('已存在 1')), findsOneWidget);
+    expect(_dialogFinder(find.text('可更新 0')), findsOneWidget);
+    expect(_dialogFinder(find.text('新增 0')), findsOneWidget);
+    expect(_dialogFinder(find.text('冲突 0')), findsOneWidget);
+    expect(_dialogFinder(find.text('无效 0')), findsOneWidget);
+    expect(_dialogFinder(find.text('已选：新增 0 个，替换 0 个')), findsOneWidget);
+    expect(_dialogFinder(find.text('保留本地名称、分组及搜索 / 发现开关')), findsOneWidget);
+    await _tap(tester, _dialogFinder(find.byTooltip('关闭')));
+    expect(find.byType(Dialog), findsNothing);
+
+    all = await repository.getAll();
+    expect(all, hasLength(3));
+    expect(fingerprints(all), beforeExisting);
+    expect(find.byType(BookSourcesPage), findsOneWidget);
+    expect(find.text('显示 3 / 3 个书源'), findsOneWidget);
+    expect(find.text('同址甲'), findsOneWidget);
+    expect(find.text('同址乙'), findsOneWidget);
+    expect(find.text('同址丙'), findsOneWidget);
+    expect(find.textContaining('乙组新'), findsNothing);
+    expect(client.requests, isEmpty);
+    expect(controller.books, isEmpty);
     expect(tester.takeException(), isNull);
   });
 }

@@ -3,7 +3,10 @@ library;
 
 import 'dart:convert';
 
+import 'dynamic_url_template.dart';
 import 'parser_exception.dart';
+
+export 'dynamic_url_template.dart';
 
 final RegExp _pagePattern = RegExp(r'\{\{\s*page\s*\}\}');
 final RegExp _keyPattern = RegExp(r'\{\{\s*key\s*\}\}');
@@ -169,9 +172,7 @@ UrlRequestOptions parseUrlRequestOptions(
   }
   for (final key in raw.keys) {
     if (!_supportedOptionKeys.contains(key)) {
-      throw fail(
-        'URL 选项含未知键 "$key"（支持: ${_supportedOptionKeys.join(' / ')}）',
-      );
+      throw fail('URL 选项含未知键 "$key"（支持: ${_supportedOptionKeys.join(' / ')}）');
     }
   }
 
@@ -330,8 +331,7 @@ String resolveUrl(String baseUrl, String ref) {
     final comma = text.lastIndexOf(',', searchFrom);
     if (comma < 0) break;
     var brace = comma + 1;
-    while (brace < text.length &&
-        (text[brace] == ' ' || text[brace] == '\t')) {
+    while (brace < text.length && (text[brace] == ' ' || text[brace] == '\t')) {
       brace++;
     }
     if (brace < text.length && text[brace] == '{') {
@@ -381,9 +381,7 @@ Map<String, String> _decodeHeaderMap(
       throw fail('$label 的键必须是非空字符串');
     }
     final headerValue = entry.value;
-    if (headerValue is! String &&
-        headerValue is! num &&
-        headerValue is! bool) {
+    if (headerValue is! String && headerValue is! num && headerValue is! bool) {
       throw fail('$label.$key 必须是字符串');
     }
     result[key.trim()] = headerValue.toString();
@@ -400,4 +398,113 @@ String _requireNonEmptyString(
     throw fail('URL 选项 $key 必须是非空字符串');
   }
   return value.trim();
+}
+
+/// 构建搜索请求地址（白名单模板展开、相对地址按 [bookSourceUrl] 解析与 HTTP(S) 校验）。
+///
+/// - [searchUrl]：书源原始搜索地址模板（可含 `{{key}}` / `{{page}}` /
+///   `{{source.getBookSourceUrl()}}` 与 URL 尾随选项）；
+/// - [bookSourceUrl]：运行时 `BookSource.bookSourceUrl` 原值（不自动补斜杠，
+///   不使用内部 sourceKey）；
+/// - [key]：搜索关键词（`key` 占位符按 URL 编码插入）；[page]：页码。
+///
+/// 返回展开并解析后的地址（尾随选项原样保留，交由请求构造阶段拆分）。
+/// 失败抛出 [DynamicUrlTemplateException]（固定安全原因，不含原始表达式/地址/
+/// 规则/选项）。
+String buildSearchUrl({
+  required String searchUrl,
+  required String bookSourceUrl,
+  required String key,
+  required int page,
+}) {
+  return _resolveSearchUrl(
+    searchUrl: searchUrl,
+    bookSourceUrl: bookSourceUrl,
+    key: key,
+    page: page,
+  ).resolved;
+}
+
+/// 搜索地址能力判断：`null` 表示当前版本支持构建该搜索地址，否则返回安全简短的
+/// 中文原因（不含原始表达式、地址或规则）。
+///
+/// 与 [SourceParser.search] 运行时使用同一 URL 构建/校验逻辑；关键词/页码使用
+/// 占位样本。
+String? searchUrlUnsupportedReason(String searchUrl, String bookSourceUrl) {
+  try {
+    final built = _resolveSearchUrl(
+      searchUrl: searchUrl,
+      bookSourceUrl: bookSourceUrl,
+      key: 'keyword',
+      page: 1,
+    );
+    parseUrlRequestOptions(built.options, phase: 'search');
+    return null;
+  } on DynamicUrlTemplateException catch (e) {
+    return e.reason;
+  } on ParserException {
+    return '搜索地址的尾随选项不受支持或格式无效';
+  }
+}
+
+({String resolved, String url, Map<String, dynamic> options})
+_resolveSearchUrl({
+  required String searchUrl,
+  required String bookSourceUrl,
+  required String key,
+  required int page,
+}) {
+  final trimmed = searchUrl.trim();
+  if (trimmed.isEmpty) {
+    throw const DynamicUrlTemplateException('书源未配置搜索地址');
+  }
+  if (isDynamicScriptUrlTemplate(trimmed)) {
+    throw const DynamicUrlTemplateException('搜索地址是动态脚本地址，当前版本不支持');
+  }
+  final expanded = expandUrlTemplateWithContext(
+    trimmed,
+    key: key,
+    page: page,
+    bookSourceUrl: bookSourceUrl,
+  );
+  if (isDynamicScriptUrlTemplate(expanded)) {
+    throw const DynamicUrlTemplateException('搜索地址是动态脚本地址，当前版本不支持');
+  }
+  final String resolved;
+  try {
+    resolved = resolveUrl(bookSourceUrl, expanded);
+  } catch (_) {
+    throw const DynamicUrlTemplateException('搜索地址无法解析');
+  }
+  final ({String url, Map<String, dynamic> options}) split;
+  try {
+    split = splitUrlOptions(resolved, phase: 'search');
+  } on ParserException {
+    throw const DynamicUrlTemplateException('搜索地址的尾随选项格式无效');
+  } catch (_) {
+    throw const DynamicUrlTemplateException('搜索地址无法解析');
+  }
+  if (_containsControlCharacter(split.url) ||
+      split.url.contains('{') ||
+      split.url.contains('}')) {
+    throw const DynamicUrlTemplateException('搜索地址格式无效');
+  }
+  final uri = Uri.tryParse(split.url);
+  final scheme = uri?.scheme.toLowerCase();
+  if (uri == null ||
+      (scheme != 'http' && scheme != 'https') ||
+      uri.host.isEmpty) {
+    throw const DynamicUrlTemplateException('搜索地址不是有效的 HTTP(S) 地址');
+  }
+  if (uri.userInfo.isNotEmpty) {
+    throw const DynamicUrlTemplateException('搜索地址不能包含用户名或密码');
+  }
+  return (resolved: resolved, url: split.url, options: split.options);
+}
+
+bool _containsControlCharacter(String value) {
+  for (final code in value.codeUnits) {
+    if (code < 0x20 || code == 0x7f) return true;
+  }
+  return false;
 }

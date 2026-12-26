@@ -282,6 +282,7 @@ class RuleContext {
     this.variables = const <String, Object?>{},
     this.headers,
     this.charset,
+    this.xpathElementAsXml = false,
   });
 
   /// 当前页面 URL，用于相对 URL 解析。
@@ -299,12 +300,30 @@ class RuleContext {
   /// 页面字符集（null 表示自动检测）。
   final String? charset;
 
+  /// XPath 选中元素节点时是否返回序列化 XML。
+  ///
+  /// 列表/容器字段（如 bookList、chapterList、init）为 true，供后续字段
+  /// 规则继续解析子元素；标量字段（默认 false）取元素文本，避免把标签
+  /// 当作取值。
+  final bool xpathElementAsXml;
+
   RuleContext withVariable(String key, Object? value) => RuleContext(
     baseUrl: baseUrl,
     sourceKey: sourceKey,
     variables: <String, Object?>{...variables, key: value},
     headers: headers,
     charset: charset,
+    xpathElementAsXml: xpathElementAsXml,
+  );
+
+  /// 派生只改变 [xpathElementAsXml] 的上下文。
+  RuleContext withXPathElementAsXml(bool value) => RuleContext(
+    baseUrl: baseUrl,
+    sourceKey: sourceKey,
+    variables: variables,
+    headers: headers,
+    charset: charset,
+    xpathElementAsXml: value,
   );
 }
 
@@ -361,8 +380,10 @@ class RuleResponse {
   String? get first => values.isEmpty ? null : values.first;
 
   /// 五态判别结果。
-  RuleOutcome get outcome =>
-      classifyRuleOutcome(hasValues: values.isNotEmpty, diagnostics: diagnostics);
+  RuleOutcome get outcome => classifyRuleOutcome(
+    hasValues: values.isNotEmpty,
+    diagnostics: diagnostics,
+  );
 }
 
 /// 规则执行引擎契约（Wave 3B/3C 实现）。

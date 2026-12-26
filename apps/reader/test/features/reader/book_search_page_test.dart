@@ -1,9 +1,11 @@
 import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:legado_cross/core/contracts/rule_engine.dart';
 import 'package:legado_cross/core/models/book_source.dart';
 import 'package:legado_cross/core/models/rules.dart';
 import 'package:legado_cross/core/parser/parse_models.dart';
+import 'package:legado_cross/core/parser/parser_exception.dart';
 import 'package:legado_cross/core/parser/search_merger.dart';
 import 'package:legado_cross/core/services/app_services.dart';
 import 'package:legado_cross/features/reader/data/reader_controller.dart';
@@ -15,6 +17,8 @@ import 'package:legado_cross/features/reader/presentation/book_result_row.dart';
 import 'package:legado_cross/features/reader/presentation/book_search_page.dart';
 import 'package:legado_cross/features/reader/presentation/reader_theme.dart';
 import 'package:material_ui/material_ui.dart';
+
+import '../../core/parser/parser_test_support.dart';
 
 const _first = BookSource(
   bookSourceUrl: 'https://one.example',
@@ -42,6 +46,12 @@ const _discoverOnly = BookSource(
   bookSourceUrl: 'https://discover.example',
   bookSourceName: '发现书屋',
   exploreUrl: '/explore',
+);
+const _dynamic = BookSource(
+  bookSourceUrl: 'https://dynamic.example',
+  bookSourceName: '动态书房',
+  searchUrl: '/search?q={{java.privateSearch()}}',
+  ruleSearch: BookListRule(bookList: 'books'),
 );
 
 SearchBook _entry(
@@ -93,7 +103,7 @@ Future<void> _keyboardSearch(WidgetTester tester, String query) async {
 void main() {
   Future<ReaderController> pumpSearch(
     WidgetTester tester,
-    _SearchService service, {
+    SourceImportService service, {
     ValueChanged<SearchBookGroup>? onDetail,
     FutureOr<void> Function()? onSources,
     String initialQuery = '',
@@ -219,13 +229,16 @@ void main() {
     expect(find.text('正在搜书…'), findsOneWidget);
     expect(find.byType(CircularProgressIndicator), findsNothing);
 
-    pending.completeError(const SourceImportException('网络异常'));
+    pending.completeError(TimeoutException('token=private'));
     await tester.pumpAndSettle();
     expect(find.text('搜书失败'), findsOneWidget);
+    expect(find.text('白鹭书屋：搜索超时，请稍后重试。'), findsOneWidget);
+    expect(find.textContaining('token=private'), findsNothing);
     await tester.tap(find.text('重试'));
     await tester.pumpAndSettle();
     expect(find.text('没有找到匹配的书'), findsOneWidget);
     expect(find.text('0 部作品 · 0 个候选来源'), findsOneWidget);
+    expect(find.text('查看明细'), findsNothing);
     expect(tester.widget<TextField>(_field).controller!.text, '不存在');
     expect(service.requests, List.filled(2, (_second.bookSourceUrl, '不存在')));
     expect(find.text('搜索全部参与源'), findsOneWidget);
@@ -237,13 +250,19 @@ void main() {
       createDefaultAppServices(initialSources: [_first, _second]),
       (source, _) async {
         if (source == _second && !retry) {
-          throw const SourceImportException('网络异常');
+          throw const ParserException(
+            kind: ParserErrorKind.http,
+            phase: 'search',
+            message: 'raw request cookie',
+          );
         }
         return [_entry(source)];
       },
     );
     await pumpSearch(tester, service, initialQuery: '雾港');
     expect(find.text('1 个书源搜索失败'), findsOneWidget);
+    expect(find.textContaining('白鹭书屋：网络连接异常'), findsOneWidget);
+    expect(find.textContaining('raw request cookie'), findsNothing);
     expect(find.byType(BookResultRow), findsOneWidget);
 
     retry = true;
@@ -251,6 +270,137 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('1 部作品 · 2 个候选来源'), findsOneWidget);
     expect(find.text('重试'), findsNothing);
+  });
+
+  testWidgets('全部失败的明细按书源显示安全分类，重试可回到正常空结果', (tester) async {
+    var retry = false;
+    final service = _SearchService(
+      createDefaultAppServices(initialSources: [_first, _second]),
+      (source, _) async {
+        if (retry) return [];
+        if (source == _first) {
+          throw const ParserException(
+            kind: ParserErrorKind.http,
+            phase: 'search',
+            message: 'password=private',
+            url: 'https://secret.example/request',
+            statusCode: 403,
+          );
+        }
+        throw ParserException.fromDiagnostic(
+          diagnostic: const JsDiagnostic(
+            code: RuleDiagnosticCode.capabilityUnsupported,
+            message: 'private script body',
+            jsStack: ['private stack frame'],
+          ),
+          phase: 'search',
+          rule: 'private rule body',
+        );
+      },
+    );
+    await pumpSearch(tester, service, initialQuery: '雾港');
+    expect(find.text('搜书失败'), findsOneWidget);
+    expect(find.text('没有找到匹配的书'), findsNothing);
+    await tester.tap(find.text('查看明细'));
+    await tester.pumpAndSettle();
+    final dialog = find.byType(AlertDialog);
+    expect(
+      tester
+          .widgetList<ListTile>(
+            find.descendant(of: dialog, matching: find.byType(ListTile)),
+          )
+          .map(
+            (tile) =>
+                ((tile.title! as Text).data, (tile.subtitle! as Text).data),
+          ),
+      [('松窗书房', '服务器返回 HTTP 403。'), ('白鹭书屋', '当前版本不支持该书源的搜索规则。')],
+    );
+    for (final secret in [
+      'private',
+      'secret.example',
+      'one.example',
+      'two.example',
+    ]) {
+      expect(find.textContaining(secret), findsNothing);
+    }
+    await tester.tap(find.text('关闭'));
+    await tester.pumpAndSettle();
+    retry = true;
+    await tester.tap(find.text('重试'));
+    await tester.pumpAndSettle();
+    expect(find.text('没有找到匹配的书'), findsOneWidget);
+    expect(find.text('查看明细'), findsNothing);
+    expect(service.requests, [
+      (_first.bookSourceUrl, '雾港'),
+      (_second.bookSourceUrl, '雾港'),
+      (_first.bookSourceUrl, '雾港'),
+      (_second.bookSourceUrl, '雾港'),
+    ]);
+  });
+
+  testWidgets('缺少必填条目的书源显示失败，列表未匹配的书源正常完成', (tester) async {
+    final noName = _first.copyWith(
+      ruleSearch: const BookListRule(
+        bookList: 'matched',
+        name: '.private-title@text',
+        bookUrl: '.book@href',
+      ),
+    );
+    final noLink = _second.copyWith(
+      ruleSearch: const BookListRule(
+        bookList: 'matched',
+        name: '.title@text',
+        bookUrl: '.private-book@href',
+      ),
+    );
+    const noMatch = BookSource(
+      bookSourceUrl: 'https://empty.example.test',
+      bookSourceName: '空列表书源',
+      searchUrl: '/search?q={{key}}',
+      ruleSearch: BookListRule(bookList: 'unmatched'),
+    );
+    final http = FakeSourceHttpClient({
+      for (final source in [noName, noLink, noMatch])
+        '${source.bookSourceUrl}/search?q=book': '离线响应',
+    });
+    final service = SourceImportService(
+      createDefaultAppServices(
+        initialSources: [noName, noLink, noMatch],
+        innerHttpClient: http,
+        ruleEngine: FakeRuleEngine(
+          keyedRules({
+            'matched': ['item'],
+            '.title@text': '测试书名',
+            '.book@href': '/books/1',
+          }),
+        ),
+      ),
+    );
+
+    await pumpSearch(tester, service, initialQuery: 'book');
+
+    expect(http.requests, hasLength(3));
+    expect(find.text('2 个书源搜索失败'), findsOneWidget);
+    expect(find.text('没有找到匹配的书'), findsNothing);
+    await tester.tap(find.text('查看明细'));
+    await tester.pumpAndSettle();
+    final tiles = tester.widgetList<ListTile>(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byType(ListTile),
+      ),
+    );
+    expect(
+      tiles.map(
+        (tile) => ((tile.title! as Text).data, (tile.subtitle! as Text).data),
+      ),
+      unorderedEquals([
+        (noName.bookSourceName, '搜索结果缺少书名。'),
+        (noLink.bookSourceName, '搜索结果缺少书目链接。'),
+      ]),
+    );
+    expect(find.textContaining('private-'), findsNothing);
+    expect(find.textContaining('/search?q='), findsNothing);
   });
 
   testWidgets('旧请求晚返回时不覆盖新查询，分页跨窗口宽度保持', (tester) async {
@@ -289,7 +439,7 @@ void main() {
     ]);
   });
 
-  testWidgets('初始指定书源已停用时改用所有参与源', (tester) async {
+  testWidgets('初始指定书源已停用时提示范围变更并等待提交', (tester) async {
     final service = _SearchService(
       createDefaultAppServices(initialSources: [_first, _disabled]),
       (source, _) async => [_entry(source)],
@@ -303,6 +453,52 @@ void main() {
 
     expect(find.text('所选范围已不可用，已切换到全部参与源。'), findsOneWidget);
     expect(tester.widget<DropdownButton<String>>(_scope).value, 'all');
+    expect(service.requests, isEmpty);
+    await tester.tap(_submit);
+    await tester.pumpAndSettle();
+    expect(service.requests, [(_first.bookSourceUrl, '雾港')]);
+  });
+
+  testWidgets('不可执行的同址异名书源保留范围且不请求其他书源', (tester) async {
+    final dynamicVariant = _dynamic.copyWith(
+      bookSourceUrl: _first.bookSourceUrl,
+      sourceKey: BookSource.variantKey(
+        _first.bookSourceUrl,
+        _dynamic.bookSourceName,
+      ),
+    );
+    final service = _SearchService(
+      createDefaultAppServices(
+        initialSources: [_first, dynamicVariant, _discoverOnly],
+      ),
+      (source, _) async => [_entry(source)],
+    );
+    await pumpSearch(
+      tester,
+      service,
+      initialSource: dynamicVariant.sourceKey,
+      initialQuery: '雾港',
+    );
+    expect(
+      tester.widget<DropdownButton<String>>(_scope).value,
+      'source:${dynamicVariant.sourceKey}',
+    );
+    expect(find.text('此书源无法搜书'), findsOneWidget);
+    expect(find.textContaining('不支持'), findsOneWidget);
+    expect(find.textContaining('privateSearch'), findsNothing);
+    expect(service.requests, isEmpty);
+
+    await tester.tap(find.text('搜索全部参与源'));
+    await tester.pumpAndSettle();
+    expect(service.requests, [(_first.bookSourceUrl, '雾港')]);
+    expect(find.byType(BookResultRow), findsOneWidget);
+
+    await tester.tap(_scope);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('动态书房（不可搜）').last);
+    await tester.pumpAndSettle();
+    expect(find.text('此书源无法搜书'), findsOneWidget);
+    expect(find.byType(BookResultRow), findsNothing);
     expect(service.requests, [(_first.bookSourceUrl, '雾港')]);
   });
 

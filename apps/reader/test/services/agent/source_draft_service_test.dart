@@ -119,7 +119,8 @@ class _Harness {
   bool _closed = false;
 
   String get draftsPath => '${dir.path}${Platform.pathSeparator}drafts.v1.json';
-  String get sourcesPath => '${dir.path}${Platform.pathSeparator}sources.v1.json';
+  String get sourcesPath =>
+      '${dir.path}${Platform.pathSeparator}sources.v1.json';
 
   static Future<_Harness> open({
     Map<String, Object>? routes,
@@ -437,9 +438,7 @@ void main() {
       expect(restored.toJson().containsKey('unknownField'), isFalse);
 
       expect(
-        () => SourceDraft.fromJson(
-          raw..['operation'] = 'unknown-operation',
-        ),
+        () => SourceDraft.fromJson(raw..['operation'] = 'unknown-operation'),
         throwsA(isA<FormatException>()),
       );
     });
@@ -458,10 +457,12 @@ void main() {
       expect(verified.lastError, isNull);
       final verification = verified.verification!;
       expect(verification.verified, isTrue);
-      expect(
-        verification.stages.map((s) => s.stage).toList(),
-        <String>['search', 'bookInfo', 'toc', 'content'],
-      );
+      expect(verification.stages.map((s) => s.stage).toList(), <String>[
+        'search',
+        'bookInfo',
+        'toc',
+        'content',
+      ]);
       expect(verification.stages.every((s) => s.ok), isTrue);
 
       expect(h.repository.revision, 0);
@@ -525,10 +526,7 @@ void main() {
 
       expect(verified.status, DraftStatus.verified);
       expect(verified.verifiedAgainstRevision, 0);
-      expect(
-        verified.verification!.stages.single.message,
-        contains('不存在'),
-      );
+      expect(verified.verification!.stages.single.message, contains('不存在'));
     });
 
     test('重申验证失败时不再保留旧的 verifiedAgainstRevision', () async {
@@ -637,23 +635,26 @@ void main() {
       expect(h.repository.revision, 0);
     });
 
-    test('expectedRevision 与草案 revision 不符：抛 DraftRevisionConflictException', () async {
-      final h = await _Harness.open();
-      addTearDown(h.dispose);
+    test(
+      'expectedRevision 与草案 revision 不符：抛 DraftRevisionConflictException',
+      () async {
+        final h = await _Harness.open();
+        addTearDown(h.dispose);
 
-      final draft = await h.service.createDraft(_source());
-      await h.service.verifyDraft(draft.id);
-      await expectLater(
-        h.service.confirm(draft.id, expectedRevision: 99),
-        throwsA(
-          isA<DraftRevisionConflictException>()
-              .having((e) => e.expectedRevision, 'expectedRevision', 99)
-              .having((e) => e.actualRevision, 'actualRevision', 1),
-        ),
-      );
-      expect(h.repository.revision, 0);
-      expect((await h.service.get(draft.id))!.status, DraftStatus.verified);
-    });
+        final draft = await h.service.createDraft(_source());
+        await h.service.verifyDraft(draft.id);
+        await expectLater(
+          h.service.confirm(draft.id, expectedRevision: 99),
+          throwsA(
+            isA<DraftRevisionConflictException>()
+                .having((e) => e.expectedRevision, 'expectedRevision', 99)
+                .having((e) => e.actualRevision, 'actualRevision', 1),
+          ),
+        );
+        expect(h.repository.revision, 0);
+        expect((await h.service.get(draft.id))!.status, DraftStatus.verified);
+      },
+    );
 
     test('验证后正式库被外部修改：置 stale 抛 DraftStaleException 且不写库', () async {
       final h = await _Harness.open();
@@ -739,7 +740,10 @@ void main() {
       await h.service.verifyDraft(draft.id);
       await h.service.confirm(draft.id, expectedRevision: 1);
 
-      final revised = await h.service.reviseDraft(draft.id, _source(name: '第二版'));
+      final revised = await h.service.reviseDraft(
+        draft.id,
+        _source(name: '第二版'),
+      );
       expect(revised.revision, 2);
       expect(revised.applied, isFalse);
       expect(revised.status, DraftStatus.unverified);
@@ -801,6 +805,202 @@ void main() {
     });
   });
 
+  group('SourceDraftService 同址异名兼容保护', () {
+    // 同址异名 B：内部键为非 URL 的来源键。
+    BookSource sameUrlB({String name = '同址源 B'}) {
+      return _source(name: name).copyWith(
+        sourceKey: BookSource.allocateSourceKey(_draftUrl, name, <String>[
+          _draftUrl,
+        ]),
+      );
+    }
+
+    test('多条同址：upsert 验证失败且确认不改写正式库', () async {
+      final h = await _Harness.open();
+      addTearDown(h.dispose);
+      await h.seedFormal(_source(name: '主源 A'));
+      await h.seedFormal(sameUrlB());
+      expect(h.repository.revision, 2);
+      expect(sameUrlB().sourceKey, isNot(_draftUrl));
+
+      final draft = await h.service.createDraft(_source(name: '同址源 B 更新'));
+      final verified = await h.service.verifyDraft(draft.id);
+      expect(verified.status, DraftStatus.failed);
+      expect(verified.verifiedAgainstRevision, isNull);
+      expect(verified.lastError, contains('该地址对应多个书源'));
+      expect(verified.verification!.verified, isFalse);
+
+      await expectLater(
+        h.service.confirm(draft.id, expectedRevision: 1),
+        throwsA(isA<DraftNotVerifiedException>()),
+      );
+      expect(h.repository.revision, 2);
+      final all = await h.repository.getAll();
+      expect(all.length, 2);
+      expect(
+        (await h.repository.getBySourceKey(_draftUrl))!.bookSourceName,
+        '主源 A',
+      );
+      expect(
+        (await h.repository.getBySourceKey(sameUrlB().sourceKey))!
+            .bookSourceName,
+        '同址源 B',
+      );
+    });
+
+    test('多条同址：已验证旧草案确认被拦，不覆盖主项', () async {
+      final h = await _Harness.open();
+      addTearDown(h.dispose);
+      await h.seedFormal(_source(name: '主源 A'));
+
+      final draft = await h.service.createDraft(_source(name: '同址源 B 更新'));
+      final verified = await h.service.verifyDraft(draft.id);
+      expect(verified.status, DraftStatus.verified);
+      expect(verified.verifiedAgainstRevision, 1);
+
+      // 验证后外部新增同址兄弟：此时 URL 命中多条，旧草案也无法确定目标。
+      await h.seedFormal(sameUrlB());
+      expect(h.repository.revision, 2);
+
+      await expectLater(
+        h.service.confirm(draft.id, expectedRevision: 1),
+        throwsA(isA<DraftNotVerifiedException>()),
+      );
+      final failed = await h.service.get(draft.id);
+      expect(failed!.status, DraftStatus.failed);
+      expect(failed.applied, isFalse);
+      expect(failed.lastError, contains('该地址对应多个书源'));
+      expect(h.repository.revision, 2);
+      expect(
+        (await h.repository.getBySourceKey(_draftUrl))!.bookSourceName,
+        '主源 A',
+      );
+      expect(
+        (await h.repository.getBySourceKey(sameUrlB().sourceKey))!
+            .bookSourceName,
+        '同址源 B',
+      );
+    });
+
+    test('多条同址：delete 验证失败且确认不删任何书源', () async {
+      final h = await _Harness.open();
+      addTearDown(h.dispose);
+      await h.seedFormal(_source(name: '主源 A'));
+      await h.seedFormal(sameUrlB());
+
+      final draft = await h.service.createDeleteDraft(_draftUrl);
+      final verified = await h.service.verifyDraft(draft.id);
+      expect(verified.status, DraftStatus.failed);
+      expect(verified.verifiedAgainstRevision, isNull);
+      expect(verified.lastError, contains('该地址对应多个书源'));
+
+      await expectLater(
+        h.service.confirm(draft.id, expectedRevision: 1),
+        throwsA(isA<DraftNotVerifiedException>()),
+      );
+      expect(h.repository.revision, 2);
+      final all = await h.repository.getAll();
+      expect(all.length, 2);
+      expect(await h.repository.getByUrl(_draftUrl), isNotNull);
+    });
+
+    test('多条同址：已验证旧删除草案确认被拦，不误删主项或兄弟', () async {
+      final h = await _Harness.open();
+      addTearDown(h.dispose);
+      await h.seedFormal(_source(name: '主源 A'));
+
+      final draft = await h.service.createDeleteDraft(_draftUrl);
+      final verified = await h.service.verifyDraft(draft.id);
+      expect(verified.status, DraftStatus.verified);
+
+      await h.seedFormal(sameUrlB());
+      expect(h.repository.revision, 2);
+
+      await expectLater(
+        h.service.confirm(draft.id, expectedRevision: 1),
+        throwsA(isA<DraftNotVerifiedException>()),
+      );
+      final failed = await h.service.get(draft.id);
+      expect(failed!.status, DraftStatus.failed);
+      expect(failed.lastError, contains('该地址对应多个书源'));
+      expect(h.repository.revision, 2);
+      expect(
+        (await h.repository.getBySourceKey(_draftUrl))!.bookSourceName,
+        '主源 A',
+      );
+      expect(
+        (await h.repository.getBySourceKey(sameUrlB().sourceKey))!
+            .bookSourceName,
+        '同址源 B',
+      );
+    });
+
+    test('仅剩同址非 URL 内部键 B：upsert 在 B 原键提交，不制造副本', () async {
+      final h = await _Harness.open();
+      addTearDown(h.dispose);
+      final b = sameUrlB();
+      await h.seedFormal(b);
+      expect(h.repository.revision, 1);
+
+      final draft = await h.service.createDraft(_source(name: '同址源 B 更新'));
+      final verified = await h.service.verifyDraft(draft.id);
+      expect(verified.status, DraftStatus.verified);
+      expect(verified.verifiedAgainstRevision, 1);
+
+      final result = await h.service.confirm(draft.id, expectedRevision: 1);
+      expect(result.applied, isTrue);
+      expect(h.repository.revision, 2);
+
+      final all = await h.repository.getAll();
+      expect(all.length, 1);
+      expect(all.single.sourceKey, b.sourceKey);
+      expect(all.single.bookSourceName, '同址源 B 更新');
+      expect(await h.repository.getBySourceKey(_draftUrl), isNull);
+    });
+
+    test('仅剩同址非 URL 内部键 B：delete 精确删除该键并保留并发校验', () async {
+      final h = await _Harness.open();
+      addTearDown(h.dispose);
+      final b = sameUrlB();
+      await h.seedFormal(b);
+      await h.seedFormal(_source(url: 'https://other.test', name: '其他源'));
+      expect(h.repository.revision, 2);
+
+      final draft = await h.service.createDeleteDraft(_draftUrl);
+      final verified = await h.service.verifyDraft(draft.id);
+      expect(verified.status, DraftStatus.verified);
+      expect(verified.verifiedAgainstRevision, 2);
+
+      // 验证后外部变化：确认被并发校验拦下（stale），不删除 B。
+      await h.seedFormal(_source(url: 'https://other2.test', name: '外部源'));
+      expect(h.repository.revision, 3);
+      await expectLater(
+        h.service.confirm(draft.id, expectedRevision: 1),
+        throwsA(isA<DraftStaleException>()),
+      );
+      expect(await h.repository.getBySourceKey(b.sourceKey), isNotNull);
+      expect(h.repository.revision, 3);
+
+      // 重新验证后确认：精确删除 B 原键，其他书源保留。
+      final reverified = await h.service.verifyDraft(draft.id);
+      expect(reverified.status, DraftStatus.verified);
+      final result = await h.service.confirm(draft.id, expectedRevision: 1);
+      expect(result.applied, isTrue);
+      expect(await h.repository.getBySourceKey(b.sourceKey), isNull);
+      final all = await h.repository.getAll();
+      expect(all.length, 2);
+      expect(all.any((s) => s.bookSourceUrl == _draftUrl), isFalse);
+      expect(
+        await h.repository.getBySourceKey('https://other.test'),
+        isNotNull,
+      );
+      expect(
+        await h.repository.getBySourceKey('https://other2.test'),
+        isNotNull,
+      );
+    });
+  });
+
   group('SourceDraftService 取消与生命周期', () {
     test('cancel 删除草案并落盘；重复 cancel 与不存在 id 幂等', () async {
       final h = await _Harness.open();
@@ -825,10 +1025,7 @@ void main() {
       await h.service.verifyDraft(draft.id);
       await h.service.confirm(draft.id, expectedRevision: 1);
 
-      await expectLater(
-        h.service.cancel(draft.id),
-        throwsA(isA<StateError>()),
-      );
+      await expectLater(h.service.cancel(draft.id), throwsA(isA<StateError>()));
       final kept = await h.service.get(draft.id);
       expect(kept, isNotNull);
       expect(kept!.applied, isTrue);
@@ -930,23 +1127,24 @@ void main() {
 
       final draft = await h.service.createDraft(_source());
       h.flaky.failNext = true;
-      await expectLater(
-        h.service.close(),
-        throwsA(isA<FileSystemException>()),
-      );
+      await expectLater(h.service.close(), throwsA(isA<FileSystemException>()));
       // close 失败后服务仍打开，可继续查询与修订。
       expect((await h.service.get(draft.id))!.id, draft.id);
       await h.closeService();
     });
 
     test('坏 drafts envelope 拒绝打开且原文件字节不变', () async {
-      await _expectOpenRejected('{"schemaVersion":99,"revision":1,"drafts":[]}');
+      await _expectOpenRejected(
+        '{"schemaVersion":99,"revision":1,"drafts":[]}',
+      );
       await _expectOpenRejected('{"schemaVersion":1,"revision":1,"drafts":{}}');
       await _expectOpenRejected(
         '{"schemaVersion":1,"revision":1,"drafts":[{"id":"x"}]}',
       );
       await _expectOpenRejected('{}');
-      await _expectOpenRejected('{"schemaVersion":"1","revision":1,"drafts":[]}');
+      await _expectOpenRejected(
+        '{"schemaVersion":"1","revision":1,"drafts":[]}',
+      );
       await _expectOpenRejected('not json at all');
     });
   });
@@ -1007,7 +1205,10 @@ void main() {
       expect(fetched, isNot(same(created)));
       expect(fetched!.candidate, isNot(same(created.candidate)));
       expect(fetched.candidate!.extra['futureField'], 'v1');
-      expect(fetched.candidate!.extra.containsKey('injectedFromSource'), isFalse);
+      expect(
+        fetched.candidate!.extra.containsKey('injectedFromSource'),
+        isFalse,
+      );
       expect(fetched.candidate!.bookSourceName, '示例源');
 
       // 再次读取仍是新的独立实例，内容与首次读取一致。
@@ -1015,7 +1216,10 @@ void main() {
       expect(again, isNot(same(fetched)));
       expect(again!.candidate, isNot(same(fetched.candidate)));
       expect(again.candidate!.extra['futureField'], 'v1');
-      expect((await h.service.list()).single.candidate!.extra['futureField'], 'v1');
+      expect(
+        (await h.service.list()).single.candidate!.extra['futureField'],
+        'v1',
+      );
     });
   });
 

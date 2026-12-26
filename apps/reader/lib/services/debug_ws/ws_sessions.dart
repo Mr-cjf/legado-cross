@@ -46,7 +46,10 @@ abstract class WsSession {
       socket.add(text);
       return true;
     } catch (_) {
-      close(WebSocketStatus.internalServerError, wsCloseReasonDebugConnectionError);
+      close(
+        WebSocketStatus.internalServerError,
+        wsCloseReasonDebugConnectionError,
+      );
       return false;
     }
   }
@@ -296,7 +299,10 @@ class BookSearchSession extends WsSession {
                 .search(source, key)
                 .timeout(config.searchSourceTimeout);
             perSource[index] = books
-                .map(searchBookToJson)
+                .map(
+                  (book) =>
+                      searchBookToJson(book, originUrl: source.bookSourceUrl),
+                )
                 .toList(growable: false);
           } catch (_) {
             // 单个书源失败或超时不影响其他书源。
@@ -330,16 +336,20 @@ class BookSearchSession extends WsSession {
 }
 
 /// 将 [SearchBook] 转为 WebSocket 搜索结果的 JSON 字段。
-Map<String, String> searchBookToJson(SearchBook book) => <String, String>{
-  'name': book.name,
-  'author': book.author,
-  'bookUrl': book.bookUrl,
-  'intro': book.intro,
-  'kind': book.kind,
-  'lastChapter': book.lastChapter,
-  'updateTime': book.updateTime,
-  'coverUrl': book.coverUrl,
-  'wordCount': book.wordCount,
-  'origin': book.origin,
-  'originName': book.originName,
-};
+///
+/// [SearchBook.origin] 为书源唯一键（同址异名书源为内部键），对外协议字段
+/// `origin` 应为书源地址；提供 [originUrl] 时覆盖输出，`originName` 原样保留。
+Map<String, String> searchBookToJson(SearchBook book, {String? originUrl}) =>
+    <String, String>{
+      'name': book.name,
+      'author': book.author,
+      'bookUrl': book.bookUrl,
+      'intro': book.intro,
+      'kind': book.kind,
+      'lastChapter': book.lastChapter,
+      'updateTime': book.updateTime,
+      'coverUrl': book.coverUrl,
+      'wordCount': book.wordCount,
+      'origin': originUrl ?? book.origin,
+      'originName': book.originName,
+    };

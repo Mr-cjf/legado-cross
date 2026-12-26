@@ -1,11 +1,13 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:legado_cross/core/contracts/rule_engine.dart';
 import 'package:legado_cross/core/contracts/source_http_client.dart';
+import 'package:legado_cross/core/engine/default_rule_engine.dart';
 import 'package:legado_cross/core/parser/parser.dart';
 
 import 'parser_test_support.dart';
 
-const String _searchHtml = '<html><body><div class="result">item-1</div>'
+const String _searchHtml =
+    '<html><body><div class="result">item-1</div>'
     '<div class="result">item-2</div></body></html>';
 
 RuleHandler _searchHandler() {
@@ -48,8 +50,7 @@ RuleHandler _searchHandler() {
 void main() {
   group('SourceParser.search', () {
     test('正常搜索：构造 URL 并按 ruleSearch 解析全部字段', () async {
-      const url =
-          'https://example.test/search?q=%E7%A4%BA%E4%BE%8B&page=2';
+      const url = 'https://example.test/search?q=%E7%A4%BA%E4%BE%8B&page=2';
       final http = FakeSourceHttpClient(<String, Object>{url: _searchHtml});
       final engine = FakeRuleEngine(_searchHandler());
       final parser = SourceParser(ruleEngine: engine, httpClient: http);
@@ -133,8 +134,10 @@ void main() {
     });
 
     test('相对 bookUrl 按重定向后的最终 URL 解析', () async {
-      const requestUrl = 'https://example.test/search?q=%E7%A4%BA%E4%BE%8B&page=1';
-      const finalUrl = 'https://m.example.test/search?q=%E7%A4%BA%E4%BE%8B&page=1';
+      const requestUrl =
+          'https://example.test/search?q=%E7%A4%BA%E4%BE%8B&page=1';
+      const finalUrl =
+          'https://m.example.test/search?q=%E7%A4%BA%E4%BE%8B&page=1';
       final http = FakeSourceHttpClient(<String, Object>{
         requestUrl: SourceResponse(
           url: finalUrl,
@@ -240,9 +243,7 @@ void main() {
     test('bookList 规则无结果抛 emptyResult（含规则信息）', () async {
       const url = 'https://example.test/search?q=x&page=1';
       final http = FakeSourceHttpClient(<String, Object>{url: _searchHtml});
-      final engine = FakeRuleEngine(
-        (_) => const RuleResponse(),
-      );
+      final engine = FakeRuleEngine((_) => const RuleResponse());
       final parser = SourceParser(ruleEngine: engine, httpClient: http);
 
       final error = await captureParserException(
@@ -338,7 +339,9 @@ void main() {
   group('SourceParser.exploreBooks', () {
     test('按分类 URL 抓取并用 ruleExplore 解析', () async {
       const url = 'https://example.test/list/2.html';
-      final http = FakeSourceHttpClient(<String, Object>{url: '<html>list</html>'});
+      final http = FakeSourceHttpClient(<String, Object>{
+        url: '<html>list</html>',
+      });
       final engine = FakeRuleEngine((request) {
         if (request.rule == '.item') return many(<String>['e1', 'e2']);
         if (request.content == 'e1') {
@@ -354,7 +357,11 @@ void main() {
       final parser = SourceParser(ruleEngine: engine, httpClient: http);
       const category = ExploreCategory(title: '分类', url: '/list/{{page}}.html');
 
-      final books = await parser.exploreBooks(exploreSource(), category, page: 2);
+      final books = await parser.exploreBooks(
+        exploreSource(),
+        category,
+        page: 2,
+      );
 
       expect(http.requests.single.url, url);
       expect(books, hasLength(2));
@@ -418,6 +425,102 @@ void main() {
       expect(error.statusCode, 403);
       expect(error.url, url);
     });
+  });
+
+  group('选填字段含不支持表达式时 search / exploreBooks 仍保留有效条目', () {
+    const html =
+        '<html><body>'
+        '<div class="result">'
+        '<h3><a href="/book/1">示例书籍</a></h3>'
+        '<span class="author">作者甲</span>'
+        '<span class="latest">第一章</span>'
+        '<span class="time">2026-12-01</span>'
+        '<img src="/images/1.jpg">'
+        '</div>'
+        '<div class="result">'
+        '<h3><a href="https://other.example.test/book/2">其他书籍</a></h3>'
+        '<span class="author">作者乙</span>'
+        '<span class="latest">第二章</span>'
+        '<span class="time">2026-12-02</span>'
+        '<img src="https://img.example.test/2.jpg">'
+        '</div>'
+        '</body></html>';
+
+    final rule = <String, dynamic>{
+      'bookList': '@css:.result@html',
+      'name': '@css:h3 a@text',
+      'bookUrl': '@css:h3 a@href',
+      'author': '@css:.author@text',
+      'intro': "@js:result + '__UNSUPPORTED_INTRO__'",
+      'kind': '<js>result + "__UNSUPPORTED_KIND__"</js>',
+      'lastChapter': '@css:.latest@text',
+      'updateTime': '@css:.time@text',
+      'coverUrl': '@css:img@src',
+      'wordCount': '{{1 + 2}}',
+    };
+
+    final scenarios = <({String name, bool explore, String url})>[
+      (
+        name: 'search',
+        explore: false,
+        url: 'https://example.test/search?q=x&page=1',
+      ),
+      (
+        name: 'exploreBooks',
+        explore: true,
+        url: 'https://example.test/list/1.html',
+      ),
+    ];
+
+    for (final scenario in scenarios) {
+      test('${scenario.name} 保留书名与链接正确的条目，不支持选填为空', () async {
+        final http = FakeSourceHttpClient(<String, Object>{scenario.url: html});
+        final parser = SourceParser(
+          ruleEngine: DefaultRuleEngine(),
+          httpClient: http,
+        );
+        final books = scenario.explore
+            ? await parser.exploreBooks(
+                exploreSource(ruleExplore: rule),
+                const ExploreCategory(title: '分类', url: '/list/{{page}}.html'),
+              )
+            : await parser.search(searchSource(ruleSearch: rule), 'x');
+
+        expect(http.requests.map((r) => r.url), <String>[scenario.url]);
+        expect(books, hasLength(2));
+        expect(books[0].name, '示例书籍');
+        expect(books[0].bookUrl, 'https://example.test/book/1');
+        expect(books[0].author, '作者甲');
+        expect(books[0].lastChapter, '第一章');
+        expect(books[0].updateTime, '2026-12-01');
+        expect(books[0].coverUrl, 'https://example.test/images/1.jpg');
+        expect(books[0].intro, isEmpty);
+        expect(books[0].kind, isEmpty);
+        expect(books[0].wordCount, isEmpty);
+
+        expect(books[1].name, '其他书籍');
+        expect(books[1].bookUrl, 'https://other.example.test/book/2');
+        expect(books[1].author, '作者乙');
+        expect(books[1].lastChapter, '第二章');
+        expect(books[1].updateTime, '2026-12-02');
+        expect(books[1].coverUrl, 'https://img.example.test/2.jpg');
+        expect(books[1].intro, isEmpty);
+        expect(books[1].kind, isEmpty);
+        expect(books[1].wordCount, isEmpty);
+
+        for (final book in books) {
+          final optional = <String>[
+            book.intro,
+            book.kind,
+            book.wordCount,
+          ].join('|');
+          expect(optional, isNot(contains('@js:')));
+          expect(optional, isNot(contains('<js>')));
+          expect(optional, isNot(contains('{{')));
+          expect(optional, isNot(contains('__UNSUPPORTED')));
+        }
+      });
+    }
   });
 
   test('BookSource 类型仅通过契约依赖（编译期保证）', () {

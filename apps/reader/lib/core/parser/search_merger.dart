@@ -26,7 +26,8 @@ class SearchBookGroup {
   /// 组内来源数（每条即一个来源条目）。
   int get sourceCount => entries.length;
 
-  /// 组内去重后的来源书源地址（忽略空白项，保序）。
+  /// 组内去重后的来源键（`SearchBook.origin`，旧书源为 `bookSourceUrl`，
+  /// 同址异名书源为各自的 `sourceKey`；忽略空白项，保序）。
   List<String> get origins => _uniqueNonEmpty(entries.map((e) => e.origin));
 
   /// 组内去重后的来源书源名称（忽略空白项，保序）。
@@ -52,8 +53,9 @@ String normalizeSearchKeyPart(String value) =>
 /// 跨源同书归并，返回按首次出现顺序排列的分组。
 ///
 /// - 书名或作者归一化后为空的条目保守处理：不与其他条目合并，各自单独成组；
-/// - 同一合并组内按 `origin`（`bookSourceUrl`）去重：已出现过的非空来源
-///   仅保留首个条目；`origin` 为空时无法判定来源，保留条目不丢弃；
+/// - 同一合并组内按 `origin`（书源 `sourceKey`，旧书源即 `bookSourceUrl`）去重：
+///   已出现过的非空来源仅保留首个条目；同址异名书源 `origin` 不同，视为独立
+///   来源各自保留；`origin` 为空时无法判定来源，保留条目不丢弃；
 /// - 组顺序按首条出现顺序，组内条目按输入顺序。
 List<SearchBookGroup> mergeSearchResults(Iterable<SearchBook> books) {
   final mergedEntries = <String, List<SearchBook>>{};

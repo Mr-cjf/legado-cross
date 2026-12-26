@@ -418,8 +418,11 @@ void main() {
   });
 
   testWidgets('仅静态范围不请求真实源，空态提示后可切到全部参与源', (tester) async {
+    final external = _externalSearch.copyWith(
+      searchUrl: '/search?q={{java.privateSearch()}}',
+    );
     final service = _SearchService(
-      createDefaultAppServices(initialSources: [_externalSearch, _first]),
+      createDefaultAppServices(initialSources: [external, _first]),
       (source, _) async => [_entry(source)],
     );
     await pumpSearch(
@@ -439,6 +442,8 @@ void main() {
     );
     expect(find.text('没有找到匹配的书'), findsOneWidget);
     expect(find.textContaining('外部真实源尚未连接，不会生成模拟搜索结果。'), findsOneWidget);
+    expect(find.text('此书源无法搜书'), findsNothing);
+    expect(find.textContaining('privateSearch'), findsNothing);
     expect(find.text('0 部作品 · 0 个候选来源'), findsOneWidget);
     expect(find.text('搜索全部参与源'), findsOneWidget);
     expect(find.text('调整范围'), findsOneWidget);

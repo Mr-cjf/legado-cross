@@ -1,0 +1,352 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:legado_cross/core/contracts/rule_engine.dart';
+import 'package:legado_cross/core/engine/default_rule_engine.dart';
+import 'package:legado_cross/core/engine/js_evaluator.dart';
+import 'package:legado_cross/core/engine/static_pure_js.dart';
+
+const String _singleItemHtml =
+    '<div class="row"><span class="title">甲\u00A0乙</span></div>';
+
+const String _multiItemHtml = '''
+<div class="row"><span class="title">甲\u00A0乙</span></div>
+<div class="row"><span class="title">丙\u00A0丁</span></div>
+<div class="row"><span class="title">戊|己</span></div>
+''';
+
+const String _titleRule =
+    '@XPath://div[@class="row"]/span[@class="title"]/text()'
+    '@js:String(result).split(String.fromCharCode(160)).join(\' \')';
+
+String _repeat(String value, int count) =>
+    List<String>.filled(count, value).join();
+
+class _RecordingJsEvaluator implements JsEvaluator {
+  final List<String> scripts = <String>[];
+  final List<Object?> contents = <Object?>[];
+  final List<bool> asTemplateFlags = <bool>[];
+
+  @override
+  Future<JsEvaluationResult> evaluate(
+    String script, {
+    Object? content,
+    required RuleContext context,
+    bool asTemplate = false,
+  }) async {
+    scripts.add(script);
+    contents.add(content);
+    asTemplateFlags.add(asTemplate);
+    return const JsEvaluationResult(
+      values: <String>['注入结果'],
+      logs: <String>['注入日志'],
+    );
+  }
+}
+
+void main() {
+  final engine = DefaultRuleEngine();
+
+  Future<RuleResponse> run(
+    String rule, {
+    Object? content = _singleItemHtml,
+    RuleResultMode mode = RuleResultMode.first,
+  }) {
+    return engine.evaluate(
+      RuleRequest(rule: rule, content: content, mode: mode),
+    );
+  }
+
+  group('纯字符串静态 JS 子集：标题后处理', () {
+    test('XPath 字段 + @js 精确 split/join 转换标题', () async {
+      final single = await run(_titleRule);
+      expect(single.values, <String>['甲 乙']);
+      expect(single.logs, isEmpty);
+      expect(single.diagnostics, isEmpty);
+
+      final multiple = await run(_titleRule, content: _multiItemHtml);
+      expect(multiple.values, <String>['甲 乙\n丙 丁\n戊|己']);
+      expect(multiple.logs, isEmpty);
+      expect(multiple.diagnostics, isEmpty);
+    });
+
+    test('直接 @js、<js> 与可选分号、空白', () async {
+      final direct = await run(
+        '@js:String(result).split(String.fromCharCode(160)).join(\' \')',
+        content: '甲\u00A0乙；丙\u00A0丁',
+      );
+      expect(direct.values, <String>['甲 乙；丙 丁']);
+      expect(direct.diagnostics, isEmpty);
+
+      final tag = await run(
+        "<js>result.split('|').join('/')</js>",
+        content: '戊|己|庚',
+      );
+      expect(tag.values, <String>['戊/己/庚']);
+
+      final spaced = await run(
+        "@js:  result . split ( String.fromCharCode( 38 , 35 , 59 ) ) . join ( '+' ) ; ",
+        content: 'a&#;b&#;c',
+      );
+      expect(spaced.values, <String>['a+b+c']);
+
+      final escaped = await run(
+        r"@js:result.split('\n').join(' ')",
+        content: '甲\n乙',
+      );
+      expect(escaped.values, <String>['甲 乙']);
+
+      final quote = await run(
+        '@js:result.split(\'"\').join(\'\')',
+        content: '甲"乙',
+      );
+      expect(quote.values, <String>['甲乙']);
+    });
+  });
+
+  group('复杂脚本拒绝诊断', () {
+    final rejected = <String>[
+      '@js:String(result).match(/[0-9]+/)',
+      '@js:var text = String(result); text',
+      '@js:result.split("a").join("b").trim()',
+      '@js:result.split("a").join("b"); var x = 1;',
+      '@js:result.split("a").join("b") + "!"',
+      '@js:if (result) { result } else { "" }',
+      '@js:({ "甲": "一" })[String(result)] || result',
+      '@js:result.split("").join("")',
+      '@js:String(result).split(String.fromCharCode()).join("")',
+      '@js:result.split("a").join("b") // note',
+      '@js:result.split("a").join("b");;',
+      '@js:result.split("a").join("b").replace("x", "y")',
+      '@js:result.replace(/syntheticMarker/g, "x")',
+    ];
+
+    test('正则/变量/条件/查表/额外语句等均返回 unsupported', () async {
+      for (var i = 0; i < rejected.length; i++) {
+        final res = await run(rejected[i]);
+        expect(res.values, isEmpty, reason: 'case $i');
+        expect(res.logs.join('\n'), contains('暂不支持'), reason: 'case $i');
+        expect(
+          res.logs.join('\n'),
+          isNot(contains('syntheticMarker')),
+          reason: 'case $i',
+        );
+        expect(res.diagnostics, hasLength(1), reason: 'case $i');
+        expect(
+          res.diagnostics.single.code,
+          RuleDiagnosticCode.capabilityUnsupported,
+          reason: 'case $i',
+        );
+        expect(res.diagnostics.single.capability, 'js', reason: 'case $i');
+        expect(
+          res.outcome,
+          RuleOutcome.capabilityUnsupported,
+          reason: 'case $i',
+        );
+      }
+    });
+
+    test('多行复杂后处理字段与无基础匹配时都保留诊断', () async {
+      final complexFields = <String>[
+        '@XPath://div[@class="row"]/span[@class="title"]/text()'
+            '@js:String(result).match(/[0-9]+/gu)[0]',
+        '@XPath://div[@class="row"]/span[@class="title"]/text()'
+            '@js:var matched = String(result).match(/x/); matched ? matched[1] : ""',
+        '@XPath://div[@class="row"]/span[@class="title"]/text()'
+            '@js:map = { "甲": "一" }; map[String(result)] || result',
+      ];
+      for (var i = 0; i < complexFields.length; i++) {
+        final res = await run(complexFields[i]);
+        expect(res.values, isEmpty, reason: 'case $i');
+        expect(res.logs.join('\n'), contains('暂不支持'), reason: 'case $i');
+        expect(
+          res.diagnostics.single.code,
+          RuleDiagnosticCode.capabilityUnsupported,
+          reason: 'case $i',
+        );
+      }
+
+      final missingBase = await run(
+        '@XPath://div[@class="missing"]/text()'
+        '@js:String(result).replace(/[0-9]/g, "*")',
+      );
+      expect(missingBase.values, isEmpty);
+      expect(missingBase.logs.join('\n'), contains('暂不支持'));
+      expect(
+        missingBase.diagnostics.single.code,
+        RuleDiagnosticCode.capabilityUnsupported,
+      );
+    });
+  });
+
+  group('边界与上限', () {
+    test('合法边界：空白、可选分号、精确输出上限', () {
+      final spaced = StaticPureJs.evaluate(
+        "  String( result ) . split ( String.fromCharCode( 160 ) ) . join ( ' ' ) ;  ",
+        result: '甲\u00A0乙',
+      );
+      expect(spaced.supported, isTrue);
+      expect(spaced.values, <String>['甲 乙']);
+      expect(spaced.reason, isNull);
+
+      final baseline = StaticPureJs.evaluate(
+        "result.split('a').join('b')",
+        result: _repeat('a', 10),
+      );
+      expect(baseline.supported, isTrue);
+      expect(baseline.values.single, _repeat('b', 10));
+
+      const expandRule = "result.split('a').join('bb')";
+      final atLimit = StaticPureJs.evaluate(
+        expandRule,
+        result: _repeat('a', 32768),
+      );
+      expect(atLimit.supported, isTrue);
+      expect(atLimit.values.single.length, StaticPureJs.maxOutputLength);
+
+      final overExpansion = StaticPureJs.evaluate(
+        expandRule,
+        result: _repeat('a', 32769),
+      );
+      expect(overExpansion.supported, isFalse);
+      expect(overExpansion.reason, contains('输出内容超出受限长度上限'));
+
+      const shrinkRule = "result.split('a').join('b')";
+      final noExpansion = StaticPureJs.evaluate(
+        shrinkRule,
+        result: _repeat('a', 65536),
+      );
+      expect(noExpansion.supported, isTrue);
+      expect(noExpansion.values.single.length, 65536);
+
+      final outputTooLong = StaticPureJs.evaluate(
+        shrinkRule,
+        result: _repeat('a', 65537),
+      );
+      expect(outputTooLong.supported, isFalse);
+      expect(outputTooLong.reason, contains('输出内容超出受限长度上限'));
+    });
+
+    test('拒绝超限脚本、输入、字面量、token、参数与非法格式', () {
+      final empty = StaticPureJs.evaluate('  \n\t ', result: 'a');
+      expect(empty.supported, isFalse);
+      expect(empty.reason, contains('脚本为空'));
+
+      final longScript = StaticPureJs.evaluate(
+        "result.split('a').join('b')${_repeat('x', 4096)}",
+        result: 'a',
+      );
+      expect(longScript.supported, isFalse);
+      expect(longScript.reason, contains('脚本超出受限长度上限'));
+
+      final longInput = StaticPureJs.evaluate(
+        "result.split('a').join('b')",
+        result: _repeat('a', StaticPureJs.maxContentLength + 1),
+      );
+      expect(longInput.supported, isFalse);
+      expect(longInput.reason, contains('输入内容超出受限长度上限'));
+
+      final tooManyTokens = StaticPureJs.evaluate(
+        _repeat('(', StaticPureJs.maxTokens + 1),
+        result: 'a',
+      );
+      expect(tooManyTokens.supported, isFalse);
+      expect(tooManyTokens.reason, contains('token 数超出受限上限'));
+
+      final longSeparator = StaticPureJs.evaluate(
+        "result.split('123456789').join('x')",
+        result: 'a',
+      );
+      expect(longSeparator.supported, isFalse);
+      expect(longSeparator.reason, contains('分隔符超出受限长度上限'));
+
+      final longLiteral = StaticPureJs.evaluate(
+        "result.split('${_repeat('a', StaticPureJs.maxLiteralLength + 1)}').join('x')",
+        result: 'a',
+      );
+      expect(longLiteral.supported, isFalse);
+      expect(longLiteral.reason, contains('字符串字面量超出受限长度上限'));
+
+      final tooManyCodes = StaticPureJs.evaluate(
+        "String(result).split(String.fromCharCode(1,2,3,4,5)).join('')",
+        result: 'a',
+      );
+      expect(tooManyCodes.supported, isFalse);
+      expect(tooManyCodes.reason, contains('参数个数超出受限上限'));
+
+      final codeOutOfRange = StaticPureJs.evaluate(
+        "String(result).split(String.fromCharCode(65536)).join('')",
+        result: 'a',
+      );
+      expect(codeOutOfRange.supported, isFalse);
+      expect(codeOutOfRange.reason, contains('字符码超出受限范围'));
+
+      final badEscape = StaticPureJs.evaluate(
+        r"result.split('\q').join(' ')",
+        result: 'a',
+      );
+      expect(badEscape.supported, isFalse);
+      expect(badEscape.reason, contains('转义不受支持'));
+
+      final malformed = <String>[
+        r"result.split('a).join('b')",
+        r"result.split('a').join('b'",
+        r"result.split('a').join('b', 'c')",
+        r"result.split('a', 'b').join('c')",
+        "result.split('a\nb').join('c')",
+      ];
+      for (var i = 0; i < malformed.length; i++) {
+        final outcome = StaticPureJs.evaluate(malformed[i], result: 'a');
+        expect(outcome.supported, isFalse, reason: 'case $i');
+        expect(outcome.reason, isNotNull, reason: 'case $i');
+      }
+    });
+  });
+
+  group('注入 JsEvaluator 时保留既有委托行为', () {
+    test('静态可识别与复杂脚本均交给注入的 evaluator', () async {
+      final fake = _RecordingJsEvaluator();
+      final jsEngine = DefaultRuleEngine(jsEvaluator: fake);
+
+      final titleRes = await jsEngine.evaluate(
+        const RuleRequest(rule: _titleRule, content: _singleItemHtml),
+      );
+      expect(titleRes.values, <String>['注入结果']);
+      expect(titleRes.logs, <String>['注入日志']);
+      expect(titleRes.diagnostics, isEmpty);
+      expect(fake.scripts, <String>[
+        'String(result).split(String.fromCharCode(160)).join(\' \')',
+      ]);
+      expect(fake.contents, <Object?>['甲\u00A0乙']);
+      expect(fake.asTemplateFlags, <bool>[false]);
+
+      final complexRes = await jsEngine.evaluate(
+        const RuleRequest(rule: '@js:result.match(/x/)', content: '中性内容'),
+      );
+      expect(complexRes.values, <String>['注入结果']);
+      expect(complexRes.diagnostics, isEmpty);
+      expect(fake.scripts.last, 'result.match(/x/)');
+
+      final templateRes = await jsEngine.evaluate(
+        const RuleRequest(rule: '{{result}}', content: '中性内容'),
+      );
+      expect(templateRes.values, <String>['注入结果']);
+      expect(fake.asTemplateFlags.last, isTrue);
+    });
+
+    test('注入时基础规则无匹配保持空结果且不调用 evaluator', () async {
+      final fake = _RecordingJsEvaluator();
+      final jsEngine = DefaultRuleEngine(jsEvaluator: fake);
+      final res = await jsEngine.evaluate(
+        const RuleRequest(
+          rule:
+              '@XPath://div[@class="missing"]/text()'
+              '@js:result.split("a").join("b")',
+          content: _singleItemHtml,
+        ),
+      );
+      expect(res.values, isEmpty);
+      expect(res.logs, isEmpty);
+      expect(res.diagnostics, isEmpty);
+      expect(fake.scripts, isEmpty);
+    });
+  });
+}

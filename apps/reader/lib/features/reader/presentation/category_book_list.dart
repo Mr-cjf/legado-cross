@@ -37,7 +37,7 @@ class CategoryBookList extends StatefulWidget {
   final bool ranked;
   final bool hasPageTemplate;
   final bool usePager;
-  final String Function(int page)? pageUrl;
+  final String? Function(int page)? pageUrl;
   final bool Function(SearchBook book)? isInShelf;
   final VoidCallback? onBack;
   final FocusNode? returnFocusNode;

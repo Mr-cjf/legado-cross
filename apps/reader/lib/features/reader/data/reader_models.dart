@@ -48,6 +48,23 @@ String percentLabel(double fraction) {
   return '${(clamped * 100).round()}%';
 }
 
+/// 同址异名内部来源键前缀（对应 [BookSource.variantKey] 的生成规则）。
+const String internalSourceKeyPrefix = 'legado-local-variant:';
+
+/// 是否为内部来源键（不能直接展示给用户）。
+bool isInternalSourceKey(String key) =>
+    key.trim().startsWith(internalSourceKeyPrefix);
+
+/// 无书源名称时的来源展示兜底：仅真实 `bookSourceUrl` 可辨认时展示网址，
+/// 内部来源键缺失对应书源时展示缺源文案，不把内部键当 URL。
+String sourceFallbackLabel(String? bookSourceUrl, String sourceKey) {
+  final url = bookSourceUrl?.trim() ?? '';
+  if (url.isNotEmpty) return url;
+  final key = sourceKey.trim();
+  if (key.isNotEmpty && !isInternalSourceKey(key)) return key;
+  return '书源已缺失';
+}
+
 // ---------------------------------------------------------------------------
 // 书籍
 // ---------------------------------------------------------------------------
@@ -70,7 +87,7 @@ class BookshelfBook {
     this.addedAt,
   });
 
-  /// 网络书籍的稳定 id（同一书源、同一书籍地址视为同一本）。
+  /// 网络书籍的稳定 id（同一来源键、同一书籍地址视为同一本）。
   static String networkId(String sourceUrl, String bookUrl) {
     return 'net::$sourceUrl::$bookUrl';
   }
@@ -81,7 +98,8 @@ class BookshelfBook {
   final String intro;
   final BookOrigin origin;
 
-  /// 所属书源的 `bookSourceUrl`（仅网络书籍有意义）。
+  /// 所属书源的来源键 `BookSource.sourceKey`（仅网络书籍有意义；
+  /// 旧书源即 `bookSourceUrl`，同址异名第二条为内部键）。
   final String sourceUrl;
 
   /// 所属书源的 `bookSourceName` 快照（仅网络书籍有意义；未知时为空串）。
@@ -96,7 +114,13 @@ class BookshelfBook {
   /// 封面占位用的首字：去掉书名号等前缀标点后取第一个字符。
   String get coverCharacter {
     final trimmed = title
-        .replaceFirst(RegExp(r'^[\s《「『【（(\[“"‘'']+'), '')
+        .replaceFirst(
+          RegExp(
+            r'^[\s《「『【（(\[“"‘'
+            ']+',
+          ),
+          '',
+        )
         .trim();
     if (trimmed.isEmpty) return '书';
     return String.fromCharCode(trimmed.runes.first);

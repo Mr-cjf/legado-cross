@@ -239,15 +239,12 @@ class _BookSourceEditorState extends State<BookSourceEditor>
     });
   }
 
-  Future<bool> _hasMatchingUrl(String url) async {
-    final sources = await widget.repository.getAll();
-    return sources.any((source) {
-      try {
-        return canonicalSourceUrl(source.bookSourceUrl) == url;
-      } on FormatException {
-        return source.bookSourceUrl == url;
-      }
-    });
+  bool _sameAddress(String first, String second) {
+    try {
+      return canonicalSourceUrl(first) == canonicalSourceUrl(second);
+    } on FormatException {
+      return first == second;
+    }
   }
 
   Future<void> _inspect({required bool save}) async {
@@ -264,11 +261,10 @@ class _BookSourceEditorState extends State<BookSourceEditor>
       return;
     }
     final source = BookSource.fromJson(draft);
+    final unavailable = sourceSearchUnavailableReason(source);
     final warnings = [
       for (final issue in inspection.warnings) issue.message,
-      if ((source.searchUrl ?? '').trim().isNotEmpty &&
-          !sourceHasSearchCapability(source))
-        '搜索规则缺少书籍列表字段（bookList）。',
+      ?unavailable,
     ];
     setState(() {
       _busy = true;
@@ -276,10 +272,9 @@ class _BookSourceEditorState extends State<BookSourceEditor>
       _notice = null;
       _warnings = warnings;
     });
-    final bool duplicate;
+    final List<BookSource> existing;
     try {
-      duplicate =
-          widget.source == null && await _hasMatchingUrl(source.bookSourceUrl);
+      existing = await widget.repository.getAll();
     } catch (_) {
       if (!mounted) return;
       setState(() {
@@ -289,9 +284,28 @@ class _BookSourceEditorState extends State<BookSourceEditor>
       return;
     }
     if (!mounted) return;
-    if (duplicate) {
-      _showErrors({'bookSourceUrl': '已有同地址的书源，请从列表编辑。'});
+    final editing = widget.source;
+    final name = source.bookSourceName.trim();
+    final conflict = existing.any(
+      (item) =>
+          (editing == null || item.sourceKey != editing.sourceKey) &&
+          item.bookSourceName.trim() == name &&
+          _sameAddress(item.bookSourceUrl, source.bookSourceUrl),
+    );
+    if (conflict) {
+      _showErrors({'bookSourceName': '已有同名同地址的书源，请从列表编辑。'});
       return;
+    }
+    final BookSource target;
+    if (editing != null) {
+      // 编辑保留原键：改名或改组不改变书源身份。
+      target = source.copyWith(sourceKey: editing.sourceKey);
+    } else {
+      target = source.copyWith(
+        sourceKey: BookSource.allocateSourceKey(source.bookSourceUrl, name, {
+          for (final item in existing) item.sourceKey,
+        }),
+      );
     }
     if (!save) {
       setState(() {
@@ -301,7 +315,7 @@ class _BookSourceEditorState extends State<BookSourceEditor>
       return;
     }
     try {
-      await widget.repository.save(source);
+      await widget.repository.save(target);
     } on BookSourceValidationException catch (error) {
       if (!mounted) return;
       final issues = <String, String>{};

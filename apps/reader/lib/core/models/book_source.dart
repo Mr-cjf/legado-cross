@@ -1,3 +1,7 @@
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
+
 import '../json_reader.dart';
 import 'rules.dart';
 
@@ -8,8 +12,25 @@ import 'rules.dart';
 /// - 未识别的字段保存在 [extra] 中，导出时原样写回（向前兼容）；
 /// - 缺失字段取 Legado 默认值。
 class BookSource {
+  /// 本地仓库内部携带 [sourceKey] 的字段名；不进入外部 Legado JSON。
+  static const String internalSourceKeyField = '_sourceKey';
+
+  /// 外部输入可能携带的同名/保留字段，导入时剥离且不写入 extra。
+  static const String externalSourceKeyField = 'sourceKey';
+
+  static const String _variantKeyPrefix = 'legado-local-variant:';
+
+  /// 内部 sourceKey 的最大长度；超长键在内部分序列化读取时会被拒绝并回退。
+  static const int maxSourceKeyLength = 2048;
+
+  /// 为碰撞后缀（`~2`、`~3`…）预留的长度，避免长基键追加后缀后越界。
+  static const int _collisionReserveLength = 32;
+  static const int _maxVariantBaseLength =
+      maxSourceKeyLength - _collisionReserveLength;
+
   const BookSource({
     required this.bookSourceUrl,
+    String? sourceKey,
     this.bookSourceName = '',
     this.bookSourceGroup,
     this.bookSourceType = 0,
@@ -43,7 +64,16 @@ class BookSource {
     this.eventListener = false,
     this.customButton = false,
     this.extra = const <String, dynamic>{},
-  });
+    // 公开命名参数 sourceKey 映射到内部字段，避免把内部字段暴露为可变 API。
+    // ignore: prefer_initializing_formals
+  }) : _sourceKey = sourceKey;
+
+  final String? _sourceKey;
+
+  /// 仓库内唯一标识。旧数据/未指定时等于 [bookSourceUrl]；
+  /// 同址异名条目由 [allocateSourceKey] 分配独立键，并在编辑、排序、
+  /// 序列化往返与重启后保持不变。
+  String get sourceKey => _sourceKey ?? bookSourceUrl;
 
   /// 规范中 `respondTime` 默认 180000。
   static const int defaultRespondTime = 180000;
@@ -132,12 +162,182 @@ class BookSource {
       mainJs: reader.readString('mainJs'),
       eventListener: reader.readBool('eventListener'),
       customButton: reader.readBool('customButton'),
-      extra: reader.takeUnknown(),
+      extra: _sanitizeExternalExtra(reader.takeUnknown()),
+    );
+  }
+
+  /// 同址异名条目的确定性内部键：编码规范化地址与去首尾空白后的名称。
+  /// 仅用于本地标识，不输出到外部导出。
+  ///
+  /// 普通长度保持编码拼接；若结果超出有界上限（需为碰撞后缀留空间），
+  /// 改用稳定 SHA-256 摘要生成短键，确保内部序列化可对称往返。
+  static String variantKey(String canonicalUrl, String name) {
+    final normalizedName = name.trim();
+    final full =
+        '$_variantKeyPrefix${_encodeKeyPart(canonicalUrl)}:${_encodeKeyPart(normalizedName)}';
+    if (full.length <= _maxVariantBaseLength) return full;
+    return '$_variantKeyPrefix${_shortDigest('v\u0000$canonicalUrl\u0000$normalizedName')}';
+  }
+
+  /// 为新记录分配 sourceKey：[canonicalUrl] 未被占用时直接使用它；
+  /// 否则使用 [variantKey]；若该键已分给已改名的兄弟条目，按确定性计数
+  /// 追加 `~2`、`~3`…直到不碰撞。
+  ///
+  /// [canonicalUrl] 自身超过 [maxSourceKeyLength] 时，即使未占用也返回有界
+  /// 的生成键（前缀仍标记为本地键），避免写出内部读取无法接受的长键。
+  static String allocateSourceKey(
+    String canonicalUrl,
+    String name,
+    Iterable<String> occupiedKeys,
+  ) {
+    final occupied = occupiedKeys.toSet();
+    final primaryKey = canonicalUrl.length <= maxSourceKeyLength
+        ? canonicalUrl
+        : '$_variantKeyPrefix${_shortDigest('p\u0000$canonicalUrl')}';
+    if (!occupied.contains(primaryKey)) return primaryKey;
+    final base = variantKey(canonicalUrl, name);
+    if (!occupied.contains(base)) return base;
+    for (var attempt = 2; ; attempt++) {
+      final candidate = '$base~$attempt';
+      if (candidate.length <= maxSourceKeyLength &&
+          !occupied.contains(candidate)) {
+        return candidate;
+      }
+    }
+  }
+
+  static String _shortDigest(String input) {
+    final digest = sha256.convert(utf8.encode(input)).bytes;
+    return base64Url.encode(digest).replaceAll('=', '');
+  }
+
+  static Map<String, dynamic> _sanitizeExternalExtra(
+    Map<String, dynamic> extra,
+  ) {
+    if (!extra.containsKey(internalSourceKeyField) &&
+        !extra.containsKey(externalSourceKeyField)) {
+      return extra;
+    }
+    return Map<String, dynamic>.from(extra)
+      ..remove(internalSourceKeyField)
+      ..remove(externalSourceKeyField);
+  }
+
+  static String _encodeKeyPart(String value) =>
+      base64Url.encode(utf8.encode(value)).replaceAll('=', '');
+
+  static bool _hasControlCharacters(String value) {
+    for (final code in value.codeUnits) {
+      if (code < 0x20 || code == 0x7f) return true;
+    }
+    return false;
+  }
+
+  /// 内部持久化序列化：仅当键不同于 [bookSourceUrl] 时附加内部字段。
+  Map<String, dynamic> toInternalJson() {
+    final json = toJson();
+    if (sourceKey != bookSourceUrl) {
+      json[internalSourceKeyField] = sourceKey;
+    }
+    return json;
+  }
+
+  /// 内部持久化反序列化：不信任非法/异常的内部键，安全回退为 [bookSourceUrl]。
+  factory BookSource.fromInternalJson(Map<String, dynamic> json) {
+    final rawKey = json[internalSourceKeyField];
+    final stripped = Map<String, dynamic>.from(json)
+      ..remove(internalSourceKeyField);
+    final source = BookSource.fromJson(stripped);
+    if (rawKey is! String || rawKey.isEmpty) return source;
+    if (rawKey == source.bookSourceUrl) return source;
+    if (rawKey.length > maxSourceKeyLength || _hasControlCharacters(rawKey)) {
+      return source;
+    }
+    return source.copyWith(sourceKey: rawKey);
+  }
+
+  /// 浅拷贝并替换指定字段；不传 [sourceKey] 时保留当前内部键。
+  BookSource copyWith({
+    String? bookSourceUrl,
+    String? sourceKey,
+    String? bookSourceName,
+    String? bookSourceGroup,
+    int? bookSourceType,
+    String? bookUrlPattern,
+    int? customOrder,
+    bool? enabled,
+    bool? enabledExplore,
+    String? jsLib,
+    bool? enabledCookieJar,
+    String? concurrentRate,
+    String? header,
+    String? loginUrl,
+    String? loginUi,
+    String? loginCheckJs,
+    String? coverDecodeJs,
+    String? bookSourceComment,
+    String? variableComment,
+    int? lastUpdateTime,
+    int? respondTime,
+    int? weight,
+    String? exploreUrl,
+    String? exploreScreen,
+    String? searchUrl,
+    BookListRule? ruleSearch,
+    BookListRule? ruleExplore,
+    BookInfoRule? ruleBookInfo,
+    TocRule? ruleToc,
+    ContentRule? ruleContent,
+    ReviewRule? ruleReview,
+    String? mainJs,
+    bool? eventListener,
+    bool? customButton,
+    Map<String, dynamic>? extra,
+  }) {
+    return BookSource(
+      bookSourceUrl: bookSourceUrl ?? this.bookSourceUrl,
+      sourceKey: sourceKey ?? _sourceKey,
+      bookSourceName: bookSourceName ?? this.bookSourceName,
+      bookSourceGroup: bookSourceGroup ?? this.bookSourceGroup,
+      bookSourceType: bookSourceType ?? this.bookSourceType,
+      bookUrlPattern: bookUrlPattern ?? this.bookUrlPattern,
+      customOrder: customOrder ?? this.customOrder,
+      enabled: enabled ?? this.enabled,
+      enabledExplore: enabledExplore ?? this.enabledExplore,
+      jsLib: jsLib ?? this.jsLib,
+      enabledCookieJar: enabledCookieJar ?? this.enabledCookieJar,
+      concurrentRate: concurrentRate ?? this.concurrentRate,
+      header: header ?? this.header,
+      loginUrl: loginUrl ?? this.loginUrl,
+      loginUi: loginUi ?? this.loginUi,
+      loginCheckJs: loginCheckJs ?? this.loginCheckJs,
+      coverDecodeJs: coverDecodeJs ?? this.coverDecodeJs,
+      bookSourceComment: bookSourceComment ?? this.bookSourceComment,
+      variableComment: variableComment ?? this.variableComment,
+      lastUpdateTime: lastUpdateTime ?? this.lastUpdateTime,
+      respondTime: respondTime ?? this.respondTime,
+      weight: weight ?? this.weight,
+      exploreUrl: exploreUrl ?? this.exploreUrl,
+      exploreScreen: exploreScreen ?? this.exploreScreen,
+      searchUrl: searchUrl ?? this.searchUrl,
+      ruleSearch: ruleSearch ?? this.ruleSearch,
+      ruleExplore: ruleExplore ?? this.ruleExplore,
+      ruleBookInfo: ruleBookInfo ?? this.ruleBookInfo,
+      ruleToc: ruleToc ?? this.ruleToc,
+      ruleContent: ruleContent ?? this.ruleContent,
+      ruleReview: ruleReview ?? this.ruleReview,
+      mainJs: mainJs ?? this.mainJs,
+      eventListener: eventListener ?? this.eventListener,
+      customButton: customButton ?? this.customButton,
+      extra: extra ?? this.extra,
     );
   }
 
   Map<String, dynamic> toJson() => <String, dynamic>{
-    ...extra,
+    for (final entry in extra.entries)
+      if (entry.key != internalSourceKeyField &&
+          entry.key != externalSourceKeyField)
+        entry.key: entry.value,
     'bookSourceUrl': bookSourceUrl,
     'bookSourceName': bookSourceName,
     'bookSourceType': bookSourceType,

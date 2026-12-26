@@ -30,6 +30,7 @@ BookSource _source(
   'enabled': enabled,
   'enabledExplore': enabledExplore,
   'searchUrl': '/search?q={{key}}',
+  'ruleSearch': {'bookList': 'rows'},
   'exploreUrl': explore,
   'ruleExplore': {
     'bookList': 'rows',
@@ -1092,15 +1093,18 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('图库地址按源解析保留协议查询编码，普通文本源不显示图库地址', (tester) async {
-    const firstPage = 'https://api.comics.test/list?page=1&q=%E4%B8%AD%2Fb';
-    const secondPage = 'https://api.comics.test/list?page=2&q=%E4%B8%AD%2Fb';
+  testWidgets('图库预览和翻页请求按实际来源地址展开模板，预览省略请求选项', (tester) async {
+    const baseUrl = 'https://api.comics.test/feed';
+    const firstPage = '$baseUrl/list?page=1&q=%E4%B8%AD%2Fb';
+    const secondPage = '$baseUrl/list?page=2&q=%E4%B8%AD%2Fb';
     final querySource = _source(
       '查询图库',
-      'https://comics.test',
-      '[{"title":"分类","url":"https://api.comics.test/list?page={{page}}&q=%E4%B8%AD%2Fb"}]',
+      baseUrl,
+      r'[{"title":"分类","url":"{{source . getBookSourceUrl ( )}}/list'
+          r'?page={{page}}&q=%E4%B8%AD%2Fb'
+          r',{\"headers\":{\"X-Test\":\"preview-private\"}}"}]',
       type: 2,
-    );
+    ).copyWith(sourceKey: 'local-comics-key');
     final queryClient = FakeSourceHttpClient({
       firstPage: 'one',
       secondPage: 'two',
@@ -1114,6 +1118,7 @@ void main() {
     await tester.tap(_choice('分类'));
     await tester.pumpAndSettle();
     expect(find.text('当前地址 · $firstPage'), findsOneWidget);
+    expect(find.textContaining('preview-private'), findsNothing);
 
     await _scrollResultsToBottom(tester);
     await tester.tap(_action('下一页'));
@@ -1131,6 +1136,39 @@ void main() {
       secondPage,
       firstPage,
     ]);
+    expect(queryClient.requests.map((request) => request.headers['X-Test']), [
+      'preview-private',
+      'preview-private',
+      'preview-private',
+    ]);
+  });
+
+  testWidgets('未命名分类的未知模板只显示书单失败提示', (tester) async {
+    final source = _source(
+      '分类图库',
+      'https://comics.test',
+      '[{"url":"/list/{{java.privateCategory()}}?page={{page}}"}]',
+      type: 2,
+    );
+    final client = FakeSourceHttpClient(const {});
+    await _pumpPage(
+      tester,
+      repository: InMemoryBookSourceRepository(initialSources: [source]),
+      client: client,
+    );
+
+    expect(find.textContaining('privateCategory'), findsNothing);
+    await tester.tap(_choice('未命名分类'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('无法读取书单，请检查此书源的发现规则。'), findsOneWidget);
+    expect(find.textContaining('当前地址'), findsNothing);
+    expect(
+      find.textContaining('privateCategory', skipOffstage: false),
+      findsNothing,
+    );
+    expect(client.requests, isEmpty);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('普通文本源不显示图库地址，模板查询与编码保持不变', (tester) async {

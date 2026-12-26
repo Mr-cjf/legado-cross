@@ -7,6 +7,7 @@ import 'js_evaluator.dart';
 import 'json_path.dart';
 import 'regex_rule.dart';
 import 'rule_parser.dart';
+import 'static_pure_js.dart';
 
 /// 支持求值会话透传的 [JsEvaluator] 扩展接口。
 ///
@@ -36,8 +37,9 @@ abstract interface class SessionAwareJsEvaluator implements JsEvaluator {
 /// - `||`（首个非空）、`&&`（拼接 / 按索引合并）、`%%`（交叉合并）
 /// - `@get:` 取书源变量、`{{}}` 模板（纯变量/JSONPath 子集；注入 [JsEvaluator] 后交给 JS；
 ///   需要 JS 引擎而未接入时输出 `E_CAPABILITY_UNSUPPORTED` 诊断）
-/// - `@js:` / `<js>`：委托给 [JsEvaluator]；未注入时记录"暂不支持"日志、
-///   输出 `E_CAPABILITY_UNSUPPORTED` 诊断并返回空结果
+/// - `@js:` / `<js>` / `base@js:`：委托给 [JsEvaluator]；未注入时先尝试
+///   受限静态纯函数子集（见 `static_pure_js.dart`），子集外记录"暂不支持"
+///   日志、输出 `E_CAPABILITY_UNSUPPORTED` 诊断并返回空结果
 class DefaultRuleEngine implements RuleEngine {
   DefaultRuleEngine({JsEvaluator? jsEvaluator}) : _js = jsEvaluator;
 
@@ -82,7 +84,7 @@ class DefaultRuleEngine implements RuleEngine {
     if (trimmed.isEmpty) return const <String>[];
 
     // `||`：首个非空分支
-    final orParts = RuleParser.splitTopLevel(trimmed, '||');
+    final orParts = _splitRuleTopLevel(trimmed, '||');
     if (orParts.length > 1) {
       for (final part in orParts) {
         final result = await _evalRule(
@@ -104,7 +106,7 @@ class DefaultRuleEngine implements RuleEngine {
     }
 
     // `&&`：拼接合并
-    final andParts = RuleParser.splitTopLevel(trimmed, '&&');
+    final andParts = _splitRuleTopLevel(trimmed, '&&');
     if (andParts.length > 1) {
       return _evalAnd(
         andParts,
@@ -118,7 +120,7 @@ class DefaultRuleEngine implements RuleEngine {
     }
 
     // `%%`：交叉合并
-    final crossParts = RuleParser.splitTopLevel(trimmed, '%%');
+    final crossParts = _splitRuleTopLevel(trimmed, '%%');
     if (crossParts.length > 1) {
       return _evalCross(
         crossParts,
@@ -234,6 +236,375 @@ class DefaultRuleEngine implements RuleEngine {
     return acc;
   }
 
+  /// 在顶层拆分组合符，同时保护引号、括号、`##` 替换与 JS 脚本字面量。
+  ///
+  /// `@js:` / `<js>` 内部自带的顶层逻辑运算只有在右侧是下一个书源规则段
+  ///（以 `@` 或 `<js>` 开头）时才作为外层组合符拆开。
+  List<String> _splitRuleTopLevel(String rule, String separator) {
+    final out = <String>[];
+    final buf = StringBuffer();
+    var depth = 0;
+    String? quote;
+    var inJsTag = false;
+    var inAtJs = false;
+    String? jsQuote;
+    var i = 0;
+
+    while (i < rule.length) {
+      final c = rule[i];
+
+      if (inJsTag) {
+        if (jsQuote != null) {
+          buf.write(c);
+          if (c == '\\' && i + 1 < rule.length) {
+            i++;
+            buf.write(rule[i]);
+          } else if (c == jsQuote) {
+            jsQuote = null;
+          }
+          i++;
+          continue;
+        }
+        if (c == "'" || c == '"' || c == '`') {
+          jsQuote = c;
+          buf.write(c);
+          i++;
+          continue;
+        }
+        if (rule.startsWith('</js>', i)) {
+          buf.write('</js>');
+          i += 5;
+          inJsTag = false;
+          continue;
+        }
+        buf.write(c);
+        i++;
+        continue;
+      }
+
+      if (inAtJs) {
+        if (quote != null) {
+          buf.write(c);
+          if (c == '\\' && i + 1 < rule.length) {
+            i++;
+            buf.write(rule[i]);
+          } else if (c == quote) {
+            quote = null;
+          }
+          i++;
+          continue;
+        }
+        if (c == "'" || c == '"' || c == '`') {
+          quote = c;
+          buf.write(c);
+          i++;
+          continue;
+        }
+        if (c == '(' || c == '[' || c == '{') {
+          depth++;
+          buf.write(c);
+          i++;
+          continue;
+        }
+        if (c == ')' || c == ']' || c == '}') {
+          if (depth > 0) depth--;
+          buf.write(c);
+          i++;
+          continue;
+        }
+        if (depth == 0 && rule.startsWith(separator, i)) {
+          if (separator == r'##$##' ||
+              _isRuleContinuation(rule, i + separator.length)) {
+            out.add(buf.toString());
+            buf.clear();
+            i += separator.length;
+            depth = 0;
+            quote = null;
+            inAtJs = false;
+            continue;
+          }
+        }
+        if (depth == 0 && rule.startsWith('##', i)) {
+          buf.write(rule.substring(i));
+          break;
+        }
+        buf.write(c);
+        i++;
+        continue;
+      }
+
+      if (quote != null) {
+        buf.write(c);
+        if (c == '\\' && i + 1 < rule.length) {
+          i++;
+          buf.write(rule[i]);
+        } else if (c == quote) {
+          quote = null;
+        }
+        i++;
+        continue;
+      }
+      if (c == "'" || c == '"') {
+        quote = c;
+        buf.write(c);
+        i++;
+        continue;
+      }
+      if (c == '(' || c == '[' || c == '{') {
+        depth++;
+        buf.write(c);
+        i++;
+        continue;
+      }
+      if (c == ')' || c == ']' || c == '}') {
+        if (depth > 0) depth--;
+        buf.write(c);
+        i++;
+        continue;
+      }
+      if (depth == 0 && rule.startsWith('@js:', i)) {
+        inAtJs = true;
+        buf.write('@js:');
+        i += 4;
+        continue;
+      }
+      if (depth == 0 && rule.startsWith('<js>', i)) {
+        inJsTag = true;
+        jsQuote = null;
+        buf.write('<js>');
+        i += 4;
+        continue;
+      }
+      if (depth == 0 && rule.startsWith(separator, i)) {
+        out.add(buf.toString());
+        buf.clear();
+        i += separator.length;
+        continue;
+      }
+      if (depth == 0 && rule.startsWith('##', i)) {
+        buf.write(rule.substring(i));
+        break;
+      }
+      buf.write(c);
+      i++;
+    }
+
+    out.add(buf.toString());
+    return out;
+  }
+
+  bool _isTextOrAttributeXPath(String rule) {
+    final r = rule.trim();
+    return RegExp(r'/(?:text\(\)|@[A-Za-z_][A-Za-z0-9_:.-]*)$').hasMatch(r);
+  }
+
+  bool _isRuleContinuation(String rule, int start) {
+    var i = start;
+    while (i < rule.length) {
+      final cu = rule.codeUnitAt(i);
+      if (cu == 0x20 || cu == 0x09 || cu == 0x0A || cu == 0x0D) {
+        i++;
+      } else {
+        break;
+      }
+    }
+    if (i >= rule.length) return false;
+    return rule[i] == '@' || rule.startsWith('<js>', i);
+  }
+
+  ReplacementSplit _splitReplacementRule(String rule) {
+    final idx = _findReplacementStart(rule);
+    if (idx < 0) {
+      return ReplacementSplit(rule: rule);
+    }
+    var body = rule.substring(0, idx);
+    var rest = rule.substring(idx + 2);
+    var replaceAll = false;
+    if (rest.endsWith('###')) {
+      replaceAll = true;
+      rest = rest.substring(0, rest.length - 3);
+    }
+    String pattern;
+    String replacement;
+    final second = rest.indexOf('##');
+    if (second < 0) {
+      pattern = rest;
+      replacement = '';
+    } else {
+      pattern = rest.substring(0, second);
+      replacement = rest.substring(second + 2);
+    }
+    return ReplacementSplit(
+      rule: body,
+      pattern: pattern,
+      replacement: replacement,
+      replaceAll: replaceAll,
+    );
+  }
+
+  int _findReplacementStart(String rule) {
+    var depth = 0;
+    String? quote;
+    var i = 0;
+    while (i < rule.length) {
+      final c = rule[i];
+      if (quote != null) {
+        if (c == '\\' && i + 1 < rule.length) {
+          i += 2;
+          continue;
+        }
+        if (c == quote) quote = null;
+        i++;
+        continue;
+      }
+      if (c == "'" || c == '"' || c == '`') {
+        quote = c;
+        i++;
+        continue;
+      }
+      if (c == '(' || c == '[' || c == '{') {
+        depth++;
+        i++;
+        continue;
+      }
+      if (c == ')' || c == ']' || c == '}') {
+        if (depth > 0) depth--;
+        i++;
+        continue;
+      }
+      if (depth == 0 && rule.startsWith('<js>', i)) {
+        final close = rule.indexOf('</js>', i + 4);
+        if (close < 0) return -1;
+        i = close + 5;
+        continue;
+      }
+      if (depth == 0 && rule.startsWith('##', i)) {
+        return i;
+      }
+      i++;
+    }
+    return -1;
+  }
+
+  ({String? baseRule, String script})? _findJsRoute(String rule) {
+    var depth = 0;
+    String? quote;
+    var i = 0;
+    while (i < rule.length) {
+      final c = rule[i];
+      if (quote != null) {
+        if (c == '\\' && i + 1 < rule.length) {
+          i += 2;
+          continue;
+        }
+        if (c == quote) quote = null;
+        i++;
+        continue;
+      }
+      if (c == "'" || c == '"') {
+        quote = c;
+        i++;
+        continue;
+      }
+      if (c == '(' || c == '[' || c == '{') {
+        depth++;
+        i++;
+        continue;
+      }
+      if (c == ')' || c == ']' || c == '}') {
+        if (depth > 0) depth--;
+        i++;
+        continue;
+      }
+      if (depth == 0 && rule.startsWith('@js:', i)) {
+        final base = rule.substring(0, i).trim();
+        return (
+          baseRule: base.isEmpty ? null : base,
+          script: rule.substring(i + 4),
+        );
+      }
+      if (depth == 0 && rule.startsWith('<js>', i)) {
+        return (baseRule: null, script: RuleParser.extractJsTag(rule) ?? rule);
+      }
+      i++;
+    }
+    return null;
+  }
+
+  Future<List<String>> _evalJsRoute(
+    ({String? baseRule, String script}) route,
+    Object? content,
+    RuleContext ctx,
+    RuleResultMode mode,
+    List<String> logs,
+    List<JsDiagnostic> diagnostics, {
+    RuleEvaluationSession? session,
+  }) async {
+    Object? jsContent = content;
+    final baseRule = route.baseRule;
+    if (baseRule != null) {
+      final baseMode =
+          _js == null &&
+              mode == RuleResultMode.first &&
+              !_isTextOrAttributeXPath(baseRule)
+          ? RuleResultMode.first
+          : RuleResultMode.all;
+      final baseValues = await _evalRule(
+        baseRule,
+        content,
+        ctx.withXPathElementAsXml(false),
+        baseMode,
+        logs,
+        diagnostics,
+        session: session,
+      );
+      if (baseValues.isEmpty) {
+        if (_js == null) {
+          // 未注入 evaluator 时仍要对脚本做受限静态判定，避免复杂脚本静默为空。
+          await _evalJs(
+            route.script,
+            '',
+            ctx,
+            mode,
+            logs,
+            diagnostics,
+            session: session,
+          );
+        }
+        return const <String>[];
+      }
+      // 未注入 evaluator 的列表结果逐项后处理；外部 evaluator 保持历史兼容，
+      // 以换行拼接后的整体文本作为 result。
+      if (_js == null && mode == RuleResultMode.all) {
+        final out = <String>[];
+        for (final baseValue in baseValues) {
+          out.addAll(
+            await _evalJs(
+              route.script,
+              baseValue,
+              ctx,
+              RuleResultMode.first,
+              logs,
+              diagnostics,
+              session: session,
+            ),
+          );
+        }
+        return out;
+      }
+      jsContent = baseValues.join('\n');
+    }
+    return _evalJs(
+      route.script,
+      jsContent,
+      ctx,
+      mode,
+      logs,
+      diagnostics,
+      session: session,
+    );
+  }
+
   // ------------------------------------------------------------ 单段求值
 
   Future<List<String>> _evalSegment(
@@ -246,11 +617,11 @@ class DefaultRuleEngine implements RuleEngine {
     RuleEvaluationSession? session,
   }) async {
     // `##$##` 独立模板语法：先于普通 `##` 替换识别。
-    final templateParts = RuleParser.splitTopLevel(rule, r'##$##');
+    final templateParts = _splitRuleTopLevel(rule, r'##$##');
     if (templateParts.length > 1) {
       final baseRule = templateParts.first.trim();
       final template = templateParts.sublist(1).join(r'##$##');
-      final baseValues = await _evalBase(
+      final baseValues = await _evalSegmentBase(
         baseRule,
         content,
         ctx,
@@ -270,9 +641,9 @@ class DefaultRuleEngine implements RuleEngine {
       );
     }
 
-    final split = RuleParser.splitReplacement(rule);
+    final split = _splitReplacementRule(rule);
     final baseRule = split.rule.trim();
-    var values = await _evalBase(
+    var values = await _evalSegmentBase(
       baseRule,
       content,
       ctx,
@@ -297,6 +668,38 @@ class DefaultRuleEngine implements RuleEngine {
     return values;
   }
 
+  Future<List<String>> _evalSegmentBase(
+    String rule,
+    Object? content,
+    RuleContext ctx,
+    RuleResultMode mode,
+    List<String> logs,
+    List<JsDiagnostic> diagnostics, {
+    RuleEvaluationSession? session,
+  }) async {
+    final route = _findJsRoute(rule);
+    if (route != null) {
+      return _evalJsRoute(
+        route,
+        content,
+        ctx,
+        mode,
+        logs,
+        diagnostics,
+        session: session,
+      );
+    }
+    return _evalBase(
+      rule,
+      content,
+      ctx,
+      mode,
+      logs,
+      diagnostics,
+      session: session,
+    );
+  }
+
   Future<List<String>> _evalBase(
     String rule,
     Object? content,
@@ -312,13 +715,11 @@ class DefaultRuleEngine implements RuleEngine {
     }
     final all = mode == RuleResultMode.all;
 
-    // JS 规则
-    if (rule.startsWith('@js:') || rule.contains('<js>')) {
-      final script = rule.startsWith('@js:')
-          ? rule.substring(4)
-          : (RuleParser.extractJsTag(rule) ?? rule);
-      return _evalJs(
-        script,
+    // JS 规则（引号/括号内的 @js: 与 <js> 不触发）
+    final jsRoute = _findJsRoute(rule);
+    if (jsRoute != null) {
+      return _evalJsRoute(
+        jsRoute,
         content,
         ctx,
         mode,
@@ -366,10 +767,24 @@ class DefaultRuleEngine implements RuleEngine {
 
     // 显式前缀
     if (rule.startsWith('@XPath:')) {
-      return _evalXPath(rule.substring(7), content, all, logs, diagnostics);
+      return _evalXPath(
+        rule.substring(7),
+        content,
+        all,
+        logs,
+        diagnostics,
+        elementAsXml: ctx.xpathElementAsXml,
+      );
     }
     if (rule.startsWith('@xpath:')) {
-      return _evalXPath(rule.substring(7), content, all, logs, diagnostics);
+      return _evalXPath(
+        rule.substring(7),
+        content,
+        all,
+        logs,
+        diagnostics,
+        elementAsXml: ctx.xpathElementAsXml,
+      );
     }
     if (rule.startsWith('@Json:')) {
       return _evalJson(rule.substring(6), content, all, logs, diagnostics);
@@ -421,6 +836,7 @@ class DefaultRuleEngine implements RuleEngine {
       all,
       logs,
       diagnostics,
+      elementAsXml: ctx.xpathElementAsXml,
     );
   }
 
@@ -436,10 +852,33 @@ class DefaultRuleEngine implements RuleEngine {
   }) async {
     final evaluator = _js;
     if (evaluator == null) {
-      logs.add(
-        '[js] 当前未接入 JS 引擎，@js / <js> / JS 模板暂不支持'
-        '（规则: ${script.length > 60 ? '${script.substring(0, 60)}...' : script}）',
-      );
+      if (!asTemplate) {
+        final resultText = content == null
+            ? ''
+            : (content is String ? content : _stringify(content));
+        final staticOutcome = StaticPureJs.evaluate(script, result: resultText);
+        if (staticOutcome.supported) {
+          var values = staticOutcome.values;
+          if (mode == RuleResultMode.first && values.length > 1) {
+            values = <String>[values.first];
+          }
+          return values;
+        }
+        logs.add(
+          '[js] 当前未接入 JS 引擎，@js / <js> / JS 模板暂不支持'
+          '（${staticOutcome.reason ?? '脚本不在受限静态纯函数模板内'}）',
+        );
+        _addDiagnostic(
+          diagnostics,
+          const JsDiagnostic(
+            code: RuleDiagnosticCode.capabilityUnsupported,
+            message: '[js] 当前未接入 JS 引擎，@js / <js> / JS 模板暂不支持',
+            capability: 'js',
+          ),
+        );
+        return const <String>[];
+      }
+      logs.add('[js] 当前未接入 JS 引擎，@js / <js> / JS 模板暂不支持');
       _addDiagnostic(
         diagnostics,
         const JsDiagnostic(
@@ -516,8 +955,9 @@ class DefaultRuleEngine implements RuleEngine {
     Object? content,
     bool all,
     List<String> logs,
-    List<JsDiagnostic> diagnostics,
-  ) {
+    List<JsDiagnostic> diagnostics, {
+    bool elementAsXml = false,
+  }) {
     if (content == null) return const <String>[];
     if (content is! String) {
       logs.add('[xpath] 内容不是 HTML/XML 字符串');
@@ -531,6 +971,7 @@ class DefaultRuleEngine implements RuleEngine {
       all: all,
       logs: logs,
       diagnostics: diagnostics,
+      elementAsXml: elementAsXml,
     );
   }
 
@@ -557,14 +998,11 @@ class DefaultRuleEngine implements RuleEngine {
     if (expr.isEmpty) return const <String>[];
     if (!expr.startsWith(r'$')) expr = '\$.$expr';
     final values = JsonPath.evaluate(
-          root,
-          expr,
-          logs: logs,
-          diagnostics: diagnostics,
-        )
-        .map(_stringify)
-        .where((v) => v.isNotEmpty)
-        .toList();
+      root,
+      expr,
+      logs: logs,
+      diagnostics: diagnostics,
+    ).map(_stringify).where((v) => v.isNotEmpty).toList();
     if (!all && values.length > 1) return <String>[values.first];
     return values;
   }
@@ -574,8 +1012,9 @@ class DefaultRuleEngine implements RuleEngine {
     Object? content,
     bool all,
     List<String> logs,
-    List<JsDiagnostic> diagnostics,
-  ) {
+    List<JsDiagnostic> diagnostics, {
+    bool elementAsXml = false,
+  }) {
     if (content == null) return const <String>[];
     if (rule.isEmpty) {
       final text = _stringify(content);
@@ -599,14 +1038,11 @@ class DefaultRuleEngine implements RuleEngine {
     if (json != null) {
       final expr = rule.startsWith(r'$') ? rule : '\$.$rule';
       final values = JsonPath.evaluate(
-            json,
-            expr,
-            logs: logs,
-            diagnostics: diagnostics,
-          )
-          .map(_stringify)
-          .where((v) => v.isNotEmpty)
-          .toList();
+        json,
+        expr,
+        logs: logs,
+        diagnostics: diagnostics,
+      ).map(_stringify).where((v) => v.isNotEmpty).toList();
       if (!all && values.length > 1) return <String>[values.first];
       return values;
     }
@@ -619,6 +1055,7 @@ class DefaultRuleEngine implements RuleEngine {
           all: all,
           logs: logs,
           diagnostics: diagnostics,
+          elementAsXml: elementAsXml,
         );
       }
       if (rule.startsWith(r'$')) {
@@ -664,10 +1101,7 @@ class DefaultRuleEngine implements RuleEngine {
       if (!result.resolved) return const <String>[];
       final raw = result.value;
       if (raw is List) {
-        final values = raw
-            .map(_stringify)
-            .where((v) => v.isNotEmpty)
-            .toList();
+        final values = raw.map(_stringify).where((v) => v.isNotEmpty).toList();
         if (mode == RuleResultMode.first && values.length > 1) {
           return <String>[values.first];
         }
@@ -723,9 +1157,8 @@ class DefaultRuleEngine implements RuleEngine {
     }
     if (expr == 'baseUrl') return (resolved: true, value: ctx.baseUrl);
     if (expr == 'sourceKey') return (resolved: true, value: ctx.sourceKey);
-    final getVar = RegExp(
-      r'''^source\.getVariable\(\s*['"](.+?)['"]\s*\)$''',
-    ).firstMatch(expr);
+    final getVar = RegExp(r'''^source\.getVariable\(\s*['"](.+?)['"]\s*\)$''')
+        .firstMatch(expr);
     if (getVar != null) {
       return (resolved: true, value: ctx.variables[getVar.group(1)]);
     }

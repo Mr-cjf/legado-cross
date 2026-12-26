@@ -2,6 +2,7 @@
 /// 调用与异常转换成友好的中文提示。
 library;
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -40,6 +41,29 @@ class SourceImportException implements Exception {
       'SourceImportException: $message${detail == null ? '' : ' ($detail)'}';
 }
 
+/// 预览确认时单个所选书源的实际落库操作。
+enum SourceImportItemAction { added, updated, skipped }
+
+/// 预览确认后一个所选书源的实际结果（含最终 sourceKey 与操作类型）。
+class SourceImportOutcomeItem {
+  const SourceImportOutcomeItem({
+    required this.sourceKey,
+    required this.source,
+    required this.action,
+  });
+
+  /// 实际写入仓库或命中的书源键。
+  final String sourceKey;
+
+  /// 实际写入仓库或命中的书源对象。
+  final BookSource source;
+
+  /// 实际操作结果。
+  final SourceImportItemAction action;
+
+  bool get isAdded => action == SourceImportItemAction.added;
+}
+
 /// 一次书源导入的结果（全部成功或部分成功）。
 class SourceImportOutcome {
   const SourceImportOutcome({
@@ -50,6 +74,7 @@ class SourceImportOutcome {
     this.updatedCount = 0,
     this.skippedCount = 0,
     this.messages = const <String>[],
+    this.itemResults = const <SourceImportOutcomeItem>[],
   });
 
   /// 实际成功写入（新增或更新）的书源数量。
@@ -68,6 +93,9 @@ class SourceImportOutcome {
 
   /// 失败条目的中文说明（最多 3 条）。
   final List<String> messages;
+
+  /// 预览确认时每个所选书源的实际结果（按预览顺序）；传统整包导入为空。
+  final List<SourceImportOutcomeItem> itemResults;
 
   bool get hasFailures => failedCount > 0;
 
@@ -104,14 +132,63 @@ class SourceImportOutcome {
   }
 }
 
-/// 搜索关键词错误（不经过网络层，关键词本身不合法）。
+/// 搜索输入、书源能力或执行错误。
 class SourceSearchException implements Exception {
-  const SourceSearchException(this.message);
+  const SourceSearchException(this.message) : _safeToDisplay = false;
+
+  const SourceSearchException._safe(this.message) : _safeToDisplay = true;
 
   final String message;
+  final bool _safeToDisplay;
 
   @override
   String toString() => 'SourceSearchException: $message';
+}
+
+const staticSourceSearchUnavailableMessage = '这个书源仅静态记录，尚未连接书源，无法搜索。';
+
+/// 仅根据已知错误类别生成界面提示；正常无匹配返回 null。
+String? sourceSearchFailureMessage(Object error) {
+  const unexpected = '搜索时出了点问题，请稍后重试。';
+  const timeout = '搜索超时，请稍后重试。';
+  if (error is SourceSearchException && error._safeToDisplay) {
+    return error.message;
+  }
+  if (error is TimeoutException) return timeout;
+  if (error is SourceImportException &&
+      error.detail?.startsWith('emptyResult · ') == true) {
+    // 兼容旧版单源服务用异常报告零条匹配。
+    return null;
+  }
+  if (error is! ParserException) return unexpected;
+  if (error.cause is TimeoutException) return timeout;
+
+  switch (error.outcome) {
+    case RuleOutcome.noMatch:
+      return switch ((error.phase, error.field)) {
+        ('search', 'ruleSearch.name') => '搜索结果缺少书名。',
+        ('search', 'ruleSearch.bookUrl') => '搜索结果缺少书目链接。',
+        _ => null,
+      };
+    case RuleOutcome.ruleMissing:
+      return '书源缺少搜索规则。';
+    case RuleOutcome.capabilityUnsupported:
+      return '当前版本不支持该书源的搜索规则。';
+    case RuleOutcome.timeout:
+      return timeout;
+    case RuleOutcome.executionError:
+    case RuleOutcome.matched:
+      final status = error.statusCode;
+      return switch (error.kind) {
+        ParserErrorKind.http
+            when status != null && status >= 100 && status < 600 =>
+          '服务器返回 HTTP $status。',
+        ParserErrorKind.http => '网络连接异常，请检查网络后重试。',
+        ParserErrorKind.invalidFormat => '搜索页面格式无法解析。',
+        ParserErrorKind.ruleEvaluation => '书源搜索规则执行出错。',
+        _ => unexpected,
+      };
+  }
 }
 
 class SourceImportService {
@@ -460,19 +537,23 @@ class SourceImportService {
         detail: error.toString(),
       );
     }
-    final existingByUrl = <String, BookSource>{};
+    // 身份按（规范化地址, 去空白名称）匹配；占用键同时包含既有 sourceKey
+    // 与本次预览已规划的新键，避免同址异名分配到同一个本地键。
+    final existingByPair = <String, BookSource>{};
+    final occupiedKeys = <String>{};
     for (final source in existingSources) {
-      String key;
-      try {
-        key = canonicalSourceUrl(source.bookSourceUrl);
-      } on FormatException {
-        key = source.bookSourceUrl.trim();
-      }
-      existingByUrl.putIfAbsent(key, () => source);
+      occupiedKeys.add(source.sourceKey);
+      existingByPair.putIfAbsent(
+        _sourcePairKey(
+          _canonicalOrTrimmed(source.bookSourceUrl),
+          source.bookSourceName.trim(),
+        ),
+        () => source,
+      );
     }
 
     final validator = services.validator;
-    final seenUrls = <String, int>{};
+    final seenPairs = <String, int>{};
     final items = <SourceImportPreviewItem>[];
     for (var i = 0; i < rawItems.length; i++) {
       final raw = rawItems[i];
@@ -528,7 +609,13 @@ class SourceImportService {
         continue;
       }
 
-      final firstIndex = seenUrls[canonical];
+      final parsed = BookSource.fromJson(<String, dynamic>{
+        ...json,
+        'bookSourceUrl': canonical,
+      });
+      final name = parsed.bookSourceName.trim();
+      final pairKey = _sourcePairKey(canonical, name);
+      final firstIndex = seenPairs[pairKey];
       if (firstIndex != null) {
         items.add(
           SourceImportPreviewItem(
@@ -538,34 +625,34 @@ class SourceImportService {
             issues: <ValidationIssue>[
               ValidationIssue(
                 field: 'bookSourceUrl',
-                message:
-                    'bookSourceUrl 重复（与本批次第 ${firstIndex + 1} 项相同：$canonical）',
+                message: '同地址同名书源重复（与本批次第 ${firstIndex + 1} 项相同：$canonical）',
               ),
             ],
           ),
         );
         continue;
       }
-      seenUrls[canonical] = i;
+      seenPairs[pairKey] = i;
 
-      final parsed = BookSource.fromJson(<String, dynamic>{
-        ...json,
-        'bookSourceUrl': canonical,
-      });
-      final existing = existingByUrl[canonical];
+      final existing = existingByPair[pairKey];
       final SourceImportPreviewStatus status;
+      final BookSource previewSource;
       if (existing == null) {
         status = SourceImportPreviewStatus.add;
-      } else if (parsed.lastUpdateTime > existing.lastUpdateTime) {
-        status = SourceImportPreviewStatus.update;
+        final key = BookSource.allocateSourceKey(canonical, name, occupiedKeys);
+        occupiedKeys.add(key);
+        previewSource = _sourceWithKey(parsed, key);
       } else {
-        status = SourceImportPreviewStatus.existing;
+        status = parsed.lastUpdateTime > existing.lastUpdateTime
+            ? SourceImportPreviewStatus.update
+            : SourceImportPreviewStatus.existing;
+        previewSource = _sourceWithKey(parsed, existing.sourceKey);
       }
       items.add(
         SourceImportPreviewItem(
           index: i,
           status: status,
-          source: parsed,
+          source: previewSource,
           existing: existing,
           rawUrl: rawUrl,
         ),
@@ -596,17 +683,15 @@ class SourceImportService {
         throw ArgumentError('所选条目不在预览结果中：第 ${index + 1} 项');
       }
     }
-    final upserts = <BookSource>[];
-    var selectedAddCount = 0;
+    final selectedItems = <SourceImportPreviewItem>[];
     for (final item in preview.items) {
       if (!selected.contains(item.index)) continue;
       if (!item.isSelectable || item.source == null) {
         throw ArgumentError('不能保存无效或冲突的书源：第 ${item.index + 1} 项');
       }
-      if (item.existing == null) selectedAddCount += 1;
-      upserts.add(_sourceForCommit(item, preserveLocal: preserveLocal));
+      selectedItems.add(item);
     }
-    if (upserts.isEmpty) {
+    if (selectedItems.isEmpty) {
       throw const SourceImportException('请勾选至少一个需要保存的书源。', canRetry: false);
     }
 
@@ -618,8 +703,79 @@ class SourceImportService {
       );
     }
     final batchRepository = current as BookSourceBatchRepository;
+
+    // 提交时按仓库当前状态重新核对（地址, 名称）身份与键占用：
+    // 过期预览不得覆盖并发出现的异名书源，也不会重复写入同名书源。
+    final List<BookSource> currentSources;
+    try {
+      currentSources = await current.getAll();
+    } catch (error) {
+      throw SourceImportException(
+        '导入书源失败：读取现有书源时出现异常。',
+        detail: error.toString(),
+      );
+    }
+    final currentByPair = <String, BookSource>{};
+    final occupiedKeys = <String>{};
+    for (final source in currentSources) {
+      occupiedKeys.add(source.sourceKey);
+      currentByPair.putIfAbsent(
+        _sourcePairKey(
+          _canonicalOrTrimmed(source.bookSourceUrl),
+          source.bookSourceName.trim(),
+        ),
+        () => source,
+      );
+    }
+
+    final upserts = <BookSource>[];
+    final itemResults = <SourceImportOutcomeItem>[];
+    var plannedAddCount = 0;
+    for (final item in selectedItems) {
+      final incoming = item.source!;
+      final canonical = _canonicalOrTrimmed(incoming.bookSourceUrl);
+      final name = incoming.bookSourceName.trim();
+      final currentExisting = currentByPair[_sourcePairKey(canonical, name)];
+      if (currentExisting != null) {
+        final commitSource = _sourceForCommit(
+          item,
+          existing: currentExisting,
+          preserveLocal: preserveLocal,
+        );
+        upserts.add(commitSource);
+        itemResults.add(
+          SourceImportOutcomeItem(
+            sourceKey: commitSource.sourceKey,
+            source: commitSource,
+            action:
+                jsonEncode(currentExisting.toInternalJson()) ==
+                    jsonEncode(commitSource.toInternalJson())
+                ? SourceImportItemAction.skipped
+                : SourceImportItemAction.updated,
+          ),
+        );
+      } else {
+        // 按实际提交顺序重新分配新键：首个未占用地址用规范 URL，后续同址名称
+        // 用 variantKey，并避开仓库当前键与本次已规划的键（含过期预览重排）。
+        final key = BookSource.allocateSourceKey(canonical, name, occupiedKeys);
+        occupiedKeys.add(key);
+        final source = _sourceWithKey(incoming, key);
+        upserts.add(source);
+        itemResults.add(
+          SourceImportOutcomeItem(
+            sourceKey: key,
+            source: source,
+            action: SourceImportItemAction.added,
+          ),
+        );
+        plannedAddCount += 1;
+      }
+    }
+
     final BookSourceBatchCommitResult result;
     try {
+      // 导入确认只写入 upsert（键为 source.sourceKey），不传 deleteUrls，
+      // 避免按 bookSourceUrl 兼容选择器误删同址其他名称的书源。
       result = await batchRepository.commitBatch(upserts: upserts);
     } on BookSourceValidationException catch (error) {
       throw SourceImportException(
@@ -639,9 +795,9 @@ class SourceImportService {
     final actualUpserted = rawUpserted < 0
         ? 0
         : (rawUpserted > upserts.length ? upserts.length : rawUpserted);
-    final addedCount = actualUpserted < selectedAddCount
+    final addedCount = actualUpserted < plannedAddCount
         ? actualUpserted
-        : selectedAddCount;
+        : plannedAddCount;
     final updatedCount = actualUpserted - addedCount;
     final skippedCount = preview.selectableCount - actualUpserted;
     final failures = preview.failures;
@@ -656,42 +812,62 @@ class SourceImportService {
         for (final failure in failures.take(3))
           '第 ${failure.index + 1} 个：${_friendlyIssues(failure.issues)}',
       ],
+      itemResults: itemResults,
     );
   }
 
   /// 生成要写入仓库的最终书源。
   ///
-  /// 只要已有同址书源（[SourceImportPreviewItem.existing] 非空），写入键一律沿用
-  /// 仓库中已有的 `bookSourceUrl`，避免既有非规范 URL 因规范化后键不同而重复；
-  /// [preserveLocal] 为 true 时再合并本地名称、分组、开关与更新时间。
+  /// 更新已有记录时沿用其 `bookSourceUrl` 与本地 `sourceKey`（旧记录保持原键），
+  /// 避免既有非规范 URL 因规范化后键不同而重复；[preserveLocal] 为 true 时再合并
+  /// 本地名称、分组、开关与更新时间。
   static BookSource _sourceForCommit(
     SourceImportPreviewItem item, {
+    required BookSource existing,
     required bool preserveLocal,
   }) {
     final incoming = item.source!;
-    final existing = item.existing;
-    if (existing == null) return incoming;
     final json = incoming.toJson();
     json['bookSourceUrl'] = existing.bookSourceUrl;
-    if (!preserveLocal) return BookSource.fromJson(json);
-    json['lastUpdateTime'] = incoming.lastUpdateTime > existing.lastUpdateTime
-        ? incoming.lastUpdateTime
-        : existing.lastUpdateTime;
-    final existingName = existing.bookSourceName;
-    json['bookSourceName'] = existingName.trim().isNotEmpty
-        ? existingName
-        : incoming.bookSourceName;
-    json['bookSourceGroup'] = existing.bookSourceGroup;
-    json['enabled'] =
-        existing.enabled &&
-        sourceHasSearchCapability(existing) &&
-        sourceHasSearchCapability(incoming);
-    json['enabledExplore'] =
-        existing.enabledExplore &&
-        sourceHasDiscoverCapability(existing) &&
-        sourceHasDiscoverCapability(incoming);
-    return BookSource.fromJson(json);
+    if (preserveLocal) {
+      json['lastUpdateTime'] = incoming.lastUpdateTime > existing.lastUpdateTime
+          ? incoming.lastUpdateTime
+          : existing.lastUpdateTime;
+      final existingName = existing.bookSourceName;
+      json['bookSourceName'] = existingName.trim().isNotEmpty
+          ? existingName
+          : incoming.bookSourceName;
+      json['bookSourceGroup'] = existing.bookSourceGroup;
+      json['enabled'] =
+          existing.enabled &&
+          sourceHasSearchConfiguration(existing) &&
+          sourceHasSearchConfiguration(incoming);
+      json['enabledExplore'] =
+          existing.enabledExplore &&
+          sourceHasDiscoverCapability(existing) &&
+          sourceHasDiscoverCapability(incoming);
+    }
+    return _sourceWithKey(BookSource.fromJson(json), existing.sourceKey);
   }
+
+  /// 返回携带指定本地键的书源；键与默认值相同时保留原对象。
+  static BookSource _sourceWithKey(BookSource source, String key) {
+    if (source.sourceKey == key) return source;
+    return source.copyWith(sourceKey: key);
+  }
+
+  /// 与既有记录相等的规范地址（无法规范化时退回去空白原文）。
+  static String _canonicalOrTrimmed(String raw) {
+    try {
+      return canonicalSourceUrl(raw);
+    } on FormatException {
+      return raw.trim();
+    }
+  }
+
+  /// 导入身份：规范化地址 + 去空白名称。
+  static String _sourcePairKey(String canonicalUrl, String name) =>
+      '$canonicalUrl\u0000$name';
 
   /// 不把校验信息里的字段原始值展示给用户。
   static ValidationIssue _sanitizePreviewIssue(ValidationIssue issue) {
@@ -803,23 +979,26 @@ class SourceImportService {
   Future<List<SearchBook>> search(BookSource source, String keyword) async {
     final key = keyword.trim();
     if (key.isEmpty) {
-      throw const SourceSearchException('请输入要搜索的关键词。');
+      throw const SourceSearchException._safe('请输入要搜索的关键词。');
     }
     if (key.length > 60) {
-      throw const SourceSearchException('关键词太长了，请控制在 60 个字以内。');
+      throw const SourceSearchException._safe('关键词太长了，请控制在 60 个字以内。');
     }
     if (services.staticExternalSources && isStaticExternalSource(source)) {
-      throw const SourceSearchException('这个书源仅静态记录，尚未连接书源，无法搜索。');
+      throw const SourceSearchException._safe(
+        staticSourceSearchUnavailableMessage,
+      );
     }
-    if ((source.searchUrl ?? '').trim().isEmpty) {
-      throw const SourceSearchException('这个书源不支持关键词搜索，无法按关键词找书。');
+    final unavailable = sourceSearchUnavailableReason(source);
+    if (unavailable != null) {
+      throw SourceSearchException._safe(unavailable);
     }
     try {
       return await services.parser.search(source, key);
-    } on ParserException catch (error) {
-      throw _fromParser(error, phase: '搜索');
     } catch (error) {
-      throw SourceImportException('搜索失败：出现未预期的错误。', detail: error.toString());
+      final message = sourceSearchFailureMessage(error);
+      if (message == null) return const [];
+      throw SourceSearchException._safe(message);
     }
   }
 
@@ -837,12 +1016,12 @@ class SourceImportService {
         ? book.intro.trim()
         : '搜索关键词：${keyword.trim()}';
     return BookshelfBook(
-      id: BookshelfBook.networkId(source.bookSourceUrl, bookUrl),
+      id: BookshelfBook.networkId(source.sourceKey, bookUrl),
       title: title.isEmpty ? '未命名书籍' : title,
       author: author.isEmpty ? '佚名' : author,
       intro: intro,
       origin: BookOrigin.network,
-      sourceUrl: source.bookSourceUrl,
+      sourceUrl: source.sourceKey,
       bookUrl: bookUrl,
       addedAt: now ?? DateTime.now(),
     );
@@ -863,33 +1042,5 @@ class SourceImportService {
     if (bytes < 1024) return '$bytes 字节';
     if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
     return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
-  }
-
-  SourceImportException _fromParser(
-    ParserException error, {
-    required String phase,
-  }) {
-    final detailParts = <String>[
-      error.kind.name,
-      error.phase,
-      if (error.field != null) error.field!,
-      error.message,
-      if (error.url != null) error.url!,
-    ];
-    final message = switch (error.kind) {
-      ParserErrorKind.http =>
-        error.statusCode != null
-            ? '$phase失败：服务器返回 HTTP ${error.statusCode}。'
-            : '$phase失败：网络连接异常，请检查网络后重试。',
-      ParserErrorKind.ruleMissing => '$phase失败：书源缺少搜索规则，无法按关键词找书。',
-      ParserErrorKind.emptyResult => '没有找到相关书籍，换个关键词试试。',
-      ParserErrorKind.invalidFormat => '$phase失败：搜索页面格式无法解析。',
-      ParserErrorKind.ruleEvaluation => '$phase失败：书源规则执行出错。',
-    };
-    return SourceImportException(
-      message,
-      detail: detailParts.join(' · '),
-      canRetry: error.kind == ParserErrorKind.http,
-    );
   }
 }
