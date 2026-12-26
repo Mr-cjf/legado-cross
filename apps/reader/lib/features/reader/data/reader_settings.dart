@@ -152,6 +152,16 @@ enum ReaderAlign {
   final String label;
 }
 
+/// 正文字体：沿用系统字体回退，不随包内置字体文件。
+enum ReaderFontFamily {
+  serif('书宋'),
+  sans('黑体');
+
+  const ReaderFontFamily(this.label);
+
+  final String label;
+}
+
 /// 阅读样式设置（全局共享并持久化）。
 class ReaderSettings {
   const ReaderSettings({
@@ -163,15 +173,23 @@ class ReaderSettings {
     this.themeId = ReaderThemeId.paper,
     this.pageMode = ReaderPageMode.auto,
     this.marginLevel = 1,
+    this.fontFamily = ReaderFontFamily.serif,
   });
 
   static const ReaderSettings defaults = ReaderSettings();
+
+  /// 新会话尚未保存任何样式设置时的墨读默认样式。
+  static const ReaderSettings moduDefaults = ReaderSettings(
+    fontSize: 20.0,
+    lineHeight: 1.95,
+  );
 
   static const double defaultFontSize = 18.0;
   static const double minFontSize = 14.0;
   static const double maxFontSize = 36.0;
   static const double minLineHeight = 1.2;
-  static const double maxLineHeight = 2.0;
+  static const double maxLineHeight = 2.4;
+  static const double lineHeightStep = 0.05;
   static const double minParagraphSpacing = 0.0;
   static const double maxParagraphSpacing = 2.0;
   static const int minMarginLevel = 0;
@@ -200,6 +218,7 @@ class ReaderSettings {
 
   /// 页边距档位 0..3。
   final int marginLevel;
+  final ReaderFontFamily fontFamily;
 
   ReaderThemePalette get palette => ReaderThemes.byId(themeId);
 
@@ -228,6 +247,7 @@ class ReaderSettings {
     ReaderThemeId? themeId,
     ReaderPageMode? pageMode,
     int? marginLevel,
+    ReaderFontFamily? fontFamily,
   }) {
     return ReaderSettings(
       fontSize: (fontSize ?? this.fontSize).clamp(minFontSize, maxFontSize),
@@ -247,6 +267,7 @@ class ReaderSettings {
         minMarginLevel,
         maxMarginLevel,
       ),
+      fontFamily: fontFamily ?? this.fontFamily,
     );
   }
 
@@ -260,6 +281,7 @@ class ReaderSettings {
       'themeId': themeId.name,
       'pageMode': pageMode.name,
       'marginLevel': marginLevel,
+      'fontFamily': fontFamily.name,
     };
   }
 
@@ -303,6 +325,11 @@ class ReaderSettings {
         raw['marginLevel'],
         fallback: 1,
       ).clamp(minMarginLevel, maxMarginLevel),
+      fontFamily: _enumByName(
+        ReaderFontFamily.values,
+        raw['fontFamily'],
+        ReaderFontFamily.serif,
+      ),
     );
   }
 
@@ -316,7 +343,8 @@ class ReaderSettings {
         other.align == align &&
         other.themeId == themeId &&
         other.pageMode == pageMode &&
-        other.marginLevel == marginLevel;
+        other.marginLevel == marginLevel &&
+        other.fontFamily == fontFamily;
   }
 
   @override
@@ -329,6 +357,7 @@ class ReaderSettings {
     themeId,
     pageMode,
     marginLevel,
+    fontFamily,
   );
 }
 

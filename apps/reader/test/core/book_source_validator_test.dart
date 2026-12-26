@@ -220,6 +220,28 @@ void main() {
       });
     });
 
+    test('ruleBookInfo.status 为已识别字符串规则字段（类型错误上报字段名）', () {
+      final result = _validator.validateJson(<String, dynamic>{
+        ...minimalSampleJson(),
+        'ruleBookInfo': <String, dynamic>{'name': 'h1@text', 'status': 42},
+      });
+      expect(result.isValid, isFalse);
+      final issue = result.errors
+          .where((i) => i.field == 'ruleBookInfo.status')
+          .toList();
+      expect(issue, isNotEmpty, reason: '${result.issues}');
+      expect(issue.first.message, contains('字段类型错误'));
+
+      final accepted = _validator.validateJson(<String, dynamic>{
+        ...minimalSampleJson(),
+        'ruleBookInfo': <String, dynamic>{
+          'name': 'h1@text',
+          'status': '.status@text',
+        },
+      });
+      expect(accepted.isValid, isTrue, reason: '${accepted.issues}');
+    });
+
     test('宽松接受：布尔 0/1、整数字符串、整数值浮点', () {
       final json = <String, dynamic>{
         ...minimalSampleJson(),

@@ -172,6 +172,38 @@ void main() {
       expect(error.url, _bookUrl);
     });
 
+    test('status 规则解析连载状态；未配置 status 时为空串', () async {
+      final http = FakeSourceHttpClient(<String, Object>{_bookUrl: _bookHtml});
+      final engine = FakeRuleEngine((request) {
+        if (request.rule == 'h1@text') return one('状态书');
+        if (request.rule == '.status@text') return one('连载中');
+        return const RuleResponse();
+      });
+      final parser = SourceParser(ruleEngine: engine, httpClient: http);
+
+      final info = await parser.bookInfo(
+        bookInfoSource(
+          ruleBookInfo: <String, dynamic>{
+            'name': 'h1@text',
+            'author': '.author@text',
+            'status': '.status@text',
+          },
+        ),
+        _bookUrl,
+      );
+      expect(info.status, '连载中');
+      expect(info.author, '');
+      expect(engine.requestsFor('.status@text'), hasLength(1));
+
+      final noStatus = await parser.bookInfo(
+        bookInfoSource(
+          ruleBookInfo: <String, dynamic>{'name': 'h1@text'},
+        ),
+        _bookUrl,
+      );
+      expect(noStatus.status, '');
+    });
+
     test('HTTP 失败抛 http 错误（phase=bookInfo）', () async {
       final http = FakeSourceHttpClient(<String, Object>{
         _bookUrl: const SourceResponse(

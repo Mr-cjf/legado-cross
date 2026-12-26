@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../data/reader_models.dart';
 import '../data/reader_settings.dart';
 import 'reader_theme.dart';
+import 'region_status.dart';
 
 /// 章节目录面板：高亮当前章节，点击跳转；含加载中、加载失败与空目录状态。
 class ReaderTocPanel extends StatefulWidget {
@@ -20,6 +21,7 @@ class ReaderTocPanel extends StatefulWidget {
     this.error,
     this.onRetry,
     this.jumpingIndex,
+    this.bookmarks = const <int>{},
   });
 
   final List<ChapterInfo> toc;
@@ -38,15 +40,17 @@ class ReaderTocPanel extends StatefulWidget {
 
   /// 正在加载正文的章节序号（显示行内进度圈）。
   final int? jumpingIndex;
+  final Set<int> bookmarks;
 
   @override
   State<ReaderTocPanel> createState() => _ReaderTocPanelState();
 }
 
 class _ReaderTocPanelState extends State<ReaderTocPanel> {
-  static const double _itemExtent = 52;
+  static const double _itemExtent = 55;
 
   late final ScrollController _controller;
+  final _closeFocus = FocusNode(debugLabel: '关闭目录');
   bool _initialJumpDone = false;
 
   @override
@@ -60,8 +64,11 @@ class _ReaderTocPanelState extends State<ReaderTocPanel> {
   @override
   void didUpdateWidget(covariant ReaderTocPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.currentIndex != widget.currentIndex) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => _revealCurrent(animate: true));
+    if (oldWidget.currentIndex != widget.currentIndex ||
+        (oldWidget.toc.isEmpty && widget.toc.isNotEmpty)) {
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => _revealCurrent(animate: oldWidget.toc.isNotEmpty),
+      );
     }
   }
 
@@ -76,7 +83,7 @@ class _ReaderTocPanelState extends State<ReaderTocPanel> {
       return;
     }
     if ((position.pixels - clamped).abs() > _itemExtent * 0.5) {
-      if (animate) {
+      if (animate && !MediaQuery.disableAnimationsOf(context)) {
         _controller.animateTo(clamped, duration: ReaderMotion.medium, curve: ReaderMotion.enter);
       } else {
         _controller.jumpTo(clamped);
@@ -86,6 +93,7 @@ class _ReaderTocPanelState extends State<ReaderTocPanel> {
 
   @override
   void dispose() {
+    _closeFocus.dispose();
     _controller.dispose();
     super.dispose();
   }
@@ -133,11 +141,12 @@ class _ReaderTocPanelState extends State<ReaderTocPanel> {
                 if (widget.onClose != null)
                   IconButton(
                     tooltip: '关闭目录',
+                    focusNode: _closeFocus,
                     onPressed: widget.onClose,
                     icon: Icon(Icons.close_rounded, size: 20, color: palette.secondaryText),
                     style: IconButton.styleFrom(
                       backgroundColor: palette.background,
-                      minimumSize: const Size(36, 36),
+                      minimumSize: const Size.square(kModuMinTapTarget),
                       padding: EdgeInsets.zero,
                     ),
                   ),
@@ -151,119 +160,105 @@ class _ReaderTocPanelState extends State<ReaderTocPanel> {
   }
 
   Widget _buildBody(ReaderThemePalette palette, bool hasToc) {
-    if (!hasToc && widget.loading) {
-      return SizedBox(
-        height: 180,
-        child: Center(
-          child: SizedBox(
-            width: 26,
-            height: 26,
-            child: CircularProgressIndicator(strokeWidth: 2.4, color: palette.accent),
-          ),
-        ),
-      );
-    }
-    if (!hasToc && widget.error != null) {
-      return Padding(
-        padding: const EdgeInsets.fromLTRB(24, 18, 24, 28),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            Icon(Icons.cloud_off_rounded, size: 34, color: palette.secondaryText),
-            const SizedBox(height: 10),
-            Text(
-              widget.error!,
-              textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 14, height: 1.55, color: palette.text, fontFamilyFallback: kShelfSansFallback),
-            ),
-            if (widget.onRetry != null) ...<Widget>[
-              const SizedBox(height: 14),
-              OutlinedButton.icon(
-                onPressed: widget.onRetry,
-                icon: const Icon(Icons.refresh_rounded, size: 17),
-                label: const Text('重新加载目录'),
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: palette.accent,
-                  side: BorderSide(color: palette.accent.withValues(alpha: 0.5)),
-                  textStyle: TextStyle(fontFamilyFallback: kShelfSansFallback, fontWeight: FontWeight.w600),
-                ),
-              ),
-            ],
-          ],
-        ),
-      );
-    }
     if (!hasToc) {
-      return Padding(
-        padding: const EdgeInsets.fromLTRB(24, 26, 24, 32),
-        child: Text(
-          '这本书还没有目录信息。',
-          textAlign: TextAlign.center,
-          style: TextStyle(fontSize: 14, color: palette.secondaryText, fontFamilyFallback: kShelfSansFallback),
+      final kind = widget.loading
+          ? RegionStatusKind.loading
+          : widget.error != null
+          ? RegionStatusKind.error
+          : RegionStatusKind.empty;
+      return SingleChildScrollView(
+        padding: const EdgeInsets.symmetric(horizontal: 17, vertical: 12),
+        child: RegionStatus(
+          kind: kind,
+          message: switch (kind) {
+            RegionStatusKind.loading => '正在加载目录…',
+            RegionStatusKind.error => '目录加载失败',
+            _ => '这本书还没有目录信息。',
+          },
+          description: widget.error,
+          onAction: widget.onRetry,
+          actionLabel: '重新加载目录',
+          fallbackFocusNode: _closeFocus,
         ),
       );
     }
+    final urlCounts = <String, int>{};
+    for (final chapter in widget.toc) {
+      final url = chapter.url;
+      if (url.trim().isNotEmpty) urlCounts.update(url, (count) => count + 1, ifAbsent: () => 1);
+    }
+    final keys = <Key>[
+      for (var index = 0; index < widget.toc.length; index++)
+        if (urlCounts[widget.toc[index].url] == 1)
+          ValueKey<String>(widget.toc[index].url)
+        else
+          ValueKey<int>(index),
+    ];
+    final indexes = {for (var index = 0; index < keys.length; index++) keys[index]: index};
     return ListView.builder(
       controller: _controller,
       itemExtent: _itemExtent,
-      padding: const EdgeInsets.fromLTRB(12, 2, 12, 18),
+      padding: const EdgeInsets.fromLTRB(17, 12, 17, 24),
       itemCount: widget.toc.length,
-      itemBuilder: (context, index) => _buildItem(context, index, palette),
+      findChildIndexCallback: (key) => indexes[key],
+      itemBuilder: (context, index) => _buildItem(context, index, palette, keys[index]),
     );
   }
 
-  Widget _buildItem(BuildContext context, int index, ReaderThemePalette palette) {
+  Widget _buildItem(BuildContext context, int index, ReaderThemePalette palette, Key key) {
+    final colors = ModuPalette.of(context);
     final selected = index == widget.currentIndex;
     final jumping = index == widget.jumpingIndex;
     final chapter = widget.toc[index];
     return Padding(
+      key: key,
       padding: const EdgeInsets.symmetric(vertical: 3),
       child: Material(
-        color: selected ? palette.accent.withValues(alpha: 0.13) : Colors.transparent,
-        borderRadius: BorderRadius.circular(10),
-        child: InkWell(
-          borderRadius: BorderRadius.circular(10),
-          onTap: () => widget.onSelect(index),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 10),
-            child: Row(
-              children: <Widget>[
-                SizedBox(
-                  width: 32,
-                  child: Text(
-                    (index + 1).toString().padLeft(2, '0'),
-                    style: TextStyle(
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w700,
-                      height: 1,
-                      fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
-                      color: selected ? palette.accent : palette.secondaryText,
-                      fontFamilyFallback: kShelfSansFallback,
-                    ),
-                  ),
-                ),
-                Expanded(
-                  child: Text(
-                    chapter.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 14,
-                      fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                      color: selected ? palette.accent : palette.text,
-                      fontFamilyFallback: kShelfSansFallback,
-                    ),
-                  ),
-                ),
-                if (jumping) ...<Widget>[
-                  const SizedBox(width: 8),
+        color: selected ? colors.greenSoft : Colors.transparent,
+        borderRadius: BorderRadius.circular(6),
+        child: Semantics(
+          selected: selected,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(6),
+            onTap: jumping ? null : () => widget.onSelect(index),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: Row(
+                children: <Widget>[
                   SizedBox(
-                    width: 14,
-                    height: 14,
-                    child: CircularProgressIndicator(strokeWidth: 2, color: palette.accent),
+                    width: 24,
+                    child: Text(
+                      (index + 1).toString().padLeft(2, '0'),
+                      style: TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w700,
+                        color: selected ? colors.green : palette.secondaryText,
+                        fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+                      ),
+                    ),
                   ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Text(
+                      chapter.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                        color: selected ? colors.green : palette.text,
+                        fontFamilyFallback: kShelfSansFallback,
+                      ),
+                    ),
+                  ),
+                  if (widget.bookmarks.contains(index))
+                    Icon(Icons.bookmark_rounded, size: 16, color: colors.green, semanticLabel: '已加书签'),
+                  if (jumping) ...<Widget>[
+                    const SizedBox(width: 8),
+                    Text('加载中…', style: TextStyle(fontSize: 11, color: palette.secondaryText)),
+                  ],
                 ],
-              ],
+              ),
             ),
           ),
         ),

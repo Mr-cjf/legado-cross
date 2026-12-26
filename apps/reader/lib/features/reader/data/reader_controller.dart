@@ -10,11 +10,87 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart' show ChangeNotifier;
 
 import '../../../core/legado_core.dart';
+import '../../../core/parser/offline_sample.dart';
 import 'demo_books.dart';
 import 'reader_content_repository.dart';
 import 'reader_models.dart';
 import 'reader_settings.dart';
 import 'reader_storage.dart';
+
+/// 加入书架的结果状态。
+enum AddToShelfStatus {
+  /// 新加入书架。
+  added,
+
+  /// 已在书架（按书架 id 或同来源 + 同书籍地址判定），不重复加入。
+  alreadyPresent,
+
+  /// 没有可加入的试读书（仅 [ReaderController.commitTrialToShelf] 使用）。
+  notFound,
+}
+
+/// 加入书架的结果。
+class AddToShelfResult {
+  const AddToShelfResult({required this.status, this.book});
+
+  final AddToShelfStatus status;
+
+  /// 新加入的书，或已存在的书架条目。
+  final BookshelfBook? book;
+
+  bool get added => status == AddToShelfStatus.added;
+  bool get alreadyPresent => status == AddToShelfStatus.alreadyPresent;
+  bool get notFound => status == AddToShelfStatus.notFound;
+}
+
+/// 换源的结果状态。
+enum SwitchSourceStatus {
+  /// 书架条目已更换来源（保留书架 id）。
+  switched,
+
+  /// 试读书已更换来源（保留试读书 id）。
+  trialSwitched,
+
+  /// 目标来源与当前一致，未做变更。
+  unchanged,
+
+  /// 找不到指定 id 的书架书或试读书。
+  notFound,
+
+  /// 书架中已有另一条目属于目标来源的同一本书（同一书源 + 同书籍地址）。
+  conflict,
+}
+
+/// 离线回放样本不允许作为书架条目或换源目标时抛出，[message] 可直接展示。
+class OfflineReplayTargetException implements Exception {
+  const OfflineReplayTargetException(this.message);
+
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
+/// 换源的结果。
+class SwitchSourceResult {
+  const SwitchSourceResult({
+    required this.status,
+    this.book,
+    this.conflictBook,
+  });
+
+  final SwitchSourceStatus status;
+
+  /// 变更后的书（unchanged 时为当前原样条目）。
+  final BookshelfBook? book;
+
+  /// 发生 conflict 时，书架中已存在的冲突条目。
+  final BookshelfBook? conflictBook;
+
+  bool get switched =>
+      status == SwitchSourceStatus.switched ||
+      status == SwitchSourceStatus.trialSwitched;
+}
 
 /// 阅读器全局状态。
 class ReaderController extends ChangeNotifier {
@@ -37,12 +113,15 @@ class ReaderController extends ChangeNotifier {
   static const String progressKey = 'reader.progress.v1';
   static const String settingsKey = 'reader.settings.v1';
   static const String lastBookKey = 'reader.lastBook.v1';
+  static const String bookmarksKey = 'reader.bookmarks.v1';
 
   List<BookshelfBook> _books = <BookshelfBook>[];
   final Map<String, ReadingProgress> _progress = <String, ReadingProgress>{};
-  ReaderSettings _settings = ReaderSettings.defaults;
+  final Map<String, List<int>> _bookmarks = <String, List<int>>{};
+  ReaderSettings _settings = ReaderSettings.moduDefaults;
   String? _lastBookId;
   String? _lastActiveBookId;
+  TrialSession? _trialSession;
   bool _loaded = false;
   String? _loadError;
   Future<void>? _loading;
@@ -72,6 +151,9 @@ class ReaderController extends ChangeNotifier {
   /// 所有书籍都读完时为 true（用于空状态/提示）。
   bool get allFinished =>
       _books.isNotEmpty && _books.every((book) => progressFor(book)?.isFinished ?? false);
+
+  /// 当前试读会话（没有试读时为 null）；仅内存，不写入书架与正式进度。
+  TrialSession? get trialSession => _trialSession;
 
   /// 上次阅读的书籍（重开应用后继续阅读），找不到时回退到书架第一本。
   BookshelfBook? get lastReadBook {
@@ -104,11 +186,36 @@ class ReaderController extends ChangeNotifier {
     return null;
   }
 
+  /// 指定 id 是否已在书架。
+  bool isInShelf(String bookId) => findBook(bookId) != null;
+
+  /// 指定 id 是否是当前试读书（已在书架的书不算试读）。
+  bool isTrialBook(String bookId) =>
+      _trialSession?.bookId == bookId && findBook(bookId) == null;
+
   ReadingProgress? progressFor(BookshelfBook book) {
     return _progress[book.id] ?? progressForId(book.id);
   }
 
-  ReadingProgress? progressForId(String bookId) => _progress[bookId];
+  /// 指定书的进度：书架进度优先，没有时回退当前试读会话的进度。
+  ReadingProgress? progressForId(String bookId) {
+    final stored = _progress[bookId];
+    if (stored != null) return stored;
+    final trial = _trialSession;
+    if (trial != null && trial.bookId == bookId) return trial.progress;
+    return null;
+  }
+
+  /// 指定书的书签章节（升序去重）；试读返回临时书签。
+  List<int> bookmarksFor(String bookId) {
+    final stored = _bookmarks[bookId];
+    if (stored != null) return stored;
+    final trial = _trialSession;
+    if (trial != null && trial.bookId == bookId) {
+      return List<int>.unmodifiable(trial.bookmarks);
+    }
+    return const <int>[];
+  }
 
   /// 指定分组下的书籍，保持书架顺序。
   List<BookshelfBook> booksFor(ShelfFilter filter) {
@@ -137,6 +244,31 @@ class ReaderController extends ChangeNotifier {
   }
 
   // -------------------------------------------------------------------------
+  // 阅读形态（书源类型分派）
+  // -------------------------------------------------------------------------
+
+  /// 按书源字段判定阅读形态：`bookSourceType == 2` 为图文流，其余为文字排版。
+  SourceReadingKind readingKindOfSource(BookSource source) =>
+      readingKindOf(source);
+
+  /// 按书籍所属书源判定阅读形态（演示书、书源缺失时回退文字排版）。
+  Future<SourceReadingKind> readingKindFor(BookshelfBook book) async {
+    if (!book.isNetwork) return SourceReadingKind.text;
+    return content.readingKindForRef(ContentBookRef.fromShelfBook(book));
+  }
+
+  /// 按书架书或试读书的 id 判定阅读形态（找不到时回退文字排版）。
+  Future<SourceReadingKind> readingKindForId(String bookId) async {
+    final shelf = findBook(bookId);
+    if (shelf != null) return readingKindFor(shelf);
+    final trial = _trialSession;
+    if (trial != null && trial.bookId == bookId) {
+      return readingKindFor(trial.book);
+    }
+    return SourceReadingKind.text;
+  }
+
+  // -------------------------------------------------------------------------
   // 加载与持久化
   // -------------------------------------------------------------------------
 
@@ -149,12 +281,20 @@ class ReaderController extends ChangeNotifier {
       final progressRaw = await _storage.readString(progressKey);
       final settingsRaw = await _storage.readString(settingsKey);
       final lastRaw = await _storage.readString(lastBookKey);
+      final bookmarksRaw = await _storage.readString(bookmarksKey);
 
       _books = _decodeShelf(shelfRaw);
       _progress
         ..clear()
         ..addAll(_decodeProgress(progressRaw));
-      _settings = ReaderSettings.fromJson(_decodeJson(settingsRaw));
+      _bookmarks
+        ..clear()
+        ..addAll(_decodeBookmarks(bookmarksRaw));
+      final decodedSettings = _decodeJson(settingsRaw);
+      _settings = decodedSettings == null &&
+              (settingsRaw == null || settingsRaw.trim().isEmpty)
+          ? ReaderSettings.moduDefaults
+          : ReaderSettings.fromJson(decodedSettings);
       final lastBookId = (lastRaw ?? '').trim();
       _lastBookId = lastBookId.isEmpty ? null : lastBookId;
       _lastActiveBookId = _lastBookId;
@@ -192,6 +332,30 @@ class ReaderController extends ChangeNotifier {
     return result;
   }
 
+  static Map<String, List<int>> _decodeBookmarks(String? raw) {
+    final decoded = _decodeJson(raw);
+    if (decoded is! Map) return <String, List<int>>{};
+    final result = <String, List<int>>{};
+    decoded.forEach((key, value) {
+      final id = key.toString().trim();
+      if (id.isEmpty) return;
+      final chapters = <int>[];
+      for (final item in jsonList(value)) {
+        if (item is int) {
+          chapters.add(item);
+        } else if (item is num) {
+          chapters.add(item.round());
+        } else if (item is String) {
+          final parsed = int.tryParse(item.trim());
+          if (parsed != null) chapters.add(parsed);
+        }
+      }
+      final normalized = normalizeBookmarks(chapters);
+      if (normalized.isNotEmpty) result[id] = normalized;
+    });
+    return result;
+  }
+
   static Object? _decodeJson(String? raw) {
     if (raw == null || raw.trim().isEmpty) return null;
     try {
@@ -213,25 +377,39 @@ class ReaderController extends ChangeNotifier {
       _persistShelf(),
       _persistSettings(),
       _persistLastBook(),
+      _persistBookmarks(),
     ]);
   }
 
+  static String _encodeShelf(List<BookshelfBook> books) {
+    return jsonEncode(<Map<String, dynamic>>[
+      for (final book in books) book.toJson(),
+    ]);
+  }
+
+  static String _encodeProgress(Map<String, ReadingProgress> progress) {
+    return jsonEncode(<String, dynamic>{
+      for (final entry in progress.entries) entry.key: entry.value.toJson(),
+    });
+  }
+
+  static String _encodeBookmarks(Map<String, List<int>> bookmarks) {
+    return jsonEncode(<String, dynamic>{
+      for (final entry in bookmarks.entries)
+        if (entry.value.isNotEmpty) entry.key: entry.value,
+    });
+  }
+
   Future<void> _persistShelf() {
-    return _storage.writeString(
-      shelfKey,
-      jsonEncode(<Map<String, dynamic>>[
-        for (final book in _books) book.toJson(),
-      ]),
-    );
+    return _storage.writeString(shelfKey, _encodeShelf(_books));
   }
 
   Future<void> _persistProgress() {
-    return _storage.writeString(
-      progressKey,
-      jsonEncode(<String, dynamic>{
-        for (final entry in _progress.entries) entry.key: entry.value.toJson(),
-      }),
-    );
+    return _storage.writeString(progressKey, _encodeProgress(_progress));
+  }
+
+  Future<void> _persistBookmarks() {
+    return _storage.writeString(bookmarksKey, _encodeBookmarks(_bookmarks));
   }
 
   Future<void> _persistSettings() {
@@ -240,6 +418,69 @@ class ReaderController extends ChangeNotifier {
 
   Future<void> _persistLastBook() {
     return _storage.writeString(lastBookKey, _lastBookId ?? '');
+  }
+
+  /// 写入单个键并返回本次是否成功落盘。
+  ///
+  /// [FileReaderStorage] 通过 [FileReaderStorage.tryWriteString] 获取本次写入
+  /// 自己的结果，不依赖会被其它 key 并发写入改写的全局 isDegraded。
+  Future<bool> _writeChecked(String key, String value) async {
+    final storage = _storage;
+    if (storage is FileReaderStorage) {
+      return storage.tryWriteString(key, value);
+    }
+    await storage.writeString(key, value);
+    return true;
+  }
+
+  /// 删除单个键并返回本次是否成功移除。
+  Future<bool> _removeChecked(String key) async {
+    final storage = _storage;
+    if (storage is FileReaderStorage) {
+      return storage.tryRemove(key);
+    }
+    await storage.remove(key);
+    return true;
+  }
+
+  /// 顺序写入多个键；任一写入失败时把已尝试键（含失败键）恢复到写入前的值，
+  /// 再把异常抛给调用方。
+  ///
+  /// 回滚自身失败时抛出包含原始异常与失败键的新异常，表明恢复不完整；
+  /// 磁盘持续故障时不保证事务强原子。
+  Future<void> _writeTransaction(Map<String, String> entries) async {
+    final previous = <String, String?>{};
+    final attempted = <String>[];
+    try {
+      for (final entry in entries.entries) {
+        previous[entry.key] = await _storage.readString(entry.key);
+        attempted.add(entry.key);
+        final persisted = await _writeChecked(entry.key, entry.value);
+        if (!persisted) {
+          throw StateError('写入存储失败：${entry.key}');
+        }
+      }
+    } catch (error, stackTrace) {
+      final rollbackFailed = <String>[];
+      for (final key in attempted.reversed) {
+        final old = previous[key];
+        try {
+          final restored = old == null
+              ? await _removeChecked(key)
+              : await _writeChecked(key, old);
+          if (!restored) rollbackFailed.add(key);
+        } catch (_) {
+          rollbackFailed.add(key);
+        }
+      }
+      if (rollbackFailed.isNotEmpty) {
+        throw StateError(
+          '写入存储失败，且事务回滚不完整：$error；'
+          '恢复失败的键：${rollbackFailed.join(', ')}',
+        );
+      }
+      Error.throwWithStackTrace(error, stackTrace);
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -268,12 +509,8 @@ class ReaderController extends ChangeNotifier {
     try {
       final shelfRaw = await _storage.readString(shelfKey);
       final next = _decodeShelf(shelfRaw);
-      final before = jsonEncode(<Map<String, dynamic>>[
-        for (final book in _books) book.toJson(),
-      ]);
-      final after = jsonEncode(<Map<String, dynamic>>[
-        for (final book in next) book.toJson(),
-      ]);
+      final before = _encodeShelf(_books);
+      final after = _encodeShelf(next);
       if (before == after) return;
       _books = next;
       notifyListeners();
@@ -282,20 +519,232 @@ class ReaderController extends ChangeNotifier {
     }
   }
 
-  /// 加入一本书。已存在同 id 的书时不重复加入，返回 false。
-  Future<bool> addBook(BookshelfBook book) async {
-    if (_books.any((item) => item.id == book.id)) return false;
-    _books.add(book);
-    notifyListeners();
-    await _persistShelf();
-    return true;
+  /// 查找与 [book] 视为同一本的书架条目：同 id，或同为网络书且同来源 + 同书籍地址。
+  BookshelfBook? _findDuplicate(BookshelfBook book) {
+    final sourceUrl = book.sourceUrl.trim();
+    final bookUrl = book.bookUrl.trim();
+    for (final item in _books) {
+      if (item.id == book.id) return item;
+      if (book.isNetwork &&
+          item.isNetwork &&
+          sourceUrl.isNotEmpty &&
+          bookUrl.isNotEmpty &&
+          item.sourceUrl.trim() == sourceUrl &&
+          item.bookUrl.trim() == bookUrl) {
+        return item;
+      }
+    }
+    return null;
   }
 
-  /// 从书架移除一本书，同时清理其进度、上次阅读记录与本地缓存。
+  static ReadingProgress _progressForBookId(
+    ReadingProgress progress,
+    String bookId,
+  ) {
+    if (progress.bookId == bookId) return progress;
+    return ReadingProgress(
+      bookId: bookId,
+      chapterIndex: progress.chapterIndex,
+      charOffset: progress.charOffset,
+      chapterLength: progress.chapterLength,
+      chapterCount: progress.chapterCount,
+      updatedAt: progress.updatedAt,
+    );
+  }
+
+  /// 命中书架已有条目时：合并匹配的试读会话（进度取较新者、书签合并去重）
+  /// 进 [target]，经 [_writeTransaction] 持久化后清除试读会话。
+  ///
+  /// - [promoteTrial] 为 false 或没有匹配的试读会话时不改动试读会话，直接返回已有条目。
+  /// - 写入失败时恢复内存中的进度、书签与试读会话并重新抛出异常。
+  Future<AddToShelfResult> _mergeAlreadyPresent({
+    required BookshelfBook book,
+    required BookshelfBook existing,
+    required bool promoteTrial,
+  }) async {
+    final session = _trialSession;
+    if (session == null || !promoteTrial) {
+      return AddToShelfResult(
+        status: AddToShelfStatus.alreadyPresent,
+        book: existing,
+      );
+    }
+    final sessionShelf = _findDuplicate(session.book);
+    if (session.bookId != book.id && sessionShelf == null) {
+      return AddToShelfResult(
+        status: AddToShelfStatus.alreadyPresent,
+        book: existing,
+      );
+    }
+    final target = sessionShelf ?? existing;
+    final existingProgress = _progress[target.id];
+    final trialProgress = _progressForBookId(session.progress, target.id);
+    final mergedProgress =
+        existingProgress == null ||
+            session.progress.updatedAt.isAfter(existingProgress.updatedAt)
+        ? trialProgress
+        : existingProgress;
+    final mergedBookmarks = normalizeBookmarks(<int>[
+      ...(_bookmarks[target.id] ?? const <int>[]),
+      ...session.bookmarks,
+    ]);
+
+    final prevProgress = Map<String, ReadingProgress>.of(_progress);
+    final prevBookmarks = Map<String, List<int>>.of(_bookmarks);
+    final prevTrial = _trialSession;
+
+    _progress[target.id] = mergedProgress;
+    if (mergedBookmarks.isNotEmpty) _bookmarks[target.id] = mergedBookmarks;
+    _trialSession = null;
+    notifyListeners();
+
+    try {
+      await _writeTransaction(<String, String>{
+        progressKey: _encodeProgress(_progress),
+        bookmarksKey: _encodeBookmarks(_bookmarks),
+      });
+    } catch (_) {
+      _progress
+        ..clear()
+        ..addAll(prevProgress);
+      _bookmarks
+        ..clear()
+        ..addAll(prevBookmarks);
+      _trialSession = prevTrial;
+      notifyListeners();
+      rethrow;
+    }
+
+    return AddToShelfResult(
+      status: AddToShelfStatus.alreadyPresent,
+      book: target,
+    );
+  }
+
+  /// 原子地把书加入书架：书架条目、初始进度与书签一次性提交。
+  ///
+  /// - 已在书架（同 id 或同来源 + 同书籍地址）时返回 [AddToShelfStatus.alreadyPresent]，
+  ///   不重复加入、不覆盖已有进度；匹配的试读会话会把进度（取较新者）与书签
+  ///   （合并去重）并入已有条目后清除。
+  /// - [initialProgress] 缺省时沿用同 id 试读会话的进度；[bookmarks] 与试读书签合并。
+  /// - 写入失败时恢复全部内存状态并重新抛出异常，不留下半成功状态。
+  Future<AddToShelfResult> commitAddToShelf({
+    required BookshelfBook book,
+    ReadingProgress? initialProgress,
+    Iterable<int>? bookmarks,
+    bool promoteTrial = true,
+  }) async {
+    var resolved = book;
+    if (resolved.isNetwork) {
+      final source = await _findSourceForTarget(resolved.sourceUrl);
+      if (_isOfflineReplayTarget(
+        source,
+        bookUrl: resolved.bookUrl,
+        tocUrl: resolved.tocUrl,
+      )) {
+        throw const OfflineReplayTargetException(
+          '离线回放样本暂不支持加入书架，仍可阅读。',
+        );
+      }
+      if (resolved.sourceName.trim().isEmpty && source != null) {
+        final name = source.bookSourceName.trim();
+        if (name.isNotEmpty) resolved = resolved.copyWith(sourceName: name);
+      }
+    }
+
+    // 书源查询是异步的：恢复后统一去重，避免并发提交重复入架。
+    final existingAfterAwait = _findDuplicate(resolved);
+    if (existingAfterAwait != null) {
+      return _mergeAlreadyPresent(
+        book: resolved,
+        existing: existingAfterAwait,
+        promoteTrial: promoteTrial,
+      );
+    }
+
+    final trial = promoteTrial && _trialSession?.bookId == resolved.id
+        ? _trialSession
+        : null;
+    final progressSource = initialProgress ?? trial?.progress;
+    final progress = progressSource == null
+        ? null
+        : _progressForBookId(progressSource, resolved.id);
+    final mergedBookmarks = normalizeBookmarks(<int>[
+      ...?bookmarks,
+      ...?trial?.bookmarks,
+    ]);
+
+    final prevBooks = List<BookshelfBook>.of(_books);
+    final prevProgress = Map<String, ReadingProgress>.of(_progress);
+    final prevBookmarks = Map<String, List<int>>.of(_bookmarks);
+    final prevTrial = _trialSession;
+    final prevProgressDirty = _progressDirty;
+
+    _books.add(resolved);
+    if (progress != null) _progress[resolved.id] = progress;
+    if (mergedBookmarks.isNotEmpty) _bookmarks[resolved.id] = mergedBookmarks;
+    if (promoteTrial && prevTrial != null && prevTrial.bookId == resolved.id) {
+      _trialSession = null;
+    }
+    _persistTimer?.cancel();
+    _persistTimer = null;
+    _progressDirty = false;
+    notifyListeners();
+
+    try {
+      await _writeTransaction(<String, String>{
+        shelfKey: _encodeShelf(_books),
+        progressKey: _encodeProgress(_progress),
+        bookmarksKey: _encodeBookmarks(_bookmarks),
+      });
+    } catch (_) {
+      _books
+        ..clear()
+        ..addAll(prevBooks);
+      _progress
+        ..clear()
+        ..addAll(prevProgress);
+      _bookmarks
+        ..clear()
+        ..addAll(prevBookmarks);
+      _trialSession = prevTrial;
+      _progressDirty = prevProgressDirty;
+      if (_progressDirty) _scheduleProgressPersist();
+      notifyListeners();
+      rethrow;
+    }
+
+    return AddToShelfResult(status: AddToShelfStatus.added, book: resolved);
+  }
+
+  /// 加入一本书。已存在同 id 的书时不重复加入，返回 false。
+  Future<bool> addBook(BookshelfBook book) async {
+    final result = await commitAddToShelf(book: book);
+    return result.added;
+  }
+
+  /// 把当前试读会话转为正式书架条目（进度与临时书签一并转入）。
+  Future<AddToShelfResult> commitTrialToShelf() async {
+    final trial = _trialSession;
+    if (trial == null) {
+      return const AddToShelfResult(status: AddToShelfStatus.notFound);
+    }
+    final result = await commitAddToShelf(book: trial.book);
+    if (result.status == AddToShelfStatus.alreadyPresent &&
+        _trialSession?.bookId == trial.bookId) {
+      _trialSession = null;
+      notifyListeners();
+    }
+    return result;
+  }
+
+  /// 从书架移除一本书，同时清理其进度、书签、上次阅读记录与本地缓存。
   Future<void> removeBook(String bookId) async {
     final before = _books.length;
     _books.removeWhere((book) => book.id == bookId);
     _progress.remove(bookId);
+    _bookmarks.remove(bookId);
+    if (_trialSession?.bookId == bookId) _trialSession = null;
     if (_lastBookId == bookId) _lastBookId = null;
     if (_lastActiveBookId == bookId) _lastActiveBookId = null;
     _persistTimer?.cancel();
@@ -304,6 +753,7 @@ class ReaderController extends ChangeNotifier {
     await Future.wait<void>(<Future<void>>[
       _persistShelf(),
       _persistProgress(),
+      _persistBookmarks(),
       _persistLastBook(),
       content.clearBookCache(bookId),
     ]);
@@ -312,11 +762,264 @@ class ReaderController extends ChangeNotifier {
 
   /// 更新「最近活动」的书（用于「继续阅读」卡片）。
   Future<void> markActive(String bookId) async {
+    if (findBook(bookId) == null) return;
     if (_lastActiveBookId == bookId && _lastBookId == bookId) return;
     _lastActiveBookId = bookId;
     _lastBookId = bookId;
     notifyListeners();
     await _persistLastBook();
+  }
+
+  /// 更换书源：保留书架条目 id（及试读书 id），只更新来源字段与目录地址。
+  ///
+  /// - 书架条目更换后清理该 id 的目录/正文缓存，避免混用旧书源内容。
+  /// - [tocUrl] 缺省时清空旧目录地址（不同书源规则生成的目录地址不通用）。
+  /// - 目标来源与书架中另一条目是同一本书（同来源 + 同书籍地址）时返回
+  ///   [SwitchSourceStatus.conflict]，不做变更。
+  Future<SwitchSourceResult> switchSource(
+    String bookId, {
+    required String sourceUrl,
+    String sourceName = '',
+    String? bookUrl,
+    String? tocUrl,
+  }) async {
+    final nextSourceUrl = sourceUrl.trim();
+    if (nextSourceUrl.isEmpty) {
+      throw ArgumentError.value(sourceUrl, 'sourceUrl', '书源地址不能为空');
+    }
+    final nextTocUrl = (tocUrl ?? '').trim();
+    final explicitName = sourceName.trim();
+    // 目标书源必须在变更前读取：既用于解析名称，也用于离线回放目标识别。
+    final targetSource = await _findSourceForTarget(nextSourceUrl);
+    final nextName = explicitName.isNotEmpty
+        ? explicitName
+        : (targetSource?.bookSourceName.trim() ?? '');
+
+    final trial = _trialSession;
+    if (trial != null && trial.bookId == bookId && findBook(bookId) == null) {
+      final nextBookUrl = (bookUrl ?? trial.book.bookUrl).trim();
+      final updated = trial.book.copyWith(
+        origin: BookOrigin.network,
+        sourceUrl: nextSourceUrl,
+        sourceName: nextName,
+        bookUrl: nextBookUrl,
+        tocUrl: nextTocUrl,
+      );
+      if (_sameSourceFields(trial.book, updated)) {
+        return SwitchSourceResult(
+          status: SwitchSourceStatus.unchanged,
+          book: trial.book,
+        );
+      }
+      if (_isOfflineReplayTarget(
+        targetSource,
+        bookUrl: nextBookUrl,
+        tocUrl: nextTocUrl,
+      )) {
+        throw const OfflineReplayTargetException(
+          '离线回放样本暂不支持作为换源目标，请选择其它书源。',
+        );
+      }
+      if (nextBookUrl.isNotEmpty) {
+        for (final other in _books) {
+          if (other.id == bookId) continue;
+          if (other.isNetwork &&
+              other.sourceUrl.trim() == nextSourceUrl &&
+              other.bookUrl.trim() == nextBookUrl) {
+            return SwitchSourceResult(
+              status: SwitchSourceStatus.conflict,
+              book: trial.book,
+              conflictBook: other,
+            );
+          }
+        }
+      }
+      _trialSession = trial.copyWith(book: updated);
+      notifyListeners();
+      await content.clearBookCache(bookId);
+      return SwitchSourceResult(
+        status: SwitchSourceStatus.trialSwitched,
+        book: updated,
+      );
+    }
+
+    final index = _books.indexWhere((item) => item.id == bookId);
+    if (index < 0) {
+      return const SwitchSourceResult(status: SwitchSourceStatus.notFound);
+    }
+    final current = _books[index];
+    final nextBookUrl = (bookUrl ?? current.bookUrl).trim();
+    final updated = current.copyWith(
+      origin: BookOrigin.network,
+      sourceUrl: nextSourceUrl,
+      sourceName: nextName,
+      bookUrl: nextBookUrl,
+      tocUrl: nextTocUrl,
+    );
+    if (_sameSourceFields(current, updated)) {
+      return SwitchSourceResult(
+        status: SwitchSourceStatus.unchanged,
+        book: current,
+      );
+    }
+    if (_isOfflineReplayTarget(
+      targetSource,
+      bookUrl: nextBookUrl,
+      tocUrl: nextTocUrl,
+    )) {
+      throw const OfflineReplayTargetException(
+        '离线回放样本暂不支持作为换源目标，请选择其它书源。',
+      );
+    }
+    if (nextBookUrl.isNotEmpty) {
+      for (final other in _books) {
+        if (other.id == bookId) continue;
+        if (other.isNetwork &&
+            other.sourceUrl.trim() == nextSourceUrl &&
+            other.bookUrl.trim() == nextBookUrl) {
+          return SwitchSourceResult(
+            status: SwitchSourceStatus.conflict,
+            book: current,
+            conflictBook: other,
+          );
+        }
+      }
+    }
+
+    _books[index] = updated;
+    notifyListeners();
+    try {
+      await _writeTransaction(<String, String>{shelfKey: _encodeShelf(_books)});
+    } catch (_) {
+      _books[index] = current;
+      notifyListeners();
+      rethrow;
+    }
+    await content.clearBookCache(bookId);
+    return SwitchSourceResult(
+      status: SwitchSourceStatus.switched,
+      book: updated,
+    );
+  }
+
+  Future<BookSource?> _findSourceForTarget(String sourceUrl) =>
+      content.findSource(sourceUrl);
+
+  /// 仅同时满足「书源存在且为合法离线回放样本」与「地址落在回放路径内」
+  /// 才判定为真实回放书；缺失书源、仅注释标记与演示书均保持原契约。
+  static bool _isOfflineReplayTarget(
+    BookSource? source, {
+    required String bookUrl,
+    String tocUrl = '',
+  }) {
+    if (source == null) return false;
+    final sample = OfflineSample.tryParse(source);
+    if (sample == null) return false;
+    return sample.containsPath(bookUrl) || sample.containsPath(tocUrl);
+  }
+
+  static bool _sameSourceFields(BookshelfBook a, BookshelfBook b) {
+    return a.origin == b.origin &&
+        a.sourceUrl == b.sourceUrl &&
+        a.sourceName == b.sourceName &&
+        a.bookUrl == b.bookUrl &&
+        a.tocUrl == b.tocUrl;
+  }
+
+  // -------------------------------------------------------------------------
+  // 试读会话
+  // -------------------------------------------------------------------------
+
+  /// 开始或更新试读会话（仅内存，不加入书架）。
+  ///
+  /// - 已在书架的书返回 null（应在书架内阅读）。
+  /// - 同一 id 已在试读时保留其进度与书签，只刷新书目信息；
+  ///   显式给出 [chapterIndex] 时按给定值重置进度位置（偏移/长度缺省为 0）。
+  TrialSession? startTrial(
+    BookshelfBook book, {
+    int? chapterIndex,
+    int? charOffset,
+    int? chapterCount,
+    int? chapterLength,
+    DateTime? now,
+  }) {
+    if (findBook(book.id) != null) return null;
+    final existing = _trialSession?.bookId == book.id ? _trialSession : null;
+    final timestamp = now ?? DateTime.now();
+    final progress = chapterIndex != null
+        ? ReadingProgress(
+            bookId: book.id,
+            chapterIndex: chapterIndex < 0 ? 0 : chapterIndex,
+            charOffset: (charOffset ?? 0) < 0 ? 0 : (charOffset ?? 0),
+            chapterLength: (chapterLength ?? 0) < 0 ? 0 : (chapterLength ?? 0),
+            chapterCount: chapterCount ?? existing?.progress.chapterCount ?? 0,
+            updatedAt: timestamp,
+          )
+        : ReadingProgress(
+            bookId: book.id,
+            chapterIndex: existing?.progress.chapterIndex ?? 0,
+            charOffset: existing?.progress.charOffset ?? 0,
+            chapterLength: existing?.progress.chapterLength ?? 0,
+            chapterCount: chapterCount ?? existing?.progress.chapterCount ?? 0,
+            updatedAt: timestamp,
+          );
+    final session = TrialSession(
+      book: book,
+      progress: progress,
+      bookmarks: existing?.bookmarks ?? const <int>[],
+    );
+    _trialSession = session;
+    notifyListeners();
+    return session;
+  }
+
+  /// 放弃当前试读会话（进度与临时书签一并丢弃，不影响书架与存储）。
+  void discardTrial() {
+    if (_trialSession == null) return;
+    _trialSession = null;
+    notifyListeners();
+  }
+
+  /// 切换一本书的书签（章节序号）：试读书只改内存，书架书立即持久化。
+  ///
+  /// 返回切换后该章节是否处于已加书签状态；找不到对应书籍或序号为负时返回 false。
+  Future<bool> toggleBookmark(String bookId, int chapterIndex) async {
+    if (chapterIndex < 0) return false;
+    if (findBook(bookId) == null) {
+      final trial = _trialSession;
+      if (trial == null || trial.bookId != bookId) return false;
+      final next = <int>{...trial.bookmarks};
+      final added = next.add(chapterIndex);
+      if (!added) next.remove(chapterIndex);
+      _trialSession = trial.copyWith(bookmarks: normalizeBookmarks(next));
+      notifyListeners();
+      return added;
+    }
+    final previous = _bookmarks[bookId];
+    final next = <int>{...(_bookmarks[bookId] ?? const <int>[])};
+    final added = next.add(chapterIndex);
+    if (!added) next.remove(chapterIndex);
+    final normalized = normalizeBookmarks(next);
+    if (normalized.isEmpty) {
+      _bookmarks.remove(bookId);
+    } else {
+      _bookmarks[bookId] = normalized;
+    }
+    notifyListeners();
+    try {
+      await _writeTransaction(<String, String>{
+        bookmarksKey: _encodeBookmarks(_bookmarks),
+      });
+    } catch (_) {
+      if (previous == null) {
+        _bookmarks.remove(bookId);
+      } else {
+        _bookmarks[bookId] = previous;
+      }
+      notifyListeners();
+      rethrow;
+    }
+    return added;
   }
 
   // -------------------------------------------------------------------------
@@ -325,6 +1028,7 @@ class ReaderController extends ChangeNotifier {
 
   /// 保存阅读进度。
   ///
+  /// 试读书的进度只更新内存中的试读会话；书架书按 [persist]/[immediate] 落盘。
   /// [notify] 为 false 时不触发界面重建（用于页面销毁时的兜底保存）；
   /// [persist] 为 false 时只更新内存（预览用）；[immediate] 为 true 时
   /// 立即写盘，否则去抖后写盘。
@@ -334,6 +1038,18 @@ class ReaderController extends ChangeNotifier {
     bool persist = true,
     bool immediate = false,
   }) async {
+    final trial = _trialSession;
+    if (trial != null &&
+        trial.bookId == progress.bookId &&
+        findBook(progress.bookId) == null) {
+      _trialSession = trial.copyWith(progress: progress);
+      if (notify) notifyListeners();
+      return;
+    }
+    if (findBook(progress.bookId) == null) {
+      // 已移出书架且不属于当前有效试读的迟到保存：拒绝写入进度与上次阅读记录。
+      return;
+    }
     _progress[progress.bookId] = progress;
     _lastBookId = progress.bookId;
     _lastActiveBookId = progress.bookId;

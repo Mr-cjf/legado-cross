@@ -211,6 +211,7 @@ class AppRuntime {
       repository: repository,
       validator: validator,
       cookieStore: cookieStore,
+      staticExternalSources: true,
     );
     final draftService = await SourceDraftService.open(
       store: draftsStore,
@@ -229,6 +230,7 @@ class AppRuntime {
       debugger: seeded.debugger,
       checker: seeded.checker,
       draftService: draftService,
+      staticExternalSources: true,
     );
     final activity = McpActivityTracker();
     final host = ServiceHost(

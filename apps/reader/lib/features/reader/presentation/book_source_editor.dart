@@ -1,0 +1,598 @@
+import 'dart:collection' show IterableExtensions;
+import 'dart:convert';
+
+import 'package:material_ui/material_ui.dart';
+
+import '../../../core/legado_core.dart';
+import '../data/source_import_preview.dart';
+import 'reader_theme.dart';
+
+String bookSourceTypeLabel(int type) => switch (type) {
+  0 => '文本',
+  1 => '音频',
+  2 => '图片',
+  3 => '文件',
+  4 => '视频',
+  _ => '未知类型',
+};
+
+enum _EditorTab {
+  basic('基本'),
+  search('搜索'),
+  discover('发现'),
+  detail('详情'),
+  toc('目录'),
+  content('正文');
+
+  const _EditorTab(this.label);
+
+  final String label;
+}
+
+enum _SourceField {
+  url('bookSourceUrl', '源 URL', _EditorTab.basic),
+  name('bookSourceName', '源名称', _EditorTab.basic),
+  group('bookSourceGroup', '源分组', _EditorTab.basic),
+  comment('bookSourceComment', '源注释', _EditorTab.basic, lines: 3),
+  loginUrl('loginUrl', '登录 URL', _EditorTab.basic),
+  loginUi('loginUi', '登录 UI', _EditorTab.basic, lines: 3),
+  loginCheckJs('loginCheckJs', '登录检查 JS', _EditorTab.basic, lines: 3),
+  coverDecodeJs('coverDecodeJs', '封面解密', _EditorTab.basic, lines: 3),
+  bookUrlPattern('bookUrlPattern', '书籍 URL 正则', _EditorTab.basic),
+  header('header', '请求头', _EditorTab.basic, lines: 3),
+  searchUrl('searchUrl', '搜索地址', _EditorTab.search, lines: 2),
+  ruleSearch('ruleSearch', '搜索规则', _EditorTab.search, object: true),
+  exploreUrl('exploreUrl', '发现地址', _EditorTab.discover, lines: 3),
+  ruleExplore('ruleExplore', '发现规则', _EditorTab.discover, object: true),
+  ruleBookInfo('ruleBookInfo', '详情规则', _EditorTab.detail, object: true),
+  ruleToc('ruleToc', '目录规则', _EditorTab.toc, object: true),
+  ruleContent('ruleContent', '正文规则', _EditorTab.content, object: true);
+
+  const _SourceField(
+    this.key,
+    this.label,
+    this.tab, {
+    this.lines = 1,
+    this.object = false,
+  });
+
+  final String key;
+  final String label;
+  final _EditorTab tab;
+  final int lines;
+  final bool object;
+}
+
+/// 新建或编辑 Legado 书源。成功保存后，路由返回保存的 [BookSource]。
+class BookSourceEditor extends StatefulWidget {
+  const BookSourceEditor({
+    super.key,
+    required this.repository,
+    this.source,
+    this.validator = const DefaultBookSourceValidator(),
+  });
+
+  final BookSourceRepository repository;
+  final BookSource? source;
+  final BookSourceValidator validator;
+
+  static Future<BookSource?> show(
+    BuildContext context, {
+    required BookSourceRepository repository,
+    BookSource? source,
+    BookSourceValidator validator = const DefaultBookSourceValidator(),
+  }) => showDialog<BookSource>(
+    context: context,
+    barrierColor: ModuPalette.dialogScrim,
+    animationStyle: MediaQuery.disableAnimationsOf(context)
+        ? AnimationStyle.noAnimation
+        : null,
+    builder: (context) => BookSourceEditor(
+      repository: repository,
+      source: source,
+      validator: validator,
+    ),
+  );
+
+  @override
+  State<BookSourceEditor> createState() => _BookSourceEditorState();
+}
+
+class _BookSourceEditorState extends State<BookSourceEditor>
+    with SingleTickerProviderStateMixin {
+  late final Map<String, dynamic> _original;
+  late final Map<_SourceField, TextEditingController> _controllers;
+  final _fieldFocus = {
+    for (final field in _SourceField.values) field.key: FocusNode(),
+    'bookSourceType': FocusNode(),
+  };
+  final _headingFocus = FocusNode(skipTraversal: true);
+  late final TabController _tabs;
+  _EditorTab _tab = _EditorTab.basic;
+  late int _type;
+  late bool _enabled;
+  late bool _enabledExplore;
+  late bool _enabledCookieJar;
+  bool _busy = false;
+  Map<String, String> _errors = {};
+  String? _notice;
+  List<String> _warnings = const [];
+
+  @override
+  void initState() {
+    super.initState();
+    final source = widget.source ?? const BookSource(bookSourceUrl: '');
+    _original = source.toJson();
+    _type = source.bookSourceType;
+    _enabled = source.enabled;
+    _enabledExplore = source.enabledExplore;
+    _enabledCookieJar = source.enabledCookieJar;
+    _controllers = {
+      for (final field in _SourceField.values)
+        field: TextEditingController(
+          text: field.object
+              ? const JsonEncoder.withIndent('  ').convert(_original[field.key])
+              : (_original[field.key] as String? ?? ''),
+        ),
+    };
+    _tabs = TabController(
+      length: _EditorTab.values.length,
+      vsync: this,
+      animationDuration: Duration.zero,
+    )..addListener(_selectTab);
+  }
+
+  void _selectTab() {
+    final selected = _EditorTab.values[_tabs.index];
+    if (selected != _tab) setState(() => _tab = selected);
+  }
+
+  @override
+  void dispose() {
+    _tabs.dispose();
+    for (final controller in _controllers.values) {
+      controller.dispose();
+    }
+    for (final focus in _fieldFocus.values) {
+      focus.dispose();
+    }
+    _headingFocus.dispose();
+    super.dispose();
+  }
+
+  void _clearInspection(String field) {
+    _errors.remove(field);
+    _notice = null;
+    _warnings = const [];
+  }
+
+  Map<String, dynamic> _draft(Map<String, String> errors) {
+    final json = <String, dynamic>{
+      ..._original,
+      'bookSourceType': _type,
+      'enabled': _enabled,
+      'enabledExplore': _enabledExplore,
+      'enabledCookieJar': _enabledCookieJar,
+    };
+    for (final field in _SourceField.values) {
+      final text = _controllers[field]!.text;
+      if (field.object) {
+        try {
+          final Object? rule = text.trim().isEmpty
+              ? <String, dynamic>{}
+              : jsonDecode(text);
+          if (rule is! Map<String, dynamic>) {
+            throw const FormatException('规则应为 JSON 对象。');
+          }
+          json[field.key] = rule;
+        } on FormatException {
+          errors[field.key] = '请输入有效的 JSON 对象。';
+        }
+      } else if (field == _SourceField.url) {
+        if (widget.source == null) {
+          json[field.key] = text.trim();
+          if (text.trim().isNotEmpty) {
+            try {
+              json[field.key] = canonicalSourceUrl(text);
+            } on FormatException catch (error) {
+              errors[field.key] = error.message;
+            }
+          }
+        }
+      } else if (field == _SourceField.name) {
+        json[field.key] = text.trim();
+      } else if (text.isEmpty) {
+        json.remove(field.key);
+      } else {
+        json[field.key] = text;
+      }
+    }
+    return json;
+  }
+
+  void _showErrors(Map<String, String> errors) {
+    final first = errors.keys.first;
+    final tab = _SourceField.values
+        .where((field) => field.key == first)
+        .firstOrNull
+        ?.tab;
+    final unplaced = errors.entries
+        .where((entry) => !_fieldFocus.containsKey(entry.key))
+        .map((entry) => entry.value)
+        .firstOrNull;
+    setState(() {
+      _busy = false;
+      _errors = errors;
+      _notice = unplaced ?? '请检查标记的字段。';
+    });
+    _tabs.index = (tab ?? _EditorTab.basic).index;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final focus = _fieldFocus[first] ?? _headingFocus;
+      focus.requestFocus();
+      if (focus.context case final fieldContext?) {
+        Scrollable.ensureVisible(
+          fieldContext,
+          alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+        );
+      }
+    });
+  }
+
+  Future<bool> _hasMatchingUrl(String url) async {
+    final sources = await widget.repository.getAll();
+    return sources.any((source) {
+      try {
+        return canonicalSourceUrl(source.bookSourceUrl) == url;
+      } on FormatException {
+        return source.bookSourceUrl == url;
+      }
+    });
+  }
+
+  Future<void> _inspect({required bool save}) async {
+    if (_busy) return;
+    final errors = <String, String>{};
+    final draft = _draft(errors);
+    final inspection = widget.validator.validateJson(draft);
+    for (final issue in inspection.errors) {
+      final field = issue.field.split('.').first;
+      errors.putIfAbsent(field, () => issue.message);
+    }
+    if (errors.isNotEmpty) {
+      _showErrors(errors);
+      return;
+    }
+    final source = BookSource.fromJson(draft);
+    final warnings = [
+      for (final issue in inspection.warnings) issue.message,
+      if ((source.searchUrl ?? '').trim().isNotEmpty &&
+          !sourceHasSearchCapability(source))
+        '搜索规则缺少书籍列表字段（bookList）。',
+    ];
+    setState(() {
+      _busy = true;
+      _errors = {};
+      _notice = null;
+      _warnings = warnings;
+    });
+    final bool duplicate;
+    try {
+      duplicate =
+          widget.source == null && await _hasMatchingUrl(source.bookSourceUrl);
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _notice = '无法读取书源列表，请重试。';
+      });
+      return;
+    }
+    if (!mounted) return;
+    if (duplicate) {
+      _showErrors({'bookSourceUrl': '已有同地址的书源，请从列表编辑。'});
+      return;
+    }
+    if (!save) {
+      setState(() {
+        _busy = false;
+        _notice = '格式与结构已检查';
+      });
+      return;
+    }
+    try {
+      await widget.repository.save(source);
+    } on BookSourceValidationException catch (error) {
+      if (!mounted) return;
+      final issues = <String, String>{};
+      for (final issue in error.issues) {
+        issues.putIfAbsent(issue.field.split('.').first, () => issue.message);
+      }
+      if (issues.isEmpty) {
+        setState(() {
+          _busy = false;
+          _notice = '保存书源失败，请重试。';
+        });
+        return;
+      }
+      _showErrors(issues);
+      return;
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _notice = '保存书源失败，请重试。';
+      });
+      return;
+    }
+    if (mounted) Navigator.of(context).pop(source);
+  }
+
+  Widget _input(_SourceField field) => TextField(
+    key: ValueKey(field.key),
+    controller: _controllers[field],
+    focusNode: _fieldFocus[field.key],
+    enabled: !_busy,
+    readOnly: field == _SourceField.url && widget.source != null,
+    minLines: field.object ? 5 : field.lines,
+    maxLines: field.object ? 12 : field.lines,
+    autocorrect: false,
+    decoration: InputDecoration(
+      labelText: field.label,
+      helperText: field.object ? 'JSON 对象' : null,
+      errorText: _errors[field.key],
+      errorMaxLines: 4,
+      constraints: const BoxConstraints(minHeight: kModuMinTapTarget),
+    ),
+    onChanged: (_) => setState(() => _clearInspection(field.key)),
+  );
+
+  Widget _flag(
+    String key,
+    String label,
+    bool checked,
+    ValueChanged<bool> update,
+  ) => CheckboxListTile(
+    key: ValueKey(key),
+    title: Text(label),
+    value: checked,
+    contentPadding: EdgeInsets.zero,
+    controlAffinity: ListTileControlAffinity.leading,
+    onChanged: _busy
+        ? null
+        : (value) => setState(() {
+            update(value!);
+            _clearInspection(key);
+          }),
+  );
+
+  Widget _buildForm(ModuPalette palette) => Padding(
+    padding: const EdgeInsets.all(16),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        DecoratedBox(
+          decoration: BoxDecoration(
+            color: palette.soft,
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('无法在离线预览中校验执行结果，规则将按文本保存'),
+                for (final warning in _warnings) Text(warning),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 16),
+        for (final field in _SourceField.values)
+          if (field.tab == _tab) ...[_input(field), const SizedBox(height: 12)],
+        if (_tab == _EditorTab.basic) ...[
+          InputDecorator(
+            decoration: InputDecoration(
+              labelText: '类型',
+              errorText: _errors['bookSourceType'],
+            ),
+            child: DropdownButtonHideUnderline(
+              child: DropdownButton<int>(
+                key: const ValueKey('bookSourceType'),
+                focusNode: _fieldFocus['bookSourceType'],
+                isExpanded: true,
+                value: _type >= 0 && _type <= BookSource.maxBookSourceType
+                    ? _type
+                    : null,
+                items: [
+                  for (
+                    var type = 0;
+                    type <= BookSource.maxBookSourceType;
+                    type++
+                  )
+                    DropdownMenuItem(
+                      value: type,
+                      child: Text(bookSourceTypeLabel(type)),
+                    ),
+                ],
+                onChanged: _busy
+                    ? null
+                    : (value) => setState(() {
+                        _type = value!;
+                        _clearInspection('bookSourceType');
+                      }),
+              ),
+            ),
+          ),
+          _flag('enabled', '启用', _enabled, (value) => _enabled = value),
+          _flag(
+            'enabledExplore',
+            '发现',
+            _enabledExplore,
+            (value) => _enabledExplore = value,
+          ),
+          _flag(
+            'enabledCookieJar',
+            'CookieJar',
+            _enabledCookieJar,
+            (value) => _enabledCookieJar = value,
+          ),
+        ],
+      ],
+    ),
+  );
+
+  Widget _buildActions(ModuPalette palette) => Padding(
+    padding: const EdgeInsets.fromLTRB(16, 6, 16, 12),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (_notice != null || _busy)
+          Semantics(
+            liveRegion: true,
+            child: Text(
+              _busy ? '正在检查书源…' : _notice!,
+              style: TextStyle(
+                color: _errors.isNotEmpty ? palette.errorInk : palette.ink,
+              ),
+            ),
+          ),
+        Wrap(
+          alignment: WrapAlignment.end,
+          spacing: 8,
+          runSpacing: 4,
+          children: [
+            OutlinedButton(
+              onPressed: _busy ? null : () => _inspect(save: false),
+              style: OutlinedButton.styleFrom(
+                minimumSize: const Size.square(kModuMinTapTarget),
+              ),
+              child: const Text('检查规则'),
+            ),
+            FilledButton(
+              onPressed: _busy ? null : () => _inspect(save: true),
+              style: FilledButton.styleFrom(
+                minimumSize: const Size.square(kModuMinTapTarget),
+              ),
+              child: const Text('保存书源'),
+            ),
+          ],
+        ),
+      ],
+    ),
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final media = MediaQuery.sizeOf(context);
+    final phone = media.width < 600;
+    final palette = ModuPalette.of(context);
+    return PopScope(
+      canPop: !_busy,
+      child: Dialog(
+        alignment: phone ? Alignment.bottomCenter : Alignment.center,
+        insetPadding: phone ? EdgeInsets.zero : const EdgeInsets.all(20),
+        insetAnimationDuration: MediaQuery.disableAnimationsOf(context)
+            ? Duration.zero
+            : const Duration(milliseconds: 100),
+        backgroundColor: palette.surface,
+        clipBehavior: Clip.antiAlias,
+        shape: RoundedRectangleBorder(
+          borderRadius: phone
+              ? const BorderRadius.vertical(top: Radius.circular(18))
+              : BorderRadius.circular(16),
+        ),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxWidth: 880,
+            maxHeight: media.height * (phone ? .88 : .9),
+          ),
+          child: SizedBox(
+            width: double.infinity,
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                // Keep the focused input mounted when keyboard insets shrink the dialog.
+                final scrollWholeDialog = constraints.maxHeight < 280;
+                const fixedScroll = NeverScrollableScrollPhysics();
+                return SingleChildScrollView(
+                  primary: false,
+                  physics: scrollWholeDialog ? null : fixedScroll,
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxHeight: scrollWholeDialog
+                          ? double.infinity
+                          : constraints.maxHeight,
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 8, 8, 0),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Focus(
+                                  focusNode: _headingFocus,
+                                  child: Semantics(
+                                    header: true,
+                                    child: Text(
+                                      widget.source == null ? '新建书源' : '编辑书源',
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .titleLarge,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              IconButton(
+                                tooltip: '关闭',
+                                constraints: const BoxConstraints.tightFor(
+                                  width: kModuMinTapTarget,
+                                  height: kModuMinTapTarget,
+                                ),
+                                onPressed: _busy
+                                    ? null
+                                    : () => Navigator.of(context).pop(),
+                                icon: const Icon(Icons.close_rounded),
+                              ),
+                            ],
+                          ),
+                        ),
+                        TabBar(
+                          controller: _tabs,
+                          isScrollable: true,
+                          tabAlignment: TabAlignment.start,
+                          overlayColor: WidgetStateProperty.resolveWith<Color?>(
+                            (states) => states.contains(WidgetState.focused)
+                                ? palette.accentSoft
+                                : null,
+                          ),
+                          tabs: [
+                            for (final tab in _EditorTab.values)
+                              Tab(text: tab.label, height: kModuMinTapTarget),
+                          ],
+                        ),
+                        Flexible(
+                          flex: scrollWholeDialog ? 0 : 1,
+                          child: SingleChildScrollView(
+                            key: PageStorageKey(_tab),
+                            primary: false,
+                            physics: scrollWholeDialog ? fixedScroll : null,
+                            child: _buildForm(palette),
+                          ),
+                        ),
+                        const Divider(),
+                        _buildActions(palette),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}

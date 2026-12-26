@@ -1033,7 +1033,9 @@ void main() {
       expect(_inDialog(find.text('下载 Windows 版')), findsOneWidget);
     });
 
-    testWidgets('桌面窄高窗口侧栏不溢出，更新入口可滚动到并点击', (tester) async {
+    testWidgets('窄高中屏（1024×420，缩放 2.0）：rail 侧栏不溢出，顶栏图标入口保留 tooltip 并可点开更新', (
+      tester,
+    ) async {
       final fake = _FakeAppUpdateService();
       await _pumpShelf(
         tester,
@@ -1043,9 +1045,20 @@ void main() {
       );
 
       expect(tester.takeException(), isNull);
-      final entry = find.byKey(_desktopEntryKey);
+      // 1024 < 1200 属中屏：侧栏为 80px 图标栏，无桌面侧栏底部入口。
+      final sidebar = find.byType(ShelfSidebar);
+      expect(sidebar, findsOneWidget);
+      expect(tester.getSize(sidebar).width, closeTo(ShelfSidebar.railWidth, 0.5));
+      expect(find.byKey(_desktopEntryKey), findsNothing);
+
+      // 大字号下顶栏收为 44×44 图标入口，保留 tooltip 与语义标签。
+      expect(find.text(AppUpdateEntryButton.label), findsNothing);
+      expect(find.byTooltip(AppUpdateEntryButton.tooltip), findsOneWidget);
+      final entry = find.byKey(_mobileEntryKey);
       expect(entry, findsOneWidget);
-      expect(find.text(AppUpdateEntryButton.label), findsOneWidget);
+      final entrySize = tester.getSize(entry);
+      expect(entrySize.width, greaterThanOrEqualTo(44));
+      expect(entrySize.height, greaterThanOrEqualTo(44));
 
       await tester.ensureVisible(entry);
       await tester.pumpAndSettle();

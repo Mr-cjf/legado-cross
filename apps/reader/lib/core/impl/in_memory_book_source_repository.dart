@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import '../codec/book_source_codec.dart';
 import '../contracts/book_source_repository.dart';
 import '../contracts/book_source_validator.dart';
@@ -6,7 +8,8 @@ import '../models/book_source.dart';
 import 'default_book_source_validator.dart';
 
 /// 内存书源仓库（占位/测试实现，接口稳定，可替换为本地持久化实现）。
-class InMemoryBookSourceRepository implements BookSourceRepository {
+class InMemoryBookSourceRepository
+    implements BookSourceRepository, BookSourceBatchRepository {
   InMemoryBookSourceRepository({
     BookSourceValidator? validator,
     Iterable<BookSource> initialSources = const <BookSource>[],
@@ -105,6 +108,46 @@ class InMemoryBookSourceRepository implements BookSourceRepository {
     }
 
     return ImportResult(imported: imported, failures: failures);
+  }
+
+  @override
+  Future<BookSourceBatchCommitResult> commitBatch({
+    List<BookSource> upserts = const <BookSource>[],
+    List<String> deleteUrls = const <String>[],
+  }) async {
+    final deleteSet = deleteUrls.toSet();
+    final overlap = <String>{
+      for (final source in upserts)
+        if (deleteSet.contains(source.bookSourceUrl)) source.bookSourceUrl,
+    };
+    if (overlap.isNotEmpty) {
+      throw ArgumentError('upserts 与 deleteUrls 的 URL 不能相交：${overlap.join('、')}');
+    }
+    for (final source in upserts) {
+      final result = _validator.validate(source);
+      if (!result.isValid) {
+        throw BookSourceValidationException(result.errors);
+      }
+    }
+
+    final upsertFinal = <String, BookSource>{};
+    for (final source in upserts) {
+      upsertFinal[source.bookSourceUrl] = source;
+    }
+    var removed = 0;
+    for (final url in deleteUrls) {
+      if (_sources.remove(url) != null) removed++;
+    }
+    var upserted = 0;
+    for (final entry in upsertFinal.entries) {
+      final existing = _sources[entry.key];
+      final differs =
+          existing == null ||
+          jsonEncode(existing.toJson()) != jsonEncode(entry.value.toJson());
+      if (differs) upserted++;
+      _sources[entry.key] = entry.value;
+    }
+    return BookSourceBatchCommitResult(upserted: upserted, removed: removed);
   }
 
   @override

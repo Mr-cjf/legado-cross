@@ -145,5 +145,94 @@ void main() {
       expect(shelf.author, '佚名');
       expect(shelf.intro, '搜索关键词：夜航');
     });
+
+    test('静态外部源在开关开启时搜索短路，不调用解析器或 HTTP', () async {
+      final (:service, :parser) = _countingService(staticExternalSources: true);
+      final source = _searchSource('https://liubai.invalid/');
+
+      await expectLater(
+        service.search(source, '关键词'),
+        throwsA(
+          isA<SourceSearchException>().having(
+            (error) => error.message,
+            'message',
+            contains('尚未连接'),
+          ),
+        ),
+      );
+      expect(parser.searchCalls, 0);
+    });
+
+    test('普通源与开关关闭时搜索保持兼容', () async {
+      final enabled = _countingService(staticExternalSources: true);
+      final normal = await enabled.service.search(
+        _searchSource('https://example.test/source'),
+        '关键词',
+      );
+      expect(normal, hasLength(1));
+      expect(enabled.parser.searchCalls, 1);
+
+      final disabled = _countingService(staticExternalSources: false);
+      final legacy = await disabled.service.search(
+        _searchSource('https://liubai.invalid/'),
+        '关键词',
+      );
+      expect(legacy, hasLength(1));
+      expect(disabled.parser.searchCalls, 1);
+    });
   });
+}
+
+class _CountingSearchParser extends SourceParser {
+  _CountingSearchParser({required super.ruleEngine, required super.httpClient});
+
+  int searchCalls = 0;
+
+  @override
+  Future<List<SearchBook>> search(
+    BookSource source,
+    String key, {
+    int page = 1,
+  }) async {
+    searchCalls += 1;
+    return <SearchBook>[
+      SearchBook(
+        name: '结果',
+        author: '作者',
+        bookUrl: 'https://example.test/book/1',
+        origin: source.bookSourceUrl,
+        originName: source.bookSourceName,
+      ),
+    ];
+  }
+}
+
+BookSource _searchSource(String url) => BookSource(
+  bookSourceUrl: url,
+  bookSourceName: '测试书源',
+  searchUrl: '/s?q={{key}}',
+  ruleSearch: const BookListRule(bookList: 'items'),
+);
+
+({SourceImportService service, _CountingSearchParser parser}) _countingService({
+  required bool staticExternalSources,
+}) {
+  final base = createDefaultAppServices();
+  final parser = _CountingSearchParser(
+    ruleEngine: base.ruleEngine,
+    httpClient: base.httpClient,
+  );
+  final services = AppServices(
+    repository: base.repository,
+    validator: base.validator,
+    ruleEngine: base.ruleEngine,
+    cookieStore: base.cookieStore,
+    httpLogStore: base.httpLogStore,
+    httpClient: base.httpClient,
+    parser: parser,
+    debugger: base.debugger,
+    checker: base.checker,
+    staticExternalSources: staticExternalSources,
+  );
+  return (service: SourceImportService(services), parser: parser);
 }

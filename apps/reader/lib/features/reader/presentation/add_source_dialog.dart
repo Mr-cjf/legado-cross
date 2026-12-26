@@ -1,10 +1,15 @@
+import 'dart:collection' show IterableExtensions;
+
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/legado_core.dart';
+import '../../../core/parser/offline_sample.dart';
 import '../data/reader_controller.dart';
 import '../data/source_import_service.dart';
-import 'book_cover.dart';
+import 'book_result_row.dart';
+import 'book_source_editor.dart' show bookSourceTypeLabel;
 import 'reader_theme.dart';
+import 'region_status.dart';
 
 /// 打开「添加书源」对话框：导入书源 → 关键词搜索 → 加入书架。
 /// 返回本次成功加入书架的书籍数量。
@@ -12,26 +17,48 @@ Future<int> showAddSourceDialog(
   BuildContext context, {
   required ReaderController controller,
   required SourceImportService importService,
+  ValueChanged<BookSource>? onDiscoverSource,
+  VoidCallback? onSourcesCommitted,
 }) async {
+  BookSource? discoverSource;
   final added = await showDialog<int>(
     context: context,
-    barrierColor: Colors.black.withValues(alpha: 0.64),
-    builder: (dialogContext) =>
-        _AddSourceDialog(controller: controller, importService: importService),
+    barrierColor: ModuPalette.dialogScrim,
+    animationStyle: MediaQuery.disableAnimationsOf(context)
+        ? AnimationStyle.noAnimation
+        : null,
+    builder: (dialogContext) => Theme(
+      data: buildModuTheme(brightness: Theme.of(dialogContext).brightness),
+      child: _AddSourceDialog(
+        controller: controller,
+        importService: importService,
+        onDiscoverSource: onDiscoverSource == null
+            ? null
+            : (source) => discoverSource = source,
+        onSourcesCommitted: onSourcesCommitted,
+      ),
+    ),
   );
+  if (context.mounted && discoverSource != null) {
+    onDiscoverSource?.call(discoverSource!);
+  }
   return added ?? 0;
 }
 
-enum _Stage { input, search }
+enum _Stage { input, preview, search }
 
 class _AddSourceDialog extends StatefulWidget {
   const _AddSourceDialog({
     required this.controller,
     required this.importService,
+    required this.onDiscoverSource,
+    required this.onSourcesCommitted,
   });
 
   final ReaderController controller;
   final SourceImportService importService;
+  final ValueChanged<BookSource>? onDiscoverSource;
+  final VoidCallback? onSourcesCommitted;
 
   @override
   State<_AddSourceDialog> createState() => _AddSourceDialogState();
@@ -41,6 +68,8 @@ class _AddSourceDialogState extends State<_AddSourceDialog> {
   final TextEditingController _inputController = TextEditingController();
   final TextEditingController _keywordController = TextEditingController();
   final FocusNode _keywordFocus = FocusNode();
+  final FocusNode _inputFocus = FocusNode();
+  final FocusNode _titleFocus = FocusNode(skipTraversal: true);
 
   _Stage _stage = _Stage.input;
   bool _busy = false;
@@ -48,27 +77,96 @@ class _AddSourceDialogState extends State<_AddSourceDialog> {
   /// 当前忙碌是否由「从文件导入」触发，用于让对应按钮显示进度。
   bool _busyFromFile = false;
   String? _error;
-  String? _errorDetail;
 
   /// 错误是否来自文件导入：显示在文件入口旁，避免与手填输入混淆。
   bool _errorFromFile = false;
+  bool _retryInput = false;
+  bool _canReuse = true;
+  SourceImportPreview? _preview;
+  final Set<int> _selectedIndexes = {};
+  bool _preserveLocal = true;
   SourceImportOutcome? _outcome;
+  Set<String> _savedUrls = {};
+  Set<String> _newUrls = {};
+  List<BookSource> _savedSources = const <BookSource>[];
+  bool _savedReadFailed = false;
+
+  /// 复用已有书源失败（无可用书源）时显示的空态提示；有可搜书源时为 null。
+  String? _emptyHint;
   List<BookSource> _sources = const <BookSource>[];
   String? _selectedSourceUrl;
   List<SearchBook>? _results;
   String? _searchError;
-  String? _searchErrorDetail;
+  int _searchRequest = 0;
   String _searchedKeyword = '';
   String? _addingId;
   final Set<String> _addedIds = <String>{};
   int _addedCount = 0;
+
+  bool get _blocked => _busy || _addingId != null;
+
+  @override
+  void initState() {
+    super.initState();
+    _reuseExistingSources();
+  }
 
   @override
   void dispose() {
     _inputController.dispose();
     _keywordController.dispose();
     _keywordFocus.dispose();
+    _inputFocus.dispose();
+    _titleFocus.dispose();
     super.dispose();
+  }
+
+  /// 打开弹窗时复用仓库中已有的可搜书源；没有则停在输入阶段并给出空态提示。
+  Future<void> _reuseExistingSources() async {
+    final List<BookSource> all;
+    try {
+      all = await widget.importService.services.repository.getAll();
+    } catch (_) {
+      // 读取失败不计入空态：停在输入阶段，原有导入入口仍可用。
+      return;
+    }
+    if (!mounted) return;
+    // 用户已开始输入、导入进行中、已导入成功或已有错误提示时不覆盖当前界面。
+    if (_stage != _Stage.input ||
+        !_canReuse ||
+        _busy ||
+        _outcome != null ||
+        _error != null ||
+        _inputFocus.hasFocus ||
+        _inputController.text.trim().isNotEmpty) {
+      return;
+    }
+    final searchable = all.where(_isSearchable).toList();
+    if (searchable.isNotEmpty) {
+      setState(() {
+        _emptyHint = null;
+        _sources = searchable;
+        _savedSources = searchable;
+        _selectedSourceUrl = searchable.first.bookSourceUrl;
+        _stage = _Stage.search;
+        _results = null;
+        _searchError = null;
+        _addedIds.clear();
+        _addingId = null;
+      });
+      return;
+    }
+    final String hint;
+    if (all.isEmpty) {
+      hint = '还没有书源，请先导入书源。';
+    } else if (!all.any((source) => source.enabled)) {
+      hint = '所有书源均已停用。请导入可用于搜书的书源。';
+    } else {
+      hint = '已启用的书源缺少搜索地址。请导入可用于搜书的书源。';
+    }
+    setState(() {
+      _emptyHint = hint;
+    });
   }
 
   bool _isSearchable(BookSource source) =>
@@ -87,193 +185,242 @@ class _AddSourceDialogState extends State<_AddSourceDialog> {
     return name.isEmpty ? '未命名书源' : name;
   }
 
-  Future<Set<String>> _importedSourceUrls() async {
-    final all = await widget.importService.services.repository.getAll();
-    return all.map((source) => source.bookSourceUrl).toSet();
-  }
-
-  /// 导入完成后的公共收尾：切换到搜索阶段，并优先选中本次新增的可搜索书源。
-  Future<void> _applyImportOutcome(
-    SourceImportOutcome outcome,
-    Set<String> before,
-  ) async {
-    final all = await widget.importService.services.repository.getAll();
-    if (!mounted) return;
-    final searchable = all.where(_isSearchable).toList();
-    final fresh = searchable
-        .where((source) => !before.contains(source.bookSourceUrl))
-        .toList();
-    final selected = fresh.isNotEmpty
-        ? fresh.first
-        : (searchable.isNotEmpty ? searchable.first : null);
-    setState(() {
-      _busy = false;
-      _busyFromFile = false;
-      _errorFromFile = false;
-      _outcome = outcome;
-      _sources = searchable;
-      _selectedSourceUrl = selected?.bookSourceUrl;
-      _stage = _Stage.search;
-      _results = null;
-      _searchError = null;
-      _searchErrorDetail = null;
-      _addedIds.clear();
-      _addingId = null;
-    });
-  }
-
-  Future<void> _submitImport() async {
-    if (_busy) return;
-    final raw = _inputController.text.trim();
-    if (raw.isEmpty) {
-      setState(() {
-        _error = '请先粘贴书源链接或书源 JSON。';
-        _errorDetail = null;
-        _errorFromFile = false;
-      });
-      return;
-    }
-    FocusScope.of(context).unfocus();
-    setState(() {
-      _busy = true;
-      _busyFromFile = false;
-      _error = null;
-      _errorDetail = null;
-    });
-    try {
-      final before = await _importedSourceUrls();
-      if (!mounted) return;
-      final outcome = await widget.importService.importFromInput(raw);
-      if (!mounted) return;
-      await _applyImportOutcome(outcome, before);
-    } on SourceImportException catch (error) {
-      if (!mounted) return;
-      setState(() {
-        _busy = false;
-        _busyFromFile = false;
-        _error = error.message;
-        _errorDetail = error.detail;
-        _errorFromFile = false;
-      });
-    } catch (error) {
-      if (!mounted) return;
-      setState(() {
-        _busy = false;
-        _busyFromFile = false;
-        _error = '导入书源时出了点问题，请稍后重试。';
-        _errorDetail = '$error';
-        _errorFromFile = false;
-      });
-    }
-  }
-
-  /// 从系统文件选择器挑选书源文件并直接导入，无需再填入文本框。
-  Future<void> _pickFile() async {
-    if (_busy) return;
-    FocusScope.of(context).unfocus();
-    final previousError = _error;
-    final previousErrorDetail = _errorDetail;
-    final previousErrorFromFile = _errorFromFile;
-    setState(() {
-      _busy = true;
-      _busyFromFile = true;
-      _error = null;
-      _errorDetail = null;
-    });
-    try {
-      final before = await _importedSourceUrls();
-      if (!mounted) return;
-      final outcome = await widget.importService.pickAndImportFile();
-      if (!mounted) return;
-      if (outcome == null) {
-        // 用户取消系统选择：留在原界面，恢复原输入、错误提示与按钮状态。
-        setState(() {
-          _busy = false;
-          _busyFromFile = false;
-          _error = previousError;
-          _errorDetail = previousErrorDetail;
-          _errorFromFile = previousErrorFromFile;
-        });
-        return;
+  void _focusAfterBuild(FocusNode node) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted &&
+          ModalRoute.of(context)?.isCurrent != false &&
+          node.context?.mounted == true) {
+        node.requestFocus();
       }
-      await _applyImportOutcome(outcome, before);
-    } on SourceImportException catch (error) {
+    });
+  }
+
+  Future<void> _readSavedSources() async {
+    try {
+      final all = await widget.importService.services.repository.getAll();
       if (!mounted) return;
-      final message = error.message.trim();
+      final searchable = all.where(_isSearchable).toList();
+      final selected =
+          searchable
+              .where((source) => _newUrls.contains(source.bookSourceUrl))
+              .firstOrNull ??
+          searchable.firstOrNull;
       setState(() {
         _busy = false;
-        _busyFromFile = false;
-        _error = message.isEmpty ? '导入书源时出了点问题，请稍后重试。' : message;
-        // 不展示技术细节，避免把本机路径或堆栈暴露给用户。
-        _errorDetail = null;
-        _errorFromFile = true;
+        _savedReadFailed = false;
+        _sources = searchable;
+        _savedSources = all
+            .where((source) => _savedUrls.contains(source.bookSourceUrl))
+            .toList();
+        _selectedSourceUrl = selected?.bookSourceUrl;
       });
     } catch (_) {
       if (!mounted) return;
       setState(() {
         _busy = false;
-        _busyFromFile = false;
-        _error = '导入书源时出了点问题，请稍后重试。';
-        _errorDetail = null;
-        _errorFromFile = true;
+        _savedReadFailed = true;
       });
     }
   }
 
-  Future<void> _submitSearch() async {
+  Future<void> _submitImport() {
+    if (_busy) return Future<void>.value();
+    final raw = _inputController.text.trim();
+    if (raw.isEmpty) {
+      setState(() {
+        _canReuse = false;
+        _error = '请先粘贴书源链接或书源 JSON。';
+        _errorFromFile = false;
+        _retryInput = false;
+      });
+      return Future<void>.value();
+    }
+    return _loadPreview(
+      () => widget.importService.previewFromInput(raw),
+      fromFile: false,
+    );
+  }
+
+  Future<void> _pickFile() =>
+      _loadPreview(widget.importService.previewFromFile, fromFile: true);
+
+  Future<void> _loadPreview(
+    Future<SourceImportPreview?> Function() load, {
+    required bool fromFile,
+  }) async {
     if (_busy) return;
+    FocusScope.of(context).unfocus();
+    final previousError = _error;
+    final previousErrorFromFile = _errorFromFile;
+    final previousRetry = _retryInput;
+    setState(() {
+      _canReuse = false;
+      _busy = true;
+      _busyFromFile = fromFile;
+      _error = null;
+      _retryInput = false;
+    });
+    try {
+      final preview = await load();
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _busyFromFile = false;
+        if (preview == null) {
+          _error = previousError;
+          _errorFromFile = previousErrorFromFile;
+          _retryInput = previousRetry;
+        } else {
+          _preview = preview;
+          _selectedIndexes
+            ..clear()
+            ..addAll(preview.defaultSelectedItems.map((item) => item.index));
+          _preserveLocal = true;
+          _stage = _Stage.preview;
+        }
+      });
+      if (preview != null) _focusAfterBuild(_titleFocus);
+    } on SourceImportException catch (error) {
+      _inputError(error.message, fromFile: fromFile, canRetry: error.canRetry);
+    } catch (_) {
+      _inputError('导入书源时出了点问题，请稍后重试。', fromFile: fromFile);
+    }
+  }
+
+  void _inputError(
+    String message, {
+    required bool fromFile,
+    bool canRetry = true,
+  }) {
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      _busyFromFile = false;
+      _error = message;
+      _errorFromFile = fromFile;
+      _retryInput = canRetry && !fromFile;
+    });
+  }
+
+  Future<void> _confirmPreview() async {
+    final preview = _preview;
+    if (_busy || preview == null) return;
+    if (_selectedIndexes.isEmpty) {
+      setState(() => _error = '请勾选至少一个需要保存的书源。');
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    final selection = preview.items
+        .where((item) => _selectedIndexes.contains(item.index))
+        .toList();
+    final SourceImportOutcome outcome;
+    try {
+      outcome = await widget.importService.confirmPreview(
+        preview,
+        selectedIndexes: _selectedIndexes,
+        preserveLocal: _preserveLocal,
+      );
+    } on SourceImportException catch (error) {
+      _inputError(error.message, fromFile: false, canRetry: false);
+      return;
+    } catch (_) {
+      _inputError('保存书源失败，请重试。', fromFile: false, canRetry: false);
+      return;
+    }
+    _notifySourcesCommitted(outcome);
+    if (!mounted) return;
+    setState(() {
+      _outcome = outcome;
+      _savedUrls = {
+        for (final item in selection)
+          item.existing?.bookSourceUrl ?? item.source!.bookSourceUrl,
+      };
+      _newUrls = {
+        for (final item in selection)
+          if (item.status == SourceImportPreviewStatus.add)
+            item.source!.bookSourceUrl,
+      };
+      _stage = _Stage.search;
+      _sources = const [];
+      _savedSources = const [];
+      _selectedSourceUrl = null;
+      _results = null;
+      _searchError = null;
+      _addedIds.clear();
+    });
+    _focusAfterBuild(_titleFocus);
+    await _readSavedSources();
+  }
+
+  void _notifySourcesCommitted(SourceImportOutcome outcome) {
+    if (outcome.importedCount <= 0) return;
+    try {
+      widget.onSourcesCommitted?.call();
+    } catch (_) {
+      // 书源已成功写入；通知回调异常不能回退为保存失败。
+      return;
+    }
+  }
+
+  Future<void> _submitSearch() async {
+    if (_blocked) return;
     final keyword = _keywordController.text.trim();
     if (keyword.isEmpty) {
       setState(() {
         _searchError = '先输入书名或作者，再开始搜索。';
-        _searchErrorDetail = null;
         _results = null;
       });
       return;
     }
     final source = _selectedSource;
     if (source == null) return;
+    final request = ++_searchRequest;
     FocusScope.of(context).unfocus();
     setState(() {
       _busy = true;
       _searchError = null;
-      _searchErrorDetail = null;
       _results = null;
       _searchedKeyword = keyword;
       _addingId = null;
     });
     try {
       final books = await widget.importService.search(source, keyword);
-      if (!mounted) return;
+      if (!mounted || request != _searchRequest) return;
       setState(() {
         _busy = false;
         _results = books;
       });
     } on SourceSearchException catch (error) {
-      if (!mounted) return;
+      if (!mounted || request != _searchRequest) return;
       setState(() {
         _busy = false;
         _searchError = error.message;
       });
     } on SourceImportException catch (error) {
-      if (!mounted) return;
+      if (!mounted || request != _searchRequest) return;
       setState(() {
         _busy = false;
         _searchError = error.message;
-        _searchErrorDetail = error.detail;
       });
-    } catch (error) {
-      if (!mounted) return;
+    } catch (_) {
+      if (!mounted || request != _searchRequest) return;
       setState(() {
         _busy = false;
         _searchError = '搜索时出了点问题，请稍后重试。';
-        _searchErrorDetail = '$error';
       });
     }
   }
 
   Future<void> _addBook(SearchBook result, BookSource source) async {
-    if (_addingId != null) return;
+    if (_blocked) return;
+    final sample = OfflineSample.tryParse(source);
+    if (sample != null && sample.containsPath(result.bookUrl)) {
+      setState(() => _searchError = '离线回放样本暂不支持加入书架，仍可阅读。');
+      return;
+    }
     final shelfBook = widget.importService.buildShelfBook(
       book: result,
       source: source,
@@ -287,7 +434,6 @@ class _AddSourceDialogState extends State<_AddSourceDialog> {
     setState(() {
       _addingId = shelfBook.id;
       _searchError = null;
-      _searchErrorDetail = null;
     });
     try {
       final added = await widget.controller.addBook(shelfBook);
@@ -297,29 +443,36 @@ class _AddSourceDialogState extends State<_AddSourceDialog> {
         _addedIds.add(shelfBook.id);
         if (added) _addedCount += 1;
       });
-    } catch (error) {
+    } catch (_) {
       if (!mounted) return;
       setState(() {
         _addingId = null;
         _searchError = '加入书架失败，请稍后重试。';
-        _searchErrorDetail = '$error';
       });
     }
   }
 
   void _backToInput() {
+    final wasPreview = _stage == _Stage.preview;
     setState(() {
+      _searchRequest += 1;
       _stage = _Stage.input;
+      _canReuse = false;
+      _outcome = null;
+      _preview = null;
+      _selectedIndexes.clear();
+      _savedReadFailed = false;
+      _emptyHint = null;
       _error = null;
-      _errorDetail = null;
       _errorFromFile = false;
+      _retryInput = false;
       _busyFromFile = false;
       _results = null;
       _searchError = null;
-      _searchErrorDetail = null;
       _addedIds.clear();
       _addingId = null;
     });
+    _focusAfterBuild(wasPreview ? _inputFocus : _titleFocus);
   }
 
   void _close() {
@@ -328,48 +481,77 @@ class _AddSourceDialogState extends State<_AddSourceDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final media = MediaQuery.of(context);
+    final media = MediaQuery.sizeOf(context);
+    final phone = media.width < 600;
+    final palette = ModuPalette.of(context);
     return PopScope(
-      // 忙碌时拦截返回键、Esc 与点击遮罩，避免导入仍在进行时关闭对话框。
-      canPop: !_busy,
+      canPop: !_blocked,
       child: Dialog(
-        backgroundColor: Colors.transparent,
-        elevation: 0,
-        insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
+        backgroundColor: palette.surface,
+        alignment: phone ? Alignment.bottomCenter : Alignment.center,
+        insetPadding: phone ? EdgeInsets.zero : const EdgeInsets.all(20),
+        insetAnimationDuration: MediaQuery.disableAnimationsOf(context)
+            ? Duration.zero
+            : const Duration(milliseconds: 100),
+        clipBehavior: Clip.antiAlias,
+        shape: RoundedRectangleBorder(
+          borderRadius: phone
+              ? const BorderRadius.vertical(top: Radius.circular(18))
+              : BorderRadius.circular(16),
+        ),
         child: ConstrainedBox(
           constraints: BoxConstraints(
-            maxWidth: 580,
-            maxHeight: media.size.height * 0.86,
+            maxWidth: _stage == _Stage.preview ? 880 : 580,
+            maxHeight: media.height * (phone ? .88 : .90),
           ),
-          child: Container(
-            clipBehavior: Clip.antiAlias,
-            decoration: BoxDecoration(
-              color: ShelfPalette.surface,
-              borderRadius: BorderRadius.circular(22),
-              border: Border.all(color: ShelfPalette.line),
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.5),
-                  blurRadius: 42,
-                  offset: const Offset(0, 18),
-                ),
-              ],
-            ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                _buildHeader(),
-                Flexible(
-                  child: SingleChildScrollView(
-                    padding: const EdgeInsets.fromLTRB(22, 4, 22, 20),
-                    child: _stage == _Stage.input
-                        ? _buildInputStage()
-                        : _buildSearchStage(),
+          child: SizedBox(
+            width: double.infinity,
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final content = Padding(
+                  padding: EdgeInsets.fromLTRB(
+                    phone ? 16 : 22,
+                    4,
+                    phone ? 16 : 22,
+                    16,
                   ),
-                ),
-                _buildFooter(),
-              ],
+                  child: switch (_stage) {
+                    _Stage.input => _buildInputStage(),
+                    _Stage.preview => _buildPreviewStage(),
+                    _Stage.search => _buildSearchStage(),
+                  },
+                );
+                final scrollWholeDialog = constraints.maxHeight < 300;
+                const fixedScroll = NeverScrollableScrollPhysics();
+                return SingleChildScrollView(
+                  primary: false,
+                  physics: scrollWholeDialog ? null : fixedScroll,
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxHeight: scrollWholeDialog
+                          ? double.infinity
+                          : constraints.maxHeight,
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        _buildHeader(),
+                        Flexible(
+                          flex: scrollWholeDialog ? 0 : 1,
+                          child: SingleChildScrollView(
+                            key: PageStorageKey(_stage),
+                            primary: false,
+                            physics: scrollWholeDialog ? fixedScroll : null,
+                            child: content,
+                          ),
+                        ),
+                        _buildFooter(),
+                      ],
+                    ),
+                  ),
+                );
+              },
             ),
           ),
         ),
@@ -378,63 +560,31 @@ class _AddSourceDialogState extends State<_AddSourceDialog> {
   }
 
   Widget _buildHeader() {
-    final isInput = _stage == _Stage.input;
+    final title = switch (_stage) {
+      _Stage.input => '添加书源',
+      _Stage.preview => '确认导入书源',
+      _Stage.search => '搜索并加入书架',
+    };
     return Padding(
-      padding: const EdgeInsets.fromLTRB(22, 18, 10, 8),
+      padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
       child: Row(
         children: [
-          Container(
-            width: 40,
-            height: 40,
-            decoration: BoxDecoration(
-              color: ShelfPalette.accent.withValues(alpha: 0.13),
-              shape: BoxShape.circle,
-              border: Border.all(
-                color: ShelfPalette.accent.withValues(alpha: 0.36),
-              ),
-            ),
-            child: Icon(
-              isInput ? Icons.add_link_rounded : Icons.travel_explore_rounded,
-              size: 20,
-              color: ShelfPalette.accent,
-            ),
-          ),
-          const SizedBox(width: 12),
           Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  isInput ? '添加书源' : '搜索并加入书架',
-                  style: const TextStyle(
-                    color: ShelfPalette.text,
-                    fontFamilyFallback: kReaderSerifFallback,
-                    fontSize: 20,
-                    fontWeight: FontWeight.w800,
-                    height: 1.2,
-                  ),
+            child: Focus(
+              focusNode: _titleFocus,
+              child: Semantics(
+                header: true,
+                child: Text(
+                  title,
+                  style: Theme.of(context).textTheme.titleLarge,
                 ),
-                const SizedBox(height: 2),
-                Text(
-                  isInput ? '选个书源文件，或粘贴链接 / JSON。' : '选一个书源，搜索关键词后把书加入书架',
-                  style: const TextStyle(
-                    color: ShelfPalette.muted,
-                    fontSize: 12,
-                    height: 1.4,
-                  ),
-                ),
-              ],
+              ),
             ),
           ),
           IconButton(
             tooltip: '关闭',
-            onPressed: _busy ? null : _close,
-            icon: const Icon(
-              Icons.close_rounded,
-              color: ShelfPalette.muted,
-              size: 21,
-            ),
+            onPressed: _blocked ? null : _close,
+            icon: const Icon(Icons.close_rounded),
           ),
         ],
       ),
@@ -442,140 +592,292 @@ class _AddSourceDialogState extends State<_AddSourceDialog> {
   }
 
   Widget _buildFooter() {
-    if (_stage == _Stage.input) {
-      return Container(
-        padding: const EdgeInsets.fromLTRB(22, 14, 22, 18),
-        decoration: const BoxDecoration(
-          border: Border(top: BorderSide(color: ShelfPalette.line)),
-        ),
-        child: Wrap(
-          alignment: WrapAlignment.end,
-          spacing: 8,
-          runSpacing: 8,
-          children: [
-            TextButton(
-              onPressed: _busy ? null : _close,
-              child: const Text('取消'),
-            ),
-            FilledButton.icon(
-              onPressed: _busy ? null : _submitImport,
-              icon: _busy && !_busyFromFile
-                  ? const _ButtonSpinner()
-                  : const Icon(Icons.download_rounded, size: 18),
-              label: Text(_busy && !_busyFromFile ? '正在导入…' : '导入书源'),
-            ),
-          ],
-        ),
-      );
-    }
-    return Container(
-      padding: const EdgeInsets.fromLTRB(18, 14, 22, 18),
-      decoration: const BoxDecoration(
-        border: Border(top: BorderSide(color: ShelfPalette.line)),
-      ),
-      child: Row(
-        children: [
-          TextButton.icon(
-            onPressed: _busy ? null : _backToInput,
-            icon: const Icon(Icons.add_rounded, size: 18),
-            label: const Text('再导入一个'),
+    final preview = _preview;
+    final selectedAdd = preview == null
+        ? 0
+        : preview.items
+              .where(
+                (item) =>
+                    item.isSelectable &&
+                    _selectedIndexes.contains(item.index) &&
+                    item.existing == null,
+              )
+              .length;
+    final selectedUpdate = preview == null
+        ? 0
+        : preview.items
+              .where(
+                (item) =>
+                    item.isSelectable &&
+                    _selectedIndexes.contains(item.index) &&
+                    item.existing != null,
+              )
+              .length;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        const Divider(),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 6, 16, 12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (_stage == _Stage.preview) ...[
+                Semantics(
+                  liveRegion: true,
+                  child: Text(
+                    '已选：新增 $selectedAdd 个，替换 $selectedUpdate 个',
+                    style: TextStyle(
+                      color: ModuPalette.of(context).muted,
+                      fontSize: 11,
+                      height: 1.5,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 4),
+              ],
+              if (_stage == _Stage.preview && _error != null)
+                _InlineNotice(message: _error!),
+              Wrap(
+                alignment: WrapAlignment.end,
+                spacing: 8,
+                runSpacing: 4,
+                children: switch (_stage) {
+                  _Stage.input => [
+                    TextButton(
+                      onPressed: _busy ? null : _close,
+                      child: const Text('取消'),
+                    ),
+                    FilledButton(
+                      onPressed: _busy ? null : _submitImport,
+                      child: Semantics(
+                        label: '识别并预览',
+                        excludeSemantics: true,
+                        child: const Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text('识别并预览'),
+                            Text('导入书源', style: TextStyle(fontSize: 10)),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                  _Stage.preview => [
+                    OutlinedButton(
+                      onPressed: _busy ? null : _backToInput,
+                      child: const Text('重新选择'),
+                    ),
+                    FilledButton(
+                      onPressed: _busy || _preview!.selectableCount == 0
+                          ? null
+                          : _confirmPreview,
+                      child: Text(_busy ? '正在保存…' : '保存所选书源'),
+                    ),
+                  ],
+                  _Stage.search => [
+                    TextButton(
+                      onPressed: _blocked ? null : _backToInput,
+                      child: const Text('再导入一个'),
+                    ),
+                    FilledButton(
+                      onPressed: _blocked ? null : _close,
+                      child: const Text('完成'),
+                    ),
+                  ],
+                },
+              ),
+            ],
           ),
-          const Spacer(),
-          FilledButton(
-            onPressed: _busy ? null : _close,
-            child: const Text('完成'),
-          ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 
   Widget _buildInputStage() {
+    final palette = ModuPalette.of(context);
     final fileBusy = _busy && _busyFromFile;
+    final emptyHint = _emptyHint;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
+        const Text('选个书源文件，或粘贴链接 / JSON。'),
+        if (emptyHint != null) _InlineNotice(message: emptyHint, error: false),
+        const SizedBox(height: 12),
         SizedBox(
           width: double.infinity,
-          child: OutlinedButton.icon(
-            onPressed: _busy ? null : _pickFile,
-            style: OutlinedButton.styleFrom(
-              minimumSize: const Size.fromHeight(50),
-              backgroundColor: ShelfPalette.accent.withValues(alpha: 0.12),
-              disabledBackgroundColor: ShelfPalette.accent.withValues(
-                alpha: 0.05,
-              ),
-              foregroundColor: ShelfPalette.accent,
-              disabledForegroundColor: ShelfPalette.faint,
-              side: BorderSide(
-                color: _busy
-                    ? ShelfPalette.line
-                    : ShelfPalette.accent.withValues(alpha: 0.5),
-              ),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(14),
-              ),
-              textStyle: const TextStyle(
-                fontFamilyFallback: kShelfSansFallback,
-                fontSize: 15,
-                fontWeight: FontWeight.w700,
-              ),
+          child: CustomPaint(
+            foregroundPainter: _DashedFileBorder(
+              _busy ? palette.line : palette.green,
             ),
-            icon: fileBusy
-                ? const _ButtonSpinner(color: ShelfPalette.accent)
-                : const Icon(Icons.folder_open_rounded, size: 19),
-            label: Text(fileBusy ? '正在导入文件…' : '从文件导入'),
+            child: OutlinedButton.icon(
+              onPressed: _busy ? null : _pickFile,
+              style:
+                  OutlinedButton.styleFrom(
+                    minimumSize: const Size.fromHeight(60),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(7),
+                    ),
+                  ).copyWith(
+                    side: WidgetStateProperty.resolveWith((states) {
+                      return states.contains(WidgetState.focused)
+                          ? BorderSide(
+                              color: palette.accent,
+                              width: kModuFocusWidth,
+                            )
+                          : BorderSide.none;
+                    }),
+                  ),
+              icon: const Icon(Icons.folder_open_rounded, size: 19),
+              label: Text(fileBusy ? '正在导入文件…' : '从文件导入'),
+            ),
           ),
         ),
-        const SizedBox(height: 10),
+        const SizedBox(height: 8),
         Text(
           '支持 UTF-8 编码的 .json 或 .txt 书源，'
-          '最大 ${_formatFileLimit(widget.importService.maxFileImportBytes)}。'
-          '相同地址会更新。',
-          style: const TextStyle(
-            color: ShelfPalette.faint,
-            fontSize: 11.5,
-            height: 1.5,
+          '最大 ${_formatFileLimit(widget.importService.maxFileImportBytes)}。',
+          style: TextStyle(color: palette.muted, fontSize: 11, height: 1.5),
+        ),
+        if (_errorFromFile && _error != null) _InlineNotice(message: _error!),
+        const Padding(
+          padding: EdgeInsets.symmetric(vertical: 12),
+          child: Row(
+            children: [
+              Expanded(child: Divider()),
+              Padding(
+                padding: EdgeInsets.symmetric(horizontal: 12),
+                child: Text('或'),
+              ),
+              Expanded(child: Divider()),
+            ],
           ),
         ),
-        if (_errorFromFile && _error != null) ...[
-          const SizedBox(height: 10),
-          _ErrorBox(message: _error!, detail: _errorDetail),
-        ],
-        const SizedBox(height: 16),
-        const _OrDivider(),
-        const SizedBox(height: 14),
-        const _FieldLabel('书源链接或 JSON'),
-        const SizedBox(height: 8),
         TextField(
           controller: _inputController,
+          focusNode: _inputFocus,
           enabled: !_busy,
-          minLines: 4,
-          maxLines: 7,
+          minLines: 3,
+          maxLines: 6,
           keyboardType: TextInputType.multiline,
-          style: const TextStyle(
-            color: ShelfPalette.text,
-            fontSize: 13.5,
-            height: 1.5,
-          ),
           decoration: const InputDecoration(
+            labelText: '书源链接或 JSON',
+            alignLabelWithHint: true,
             hintText: 'https://example.com/booksource.json\n或在这里粘贴书源 JSON…',
           ),
           onChanged: (_) {
-            if (_error != null) {
+            _canReuse = false;
+            if (_error != null && !_errorFromFile) {
               setState(() {
                 _error = null;
-                _errorDetail = null;
-                _errorFromFile = false;
+                _retryInput = false;
               });
             }
           },
         ),
-        if (!_errorFromFile && _error != null) ...[
-          const SizedBox(height: 12),
-          _ErrorBox(message: _error!, detail: _errorDetail),
-        ],
+        if (!_errorFromFile && _error != null) _InlineNotice(message: _error!),
+        if (_retryInput)
+          TextButton(onPressed: _submitImport, child: const Text('重试识别')),
+        if (_busy)
+          Padding(
+            padding: const EdgeInsets.only(top: 10),
+            child: RegionStatus(
+              kind: RegionStatusKind.loading,
+              message: fileBusy ? '正在识别文件内容…' : '正在识别书源…',
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildPreviewSummary(SourceImportPreview preview) {
+    final entries = <String>[
+      for (final status in SourceImportPreviewStatus.values)
+        '${status.label} ${preview.countOf(status)}',
+    ];
+    return Semantics(
+      liveRegion: true,
+      label: entries.join(' · '),
+      child: ExcludeSemantics(
+        child: Wrap(
+          runSpacing: 2,
+          children: <Widget>[
+            for (var index = 0; index < entries.length; index++)
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Text(entries[index], softWrap: false),
+                  if (index < entries.length - 1)
+                    const Text(' ·', softWrap: false),
+                ],
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildPreviewStage() {
+    final preview = _preview!;
+    final palette = ModuPalette.of(context);
+    final viewport = MediaQuery.sizeOf(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _buildPreviewSummary(preview),
+        const SizedBox(height: 12),
+        ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: viewport.height * .38),
+          child: ListView.builder(
+            key: const PageStorageKey('source-import-preview'),
+            primary: false,
+            shrinkWrap: true,
+            padding: EdgeInsets.zero,
+            itemCount: preview.items.length,
+            itemBuilder: (context, index) {
+              final item = preview.items[index];
+              return _ImportPreviewRow(
+                item: item,
+                selected: _selectedIndexes.contains(item.index),
+                onChanged: !item.isSelectable || _busy
+                    ? null
+                    : (selected) {
+                        setState(() {
+                          if (selected) {
+                            _selectedIndexes.add(item.index);
+                          } else {
+                            _selectedIndexes.remove(item.index);
+                          }
+                          _error = null;
+                        });
+                      },
+              );
+            },
+          ),
+        ),
+        if (preview.hasExisting)
+          CheckboxListTile(
+            contentPadding: EdgeInsets.zero,
+            controlAffinity: ListTileControlAffinity.leading,
+            title: const Text('保留本地名称、分组及搜索 / 发现开关'),
+            value: _preserveLocal,
+            onChanged: _busy
+                ? null
+                : (value) => setState(() {
+                    _preserveLocal = value!;
+                    _error = null;
+                  }),
+          ),
+        if (preview.selectableCount == 0)
+          const _InlineNotice(message: '没有可保存的书源，请修正内容后重新选择。'),
+        Padding(
+          padding: const EdgeInsets.only(top: 8),
+          child: Text(
+            '已识别配置结构。保存前可勾选需要的书源，规则仍待实际访问验证。',
+            style: TextStyle(color: palette.muted, fontSize: 11, height: 1.5),
+          ),
+        ),
       ],
     );
   }
@@ -583,204 +885,151 @@ class _AddSourceDialogState extends State<_AddSourceDialog> {
   Widget _buildSearchStage() {
     final source = _selectedSource;
     final outcome = _outcome;
+    final imageSource = _savedSources
+        .where((source) => source.bookSourceType == 2)
+        .firstOrNull;
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: [
-        _ImportSummaryBox(outcome: outcome, addedCount: _addedCount),
-        const SizedBox(height: 16),
-        if (_sources.isEmpty || source == null) ...[
-          const _PlaceholderHint(
-            icon: Icons.search_off_rounded,
-            text: '已导入书源，但它没有配置搜索地址，无法按关键词找书。\n可以先返回书架，用内置演示书籍离线阅读。',
-          ),
-        ] else ...[
-          if (_sources.length > 1) ...[
-            const _FieldLabel('选择要搜索的书源'),
-            const SizedBox(height: 8),
-            _SourceDropdown(
-              sources: _sources,
-              value: source.bookSourceUrl,
-              enabled: !_busy,
-              labelFor: _sourceLabel,
-              onChanged: (value) {
-                setState(() {
-                  _selectedSourceUrl = value;
-                  _results = null;
-                  _searchError = null;
-                  _searchErrorDetail = null;
-                });
-              },
-            ),
-            const SizedBox(height: 14),
-          ] else ...[
-            const _FieldLabel('书源'),
-            const SizedBox(height: 8),
-            Container(
-              height: 46,
-              padding: const EdgeInsets.symmetric(horizontal: 14),
-              decoration: BoxDecoration(
-                color: ShelfPalette.surfaceHigh,
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: ShelfPalette.line),
-              ),
-              child: Row(
-                children: [
-                  const Icon(
-                    Icons.link_rounded,
-                    size: 16,
-                    color: ShelfPalette.muted,
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      _sourceLabel(source),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: ShelfPalette.text,
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 3,
-                    ),
-                    decoration: BoxDecoration(
-                      color: ShelfPalette.celadon.withValues(alpha: 0.14),
-                      borderRadius: BorderRadius.circular(99),
-                    ),
-                    child: const Text(
-                      '可搜索',
-                      style: TextStyle(
-                        color: ShelfPalette.celadon,
-                        fontSize: 10.5,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 14),
-          ],
-          const _FieldLabel('搜索关键词'),
-          const SizedBox(height: 8),
-          LayoutBuilder(
-            builder: (context, constraints) {
-              final field = TextField(
-                controller: _keywordController,
-                focusNode: _keywordFocus,
-                enabled: !_busy,
-                textInputAction: TextInputAction.search,
-                onSubmitted: (_) => _submitSearch(),
-                style: const TextStyle(color: ShelfPalette.text, fontSize: 14),
-                decoration: const InputDecoration(
-                  hintText: '输入书名或作者，例如：剑来',
-                  prefixIcon: Icon(
-                    Icons.search_rounded,
-                    size: 19,
-                    color: ShelfPalette.muted,
-                  ),
-                  prefixIconConstraints: BoxConstraints(minWidth: 42),
+        if (outcome != null) ...[
+          _ImportSummaryBox(outcome: outcome, addedCount: _addedCount),
+          const SizedBox(height: 16),
+        ],
+        if (imageSource != null)
+          Wrap(
+            spacing: 8,
+            children: [
+              if (imageSource.enabledExplore &&
+                  sourceHasDiscoverCapability(imageSource) &&
+                  widget.onDiscoverSource != null)
+                OutlinedButton(
+                  onPressed: _blocked
+                      ? null
+                      : () {
+                          widget.onDiscoverSource!(imageSource);
+                          _close();
+                        },
+                  child: const Text('看分类'),
                 ),
-                onChanged: (_) {
-                  if (_searchError != null) {
-                    setState(() {
-                      _searchError = null;
-                      _searchErrorDetail = null;
-                    });
-                  }
-                },
-              );
-              final button = FilledButton.icon(
-                onPressed: _busy ? null : _submitSearch,
-                icon: _busy
-                    ? const _ButtonSpinner()
-                    : const Icon(Icons.travel_explore_rounded, size: 18),
-                label: Text(_busy ? '搜索中…' : '搜索'),
-              );
-              if (constraints.maxWidth < 420) {
-                return Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [field, const SizedBox(height: 10), button],
-                );
-              }
-              return Row(
-                children: [
-                  Expanded(child: field),
-                  const SizedBox(width: 10),
-                  button,
-                ],
-              );
+              if (_isSearchable(imageSource))
+                OutlinedButton(
+                  onPressed: _blocked
+                      ? null
+                      : () {
+                          _chooseSource(imageSource.bookSourceUrl);
+                          _focusAfterBuild(_keywordFocus);
+                        },
+                  child: const Text('在此搜书'),
+                ),
+            ],
+          ),
+        if (_savedReadFailed)
+          RegionStatus(
+            kind: RegionStatusKind.error,
+            message: '书源已保存，无法读取书源列表',
+            onAction: () {
+              setState(() {
+                _savedReadFailed = false;
+                _busy = true;
+              });
+              _readSavedSources();
             },
-          ),
-          const SizedBox(height: 14),
-          if (_searchError != null) ...[
-            _ErrorBox(message: _searchError!, detail: _searchErrorDetail),
-            const SizedBox(height: 10),
-          ],
-          if (_busy)
-            const Padding(
-              padding: EdgeInsets.symmetric(vertical: 24),
-              child: Center(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    SizedBox(
-                      width: 20,
-                      height: 20,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: ShelfPalette.accent,
+            fallbackFocusNode: _titleFocus,
+          )
+        else if (source == null)
+          _busy
+              ? const RegionStatus(
+                  kind: RegionStatusKind.loading,
+                  message: '正在读取已保存的书源…',
+                )
+              : const _InlineNotice(
+                  message: '已导入书源，但当前没有可用于搜索的书源。',
+                  error: false,
+                )
+        else ...[
+          if (_sources.length > 1)
+            InputDecorator(
+              decoration: const InputDecoration(labelText: '选择要搜索的书源'),
+              child: DropdownButtonHideUnderline(
+                child: DropdownButton<String>(
+                  isExpanded: true,
+                  value: source.bookSourceUrl,
+                  items: [
+                    for (final source in _sources)
+                      DropdownMenuItem(
+                        value: source.bookSourceUrl,
+                        child: Text(
+                          _sourceLabel(source),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
                       ),
-                    ),
-                    SizedBox(height: 10),
-                    Text(
-                      '正在搜索书源…',
-                      style: TextStyle(
-                        color: ShelfPalette.muted,
-                        fontSize: 12.5,
-                      ),
-                    ),
                   ],
+                  onChanged: _addingId != null ? null : _chooseSource,
                 ),
               ),
             )
-          else if (_results == null && _searchError == null)
-            const _PlaceholderHint(
-              icon: Icons.travel_explore_rounded,
-              text: '输入关键词后点「搜索」，联网找到的书会出现在这里，\n再选择要加入书架的。',
-            )
-          else if (_results != null && _results!.isEmpty)
-            const _PlaceholderHint(
-              icon: Icons.search_off_rounded,
-              text: '没有找到相关书籍，换个关键词试试。',
-            )
-          else if (_results != null) ...[
-            Padding(
-              padding: const EdgeInsets.only(bottom: 8),
-              child: Text(
-                '找到 ${_results!.length} 本 · 点击「加入书架」保存到本机',
-                style: const TextStyle(
-                  color: ShelfPalette.faint,
-                  fontSize: 11.5,
-                ),
-              ),
+          else
+            InputDecorator(
+              decoration: const InputDecoration(labelText: '书源'),
+              child: Text(_sourceLabel(source)),
             ),
-            for (final result in _results!)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 10),
-                child: _buildResultTile(result, source),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _keywordController,
+            focusNode: _keywordFocus,
+            enabled: !_blocked,
+            textInputAction: TextInputAction.search,
+            onSubmitted: (_) => _submitSearch(),
+            onChanged: (_) {
+              if (_searchError != null) setState(() => _searchError = null);
+            },
+            decoration: const InputDecoration(
+              labelText: '搜索关键词',
+              hintText: '输入书名或作者',
+              prefixIcon: Icon(Icons.search_rounded, size: 19),
+            ),
+          ),
+          const SizedBox(height: 8),
+          Align(
+            alignment: AlignmentDirectional.centerEnd,
+            child: FilledButton(
+              onPressed: _blocked ? null : _submitSearch,
+              child: const Text('搜索'),
+            ),
+          ),
+          const SizedBox(height: 8),
+          if (_searchError case final error?) _InlineNotice(message: error),
+          if (_busy)
+            const RegionStatus(
+              kind: RegionStatusKind.loading,
+              message: '正在搜索书源…',
+            )
+          else if (_results case final results?) ...[
+            if (results.isEmpty)
+              _InlineNotice(message: '找到 0 本书。换个关键词或书源试试。', error: false)
+            else ...[
+              Semantics(
+                liveRegion: true,
+                child: Text('找到 ${results.length} 本'),
               ),
+              for (final result in results) _buildResultTile(result, source),
+            ],
           ],
         ],
       ],
     );
+  }
+
+  void _chooseSource(String? value) {
+    setState(() {
+      _searchRequest += 1;
+      _selectedSourceUrl = value;
+      _results = null;
+      _searchError = null;
+      _busy = false;
+    });
   }
 
   Widget _buildResultTile(SearchBook result, BookSource source) {
@@ -793,11 +1042,24 @@ class _AddSourceDialogState extends State<_AddSourceDialog> {
         _addedIds.contains(shelfBook.id) ||
         widget.controller.findBook(shelfBook.id) != null;
     final adding = _addingId == shelfBook.id;
-    return _SearchResultTile(
-      result: result,
-      added: added,
-      adding: adding,
-      onAdd: () => _addBook(result, source),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        BookResultRow(
+          book: result,
+          layout: BookResultLayout.search,
+          inShelf: added,
+        ),
+        if (!added)
+          Align(
+            alignment: AlignmentDirectional.centerEnd,
+            child: OutlinedButton(
+              onPressed: _blocked ? null : () => _addBook(result, source),
+              child: Text(adding ? '加入中…' : '加入书架'),
+            ),
+          ),
+        const SizedBox(height: 8),
+      ],
     );
   }
 }
@@ -805,394 +1067,32 @@ class _AddSourceDialogState extends State<_AddSourceDialog> {
 class _ImportSummaryBox extends StatelessWidget {
   const _ImportSummaryBox({required this.outcome, required this.addedCount});
 
-  final SourceImportOutcome? outcome;
+  final SourceImportOutcome outcome;
   final int addedCount;
 
   @override
   Widget build(BuildContext context) {
-    final messages = outcome?.messages ?? const <String>[];
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+    final palette = ModuPalette.of(context);
+    return DecoratedBox(
       decoration: BoxDecoration(
-        color: ShelfPalette.celadon.withValues(alpha: 0.08),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: ShelfPalette.celadon.withValues(alpha: 0.28)),
+        color: palette.greenSoft,
+        borderRadius: BorderRadius.circular(8),
       ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Padding(
-            padding: EdgeInsets.only(top: 1),
-            child: Icon(
-              Icons.check_circle_rounded,
-              size: 17,
-              color: ShelfPalette.celadon,
-            ),
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  outcome?.summary ?? '书源已导入。',
-                  style: const TextStyle(
-                    color: ShelfPalette.text,
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w600,
-                    height: 1.45,
-                  ),
-                ),
-                for (final message in messages) ...[
-                  const SizedBox(height: 3),
-                  Text(
-                    '· $message',
-                    style: const TextStyle(
-                      color: ShelfPalette.muted,
-                      fontSize: 11.5,
-                      height: 1.5,
-                    ),
-                  ),
-                ],
-                if (addedCount > 0) ...[
-                  const SizedBox(height: 4),
-                  Text(
-                    '已加入 $addedCount 本书到书架。',
-                    style: const TextStyle(
-                      color: ShelfPalette.celadon,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                ],
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _SourceDropdown extends StatelessWidget {
-  const _SourceDropdown({
-    required this.sources,
-    required this.value,
-    required this.enabled,
-    required this.labelFor,
-    required this.onChanged,
-  });
-
-  final List<BookSource> sources;
-  final String? value;
-  final bool enabled;
-  final String Function(BookSource source) labelFor;
-  final ValueChanged<String?> onChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      height: 48,
-      padding: const EdgeInsets.symmetric(horizontal: 14),
-      decoration: BoxDecoration(
-        color: ShelfPalette.surfaceHigh,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: ShelfPalette.line),
-      ),
-      child: DropdownButtonHideUnderline(
-        child: DropdownButton<String>(
-          value: value,
-          isExpanded: true,
-          dropdownColor: ShelfPalette.surfaceHigh,
-          borderRadius: BorderRadius.circular(14),
-          icon: const Icon(
-            Icons.expand_more_rounded,
-            color: ShelfPalette.muted,
-          ),
-          style: const TextStyle(
-            color: ShelfPalette.text,
-            fontSize: 13.5,
-            fontWeight: FontWeight.w600,
-          ),
-          items: [
-            for (final source in sources)
-              DropdownMenuItem<String>(
-                value: source.bookSourceUrl,
-                child: Row(
-                  children: [
-                    const Icon(
-                      Icons.link_rounded,
-                      size: 16,
-                      color: ShelfPalette.muted,
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        labelFor(source),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                  ],
-                ),
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Semantics(liveRegion: true, child: Text(outcome.summary)),
+            for (final message in outcome.messages)
+              Text(message, style: const TextStyle(fontSize: 11)),
+            if (addedCount > 0)
+              Semantics(
+                liveRegion: true,
+                child: Text('已加入 $addedCount 本书到书架。'),
               ),
           ],
-          onChanged: enabled ? onChanged : null,
         ),
-      ),
-    );
-  }
-}
-
-class _SearchResultTile extends StatelessWidget {
-  const _SearchResultTile({
-    required this.result,
-    required this.added,
-    required this.adding,
-    required this.onAdd,
-  });
-
-  final SearchBook result;
-  final bool added;
-  final bool adding;
-  final VoidCallback onAdd;
-
-  @override
-  Widget build(BuildContext context) {
-    final title = result.name.trim().isEmpty ? '未命名书籍' : result.name.trim();
-    final author = result.author.trim().isEmpty ? '佚名' : result.author.trim();
-    final intro = result.intro.trim();
-    final kind = result.kind.trim();
-    final meta = kind.isEmpty ? author : '$author · $kind';
-
-    return Container(
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: ShelfPalette.surfaceHigh,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: ShelfPalette.line),
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          BookCover(
-            title: title,
-            subtitle: author,
-            width: 44,
-            height: 60,
-            radius: 6,
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: ShelfPalette.text,
-                    fontSize: 14,
-                    fontWeight: FontWeight.w700,
-                    height: 1.3,
-                  ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  meta,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: ShelfPalette.muted,
-                    fontSize: 12,
-                    height: 1.4,
-                  ),
-                ),
-                if (intro.isNotEmpty) ...[
-                  const SizedBox(height: 5),
-                  Text(
-                    intro,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      color: ShelfPalette.faint,
-                      fontSize: 12,
-                      height: 1.45,
-                    ),
-                  ),
-                ],
-                const SizedBox(height: 9),
-                Align(
-                  alignment: Alignment.centerRight,
-                  child: added
-                      ? const Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              Icons.check_circle_rounded,
-                              size: 16,
-                              color: ShelfPalette.celadon,
-                            ),
-                            SizedBox(width: 5),
-                            Text(
-                              '已在书架',
-                              style: TextStyle(
-                                color: ShelfPalette.celadon,
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                          ],
-                        )
-                      : OutlinedButton.icon(
-                          onPressed: adding ? null : onAdd,
-                          icon: adding
-                              ? const _ButtonSpinner(color: ShelfPalette.accent)
-                              : const Icon(Icons.add_rounded, size: 17),
-                          label: Text(adding ? '加入中…' : '加入书架'),
-                          style: OutlinedButton.styleFrom(
-                            minimumSize: const Size(0, 36),
-                            padding: const EdgeInsets.symmetric(horizontal: 12),
-                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                            foregroundColor: ShelfPalette.accent,
-                            side: BorderSide(
-                              color: ShelfPalette.accent.withValues(
-                                alpha: 0.55,
-                              ),
-                            ),
-                            textStyle: const TextStyle(
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _ErrorBox extends StatelessWidget {
-  const _ErrorBox({required this.message, this.detail});
-
-  final String message;
-  final String? detail;
-
-  @override
-  Widget build(BuildContext context) {
-    final detailText = detail?.trim() ?? '';
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
-      decoration: BoxDecoration(
-        color: ShelfPalette.danger.withValues(alpha: 0.10),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: ShelfPalette.danger.withValues(alpha: 0.38)),
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Padding(
-            padding: EdgeInsets.only(top: 1),
-            child: Icon(
-              Icons.error_outline_rounded,
-              size: 17,
-              color: ShelfPalette.danger,
-            ),
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  message,
-                  style: const TextStyle(
-                    color: ShelfPalette.danger,
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                    height: 1.45,
-                  ),
-                ),
-                if (detailText.isNotEmpty) ...[
-                  const SizedBox(height: 3),
-                  Text(
-                    detailText,
-                    style: TextStyle(
-                      color: ShelfPalette.danger.withValues(alpha: 0.72),
-                      fontSize: 11.5,
-                      height: 1.45,
-                    ),
-                  ),
-                ],
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _PlaceholderHint extends StatelessWidget {
-  const _PlaceholderHint({required this.icon, required this.text});
-
-  final IconData icon;
-  final String text;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 22),
-      decoration: BoxDecoration(
-        color: ShelfPalette.bgDeep.withValues(alpha: 0.5),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: ShelfPalette.line),
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 26, color: ShelfPalette.faint),
-          const SizedBox(height: 8),
-          Text(
-            text,
-            textAlign: TextAlign.center,
-            style: const TextStyle(
-              color: ShelfPalette.muted,
-              fontSize: 12.5,
-              height: 1.55,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _FieldLabel extends StatelessWidget {
-  const _FieldLabel(this.text);
-
-  final String text;
-
-  @override
-  Widget build(BuildContext context) {
-    return Text(
-      text,
-      style: const TextStyle(
-        color: ShelfPalette.faint,
-        fontSize: 11.5,
-        fontWeight: FontWeight.w700,
-        letterSpacing: 1.4,
       ),
     );
   }
@@ -1206,43 +1106,153 @@ String _formatFileLimit(int bytes) {
   return '$bytes 字节';
 }
 
-class _OrDivider extends StatelessWidget {
-  const _OrDivider();
+class _InlineNotice extends StatelessWidget {
+  const _InlineNotice({required this.message, this.error = true});
+
+  final String message;
+  final bool error;
 
   @override
   Widget build(BuildContext context) {
-    return const Row(
-      children: [
-        Expanded(child: Divider(height: 1, color: ShelfPalette.line)),
-        Padding(
-          padding: EdgeInsets.symmetric(horizontal: 12),
-          child: Text(
-            '或',
-            style: TextStyle(
-              color: ShelfPalette.faint,
-              fontSize: 12,
-              fontWeight: FontWeight.w600,
-              height: 1.2,
-            ),
+    final palette = ModuPalette.of(context);
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: Semantics(
+        liveRegion: true,
+        child: Text(
+          message,
+          style: TextStyle(
+            color: error ? palette.errorInk : palette.text,
+            fontSize: error ? 11 : 12,
+            height: error ? 20 / 11 : 1.6,
           ),
         ),
-        Expanded(child: Divider(height: 1, color: ShelfPalette.line)),
-      ],
+      ),
     );
   }
 }
 
-class _ButtonSpinner extends StatelessWidget {
-  const _ButtonSpinner({this.color = ShelfPalette.onAccent});
+class _DashedFileBorder extends CustomPainter {
+  const _DashedFileBorder(this.color);
 
   final Color color;
 
   @override
+  void paint(Canvas canvas, Size size) {
+    if (size.isEmpty) return;
+    final path = Path()
+      ..addRRect(
+        RRect.fromRectAndRadius(
+          (Offset.zero & size).deflate(.5),
+          const Radius.circular(7),
+        ),
+      );
+    final paint = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke;
+    for (final metric in path.computeMetrics()) {
+      for (var offset = 0.0; offset < metric.length; offset += 8) {
+        canvas.drawPath(metric.extractPath(offset, offset + 4), paint);
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(_DashedFileBorder oldDelegate) =>
+      color != oldDelegate.color;
+}
+
+class _ImportPreviewRow extends StatelessWidget {
+  const _ImportPreviewRow({
+    required this.item,
+    required this.selected,
+    this.onChanged,
+  });
+
+  final SourceImportPreviewItem item;
+  final bool selected;
+  final ValueChanged<bool>? onChanged;
+
+  @override
   Widget build(BuildContext context) {
-    return SizedBox(
-      width: 15,
-      height: 15,
-      child: CircularProgressIndicator(strokeWidth: 2, color: color),
+    final palette = ModuPalette.of(context);
+    final source = item.source;
+    final uri = Uri.tryParse(item.displayUrl);
+    final safeAddress = uri?.userInfo.isNotEmpty == true
+        ? uri!.replace(userInfo: '').toString()
+        : item.displayUrl;
+    final caption = TextStyle(color: palette.text, fontSize: 11, height: 1.6);
+    final details = [
+      if (source != null) ...[
+        bookSourceTypeLabel(source.bookSourceType),
+        item.enabledLabel,
+        item.searchCapable ? '有搜索结构' : '未配置搜索',
+        item.discoverCapable ? '有发现入口' : '未配置发现',
+      ],
+    ];
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        border: Border(top: BorderSide(color: palette.line)),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 16),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Semantics(
+              label: '选择 ${item.displayName}，${item.statusLabel}',
+              child: Checkbox(
+                key: ValueKey('import-source-${item.index}'),
+                value: selected,
+                materialTapTargetSize: MaterialTapTargetSize.padded,
+                onChanged: onChanged == null
+                    ? null
+                    : (value) => onChanged!(value!),
+              ),
+            ),
+            SizedBox(width: MediaQuery.sizeOf(context).width < 600 ? 10 : 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 4,
+                    children: [
+                      Text(
+                        item.displayName,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                      Text(
+                        item.statusLabel,
+                        style: caption.copyWith(
+                          color: item.isValid
+                              ? palette.green
+                              : palette.errorInk,
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (safeAddress.isNotEmpty) Text(safeAddress, style: caption),
+                  if (details.isNotEmpty)
+                    Text(details.join(' · '), style: caption),
+                  if (source != null &&
+                      {1, 3, 4}.contains(source.bookSourceType))
+                    Text('此类型可保存配置，阅读支持待接入。', style: caption),
+                  for (final issue in item.issues)
+                    Text(
+                      issue.formatted,
+                      style: caption.copyWith(color: palette.errorInk),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

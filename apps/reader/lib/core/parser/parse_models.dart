@@ -1,4 +1,5 @@
 import '../contracts/rule_engine.dart';
+import 'content_blocks.dart';
 import 'url_utils.dart';
 
 /// 搜索结果 / 发现列表中的书籍条目。
@@ -139,11 +140,25 @@ class ExploreLayout {
   }
 }
 
+/// 发现（exploreUrl）条目类型（交接稿分类三态：分组标题 / 分类链接 / 按钮）。
+enum ExploreEntryType {
+  /// 可点击的分类链接（默认）。
+  link,
+
+  /// 分组标题（不可点击）。
+  title,
+
+  /// 维护按钮（带 `action` 字符串，本分支不执行 JS）。
+  button,
+}
+
 /// 发现（exploreUrl）分类条目。
 class ExploreCategory {
   const ExploreCategory({
     required this.title,
     required this.url,
+    this.type = ExploreEntryType.link,
+    this.action = '',
     this.style,
     this.infoMap,
     this.layout = ExploreLayout.none,
@@ -154,6 +169,13 @@ class ExploreCategory {
 
   /// 原始 URL 模板（可能含 `{{page}}`）。
   final String url;
+
+  /// 条目类型（分组标题 / 分类链接 / 按钮）。
+  final ExploreEntryType type;
+
+  /// 按钮的 `action` 字符串（仅 [ExploreEntryType.button] 使用；
+  /// 本分支只静态保存，不执行 JS）。
+  final String action;
 
   /// 原始 `style` 字段（结构由书源自定义，原样保留）。
   final Object? style;
@@ -168,9 +190,24 @@ class ExploreCategory {
   /// 假设为字段名到规则/占位键的映射）。
   final Map<String, String> infoFields;
 
-  /// 是否为分组标题项（**语义待验证**）：`title` 非空且 `url` 为空，
+  /// 是否为分组标题项：`title` 非空且 `url` 为空（按钮不视为分组标题），
   /// 不可点击、用于在发现页中分组展示。
-  bool get isGroupHeader => url.trim().isEmpty && title.trim().isNotEmpty;
+  bool get isGroupHeader =>
+      type != ExploreEntryType.button &&
+      url.trim().isEmpty &&
+      title.trim().isNotEmpty;
+
+  /// 是否为维护按钮项。
+  bool get isButton => type == ExploreEntryType.button;
+
+  /// `url` 是否为 JS 动态地址（`@js:` / `<js>` / `javascript:`）；
+  /// 本分支只静态识别、不执行 JS。
+  bool get isDynamicUrl => _dynamicUrlPattern.hasMatch(url);
+
+  static final RegExp _dynamicUrlPattern = RegExp(
+    r'^\s*(?:@js:|<js>|javascript:)',
+    caseSensitive: false,
+  );
 
   /// 构造第 [page] 页的 URL。
   String pageUrl(int page) => expandUrlTemplate(url, page: page);
@@ -183,6 +220,7 @@ class BookInfo {
     required this.author,
     required this.bookUrl,
     this.intro = '',
+    this.status = '',
     this.kind = '',
     this.lastChapter = '',
     this.updateTime = '',
@@ -197,6 +235,9 @@ class BookInfo {
   final String author;
   final String bookUrl;
   final String intro;
+
+  /// 连载状态（`ruleBookInfo.status`，如「连载中」「已完结」；缺失为空串）。
+  final String status;
   final String kind;
   final String lastChapter;
   final String updateTime;
@@ -285,6 +326,7 @@ class ContentResult {
     this.resources = const <String>[],
     this.imageStyle,
     this.diagnostics = const <JsDiagnostic>[],
+    this.blocks = const <ContentBlock>[],
   });
 
   final String title;
@@ -302,6 +344,13 @@ class ContentResult {
 
   /// 正文阶段产生的结构化诊断（如未接入能力的字段）。
   final List<JsDiagnostic> diagnostics;
+
+  /// 正文静态提取出的有序图文块（按阅读顺序；仅识别到图片时非空，
+  /// 纯文本正文为空列表，此时 [content] 保持原有文本语义）。
+  final List<ContentBlock> blocks;
+
+  /// 是否识别到图文块（为 true 时阅读器切换图文流渲染）。
+  bool get hasBlocks => blocks.isNotEmpty;
 }
 
 /// 段评条目（由 `ruleReview` 解析得到）。

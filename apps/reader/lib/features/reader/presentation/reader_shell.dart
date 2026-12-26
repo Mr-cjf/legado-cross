@@ -1,17 +1,28 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/models/book_source.dart';
+import '../../../core/parser/parse_models.dart';
+import '../../../core/parser/search_merger.dart';
+import '../../../core/parser/source_dispatch.dart';
 import '../application/agent_integration_controller.dart';
 import '../data/reader_controller.dart';
 import '../data/reader_models.dart';
 import '../data/source_import_service.dart';
+import 'add_source_dialog.dart';
+import 'book_detail_page.dart';
+import 'book_search_page.dart';
+import 'book_sources_page.dart';
+import 'discover_page.dart';
+import 'image_reader_page.dart';
 import 'reader_page.dart';
 import 'reader_theme.dart';
 import 'shelf_components.dart';
 import 'shelf_page.dart';
 
-/// 应用根组件：全局书架主题 + 书架 / 阅读页切换。
+/// 应用根组件：全局书架主题 + 书架 / 发现 / 书源 / 阅读路由。
 ///
 /// [controller] 与 [importService] 由调用方创建并持有；本组件不负责释放。
 class ReaderApp extends StatelessWidget {
@@ -43,14 +54,17 @@ class ReaderApp extends StatelessWidget {
   }
 }
 
-/// 书架与阅读页的外壳。
+/// 书架、发现、书源与阅读的外壳。
 ///
 /// - 首次进入先 `controller.load()` 恢复书架、进度、样式与上次阅读记录，
 ///   加载中或读取失败时显示 [ShelfSplash]；
 /// - 加载完成后若存在「上次阅读的书籍」（重开应用场景），自动进入该书阅读页，
 ///   由 [ReaderPage] 按保存的进度回到上次的章节与位置；用户主动返回书架后不再自动恢复；
-/// - 在书架页 [ShelfPage] 与阅读页 [ReaderPage] 之间交叉淡入淡出；
-/// - 打开书籍（含「从头开始」重置进度）后进入阅读页，返回或系统返回键回到书架。
+/// - 首页用 `IndexedStack` 保留书架 / 发现 / 书源页面实例，切回时保留筛选、
+///   展开、焦点与滚动位置；书架页沿用其自带导航，发现与书源页由壳层提供导航；
+/// - 详情、搜书、书源管理与阅读均为独立路由，各级返回按原路弹栈，由阅读页
+///   自行处理试读退出确认与进度保存，壳层不重复弹窗或抢响应；
+/// - 打开书籍（含「从头开始」重置进度）按真实书源类型分派文字或图文阅读页。
 class ReaderShell extends StatefulWidget {
   const ReaderShell({
     super.key,
@@ -68,13 +82,29 @@ class ReaderShell extends StatefulWidget {
 }
 
 class _ReaderShellState extends State<ReaderShell> {
-  String? _readingBookId;
+  static const int _shelfTab = 0;
+  static const int _discoverTab = 1;
+  static const int _sourcesTab = 2;
+
+  final ValueNotifier<int> _manageRevision = ValueNotifier<int>(0);
+  final Set<int> _visitedTabs = <int>{_shelfTab};
+
+  int _tab = _shelfTab;
+  int _sourcesRevision = 0;
+  int _discoverJumpRevision = 0;
+  String? _discoverInitialSourceUrl;
   bool _restoredLastSession = false;
 
   @override
   void initState() {
     super.initState();
     unawaited(_restoreLastSession());
+  }
+
+  @override
+  void dispose() {
+    _manageRevision.dispose();
+    super.dispose();
   }
 
   /// 加载本地数据，并在存在上次阅读记录时自动重新打开该书。
@@ -85,13 +115,265 @@ class _ReaderShellState extends State<ReaderShell> {
     await controller.load();
     if (!mounted || _restoredLastSession) return;
     _restoredLastSession = true;
-    if (_readingBookId != null || controller.loadError != null) return;
+    if (controller.loadError != null) return;
     final last = controller.lastReadBook;
     if (last == null) return;
-    setState(() => _readingBookId = last.id);
+    // 等待首帧完成后再推入阅读路由，避免在初始化阶段访问 Navigator。
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (widget.controller.loadError != null) return;
+      final current = widget.controller.lastReadBook;
+      if (current == null || current.id != last.id) return;
+      unawaited(_openReader(current));
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
   }
 
-  Future<void> _openBook(BookshelfBook book, {bool restart = false}) async {
+  // -------------------------------------------------------------------------
+  // 首页导航与书源/导入回调
+  // -------------------------------------------------------------------------
+
+  void _selectTab(int tab) {
+    if (!mounted) return;
+    if (_tab == tab && _visitedTabs.contains(tab)) return;
+    setState(() {
+      _tab = tab;
+      _visitedTabs.add(tab);
+    });
+  }
+
+  /// 书源列表变化（编辑、开关、删除等）：通知发现页按需重读本地书源。
+  void _notifySourcesChanged() {
+    if (!mounted) return;
+    setState(() => _sourcesRevision++);
+  }
+
+  /// 书源实际写库成功（导入或管理页保存）后刷新发现与书源管理页。
+  void _notifySourcesCommitted() {
+    if (!mounted) return;
+    _manageRevision.value++;
+    _notifySourcesChanged();
+  }
+
+  Future<void> _importSources(BuildContext context) async {
+    await showAddSourceDialog(
+      context,
+      controller: widget.controller,
+      importService: widget.importService,
+      onSourcesCommitted: _notifySourcesCommitted,
+      onDiscoverSource: _handleDiscoverSource,
+    );
+  }
+
+  /// 从书源管理页「去逛逛」或导入对话框的发现入口进入发现页。
+  void _handleDiscoverSource(BookSource source) {
+    final navigator = Navigator.of(context);
+    if (navigator.canPop()) {
+      navigator.popUntil((route) => route.isFirst);
+    }
+    if (!mounted) return;
+    setState(() {
+      _discoverInitialSourceUrl = source.bookSourceUrl;
+      _discoverJumpRevision++;
+      _visitedTabs.add(_discoverTab);
+      _tab = _discoverTab;
+    });
+  }
+
+  Future<void> _openSourcesFromShelf() async {
+    _selectTab(_sourcesTab);
+  }
+
+  // -------------------------------------------------------------------------
+  // 书架 / 发现 / 书源页面
+  // -------------------------------------------------------------------------
+
+  Widget _buildShelfTab(ReaderController controller) {
+    return ShelfPage(
+      key: const ValueKey<String>('shelf'),
+      controller: controller,
+      importService: widget.importService,
+      agentController: widget.agentController,
+      isActive: _tab == _shelfTab,
+      onOpenBook: _openShelfBook,
+      onOpenDiscover: () => _selectTab(_discoverTab),
+      onOpenSearch: () => unawaited(_pushSearchRoute()),
+      onOpenSources: _openSourcesFromShelf,
+      onOpenDetail: _openShelfDetail,
+      onImportSources: _importSources,
+    );
+  }
+
+  Widget _buildDiscoverTab(ReaderController controller) {
+    final services = widget.importService.services;
+    return DiscoverPage(
+      key: const ValueKey<String>('discover'),
+      repository: services.repository,
+      parser: services.parser,
+      initialSourceUrl: _discoverInitialSourceUrl,
+      discoverJumpRevision: _discoverJumpRevision,
+      sourcesRevision: _sourcesRevision,
+      staticExternalSources: services.staticExternalSources,
+      onOpenBook: _openDiscoverBook,
+      onManageSources: () => _selectTab(_sourcesTab),
+      onSearchSource: (source) =>
+          unawaited(_pushSearchRoute(initialSourceUrl: source.bookSourceUrl)),
+      isInShelf: _isInShelf,
+    );
+  }
+
+  Widget _buildSourcesTab(ReaderController controller) {
+    final services = widget.importService.services;
+    return ValueListenableBuilder<int>(
+      valueListenable: _manageRevision,
+      builder: (context, revision, _) => BookSourcesPage(
+        key: const ValueKey<String>('sources'),
+        repository: services.repository,
+        validator: services.validator,
+        onImport: _importSources,
+        onSearchSource: (source) =>
+            unawaited(_pushSearchRoute(initialSourceUrl: source.bookSourceUrl)),
+        onDiscoverSource: _handleDiscoverSource,
+        onSourcesChanged: _notifySourcesChanged,
+        refreshRevision: revision,
+        staticExternalSources: services.staticExternalSources,
+      ),
+    );
+  }
+
+  bool _isInShelf(SearchBook book, BookSource source) {
+    final sourceUrl = source.bookSourceUrl.trim();
+    final bookUrl = book.bookUrl.trim();
+    if (sourceUrl.isEmpty || bookUrl.isEmpty) return false;
+    return widget.controller.books.any(
+      (item) =>
+          item.isNetwork &&
+          item.sourceUrl.trim() == sourceUrl &&
+          item.bookUrl.trim() == bookUrl,
+    );
+  }
+
+  // -------------------------------------------------------------------------
+  // 路由：搜书 / 书源管理 / 详情 / 阅读
+  // -------------------------------------------------------------------------
+
+  Future<void> _pushSearchRoute({
+    String? initialSourceUrl,
+    NavigatorState? navigator,
+  }) {
+    final nav = navigator ?? Navigator.of(context);
+    return nav.push<void>(
+      MaterialPageRoute<void>(
+        settings: const RouteSettings(name: '/search'),
+        builder: (routeContext) => BookSearchPage(
+          controller: widget.controller,
+          importService: widget.importService,
+          initialSourceUrl: initialSourceUrl,
+          staticExternalSources:
+              widget.importService.services.staticExternalSources,
+          onOpenDetail: _openSearchDetail,
+          onOpenDiscover: () => _leaveToTab(nav, _discoverTab),
+          onOpenSources: () => _pushSourcesRoute(nav),
+        ),
+      ),
+    );
+  }
+
+  /// 从搜书 / 书源管理返回首页指定标签页，保留首页各页实例状态。
+  void _leaveToTab(NavigatorState navigator, int tab) {
+    if (navigator.mounted) {
+      navigator.popUntil((route) => route.isFirst);
+    }
+    _selectTab(tab);
+  }
+
+  Future<void> _pushSourcesRoute(NavigatorState navigator) {
+    return navigator.push<void>(
+      MaterialPageRoute<void>(
+        settings: const RouteSettings(name: '/sources'),
+        builder: (routeContext) => _ShellSourcesRoute(
+          importService: widget.importService,
+          revision: _manageRevision,
+          onBack: () => _popNavigator(navigator),
+          onImport: _importSources,
+          onSourcesChanged: _notifySourcesChanged,
+          onSourcesCommitted: _notifySourcesCommitted,
+          onSearchSource: (source) => unawaited(
+            _pushSearchRoute(
+              navigator: navigator,
+              initialSourceUrl: source.bookSourceUrl,
+            ),
+          ),
+          onDiscoverSource: _handleDiscoverSource,
+        ),
+      ),
+    );
+  }
+
+  /// 搜书结果分组进入详情：主条目 + 全部候选来源，返回文案为「返回搜书结果」。
+  void _openSearchDetail(SearchBookGroup group) {
+    unawaited(
+      _pushDetail(
+        searchBook: group.primary,
+        candidates: group.entries,
+        fromSearch: true,
+      ),
+    );
+  }
+
+  /// 发现页条目进入详情：按来源书源补全条目的 origin / originName。
+  void _openDiscoverBook(SearchBook book, BookSource source) {
+    final searchBook = SearchBook(
+      name: book.name,
+      author: book.author,
+      bookUrl: book.bookUrl,
+      intro: book.intro,
+      kind: book.kind,
+      lastChapter: book.lastChapter,
+      updateTime: book.updateTime,
+      coverUrl: book.coverUrl,
+      wordCount: book.wordCount,
+      origin: source.bookSourceUrl,
+      originName: source.bookSourceName,
+    );
+    unawaited(_pushDetail(searchBook: searchBook));
+  }
+
+  void _openShelfDetail(BookshelfBook book, {required bool openSourcePicker}) {
+    unawaited(_pushDetail(shelfBook: book, openSourcePicker: openSourcePicker));
+  }
+
+  Future<void> _pushDetail({
+    SearchBook? searchBook,
+    BookshelfBook? shelfBook,
+    List<SearchBook> candidates = const <SearchBook>[],
+    bool openSourcePicker = false,
+    bool fromSearch = false,
+  }) {
+    return Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        settings: const RouteSettings(name: '/detail'),
+        builder: (routeContext) => BookDetailPage(
+          controller: widget.controller,
+          importService: widget.importService,
+          searchBook: searchBook,
+          shelfBook: shelfBook,
+          candidates: candidates,
+          openSourcePicker: openSourcePicker,
+          fromSearch: fromSearch,
+          backLabel: fromSearch ? '返回搜书结果' : '返回',
+          onOpenBook: (target, {chapterIndex, chapter}) {
+            unawaited(_openReader(target, initialChapterIndex: chapterIndex));
+          },
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openShelfBook(
+    BookshelfBook book, {
+    bool restart = false,
+  }) async {
     if (restart) {
       // 「从头开始」：把进度重置到第一章开头，阅读页初始化时会读取到新进度。
       final existing = widget.controller.progressFor(book);
@@ -109,12 +391,106 @@ class _ReaderShellState extends State<ReaderShell> {
       );
     }
     if (!mounted) return;
-    setState(() => _readingBookId = book.id);
+    await _openReader(book);
   }
 
-  void _closeBook() {
-    if (_readingBookId == null) return;
-    setState(() => _readingBookId = null);
+  /// 按真实书源类型选择文字或图文阅读器后推入阅读路由。
+  Future<void> _openReader(
+    BookshelfBook book, {
+    int? initialChapterIndex,
+  }) async {
+    final controller = widget.controller;
+    final trial = controller.trialSession;
+    final current =
+        controller.findBook(book.id) ??
+        (trial != null && trial.bookId == book.id ? trial.book : book);
+    SourceReadingKind kind;
+    try {
+      kind = await controller.readingKindFor(current);
+    } catch (_) {
+      kind = SourceReadingKind.text;
+    }
+    if (!mounted) return;
+    final navigator = Navigator.of(context);
+    unawaited(
+      _pushReaderRoute(
+        navigator,
+        book: current,
+        kind: kind,
+        initialChapterIndex: initialChapterIndex,
+      ),
+    );
+  }
+
+  Future<void> _pushReaderRoute(
+    NavigatorState navigator, {
+    required BookshelfBook book,
+    required SourceReadingKind kind,
+    int? initialChapterIndex,
+  }) {
+    final readerKey = GlobalKey<_ReaderRouteState>();
+    void instructChapter(int chapterIndex) {
+      readerKey.currentState?.applyChapterInstruction(chapterIndex);
+    }
+
+    return navigator.push<void>(
+      MaterialPageRoute<void>(
+        settings: RouteSettings(name: '/reader/${book.id}'),
+        builder: (routeContext) => _ReaderRoute(
+          key: readerKey,
+          book: book,
+          controller: widget.controller,
+          initialKind: kind,
+          initialChapterIndex: initialChapterIndex,
+          onExit: () => _popNavigator(navigator),
+          onOpenDetails: (current) => unawaited(
+            _pushReaderDetail(
+              navigator,
+              current,
+              picker: false,
+              onChapterSelected: instructChapter,
+            ),
+          ),
+          onSwitchSource: (current) => unawaited(
+            _pushReaderDetail(
+              navigator,
+              current,
+              picker: true,
+              onChapterSelected: instructChapter,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 阅读页内打开详情（或指定书源的换源面板）；确认阅读后弹回同一阅读路由。
+  Future<void> _pushReaderDetail(
+    NavigatorState navigator,
+    BookshelfBook book, {
+    required bool picker,
+    ValueChanged<int>? onChapterSelected,
+  }) {
+    return navigator.push<void>(
+      MaterialPageRoute<void>(
+        settings: RouteSettings(name: '/detail/${book.id}'),
+        builder: (routeContext) => BookDetailPage(
+          controller: widget.controller,
+          importService: widget.importService,
+          shelfBook: book,
+          openSourcePicker: picker,
+          onBack: () => _popNavigator(navigator),
+          onOpenBook: (target, {chapterIndex, chapter}) {
+            if (chapterIndex != null) onChapterSelected?.call(chapterIndex);
+            _popNavigator(navigator);
+          },
+        ),
+      ),
+    );
+  }
+
+  void _popNavigator(NavigatorState navigator) {
+    if (navigator.mounted && navigator.canPop()) navigator.pop();
   }
 
   @override
@@ -133,49 +509,429 @@ class _ReaderShellState extends State<ReaderShell> {
           );
         }
 
-        final readingId = _readingBookId;
-        final readingBook = readingId == null
-            ? null
-            : controller.findBook(readingId);
+        final palette = ModuPalette.of(context);
+        final width = MediaQuery.sizeOf(context).width;
+        final onShelf = _tab == _shelfTab;
+        final showShellNavigation = !onShelf;
+        final compact = width < 600;
+        final wideSidebar = width >= 1200;
+        final sidebarWidth = showShellNavigation && !compact
+            ? (wideSidebar ? ShelfSidebar.width : ShelfSidebar.railWidth)
+            : 0.0;
+        final bottomBarHeight = showShellNavigation && compact ? 70.0 : 0.0;
 
-        final Widget page;
-        if (readingBook != null) {
-          page = ReaderPage(
-            key: ValueKey<String>('reader:${readingBook.id}'),
-            book: readingBook,
-            controller: controller,
-            onBack: _closeBook,
-          );
-        } else {
-          page = ShelfPage(
-            key: const ValueKey<String>('shelf'),
-            controller: controller,
-            importService: widget.importService,
-            onOpenBook: _openBook,
-            agentController: widget.agentController,
-          );
-        }
-
+        // 三页始终处在同一个 IndexedStack 槽位；改变导航形态或断点时只调整
+        // 侧栏/底栏槽位的宽高，不替换 IndexedStack 的父链，保留各页实例状态。
+        final content = IndexedStack(
+          index: _tab,
+          children: [
+            _buildShelfTab(controller),
+            if (_visitedTabs.contains(_discoverTab))
+              _buildDiscoverTab(controller)
+            else
+              const SizedBox.shrink(),
+            if (_visitedTabs.contains(_sourcesTab))
+              _buildSourcesTab(controller)
+            else
+              const SizedBox.shrink(),
+          ],
+        );
         return PopScope(
-          canPop: readingBook == null,
+          canPop: onShelf,
           onPopInvokedWithResult: (didPop, Object? result) {
-            if (!didPop && readingBook != null) _closeBook();
+            if (!didPop && _tab != _shelfTab) _selectTab(_shelfTab);
           },
-          child: AnimatedSwitcher(
-            duration: ReaderMotion.medium,
-            reverseDuration: ReaderMotion.fast,
-            switchInCurve: ReaderMotion.enter,
-            switchOutCurve: Curves.easeInCubic,
-            transitionBuilder: (child, animation) =>
-                FadeTransition(opacity: animation, child: child),
-            layoutBuilder: (currentChild, previousChildren) => Stack(
-              fit: StackFit.expand,
-              children: [...previousChildren, ?currentChild],
+          child: Scaffold(
+            backgroundColor: palette.paper,
+            body: Row(
+              children: [
+                SizedBox(
+                  width: sidebarWidth,
+                  child: sidebarWidth > 0
+                      ? _ShellSidebar(
+                          tab: _tab,
+                          wide: wideSidebar,
+                          onSelect: _selectTab,
+                        )
+                      : const SizedBox.shrink(),
+                ),
+                Expanded(child: content),
+              ],
             ),
-            child: page,
+            bottomNavigationBar: SizedBox(
+              height: bottomBarHeight,
+              child: bottomBarHeight > 0
+                  ? _ShellBottomNavigation(tab: _tab, onSelect: _selectTab)
+                  : const SizedBox.shrink(),
+            ),
           ),
         );
       },
+    );
+  }
+}
+
+/// 阅读路由：监听控制器解析当前书架/试读书，按真实书源类型分派阅读器。
+class _ReaderRoute extends StatefulWidget {
+  const _ReaderRoute({
+    super.key,
+    required this.book,
+    required this.controller,
+    required this.initialKind,
+    required this.onExit,
+    required this.onOpenDetails,
+    required this.onSwitchSource,
+    this.initialChapterIndex,
+  });
+
+  final BookshelfBook book;
+  final ReaderController controller;
+  final SourceReadingKind initialKind;
+  final int? initialChapterIndex;
+  final VoidCallback onExit;
+  final ValueChanged<BookshelfBook> onOpenDetails;
+  final ValueChanged<BookshelfBook> onSwitchSource;
+
+  @override
+  State<_ReaderRoute> createState() => _ReaderRouteState();
+}
+
+class _ReaderRouteState extends State<_ReaderRoute> {
+  late BookshelfBook _book;
+  late SourceReadingKind _kind;
+  late String _signature;
+  late int? _initialChapterIndex;
+  int _chapterRequestId = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _book = _resolveBook();
+    _kind = widget.initialKind;
+    _signature = _signatureOf(_book);
+    _initialChapterIndex = widget.initialChapterIndex;
+    widget.controller.addListener(_handleControllerChanged);
+  }
+
+  /// 详情页显式选章后回到同一阅读路由：更新初始章并递增请求号，
+  /// 同一章重复选择也会让阅读器回到该章章首。
+  void applyChapterInstruction(int chapterIndex) {
+    if (!mounted) return;
+    setState(() {
+      _initialChapterIndex = chapterIndex;
+      _chapterRequestId++;
+    });
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_handleControllerChanged);
+    super.dispose();
+  }
+
+  BookshelfBook _resolveBook() {
+    final shelf = widget.controller.findBook(widget.book.id);
+    if (shelf != null) return shelf;
+    final trial = widget.controller.trialSession;
+    if (trial != null && trial.bookId == widget.book.id) return trial.book;
+    return widget.book;
+  }
+
+  String _signatureOf(BookshelfBook book) => [
+    book.id,
+    book.sourceUrl,
+    book.sourceName,
+    book.bookUrl,
+    book.tocUrl,
+  ].join('|');
+
+  void _handleControllerChanged() {
+    if (!mounted) return;
+    final next = _resolveBook();
+    final nextSignature = _signatureOf(next);
+    if (nextSignature != _signature) {
+      _signature = nextSignature;
+      setState(() => _book = next);
+      unawaited(_resolveKind(next));
+      return;
+    }
+    if (!identical(next, _book)) {
+      setState(() => _book = next);
+    }
+  }
+
+  /// 换源后按新来源重新判定阅读形态；过期的异步结果直接丢弃。
+  Future<void> _resolveKind(BookshelfBook book) async {
+    final signature = _signature;
+    SourceReadingKind kind;
+    try {
+      kind = await widget.controller.readingKindFor(book);
+    } catch (_) {
+      kind = SourceReadingKind.text;
+    }
+    if (!mounted || signature != _signature) return;
+    if (kind != _kind) setState(() => _kind = kind);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final controller = widget.controller;
+    if (_kind == SourceReadingKind.image) {
+      return ImageReaderPage(
+        key: ValueKey<String>('reader:${_book.id}'),
+        book: _book,
+        controller: controller,
+        initialChapterIndex: _initialChapterIndex,
+        chapterRequestId: _chapterRequestId,
+        onBack: widget.onExit,
+        onOpenDetails: widget.onOpenDetails,
+        onSwitchSource: widget.onSwitchSource,
+      );
+    }
+    return ReaderPage(
+      key: ValueKey<String>('reader:${_book.id}'),
+      book: _book,
+      controller: controller,
+      readingKind: _kind,
+      initialChapterIndex: _initialChapterIndex,
+      chapterRequestId: _chapterRequestId,
+      onBack: widget.onExit,
+      onOpenDetails: widget.onOpenDetails,
+      onSwitchSource: widget.onSwitchSource,
+    );
+  }
+}
+
+/// 发现 / 书源标签页的窄屏底部导航。
+class _ShellBottomNavigation extends StatelessWidget {
+  const _ShellBottomNavigation({required this.tab, required this.onSelect});
+
+  final int tab;
+  final ValueChanged<int> onSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    return NavigationBar(
+      height: 70,
+      selectedIndex: tab,
+      labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
+      onDestinationSelected: onSelect,
+      destinations: const [
+        NavigationDestination(
+          icon: Icon(Icons.local_library_outlined),
+          selectedIcon: Icon(Icons.local_library),
+          label: '书架',
+        ),
+        NavigationDestination(
+          icon: Icon(Icons.explore_outlined),
+          selectedIcon: Icon(Icons.explore),
+          label: '发现',
+        ),
+        NavigationDestination(
+          icon: Icon(Icons.source_outlined),
+          selectedIcon: Icon(Icons.source),
+          label: '书源',
+        ),
+      ],
+    );
+  }
+}
+
+/// 发现 / 书源标签页的宽屏侧栏。
+class _ShellSidebar extends StatelessWidget {
+  const _ShellSidebar({
+    required this.tab,
+    required this.wide,
+    required this.onSelect,
+  });
+
+  final int tab;
+  final bool wide;
+  final ValueChanged<int> onSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = ModuPalette.of(context);
+    return ColoredBox(
+      color: palette.sidebar,
+      child: SafeArea(
+        right: false,
+        child: Column(
+          children: [
+            const SizedBox(height: 20),
+            _ShellNavEntry(
+              icon: Icons.local_library_outlined,
+              label: '书架',
+              selected: tab == 0,
+              showLabel: wide,
+              onTap: () => onSelect(0),
+            ),
+            _ShellNavEntry(
+              icon: Icons.explore_outlined,
+              label: '发现',
+              selected: tab == 1,
+              showLabel: wide,
+              onTap: () => onSelect(1),
+            ),
+            _ShellNavEntry(
+              icon: Icons.source_outlined,
+              label: '书源',
+              selected: tab == 2,
+              showLabel: wide,
+              onTap: () => onSelect(2),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ShellNavEntry extends StatelessWidget {
+  const _ShellNavEntry({
+    required this.icon,
+    required this.label,
+    required this.selected,
+    required this.showLabel,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final bool selected;
+  final bool showLabel;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = ModuPalette.of(context);
+    final color = selected ? palette.ink : palette.muted;
+    final Widget content;
+    if (showLabel) {
+      content = Row(
+        children: [
+          Icon(icon, size: 20, color: color),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: color,
+                fontSize: 14,
+                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+              ),
+            ),
+          ),
+        ],
+      );
+    } else {
+      content = Icon(icon, size: 22, color: color);
+    }
+    final tile = Material(
+      color: selected ? palette.greenSoft : Colors.transparent,
+      borderRadius: BorderRadius.circular(12),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(12),
+        child: SizedBox(
+          height: 48,
+          child: Padding(
+            padding: EdgeInsets.symmetric(horizontal: showLabel ? 14 : 0),
+            child: Center(child: content),
+          ),
+        ),
+      ),
+    );
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+      child: Tooltip(
+        message: label,
+        child: Semantics(
+          button: true,
+          selected: selected,
+          label: label,
+          child: tile,
+        ),
+      ),
+    );
+  }
+}
+
+/// 从搜书页进入的书源管理独立路由（带返回顶栏，返回后由搜书页刷新范围）。
+class _ShellSourcesRoute extends StatelessWidget {
+  const _ShellSourcesRoute({
+    required this.importService,
+    required this.revision,
+    required this.onBack,
+    required this.onImport,
+    required this.onSourcesChanged,
+    required this.onSourcesCommitted,
+    required this.onSearchSource,
+    required this.onDiscoverSource,
+  });
+
+  final SourceImportService importService;
+  final ValueListenable<int> revision;
+  final VoidCallback onBack;
+  final Future<void> Function(BuildContext context) onImport;
+  final VoidCallback onSourcesChanged;
+  final VoidCallback onSourcesCommitted;
+  final ValueChanged<BookSource> onSearchSource;
+  final ValueChanged<BookSource> onDiscoverSource;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = ModuPalette.of(context);
+    final services = importService.services;
+    return Scaffold(
+      backgroundColor: palette.paper,
+      body: SafeArea(
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(8, 8, 16, 4),
+              child: Row(
+                children: [
+                  IconButton(
+                    tooltip: '返回',
+                    icon: const Icon(Icons.arrow_back_rounded),
+                    color: palette.ink,
+                    onPressed: onBack,
+                  ),
+                  const SizedBox(width: 4),
+                  Expanded(
+                    child: Text(
+                      '书源管理',
+                      style: TextStyle(
+                        color: palette.ink,
+                        fontSize: 18,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            Expanded(
+              child: ValueListenableBuilder<int>(
+                valueListenable: revision,
+                builder: (context, value, _) => BookSourcesPage(
+                  repository: services.repository,
+                  validator: services.validator,
+                  onImport: onImport,
+                  onSearchSource: onSearchSource,
+                  onDiscoverSource: onDiscoverSource,
+                  onSourcesChanged: onSourcesChanged,
+                  refreshRevision: value,
+                  staticExternalSources: services.staticExternalSources,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

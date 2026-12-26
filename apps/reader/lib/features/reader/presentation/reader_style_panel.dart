@@ -3,6 +3,10 @@ import 'package:material_ui/material_ui.dart';
 import '../data/reader_settings.dart';
 import 'reader_theme.dart';
 
+/// 面板可选行距下限；旧设置允许低至 [ReaderSettings.minLineHeight]（1.2），
+/// 仅滑块位置安全 clamp，用户主动拖动后才进入新设置范围。
+const double _panelMinLineHeight = 1.4;
+
 /// 阅读样式面板：主题、字号、行距、段距、缩进、对齐、边距、翻页方式。
 ///
 /// 纯受控组件：只根据传入的 [settings] 渲染，用户每次操作都通过 [onChanged]
@@ -14,6 +18,11 @@ class ReaderStylePanel extends StatelessWidget {
     required this.onChanged,
     this.onClose,
     this.showHeader = true,
+    this.brightness,
+    this.paperPreferences,
+    this.onPaperPreferencesChanged,
+    this.palette,
+    this.showPageMode = true,
   });
 
   final ReaderSettings settings;
@@ -22,10 +31,19 @@ class ReaderStylePanel extends StatelessWidget {
   /// 关闭面板（底部弹层或桌面侧栏收起）。为 null 时不显示关闭按钮。
   final VoidCallback? onClose;
   final bool showHeader;
+  final Brightness? brightness;
+  final ReaderPaperPreferences? paperPreferences;
+  final ValueChanged<ReaderPaperPreferences>? onPaperPreferencesChanged;
+  final ReaderThemePalette? palette;
+  final bool showPageMode;
 
   @override
   Widget build(BuildContext context) {
-    final palette = settings.palette;
+    final palette = this.palette ?? settings.palette;
+    final brightness = this.brightness ?? Theme.of(context).brightness;
+    final preferences = paperPreferences;
+    final selectedPaper = preferences?.forBrightness(brightness) ??
+        ReaderPaper.fromThemeId(settings.themeId);
     final labelStyle = TextStyle(
       fontSize: 14,
       fontWeight: FontWeight.w600,
@@ -76,22 +94,55 @@ class ReaderStylePanel extends StatelessWidget {
                       tooltip: '关闭样式设置',
                       onPressed: onClose,
                       icon: Icon(Icons.close_rounded, size: 20, color: palette.secondaryText),
-                      style: IconButton.styleFrom(
-                        backgroundColor: palette.background,
-                        minimumSize: const Size(36, 36),
-                        padding: EdgeInsets.zero,
+                       style: IconButton.styleFrom(
+                         backgroundColor: palette.background,
+                         minimumSize: const Size.square(kModuMinTapTarget),
+                         padding: EdgeInsets.zero,
                       ),
                     ),
                 ],
               ),
               const SizedBox(height: 4),
             ],
-            _sectionLabel('阅读主题', palette),
-            Row(
-              children: <Widget>[
-                for (final theme in ReaderThemes.all)
-                  Expanded(child: _ThemeOption(theme: theme, selected: settings.themeId == theme.id, onTap: () => onChanged(settings.copyWith(themeId: theme.id)))),
-              ],
+            _sectionLabel(
+              preferences == null
+                  ? '阅读主题'
+                  : (brightness == Brightness.dark ? '暗色模式纸张' : '亮色模式纸张'),
+              palette,
+            ),
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final columns = constraints.maxWidth >= 230 ? 4 : 2;
+                const gap = 8.0;
+                final width = (constraints.maxWidth - (columns - 1) * gap) / columns;
+                return Wrap(
+                  spacing: gap,
+                  runSpacing: gap,
+                  children: [
+                    for (final paper in ReaderPaper.values)
+                      SizedBox(
+                        width: width,
+                        child: _PaperOption(
+                          paper: paper,
+                          palette: palette,
+                          selected: selectedPaper == paper,
+                          onTap: () {
+                            if (preferences != null) {
+                              onPaperPreferencesChanged?.call(preferences.withPaper(brightness, paper));
+                            } else {
+                              onChanged(settings.copyWith(themeId: switch (paper) {
+                                ReaderPaper.white => ReaderThemeId.paper,
+                                ReaderPaper.sand => ReaderThemeId.sepia,
+                                ReaderPaper.celadon => ReaderThemeId.green,
+                                ReaderPaper.night => ReaderThemeId.night,
+                              }));
+                            }
+                          },
+                        ),
+                      ),
+                  ],
+                );
+              },
             ),
             const SizedBox(height: 20),
             _sectionLabel('字号与间距', palette),
@@ -124,14 +175,27 @@ class ReaderStylePanel extends StatelessWidget {
               label: '行距',
               valueText: settings.lineHeight.toStringAsFixed(2),
               value: settings.lineHeight,
-              min: ReaderSettings.minLineHeight,
+              min: _panelMinLineHeight,
               max: ReaderSettings.maxLineHeight,
-              divisions: 16,
+              divisions: ((ReaderSettings.maxLineHeight - _panelMinLineHeight) / ReaderSettings.lineHeightStep).round(),
               palette: palette,
               labelStyle: labelStyle,
               valueStyle: valueStyle,
               onChanged: (v) => onChanged(settings.copyWith(lineHeight: v)),
             ),
+            const SizedBox(height: 10),
+            _SegmentRow(
+              label: '字体',
+              palette: palette,
+              child: _segmented<ReaderFontFamily>(
+                values: ReaderFontFamily.values,
+                selected: settings.fontFamily,
+                labelOf: (v) => v.label,
+                palette: palette,
+                onSelected: (v) => onChanged(settings.copyWith(fontFamily: v)),
+              ),
+            ),
+            const SizedBox(height: 10),
             _SliderRow(
               label: '段距',
               valueText: settings.paragraphSpacing.toStringAsFixed(2),
@@ -193,33 +257,23 @@ class ReaderStylePanel extends StatelessWidget {
                 onSelected: (v) => onChanged(settings.copyWith(marginLevel: v)),
               ),
             ),
-            const SizedBox(height: 18),
-            _sectionLabel('翻页方式', palette),
-            _segmented<ReaderPageMode>(
-              values: ReaderPageMode.values,
-              selected: settings.pageMode,
-              labelOf: (v) => v.label,
-              palette: palette,
-              onSelected: (v) => onChanged(settings.copyWith(pageMode: v)),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              _pageModeHint(settings.pageMode),
-              style: TextStyle(fontSize: 12.5, height: 1.5, color: palette.secondaryText, fontFamilyFallback: kShelfSansFallback),
-            ),
+            if (showPageMode) ...<Widget>[
+              const SizedBox(height: 18),
+              _sectionLabel('翻页方式', palette),
+              _segmented<ReaderPageMode>(
+                values: ReaderPageMode.values,
+                selected: settings.pageMode,
+                labelOf: (v) => v.label,
+                palette: palette,
+                onSelected: (v) => onChanged(settings.copyWith(pageMode: v)),
+              ),
+            ],
           ],
         ),
       ),
     );
   }
 
-  static String _pageModeHint(ReaderPageMode mode) {
-    return switch (mode) {
-      ReaderPageMode.auto => '自动：手机与平板上下翻页，桌面宽屏改为连续滚动。',
-      ReaderPageMode.paged => '翻页：整页排版，点按左右两侧或使用按钮翻页。',
-      ReaderPageMode.scroll => '滚动：通篇连续滚动，读到末尾后点击卡片进入下一章。',
-    };
-  }
 }
 
 // ---------------------------------------------------------------------------
@@ -242,72 +296,47 @@ Widget _sectionLabel(String text, ReaderThemePalette palette) {
   );
 }
 
-class _ThemeOption extends StatelessWidget {
-  const _ThemeOption({required this.theme, required this.selected, required this.onTap});
+class _PaperOption extends StatelessWidget {
+  const _PaperOption({required this.paper, required this.palette, required this.selected, required this.onTap});
 
-  final ReaderThemePalette theme;
+  final ReaderPaper paper;
+  final ReaderThemePalette palette;
   final bool selected;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
-    final palette = theme;
     return Semantics(
-      button: true,
       selected: selected,
-      label: '阅读主题：${theme.label}',
-      child: InkWell(
-        borderRadius: BorderRadius.circular(14),
-        onTap: onTap,
-        child: AnimatedContainer(
-          duration: ReaderMotion.fast,
-          curve: ReaderMotion.enter,
-          margin: const EdgeInsets.symmetric(horizontal: 3),
-          padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 2),
-          decoration: BoxDecoration(
-            color: selected ? palette.accent.withValues(alpha: 0.10) : Colors.transparent,
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(
-              color: selected ? palette.accent : palette.divider,
-              width: selected ? 1.6 : 1,
+      child: ModuAction(
+        label: paper.label,
+        onPressed: onTap,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Container(
+              height: 46,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: paper.background,
+                borderRadius: BorderRadius.circular(7),
+                border: Border.all(
+                  color: selected ? palette.accent : paper.muted.withValues(alpha: 0.45),
+                  width: selected ? 2 : 1,
+                ),
+              ),
+              child: Text('文', style: TextStyle(fontSize: 16, color: paper.ink, fontFamilyFallback: kReaderSerifFallback)),
             ),
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              Container(
-                width: 38,
-                height: 38,
-                decoration: BoxDecoration(
-                  color: theme.swatch,
-                  shape: BoxShape.circle,
-                  border: Border.all(color: theme.isDark ? Colors.white24 : Colors.black12),
-                  boxShadow: <BoxShadow>[
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.16),
-                      blurRadius: 8,
-                      offset: const Offset(0, 3),
-                    ),
-                  ],
-                ),
-                child: theme.isDark
-                    ? Icon(Icons.nightlight_round, size: 17, color: theme.accent)
-                    : (selected ? Icon(Icons.check_rounded, size: 19, color: theme.text) : null),
+            const SizedBox(height: 7),
+            Text(
+              paper.label,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                color: selected ? palette.text : palette.secondaryText,
               ),
-              const SizedBox(height: 7),
-              Text(
-                theme.label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                  color: selected ? palette.text : palette.secondaryText,
-                  fontFamilyFallback: kShelfSansFallback,
-                ),
-              ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );
@@ -338,7 +367,7 @@ class _StepButton extends StatelessWidget {
         backgroundColor: palette.background,
         disabledBackgroundColor: palette.background.withValues(alpha: 0.5),
         side: BorderSide(color: palette.divider),
-        minimumSize: const Size(38, 38),
+        minimumSize: const Size.square(kModuMinTapTarget),
         padding: EdgeInsets.zero,
       ),
     );
@@ -387,13 +416,17 @@ class _SliderRow extends StatelessWidget {
               overlayShape: const RoundSliderOverlayShape(overlayRadius: 15),
               trackShape: const RoundedRectSliderTrackShape(),
             ),
-            child: Slider(
-              value: value.clamp(min, max).toDouble(),
-              min: min,
-              max: max,
-              divisions: divisions,
-              label: valueText,
-              onChanged: onChanged,
+            child: SizedBox(
+              height: kModuMinTapTarget,
+              child: Slider(
+                value: value.clamp(min, max).toDouble(),
+                min: min,
+                max: max,
+                divisions: divisions,
+                label: valueText,
+                semanticFormatterCallback: (value) => '$label ${value.toStringAsFixed(2)}',
+                onChanged: onChanged,
+              ),
             ),
           ),
         ),
@@ -458,8 +491,9 @@ Widget _segmented<T>({
         TextStyle(fontSize: 13, fontWeight: FontWeight.w600, fontFamilyFallback: kShelfSansFallback),
       ),
       shape: WidgetStatePropertyAll<OutlinedBorder>(RoundedRectangleBorder(borderRadius: BorderRadius.circular(10))),
-      visualDensity: VisualDensity.compact,
-      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      minimumSize: const WidgetStatePropertyAll(Size(0, kModuMinTapTarget)),
+      visualDensity: VisualDensity.standard,
+      tapTargetSize: MaterialTapTargetSize.padded,
       padding: const WidgetStatePropertyAll<EdgeInsetsGeometry>(EdgeInsets.symmetric(horizontal: 4, vertical: 8)),
     ),
   );

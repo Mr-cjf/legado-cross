@@ -84,7 +84,8 @@ class BookSourceCommitResult {
 ///
 /// 提交语义：每次成功写盘后 `revision` 递增 1；写盘失败时内存状态不提前提交。
 /// 读取接口返回防御性深拷贝，调用方修改返回值不会影响仓库内存态。
-class FileBookSourceRepository implements BookSourceRepository {
+class FileBookSourceRepository
+    implements BookSourceRepository, BookSourceBatchRepository {
   FileBookSourceRepository._(
     this._store,
     this._validator,
@@ -379,8 +380,25 @@ class FileBookSourceRepository implements BookSourceRepository {
     deleteUrls: deleteUrls,
   );
 
+  /// 不带 revision 条件的批量原子提交（导入预览确认落盘使用）。
+  @override
+  Future<BookSourceBatchCommitResult> commitBatch({
+    List<BookSource> upserts = const <BookSource>[],
+    List<String> deleteUrls = const <String>[],
+  }) async {
+    final result = await _commitConditional(
+      expectedRevision: null,
+      upserts: upserts,
+      deleteUrls: deleteUrls,
+    );
+    return BookSourceBatchCommitResult(
+      upserted: result.upserted,
+      removed: result.deleted,
+    );
+  }
+
   Future<BookSourceCommitResult> _commitConditional({
-    required int expectedRevision,
+    required int? expectedRevision,
     List<BookSource> upserts = const <BookSource>[],
     List<String> deleteUrls = const <String>[],
     bool forceWrite = false,
@@ -398,7 +416,7 @@ class FileBookSourceRepository implements BookSourceRepository {
     for (final source in upserts) {
       _validateOrThrow(source);
     }
-    if (expectedRevision != _revision) {
+    if (expectedRevision != null && expectedRevision != _revision) {
       throw BookSourceRevisionConflictException(
         expectedRevision: expectedRevision,
         actualRevision: _revision,

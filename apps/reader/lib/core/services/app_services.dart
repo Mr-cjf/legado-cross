@@ -63,6 +63,7 @@ class AppServices {
     required this.debugger,
     required this.checker,
     this.draftService,
+    this.staticExternalSources = false,
   });
 
   final BookSourceRepository repository;
@@ -79,6 +80,12 @@ class AppServices {
 
   /// 书源草案服务；由需要持久化草案的宿主（如 `AppRuntime`）注入。
   final SourceDraftService? draftService;
+
+  /// 是否对保留域名 `.invalid` 的静态外部源启用静态外部源语义。
+  ///
+  /// 默认关闭，保持普通存储与测试使用的 fake 服务原行为；真实客户端
+  /// `AppRuntime.create` 显式传入 `true`。
+  final bool staticExternalSources;
 
   /// 释放底层 HTTP 资源。
   void close() => httpClient.close();
@@ -98,6 +105,7 @@ AppServices createDefaultAppServices({
   RuleEngine? ruleEngine,
   CookieStore? cookieStore,
   HttpLogStore? httpLogStore,
+  bool staticExternalSources = false,
 }) {
   final effectiveCookieStore = cookieStore ?? InMemoryCookieStore();
   final effectiveLogStore =
@@ -150,5 +158,6 @@ AppServices createDefaultAppServices({
     parser: parser,
     debugger: debugger,
     checker: checker,
+    staticExternalSources: staticExternalSources,
   );
 }

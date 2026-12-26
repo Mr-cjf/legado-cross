@@ -1,0 +1,1369 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:math' as math;
+
+import 'package:material_ui/material_ui.dart';
+
+import '../../../core/contracts/book_source_repository.dart';
+import '../../../core/models/book_source.dart';
+import '../../../core/models/static_source.dart';
+import '../../../core/parser/parse_models.dart';
+import '../../../core/parser/parser_exception.dart';
+import '../../../core/parser/source_dispatch.dart';
+import '../../../core/parser/source_parser.dart';
+import '../../../core/parser/url_utils.dart' show resolveUrl;
+import 'category_book_list.dart';
+import 'reader_theme.dart';
+import 'region_status.dart';
+
+/// 发现工作区。父级提供可用宽高，并在书源变更后递增 [sourcesRevision]。
+class DiscoverPage extends StatefulWidget {
+  const DiscoverPage({
+    super.key,
+    required this.repository,
+    required this.parser,
+    required this.onOpenBook,
+    this.onManageSources,
+    this.onSearchSource,
+    this.isInShelf,
+    this.initialSourceUrl,
+    this.discoverJumpRevision = 0,
+    this.sourcesRevision = 0,
+    this.staticExternalSources = false,
+  });
+
+  final BookSourceRepository repository;
+  final SourceParser parser;
+  final void Function(SearchBook book, BookSource source) onOpenBook;
+  final VoidCallback? onManageSources;
+  final ValueChanged<BookSource>? onSearchSource;
+  final bool Function(SearchBook book, BookSource source)? isInShelf;
+
+  /// 从管理页进入时在目录中展开此书源。
+  final String? initialSourceUrl;
+
+  /// 父级每次明确要求跳转到 [initialSourceUrl] 时递增，消费后不再复用。
+  final int discoverJumpRevision;
+  final int sourcesRevision;
+
+  /// 为 true 时，保留域名的外部静态书源只展示静态分类入口，不联网加载书单。
+  final bool staticExternalSources;
+
+  @override
+  State<DiscoverPage> createState() => _DiscoverPageState();
+}
+
+class _DiscoverPageState extends State<DiscoverPage> {
+  final _query = TextEditingController();
+  final _catalogHeading = FocusNode(debugLabel: '发现书源', skipTraversal: true);
+  final _resultHeading = FocusNode(debugLabel: '书单标题', skipTraversal: true);
+  final _entryFocus = <(String, int), FocusNode>{};
+  final _pickerFocus = <(String, String), FocusNode>{};
+  final _expanded = <String>{};
+
+  List<_DiscoverSource> _sources = const [];
+  String _group = '';
+  (String, int)? _active;
+  (String, int)? _catalogOrigin;
+  String? _pendingSourceUrl;
+  bool _showResults = false;
+  bool _loading = true;
+  bool _catalogFailed = false;
+  int _invalidSources = 0;
+  int _catalogRequest = 0;
+  int _selectionRevision = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _pendingSourceUrl = widget.initialSourceUrl;
+    unawaited(_readSources());
+  }
+
+  @override
+  void didUpdateWidget(covariant DiscoverPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final targetChanged = oldWidget.initialSourceUrl != widget.initialSourceUrl;
+    final jumpRequested =
+        oldWidget.discoverJumpRevision != widget.discoverJumpRevision;
+    final explicitTarget = targetChanged || jumpRequested;
+    final parserChanged = oldWidget.parser != widget.parser;
+    if (parserChanged) _selectionRevision++;
+    if (explicitTarget) _pendingSourceUrl = widget.initialSourceUrl;
+    final needsRefresh =
+        oldWidget.repository != widget.repository ||
+        parserChanged ||
+        oldWidget.sourcesRevision != widget.sourcesRevision ||
+        oldWidget.staticExternalSources != widget.staticExternalSources;
+    if (explicitTarget) {
+      final url = widget.initialSourceUrl;
+      final existing = url == null ? null : _sourceFor(url);
+      if (!needsRefresh && !_loading && existing != null) {
+        _selectExplicitTarget(existing);
+      } else {
+        unawaited(_readSources());
+      }
+    } else if (needsRefresh) {
+      unawaited(_readSources());
+    }
+  }
+
+  @override
+  void dispose() {
+    _query.dispose();
+    _catalogHeading.dispose();
+    _resultHeading.dispose();
+    for (final node in _entryFocus.values) {
+      node.dispose();
+    }
+    for (final node in _pickerFocus.values) {
+      node.dispose();
+    }
+    super.dispose();
+  }
+
+  _DiscoverSource? _sourceFor(String? url) {
+    for (final source in _sources) {
+      if (source.url == url) return source;
+    }
+    return null;
+  }
+
+  void _selectExplicitTarget(_DiscoverSource target) {
+    final hadResults = _showResults;
+    setState(() {
+      if (_active?.$1 != target.url) {
+        _active = null;
+        _catalogOrigin = null;
+      }
+      _expanded.add(target.url);
+      _query.clear();
+      _group = '';
+      _showResults = false;
+    });
+    _pendingSourceUrl = null;
+    if (hadResults && !_showResults) _focusAfterBuild(_catalogHeading);
+  }
+
+  Future<void> _readSources() async {
+    final request = ++_catalogRequest;
+    final parser = widget.parser;
+    setState(() {
+      _loading = true;
+      _catalogFailed = false;
+    });
+
+    List<BookSource> sources;
+    try {
+      sources = await widget.repository.getAll();
+    } catch (_) {
+      if (!mounted || request != _catalogRequest) return;
+      setState(() {
+        _loading = false;
+        _catalogFailed = true;
+      });
+      return;
+    }
+    if (!mounted || request != _catalogRequest) return;
+
+    final catalog = <_DiscoverSource>[];
+    var invalidSources = 0;
+    for (final source in sources) {
+      if (!source.enabledExplore ||
+          (source.exploreUrl?.trim().isEmpty ?? true)) {
+        continue;
+      }
+      try {
+        final entries = parser.parseExploreUrl(source);
+        if (entries.any((entry) => !_isHeading(entry))) {
+          catalog.add(
+            _DiscoverSource(
+              source,
+              entries,
+              staticExternal:
+                  widget.staticExternalSources &&
+                  isStaticExternalSource(source),
+            ),
+          );
+        }
+      } on ParserException catch (error) {
+        if (error.kind != ParserErrorKind.emptyResult) invalidSources++;
+      }
+    }
+
+    final active = _active;
+    final previous = _sourceFor(active?.$1);
+    final focusSource = _pendingSourceUrl;
+    final firstCatalog = _sources.isEmpty;
+    final hadResults = _showResults;
+    setState(() {
+      _sources = catalog;
+      _invalidSources = invalidSources;
+      _loading = false;
+      _expanded.retainAll(catalog.map((source) => source.url));
+      if (!catalog.any((source) => source.groups.contains(_group))) _group = '';
+      if (active != null) {
+        final current = _sourceFor(active.$1);
+        if (current == null ||
+            previous?.source.exploreUrl != current.source.exploreUrl) {
+          _active = null;
+          _catalogOrigin = null;
+          _showResults = false;
+        }
+      }
+      final target = _sourceFor(focusSource);
+      _pendingSourceUrl = null;
+      if (target != null) {
+        if (_active?.$1 != target.url) {
+          _active = null;
+          _catalogOrigin = null;
+        }
+        _expanded.add(target.url);
+        _query.clear();
+        _group = '';
+        _showResults = false;
+      } else if (firstCatalog && catalog.isNotEmpty) {
+        _expanded.add(catalog.first.url);
+      }
+    });
+    if (hadResults && !_showResults) _focusAfterBuild(_catalogHeading);
+  }
+
+  void _focusAfterBuild(
+    FocusNode node, {
+    bool scrollToTop = false,
+    FocusNode? fallback,
+  }) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final usable = node.canRequestFocus && node.context?.mounted == true;
+      final target = usable ? node : fallback;
+      if (target == null || !target.canRequestFocus) return;
+      final focusContext = target.context;
+      if (focusContext == null) return;
+      if (scrollToTop) {
+        final position = Scrollable.maybeOf(focusContext)?.position;
+        if (position != null &&
+            position.hasContentDimensions &&
+            position.pixels != position.minScrollExtent) {
+          position.jumpTo(position.minScrollExtent);
+        }
+      }
+      target.requestFocus();
+    });
+  }
+
+  void _choose(
+    _DiscoverSource source,
+    int index, {
+    bool fromCatalog = false,
+    bool narrow = true,
+    String? pickerFocus,
+  }) {
+    final next = (source.url, index);
+    if (_active == next) {
+      // 重复激活已选分类：不重建书单，仅恢复结果区可见并归位焦点，双栏不再滚回顶部。
+      final restore = !_showResults || (fromCatalog && _catalogOrigin != next);
+      if (restore) {
+        setState(() {
+          if (fromCatalog) _catalogOrigin = next;
+          _expanded.add(source.url);
+          _showResults = true;
+        });
+      }
+      if (fromCatalog) _focusAfterBuild(_resultHeading, scrollToTop: narrow);
+      return;
+    }
+    setState(() {
+      _active = next;
+      if (fromCatalog) _catalogOrigin = next;
+      _expanded.add(source.url);
+      _showResults = true;
+    });
+    if (fromCatalog) {
+      _focusAfterBuild(_resultHeading, scrollToTop: true);
+    } else if (pickerFocus != null) {
+      final node = _pickerFocus[(source.url, pickerFocus)];
+      _focusAfterBuild(node ?? _resultHeading, fallback: _resultHeading);
+    }
+  }
+
+  void _returnToCatalog() {
+    setState(() => _showResults = false);
+    final origin = _entryFocus[_catalogOrigin];
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _showResults) return;
+      if (origin != null && origin.context != null && origin.canRequestFocus) {
+        origin.requestFocus();
+      } else {
+        _catalogHeading.requestFocus();
+      }
+    });
+  }
+
+  void _clearFilters() {
+    setState(() {
+      _query.clear();
+      _group = '';
+    });
+  }
+
+  Widget _sourceFilters(ModuPalette palette, List<String> groups) {
+    return Row(
+      children: [
+        Expanded(
+          flex: 3,
+          child: TextField(
+            controller: _query,
+            style: const TextStyle(fontSize: 12),
+            onChanged: (_) => setState(() {}),
+            decoration: const InputDecoration(
+              labelText: '筛选书源名',
+              floatingLabelBehavior: FloatingLabelBehavior.never,
+              constraints: BoxConstraints(minHeight: kModuMinTapTarget),
+              contentPadding: EdgeInsets.symmetric(
+                horizontal: 10,
+                vertical: 12,
+              ),
+              border: OutlineInputBorder(),
+            ),
+          ),
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          flex: 2,
+          child: Semantics(
+            label: '发现书源分组',
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: palette.surface,
+                border: Border.all(color: palette.line),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                child: DropdownButtonHideUnderline(
+                  child: DropdownButton<String>(
+                    value: _group,
+                    isExpanded: true,
+                    style: TextStyle(fontSize: 12, color: palette.text),
+                    iconSize: 18,
+                    borderRadius: BorderRadius.circular(8),
+                    onChanged: (group) {
+                      if (group != null) setState(() => _group = group);
+                    },
+                    items: [
+                      const DropdownMenuItem(value: '', child: Text('全部分组')),
+                      for (final group in groups)
+                        DropdownMenuItem(
+                          value: group,
+                          child: Text(group, overflow: TextOverflow.ellipsis),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _catalogStatus(List<_DiscoverSource> matches) {
+    if (_loading) {
+      return RegionStatus(
+        kind: RegionStatusKind.loading,
+        message: '正在读取发现书源…',
+        returnFocusNode: _catalogHeading,
+      );
+    }
+    if (_catalogFailed || _invalidSources > 0) {
+      return RegionStatus(
+        kind: RegionStatusKind.error,
+        message: '发现书源读取失败',
+        description: _catalogFailed
+            ? '暂时无法读取书源目录，请稍后重试。'
+            : '$_invalidSources 个书源的发现配置无法解析，请检查发现规则。',
+        cacheNote: _catalogFailed && _sources.isNotEmpty ? '已保留上次读取的目录。' : null,
+        onAction: () => unawaited(_readSources()),
+        returnFocusNode: _catalogHeading,
+      );
+    }
+    if (_sources.isEmpty) {
+      return RegionStatus(
+        kind: RegionStatusKind.empty,
+        message: '还没有可展示的发现书源',
+        description: '添加带有发现入口的书源，或在书源管理中开启发现。',
+        actionLabel: widget.onManageSources == null ? null : '管理书源',
+        onAction: widget.onManageSources,
+        returnFocusNode: _catalogHeading,
+      );
+    }
+    if (matches.isEmpty) {
+      return RegionStatus(
+        kind: RegionStatusKind.empty,
+        message: '没有匹配的书源',
+        description: '试试更短的名称或其他分组。',
+        actionLabel: '清除筛选',
+        onAction: _clearFilters,
+        returnFocusNode: _catalogHeading,
+      );
+    }
+    return RegionStatus(
+      kind: RegionStatusKind.idle,
+      returnFocusNode: _catalogHeading,
+    );
+  }
+
+  Widget _catalog(bool narrow, bool phone, ModuPalette palette) {
+    final groups = <String>{for (final source in _sources) ...source.groups}
+        .toList();
+    final query = _query.text.trim().toLowerCase();
+    final matches = _sources.where((source) {
+      return source.name.toLowerCase().contains(query) &&
+          (_group.isEmpty || source.groups.contains(_group));
+    }).toList();
+    return Semantics(
+      container: true,
+      explicitChildNodes: true,
+      label: '发现书源目录',
+      child: CustomScrollView(
+        primary: false,
+        slivers: [
+          SliverToBoxAdapter(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Focus(
+                  focusNode: _catalogHeading,
+                  child: Semantics(
+                    header: true,
+                    child: Text('发现书源', style: _titleStyle(palette, 21)),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                _sourceFilters(palette, groups),
+                if (matches.isNotEmpty)
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                          child: Semantics(
+                            liveRegion:
+                                !_loading &&
+                                !_catalogFailed &&
+                                _invalidSources == 0,
+                            child: Text(
+                              '${matches.length} / ${_sources.length} 个发现书源',
+                              style: TextStyle(
+                                color: palette.muted,
+                                fontSize: 11,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      if (_group.isNotEmpty || query.isNotEmpty)
+                        ModuAction(
+                          label: '清除筛选',
+                          onPressed: () {
+                            _clearFilters();
+                            _focusAfterBuild(_catalogHeading);
+                          },
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 6),
+                            child: Center(
+                              widthFactor: 1,
+                              child: Text(
+                                '清除筛选',
+                                style: TextStyle(
+                                  color: palette.green,
+                                  fontSize: 11,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                _catalogStatus(matches),
+              ],
+            ),
+          ),
+          SliverOpacity(
+            opacity: _loading ? .65 : 1,
+            sliver: SliverList(
+              delegate: SliverChildBuilderDelegate(
+                (context, index) =>
+                    _sourcePanel(matches[index], narrow, phone, palette),
+                childCount: matches.length,
+                findChildIndexCallback: (key) {
+                  final index = matches.indexWhere(
+                    (source) => ValueKey(source.url) == key,
+                  );
+                  return index < 0 ? null : index;
+                },
+              ),
+            ),
+          ),
+          const SliverToBoxAdapter(child: SizedBox(height: 16)),
+        ],
+      ),
+    );
+  }
+
+  Widget _sourcePanel(
+    _DiscoverSource entry,
+    bool narrow,
+    bool phone,
+    ModuPalette palette,
+  ) {
+    final expanded = _expanded.contains(entry.url);
+    final selected = _active?.$1 == entry.url;
+    final detail = '${entry.groupLabel} · ${entry.entryCount} 个入口';
+    final showSearch =
+        widget.onSearchSource != null &&
+        entry.source.enabled &&
+        (entry.source.searchUrl?.trim().isNotEmpty ?? false);
+    return DecoratedBox(
+      key: ValueKey(entry.url),
+      decoration: BoxDecoration(
+        border: Border(top: BorderSide(color: palette.line)),
+      ),
+      child: Column(
+        children: [
+          MergeSemantics(
+            child: Semantics(
+              expanded: expanded,
+              selected: selected,
+              child: ModuAction(
+                label: '${entry.name}，$detail',
+                onPressed: () => setState(() {
+                  if (!_expanded.remove(entry.url)) _expanded.add(entry.url);
+                }),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    vertical: 12,
+                    horizontal: 4,
+                  ),
+                  child: Row(
+                    children: [
+                      Container(
+                        width: 36,
+                        height: 40,
+                        decoration: BoxDecoration(
+                          color: selected ? palette.greenSoft : palette.surface,
+                          border: Border.all(color: palette.line),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Icon(
+                          Icons.menu_book_outlined,
+                          size: 18,
+                          color: palette.green,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(entry.name, style: _titleStyle(palette, 16)),
+                            Text(
+                              detail,
+                              style: TextStyle(
+                                color: palette.muted,
+                                fontSize: 11,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Icon(
+                        expanded
+                            ? Icons.keyboard_arrow_down
+                            : Icons.chevron_right,
+                        size: 18,
+                        color: expanded ? palette.green : palette.muted,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+          if (expanded)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: _CategoryGrid(
+                entries: entry.entries,
+                narrow: narrow,
+                phone: phone,
+                buildEntry: (index) {
+                  final category = entry.entries[index];
+                  if (_isHeading(category)) {
+                    return Semantics(
+                      header: true,
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: palette.greenSoft,
+                          borderRadius: BorderRadius.circular(5),
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 5,
+                          ),
+                          child: Text(
+                            _entryTitle(category),
+                            style: TextStyle(
+                              color: palette.green,
+                              fontSize: 11,
+                            ),
+                          ),
+                        ),
+                      ),
+                    );
+                  }
+                  final identity = (entry.url, index);
+                  final unavailable = _unavailableReason(category);
+                  final action = category.isButton;
+                  return _DiscoverChoice(
+                    label: _entryTitle(category),
+                    selected: _active == identity,
+                    reason: unavailable,
+                    action: action,
+                    focusNode: unavailable == null
+                        ? _entryFocus.putIfAbsent(identity, () => FocusNode())
+                        : null,
+                    onPressed: unavailable == null
+                        ? () => _choose(
+                            entry,
+                            index,
+                            fromCatalog: true,
+                            narrow: narrow,
+                          )
+                        : null,
+                  );
+                },
+              ),
+            ),
+          if (expanded && showSearch)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: ModuAction(
+                label: '在这个书源里搜书',
+                onPressed: () => widget.onSearchSource?.call(entry.source),
+                child: Center(
+                  widthFactor: 1,
+                  child: Text(
+                    '在这个书源里搜书',
+                    style: TextStyle(color: palette.green),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _backAction(ModuPalette palette, {required bool breadcrumb}) {
+    final label = breadcrumb ? '发现' : '书源目录';
+    return ModuAction(
+      label: label,
+      outlined: !breadcrumb,
+      onPressed: _returnToCatalog,
+      child: Padding(
+        padding: EdgeInsets.symmetric(horizontal: breadcrumb ? 0 : 12),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (!breadcrumb) ...[
+              Icon(Icons.arrow_back, size: 16, color: palette.green),
+              const SizedBox(width: 6),
+            ],
+            Text(label, style: TextStyle(color: palette.green, fontSize: 12)),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _results(bool narrow, double contentWidth, ModuPalette palette) {
+    final active = _active;
+    final entry = _sourceFor(active?.$1);
+    if (active == null || entry == null) {
+      return SingleChildScrollView(
+        child: RegionStatus(
+          kind: RegionStatusKind.idle,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 26),
+            child: Text(
+              '选择一个书源分类查看书单。',
+              style: TextStyle(color: palette.muted),
+            ),
+          ),
+        ),
+      );
+    }
+
+    final index = active.$2;
+    final source = entry.source;
+    final category = _requestCategory(source, entry.entries[index]);
+    final header = _resultHeader(
+      entry,
+      category,
+      index,
+      narrow,
+      palette,
+      showPicker: !entry.staticExternal,
+    );
+    if (entry.staticExternal) {
+      return Semantics(
+        container: true,
+        explicitChildNodes: true,
+        label: '当前书源的书单',
+        child: Focus(
+          focusNode: _resultHeading,
+          skipTraversal: true,
+          child: SingleChildScrollView(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                header,
+                RegionStatus(
+                  kind: RegionStatusKind.empty,
+                  message: '入口已记录，尚未连接书源',
+                  description:
+                      '“${_entryTitle(category)}”来自你导入的静态配置，当前不会执行书源规则，因而没有可展示的联网书籍。',
+                  returnFocusNode: _resultHeading,
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+    final isImage = readingKindOf(source) == SourceReadingKind.image;
+    final parser = widget.parser;
+    final isInShelf = widget.isInShelf;
+    return Semantics(
+      container: true,
+      explicitChildNodes: true,
+      label: '当前书源的书单',
+      child: Focus(
+        focusNode: _resultHeading,
+        skipTraversal: true,
+        child: CategoryBookList(
+          key: ValueKey((active, _selectionRevision, entry.requestConfig)),
+          sourceName: entry.name,
+          workspaceWidth: contentWidth,
+          ranked: _isRanked(category),
+          hasPageTemplate: category.pageUrl(1) != category.pageUrl(2),
+          usePager: isImage,
+          pageUrl: isImage
+              ? (page) =>
+                    resolveUrl(source.bookSourceUrl, category.pageUrl(page))
+              : null,
+          loadPage: (page) => parser.exploreBooks(source, category, page: page),
+          onOpenBook: (book) => widget.onOpenBook(book, source),
+          isInShelf: isInShelf == null
+              ? null
+              : (book) => isInShelf(book, source),
+          onBack: _returnToCatalog,
+          returnFocusNode: _resultHeading,
+          header: header,
+        ),
+      ),
+    );
+  }
+
+  Widget _resultHeader(
+    _DiscoverSource entry,
+    ExploreCategory category,
+    int index,
+    bool narrow,
+    ModuPalette palette, {
+    required bool showPicker,
+  }) {
+    final comic = entry.comic;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (narrow) _backAction(palette, breadcrumb: false),
+        Wrap(
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 6,
+          children: [
+            _backAction(palette, breadcrumb: true),
+            ExcludeSemantics(
+              child: Icon(Icons.chevron_right, size: 15, color: palette.muted),
+            ),
+            Text(
+              entry.name,
+              style: TextStyle(color: palette.muted, fontSize: 12),
+            ),
+          ],
+        ),
+        Semantics(
+          header: true,
+          child: Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: Text(_entryTitle(category), style: _titleStyle(palette, 24)),
+          ),
+        ),
+        if (showPicker &&
+            comic != null &&
+            comic.combinations.containsKey(index))
+          _ComicPicker(
+            model: comic,
+            active: index,
+            focusNodeFor: (key) =>
+                _pickerFocus.putIfAbsent((entry.url, key), () => FocusNode()),
+            onSelect: (next, focusKey) =>
+                _choose(entry, next, pickerFocus: focusKey),
+          ),
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = ModuPalette.of(context);
+    final windowWidth = MediaQuery.sizeOf(context).width;
+    final phone = windowWidth < 600;
+    final inset = phone
+        ? (windowWidth < 360 ? 16.0 : 20.0)
+        : windowWidth < 1200
+        ? 30.0
+        : (windowWidth * .038).clamp(28.0, 64.0).toDouble();
+    return ColoredBox(
+      color: palette.paper,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final workspaceWidth = constraints.maxWidth;
+          // 断点按内容宽度 C 判断（规范 visual-spec §4），C 为扣除两侧 inset 后的宽度。
+          final contentWidth = math.min(workspaceWidth, 1416.0) - 2 * inset;
+          final narrow = contentWidth <= 760;
+          final compact = contentWidth <= 990;
+          final columnWidth = narrow ? null : (compact ? 245.0 : 300.0);
+          final gap = compact ? 24.0 : 35.0;
+          final showCatalog = !narrow || !_showResults;
+          final showResults = !narrow || _showResults;
+          return Align(
+            alignment: Alignment.topCenter,
+            child: SizedBox(
+              width: math.min(workspaceWidth, 1416.0),
+              child: Padding(
+                padding: EdgeInsets.symmetric(horizontal: inset),
+                child: Stack(
+                  children: [
+                    Positioned(
+                      top: 0,
+                      bottom: 0,
+                      left: 0,
+                      right: narrow ? 0 : null,
+                      width: columnWidth,
+                      child: ExcludeFocus(
+                        excluding: !showCatalog,
+                        child: Visibility(
+                          visible: showCatalog,
+                          maintainState: true,
+                          child: _catalog(narrow, phone, palette),
+                        ),
+                      ),
+                    ),
+                    Positioned(
+                      top: 0,
+                      bottom: 0,
+                      left: (columnWidth ?? 0) + (narrow ? 0 : gap),
+                      right: 0,
+                      child: ExcludeFocus(
+                        excluding: !showResults,
+                        child: Visibility(
+                          visible: showResults,
+                          maintainState: true,
+                          child: Container(
+                            decoration: BoxDecoration(
+                              border: narrow
+                                  ? null
+                                  : Border(
+                                      left: BorderSide(color: palette.line),
+                                    ),
+                            ),
+                            padding: EdgeInsets.only(left: narrow ? 0 : gap),
+                            child: _results(narrow, contentWidth, palette),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _DiscoverSource {
+  _DiscoverSource(this.source, this.entries, {this.staticExternal = false});
+
+  final BookSource source;
+  final List<ExploreCategory> entries;
+  final bool staticExternal;
+  String get url => source.bookSourceUrl;
+  String get name {
+    final label = source.bookSourceName.trim();
+    if (label.isNotEmpty) return label;
+    final host = Uri.tryParse(url)?.host ?? '';
+    return host.isEmpty ? '未命名书源' : host;
+  }
+
+  late final List<String> groups = () {
+    final labels = (source.bookSourceGroup ?? '')
+        .split(RegExp(r'[,，;；\n]'))
+        .map((label) => label.trim())
+        .where((label) => label.isNotEmpty)
+        .toSet();
+    return labels.isEmpty ? ['未分组'] : labels.toList();
+  }();
+  String get groupLabel => groups.join('、');
+  late final int entryCount = entries
+      .where((entry) => !_isHeading(entry))
+      .length;
+  late final String requestConfig = jsonEncode([
+    source.ruleExplore.toJson(),
+    source.header,
+    source.enabledCookieJar,
+    source.concurrentRate,
+    source.bookSourceType,
+  ]);
+  late final _ComicCombinations? comic =
+      readingKindOf(source) == SourceReadingKind.image
+      ? _ComicCombinations(entries)
+      : null;
+}
+
+bool _isHeading(ExploreCategory category) =>
+    category.type == ExploreEntryType.title || category.isGroupHeader;
+
+String _entryTitle(ExploreCategory category) =>
+    category.title.trim().isEmpty ? category.url : category.title;
+
+String? _unavailableReason(ExploreCategory category) {
+  if (category.isButton) return '此维护操作需要脚本支持。';
+  if (category.isDynamicUrl) return '此分类地址需要动态脚本。';
+  if (category.url.trim().isEmpty) return '此分类缺少发现地址。';
+  return null;
+}
+
+bool _isRanked(ExploreCategory category) {
+  final flag = category.infoFields['rank']?.toLowerCase();
+  return switch (flag) {
+    'true' || '1' => true,
+    'false' || '0' => false,
+    _ => category.title.contains('排行') || category.title.trim().endsWith('榜'),
+  };
+}
+
+ExploreCategory _requestCategory(BookSource source, ExploreCategory category) {
+  // G/B/W 静态提取会保留 U 里的来源地址占位符。
+  const placeholder = '{{source.getBookSourceUrl()}}';
+  if (!category.url.contains(placeholder)) return category;
+  return ExploreCategory(
+    title: category.title,
+    url: category.url.replaceAll(placeholder, source.bookSourceUrl),
+    type: category.type,
+    action: category.action,
+    style: category.style,
+    infoMap: category.infoMap,
+    layout: category.layout,
+    infoFields: category.infoFields,
+  );
+}
+
+TextStyle _titleStyle(ModuPalette palette, double size) => TextStyle(
+  color: palette.ink,
+  fontSize: size,
+  fontWeight: FontWeight.w600,
+  fontFamily: kReaderSerifFallback.first,
+  fontFamilyFallback: kReaderSerifFallback,
+);
+
+class _CategoryGrid extends StatelessWidget {
+  const _CategoryGrid({
+    required this.entries,
+    required this.narrow,
+    required this.phone,
+    required this.buildEntry,
+  });
+
+  final List<ExploreCategory> entries;
+  final bool narrow;
+  final bool phone;
+  final Widget Function(int index) buildEntry;
+
+  double _contentWidth(BuildContext context, ExploreCategory entry) {
+    final label = TextPainter(
+      text: TextSpan(
+        text: _entryTitle(entry),
+        style: DefaultTextStyle.of(context).style
+            .copyWith(fontSize: 11, fontWeight: FontWeight.w600),
+      ),
+      textDirection: Directionality.of(context),
+      textScaler: MediaQuery.textScalerOf(context),
+    )..layout();
+    final width = label.width + 14;
+    label.dispose();
+    return width;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final gap = narrow ? (phone ? 7.0 : 8.0) : 6.0;
+    final weighted =
+        !narrow &&
+        entries.any((entry) {
+          final layout = entry.layout;
+          return _basisPercent(layout) > 0 || _growth(layout) != null;
+        });
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final width = constraints.maxWidth;
+        final third = math.max(0.0, (width - 2 * gap) / 3);
+        final items = <Widget>[];
+        final line = <({int index, double basis, double grow})>[];
+        var used = 0.0;
+
+        void flush() {
+          final totalGrow = line.fold<double>(
+            0,
+            (sum, item) => sum + item.grow,
+          );
+          final remaining = math.max(0.0, width - used);
+          for (final item in line) {
+            final share = totalGrow > 0 ? item.grow / totalGrow : 0.0;
+            items.add(
+              SizedBox(
+                key: ValueKey(item.index),
+                width: item.basis + remaining * share,
+                child: buildEntry(item.index),
+              ),
+            );
+          }
+          line.clear();
+          used = 0;
+        }
+
+        for (var i = 0; i < entries.length; i++) {
+          final entry = entries[i];
+          final layout = entry.layout;
+          final percent = _basisPercent(layout);
+          if (_isHeading(entry) || layout.wrapBefore == true || percent >= 1) {
+            if (line.isNotEmpty) flush();
+            items.add(
+              SizedBox(key: ValueKey(i), width: width, child: buildEntry(i)),
+            );
+            continue;
+          }
+          final basis = switch (percent) {
+            _ when narrow => third,
+            _ when percent > 0 => width * percent - gap * (1 - percent),
+            _ => _contentWidth(context, entry),
+          };
+          final clamped = math.min(width, math.max(kModuMinTapTarget, basis));
+          if ((!weighted && line.length == 3) ||
+              (line.isNotEmpty && used + gap + clamped > width + .0001)) {
+            flush();
+          }
+          line.add((
+            index: i,
+            basis: clamped,
+            grow: narrow ? 0 : (_growth(layout) ?? 1),
+          ));
+          used += clamped + (line.length > 1 ? gap : 0);
+        }
+        if (line.isNotEmpty) flush();
+        return Wrap(spacing: gap, runSpacing: gap, children: items);
+      },
+    );
+  }
+
+  static double _basisPercent(ExploreLayout layout) {
+    final value = layout.flexBasisPercent;
+    return value != null && value.isFinite && value > 0 ? value : 0;
+  }
+
+  static double? _growth(ExploreLayout layout) {
+    final value = layout.flexGrow;
+    return value != null && value.isFinite && value >= 0 ? value : null;
+  }
+}
+
+class _DiscoverChoice extends StatelessWidget {
+  const _DiscoverChoice({
+    super.key,
+    required this.label,
+    required this.onPressed,
+    this.selected = false,
+    this.pill = false,
+    this.action = false,
+    this.reason,
+    this.focusNode,
+  });
+
+  final String label;
+  final VoidCallback? onPressed;
+  final bool selected;
+  final bool pill;
+  final bool action;
+  final String? reason;
+  final FocusNode? focusNode;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = ModuPalette.of(context);
+    final darkFill = selected && !pill;
+    final button = OutlinedButton(
+      focusNode: focusNode,
+      onPressed: onPressed,
+      style:
+          OutlinedButton.styleFrom(
+            minimumSize: const Size(kModuMinTapTarget, kModuMinTapTarget),
+            padding: EdgeInsets.symmetric(
+              horizontal: pill ? 13 : 6,
+              vertical: 4,
+            ),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            visualDensity: VisualDensity.standard,
+            backgroundColor: darkFill
+                ? palette.green
+                : (selected ? palette.greenSoft : palette.surface),
+            disabledBackgroundColor: palette.soft,
+            foregroundColor: darkFill ? palette.onGreen : palette.green,
+            disabledForegroundColor: palette.muted,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(pill ? 20 : 8),
+            ),
+            textStyle: TextStyle(
+              fontSize: 11,
+              fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+            ),
+            animationDuration: Duration.zero,
+          ).copyWith(
+            side: WidgetStateProperty.resolveWith((states) {
+              if (states.contains(WidgetState.focused)) {
+                return BorderSide(
+                  color: palette.accent,
+                  width: kModuFocusWidth,
+                );
+              }
+              return BorderSide(
+                color: action
+                    ? palette.accent
+                    : (selected ? palette.green : palette.line),
+              );
+            }),
+          ),
+      child: Text(label, textAlign: TextAlign.center),
+    );
+    final explanation = reason;
+    if (explanation == null) {
+      return MergeSemantics(
+        child: Semantics(selected: selected, child: button),
+      );
+    }
+    return Tooltip(
+      excludeFromSemantics: true,
+      message: explanation,
+      child: Semantics(
+        container: true,
+        button: true,
+        enabled: onPressed != null,
+        selected: onPressed == null ? null : selected,
+        label: '$label，$explanation',
+        excludeSemantics: true,
+        child: button,
+      ),
+    );
+  }
+}
+
+class _ComicRegion {
+  _ComicRegion(this.label);
+
+  final String label;
+  final genres = <int, String>{};
+}
+
+class _ComicCombinations {
+  _ComicCombinations(List<ExploreCategory> entries) {
+    var status = '全部';
+    for (var i = 0; i < entries.length; i++) {
+      final category = entries[i];
+      if (_isHeading(category)) {
+        status = _entryTitle(category);
+        continue;
+      }
+      if (_unavailableReason(category) != null ||
+          !_tagPattern.hasMatch(category.url)) {
+        continue;
+      }
+      final region = _regionPattern.firstMatch(category.url)?.group(1);
+      if (region == null) continue;
+      final title = _entryTitle(category);
+      final separator = math.max(
+        title.lastIndexOf('-'),
+        title.lastIndexOf('－'),
+      );
+      final label = separator > 0
+          ? title.substring(separator + 1).trim()
+          : '全部';
+      final genre = separator > 0
+          ? title.substring(0, separator).trim()
+          : title;
+      final regions = statuses.putIfAbsent(status, () => {});
+      final items = regions.putIfAbsent(region, () => _ComicRegion(label));
+      items.genres[i] = genre;
+      combinations[i] = (status, region);
+    }
+  }
+
+  static final _regionPattern = RegExp(r'region(\d+)', caseSensitive: false);
+  static final _tagPattern = RegExp(r'tag(\d+)', caseSensitive: false);
+  final statuses = <String, Map<String, _ComicRegion>>{};
+  final combinations = <int, (String, String)>{};
+}
+
+class _ComicPicker extends StatelessWidget {
+  const _ComicPicker({
+    required this.model,
+    required this.active,
+    required this.onSelect,
+    this.focusNodeFor,
+  });
+
+  final _ComicCombinations model;
+  final int active;
+  final void Function(int index, String? focusKey) onSelect;
+  final FocusNode? Function(String key)? focusNodeFor;
+
+  void _pick(int index, String focusKey) {
+    final node = focusNodeFor?.call(focusKey);
+    final fromKeyboard = node?.hasPrimaryFocus ?? false;
+    onSelect(index, fromKeyboard ? focusKey : null);
+  }
+
+  Widget _dimension(String label, List<Widget> choices, ModuPalette palette) {
+    return Semantics(
+      container: true,
+      explicitChildNodes: true,
+      label: label,
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 34,
+            height: kModuMinTapTarget,
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: ExcludeSemantics(
+                child: Text(
+                  label,
+                  style: TextStyle(fontSize: 11, color: palette.muted),
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(child: Wrap(spacing: 6, runSpacing: 6, children: choices)),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = ModuPalette.of(context);
+    final (status, region) = model.combinations[active]!;
+    final regions = model.statuses[status]!;
+    final genres = regions[region]!.genres;
+    final regionCount = model.statuses.values
+        .expand((items) => items.keys)
+        .toSet()
+        .length;
+    final genreCount = model.statuses.values
+        .expand((items) => items.values)
+        .expand((area) => area.genres.values)
+        .toSet()
+        .length;
+    return Container(
+      margin: const EdgeInsets.only(top: 3, bottom: 16),
+      padding: const EdgeInsets.fromLTRB(15, 14, 15, 11),
+      decoration: BoxDecoration(
+        color: palette.surface,
+        border: Border.all(color: palette.line),
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _dimension('状态', [
+            for (final group in model.statuses.entries)
+              _DiscoverChoice(
+                key: ValueKey(group.key),
+                label: group.key,
+                pill: true,
+                selected: group.key == status,
+                focusNode: focusNodeFor?.call('状态:${group.key}'),
+                onPressed: () {
+                  if (group.key == status) return;
+                  final preferred =
+                      group.value[region] ?? group.value.values.first;
+                  _pick(preferred.genres.keys.first, '状态:${group.key}');
+                },
+              ),
+          ], palette),
+          const SizedBox(height: 10),
+          _dimension('地区', [
+            for (final area in regions.entries)
+              _DiscoverChoice(
+                key: ValueKey(area.key),
+                label: area.value.label,
+                pill: true,
+                selected: area.key == region,
+                focusNode: focusNodeFor?.call('地区:${area.key}'),
+                onPressed: () {
+                  if (area.key != region) {
+                    _pick(area.value.genres.keys.first, '地区:${area.key}');
+                  }
+                },
+              ),
+          ], palette),
+          const SizedBox(height: 10),
+          _dimension('题材', [
+            for (final genre in genres.entries)
+              _DiscoverChoice(
+                key: ValueKey(genre.key),
+                label: genre.value,
+                pill: true,
+                selected: genre.key == active,
+                focusNode: focusNodeFor?.call('题材:${genre.key}'),
+                onPressed: () => _pick(genre.key, '题材:${genre.key}'),
+              ),
+          ], palette),
+          const SizedBox(height: 10),
+          Text(
+            '${model.statuses.length} 个状态 · $regionCount 个地区 · $genreCount 种题材 · ${model.combinations.length} 个组合',
+            style: TextStyle(fontSize: 10, color: palette.muted),
+          ),
+        ],
+      ),
+    );
+  }
+}

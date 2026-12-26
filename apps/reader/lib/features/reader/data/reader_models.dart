@@ -4,6 +4,8 @@
 /// 持久化与测试。
 library;
 
+import '../../../core/parser/content_blocks.dart';
+
 // ---------------------------------------------------------------------------
 // JSON 读取辅助（容错：类型不符时退回默认值）
 // ---------------------------------------------------------------------------
@@ -62,6 +64,7 @@ class BookshelfBook {
     this.intro = '',
     this.origin = BookOrigin.demo,
     this.sourceUrl = '',
+    this.sourceName = '',
     this.bookUrl = '',
     this.tocUrl = '',
     this.addedAt,
@@ -80,6 +83,9 @@ class BookshelfBook {
 
   /// 所属书源的 `bookSourceUrl`（仅网络书籍有意义）。
   final String sourceUrl;
+
+  /// 所属书源的 `bookSourceName` 快照（仅网络书籍有意义；未知时为空串）。
+  final String sourceName;
   final String bookUrl;
   final String tocUrl;
   final DateTime? addedAt;
@@ -102,6 +108,7 @@ class BookshelfBook {
     String? intro,
     BookOrigin? origin,
     String? sourceUrl,
+    String? sourceName,
     String? bookUrl,
     String? tocUrl,
     DateTime? addedAt,
@@ -113,6 +120,7 @@ class BookshelfBook {
       intro: intro ?? this.intro,
       origin: origin ?? this.origin,
       sourceUrl: sourceUrl ?? this.sourceUrl,
+      sourceName: sourceName ?? this.sourceName,
       bookUrl: bookUrl ?? this.bookUrl,
       tocUrl: tocUrl ?? this.tocUrl,
       addedAt: addedAt ?? this.addedAt,
@@ -127,6 +135,7 @@ class BookshelfBook {
       'intro': intro,
       'origin': origin.name,
       'sourceUrl': sourceUrl,
+      'sourceName': sourceName,
       'bookUrl': bookUrl,
       'tocUrl': tocUrl,
       if (addedAt != null) 'addedAt': addedAt!.millisecondsSinceEpoch,
@@ -151,6 +160,7 @@ class BookshelfBook {
           ? BookOrigin.network
           : BookOrigin.demo,
       sourceUrl: jsonString(map['sourceUrl']),
+      sourceName: jsonString(map['sourceName']),
       bookUrl: jsonString(map['bookUrl']),
       tocUrl: jsonString(map['tocUrl']),
       addedAt: addedAtMs > 0
@@ -291,14 +301,23 @@ class ChapterText {
     required this.content,
     required this.fromCache,
     this.updatedAt,
+    this.blocks = const <ContentBlock>[],
   });
 
   final String title;
+
+  /// 纯文本正文（文字排版使用；图库漫画等纯图文章节可能为空串）。
   final String content;
+
+  /// 有序图文块（图库漫画 / 离线回放使用）；纯文本章节为空列表。
+  final List<ContentBlock> blocks;
 
   /// 是否直接来自本地缓存（离线可读，未请求网络）。
   final bool fromCache;
   final DateTime? updatedAt;
+
+  /// 本章是否携带图文块（图库漫画图文流）。
+  bool get hasBlocks => blocks.isNotEmpty;
 
   List<String> get paragraphs => splitParagraphs(content);
 
@@ -307,10 +326,11 @@ class ChapterText {
 
   int get charLength => normalizedContent.length;
 
-  ChapterText copyWith({bool? fromCache}) {
+  ChapterText copyWith({bool? fromCache, List<ContentBlock>? blocks}) {
     return ChapterText(
       title: title,
       content: content,
+      blocks: blocks ?? this.blocks,
       fromCache: fromCache ?? this.fromCache,
       updatedAt: updatedAt,
     );
@@ -325,6 +345,55 @@ List<String> splitParagraphs(String content) {
       .map((line) => line.trim())
       .where((line) => line.isNotEmpty)
       .toList(growable: false);
+}
+
+// ---------------------------------------------------------------------------
+// 试读会话
+// ---------------------------------------------------------------------------
+
+/// 未加入书架的试读会话（仅内存，不写入书架、正式进度、最近阅读或书签存储）。
+class TrialSession {
+  const TrialSession({
+    required this.book,
+    required this.progress,
+    this.bookmarks = const <int>[],
+  });
+
+  /// 试读书目；换源后 [book] 的来源字段更新，但 [bookId] 保持不变。
+  final BookshelfBook book;
+
+  /// 试读进度（仅内存）。
+  final ReadingProgress progress;
+
+  /// 临时书签（章节序号，升序去重；放弃试读即丢弃，加入书架时转入正式书签）。
+  final List<int> bookmarks;
+
+  String get bookId => book.id;
+  String get sourceUrl => book.sourceUrl;
+  String get sourceName => book.sourceName;
+  bool get hasBookmarks => bookmarks.isNotEmpty;
+
+  TrialSession copyWith({
+    BookshelfBook? book,
+    ReadingProgress? progress,
+    List<int>? bookmarks,
+  }) {
+    return TrialSession(
+      book: book ?? this.book,
+      progress: progress ?? this.progress,
+      bookmarks: bookmarks ?? this.bookmarks,
+    );
+  }
+}
+
+/// 规范化书签章节序号：仅保留非负序号，去重并升序排列。
+List<int> normalizeBookmarks(Iterable<int> chapters) {
+  final set = <int>{};
+  for (final chapter in chapters) {
+    if (chapter >= 0) set.add(chapter);
+  }
+  final sorted = set.toList()..sort();
+  return List<int>.unmodifiable(sorted);
 }
 
 // ---------------------------------------------------------------------------

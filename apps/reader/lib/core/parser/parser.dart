@@ -4,7 +4,11 @@
 /// 不依赖具体引擎实现。
 library;
 
+export 'content_blocks.dart';
+export 'js_static.dart';
 export 'parse_models.dart';
 export 'parser_exception.dart';
+export 'search_merger.dart';
+export 'source_dispatch.dart';
 export 'source_parser.dart';
 export 'url_utils.dart';

@@ -6,8 +6,13 @@ import '../contracts/source_http_client.dart';
 import '../engine/source_rate_limiter.dart';
 import '../models/book_source.dart';
 import '../models/rules.dart';
+import 'content_block_extractor.dart';
+import 'content_blocks.dart';
+import 'js_static.dart';
+import 'offline_sample.dart';
 import 'parse_models.dart';
 import 'parser_exception.dart';
+import 'source_dispatch.dart';
 import 'url_utils.dart';
 
 /// 书源解析层：以 [RuleEngine] 与 [SourceHttpClient] 契约为依赖，
@@ -43,6 +48,10 @@ class SourceParser {
     int page = 1,
   }) async {
     const phase = 'search';
+    final sample = OfflineSample.tryParse(source);
+    if (sample != null) {
+      return sample.search(source, key, page: page);
+    }
     final searchUrl = source.searchUrl;
     if (searchUrl == null || searchUrl.trim().isEmpty) {
       throw _ruleMissing(
@@ -80,7 +89,13 @@ class SourceParser {
   List<ExploreCategory> parseExploreUrl(BookSource source) =>
       parseExploreCategories(source.exploreUrl);
 
-  /// 解析原始 exploreUrl JSON 文本。
+  /// 解析原始 exploreUrl：JSON 数组，或 JS 动态发现脚本（只静态提取）。
+  ///
+  /// 交接稿口径：
+  /// - JSON 数组条目支持 `title` / `url` / `type` / `action` / `style` / `infoMap`；
+  /// - 以 `<js>` / `@js:` / `javascript:` 开头的动态脚本仅做静态识别与
+  ///   文本提取（[extractJsExploreEntries]），**不执行 JS**；提取不到任何条目
+  ///   时抛 emptyResult。
   List<ExploreCategory> parseExploreCategories(
     String? raw, {
     String phase = 'explore',
@@ -90,6 +105,26 @@ class SourceParser {
         phase: phase,
         message: '书源未配置 exploreUrl',
         field: 'exploreUrl',
+      );
+    }
+    final trimmed = raw.trim();
+    if (startsWithDynamicScriptPrefix(trimmed)) {
+      final categories = <ExploreCategory>[
+        for (final entry in extractJsExploreEntries(trimmed))
+          ExploreCategory(
+            title: entry.title,
+            url: entry.url,
+            type: entry.type,
+            action: entry.action,
+            style: entry.style,
+            layout: parseExploreLayout(entry.style),
+          ),
+      ];
+      return _ensureExploreCategories(
+        categories,
+        raw: raw,
+        phase: phase,
+        noMatchMessage: '动态 exploreUrl 未静态提取到任何分类',
       );
     }
     final Object? decoded;
@@ -136,10 +171,13 @@ class SourceParser {
           field: 'exploreUrl[$i]',
         );
       }
+      final action = map['action']?.toString().trim() ?? '';
       categories.add(
         ExploreCategory(
           title: title,
           url: url,
+          type: _parseExploreType(map['type'], title: title, url: url),
+          action: action,
           style: map['style'],
           infoMap: map['infoMap'],
           layout: parseExploreLayout(map['style']),
@@ -147,17 +185,53 @@ class SourceParser {
         ),
       );
     }
+    return _ensureExploreCategories(
+      categories,
+      raw: raw,
+      phase: phase,
+      noMatchMessage: 'exploreUrl 未配置任何分类',
+    );
+  }
+
+  List<ExploreCategory> _ensureExploreCategories(
+    List<ExploreCategory> categories, {
+    required String raw,
+    required String phase,
+    required String noMatchMessage,
+  }) {
     if (categories.isEmpty) {
       throw _diagnosticException(
         diagnostics: const <JsDiagnostic>[],
         hasValues: false,
         phase: phase,
         field: 'exploreUrl',
-        noMatchMessage: 'exploreUrl 未配置任何分类',
+        noMatchMessage: noMatchMessage,
         rule: raw,
       );
     }
     return categories;
+  }
+
+  static ExploreEntryType _parseExploreType(
+    Object? rawType, {
+    required String title,
+    required String url,
+  }) {
+    final value = rawType?.toString().trim().toLowerCase() ?? '';
+    switch (value) {
+      case 'button':
+        return ExploreEntryType.button;
+      case 'title':
+      case 'header':
+      case 'group':
+        return ExploreEntryType.title;
+      case 'link':
+      case 'url':
+      case 'item':
+        return ExploreEntryType.link;
+    }
+    if (url.isEmpty && title.isNotEmpty) return ExploreEntryType.title;
+    return ExploreEntryType.link;
   }
 
   /// 将 exploreUrl 条目的 `style` 解释为结构化排版信息。
@@ -261,6 +335,10 @@ class SourceParser {
     int page = 1,
   }) async {
     const phase = 'explore';
+    final sample = OfflineSample.tryParse(source);
+    if (sample != null) {
+      return sample.exploreBooks(source, category, page: page);
+    }
     if (category.url.trim().isEmpty) {
       throw _ruleMissing(
         phase: phase,
@@ -296,12 +374,12 @@ class SourceParser {
   /// 抓取 [bookUrl] 页面并按 `ruleBookInfo` 解析书籍详情。
   Future<BookInfo> bookInfo(BookSource source, String bookUrl) async {
     const phase = 'bookInfo';
+    final sample = OfflineSample.tryParse(source);
+    if (sample != null) {
+      return sample.bookInfo(source, bookUrl);
+    }
     if (bookUrl.trim().isEmpty) {
-      throw _ruleMissing(
-        phase: phase,
-        message: '缺少书籍详情 URL',
-        field: 'bookUrl',
-      );
+      throw _ruleMissing(phase: phase, message: '缺少书籍详情 URL', field: 'bookUrl');
     }
     final rule = source.ruleBookInfo;
     if (rule.name == null || rule.name!.trim().isEmpty) {
@@ -351,6 +429,13 @@ class SourceParser {
     final author = await _scalar(
       rule.author,
       'ruleBookInfo.author',
+      phase,
+      content,
+      context,
+    );
+    final status = await _scalar(
+      rule.status,
+      'ruleBookInfo.status',
       phase,
       content,
       context,
@@ -429,6 +514,7 @@ class SourceParser {
       author: author,
       bookUrl: pageUrl,
       intro: intro,
+      status: status,
       kind: kind,
       lastChapter: lastChapter,
       updateTime: updateTime,
@@ -447,12 +533,12 @@ class SourceParser {
   /// 抓取 [tocUrl] 并按 `ruleToc` 解析章节列表，跟随 `nextTocUrl` 分页。
   Future<TocResult> toc(BookSource source, String tocUrl) async {
     const phase = 'toc';
+    final sample = OfflineSample.tryParse(source);
+    if (sample != null) {
+      return sample.toc(source, tocUrl);
+    }
     if (tocUrl.trim().isEmpty) {
-      throw _ruleMissing(
-        phase: phase,
-        message: '缺少目录 URL',
-        field: 'tocUrl',
-      );
+      throw _ruleMissing(phase: phase, message: '缺少目录 URL', field: 'tocUrl');
     }
     final rule = source.ruleToc;
     final diagnostics = <JsDiagnostic>[];
@@ -592,6 +678,10 @@ class SourceParser {
   /// 抓取 [chapterUrl] 并按 `ruleContent` 解析正文，跟随 `nextContentUrl` 分页。
   Future<ContentResult> content(BookSource source, String chapterUrl) async {
     const phase = 'content';
+    final sample = OfflineSample.tryParse(source);
+    if (sample != null) {
+      return sample.content(source, chapterUrl);
+    }
     if (chapterUrl.trim().isEmpty) {
       throw _ruleMissing(
         phase: phase,
@@ -619,6 +709,39 @@ class SourceParser {
         'ruleContent.imageDecode': rule.imageDecode,
       },
     );
+    // 正文规则含 `@js:` 后处理时只做静态提取：只按 `@js:` 之前的静态选择器
+    // 取原始值（例如图片属性列表），不执行 JS，并给出能力未接入诊断。
+    final contentAnalysis = analyzeRuleJs(
+      rule.content,
+      field: 'ruleContent.content',
+    );
+    final useStaticContentSelector =
+        contentAnalysis.kind == JsRuleKind.postProcess &&
+        contentAnalysis.selector.isNotEmpty;
+    final staticContentRule = useStaticContentSelector
+        ? contentAnalysis.selector
+        : rule.content!.trim();
+    if (useStaticContentSelector) {
+      diagnostics.add(
+        const JsDiagnostic(
+          code: RuleDiagnosticCode.capabilityUnsupported,
+          message:
+              '能力未接入：ruleContent.content 的 @js 后处理暂不执行，'
+              '仅按静态选择器提取图片/正文',
+          capability: 'js',
+          ruleField: 'ruleContent.content',
+        ),
+      );
+    }
+    final staticSelector = useStaticContentSelector
+        ? contentAnalysis.selector
+        : rule.content!.trim();
+    final imageSourceHint = imageSourceKindHint(staticContentRule);
+    final subSelector = rule.subContent?.trim() ?? '';
+    final subImageSourceHint = imageSourceKindHint(subSelector);
+    // 跨页共享：同一图片 URL 只输出一次，避免重复追加。
+    final seenImageSrcs = <String>{};
+    final chapterBlocks = <ContentBlock>[];
     final visited = <String>{};
     final pages = <String>[];
     final segments = <String>[];
@@ -649,6 +772,7 @@ class SourceParser {
       }
       final extraction = await _extractContent(
         rule,
+        staticContentRule,
         phase,
         response.body,
         pageUrl,
@@ -663,25 +787,63 @@ class SourceParser {
         context: context,
         mode: RuleResultMode.all,
       );
-      final subText = sub.values
+      final subValues = sub.values
           .map((v) => v.trim())
           .where((v) => v.isNotEmpty)
-          .join('\n');
+          .toList(growable: false);
+      final subText = subValues.join('\n');
       if (subText.isNotEmpty) {
         pageText = pageText.isEmpty ? subText : '$pageText\n$subText';
       }
-      if (pageText.isEmpty) {
-        throw _diagnosticException(
-          diagnostics: extraction.diagnostics,
-          hasValues: false,
-          phase: phase,
-          field: 'ruleContent.content',
-          noMatchMessage: '正文规则未匹配到内容',
-          rule: rule.content,
-          url: pageUrl,
-        );
+      final pageBlocks = <ContentBlock>[];
+      // 仅图片型书源（bookSourceType == 2）启用图文块模式；文字源（含 type 0）
+      // 即使 @html 内嵌表情或广告图，也沿用原有文本提取、清洗与替换路径。
+      if (source.bookSourceType == bookSourceTypeImage &&
+          (extraction.values.isNotEmpty || subValues.isNotEmpty)) {
+        final referer = imageRefererForPage(source.header, pageUrl);
+        if (extraction.values.isNotEmpty) {
+          pageBlocks.addAll(
+            buildPageContentBlocks(
+              values: extraction.values,
+              pageUrl: pageUrl,
+              referer: referer,
+              selector: staticSelector,
+              imageSourceHint: imageSourceHint,
+              seenImageSrcs: seenImageSrcs,
+            ),
+          );
+        }
+        if (subValues.isNotEmpty) {
+          pageBlocks.addAll(
+            buildPageContentBlocks(
+              values: subValues,
+              pageUrl: pageUrl,
+              referer: referer,
+              selector: subSelector,
+              imageSourceHint: subImageSourceHint,
+              seenImageSrcs: seenImageSrcs,
+            ),
+          );
+        }
+      }
+      if (pageText.isEmpty && pageBlocks.isEmpty) {
+        if (pageCount == 0) {
+          throw _diagnosticException(
+            diagnostics: extraction.diagnostics,
+            hasValues: false,
+            phase: phase,
+            field: 'ruleContent.content',
+            noMatchMessage: '正文规则未匹配到内容',
+            rule: rule.content,
+            url: pageUrl,
+          );
+        }
+        // 后续分页 HTTP 正常但正文无匹配：视为分页结束，保留已解析内容。
+        pages.removeLast();
+        break;
       }
       segments.add(pageText);
+      chapterBlocks.addAll(pageBlocks);
       pageCount++;
       if (pageCount >= maxPages) break;
       final nextResponse = await _evalOptional(
@@ -698,18 +860,40 @@ class SourceParser {
       if (visited.contains(nextUrl)) break;
       currentUrl = nextUrl;
     }
-    var contentText = segments.join('\n');
+    var rawContentText = segments.join('\n');
     if (rule.replaceRegex != null && rule.replaceRegex!.trim().isNotEmpty) {
-      contentText = _applyReplaceRegex(
-        contentText,
+      rawContentText = _applyReplaceRegex(
+        rawContentText,
         rule.replaceRegex!,
         phase: phase,
         field: 'ruleContent.replaceRegex',
       );
     }
+    // 识别到图片块时：blocks 承载有序图文流，content 保留清理后的文本部分
+    // （纯图正文 content 可为空串）；纯文本正文 blocks 保持空列表，content
+    // 维持原有文本语义。
+    final hasImages =
+        source.bookSourceType == bookSourceTypeImage &&
+        chapterBlocks.any((block) => block.isImage);
+    final List<ContentBlock> finalBlocks;
+    final String contentText;
+    if (hasImages) {
+      finalBlocks = _finalizeChapterBlocks(
+        chapterBlocks,
+        rule.replaceRegex,
+        phase: phase,
+      );
+      contentText = finalBlocks
+          .where((block) => block.isText)
+          .map((block) => block.text)
+          .join('\n');
+    } else {
+      finalBlocks = const <ContentBlock>[];
+      contentText = rawContentText;
+    }
     final orderedPages = pages.isEmpty ? chapterUrl : pages.last;
     final resources = _extractResources(
-      contentText,
+      rawContentText,
       rule.sourceRegex,
       baseUrl: orderedPages,
       phase: phase,
@@ -722,7 +906,45 @@ class SourceParser {
       resources: resources,
       imageStyle: parseContentImageStyle(rule.imageStyle),
       diagnostics: diagnostics,
+      blocks: finalBlocks,
     );
+  }
+
+  /// 章节图文块收尾：按 `replaceRegex` 清理文本块、丢弃空文本块、合并相邻
+  /// 文本块；图片块原样保留（去重已在逐页构建时完成）。
+  List<ContentBlock> _finalizeChapterBlocks(
+    List<ContentBlock> blocks,
+    String? replaceRegex, {
+    required String phase,
+  }) {
+    final pattern = replaceRegex?.trim() ?? '';
+    final result = <ContentBlock>[];
+    for (final block in blocks) {
+      if (!block.isText) {
+        result.add(block);
+        continue;
+      }
+      var text = block.text;
+      if (pattern.isNotEmpty) {
+        text = _applyReplaceRegex(
+          text,
+          replaceRegex!,
+          phase: phase,
+          field: 'ruleContent.replaceRegex',
+        );
+      }
+      text = text.trim();
+      if (text.isEmpty) continue;
+      if (result.isNotEmpty && result.last.isText) {
+        result[result.length - 1] = ContentBlock(
+          type: ContentBlock.typeText,
+          text: '${result.last.text}\n$text',
+        );
+      } else {
+        result.add(ContentBlock(type: ContentBlock.typeText, text: text));
+      }
+    }
+    return List<ContentBlock>.unmodifiable(result);
   }
 
   /// 将 `ruleContent.imageStyle` 解析为结构化显示模式（**语义待验证**：
@@ -769,11 +991,7 @@ class SourceParser {
       return ReviewResult(diagnostics: diagnostics, skipped: true);
     }
     if (reviewUrl.trim().isEmpty) {
-      throw _ruleMissing(
-        phase: phase,
-        message: '缺少段评 URL',
-        field: 'reviewUrl',
-      );
+      throw _ruleMissing(phase: phase, message: '缺少段评 URL', field: 'reviewUrl');
     }
     if (rule.contentRule == null || rule.contentRule!.trim().isEmpty) {
       throw _ruleMissing(
@@ -1181,8 +1399,10 @@ class SourceParser {
     return items;
   }
 
-  Future<({String text, List<JsDiagnostic> diagnostics})> _extractContent(
+  Future<({List<String> values, String text, List<JsDiagnostic> diagnostics})>
+  _extractContent(
     ContentRule rule,
+    String contentRule,
     String phase,
     String body,
     String pageUrl,
@@ -1191,7 +1411,7 @@ class SourceParser {
     final primary = await _eval(
       phase: phase,
       field: 'ruleContent.content',
-      rule: rule.content,
+      rule: contentRule,
       content: body,
       context: context,
       mode: RuleResultMode.all,
@@ -1222,7 +1442,7 @@ class SourceParser {
           ? batchValues.sublist(0, maxBatch)
           : batchValues;
     }
-    return (text: values.join('\n'), diagnostics: diagnostics);
+    return (values: values, text: values.join('\n'), diagnostics: diagnostics);
   }
 
   String _applyReplaceRegex(
@@ -1384,12 +1604,7 @@ class SourceParser {
     }
     try {
       return await ruleEngine.evaluate(
-        RuleRequest(
-          rule: rule,
-          content: content,
-          context: context,
-          mode: mode,
-        ),
+        RuleRequest(rule: rule, content: content, context: context, mode: mode),
       );
     } on ParserException {
       rethrow;
@@ -1595,9 +1810,7 @@ class SourceParser {
 
   /// 按 [classifyRuleOutcome] 的优先级挑选主导错误诊断：
   /// 超时/取消 > 能力未接入 > 执行失败 > 缺规则 > 其他错误。
-  static JsDiagnostic? _dominantDiagnostic(
-    Iterable<JsDiagnostic> diagnostics,
-  ) {
+  static JsDiagnostic? _dominantDiagnostic(Iterable<JsDiagnostic> diagnostics) {
     JsDiagnostic? unsupported;
     JsDiagnostic? executionFailure;
     JsDiagnostic? missing;

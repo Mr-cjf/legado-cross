@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:legado_cross/core/legado_core.dart';
 import 'package:legado_cross/features/reader/data/demo_books.dart';
@@ -9,6 +11,7 @@ import 'package:legado_cross/features/reader/data/source_import_service.dart';
 import 'package:legado_cross/features/reader/presentation/reader_page.dart';
 import 'package:legado_cross/features/reader/presentation/reader_shell.dart';
 import 'package:legado_cross/features/reader/presentation/reader_style_panel.dart';
+import 'package:legado_cross/features/reader/presentation/reader_theme.dart';
 import 'package:legado_cross/features/reader/presentation/reader_toc_panel.dart';
 import 'package:legado_cross/features/reader/presentation/shelf_components.dart';
 import 'package:material_ui/material_ui.dart';
@@ -20,6 +23,35 @@ const Size _desktopSize = Size(1280, 800);
 String _opening(DemoBook book, int chapterIndex) {
   final paragraph = book.chapters[chapterIndex].paragraphs.first;
   return paragraph.length > 10 ? paragraph.substring(0, 10) : paragraph;
+}
+
+bool? _paperSelected(WidgetTester tester, String label) {
+  final option = find.ancestor(
+    of: find.descendant(of: find.byType(ReaderStylePanel), matching: find.text(label)),
+    matching: find.byWidgetPredicate(
+      (widget) => widget is Semantics && widget.properties.selected != null,
+    ),
+  );
+  expect(option, findsOneWidget, reason: '每个纸张选项应有选中态语义：$label');
+  return tester.widget<Semantics>(option).properties.selected;
+}
+
+/// 正文段落样式（分页与滚动模式都以带样式的 Text 渲染正文）。
+TextStyle _bodyTextStyle(WidgetTester tester, String opening) {
+  return tester.widget<Text>(find.textContaining(opening).first).style!;
+}
+
+/// 以亮色主题直接挂载阅读页，不依赖壳层当前主题。
+Future<void> _pumpStandaloneReader(
+  WidgetTester tester, {
+  required ReaderController controller,
+  required BookshelfBook book,
+}) async {
+  await tester.pumpWidget(MaterialApp(
+    theme: buildModuTheme(),
+    home: ReaderPage(book: book, controller: controller),
+  ));
+  await tester.pumpAndSettle();
 }
 
 Future<ReaderController> _pumpReader(
@@ -175,21 +207,248 @@ void main() {
     expect(find.textContaining(_opening(first, 0), findRichText: true), findsWidgets);
   });
 
-  testWidgets('样式设置：切换夜间主题并调整字号', (tester) async {
-    final controller = await _joinDemosAndOpenFirst(tester);
+  testWidgets('样式设置：亮色模式纸张切换夜读、保留会话记忆并调整字号', (tester) async {
+    final storage = await _seedHalfwayThroughFirstDemo();
+    final controller = ReaderController(
+      storage: storage,
+      services: createDefaultAppServices(),
+      progressSaveDebounce: const Duration(milliseconds: 1),
+    );
+    addTearDown(controller.dispose);
+    await controller.load();
+    final book = controller.lastReadBook!;
+    final opening = _opening(findDemoBook(book.id)!, 1);
+    final fontSizeBefore = controller.settings.fontSize;
+    tester.view.physicalSize = _phoneSize;
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    Future<void> pumpReaderPage() async {
+      await tester.pumpWidget(MaterialApp(
+        theme: buildModuTheme(),
+        home: ReaderPage(book: book, controller: controller),
+      ));
+      await tester.pumpAndSettle();
+    }
+
+    Color? bodyColor() => tester.widget<Text>(
+          find.textContaining(opening).first,
+        ).style?.color;
+    Color? pageBackground() => tester.widget<Scaffold>(
+          find.descendant(of: find.byType(ReaderPage), matching: find.byType(Scaffold)),
+        ).backgroundColor;
+
+    await pumpReaderPage();
+    expect(bodyColor(), ReaderPaper.white.ink, reason: '亮色模式默认使用纸白纸张');
+    expect(pageBackground(), ReaderPaper.white.background);
 
     await tester.tap(find.byTooltip('样式设置'));
     await tester.pumpAndSettle();
-    expect(find.text('阅读主题'), findsOneWidget);
+    expect(find.text('亮色模式纸张'), findsOneWidget);
+    expect(find.text('暗色模式纸张'), findsNothing);
+    expect(find.text('阅读主题'), findsNothing);
     expect(find.text('字号'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(ReaderStylePanel),
+        matching: find.text('${fontSizeBefore.round()}'),
+      ),
+      findsOneWidget,
+    );
+    expect(_paperSelected(tester, '纸白'), isTrue);
+    expect(_paperSelected(tester, '夜读'), isFalse);
 
-    await tester.tap(find.text('夜间'));
+    await tester.tap(find.descendant(
+      of: find.byType(ReaderStylePanel),
+      matching: find.text('夜读'),
+    ));
     await tester.pumpAndSettle();
-    expect(controller.settings.themeId, ReaderThemeId.night);
+    expect(_paperSelected(tester, '夜读'), isTrue, reason: '夜读选项应处于选中态');
+    expect(_paperSelected(tester, '纸白'), isFalse);
+    expect(bodyColor(), ReaderPaper.night.ink, reason: '夜读纸张应改变正文墨色');
+    expect(pageBackground(), ReaderPaper.night.background, reason: '夜读纸张应改变页面背景');
+    expect(controller.settings.themeId, isNot(ReaderThemeId.night), reason: '不再写旧 settings.themeId');
 
+    await tester.ensureVisible(find.byTooltip('增大字号'));
+    await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('增大字号'));
     await tester.pumpAndSettle();
-    expect(controller.settings.fontSize, ReaderSettings.defaultFontSize + 1);
+    expect(controller.settings.fontSize, fontSizeBefore + 1);
+    expect(
+      find.descendant(
+        of: find.byType(ReaderStylePanel),
+        matching: find.text('${fontSizeBefore.round() + 1}'),
+      ),
+      findsOneWidget,
+    );
+
+    // 会话记忆：重新进入同一本书仍保留夜读纸张与字号，不依赖旧 themeId。
+    await tester.ensureVisible(find.byTooltip('关闭样式设置'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('关闭样式设置'));
+    await tester.pumpAndSettle();
+    expect(find.byType(ReaderStylePanel), findsNothing);
+    await tester.pumpWidget(const MaterialApp(home: SizedBox.shrink()));
+    await tester.pumpAndSettle();
+    await pumpReaderPage();
+    expect(bodyColor(), ReaderPaper.night.ink, reason: '重进后正文仍为夜读纸张');
+    expect(pageBackground(), ReaderPaper.night.background, reason: '重进后页面背景仍为夜读纸张');
+    expect(controller.settings.fontSize, fontSizeBefore + 1);
+    await tester.tap(find.byTooltip('样式设置'));
+    await tester.pumpAndSettle();
+    expect(find.text('亮色模式纸张'), findsOneWidget);
+    expect(_paperSelected(tester, '夜读'), isTrue);
+    expect(_paperSelected(tester, '纸白'), isFalse);
+  });
+
+  testWidgets('样式设置：新会话无历史设置默认字号 20，增大到 21 并同步到正文', (tester) async {
+    final storage = await _seedHalfwayThroughFirstDemo();
+    // 预置流程会回写一次默认设置；移除后模拟从未保存过设置的新会话。
+    await storage.remove(ReaderController.settingsKey);
+    expect(
+      storage.snapshot.containsKey(ReaderController.settingsKey),
+      isFalse,
+      reason: '新会话不应预置任何历史设置',
+    );
+    final controller = ReaderController(
+      storage: storage,
+      services: createDefaultAppServices(),
+      progressSaveDebounce: const Duration(milliseconds: 1),
+    );
+    addTearDown(controller.dispose);
+    await controller.load();
+    final book = controller.lastReadBook!;
+    final opening = _opening(findDemoBook(book.id)!, 1);
+    tester.view.physicalSize = _phoneSize;
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    expect(
+      controller.settings.fontSize,
+      kModuReaderDefaults.fontSize,
+      reason: '新会话未保存设置时应采用墨读默认字号 20',
+    );
+    await _pumpStandaloneReader(tester, controller: controller, book: book);
+    expect(
+      _bodyTextStyle(tester, opening).fontSize,
+      kModuReaderDefaults.fontSize,
+      reason: '实际正文初始字号应为 20',
+    );
+
+    await tester.tap(find.byTooltip('样式设置'));
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(of: find.byType(ReaderStylePanel), matching: find.text('20')),
+      findsOneWidget,
+      reason: '样式面板应显示初始字号 20',
+    );
+
+    await tester.ensureVisible(find.byTooltip('增大字号'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('增大字号'));
+    await tester.pumpAndSettle();
+
+    expect(controller.settings.fontSize, kModuReaderDefaults.fontSize + 1);
+    expect(
+      find.descendant(of: find.byType(ReaderStylePanel), matching: find.text('21')),
+      findsOneWidget,
+      reason: '样式面板应显示增大后的字号 21',
+    );
+    expect(
+      _bodyTextStyle(tester, opening).fontSize,
+      kModuReaderDefaults.fontSize + 1,
+      reason: '实际正文应随字号同步到 21',
+    );
+  });
+
+  testWidgets('样式设置：已保存完整旧默认且字号 18 的用户保留 18，增大到 19', (tester) async {
+    final storage = await _seedHalfwayThroughFirstDemo();
+    await storage.writeString(
+      ReaderController.settingsKey,
+      jsonEncode(<String, Object>{
+        'fontSize': 18,
+        'lineHeight': 1.6,
+        'paragraphSpacing': 0.5,
+        'firstLineIndent': true,
+        'align': 'justify',
+        'themeId': 'paper',
+        'pageMode': 'auto',
+        'marginLevel': 1,
+      }),
+    );
+    final controller = ReaderController(
+      storage: storage,
+      services: createDefaultAppServices(),
+      progressSaveDebounce: const Duration(milliseconds: 1),
+    );
+    addTearDown(controller.dispose);
+    await controller.load();
+    final book = controller.lastReadBook!;
+    final opening = _opening(findDemoBook(book.id)!, 1);
+    tester.view.physicalSize = _phoneSize;
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    expect(controller.settings.fontSize, 18.0, reason: '已保存的用户字号 18 不应被新默认覆盖');
+    await _pumpStandaloneReader(tester, controller: controller, book: book);
+    expect(
+      _bodyTextStyle(tester, opening).fontSize,
+      18.0,
+      reason: '已保存用户设置时实际正文应保留 18',
+    );
+
+    await tester.tap(find.byTooltip('样式设置'));
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(of: find.byType(ReaderStylePanel), matching: find.text('18')),
+      findsOneWidget,
+      reason: '样式面板应显示已保存的字号 18',
+    );
+
+    await tester.ensureVisible(find.byTooltip('增大字号'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('增大字号'));
+    await tester.pumpAndSettle();
+    expect(controller.settings.fontSize, 19.0);
+    expect(_bodyTextStyle(tester, opening).fontSize, 19.0);
+  });
+
+  testWidgets('样式设置：面板未关闭直接卸载阅读页不抛停用组件或释放后 setState 异常', (tester) async {
+    final storage = await _seedHalfwayThroughFirstDemo();
+    final controller = ReaderController(
+      storage: storage,
+      services: createDefaultAppServices(),
+      progressSaveDebounce: const Duration(milliseconds: 1),
+    );
+    addTearDown(controller.dispose);
+    await controller.load();
+    final book = controller.lastReadBook!;
+    tester.view.physicalSize = _phoneSize;
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await _pumpStandaloneReader(tester, controller: controller, book: book);
+    await tester.tap(find.byTooltip('样式设置'));
+    await tester.pumpAndSettle();
+    expect(find.byType(ReaderStylePanel), findsOneWidget);
+
+    // 不先关闭面板，直接替换整棵树卸载 ReaderPage。
+    await tester.pumpWidget(const MaterialApp(home: SizedBox.shrink()));
+    await tester.pumpAndSettle();
+    expect(
+      tester.takeException(),
+      isNull,
+      reason: '卸载阅读页时面板不应再访问已停用组件上下文或已释放的 State',
+    );
+    expect(find.byType(ReaderStylePanel), findsNothing);
+
+    // 再次进入同一本书仍正常，无遗留异常。
+    await _pumpStandaloneReader(tester, controller: controller, book: book);
+    expect(tester.takeException(), isNull);
+    expect(
+      find.textContaining(_opening(findDemoBook(book.id)!, 1)),
+      findsWidgets,
+    );
   });
 
   testWidgets('目录面板：展示章节列表并跳转到第二章', (tester) async {

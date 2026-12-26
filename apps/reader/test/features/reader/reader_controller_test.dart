@@ -31,7 +31,9 @@ void main() {
     expect(controller.hasDemoBooks, isFalse);
     expect(controller.lastReadBook, isNull);
     expect(controller.continueReadingBook, isNull);
-    expect(controller.settings, ReaderSettings.defaults);
+    expect(controller.settings, ReaderSettings.moduDefaults);
+    expect(controller.settings.fontSize, 20);
+    expect(controller.settings.lineHeight, closeTo(1.95, 1e-9));
     controller.dispose();
   });
 

@@ -4,45 +4,72 @@ import 'dart:math' as math;
 import 'package:flutter/services.dart' show KeyDownEvent, LogicalKeyboardKey;
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/parser/offline_sample.dart';
+import '../../../core/parser/source_dispatch.dart';
 import '../data/reader_content_repository.dart';
 import '../data/reader_controller.dart';
 import '../data/reader_models.dart';
 import '../data/reader_settings.dart';
+import 'image_reader_page.dart' show ReaderImageFlow, ReaderImageLoader, ReaderImagePosition;
 import 'pagination.dart';
 import 'reader_style_panel.dart';
 import 'reader_theme.dart';
 import 'reader_toc_panel.dart';
+import 'region_status.dart';
 
-/// 阅读页：章节正文（翻页 / 连续滚动）、目录、样式设置、进度保存与恢复。
-///
-/// 三档响应式：
-/// - <600 手机：单栏正文，目录与样式为底部弹层；
-/// - 600–1023 平板：翻页模式下可双栏（内容宽度足够时自动启用），目录与样式为底部弹层；
-/// - ≥1024 桌面：左侧目录侧栏 + 中间正文 + 右侧样式面板（可开关）。
-///
-/// 进度真源是「章节序号 + 章节内字符偏移」：翻页、滚动、改字号、切主题、
-/// 调整窗口尺寸后都通过字符偏移保持位置；离开页面时立即落盘。
+/// 阅读页：翻页、滚动和图文流共用目录、样式与阅读进度。
 class ReaderPage extends StatefulWidget {
   const ReaderPage({
     super.key,
     required this.book,
     required this.controller,
     this.onBack,
+    this.initialChapterIndex,
+    this.chapterRequestId = 0,
+    this.readingKind,
+    this.onOpenDetails,
+    this.onSwitchSource,
+    this.onDownload,
+    this.paperPreferences,
+    this.onPaperPreferencesChanged,
+    this.imageLoader,
+    this.allowTrialAdd = true,
   });
 
   final BookshelfBook book;
   final ReaderController controller;
 
-  /// 自定义返回动作；为空时使用 `Navigator.maybePop`。
+  /// 保存进度、完成试读决策后返回。调用方可用此回调恢复打开阅读器前的页面。
   final VoidCallback? onBack;
+
+  /// 详情页选择章节时从该章开头进入；省略时继续上次阅读。
+  final int? initialChapterIndex;
+
+  /// 外部选章指令的递增编号；同书重建时编号变化即使章节未变也会再次执行指令（回到章首）。
+  final int chapterRequestId;
+
+  /// 省略时从当前书源判断阅读形态。带图文块的章节始终按块排序阅读。
+  final SourceReadingKind? readingKind;
+  final ValueChanged<BookshelfBook>? onOpenDetails;
+  final ValueChanged<BookshelfBook>? onSwitchSource;
+  final ValueChanged<BookshelfBook>? onDownload;
+  final ReaderPaperPreferences? paperPreferences;
+  final ValueChanged<ReaderPaperPreferences>? onPaperPreferencesChanged;
+  final ReaderImageLoader? imageLoader;
+  final bool allowTrialAdd;
 
   @override
   State<ReaderPage> createState() => _ReaderPageState();
 }
 
 class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
+  static final _sessionPapers = Expando<ReaderPaperPreferences>();
+  static const _imageProgressUnits = 10000;
+
   // ---- 样式 ----
   late ReaderSettings _settings;
+  late ReaderPaperPreferences _paperPreferences;
+  Brightness? _brightnessOverride;
 
   // ---- 目录与章节 ----
   List<ChapterInfo>? _toc;
@@ -61,7 +88,14 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
   int _chapterRequestId = 0;
   int? _failedIndex;
   int? _failedOffset;
+  double? _failedFraction;
   bool _failedToEnd = false;
+  int _bookRequestId = 0;
+  int _chapterRevision = 0;
+  SourceReadingKind _readingKind = SourceReadingKind.text;
+  bool _readingKindExplicit = false;
+  String _sourceName = '';
+  bool _isOfflineComic = false;
 
   // ---- 分页 / 滚动 ----
   ChapterPagination? _pagination;
@@ -82,26 +116,51 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
   int _scrollCharOffset = 0;
   bool _scrollNeedRestore = false;
   late final ValueNotifier<double> _scrollFractionNotifier;
+  final _imagePosition = ValueNotifier<ReaderImagePosition?>(null);
+  final _tocRevision = ValueNotifier<int>(0);
+  double _imageFraction = 0;
+  double _imageBrightness = 1;
+  double _zoom = 1;
 
   // ---- 界面状态 ----
   bool _chromeVisible = true;
   bool? _tocSideOpen;
   bool? _styleSideOpen;
+  bool _exitPending = false;
+  bool _leaving = false;
+  bool _shelfCommitPending = false;
+  bool _bookmarkPending = false;
+  double? _chapterPreview;
+  final _readerFocus = FocusNode(debugLabel: '阅读正文');
+  final _backFocus = FocusNode(debugLabel: '返回来处');
+  final _tocFocus = FocusNode(debugLabel: '阅读目录');
+  final _styleFocus = FocusNode(debugLabel: '阅读样式');
+  final _dockTocFocus = FocusNode(debugLabel: '底栏目录');
+  final _dockSettingsFocus = FocusNode(debugLabel: '底栏设置');
+  FocusNode? _tocReturnFocus;
+  FocusNode? _styleReturnFocus;
+  ModalRoute<dynamic>? _styleSheetRoute;
+
+  bool get _imageMode {
+    // 有明确来源类型（bookSourceType / 外部 readingKind）时只按来源类型分派；
+    // 仅在来源元数据缺失的离线回读时才借助缓存章节的图文块兜底。
+    if (_readingKindExplicit) return _readingKind == SourceReadingKind.image;
+    return _readingKind == SourceReadingKind.image || (_chapter?.hasBlocks ?? false);
+  }
+  bool get _isTrial => widget.controller.isTrialBook(widget.book.id);
+  bool get _canAddTrial => widget.allowTrialAdd && !_isOfflineComic;
+  Brightness get _brightness => _brightnessOverride ?? Theme.of(context).brightness;
+  ReaderPaper get _paper => _paperPreferences.forBrightness(_brightness);
+
+  ReaderThemePalette get _palette => _paletteFor(_settings, _paper);
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _settings = widget.controller.settings;
-    final progress = widget.controller.progressFor(widget.book);
-    _chapterIndex = progress?.chapterIndex ?? 0;
-    _pendingOffset = progress?.charOffset ?? 0;
-    _scrollCharOffset = _pendingOffset;
-    final length = progress?.chapterLength ?? 0;
-    _scrollFraction = length > 0 ? (progress!.charOffset / length).clamp(0.0, 1.0).toDouble() : 0;
-    _scrollRestoreFraction = _scrollFraction;
-    _scrollFractionNotifier = ValueNotifier<double>(_scrollFraction);
-    _scrollController = ScrollController();
+    _scrollFractionNotifier = ValueNotifier<double>(0);
+    _scrollController = ScrollController(keepScrollOffset: false);
+    _readBookState(startAt: widget.initialChapterIndex);
     // 书架上的提示条不应跟进阅读页、遮住底栏的翻章按钮。
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
@@ -110,20 +169,101 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     unawaited(_loadInitial());
   }
 
+  void _readBookState({int? startAt}) {
+    final settings = widget.controller.settings;
+    // 以控制器加载的设置为准：用户保存过的字号等服务端默认值（包括显式 18）不被页面改写。
+    _settings = settings;
+    final legacyPaper = ReaderPaper.fromThemeId(settings.themeId);
+    _paperPreferences = widget.paperPreferences ?? _sessionPapers[widget.controller] ??
+        const ReaderPaperPreferences().withPaper(legacyPaper.brightness, legacyPaper);
+    final progress = widget.controller.progressFor(widget.book);
+    _chapterIndex = startAt ?? progress?.chapterIndex ?? 0;
+    _pendingOffset = startAt == null ? progress?.charOffset ?? 0 : 0;
+    _scrollCharOffset = _pendingOffset;
+    _scrollFraction = startAt == null ? progress?.chapterFraction ?? 0 : 0;
+    _scrollRestoreFraction = _scrollFraction;
+    _readingKind = widget.readingKind ?? SourceReadingKind.text;
+    _readingKindExplicit = widget.readingKind != null;
+    _sourceName = widget.book.sourceName;
+    _isOfflineComic = false;
+  }
+
+  @override
+  void didUpdateWidget(covariant ReaderPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final oldBook = oldWidget.book;
+    final book = widget.book;
+    final preferences = widget.paperPreferences;
+    if (preferences != null && preferences != oldWidget.paperPreferences) _paperPreferences = preferences;
+    if (oldWidget.controller == widget.controller && oldBook.id == book.id &&
+        oldBook.sourceUrl == book.sourceUrl && oldBook.bookUrl == book.bookUrl &&
+        oldBook.tocUrl == book.tocUrl && oldWidget.readingKind == widget.readingKind) {
+      final requestChanged = widget.chapterRequestId != oldWidget.chapterRequestId;
+      if (oldWidget.initialChapterIndex != widget.initialChapterIndex || requestChanged) {
+        _applyChapterInstruction(widget.initialChapterIndex, force: requestChanged);
+      }
+      return;
+    }
+    _bookRequestId++;
+    _chapterRequestId++;
+    _toc = null;
+    _tocLoading = false;
+    _chapter = null;
+    _chapterLoading = false;
+    _chapterError = null;
+    _jumpingIndex = null;
+    _pagination = null;
+    _paginationKey = null;
+    _activeMode = null;
+    _chapterPreview = null;
+    // 同书换源不使用可能过期的 initialChapterIndex；换到另一本书才按新指令的起始章进入。
+    _readBookState(startAt: oldBook.id == book.id ? null : widget.initialChapterIndex);
+    unawaited(_loadInitial());
+  }
+
+  /// 同书重建时仅在 `initialChapterIndex` 变化或 `chapterRequestId` 递增后执行指定章指令；
+  /// [force] 为 true 时同一章重复指令也会生效（回到章首）。
+  /// 一般重建、滚动和换源（book 字段变化）不会重新套用旧指令。
+  void _applyChapterInstruction(int? index, {bool force = false}) {
+    if (index == null || _leaving) return;
+    final toc = _toc;
+    if (toc == null || toc.isEmpty) {
+      _chapterIndex = index < 0 ? 0 : index;
+      _pendingOffset = 0;
+      _scrollCharOffset = 0;
+      _scrollFraction = 0;
+      _scrollRestoreFraction = 0;
+      if (!_tocLoading) unawaited(_loadInitial());
+      return;
+    }
+    if (index < 0 || index >= toc.length) return;
+    if (!force && index == _chapterIndex && _chapter != null && _chapterError == null) return;
+    unawaited(_loadChapter(index, restoreOffset: 0, restoreFraction: 0));
+  }
+
   @override
   void dispose() {
+    _dismissStyleSheetRoute();
     WidgetsBinding.instance.removeObserver(this);
-    _persistProgress(immediate: true);
+    if (!_leaving) unawaited(_persistProgress(immediate: true));
     unawaited(widget.controller.flush());
     _scrollController.dispose();
     _scrollFractionNotifier.dispose();
+    _imagePosition.dispose();
+    _tocRevision.dispose();
+    _readerFocus.dispose();
+    _backFocus.dispose();
+    _tocFocus.dispose();
+    _styleFocus.dispose();
+    _dockTocFocus.dispose();
+    _dockSettingsFocus.dispose();
     super.dispose();
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused || state == AppLifecycleState.inactive || state == AppLifecycleState.hidden) {
-      _persistProgress(immediate: true);
+      unawaited(_persistProgress(immediate: true));
     }
   }
 
@@ -131,24 +271,52 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
   // 加载
   // -------------------------------------------------------------------------
 
+  void _notifyTocChanged() {
+    if (mounted) _tocRevision.value++;
+  }
+
   Future<void> _loadInitial() async {
-    if (_tocLoading) return;
+    if (_tocLoading || _leaving) return;
+    final request = ++_bookRequestId;
     setState(() {
       _tocLoading = true;
       _tocError = null;
       _tocErrorDetail = null;
       _tocErrorCanRetry = true;
     });
+    _notifyTocChanged();
+    final controller = widget.controller;
+    final book = widget.book;
+    if (book.isNetwork) {
+      try {
+        final source = await controller.content.findSource(book.sourceUrl);
+        if (!mounted || request != _bookRequestId || _leaving) return;
+        if (source != null) {
+          setState(() {
+            _readingKind = widget.readingKind ?? controller.readingKindOfSource(source);
+            _readingKindExplicit = true;
+            _sourceName = source.bookSourceName.trim();
+            final offlineSample = OfflineSample.tryParse(source);
+            _isOfflineComic = _readingKind == SourceReadingKind.image &&
+                offlineSample != null &&
+                (offlineSample.containsPath(book.bookUrl) || offlineSample.containsPath(book.tocUrl));
+          });
+        }
+      } catch (_) {
+        // Cached chapters can still be read if source metadata is unavailable.
+      }
+    }
+    if (!mounted || request != _bookRequestId || _leaving) return;
     try {
-      final toc = await widget.controller.content.loadToc(widget.book);
-      if (!mounted) return;
+      final toc = await controller.content.loadToc(book);
+      if (!mounted || request != _bookRequestId || _leaving) return;
       if (toc.isEmpty) {
         setState(() {
           _toc = toc;
           _tocLoading = false;
-          _tocError = '这本书的目录是空的，可以返回书架换一本，或检查书源规则。';
           _tocErrorCanRetry = false;
         });
+        _notifyTocChanged();
         return;
       }
       final clampedIndex = _chapterIndex.clamp(0, toc.length - 1);
@@ -158,30 +326,37 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
         _tocError = null;
         _chapterIndex = clampedIndex;
       });
-      unawaited(widget.controller.markActive(widget.book.id));
-      await _loadChapter(clampedIndex, restoreOffset: _pendingOffset);
+      _notifyTocChanged();
+      if (controller.isInShelf(book.id)) unawaited(controller.markActive(book.id));
+      await _loadChapter(
+        clampedIndex,
+        restoreOffset: _pendingOffset,
+        restoreFraction: _scrollRestoreFraction,
+      );
     } on ReaderLoadException catch (error) {
-      if (!mounted) return;
+      if (!mounted || request != _bookRequestId || _leaving) return;
       setState(() {
         _tocLoading = false;
         _tocError = error.message;
         _tocErrorDetail = error.detail;
         _tocErrorCanRetry = error.canRetry;
       });
+      _notifyTocChanged();
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted || request != _bookRequestId || _leaving) return;
       setState(() {
         _tocLoading = false;
         _tocError = '目录加载失败，请稍后重试。';
         _tocErrorDetail = null;
         _tocErrorCanRetry = true;
       });
+      _notifyTocChanged();
     }
   }
 
-  Future<void> _loadChapter(int index, {int? restoreOffset, bool toEnd = false}) async {
+  Future<void> _loadChapter(int index, {int? restoreOffset, double? restoreFraction, bool toEnd = false}) async {
     final toc = _toc;
-    if (toc == null || toc.isEmpty) return;
+    if (toc == null || toc.isEmpty || _leaving) return;
     if (index < 0 || index >= toc.length) return;
     if (_chapterLoading && _jumpingIndex == index) return;
 
@@ -192,17 +367,19 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
       _chapterError = null;
       _chapterErrorDetail = null;
       _chapterErrorCanRetry = true;
+      _chapterPreview = null;
     });
 
     try {
       final text = await widget.controller.content.loadChapter(widget.book, index);
-      if (!mounted || requestId != _chapterRequestId) return;
+      if (!mounted || requestId != _chapterRequestId || _leaving) return;
       final length = text.charLength;
       final target = (toEnd ? length : (restoreOffset ?? 0)).clamp(0, length).toInt();
       final fraction = length > 0 ? target / length : 0.0;
       setState(() {
         _chapterIndex = index;
         _chapter = text;
+        _chapterRevision++;
         _chapterLoading = false;
         _jumpingIndex = null;
         _chapterError = null;
@@ -215,29 +392,34 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
         _scrollRestoreFraction = fraction;
         _scrollFractionNotifier.value = fraction;
         _scrollNeedRestore = true;
+        _imageFraction = toEnd ? 1 : restoreFraction ?? 0;
+        _imagePosition.value = null;
         _turnDirection = 1;
         _failedIndex = null;
         _failedOffset = null;
+        _failedFraction = null;
         _failedToEnd = false;
       });
-      _persistProgress(immediate: true);
+      unawaited(_persistProgress(immediate: true));
     } on ReaderLoadException catch (error) {
-      if (!mounted || requestId != _chapterRequestId) return;
+      if (!mounted || requestId != _chapterRequestId || _leaving) return;
       _handleChapterFailure(
         error.message,
         detail: error.detail,
         canRetry: error.canRetry,
         index: index,
         restoreOffset: restoreOffset,
+        restoreFraction: restoreFraction,
         toEnd: toEnd,
       );
     } catch (_) {
-      if (!mounted || requestId != _chapterRequestId) return;
+      if (!mounted || requestId != _chapterRequestId || _leaving) return;
       _handleChapterFailure(
         '章节加载失败，请稍后重试。',
         canRetry: true,
         index: index,
         restoreOffset: restoreOffset,
+        restoreFraction: restoreFraction,
         toEnd: toEnd,
       );
     }
@@ -249,29 +431,25 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     required bool canRetry,
     required int index,
     int? restoreOffset,
+    double? restoreFraction,
     bool toEnd = false,
   }) {
-    final hasContent = _chapter != null;
     setState(() {
       _chapterLoading = false;
       _jumpingIndex = null;
-      if (!hasContent) {
-        _chapterError = message;
-        _chapterErrorDetail = detail;
-        _chapterErrorCanRetry = canRetry;
-        _failedIndex = index;
-        _failedOffset = restoreOffset;
-        _failedToEnd = toEnd;
-      }
+      _chapterError = message;
+      _chapterErrorDetail = detail;
+      _chapterErrorCanRetry = canRetry;
+      _failedIndex = index;
+      _failedOffset = restoreOffset;
+      _failedFraction = restoreFraction;
+      _failedToEnd = toEnd;
     });
-    if (hasContent) {
-      _showMessage(message);
-    }
   }
 
   void _retryChapter() {
     final index = _failedIndex ?? _chapterIndex;
-    _loadChapter(index, restoreOffset: _failedOffset, toEnd: _failedToEnd);
+    unawaited(_loadChapter(index, restoreOffset: _failedOffset, restoreFraction: _failedFraction, toEnd: _failedToEnd));
   }
 
   // -------------------------------------------------------------------------
@@ -280,20 +458,39 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
 
   int get _currentCharOffset => _activeMode == ReaderPageMode.scroll ? _scrollCharOffset : _pendingOffset;
 
-  void _persistProgress({bool immediate = false}) {
+  Future<void> _persistProgress({bool immediate = false}) async {
     final toc = _toc;
     final chapter = _chapter;
-    if (toc == null || toc.isEmpty || chapter == null) return;
-    final offset = _currentCharOffset.clamp(0, chapter.charLength).toInt();
+    final controller = widget.controller;
+    final bookId = widget.book.id;
+    if (_leaving ||
+        _shelfCommitPending ||
+        toc == null ||
+        toc.isEmpty ||
+        chapter == null ||
+        (!controller.isInShelf(bookId) && !_isTrial)) {
+      return;
+    }
+    final length = _imageMode ? _imageProgressUnits : chapter.charLength;
+    final offset = _imageMode
+        ? (_imageFraction * length).round()
+        : _currentCharOffset.clamp(0, length).toInt();
     final progress = ReadingProgress(
-      bookId: widget.book.id,
+      bookId: bookId,
       chapterIndex: _chapterIndex,
       charOffset: offset,
-      chapterLength: chapter.charLength,
+      chapterLength: length,
       chapterCount: toc.length,
       updatedAt: DateTime.now(),
     );
-    unawaited(widget.controller.saveProgress(progress, notify: false, immediate: immediate));
+    await controller.saveProgress(progress, notify: false, immediate: immediate);
+  }
+
+  void _onImagePositionChanged(ReaderImagePosition position) {
+    if (_leaving || !_imageMode) return;
+    _imageFraction = position.fraction;
+    _imagePosition.value = position;
+    unawaited(_persistProgress());
   }
 
   // -------------------------------------------------------------------------
@@ -332,10 +529,27 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
 
   void _applySettings(ReaderSettings next) {
     if (next == _settings) return;
+    if (!mounted) return;
     setState(() {
+      if (_activeMode == ReaderPageMode.scroll && !_imageMode) {
+        _scrollRestoreFraction = _scrollFraction;
+        _scrollNeedRestore = true;
+      }
       _settings = next;
     });
     unawaited(widget.controller.updateSettings(next));
+  }
+
+  void _applyPaperPreferences(ReaderPaperPreferences next) {
+    if (!mounted) return;
+    setState(() => _paperPreferences = next);
+    _sessionPapers[widget.controller] = next;
+    widget.onPaperPreferencesChanged?.call(next);
+  }
+
+  void _toggleNight() {
+    final next = _brightness == Brightness.dark ? Brightness.light : Brightness.dark;
+    setState(() => _brightnessOverride = next);
   }
 
   void _toggleChrome() {
@@ -356,7 +570,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
         _pageIndex = target;
         _pendingOffset = pagination.offsetForPage(target);
       });
-      _persistProgress();
+      unawaited(_persistProgress());
       return;
     }
     if (delta > 0) {
@@ -398,20 +612,173 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     _jumpChapter(_chapterIndex + 1);
   }
 
-  void _handleBack() {
-    _persistProgress(immediate: true);
+  void _handleBack({FocusNode? trigger}) {
+    unawaited(_exitReader(trigger));
+  }
+
+  Future<void> _exitReader(FocusNode? trigger) async {
+    if (_exitPending || _leaving || _shelfCommitPending || _bookmarkPending) return;
+    _exitPending = true;
+    final focus = trigger ?? FocusManager.instance.primaryFocus;
+    try {
+      await _persistProgress(immediate: true);
+      if (!mounted) return;
+      if (_isTrial) {
+        final canAdd = _canAddTrial;
+        final progress = widget.controller.progressFor(widget.book);
+        final choice = await showDialog<_TrialExit>(
+          context: context,
+          barrierColor: ModuPalette.dialogScrim,
+          animationStyle: MediaQuery.disableAnimationsOf(context) ? AnimationStyle.noAnimation : null,
+          builder: (dialogContext) => AlertDialog(
+            title: Text(canAdd ? '把这本书留在书架？' : '退出试读？'),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (canAdd) ...[
+                  Text(widget.book.title),
+                  if (_chapterTitle.isNotEmpty) Text(_chapterTitle),
+                  if (progress != null && progress.chapterCount > 0)
+                    Text('已读 ${percentLabel(progress.bookFraction)}'),
+                ] else ...[
+                  const Text('此图文试读暂不支持加入书架。'),
+                  const Text('退出后不保留本次阅读位置。'),
+                ],
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(dialogContext).pop(),
+                style: TextButton.styleFrom(minimumSize: const Size(44, 44)),
+                child: const Text('再读一会儿'),
+              ),
+              OutlinedButton(
+                onPressed: () => Navigator.of(dialogContext).pop(_TrialExit.discard),
+                style: OutlinedButton.styleFrom(minimumSize: const Size(44, 44)),
+                child: Text(canAdd ? '暂不加入，返回' : '放弃并返回'),
+              ),
+              if (canAdd)
+                FilledButton(
+                  onPressed: () => Navigator.of(dialogContext).pop(_TrialExit.add),
+                  style: FilledButton.styleFrom(minimumSize: const Size(44, 44)),
+                  child: const Text('加入并返回'),
+                ),
+            ],
+          ),
+        );
+        if (!mounted || choice == null) return;
+        if (choice == _TrialExit.add && !await _addTrial(showSuccess: false)) return;
+        if (!mounted) return;
+        if (choice == _TrialExit.discard && _isTrial) widget.controller.discardTrial();
+      }
+      _leaving = true;
+      unawaited(widget.controller.flush());
+      _finishBack();
+    } catch (_) {
+      _showMessage('阅读进度保存失败，请重试。');
+    } finally {
+      _exitPending = false;
+      if (mounted && !_leaving) _restoreFocus(focus, _backFocus);
+    }
+  }
+
+  void _finishBack() {
     final onBack = widget.onBack;
     if (onBack != null) {
       onBack();
       return;
     }
     final navigator = Navigator.of(context);
-    if (navigator.canPop()) navigator.pop();
+    if (navigator.canPop()) {
+      navigator.pop();
+    } else {
+      _leaving = false;
+    }
+  }
+
+  Future<bool> _addTrial({bool showSuccess = true}) async {
+    if (!_isTrial || _shelfCommitPending || _bookmarkPending) return false;
+    if (!_canAddTrial) {
+      _showMessage('此图文试读暂不支持加入书架。');
+      return false;
+    }
+    final controller = widget.controller;
+    final bookId = widget.book.id;
+    final saving = _persistProgress(immediate: true);
+    setState(() => _shelfCommitPending = true);
+    try {
+      await saving;
+      if (!mounted || widget.book.id != bookId || !controller.isTrialBook(bookId)) return false;
+      final result = await controller.commitTrialToShelf();
+      if (result.notFound) return false;
+      final added = result.book;
+      if (added != null) {
+        try {
+          await controller.markActive(added.id);
+        } catch (_) {
+          _showMessage('已加入书架，最近阅读记录暂未保存。');
+          return true;
+        }
+      }
+      if (showSuccess) _showMessage('已放入书架，阅读进度一并保留。');
+      return true;
+    } on OfflineReplayTargetException catch (error) {
+      _showMessage(error.message);
+      return false;
+    } catch (_) {
+      _showMessage('加入书架失败，请重试。');
+      return false;
+    } finally {
+      if (mounted) setState(() => _shelfCommitPending = false);
+    }
+  }
+
+  Future<void> _toggleBookmark() async {
+    if (_bookmarkPending || _shelfCommitPending || _exitPending) return;
+    final controller = widget.controller;
+    setState(() => _bookmarkPending = true);
+    try {
+      await controller.toggleBookmark(widget.book.id, _chapterIndex);
+    } catch (_) {
+      _showMessage('书签保存失败，请重试。');
+    } finally {
+      if (mounted) setState(() => _bookmarkPending = false);
+    }
+  }
+
+  void _refresh() {
+    if (_chapterLoading || _tocLoading) return;
+    if (_toc?.isNotEmpty != true) {
+      unawaited(_loadInitial());
+    } else if (_chapterError != null) {
+      _retryChapter();
+    } else {
+      unawaited(_loadChapter(
+        _chapterIndex,
+        restoreOffset: _currentCharOffset,
+        restoreFraction: _imageFraction,
+      ));
+    }
+  }
+
+  void _restoreFocus(FocusNode? origin, FocusNode fallback) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || ModalRoute.of(context)?.isCurrent == false) return;
+      if (origin?.context?.mounted == true && origin!.canRequestFocus) {
+        origin.requestFocus();
+      } else if (fallback.context?.mounted == true) {
+        fallback.requestFocus();
+      } else {
+        _readerFocus.requestFocus();
+      }
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
   }
 
   void _showMessage(String message) {
     if (!mounted) return;
-    final palette = _settings.palette;
+    final palette = _palette;
     final messenger = ScaffoldMessenger.maybeOf(context);
     if (messenger == null) return;
     messenger.hideCurrentSnackBar();
@@ -436,105 +803,186 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
 
   KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
-    if (_activeMode != ReaderPageMode.paged) return KeyEventResult.ignored;
     final key = event.logicalKey;
-    if (key == LogicalKeyboardKey.arrowRight || key == LogicalKeyboardKey.pageDown || key == LogicalKeyboardKey.space) {
-      _turnPage(1);
+    if (key == LogicalKeyboardKey.escape) {
+      if (!_chromeVisible) {
+        _toggleChrome();
+      } else if (_isDesktop && (_styleSideOpen == true || _showTocSide)) {
+        final wasStyle = _styleSideOpen == true;
+        setState(() {
+          _styleSideOpen = false;
+          _tocSideOpen = false;
+        });
+        _restoreFocus(wasStyle ? _styleReturnFocus : _tocReturnFocus, wasStyle ? _styleFocus : _tocFocus);
+      } else {
+        _handleBack();
+      }
       return KeyEventResult.handled;
     }
-    if (key == LogicalKeyboardKey.arrowLeft || key == LogicalKeyboardKey.pageUp) {
-      _turnPage(-1);
+    if (!_readerFocus.hasPrimaryFocus) return KeyEventResult.ignored;
+    if (key == LogicalKeyboardKey.arrowLeft || key == LogicalKeyboardKey.arrowRight) {
+      final direction = key == LogicalKeyboardKey.arrowRight ? 1 : -1;
+      if (!_imageMode && _activeMode == ReaderPageMode.paged) {
+        _turnPage(direction);
+      } else {
+        _jumpChapter(_chapterIndex + direction);
+      }
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.pageDown || key == LogicalKeyboardKey.pageUp ||
+        key == LogicalKeyboardKey.space || key == LogicalKeyboardKey.arrowUp ||
+        key == LogicalKeyboardKey.arrowDown) {
+      final backwards = key == LogicalKeyboardKey.pageUp || key == LogicalKeyboardKey.arrowUp;
+      final direction = backwards ? -1 : 1;
+      if (!_imageMode && _activeMode == ReaderPageMode.paged) {
+        _turnPage(direction);
+      } else if (_scrollController.hasClients) {
+        final position = _scrollController.position;
+        final unit = key == LogicalKeyboardKey.arrowUp || key == LogicalKeyboardKey.arrowDown
+            ? 48.0
+            : position.viewportDimension * 0.85;
+        final target = (position.pixels + unit * direction).clamp(0.0, position.maxScrollExtent).toDouble();
+        if (MediaQuery.disableAnimationsOf(context)) {
+          position.jumpTo(target);
+        } else {
+          unawaited(position.animateTo(target, duration: ReaderMotion.fast, curve: ReaderMotion.enter));
+        }
+      }
       return KeyEventResult.handled;
     }
     return KeyEventResult.ignored;
   }
 
-  void _openToc() {
-    final isDesktop = formFactorFor(MediaQuery.sizeOf(context).width).isExpanded;
-    if (isDesktop) {
-      setState(() {
-        _tocSideOpen = !(_tocSideOpen ?? true);
-      });
+  bool get _isDesktop => MediaQuery.sizeOf(context).width >= 1200;
+  bool get _showTocSide => _tocSideOpen ?? !_imageMode;
+  AnimationStyle? get _sheetAnimation => MediaQuery.disableAnimationsOf(context) ? AnimationStyle.noAnimation : null;
+
+  Future<void> _openToc({bool forceOpen = false, FocusNode? trigger}) async {
+    final origin = trigger ?? FocusManager.instance.primaryFocus;
+    if (_isDesktop) {
+      final open = forceOpen || !_showTocSide;
+      setState(() => _tocSideOpen = open);
+      if (open) {
+        _tocReturnFocus = origin;
+      } else {
+        _restoreFocus(origin, _tocFocus);
+      }
       return;
     }
-    final palette = _settings.palette;
-    final screenHeight = MediaQuery.sizeOf(context).height;
-    showModalBottomSheet<void>(
+    final screen = MediaQuery.sizeOf(context);
+    await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
-      backgroundColor: palette.surface,
-      barrierColor: palette.overlayScrim,
+      backgroundColor: _palette.surface,
+      barrierColor: ModuPalette.dialogScrim,
+      sheetAnimationStyle: _sheetAnimation,
       elevation: 0,
       clipBehavior: Clip.antiAlias,
-      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(22))),
-      constraints: BoxConstraints(maxWidth: 560, maxHeight: screenHeight * 0.76),
-      builder: (sheetContext) {
-        return SizedBox(
-          height: screenHeight * 0.66,
-          child: ReaderTocPanel(
-            toc: _toc ?? const <ChapterInfo>[],
-            currentIndex: _chapterIndex,
-            palette: _settings.palette,
-            bookTitle: widget.book.title,
-            loading: _tocLoading,
-            error: _tocError,
-            jumpingIndex: _jumpingIndex,
-            onClose: () => Navigator.of(sheetContext).pop(),
-            onRetry: () {
-              Navigator.of(sheetContext).pop();
-              unawaited(_loadInitial());
-            },
-            onSelect: (index) {
-              Navigator.of(sheetContext).pop();
-              if (index != _chapterIndex || _chapter == null) {
-                _jumpChapter(index);
-              }
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(18))),
+      constraints: BoxConstraints(maxWidth: screen.width < 600 ? screen.width : 560),
+      builder: (sheetContext) => SizedBox(
+        height: screen.height * 0.82,
+        child: SafeArea(
+          top: false,
+          child: ListenableBuilder(
+            listenable: _tocRevision,
+            builder: (context, _) {
+              if (!mounted) return const SizedBox.shrink();
+              return Theme(
+                data: buildModuTheme(brightness: _paper.brightness),
+                child: _buildTocPanel(onClose: () => Navigator.of(sheetContext).pop(), closeOnSelect: true),
+              );
             },
           ),
-        );
-      },
+        ),
+      ),
     );
+    if (mounted) _restoreFocus(origin, _tocFocus);
   }
 
-  void _openStyle() {
-    final isDesktop = formFactorFor(MediaQuery.sizeOf(context).width).isExpanded;
-    if (isDesktop) {
+  /// 阅读页卸载时，移除由它弹出的样式面板路由（仅移除记录的那一条）。
+  void _dismissStyleSheetRoute() {
+    final route = _styleSheetRoute;
+    _styleSheetRoute = null;
+    if (route == null) return;
+    final navigator = route.navigator;
+    if (navigator == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (navigator.mounted && route.isActive) navigator.removeRoute(route);
+    });
+  }
+
+  Future<void> _openStyle(FocusNode origin) async {
+    if (_isDesktop) {
       setState(() {
         _styleSideOpen = !(_styleSideOpen ?? false);
       });
+      if (_styleSideOpen == true) {
+        _styleReturnFocus = origin;
+      } else {
+        _restoreFocus(origin, _styleFocus);
+      }
       return;
     }
-    final palette = _settings.palette;
-    final screenHeight = MediaQuery.sizeOf(context).height;
-    showModalBottomSheet<void>(
+    // 记录打开弹层时的显示与偏好快照：弹层独立于父 State 生命周期，
+    // 即使 ReaderPage 已卸载也不能再从父 State 读取 Theme/纸色。
+    final screen = MediaQuery.sizeOf(context);
+    final sheetBrightness = _brightness;
+    final sheetPalette = _palette;
+    var sheetSettings = _settings;
+    var sheetPapers = _paperPreferences;
+    final showPageMode = !_imageMode;
+    ModalRoute<dynamic>? sheetRoute;
+    _styleSheetRoute = null;
+    try {
+      await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
-      backgroundColor: palette.surface,
-      barrierColor: palette.overlayScrim,
+      backgroundColor: sheetPalette.surface,
+      barrierColor: ModuPalette.dialogScrim,
+      sheetAnimationStyle: _sheetAnimation,
       elevation: 0,
       clipBehavior: Clip.antiAlias,
       shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(22))),
-      constraints: BoxConstraints(maxWidth: 620, maxHeight: screenHeight * 0.86),
+      constraints: BoxConstraints(maxWidth: screen.width < 600 ? screen.width : 620, maxHeight: screen.height * 0.86),
       builder: (sheetContext) {
+        sheetRoute = ModalRoute.of(sheetContext);
+        if (sheetRoute != null) _styleSheetRoute = sheetRoute;
         return StatefulBuilder(
           builder: (context, setSheetState) {
-            return ConstrainedBox(
-              constraints: BoxConstraints(maxHeight: math.min(screenHeight * 0.8, 600)),
-              child: ReaderStylePanel(
-                settings: _settings,
-                onChanged: (next) {
-                  _applySettings(next);
-                  setSheetState(() {});
-                },
-                onClose: () => Navigator.of(sheetContext).pop(),
+            final paper = sheetPapers.forBrightness(sheetBrightness);
+            return SafeArea(
+              top: false,
+              child: Theme(
+                data: buildModuTheme(brightness: paper.brightness),
+                child: ReaderStylePanel(
+                  settings: sheetSettings,
+                  palette: _paletteFor(sheetSettings, paper),
+                  brightness: sheetBrightness,
+                  paperPreferences: sheetPapers,
+                  showPageMode: showPageMode,
+                  onClose: () => Navigator.of(sheetContext).pop(),
+                  onChanged: (settings) {
+                    setSheetState(() => sheetSettings = settings);
+                    _applySettings(settings);
+                  },
+                  onPaperPreferencesChanged: (preferences) {
+                    setSheetState(() => sheetPapers = preferences);
+                    _applyPaperPreferences(preferences);
+                  },
+                ),
               ),
             );
           },
         );
       },
-    );
+      );
+    } finally {
+      if (identical(_styleSheetRoute, sheetRoute)) _styleSheetRoute = null;
+    }
+    if (mounted) _restoreFocus(origin, _styleFocus);
   }
 
   // -------------------------------------------------------------------------
@@ -551,7 +999,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     _scrollFractionNotifier.value = fraction;
     final length = _chapter?.charLength ?? 0;
     _scrollCharOffset = (fraction * length).round();
-    _persistProgress();
+    unawaited(_persistProgress());
     return false;
   }
 
@@ -566,7 +1014,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
       _scrollFraction = 1;
       _scrollFractionNotifier.value = 1;
       _scrollCharOffset = chapter.charLength;
-      _persistProgress();
+      unawaited(_persistProgress());
       return;
     }
     final target = (_scrollRestoreFraction.clamp(0.0, 1.0)) * position.maxScrollExtent;
@@ -587,164 +1035,523 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
-    final windowWidth = MediaQuery.sizeOf(context).width;
-    final mode = _resolvedModeFor(_settings, windowWidth);
-    _syncMode(mode);
-    final palette = _settings.palette;
-    final isDesktop = formFactorFor(windowWidth).isExpanded;
+    final size = MediaQuery.sizeOf(context);
+    final mode = _resolvedModeFor(_settings, size.width);
+    if (!_imageMode) _syncMode(mode);
+    final palette = _palette;
+    final compactLandscape = size.width >= 600 && size.height <= 560;
 
     return PopScope(
+      canPop: !_isTrial && widget.onBack == null,
       onPopInvokedWithResult: (didPop, result) {
-        if (didPop) unawaited(widget.controller.flush());
+        if (didPop) {
+          unawaited(widget.controller.flush());
+        } else if (!_leaving) {
+          _handleBack();
+        }
       },
-      child: Scaffold(
-        backgroundColor: palette.background,
-        resizeToAvoidBottomInset: false,
-        body: Focus(
-          autofocus: true,
-          onKeyEvent: _handleKeyEvent,
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              final readerColumn = _buildReaderColumn(mode: mode, isDesktop: isDesktop);
-              if (!isDesktop) return readerColumn;
-              final showTocSide = _tocSideOpen ?? true;
-              final showStyleSide = _styleSideOpen ?? false;
-              return Row(
+      child: Theme(
+        data: buildModuTheme(brightness: _paper.brightness),
+        child: Scaffold(
+          backgroundColor: palette.background,
+          resizeToAvoidBottomInset: false,
+          body: SafeArea(
+            child: Focus(
+              focusNode: _readerFocus,
+              autofocus: true,
+              onKeyEvent: _handleKeyEvent,
+              child: Row(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: <Widget>[
-                  if (showTocSide) ...<Widget>[
-                    SizedBox(
-                      width: 268,
-                      child: _buildTocPanel(
-                        onClose: () {
-                          setState(() {
-                            _tocSideOpen = false;
-                          });
-                        },
-                      ),
-                    ),
+                children: [
+                  Expanded(child: _buildReaderColumn(mode, palette, compactLandscape: compactLandscape)),
+                  if (_isDesktop && _showTocSide) ...[
                     VerticalDivider(width: 1, thickness: 1, color: palette.divider),
+                    SizedBox(
+                      width: 360,
+                      child: _buildTocPanel(onClose: () {
+                         setState(() => _tocSideOpen = false);
+                         _restoreFocus(_tocReturnFocus, _tocFocus);
+                      }),
+                    ),
                   ],
-                  Expanded(child: readerColumn),
-                  if (showStyleSide) ...<Widget>[
+                  if (_isDesktop && _styleSideOpen == true) ...[
                     VerticalDivider(width: 1, thickness: 1, color: palette.divider),
                     SizedBox(
                       width: 316,
-                      child: ReaderStylePanel(
-                        settings: _settings,
-                        onChanged: _applySettings,
-                        onClose: () {
-                          setState(() {
-                            _styleSideOpen = false;
-                          });
-                        },
-                      ),
+                      child: _buildStylePanel(onClose: () {
+                         setState(() => _styleSideOpen = false);
+                         _restoreFocus(_styleReturnFocus, _styleFocus);
+                      }),
                     ),
                   ],
                 ],
-              );
-            },
+              ),
+            ),
           ),
         ),
       ),
     );
   }
 
-  Widget _buildTocPanel({required VoidCallback onClose}) {
+  Widget _buildStylePanel({required VoidCallback onClose, VoidCallback? onPanelChanged}) {
+    return ReaderStylePanel(
+      settings: _settings,
+      palette: _palette,
+      brightness: _brightness,
+      paperPreferences: _paperPreferences,
+      onChanged: (settings) {
+        _applySettings(settings);
+        onPanelChanged?.call();
+      },
+      onPaperPreferencesChanged: (preferences) {
+        _applyPaperPreferences(preferences);
+        onPanelChanged?.call();
+      },
+      showPageMode: !_imageMode,
+      onClose: onClose,
+    );
+  }
+
+  Widget _buildTocPanel({required VoidCallback onClose, bool closeOnSelect = false}) {
     return ReaderTocPanel(
       toc: _toc ?? const <ChapterInfo>[],
       currentIndex: _chapterIndex,
-      palette: _settings.palette,
+      palette: _palette,
       bookTitle: widget.book.title,
       loading: _tocLoading,
       error: _tocError,
       jumpingIndex: _jumpingIndex,
+      bookmarks: widget.controller.bookmarksFor(widget.book.id).toSet(),
       onClose: onClose,
       onRetry: _tocErrorCanRetry ? () => unawaited(_loadInitial()) : null,
       onSelect: (index) {
-        if (_chapterLoading || (index == _chapterIndex && _chapter != null)) return;
-        unawaited(_loadChapter(index, restoreOffset: 0));
+        if (_chapterLoading) return;
+        if (closeOnSelect) onClose();
+        if (index != _chapterIndex || _chapter == null) _jumpChapter(index);
       },
     );
   }
 
-  Widget _buildReaderColumn({required ReaderPageMode mode, required bool isDesktop}) {
-    final palette = _settings.palette;
-    final chromeVisible = _chromeVisible || mode == ReaderPageMode.scroll;
+  Widget _buildReaderColumn(ReaderPageMode mode, ReaderThemePalette palette, {required bool compactLandscape}) {
+    final chromeVisible = _chromeVisible || _imageMode || _chapter == null ||
+        _chapterLoading || _chapterError != null;
+    final bottom = _buildBottomBar(palette, mode, compactLandscape: compactLandscape);
     return Column(
-      children: <Widget>[
-        _ChromeRegion(visible: chromeVisible, child: _buildTopBar(palette, isDesktop: isDesktop)),
-        Expanded(child: _buildBodyArea(mode: mode)),
-        _ChromeRegion(visible: chromeVisible, child: _buildBottomBar(palette, mode)),
+      children: [
+        _ChromeRegion(
+          visible: chromeVisible,
+          child: _imageMode ? _buildImageHeader(palette) : _buildTopBar(palette, compactLandscape: compactLandscape),
+        ),
+        Expanded(child: _buildBodyArea(mode: mode, compactLandscape: compactLandscape)),
+        _ChromeRegion(
+          visible: chromeVisible,
+          child: _imageMode
+              ? _buildImageControls(palette, bottom, compactLandscape: compactLandscape)
+              : _buildTextDock(palette, bottom, compactLandscape: compactLandscape),
+        ),
       ],
     );
   }
 
-  Widget _buildTopBar(ReaderThemePalette palette, {required bool isDesktop}) {
-    final chapterLabel = _chapterLoading ? '正在加载章节…' : _chapterTitle;
+  Widget _buildTopBar(ReaderThemePalette palette, {required bool compactLandscape}) {
+    final canBookmark = _chapter != null && !_chapterLoading &&
+        (widget.controller.isInShelf(widget.book.id) || _isTrial);
+    final bookmarked = widget.controller.bookmarksFor(widget.book.id).contains(_chapterIndex);
+    final backLabel = _isTrial || widget.initialChapterIndex != null ? '返回来处' : '返回书架';
     return Material(
       color: palette.background,
-      child: SafeArea(
-        bottom: false,
-        child: Container(
-          height: 54,
-          padding: const EdgeInsets.symmetric(horizontal: 6),
-          decoration: BoxDecoration(
-            border: Border(bottom: BorderSide(color: palette.divider.withValues(alpha: 0.75))),
-          ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        child: SizedBox(
+          height: compactLandscape ? 54 : 75,
           child: Row(
-            children: <Widget>[
+            children: [
               _ChromeButton(
                 icon: Icons.arrow_back_rounded,
-                tooltip: '返回书架',
+                tooltip: backLabel,
                 palette: palette,
-                onTap: _handleBack,
+                onTap: () => _handleBack(trigger: _backFocus),
+                focusNode: _backFocus,
+                size: 48,
               ),
-              const SizedBox(width: 2),
               Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: <Widget>[
-                    Text(
-                      widget.book.title,
+                child: Tooltip(
+                  message: widget.book.title,
+                  excludeFromSemantics: true,
+                  child: Text(
+                    widget.book.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: 13, color: palette.text, fontFamilyFallback: kReaderSerifFallback),
+                  ),
+                ),
+              ),
+              if (_isTrial)
+                _ChromeButton(
+                  icon: Icons.add_rounded,
+                  tooltip: '加入书架',
+                  palette: palette,
+                  onTap: _shelfCommitPending || !_canAddTrial ? null : () => unawaited(_addTrial()),
+                ),
+              if (widget.onSwitchSource != null)
+                _ChromeButton(
+                  icon: Icons.swap_horiz_rounded,
+                  tooltip: '换源',
+                  palette: palette,
+                  onTap: () => widget.onSwitchSource?.call(widget.book),
+                ),
+              _ChromeButton(
+                icon: _brightness == Brightness.dark ? Icons.light_mode_outlined : Icons.dark_mode_outlined,
+                tooltip: '切换阅读夜间主题',
+                palette: palette,
+                onTap: _toggleNight,
+              ),
+              _ChromeButton(
+                icon: bookmarked ? Icons.bookmark_rounded : Icons.bookmark_border_rounded,
+                tooltip: bookmarked ? '移除本章书签' : '添加本章书签',
+                palette: palette,
+                active: bookmarked,
+                onTap: canBookmark && !_bookmarkPending ? () => unawaited(_toggleBookmark()) : null,
+              ),
+              if (widget.onOpenDetails != null)
+                _ChromeButton(
+                  icon: Icons.more_horiz_rounded,
+                  tooltip: '查看书籍详情',
+                  palette: palette,
+                  onTap: () => widget.onOpenDetails?.call(widget.book),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildImageHeader(ReaderThemePalette palette) {
+    final toc = _toc ?? const <ChapterInfo>[];
+    final title = _chapterTitle;
+    final gap = (MediaQuery.sizeOf(context).width * 0.015).clamp(4.0, 16.0).toDouble();
+    return Material(
+      color: palette.background,
+      child: DecoratedBox(
+        key: const ValueKey('reader-image-toolbar'),
+        decoration: BoxDecoration(border: Border(bottom: BorderSide(color: palette.divider))),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          child: Row(
+            children: [
+              _readerTextButton(
+                palette,
+                '返回',
+                () => _handleBack(trigger: _backFocus),
+                focusNode: _backFocus,
+              ),
+              SizedBox(width: gap),
+              _readerTextButton(
+                palette,
+                '目录',
+                () => unawaited(_openToc(trigger: _tocFocus)),
+                focusNode: _tocFocus,
+              ),
+              SizedBox(width: gap),
+              Expanded(
+                child: Semantics(
+                  header: true,
+                  liveRegion: true,
+                  child: Tooltip(
+                    message: title,
+                    excludeFromSemantics: true,
+                    child: Text(
+                      title,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: 0.3,
                         color: palette.text,
+                        fontSize: (MediaQuery.sizeOf(context).width * 0.024).clamp(13.0, 18.0).toDouble(),
+                        height: 1.4,
+                        fontWeight: FontWeight.w600,
                         fontFamilyFallback: kReaderSerifFallback,
                       ),
                     ),
-                    const SizedBox(height: 1),
-                    Text(
-                      chapterLabel,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        color: palette.secondaryText,
-                        fontFamilyFallback: kShelfSansFallback,
-                      ),
-                    ),
-                  ],
+                  ),
                 ),
               ),
+              SizedBox(width: gap),
+              _buildChapterSelector(toc, palette),
+              SizedBox(width: gap),
+              _buildImageMenu(palette),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildChapterSelector(List<ChapterInfo> toc, ReaderThemePalette palette) {
+    return Semantics(
+      label: '章节切换',
+      child: SizedBox(
+        width: (MediaQuery.sizeOf(context).width * 0.30).clamp(96.0, 220.0).toDouble(),
+        height: kModuMinTapTarget,
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            border: Border.all(color: palette.divider),
+            borderRadius: BorderRadius.circular(6),
+          ),
+          child: DropdownButtonHideUnderline(
+            child: DropdownButton<int>(
+              key: const ValueKey('reader-image-chapter-selector'),
+              value: toc.isEmpty ? null : _chapterIndex,
+              hint: const Text('章节'),
+              isExpanded: true,
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              dropdownColor: palette.surface,
+              style: TextStyle(color: palette.text, fontSize: 12),
+              items: [
+                for (var index = 0; index < toc.length; index++)
+                  DropdownMenuItem<int>(
+                    value: index,
+                    child: Text(toc[index].title, maxLines: 1, overflow: TextOverflow.ellipsis),
+                  ),
+              ],
+              onChanged: toc.length < 2 || _chapterLoading
+                  ? null
+                  : (index) {
+                      if (index != null && (index != _chapterIndex || _chapter == null)) _jumpChapter(index);
+                    },
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildImageMenu(ReaderThemePalette palette) {
+    final inShelf = widget.controller.isInShelf(widget.book.id);
+    final toc = _toc ?? const <ChapterInfo>[];
+    final chapterUrl = toc.isEmpty ? '' : toc[_chapterIndex].url;
+    final sourceName = _sourceName.isNotEmpty ? _sourceName : widget.book.sourceUrl;
+    return PopupMenuButton<_ImageMenu>(
+      tooltip: '更多',
+      icon: Icon(Icons.more_horiz_rounded, color: palette.text),
+      iconSize: 20,
+      style: _readerIconStyle(palette),
+      popUpAnimationStyle: _sheetAnimation,
+      onSelected: (action) {
+        switch (action) {
+          case _ImageMenu.details:
+            widget.onOpenDetails?.call(widget.book);
+          case _ImageMenu.switchSource:
+            widget.onSwitchSource?.call(widget.book);
+          case _ImageMenu.refresh:
+            _refresh();
+          case _ImageMenu.download:
+            widget.onDownload?.call(widget.book);
+          case _ImageMenu.night:
+            _toggleNight();
+          case _ImageMenu.add:
+            unawaited(_addTrial());
+        }
+      },
+      itemBuilder: (context) => [
+        PopupMenuItem<_ImageMenu>(
+          enabled: false,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 240),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  widget.book.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: palette.text, fontSize: 13, fontWeight: FontWeight.w600),
+                ),
+                if (chapterUrl.isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  Tooltip(
+                    message: chapterUrl,
+                    excludeFromSemantics: true,
+                    child: Text(
+                      chapterUrl,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(color: palette.secondaryText, fontSize: 11),
+                    ),
+                  ),
+                ],
+                if (sourceName.isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    '来源：$sourceName',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: palette.secondaryText, fontSize: 12),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+        const PopupMenuDivider(),
+        PopupMenuItem(value: _ImageMenu.details, enabled: widget.onOpenDetails != null, child: const Text('书籍详情')),
+        PopupMenuItem(value: _ImageMenu.switchSource, enabled: widget.onSwitchSource != null, child: const Text('换源')),
+        PopupMenuItem(value: _ImageMenu.refresh, enabled: !_tocLoading && !_chapterLoading, child: const Text('刷新')),
+        PopupMenuItem(value: _ImageMenu.download, enabled: widget.onDownload != null, child: const Text('下载')),
+        PopupMenuItem(value: _ImageMenu.night, child: Text(_brightness == Brightness.dark ? '日间阅读' : '夜读')),
+        PopupMenuItem(
+          value: _ImageMenu.add,
+          enabled: !inShelf && _isTrial && _canAddTrial && !_shelfCommitPending,
+          child: Text(inShelf ? '已在书架' : (_isTrial && !_canAddTrial ? '此图文试读暂不支持加入书架' : '加入书架')),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildImageControls(ReaderThemePalette palette, Widget navigator, {required bool compactLandscape}) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final tools = _buildImageTools(palette);
+        final dock = _buildImageDock(palette);
+        if (compactLandscape && constraints.maxWidth >= 620) {
+          return Row(children: [tools, Expanded(child: navigator), dock]);
+        }
+        return Column(mainAxisSize: MainAxisSize.min, children: [tools, navigator, dock]);
+      },
+    );
+  }
+
+  void _changeZoom(double zoom) {
+    final target = zoom.clamp(0.6, 2.5).toDouble();
+    if (target != _zoom) setState(() => _zoom = target);
+  }
+
+  void _seekImage(double fraction) {
+    if (!_scrollController.hasClients) return;
+    final position = _scrollController.position;
+    position.jumpTo(position.maxScrollExtent * fraction);
+  }
+
+  Widget _buildImageTools(ReaderThemePalette palette) {
+    final canZoom = (_imagePosition.value?.total ?? 0) > 0 ||
+        (_chapter?.blocks.any((block) => block.isImage) ?? false);
+    final canBookmark = _chapter != null && !_chapterLoading && !_bookmarkPending &&
+        (widget.controller.isInShelf(widget.book.id) || _isTrial);
+    final bookmarked = widget.controller.bookmarksFor(widget.book.id).contains(_chapterIndex);
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        for (final (icon, label, action) in <(IconData, String, VoidCallback?)>[
+          (Icons.remove_rounded, '缩小', canZoom && _zoom > 0.6 ? () => _changeZoom(_zoom / 1.25) : null),
+          (Icons.add_rounded, '放大', canZoom && _zoom < 2.5 ? () => _changeZoom(_zoom * 1.25) : null),
+          (Icons.fit_screen_outlined, '适合窗口', canZoom && _zoom != 1 ? () => _changeZoom(1) : null),
+          (bookmarked ? Icons.bookmark_rounded : Icons.bookmark_border_rounded, '本卷书签',
+            canBookmark ? () => unawaited(_toggleBookmark()) : null),
+        ])
+          _ChromeButton(
+            icon: icon,
+            tooltip: label,
+            palette: palette,
+            active: label == '本卷书签' && bookmarked,
+            onTap: action,
+            outlined: true,
+          ),
+      ],
+    );
+  }
+
+  Widget _buildImageDock(ReaderThemePalette palette) {
+    return DecoratedBox(
+      decoration: BoxDecoration(border: Border(top: BorderSide(color: palette.divider))),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+           _readerTextButton(
+             palette,
+             '目录',
+             () => unawaited(_openToc(trigger: _dockTocFocus)),
+             focusNode: _dockTocFocus,
+           ),
+          _readerTextButton(palette, '朗读', null),
+           _readerTextButton(palette, '界面', () => unawaited(_openStyle(_styleFocus)), focusNode: _styleFocus),
+           _readerTextButton(
+             palette,
+             '设置',
+             () => unawaited(_openStyle(_dockSettingsFocus)),
+             focusNode: _dockSettingsFocus,
+           ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildBrightness(ReaderThemePalette palette, double viewportHeight) {
+    return RotatedBox(
+        quarterTurns: 3,
+        child: SizedBox(
+          width: math.min(144.0, viewportHeight),
+          height: kModuMinTapTarget,
+          child: Slider(
+            key: const ValueKey('reader-image-brightness'),
+            min: 0.4,
+            max: 1,
+            divisions: 12,
+            activeColor: palette.accent,
+            value: _imageBrightness,
+            label: '图面亮度 ${percentLabel(_imageBrightness)}',
+            semanticFormatterCallback: (value) => '图面亮度 ${percentLabel(value)}',
+            onChanged: (value) => setState(() => _imageBrightness = value),
+          ),
+        ),
+    );
+  }
+
+  Widget _progressSlider(ReaderThemePalette palette, Slider slider) {
+    return SliderTheme(
+      data: SliderThemeData(
+        trackHeight: 2,
+        activeTrackColor: ModuPalette.readerProgressTrack,
+        inactiveTrackColor: palette.divider,
+        thumbColor: ModuPalette.readerProgressThumb,
+        thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 5),
+        overlayShape: const RoundSliderOverlayShape(overlayRadius: 12),
+      ),
+      child: SizedBox(height: kModuMinTapTarget, child: slider),
+    );
+  }
+
+  Widget _buildTextDock(ReaderThemePalette palette, Widget navigator, {required bool compactLandscape}) {
+    final isPhone = MediaQuery.sizeOf(context).width < 600;
+    final radius = BorderRadius.vertical(top: const Radius.circular(14), bottom: Radius.circular(isPhone ? 0 : 12));
+    return Padding(
+        padding: EdgeInsets.fromLTRB(isPhone ? 0 : 32, 0, isPhone ? 0 : 32, isPhone ? 0 : compactLandscape ? 9 : 12),
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: 620, minHeight: isPhone ? 87 : compactLandscape ? 58 : 70),
+        child: Material(
+          color: palette.background,
+          shape: RoundedRectangleBorder(borderRadius: radius, side: BorderSide(color: palette.divider)),
+          child: Row(
+            children: [
               _ChromeButton(
                 icon: Icons.format_list_bulleted_rounded,
                 tooltip: '目录',
+                size: 48,
                 palette: palette,
-                active: isDesktop && (_tocSideOpen ?? true),
-                onTap: _openToc,
+                active: _isDesktop && _showTocSide,
+                 onTap: () => unawaited(_openToc(trigger: _tocFocus)),
+                focusNode: _tocFocus,
               ),
+              Expanded(child: navigator),
               _ChromeButton(
                 icon: Icons.text_fields_rounded,
                 tooltip: '样式设置',
+                size: 48,
                 palette: palette,
-                active: isDesktop && (_styleSideOpen ?? false),
-                onTap: _openStyle,
+                active: _isDesktop && _styleSideOpen == true,
+                 onTap: () => unawaited(_openStyle(_styleFocus)),
+                focusNode: _styleFocus,
               ),
             ],
           ),
@@ -753,13 +1560,12 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     );
   }
 
-  Widget _buildBottomBar(ReaderThemePalette palette, ReaderPageMode mode) {
+  Widget _buildBottomBar(ReaderThemePalette palette, ReaderPageMode mode, {required bool compactLandscape}) {
     final toc = _toc ?? const <ChapterInfo>[];
     final total = toc.length;
-    final hasContent = _chapter != null;
     final chapterLabel = total > 0 ? '第 ${(_chapterIndex + 1).clamp(1, total)}/$total 章' : '';
-    final canPrev = hasContent && !_chapterLoading && _chapterIndex > 0;
-    final canNext = hasContent && !_chapterLoading && total > 0 && _chapterIndex < total - 1;
+    final canPrev = total > 0 && !_chapterLoading && _chapterIndex > 0;
+    final canNext = total > 0 && !_chapterLoading && _chapterIndex < total - 1;
     // 目录尚未加载（total == 0）时没有章数可用，回退到已保存进度；
     // 连保存进度也没有则不显示百分比，避免把加载状态误显示为全书 0%。
     final savedProgress = total > 0 ? null : widget.controller.progressFor(widget.book);
@@ -767,7 +1573,41 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
         savedProgress != null && savedProgress.chapterCount > 0 ? savedProgress.bookFraction : null;
 
     final Widget progress;
-    if (mode == ReaderPageMode.scroll) {
+    if (_imageMode) {
+      progress = ValueListenableBuilder<ReaderImagePosition?>(
+        valueListenable: _imagePosition,
+        builder: (context, position, _) {
+          final String label;
+          if (_chapterLoading || position == null || position.waiting) {
+            label = '1/0 0.0%';
+          } else if (position.total == 0) {
+            label = '1/~ 进度未知';
+          } else {
+            final percent = position.page / position.total * 100;
+            label = '${position.page}/${position.total} ${percent.toStringAsFixed(1)}%';
+          }
+          final canSeek = !_chapterLoading && position != null && !position.waiting &&
+              position.total > 0 && _scrollController.hasClients &&
+              _scrollController.position.maxScrollExtent > 0;
+          final slider = _progressSlider(
+            palette,
+            Slider(
+              key: const ValueKey('reader-image-progress'),
+              value: position?.fraction ?? 0,
+              semanticFormatterCallback: (value) => '本卷滚动进度 ${percentLabel(value)}',
+              onChanged: canSeek ? _seekImage : null,
+            ),
+          );
+          final readout = Semantics(
+            liveRegion: true,
+            child: _ProgressText(top: _chapterTitle, bottom: label, palette: palette),
+          );
+          return compactLandscape
+              ? Row(children: [Expanded(child: slider), Expanded(child: readout)])
+              : Column(mainAxisSize: MainAxisSize.min, children: [readout, slider]);
+        },
+      );
+    } else if (mode == ReaderPageMode.scroll) {
       progress = ValueListenableBuilder<double>(
         valueListenable: _scrollFractionNotifier,
         builder: (context, fraction, _) {
@@ -812,100 +1652,163 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
       progress = _ProgressText(top: top, bottom: pageLabel, palette: palette);
     }
 
-    return Material(
-      color: palette.background,
-      child: SafeArea(
-        top: false,
-        child: Container(
-          height: 54,
-          padding: const EdgeInsets.symmetric(horizontal: 6),
-          decoration: BoxDecoration(
-            border: Border(top: BorderSide(color: palette.divider.withValues(alpha: 0.75))),
+    final chapterSlider = total > 1 && !_imageMode
+        ? _progressSlider(
+            palette,
+            Slider(
+              value: _chapterPreview ?? _chapterIndex.toDouble(),
+              max: (total - 1).toDouble(),
+              divisions: total - 1,
+              semanticFormatterCallback: (value) => '章节进度 第 ${value.round() + 1}/$total 章',
+              onChanged: _chapterLoading ? null : (value) => setState(() => _chapterPreview = value),
+              onChangeEnd: _chapterLoading ? null : (value) {
+                final index = value.round();
+                if (index != _chapterIndex) _jumpChapter(index);
+                setState(() => _chapterPreview = null);
+              },
+            ),
+          )
+        : null;
+    return ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: 48),
+      child: Row(
+        children: [
+          _readerTextButton(palette, '上一章', canPrev ? _prevChapter : null, size: 48),
+          Expanded(
+            child: chapterSlider == null
+                ? progress
+                : compactLandscape
+                ? Row(children: [Expanded(child: chapterSlider), Expanded(child: progress)])
+                : Column(mainAxisSize: MainAxisSize.min, children: [progress, chapterSlider]),
           ),
-          child: Row(
-            children: <Widget>[
-              _ChapterStepButton(
-                label: '上一章',
-                icon: Icons.keyboard_double_arrow_left_rounded,
-                palette: palette,
-                enabled: canPrev,
-                onTap: _prevChapter,
-              ),
-              Expanded(child: progress),
-              _ChapterStepButton(
-                label: '下一章',
-                icon: Icons.keyboard_double_arrow_right_rounded,
-                palette: palette,
-                enabled: canNext,
-                trailingIcon: true,
-                onTap: _nextChapter,
-              ),
-            ],
-          ),
-        ),
+          _readerTextButton(palette, '下一章', canNext ? _nextChapter : null, size: 48),
+        ],
       ),
     );
   }
 
-  Widget _buildBodyArea({required ReaderPageMode mode}) {
-    final palette = _settings.palette;
+  Widget _buildBodyArea({required ReaderPageMode mode, required bool compactLandscape}) {
+    final palette = _palette;
     final toc = _toc;
-
-    if (_tocError != null && (toc == null || toc.isEmpty)) {
-      return _ReaderStatusView(
-        palette: palette,
-        icon: Icons.cloud_off_rounded,
-        title: '目录加载失败',
-        message: _tocError!,
-        detail: _tocErrorDetail,
-        onRetry: _tocErrorCanRetry ? () => unawaited(_loadInitial()) : null,
-        onBack: _handleBack,
+    final chapter = _chapter;
+    if (_tocLoading) {
+      return _buildStatus(RegionStatusKind.loading, _imageMode ? '加载数据中...' : '正在加载目录…');
+    }
+    if (_tocError != null) {
+      return _buildStatus(
+        RegionStatusKind.error,
+        '目录加载失败',
+        description: [_tocError, _tocErrorDetail].whereType<String>().join('\n'),
+        onAction: _tocErrorCanRetry ? () => unawaited(_loadInitial()) : _handleBack,
+        actionLabel: _tocErrorCanRetry ? '重试' : '返回',
       );
     }
     if (toc == null) {
-      return _ReaderStatusView(palette: palette, loading: true, message: '正在加载目录…');
+      return _buildStatus(RegionStatusKind.loading, _imageMode ? '加载数据中...' : '正在加载目录…');
     }
-
-    final chapter = _chapter;
-    if (chapter == null) {
-      if (_chapterError != null) {
-        return _ReaderStatusView(
-          palette: palette,
-          icon: Icons.menu_book_rounded,
-          title: '章节加载失败',
-          message: _chapterError!,
-          detail: _chapterErrorDetail,
-          onRetry: _chapterErrorCanRetry ? _retryChapter : null,
-          onBack: _handleBack,
-        );
-      }
-      return _ReaderStatusView(
-        palette: palette,
-        loading: true,
-        message: _chapterLoading ? '正在加载章节…' : '准备中…',
+    if (toc.isEmpty) {
+      return _buildStatus(
+        RegionStatusKind.empty,
+        '暂无可读章节',
+        onAction: _handleBack,
+        actionLabel: '返回',
       );
     }
-
+    if (_chapterError != null) {
+      return _buildStatus(
+        RegionStatusKind.error,
+        '章节加载失败',
+        description: [_chapterError, _chapterErrorDetail].whereType<String>().join('\n'),
+        onAction: _chapterErrorCanRetry ? _retryChapter : _openTocFromStatus,
+        actionLabel: _chapterErrorCanRetry ? '重试' : '返回目录',
+      );
+    }
+    if (_chapterLoading || chapter == null) {
+      return _buildStatus(RegionStatusKind.loading, _imageMode ? '加载数据中...' : '正在加载章节…');
+    }
+    if (_imageMode) {
+      if (!ReaderImageFlow.hasContent(chapter)) {
+        return _buildStatus(
+          RegionStatusKind.empty,
+          '本章暂无图文内容',
+          onAction: _openTocFromStatus,
+          actionLabel: '返回目录',
+        );
+      }
+      return LayoutBuilder(
+        builder: (context, constraints) => Stack(
+          fit: StackFit.expand,
+          children: [
+            ReaderImageFlow(
+              key: ValueKey(_chapterRevision),
+              chapter: chapter,
+              settings: _settings,
+              paper: _paper,
+              controller: _scrollController,
+              initialFraction: _imageFraction,
+              zoom: _zoom,
+              brightness: _imageBrightness,
+              onPositionChanged: _onImagePositionChanged,
+              onZoomChanged: _changeZoom,
+              imageLoader: widget.imageLoader,
+              fallbackFocusNode: _readerFocus,
+              chapterUrl: toc[_chapterIndex].url,
+              offlineReplay: _isOfflineComic,
+            ),
+            if (chapter.blocks.any((block) => block.isImage) && constraints.maxHeight >= kModuMinTapTarget)
+              Positioned(
+                left: 4,
+                top: 0,
+                bottom: 0,
+                child: Center(child: _buildBrightness(palette, constraints.maxHeight)),
+              ),
+          ],
+        ),
+      );
+    }
     if (chapter.paragraphs.isEmpty) {
-      return _ReaderStatusView(
-        palette: palette,
-        icon: Icons.article_rounded,
-        title: '本章暂无正文',
-        message: '可能是书源规则没有匹配到正文，可以尝试上一章或下一章。',
-        onBack: null,
-        onRetry: _chapterIndex < (toc.length - 1) ? _nextChapter : null,
-        retryLabel: '下一章',
-        showBack: false,
+      return _buildStatus(
+        RegionStatusKind.empty,
+        '本章暂无正文',
+        description: '可能是书源规则没有匹配到正文，可以尝试上一章或下一章。',
+        onAction: _openTocFromStatus,
+        actionLabel: '返回目录',
       );
     }
 
     return LayoutBuilder(
       builder: (context, constraints) {
         if (mode == ReaderPageMode.scroll) {
-          return _buildScrollLayout(constraints, chapter, palette);
+          return _buildScrollLayout(constraints, chapter, palette, compactLandscape: compactLandscape);
         }
         return _buildPagedLayout(constraints, chapter, palette);
       },
+    );
+  }
+
+  void _openTocFromStatus() => unawaited(_openToc(forceOpen: true));
+
+  Widget _buildStatus(RegionStatusKind kind, String message, {
+    String? description,
+    VoidCallback? onAction,
+    String? actionLabel,
+  }) {
+    return Center(
+      child: SingleChildScrollView(
+        primary: false,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxWidth: kind == RegionStatusKind.loading ? 140 : 520),
+          child: RegionStatus(
+            kind: kind,
+            message: message,
+            description: description,
+            onAction: onAction,
+            actionLabel: actionLabel,
+            showSpinner: !_imageMode,
+            returnFocusNode: _readerFocus,
+          ),
+        ),
+      ),
     );
   }
 
@@ -925,13 +1828,12 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
 
   Widget _buildPagedLayout(BoxConstraints constraints, ChapterText chapter, ReaderThemePalette palette) {
     final windowWidth = MediaQuery.sizeOf(context).width;
-    final horizontalPadding = _settings.horizontalPadding(windowWidth);
     final availWidth = constraints.maxWidth;
     final availHeight = constraints.maxHeight;
-    final rawContentWidth = math.min(availWidth - horizontalPadding * 2, ReaderSettings.contentMaxWidth);
-    final contentWidth = math.max(160.0, rawContentWidth);
-    final verticalPadding = availHeight < 280 ? 8.0 : 18.0;
-    final contentHeight = math.max(80.0, availHeight - verticalPadding * 2);
+    final horizontalPadding = _textHorizontalPadding(windowWidth, availWidth);
+    final contentWidth = math.max(1.0, math.min(availWidth - horizontalPadding * 2, 690.0));
+    final verticalPadding = math.min(18.0, availHeight * 0.06);
+    final contentHeight = math.max(1.0, availHeight - verticalPadding * 2);
     const columnGap = 36.0;
     final columns = contentWidth >= 660 ? 2 : 1;
     final pageWidth = columns == 2 ? (contentWidth - columnGap) / 2 : contentWidth;
@@ -970,7 +1872,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
           width: pageWidth,
           height: pageHeight,
           child: index < pagination.pageCount
-              ? _PageContent(slice: pagination.pages[index], settings: _settings)
+              ? _PageContent(slice: pagination.pages[index], settings: _settings, ink: palette.text)
               : const SizedBox.shrink(),
         ),
       );
@@ -978,8 +1880,17 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
 
     final spreadKey = ValueKey<String>('paged-${widget.book.id}-$_chapterIndex-$firstPage-${layoutKey.hashCode}');
 
+    final spreadContent = KeyedSubtree(
+      key: spreadKey,
+      child: Row(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: spreadChildren),
+    );
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
+      excludeFromSemantics: true,
+      onHorizontalDragEnd: (details) {
+        final velocity = details.primaryVelocity ?? 0;
+        if (velocity.abs() >= 180) _turnPage(velocity < 0 ? 1 : -1);
+      },
       onTapUp: (details) {
         final x = details.localPosition.dx;
         if (x < availWidth * 0.27) {
@@ -994,15 +1905,12 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
         child: Center(
           child: Padding(
             padding: EdgeInsets.symmetric(vertical: verticalPadding),
-            child: AnimatedSwitcher(
+            child: MediaQuery.disableAnimationsOf(context) ? spreadContent : AnimatedSwitcher(
               duration: const Duration(milliseconds: 210),
               switchInCurve: Curves.easeOutCubic,
               switchOutCurve: Curves.easeInCubic,
               transitionBuilder: _pageTransition,
-              child: KeyedSubtree(
-                key: spreadKey,
-                child: Row(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: spreadChildren),
-              ),
+              child: spreadContent,
             ),
           ),
         ),
@@ -1018,15 +1926,26 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
 
   // ---- 滚动模式 ----
 
-  Widget _buildScrollLayout(BoxConstraints constraints, ChapterText chapter, ReaderThemePalette palette) {
+  double _textHorizontalPadding(double windowWidth, double bodyWidth) {
+    final base = windowWidth < 360 ? 21.0 : windowWidth < 600 ? 25.0 : 50.0;
+    final delta = _settings.horizontalPadding(windowWidth) -
+        ReaderSettings.defaults.horizontalPadding(windowWidth);
+    return (base + delta).clamp(0.0, bodyWidth / 4).toDouble();
+  }
+
+  Widget _buildScrollLayout(BoxConstraints constraints, ChapterText chapter, ReaderThemePalette palette, {
+    required bool compactLandscape,
+  }) {
     if (_scrollNeedRestore) {
       _scrollNeedRestore = false;
       WidgetsBinding.instance.addPostFrameCallback((_) => _applyScrollRestore());
     }
     final windowWidth = MediaQuery.sizeOf(context).width;
-    final horizontalPadding = _settings.horizontalPadding(windowWidth);
-    final bodyStyle = readerBodyTextStyle(_settings);
-    final titleStyle = readerPageTitleStyle(_settings);
+    final horizontalPadding = _textHorizontalPadding(windowWidth, constraints.maxWidth);
+    final bodyStyle = readerBodyTextStyle(_settings, paper: _paper).copyWith(letterSpacing: 0.5);
+    final titleStyle = readerPageTitleStyle(_settings, paper: _paper).copyWith(
+      fontSize: 33, height: 1.6, fontWeight: FontWeight.w600, letterSpacing: 4,
+    );
     final paragraphs = chapter.paragraphs;
     final toc = _toc ?? const <ChapterInfo>[];
     final paragraphGap = _settings.paragraphGapPixels();
@@ -1035,25 +1954,42 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     final hasPrev = _chapterIndex > 0;
     final hasNext = _chapterIndex < toc.length - 1;
 
-    return NotificationListener<ScrollNotification>(
+    final scrollingBody = NotificationListener<ScrollNotification>(
       onNotification: _onScrollNotification,
       child: MediaQuery.withNoTextScaling(
         child: SingleChildScrollView(
           controller: _scrollController,
           physics: const ClampingScrollPhysics(),
-          padding: EdgeInsets.fromLTRB(horizontalPadding, 18, horizontalPadding, 36),
+          padding: EdgeInsets.fromLTRB(
+            horizontalPadding,
+            compactLandscape ? 28 : windowWidth < 600 ? 33 : 54,
+            horizontalPadding,
+            windowWidth < 600 ? 58 : 90,
+          ),
           child: Center(
             child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: ReaderSettings.contentMaxWidth),
+              constraints: const BoxConstraints(maxWidth: 690),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: <Widget>[
-                  Text(chapter.title, style: titleStyle, textAlign: TextAlign.start),
-                  SizedBox(height: readerTitleGap(_settings)),
+                  Row(
+                    children: [
+                      SizedBox(width: 23, height: 1, child: ColoredBox(color: palette.secondaryText)),
+                      const SizedBox(width: 8),
+                      Text('第 ${_chapterIndex + 1} 章', style: TextStyle(
+                        fontSize: 10, letterSpacing: 3, color: palette.text,
+                      )),
+                    ],
+                  ),
+                  Semantics(header: true, liveRegion: true,
+                    child: Text(chapter.title, style: titleStyle, textAlign: TextAlign.start)),
+                  const SizedBox(height: 37),
                   for (var i = 0; i < paragraphs.length; i++)
                     Padding(
                       padding: EdgeInsets.only(top: i == 0 ? 0 : paragraphGap),
-                      child: Text('$indent${paragraphs[i]}', style: bodyStyle, textAlign: align),
+                      child: i == 0
+                          ? _firstParagraph(paragraphs[i], bodyStyle, align)
+                          : Text('$indent${paragraphs[i]}', style: bodyStyle, textAlign: align),
                     ),
                   const SizedBox(height: 36),
                   if (hasPrev || hasNext)
@@ -1090,8 +2026,8 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
                         child: Text(
                           '已读到最后一章 · 感谢阅读',
                           style: TextStyle(
-                            fontSize: 13,
-                            letterSpacing: 0.6,
+                            fontSize: 11,
+                            letterSpacing: 5,
                             color: palette.secondaryText,
                             fontFamilyFallback: kShelfSansFallback,
                           ),
@@ -1104,6 +2040,28 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
           ),
         ),
       ),
+    );
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      excludeFromSemantics: true,
+      onTapUp: (details) {
+        final x = details.localPosition.dx;
+        if (x >= constraints.maxWidth * 0.27 && x <= constraints.maxWidth * 0.73) _toggleChrome();
+      },
+      child: scrollingBody,
+    );
+  }
+
+  Widget _firstParagraph(String paragraph, TextStyle style, TextAlign align) {
+    if (paragraph.isEmpty) return const SizedBox.shrink();
+    final first = paragraph.characters.first;
+    return Text.rich(
+      TextSpan(children: [
+        TextSpan(text: first, style: TextStyle(fontSize: _settings.fontSize * 1.5, fontWeight: FontWeight.w500)),
+        TextSpan(text: paragraph.substring(first.length)),
+      ]),
+      style: style,
+      textAlign: align,
     );
   }
 }
@@ -1120,6 +2078,56 @@ TextAlign _textAlignFor(ReaderAlign align) {
   };
 }
 
+enum _TrialExit { discard, add }
+enum _ImageMenu { details, switchSource, refresh, download, night, add }
+
+ButtonStyle _readerIconStyle(
+  ReaderThemePalette palette, {
+  bool active = false,
+  bool outlined = false,
+  double size = kModuMinTapTarget,
+}) {
+  return IconButton.styleFrom(
+    foregroundColor: active ? palette.accent : palette.text,
+    disabledForegroundColor: palette.text.withValues(alpha: 0.40),
+    backgroundColor: active ? palette.accent.withValues(alpha: 0.14) : Colors.transparent,
+    minimumSize: Size.square(size),
+    padding: EdgeInsets.zero,
+    visualDensity: VisualDensity.standard,
+    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+    shape: outlined ? const CircleBorder() : RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+  ).copyWith(side: WidgetStateProperty.resolveWith((states) {
+    if (states.contains(WidgetState.focused)) return BorderSide(color: palette.accent, width: kModuFocusWidth);
+    return outlined ? BorderSide(color: palette.divider) : BorderSide.none;
+  }));
+}
+
+Widget _readerTextButton(
+  ReaderThemePalette palette,
+  String label,
+  VoidCallback? onPressed, {
+  FocusNode? focusNode,
+  double size = kModuMinTapTarget,
+}) {
+  return TextButton(
+    focusNode: focusNode,
+    onPressed: onPressed,
+    style: TextButton.styleFrom(
+      foregroundColor: palette.text,
+      disabledForegroundColor: palette.text.withValues(alpha: 0.40),
+      minimumSize: Size.square(size),
+      padding: const EdgeInsets.symmetric(horizontal: 8),
+      visualDensity: VisualDensity.standard,
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      textStyle: const TextStyle(fontSize: 12, fontFamilyFallback: kShelfSansFallback),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+    ).copyWith(side: WidgetStateProperty.resolveWith((states) => states.contains(WidgetState.focused)
+        ? BorderSide(color: palette.accent, width: kModuFocusWidth)
+        : BorderSide.none)),
+    child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
+  );
+}
+
 /// 顶栏 / 底栏的显隐过渡（保留占位，避免正文区域尺寸变化引起重新分页）。
 class _ChromeRegion extends StatelessWidget {
   const _ChromeRegion({required this.visible, required this.child});
@@ -1131,11 +2139,17 @@ class _ChromeRegion extends StatelessWidget {
   Widget build(BuildContext context) {
     return IgnorePointer(
       ignoring: !visible,
-      child: AnimatedOpacity(
-        opacity: visible ? 1 : 0,
-        duration: ReaderMotion.fast,
-        curve: ReaderMotion.enter,
-        child: child,
+      child: ExcludeFocus(
+        excluding: !visible,
+        child: ExcludeSemantics(
+          excluding: !visible,
+          child: AnimatedOpacity(
+            opacity: visible ? 1 : 0,
+            duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : ReaderMotion.fast,
+            curve: ReaderMotion.enter,
+            child: child,
+          ),
+        ),
       ),
     );
   }
@@ -1147,79 +2161,30 @@ class _ChromeButton extends StatelessWidget {
     required this.tooltip,
     required this.palette,
     required this.onTap,
-    this.active = false,
+    this.active,
+    this.focusNode,
+    this.size = kModuMinTapTarget,
+    this.outlined = false,
   });
 
   final IconData icon;
   final String tooltip;
   final ReaderThemePalette palette;
-  final VoidCallback onTap;
-  final bool active;
+  final VoidCallback? onTap;
+  final bool? active;
+  final FocusNode? focusNode;
+  final double size;
+  final bool outlined;
 
   @override
   Widget build(BuildContext context) {
     return IconButton(
       tooltip: tooltip,
       onPressed: onTap,
-      icon: Icon(icon, size: 22, color: active ? palette.accent : palette.text),
-      style: IconButton.styleFrom(
-        backgroundColor: active ? palette.accent.withValues(alpha: 0.14) : Colors.transparent,
-        minimumSize: const Size(42, 42),
-        padding: EdgeInsets.zero,
-      ),
-    );
-  }
-}
-
-class _ChapterStepButton extends StatelessWidget {
-  const _ChapterStepButton({
-    required this.label,
-    required this.icon,
-    required this.palette,
-    required this.enabled,
-    required this.onTap,
-    this.trailingIcon = false,
-  });
-
-  final String label;
-  final IconData icon;
-  final ReaderThemePalette palette;
-  final bool enabled;
-  final VoidCallback onTap;
-  final bool trailingIcon;
-
-  @override
-  Widget build(BuildContext context) {
-    final color = enabled ? palette.text : palette.secondaryText.withValues(alpha: 0.4);
-    return TextButton(
-      onPressed: enabled ? onTap : null,
-      style: TextButton.styleFrom(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-        minimumSize: const Size(62, 40),
-        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          if (!trailingIcon) ...<Widget>[
-            Icon(icon, size: 18, color: color),
-            const SizedBox(width: 2),
-          ],
-          Text(
-            label,
-            style: TextStyle(
-              fontSize: 13,
-              fontWeight: FontWeight.w600,
-              color: color,
-              fontFamilyFallback: kShelfSansFallback,
-            ),
-          ),
-          if (trailingIcon) ...<Widget>[
-            const SizedBox(width: 2),
-            Icon(icon, size: 18, color: color),
-          ],
-        ],
-      ),
+      focusNode: focusNode,
+      isSelected: active,
+      icon: Icon(icon, size: 20),
+      style: _readerIconStyle(palette, active: active ?? false, size: size, outlined: outlined),
     );
   }
 }
@@ -1268,15 +2233,16 @@ class _ProgressText extends StatelessWidget {
 
 /// 单页正文：按分页块顺序排版，样式与测量时完全一致。
 class _PageContent extends StatelessWidget {
-  const _PageContent({required this.slice, required this.settings});
+  const _PageContent({required this.slice, required this.settings, required this.ink});
 
   final PageSlice slice;
   final ReaderSettings settings;
+  final Color ink;
 
   @override
   Widget build(BuildContext context) {
-    final bodyStyle = readerBodyTextStyle(settings);
-    final titleStyle = readerPageTitleStyle(settings);
+    final bodyStyle = readerBodyTextStyle(settings).copyWith(color: ink);
+    final titleStyle = readerPageTitleStyle(settings).copyWith(color: ink);
     final paragraphGap = settings.paragraphGapPixels();
     final titleGap = readerTitleGap(settings);
     final align = _textAlignFor(settings.align);
@@ -1289,11 +2255,14 @@ class _PageContent extends StatelessWidget {
       children.add(
         Padding(
           padding: EdgeInsets.only(top: top, bottom: bottom),
-          child: Text(
-            block.text,
-            style: block.isTitle ? titleStyle : bodyStyle,
-            textAlign: block.isTitle ? TextAlign.start : align,
-            softWrap: true,
+          child: Semantics(
+            header: block.isTitle,
+            child: Text(
+              block.text,
+              style: block.isTitle ? titleStyle : bodyStyle,
+              textAlign: block.isTitle ? TextAlign.start : align,
+              softWrap: true,
+            ),
           ),
         ),
       );
@@ -1343,6 +2312,7 @@ class _ChapterEndCard extends StatelessWidget {
         borderRadius: BorderRadius.circular(14),
         onTap: onTap,
         child: Container(
+          constraints: const BoxConstraints(minHeight: 48),
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(14),
@@ -1396,157 +2366,18 @@ class _ChapterEndCard extends StatelessWidget {
   }
 }
 
-/// 加载中 / 加载失败 / 空状态。
-class _ReaderStatusView extends StatelessWidget {
-  const _ReaderStatusView({
-    required this.palette,
-    this.loading = false,
-    this.icon,
-    this.title,
-    this.message,
-    this.detail,
-    this.onRetry,
-    this.retryLabel = '重试',
-    this.onBack,
-    this.showBack = true,
-  });
-
-  final ReaderThemePalette palette;
-  final bool loading;
-  final IconData? icon;
-  final String? title;
-  final String? message;
-  final String? detail;
-  final VoidCallback? onRetry;
-  final String retryLabel;
-  final VoidCallback? onBack;
-  final bool showBack;
-
-  @override
-  Widget build(BuildContext context) {
-    final children = <Widget>[];
-    if (loading) {
-      children.add(
-        SizedBox(
-          width: 30,
-          height: 30,
-          child: CircularProgressIndicator(strokeWidth: 2.6, color: palette.accent),
-        ),
-      );
-    } else {
-      children.add(
-        Container(
-          width: 66,
-          height: 66,
-          decoration: BoxDecoration(
-            color: palette.surface,
-            shape: BoxShape.circle,
-            border: Border.all(color: palette.divider),
-          ),
-          child: Icon(icon ?? Icons.menu_book_rounded, size: 28, color: palette.accent),
-        ),
-      );
-    }
-    if (title != null) {
-      children.add(const SizedBox(height: 18));
-      children.add(
-        Text(
-          title!,
-          textAlign: TextAlign.center,
-          style: TextStyle(
-            fontSize: 17,
-            fontWeight: FontWeight.w700,
-            letterSpacing: 0.5,
-            color: palette.text,
-            fontFamilyFallback: kReaderSerifFallback,
-          ),
-        ),
-      );
-    }
-    if (message != null) {
-      children.add(SizedBox(height: loading ? 14 : 8));
-      children.add(
-        Text(
-          message!,
-          textAlign: TextAlign.center,
-          style: TextStyle(
-            fontSize: 14,
-            height: 1.6,
-            color: loading ? palette.secondaryText : palette.text.withValues(alpha: 0.86),
-            fontFamilyFallback: kShelfSansFallback,
-          ),
-        ),
-      );
-    }
-    if (!loading && detail != null && detail!.trim().isNotEmpty) {
-      children.add(const SizedBox(height: 10));
-      children.add(
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-          decoration: BoxDecoration(
-            color: palette.surface,
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: palette.divider),
-          ),
-          child: Text(
-            detail!.trim(),
-            maxLines: 3,
-            overflow: TextOverflow.ellipsis,
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              fontSize: 12,
-              height: 1.5,
-              color: palette.secondaryText,
-              fontFamilyFallback: kShelfSansFallback,
-            ),
-          ),
-        ),
-      );
-    }
-    if (onRetry != null || (onBack != null && showBack)) {
-      children.add(const SizedBox(height: 20));
-      children.add(
-        Wrap(
-          spacing: 10,
-          runSpacing: 10,
-          alignment: WrapAlignment.center,
-          children: <Widget>[
-            if (onRetry != null)
-              FilledButton.icon(
-                onPressed: onRetry,
-                icon: const Icon(Icons.refresh_rounded, size: 17),
-                label: Text(retryLabel),
-                style: FilledButton.styleFrom(
-                  backgroundColor: palette.accent,
-                  foregroundColor: palette.onAccent,
-                  padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
-                  textStyle: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700, fontFamilyFallback: kShelfSansFallback),
-                ),
-              ),
-            if (onBack != null && showBack)
-              OutlinedButton.icon(
-                onPressed: onBack,
-                icon: const Icon(Icons.arrow_back_rounded, size: 17),
-                label: const Text('返回书架'),
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: palette.text,
-                  side: BorderSide(color: palette.divider),
-                  padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
-                  textStyle: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600, fontFamilyFallback: kShelfSansFallback),
-                ),
-              ),
-          ],
-        ),
-      );
-    }
-    return Center(
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.all(28),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: children,
-        ),
-      ),
-    );
-  }
+ReaderThemePalette _paletteFor(ReaderSettings settings, ReaderPaper paper) {
+  final colors = ModuPalette.forBrightness(paper.brightness);
+  return ReaderThemePalette(
+    id: settings.themeId,
+    background: paper.background,
+    surface: colors.surface,
+    text: paper.ink,
+    secondaryText: Color.lerp(paper.ink, paper.muted, 0.48)!,
+    accent: colors.green,
+    onAccent: colors.onGreen,
+    divider: paper.muted.withValues(alpha: 0.26),
+    swatch: paper.background,
+    isDark: paper.brightness == Brightness.dark,
+  );
 }

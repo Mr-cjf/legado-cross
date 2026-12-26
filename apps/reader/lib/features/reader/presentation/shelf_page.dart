@@ -1,7 +1,9 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/models/book_source.dart';
 import '../../../services/agent_host/agent_host.dart' show AgentMode;
 import '../../../services/app_update/app_update_service.dart';
 import '../application/agent_integration_controller.dart';
@@ -11,21 +13,24 @@ import '../data/source_import_service.dart';
 import 'add_source_dialog.dart';
 import 'agent_integration_panel.dart';
 import 'app_update_dialog.dart';
+import 'book_cover.dart';
 import 'embedded_agent_gate.dart';
 import 'reader_theme.dart';
+import 'region_status.dart';
 import 'shelf_components.dart';
 
 /// 打开书籍回调；[restart] 为 true 表示从第一章开头重新阅读。
 typedef OpenBookCallback = void Function(BookshelfBook book, {bool restart});
 
-/// 书架页：书籍网格、空状态引导、演示书籍与添加书源入口。
-///
-/// - <600：单栏，顶部品牌行 + 标题 + 操作按钮 + 筛选条 + 两列自适应网格；
-/// - 600–1023：单栏，三到五列网格；
-/// - ≥1024：左侧固定侧栏（品牌、分组筛选、添加入口、离线提示）+ 右侧主区。
-///
-/// 数据全部来自 [ReaderController]（通过 ListenableBuilder 订阅刷新），
-/// 本页只负责展示与触发动作。
+typedef ShelfOpenDetailCallback = void Function(
+  BookshelfBook book, {
+  required bool openSourcePicker,
+});
+
+/// 书源管理返回后重新读取书源名称和分组。
+typedef ShelfOpenSourcesCallback = FutureOr<void> Function();
+
+/// 书架页，支持按阅读状态、书源分组和本地书目文字筛选。
 class ShelfPage extends StatefulWidget {
   const ShelfPage({
     super.key,
@@ -34,11 +39,31 @@ class ShelfPage extends StatefulWidget {
     required this.onOpenBook,
     this.agentController,
     this.appUpdateService,
+    this.onOpenDiscover,
+    this.onOpenSearch,
+    this.onOpenSources,
+    this.onOpenDetail,
+    this.onImportSources,
+    this.isActive = true,
   });
+
+  /// 当前 tab 是否处于激活状态（壳层 IndexedStack 的当前子页）。
+  ///
+  /// 隐藏时保留本页查找状态，但不拦截系统返回、不抢键盘焦点与快捷键。
+  final bool isActive;
 
   final ReaderController controller;
   final SourceImportService importService;
   final OpenBookCallback onOpenBook;
+  final VoidCallback? onOpenDiscover;
+  final VoidCallback? onOpenSearch;
+  final ShelfOpenSourcesCallback? onOpenSources;
+  final ShelfOpenDetailCallback? onOpenDetail;
+
+  /// 打开「添加书源」入口的回调；由壳层注入时负责弹出添加书源对话框、
+  /// 切换到目标源发现页并同步刷新。未注入时保留书架本地导入弹窗行为。
+  /// 与 [onOpenSources]（去书源管理）不是同一语义。
+  final Future<void> Function(BuildContext context)? onImportSources;
 
   /// Agent 接入控制器；为 null 时不显示 Agent 接入入口。
   final AgentIntegrationController? agentController;
@@ -53,7 +78,18 @@ class ShelfPage extends StatefulWidget {
 
 class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
   ShelfFilter _filter = ShelfFilter.all;
+  String? _sourceGroup;
+  Map<String, BookSource> _sources = const {};
+  int _sourceRequest = 0;
+  final _shelfSearch = TextEditingController();
+  final _shelfSearchFocus = FocusNode(debugLabel: '书架内查找');
+  final _shelfSearchButtonFocus = FocusNode(debugLabel: '书架内查找入口');
+  bool _showShelfSearch = false;
+  bool _listLayout = false;
   bool _busy = false;
+
+  /// 注入的导入书源回调是否正在进行，防止连点重复弹出。
+  bool _importingSources = false;
 
   /// 离线可读章节数（null 表示尚未统计完成）。
   int? _offlineChapters;
@@ -75,6 +111,7 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
     _shelfSignature = _signatureOf(widget.controller.books);
     _appUpdateService = _resolveAppUpdateService();
     unawaited(_refreshOfflineCount());
+    unawaited(_refreshSources());
   }
 
   AppUpdateService? _resolveAppUpdateService() {
@@ -93,6 +130,7 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
     // 应用从后台恢复时刷新一次草案：Agent 可能在后台创建/调试了草案。
     if (state == AppLifecycleState.resumed) {
       unawaited(widget.agentController?.refreshDrafts());
+      unawaited(_refreshSources());
     }
   }
 
@@ -105,6 +143,10 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
       _shelfSignature = _signatureOf(widget.controller.books);
       unawaited(_refreshOfflineCount());
     }
+    if (oldWidget.importService != widget.importService) {
+      _sources = const {};
+      unawaited(_refreshSources());
+    }
     if (oldWidget.appUpdateService != widget.appUpdateService) {
       setState(() => _appUpdateService = _resolveAppUpdateService());
     }
@@ -114,6 +156,9 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     widget.controller.removeListener(_onControllerChanged);
+    _shelfSearch.dispose();
+    _shelfSearchFocus.dispose();
+    _shelfSearchButtonFocus.dispose();
     super.dispose();
   }
 
@@ -122,24 +167,67 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
   // -------------------------------------------------------------------------
 
   static String _signatureOf(List<BookshelfBook> books) =>
-      books.map((book) => book.id).join('|');
+      books.map((book) => '${book.id}|${book.sourceUrl}').join('\n');
 
   void _onControllerChanged() {
     final signature = _signatureOf(widget.controller.books);
     if (signature == _shelfSignature) return;
     _shelfSignature = signature;
     unawaited(_refreshOfflineCount());
+    unawaited(_refreshSources());
   }
 
   Future<void> _refreshOfflineCount() async {
+    final controller = widget.controller;
+    final signature = _shelfSignature;
     try {
-      final count = await widget.controller.offlineChapterCount();
-      if (!mounted || count == _offlineChapters) return;
+      final count = await controller.offlineChapterCount();
+      if (!mounted ||
+          controller != widget.controller ||
+          signature != _shelfSignature ||
+          count == _offlineChapters) {
+        return;
+      }
       setState(() => _offlineChapters = count);
     } catch (_) {
       // 离线统计只用于展示，读取失败时保持原值即可。
     }
   }
+
+  Future<void> _refreshSources() async {
+    final request = ++_sourceRequest;
+    try {
+      final sources = await widget.importService.services.repository.getAll();
+      if (!mounted || request != _sourceRequest) return;
+      setState(
+        () => _sources = {
+          for (final source in sources) source.bookSourceUrl.trim(): source,
+        },
+      );
+    } catch (_) {
+      // 书源库暂时不可读时，先展示书架快照。
+    }
+  }
+
+  Set<String> _groupsOf(BookSource? source) => {
+    ...splitBookSourceGroups(source?.bookSourceGroup),
+  };
+
+  String _sourceNameOf(BookshelfBook book) {
+    final name = _sources[book.sourceUrl.trim()]?.bookSourceName.trim();
+    if (name != null && name.isNotEmpty) return name;
+    return book.sourceName.trim().isNotEmpty
+        ? book.sourceName.trim()
+        : book.sourceUrl.trim();
+  }
+
+  bool _matchesShelfQuery(BookshelfBook book, String query) =>
+      query.isEmpty ||
+      [
+        book.title,
+        book.author,
+        _sourceNameOf(book),
+      ].any((text) => text.toLowerCase().contains(query));
 
   // -------------------------------------------------------------------------
   // 动作
@@ -166,6 +254,26 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
   void _onFilterChanged(ShelfFilter filter) {
     if (_filter == filter) return;
     setState(() => _filter = filter);
+  }
+
+  void _clearFilters() {
+    setState(() {
+      _filter = ShelfFilter.all;
+      _sourceGroup = null;
+      _shelfSearch.clear();
+    });
+    _shelfSearchButtonFocus.requestFocus();
+  }
+
+  Future<void> _onOpenSources() async {
+    final open = widget.onOpenSources;
+    if (open == null) return;
+    try {
+      await open();
+      if (mounted) await _refreshSources();
+    } catch (_) {
+      if (mounted) _showSnack('无法打开书源管理，请重试。');
+    }
   }
 
   /// 点击应用更新入口：立即开始检查并弹出更新对话框（防连点重复弹出）。
@@ -196,13 +304,26 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
   }
 
   Future<void> _onAddSource() async {
-    if (_busy) return;
+    if (_busy || _importingSources) return;
+    final importSources = widget.onImportSources;
+    if (importSources != null) {
+      _importingSources = true;
+      try {
+        await importSources(context);
+      } finally {
+        _importingSources = false;
+      }
+      if (!mounted) return;
+      unawaited(_refreshSources());
+      return;
+    }
     final added = await showAddSourceDialog(
       context,
       controller: widget.controller,
       importService: widget.importService,
     );
     if (!mounted) return;
+    unawaited(_refreshSources());
     if (added > 0) {
       _showSnack('已加入 $added 本书到书架，点开就能读。');
     }
@@ -241,45 +362,7 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
   }
 
   Future<void> _onRemove(BookshelfBook book) async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) {
-        return AlertDialog(
-          title: Text(
-            '移除《${book.title}》？',
-            style: const TextStyle(
-              color: ShelfPalette.text,
-              fontFamilyFallback: kReaderSerifFallback,
-              fontSize: 19,
-              fontWeight: FontWeight.w700,
-              height: 1.3,
-            ),
-          ),
-          content: Text(
-            book.isDemo
-                ? '会从书架移除这本书，同时清除它的阅读进度与本地缓存。'
-                : '会从书架移除这本书，同时清除它的阅读进度与本地章节缓存。书源仍会保留。',
-            style: const TextStyle(
-              color: ShelfPalette.muted,
-              fontSize: 13.5,
-              height: 1.6,
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(false),
-              child: const Text('取消'),
-            ),
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(true),
-              style: TextButton.styleFrom(foregroundColor: ShelfPalette.danger),
-              child: const Text('移除'),
-            ),
-          ],
-        );
-      },
-    );
-    if (confirmed != true || !mounted) return;
+    if (!await confirmShelfBookRemoval(context, book) || !mounted) return;
     try {
       await widget.controller.removeBook(book.id);
       if (!mounted) return;
@@ -296,156 +379,654 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: Listenable.merge(<Listenable>[
-        widget.controller,
-        if (widget.agentController != null) widget.agentController!,
-      ]),
-      builder: (context, _) {
-        final width = MediaQuery.sizeOf(context).width;
-        final formFactor = formFactorFor(width);
-        final visibleBooks = widget.controller.booksFor(_filter);
-        return Scaffold(
-          backgroundColor: ShelfPalette.bgDeep,
-          body: ShelfBackdrop(
-            child: SafeArea(
-              child: formFactor.isExpanded
-                  ? _buildExpandedBody(formFactor, visibleBooks)
-                  : _buildSingleColumnBody(formFactor, visibleBooks),
+    return ExcludeFocus(
+      excluding: !widget.isActive,
+      child: ListenableBuilder(
+        listenable: Listenable.merge(<Listenable>[
+          widget.controller,
+          if (widget.agentController != null) widget.agentController!,
+        ]),
+        builder: (context, _) {
+          final palette = ModuPalette.of(context);
+          final openSearch = widget.onOpenSearch;
+          final isApple = Theme.of(context).platform == TargetPlatform.macOS;
+          return CallbackShortcuts(
+            bindings: {
+              if (widget.isActive && openSearch != null)
+                SingleActivator(
+                  LogicalKeyboardKey.keyK,
+                  control: !isApple,
+                  meta: isApple,
+                  includeRepeats: false,
+                ): _onOpenSearchShortcut,
+              if (widget.isActive && _showShelfSearch)
+                const SingleActivator(
+                  LogicalKeyboardKey.escape,
+                  includeRepeats: false,
+                ): _toggleShelfSearch,
+            },
+            child: Scaffold(
+              backgroundColor: palette.paper,
+              body: SafeArea(
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    final width = constraints.maxWidth;
+                    final compact = width < 600;
+                    if (compact && _showShelfSearch) {
+                      return PopScope<void>(
+                        canPop: !widget.isActive,
+                        onPopInvokedWithResult: (didPop, _) {
+                          if (!didPop && widget.isActive) _toggleShelfSearch();
+                        },
+                        child: _buildMobileShelfSearch(width),
+                      );
+                    }
+                    final desktop = width >= 1200;
+                    final formFactor = compact
+                        ? ReaderFormFactor.compact
+                        : desktop
+                        ? ReaderFormFactor.expanded
+                        : ReaderFormFactor.medium;
+                    final short = !compact && constraints.maxHeight <= 560;
+                    final controller = widget.controller;
+                    return Column(
+                      children: [
+                        Expanded(
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              if (!compact)
+                                ShelfSidebar(
+                                  controller: controller,
+                                  filter: _filter,
+                                  onFilterChanged: _onFilterChanged,
+                                  onAddDemo: _onAddDemo,
+                                  onAddSource: _onAddSource,
+                                  busy: _busy,
+                                  offlineChapters: _offlineChapters,
+                                  agentController: widget.agentController,
+                                  onOpenAgent: _onOpenAgent,
+                                  onCheckAppUpdate:
+                                      desktop && _appUpdateService != null
+                                      ? _onCheckAppUpdate
+                                      : null,
+                                  rail: !desktop,
+                                  compactHeight: short,
+                                  onOpenDiscover: widget.onOpenDiscover,
+                                  onOpenSources: widget.onOpenSources == null
+                                      ? null
+                                      : _onOpenSources,
+                                ),
+                              Expanded(
+                                key: const ValueKey('shelf-workspace'),
+                                child: LayoutBuilder(
+                                  builder: (context, workspace) =>
+                                      _buildWorkspace(
+                                        formFactor,
+                                        width,
+                                        workspace.maxWidth,
+                                        short,
+                                      ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        if (compact &&
+                            (widget.onOpenDiscover != null ||
+                                widget.onOpenSources != null))
+                          _buildMobileNavigation(),
+                      ],
+                    );
+                  },
+                ),
+              ),
             ),
-          ),
-        );
-      },
+          );
+        },
+      ),
     );
   }
 
-  /// ≥1024 桌面：左侧栏 + 右侧滚动主区。
-  Widget _buildExpandedBody(
+  Widget _buildWorkspace(
     ReaderFormFactor formFactor,
-    List<BookshelfBook> visibleBooks,
+    double viewportWidth,
+    double workspaceWidth,
+    bool short,
   ) {
     final controller = widget.controller;
     final continueBook = controller.continueReadingBook;
-    final canContinue =
-        continueBook != null &&
-        controller.books.any((book) => book.id == continueBook.id);
-    final progress = canContinue ? controller.progressFor(continueBook) : null;
-
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        ShelfSidebar(
-          controller: controller,
-          filter: _filter,
-          onFilterChanged: _onFilterChanged,
-          onAddDemo: _onAddDemo,
-          onAddSource: _onAddSource,
-          busy: _busy,
-          offlineChapters: _offlineChapters,
-          agentController: widget.agentController,
-          onOpenAgent: _onOpenAgent,
-          onCheckAppUpdate: _appUpdateService == null
-              ? null
-              : _onCheckAppUpdate,
-        ),
-        Expanded(
-          child: Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 1240),
-              child: CustomScrollView(
-                slivers: [
-                  SliverToBoxAdapter(child: _buildExpandedHeader()),
-                  if (canContinue && progress != null && progress.hasStarted)
-                    SliverPadding(
-                      padding: const EdgeInsets.fromLTRB(32, 0, 32, 24),
-                      sliver: SliverToBoxAdapter(
-                        child: ShelfContinueCard(
-                          book: continueBook,
-                          progress: progress,
-                          onContinue: () => widget.onOpenBook(continueBook),
-                          onRestart: () =>
-                              widget.onOpenBook(continueBook, restart: true),
-                          formFactor: formFactor,
+    final progress = continueBook == null
+        ? null
+        : controller.progressFor(continueBook);
+    final query = _shelfSearch.text.trim().toLowerCase();
+    final visibleBooks = controller.booksFor(_filter).where((book) {
+      final group = _sourceGroup;
+      if (group != null) {
+        if (book.isDemo) return false;
+        final groups = _groupsOf(_sources[book.sourceUrl.trim()]);
+        if (group.isEmpty ? groups.isNotEmpty : !groups.contains(group)) {
+          return false;
+        }
+      }
+      return _matchesShelfQuery(book, query);
+    }).toList();
+    final horizontal = switch (formFactor) {
+      ReaderFormFactor.compact => viewportWidth < 360 ? 16.0 : 20.0,
+      ReaderFormFactor.medium => 30.0,
+      ReaderFormFactor.expanded =>
+        (viewportWidth * 0.038).clamp(28.0, 64.0).toDouble(),
+    };
+    final continued =
+        _filter == ShelfFilter.all && _sourceGroup == null && query.isEmpty;
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 1416),
+        child: CustomScrollView(
+          key: const PageStorageKey('shelf-scroll'),
+          slivers: [
+            SliverPadding(
+              padding: EdgeInsets.symmetric(horizontal: horizontal),
+              sliver: SliverToBoxAdapter(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    _buildHeader(
+                      formFactor,
+                      viewportWidth,
+                      workspaceWidth,
+                      short,
+                    ),
+                    if ((!formFactor.isExpanded &&
+                            widget.agentController != null) ||
+                        widget.agentController?.mode == AgentMode.embedded)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 12),
+                        child: Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            if (!formFactor.isExpanded &&
+                                widget.agentController != null)
+                              AgentEntryButton(
+                                controller: widget.agentController!,
+                                onPressed: _onOpenAgent,
+                              ),
+                            if (widget.agentController?.mode ==
+                                AgentMode.embedded)
+                              OutlinedButton.icon(
+                                key: ValueKey<String>(
+                                  formFactor.isExpanded
+                                      ? 'shelf-embedded-agent-button-desktop'
+                                      : 'shelf-embedded-agent-button',
+                                ),
+                                onPressed: _onOpenEmbeddedAgent,
+                                icon: const Icon(
+                                  Icons.smart_toy_outlined,
+                                  size: 18,
+                                ),
+                                label: const Text('AI 助手'),
+                              ),
+                          ],
                         ),
                       ),
-                    ),
-                  ..._buildContentSlivers(formFactor, visibleBooks),
-                  const SliverToBoxAdapter(child: SizedBox(height: 40)),
-                ],
+                    if (continued &&
+                        continueBook != null &&
+                        progress?.hasStarted == true)
+                      ShelfContinueCard(
+                        book: continueBook,
+                        progress: progress!,
+                        onContinue: () => widget.onOpenBook(continueBook),
+                        onRestart: () =>
+                            widget.onOpenBook(continueBook, restart: true),
+                        formFactor: formFactor,
+                        minHeight: short
+                            ? 136
+                            : formFactor.isCompact
+                            ? 171
+                            : workspaceWidth <= 780
+                            ? 208
+                            : 224,
+                        showProgress: viewportWidth >= 360,
+                      ),
+                    if (controller.hasBooks)
+                      _buildToolbar(viewportWidth >= 360, visibleBooks.length),
+                  ],
+                ),
               ),
             ),
-          ),
+            SliverPadding(
+              padding: EdgeInsets.fromLTRB(horizontal, 0, horizontal, 24),
+              sliver: _buildBooks(
+                formFactor,
+                workspaceWidth,
+                viewportWidth,
+                visibleBooks,
+                query,
+              ),
+            ),
+          ],
         ),
-      ],
+      ),
     );
   }
 
-  Widget _buildExpandedHeader() {
+  Widget _buildHeader(
+    ReaderFormFactor formFactor,
+    double viewportWidth,
+    double workspaceWidth,
+    bool short,
+  ) {
     final controller = widget.controller;
-    final total = controller.books.length;
-    final reading = controller.countFor(ShelfFilter.reading);
-    final finished = controller.countFor(ShelfFilter.finished);
+    final palette = ModuPalette.of(context);
+    final largeText = MediaQuery.textScalerOf(context).scale(14) > 18.2;
+    final compact = formFactor.isCompact;
+    final searchIconOnly = compact
+        ? viewportWidth < 360 || largeText
+        : workspaceWidth <= 600 || largeText;
+    final search = widget.onOpenSearch;
+    final shortcutHint = Theme.of(context).platform == TargetPlatform.macOS
+        ? '⌘ K'
+        : 'Ctrl K';
+    // 规范只在桌面 ≥1200 常规高度显示 Ctrl K 提示；平板、紧凑横屏、手机与图标模式不显示。
+    final showShortcutHint = formFactor.isExpanded && !short && !searchIconOnly;
+    final minHeight = short
+        ? 64.0
+        : compact
+        ? 72.0
+        : formFactor.isMedium
+        ? 112.0
+        : 121.0;
 
-    final (String title, String subtitle) = switch (_filter) {
-      ShelfFilter.all => (
-        '我的书架',
-        total == 0
-            ? '书架还空着，先加入一本演示书籍，离线也能读。'
-            : '共 $total 本 · 在读 $reading 本 · 已读完 $finished 本 · 书与进度只保存在本机',
-      ),
-      ShelfFilter.reading => (
-        '正在读',
-        reading == 0
-            ? '还没有在读的书，去「全部书籍」里挑一本开始吧。'
-            : '共 $reading 本在读，点开任意一本继续上次的位置。',
-      ),
-      ShelfFilter.finished => (
-        '已读完',
-        finished == 0 ? '读完一本书后，它会出现在这里。' : '共 $finished 本已读完，随时可以重新翻开。',
-      ),
-    };
-
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(32, 30, 32, 22),
+    return ConstrainedBox(
+      constraints: BoxConstraints(minHeight: minHeight),
       child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          if (compact) ...[const ShelfLogo(size: 26), const SizedBox(width: 8)],
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
               children: [
-                Text(
-                  title,
-                  style: const TextStyle(
-                    color: ShelfPalette.text,
-                    fontFamilyFallback: kReaderSerifFallback,
-                    fontSize: 30,
-                    fontWeight: FontWeight.w800,
-                    height: 1.2,
-                    letterSpacing: 1.0,
+                Semantics(
+                  header: true,
+                  child: Text(
+                    compact && search != null ? '墨读' : '我的书架',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                      color: palette.ink,
+                      fontSize: compact
+                          ? 20
+                          : short
+                          ? 25
+                          : 28,
+                    ),
                   ),
                 ),
-                const SizedBox(height: 7),
-                Text(
-                  subtitle,
-                  style: const TextStyle(
-                    fontSize: 13,
-                    height: 1.5,
-                    color: ShelfPalette.muted,
+                if (!compact && !short && controller.hasBooks)
+                  Text(
+                    '共 ${controller.books.length} 本',
+                    style: TextStyle(color: palette.muted),
                   ),
+              ],
+            ),
+          ),
+          if (search != null)
+            if (searchIconOnly)
+              IconButton(
+                tooltip: '搜书',
+                onPressed: search,
+                icon: const Icon(Icons.search_rounded),
+              )
+            else
+              OutlinedButton.icon(
+                onPressed: search,
+                icon: const Icon(Icons.search_rounded, size: 18),
+                label: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Text('搜书'),
+                    if (showShortcutHint) ...[
+                      const SizedBox(width: 8),
+                      DecoratedBox(
+                        decoration: BoxDecoration(
+                          border: Border.all(color: palette.line),
+                          borderRadius: BorderRadius.circular(3),
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 4,
+                            vertical: 1,
+                          ),
+                          child: Opacity(
+                            opacity: 0.65,
+                            child: Text(
+                              shortcutHint,
+                              style: TextStyle(
+                                color: palette.muted,
+                                fontSize: 10,
+                                fontWeight: FontWeight.w500,
+                                height: 1.2,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+          if (controller.hasBooks || search != null)
+            IconButton(
+              tooltip: '添加书源',
+              onPressed: _busy ? null : _onAddSource,
+              icon: const Icon(Icons.add_link_rounded),
+            ),
+          if (!formFactor.isExpanded && _appUpdateService != null)
+            AppUpdateEntryButton(
+              iconOnly:
+                  viewportWidth < 340 ||
+                  largeText ||
+                  (compact && search != null),
+              onPressed: _onCheckAppUpdate,
+            ),
+          if (formFactor.isMedium && widget.agentController != null)
+            AgentStatusDot(
+              controller: widget.agentController!,
+              onTap: _onOpenAgent,
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildMobileNavigation() {
+    final destinations = <(NavigationDestination, VoidCallback?)>[
+      (
+        const NavigationDestination(
+          icon: Icon(Icons.local_library_outlined),
+          label: '书架',
+        ),
+        null,
+      ),
+      if (widget.onOpenDiscover != null)
+        (
+          const NavigationDestination(
+            icon: Icon(Icons.explore_outlined),
+            label: '发现',
+          ),
+          widget.onOpenDiscover,
+        ),
+      if (widget.onOpenSources != null)
+        (
+          const NavigationDestination(
+            icon: Icon(Icons.source_outlined),
+            label: '书源',
+          ),
+          _onOpenSources,
+        ),
+    ];
+    return NavigationBar(
+      height: 70,
+      animationDuration: MediaQuery.disableAnimationsOf(context)
+          ? Duration.zero
+          : null,
+      destinations: [for (final destination in destinations) destination.$1],
+      onDestinationSelected: (index) => destinations[index].$2?.call(),
+    );
+  }
+
+  /// 外部搜书快捷键（桌面 Ctrl+K，macOS ⌘+K）。
+  ///
+  /// 文本框聚焦（含书架内查找）时让给输入；当前路由被弹窗或后续页面覆盖时
+  /// 不触发，避免在隐藏页上误打开搜书。重复按键由 `includeRepeats: false` 过滤。
+  void _onOpenSearchShortcut() {
+    final openSearch = widget.onOpenSearch;
+    if (openSearch == null || !mounted || !widget.isActive) return;
+    if (ModalRoute.of(context)?.isCurrent == false) return;
+    final focusContext = FocusManager.instance.primaryFocus?.context;
+    if (_shelfSearchFocus.hasFocus ||
+        (focusContext != null &&
+            (focusContext.widget is EditableText ||
+                focusContext.findAncestorWidgetOfExactType<EditableText>() !=
+                    null))) {
+      return;
+    }
+    openSearch();
+  }
+
+  void _toggleShelfSearch() {
+    if (!widget.isActive) return;
+    setState(() {
+      _showShelfSearch = !_showShelfSearch;
+      if (!_showShelfSearch) _shelfSearch.clear();
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !widget.isActive) return;
+      final node = _showShelfSearch
+          ? _shelfSearchFocus
+          : _shelfSearchButtonFocus;
+      if (node.context != null) node.requestFocus();
+    });
+  }
+
+  Widget _buildShelfSearchField() => TextField(
+    controller: _shelfSearch,
+    focusNode: _shelfSearchFocus,
+    textInputAction: TextInputAction.search,
+    onChanged: (_) => setState(() {}),
+    decoration: const InputDecoration(labelText: '在已收藏书籍中查找'),
+  );
+
+  Widget _buildMobileShelfSearch(double width) {
+    final query = _shelfSearch.text.trim().toLowerCase();
+    final matches = widget.controller.books
+        .where((book) => _matchesShelfQuery(book, query))
+        .toList();
+    final openSearch = widget.onOpenSearch;
+    final openDetail = widget.onOpenDetail;
+    final palette = ModuPalette.of(context);
+    final count = '${matches.length} 本书';
+    return Padding(
+      key: const ValueKey('shelf-mobile-search'),
+      padding: EdgeInsets.symmetric(horizontal: width < 360 ? 16 : 20),
+      child: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            child: Row(
+              children: [
+                Expanded(child: _buildShelfSearchField()),
+                IconButton(
+                  tooltip: '关闭书架内查找',
+                  onPressed: _toggleShelfSearch,
+                  icon: const Icon(Icons.close_rounded),
                 ),
               ],
             ),
           ),
-          if (widget.agentController?.mode == AgentMode.embedded) ...[
-            const SizedBox(width: 12),
-            OutlinedButton.icon(
-              key: const ValueKey<String>(
-                'shelf-embedded-agent-button-desktop',
+          Expanded(
+            child: CustomScrollView(
+              slivers: [
+                SliverToBoxAdapter(
+                  child: Semantics(
+                    liveRegion: matches.isNotEmpty,
+                    child: Text(count, style: TextStyle(color: palette.muted)),
+                  ),
+                ),
+                if (matches.isEmpty)
+                  SliverToBoxAdapter(
+                    child: RegionStatus(
+                      kind: RegionStatusKind.empty,
+                      message: '书架里还没有这本书',
+                      description: '试试别的书名或作者。',
+                      actionLabel: '去搜书',
+                      onAction: openSearch,
+                      returnFocusNode: _shelfSearchFocus,
+                    ),
+                  )
+                else
+                  SliverList.builder(
+                    itemCount: matches.length,
+                    itemBuilder: (context, index) {
+                      final book = matches[index];
+                      return ModuAction(
+                        key: ValueKey(book.id),
+                        label:
+                            '${openDetail == null ? '阅读' : '查看'}《${book.title}》',
+                        onPressed: () {
+                          if (openDetail == null) {
+                            widget.onOpenBook(book);
+                          } else {
+                            openDetail(book, openSourcePicker: false);
+                          }
+                        },
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 8),
+                          child: Row(
+                            children: [
+                              BookCover(
+                                title: book.title,
+                                width: 39,
+                                height: 56,
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      book.title,
+                                      style: TextStyle(
+                                        color: palette.ink,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                    if (book.author.isNotEmpty)
+                                      Text(book.author),
+                                  ],
+                                ),
+                              ),
+                              const Icon(Icons.chevron_right_rounded),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildToolbar(bool showCounts, int visibleCount) {
+    final controller = widget.controller;
+    final palette = ModuPalette.of(context);
+    final groups = {
+      for (final source in _sources.values) ..._groupsOf(source),
+    }.toList()..sort();
+    String label(String? group) => switch (group) {
+      null => '全部分组',
+      '' => '未分组',
+      _ => group,
+    };
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Wrap(
+            spacing: 10,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              ShelfFilterBar(
+                value: _filter,
+                countFor: controller.countFor,
+                onChanged: _onFilterChanged,
+                showCounts: showCounts,
               ),
-              onPressed: _onOpenEmbeddedAgent,
-              icon: const Icon(Icons.smart_toy_outlined, size: 18),
-              label: const Text('AI 助手'),
+              if (groups.isNotEmpty ||
+                  _sourceGroup != null ||
+                  controller.books.any((book) => book.isNetwork))
+                PopupMenuButton<({String? group})>(
+                  tooltip: '按书源分组筛选',
+                  initialValue: (group: _sourceGroup),
+                  popUpAnimationStyle: MediaQuery.disableAnimationsOf(context)
+                      ? AnimationStyle.noAnimation
+                      : null,
+                  onSelected: (selection) =>
+                      setState(() => _sourceGroup = selection.group),
+                  itemBuilder: (context) => [
+                    for (final group in <String?>[null, '', ...groups])
+                      PopupMenuItem(
+                        value: (group: group),
+                        height: kModuMinTapTarget,
+                        child: Text(label(group)),
+                      ),
+                  ],
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(
+                      minHeight: kModuMinTapTarget,
+                      maxWidth: 200,
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Flexible(
+                            child: Text(
+                              label(_sourceGroup),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          const Icon(Icons.expand_more_rounded, size: 18),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              IconButton(
+                focusNode: _shelfSearchButtonFocus,
+                tooltip: _showShelfSearch ? '关闭书架内查找' : '书架内查找',
+                onPressed: _toggleShelfSearch,
+                icon: Icon(
+                  _showShelfSearch ? Icons.close_rounded : Icons.search_rounded,
+                ),
+              ),
+              IconButton(
+                tooltip: _listLayout ? '切换网格视图' : '切换列表视图',
+                icon: Icon(
+                  _listLayout
+                      ? Icons.grid_view_rounded
+                      : Icons.view_list_rounded,
+                ),
+                onPressed: () => setState(() => _listLayout = !_listLayout),
+              ),
+            ],
+          ),
+          if (_showShelfSearch) ...[
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: _buildShelfSearchField(),
+            ),
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Semantics(
+                key: const ValueKey('shelf-search-count'),
+                liveRegion: visibleCount > 0,
+                child: Text(
+                  '$visibleCount 本书',
+                  style: TextStyle(color: palette.muted),
+                ),
+              ),
             ),
           ],
         ],
@@ -453,254 +1034,97 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
     );
   }
 
-  /// <1024 手机与平板：单栏滚动。
-  /// 手机 / 平板品牌行尾部：阅读 App 更新入口（极窄屏或大字号时收成图标），
-  /// 平板档再加上 dsh 的 Agent 状态点，顺序为「更新入口、Agent 状态」。
-  Widget? _buildShelfTrailing(ReaderFormFactor formFactor) {
-    final service = _appUpdateService;
-    final showAgentDot = formFactor.isMedium && widget.agentController != null;
-    if (service == null && !showAgentDot) return null;
-    final media = MediaQuery.of(context);
-    final textScale = media.textScaler.scale(14) / 14;
-    final iconOnly = media.size.width < 340 || textScale > 1.3;
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        if (service != null)
-          AppUpdateEntryButton(
-            iconOnly: iconOnly,
-            onPressed: _onCheckAppUpdate,
-          ),
-        if (service != null && showAgentDot) const SizedBox(width: 6),
-        if (showAgentDot)
-          AgentStatusDot(
-            controller: widget.agentController!,
-            onTap: _onOpenAgent,
-          ),
-      ],
-    );
-  }
-
-  Widget _buildSingleColumnBody(
+  Widget _buildBooks(
     ReaderFormFactor formFactor,
+    double workspaceWidth,
+    double viewportWidth,
     List<BookshelfBook> visibleBooks,
+    String query,
   ) {
     final controller = widget.controller;
-    final horizontal = formFactor.isCompact ? 16.0 : 24.0;
-    final continueBook = controller.continueReadingBook;
-    final canContinue =
-        continueBook != null &&
-        controller.books.any((book) => book.id == continueBook.id);
-    final progress = canContinue ? controller.progressFor(continueBook) : null;
-    final total = controller.books.length;
-    final reading = controller.countFor(ShelfFilter.reading);
-    final finished = controller.countFor(ShelfFilter.finished);
-
-    return Center(
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 1240),
-        child: CustomScrollView(
-          slivers: [
-            SliverToBoxAdapter(
-              child: Padding(
-                padding: EdgeInsets.fromLTRB(horizontal, 14, horizontal, 6),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    ShelfBrandRow(trailing: _buildShelfTrailing(formFactor)),
-                    const SizedBox(height: 22),
-                    const Text(
-                      '我的书架',
-                      style: TextStyle(
-                        color: ShelfPalette.text,
-                        fontFamilyFallback: kReaderSerifFallback,
-                        fontSize: 26,
-                        fontWeight: FontWeight.w800,
-                        height: 1.2,
-                        letterSpacing: 1.0,
-                      ),
-                    ),
-                    const SizedBox(height: 6),
-                    Text(
-                      total == 0
-                          ? '书架还空着，先加入一本演示书籍，离线也能读。'
-                          : '共 $total 本 · 在读 $reading 本 · 已读完 $finished 本',
-                      style: const TextStyle(
-                        fontSize: 12.5,
-                        height: 1.5,
-                        color: ShelfPalette.muted,
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-                    Wrap(
-                      spacing: 10,
-                      runSpacing: 10,
-                      children: [
-                        FilledButton.icon(
-                          onPressed: _busy ? null : _onAddDemo,
-                          icon: _busy
-                              ? const _ButtonSpinner()
-                              : const Icon(
-                                  Icons.auto_stories_rounded,
-                                  size: 18,
-                                ),
-                          label: Text(_busy ? '正在添加…' : '加入演示书籍'),
-                        ),
-                        OutlinedButton.icon(
-                          onPressed: _busy ? null : _onAddSource,
-                          icon: const Icon(Icons.add_link_rounded, size: 18),
-                          label: const Text('添加书源'),
-                        ),
-                        if (widget.agentController != null)
-                          AgentEntryButton(
-                            controller: widget.agentController!,
-                            onPressed: _onOpenAgent,
-                          ),
-                        if (widget.agentController?.mode == AgentMode.embedded)
-                          OutlinedButton.icon(
-                            key: const ValueKey<String>(
-                              'shelf-embedded-agent-button',
-                            ),
-                            onPressed: _onOpenEmbeddedAgent,
-                            icon: const Icon(
-                              Icons.smart_toy_outlined,
-                              size: 18,
-                            ),
-                            label: const Text('AI 助手'),
-                          ),
-                      ],
-                    ),
-                    if (canContinue &&
-                        progress != null &&
-                        progress.hasStarted) ...[
-                      const SizedBox(height: 18),
-                      ShelfContinueCard(
-                        book: continueBook,
-                        progress: progress,
-                        onContinue: () => widget.onOpenBook(continueBook),
-                        onRestart: () =>
-                            widget.onOpenBook(continueBook, restart: true),
-                        formFactor: formFactor,
-                      ),
-                    ],
-                    const SizedBox(height: 16),
-                    ShelfFilterBar(
-                      value: _filter,
-                      countFor: controller.countFor,
-                      onChanged: _onFilterChanged,
-                    ),
-                  ],
-                ),
-              ),
-            ),
-            ..._buildContentSlivers(formFactor, visibleBooks),
-            const SliverToBoxAdapter(child: SizedBox(height: 40)),
-          ],
-        ),
-      ),
-    );
-  }
-
-  /// 网格 / 空状态 / 筛选空状态。
-  List<Widget> _buildContentSlivers(
-    ReaderFormFactor formFactor,
-    List<BookshelfBook> visibleBooks,
-  ) {
-    final controller = widget.controller;
-    final horizontal = formFactor.isCompact
-        ? 16.0
-        : (formFactor.isMedium ? 24.0 : 32.0);
-
     if (!controller.hasBooks) {
-      return [
-        SliverToBoxAdapter(
-          child: Padding(
-            padding: EdgeInsets.fromLTRB(horizontal, 10, horizontal, 0),
-            child: ShelfEmptyState(
-              onAddDemo: _onAddDemo,
-              onAddSource: _onAddSource,
-              busy: _busy,
-            ),
-          ),
+      return SliverToBoxAdapter(
+        child: ShelfEmptyState(
+          onAddDemo: _onAddDemo,
+          onAddSource: _onAddSource,
+          onOpenSearch: widget.onOpenSearch,
+          busy: _busy,
         ),
-      ];
+      );
     }
-
     if (visibleBooks.isEmpty) {
-      return [
-        SliverToBoxAdapter(
-          child: Padding(
-            padding: EdgeInsets.fromLTRB(horizontal, 10, horizontal, 0),
-            child: ShelfFilteredEmptyState(
-              filter: _filter,
-              onShowAll: () => _onFilterChanged(ShelfFilter.all),
-            ),
-          ),
-        ),
-      ];
-    }
-
-    return [
-      SliverPadding(
-        padding: EdgeInsets.fromLTRB(horizontal, 6, horizontal, 0),
-        sliver: SliverLayoutBuilder(
-          builder: (context, constraints) {
-            final spacing = formFactor.isCompact ? 14.0 : 18.0;
-            final target = formFactor.isCompact ? 140.0 : 160.0;
-            final available = constraints.crossAxisExtent;
-            final minColumns = formFactor.isCompact ? 2 : 3;
-            final maxColumns = formFactor.isCompact
-                ? 4
-                : (formFactor.isMedium ? 5 : 6);
-            final columns = (available / target)
-                .floor()
-                .clamp(minColumns, maxColumns)
-                .toInt();
-            final tileWidth = (available - spacing * (columns - 1)) / columns;
-            final textBlock = formFactor.isCompact ? 82.0 : 88.0;
-            final tileHeight = tileWidth * 4 / 3 + textBlock;
-
-            return SliverGrid(
-              gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: columns,
-                mainAxisExtent: tileHeight,
-                crossAxisSpacing: spacing,
-                mainAxisSpacing: spacing + 6,
-              ),
-              delegate: SliverChildBuilderDelegate((context, index) {
-                final book = visibleBooks[index];
-                return MediaQuery.withClampedTextScaling(
-                  maxScaleFactor: 1.15,
-                  child: ShelfBookCard(
-                    book: book,
-                    progress: controller.progressFor(book),
-                    onTap: () => widget.onOpenBook(book),
-                    onRemove: () => _onRemove(book),
-                    formFactor: formFactor,
+      return SliverToBoxAdapter(
+        child: RegionStatus(
+          kind: RegionStatusKind.empty,
+          message: '当前筛选没有书籍',
+          description: '换个筛选，或回到全部书籍。',
+          actionLabel: '清除筛选',
+          onAction: _clearFilters,
+          returnFocusNode: _showShelfSearch
+              ? _shelfSearchFocus
+              : _shelfSearchButtonFocus,
+          child: query.isNotEmpty && widget.onOpenSearch != null
+              ? Center(
+                  child: OutlinedButton(
+                    onPressed: widget.onOpenSearch,
+                    child: const Text('去搜书'),
                   ),
-                );
-              }, childCount: visibleBooks.length),
-            );
-          },
+                )
+              : null,
         ),
-      ),
-    ];
-  }
-}
+      );
+    }
+    final openDetail = widget.onOpenDetail;
+    final delegate = SliverChildBuilderDelegate((context, index) {
+      final book = visibleBooks[index];
+      return ShelfBookCard(
+        key: ValueKey(book.id),
+        book: book,
+        progress: controller.progressFor(book),
+        sourceName: book.isNetwork ? _sourceNameOf(book) : null,
+        listLayout: _listLayout,
+        onTap: () => widget.onOpenBook(book),
+        onRemove: () => _onRemove(book),
+        onDetail: openDetail == null
+            ? null
+            : () => openDetail(book, openSourcePicker: false),
+        onSwitchSource: openDetail == null || !book.isNetwork
+            ? null
+            : () => openDetail(book, openSourcePicker: true),
+        formFactor: formFactor,
+      );
+    }, childCount: visibleBooks.length);
+    if (_listLayout) return SliverList(delegate: delegate);
 
-/// 按钮内的加载小圆圈（琥珀按钮上用深色前景）。
-class _ButtonSpinner extends StatelessWidget {
-  const _ButtonSpinner();
-
-  @override
-  Widget build(BuildContext context) {
-    return const SizedBox(
-      width: 16,
-      height: 16,
-      child: CircularProgressIndicator(
-        strokeWidth: 2,
-        color: ShelfPalette.onAccent,
-      ),
+    final columns = switch (workspaceWidth) {
+      >= 1320 => 7,
+      <= 600 => 3,
+      <= 780 => 4,
+      <= 930 => 5,
+      _ => 6,
+    };
+    final spacing = formFactor.isCompact
+        ? 16.0
+        : (viewportWidth * 0.026).clamp(22.0, 37.0).toDouble();
+    final textScaler = MediaQuery.textScalerOf(context);
+    return SliverLayoutBuilder(
+      builder: (context, constraints) {
+        final tileWidth =
+            (constraints.crossAxisExtent - spacing * (columns - 1)) / columns;
+        return SliverGrid(
+          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: columns,
+            mainAxisExtent: ShelfBookCard.tileExtentFor(
+              tileWidth,
+              compact: formFactor.isCompact,
+              textScaler: textScaler,
+            ),
+            crossAxisSpacing: spacing,
+            mainAxisSpacing: formFactor.isCompact ? 20 : 31,
+          ),
+          delegate: delegate,
+        );
+      },
     );
   }
 }

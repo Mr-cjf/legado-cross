@@ -8,8 +8,12 @@ import 'dart:typed_data';
 import 'package:file_picker/file_picker.dart';
 
 import '../../../core/legado_core.dart';
+import '../../../core/models/static_source.dart';
 import 'reader_models.dart';
 import 'source_file_picker.dart';
+import 'source_import_preview.dart';
+
+export 'source_import_preview.dart';
 
 /// 导入书源或搜索时面向界面的错误。
 class SourceImportException implements Exception {
@@ -42,12 +46,25 @@ class SourceImportOutcome {
     required this.importedCount,
     required this.totalCount,
     this.failedCount = 0,
+    this.addedCount = 0,
+    this.updatedCount = 0,
+    this.skippedCount = 0,
     this.messages = const <String>[],
   });
 
+  /// 实际成功写入（新增或更新）的书源数量。
   final int importedCount;
   final int totalCount;
   final int failedCount;
+
+  /// 实际成功新增的书源数量。
+  final int addedCount;
+
+  /// 实际成功更新的书源数量。
+  final int updatedCount;
+
+  /// 未勾选或内容无变化而未写入的可选书源数量。
+  final int skippedCount;
 
   /// 失败条目的中文说明（最多 3 条）。
   final List<String> messages;
@@ -56,6 +73,27 @@ class SourceImportOutcome {
 
   /// 给用户看的结果说明。
   String get summary {
+    // 预览确认后的结果按实际新增、更新、失败与跳过回报。
+    if (addedCount != 0 || updatedCount != 0 || skippedCount != 0) {
+      if (updatedCount == 0 && skippedCount == 0) {
+        if (!hasFailures) {
+          return '成功导入 $addedCount 个书源。';
+        }
+        if (addedCount == 0) {
+          return '没有导入任何书源，共 $failedCount 个书源未通过校验。';
+        }
+        return '成功导入 $addedCount 个书源，另有 $failedCount 个未通过校验。';
+      }
+      final parts = <String>[
+        if (addedCount > 0) '成功新增 $addedCount 个',
+        if (updatedCount > 0) '成功更新 $updatedCount 个',
+        if (failedCount > 0) '失败 $failedCount 个',
+        if (skippedCount > 0) '跳过 $skippedCount 个',
+      ];
+      if (parts.isEmpty) return '没有写入任何书源。';
+      return '${parts.join('，')}。';
+    }
+    // 传统导入入口（不生成预览）沿用原有摘要。
     if (!hasFailures) {
       return '成功导入 $importedCount 个书源。';
     }
@@ -291,6 +329,383 @@ class SourceImportService {
     return _importJsonText(jsonText, maxBytes: maxImportBytes);
   }
 
+  // -------------------------------------------------------------------------
+  // 导入预览 / 确认（不写盘 → 确认后原子落盘）
+  // -------------------------------------------------------------------------
+
+  /// 让用户从系统选择一个 `.json` 或 `.txt` 书源文件并生成导入预览。
+  ///
+  /// - 用户取消选择时返回 `null`；
+  /// - 只读取与校验，不写入仓库；
+  /// - 文件校验规则与 [pickAndImportFile] 一致，失败抛出 [SourceImportException]。
+  Future<SourceImportPreview?> previewFromFile() async {
+    final PlatformFile? file;
+    try {
+      file = await (pickFile ?? pickSourceFileFromSystem)();
+    } catch (_) {
+      throw const SourceImportException(
+        '无法打开文件选择器，请确认系统支持选择文件后再试。',
+        canRetry: false,
+      );
+    }
+    if (file == null) return null;
+    try {
+      return await _previewPickedFile(file);
+    } finally {
+      if (pickFile == null) {
+        await cleanupAndroidPickedFileCopy(
+          file,
+          cacheDirectoryProvider: cacheDirectoryProvider,
+        );
+      }
+    }
+  }
+
+  Future<SourceImportPreview> _previewPickedFile(PlatformFile file) async {
+    if (!_isSupportedSourceFileName(file.name)) {
+      throw const SourceImportException(
+        '只支持导入 .json 或 .txt 格式的书源文件。',
+        canRetry: false,
+      );
+    }
+    final bytes = await _readSourceFileBytes(file);
+    if (bytes.isEmpty) {
+      throw const SourceImportException(
+        '文件内容为空，请选择包含书源 JSON 的文件。',
+        canRetry: false,
+      );
+    }
+    final String decoded;
+    try {
+      decoded = utf8.decode(bytes);
+    } on FormatException {
+      throw const SourceImportException(
+        '文件编码无法识别，请使用 UTF-8 编码的 JSON 或 TXT 文件。',
+        canRetry: false,
+      );
+    }
+    final text = decoded.startsWith('\uFEFF') ? decoded.substring(1) : decoded;
+    if (text.trim().isEmpty) {
+      throw const SourceImportException(
+        '文件内容为空，请选择包含书源 JSON 的文件。',
+        canRetry: false,
+      );
+    }
+    try {
+      return await _previewJsonText(text, maxBytes: maxFileImportBytes);
+    } on SourceImportException catch (error) {
+      // 与文件导入一致：不透传底层解析器的原始错误细节。
+      throw SourceImportException(error.message, canRetry: error.canRetry);
+    }
+  }
+
+  /// 解析输入（书源 JSON 文本或 `http(s)://` 书源地址）并生成导入预览；
+  /// 不写入仓库。
+  Future<SourceImportPreview> previewFromInput(String raw) async {
+    final input = raw.trim();
+    if (input.isEmpty) {
+      throw const SourceImportException('请输入书源 JSON 文本或书源地址。', canRetry: false);
+    }
+    final jsonText = _looksLikeUrl(input)
+        ? await downloadSourceJson(input)
+        : input;
+    return previewJsonText(jsonText);
+  }
+
+  /// 解析书源 JSON 文本并生成导入预览（新增/可更新/已存在/冲突/无效）；
+  /// 不写入仓库。
+  Future<SourceImportPreview> previewJsonText(String jsonText) =>
+      _previewJsonText(jsonText, maxBytes: maxImportBytes);
+
+  Future<SourceImportPreview> _previewJsonText(
+    String jsonText, {
+    required int maxBytes,
+  }) async {
+    final text = jsonText.trim();
+    if (text.isEmpty) {
+      throw const SourceImportException('书源内容为空。', canRetry: false);
+    }
+    if (text.length > maxBytes) {
+      throw SourceImportException(
+        '书源内容过大（${_formatBytes(text.length)}），单个文件请控制在 ${_formatBytes(maxBytes)} 以内。',
+        canRetry: false,
+      );
+    }
+
+    final List<Object?> rawItems;
+    try {
+      rawItems = BookSourceCodec.decodeRawList(text);
+    } on BookSourceFormatException catch (error) {
+      throw SourceImportException(
+        '书源格式不正确：不是合法的书源 JSON。',
+        detail: error.toString(),
+        canRetry: false,
+      );
+    } catch (error) {
+      throw SourceImportException(
+        '导入书源失败：解析书源时出现异常。',
+        detail: error.toString(),
+      );
+    }
+    if (rawItems.isEmpty) {
+      throw const SourceImportException('没有在内容中找到任何书源。', canRetry: false);
+    }
+
+    final List<BookSource> existingSources;
+    try {
+      existingSources = await services.repository.getAll();
+    } catch (error) {
+      throw SourceImportException(
+        '导入书源失败：读取现有书源时出现异常。',
+        detail: error.toString(),
+      );
+    }
+    final existingByUrl = <String, BookSource>{};
+    for (final source in existingSources) {
+      String key;
+      try {
+        key = canonicalSourceUrl(source.bookSourceUrl);
+      } on FormatException {
+        key = source.bookSourceUrl.trim();
+      }
+      existingByUrl.putIfAbsent(key, () => source);
+    }
+
+    final validator = services.validator;
+    final seenUrls = <String, int>{};
+    final items = <SourceImportPreviewItem>[];
+    for (var i = 0; i < rawItems.length; i++) {
+      final raw = rawItems[i];
+      if (raw is! Map) {
+        items.add(
+          SourceImportPreviewItem(
+            index: i,
+            status: SourceImportPreviewStatus.invalid,
+            issues: <ValidationIssue>[
+              ValidationIssue(
+                field: 'bookSource',
+                message: '书源必须是 JSON 对象，实际为 ${describeJsonType(raw)}',
+              ),
+            ],
+          ),
+        );
+        continue;
+      }
+      final json = Map<String, dynamic>.from(raw);
+      final rawUrlValue = json['bookSourceUrl'];
+      final rawUrl = rawUrlValue is String ? rawUrlValue.trim() : null;
+
+      final validation = validator.validateJson(json);
+      if (!validation.isValid) {
+        items.add(
+          SourceImportPreviewItem(
+            index: i,
+            status: SourceImportPreviewStatus.invalid,
+            rawUrl: rawUrl,
+            issues: <ValidationIssue>[
+              for (final issue in validation.errors)
+                _sanitizePreviewIssue(issue),
+            ],
+          ),
+        );
+        continue;
+      }
+
+      final String canonical;
+      try {
+        canonical = canonicalSourceUrl(rawUrlValue as String);
+      } on FormatException catch (error) {
+        items.add(
+          SourceImportPreviewItem(
+            index: i,
+            status: SourceImportPreviewStatus.invalid,
+            rawUrl: rawUrl,
+            issues: <ValidationIssue>[
+              ValidationIssue(field: 'bookSourceUrl', message: error.message),
+            ],
+          ),
+        );
+        continue;
+      }
+
+      final firstIndex = seenUrls[canonical];
+      if (firstIndex != null) {
+        items.add(
+          SourceImportPreviewItem(
+            index: i,
+            status: SourceImportPreviewStatus.conflict,
+            rawUrl: canonical,
+            issues: <ValidationIssue>[
+              ValidationIssue(
+                field: 'bookSourceUrl',
+                message:
+                    'bookSourceUrl 重复（与本批次第 ${firstIndex + 1} 项相同：$canonical）',
+              ),
+            ],
+          ),
+        );
+        continue;
+      }
+      seenUrls[canonical] = i;
+
+      final parsed = BookSource.fromJson(<String, dynamic>{
+        ...json,
+        'bookSourceUrl': canonical,
+      });
+      final existing = existingByUrl[canonical];
+      final SourceImportPreviewStatus status;
+      if (existing == null) {
+        status = SourceImportPreviewStatus.add;
+      } else if (parsed.lastUpdateTime > existing.lastUpdateTime) {
+        status = SourceImportPreviewStatus.update;
+      } else {
+        status = SourceImportPreviewStatus.existing;
+      }
+      items.add(
+        SourceImportPreviewItem(
+          index: i,
+          status: status,
+          source: parsed,
+          existing: existing,
+          rawUrl: rawUrl,
+        ),
+      );
+    }
+    return SourceImportPreview(items: items);
+  }
+
+  /// 按预览勾选结果一次性原子写入仓库（确认前不写盘）。
+  ///
+  /// - [selectedIndexes] 为勾选条目的 [SourceImportPreviewItem.index]；
+  ///   选中无效/冲突或未知条目抛 [ArgumentError]；未勾选任何条目抛
+  ///   [SourceImportException]；
+  /// - [preserveLocal] 为 true 时，对已有书源保留本地名称、分组、搜索/发现开关，
+  ///   `lastUpdateTime` 取较新值；
+  /// - 落盘调用仓库批量原子提交；失败不产生部分写入。
+  Future<SourceImportOutcome> confirmPreview(
+    SourceImportPreview preview, {
+    required Iterable<int> selectedIndexes,
+    bool preserveLocal = false,
+  }) async {
+    final selected = selectedIndexes.toSet();
+    final byIndex = <int, SourceImportPreviewItem>{
+      for (final item in preview.items) item.index: item,
+    };
+    for (final index in selected) {
+      if (!byIndex.containsKey(index)) {
+        throw ArgumentError('所选条目不在预览结果中：第 ${index + 1} 项');
+      }
+    }
+    final upserts = <BookSource>[];
+    var selectedAddCount = 0;
+    for (final item in preview.items) {
+      if (!selected.contains(item.index)) continue;
+      if (!item.isSelectable || item.source == null) {
+        throw ArgumentError('不能保存无效或冲突的书源：第 ${item.index + 1} 项');
+      }
+      if (item.existing == null) selectedAddCount += 1;
+      upserts.add(_sourceForCommit(item, preserveLocal: preserveLocal));
+    }
+    if (upserts.isEmpty) {
+      throw const SourceImportException('请勾选至少一个需要保存的书源。', canRetry: false);
+    }
+
+    final current = services.repository;
+    if (current is! BookSourceBatchRepository) {
+      throw const SourceImportException(
+        '导入书源失败：当前书源仓库不支持批量保存。',
+        canRetry: false,
+      );
+    }
+    final batchRepository = current as BookSourceBatchRepository;
+    final BookSourceBatchCommitResult result;
+    try {
+      result = await batchRepository.commitBatch(upserts: upserts);
+    } on BookSourceValidationException catch (error) {
+      throw SourceImportException(
+        '书源校验未通过：${_friendlyIssues(error.issues)}',
+        detail: error.message,
+        canRetry: false,
+      );
+    } catch (error) {
+      throw SourceImportException(
+        '导入书源失败：保存书源时出现异常。',
+        detail: error.toString(),
+      );
+    }
+
+    // 以仓库实际写入数为准，不把勾选数直接当作成功数。
+    final rawUpserted = result.upserted;
+    final actualUpserted = rawUpserted < 0
+        ? 0
+        : (rawUpserted > upserts.length ? upserts.length : rawUpserted);
+    final addedCount = actualUpserted < selectedAddCount
+        ? actualUpserted
+        : selectedAddCount;
+    final updatedCount = actualUpserted - addedCount;
+    final skippedCount = preview.selectableCount - actualUpserted;
+    final failures = preview.failures;
+    return SourceImportOutcome(
+      importedCount: actualUpserted,
+      totalCount: actualUpserted + failures.length + skippedCount,
+      failedCount: failures.length,
+      addedCount: addedCount,
+      updatedCount: updatedCount,
+      skippedCount: skippedCount,
+      messages: <String>[
+        for (final failure in failures.take(3))
+          '第 ${failure.index + 1} 个：${_friendlyIssues(failure.issues)}',
+      ],
+    );
+  }
+
+  /// 生成要写入仓库的最终书源。
+  ///
+  /// 只要已有同址书源（[SourceImportPreviewItem.existing] 非空），写入键一律沿用
+  /// 仓库中已有的 `bookSourceUrl`，避免既有非规范 URL 因规范化后键不同而重复；
+  /// [preserveLocal] 为 true 时再合并本地名称、分组、开关与更新时间。
+  static BookSource _sourceForCommit(
+    SourceImportPreviewItem item, {
+    required bool preserveLocal,
+  }) {
+    final incoming = item.source!;
+    final existing = item.existing;
+    if (existing == null) return incoming;
+    final json = incoming.toJson();
+    json['bookSourceUrl'] = existing.bookSourceUrl;
+    if (!preserveLocal) return BookSource.fromJson(json);
+    json['lastUpdateTime'] = incoming.lastUpdateTime > existing.lastUpdateTime
+        ? incoming.lastUpdateTime
+        : existing.lastUpdateTime;
+    final existingName = existing.bookSourceName;
+    json['bookSourceName'] = existingName.trim().isNotEmpty
+        ? existingName
+        : incoming.bookSourceName;
+    json['bookSourceGroup'] = existing.bookSourceGroup;
+    json['enabled'] =
+        existing.enabled &&
+        sourceHasSearchCapability(existing) &&
+        sourceHasSearchCapability(incoming);
+    json['enabledExplore'] =
+        existing.enabledExplore &&
+        sourceHasDiscoverCapability(existing) &&
+        sourceHasDiscoverCapability(incoming);
+    return BookSource.fromJson(json);
+  }
+
+  /// 不把校验信息里的字段原始值展示给用户。
+  static ValidationIssue _sanitizePreviewIssue(ValidationIssue issue) {
+    if (issue.field == 'bookSourceUrl' &&
+        issue.message.startsWith('必须是有效的 http/https URL')) {
+      return ValidationIssue(
+        field: issue.field,
+        message: '必须是有效的 http/https URL（含协议与主机名）',
+        severity: issue.severity,
+      );
+    }
+    return issue;
+  }
+
   Future<SourceImportOutcome> _importJsonText(
     String jsonText, {
     required int maxBytes,
@@ -354,6 +769,7 @@ class SourceImportService {
       importedCount: importedCount,
       totalCount: importedCount + failures.length,
       failedCount: failures.length,
+      addedCount: importedCount,
       messages: messages,
     );
   }
@@ -391,6 +807,9 @@ class SourceImportService {
     }
     if (key.length > 60) {
       throw const SourceSearchException('关键词太长了，请控制在 60 个字以内。');
+    }
+    if (services.staticExternalSources && isStaticExternalSource(source)) {
+      throw const SourceSearchException('这个书源仅静态记录，尚未连接书源，无法搜索。');
     }
     if ((source.searchUrl ?? '').trim().isEmpty) {
       throw const SourceSearchException('这个书源不支持关键词搜索，无法按关键词找书。');

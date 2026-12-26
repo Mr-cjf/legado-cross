@@ -74,6 +74,7 @@ class BookInfoRule {
     this.name,
     this.author,
     this.intro,
+    this.status,
     this.kind,
     this.lastChapter,
     this.updateTime,
@@ -89,6 +90,9 @@ class BookInfoRule {
   final String? name;
   final String? author;
   final String? intro;
+
+  /// 书籍状态（连载中/已完结等）规则。
+  final String? status;
   final String? kind;
   final String? lastChapter;
   final String? updateTime;
@@ -108,6 +112,7 @@ class BookInfoRule {
       name: reader.readString('name'),
       author: reader.readString('author'),
       intro: reader.readString('intro'),
+      status: reader.readString('status'),
       kind: reader.readString('kind'),
       lastChapter: reader.readString('lastChapter'),
       updateTime: reader.readString('updateTime'),
@@ -126,6 +131,7 @@ class BookInfoRule {
     if (name != null) 'name': name,
     if (author != null) 'author': author,
     if (intro != null) 'intro': intro,
+    if (status != null) 'status': status,
     if (kind != null) 'kind': kind,
     if (lastChapter != null) 'lastChapter': lastChapter,
     if (updateTime != null) 'updateTime': updateTime,

@@ -4,6 +4,7 @@ library;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:path_provider/path_provider.dart';
 
@@ -42,7 +43,10 @@ class InMemoryReaderStorage implements ReaderStorage {
 
 /// 文件实现：每个 key 一个 JSON 文件，存放在应用支持目录下的 `reader_store/`。
 ///
-/// - 写操作先写临时文件再替换目标文件，降低中途退出导致文件损坏的风险。
+/// - 写操作先写本次唯一的临时文件再替换目标文件，降低中途退出导致文件损坏的
+///   风险；替换成功前旧文件保持可用，替换失败时旧文件不被删除。
+/// - 同一 key 的写入与删除按调用顺序串行执行，避免并发写共用临时文件或先删
+///   后改名造成最后值丢失；不同 key 之间互不阻塞。
 /// - 写入失败（磁盘满、无权限、插件不可用）时数据仍保留在内存中，下次读取
 ///   可命中；此时 [isDegraded] 为 true，仅影响重启后的恢复。
 /// - 文件名由 key 的安全字符截断 + 双 FNV-1a 哈希组成，避免路径非法字符与冲突。
@@ -54,6 +58,13 @@ class FileReaderStorage implements ReaderStorage {
   final Map<String, String> _memo = <String, String>{};
   final Set<String> _missing = <String>{};
   bool _degraded = false;
+
+  /// 每个 key 的写/删操作队列尾：同一 key 按调用顺序串行执行。
+  final Map<String, Future<void>> _queues = <String, Future<void>>{};
+
+  /// 临时文件名计数器与随机源：为并发实例提供互不冲突的临时文件名。
+  static int _tempCounter = 0;
+  static final Random _tempRandom = Random();
 
   static const String _storeFolderName = 'reader_store';
 
@@ -136,44 +147,100 @@ class FileReaderStorage implements ReaderStorage {
 
   @override
   Future<void> writeString(String key, String value) async {
+    await tryWriteString(key, value);
+  }
+
+  /// 写入并返回本次写入是否已落盘。
+  ///
+  /// 与 [writeString] 共用同一实现：失败时数据仍保留在内存、全局 [isDegraded]
+  /// 置 true 且本次返回 false；成功时本次返回 true 并清零全局 [isDegraded]。
+  /// 事务应使用本次返回的 bool，而不是可能被其它 key 写入改写的全局状态。
+  Future<bool> tryWriteString(String key, String value) {
     _memo[key] = value;
     _missing.remove(key);
-    try {
-      if (!await directory.exists()) {
-        await directory.create(recursive: true);
-      }
-      final file = _fileFor(key);
-      final temp = File('${file.path}.tmp');
-      await temp.writeAsString(
-        jsonEncode(<String, String>{'k': key, 'v': value}),
-        flush: true,
-      );
+    return _serialize<bool>(key, () async {
+      File? temp;
+      var persisted = false;
       try {
-        if (await file.exists()) {
-          await file.delete();
+        if (!await directory.exists()) {
+          await directory.create(recursive: true);
         }
+        final file = _fileFor(key);
+        temp = File(
+          '${file.path}.tmp.$pid.${_tempCounter++}.'
+          '${_tempRandom.nextInt(1 << 30)}',
+        );
+        await temp.writeAsString(
+          jsonEncode(<String, String>{'k': key, 'v': value}),
+          flush: true,
+        );
+        // 直接重命名覆盖目标文件：替换成功前旧文件保持可用，失败时不被删除。
+        await temp.rename(file.path);
+        temp = null;
+        _degraded = false;
+        persisted = true;
       } catch (_) {
-        // 删除旧文件失败时下面的 rename 也会失败，交给外层 catch 兜底。
+        // 写入磁盘失败：数据保留在内存，不抛出异常；清理本次临时文件。
+        _degraded = true;
+        final leftover = temp;
+        if (leftover != null) {
+          try {
+            if (await leftover.exists()) {
+              await leftover.delete();
+            }
+          } catch (_) {
+            // 清理临时文件失败不影响结果。
+          }
+        }
       }
-      await temp.rename(file.path);
-      _degraded = false;
-    } catch (_) {
-      // 写入磁盘失败：数据保留在内存，不抛出异常。
-      _degraded = true;
-    }
+      return persisted;
+    });
   }
 
   @override
   Future<void> remove(String key) async {
+    await tryRemove(key);
+  }
+
+  /// 删除并返回本次删除是否成功；内存移除语义与 [remove] 相同。
+  Future<bool> tryRemove(String key) {
     _memo.remove(key);
     _missing.add(key);
-    try {
-      final file = _fileFor(key);
-      if (await file.exists()) {
-        await file.delete();
+    return _serialize<bool>(key, () async {
+      try {
+        final file = _fileFor(key);
+        if (await file.exists()) {
+          await file.delete();
+        }
+        return true;
+      } catch (_) {
+        // 删除失败不影响本次会话（内存中已移除，读取时也标记为缺失）。
+        return false;
       }
-    } catch (_) {
-      // 删除失败不影响本次会话（内存中已移除，读取时也标记为缺失）。
-    }
+    });
+  }
+
+  /// 将 [action] 排入 [key] 的串行队列：前一个操作完成（含失败）后才执行。
+  Future<T> _serialize<T>(String key, Future<T> Function() action) {
+    final previous = _queues[key] ?? Future<void>.value();
+    final result = previous.then<T>(
+      (_) => action(),
+      // 前一个操作意外失败时也要释放队列，继续执行当前操作。
+      onError: (Object _, StackTrace _) => action(),
+    );
+    late final Future<void> tail;
+    tail = result.then<void>(
+      (_) {},
+      onError: (Object _, StackTrace _) {},
+    );
+    _queues[key] = tail;
+    unawaited(
+      tail.whenComplete(() {
+        if (identical(_queues[key], tail)) {
+          _queues.remove(key);
+        }
+      }),
+    );
+    return result;
   }
 }

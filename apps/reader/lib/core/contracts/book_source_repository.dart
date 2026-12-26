@@ -43,6 +43,36 @@ class ImportResult {
   int get failureCount => failures.length;
 }
 
+/// 批量提交结果（[BookSourceBatchRepository.commitBatch]）。
+class BookSourceBatchCommitResult {
+  const BookSourceBatchCommitResult({
+    required this.upserted,
+    required this.removed,
+  });
+
+  /// 实际写入（新增或有内容变化）的条目数。
+  final int upserted;
+
+  /// 实际移除的条目数。
+  final int removed;
+}
+
+/// 原子批量写入/移除契约（导入预览确认落盘使用）。
+///
+/// 与 [BookSourceRepository] 分开声明，避免要求只读或简单实现都支持批量提交；
+/// 确认落盘时仓库未实现本接口会明确失败，不会退化为部分写入。
+abstract interface class BookSourceBatchRepository {
+  /// 一次原子提交：
+  /// - [upserts] 与 [deleteUrls] 的 URL 有交集时抛 [ArgumentError]，不做任何改动；
+  /// - 任一 upsert 校验失败抛 [BookSourceValidationException]，不做任何改动；
+  /// - 全部通过后先删（仅移除存在的 URL）、再按 upsert 写入；同批次重复 URL 后者生效；
+  /// - 写盘失败上抛，仓库保持原状态。
+  Future<BookSourceBatchCommitResult> commitBatch({
+    List<BookSource> upserts = const <BookSource>[],
+    List<String> deleteUrls = const <String>[],
+  });
+}
+
 /// 书源校验未通过异常（[BookSourceRepository.save] 等强校验入口使用）。
 class BookSourceValidationException implements Exception {
   const BookSourceValidationException(this.issues);

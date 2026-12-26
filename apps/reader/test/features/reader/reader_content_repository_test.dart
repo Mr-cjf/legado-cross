@@ -1,10 +1,16 @@
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:legado_cross/core/legado_core.dart';
+import 'package:legado_cross/core/models/static_source.dart';
+import 'package:legado_cross/core/parser/offline_sample.dart';
 import 'package:legado_cross/features/reader/data/demo_books.dart';
 import 'package:legado_cross/features/reader/data/reader_content_repository.dart';
 import 'package:legado_cross/features/reader/data/reader_models.dart';
 import 'package:legado_cross/features/reader/data/reader_storage.dart';
+
+import '../../core/parser/parser_test_support.dart';
+import '../../support/modu_tuku_fixture.dart';
 
 void main() {
   final now = DateTime.fromMillisecondsSinceEpoch(1700000000000);
@@ -142,6 +148,9 @@ void main() {
       expect(chapter.content, '缓存里的正文第一段。\n缓存里的正文第二段。');
       expect(chapter.updatedAt, DateTime.fromMillisecondsSinceEpoch(1700000000000));
       expect(chapter.paragraphs, ['缓存里的正文第一段。', '缓存里的正文第二段。']);
+      // 老纯文本缓存没有 blocks 字段：仍可读，块列表为空。
+      expect(chapter.blocks, isEmpty);
+      expect(chapter.hasBlocks, isFalse);
     });
 
     test('缓存未命中且没有可用服务时给出友好错误', () async {
@@ -230,4 +239,908 @@ void main() {
       );
     });
   });
+
+  group('图文块写侧链路（loadChapter → _fetchChapter）', () {
+    test('纯图片章节：解析块写入原始缓存，memo 与新实例离线回读保留顺序和字段', () async {
+      final book = _networkBookFor(_imageSource, 'https://pictures.test/book/1');
+      final built = _buildServices(
+        source: _imageSource,
+        toc: const TocResult(
+          chapters: <Chapter>[
+            Chapter(index: 0, title: '第 1 话 纯图', url: 'https://pictures.test/c/1'),
+          ],
+        ),
+        onContent: (url) async => const ContentResult(
+          title: '第 1 话 纯图',
+          content: '',
+          blocks: _pureImageBlocks,
+        ),
+      );
+      addTearDown(built.services.close);
+      final storage = InMemoryReaderStorage();
+      final repo = ReaderContentRepository(
+        storage: storage,
+        services: built.services,
+      );
+
+      final first = await repo.loadChapter(book, 0);
+      expect(built.parser.tocCalls, 1);
+      expect(built.parser.contentCalls, 1);
+      expect(first.fromCache, isFalse);
+      expect(first.title, '第 1 话 纯图');
+      expect(first.content, isEmpty);
+      expect(first.hasBlocks, isTrue);
+      expect(_jsonBlocks(first.blocks), _jsonBlocks(_pureImageBlocks));
+
+      final raw = await storage.readString(
+        ReaderContentRepository.chapterKey(book.id, 0),
+      );
+      expect(raw, isNotNull, reason: '缓存键保持原样，纯图片章节写入存储');
+      final decoded = jsonDecode(raw!) as Map<String, dynamic>;
+      expect(decoded['title'], '第 1 话 纯图');
+      expect(decoded['content'], '');
+      expect(decoded['cachedAt'], isA<int>());
+      expect(decoded['blocks'], _jsonBlocks(_pureImageBlocks));
+      expect(await repo.cachedChapterIndexes(book.id), contains(0));
+
+      // 内存 memo：再次读取不重新请求解析器。
+      final again = await repo.loadChapter(book, 0);
+      expect(built.parser.contentCalls, 1);
+      expect(again.fromCache, isFalse);
+      expect(_jsonBlocks(again.blocks), _jsonBlocks(_pureImageBlocks));
+
+      // 新实例（没有书源服务）只靠原始缓存离线回读。
+      final offline =
+          await ReaderContentRepository(storage: storage).loadChapter(book, 0);
+      expect(offline.fromCache, isTrue);
+      expect(offline.title, '第 1 话 纯图');
+      expect(offline.content, isEmpty);
+      expect(_jsonBlocks(offline.blocks), _jsonBlocks(_pureImageBlocks));
+      expect(offline.blocks[0].source, ContentBlockSources.domHtml);
+      expect(offline.blocks[0].src, 'https://img.test/1.png');
+      expect(offline.blocks[0].referer, 'https://pictures.test/');
+      expect(offline.blocks[0].selector, '#chapter img');
+      expect(offline.blocks[0].sample, 'S0');
+      expect(offline.blocks[0].alt, '第一页');
+      expect(offline.blocks[1].source, ContentBlockSources.attrJs);
+      expect(offline.blocks[1].encoding, 'base64-data-url');
+      expect(
+        offline.updatedAt,
+        DateTime.fromMillisecondsSinceEpoch(decoded['cachedAt'] as int),
+      );
+    });
+
+    test('图文混排章节：正文与块顺序完整写入并离线回读', () async {
+      final book = _networkBookFor(_imageSource, 'https://pictures.test/book/2');
+      final built = _buildServices(
+        source: _imageSource,
+        toc: const TocResult(
+          chapters: <Chapter>[
+            Chapter(index: 0, title: '第 2 话 混排', url: 'https://pictures.test/c/2'),
+          ],
+        ),
+        onContent: (url) async => const ContentResult(
+          title: '第 2 话 混排',
+          content: '  开头文字\n中间文字\n',
+          blocks: _mixedBlocks,
+        ),
+      );
+      addTearDown(built.services.close);
+      final storage = InMemoryReaderStorage();
+      final repo = ReaderContentRepository(
+        storage: storage,
+        services: built.services,
+      );
+
+      final first = await repo.loadChapter(book, 0);
+      expect(first.content, '开头文字\n中间文字');
+      expect(first.blocks.map((block) => block.type).toList(), <String>[
+        ContentBlock.typeText,
+        ContentBlock.typeImage,
+        ContentBlock.typeText,
+        ContentBlock.typeImage,
+      ]);
+      expect(_jsonBlocks(first.blocks), _jsonBlocks(_mixedBlocks));
+
+      final raw = await storage.readString(
+        ReaderContentRepository.chapterKey(book.id, 0),
+      );
+      final decoded = jsonDecode(raw!) as Map<String, dynamic>;
+      expect(decoded['content'], '开头文字\n中间文字');
+      expect(decoded['blocks'], _jsonBlocks(_mixedBlocks));
+
+      final offline =
+          await ReaderContentRepository(storage: storage).loadChapter(book, 0);
+      expect(offline.fromCache, isTrue);
+      expect(offline.content, '开头文字\n中间文字');
+      expect(_jsonBlocks(offline.blocks), _jsonBlocks(_mixedBlocks));
+      expect(offline.blocks.map((block) => block.isImage).toList(), <bool>[
+        false,
+        true,
+        false,
+        true,
+      ]);
+    });
+
+    test('纯文本成功路径：不写 blocks 字段，可离线回读', () async {
+      final book = _networkBookFor(_textSource, 'https://text.test/book/1');
+      final built = _buildServices(
+        source: _textSource,
+        toc: const TocResult(
+          chapters: <Chapter>[
+            Chapter(index: 0, title: '第一章', url: 'https://text.test/c/1'),
+          ],
+        ),
+        onContent: (url) async => const ContentResult(
+          title: '第一章',
+          content: ' 第一段\n第二段 ',
+        ),
+      );
+      addTearDown(built.services.close);
+      final storage = InMemoryReaderStorage();
+      final repo = ReaderContentRepository(
+        storage: storage,
+        services: built.services,
+      );
+
+      final first = await repo.loadChapter(book, 0);
+      expect(first.content, '第一段\n第二段');
+      expect(first.blocks, isEmpty);
+
+      final raw = await storage.readString(
+        ReaderContentRepository.chapterKey(book.id, 0),
+      );
+      final decoded = jsonDecode(raw!) as Map<String, dynamic>;
+      expect(decoded['content'], '第一段\n第二段');
+      expect(decoded.containsKey('blocks'), isFalse, reason: '纯文本缓存保持旧格式');
+
+      final offline =
+          await ReaderContentRepository(storage: storage).loadChapter(book, 0);
+      expect(offline.fromCache, isTrue);
+      expect(offline.content, '第一段\n第二段');
+      expect(offline.blocks, isEmpty);
+    });
+
+    test('纯文本书无内容也无块：保留原错误路径且不写章节缓存', () async {
+      final book = _networkBookFor(_textSource, 'https://text.test/book/2');
+      final built = _buildServices(
+        source: _textSource,
+        toc: const TocResult(
+          chapters: <Chapter>[
+            Chapter(index: 0, title: '空章', url: 'https://text.test/c/2'),
+          ],
+        ),
+        onContent: (url) async => const ContentResult(title: '空章', content: '  '),
+      );
+      addTearDown(built.services.close);
+      final storage = InMemoryReaderStorage();
+      final repo = ReaderContentRepository(
+        storage: storage,
+        services: built.services,
+      );
+
+      await expectLater(
+        repo.loadChapter(book, 0),
+        throwsA(
+          isA<ReaderLoadException>()
+              .having(
+                (error) => error.message,
+                'message',
+                '这一章暂时没有正文内容，书源规则可能需要调整。',
+              )
+              .having((error) => error.canRetry, 'canRetry', isTrue),
+        ),
+      );
+      expect(built.parser.contentCalls, 1);
+      expect(
+        await storage.readString(
+          ReaderContentRepository.chapterKey(book.id, 0),
+        ),
+        isNull,
+      );
+      expect(await repo.cachedChapterIndexes(book.id), isEmpty);
+    });
+
+    test('文字源正文为空但仅有图片块：仍走原错误路径且不写成功缓存', () async {
+      final book = _networkBookFor(_textSource, 'https://text.test/book/3');
+      final built = _buildServices(
+        source: _textSource,
+        toc: const TocResult(
+          chapters: <Chapter>[
+            Chapter(index: 0, title: '只有图片', url: 'https://text.test/c/3'),
+          ],
+        ),
+        onContent: (url) async => const ContentResult(
+          title: '只有图片',
+          content: '',
+          blocks: _pureImageBlocks,
+        ),
+      );
+      addTearDown(built.services.close);
+      final storage = InMemoryReaderStorage();
+      final repo = ReaderContentRepository(
+        storage: storage,
+        services: built.services,
+      );
+
+      await expectLater(
+        repo.loadChapter(book, 0),
+        throwsA(
+          isA<ReaderLoadException>()
+              .having(
+                (error) => error.message,
+                'message',
+                '这一章暂时没有正文内容，书源规则可能需要调整。',
+              )
+              .having((error) => error.canRetry, 'canRetry', isTrue),
+        ),
+      );
+      expect(built.parser.contentCalls, 1);
+      expect(
+        await storage.readString(
+          ReaderContentRepository.chapterKey(book.id, 0),
+        ),
+        isNull,
+        reason: '文字源纯图片章节不应产生成功缓存',
+      );
+      expect(await repo.cachedChapterIndexes(book.id), isEmpty);
+
+      // 不是成功结果：再次读取仍走解析并继续报错。
+      await expectLater(
+        repo.loadChapter(book, 0),
+        throwsA(isA<ReaderLoadException>()),
+      );
+      expect(built.parser.contentCalls, 2);
+    });
+
+    test('文字源正文非空并附带图片块：丢弃块保持纯文本，不误改阅读模式', () async {
+      final book = _networkBookFor(_textSource, 'https://text.test/book/4');
+      final built = _buildServices(
+        source: _textSource,
+        toc: const TocResult(
+          chapters: <Chapter>[
+            Chapter(index: 0, title: '文字章', url: 'https://text.test/c/4'),
+          ],
+        ),
+        onContent: (url) async => const ContentResult(
+          title: '文字章',
+          content: '  第一段\n第二段  ',
+          blocks: _mixedBlocks,
+        ),
+      );
+      addTearDown(built.services.close);
+      final storage = InMemoryReaderStorage();
+      final repo = ReaderContentRepository(
+        storage: storage,
+        services: built.services,
+      );
+
+      final first = await repo.loadChapter(book, 0);
+      expect(first.content, '第一段\n第二段');
+      expect(first.hasBlocks, isFalse, reason: '文字源不附带块，阅读模式保持文字');
+      expect(first.blocks, isEmpty);
+
+      final raw = await storage.readString(
+        ReaderContentRepository.chapterKey(book.id, 0),
+      );
+      final decoded = jsonDecode(raw!) as Map<String, dynamic>;
+      expect(decoded['content'], '第一段\n第二段');
+      expect(decoded.containsKey('blocks'), isFalse, reason: '文字源缓存保持纯文本旧格式');
+
+      // 内存 memo 与新实例离线回读都不带块。
+      final again = await repo.loadChapter(book, 0);
+      expect(built.parser.contentCalls, 1);
+      expect(again.hasBlocks, isFalse);
+      final offline =
+          await ReaderContentRepository(storage: storage).loadChapter(book, 0);
+      expect(offline.fromCache, isTrue);
+      expect(offline.content, '第一段\n第二段');
+      expect(offline.hasBlocks, isFalse);
+      expect(offline.blocks, isEmpty);
+    });
+
+    test('图文空章：返回空章节供阅读页显示空章态，不写入正文缓存', () async {
+      final book = _networkBookFor(_imageSource, 'https://pictures.test/book/4');
+      final built = _buildServices(
+        source: _imageSource,
+        toc: const TocResult(
+          chapters: <Chapter>[
+            Chapter(index: 0, title: '第 13 话 空章', url: 'https://pictures.test/c/13'),
+          ],
+        ),
+        onContent: (url) async => const ContentResult(title: '第 13 话 空章', content: ''),
+      );
+      addTearDown(built.services.close);
+      final storage = InMemoryReaderStorage();
+      final repo = ReaderContentRepository(
+        storage: storage,
+        services: built.services,
+      );
+
+      final chapter = await repo.loadChapter(book, 0);
+      expect(chapter.title, '第 13 话 空章');
+      expect(chapter.content, isEmpty);
+      expect(chapter.hasBlocks, isFalse);
+      expect(chapter.fromCache, isFalse);
+      expect(
+        await storage.readString(
+          ReaderContentRepository.chapterKey(book.id, 0),
+        ),
+        isNull,
+        reason: '空章不写入正文缓存',
+      );
+      expect(await repo.cachedChapterIndexes(book.id), isEmpty);
+
+      // 空章不是成功缓存：再次读取仍走解析。
+      await repo.loadChapter(book, 0);
+      expect(built.parser.contentCalls, 2);
+    });
+
+    test('瞬时解析失败不写成功缓存，随后重试成功写入并可离线回读', () async {
+      final book = _networkBookFor(_imageSource, 'https://pictures.test/book/3');
+      var shouldFail = true;
+      final built = _buildServices(
+        source: _imageSource,
+        toc: const TocResult(
+          chapters: <Chapter>[
+            Chapter(index: 0, title: '第 3 话', url: 'https://pictures.test/c/3'),
+          ],
+        ),
+        onContent: (url) async {
+          if (shouldFail) {
+            throw const ParserException(
+              kind: ParserErrorKind.http,
+              phase: 'content',
+              message: '服务器内部错误',
+              url: 'https://pictures.test/c/3',
+              statusCode: 500,
+            );
+          }
+          return const ContentResult(
+            title: '第 3 话',
+            content: '',
+            blocks: _pureImageBlocks,
+          );
+        },
+      );
+      addTearDown(built.services.close);
+      final storage = InMemoryReaderStorage();
+      final repo = ReaderContentRepository(
+        storage: storage,
+        services: built.services,
+      );
+
+      await expectLater(
+        repo.loadChapter(book, 0),
+        throwsA(
+          isA<ReaderLoadException>()
+              .having((error) => error.message, 'message', contains('HTTP 500'))
+              .having((error) => error.canRetry, 'canRetry', isTrue),
+        ),
+      );
+      expect(
+        await storage.readString(
+          ReaderContentRepository.chapterKey(book.id, 0),
+        ),
+        isNull,
+        reason: '瞬时失败不写正文缓存',
+      );
+      expect(await repo.cachedChapterIndexes(book.id), isEmpty);
+
+      shouldFail = false;
+      final retried = await repo.loadChapter(book, 0);
+      expect(built.parser.contentCalls, 2);
+      expect(retried.fromCache, isFalse);
+      expect(_jsonBlocks(retried.blocks), _jsonBlocks(_pureImageBlocks));
+      expect(
+        await storage.readString(
+          ReaderContentRepository.chapterKey(book.id, 0),
+        ),
+        isNotNull,
+      );
+      expect(await repo.cachedChapterIndexes(book.id), contains(0));
+
+      final offline =
+          await ReaderContentRepository(storage: storage).loadChapter(book, 0);
+      expect(offline.fromCache, isTrue);
+      expect(_jsonBlocks(offline.blocks), _jsonBlocks(_pureImageBlocks));
+    });
+  });
+
+  group('静态外部书源阻断（staticExternalSources）', () {
+    test('启用开关时静态源在解析前阻断三个入口且零请求', () async {
+      expect(isStaticExternalSource(_staticSource), isTrue);
+      final book = _networkBookFor(_staticSource, 'https://example.invalid/book/1');
+      final built = _buildServices(
+        source: _staticSource,
+        staticExternalSources: true,
+        toc: const TocResult(
+          chapters: <Chapter>[
+            Chapter(index: 0, title: '第一章', url: 'https://example.invalid/c/1'),
+          ],
+        ),
+        onContent: (url) async => const ContentResult(title: '第一章', content: '正文'),
+      );
+      addTearDown(built.services.close);
+      final storage = InMemoryReaderStorage();
+      final repo = ReaderContentRepository(
+        storage: storage,
+        services: built.services,
+      );
+
+      Matcher blocked() => throwsA(
+        isA<ReaderLoadException>()
+            .having(
+              (error) => error.message,
+              'message',
+              '尚未连接书源，只能阅读已缓存的内容。',
+            )
+            .having((error) => error.message, 'message', isNot(contains('示例')))
+            .having((error) => error.message, 'message', isNot(contains('回放')))
+            .having((error) => error.canRetry, 'canRetry', isFalse),
+      );
+
+      await expectLater(repo.loadToc(book), blocked());
+      await expectLater(repo.loadChapter(book, 0), blocked());
+      await expectLater(
+        repo.loadBookInfoFor(ContentBookRef.fromShelfBook(book)),
+        blocked(),
+      );
+
+      expect(built.parser.bookInfoCalls, 0);
+      expect(built.parser.tocCalls, 0);
+      expect(built.parser.contentCalls, 0);
+      expect(
+        await storage.readString(ReaderContentRepository.tocKey(book.id)),
+        isNull,
+      );
+      expect(
+        await storage.readString(
+          ReaderContentRepository.chapterKey(book.id, 0),
+        ),
+        isNull,
+      );
+      expect(await repo.cachedChapterIndexes(book.id), isEmpty);
+    });
+
+    test('启用开关时静态源的已有缓存仍可离线回读，不触发解析', () async {
+      final book = _networkBookFor(_staticSource, 'https://example.invalid/book/2');
+      final built = _buildServices(
+        source: _staticSource,
+        staticExternalSources: true,
+        toc: const TocResult(chapters: <Chapter>[]),
+        onContent: (url) async =>
+            const ContentResult(title: '不应请求', content: '不应请求'),
+      );
+      addTearDown(built.services.close);
+      final storage = InMemoryReaderStorage();
+      await storage.writeString(
+        ReaderContentRepository.tocKey(book.id),
+        jsonEncode(<String, dynamic>{
+          'version': 1,
+          'chapters': <Map<String, dynamic>>[
+            const ChapterInfo(
+              title: '第 1 章',
+              url: 'https://example.invalid/c/1',
+            ).toJson(),
+          ],
+        }),
+      );
+      await storage.writeString(
+        ReaderContentRepository.chapterKey(book.id, 0),
+        jsonEncode(<String, dynamic>{
+          'title': '第 1 章',
+          'content': '历史缓存的正文。',
+          'cachedAt': 1700000000000,
+        }),
+      );
+      await storage.writeString(
+        ReaderContentRepository.cacheIndexKey(book.id),
+        jsonEncode(<String, dynamic>{
+          'chapters': <int>[0],
+        }),
+      );
+      final repo = ReaderContentRepository(
+        storage: storage,
+        services: built.services,
+      );
+
+      final toc = await repo.loadToc(book);
+      expect(toc.single.title, '第 1 章');
+      final chapter = await repo.loadChapter(book, 0);
+      expect(chapter.fromCache, isTrue);
+      expect(chapter.content, '历史缓存的正文。');
+      expect(chapter.hasBlocks, isFalse);
+      expect(await repo.cachedChapterCount(book), 1);
+      expect(built.parser.bookInfoCalls, 0);
+      expect(built.parser.tocCalls, 0);
+      expect(built.parser.contentCalls, 0);
+    });
+
+    test('关闭开关（默认）时静态源不阻断，保持原有解析行为', () async {
+      final book = _networkBookFor(_staticSource, 'https://example.invalid/book/3');
+      final built = _buildServices(
+        source: _staticSource,
+        toc: const TocResult(
+          chapters: <Chapter>[
+            Chapter(index: 0, title: '第一章', url: 'https://example.invalid/c/1'),
+          ],
+        ),
+        onContent: (url) async => const ContentResult(title: '第一章', content: '正文'),
+      );
+      addTearDown(built.services.close);
+      final repo = ReaderContentRepository(
+        storage: InMemoryReaderStorage(),
+        services: built.services,
+      );
+
+      expect(built.services.staticExternalSources, isFalse);
+      final info = await repo.loadBookInfoFor(
+        ContentBookRef.fromShelfBook(book),
+      );
+      expect(info?.name, '静态详情');
+      final toc = await repo.loadToc(book);
+      expect(toc.single.title, '第一章');
+      final chapter = await repo.loadChapter(book, 0);
+      expect(chapter.content, '正文');
+      expect(built.parser.bookInfoCalls, 2, reason: '详情一次，目录阶段读取详情规则一次');
+      expect(built.parser.tocCalls, 1);
+      expect(built.parser.contentCalls, 1);
+    });
+
+    test('真实域名离线回放源在启用开关时不被拦截，照常解析', () async {
+      expect(isStaticExternalSource(_replayStaticSource), isFalse);
+      final book = _networkBookFor(
+        _replayStaticSource,
+        'https://replay.test/book/1',
+      );
+      final built = _buildServices(
+        source: _replayStaticSource,
+        staticExternalSources: true,
+        toc: const TocResult(
+          chapters: <Chapter>[
+            Chapter(index: 0, title: '回放章', url: 'https://replay.test/c/1'),
+          ],
+        ),
+        onContent: (url) async => const ContentResult(title: '回放章', content: '回放正文'),
+      );
+      addTearDown(built.services.close);
+      final repo = ReaderContentRepository(
+        storage: InMemoryReaderStorage(),
+        services: built.services,
+      );
+
+      final toc = await repo.loadToc(book);
+      expect(toc.single.title, '回放章');
+      final chapter = await repo.loadChapter(book, 0);
+      expect(chapter.content, '回放正文');
+      expect(built.parser.tocCalls, 1);
+      expect(built.parser.contentCalls, 1);
+    });
+  });
+
+  group('真实 04 离线回放样本（夹具 04 + 真实 SourceParser，零网络）', () {
+    final fixture = loadTukuFixture04();
+    final sample = fixture['offlineSample'] as Map<String, dynamic>;
+    final detail = sample['detail'] as Map<String, dynamic>;
+    final detailChapters = detail['chapters'] as List<dynamic>;
+    final realSource = BookSource.fromJson(fixture);
+    const bookPath = '/offline-sample/comic/tk-g02-1/';
+
+    ({AppServices services, ReplayNetworkGuard http, ReplayRuleGuard rules})
+    replayServices(BookSource source) {
+      final http = ReplayNetworkGuard();
+      final rules = ReplayRuleGuard();
+      final services = createDefaultAppServices(
+        initialSources: <BookSource>[source],
+        innerHttpClient: http,
+        ruleEngine: rules,
+      );
+      return (services: services, http: http, rules: rules);
+    }
+
+    BookshelfBook fixtureBook(BookSource source, {String bookUrl = bookPath}) {
+      return BookshelfBook(
+        id: BookshelfBook.networkId(source.bookSourceUrl, bookUrl),
+        title: '和青梅竹马之间不会有恋爱喜剧',
+        author: '',
+        origin: BookOrigin.network,
+        sourceUrl: source.bookSourceUrl,
+        sourceName: source.bookSourceName,
+        bookUrl: bookUrl,
+        addedAt: _fixedNow,
+      );
+    }
+
+    test('夹具前提：ruleBookInfo.name 为空且带真实离线样本标记', () {
+      expect((realSource.ruleBookInfo.name ?? '').trim(), isEmpty);
+      expect(realSource.bookSourceUrl, 'https://www.tuku.cc/');
+      expect(realSource.bookSourceType, bookSourceTypeImage);
+      expect(sample['marker'], 'TUKU-OFFLINE-SAMPLE-v1');
+      expect(detailChapters, hasLength(12));
+      expect(detail['author'], '青叶遥（演示）');
+      expect(detail['status'], '连载中');
+    });
+
+    test('loadBookInfoFor/loadToc/loadChapter 走真实 parser：作者/简介/状态/12话/正文均存在且 0 HTTP', () async {
+      final built = replayServices(realSource);
+      addTearDown(built.services.close);
+      final repo = ReaderContentRepository(
+        storage: InMemoryReaderStorage(),
+        services: built.services,
+      );
+      final book = fixtureBook(realSource);
+      final ref = ContentBookRef.fromShelfBook(book);
+
+      final info = await repo.loadBookInfoFor(ref);
+      expect(info, isNotNull, reason: '离线样本命中路径时即使 ruleBookInfo.name 为空也应读取详情');
+      final detailInfo = info!;
+      expect(detailInfo.name, detail['name']);
+      expect(detailInfo.author, detail['author']);
+      expect(detailInfo.intro, detail['intro']);
+      expect(detailInfo.status, detail['status']);
+      expect(detailInfo.tocUrl, isNotEmpty);
+
+      final toc = await repo.loadTocFor(ref);
+      expect(toc, hasLength(12));
+      expect(toc.first.title, detailChapters.first['title']);
+      expect(toc.last.title, detailChapters.last['title']);
+
+      final chapter = await repo.loadChapterFor(ref, 0);
+      expect(chapter.fromCache, isFalse);
+      expect(chapter.title, detailChapters.first['title']);
+      expect(chapter.content, contains('（演示旁白）青梅竹马的早晨'));
+      final firstBlocks = detailChapters.first['blocks'] as List<dynamic>;
+      expect(chapter.blocks, hasLength(firstBlocks.length));
+      expect(chapter.blocks.where((block) => block.isImage), isNotEmpty);
+
+      expect(built.http.attempts, isEmpty, reason: '离线样本应完全不发起 HTTP 请求');
+      expect(built.rules.attempts, isEmpty, reason: '离线样本不应触发规则/JS 求值');
+    });
+
+    test('越界书籍路径不发 HTTP：详情返回 null，目录抛加载错误', () async {
+      final built = replayServices(realSource);
+      addTearDown(built.services.close);
+      final repo = ReaderContentRepository(
+        storage: InMemoryReaderStorage(),
+        services: built.services,
+      );
+      final outside = fixtureBook(
+        realSource,
+        bookUrl: 'https://www.tuku.cc/elsewhere/book/1/',
+      );
+      final outsideRef = ContentBookRef.fromShelfBook(outside);
+
+      expect(await repo.loadBookInfoFor(outsideRef), isNull);
+      await expectLater(
+        repo.loadTocFor(outsideRef),
+        throwsA(isA<ReaderLoadException>()),
+      );
+      expect(built.http.attempts, isEmpty, reason: '越界路径不得回退网络');
+      expect(built.rules.attempts, isEmpty);
+    });
+
+    test('ruleBookInfo.name 非空的离线样本源请求越界路径时由样本报错，不回退网络', () async {
+      final withRule = Map<String, dynamic>.from(fixture)
+        ..['ruleBookInfo'] = <String, dynamic>{'name': 'h1@text'};
+      final source = BookSource.fromJson(withRule);
+      final built = replayServices(source);
+      addTearDown(built.services.close);
+      final repo = ReaderContentRepository(
+        storage: InMemoryReaderStorage(),
+        services: built.services,
+      );
+      final outside = fixtureBook(
+        source,
+        bookUrl: 'https://www.tuku.cc/elsewhere/book/1/',
+      );
+
+      await expectLater(
+        repo.loadBookInfoFor(ContentBookRef.fromShelfBook(outside)),
+        throwsA(isA<ReaderLoadException>()),
+      );
+      expect(built.http.attempts, isEmpty, reason: '越界路径不得回退网络');
+      expect(built.rules.attempts, isEmpty);
+    });
+
+    test('样本缺少 detail 数据时报错，不回退网络', () async {
+      final data = jsonDecode(jsonEncode(fixture)) as Map<String, dynamic>;
+      final offline = data['offlineSample'] as Map<String, dynamic>;
+      offline.remove('detail');
+      final source = BookSource.fromJson(data);
+      expect(OfflineSample.tryParse(source), isNotNull, reason: '仍有书籍回放数据，仍按离线样本处理');
+      final built = replayServices(source);
+      addTearDown(built.services.close);
+      final repo = ReaderContentRepository(
+        storage: InMemoryReaderStorage(),
+        services: built.services,
+      );
+      final ref = ContentBookRef.fromShelfBook(fixtureBook(source));
+
+      await expectLater(
+        repo.loadBookInfoFor(ref),
+        throwsA(isA<ReaderLoadException>()),
+      );
+      await expectLater(
+        repo.loadTocFor(ref),
+        throwsA(isA<ReaderLoadException>()),
+      );
+      expect(built.http.attempts, isEmpty, reason: '缺少详情数据不得回退网络');
+      expect(built.rules.attempts, isEmpty);
+    });
+
+    test('普通源 ruleBookInfo.name 为空时 loadBookInfoFor 仍返回 null（既有条件不变）', () async {
+      final plain = BookSource.fromJson(<String, dynamic>{
+        'bookSourceUrl': 'https://plain.test',
+        'bookSourceName': '普通源',
+        'ruleBookInfo': <String, dynamic>{},
+      });
+      final built = _buildServices(
+        source: plain,
+        toc: const TocResult(
+          chapters: <Chapter>[
+            Chapter(index: 0, title: '第一章', url: 'https://plain.test/c/1'),
+          ],
+        ),
+        onContent: (url) async => const ContentResult(title: '第一章', content: '正文'),
+      );
+      addTearDown(built.services.close);
+      final repo = ReaderContentRepository(
+        storage: InMemoryReaderStorage(),
+        services: built.services,
+      );
+      final book = _networkBookFor(plain, 'https://plain.test/book/1');
+
+      expect(await repo.loadBookInfoFor(ContentBookRef.fromShelfBook(book)), isNull);
+      expect(built.parser.bookInfoCalls, 0);
+    });
+  });
+}
+
+final DateTime _fixedNow = DateTime.fromMillisecondsSinceEpoch(1700000000000);
+
+const BookSource _imageSource = BookSource(
+  bookSourceUrl: 'https://pictures.test',
+  bookSourceName: '图库源',
+  bookSourceType: bookSourceTypeImage,
+);
+
+const BookSource _textSource = BookSource(
+  bookSourceUrl: 'https://text.test',
+  bookSourceName: '文字源',
+);
+
+final BookSource _staticSource = BookSource.fromJson(<String, dynamic>{
+  'bookSourceUrl': 'https://example.invalid',
+  'bookSourceName': '静态示例源',
+  'ruleBookInfo': <String, dynamic>{'name': 'h1@text'},
+});
+
+final BookSource _replayStaticSource = BookSource.fromJson(<String, dynamic>{
+  'bookSourceUrl': 'https://replay.test',
+  'bookSourceName': '离线回放源',
+  'ruleBookInfo': <String, dynamic>{'name': 'h1@text'},
+  'offlineSample': true,
+});
+
+const List<ContentBlock> _pureImageBlocks = <ContentBlock>[
+  ContentBlock(
+    type: ContentBlock.typeImage,
+    src: 'https://img.test/1.png',
+    source: ContentBlockSources.domHtml,
+    selector: '#chapter img',
+    sample: 'S0',
+    referer: 'https://pictures.test/',
+    alt: '第一页',
+  ),
+  ContentBlock(
+    type: ContentBlock.typeImage,
+    src: 'data:image/png;base64,AA==',
+    source: ContentBlockSources.attrJs,
+    referer: 'https://pictures.test/',
+    encoding: 'base64-data-url',
+    alt: '第二页',
+  ),
+];
+
+const List<ContentBlock> _mixedBlocks = <ContentBlock>[
+  ContentBlock(type: ContentBlock.typeText, text: '开头文字'),
+  ContentBlock(
+    type: ContentBlock.typeImage,
+    src: 'https://img.test/a.png',
+    source: ContentBlockSources.domHtml,
+    selector: '#content img',
+    sample: 'S1',
+    referer: 'https://pictures.test/',
+  ),
+  ContentBlock(type: ContentBlock.typeText, text: '中间文字'),
+  ContentBlock(
+    type: ContentBlock.typeImage,
+    src: 'https://img.test/b.png',
+    source: ContentBlockSources.apiJson,
+    referer: 'https://pictures.test/',
+    encoding: 'plain',
+  ),
+];
+
+BookshelfBook _networkBookFor(BookSource source, String bookUrl) {
+  return BookshelfBook(
+    id: BookshelfBook.networkId(source.bookSourceUrl, bookUrl),
+    title: '图文书',
+    author: '作者',
+    origin: BookOrigin.network,
+    sourceUrl: source.bookSourceUrl,
+    bookUrl: bookUrl,
+    addedAt: _fixedNow,
+  );
+}
+
+List<Map<String, dynamic>> _jsonBlocks(List<ContentBlock> blocks) =>
+    blocks.map((block) => block.toJson()).toList();
+
+class _FakeParser extends SourceParser {
+  _FakeParser({
+    required super.ruleEngine,
+    required super.httpClient,
+    required this.tocResult,
+    required this.onContent,
+  });
+
+  final TocResult tocResult;
+  final Future<ContentResult> Function(String chapterUrl) onContent;
+  int bookInfoCalls = 0;
+  int tocCalls = 0;
+  int contentCalls = 0;
+
+  @override
+  Future<BookInfo> bookInfo(BookSource source, String bookUrl) async {
+    bookInfoCalls += 1;
+    return BookInfo(name: '静态详情', author: '作者', bookUrl: bookUrl);
+  }
+
+  @override
+  Future<TocResult> toc(BookSource source, String tocUrl) async {
+    tocCalls += 1;
+    return tocResult;
+  }
+
+  @override
+  Future<ContentResult> content(BookSource source, String chapterUrl) async {
+    contentCalls += 1;
+    return onContent(chapterUrl);
+  }
+}
+
+({AppServices services, _FakeParser parser}) _buildServices({
+  required BookSource source,
+  required TocResult toc,
+  required Future<ContentResult> Function(String chapterUrl) onContent,
+  bool staticExternalSources = false,
+}) {
+  final parser = _FakeParser(
+    ruleEngine: FakeRuleEngine(keyedRules(const <String, Object>{})),
+    httpClient: FakeSourceHttpClient(const <String, Object>{}),
+    tocResult: toc,
+    onContent: onContent,
+  );
+  final seed = createDefaultAppServices(
+    initialSources: <BookSource>[source],
+    innerHttpClient: FakeSourceHttpClient(const <String, Object>{}),
+    staticExternalSources: staticExternalSources,
+  );
+  return (
+    services: AppServices(
+      repository: seed.repository,
+      validator: seed.validator,
+      ruleEngine: seed.ruleEngine,
+      cookieStore: seed.cookieStore,
+      httpLogStore: seed.httpLogStore,
+      httpClient: seed.httpClient,
+      parser: parser,
+      debugger: seed.debugger,
+      checker: seed.checker,
+      staticExternalSources: staticExternalSources,
+    ),
+    parser: parser,
+  );
 }

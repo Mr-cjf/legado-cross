@@ -130,6 +130,7 @@ String readerLayoutSignature({
     settings.paragraphSpacing.toStringAsFixed(3),
     settings.firstLineIndent ? 1 : 0,
     settings.align.name,
+    settings.fontFamily.name,
     settings.marginLevel,
     maxWidth.toStringAsFixed(1),
     maxHeight.toStringAsFixed(1),

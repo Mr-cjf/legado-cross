@@ -660,7 +660,7 @@ void main() {
     expect(size.height, closeTo(900 * 0.88, 1));
   });
 
-  testWidgets('medium（宽 800）：入口按钮 + 品牌行状态点，对话框宽 640 高约 86%', (tester) async {
+  testWidgets('medium（宽 800）：rail 侧栏 + 入口按钮 + 品牌行状态点，对话框宽 640 高约 86%', (tester) async {
     final env = await _prepareEnv(tester);
     await _pumpShelf(tester, env, width: 800, height: 1000);
 
@@ -670,7 +670,15 @@ void main() {
     );
     final dot = find.byKey(const ValueKey<String>('agent-status-dot'));
     expect(dot, findsOneWidget);
-    expect(find.byType(ShelfSidebar), findsNothing);
+    // 中屏（600–1199）侧栏收为 80px 图标栏，不显示带字的 AGENT 接入块。
+    final sidebar = find.byType(ShelfSidebar);
+    expect(sidebar, findsOneWidget);
+    expect(tester.widget<ShelfSidebar>(sidebar).rail, isTrue);
+    expect(tester.getSize(sidebar).width, closeTo(ShelfSidebar.railWidth, 0.5));
+    expect(
+      find.byKey(const ValueKey<String>('agent-sidebar-tile')),
+      findsNothing,
+    );
 
     await tester.tap(dot);
     await tester.pumpAndSettle();

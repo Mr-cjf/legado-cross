@@ -735,4 +735,77 @@ void main() {
       expect(await reopened.getByUrl(sampleSourceUrl), isNotNull);
     });
   });
+
+  group('commitBatch', () {
+    test('一次提交完成 upsert + 删除，revision 只递增一次且重建后一致', () async {
+      final repo = await openRepo();
+      await repo.importJson(jsonEncode(fullSampleJson()));
+      expect(repo.revision, 1);
+
+      final result = await repo.commitBatch(
+        upserts: <BookSource>[
+          BookSourceCodec.decode(minimalSampleJson()),
+          BookSourceCodec.decode(
+            fullSampleJson(url: 'https://example.test/source/new'),
+          ),
+        ],
+        deleteUrls: <String>[sampleSourceUrl],
+      );
+      expect(result.upserted, 2);
+      expect(result.removed, 1);
+      expect(repo.revision, 2);
+
+      final reopened = await openRepo();
+      expect(reopened.revision, 2);
+      expect(await reopened.getByUrl(sampleSourceUrl), isNull);
+      expect(await reopened.getByUrl(sampleSourceUrlB), isNotNull);
+      expect(
+        await reopened.getByUrl('https://example.test/source/new'),
+        isNotNull,
+      );
+    });
+
+    test('空批次不写盘不递增 revision；校验失败与写盘失败均不提交', () async {
+      var failWrites = false;
+      final repo = await openRepo(
+        hooks: AtomicStoreHooks(
+          writeFile: (file, contents) async {
+            if (failWrites) {
+              throw const FileSystemException('注入：写盘失败');
+            }
+            await file.writeAsString(contents, flush: true);
+          },
+        ),
+      );
+      final empty = await repo.commitBatch();
+      expect(empty.upserted, 0);
+      expect(empty.removed, 0);
+      expect(repo.revision, 0);
+      expect(File(sourcesPath).existsSync(), isFalse);
+
+      await repo.importJson(jsonEncode(fullSampleJson()));
+      final before = File(sourcesPath).readAsStringSync();
+
+      await expectLater(
+        repo.commitBatch(
+          upserts: <BookSource>[
+            BookSource.fromJson(<String, dynamic>{'bookSourceUrl': '', 'bookSourceName': ''}),
+          ],
+        ),
+        throwsA(isA<BookSourceValidationException>()),
+      );
+      failWrites = true;
+      await expectLater(
+        repo.commitBatch(
+          upserts: <BookSource>[BookSourceCodec.decode(minimalSampleJson())],
+          deleteUrls: <String>[sampleSourceUrl],
+        ),
+        throwsA(isA<FileSystemException>()),
+      );
+      expect(repo.revision, 1);
+      expect(await repo.getByUrl(sampleSourceUrl), isNotNull);
+      expect(await repo.getByUrl(sampleSourceUrlB), isNull);
+      expect(File(sourcesPath).readAsStringSync(), before);
+    });
+  });
 }

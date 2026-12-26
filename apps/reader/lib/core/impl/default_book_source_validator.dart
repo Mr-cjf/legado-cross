@@ -74,6 +74,7 @@ class DefaultBookSourceValidator implements BookSourceValidator {
     'name',
     'author',
     'intro',
+    'status',
     'kind',
     'lastChapter',
     'updateTime',
