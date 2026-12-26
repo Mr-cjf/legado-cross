@@ -589,27 +589,45 @@ void main() {
       final paragraph = tester.renderObject<RenderParagraph>(
         find.text('LEGADO-CROSS READER'),
       );
+      final content = paragraph.text.toPlainText();
+      expect(content, 'LEGADO-CROSS READER', reason: label);
       expect(paragraph.didExceedMaxLines, isFalse, reason: label);
-      // 232 侧栏内容宽 = 232 - 24×2，减去 logo 34 与间距 12 后副标可用 138。
+      // 232 侧栏内容宽 = 232 - 24×2 - 右边框 1，减去 logo 34 与间距 12 后副标可用 137。
       expect(paragraph.size.width, lessThanOrEqualTo(138.0), reason: label);
-      final boxes = paragraph.getBoxesForSelection(
-        const TextSelection(baseOffset: 0, extentOffset: 19),
-      );
-      expect(boxes, isNotEmpty, reason: label);
-      for (final box in boxes) {
-        expect(box.left, greaterThanOrEqualTo(-0.01), reason: label);
-        expect(
-          box.right,
-          lessThanOrEqualTo(paragraph.size.width + 0.01),
-          reason: label,
+      final lineTops = <double>{};
+      var visibleCount = 0;
+      for (var i = 0; i < content.length; i++) {
+        final char = content[i];
+        final boxes = paragraph.getBoxesForSelection(
+          TextSelection(baseOffset: i, extentOffset: i + 1),
         );
-        expect(box.top, greaterThanOrEqualTo(-0.01), reason: label);
-        expect(
-          box.bottom,
-          lessThanOrEqualTo(paragraph.size.height + 0.01),
-          reason: label,
-        );
+        expect(boxes, isNotEmpty, reason: '$label 字符 $i「$char」未布局');
+        for (final box in boxes) {
+          lineTops.add(box.top);
+          expect(box.left, greaterThanOrEqualTo(-0.01), reason: label);
+          expect(box.top, greaterThanOrEqualTo(-0.01), reason: label);
+          expect(
+            box.bottom,
+            lessThanOrEqualTo(paragraph.size.height + 0.01),
+            reason: label,
+          );
+          // 行尾空白允许悬挂在折行边界外（不可见）；所有可见字形必须落在实际排版宽度内。
+          if (char.trim().isNotEmpty) {
+            visibleCount++;
+            expect(
+              box.right,
+              lessThanOrEqualTo(paragraph.size.width + 0.01),
+              reason: '$label 可见字符 $i「$char」超出副标排版宽度',
+            );
+          }
+        }
       }
+      expect(visibleCount, 18, reason: '$label 可见字符数量应完整');
+      expect(
+        lineTops.length,
+        greaterThanOrEqualTo(2),
+        reason: '$label 副标应完整换行',
+      );
       final sidebar = tester.getRect(find.byType(ShelfSidebar));
       final subtitle = tester.getRect(find.text('LEGADO-CROSS READER'));
       expect(sidebar.contains(subtitle.center), isTrue, reason: label);
@@ -644,6 +662,56 @@ void main() {
     );
     expect(bigParagraph.textScaler.scale(9.5), closeTo(19.0, 0.01));
     expect(bigParagraph.size.height, greaterThan(defaultHeight * 1.5));
+  });
+
+  testWidgets('232 侧栏副标在默认回退宽字形与 2.0 大字下完整换行且可见字形不越界', (tester) async {
+    await controller.addBook(_book(_firstSource, '看潮', '江白'));
+
+    await pumpShelf(tester, size: const Size(1440, 900), textScale: 2.0);
+
+    expect(tester.getSize(find.byType(ShelfSidebar)).width, 232);
+    expect(find.text('墨读'), findsOneWidget);
+    expect(find.text('全部书籍'), findsWidgets);
+    final paragraph = tester.renderObject<RenderParagraph>(
+      find.text('LEGADO-CROSS READER'),
+    );
+    final content = paragraph.text.toPlainText();
+    expect(content, 'LEGADO-CROSS READER');
+    expect(paragraph.didExceedMaxLines, isFalse);
+    // 232 侧栏内容宽 = 232 - 24×2 - 右边框 1，减去 logo 34 与间距 12 后副标可用 137。
+    expect(paragraph.size.width, lessThanOrEqualTo(138.0));
+    expect(paragraph.textScaler.scale(9.5), closeTo(19.0, 0.01));
+    final lineTops = <double>{};
+    var visibleCount = 0;
+    for (var i = 0; i < content.length; i++) {
+      final char = content[i];
+      final boxes = paragraph.getBoxesForSelection(
+        TextSelection(baseOffset: i, extentOffset: i + 1),
+      );
+      expect(boxes, isNotEmpty, reason: '字符 $i「$char」未布局');
+      for (final box in boxes) {
+        lineTops.add(box.top);
+        expect(box.left, greaterThanOrEqualTo(-0.01));
+        expect(box.top, greaterThanOrEqualTo(-0.01));
+        expect(box.bottom, lessThanOrEqualTo(paragraph.size.height + 0.01));
+        // 行尾空白允许悬挂在折行边界外（不可见）；所有可见字形必须落在实际排版宽度内。
+        if (char.trim().isNotEmpty) {
+          visibleCount++;
+          expect(
+            box.right,
+            lessThanOrEqualTo(paragraph.size.width + 0.01),
+            reason: '可见字符 $i「$char」超出副标排版宽度',
+          );
+        }
+      }
+    }
+    expect(visibleCount, 18);
+    expect(lineTops.length, greaterThanOrEqualTo(2));
+    final sidebar = tester.getRect(find.byType(ShelfSidebar));
+    final subtitle = tester.getRect(find.text('LEGADO-CROSS READER'));
+    expect(sidebar.contains(subtitle.center), isTrue);
+    expect(subtitle.right, lessThanOrEqualTo(sidebar.right));
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('搜书快捷键提示只在桌面 1440 常规档显示 Ctrl K', (tester) async {
