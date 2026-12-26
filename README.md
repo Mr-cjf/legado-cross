@@ -2,9 +2,9 @@
 
 ## 下载试用版
 
-**[下载 Android APK](https://github.com/Mr-cjf/legado-cross/releases/download/preview-9bfabb4/legado-cross-android.apk)**　**[下载 Windows x64 ZIP](https://github.com/Mr-cjf/legado-cross/releases/download/preview-9bfabb4/legado-cross-windows-x64.zip)**
+**[下载 Android APK](https://github.com/Mr-cjf/legado-cross/releases/download/preview-f6e9a5c/legado-cross-android.apk)**　**[下载 Windows x64 ZIP](https://github.com/Mr-cjf/legado-cross/releases/download/preview-f6e9a5c/legado-cross-windows-x64.zip)**
 
-[版本说明](https://github.com/Mr-cjf/legado-cross/releases/tag/preview-9bfabb4) · [SHA-256 校验和](https://github.com/Mr-cjf/legado-cross/releases/download/preview-9bfabb4/SHA256SUMS.txt)
+[版本说明](https://github.com/Mr-cjf/legado-cross/releases/tag/preview-f6e9a5c) · [SHA-256 校验和](https://github.com/Mr-cjf/legado-cross/releases/download/preview-f6e9a5c/SHA256SUMS.txt)
 
 Android 7.0 及以上（minSdk 24），安装这一个 APK 即可。本版采用测试签名，与 Actions 或其他同包名测试包的签名可能不同，签名冲突时无法直接覆盖安装，请先备份重要数据，不要盲目卸载旧应用。
 

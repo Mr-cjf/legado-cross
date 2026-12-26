@@ -1,24 +1,31 @@
 [
   {
-    "tag_name": "preview-9bfabb4",
-    "name": "legado-cross 1.0.1 试用版 · 书源文件导入和应用更新",
-    "body": "<!-- legado-cross-version: 1.0.1+2 -->",
+    "tag_name": "preview-f6e9a5c",
+    "name": "墨读 1.0.3 试用版",
+    "body": "<!-- legado-cross-version: 1.0.3+4 -->\n\n# 墨读 1.0.3 试用版\n\n同一个网址下的不同书源，现在可以一起导入、分别搜书。重复导入时，只有规范化后的网址和去除首尾空格的名称都相同，才会更新已有条目。无效条目仍会标出，不影响其他有效条目的选择。\n\n本版改进了动态搜索地址、XPath 书目列表和组合规则的解析。相比上个公开试用版，还更新了书架、发现、搜书和图文阅读界面，内嵌 DSH 可以保存和切换多个模型配置。\n\n## 怎么试\n\n1. 打开书源管理，点「导入书源」，选择含有两个同址不同名书源的文件，预览后勾选并保存这两条。\n2. 回到书源管理，分别点两行的「去搜书」，确认每次选中的是对应书源。输入同一个书名，开始搜书。\n3. 如果搜书失败，点「查看明细」查看每个书源的提示。\n\n## 已知限制\n\n- 已用本地样本验证解析。真实网站能否返回书目仍待验证，部分动态脚本和模板暂不支持。\n- HTTP 日志只保留本次运行最近 200 条，暂无一键导出。分享排障信息前，请隐去 Cookie、令牌和私人搜索内容。\n- 首次使用内嵌 DSH 需联网下载运行时。模型 API Key 以明文保存在本机，请只在可信设备上配置。\n\n## 安装\n\n升级前请先备份重要数据。\n\n- Android 7.0 及以上可安装 APK。试用版使用测试签名，其他同包名安装包若签名不同将无法覆盖安装。遇到冲突请保留原应用。\n- Windows x64 请完整解压 ZIP，再运行 `legado_cross.exe`。程序未签名，需要 VC++ 2015–2022 x64 运行库。\n",
     "draft": false,
     "prerelease": true,
     "assets": [
       {
         "name": "legado-cross-android.apk",
         "state": "uploaded",
-        "size": 99714252,
-        "digest": "sha256:d02cb7226410c65af184dfa4f9da90aa023ce6a304d8cb1c6f9c0d82522f72c1",
-        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/preview-9bfabb4/legado-cross-android.apk"
+        "size": 101357656,
+        "digest": "sha256:57f2dfc9f64327759a05debc230d06394ee0767ab383e2f275a7106cc3d8ffe7",
+        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/preview-f6e9a5c/legado-cross-android.apk"
       },
       {
         "name": "legado-cross-windows-x64.zip",
         "state": "uploaded",
-        "size": 14745674,
-        "digest": "sha256:e15df42f9d0c639708c0b39585962287e20c7fcb60e8d3bc03247624c86c6101",
-        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/preview-9bfabb4/legado-cross-windows-x64.zip"
+        "size": 15302754,
+        "digest": "sha256:2905ceb8a74cb842707377dc76729bd4aa89de4df0f7126bb55dc7412393160c",
+        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/preview-f6e9a5c/legado-cross-windows-x64.zip"
+      },
+      {
+        "name": "SHA256SUMS.txt",
+        "state": "uploaded",
+        "size": 186,
+        "digest": "sha256:b5038ce19afc4c43e431b9a00f66bbfb9fce815a839289f6c412342ade0d5b31",
+        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/preview-f6e9a5c/SHA256SUMS.txt"
       }
     ]
   }
