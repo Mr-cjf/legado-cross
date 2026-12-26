@@ -32,3 +32,31 @@
 *.7z binary
 *.woff binary
 *.woff2 binary
+
+# 源码归档排除（export-ignore）：只影响 git archive，不影响 git checkout 与 CI 测试。
+# 设计交接稿整棵子树仅作设计/样本：含真实书源 04/05 原规则与 prototype/js/01-data.js 的嵌入副本；
+# 整棵 prototype 一并排除，避免只排单个 JS 文件后留下引用缺失的残缺脚本。
+docs/design/modu-ui-handoff/** export-ignore
+docs/versions/modu-ui-handoff/flow-coverage.md export-ignore
+
+# 直接读取或嵌入 04/05 书源样本的测试文件不进源码包；其余通用测试代码保持原样。
+apps/reader/test/core/engine/js_composition_test.dart export-ignore
+apps/reader/test/core/engine/static_pure_js_rule_test.dart export-ignore
+apps/reader/test/core/models/static_source_test.dart export-ignore
+apps/reader/test/core/parser/content_blocks_test.dart export-ignore
+apps/reader/test/core/parser/content_source_blocks_test.dart export-ignore
+apps/reader/test/core/parser/js_static_test.dart export-ignore
+apps/reader/test/core/parser/offline_sample_test.dart export-ignore
+apps/reader/test/core/parser/search_url_template_test.dart export-ignore
+apps/reader/test/features/reader/add_source_dialog_test.dart export-ignore
+apps/reader/test/features/reader/book_detail_page_test.dart export-ignore
+apps/reader/test/features/reader/book_result_cover_test.dart export-ignore
+apps/reader/test/features/reader/discover_page_test.dart export-ignore
+apps/reader/test/features/reader/image_reader_page_test.dart export-ignore
+apps/reader/test/features/reader/reader_content_repository_test.dart export-ignore
+apps/reader/test/features/reader/reader_persistence_test.dart export-ignore
+apps/reader/test/features/reader/reader_shell_sources_flow_test.dart export-ignore
+apps/reader/test/features/reader/reader_tuku_flow_test.dart export-ignore
+apps/reader/test/features/reader/source_import_preview_test.dart export-ignore
+apps/reader/test/support/modu_fixtures.dart export-ignore
+apps/reader/test/support/modu_tuku_fixture.dart export-ignore

@@ -9,6 +9,7 @@ import '../models/rules.dart';
 import 'content_block_extractor.dart';
 import 'content_blocks.dart';
 import 'js_static.dart';
+import 'literal_image_array_rule.dart';
 import 'offline_sample.dart';
 import 'parse_models.dart';
 import 'parser_exception.dart';
@@ -427,7 +428,7 @@ class SourceParser {
     }
     final response = await _fetch(phase: phase, url: bookUrl, source: source);
     final pageUrl = _pageUrl(response, bookUrl);
-    final context = RuleContext(
+    var context = RuleContext(
       baseUrl: pageUrl,
       sourceKey: source.bookSourceUrl,
     );
@@ -453,6 +454,7 @@ class SourceParser {
         );
       }
       content = initValue;
+      context = context.withRootElementAttributes(true);
     }
     final name = await _requiredScalar(
       rule.name,
@@ -511,13 +513,7 @@ class SourceParser {
       content,
       context,
     );
-    final tocRaw = await _scalar(
-      rule.tocUrl,
-      'ruleBookInfo.tocUrl',
-      phase,
-      content,
-      context,
-    );
+    final tocUrl = await _bookInfoTocUrl(rule.tocUrl, content, context, phase);
     final wordCount = await _scalar(
       rule.wordCount,
       'ruleBookInfo.wordCount',
@@ -555,11 +551,78 @@ class SourceParser {
       lastChapter: lastChapter,
       updateTime: updateTime,
       coverUrl: coverRaw.isEmpty ? '' : resolveUrl(pageUrl, coverRaw),
-      tocUrl: tocRaw.isEmpty ? pageUrl : resolveUrl(pageUrl, tocRaw),
+      tocUrl: tocUrl,
       wordCount: wordCount,
       canReName: _parseBool(canReNameRaw),
       downloadUrls: downloadUrls,
     );
+  }
+
+  Future<String> _bookInfoTocUrl(
+    String? rule,
+    Object? content,
+    RuleContext context,
+    String phase,
+  ) async {
+    final pageUrl = context.baseUrl;
+    if (rule == null || rule.trim().isEmpty) return pageUrl;
+
+    Future<String> evaluate(RuleContext urlContext) async {
+      final response = await _evalOptional(
+        phase: phase,
+        field: 'ruleBookInfo.tocUrl',
+        rule: rule,
+        content: content,
+        context: urlContext,
+        throwOnFailure: true,
+      );
+      return (response.first ?? '').trim();
+    }
+
+    final extracted = await evaluate(context.withLegadoUrlExtractor());
+    if (extracted.isNotEmpty) {
+      return _isTocUrlReference(extracted, allowBarePath: true)
+          ? resolveUrl(pageUrl, extracted)
+          : pageUrl;
+    }
+
+    // 脚本和模板可能有副作用，仅执行一次。普通选择规则可兼容旧的文本取值。
+    final lowerRule = rule.toLowerCase();
+    if (lowerRule.contains('@js:') ||
+        lowerRule.contains('<js>') ||
+        rule.contains('{{') ||
+        rule.contains(r'##$##')) {
+      return pageUrl;
+    }
+    final legacy = await evaluate(context);
+    return _isTocUrlReference(legacy) ? resolveUrl(pageUrl, legacy) : pageUrl;
+  }
+
+  static final _invalidTocUrlCharacters = RegExp(r'[\s<>\\\x00-\x1f\x7f]');
+  static final _bareTocPath = RegExp(r"^[a-zA-Z0-9_~!$&'()*+,;=@%-]+$");
+  static final _tocPathExtension = RegExp(r'\.[^./]+$');
+
+  static bool _isTocUrlReference(String value, {bool allowBarePath = false}) {
+    if (allowBarePath && isDynamicScriptUrlTemplate(value)) return true;
+    final address = stripUrlOptions(value);
+    if (address.isEmpty || _invalidTocUrlCharacters.hasMatch(address)) {
+      return false;
+    }
+    final uri = Uri.tryParse(address);
+    if (uri == null) return false;
+    if (uri.hasScheme || uri.hasAuthority || address.startsWith('//')) {
+      final scheme = uri.scheme;
+      return (scheme.isEmpty || scheme == 'http' || scheme == 'https') &&
+          uri.host.isNotEmpty;
+    }
+    // 回退提取的纯文本必须含有地址结构，避免将单词当作路径。
+    return address == '.' ||
+        address == '..' ||
+        address.contains('/') ||
+        uri.hasQuery ||
+        uri.hasFragment ||
+        _tocPathExtension.hasMatch(address) ||
+        (allowBarePath && _bareTocPath.hasMatch(address));
   }
 
   // ---------------------------------------------------------------------------
@@ -592,6 +655,7 @@ class SourceParser {
     final pages = <String>[];
     var currentUrl = tocUrl;
     var pageCount = 0;
+    var isComplete = true;
     while (true) {
       if (!visited.add(currentUrl)) break;
       final response = await _fetch(
@@ -605,13 +669,26 @@ class SourceParser {
         baseUrl: pageUrl,
         sourceKey: source.bookSourceUrl,
       );
-      final items = await _tocItems(
-        rule,
-        phase,
-        response.body,
-        pageUrl,
-        context,
-      );
+      final List<String> items;
+      try {
+        items = await _tocItems(rule, phase, response.body, pageUrl, context);
+      } on ParserException catch (error) {
+        if (chapters.isEmpty ||
+            error.field != 'ruleToc.chapterList' ||
+            error.outcome != RuleOutcome.noMatch) {
+          rethrow;
+        }
+        isComplete = false;
+        diagnostics.add(
+          JsDiagnostic(
+            code: RuleDiagnosticCode.noMatch,
+            message: '第 ${pages.length} 个目录页未匹配到章节，目录分页不完整',
+            ruleField: error.field,
+          ),
+        );
+        break;
+      }
+      final itemContext = context.withRootElementAttributes(true);
       for (final item in items) {
         final index = chapters.length;
         final title = await _itemField(
@@ -619,7 +696,7 @@ class SourceParser {
           'ruleToc.chapterName',
           phase,
           item,
-          context,
+          itemContext,
           pageUrl,
           index,
         );
@@ -628,7 +705,7 @@ class SourceParser {
           'ruleToc.chapterUrl',
           phase,
           item,
-          context,
+          itemContext.withLegadoUrlExtractor(),
           pageUrl,
           index,
         );
@@ -638,21 +715,21 @@ class SourceParser {
             'ruleToc.isVolume',
             phase,
             item,
-            context,
+            itemContext,
           ),
         );
         final isVip = _parseBool(
-          await _scalar(rule.isVip, 'ruleToc.isVip', phase, item, context),
+          await _scalar(rule.isVip, 'ruleToc.isVip', phase, item, itemContext),
         );
         final isPay = _parseBool(
-          await _scalar(rule.isPay, 'ruleToc.isPay', phase, item, context),
+          await _scalar(rule.isPay, 'ruleToc.isPay', phase, item, itemContext),
         );
         final updateTime = await _scalar(
           rule.updateTime,
           'ruleToc.updateTime',
           phase,
           item,
-          context,
+          itemContext,
         );
         chapters.add(
           Chapter(
@@ -675,6 +752,7 @@ class SourceParser {
         content: response.body,
         context: context,
         mode: RuleResultMode.all,
+        throwOnFailure: true,
       );
       String? nextUrl;
       for (final raw in nextResponse.values) {
@@ -704,6 +782,7 @@ class SourceParser {
       chapters: chapters,
       pages: pages,
       diagnostics: diagnostics,
+      isComplete: isComplete,
     );
   }
 
@@ -813,7 +892,9 @@ class SourceParser {
         response.body,
         pageUrl,
         context,
+        allowLiteralImageArray: source.bookSourceType == bookSourceTypeImage,
       );
+      diagnostics.addAll(extraction.diagnostics);
       var pageText = extraction.text;
       final sub = await _evalOptional(
         phase: phase,
@@ -1290,58 +1371,68 @@ class SourceParser {
       );
     }
     final books = <SearchBook>[];
+    final itemContext = context.withRootElementAttributes(true);
+    ParserException? firstMissingName;
     for (var i = 0; i < items.length; i++) {
       final item = items[i];
-      final name = await _itemField(
-        rule.name,
-        '$fieldPrefix.name',
-        phase,
-        item,
-        context,
-        pageUrl,
-        i,
-      );
+      final String name;
+      try {
+        name = await _itemField(
+          rule.name,
+          '$fieldPrefix.name',
+          phase,
+          item,
+          itemContext,
+          pageUrl,
+          i,
+        );
+      } on ParserException catch (error) {
+        if (phase != 'explore' || error.outcome != RuleOutcome.noMatch) rethrow;
+        // 发现列表可能混有分隔等非书籍元素。整页无书名时保留首条错误。
+        firstMissingName ??= error;
+        continue;
+      }
       final author = await _scalar(
         rule.author,
         '$fieldPrefix.author',
         phase,
         item,
-        context,
+        itemContext,
       );
       final intro = await _scalar(
         rule.intro,
         '$fieldPrefix.intro',
         phase,
         item,
-        context,
+        itemContext,
       );
       final kind = await _scalar(
         rule.kind,
         '$fieldPrefix.kind',
         phase,
         item,
-        context,
+        itemContext,
       );
       final lastChapter = await _scalar(
         rule.lastChapter,
         '$fieldPrefix.lastChapter',
         phase,
         item,
-        context,
+        itemContext,
       );
       final updateTime = await _scalar(
         rule.updateTime,
         '$fieldPrefix.updateTime',
         phase,
         item,
-        context,
+        itemContext,
       );
       final bookUrlRaw = await _itemField(
         rule.bookUrl,
         '$fieldPrefix.bookUrl',
         phase,
         item,
-        context,
+        itemContext,
         pageUrl,
         i,
       );
@@ -1350,14 +1441,14 @@ class SourceParser {
         '$fieldPrefix.coverUrl',
         phase,
         item,
-        context,
+        itemContext,
       );
       final wordCount = await _scalar(
         rule.wordCount,
         '$fieldPrefix.wordCount',
         phase,
         item,
-        context,
+        itemContext,
       );
       books.add(
         SearchBook(
@@ -1375,6 +1466,7 @@ class SourceParser {
         ),
       );
     }
+    if (books.isEmpty && firstMissingName != null) throw firstMissingName;
     final checkKeyWord = rule.checkKeyWord?.trim() ?? '';
     if (checkKeyWord.isNotEmpty) {
       final matched = books
@@ -1442,8 +1534,43 @@ class SourceParser {
     String phase,
     String body,
     String pageUrl,
-    RuleContext context,
-  ) async {
+    RuleContext context, {
+    bool allowLiteralImageArray = false,
+  }) async {
+    // 图片源的 `@js:` 正文规则若静态识别出「按字面量键读页面内联 JSON
+    // 字符串数组、并拼 <img> 输出」的明确意图，则改用受限字面量数组提取：
+    // 不执行脚本，也不把页面其它脚本里的图片当正文。
+    final literalImageArrayRule = allowLiteralImageArray
+        ? LiteralImageArrayRule.tryParse(contentRule)
+        : null;
+    if (literalImageArrayRule != null) {
+      final extraction = literalImageArrayRule.extract(body);
+      final diagnostics = <JsDiagnostic>[];
+      if (extraction.error.isNotEmpty) {
+        diagnostics.add(
+          JsDiagnostic(
+            code: extraction.limitExceeded
+                ? RuleDiagnosticCode.resourceLimit
+                : RuleDiagnosticCode.noMatch,
+            message: extraction.error,
+            ruleField: 'ruleContent.content',
+          ),
+        );
+      } else if (extraction.rejected > 0) {
+        diagnostics.add(
+          JsDiagnostic(
+            code: RuleDiagnosticCode.noMatch,
+            message: '字面量图片数组丢弃了 ${extraction.rejected} 条非法条目',
+            ruleField: 'ruleContent.content',
+          ),
+        );
+      }
+      return (
+        values: extraction.values,
+        text: extraction.values.join('\n'),
+        diagnostics: diagnostics,
+      );
+    }
     final primary = await _eval(
       phase: phase,
       field: 'ruleContent.content',
@@ -1643,7 +1770,9 @@ class SourceParser {
         RuleRequest(
           rule: rule,
           content: content,
-          context: context.withXPathElementAsXml(_isXPathContainerField(field)),
+          context: context
+              .withXPathElementAsXml(_isXPathContainerField(field))
+              .withCssElementAsHtml(_isXPathContainerField(field)),
           mode: mode,
         ),
       );
@@ -1669,11 +1798,12 @@ class SourceParser {
     required Object? content,
     required RuleContext context,
     RuleResultMode mode = RuleResultMode.first,
-  }) {
+    bool throwOnFailure = false,
+  }) async {
     if (rule == null || rule.trim().isEmpty) {
-      return Future<RuleResponse>.value(const RuleResponse());
+      return const RuleResponse();
     }
-    return _eval(
+    final response = await _eval(
       phase: phase,
       field: field,
       rule: rule,
@@ -1681,6 +1811,19 @@ class SourceParser {
       context: context,
       mode: mode,
     );
+    if (throwOnFailure) {
+      final diagnostic = _dominantDiagnostic(response.diagnostics);
+      if (diagnostic != null) {
+        throw ParserException.fromDiagnostic(
+          diagnostic: diagnostic,
+          phase: phase,
+          field: field,
+          rule: rule,
+          url: context.baseUrl,
+        );
+      }
+    }
+    return response;
   }
 
   /// 可选单值字段：规则缺失或结果为空时返回空串。

@@ -62,12 +62,19 @@ class _DiscoverPageState extends State<DiscoverPage> {
   final _entryFocus = <(String, int), FocusNode>{};
   final _pickerFocus = <(String, String), FocusNode>{};
   final _expanded = <String>{};
+  final _panelAnchors = <String, GlobalKey>{};
+  final _catalogScroll = ScrollController();
+  final _catalogHeaderKey = GlobalKey();
 
   List<_DiscoverSource> _sources = const [];
+  List<_DiscoverSource> _visibleSources = const [];
   String _group = '';
   (String, int)? _active;
   (String, int)? _catalogOrigin;
   String? _pendingSourceUrl;
+  String? _missingTarget;
+  String? _pendingReveal;
+  int _revealAttempts = 0;
   bool _showResults = false;
   bool _loading = true;
   bool _catalogFailed = false;
@@ -115,6 +122,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
     _query.dispose();
     _catalogHeading.dispose();
     _resultHeading.dispose();
+    _catalogScroll.dispose();
     for (final node in _entryFocus.values) {
       node.dispose();
     }
@@ -131,20 +139,113 @@ class _DiscoverPageState extends State<DiscoverPage> {
     return null;
   }
 
+  /// 在给定目录里按 sourceKey 精确查找书源（同址异名互不串台）。
+  _DiscoverSource? _matchSource(List<_DiscoverSource> catalog, String? key) {
+    if (key == null) return null;
+    for (final source in catalog) {
+      if (source.key == key) return source;
+    }
+    return null;
+  }
+
   void _selectExplicitTarget(_DiscoverSource target) {
     final hadResults = _showResults;
+    // 让在途的目录读取请求作废：定向结果优先，旧请求不得回写目录状态。
+    _catalogRequest++;
     setState(() {
+      // 定向进入只保留目标书源的展开：其余书源（含同址异名兄弟源）收起，
+      // 旧结果一并清掉，避免进入新源后目录里仍留着上一个源的书单。
+      _expanded
+        ..clear()
+        ..add(target.key);
+      _query.clear();
+      _group = '';
+      _missingTarget = null;
+      // 同源重复进入：保留该源的分类选择（回到分类视图后可继续选），
+      // 但显式跳转一律回到分类视图，不直接停在书单结果区。
       if (_active?.$1 != target.key) {
         _active = null;
         _catalogOrigin = null;
       }
-      _expanded.add(target.key);
-      _query.clear();
-      _group = '';
       _showResults = false;
     });
     _pendingSourceUrl = null;
     if (hadResults && !_showResults) _focusAfterBuild(_catalogHeading);
+    // 归位焦点后再定位，焦点滚动不会把目标书源顶回目录顶部。
+    _revealSource(target.key);
+  }
+
+  /// 定向进入后把目标书源滚动到目录可见位置，避免仍停在上一个源的位置。
+  void _revealSource(String key) {
+    _pendingReveal = key;
+    _revealAttempts = 0;
+    _scheduleReveal();
+  }
+
+  void _scheduleReveal() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _runReveal();
+    });
+  }
+
+  void _runReveal() {
+    final key = _pendingReveal;
+    if (!mounted || key == null) return;
+    final anchor = _panelAnchors[key]?.currentContext;
+    if (anchor == null) {
+      // Sliver 懒建：目标面板还没构建，先按估算位置滚过去触发构建，再精确对齐。
+      if (_revealAttempts >= 6) {
+        _pendingReveal = null;
+        return;
+      }
+      _revealAttempts++;
+      final estimate = _estimatePanelOffset(key);
+      if (estimate == null || !_catalogScroll.hasClients) {
+        _pendingReveal = null;
+        return;
+      }
+      _catalogScroll.jumpTo(estimate);
+      _scheduleReveal();
+      return;
+    }
+    _pendingReveal = null;
+    try {
+      // 面板头对齐视口顶部（alignment 0.0）：超高面板也能看到标题下的分类，
+      // 而不是只看到面板尾部。零时长即同步 jumpTo，不产生动画抖动。
+      Scrollable.ensureVisible(anchor, duration: Duration.zero, alignment: 0.0);
+    } catch (_) {
+      // 目标书源尚未构建（目录正在重读）时忽略，定位会在下一帧自然完成。
+    }
+  }
+
+  /// 估算目标书源在目录中的纵向位置，用于把还没构建的目标滚进缓存区。
+  double? _estimatePanelOffset(String key) {
+    final matches = _visibleSources;
+    final index = matches.indexWhere((source) => source.key == key);
+    if (index < 0) return null;
+    var offset = _catalogHeaderKey.currentContext?.size?.height ?? 0;
+    // 折叠态面板高度一致，取首个已构建面板的实测高度做步长，估算误差最小。
+    var step = 66.0;
+    for (final source in matches) {
+      final height = _panelHeight(source.key);
+      if (height != null) {
+        step = height;
+        break;
+      }
+    }
+    for (var i = 0; i < index; i++) {
+      offset += _panelHeight(matches[i].key) ?? step;
+    }
+    return offset;
+  }
+
+  /// 已构建面板的实测高度（收起态下即面板整体高度）。
+  double? _panelHeight(String key) {
+    final context = _panelAnchors[key]?.currentContext;
+    final height = context?.size?.height;
+    if (height == null) return null;
+    return height + 1;
   }
 
   Future<void> _readSources() async {
@@ -198,6 +299,9 @@ class _DiscoverPageState extends State<DiscoverPage> {
     final focusSource = _pendingSourceUrl;
     final firstCatalog = _sources.isEmpty;
     final hadResults = _showResults;
+    // 定向目标按 sourceKey 在新目录里定位：新读到的目录才作数，
+    // 避免刚导入的书源被当成“没有发现入口”。
+    final target = _matchSource(catalog, focusSource);
     setState(() {
       _sources = catalog;
       _invalidSources = invalidSources;
@@ -213,22 +317,52 @@ class _DiscoverPageState extends State<DiscoverPage> {
           _showResults = false;
         }
       }
-      final target = _sourceFor(focusSource);
       _pendingSourceUrl = null;
       if (target != null) {
+        // 定向进入：只展开目标书源并清掉旧结果，
+        // 其余书源（含同址异名兄弟源）收起。
+        _expanded
+          ..clear()
+          ..add(target.key);
+        _query.clear();
+        _group = '';
+        _missingTarget = null;
+        // 同源重复进入：保留该源的分类选择，但显式跳转一律回到分类视图。
         if (_active?.$1 != target.key) {
           _active = null;
           _catalogOrigin = null;
         }
-        _expanded.add(target.key);
+        _showResults = false;
+      } else if (focusSource != null && focusSource.isNotEmpty) {
+        // 定向目标没有可用发现入口：清掉旧结果与残留筛选，
+        // 避免继续显示上一个源的书单或被旧筛选挡住目录。
+        _active = null;
+        _catalogOrigin = null;
+        _showResults = false;
         _query.clear();
         _group = '';
-        _showResults = false;
+        _missingTarget = _missingTargetLabel(focusSource, sources);
       } else if (firstCatalog && catalog.isNotEmpty) {
         _expanded.add(catalog.first.key);
+        _missingTarget = null;
+      } else {
+        _missingTarget = null;
       }
     });
     if (hadResults && !_showResults) _focusAfterBuild(_catalogHeading);
+    // 归位焦点后再定位，焦点滚动不会把目标书源顶回目录顶部。
+    if (target != null) _revealSource(target.key);
+  }
+
+  /// 定向目标缺少发现入口时的可读名称。
+  String _missingTargetLabel(String key, List<BookSource> sources) {
+    for (final source in sources) {
+      if (source.sourceKey != key) continue;
+      final name = source.bookSourceName.trim();
+      if (name.isNotEmpty) return name;
+    }
+    final host = Uri.tryParse(key)?.host ?? '';
+    return host.isEmpty ? key : host;
   }
 
   void _focusAfterBuild(
@@ -263,6 +397,9 @@ class _DiscoverPageState extends State<DiscoverPage> {
     String? pickerFocus,
   }) {
     final next = (source.key, index);
+    if (_missingTarget != null) {
+      setState(() => _missingTarget = null);
+    }
     if (_active == next) {
       // 重复激活已选分类：不重建书单，仅恢复结果区可见并归位焦点，双栏不再滚回顶部。
       final restore = !_showResults || (fromCatalog && _catalogOrigin != next);
@@ -392,6 +529,17 @@ class _DiscoverPageState extends State<DiscoverPage> {
         returnFocusNode: _catalogHeading,
       );
     }
+    final missing = _missingTarget;
+    if (missing != null) {
+      return RegionStatus(
+        kind: RegionStatusKind.empty,
+        message: '目标书源没有可用的发现分类',
+        description: '「$missing」当前没有可展示的发现分类，请检查该书源的发现规则，或在书源管理中重新进入。',
+        actionLabel: '刷新目录',
+        onAction: () => unawaited(_readSources()),
+        returnFocusNode: _catalogHeading,
+      );
+    }
     if (_sources.isEmpty) {
       return RegionStatus(
         kind: RegionStatusKind.empty,
@@ -426,15 +574,18 @@ class _DiscoverPageState extends State<DiscoverPage> {
       return source.name.toLowerCase().contains(query) &&
           (_group.isEmpty || source.groups.contains(_group));
     }).toList();
+    _visibleSources = matches;
     return Semantics(
       container: true,
       explicitChildNodes: true,
       label: '发现书源目录',
       child: CustomScrollView(
         primary: false,
+        controller: _catalogScroll,
         slivers: [
           SliverToBoxAdapter(
             child: Column(
+              key: _catalogHeaderKey,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Focus(
@@ -544,6 +695,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
               expanded: expanded,
               selected: selected,
               child: ModuAction(
+                key: _panelAnchors.putIfAbsent(entry.key, GlobalKey.new),
                 label: '${entry.name}，$detail',
                 onPressed: () => setState(() {
                   if (!_expanded.remove(entry.key)) _expanded.add(entry.key);

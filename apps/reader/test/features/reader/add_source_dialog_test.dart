@@ -49,6 +49,48 @@ const String _imageSourceJson = '''{
   "enabledExplore":true
 }''';
 
+const String _imageSourcePairJson = '''[
+  {
+    "bookSourceUrl":"https://example.test/comic-pair",
+    "bookSourceName":"漫画甲",
+    "bookSourceType":2,
+    "searchUrl":"/search?q={{key}}",
+    "ruleSearch":{"bookList":"class.book"},
+    "exploreUrl":"分类::/catalog-a",
+    "enabledExplore":true
+  },
+  {
+    "bookSourceUrl":"https://example.test/comic-pair",
+    "bookSourceName":"漫画乙",
+    "bookSourceType":2,
+    "searchUrl":"/search?q={{key}}",
+    "ruleSearch":{"bookList":"class.book"},
+    "exploreUrl":"分类::/catalog-b",
+    "enabledExplore":true
+  }
+]''';
+
+/// 同址异名的一对图片源：甲有发现分类，乙没有 exploreUrl（无分类）。
+const String _imageSourcePairNoCatalogJson = '''[
+  {
+    "bookSourceUrl":"https://example.test/comic-pair",
+    "bookSourceName":"漫画甲",
+    "bookSourceType":2,
+    "searchUrl":"/search?q={{key}}",
+    "ruleSearch":{"bookList":"class.book"},
+    "exploreUrl":"分类::/catalog-a",
+    "enabledExplore":true
+  },
+  {
+    "bookSourceUrl":"https://example.test/comic-pair",
+    "bookSourceName":"漫画乙",
+    "bookSourceType":2,
+    "searchUrl":"/search?q={{key}}",
+    "ruleSearch":{"bookList":"class.book"},
+    "enabledExplore":true
+  }
+]''';
+
 const String _manualInput = 'https://example.test/manual.json';
 const String _updateJson = '''{
   "bookSourceUrl":"HTTPS://EXAMPLE.TEST/update#ignore",
@@ -999,6 +1041,80 @@ void main() {
       expect(discoverCalls, 1);
     });
 
+    testWidgets('手动选择第二个图片源后「看分类」指向所选源', (tester) async {
+      final repository = _ControlledSourceRepository();
+      BookSource? discovered;
+      await _pumpHost(
+        tester,
+        repository: repository,
+        onDiscoverSource: (source) => discovered = source,
+      );
+      await _openAddSourceDialog(tester);
+      await _previewInput(tester, _imageSourcePairJson);
+      await _confirmPreview(tester);
+
+      final saved = await repository.getAll();
+      expect(saved, hasLength(2));
+      final first = saved.firstWhere(
+        (source) => source.bookSourceName == '漫画甲',
+      );
+      final second = saved.firstWhere(
+        (source) => source.bookSourceName == '漫画乙',
+      );
+      expect(first.sourceKey, isNot(second.sourceKey));
+
+      expect(_selectedDropdownValue(tester), first.sourceKey);
+      expect(find.text('看分类'), findsOneWidget);
+
+      await _selectSource(tester, '漫画乙');
+      expect(_selectedDropdownValue(tester), second.sourceKey);
+
+      await tester.ensureVisible(find.text('看分类'));
+      await tester.tap(find.text('看分类'));
+      await tester.pumpAndSettle();
+      expect(discovered?.sourceKey, second.sourceKey);
+      expect(discovered?.bookSourceName, '漫画乙');
+      expect(discovered?.exploreUrl, '分类::/catalog-b');
+    });
+
+    testWidgets('选中无分类的图片源时不提供「看分类」，不会误跳到另一个源', (tester) async {
+      final repository = _ControlledSourceRepository();
+      BookSource? discovered;
+      await _pumpHost(
+        tester,
+        repository: repository,
+        onDiscoverSource: (source) => discovered = source,
+      );
+      await _openAddSourceDialog(tester);
+      await _previewInput(tester, _imageSourcePairNoCatalogJson);
+      await _confirmPreview(tester);
+
+      final saved = await repository.getAll();
+      final withCatalog = saved.firstWhere(
+        (source) => source.bookSourceName == '漫画甲',
+      );
+      final withoutCatalog = saved.firstWhere(
+        (source) => source.bookSourceName == '漫画乙',
+      );
+      expect(_selectedDropdownValue(tester), withCatalog.sourceKey);
+      expect(find.text('看分类'), findsOneWidget);
+
+      // 选中没有发现分类的图片源：入口消失，不会跳进另一个有分类的源。
+      await _selectSource(tester, '漫画乙');
+      expect(_selectedDropdownValue(tester), withoutCatalog.sourceKey);
+      expect(find.text('看分类'), findsNothing);
+      expect(discovered, isNull);
+
+      // 选回有分类的图片源：入口恢复，并精确指向它。
+      await _selectSource(tester, '漫画甲');
+      expect(find.text('看分类'), findsOneWidget);
+      await tester.ensureVisible(find.text('看分类'));
+      await tester.tap(find.text('看分类'));
+      await tester.pumpAndSettle();
+      expect(discovered?.sourceKey, withCatalog.sourceKey);
+      expect(discovered?.bookSourceName, '漫画甲');
+    });
+
     testWidgets('导入不可搜的漫画源保留选择与发现，需主动换源才能搜索', (tester) async {
       final repository = _ControlledSourceRepository();
       final requests = <String>[];
@@ -1043,6 +1159,13 @@ void main() {
       expect(requests, ['https://example.test/old']);
       expect(find.text('找到 0 本书。换个关键词或书源试试。'), findsOneWidget);
 
+      // 切到文本源后不再提供「看分类」，避免跳进另一个源。
+      expect(find.text('看分类'), findsNothing);
+      expect(discovered, isNull);
+
+      // 该图片源不可搜，下拉项带「（不可搜）」后缀，按实际文案选回图片源。
+      await _selectSource(tester, '漫画新源（不可搜）');
+      expect(find.text('看分类'), findsOneWidget);
       await tester.ensureVisible(find.text('看分类'));
       await tester.tap(find.text('看分类'));
       await tester.pumpAndSettle();

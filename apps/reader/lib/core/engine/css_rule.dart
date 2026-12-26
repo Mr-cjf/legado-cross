@@ -41,6 +41,9 @@ class CssRule {
     required List<String> logs,
     bool legadoDefault = false,
     List<JsDiagnostic>? diagnostics,
+    bool elementAsHtml = false,
+    bool rootElementAttributes = false,
+    bool legadoUrlExtractor = false,
   }) {
     if (content == null) return const <String>[];
     if (content is! String) {
@@ -77,6 +80,9 @@ class CssRule {
           all: true,
           logs: logs,
           diagnostics: diagnostics,
+          elementAsHtml: elementAsHtml,
+          rootElementAttributes: rootElementAttributes && legadoUrlExtractor,
+          legadoUrlExtractor: legadoUrlExtractor,
         );
         return _reverseAndLimit(values, all);
       }
@@ -86,6 +92,9 @@ class CssRule {
         all: all,
         logs: logs,
         diagnostics: diagnostics,
+        elementAsHtml: elementAsHtml,
+        rootElementAttributes: rootElementAttributes,
+        legadoUrlExtractor: legadoUrlExtractor,
       );
     }
     return _evaluateCss(
@@ -94,6 +103,7 @@ class CssRule {
       all: all,
       logs: logs,
       diagnostics: diagnostics,
+      elementAsHtml: elementAsHtml,
     );
   }
 
@@ -138,6 +148,7 @@ class CssRule {
     required bool all,
     required List<String> logs,
     List<JsDiagnostic>? diagnostics,
+    bool elementAsHtml = false,
   }) {
     final parsed = _splitAttr(rule);
     final selector = parsed.selector.trim();
@@ -148,6 +159,9 @@ class CssRule {
       logs: logs,
       diagnostics: diagnostics,
     );
+    if (elementAsHtml && parsed.attr == null) {
+      return _collectElementValues(elements, all: all);
+    }
     return _collectValues(elements, parsed.attr, all: all);
   }
 
@@ -207,6 +221,9 @@ class CssRule {
     required bool all,
     required List<String> logs,
     List<JsDiagnostic>? diagnostics,
+    bool elementAsHtml = false,
+    bool rootElementAttributes = false,
+    bool legadoUrlExtractor = false,
   }) {
     final parts = _splitTopLevelAt(rule)
         .map((p) => p.trim())
@@ -214,12 +231,31 @@ class CssRule {
         .toList();
     if (parts.isEmpty) return const <String>[];
 
+    // 条目根属性：列表规则保留的元素 HTML 交给子规则时，单段属性名
+    // （如 `title`、`href`）按条目根元素（唯一根）的同名属性取值。
+    if (rootElementAttributes && parts.length == 1) {
+      final part = parts.single;
+      if (_looksLikeAttributeName(part) && _fixedExtractor(part) == null) {
+        final root = _singleContentRootElement(doc);
+        if (root != null && _scopeHasAttribute(<dom.Element>[root], part)) {
+          return _collectValues(<dom.Element>[root], part, all: all);
+        }
+      }
+    }
+
     List<dom.Element>? elements;
     String? extractor;
 
     for (var i = 0; i < parts.length; i++) {
       final part = parts[i];
       final isLast = i == parts.length - 1;
+      if (isLast && legadoUrlExtractor) {
+        final root = rootElementAttributes
+            ? _singleContentRootElement(doc)
+            : null;
+        final scope = elements ?? (root == null ? _rootElements(doc) : [root]);
+        return _collectValues(scope, part, all: all);
+      }
       if (isLast && parts.length > 1) {
         final fixed = _fixedExtractor(part);
         if (fixed != null) {
@@ -245,7 +281,34 @@ class CssRule {
     }
 
     if (elements == null) return const <String>[];
+    if (elementAsHtml && extractor == null) {
+      return _collectElementValues(elements, all: all);
+    }
     return _collectValues(elements, extractor, all: all);
+  }
+
+  /// 列表/容器字段上下文：保留命中元素的 outerHtml 交给后续字段规则。
+  static List<String> _collectElementValues(
+    List<dom.Element> elements, {
+    required bool all,
+  }) {
+    final out = <String>[];
+    for (final el in elements) {
+      final html = el.outerHtml;
+      if (html.trim().isEmpty) continue;
+      out.add(html);
+      if (!all) break;
+    }
+    return out;
+  }
+
+  /// 元素 HTML 片段（outerHtml）被重新解析后，body 下唯一的元素即条目根。
+  static dom.Element? _singleContentRootElement(dom.Document doc) {
+    final body = doc.body;
+    if (body == null) return null;
+    final children = body.children;
+    if (children.length != 1) return null;
+    return children.first;
   }
 
   /// 把规则按顶层 `@` 拆分为分段；引号、`[...]`、`(...)` 内的 `@` 不拆分。
@@ -312,8 +375,9 @@ class CssRule {
   /// 若以数字或 `-` 开头（如 `.0`、`.1`、`-1`）是索引写法，不能当成属性名；
   /// 而 `_attrPattern` 用在 `@attr` 显式后缀位置，上下文已明确是属性名，故
   /// 两者首字符约束不同。
-  static final RegExp _attributeNamePattern =
-      RegExp(r'^[A-Za-z_][A-Za-z0-9_\-:]*$');
+  static final RegExp _attributeNamePattern = RegExp(
+    r'^[A-Za-z_][A-Za-z0-9_\-:]*$',
+  );
 
   static bool _looksLikeAttributeName(String part) {
     if (part.isEmpty || part == 'children') return false;
@@ -590,12 +654,7 @@ class CssRule {
   /// 省略端点：正向（step > 0 或未指定且 start <= end）时 start 默认 0、
   /// end 默认 `length - 1`；反向（显式负 step，或未指定 step 且 start > end）
   /// 时 start 默认 `length - 1`、end 默认 0。负索引先归一化 `length + i`。
-  static List<int> _resolveSlice(
-    int length,
-    int? start,
-    int? end,
-    int? step,
-  ) {
+  static List<int> _resolveSlice(int length, int? start, int? end, int? step) {
     if (length == 0) return const <int>[];
     int normalize(int v) => v < 0 ? length + v : v;
     final s = start == null ? null : normalize(start);
@@ -1212,8 +1271,7 @@ class CssRule {
         continue;
       }
       if (c == ':') {
-        final isElement =
-            i + 1 < selector.length && selector[i + 1] == ':';
+        final isElement = i + 1 < selector.length && selector[i + 1] == ':';
         final start = isElement ? i + 2 : i + 1;
         var j = start;
         while (j < selector.length && _isPseudoChar(selector[j])) {
@@ -1230,8 +1288,9 @@ class CssRule {
         }
         if (j < selector.length && selector[j] == '(') {
           final close = _findMatchingParen(selector, j);
-          final arg =
-              close == null ? null : selector.substring(j + 1, close).trim();
+          final arg = close == null
+              ? null
+              : selector.substring(j + 1, close).trim();
           if (name == 'nth-child' &&
               arg != null &&
               !RegExp(r'^\d+$').hasMatch(arg)) {

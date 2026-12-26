@@ -111,6 +111,14 @@ final RegExp _transientDisconnectHttpPattern = RegExp(
   caseSensitive: false,
 );
 
+/// TLS 握手阶段连接被对端切断时的固定文案。
+///
+/// Dart 的 `SecureSocket` 在握手过程中连接被切断时抛出
+/// `HandshakeException('Connection terminated during handshake')`：这是连接层
+/// 的瞬时中断，与证书校验失败等 TLS 错误性质不同，可按既有退避策略重试。
+const String _handshakeTerminatedMessage =
+    'Connection terminated during handshake';
+
 /// 类型明确的瞬时网络失败包装；重试循环只捕获本类型。
 final class _TransientMetadataNetworkFailure implements Exception {
   _TransientMetadataNetworkFailure(this.cause);
@@ -127,6 +135,14 @@ bool _isTransientMetadataNetworkError(Object error) {
     final message = error.message.trim();
     return _transientDisconnectHttpMessages.contains(message) ||
         _transientDisconnectHttpPattern.hasMatch(message);
+  }
+  // CertificateException 是 HandshakeException 的子类：证书校验失败一律不重试，
+  // 且不放宽信任链（不引入 badCertificateCallback / 自定义 SecurityContext）。
+  if (error is CertificateException) return false;
+  if (error is HandshakeException) {
+    // 仅「握手期间连接被切断」算瞬时断连；证书校验失败与其它握手/TLS 错误
+    // （文案不同）一律不重试，也不改变信任链与端点。
+    return error.message.trim() == _handshakeTerminatedMessage;
   }
   // TLS/证书错误与其它内容/协议异常不重试。
   return false;
@@ -148,10 +164,10 @@ abstract interface class AndroidDshMetadataTransport {
 /// 响应头与响应体，含重试与退避）受 [timeout] 限制，超时强制关闭连接。不写入
 /// Authorization/Cookie 等任何密钥。
 ///
-/// 仅当请求遇到瞬时 [SocketException] 或连接中断类 [HttpException] 时，在总
-/// [timeout] 内按 150ms/400ms 退避最多重试 [maxRetries] 次（默认 2，传 0
-/// 关闭重试）。证书/TLS 错误、HTTP 非 200、重定向、超限以及 JSON/结构/校验
-/// 错误都不重试。
+/// 仅当请求遇到瞬时 [SocketException]、连接中断类 [HttpException] 或握手期间
+/// 连接被切断（[HandshakeException]）时，在总 [timeout] 内按 150ms/400ms 退避最多
+/// 重试 [maxRetries] 次（默认 2，传 0 关闭重试）。证书校验失败等其它 TLS/握手错误、
+/// HTTP 非 200、重定向、超限以及 JSON/结构/校验错误都不重试。
 final class HttpAndroidDshMetadataTransport
     implements AndroidDshMetadataTransport {
   HttpAndroidDshMetadataTransport({

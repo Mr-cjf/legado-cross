@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import '../contracts/rule_engine.dart';
+import '../parser/conditional_static_selector.dart';
 import 'css_rule.dart';
 import 'html_xpath.dart';
 import 'js_evaluator.dart';
@@ -8,6 +9,7 @@ import 'json_path.dart';
 import 'regex_rule.dart';
 import 'rule_parser.dart';
 import 'static_pure_js.dart';
+import 'static_url_transform.dart';
 
 /// 支持求值会话透传的 [JsEvaluator] 扩展接口。
 ///
@@ -38,7 +40,7 @@ abstract interface class SessionAwareJsEvaluator implements JsEvaluator {
 /// - `@get:` 取书源变量、`{{}}` 模板（纯变量/JSONPath 子集；注入 [JsEvaluator] 后交给 JS；
 ///   需要 JS 引擎而未接入时输出 `E_CAPABILITY_UNSUPPORTED` 诊断）
 /// - `@js:` / `<js>` / `base@js:`：委托给 [JsEvaluator]；未注入时先尝试
-///   受限静态纯函数子集（见 `static_pure_js.dart`），子集外记录"暂不支持"
+///   受限静态子集（含按当前页面 URL 选择分支），子集外记录"暂不支持"
 ///   日志、输出 `E_CAPABILITY_UNSUPPORTED` 诊断并返回空结果
 class DefaultRuleEngine implements RuleEngine {
   DefaultRuleEngine({JsEvaluator? jsEvaluator}) : _js = jsEvaluator;
@@ -96,7 +98,7 @@ class DefaultRuleEngine implements RuleEngine {
           diagnostics,
           session: session,
         );
-        if (result.isNotEmpty) {
+        if (result.any((value) => value.isNotEmpty)) {
           logs.add('[||] 命中分支: ${part.trim()}');
           return result;
         }
@@ -245,59 +247,22 @@ class DefaultRuleEngine implements RuleEngine {
     final buf = StringBuffer();
     var depth = 0;
     String? quote;
-    var inJsTag = false;
     var inAtJs = false;
-    String? jsQuote;
     var i = 0;
 
     while (i < rule.length) {
       final c = rule[i];
 
-      if (inJsTag) {
-        if (jsQuote != null) {
-          buf.write(c);
-          if (c == '\\' && i + 1 < rule.length) {
-            i++;
-            buf.write(rule[i]);
-          } else if (c == jsQuote) {
-            jsQuote = null;
-          }
-          i++;
-          continue;
-        }
-        if (c == "'" || c == '"' || c == '`') {
-          jsQuote = c;
-          buf.write(c);
-          i++;
-          continue;
-        }
-        if (rule.startsWith('</js>', i)) {
-          buf.write('</js>');
-          i += 5;
-          inJsTag = false;
-          continue;
-        }
-        buf.write(c);
-        i++;
-        continue;
-      }
-
       if (inAtJs) {
-        if (quote != null) {
-          buf.write(c);
-          if (c == '\\' && i + 1 < rule.length) {
-            i++;
-            buf.write(rule[i]);
-          } else if (c == quote) {
-            quote = null;
-          }
-          i++;
+        final literalEnd = RuleParser.skipJsLiteral(rule, i);
+        if (literalEnd != null) {
+          buf.write(rule.substring(i, literalEnd));
+          i = literalEnd;
           continue;
         }
-        if (c == "'" || c == '"' || c == '`') {
-          quote = c;
-          buf.write(c);
-          i++;
+        if (c == '\\' && i + 1 < rule.length) {
+          buf.write(rule.substring(i, i + 2));
+          i += 2;
           continue;
         }
         if (c == '(' || c == '[' || c == '{') {
@@ -319,7 +284,6 @@ class DefaultRuleEngine implements RuleEngine {
             buf.clear();
             i += separator.length;
             depth = 0;
-            quote = null;
             inAtJs = false;
             continue;
           }
@@ -369,10 +333,10 @@ class DefaultRuleEngine implements RuleEngine {
         continue;
       }
       if (depth == 0 && rule.startsWith('<js>', i)) {
-        inJsTag = true;
-        jsQuote = null;
-        buf.write('<js>');
-        i += 4;
+        final close = RuleParser.findJsTagEnd(rule, i + 4);
+        final end = close < 0 ? rule.length : close + 5;
+        buf.write(rule.substring(i, end));
+        i = end;
         continue;
       }
       if (depth == 0 && rule.startsWith(separator, i)) {
@@ -445,9 +409,17 @@ class DefaultRuleEngine implements RuleEngine {
   int _findReplacementStart(String rule) {
     var depth = 0;
     String? quote;
+    var inAtJs = false;
     var i = 0;
     while (i < rule.length) {
       final c = rule[i];
+      if (inAtJs) {
+        final literalEnd = RuleParser.skipJsLiteral(rule, i);
+        if (literalEnd != null) {
+          i = literalEnd;
+          continue;
+        }
+      }
       if (quote != null) {
         if (c == '\\' && i + 1 < rule.length) {
           i += 2;
@@ -472,8 +444,13 @@ class DefaultRuleEngine implements RuleEngine {
         i++;
         continue;
       }
-      if (depth == 0 && rule.startsWith('<js>', i)) {
-        final close = rule.indexOf('</js>', i + 4);
+      if (depth == 0 && !inAtJs && rule.startsWith('@js:', i)) {
+        inAtJs = true;
+        i += 4;
+        continue;
+      }
+      if (depth == 0 && !inAtJs && rule.startsWith('<js>', i)) {
+        final close = RuleParser.findJsTagEnd(rule, i + 4);
         if (close < 0) return -1;
         i = close + 5;
         continue;
@@ -486,7 +463,9 @@ class DefaultRuleEngine implements RuleEngine {
     return -1;
   }
 
-  ({String? baseRule, String script})? _findJsRoute(String rule) {
+  ({String? baseRule, String script, String? incompleteReason})? _findJsRoute(
+    String rule,
+  ) {
     var depth = 0;
     String? quote;
     var i = 0;
@@ -516,23 +495,43 @@ class DefaultRuleEngine implements RuleEngine {
         i++;
         continue;
       }
+      if (depth == 0 && rule.startsWith('##', i)) return null;
       if (depth == 0 && rule.startsWith('@js:', i)) {
         final base = rule.substring(0, i).trim();
         return (
           baseRule: base.isEmpty ? null : base,
           script: rule.substring(i + 4),
+          incompleteReason: null,
         );
       }
       if (depth == 0 && rule.startsWith('<js>', i)) {
-        return (baseRule: null, script: RuleParser.extractJsTag(rule) ?? rule);
+        final close = RuleParser.findJsTagEnd(rule, i + 4);
+        return (
+          baseRule: null,
+          script: close < 0 ? rule : rule.substring(i + 4, close),
+          incompleteReason: _jsTagIncompleteReason(rule, i, close),
+        );
       }
       i++;
     }
     return null;
   }
 
+  /// `<js>...</js>` 必须完整消费整个表达式：标签外不能有前缀或非空尾随
+  /// 代码（多个 `<js>` 标签同样属于尾随代码）。返回 null 表示完整。
+  String? _jsTagIncompleteReason(String rule, int start, int close) {
+    if (close < 0) return '缺少 </js> 闭合标签';
+    if (rule.substring(0, start).trim().isNotEmpty) {
+      return '<js> 标签前存在未被消费的代码';
+    }
+    if (rule.substring(close + 5).trim().isNotEmpty) {
+      return '<js> 标签后存在非空尾随代码或其它 <js> 标签';
+    }
+    return null;
+  }
+
   Future<List<String>> _evalJsRoute(
-    ({String? baseRule, String script}) route,
+    ({String? baseRule, String script, String? incompleteReason}) route,
     Object? content,
     RuleContext ctx,
     RuleResultMode mode,
@@ -540,8 +539,45 @@ class DefaultRuleEngine implements RuleEngine {
     List<JsDiagnostic> diagnostics, {
     RuleEvaluationSession? session,
   }) async {
-    Object? jsContent = content;
+    if (_js == null && route.incompleteReason != null) {
+      logs.add(
+        '[js] 当前未接入 JS 引擎，@js / <js> / JS 模板暂不支持'
+        '（${route.incompleteReason}）',
+      );
+      _addDiagnostic(
+        diagnostics,
+        const JsDiagnostic(
+          code: RuleDiagnosticCode.capabilityUnsupported,
+          message: '[js] 当前未接入 JS 引擎，@js / <js> / JS 模板暂不支持',
+          capability: 'js',
+        ),
+      );
+      return const <String>[];
+    }
     final baseRule = route.baseRule;
+    // 路由已剥去一层 JS 标记，这里只识别裸 if，拒绝重复包裹。
+    if (_js == null &&
+        baseRule == null &&
+        route.script.trimLeft().startsWith('if')) {
+      final conditional = ConditionalStaticSelector.tryParse(route.script);
+      if (conditional != null) {
+        final selector = conditional.selectorFor(ctx.baseUrl).trim();
+        if (selector.isEmpty) return const <String>[];
+        // 分支是普通规则，避免把内嵌 JS 再送回静态条件路由。
+        if (_findJsRoute(selector) == null) {
+          return _evalRule(
+            selector,
+            content,
+            ctx,
+            mode,
+            logs,
+            diagnostics,
+            session: session,
+          );
+        }
+      }
+    }
+    Object? jsContent = content;
     if (baseRule != null) {
       final baseMode =
           _js == null &&
@@ -799,6 +835,7 @@ class DefaultRuleEngine implements RuleEngine {
         all: all,
         logs: logs,
         diagnostics: diagnostics,
+        elementAsHtml: ctx.cssElementAsHtml,
       );
     }
     if (rule.startsWith('@CSS:')) {
@@ -808,6 +845,7 @@ class DefaultRuleEngine implements RuleEngine {
         all: all,
         logs: logs,
         diagnostics: diagnostics,
+        elementAsHtml: ctx.cssElementAsHtml,
       );
     }
     if (rule == '@css' || rule.startsWith('@css ')) {
@@ -817,6 +855,7 @@ class DefaultRuleEngine implements RuleEngine {
         all: all,
         logs: logs,
         diagnostics: diagnostics,
+        elementAsHtml: ctx.cssElementAsHtml,
       );
     }
     if (rule.startsWith(':')) {
@@ -837,6 +876,9 @@ class DefaultRuleEngine implements RuleEngine {
       logs,
       diagnostics,
       elementAsXml: ctx.xpathElementAsXml,
+      elementAsHtml: ctx.cssElementAsHtml,
+      rootElementAttributes: ctx.rootElementAttributes,
+      legadoUrlExtractor: ctx.legadoUrlExtractor,
     );
   }
 
@@ -853,20 +895,31 @@ class DefaultRuleEngine implements RuleEngine {
     final evaluator = _js;
     if (evaluator == null) {
       if (!asTemplate) {
-        final resultText = content == null
-            ? ''
-            : (content is String ? content : _stringify(content));
+        // 只有真实字符串才是 JS 的 `result`；Map / List 等对象的 JSON
+        // 序列化文本不是 String(result) 的 JS 语义，不能拿来字符串匹配。
+        final hasStringResult = content is String;
+        final resultText = hasStringResult ? content : '';
         final staticOutcome = StaticPureJs.evaluate(script, result: resultText);
-        if (staticOutcome.supported) {
+        if (staticOutcome.supported &&
+            (hasStringResult || staticOutcome.isConstantLiteral)) {
           var values = staticOutcome.values;
           if (mode == RuleResultMode.first && values.length > 1) {
             values = <String>[values.first];
           }
           return values;
         }
+        // 受限的纯 URL 变换子集：声明式「按当前页面地址重建地址」脚本。
+        final urlOutcome = StaticUrlTransform.evaluate(
+          script,
+          baseUrl: ctx.baseUrl,
+          result: resultText,
+        );
+        if (urlOutcome.supported) {
+          return <String>[urlOutcome.value ?? ''];
+        }
         logs.add(
           '[js] 当前未接入 JS 引擎，@js / <js> / JS 模板暂不支持'
-          '（${staticOutcome.reason ?? '脚本不在受限静态纯函数模板内'}）',
+          '（${staticOutcome.reason ?? (staticOutcome.supported ? 'String(result) 仅支持真实字符串内容' : '脚本不在受限静态纯函数模板内')}）',
         );
         _addDiagnostic(
           diagnostics,
@@ -1014,6 +1067,9 @@ class DefaultRuleEngine implements RuleEngine {
     List<String> logs,
     List<JsDiagnostic> diagnostics, {
     bool elementAsXml = false,
+    bool elementAsHtml = false,
+    bool rootElementAttributes = false,
+    bool legadoUrlExtractor = false,
   }) {
     if (content == null) return const <String>[];
     if (rule.isEmpty) {
@@ -1069,6 +1125,9 @@ class DefaultRuleEngine implements RuleEngine {
         logs: logs,
         legadoDefault: true,
         diagnostics: diagnostics,
+        elementAsHtml: elementAsHtml,
+        rootElementAttributes: rootElementAttributes,
+        legadoUrlExtractor: legadoUrlExtractor,
       );
     }
 

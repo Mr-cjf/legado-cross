@@ -104,6 +104,7 @@ class ReaderContentRepository {
   static String cacheIndexKey(String bookId) => '$_cacheIndexPrefix$bookId';
 
   final Map<String, List<ChapterInfo>> _tocMemo = <String, List<ChapterInfo>>{};
+  final Map<String, bool> _tocCompleteMemo = <String, bool>{};
   final Map<String, ChapterText> _chapterMemo = <String, ChapterText>{};
   final Map<String, Set<int>> _cacheIndexMemo = <String, Set<int>>{};
 
@@ -118,8 +119,25 @@ class ReaderContentRepository {
   Future<List<ChapterInfo>> loadToc(BookshelfBook book) =>
       loadTocFor(ContentBookRef.fromShelfBook(book));
 
+  /// 恢复阅读位置时还需要区分完整目录和仅加载到的前段。
+  Future<({List<ChapterInfo> chapters, bool isComplete})> loadTocWithStatus(
+    BookshelfBook book,
+  ) async {
+    final ref = ContentBookRef.fromShelfBook(book);
+    final chapters = await loadToc(book);
+    return (chapters: chapters, isComplete: _tocCompleteMemo[ref.id] ?? true);
+  }
+
   /// 按 [ContentBookRef] 加载目录（支持搜索/详情来的未入架书与试读书）。
   Future<List<ChapterInfo>> loadTocFor(ContentBookRef ref) async {
+    final loaded = await _loadTocFor(ref);
+    _tocCompleteMemo[ref.id] = loaded.isComplete;
+    return loaded.chapters;
+  }
+
+  Future<({List<ChapterInfo> chapters, bool isComplete})> _loadTocFor(
+    ContentBookRef ref,
+  ) async {
     if (ref.isDemo) {
       final demo = findDemoBook(ref.id);
       if (demo == null) {
@@ -128,32 +146,38 @@ class ReaderContentRepository {
           canRetry: false,
         );
       }
-      return <ChapterInfo>[
-        for (var i = 0; i < demo.chapters.length; i++)
-          ChapterInfo(
-            title: demo.chapters[i].title,
-            url: 'demo://${ref.id}/$i',
-          ),
-      ];
+      return (
+        chapters: <ChapterInfo>[
+          for (var i = 0; i < demo.chapters.length; i++)
+            ChapterInfo(
+              title: demo.chapters[i].title,
+              url: 'demo://${ref.id}/$i',
+            ),
+        ],
+        isComplete: true,
+      );
     }
 
     final memo = _tocMemo[ref.id];
-    if (memo != null && memo.isNotEmpty) return memo;
+    if (memo != null && memo.isNotEmpty) {
+      return (chapters: memo, isComplete: true);
+    }
 
     final cached = await _readStoredToc(ref.id);
     if (cached != null) {
       _tocMemo[ref.id] = cached;
-      return cached;
+      return (chapters: cached, isComplete: true);
     }
 
     final loaded = await _fetchToc(ref);
-    _tocMemo[ref.id] = loaded;
+    if (!loaded.isComplete) return loaded;
+    _tocMemo[ref.id] = loaded.chapters;
     await _storage.writeString(
       tocKey(ref.id),
       jsonEncode(<String, dynamic>{
         'version': 1,
         'chapters': <Map<String, dynamic>>[
-          for (final chapter in loaded) chapter.toJson(),
+          for (final chapter in loaded.chapters) chapter.toJson(),
         ],
       }),
     );
@@ -187,7 +211,9 @@ class ReaderContentRepository {
     }
   }
 
-  Future<List<ChapterInfo>> _fetchToc(ContentBookRef ref) async {
+  Future<({List<ChapterInfo> chapters, bool isComplete})> _fetchToc(
+    ContentBookRef ref,
+  ) async {
     final services = _requireServices();
     final source = await _requireSource(ref.sourceUrl);
     _ensureConnectableSource(services, source);
@@ -206,7 +232,11 @@ class ReaderContentRepository {
           if (info.tocUrl.trim().isNotEmpty) {
             tocUrl = info.tocUrl.trim();
           }
-        } on ParserException {
+        } on ParserException catch (error) {
+          if (error.outcome != RuleOutcome.noMatch &&
+              error.outcome != RuleOutcome.ruleMissing) {
+            rethrow;
+          }
           // 详情页解析失败时继续尝试：直接把书籍地址当作目录地址。
         }
       }
@@ -234,7 +264,7 @@ class ReaderContentRepository {
       if (chapters.isEmpty) {
         throw const ReaderLoadException('这本网络书籍暂时没有可读的章节，书源规则可能需要调整。');
       }
-      return chapters;
+      return (chapters: chapters, isComplete: result.isComplete);
     } on ReaderLoadException {
       rethrow;
     } on ParserException catch (error) {

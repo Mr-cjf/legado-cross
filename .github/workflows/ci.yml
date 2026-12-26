@@ -8,6 +8,16 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      target:
+        description: main 分支要打包的平台
+        type: choice
+        required: true
+        default: both
+        options: [both, android, windows]
+
+permissions:
+  contents: read
 
 defaults:
   run:
@@ -17,6 +27,50 @@ env:
   FLUTTER_VERSION: '3.50.1'
 
 jobs:
+  select-targets:
+    name: 选择打包平台
+    if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: .
+        shell: bash
+    outputs:
+      android: ${{ steps.push.outputs.android || steps.manual.outputs.android }}
+      windows: ${{ steps.push.outputs.windows || steps.manual.outputs.windows }}
+    steps:
+      - name: 检查 main 分支
+        run: |
+          [[ "$GITHUB_REF" == refs/heads/main ]] || {
+            echo '::error::打包仅支持 main 分支。'
+            exit 1
+          }
+      - uses: actions/checkout@v4
+        if: github.event_name == 'push'
+        with:
+          fetch-depth: 0
+          # 强推后缺少 BEFORE 时，选择脚本用只读令牌向 origin 补取。
+          persist-credentials: true
+      - name: 按推送范围选择平台
+        if: github.event_name == 'push'
+        id: push
+        env:
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.event.after }}
+        run: python3 scripts/ci_changed_targets.py "$BEFORE" "$AFTER" >> "$GITHUB_OUTPUT"
+      - name: 按手动输入选择平台
+        if: github.event_name == 'workflow_dispatch'
+        id: manual
+        env:
+          TARGET: ${{ inputs.target }}
+        run: |
+          case "$TARGET" in
+            both) printf 'android=true\nwindows=true\n' ;;
+            android) printf 'android=true\nwindows=false\n' ;;
+            windows) printf 'android=false\nwindows=true\n' ;;
+            *) echo '::error::无法识别手动打包平台。' >&2; exit 1 ;;
+          esac >> "$GITHUB_OUTPUT"
+
   analyze-test:
     name: 静态检查与单元测试
     runs-on: ubuntu-latest
@@ -46,9 +100,14 @@ jobs:
       - name: 手机伴侣离线测试
         working-directory: ${{ github.workspace }}
         run: python3 -m unittest discover -s scripts/dsh -p 'test_mobile*.py' -v
+      # 脚本契约离线测试（仅标准库，不联网、不读取真实签名材料）
+      - name: 脚本契约离线测试
+        working-directory: ${{ github.workspace }}
+        run: python3 -m unittest discover -s scripts -p 'test_*.py' -v
 
   build-android:
     name: Android APK 调试版
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     env:
       # Gradle buildEmbeddedNode 任务调用的 Python：需要 Python 3.10+（仅标准库，无第三方依赖）
@@ -90,8 +149,133 @@ jobs:
           name: android-apk-debug
           path: apps/reader/build/app/outputs/flutter-apk/app-debug.apk
 
+  build-android-test-artifact:
+    name: Android release 模式 APK（仅测试）
+    needs: select-targets
+    if: needs.select-targets.outputs.android == 'true'
+    runs-on: ubuntu-latest
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      version: ${{ steps.package.outputs.version }}
+    defaults:
+      run:
+        working-directory: .
+        shell: bash
+    env:
+      LEGADO_PYTHON: python3
+      LEGADO_NODEJS_MOBILE_CACHE: ${{ github.workspace }}/.cache/legado-nodejs-mobile
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+      - name: 准备 Android SDK、NDK 与 APK 校验工具
+        run: |
+          sdk_root="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?runner 未配置 Android SDK}}"
+          sdkmanager="$sdk_root/cmdline-tools/latest/bin/sdkmanager"
+          build_tools="$sdk_root/build-tools/36.0.0"
+          { yes || true; } | "$sdkmanager" --licenses > /dev/null
+          "$sdkmanager" "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358"
+          "$build_tools/aapt" version
+          "$build_tools/apksigner" version
+          echo "$build_tools" >> "$GITHUB_PATH"
+          echo "ANDROID_NDK_HOME=$sdk_root/ndk/28.2.13676358" >> "$GITHUB_ENV"
+      - name: 缓存 nodejs-mobile 发行包
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.LEGADO_NODEJS_MOBILE_CACHE }}
+          key: nodejs-mobile-${{ runner.os }}-${{ runner.arch }}-8d563b4b51c3308a5ae97553294c890725b0bd71d7a2d24a2ba77d74115dbbc7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      - name: 构建 release 模式测试 APK
+        run: |
+          if [[ -e apps/reader/android/key.properties ]]; then
+            echo '::error::测试构建要求使用调试证书，检测到 Android 签名配置。'
+            exit 1
+          fi
+          echo '本作业使用调试证书签署 release 模式 APK，仅供干净安装测试，无法覆盖使用其他签名安装的旧版。' >> "$GITHUB_STEP_SUMMARY"
+          bash scripts/build.sh android release
+      - name: 校验 APK 并生成附件
+        id: package
+        run: |
+          python3 scripts/dsh/android_node/check_apk.py apps/reader/build/app/outputs/flutter-apk/app-release.apk
+          python3 scripts/check_android_artifact.py --apk apps/reader/build/app/outputs/flutter-apk/app-release.apk --output build/android-artifact --pubspec apps/reader/pubspec.yaml
+          for file in legado-cross-android.apk SHA256SUMS.txt; do
+            if [[ ! -s "build/android-artifact/$file" ]]; then
+              echo "::error::附件缺失或为空：build/android-artifact/$file"
+              exit 1
+            fi
+          done
+          version="$(awk '/^version:[[:space:]]/ {print $2; exit}' apps/reader/pubspec.yaml)"
+          if [[ ! "$version" =~ ^[0-9][0-9A-Za-z.+-]*$ ]]; then
+            echo '::error::无法读取用于命名附件的应用版本。'
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: 上传 Android 测试附件
+        id: upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: legado-cross-android-${{ steps.package.outputs.version }}-${{ github.sha }}-test-only
+          path: |
+            build/android-artifact/legado-cross-android.apk
+            build/android-artifact/SHA256SUMS.txt
+          if-no-files-found: error
+      - name: 检查与旧版 Android APK 的签名兼容性
+        run: |
+          if [[ ! -x "$(command -v apksigner)" ]]; then
+            echo '::error::当前 PATH 中缺少可执行的 apksigner。'
+            exit 1
+          fi
+          status=0
+          output="$(python3 scripts/compare_android_signers.py --apk build/android-artifact/legado-cross-android.apk --manifest updates/preview.json 2>&1)" || status=$?
+          printf '%s\n' "$output"
+
+          # Python 的未捕获异常和入口错误也可能返回 1 或 2，须核对脚本的明确结果。
+          case "$status:$output" in
+            0:*)
+              echo '✅ 旧版 APK 签名检查（0）证书一致。仍需在设备上验证覆盖安装。' >> "$GITHUB_STEP_SUMMARY"
+              ;;
+            1:不兼容：*)
+              echo '::warning::新旧 APK 签名不兼容。请仅用已上传的附件做干净安装测试。'
+              echo '⚠️ 旧版 APK 签名检查（1）不兼容。已上传的附件仅供干净安装测试。' >> "$GITHUB_STEP_SUMMARY"
+              ;;
+            2:不可验证：*)
+              echo '::warning::无法确认新旧 APK 签名兼容性。请仅用已上传的附件做干净安装测试。'
+              echo '⚠️ 旧版 APK 签名检查（2）无法确认。已上传的附件仅供干净安装测试。' >> "$GITHUB_STEP_SUMMARY"
+              ;;
+            *)
+              echo "::error::旧版 APK 签名检查意外失败（退出码 $status）。"
+              exit "$status"
+              ;;
+          esac
+
+  sign-android:
+    name: Android APK 正式签名
+    needs: [analyze-test, build-android-test-artifact]
+    if: >-
+      github.repository == 'Mr-cjf/legado-cross' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      needs.analyze-test.result == 'success' &&
+      needs.build-android-test-artifact.result == 'success'
+    uses: ./.github/workflows/android-signing.yml
+    with:
+      artifact-id: ${{ needs.build-android-test-artifact.outputs.artifact-id }}
+      version: ${{ needs.build-android-test-artifact.outputs.version }}
+
   build-windows:
     name: Windows 调试版
+    if: github.event_name == 'pull_request'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -106,6 +290,69 @@ jobs:
         with:
           name: windows-debug
           path: apps/reader/build/windows/x64/runner/Debug/
+
+  build-windows-release:
+    name: Windows release ZIP
+    needs: select-targets
+    if: needs.select-targets.outputs.windows == 'true'
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: .
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      - name: 构建 Windows release
+        run: |
+          pwsh -NoProfile -File scripts/build.ps1 -Platform windows -Mode release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: 打包并校验 Windows 附件
+        id: package
+        run: |
+          python scripts/package_windows.py --release-dir apps/reader/build/windows/x64/runner/Release --output build/windows-artifact
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $zip = Get-Item -LiteralPath build/windows-artifact/legado-cross-windows-x64.zip
+          $archive = [System.IO.Compression.ZipFile]::OpenRead($zip.FullName)
+          try {
+            foreach ($entry in @('legado_cross.exe', 'flutter_windows.dll', 'data/app.so')) {
+              $file = $archive.GetEntry($entry)
+              if ($null -eq $file -or $file.Length -eq 0) {
+                throw "ZIP 根目录结构缺少有效文件 ${entry}。"
+              }
+            }
+          } finally {
+            $archive.Dispose()
+          }
+
+          $sha256 = (Get-FileHash -LiteralPath $zip.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          $checksum = Get-Content -LiteralPath build/windows-artifact/SHA256SUMS.txt -Raw
+          if ($checksum -cne "${sha256}  $($zip.Name)`n") {
+            throw 'Windows ZIP 的 SHA-256 校验失败。'
+          }
+
+          $versionLine = Select-String -LiteralPath apps/reader/pubspec.yaml -Pattern '^version:[ \t]+([0-9][0-9A-Za-z.+-]*)\s*$' -CaseSensitive
+          if (@($versionLine).Count -ne 1) { throw '无法读取用于命名附件的应用版本。' }
+          $version = $versionLine.Matches[0].Groups[1].Value
+          "version=$version" >> $env:GITHUB_OUTPUT
+      - name: 上传 Windows release 附件
+        uses: actions/upload-artifact@v4
+        with:
+          name: legado-cross-windows-${{ steps.package.outputs.version }}-${{ github.sha }}
+          path: |
+            build/windows-artifact/legado-cross-windows-x64.zip
+            build/windows-artifact/SHA256SUMS.txt
+          if-no-files-found: error
 
   build-linux:
     name: Linux 调试版
@@ -124,6 +371,7 @@ jobs:
       - run: flutter pub get
       - run: flutter build linux --debug
       - uses: actions/upload-artifact@v4
+        if: github.event_name == 'pull_request'
         with:
           name: linux-debug
           path: apps/reader/build/linux/x64/debug/bundle/
@@ -141,6 +389,7 @@ jobs:
       - run: flutter pub get
       - run: flutter build macos --debug
       - uses: actions/upload-artifact@v4
+        if: github.event_name == 'pull_request'
         with:
           name: macos-debug
           path: apps/reader/build/macos/Build/Products/Debug/
@@ -158,27 +407,49 @@ jobs:
       - run: flutter pub get
       - run: flutter build ios --debug --no-codesign
       - uses: actions/upload-artifact@v4
+        if: github.event_name == 'pull_request'
         with:
           name: ios-debug
           path: apps/reader/build/ios/iphoneos/Runner.app
 
   build-summary:
     name: >-
-      ${{ contains(needs.*.result, 'failure') && format('失败项汇总{0}{1}{2}{3}{4}{5}',
+      ${{ contains(needs.*.result, 'failure') && format('失败项汇总{0}{1}{2}{3}{4}{5}{6}{7}{8}{9}',
+      needs.select-targets.result == 'failure' && ' · 平台选择' || '',
       needs.analyze-test.result == 'failure' && ' · 检查与测试' || '',
       needs.build-android.result == 'failure' && ' · Android APK' || '',
       needs.build-windows.result == 'failure' && ' · Windows' || '',
       needs.build-linux.result == 'failure' && ' · Linux' || '',
       needs.build-macos.result == 'failure' && ' · macOS' || '',
-      needs.build-ios.result == 'failure' && ' · iOS' || '')
+      needs.build-ios.result == 'failure' && ' · iOS' || '',
+      needs.build-android-test-artifact.result == 'failure' && ' · Android 测试附件' || '',
+      needs.sign-android.result == 'failure' && ' · Android 正式签名' || '',
+      needs.build-windows-release.result == 'failure' && ' · Windows release ZIP' || '')
       || contains(needs.*.result, 'cancelled') && '结果汇总 · 有任务取消'
-      || contains(needs.*.result, 'skipped') && '结果汇总 · 有任务跳过'
-      || (needs.analyze-test.result == 'success' && needs.build-android.result == 'success'
-      && needs.build-windows.result == 'success' && needs.build-linux.result == 'success'
-      && needs.build-macos.result == 'success' && needs.build-ios.result == 'success')
-      && '结果汇总 · 全部通过'
-      || '结果汇总 · 部分任务未完成' }}
-    needs: [analyze-test, build-android, build-windows, build-linux, build-macos, build-ios]
+      || (needs.analyze-test.result != 'success' || needs.build-linux.result != 'success'
+      || needs.build-macos.result != 'success' || needs.build-ios.result != 'success'
+      || (needs.select-targets.result == 'success') != (github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch'))
+      || (needs.build-android.result == 'success') != (github.event_name == 'pull_request')
+      || (needs.build-windows.result == 'success') != (github.event_name == 'pull_request')
+      || (needs.select-targets.result == 'success' &&
+      ((needs.select-targets.outputs.android != 'true' && needs.select-targets.outputs.android != 'false') ||
+      (needs.select-targets.outputs.windows != 'true' && needs.select-targets.outputs.windows != 'false')))
+      || (needs.build-android-test-artifact.result == 'success') != (needs.select-targets.outputs.android == 'true')
+      || (needs.build-windows-release.result == 'success') != (needs.select-targets.outputs.windows == 'true')
+      || (needs.sign-android.result == 'success') != (github.repository == 'Mr-cjf/legado-cross' && needs.select-targets.outputs.android == 'true'))
+      && '结果汇总 · 部分任务未完成'
+      || '结果汇总 · 全部通过' }}
+    needs:
+      - select-targets
+      - analyze-test
+      - build-android
+      - build-windows
+      - build-linux
+      - build-macos
+      - build-ios
+      - build-android-test-artifact
+      - sign-android
+      - build-windows-release
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
@@ -187,32 +458,56 @@ jobs:
       - name: 生成结果汇总表
         working-directory: ${{ github.workspace }}
         env:
+          R_SELECT: ${{ needs.select-targets.result }}
           R_CHECK: ${{ needs.analyze-test.result }}
           R_ANDROID: ${{ needs.build-android.result }}
           R_WINDOWS: ${{ needs.build-windows.result }}
           R_LINUX: ${{ needs.build-linux.result }}
           R_MACOS: ${{ needs.build-macos.result }}
           R_IOS: ${{ needs.build-ios.result }}
+          R_ANDROID_TEST: ${{ needs.build-android-test-artifact.result }}
+          R_ANDROID_SIGN: ${{ needs.sign-android.result }}
+          R_WINDOWS_RELEASE: ${{ needs.build-windows-release.result }}
+          E_SELECT: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+          E_DEBUG: ${{ github.event_name == 'pull_request' }}
+          E_ANDROID_TEST: ${{ needs.select-targets.outputs.android }}
+          E_WINDOWS_RELEASE: ${{ needs.select-targets.outputs.windows }}
+          E_ANDROID_SIGN: ${{ github.repository == 'Mr-cjf/legado-cross' && needs.analyze-test.result == 'success' && needs.build-android-test-artifact.result == 'success' }}
         run: |
-          label() {
-            case "$1" in
-              success) printf '✅ 成功' ;;
-              failure) printf '❌ 失败' ;;
-              cancelled) printf '🚫 已取消' ;;
-              skipped) printf '⏭️ 已跳过' ;;
-              *) printf '❔ 未知' ;;
+          failed=0
+          row() {
+            local label
+            case "$2:$3" in
+              success:true) label='✅ 成功' ;;
+              skipped:false) label='⏭️ 已按条件跳过' ;;
+              failure:*) label='❌ 失败'; failed=1 ;;
+              cancelled:*) label='🚫 已取消'; failed=1 ;;
+              skipped:true) label='❌ 意外跳过'; failed=1 ;;
+              success:false) label='❌ 意外执行'; failed=1 ;;
+              *) label='❔ 未知'; failed=1 ;;
             esac
+            printf '| %s | %s |\n' "$1" "$label"
           }
           {
             printf '| 任务 | 结果 |\n'
             printf '| --- | --- |\n'
-            printf '| 检查与测试 | %s |\n' "$(label "$R_CHECK")"
-            printf '| Android APK | %s |\n' "$(label "$R_ANDROID")"
-            printf '| Windows | %s |\n' "$(label "$R_WINDOWS")"
-            printf '| Linux | %s |\n' "$(label "$R_LINUX")"
-            printf '| macOS | %s |\n' "$(label "$R_MACOS")"
-            printf '| iOS | %s |\n' "$(label "$R_IOS")"
+            row '平台选择' "$R_SELECT" "$E_SELECT"
+            row '检查与测试' "$R_CHECK" true
+            row 'Android APK 调试版' "$R_ANDROID" "$E_DEBUG"
+            row 'Windows 调试版' "$R_WINDOWS" "$E_DEBUG"
+            row 'Linux' "$R_LINUX" true
+            row 'macOS' "$R_MACOS" true
+            row 'iOS' "$R_IOS" true
+            row 'Android 测试附件' "$R_ANDROID_TEST" "${E_ANDROID_TEST:-false}"
+            row 'Android 正式签名' "$R_ANDROID_SIGN" "$E_ANDROID_SIGN"
+            row 'Windows release ZIP' "$R_WINDOWS_RELEASE" "${E_WINDOWS_RELEASE:-false}"
+            if [[ "$R_SELECT" == success ]] &&
+               [[ ! "$E_ANDROID_TEST" =~ ^(true|false)$ || ! "$E_WINDOWS_RELEASE" =~ ^(true|false)$ ]]; then
+              printf '| 平台选择输出 | ❌ 无效 |\n'
+              failed=1
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
+          exit "$failed"
 
   # HarmonyOS 构建未启用：
   # - 需要 Flutter-OH SDK（CPF-Flutter/flutter_flutter，最新稳定 3.44.9+ohos-1.0.0，落后当前 3.50.1）

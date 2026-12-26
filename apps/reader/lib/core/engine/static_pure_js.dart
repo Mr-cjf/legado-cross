@@ -3,6 +3,7 @@
 /// 仅支持精确形式的纯字符串组合：
 /// - `String(result).split(<分隔符>).join(<连接符>)`
 /// - `result.split(<分隔符>).join(<连接符>)`
+/// - 常量字符串字面量：`'<文本>'` / `"<文本>"`（可带结尾分号）
 ///
 /// 其中 `<分隔符>` 只能是字符串字面量或
 /// `String.fromCharCode(数字[, 数字...])`，`<连接符>` 只能是字符串字面量，
@@ -15,6 +16,7 @@ class StaticPureJsOutcome {
     required this.supported,
     this.values = const <String>[],
     this.reason,
+    this.isConstantLiteral = false,
   });
 
   const StaticPureJsOutcome.unsupported(String reason)
@@ -23,6 +25,9 @@ class StaticPureJsOutcome {
   final bool supported;
   final List<String> values;
   final String? reason;
+
+  /// 是否来自与 `result` 无关的常量字符串字面量脚本。
+  final bool isConstantLiteral;
 }
 
 class StaticPureJs {
@@ -44,9 +49,6 @@ class StaticPureJs {
     if (trimmed.length > maxScriptLength) {
       return const StaticPureJsOutcome.unsupported('脚本超出受限长度上限');
     }
-    if (result.length > maxContentLength) {
-      return const StaticPureJsOutcome.unsupported('输入内容超出受限长度上限');
-    }
 
     final lexed = _Lexer(
       trimmed,
@@ -58,6 +60,24 @@ class StaticPureJs {
     }
     if (lexed.tokens.isEmpty) {
       return const StaticPureJsOutcome.unsupported('脚本为空');
+    }
+
+    // 常量字符串字面量：脚本与 `result` 无关，可直接静态求值。
+    // 必须在正文输入长度校验之前先识别，避免无关的长输入误拒常量脚本。
+    final literal = _constantLiteral(lexed.tokens);
+    if (literal != null) {
+      if (literal.length > maxOutputLength) {
+        return const StaticPureJsOutcome.unsupported('输出内容超出受限长度上限');
+      }
+      return StaticPureJsOutcome._(
+        supported: true,
+        values: <String>[literal],
+        isConstantLiteral: true,
+      );
+    }
+
+    if (result.length > maxContentLength) {
+      return const StaticPureJsOutcome.unsupported('输入内容超出受限长度上限');
     }
 
     final parsed = _TemplateParser(
@@ -84,6 +104,22 @@ class StaticPureJs {
       return const StaticPureJsOutcome.unsupported('输出内容超出受限长度上限');
     }
     return StaticPureJsOutcome._(supported: true, values: <String>[output]);
+  }
+
+  /// 识别「单个字符串字面量（可带结尾分号）」形式的常量脚本。
+  ///
+  /// 仅在 token 序列完全由一个字面量（及可选的 `;`）组成时返回该字面量，
+  /// 其余形态一律返回 null（交给 [ _TemplateParser ] 判定为不支持）。
+  static String? _constantLiteral(List<_Token> tokens) {
+    if (tokens.isEmpty) return null;
+    if (tokens.length > 2) return null;
+    final head = tokens.first;
+    if (head.kind != _TokenKind.string) return null;
+    if (tokens.length == 2) {
+      final tail = tokens[1];
+      if (tail.kind != _TokenKind.punctuation || tail.text != ';') return null;
+    }
+    return head.text;
   }
 }
 
@@ -234,13 +270,7 @@ class _Lexer {
           index++;
           break;
         case 0x78: // x
-          if (index + 2 >= source.length) {
-            return const _DecodedString.failure('字符串转义不受支持');
-          }
-          final hex = int.tryParse(
-            source.substring(index + 1, index + 3),
-            radix: 16,
-          );
+          final hex = _readHexEscape(index + 1, 2);
           if (hex == null) {
             return const _DecodedString.failure('字符串转义不受支持');
           }
@@ -248,13 +278,7 @@ class _Lexer {
           index += 3;
           break;
         case 0x75: // u
-          if (index + 4 >= source.length) {
-            return const _DecodedString.failure('字符串转义不受支持');
-          }
-          final hex = int.tryParse(
-            source.substring(index + 1, index + 5),
-            radix: 16,
-          );
+          final hex = _readHexEscape(index + 1, 4);
           if (hex == null) {
             return const _DecodedString.failure('字符串转义不受支持');
           }
@@ -266,6 +290,29 @@ class _Lexer {
       }
     }
     return const _DecodedString.failure('字符串字面量不合法');
+  }
+
+  /// 读取 [count] 位严格十六进制数字（不接受正负号、空白或前缀）。
+  int? _readHexEscape(int start, int count) {
+    if (start + count > source.length) {
+      return null;
+    }
+    var value = 0;
+    for (var i = 0; i < count; i++) {
+      final c = source.codeUnitAt(start + i);
+      final int digit;
+      if (c >= 0x30 && c <= 0x39) {
+        digit = c - 0x30;
+      } else if (c >= 0x41 && c <= 0x46) {
+        digit = c - 0x41 + 10;
+      } else if (c >= 0x61 && c <= 0x66) {
+        digit = c - 0x61 + 10;
+      } else {
+        return null;
+      }
+      value = value * 16 + digit;
+    }
+    return value;
   }
 
   static bool _isWhitespace(int c) {

@@ -1,0 +1,168 @@
+name: Android APK 正式签名
+
+on:
+  workflow_call:
+    inputs:
+      artifact-id:
+        description: 当前运行生成的 Android 测试附件 ID
+        required: true
+        type: string
+      version:
+        description: 包含构建号的应用版本
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  sign-android:
+    name: 签署并校验 Android APK
+    if: >-
+      github.repository == 'Mr-cjf/legado-cross' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    environment: android-signing
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: 校验调用参数
+        env:
+          ARTIFACT_ID: ${{ inputs.artifact-id }}
+          APK_VERSION: ${{ inputs.version }}
+        run: |
+          # GitHub 表达式的字符串比较忽略大小写，分支名须再做精确检查。
+          if [[ "$GITHUB_REF" != refs/heads/main ]]; then
+            echo '::error::正式签名仅接受 main 分支。'
+            exit 1
+          fi
+          if [[ ! "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]; then
+            echo '::error::Android 测试附件 ID 必须为正整数。'
+            exit 1
+          fi
+          python3 - <<'PY'
+          import os
+          import sys
+          from pathlib import Path
+
+          sys.path.insert(0, "scripts")
+          from check_android_artifact import read_version
+
+          expected = "+".join(read_version(Path("apps/reader/pubspec.yaml")))
+          if os.environ["APK_VERSION"] != expected:
+              sys.exit("::error::调用参数 version 与 pubspec.yaml 不一致。")
+          PY
+          printf 'APK_INPUT_DIR=%s\nAPK_WORK_DIR=%s\n' \
+            "$RUNNER_TEMP/android-signing-input" "$RUNNER_TEMP/android-signing-work" >> "$GITHUB_ENV"
+
+      - name: 按 ID 下载当前运行的测试附件
+        uses: actions/download-artifact@v5
+        with:
+          artifact-ids: ${{ inputs.artifact-id }}
+          path: ${{ env.APK_INPUT_DIR }}
+
+      - name: 校验测试附件并对齐 APK
+        run: |
+          apk=legado-cross-android.apk
+          sums=SHA256SUMS.txt
+          for file in "$apk" "$sums"; do
+            if [[ ! -f "$APK_INPUT_DIR/$file" || -L "$APK_INPUT_DIR/$file" || ! -s "$APK_INPUT_DIR/$file" ]]; then
+              echo "::error::Android 测试附件缺少有效的 $file。"
+              exit 1
+            fi
+          done
+          (
+            cd "$APK_INPUT_DIR"
+            checksum="$(< "$sums")"
+            if [[ ! "$checksum" =~ ^[0-9a-f]{64}\ \ legado-cross-android\.apk$ ]] ||
+              ! printf '%s\n' "$checksum" | sha256sum --check --strict --status; then
+              echo '::error::Android 测试附件的 SHA-256 校验失败。'
+              exit 1
+            fi
+          )
+
+          sdk_root="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?runner 未配置 Android SDK}}"
+          build_tools="$sdk_root/build-tools/36.0.0"
+          if [[ ! -x "$build_tools/zipalign" || ! -x "$build_tools/apksigner" || ! -x "$build_tools/aapt" ]]; then
+            "$sdk_root/cmdline-tools/latest/bin/sdkmanager" "build-tools;36.0.0"
+          fi
+          mkdir -- "$APK_WORK_DIR"
+          "$build_tools/zipalign" -P 16 -f 4 "$APK_INPUT_DIR/$apk" "$APK_WORK_DIR/aligned.apk"
+          "$build_tools/zipalign" -c -P 16 4 "$APK_WORK_DIR/aligned.apk"
+          printf '%s\n' "$build_tools" >> "$GITHUB_PATH"
+
+      - name: 使用发布证书重签 APK
+        id: sign
+        env:
+          LEGADO_ANDROID_KEYSTORE_BASE64: ${{ secrets.LEGADO_ANDROID_KEYSTORE_BASE64 }}
+          LEGADO_ANDROID_STORE_PASSWORD: ${{ secrets.LEGADO_ANDROID_STORE_PASSWORD }}
+          LEGADO_ANDROID_KEY_ALIAS: ${{ secrets.LEGADO_ANDROID_KEY_ALIAS }}
+          LEGADO_ANDROID_KEY_PASSWORD: ${{ secrets.LEGADO_ANDROID_KEY_PASSWORD }}
+        run: |
+          set +x
+          missing=()
+          for name in LEGADO_ANDROID_KEYSTORE_BASE64 LEGADO_ANDROID_STORE_PASSWORD LEGADO_ANDROID_KEY_ALIAS LEGADO_ANDROID_KEY_PASSWORD; do
+            if [[ -z "${!name:-}" ]]; then
+              missing+=("$name")
+            fi
+          done
+          if (( ${#missing[@]} > 0 )); then
+            printf '::error::android-signing 缺少签名配置：%s\n' "${missing[*]}"
+            echo "android-signing 缺少签名配置：${missing[*]}；未生成正式签名附件。" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+
+          umask 077
+          key_dir="$(mktemp -d "$RUNNER_TEMP/android-signing-key.XXXXXX")"
+          keystore="$key_dir/release.keystore"
+          trap 'rm -f -- "$keystore"; rmdir -- "$key_dir"' EXIT
+          trap 'exit 1' HUP INT TERM
+          if ! printf '%s' "$LEGADO_ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore" 2>/dev/null; then
+            echo '::error::签名 keystore 的 Base64 解码失败。'
+            exit 1
+          fi
+          unset LEGADO_ANDROID_KEYSTORE_BASE64
+          if ! apksigner sign --ks "$keystore" --ks-key-alias "$LEGADO_ANDROID_KEY_ALIAS" \
+            --ks-pass env:LEGADO_ANDROID_STORE_PASSWORD --key-pass env:LEGADO_ANDROID_KEY_PASSWORD \
+            --out "$APK_WORK_DIR/signed.apk" "$APK_WORK_DIR/aligned.apk" >/dev/null 2>&1; then
+            echo '::error::apksigner 重签 APK 失败。'
+            exit 1
+          fi
+          echo 'signed=true' >> "$GITHUB_OUTPUT"
+
+      - name: 校验正式签名与旧版兼容性
+        if: steps.sign.outputs.signed == 'true'
+        run: |
+          zipalign -c -P 16 4 "$APK_WORK_DIR/signed.apk"
+          python3 scripts/check_android_artifact.py \
+            --expected-signer-sha256 b93f6fbe5181e133e1bc8e0b7fa31be71691c69e0e440096c11b97931fb826d1 \
+            --apk "$APK_WORK_DIR/signed.apk" --pubspec apps/reader/pubspec.yaml \
+            --output "$APK_WORK_DIR/release"
+
+          status=0
+          output="$(python3 scripts/compare_android_signers.py \
+            --apk "$APK_WORK_DIR/release/legado-cross-android.apk" --manifest updates/preview.json 2>&1)" || status=$?
+          printf '%s\n' "$output"
+          case "$status:$output" in
+            0:签名匹配：*) echo '新旧 APK 签名证书匹配。覆盖安装仍需设备验证。' >> "$GITHUB_STEP_SUMMARY" ;;
+            1:不兼容：*) echo '::error::旧版 APK 签名不兼容，正式签名附件未上传。' ;;
+            2:不可验证：*) echo '::error::无法确认旧版 APK 签名兼容性，正式签名附件未上传。' ;;
+            *) echo "::error::旧版 APK 签名检查返回意外结果（退出码 $status）。"; exit 1 ;;
+          esac
+          exit "$status"
+
+      - name: 上传正式签名附件
+        if: steps.sign.outputs.signed == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: legado-cross-android-${{ inputs.version }}-${{ github.sha }}-signed
+          path: |
+            ${{ env.APK_WORK_DIR }}/release/legado-cross-android.apk
+            ${{ env.APK_WORK_DIR }}/release/SHA256SUMS.txt
+          if-no-files-found: error

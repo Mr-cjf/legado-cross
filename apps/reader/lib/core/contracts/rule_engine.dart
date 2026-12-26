@@ -283,6 +283,9 @@ class RuleContext {
     this.headers,
     this.charset,
     this.xpathElementAsXml = false,
+    this.cssElementAsHtml = false,
+    this.rootElementAttributes = false,
+    this.legadoUrlExtractor = false,
   });
 
   /// 当前页面 URL，用于相对 URL 解析。
@@ -307,6 +310,18 @@ class RuleContext {
   /// 当作取值。
   final bool xpathElementAsXml;
 
+  /// CSS 默认规则（含 `@css:`）在列表/容器字段上下文（如 bookList、
+  /// chapterList、init）中，是否把命中的元素以 outerHtml 原样保留，交给
+  /// 后续条目字段规则继续解析子元素（对应 [xpathElementAsXml] 的 CSS 路径）。
+  final bool cssElementAsHtml;
+
+  /// 当前 content 是否是列表条目元素 HTML（outerHtml）：CSS 默认规则中的
+  /// 单段属性名（如 `title`、`href`）按条目根元素的同名属性取值。
+  final bool rootElementAttributes;
+
+  /// 默认 HTML 规则的末段按提取器求值，用于 Legado 目录地址标量。
+  final bool legadoUrlExtractor;
+
   RuleContext withVariable(String key, Object? value) => RuleContext(
     baseUrl: baseUrl,
     sourceKey: sourceKey,
@@ -314,6 +329,9 @@ class RuleContext {
     headers: headers,
     charset: charset,
     xpathElementAsXml: xpathElementAsXml,
+    cssElementAsHtml: cssElementAsHtml,
+    rootElementAttributes: rootElementAttributes,
+    legadoUrlExtractor: legadoUrlExtractor,
   );
 
   /// 派生只改变 [xpathElementAsXml] 的上下文。
@@ -324,6 +342,47 @@ class RuleContext {
     headers: headers,
     charset: charset,
     xpathElementAsXml: value,
+    cssElementAsHtml: cssElementAsHtml,
+    rootElementAttributes: rootElementAttributes,
+    legadoUrlExtractor: legadoUrlExtractor,
+  );
+
+  /// 派生只改变 [cssElementAsHtml] 的上下文。
+  RuleContext withCssElementAsHtml(bool value) => RuleContext(
+    baseUrl: baseUrl,
+    sourceKey: sourceKey,
+    variables: variables,
+    headers: headers,
+    charset: charset,
+    xpathElementAsXml: xpathElementAsXml,
+    cssElementAsHtml: value,
+    rootElementAttributes: rootElementAttributes,
+    legadoUrlExtractor: legadoUrlExtractor,
+  );
+
+  /// 派生只改变 [rootElementAttributes] 的上下文。
+  RuleContext withRootElementAttributes(bool value) => RuleContext(
+    baseUrl: baseUrl,
+    sourceKey: sourceKey,
+    variables: variables,
+    headers: headers,
+    charset: charset,
+    xpathElementAsXml: xpathElementAsXml,
+    cssElementAsHtml: cssElementAsHtml,
+    rootElementAttributes: value,
+    legadoUrlExtractor: legadoUrlExtractor,
+  );
+
+  RuleContext withLegadoUrlExtractor() => RuleContext(
+    baseUrl: baseUrl,
+    sourceKey: sourceKey,
+    variables: variables,
+    headers: headers,
+    charset: charset,
+    xpathElementAsXml: xpathElementAsXml,
+    cssElementAsHtml: cssElementAsHtml,
+    rootElementAttributes: rootElementAttributes,
+    legadoUrlExtractor: true,
   );
 }
 

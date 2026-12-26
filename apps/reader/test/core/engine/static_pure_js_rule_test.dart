@@ -177,6 +177,55 @@ void main() {
     });
   });
 
+  group('常量字符串字面量子集', () {
+    test('单个字面量（可选结尾分号）可直接静态求值', () async {
+      final single = await run("@js:'样章'", content: '忽略内容');
+      expect(single.values, <String>['样章']);
+      expect(single.logs, isEmpty);
+      expect(single.diagnostics, isEmpty);
+
+      final semicolon = await run('@js:"样章";', content: '忽略内容');
+      expect(semicolon.values, <String>['样章']);
+      expect(semicolon.diagnostics, isEmpty);
+
+      final direct = StaticPureJs.evaluate("'样章'", result: '任意内容');
+      expect(direct.supported, isTrue);
+      expect(direct.values, <String>['样章']);
+      expect(direct.reason, isNull);
+      expect(direct.isConstantLiteral, isTrue);
+    });
+
+    test('只有常量字面量脚本带 isConstantLiteral 标记', () {
+      final template = StaticPureJs.evaluate(
+        "result.split(',').join('|')",
+        result: '甲,乙',
+      );
+      expect(template.supported, isTrue);
+      expect(template.isConstantLiteral, isFalse);
+
+      final unsupported = StaticPureJs.evaluate("'样章'+'x'", result: '');
+      expect(unsupported.supported, isFalse);
+      expect(unsupported.isConstantLiteral, isFalse);
+    });
+
+    test('字面量与其它语句拼接时仍判定为不支持', () async {
+      for (final rule in <String>[
+        "@js:'样章'+'x'",
+        "@js:'样章';var x=1;",
+        "@js:var x='样章';x",
+        "@js:'样章' 'x'",
+      ]) {
+        final res = await run(rule);
+        expect(res.values, isEmpty, reason: rule);
+        expect(
+          res.diagnostics.single.code,
+          RuleDiagnosticCode.capabilityUnsupported,
+          reason: rule,
+        );
+      }
+    });
+  });
+
   group('边界与上限', () {
     test('合法边界：空白、可选分号、精确输出上限', () {
       final spaced = StaticPureJs.evaluate(
@@ -298,6 +347,77 @@ void main() {
         expect(outcome.supported, isFalse, reason: 'case $i');
         expect(outcome.reason, isNotNull, reason: 'case $i');
       }
+    });
+
+    test('x 与 u 转义必须为两位或四位有效十六进制', () {
+      final hex2 = StaticPureJs.evaluate(r"'\x41\x2e'", result: '无关');
+      expect(hex2.supported, isTrue);
+      expect(hex2.values, <String>['A.']);
+
+      final hex4 = StaticPureJs.evaluate(r"'\u4e2d\u6587'", result: '无关');
+      expect(hex4.supported, isTrue);
+      expect(hex4.values, <String>['中文']);
+
+      final inTemplate = StaticPureJs.evaluate(
+        r"result.split('\x2c').join('\u0020')",
+        result: '甲,乙',
+      );
+      expect(inTemplate.supported, isTrue);
+      expect(inTemplate.values, <String>['甲 乙']);
+
+      final invalidEscapes = <String>[
+        r"'\x+1'",
+        r"'\x-1'",
+        r"'\x 1'",
+        r"'\x1'",
+        r"'\x1g'",
+        r"'\u+041'",
+        r"'\u-041'",
+        r"'\u 041'",
+        r"'\u041'",
+        r"'\u00g1'",
+        r"'\u{41}'",
+      ];
+      for (var i = 0; i < invalidEscapes.length; i++) {
+        final outcome = StaticPureJs.evaluate(invalidEscapes[i], result: 'a');
+        expect(outcome.supported, isFalse, reason: 'case $i');
+        expect(outcome.reason, contains('转义不受支持'), reason: 'case $i');
+      }
+    });
+
+    test('常量字面量先于正文输入长度判定，其他限额仍保留', () {
+      final huge = _repeat('a', StaticPureJs.maxContentLength + 1);
+      final literal = StaticPureJs.evaluate("'样章'", result: huge);
+      expect(literal.supported, isTrue);
+      expect(literal.values, <String>['样章']);
+      expect(literal.reason, isNull);
+
+      final atLiteralLimit = StaticPureJs.evaluate(
+        "'${_repeat('a', StaticPureJs.maxLiteralLength)}'",
+        result: huge,
+      );
+      expect(atLiteralLimit.supported, isTrue);
+
+      final template = StaticPureJs.evaluate(
+        "result.split('a').join('b')",
+        result: huge,
+      );
+      expect(template.supported, isFalse);
+      expect(template.reason, contains('输入内容超出受限长度上限'));
+
+      final longLiteral = StaticPureJs.evaluate(
+        "'${_repeat('a', StaticPureJs.maxLiteralLength + 1)}'",
+        result: huge,
+      );
+      expect(longLiteral.supported, isFalse);
+      expect(longLiteral.reason, contains('字符串字面量超出受限长度上限'));
+
+      final longScript = StaticPureJs.evaluate(
+        "'${_repeat('a', StaticPureJs.maxScriptLength)}'",
+        result: 'a',
+      );
+      expect(longScript.supported, isFalse);
+      expect(longScript.reason, contains('脚本超出受限长度上限'));
     });
   });
 

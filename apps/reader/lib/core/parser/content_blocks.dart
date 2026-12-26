@@ -17,6 +17,9 @@ class ContentBlockSources {
 
   /// 从 JSON API 图片数组取 URL 再拼 `<img>`，或由 JS 生成 base64 data URL。
   static const String apiJson = 'api-json';
+
+  /// 静态识别出的页面内联 JSON 字面量图片数组（`@js` 图片源规则）。
+  static const String literalArray = 'literal-array';
 }
 
 /// 图文流中的一个有序块。
