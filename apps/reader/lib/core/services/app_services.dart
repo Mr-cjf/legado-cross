@@ -124,7 +124,10 @@ AppServices createDefaultAppServices({
     inner: inner,
     logStore: effectiveLogStore,
   );
-  final effectiveJsEvaluator = jsEvaluator ?? const JsInterpreterEvaluator();
+  // 默认 JS 求值器与 HTTP 客户端共享同一个 CookieStore，供书源 `@js` 里的
+  // `cookie.*` 桥读写同一份 Cookie。
+  final effectiveJsEvaluator =
+      jsEvaluator ?? JsInterpreterEvaluator(cookieStore: effectiveCookieStore);
   final effectiveRuleEngine =
       ruleEngine ?? DefaultRuleEngine(jsEvaluator: effectiveJsEvaluator);
   final effectiveValidator = validator ?? const DefaultBookSourceValidator();

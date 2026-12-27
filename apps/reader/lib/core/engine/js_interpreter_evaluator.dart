@@ -3,10 +3,12 @@
 /// 只提供 Legado JS 规则的最小执行能力：
 /// - 全局 `result`（当前规则内容）、`baseUrl`、`sourceKey`；
 /// - `java.log(...)` 日志桥，写入 [JsEvaluationResult.logs]；
+/// - `cookie` 最小桥：`cookie.getCookie(url)`、`cookie.setCookie(url, value)`、
+///   `cookie.removeCookie(url)`（仅注入 [cookieStore] 时提供，见 [_cookieBridge]）；
 /// - 模板 `{{表达式}}` 转为 JS 模板字符串求值。
 ///
-/// 不实现 `java.*` 宿主调用、`source.*` 书源变量、网络访问或定时器；
-/// 脚本触发未实现的宿主能力时以 `E_JS_EXCEPTION` 诊断返回。
+/// 不实现 `java.ajax` 等 `java.*` 宿主调用、`source.*` 书源变量、网络访问或
+/// 定时器；脚本触发未实现的宿主能力时以 `E_JS_EXCEPTION` 诊断返回。
 library;
 
 import 'dart:convert';
@@ -14,12 +16,19 @@ import 'dart:convert';
 import 'package:js_interpreter/js_interpreter.dart';
 
 import '../contracts/rule_engine.dart';
+import '../contracts/source_http_client.dart';
 import 'js_evaluator.dart';
 
 const Object _unset = Object();
 
 class JsInterpreterEvaluator implements JsEvaluator {
-  const JsInterpreterEvaluator();
+  const JsInterpreterEvaluator({this.cookieStore});
+
+  /// `cookie.*` 桥使用的 Cookie 存储。
+  ///
+  /// 为 null 时不注入 `cookie` 全局对象（脚本引用 `cookie` 会得到
+  /// `E_JS_EXCEPTION` 诊断），避免 Cookie 调用被静默吞掉。
+  final CookieStore? cookieStore;
 
   /// 单条脚本的最大长度（字符）。
   static const int maxScriptLength = 65536;
@@ -54,6 +63,10 @@ class JsInterpreterEvaluator implements JsEvaluator {
     interpreter.setGlobal('baseUrl', context.baseUrl);
     interpreter.setGlobal('sourceKey', context.sourceKey ?? '');
     interpreter.setGlobal('java', <String, dynamic>{'log': _logBridge(logs)});
+    final store = cookieStore;
+    if (store != null) {
+      interpreter.setGlobal('cookie', _cookieBridge(store, context.baseUrl));
+    }
 
     final code = asTemplate ? _templateToJs(script) : script;
     dynamic value;
@@ -147,6 +160,58 @@ class JsInterpreterEvaluator implements JsEvaluator {
     }
 
     return log;
+  }
+
+  /// `cookie.*` 最小桥（对应规范中 `cookie.getCookie` / `setCookie` /
+  /// `removeCookie`）。
+  ///
+  /// 官方帮助文档只确证方法名与参数形态（`cookie.getCookie(url)`、
+  /// `cookie.setCookie(url, value)`、`cookie.removeCookie(url)`），未确证返回值
+  /// 类型与属性细节；以下均为**当前实现策略**（并非官方明文）：
+  ///
+  /// - `getCookie(url)`：返回 [CookieStore.getCookieHeader] 得到的请求头文本
+  ///   （`a=1; b=2` 形态）；无 Cookie 时返回空字符串 `''`，不返回 null。
+  /// - `setCookie(url, value)`：把 `value` 当作**一条** `Set-Cookie` 行原样交给
+  ///   [CookieStore.saveFromResponse]（`name=value` 加可选 `; Path=/`、`; Domain=`
+  ///   等属性），复用现有 Set-Cookie 解析与校验，不额外补写属性；需要写多条
+  ///   Cookie 时按条多次调用。`value` 缺失/为空时不写入。
+  /// - `removeCookie(url)`：调用 [CookieStore.clear] 清除该 URL 域下的 Cookie。
+  /// - `url` 省略/为空字符串时回退到当前规则的 `baseUrl`；两者都为空时不读不写。
+  ///
+  /// 底层 [CookieStore] 按域名/路径共享、没有书源分区，因此桥接后的 Cookie
+  /// 与其他 HTTP 请求共用同一存储。
+  static Map<String, dynamic> _cookieBridge(CookieStore store, String baseUrl) {
+    String resolveUrl(dynamic url) {
+      final text = url == null ? '' : _stringifyValue(url).trim();
+      return text.isEmpty ? baseUrl.trim() : text;
+    }
+
+    dynamic getCookie([dynamic url]) {
+      final target = resolveUrl(url);
+      if (target.isEmpty) return '';
+      return store.getCookieHeader(target) ?? '';
+    }
+
+    dynamic setCookie([dynamic url, dynamic value]) {
+      final target = resolveUrl(url);
+      final text = value == null ? '' : _stringifyValue(value).trim();
+      if (target.isEmpty || text.isEmpty) return null;
+      store.saveFromResponse(target, <String>[text]);
+      return null;
+    }
+
+    dynamic removeCookie([dynamic url]) {
+      final target = resolveUrl(url);
+      if (target.isEmpty) return null;
+      store.clear(target);
+      return null;
+    }
+
+    return <String, dynamic>{
+      'getCookie': getCookie,
+      'setCookie': setCookie,
+      'removeCookie': removeCookie,
+    };
   }
 
   /// 把含 `{{表达式}}` 的规则模板转为 JS 模板字符串；无模板时按普通脚本执行。
