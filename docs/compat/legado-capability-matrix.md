@@ -21,11 +21,11 @@
 | 实现状态 | 行数 |
 | --- | ---: |
 | 已实现 | 92 |
-| 部分实现 | 17 |
+| 部分实现 | 18 |
 | 仅模型 | 19 |
 | 静默忽略 | 0 |
 | 未实现 | 21 |
-| 明确诊断 | 15 |
+| 明确诊断 | 14 |
 | **合计** | **164** |
 
 - 口径说明：`静默忽略` 仅统计「运行时读到后静默丢弃、无任何报错或诊断」的条目；工作区当前的未接入能力（JS / WebView / 付费交互 / 图片解密等）多数已改为在结果中给出 `E_CAPABILITY_UNSUPPORTED` 结构化诊断，因此不再计入 `静默忽略`。`java.*` 按功能类别合并（6 行：5 个类别 + `java.webView`）；URL 参数选项按选项逐项列出；`未实现` 中 Web 服务 API 按 3 行计。
@@ -133,7 +133,7 @@
 | URL 模板 `{{page}}` | 已实现 | 待验证 | `apps/reader/lib/core/parser/url_utils.dart:31-46,407-433`；`apps/reader/lib/core/parser/parse_models.dart:214-229` | 保留页码语义；分类 `pageUrl(page, bookSourceUrl:)` 传入书源地址时走同一白名单展开，旧单参调用 `pageUrl(page)` 行为不变 | `core/parser/url_utils_test.dart:6,95`、`core/parser/explore_test.dart:17`、`core/parser/search_url_template_test.dart` | 无运行证据 |
 | URL 模板占位符非 `key`/`page`（如 `{{baseUrl}}` / `{{Url()}}`） | 明确诊断 | 待验证 | `apps/reader/lib/core/parser/dynamic_url_template.dart:67-117`；`apps/reader/lib/core/parser/url_utils.dart:407-499`；`apps/reader/lib/core/parser/source_parser.dart:1117` | 搜索/分类地址先按单次白名单展开（仅 `{{key}}`、`{{page}}`、`{{source.getBookSourceUrl()}}`）；其余表达式、未知脚本前缀、未闭合或嵌套占位在请求前以固定安全文案抛 `invalidFormat`，不执行脚本、不当作字面量、不发起请求；其他规则字段仍由 `assertNoUnsupportedUrlTemplates` 抛 `URL 模板占位符 {{expr}} 暂未接入，当前版本不支持` | `core/parser/search_url_template_test.dart` | 无运行证据 |
 | URL 选项 `js` | 明确诊断 | 待验证 | `apps/reader/lib/core/parser/url_utils.dart:25,165-169` | 出现即抛 `invalidFormat`：`URL 选项 js 暂未接入，当前版本不支持该能力` | 无 | 无运行证据 |
-| URL 选项 `bodyJs` | 明确诊断 | 待验证 | `apps/reader/lib/core/parser/url_utils.dart:25,159-169` | 出现即抛 `invalidFormat`（`URL 选项 bodyJs 暂未接入...`）；与 `body` 同时出现先报互斥 | 无 | 无运行证据 |
+| URL 选项 `bodyJs` | 部分实现 | 待验证 | `apps/reader/lib/core/parser/url_utils.dart:19,50-54,69-70,149-157,194-202`；`apps/reader/lib/core/parser/source_parser.dart:1208-1273,1365-1439,1441-1528` | 已解析并原样保留脚本文本；`SourceParser` 在 HTTP 成功响应解码后、规则解析前以响应文本为 `result` 执行脚本，取首条字符串结果作为后续响应体；可与 `body` 共存（`body` 仍为请求体）；已对齐的语义：空/空白 `bodyJs` 按未配置处理（不报错、不调用求值器、原响应继续走规则），HTTP 响应体为空/空白但配置了非空 `bodyJs` 时仍执行脚本（`result` 收到原始空/空白文本），脚本返回空字符串时同样把空串交给下游规则、不在 bodyJs 阶段报 emptyResult；未注入 `JsEvaluator` 时抛 `capabilityUnsupported`（capability=`js`）；异常与返回类型约束官方未公开，本实现按自身策略明确报错，不声称官方语义；XML 补全 / 特殊类型 / WebView / Cookie 共享以及完整 201 源运行尚未覆盖；URL 选项 `js`/`webView` 仍不支持 | `core/parser/url_utils_test.dart`（bodyJs 组）、`core/parser/source_parser_bodyjs_test.dart`（fake evaluator 12 项）、`core/parser/source_parser_bodyjs_real_engine_test.dart`（真实 JS evaluator search/toc 2 项） | 见「阶段性验收」 |
 | URL 选项 `dnsIp` | 已实现 | 待验证 | `apps/reader/lib/core/parser/url_utils.dart:13-22,221-223`；`apps/reader/lib/core/parser/source_parser.dart:869-897`；`apps/reader/lib/core/contracts/source_http_client.dart:55-56`；`apps/reader/lib/core/engine/dart_io_source_http_client.dart:74-82,345-360` | 非 IP 时抛 `ArgumentError`（`dnsIp 需要合法的 IP 地址`）；与 `proxy` 同时出现抛 `invalidFormat` 互斥 | 无 | 无运行证据 |
 | URL 选项 `proxy` | 已实现 | 待验证 | `apps/reader/lib/core/parser/url_utils.dart:13-22,218-220`；`apps/reader/lib/core/parser/source_parser.dart:869-897`；`apps/reader/lib/core/contracts/source_http_client.dart:52-53`；`apps/reader/lib/core/engine/dart_io_source_http_client.dart:65-75,305-340` | 无法解析代理地址 / 认证格式错误抛 `ArgumentError`；`socks*://`、`https://` 代理不受 `dart:io HttpClient` 支持（`:24-27` 注释）；与 `dnsIp` 同时出现抛 `invalidFormat` 互斥 | 无 | 无运行证据 |
 | URL 选项 `timeout` | 已实现 | 待验证 | `apps/reader/lib/core/parser/url_utils.dart:13-22,202-209`；`apps/reader/lib/core/parser/source_parser.dart:869-897`；`apps/reader/lib/core/engine/dart_io_source_http_client.dart:91-99` | 非正整数毫秒抛 `invalidFormat`（`URL 选项 timeout 必须是正整数毫秒`）；请求超时抛 `TimeoutException` 并包装为 `http` 失败（`请求超时（Nms）: ...`） | 无 | 无运行证据 |
@@ -143,8 +143,8 @@
 | URL 选项 `headers` | 已实现 | 待验证 | `apps/reader/lib/core/parser/url_utils.dart:13-22,189-198,260-281`；`apps/reader/lib/core/parser/source_parser.dart:881-884` | 非 JSON 对象或值非字符串抛 `invalidFormat`；与书源 `header` 大小写不敏感合并，请求级覆盖书源级 | 无 | 无运行证据 |
 | URL 选项 `charset` | 已实现 | 待验证 | `apps/reader/lib/core/parser/url_utils.dart:13-22,199-201`；`apps/reader/lib/core/parser/source_parser.dart:869-897`；`apps/reader/lib/core/engine/dart_io_source_http_client.dart:246-262` | 空串或非字符串抛 `invalidFormat`；响应按指定字符集解码（`charset_decoder.dart`），缺省按响应头/内容自动检测 | 无 | 无运行证据 |
 | URL 选项 `webView` | 明确诊断 | 待验证 | `apps/reader/lib/core/parser/url_utils.dart:25,165-169` | 出现即抛 `invalidFormat`：`URL 选项 webView 暂未接入，当前版本不支持该能力` | 无 | 无运行证据 |
-| URL 选项未知键 / 值类型非法 | 明确诊断 | 待验证 | `apps/reader/lib/core/parser/url_utils.dart:170-176,178-223` | 未知键抛 `invalidFormat`：`URL 选项含未知键 "<key>"（支持: method / body / headers / charset / timeout / followRedirects / proxy / dnsIp）`；值类型不符抛对应 `invalidFormat` | 无 | 无运行证据 |
-| URL 选项互斥（`body` 与 `bodyJs`、`proxy` 与 `dnsIp`） | 明确诊断 | 待验证 | `apps/reader/lib/core/parser/url_utils.dart:159-164` | 同时出现抛 `invalidFormat`：`URL 选项 body 与 bodyJs 互斥，不能同时设置` / `URL 选项 proxy 与 dnsIp 互斥，不能同时设置` | 无 | 无运行证据 |
+| URL 选项未知键 / 值类型非法 | 明确诊断 | 待验证 | `apps/reader/lib/core/parser/url_utils.dart:179-183,185-243` | 未知键抛 `invalidFormat`：`URL 选项含未知键 "<key>"（支持: method / body / bodyJs / headers / charset / timeout / followRedirects / proxy / dnsIp）`；值类型不符抛对应 `invalidFormat` | 无 | 无运行证据 |
+| URL 选项互斥（`proxy` 与 `dnsIp`） | 明确诊断 | 待验证 | `apps/reader/lib/core/parser/url_utils.dart:171-173` | 同时出现抛 `invalidFormat`：`URL 选项 proxy 与 dnsIp 互斥，不能同时设置`；`body` 与 `bodyJs` 已可共存，不再互斥 | 无 | 无运行证据 |
 | 请求头合并（书源 `header` + URL 选项 `headers`） | 已实现 | 待验证 | `apps/reader/lib/core/parser/url_utils.dart:238-281`；`apps/reader/lib/core/parser/source_parser.dart:881-884`；`apps/reader/lib/core/contracts/source_http_client.dart:34-36` | 书源 `header` 非合法 JSON 抛 `invalidFormat`；合并结果大小写不敏感，被覆盖旧键名不保留 | 无 | 无运行证据 |
 | HTTP 客户端请求构造（method / headers / body / bodyBytes / charset / timeout / followRedirects） | 已实现 | 待验证 | `apps/reader/lib/core/engine/dart_io_source_http_client.dart:11-34,57-266`；`apps/reader/lib/core/contracts/source_http_client.dart:6-57` | 按 `charset` 编解码；`bodyBytes` 优先于 `body`；保留请求头大小写；超时/重定向/网络错误包装为 `ParserException`（`http`） | `core/engine/dart_io_source_http_client_test.dart` | 无运行证据 |
 | 发现 JSON `style` / `infoMap` | 部分实现 | 待验证 | `apps/reader/lib/core/parser/source_parser.dart:136-145,164-237,241-251`；`apps/reader/lib/core/parser/parse_models.dart:45-141,143-178` | 语义待验证：`style` 按已知 Flexbox 参数键名解析为 `ExploreLayout`（未识别键入 `extra`）；`infoMap` 解析为标量 `infoFields`（嵌套值丢弃）；只有解析，**未接入渲染** | `core/parser/explore_test.dart:17` | 无运行证据 |
@@ -249,3 +249,15 @@
 | Web 服务 API（端口 1234，GET `/getBookSource`、`/getBookSources` 等与 POST `/saveBookSource`、`/saveJsSource`、`/startBookSourceCheck` 等全部路由） | 未实现 | 待验证 | 仓库内无实现（`apps/reader/lib/` 仅两处 `HttpServer.bind`：`apps/reader/lib/services/mcp/mcp_server.dart:129`、`apps/reader/lib/services/debug_ws/debug_ws_server.dart:77`） | 无（无 1234 端口服务） | 无 | 无运行证据 |
 | Web API 令牌保护（`X-Legado-Token`、强制令牌写路由名单、读接口令牌、CORS `Access-Control-Allow-Headers`） | 未实现 | 待验证 | 仓库内无实现（MCP 的 `X-Legado-Token` 属 §8.1，非 Web API） | 无 | 无 | 无运行证据 |
 | Web API 书源覆盖保留语义（保留启用状态、发现开关、排序、权重、响应时间与未声明的原分组；无实质变化不改 `lastUpdateTime`） | 未实现 | 待验证 | 仓库内无实现；Flutter 导入同 URL 书源直接覆盖，不保留旧分组与旧开关（见 `docs/design/modu-ui-handoff/fixtures/README.md:88`） | 无 | `features/reader/source_import_service_test.dart` | 无运行证据 |
+
+## 阶段性验收
+
+本节仅记录可核验的阶段性结果，不改上表「验证状态」列（上表仍为静态盘点口径）。
+
+- header `@js` 求值：已提交 `728a72b`（`fix: 兼容书源 header 的 @js 脚本求值`），新增受限 JS 解释器求值器并接入 header 处理路径。
+- 201 条样本（`apps/reader/test/core/compat/fixtures/legado_book_source_201.json.gz`）`BookSourceCodec` 往返通过。
+- 静态 validator 快照：113 accepted、85 accepted-with-warnings、3 rejected、0 未捕获异常；真实 `importJson` 导入结果 198 success / 3 failed（失败项即被拒的 3 条）。
+- URL 选项单引号 JS 字面量支持：已提交 `8537d8d`；`url_utils_test` 15 tests 通过。
+- URL 选项 `bodyJs`：已从「出现即 `invalidFormat`」改为解析并原样保留脚本；`SourceParser` 在 HTTP 成功响应解码后、规则解析前执行脚本（响应文本为 `result`，取首条字符串结果作为后续响应体）；`body` 与 `bodyJs` 可共存（`body` 仍为请求体）。测试结果：`url_utils_test` 29 项、fake SourceParser bodyJs 12 项、真实 JS evaluator（`JsInterpreterEvaluator`）search/toc 2 项、parser 298 项通过。已对齐的语义：空/空白 `bodyJs` 按未配置处理（不报错、不调用求值器，原响应继续走规则）；HTTP 响应体为空/空白但配置了非空 `bodyJs` 时仍执行脚本（`result` 收到原始空/空白文本）；脚本返回空字符串时把空串交给下游规则、不在 bodyJs 阶段报 emptyResult。尚未覆盖：XML 补全、特殊类型、WebView、Cookie 共享，以及完整 201 源运行；异常与返回类型约束官方未公开，本实现按自身策略明确报错，不作官方语义声明；URL 选项 `js`/`webView` 仍不支持。
+
+**边界（重要）**：以上仅为静态校验、编解码与局部脚本/URL 选项能力的验收，**不构成全量规则运行兼容**。裸 `@js:` 的 `result.split(...).map(...).join(...)` 在两行 URL 上已验证（未改生产代码），其他 JSONPath/数组与宿主桥接仍待验收；`bodyJs` 已通过 fake 与真实 JS evaluator 局部验证，但未覆盖 XML 补全、特殊类型、WebView、Cookie 共享以及完整 201 源运行；仍缺：host APIs（`java.*`）、URL 选项 `js`/`webView`（仍不支持）、Cookie/cache 桥接，以及正文端到端抓取解析链路的完整验证。

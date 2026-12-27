@@ -1205,7 +1205,7 @@ class SourceParser {
   // 内部实现
   // ---------------------------------------------------------------------------
 
-  Future<SourceRequest> _buildRequest({
+  Future<({SourceRequest request, String? bodyJs})> _buildRequest({
     required String phase,
     required String url,
     required BookSource source,
@@ -1213,6 +1213,11 @@ class SourceParser {
     final split = splitUrlOptions(url, phase: phase);
     assertNoUnsupportedUrlTemplates(split.url, phase: phase);
     final options = parseUrlRequestOptions(
+      split.options,
+      phase: phase,
+      url: split.url,
+    );
+    final bodyJs = _readBodyJsOption(
       split.options,
       phase: phase,
       url: split.url,
@@ -1226,18 +1231,45 @@ class SourceParser {
       ),
       requestHeaders: options.headers,
     );
-    return SourceRequest(
-      url: split.url,
-      method: options.method ?? SourceRequest.defaultMethod,
-      headers: headers,
-      body: options.body,
-      charset: options.charset,
-      timeout: options.timeout ?? SourceRequest.defaultTimeout,
-      followRedirects:
-          options.followRedirects ?? SourceRequest.defaultFollowRedirects,
-      proxy: options.proxy,
-      dnsIp: options.dnsIp,
+    return (
+      request: SourceRequest(
+        url: split.url,
+        method: options.method ?? SourceRequest.defaultMethod,
+        headers: headers,
+        body: options.body,
+        charset: options.charset,
+        timeout: options.timeout ?? SourceRequest.defaultTimeout,
+        followRedirects:
+            options.followRedirects ?? SourceRequest.defaultFollowRedirects,
+        proxy: options.proxy,
+        dnsIp: options.dnsIp,
+      ),
+      bodyJs: bodyJs,
     );
+  }
+
+  /// 从 URL 尾随选项的原始 map 中读取 `bodyJs`（响应体二次处理脚本）。
+  ///
+  /// 官方 `UrlOption` 把空白 `bodyJs` 归一化为 null，因此空字符串或纯空白
+  /// 按未配置处理，不报错也不执行脚本；非字符串值仍按 invalidFormat 报错。
+  static String? _readBodyJsOption(
+    Map<String, dynamic> rawOptions, {
+    required String phase,
+    required String url,
+  }) {
+    if (!rawOptions.containsKey('bodyJs')) return null;
+    final value = rawOptions['bodyJs'];
+    if (value is! String) {
+      throw ParserException(
+        kind: ParserErrorKind.invalidFormat,
+        phase: phase,
+        message: 'URL 选项 bodyJs 必须是字符串',
+        field: 'bodyJs',
+        url: url,
+      );
+    }
+    if (value.trim().isEmpty) return null;
+    return value;
   }
 
   /// 解析书源 `header`：普通 JSON 文本走 [parseSourceHeaders]；
@@ -1335,7 +1367,8 @@ class SourceParser {
     required String url,
     required BookSource source,
   }) async {
-    final request = await _buildRequest(phase: phase, url: url, source: source);
+    final built = await _buildRequest(phase: phase, url: url, source: source);
+    final request = built.request;
     final SourceResponse response;
     try {
       response = await _sendRequest(
@@ -1368,18 +1401,130 @@ class SourceParser {
         statusCode: response.statusCode,
       );
     }
-    if (response.body.trim().isEmpty) {
+    final bodyJs = built.bodyJs;
+    if (bodyJs == null) {
+      if (response.body.trim().isEmpty) {
+        throw ParserException.fromDiagnostic(
+          diagnostic: const JsDiagnostic(
+            code: RuleDiagnosticCode.noMatch,
+            message: '响应正文为空',
+          ),
+          phase: phase,
+          url: finalUrl,
+          statusCode: response.statusCode,
+        );
+      }
+      return response;
+    }
+    // 配置了 bodyJs 时即便原始响应 body 为空/空白也执行脚本，
+    // 与官方 AnalyzeUrl 普通 HTTP 分支只判断 bodyJs != null 一致。
+    final body = await _applyBodyJs(
+      script: bodyJs,
+      response: response,
+      phase: phase,
+      url: finalUrl,
+      source: source,
+    );
+    return SourceResponse(
+      url: response.url,
+      statusCode: response.statusCode,
+      body: body,
+      headers: response.headers,
+      setCookieHeaders: response.setCookieHeaders,
+      contentType: response.contentType,
+      charset: response.charset,
+      bodyBytes: response.bodyBytes,
+      duration: response.duration,
+    );
+  }
+
+  /// 执行 URL 选项 `bodyJs`：在 HTTP 成功响应解码之后、交给规则解析之前，
+  /// 以响应文本作为 JS 全局 `result` 执行脚本，取第一条字符串结果作为后续
+  /// 解析用的响应体。请求本身的 body 不受影响。
+  ///
+  /// 与官方 `AnalyzeUrl` 普通 HTTP 分支一致：只要配置了非空 `bodyJs` 就调用
+  /// `evalJS(bodyJs, response.body)` 并把返回值写回响应体，即使原始响应为空
+  /// 或脚本返回空字符串也照常回填，由后续规则自行判定命中与否。
+  /// 未注入求值器、脚本执行报错或未产出字符串结果时抛 [ParserException]。
+  Future<String> _applyBodyJs({
+    required String script,
+    required SourceResponse response,
+    required String phase,
+    required String url,
+    required BookSource source,
+  }) async {
+    final evaluator = jsEvaluator;
+    if (evaluator == null) {
+      throw ParserException.fromDiagnostic(
+        diagnostic: const JsDiagnostic(
+          code: RuleDiagnosticCode.capabilityUnsupported,
+          message: '[js] 当前未接入 JS 引擎，bodyJs 暂不支持',
+          capability: 'js',
+          ruleField: 'bodyJs',
+        ),
+        phase: phase,
+        field: 'bodyJs',
+        rule: script,
+        url: url,
+      );
+    }
+    final JsEvaluationResult result;
+    try {
+      result = await evaluator.evaluate(
+        script,
+        content: response.body,
+        context: RuleContext(baseUrl: url, sourceKey: source.bookSourceUrl),
+      );
+    } on ParserException {
+      rethrow;
+    } catch (e) {
+      throw ParserException(
+        kind: ParserErrorKind.ruleEvaluation,
+        phase: phase,
+        message: 'bodyJs 求值异常: $e',
+        field: 'bodyJs',
+        rule: script,
+        url: url,
+        cause: e,
+      );
+    }
+    final diagnostic = _dominantDiagnostic(result.diagnostics);
+    if (diagnostic != null) {
+      throw ParserException.fromDiagnostic(
+        diagnostic: JsDiagnostic(
+          code: diagnostic.code,
+          message: diagnostic.message,
+          capability: diagnostic.capability ?? 'js',
+          className: diagnostic.className,
+          member: diagnostic.member,
+          ruleField: 'bodyJs',
+          scriptLine: diagnostic.scriptLine,
+          scriptCol: diagnostic.scriptCol,
+          elapsedMs: diagnostic.elapsedMs,
+          jsStack: diagnostic.jsStack,
+        ),
+        phase: phase,
+        field: 'bodyJs',
+        rule: script,
+        url: url,
+      );
+    }
+    if (result.values.isEmpty) {
       throw ParserException.fromDiagnostic(
         diagnostic: const JsDiagnostic(
           code: RuleDiagnosticCode.noMatch,
-          message: '响应正文为空',
+          message: 'bodyJs 脚本未返回字符串结果',
+          ruleField: 'bodyJs',
         ),
         phase: phase,
-        url: finalUrl,
-        statusCode: response.statusCode,
+        field: 'bodyJs',
+        rule: script,
+        url: url,
       );
     }
-    return response;
+    final body = result.values.first;
+    // 脚本返回空字符串时同样作为响应体交给后续规则，不在此处报 emptyResult。
+    return body;
   }
 
   /// 发送请求：注入 [rateLimiter] 时先按书源 `concurrentRate` 获取限速许可。
