@@ -281,6 +281,9 @@ class RuleContext {
     this.sourceKey,
     this.variables = const <String, Object?>{},
     this.headers,
+    this.sourceUrl,
+    this.sourceVariable,
+    this.sourceHeaders = const <String, String>{},
     this.charset,
     this.xpathElementAsXml = false,
     this.cssElementAsHtml = false,
@@ -291,7 +294,10 @@ class RuleContext {
   /// 当前页面 URL，用于相对 URL 解析。
   final String baseUrl;
 
-  /// 所属书源主键（bookSourceUrl）。
+  /// 所属书源的内部唯一键（旧书源默认等于 `bookSourceUrl`）。
+  ///
+  /// 同址异名书源的内部键各不相同，用于 `cache.*` 分区与 `sourceKey` 全局
+  /// 隔离；真实书源 URL 见 [sourceUrl]，两者互不替代。
   final String? sourceKey;
 
   /// 书源变量（对应 JS 桥接的 source.get/put）。
@@ -299,6 +305,25 @@ class RuleContext {
 
   /// 当前请求头（供 JS 规则读取）。
   final Map<String, String>? headers;
+
+  /// 书源快照：书源持久字段 `bookSourceUrl`。
+  ///
+  /// 与内部 [sourceKey] 不同：同址异名条目的 [sourceKey] 可能是内部键，
+  /// 而本字段始终是书源自身记录的原始地址，供 JS 规则 `source.getKey()` /
+  /// 书源级脚本按 Legado 语义读取。
+  final String? sourceUrl;
+
+  /// 书源快照：书源持久字段 `variable`（书源级变量脚本文本）。
+  ///
+  /// 仅来自真实书源持久字段；书源未配置（或配置为空）时为 null。单次规则
+  /// 求值的临时 [variables] 不会填充到这里。
+  final String? sourceVariable;
+
+  /// 书源快照：书源 `header` 中的公开请求头配置。
+  ///
+  /// 只包含 User-Agent、Accept、Accept-Language、Content-Type 等公开配置项，
+  /// Cookie / Authorization 等敏感头不出现在快照中。默认空映射。
+  final Map<String, String> sourceHeaders;
 
   /// 页面字符集（null 表示自动检测）。
   final String? charset;
@@ -327,6 +352,9 @@ class RuleContext {
     sourceKey: sourceKey,
     variables: <String, Object?>{...variables, key: value},
     headers: headers,
+    sourceUrl: sourceUrl,
+    sourceVariable: sourceVariable,
+    sourceHeaders: sourceHeaders,
     charset: charset,
     xpathElementAsXml: xpathElementAsXml,
     cssElementAsHtml: cssElementAsHtml,
@@ -340,6 +368,9 @@ class RuleContext {
     sourceKey: sourceKey,
     variables: variables,
     headers: headers,
+    sourceUrl: sourceUrl,
+    sourceVariable: sourceVariable,
+    sourceHeaders: sourceHeaders,
     charset: charset,
     xpathElementAsXml: value,
     cssElementAsHtml: cssElementAsHtml,
@@ -353,6 +384,9 @@ class RuleContext {
     sourceKey: sourceKey,
     variables: variables,
     headers: headers,
+    sourceUrl: sourceUrl,
+    sourceVariable: sourceVariable,
+    sourceHeaders: sourceHeaders,
     charset: charset,
     xpathElementAsXml: xpathElementAsXml,
     cssElementAsHtml: value,
@@ -366,6 +400,9 @@ class RuleContext {
     sourceKey: sourceKey,
     variables: variables,
     headers: headers,
+    sourceUrl: sourceUrl,
+    sourceVariable: sourceVariable,
+    sourceHeaders: sourceHeaders,
     charset: charset,
     xpathElementAsXml: xpathElementAsXml,
     cssElementAsHtml: cssElementAsHtml,
@@ -378,6 +415,9 @@ class RuleContext {
     sourceKey: sourceKey,
     variables: variables,
     headers: headers,
+    sourceUrl: sourceUrl,
+    sourceVariable: sourceVariable,
+    sourceHeaders: sourceHeaders,
     charset: charset,
     xpathElementAsXml: xpathElementAsXml,
     cssElementAsHtml: cssElementAsHtml,

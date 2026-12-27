@@ -3,12 +3,19 @@
 /// 只提供 Legado JS 规则的最小执行能力：
 /// - 全局 `result`（当前规则内容）、`baseUrl`、`sourceKey`；
 /// - `java.log(...)` 日志桥，写入 [JsEvaluationResult.logs]；
+/// - `java.base64Encode` / `java.base64Decode` / `java.encodeURI` 同步桥
+///   （见 [buildJsSyncJavaBridge]）；
+/// - `cache.getFromMemory` / `cache.putMemory` / `cache.deleteMemory` 内存桥
+///   （见 [InMemoryJsHostCache]，按内部 `sourceKey` 分区）；
+/// - `source` 只读书源快照（见 [buildJsSourceBridge]，取自 [RuleContext] 的
+///   `sourceUrl` / `sourceVariable` / `sourceHeaders`）；
 /// - `cookie` 最小桥：`cookie.getCookie(url)`、`cookie.setCookie(url, value)`、
 ///   `cookie.removeCookie(url)`（仅注入 [cookieStore] 时提供，见 [_cookieBridge]）；
 /// - 模板 `{{表达式}}` 转为 JS 模板字符串求值。
 ///
-/// 不实现 `java.ajax` 等 `java.*` 宿主调用、`source.*` 书源变量、网络访问或
-/// 定时器；脚本触发未实现的宿主能力时以 `E_JS_EXCEPTION` 诊断返回。
+/// 不实现 `java.ajax` / `java.connect` 等异步或网络类宿主调用、磁盘缓存、
+/// WebView、`source.*` 写回与定时器；脚本触发未实现的宿主能力时以
+/// `E_JS_EXCEPTION` 诊断返回，宿主桥拒绝的调用以对应错误码进入诊断。
 library;
 
 import 'dart:convert';
@@ -17,12 +24,15 @@ import 'package:js_interpreter/js_interpreter.dart';
 
 import '../contracts/rule_engine.dart';
 import '../contracts/source_http_client.dart';
+import 'in_memory_js_host_cache.dart';
 import 'js_evaluator.dart';
+import 'js_source_bridge.dart';
+import 'js_sync_java_bridge.dart';
 
 const Object _unset = Object();
 
 class JsInterpreterEvaluator implements JsEvaluator {
-  const JsInterpreterEvaluator({this.cookieStore});
+  const JsInterpreterEvaluator({this.cookieStore, this.jsHostCache});
 
   /// `cookie.*` 桥使用的 Cookie 存储。
   ///
@@ -30,11 +40,28 @@ class JsInterpreterEvaluator implements JsEvaluator {
   /// `E_JS_EXCEPTION` 诊断），避免 Cookie 调用被静默吞掉。
   final CookieStore? cookieStore;
 
+  /// `cache.*` 桥使用的进程内缓存。
+  ///
+  /// 为 null 时回退到类级默认实例（见 [_defaultHostCache]）：同一进程内
+  /// 多次求值共享，按内部 `sourceKey` 分区隔离。需要更严格隔离时由调用方
+  /// 显式注入独立实例（`createDefaultAppServices` 即为同一服务实例共享一份）。
+  final InMemoryJsHostCache? jsHostCache;
+
+  /// 未显式注入 [jsHostCache] 时使用的默认缓存。
+  static final InMemoryJsHostCache _defaultHostCache = InMemoryJsHostCache();
+
   /// 单条脚本的最大长度（字符）。
   static const int maxScriptLength = 65536;
 
   /// 单次求值结果的最大总长度（字符）。
   static const int maxOutputLength = 262144;
+
+  /// 单次求值最多收集的宿主诊断条数。
+  ///
+  /// 宿主桥拒绝调用时按 `(错误码, 成员名)` 去重后收集；达到上限后不再追加，
+  /// 只在结果末尾附加一条脱敏的截断说明（不含成员名与参数原文），防止脚本
+  /// 循环非法调用造成无界内存增长。
+  static const int maxHostDiagnostics = 16;
 
   @override
   Future<JsEvaluationResult> evaluate(
@@ -44,7 +71,46 @@ class JsInterpreterEvaluator implements JsEvaluator {
     bool asTemplate = false,
   }) async {
     final logs = <String>[];
+    // 宿主桥拒绝调用时收集的脱敏诊断（只含错误码与成员名）。
+    //
+    // 有界：按 `(错误码, 成员名)` 去重，最多收集 [maxHostDiagnostics] 条；
+    // 超出后只记录一次截断标记，并在结果中附加一条脱敏的截断诊断，防止
+    // 脚本循环非法调用造成无界内存增长。
+    final hostDiagnostics = <JsDiagnostic>[];
+    final seenHostErrors = <String>{};
+    var hostDiagnosticsTruncated = false;
     final stopwatch = Stopwatch()..start();
+    void onHostError(String code, String member) {
+      if (!seenHostErrors.add('$code\u0000$member')) return;
+      if (hostDiagnostics.length >= maxHostDiagnostics) {
+        hostDiagnosticsTruncated = true;
+        return;
+      }
+      hostDiagnostics.add(
+        JsDiagnostic(
+          code: code,
+          message: '[js] 宿主成员 $member 拒绝了本次调用',
+          capability: 'js',
+          member: member,
+          elapsedMs: stopwatch.elapsedMilliseconds,
+        ),
+      );
+    }
+
+    // 返回对外诊断列表：截断时附加一条不含成员名与参数原文的说明。
+    List<JsDiagnostic> hostDiagnosticList() {
+      if (!hostDiagnosticsTruncated) return hostDiagnostics;
+      return <JsDiagnostic>[
+        ...hostDiagnostics,
+        JsDiagnostic(
+          code: RuleDiagnosticCode.resourceLimit,
+          message: '[js] 宿主拒绝调用过多，诊断已截断（上限 $maxHostDiagnostics 条）',
+          capability: 'js',
+          elapsedMs: stopwatch.elapsedMilliseconds,
+        ),
+      ];
+    }
+
     if (script.length > maxScriptLength) {
       return JsEvaluationResult(
         diagnostics: <JsDiagnostic>[
@@ -62,7 +128,27 @@ class JsInterpreterEvaluator implements JsEvaluator {
     interpreter.setGlobal('result', _contentText(content));
     interpreter.setGlobal('baseUrl', context.baseUrl);
     interpreter.setGlobal('sourceKey', context.sourceKey ?? '');
-    interpreter.setGlobal('java', <String, dynamic>{'log': _logBridge(logs)});
+    interpreter.setGlobal('java', <String, dynamic>{
+      'log': _logBridge(logs),
+      ...buildJsSyncJavaBridge(onError: onHostError),
+    });
+    interpreter.setGlobal(
+      'cache',
+      (jsHostCache ?? _defaultHostCache).bridgeFor(
+        context.sourceKey,
+        onError: onHostError,
+      ),
+    );
+    interpreter.setGlobal(
+      'source',
+      buildJsSourceBridge(
+        bookSourceUrl: context.sourceUrl ?? context.sourceKey ?? '',
+        variable: context.sourceVariable,
+        baseUrl: context.baseUrl,
+        sourceKey: context.sourceKey,
+        headers: context.sourceHeaders,
+      ),
+    );
     final store = cookieStore;
     if (store != null) {
       interpreter.setGlobal('cookie', _cookieBridge(store, context.baseUrl));
@@ -79,13 +165,13 @@ class JsInterpreterEvaluator implements JsEvaluator {
         try {
           value = interpreter.evalToDart('(function(){\n$script\n})()');
         } catch (retryError) {
-          return _failure(logs, retryError, stopwatch);
+          return _failure(logs, retryError, stopwatch, hostDiagnosticList());
         }
       } else {
-        return _failure(logs, error, stopwatch);
+        return _failure(logs, error, stopwatch, hostDiagnosticList());
       }
     } catch (error) {
-      return _failure(logs, error, stopwatch);
+      return _failure(logs, error, stopwatch, hostDiagnosticList());
     }
 
     final values = _toValues(value);
@@ -94,6 +180,7 @@ class JsInterpreterEvaluator implements JsEvaluator {
       return JsEvaluationResult(
         logs: logs,
         diagnostics: <JsDiagnostic>[
+          ...hostDiagnosticList(),
           JsDiagnostic(
             code: RuleDiagnosticCode.resourceLimit,
             message: '[js] 求值结果超出长度上限（$maxOutputLength）',
@@ -103,7 +190,11 @@ class JsInterpreterEvaluator implements JsEvaluator {
         ],
       );
     }
-    return JsEvaluationResult(values: values, logs: logs);
+    return JsEvaluationResult(
+      values: values,
+      logs: logs,
+      diagnostics: hostDiagnosticList(),
+    );
   }
 
   static bool _isTopLevelReturn(JSSyntaxError error) =>
@@ -113,11 +204,13 @@ class JsInterpreterEvaluator implements JsEvaluator {
     List<String> logs,
     Object error,
     Stopwatch stopwatch,
+    List<JsDiagnostic> hostDiagnostics,
   ) {
     final message = '[js] JS 执行失败: $error';
     return JsEvaluationResult(
       logs: <String>[...logs, message],
       diagnostics: <JsDiagnostic>[
+        ...hostDiagnostics,
         JsDiagnostic(
           code: RuleDiagnosticCode.jsException,
           message: message,

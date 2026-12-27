@@ -90,13 +90,17 @@ void main() {
       final booksA = await parser.search(sourceA, '示例');
       final booksB = await parser.search(sourceB, '示例');
 
-      // 请求地址与规则上下文仍使用真实 bookSourceUrl，不被内部键污染。
+      // 请求地址仍使用真实 bookSourceUrl；规则上下文携带内部唯一键，便于同址异名隔离。
       expect(http.requests.map((r) => r.url).toList(), <String>[
         requestUrl,
         requestUrl,
       ]);
       expect(
         engine.requestsFor('.result').map((r) => r.context.sourceKey).toSet(),
+        <String>{_keyA, _keyB},
+      );
+      expect(
+        engine.requestsFor('.result').map((r) => r.context.sourceUrl).toSet(),
         <String>{_sameUrl},
       );
 

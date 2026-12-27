@@ -434,10 +434,7 @@ class SourceParser {
     }
     final response = await _fetch(phase: phase, url: bookUrl, source: source);
     final pageUrl = _pageUrl(response, bookUrl);
-    var context = RuleContext(
-      baseUrl: pageUrl,
-      sourceKey: source.bookSourceUrl,
-    );
+    var context = _sourceContext(source: source, pageUrl: pageUrl);
     Object? content = response.body;
     if (rule.init != null && rule.init!.trim().isNotEmpty) {
       final initResponse = await _eval(
@@ -671,10 +668,7 @@ class SourceParser {
       );
       final pageUrl = _pageUrl(response, currentUrl);
       pages.add(pageUrl);
-      final context = RuleContext(
-        baseUrl: pageUrl,
-        sourceKey: source.bookSourceUrl,
-      );
+      final context = _sourceContext(source: source, pageUrl: pageUrl);
       final List<String> items;
       try {
         items = await _tocItems(rule, phase, response.body, pageUrl, context);
@@ -878,10 +872,7 @@ class SourceParser {
       );
       final pageUrl = _pageUrl(response, currentUrl);
       pages.add(pageUrl);
-      final context = RuleContext(
-        baseUrl: pageUrl,
-        sourceKey: source.bookSourceUrl,
-      );
+      final context = _sourceContext(source: source, pageUrl: pageUrl);
       if (pageCount == 0) {
         title = await _scalar(
           rule.title,
@@ -1126,10 +1117,7 @@ class SourceParser {
     _collectReviewUnsupportedDiagnostics(rule, diagnostics);
     final response = await _fetch(phase: phase, url: reviewUrl, source: source);
     final pageUrl = _pageUrl(response, reviewUrl);
-    final context = RuleContext(
-      baseUrl: pageUrl,
-      sourceKey: source.bookSourceUrl,
-    );
+    final context = _sourceContext(source: source, pageUrl: pageUrl);
     final contentResponse = await _eval(
       phase: phase,
       field: 'ruleReview.contentRule',
@@ -1303,7 +1291,7 @@ class SourceParser {
     }
     final result = await evaluator.evaluate(
       script,
-      context: RuleContext(baseUrl: url, sourceKey: source.bookSourceUrl),
+      context: _sourceContext(source: source, pageUrl: url),
     );
     for (final diagnostic in result.diagnostics) {
       if (!diagnostic.isError) continue;
@@ -1474,7 +1462,7 @@ class SourceParser {
       result = await evaluator.evaluate(
         script,
         content: response.body,
-        context: RuleContext(baseUrl: url, sourceKey: source.bookSourceUrl),
+        context: _sourceContext(source: source, pageUrl: url),
       );
     } on ParserException {
       rethrow;
@@ -1584,6 +1572,75 @@ class SourceParser {
     return resolved.isEmpty ? stripUrlOptions(requestUrl) : resolved;
   }
 
+  /// 书源 header 中允许进入 [RuleContext.sourceHeaders] 快照的公开配置项。
+  ///
+  /// Cookie / Authorization / Proxy-Authorization / Referer 等可能携带凭据
+  /// 或会话信息的请求头不在白名单内，不写入规则求值上下文。
+  static const Set<String> _publicSourceHeaderNames = <String>{
+    'user-agent',
+    'accept',
+    'accept-language',
+    'accept-encoding',
+    'content-type',
+    'content-language',
+    'cache-control',
+    'pragma',
+  };
+
+  /// 书源快照：`variable` 持久字段文本；未配置或空白时为 null。
+  ///
+  /// 该字段在 [BookSource] 中未被显式建模，作为未知字段原样保留在
+  /// [BookSource.extra] 中，因此这里只读取真实持久字段，绝不使用单次规则
+  /// 求值的临时 `variables`。
+  String? _sourceVariableSnapshot(BookSource source) {
+    final raw = source.extra['variable'];
+    if (raw is String && raw.trim().isNotEmpty) return raw;
+    return null;
+  }
+
+  /// 书源快照：`header` 中的公开请求头配置（见 [_publicSourceHeaderNames]）。
+  ///
+  /// `@js:` / `<js>` 形式的 header 需要求值，且已在请求阶段解析，这里不重复
+  /// 求值也不引入新的失败路径；非法 JSON 同样降级为空映射。
+  Map<String, String> _sourceHeaderSnapshot(String? raw) {
+    final text = raw?.trim() ?? '';
+    if (text.isEmpty) return const <String, String>{};
+    if (text.startsWith('@js:') || text.startsWith('<js>')) {
+      return const <String, String>{};
+    }
+    final Map<String, String> parsed;
+    try {
+      parsed = parseSourceHeaders(raw, phase: 'sourceSnapshot');
+    } on Object {
+      return const <String, String>{};
+    }
+    final filtered = <String, String>{};
+    for (final entry in parsed.entries) {
+      if (_publicSourceHeaderNames.contains(entry.key.toLowerCase())) {
+        filtered[entry.key] = entry.value;
+      }
+    }
+    if (filtered.isEmpty) return const <String, String>{};
+    return Map<String, String>.unmodifiable(filtered);
+  }
+
+  /// 构造带书源快照的 [RuleContext]：页面地址仍为 [pageUrl]。
+  ///
+  /// `sourceKey` 必须是 [BookSource.sourceKey]（仓库内部唯一键），不能使用
+  /// `bookSourceUrl`：同址异名书源的内部键各不相同，若用地址会让 `cache.*`
+  /// 分区与 `sourceKey` 全局在兄弟书源之间串数据。真实地址仍通过 `sourceUrl`
+  /// 传给 `source.getKey()` / `source.bookSourceUrl`，两者互不替代。
+  RuleContext _sourceContext({
+    required BookSource source,
+    required String pageUrl,
+  }) => RuleContext(
+    baseUrl: pageUrl,
+    sourceKey: source.sourceKey,
+    sourceUrl: source.bookSourceUrl,
+    sourceVariable: _sourceVariableSnapshot(source),
+    sourceHeaders: _sourceHeaderSnapshot(source.header),
+  );
+
   Future<List<SearchBook>> _parseBookList({
     required BookSource source,
     required BookListRule rule,
@@ -1592,10 +1649,7 @@ class SourceParser {
     required String pageUrl,
     required String body,
   }) async {
-    final context = RuleContext(
-      baseUrl: pageUrl,
-      sourceKey: source.bookSourceUrl,
-    );
+    final context = _sourceContext(source: source, pageUrl: pageUrl);
     final listResponse = await _eval(
       phase: phase,
       field: '$fieldPrefix.bookList',

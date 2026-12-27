@@ -6,6 +6,7 @@ import '../contracts/source_http_client.dart';
 import '../engine/dart_io_source_http_client.dart';
 import '../engine/default_rule_engine.dart';
 import '../engine/in_memory_cookie_store.dart';
+import '../engine/in_memory_js_host_cache.dart';
 import '../engine/js_evaluator.dart';
 import '../engine/js_interpreter_evaluator.dart';
 import '../engine/source_rate_limiter.dart';
@@ -126,8 +127,18 @@ AppServices createDefaultAppServices({
   );
   // 默认 JS 求值器与 HTTP 客户端共享同一个 CookieStore，供书源 `@js` 里的
   // `cookie.*` 桥读写同一份 Cookie。
+  //
+  // 同一个求值器实例同时注入 [DefaultRuleEngine] 与 [SourceParser]，因此一次
+  // 装配内的规则 JS 与 header/bodyJs 脚本共享同一份 `cache.*`（`jsHostCache`）
+  // 与同一个 CookieStore；`cache.*` 按内部 `sourceKey` 分区隔离，不跨书源串数据。
+  // 注入自定义 [jsEvaluator] 时由其自行决定缓存与 Cookie 存储，这里不覆盖。
+  final effectiveJsHostCache = InMemoryJsHostCache();
   final effectiveJsEvaluator =
-      jsEvaluator ?? JsInterpreterEvaluator(cookieStore: effectiveCookieStore);
+      jsEvaluator ??
+      JsInterpreterEvaluator(
+        cookieStore: effectiveCookieStore,
+        jsHostCache: effectiveJsHostCache,
+      );
   final effectiveRuleEngine =
       ruleEngine ?? DefaultRuleEngine(jsEvaluator: effectiveJsEvaluator);
   final effectiveValidator = validator ?? const DefaultBookSourceValidator();
