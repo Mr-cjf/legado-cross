@@ -399,6 +399,7 @@ class SourceDebugger {
     final candidateParser = SourceParser(
       ruleEngine: parser.ruleEngine,
       httpClient: parser.httpClient,
+      jsEvaluator: parser.jsEvaluator,
       maxPages: maxPages,
     );
     final stages = <VerificationStage>[];

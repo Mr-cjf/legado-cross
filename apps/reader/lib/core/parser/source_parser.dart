@@ -4,6 +4,7 @@ import 'dart:convert';
 import '../contracts/rule_engine.dart';
 import '../contracts/source_http_client.dart';
 import '../engine/source_rate_limiter.dart';
+import '../engine/js_evaluator.dart';
 import '../models/book_source.dart';
 import '../models/rules.dart';
 import 'content_block_extractor.dart';
@@ -26,11 +27,16 @@ class SourceParser {
     required this.ruleEngine,
     required this.httpClient,
     this.rateLimiter,
+    this.jsEvaluator,
     this.maxPages = 20,
   }) : assert(maxPages > 0, 'maxPages 必须大于 0');
 
   final RuleEngine ruleEngine;
   final SourceHttpClient httpClient;
+
+  /// 书源级 `header` 为 `@js:` / `<js>` 脚本时使用的求值器；未注入时按
+  /// 能力未接入报错，普通 JSON header 不受影响。
+  final JsEvaluator? jsEvaluator;
 
   /// 书源级限速器（常驻实例）；未注入时请求行为保持不变。
   final SourceRateLimiter? rateLimiter;
@@ -1199,11 +1205,11 @@ class SourceParser {
   // 内部实现
   // ---------------------------------------------------------------------------
 
-  SourceRequest _buildRequest({
+  Future<SourceRequest> _buildRequest({
     required String phase,
     required String url,
     required BookSource source,
-  }) {
+  }) async {
     final split = splitUrlOptions(url, phase: phase);
     assertNoUnsupportedUrlTemplates(split.url, phase: phase);
     final options = parseUrlRequestOptions(
@@ -1212,7 +1218,12 @@ class SourceParser {
       url: split.url,
     );
     final headers = mergeRequestHeaders(
-      sourceHeaders: parseSourceHeaders(source.header, phase: phase),
+      sourceHeaders: await _resolveSourceHeaders(
+        raw: source.header,
+        phase: phase,
+        url: split.url,
+        source: source,
+      ),
       requestHeaders: options.headers,
     );
     return SourceRequest(
@@ -1229,12 +1240,102 @@ class SourceParser {
     );
   }
 
+  /// 解析书源 `header`：普通 JSON 文本走 [parseSourceHeaders]；
+  /// `@js:` / `<js>` 脚本先经 [jsEvaluator] 求值，再把结果按 JSON 对象解析。
+  Future<Map<String, String>> _resolveSourceHeaders({
+    required String? raw,
+    required String phase,
+    required String url,
+    required BookSource source,
+  }) async {
+    final text = raw?.trim() ?? '';
+    if (!text.startsWith('@js:') && !text.startsWith('<js>')) {
+      return parseSourceHeaders(raw, phase: phase);
+    }
+    final script = _extractHeaderJsScript(text);
+    final evaluator = jsEvaluator;
+    if (evaluator == null) {
+      throw ParserException.fromDiagnostic(
+        diagnostic: const JsDiagnostic(
+          code: RuleDiagnosticCode.capabilityUnsupported,
+          message: '[js] 当前未接入 JS 引擎，header @js 暂不支持',
+          capability: 'js',
+          ruleField: 'header',
+        ),
+        phase: phase,
+        field: 'header',
+        rule: raw,
+        url: url,
+      );
+    }
+    final result = await evaluator.evaluate(
+      script,
+      context: RuleContext(baseUrl: url, sourceKey: source.bookSourceUrl),
+    );
+    for (final diagnostic in result.diagnostics) {
+      if (!diagnostic.isError) continue;
+      throw ParserException.fromDiagnostic(
+        diagnostic: JsDiagnostic(
+          code: diagnostic.code,
+          message: diagnostic.message,
+          capability: diagnostic.capability ?? 'js',
+          className: diagnostic.className,
+          member: diagnostic.member,
+          ruleField: 'header',
+          scriptLine: diagnostic.scriptLine,
+          scriptCol: diagnostic.scriptCol,
+          elapsedMs: diagnostic.elapsedMs,
+          jsStack: diagnostic.jsStack,
+        ),
+        phase: phase,
+        field: 'header',
+        rule: raw,
+        url: url,
+      );
+    }
+    final values = result.values
+        .map((v) => v.trim())
+        .where((v) => v.isNotEmpty)
+        .toList(growable: false);
+    if (values.isEmpty) {
+      throw ParserException(
+        kind: ParserErrorKind.invalidFormat,
+        phase: phase,
+        message: '书源 header 的 JS 脚本未返回 JSON 对象',
+        field: 'header',
+        rule: raw,
+        url: url,
+      );
+    }
+    try {
+      return parseSourceHeaders(values.first, phase: phase);
+    } on ParserException catch (e) {
+      throw ParserException(
+        kind: e.kind,
+        phase: e.phase,
+        message: e.message,
+        field: 'header',
+        rule: raw,
+        url: url,
+        cause: e,
+      );
+    }
+  }
+
+  /// 从 `@js:` 前缀或 `<js>...</js>` 包裹的 header 文本中提取脚本。
+  static String _extractHeaderJsScript(String text) {
+    if (text.startsWith('@js:')) return text.substring(4).trim();
+    final close = text.lastIndexOf('</js>');
+    if (close > 0) return text.substring(4, close).trim();
+    return text.substring(4).trim();
+  }
+
   Future<SourceResponse> _fetch({
     required String phase,
     required String url,
     required BookSource source,
   }) async {
-    final request = _buildRequest(phase: phase, url: url, source: source);
+    final request = await _buildRequest(phase: phase, url: url, source: source);
     final SourceResponse response;
     try {
       response = await _sendRequest(

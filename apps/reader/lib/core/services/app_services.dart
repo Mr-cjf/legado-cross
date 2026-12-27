@@ -6,6 +6,8 @@ import '../contracts/source_http_client.dart';
 import '../engine/dart_io_source_http_client.dart';
 import '../engine/default_rule_engine.dart';
 import '../engine/in_memory_cookie_store.dart';
+import '../engine/js_evaluator.dart';
+import '../engine/js_interpreter_evaluator.dart';
 import '../engine/source_rate_limiter.dart';
 import '../impl/default_book_source_validator.dart';
 import '../impl/in_memory_book_source_repository.dart';
@@ -103,6 +105,7 @@ AppServices createDefaultAppServices({
   BookSourceRepository? repository,
   BookSourceValidator? validator,
   RuleEngine? ruleEngine,
+  JsEvaluator? jsEvaluator,
   CookieStore? cookieStore,
   HttpLogStore? httpLogStore,
   bool staticExternalSources = false,
@@ -121,13 +124,16 @@ AppServices createDefaultAppServices({
     inner: inner,
     logStore: effectiveLogStore,
   );
-  final effectiveRuleEngine = ruleEngine ?? DefaultRuleEngine();
+  final effectiveJsEvaluator = jsEvaluator ?? const JsInterpreterEvaluator();
+  final effectiveRuleEngine =
+      ruleEngine ?? DefaultRuleEngine(jsEvaluator: effectiveJsEvaluator);
   final effectiveValidator = validator ?? const DefaultBookSourceValidator();
   final rateLimiter = SourceRateLimiter();
   final parser = SourceParser(
     ruleEngine: effectiveRuleEngine,
     httpClient: httpClient,
     rateLimiter: rateLimiter,
+    jsEvaluator: effectiveJsEvaluator,
     maxPages: config.maxPages,
   );
   final effectiveRepository =
