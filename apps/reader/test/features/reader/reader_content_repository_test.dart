@@ -240,6 +240,50 @@ void main() {
     });
   });
 
+  test('目录分页不完整时可返回已解析章节，并在下次加载完整目录', () async {
+    final source = BookSource.fromJson({
+      'bookSourceUrl': networkBook.sourceUrl,
+      'ruleBookInfo': {'name': 'h1@text', 'tocUrl': '.entry'},
+      'ruleToc': {
+        'chapterList': '.entry',
+        'chapterName': 'a@text',
+        'chapterUrl': 'a@href',
+        'nextTocUrl': '.more@href',
+      },
+    });
+    const next = 'https://src.test/catalog/2';
+    final http = FakeSourceHttpClient({
+      networkBook.bookUrl: '''
+        <h1>示例</h1><div class="entry"><a href="/c/1">第一章</a></div>
+        <a class="more" href="/catalog/2">下一页</a>
+      ''',
+      next: '<main>其他页面</main>',
+    });
+    final services = createDefaultAppServices(
+      initialSources: [source],
+      innerHttpClient: http,
+    );
+    addTearDown(services.close);
+    final storage = InMemoryReaderStorage();
+    final key = ReaderContentRepository.tocKey(networkBook.id);
+    final repo = ReaderContentRepository(storage: storage, services: services);
+
+    expect(await repo.loadToc(networkBook), hasLength(1));
+    expect(await storage.readString(key), isNull);
+
+    http.routes[next] = '<div class="entry"><a href="/c/2">第二章</a></div>';
+    expect(await repo.loadToc(networkBook), hasLength(2));
+    final saved = await storage.readString(key);
+    expect(jsonDecode(saved!)['chapters'], hasLength(2));
+
+    http.routes[next] = '<main>其他页面</main>';
+    final reopened = ReaderContentRepository(storage: storage, services: services);
+    final requestCount = http.requests.length;
+    expect(await reopened.loadToc(networkBook), hasLength(2));
+    expect(http.requests, hasLength(requestCount));
+    expect(await storage.readString(key), saved);
+  });
+
   group('图文块写侧链路（loadChapter → _fetchChapter）', () {
     test('纯图片章节：解析块写入原始缓存，memo 与新实例离线回读保留顺序和字段', () async {
       final book = _networkBookFor(_imageSource, 'https://pictures.test/book/1');

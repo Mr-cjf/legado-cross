@@ -477,12 +477,17 @@ Future<_RuntimeApplyOutcome> _runtimeApplyReleaseImpl(
         );
       } on AgentHostException catch (error) {
         if (!_isRuntimeOpStale(c, op)) {
+          // 失败后清掉失败前的残留进度（如「核对依赖 33/56」），避免界面继续把
+          // 上一次进度当成当前状态显示；消息与清理统一由 finally 的
+          // _finishRuntimeOp 通知一次即可，无需在此额外通知。
+          _runtimeClearStaleProgress(c);
           c._runtimeUpdateMessage =
               '下载运行时更新失败：${c._runtimeErrorText(error)}';
         }
         return _RuntimeApplyOutcome.failed;
       } catch (error) {
         if (!_isRuntimeOpStale(c, op)) {
+          _runtimeClearStaleProgress(c);
           c._runtimeUpdateMessage =
               '下载运行时更新失败：${_redactBackendError(c, error)}';
         }
@@ -1600,8 +1605,18 @@ void _finishRuntimeOp(AgentIntegrationController c, int id) {
   if (c._runtimeOpSeq == id) {
     c._updateBusy = false;
     c._updateProgress = null;
+    c._runtimeDownloadBytes = null;
   }
   if (!c._disposed) c._notify();
+}
+
+/// 清掉失败/结束后的残留进度与下载字节。
+///
+/// 失败前最后一条进度（例如「核对依赖 33/56」）只描述失败前的瞬时状态；失败后
+/// 必须清空，否则界面会继续显示旧进度，误判更新仍在进行或已部分完成。
+void _runtimeClearStaleProgress(AgentIntegrationController c) {
+  c._updateProgress = null;
+  c._runtimeDownloadBytes = null;
 }
 
 bool _isManagedRuntime(ResolvedRuntime runtime) =>

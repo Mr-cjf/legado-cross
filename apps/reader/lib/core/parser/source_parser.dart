@@ -4,11 +4,13 @@ import 'dart:convert';
 import '../contracts/rule_engine.dart';
 import '../contracts/source_http_client.dart';
 import '../engine/source_rate_limiter.dart';
+import '../engine/js_evaluator.dart';
 import '../models/book_source.dart';
 import '../models/rules.dart';
 import 'content_block_extractor.dart';
 import 'content_blocks.dart';
 import 'js_static.dart';
+import 'literal_image_array_rule.dart';
 import 'offline_sample.dart';
 import 'parse_models.dart';
 import 'parser_exception.dart';
@@ -25,11 +27,16 @@ class SourceParser {
     required this.ruleEngine,
     required this.httpClient,
     this.rateLimiter,
+    this.jsEvaluator,
     this.maxPages = 20,
   }) : assert(maxPages > 0, 'maxPages 必须大于 0');
 
   final RuleEngine ruleEngine;
   final SourceHttpClient httpClient;
+
+  /// 书源级 `header` 为 `@js:` / `<js>` 脚本时使用的求值器；未注入时按
+  /// 能力未接入报错，普通 JSON header 不受影响。
+  final JsEvaluator? jsEvaluator;
 
   /// 书源级限速器（常驻实例）；未注入时请求行为保持不变。
   final SourceRateLimiter? rateLimiter;
@@ -427,10 +434,7 @@ class SourceParser {
     }
     final response = await _fetch(phase: phase, url: bookUrl, source: source);
     final pageUrl = _pageUrl(response, bookUrl);
-    final context = RuleContext(
-      baseUrl: pageUrl,
-      sourceKey: source.bookSourceUrl,
-    );
+    var context = _sourceContext(source: source, pageUrl: pageUrl);
     Object? content = response.body;
     if (rule.init != null && rule.init!.trim().isNotEmpty) {
       final initResponse = await _eval(
@@ -453,6 +457,7 @@ class SourceParser {
         );
       }
       content = initValue;
+      context = context.withRootElementAttributes(true);
     }
     final name = await _requiredScalar(
       rule.name,
@@ -511,13 +516,7 @@ class SourceParser {
       content,
       context,
     );
-    final tocRaw = await _scalar(
-      rule.tocUrl,
-      'ruleBookInfo.tocUrl',
-      phase,
-      content,
-      context,
-    );
+    final tocUrl = await _bookInfoTocUrl(rule.tocUrl, content, context, phase);
     final wordCount = await _scalar(
       rule.wordCount,
       'ruleBookInfo.wordCount',
@@ -555,11 +554,78 @@ class SourceParser {
       lastChapter: lastChapter,
       updateTime: updateTime,
       coverUrl: coverRaw.isEmpty ? '' : resolveUrl(pageUrl, coverRaw),
-      tocUrl: tocRaw.isEmpty ? pageUrl : resolveUrl(pageUrl, tocRaw),
+      tocUrl: tocUrl,
       wordCount: wordCount,
       canReName: _parseBool(canReNameRaw),
       downloadUrls: downloadUrls,
     );
+  }
+
+  Future<String> _bookInfoTocUrl(
+    String? rule,
+    Object? content,
+    RuleContext context,
+    String phase,
+  ) async {
+    final pageUrl = context.baseUrl;
+    if (rule == null || rule.trim().isEmpty) return pageUrl;
+
+    Future<String> evaluate(RuleContext urlContext) async {
+      final response = await _evalOptional(
+        phase: phase,
+        field: 'ruleBookInfo.tocUrl',
+        rule: rule,
+        content: content,
+        context: urlContext,
+        throwOnFailure: true,
+      );
+      return (response.first ?? '').trim();
+    }
+
+    final extracted = await evaluate(context.withLegadoUrlExtractor());
+    if (extracted.isNotEmpty) {
+      return _isTocUrlReference(extracted, allowBarePath: true)
+          ? resolveUrl(pageUrl, extracted)
+          : pageUrl;
+    }
+
+    // 脚本和模板可能有副作用，仅执行一次。普通选择规则可兼容旧的文本取值。
+    final lowerRule = rule.toLowerCase();
+    if (lowerRule.contains('@js:') ||
+        lowerRule.contains('<js>') ||
+        rule.contains('{{') ||
+        rule.contains(r'##$##')) {
+      return pageUrl;
+    }
+    final legacy = await evaluate(context);
+    return _isTocUrlReference(legacy) ? resolveUrl(pageUrl, legacy) : pageUrl;
+  }
+
+  static final _invalidTocUrlCharacters = RegExp(r'[\s<>\\\x00-\x1f\x7f]');
+  static final _bareTocPath = RegExp(r"^[a-zA-Z0-9_~!$&'()*+,;=@%-]+$");
+  static final _tocPathExtension = RegExp(r'\.[^./]+$');
+
+  static bool _isTocUrlReference(String value, {bool allowBarePath = false}) {
+    if (allowBarePath && isDynamicScriptUrlTemplate(value)) return true;
+    final address = stripUrlOptions(value);
+    if (address.isEmpty || _invalidTocUrlCharacters.hasMatch(address)) {
+      return false;
+    }
+    final uri = Uri.tryParse(address);
+    if (uri == null) return false;
+    if (uri.hasScheme || uri.hasAuthority || address.startsWith('//')) {
+      final scheme = uri.scheme;
+      return (scheme.isEmpty || scheme == 'http' || scheme == 'https') &&
+          uri.host.isNotEmpty;
+    }
+    // 回退提取的纯文本必须含有地址结构，避免将单词当作路径。
+    return address == '.' ||
+        address == '..' ||
+        address.contains('/') ||
+        uri.hasQuery ||
+        uri.hasFragment ||
+        _tocPathExtension.hasMatch(address) ||
+        (allowBarePath && _bareTocPath.hasMatch(address));
   }
 
   // ---------------------------------------------------------------------------
@@ -592,6 +658,7 @@ class SourceParser {
     final pages = <String>[];
     var currentUrl = tocUrl;
     var pageCount = 0;
+    var isComplete = true;
     while (true) {
       if (!visited.add(currentUrl)) break;
       final response = await _fetch(
@@ -601,17 +668,27 @@ class SourceParser {
       );
       final pageUrl = _pageUrl(response, currentUrl);
       pages.add(pageUrl);
-      final context = RuleContext(
-        baseUrl: pageUrl,
-        sourceKey: source.bookSourceUrl,
-      );
-      final items = await _tocItems(
-        rule,
-        phase,
-        response.body,
-        pageUrl,
-        context,
-      );
+      final context = _sourceContext(source: source, pageUrl: pageUrl);
+      final List<String> items;
+      try {
+        items = await _tocItems(rule, phase, response.body, pageUrl, context);
+      } on ParserException catch (error) {
+        if (chapters.isEmpty ||
+            error.field != 'ruleToc.chapterList' ||
+            error.outcome != RuleOutcome.noMatch) {
+          rethrow;
+        }
+        isComplete = false;
+        diagnostics.add(
+          JsDiagnostic(
+            code: RuleDiagnosticCode.noMatch,
+            message: '第 ${pages.length} 个目录页未匹配到章节，目录分页不完整',
+            ruleField: error.field,
+          ),
+        );
+        break;
+      }
+      final itemContext = context.withRootElementAttributes(true);
       for (final item in items) {
         final index = chapters.length;
         final title = await _itemField(
@@ -619,7 +696,7 @@ class SourceParser {
           'ruleToc.chapterName',
           phase,
           item,
-          context,
+          itemContext,
           pageUrl,
           index,
         );
@@ -628,7 +705,7 @@ class SourceParser {
           'ruleToc.chapterUrl',
           phase,
           item,
-          context,
+          itemContext.withLegadoUrlExtractor(),
           pageUrl,
           index,
         );
@@ -638,21 +715,21 @@ class SourceParser {
             'ruleToc.isVolume',
             phase,
             item,
-            context,
+            itemContext,
           ),
         );
         final isVip = _parseBool(
-          await _scalar(rule.isVip, 'ruleToc.isVip', phase, item, context),
+          await _scalar(rule.isVip, 'ruleToc.isVip', phase, item, itemContext),
         );
         final isPay = _parseBool(
-          await _scalar(rule.isPay, 'ruleToc.isPay', phase, item, context),
+          await _scalar(rule.isPay, 'ruleToc.isPay', phase, item, itemContext),
         );
         final updateTime = await _scalar(
           rule.updateTime,
           'ruleToc.updateTime',
           phase,
           item,
-          context,
+          itemContext,
         );
         chapters.add(
           Chapter(
@@ -675,6 +752,7 @@ class SourceParser {
         content: response.body,
         context: context,
         mode: RuleResultMode.all,
+        throwOnFailure: true,
       );
       String? nextUrl;
       for (final raw in nextResponse.values) {
@@ -704,6 +782,7 @@ class SourceParser {
       chapters: chapters,
       pages: pages,
       diagnostics: diagnostics,
+      isComplete: isComplete,
     );
   }
 
@@ -793,10 +872,7 @@ class SourceParser {
       );
       final pageUrl = _pageUrl(response, currentUrl);
       pages.add(pageUrl);
-      final context = RuleContext(
-        baseUrl: pageUrl,
-        sourceKey: source.bookSourceUrl,
-      );
+      final context = _sourceContext(source: source, pageUrl: pageUrl);
       if (pageCount == 0) {
         title = await _scalar(
           rule.title,
@@ -813,7 +889,9 @@ class SourceParser {
         response.body,
         pageUrl,
         context,
+        allowLiteralImageArray: source.bookSourceType == bookSourceTypeImage,
       );
+      diagnostics.addAll(extraction.diagnostics);
       var pageText = extraction.text;
       final sub = await _evalOptional(
         phase: phase,
@@ -1039,10 +1117,7 @@ class SourceParser {
     _collectReviewUnsupportedDiagnostics(rule, diagnostics);
     final response = await _fetch(phase: phase, url: reviewUrl, source: source);
     final pageUrl = _pageUrl(response, reviewUrl);
-    final context = RuleContext(
-      baseUrl: pageUrl,
-      sourceKey: source.bookSourceUrl,
-    );
+    final context = _sourceContext(source: source, pageUrl: pageUrl);
     final contentResponse = await _eval(
       phase: phase,
       field: 'ruleReview.contentRule',
@@ -1118,11 +1193,11 @@ class SourceParser {
   // 内部实现
   // ---------------------------------------------------------------------------
 
-  SourceRequest _buildRequest({
+  Future<({SourceRequest request, String? bodyJs})> _buildRequest({
     required String phase,
     required String url,
     required BookSource source,
-  }) {
+  }) async {
     final split = splitUrlOptions(url, phase: phase);
     assertNoUnsupportedUrlTemplates(split.url, phase: phase);
     final options = parseUrlRequestOptions(
@@ -1130,22 +1205,150 @@ class SourceParser {
       phase: phase,
       url: split.url,
     );
+    final bodyJs = _readBodyJsOption(
+      split.options,
+      phase: phase,
+      url: split.url,
+    );
     final headers = mergeRequestHeaders(
-      sourceHeaders: parseSourceHeaders(source.header, phase: phase),
+      sourceHeaders: await _resolveSourceHeaders(
+        raw: source.header,
+        phase: phase,
+        url: split.url,
+        source: source,
+      ),
       requestHeaders: options.headers,
     );
-    return SourceRequest(
-      url: split.url,
-      method: options.method ?? SourceRequest.defaultMethod,
-      headers: headers,
-      body: options.body,
-      charset: options.charset,
-      timeout: options.timeout ?? SourceRequest.defaultTimeout,
-      followRedirects:
-          options.followRedirects ?? SourceRequest.defaultFollowRedirects,
-      proxy: options.proxy,
-      dnsIp: options.dnsIp,
+    return (
+      request: SourceRequest(
+        url: split.url,
+        method: options.method ?? SourceRequest.defaultMethod,
+        headers: headers,
+        body: options.body,
+        charset: options.charset,
+        timeout: options.timeout ?? SourceRequest.defaultTimeout,
+        followRedirects:
+            options.followRedirects ?? SourceRequest.defaultFollowRedirects,
+        proxy: options.proxy,
+        dnsIp: options.dnsIp,
+        enabledCookieJar: source.enabledCookieJar,
+      ),
+      bodyJs: bodyJs,
     );
+  }
+
+  /// 从 URL 尾随选项的原始 map 中读取 `bodyJs`（响应体二次处理脚本）。
+  ///
+  /// 官方 `UrlOption` 把空白 `bodyJs` 归一化为 null，因此空字符串或纯空白
+  /// 按未配置处理，不报错也不执行脚本；非字符串值仍按 invalidFormat 报错。
+  static String? _readBodyJsOption(
+    Map<String, dynamic> rawOptions, {
+    required String phase,
+    required String url,
+  }) {
+    if (!rawOptions.containsKey('bodyJs')) return null;
+    final value = rawOptions['bodyJs'];
+    if (value is! String) {
+      throw ParserException(
+        kind: ParserErrorKind.invalidFormat,
+        phase: phase,
+        message: 'URL 选项 bodyJs 必须是字符串',
+        field: 'bodyJs',
+        url: url,
+      );
+    }
+    if (value.trim().isEmpty) return null;
+    return value;
+  }
+
+  /// 解析书源 `header`：普通 JSON 文本走 [parseSourceHeaders]；
+  /// `@js:` / `<js>` 脚本先经 [jsEvaluator] 求值，再把结果按 JSON 对象解析。
+  Future<Map<String, String>> _resolveSourceHeaders({
+    required String? raw,
+    required String phase,
+    required String url,
+    required BookSource source,
+  }) async {
+    final text = raw?.trim() ?? '';
+    if (!text.startsWith('@js:') && !text.startsWith('<js>')) {
+      return parseSourceHeaders(raw, phase: phase);
+    }
+    final script = _extractHeaderJsScript(text);
+    final evaluator = jsEvaluator;
+    if (evaluator == null) {
+      throw ParserException.fromDiagnostic(
+        diagnostic: const JsDiagnostic(
+          code: RuleDiagnosticCode.capabilityUnsupported,
+          message: '[js] 当前未接入 JS 引擎，header @js 暂不支持',
+          capability: 'js',
+          ruleField: 'header',
+        ),
+        phase: phase,
+        field: 'header',
+        rule: raw,
+        url: url,
+      );
+    }
+    final result = await evaluator.evaluate(
+      script,
+      context: _sourceContext(source: source, pageUrl: url),
+    );
+    for (final diagnostic in result.diagnostics) {
+      if (!diagnostic.isError) continue;
+      throw ParserException.fromDiagnostic(
+        diagnostic: JsDiagnostic(
+          code: diagnostic.code,
+          message: diagnostic.message,
+          capability: diagnostic.capability ?? 'js',
+          className: diagnostic.className,
+          member: diagnostic.member,
+          ruleField: 'header',
+          scriptLine: diagnostic.scriptLine,
+          scriptCol: diagnostic.scriptCol,
+          elapsedMs: diagnostic.elapsedMs,
+          jsStack: diagnostic.jsStack,
+        ),
+        phase: phase,
+        field: 'header',
+        rule: raw,
+        url: url,
+      );
+    }
+    final values = result.values
+        .map((v) => v.trim())
+        .where((v) => v.isNotEmpty)
+        .toList(growable: false);
+    if (values.isEmpty) {
+      throw ParserException(
+        kind: ParserErrorKind.invalidFormat,
+        phase: phase,
+        message: '书源 header 的 JS 脚本未返回 JSON 对象',
+        field: 'header',
+        rule: raw,
+        url: url,
+      );
+    }
+    try {
+      return parseSourceHeaders(values.first, phase: phase);
+    } on ParserException catch (e) {
+      throw ParserException(
+        kind: e.kind,
+        phase: e.phase,
+        message: e.message,
+        field: 'header',
+        rule: raw,
+        url: url,
+        cause: e,
+      );
+    }
+  }
+
+  /// 从 `@js:` 前缀或 `<js>...</js>` 包裹的 header 文本中提取脚本。
+  static String _extractHeaderJsScript(String text) {
+    if (text.startsWith('@js:')) return text.substring(4).trim();
+    final close = text.lastIndexOf('</js>');
+    if (close > 0) return text.substring(4, close).trim();
+    return text.substring(4).trim();
   }
 
   Future<SourceResponse> _fetch({
@@ -1153,7 +1356,8 @@ class SourceParser {
     required String url,
     required BookSource source,
   }) async {
-    final request = _buildRequest(phase: phase, url: url, source: source);
+    final built = await _buildRequest(phase: phase, url: url, source: source);
+    final request = built.request;
     final SourceResponse response;
     try {
       response = await _sendRequest(
@@ -1186,18 +1390,130 @@ class SourceParser {
         statusCode: response.statusCode,
       );
     }
-    if (response.body.trim().isEmpty) {
+    final bodyJs = built.bodyJs;
+    if (bodyJs == null) {
+      if (response.body.trim().isEmpty) {
+        throw ParserException.fromDiagnostic(
+          diagnostic: const JsDiagnostic(
+            code: RuleDiagnosticCode.noMatch,
+            message: '响应正文为空',
+          ),
+          phase: phase,
+          url: finalUrl,
+          statusCode: response.statusCode,
+        );
+      }
+      return response;
+    }
+    // 配置了 bodyJs 时即便原始响应 body 为空/空白也执行脚本，
+    // 与官方 AnalyzeUrl 普通 HTTP 分支只判断 bodyJs != null 一致。
+    final body = await _applyBodyJs(
+      script: bodyJs,
+      response: response,
+      phase: phase,
+      url: finalUrl,
+      source: source,
+    );
+    return SourceResponse(
+      url: response.url,
+      statusCode: response.statusCode,
+      body: body,
+      headers: response.headers,
+      setCookieHeaders: response.setCookieHeaders,
+      contentType: response.contentType,
+      charset: response.charset,
+      bodyBytes: response.bodyBytes,
+      duration: response.duration,
+    );
+  }
+
+  /// 执行 URL 选项 `bodyJs`：在 HTTP 成功响应解码之后、交给规则解析之前，
+  /// 以响应文本作为 JS 全局 `result` 执行脚本，取第一条字符串结果作为后续
+  /// 解析用的响应体。请求本身的 body 不受影响。
+  ///
+  /// 与官方 `AnalyzeUrl` 普通 HTTP 分支一致：只要配置了非空 `bodyJs` 就调用
+  /// `evalJS(bodyJs, response.body)` 并把返回值写回响应体，即使原始响应为空
+  /// 或脚本返回空字符串也照常回填，由后续规则自行判定命中与否。
+  /// 未注入求值器、脚本执行报错或未产出字符串结果时抛 [ParserException]。
+  Future<String> _applyBodyJs({
+    required String script,
+    required SourceResponse response,
+    required String phase,
+    required String url,
+    required BookSource source,
+  }) async {
+    final evaluator = jsEvaluator;
+    if (evaluator == null) {
+      throw ParserException.fromDiagnostic(
+        diagnostic: const JsDiagnostic(
+          code: RuleDiagnosticCode.capabilityUnsupported,
+          message: '[js] 当前未接入 JS 引擎，bodyJs 暂不支持',
+          capability: 'js',
+          ruleField: 'bodyJs',
+        ),
+        phase: phase,
+        field: 'bodyJs',
+        rule: script,
+        url: url,
+      );
+    }
+    final JsEvaluationResult result;
+    try {
+      result = await evaluator.evaluate(
+        script,
+        content: response.body,
+        context: _sourceContext(source: source, pageUrl: url),
+      );
+    } on ParserException {
+      rethrow;
+    } catch (e) {
+      throw ParserException(
+        kind: ParserErrorKind.ruleEvaluation,
+        phase: phase,
+        message: 'bodyJs 求值异常: $e',
+        field: 'bodyJs',
+        rule: script,
+        url: url,
+        cause: e,
+      );
+    }
+    final diagnostic = _dominantDiagnostic(result.diagnostics);
+    if (diagnostic != null) {
+      throw ParserException.fromDiagnostic(
+        diagnostic: JsDiagnostic(
+          code: diagnostic.code,
+          message: diagnostic.message,
+          capability: diagnostic.capability ?? 'js',
+          className: diagnostic.className,
+          member: diagnostic.member,
+          ruleField: 'bodyJs',
+          scriptLine: diagnostic.scriptLine,
+          scriptCol: diagnostic.scriptCol,
+          elapsedMs: diagnostic.elapsedMs,
+          jsStack: diagnostic.jsStack,
+        ),
+        phase: phase,
+        field: 'bodyJs',
+        rule: script,
+        url: url,
+      );
+    }
+    if (result.values.isEmpty) {
       throw ParserException.fromDiagnostic(
         diagnostic: const JsDiagnostic(
           code: RuleDiagnosticCode.noMatch,
-          message: '响应正文为空',
+          message: 'bodyJs 脚本未返回字符串结果',
+          ruleField: 'bodyJs',
         ),
         phase: phase,
-        url: finalUrl,
-        statusCode: response.statusCode,
+        field: 'bodyJs',
+        rule: script,
+        url: url,
       );
     }
-    return response;
+    final body = result.values.first;
+    // 脚本返回空字符串时同样作为响应体交给后续规则，不在此处报 emptyResult。
+    return body;
   }
 
   /// 发送请求：注入 [rateLimiter] 时先按书源 `concurrentRate` 获取限速许可。
@@ -1256,6 +1572,75 @@ class SourceParser {
     return resolved.isEmpty ? stripUrlOptions(requestUrl) : resolved;
   }
 
+  /// 书源 header 中允许进入 [RuleContext.sourceHeaders] 快照的公开配置项。
+  ///
+  /// Cookie / Authorization / Proxy-Authorization / Referer 等可能携带凭据
+  /// 或会话信息的请求头不在白名单内，不写入规则求值上下文。
+  static const Set<String> _publicSourceHeaderNames = <String>{
+    'user-agent',
+    'accept',
+    'accept-language',
+    'accept-encoding',
+    'content-type',
+    'content-language',
+    'cache-control',
+    'pragma',
+  };
+
+  /// 书源快照：`variable` 持久字段文本；未配置或空白时为 null。
+  ///
+  /// 该字段在 [BookSource] 中未被显式建模，作为未知字段原样保留在
+  /// [BookSource.extra] 中，因此这里只读取真实持久字段，绝不使用单次规则
+  /// 求值的临时 `variables`。
+  String? _sourceVariableSnapshot(BookSource source) {
+    final raw = source.extra['variable'];
+    if (raw is String && raw.trim().isNotEmpty) return raw;
+    return null;
+  }
+
+  /// 书源快照：`header` 中的公开请求头配置（见 [_publicSourceHeaderNames]）。
+  ///
+  /// `@js:` / `<js>` 形式的 header 需要求值，且已在请求阶段解析，这里不重复
+  /// 求值也不引入新的失败路径；非法 JSON 同样降级为空映射。
+  Map<String, String> _sourceHeaderSnapshot(String? raw) {
+    final text = raw?.trim() ?? '';
+    if (text.isEmpty) return const <String, String>{};
+    if (text.startsWith('@js:') || text.startsWith('<js>')) {
+      return const <String, String>{};
+    }
+    final Map<String, String> parsed;
+    try {
+      parsed = parseSourceHeaders(raw, phase: 'sourceSnapshot');
+    } on Object {
+      return const <String, String>{};
+    }
+    final filtered = <String, String>{};
+    for (final entry in parsed.entries) {
+      if (_publicSourceHeaderNames.contains(entry.key.toLowerCase())) {
+        filtered[entry.key] = entry.value;
+      }
+    }
+    if (filtered.isEmpty) return const <String, String>{};
+    return Map<String, String>.unmodifiable(filtered);
+  }
+
+  /// 构造带书源快照的 [RuleContext]：页面地址仍为 [pageUrl]。
+  ///
+  /// `sourceKey` 必须是 [BookSource.sourceKey]（仓库内部唯一键），不能使用
+  /// `bookSourceUrl`：同址异名书源的内部键各不相同，若用地址会让 `cache.*`
+  /// 分区与 `sourceKey` 全局在兄弟书源之间串数据。真实地址仍通过 `sourceUrl`
+  /// 传给 `source.getKey()` / `source.bookSourceUrl`，两者互不替代。
+  RuleContext _sourceContext({
+    required BookSource source,
+    required String pageUrl,
+  }) => RuleContext(
+    baseUrl: pageUrl,
+    sourceKey: source.sourceKey,
+    sourceUrl: source.bookSourceUrl,
+    sourceVariable: _sourceVariableSnapshot(source),
+    sourceHeaders: _sourceHeaderSnapshot(source.header),
+  );
+
   Future<List<SearchBook>> _parseBookList({
     required BookSource source,
     required BookListRule rule,
@@ -1264,10 +1649,7 @@ class SourceParser {
     required String pageUrl,
     required String body,
   }) async {
-    final context = RuleContext(
-      baseUrl: pageUrl,
-      sourceKey: source.bookSourceUrl,
-    );
+    final context = _sourceContext(source: source, pageUrl: pageUrl);
     final listResponse = await _eval(
       phase: phase,
       field: '$fieldPrefix.bookList',
@@ -1290,58 +1672,68 @@ class SourceParser {
       );
     }
     final books = <SearchBook>[];
+    final itemContext = context.withRootElementAttributes(true);
+    ParserException? firstMissingName;
     for (var i = 0; i < items.length; i++) {
       final item = items[i];
-      final name = await _itemField(
-        rule.name,
-        '$fieldPrefix.name',
-        phase,
-        item,
-        context,
-        pageUrl,
-        i,
-      );
+      final String name;
+      try {
+        name = await _itemField(
+          rule.name,
+          '$fieldPrefix.name',
+          phase,
+          item,
+          itemContext,
+          pageUrl,
+          i,
+        );
+      } on ParserException catch (error) {
+        if (phase != 'explore' || error.outcome != RuleOutcome.noMatch) rethrow;
+        // 发现列表可能混有分隔等非书籍元素。整页无书名时保留首条错误。
+        firstMissingName ??= error;
+        continue;
+      }
       final author = await _scalar(
         rule.author,
         '$fieldPrefix.author',
         phase,
         item,
-        context,
+        itemContext,
       );
       final intro = await _scalar(
         rule.intro,
         '$fieldPrefix.intro',
         phase,
         item,
-        context,
+        itemContext,
       );
       final kind = await _scalar(
         rule.kind,
         '$fieldPrefix.kind',
         phase,
         item,
-        context,
+        itemContext,
       );
       final lastChapter = await _scalar(
         rule.lastChapter,
         '$fieldPrefix.lastChapter',
         phase,
         item,
-        context,
+        itemContext,
       );
       final updateTime = await _scalar(
         rule.updateTime,
         '$fieldPrefix.updateTime',
         phase,
         item,
-        context,
+        itemContext,
       );
       final bookUrlRaw = await _itemField(
         rule.bookUrl,
         '$fieldPrefix.bookUrl',
         phase,
         item,
-        context,
+        itemContext,
         pageUrl,
         i,
       );
@@ -1350,14 +1742,14 @@ class SourceParser {
         '$fieldPrefix.coverUrl',
         phase,
         item,
-        context,
+        itemContext,
       );
       final wordCount = await _scalar(
         rule.wordCount,
         '$fieldPrefix.wordCount',
         phase,
         item,
-        context,
+        itemContext,
       );
       books.add(
         SearchBook(
@@ -1375,6 +1767,7 @@ class SourceParser {
         ),
       );
     }
+    if (books.isEmpty && firstMissingName != null) throw firstMissingName;
     final checkKeyWord = rule.checkKeyWord?.trim() ?? '';
     if (checkKeyWord.isNotEmpty) {
       final matched = books
@@ -1442,8 +1835,43 @@ class SourceParser {
     String phase,
     String body,
     String pageUrl,
-    RuleContext context,
-  ) async {
+    RuleContext context, {
+    bool allowLiteralImageArray = false,
+  }) async {
+    // 图片源的 `@js:` 正文规则若静态识别出「按字面量键读页面内联 JSON
+    // 字符串数组、并拼 <img> 输出」的明确意图，则改用受限字面量数组提取：
+    // 不执行脚本，也不把页面其它脚本里的图片当正文。
+    final literalImageArrayRule = allowLiteralImageArray
+        ? LiteralImageArrayRule.tryParse(contentRule)
+        : null;
+    if (literalImageArrayRule != null) {
+      final extraction = literalImageArrayRule.extract(body);
+      final diagnostics = <JsDiagnostic>[];
+      if (extraction.error.isNotEmpty) {
+        diagnostics.add(
+          JsDiagnostic(
+            code: extraction.limitExceeded
+                ? RuleDiagnosticCode.resourceLimit
+                : RuleDiagnosticCode.noMatch,
+            message: extraction.error,
+            ruleField: 'ruleContent.content',
+          ),
+        );
+      } else if (extraction.rejected > 0) {
+        diagnostics.add(
+          JsDiagnostic(
+            code: RuleDiagnosticCode.noMatch,
+            message: '字面量图片数组丢弃了 ${extraction.rejected} 条非法条目',
+            ruleField: 'ruleContent.content',
+          ),
+        );
+      }
+      return (
+        values: extraction.values,
+        text: extraction.values.join('\n'),
+        diagnostics: diagnostics,
+      );
+    }
     final primary = await _eval(
       phase: phase,
       field: 'ruleContent.content',
@@ -1643,7 +2071,9 @@ class SourceParser {
         RuleRequest(
           rule: rule,
           content: content,
-          context: context.withXPathElementAsXml(_isXPathContainerField(field)),
+          context: context
+              .withXPathElementAsXml(_isXPathContainerField(field))
+              .withCssElementAsHtml(_isXPathContainerField(field)),
           mode: mode,
         ),
       );
@@ -1669,11 +2099,12 @@ class SourceParser {
     required Object? content,
     required RuleContext context,
     RuleResultMode mode = RuleResultMode.first,
-  }) {
+    bool throwOnFailure = false,
+  }) async {
     if (rule == null || rule.trim().isEmpty) {
-      return Future<RuleResponse>.value(const RuleResponse());
+      return const RuleResponse();
     }
-    return _eval(
+    final response = await _eval(
       phase: phase,
       field: field,
       rule: rule,
@@ -1681,6 +2112,19 @@ class SourceParser {
       context: context,
       mode: mode,
     );
+    if (throwOnFailure) {
+      final diagnostic = _dominantDiagnostic(response.diagnostics);
+      if (diagnostic != null) {
+        throw ParserException.fromDiagnostic(
+          diagnostic: diagnostic,
+          phase: phase,
+          field: field,
+          rule: rule,
+          url: context.baseUrl,
+        );
+      }
+    }
+    return response;
   }
 
   /// 可选单值字段：规则缺失或结果为空时返回空串。

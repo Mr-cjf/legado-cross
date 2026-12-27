@@ -123,3 +123,21 @@
   - 兼容限制之外的 dsh 新版本或上游包结构变化是否可安装，取决于 App 是否同步适配，未验证前不承诺。
 - 已核实的事实：Android 原生 Node 运行时随 APK 构建并打包（构建脚本 `scripts/dsh/android_node/build_android_node.py`），App 侧装配 Android 内嵌运行时后端，不读取 Windows 运行时清单，也不加载 `LEGADO_DSH_PATH`、托管目录或 PATH。锁清单（主包 + 84 个依赖，含 `sdk-minimal` 与代理路径所需的 `undici@8.12.4`，计主包共 85 个包）、`dist-tags.latest` 上限、兼容筛选、锁清单 `lockHash` 校验与更新/回退状态逻辑已实现并有离线单元测试覆盖，这些测试不联网、不调用模型、不启动 Node，不能替代真机端到端验收。界面入口与更新区文案按仓库当前代码核对，界面位置、文案与可用性以你手上同一版本 App 为准。
 - 相关文档：`docs/dsh-updates.md`（更新机制、维护者说明与 Windows 步骤）、`docs/agent-integration.md`（内嵌 dsh 与外接模式）、`docs/platform-matrix.md`（平台验证状态）、`docs/evidence/wave-7/legacy-mobile-bridge.md`（已废弃的旧本机伴侣方案存档）。
+
+### GitHub Actions 签名配置与发版验收（维护者）
+
+在仓库 **Settings → Environments → android-signing** 中将部署分支限制为 `main`，并一次性保存以下 Environment Secrets。沿用上一公开版 APK 的原签名密钥和对应口令。密钥库、其 Base64 内容和口令只通过受控配置录入，勿放进聊天、Git、构建日志或附件。
+
+| Secret | 含义 |
+| --- | --- |
+| `LEGADO_ANDROID_KEYSTORE_BASE64` | 原签名密钥库文件的 Base64 编码 |
+| `LEGADO_ANDROID_STORE_PASSWORD` | 密钥库口令 |
+| `LEGADO_ANDROID_KEY_ALIAS` | 密钥库内原签名私钥条目的别名 |
+| `LEGADO_ANDROID_KEY_PASSWORD` | 该私钥条目的口令 |
+
+可信的签名作业绑定 `android-signing`，仅在推送到 `main` 或手动选择 `main` 时运行。这四项 Secret 仅注入签名步骤。后续发版沿用已保存的配置，无需逐次输入。
+
+- **测试附件**的名称以 `-test-only` 结尾，使用调试证书，只供干净安装测试。
+- **签名附件**取自使用原密钥的签名作业，通过以下两项验收后方可用于发布和旧版升级。
+  1. **核验证书指纹**。分别对签名附件中的新 APK 和上一公开版 APK 运行 `apksigner verify --print-certs`，确认两者签名验证通过且签名证书 SHA-256 指纹一致。
+  2. **在真机上覆盖更新**。用已装上一公开版的 Android 真机测试，确认新旧 APK 包名一致、新版 `versionCode` 更高，直接覆盖安装后能启动，且书架、书源和阅读进度保留。遇到签名冲突或指纹无法确认时，暂停升级并保留现有安装和数据。

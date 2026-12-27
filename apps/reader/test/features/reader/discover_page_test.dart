@@ -1,8 +1,10 @@
+import 'dart:async' show Completer;
 import 'dart:ui' show SemanticsAction, Tristate;
 
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:legado_cross/core/contracts/book_source_repository.dart';
+import 'package:legado_cross/core/contracts/source_http_client.dart';
 import 'package:legado_cross/core/impl/in_memory_book_source_repository.dart';
 import 'package:legado_cross/core/models/book_source.dart';
 import 'package:legado_cross/core/parser/parser.dart';
@@ -194,6 +196,19 @@ class _CountingRepository extends InMemoryBookSourceRepository {
   Future<List<BookSource>> getAll() async {
     reads++;
     return super.getAll();
+  }
+}
+
+class _DelayedFirstRequestClient extends FakeSourceHttpClient {
+  _DelayedFirstRequestClient(super.routes);
+
+  final firstResponse = Completer<SourceResponse>();
+
+  @override
+  Future<SourceResponse> send(SourceRequest request) {
+    if (requests.isNotEmpty) return super.send(request);
+    requests.add(request);
+    return firstResponse.future;
   }
 }
 
@@ -1251,6 +1266,9 @@ void main() {
     await tester.tap(_sourceHeading('甲源'));
     await tester.pumpAndSettle();
     expect(_choice('甲类'), findsNothing);
+    // 定向进入只展开目标书源：乙源已收起，需要时再展开。
+    await tester.tap(_sourceHeading('乙源'));
+    await tester.pumpAndSettle();
     await tester.tap(_choice('乙类'));
     await tester.pumpAndSettle();
     expect(find.byType(CategoryBookList), findsOneWidget);
@@ -1336,6 +1354,69 @@ void main() {
     ]);
   });
 
+  testWidgets('看分类从甲切到乙再回甲，甲的迟到旧结果不会覆盖新书单', (tester) async {
+    const aUrl = 'https://a.test';
+    const bUrl = 'https://b.test';
+    final repository = InMemoryBookSourceRepository(
+      initialSources: [
+        _source('甲源', aUrl, '[{"title":"甲类","url":"/list"}]'),
+        _source('乙源', bUrl, '[{"title":"乙类","url":"/list"}]'),
+      ],
+    );
+    final client = _DelayedFirstRequestClient({
+      '$aUrl/list': '甲的新书',
+      '$bUrl/list': '乙的书',
+    });
+    final parser = SourceParser(
+      httpClient: client,
+      ruleEngine: FakeRuleEngine(
+        (request) => switch (request.rule) {
+          'rows' => many([request.content as String]),
+          'name' => one(request.content as String),
+          'url' => one('/book'),
+          _ => many([]),
+        },
+      ),
+    );
+
+    Future<void> jumpTo(String sourceUrl, int revision) => _pumpPage(
+      tester,
+      repository: repository,
+      client: client,
+      parser: parser,
+      initialSourceUrl: sourceUrl,
+      discoverJumpRevision: revision,
+    );
+
+    await jumpTo(aUrl, 1);
+    await tester.tap(_choice('甲类'));
+    await tester.pump();
+    expect(client.requests.single.url, '$aUrl/list');
+
+    await jumpTo(bUrl, 2);
+    await tester.tap(_choice('乙类'));
+    await tester.pumpAndSettle();
+    expect(find.text('乙的书'), findsWidgets);
+
+    await jumpTo(aUrl, 3);
+    await tester.tap(_choice('甲类'));
+    await tester.pumpAndSettle();
+    expect(find.text('甲的新书'), findsWidgets);
+    expect(client.requests.map((request) => request.url), [
+      '$aUrl/list',
+      '$bUrl/list',
+      '$aUrl/list',
+    ]);
+
+    client.firstResponse.complete(
+      const SourceResponse(url: '$aUrl/list', statusCode: 200, body: '甲的旧书'),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('甲的新书'), findsWidgets);
+    expect(find.text('甲的旧书'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('写库更新已有源后显式跳转使用最新发现配置', (tester) async {
     const aUrl = 'https://a.test';
     final oldSource = _source('甲源', aUrl, '[{"title":"旧分类","url":"/old"}]');
@@ -1400,5 +1481,139 @@ void main() {
     await tester.tap(_action('管理书源'));
     expect(managed, 1);
     semantics.dispose();
+  });
+
+  testWidgets('定向进入同址异名书源：收起旧源、清旧结果并只展开目标源', (tester) async {
+    const url = 'https://same.test';
+    // 同网址异名：两条书源共享地址，靠 sourceKey 区分。
+    final alpha = _source(
+      '甲源',
+      url,
+      '[{"title":"甲分类","url":"/cat"}]',
+    ).copyWith(sourceKey: BookSource.variantKey(url, '甲源'));
+    final beta = _source(
+      '乙源',
+      url,
+      '[{"title":"乙分类","url":"/cat"}]',
+    ).copyWith(sourceKey: BookSource.variantKey(url, '乙源'));
+    final client = FakeSourceHttpClient({'$url/cat': 'one'});
+    final parser = _parser(client);
+    final repository = InMemoryBookSourceRepository(
+      initialSources: [alpha, beta],
+    );
+
+    await _pumpPage(
+      tester,
+      repository: repository,
+      client: client,
+      parser: parser,
+      size: const Size(821, 1050),
+      initialSourceUrl: alpha.sourceKey,
+    );
+    expect(_choice('甲分类'), findsOneWidget);
+    expect(_choice('乙分类'), findsNothing);
+
+    await tester.tap(_choice('甲分类'));
+    await tester.pumpAndSettle();
+    expect(find.byType(CategoryBookList), findsOneWidget);
+    expect(find.text('发现的书'), findsWidgets);
+
+    // 定向进入同址异名的乙源：旧结果清空、旧源收起，只展开乙源。
+    await _pumpPage(
+      tester,
+      repository: repository,
+      client: client,
+      parser: parser,
+      size: const Size(821, 1050),
+      initialSourceUrl: beta.sourceKey,
+      discoverJumpRevision: 1,
+    );
+    expect(_choice('乙分类'), findsOneWidget);
+    expect(_choice('甲分类'), findsNothing);
+    expect(find.byType(CategoryBookList), findsNothing);
+    expect(find.text('选择一个书源分类查看书单。'), findsOneWidget);
+  });
+
+  testWidgets('定向目标缺少发现入口时清掉旧结果，不继续显示上一个源', (tester) async {
+    const aUrl = 'https://a.test';
+    final a = _source('甲源', aUrl, '[{"title":"甲类","url":"/a"}]');
+    final client = FakeSourceHttpClient({'$aUrl/a': 'one'});
+    final parser = _parser(client);
+    final repository = InMemoryBookSourceRepository(initialSources: [a]);
+
+    await _pumpPage(
+      tester,
+      repository: repository,
+      client: client,
+      parser: parser,
+      size: const Size(821, 1050),
+      initialSourceUrl: aUrl,
+    );
+    await tester.tap(_choice('甲类'));
+    await tester.pumpAndSettle();
+    expect(find.byType(CategoryBookList), findsOneWidget);
+
+    // 定向到一个没有发现入口的书源：旧结果必须清掉。
+    await _pumpPage(
+      tester,
+      repository: repository,
+      client: client,
+      parser: parser,
+      size: const Size(821, 1050),
+      initialSourceUrl: 'https://missing.test',
+      discoverJumpRevision: 1,
+    );
+    expect(find.byType(CategoryBookList), findsNothing);
+    expect(find.text('选择一个书源分类查看书单。'), findsOneWidget);
+  });
+
+  testWidgets('窄屏长目录定向到屏外目标时自动滚到目标，分类入口可直接点击', (tester) async {
+    const sourceCount = 20;
+    String pad(int value) => value.toString().padLeft(2, '0');
+    final sources = [
+      for (var i = 1; i <= sourceCount; i++)
+        _source(
+          '源${pad(i)}',
+          'https://s$i.test',
+          '[{"title":"分类${pad(i)}","url":"/list"}]',
+        ),
+    ];
+    final client = FakeSourceHttpClient({});
+    final parser = _parser(client);
+    final repository = InMemoryBookSourceRepository(initialSources: sources);
+
+    // 定向到目录末项：目标书源原本在窄屏可视区之外，
+    // 页面应自行滚到目标，末项的分类入口无需人工滚动即可点击。
+    await _pumpPage(
+      tester,
+      repository: repository,
+      client: client,
+      parser: parser,
+      size: const Size(390, 844),
+      initialSourceUrl: 'https://s$sourceCount.test',
+    );
+    expect(_choice('分类${pad(sourceCount)}'), findsOneWidget);
+    expect(_choice('分类${pad(sourceCount)}').hitTestable(), findsOneWidget);
+    expect(_choice('分类${pad(sourceCount - 1)}'), findsNothing);
+
+    // 目标分类入口无需人工滚动即可点击：点下去能进入书单视图。
+    await tester.tap(_choice('分类${pad(sourceCount)}'));
+    await tester.pumpAndSettle();
+    expect(find.byType(CategoryBookList), findsOneWidget);
+
+    // 再定向回目录首项：同样应自动滚回目标位置，首项分类入口直接可点击。
+    await _pumpPage(
+      tester,
+      repository: repository,
+      client: client,
+      parser: parser,
+      size: const Size(390, 844),
+      initialSourceUrl: 'https://s1.test',
+      discoverJumpRevision: 1,
+    );
+    expect(_choice('分类${pad(1)}'), findsOneWidget);
+    expect(_choice('分类${pad(1)}').hitTestable(), findsOneWidget);
+    expect(_choice('分类${pad(sourceCount)}'), findsNothing);
+    expect(tester.takeException(), isNull);
   });
 }

@@ -90,6 +90,34 @@ void main() {
       expect(nameRequest.context.baseUrl, url);
     });
 
+    test('书源 enabledCookieJar=false 传入 SourceRequest', () async {
+      const url = 'https://example.test/search?q=%E7%A4%BA%E4%BE%8B&page=1';
+      final http = FakeSourceHttpClient(<String, Object>{url: _searchHtml});
+      final engine = FakeRuleEngine(_searchHandler());
+      final parser = SourceParser(ruleEngine: engine, httpClient: http);
+
+      await parser.search(
+        searchSource().copyWith(enabledCookieJar: false),
+        '示例',
+      );
+
+      expect(http.requests.single.enabledCookieJar, isFalse);
+    });
+
+    test('书源 enabledCookieJar=true 传入 SourceRequest', () async {
+      const url = 'https://example.test/search?q=%E7%A4%BA%E4%BE%8B&page=1';
+      final http = FakeSourceHttpClient(<String, Object>{url: _searchHtml});
+      final engine = FakeRuleEngine(_searchHandler());
+      final parser = SourceParser(ruleEngine: engine, httpClient: http);
+
+      await parser.search(
+        searchSource().copyWith(enabledCookieJar: true),
+        '示例',
+      );
+
+      expect(http.requests.single.enabledCookieJar, isTrue);
+    });
+
     test('checkKeyWord 过滤不匹配条目', () async {
       final ruleSearch = <String, dynamic>{
         'checkKeyWord': '示例',

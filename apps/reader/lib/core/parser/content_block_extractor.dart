@@ -15,6 +15,7 @@ import 'package:html/dom.dart' as dom;
 import 'package:html/parser.dart' as html_parser;
 
 import 'content_blocks.dart';
+import 'literal_image_array_rule.dart';
 import 'url_utils.dart';
 
 /// 图片 `src` 的懒加载/真实地址候选属性，按优先级读取第一个非空值。
@@ -199,6 +200,12 @@ List<ContentBlock> buildPageContentBlocks({
   for (final rawValue in values) {
     final value = rawValue.trim();
     if (value.isEmpty) continue;
+    // 字面量数组已给出独立的图片地址，每项无需文件扩展名，也无需再次拆分。
+    if (imageSourceHint == ContentBlockSources.literalArray &&
+        LiteralImageArrayRule.isAllowedLiteralImageUrl(rawValue)) {
+      addImage(value, source: imageSourceHint);
+      continue;
+    }
     // 1) 内嵌图片的 HTML 片段：交给 HTML 解析器按文档顺序遍历。
     if (value.contains('<')) {
       dom.DocumentFragment? fragment;
@@ -312,6 +319,9 @@ String _normalizeBlockText(String raw) {
 /// 提取属性、`@js` 拼接 `<img>` 的静态部分）记为 `attr-js`。
 String imageSourceKindHint(String staticRule) {
   final lower = staticRule.trim().toLowerCase();
+  if (LiteralImageArrayRule.tryParse(staticRule) != null) {
+    return ContentBlockSources.literalArray;
+  }
   if (lower.startsWith('@json:') ||
       lower.startsWith(r'$') ||
       lower.contains('@json:')) {

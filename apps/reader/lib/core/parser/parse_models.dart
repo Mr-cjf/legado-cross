@@ -292,6 +292,7 @@ class TocResult {
     required this.chapters,
     this.pages = const <String>[],
     this.diagnostics = const <JsDiagnostic>[],
+    this.isComplete = true,
   });
 
   final List<Chapter> chapters;
@@ -299,8 +300,11 @@ class TocResult {
   /// 实际抓取的目录页 URL（含首页）。
   final List<String> pages;
 
-  /// 目录阶段产生的结构化诊断（如未接入能力的字段）。
+  /// 目录阶段产生的结构化诊断（如后续页无匹配、未接入能力的字段）。
   final List<JsDiagnostic> diagnostics;
+
+  /// 后续页章节列表无匹配而提前停止时为 false。
+  final bool isComplete;
 }
 
 /// `ruleContent.imageStyle` 的显示模式（**语义待验证**）。

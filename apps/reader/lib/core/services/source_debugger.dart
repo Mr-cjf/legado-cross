@@ -396,9 +396,12 @@ class SourceDebugger {
         ? verifyDefaultKeyword
         : searchKeyword.trim();
     final effectiveTimeout = timeout ?? defaultTimeout;
+    // 候选书源的调试与验证请求均由 candidateParser 经 SourceParser._buildRequest
+    // 构造，书源级 enabledCookieJar 等请求配置随候选 BookSource 传入。
     final candidateParser = SourceParser(
       ruleEngine: parser.ruleEngine,
       httpClient: parser.httpClient,
+      jsEvaluator: parser.jsEvaluator,
       maxPages: maxPages,
     );
     final stages = <VerificationStage>[];

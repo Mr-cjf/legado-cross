@@ -197,6 +197,36 @@ class _AddSourceDialogState extends State<_AddSourceDialog> {
       .where((source) => source.sourceKey == _selectedSourceKey)
       .firstOrNull;
 
+  /// 当前下拉选中的图片源：按 sourceKey 精确命中。
+  ///
+  /// 未选中任何源，或选中的源不是图片源时返回 null —— 此时不提供分类入口，
+  /// 避免「看分类」跳进另一个源。
+  BookSource? get _selectedImageSource {
+    final key = _selectedSourceKey;
+    if (key == null) return null;
+    return _imageSourceByKey(key);
+  }
+
+  /// 「在此搜书」的目标：优先当前选中的图片源，否则退回已保存列表里的首个图片源。
+  BookSource? get _searchHereSource =>
+      _selectedImageSource ??
+      _savedSources.where((source) => source.bookSourceType == 2).firstOrNull;
+
+  /// 按 sourceKey 在当前列表与已保存列表中查找图片源；命中但不是图片源时返回 null。
+  BookSource? _imageSourceByKey(String key) {
+    for (final source in _sources) {
+      if (source.sourceKey == key) {
+        return source.bookSourceType == 2 ? source : null;
+      }
+    }
+    for (final source in _savedSources) {
+      if (source.sourceKey == key) {
+        return source.bookSourceType == 2 ? source : null;
+      }
+    }
+    return null;
+  }
+
   void _focusAfterBuild(FocusNode node) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted &&
@@ -899,9 +929,9 @@ class _AddSourceDialogState extends State<_AddSourceDialog> {
         ? null
         : _searchUnavailableReason(source);
     final outcome = _outcome;
-    final imageSource = _savedSources
-        .where((source) => source.bookSourceType == 2)
-        .firstOrNull;
+    // 「看分类」只跟随当前下拉选中的源；没有选中图片源时不提供该入口。
+    final imageSource = _selectedImageSource;
+    final searchHereSource = _searchHereSource;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
@@ -910,11 +940,12 @@ class _AddSourceDialogState extends State<_AddSourceDialog> {
           _ImportSummaryBox(outcome: outcome, addedCount: _addedCount),
           const SizedBox(height: 16),
         ],
-        if (imageSource != null)
+        if (imageSource != null || searchHereSource != null)
           Wrap(
             spacing: 8,
             children: [
-              if (imageSource.enabledExplore &&
+              if (imageSource != null &&
+                  imageSource.enabledExplore &&
                   sourceHasDiscoverCapability(imageSource) &&
                   widget.onDiscoverSource != null)
                 OutlinedButton(
@@ -926,12 +957,12 @@ class _AddSourceDialogState extends State<_AddSourceDialog> {
                         },
                   child: const Text('看分类'),
                 ),
-              if (_isSearchable(imageSource))
+              if (searchHereSource != null && _isSearchable(searchHereSource))
                 OutlinedButton(
                   onPressed: _blocked
                       ? null
                       : () {
-                          _chooseSource(imageSource.sourceKey);
+                          _chooseSource(searchHereSource.sourceKey);
                           _focusAfterBuild(_keywordFocus);
                         },
                   child: const Text('在此搜书'),

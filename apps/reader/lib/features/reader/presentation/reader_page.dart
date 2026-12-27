@@ -81,6 +81,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
 
   ChapterText? _chapter;
   int _chapterIndex = 0;
+  int? _resumeChapterIndex;
   bool _chapterLoading = false;
   int? _jumpingIndex;
   String? _chapterError;
@@ -188,6 +189,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
         );
     final progress = widget.controller.progressFor(widget.book);
     _chapterIndex = startAt ?? progress?.chapterIndex ?? 0;
+    _resumeChapterIndex = null;
     _pendingOffset = startAt == null ? progress?.charOffset ?? 0 : 0;
     _scrollCharOffset = _pendingOffset;
     _scrollFraction = startAt == null ? progress?.chapterFraction ?? 0 : 0;
@@ -250,8 +252,9 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
   void _applyChapterInstruction(int? index, {bool force = false}) {
     if (index == null || _leaving) return;
     final toc = _toc;
-    if (toc == null || toc.isEmpty) {
+    if (toc == null || toc.isEmpty || _tocLoading) {
       _chapterIndex = index < 0 ? 0 : index;
+      _resumeChapterIndex = null;
       _pendingOffset = 0;
       _scrollCharOffset = 0;
       _scrollFraction = 0;
@@ -342,7 +345,8 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     }
     if (!mounted || request != _bookRequestId || _leaving) return;
     try {
-      final toc = await controller.content.loadToc(book);
+      final (chapters: toc, :isComplete) = await controller.content
+          .loadTocWithStatus(book);
       if (!mounted || request != _bookRequestId || _leaving) return;
       if (toc.isEmpty) {
         setState(() {
@@ -353,14 +357,18 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
         _notifyTocChanged();
         return;
       }
-      final clampedIndex = _chapterIndex.clamp(0, toc.length - 1);
+      final requestedIndex = _resumeChapterIndex ?? _chapterIndex;
+      final clampedIndex = requestedIndex.clamp(0, toc.length - 1);
+      final unavailable = !isComplete && requestedIndex >= toc.length;
       setState(() {
         _toc = toc;
         _tocLoading = false;
-        _tocError = null;
+        _tocError = unavailable ? '目录尚未加载完整，暂时无法打开上次阅读的章节。' : null;
         _chapterIndex = clampedIndex;
+        _resumeChapterIndex = unavailable ? requestedIndex : null;
       });
       _notifyTocChanged();
+      if (unavailable) return;
       if (controller.isInShelf(book.id)) {
         unawaited(controller.markActive(book.id));
       }
@@ -397,12 +405,16 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     bool toEnd = false,
   }) async {
     final toc = _toc;
-    if (toc == null || toc.isEmpty || _leaving) return;
+    if (toc == null || toc.isEmpty || _tocLoading || _leaving) return;
     if (index < 0 || index >= toc.length) return;
     if (_chapterLoading && _jumpingIndex == index) return;
 
     final requestId = ++_chapterRequestId;
     setState(() {
+      if (_resumeChapterIndex != null) {
+        _resumeChapterIndex = null;
+        _tocError = null;
+      }
       _chapterLoading = true;
       _jumpingIndex = index;
       _chapterError = null;
@@ -833,7 +845,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
 
   void _refresh() {
     if (_chapterLoading || _tocLoading) return;
-    if (_toc?.isNotEmpty != true) {
+    if (_tocError != null || _toc?.isNotEmpty != true) {
       unawaited(_loadInitial());
     } else if (_chapterError != null) {
       _retryChapter();

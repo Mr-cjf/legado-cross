@@ -1,16 +1,19 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:legado_cross/core/contracts/rule_engine.dart';
 import 'package:legado_cross/core/engine/default_rule_engine.dart';
 import 'package:legado_cross/core/models/book_source.dart';
+import 'package:legado_cross/core/parser/literal_image_array_rule.dart';
 import 'package:legado_cross/core/parser/parser.dart';
 
 import 'parser_test_support.dart';
 
-const String _tukuBase = 'https://www.tuku.cc/';
-const String _chapterUrl = 'https://www.tuku.cc/chapter/9';
+const String _comicBase = 'https://comic.example/';
+const String _chapterUrl = 'https://comic.example/chapter/sample-1';
 
-/// tuku-comic 夹具中真实存在的组合规则文本（选择器 + `@js:` 后处理）。
-const String _tukuContentRule =
+/// 合成漫画规则，从图片属性取值，再由 `@js:` 拼装图片标签。
+const String _imageAttributeRule =
     'class.content@tag.img@data-original\n'
     '@js:\n'
     'result = result.split("\\n");\n'
@@ -20,8 +23,20 @@ const String _tukuContentRule =
     '}\n'
     'list;';
 
+/// 完全合成的通用 `@js:` 正文规则：按字面量键从页面内联 JSON 取字符串数组，
+/// 再拼 `<img>` 输出（不依赖任何站点/名称/域名）。
+String _literalArrayRule([String key = 'samplePages']) =>
+    '@js:function pick(s){var i=s.indexOf(\'$key\');if(i<0)return[];'
+    "var b=s.indexOf('[',i);if(b<0)return[];"
+    "var e=s.indexOf(']',b);if(e<b)return[];"
+    "var a=s.substring(b+1,e).split(','),r=[];"
+    'for(var k=0;k<a.length;k++){r.push(a[k]);}'
+    "var o=[];for(var n=0;n<r.length;n++){o.push('<img src='+r[n]+'>');}"
+    "o.join('\\n');}";
+
 BookSource _imageSource({
   required String content,
+  String? contentBatch,
   String? subContent,
   String? nextContentUrl,
   String? replaceRegex,
@@ -30,12 +45,13 @@ BookSource _imageSource({
   int bookSourceType = 2,
 }) {
   return BookSource.fromJson(<String, dynamic>{
-    'bookSourceUrl': _tukuBase,
-    'bookSourceName': '图文源',
+    'bookSourceUrl': _comicBase,
+    'bookSourceName': '示例漫画源',
     'bookSourceType': bookSourceType,
     'header': ?header,
     'ruleContent': <String, dynamic>{
       'content': content,
+      'contentBatch': ?contentBatch,
       'subContent': ?subContent,
       'nextContentUrl': ?nextContentUrl,
       'replaceRegex': ?replaceRegex,
@@ -57,9 +73,9 @@ void main() {
       final engine = DefaultRuleEngine();
       final parser = SourceParser(ruleEngine: engine, httpClient: http);
       final source = _imageSource(
-        content: _tukuContentRule,
+        content: _imageAttributeRule,
         header:
-            '{"User-Agent":"TestUA","Referer":"https://www.tuku.cc/",'
+            '{"User-Agent":"TestUA","Referer":"https://comic.example/",'
             '"Cookie":"sid=secret-cookie","Authorization":"Bearer secret-token"}',
       );
 
@@ -71,14 +87,14 @@ void main() {
       expect(result.blocks, hasLength(3));
       expect(result.blocks.every((b) => b.isImage), isTrue);
       expect(result.blocks.map((b) => b.src).toList(), <String>[
-        'https://www.tuku.cc/chapter/images/01.jpg',
-        'https://www.tuku.cc/comics/02.png',
+        'https://comic.example/chapter/images/01.jpg',
+        'https://comic.example/comics/02.png',
         'https://cdn.example/03.webp?x=1',
       ]);
       for (final block in result.blocks) {
         expect(block.source, ContentBlockSources.attrJs);
         expect(block.selector, 'class.content@tag.img@data-original');
-        expect(block.referer, 'https://www.tuku.cc/');
+        expect(block.referer, 'https://comic.example/');
         expect(block.encoding, isEmpty);
       }
       // `@js` 后处理仅静态提示：给出 capabilityUnsupported 诊断。
@@ -114,7 +130,7 @@ void main() {
       final parser = SourceParser(ruleEngine: engine, httpClient: http);
 
       final result = await parser.content(
-        _imageSource(content: _tukuContentRule),
+        _imageSource(content: _imageAttributeRule),
         _chapterUrl,
       );
 
@@ -128,8 +144,8 @@ void main() {
         hasLength(1),
       );
       expect(result.blocks.map((b) => b.src).toList(), <String>[
-        'https://www.tuku.cc/p/1.jpg',
-        'https://www.tuku.cc/p/2.jpg',
+        'https://comic.example/p/1.jpg',
+        'https://comic.example/p/2.jpg',
       ]);
       expect(result.blocks.first.source, ContentBlockSources.attrJs);
     });
@@ -155,16 +171,16 @@ void main() {
 
       expect(result.content, '');
       expect(result.blocks.map((b) => b.src).toList(), <String>[
-        'https://www.tuku.cc/images/a.jpg',
-        'https://www.tuku.cc/images/real-b.jpg',
-        'https://www.tuku.cc/images/c.webp',
+        'https://comic.example/images/a.jpg',
+        'https://comic.example/images/real-b.jpg',
+        'https://comic.example/images/c.webp',
       ]);
       expect(result.blocks[0].alt, '第一张');
       for (final block in result.blocks) {
         expect(block.source, ContentBlockSources.domHtml);
         expect(block.selector, 'class.gallery@html');
         // 无 header 时 Referer 回退到页面 origin。
-        expect(block.referer, 'https://www.tuku.cc/');
+        expect(block.referer, 'https://comic.example/');
       }
     });
 
@@ -186,8 +202,8 @@ void main() {
 
       expect(result.content, '');
       expect(result.blocks.map((b) => b.src).toList(), <String>[
-        'https://www.tuku.cc/chapter/p1.jpg',
-        'https://www.tuku.cc/chapter/p2.jpg',
+        'https://comic.example/chapter/p1.jpg',
+        'https://comic.example/chapter/p2.jpg',
       ]);
       expect(result.blocks.every((b) => b.selector == 'img@html'), isTrue);
     });
@@ -223,7 +239,7 @@ void main() {
         ContentBlock.typeText,
       ]);
       expect(result.blocks[0].text, '第一段内容');
-      expect(result.blocks[1].src, 'https://www.tuku.cc/pic/1.jpg');
+      expect(result.blocks[1].src, 'https://comic.example/pic/1.jpg');
       expect(result.blocks[1].alt, '插图');
       expect(result.blocks[1].source, ContentBlockSources.domHtml);
       expect(result.blocks[1].selector, '#content@html');
@@ -239,8 +255,8 @@ void main() {
     });
 
     test('跨页图文：页内与跨页顺序、相对路径按所在页 URL 解析、跨页去重', () async {
-      const page1Url = 'https://www.tuku.cc/chapter/1';
-      const page2Url = 'https://www.tuku.cc/chapter/2';
+      const page1Url = 'https://comic.example/chapter/1';
+      const page2Url = 'https://comic.example/chapter/2';
       const page1Html =
           '<html><body><div class="p"><img src="images/p1.jpg"></div>'
           '<a class="next" href="/chapter/2">下一页</a></body></html>';
@@ -264,10 +280,10 @@ void main() {
 
       expect(result.pages, <String>[page1Url, page2Url]);
       expect(result.blocks.map((b) => b.src).toList(), <String>[
-        'https://www.tuku.cc/chapter/images/p1.jpg',
-        'https://www.tuku.cc/images/p2.jpg',
+        'https://comic.example/chapter/images/p1.jpg',
+        'https://comic.example/images/p2.jpg',
       ]);
-      expect(result.blocks.every((b) => b.referer == _tukuBase), isTrue);
+      expect(result.blocks.every((b) => b.referer == _comicBase), isTrue);
       expect(result.content, '');
     });
 
@@ -343,7 +359,7 @@ void main() {
       );
 
       expect(result.blocks.where((b) => b.isImage), hasLength(1));
-      expect(result.blocks.single.src, 'https://www.tuku.cc/dup.jpg');
+      expect(result.blocks.single.src, 'https://comic.example/dup.jpg');
     });
 
     test('@json 图片数组规则记为 api-json 来源', () async {
@@ -366,7 +382,7 @@ void main() {
 
       expect(result.content, '');
       expect(result.blocks.map((b) => b.src).toList(), <String>[
-        'https://www.tuku.cc/j/1.jpg',
+        'https://comic.example/j/1.jpg',
         'https://cdn.example/j/2.png',
       ]);
       expect(
@@ -440,7 +456,7 @@ void main() {
       expect(result.content, isNot(contains('ad.jpg')));
     });
 
-    test('type=2 图文源混排仍输出有序文本/图片块', () async {
+    test('type=2 漫画源保留图文顺序和图片替代文本', () async {
       const html =
           '<html><body><div id="content">'
           '<p>第一段</p><img src="/pic/1.jpg" alt="插图"><p>第二段</p>'
@@ -462,13 +478,13 @@ void main() {
         ContentBlock.typeImage,
         ContentBlock.typeText,
       ]);
-      expect(result.blocks[1].src, 'https://www.tuku.cc/pic/1.jpg');
+      expect(result.blocks[1].src, 'https://comic.example/pic/1.jpg');
       expect(result.blocks[1].alt, '插图');
     });
 
     test('后续分页无匹配时视为分页结束，保留先前文本与图文', () async {
-      const page1Url = 'https://www.tuku.cc/chapter/1';
-      const page2Url = 'https://www.tuku.cc/chapter/2';
+      const page1Url = 'https://comic.example/chapter/1';
+      const page2Url = 'https://comic.example/chapter/2';
       const page1Html =
           '<html><body><div class="p"><p>第一页正文</p>'
           '<img src="images/1.jpg"><a class="next" href="/chapter/2">下一页</a>'
@@ -497,7 +513,7 @@ void main() {
         ContentBlock.typeText,
       ]);
       expect(result.blocks[0].text, contains('第一页正文'));
-      expect(result.blocks[1].src, 'https://www.tuku.cc/chapter/images/1.jpg');
+      expect(result.blocks[1].src, 'https://comic.example/chapter/images/1.jpg');
       expect(http.requests.map((r) => r.url).toList(), <String>[
         page1Url,
         page2Url,
@@ -519,6 +535,207 @@ void main() {
               .having((e) => e.kind, 'kind', ParserErrorKind.emptyResult)
               .having((e) => e.field, 'field', 'ruleContent.content')
               .having((e) => e.url, 'url', _chapterUrl),
+        ),
+      );
+    });
+
+    test('静态识别的 @js 字面量图片数组：按原顺序产出图片块', () async {
+      const html =
+          '<html><body><script>'
+          'fixture.load({"samplePages":["https://img.example/1.webp?sig=a",'
+          '"https://img.example/2.webp?sig=b"]'
+          ',"other":["https://img.example/x.webp"]});'
+          '</script></body></html>';
+      final http = FakeSourceHttpClient(<String, Object>{_chapterUrl: html});
+      final parser = SourceParser(
+        ruleEngine: DefaultRuleEngine(),
+        httpClient: http,
+      );
+
+      final rule = _literalArrayRule();
+      final result = await parser.content(
+        _imageSource(content: rule),
+        _chapterUrl,
+      );
+
+      expect(result.hasBlocks, isTrue);
+      expect(result.content, '');
+      expect(result.blocks.map((b) => b.src).toList(), <String>[
+        'https://img.example/1.webp?sig=a',
+        'https://img.example/2.webp?sig=b',
+      ]);
+      expect(result.blocks.every((b) => b.isImage), isTrue);
+      expect(
+        result.blocks.every(
+          (b) => b.source == ContentBlockSources.literalArray,
+        ),
+        isTrue,
+      );
+      expect(result.blocks.every((b) => b.selector == rule), isTrue);
+      expect(result.blocks.first.referer, 'https://comic.example/');
+    });
+
+    test('静态识别的 @js 字面量图片数组：只读识别出的键，其它数组/页面 img 不算正文', () async {
+      const html =
+          '<html><body>'
+          '<img src="https://comic.example/site-banner.png">'
+          '<script>var x=["https://evil.example/a.jpg"];</script>'
+          '<script>fixture.load({"other":["https://evil.example/b.jpg"],'
+          '"samplePages":["https://img.example/1.webp"]});</script>'
+          '</body></html>';
+      final http = FakeSourceHttpClient(<String, Object>{_chapterUrl: html});
+      final parser = SourceParser(
+        ruleEngine: DefaultRuleEngine(),
+        httpClient: http,
+      );
+
+      final result = await parser.content(
+        _imageSource(content: _literalArrayRule()),
+        _chapterUrl,
+      );
+
+      expect(result.blocks.map((b) => b.src).toList(), <String>[
+        'https://img.example/1.webp',
+      ]);
+    });
+
+    test('静态图片数组按单条 URL 产出图片块，允许无扩展名并保留图文顺序', () async {
+      const endpoint = 'https://img.example/render?id=1,2&crop=[3]';
+      const file = 'https://img.example/02.webp?sig=a%2Fb';
+      final html = jsonEncode(<String, Object>{
+        'samplePages': <String>[endpoint, file, endpoint],
+      });
+      final parser = SourceParser(
+        ruleEngine: FakeRuleEngine((request) {
+          if (request.rule == '.caption@text') return one('广告附言');
+          return const RuleResponse();
+        }),
+        httpClient: FakeSourceHttpClient(<String, Object>{_chapterUrl: html}),
+      );
+
+      final result = await parser.content(
+        _imageSource(
+          content: _literalArrayRule(),
+          subContent: '.caption@text',
+          replaceRegex: '##广告##',
+        ),
+        _chapterUrl,
+      );
+
+      expect(result.content, '附言');
+      expect(result.blocks.map((b) => b.type), <String>[
+        ContentBlock.typeImage,
+        ContentBlock.typeImage,
+        ContentBlock.typeText,
+      ]);
+      expect(result.blocks.take(2).map((b) => b.src), <String>[endpoint, file]);
+    });
+
+    test('普通图片规则的批量正文回退保留相对地址解析和清洗', () async {
+      final parser = SourceParser(
+        ruleEngine: FakeRuleEngine((request) {
+          if (request.rule == '.backup@html') {
+            return one('<p>广告附言</p><img src="images/01.jpg">');
+          }
+          return const RuleResponse();
+        }),
+        httpClient: FakeSourceHttpClient(<String, Object>{_chapterUrl: 'page'}),
+      );
+      final result = await parser.content(
+        _imageSource(
+          content: '.missing@html',
+          contentBatch: '.backup@html',
+          replaceRegex: '##广告##',
+        ),
+        _chapterUrl,
+      );
+
+      expect(result.content, '附言');
+      expect(result.blocks.map((b) => b.type), <String>[
+        ContentBlock.typeText,
+        ContentBlock.typeImage,
+      ]);
+      expect(
+        result.blocks.last.src,
+        'https://comic.example/chapter/images/01.jpg',
+      );
+    });
+
+    test('静态识别的 @js 字面量图片数组：非法协议条目被拒绝，不产出图片块', () async {
+      const html =
+          '<html><body><script>'
+          'fixture.load({"samplePages":["https://ok.example/1.webp",'
+          '"javascript:alert(1)","data:image/png;base64,AAAA","file:///etc/passwd"]});'
+          '</script></body></html>';
+      final http = FakeSourceHttpClient(<String, Object>{_chapterUrl: html});
+      final parser = SourceParser(
+        ruleEngine: DefaultRuleEngine(),
+        httpClient: http,
+      );
+
+      final result = await parser.content(
+        _imageSource(content: _literalArrayRule()),
+        _chapterUrl,
+      );
+
+      expect(result.blocks.map((b) => b.src).toList(), <String>[
+        'https://ok.example/1.webp',
+      ]);
+      expect(
+        result.diagnostics.any(
+          (d) =>
+              d.code == RuleDiagnosticCode.noMatch &&
+              d.message.contains('丢弃了 3 条非法条目'),
+        ),
+        isTrue,
+      );
+    });
+
+    test('静态识别的 @js 字面量图片数组：键不存在时抛 emptyResult', () async {
+      final http = FakeSourceHttpClient(<String, Object>{
+        _chapterUrl: '<html><body><script>var a=1;</script></body></html>',
+      });
+      final parser = SourceParser(
+        ruleEngine: DefaultRuleEngine(),
+        httpClient: http,
+      );
+
+      await expectLater(
+        parser.content(_imageSource(content: _literalArrayRule()), _chapterUrl),
+        throwsA(
+          isA<ParserException>().having(
+            (e) => e.kind,
+            'kind',
+            ParserErrorKind.emptyResult,
+          ),
+        ),
+      );
+    });
+
+    test('静态识别的 @js 字面量图片数组：条数超限时抛 resourceLimit 诊断', () async {
+      final items = List<String>.generate(
+        LiteralImageArrayRule.maxItems + 1,
+        (i) => 'https://x.example/$i.jpg',
+      );
+      final html =
+          '<html><body><script>fixture.load({"samplePages":'
+          '${jsonEncode(items)}});</script></body></html>';
+      final http = FakeSourceHttpClient(<String, Object>{_chapterUrl: html});
+      final parser = SourceParser(
+        ruleEngine: DefaultRuleEngine(),
+        httpClient: http,
+      );
+
+      await expectLater(
+        parser.content(_imageSource(content: _literalArrayRule()), _chapterUrl),
+        throwsA(
+          isA<ParserException>()
+              .having(
+                (e) => e.diagnostic?.code,
+                'diagnostic.code',
+                RuleDiagnosticCode.resourceLimit,
+              )
+              .having((e) => e.kind, 'kind', ParserErrorKind.ruleEvaluation),
         ),
       );
     });

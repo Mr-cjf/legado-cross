@@ -13,8 +13,10 @@ import 'charset_decoder.dart';
 /// 已支持：
 /// - 自定义方法/请求头、文本与二进制请求体（`bodyBytes` 优先于 `body`）
 /// - 字符集解码（显式 > 响应头 > BOM > meta > UTF-8）、超时、`close()`
-/// - 手动逐跳跟随重定向（最多 [_maxRedirects] 次）；逐跳收集并保存
-///   `Set-Cookie`，最终响应的 `setCookieHeaders` 包含链路各跳的 `Set-Cookie`
+/// - 手动逐跳跟随重定向（最多 [_maxRedirects] 次）；逐跳收集
+///   `Set-Cookie`，最终响应的 `setCookieHeaders` 包含链路各跳的 `Set-Cookie`；
+///   [SourceRequest.enabledCookieJar] 为 `true` 时写入 [cookieStore]，
+///   为 `false` 时仍附加 [cookieStore] 中已保存的 Cookie 但不保存新响应
 /// - HTTP 代理（[SourceRequest.proxy]）：明文 HTTP 代理，HTTPS 目标经
 ///   `CONNECT` 隧道转发并仍按目标域名校验证书
 /// - 指定解析 IP（[SourceRequest.dnsIp]）：直连该 IP，Host 头与 TLS
@@ -37,7 +39,8 @@ class DartIoSourceHttpClient implements SourceHttpClient {
 
   final HttpClient _client;
 
-  /// 可选 Cookie 存储；非空时自动附加 Cookie 请求头并保存响应 Set-Cookie。
+  /// 可选 Cookie 存储；非空时自动附加 Cookie 请求头，并在
+  /// [SourceRequest.enabledCookieJar] 为 `true` 时保存响应 Set-Cookie。
   final CookieStore? cookieStore;
 
   static const int _maxRedirects = 5;
@@ -171,11 +174,14 @@ class DartIoSourceHttpClient implements SourceHttpClient {
 
       final res = await req.close();
 
-      // 逐跳收集 Set-Cookie（含中间跳与最终响应），并写入 CookieStore。
+      // 逐跳收集 Set-Cookie（含中间跳与最终响应）；仅书源开关为 true 时
+      // 写入 CookieStore。false 不阻止附带 CookieStore 中已保存的 Cookie。
       final hopSetCookies = res.headers['set-cookie'] ?? const <String>[];
       if (hopSetCookies.isNotEmpty) {
         collectedSetCookies.addAll(hopSetCookies);
-        cookieStore?.saveFromResponse(currentUrl, hopSetCookies);
+        if (request.enabledCookieJar) {
+          cookieStore?.saveFromResponse(currentUrl, hopSetCookies);
+        }
       }
 
       final location = res.headers.value(HttpHeaders.locationHeader)?.trim();

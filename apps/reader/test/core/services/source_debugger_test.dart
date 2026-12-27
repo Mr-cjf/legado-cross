@@ -370,6 +370,62 @@ void main() {
       expect(debugger.isBusy, isFalse);
     });
 
+    test('候选书源 enabledCookieJar=false 沿调试路径传入请求', () async {
+      final http = FakeSourceHttpClient(_routes());
+      final debugger = _debuggerFor(http);
+      final candidate = _fullSource().copyWith(enabledCookieJar: false);
+
+      final verification = await debugger.verifyCandidate(
+        candidate,
+        searchKeyword: 'abc',
+      );
+
+      expect(verification.verified, isTrue);
+      expect(
+        http.requests.every((request) => request.enabledCookieJar == false),
+        isTrue,
+      );
+    });
+
+    test('候选书源 enabledCookieJar=true 沿调试路径传入请求', () async {
+      final http = FakeSourceHttpClient(_routes());
+      final debugger = _debuggerFor(http);
+      final candidate = _fullSource().copyWith(enabledCookieJar: true);
+
+      final verification = await debugger.verifyCandidate(
+        candidate,
+        searchKeyword: 'abc',
+      );
+
+      expect(verification.verified, isTrue);
+      expect(
+        http.requests.every((request) => request.enabledCookieJar),
+        isTrue,
+      );
+    });
+
+    test('调试会话透传书源 enabledCookieJar=false', () async {
+      final http = FakeSourceHttpClient(_routes());
+      final debugger = _debuggerFor(
+        http,
+        sources: <BookSource>[
+          _fullSource().copyWith(enabledCookieJar: false),
+        ],
+      );
+
+      final result = await debugger.run(
+        bookSourceUrl: testSourceUrl,
+        key: 'abc',
+      );
+
+      expect(result.state, SourceDebugger.stateDone);
+      expect(http.requests, isNotEmpty);
+      expect(
+        http.requests.every((request) => request.enabledCookieJar == false),
+        isTrue,
+      );
+    });
+
     test('默认搜索关键词为“我的”，URL 编码后发起请求', () async {
       final routes = _routes()
         ..['https://example.test/search?q=%E6%88%91%E7%9A%84&page=1'] =
