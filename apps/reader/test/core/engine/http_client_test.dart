@@ -60,6 +60,10 @@ void main() {
           case '/redirect':
             res.statusCode = HttpStatus.found;
             res.headers.set('location', '/hello');
+          case '/redirect-set-cookie':
+            res.statusCode = HttpStatus.found;
+            res.headers.set('location', '/echo');
+            res.headers.add('set-cookie', 'hop=1; Path=/echo');
           case '/notfound':
             res.statusCode = HttpStatus.notFound;
             res.write('missing');
@@ -203,6 +207,110 @@ void main() {
       final headers = (jsonDecode(echo.body) as Map<String, dynamic>)['headers']
           as Map<String, dynamic>;
       expect(headers['cookie'], 'sid=abc; lang=zh');
+    });
+
+    test('enabledCookieJar=true 保存响应 Set-Cookie 并随后回传', () async {
+      final store = InMemoryCookieStore();
+      final client = DartIoSourceHttpClient(cookieStore: store);
+      addTearDown(client.close);
+
+      final res = await client.send(
+        SourceRequest(url: '$baseUrl/set-cookie', enabledCookieJar: true),
+      );
+      expect(res.statusCode, 200);
+      expect(res.setCookieHeaders, <String>['sid=abc; Path=/', 'lang=zh; Path=/']);
+      expect(store.getCookieHeader('$baseUrl/any'), 'sid=abc; lang=zh');
+
+      final echo = await client.send(
+        SourceRequest(url: '$baseUrl/echo', enabledCookieJar: true),
+      );
+      final headers = (jsonDecode(echo.body) as Map<String, dynamic>)['headers']
+          as Map<String, dynamic>;
+      expect(headers['cookie'], 'sid=abc; lang=zh');
+    });
+
+    test('enabledCookieJar=false 不保存新 Set-Cookie，但仍发送已有 Cookie', () async {
+      final store = InMemoryCookieStore()
+        ..saveFromResponse('$baseUrl/', <String>['a=1; Path=/']);
+      final client = DartIoSourceHttpClient(cookieStore: store);
+      addTearDown(client.close);
+
+      final res = await client.send(
+        SourceRequest(url: '$baseUrl/set-cookie', enabledCookieJar: false),
+      );
+      expect(res.statusCode, 200);
+      // 响应中的 Set-Cookie 仍原样返回，仅不写入 CookieStore。
+      expect(res.setCookieHeaders, <String>['sid=abc; Path=/', 'lang=zh; Path=/']);
+      expect(store.getCookieHeader('$baseUrl/any'), 'a=1');
+
+      final echo = await client.send(
+        SourceRequest(url: '$baseUrl/echo', enabledCookieJar: false),
+      );
+      final headers = (jsonDecode(echo.body) as Map<String, dynamic>)['headers']
+          as Map<String, dynamic>;
+      expect(headers['cookie'], 'a=1');
+    });
+
+    test('enabledCookieJar=false 时手动 Cookie 头仍与 CookieStore 合并', () async {
+      final store = InMemoryCookieStore()
+        ..saveFromResponse('$baseUrl/', <String>['a=1; Path=/']);
+      final client = DartIoSourceHttpClient(cookieStore: store);
+      addTearDown(client.close);
+
+      final echo = await client.send(
+        SourceRequest(
+          url: '$baseUrl/echo',
+          headers: const <String, String>{'Cookie': 'manual=2'},
+          enabledCookieJar: false,
+        ),
+      );
+      final headers = (jsonDecode(echo.body) as Map<String, dynamic>)['headers']
+          as Map<String, dynamic>;
+      expect(headers['cookie'], 'manual=2; a=1');
+    });
+
+    test('重定向逐跳读取已有 Cookie，true 时保存每跳 Set-Cookie', () async {
+      final store = InMemoryCookieStore()
+        ..saveFromResponse('$baseUrl/', <String>['base=0; Path=/']);
+      final client = DartIoSourceHttpClient(cookieStore: store);
+      addTearDown(client.close);
+
+      final res = await client.send(
+        SourceRequest(
+          url: '$baseUrl/redirect-set-cookie',
+          enabledCookieJar: true,
+        ),
+      );
+      expect(res.url, '$baseUrl/echo');
+      expect(res.setCookieHeaders, <String>['hop=1; Path=/echo']);
+      final headers = (jsonDecode(res.body) as Map<String, dynamic>)['headers']
+          as Map<String, dynamic>;
+      expect(headers['cookie'], 'hop=1; base=0');
+      expect(store.getCookieHeader('$baseUrl/echo'), 'hop=1; base=0');
+    });
+
+    test('重定向逐跳仍读取已有 Cookie，false 时不保存每跳 Set-Cookie', () async {
+      final store = InMemoryCookieStore()
+        ..saveFromResponse('$baseUrl/', <String>['base=0; Path=/']);
+      final client = DartIoSourceHttpClient(cookieStore: store);
+      addTearDown(client.close);
+
+      final res = await client.send(
+        SourceRequest(
+          url: '$baseUrl/redirect-set-cookie',
+          enabledCookieJar: false,
+        ),
+      );
+      expect(res.url, '$baseUrl/echo');
+      expect(res.setCookieHeaders, <String>['hop=1; Path=/echo']);
+      final headers = (jsonDecode(res.body) as Map<String, dynamic>)['headers']
+          as Map<String, dynamic>;
+      expect(headers['cookie'], 'base=0');
+      expect(store.getCookieHeader('$baseUrl/echo'), 'base=0');
+    });
+
+    test('默认 enabledCookieJar 为 true 以兼容旧构造器', () {
+      expect(const SourceRequest(url: 'https://example.test').enabledCookieJar, isTrue);
     });
 
     test('手动 Cookie 头与 CookieStore 合并', () async {

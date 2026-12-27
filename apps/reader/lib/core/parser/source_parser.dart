@@ -1243,6 +1243,7 @@ class SourceParser {
             options.followRedirects ?? SourceRequest.defaultFollowRedirects,
         proxy: options.proxy,
         dnsIp: options.dnsIp,
+        enabledCookieJar: source.enabledCookieJar,
       ),
       bodyJs: bodyJs,
     );

@@ -15,6 +15,7 @@ class SourceRequest {
     this.followRedirects = defaultFollowRedirects,
     this.proxy,
     this.dnsIp,
+    this.enabledCookieJar = defaultEnabledCookieJar,
   });
 
   /// 默认 HTTP 方法。
@@ -25,6 +26,9 @@ class SourceRequest {
 
   /// 默认是否跟随重定向。
   static const bool defaultFollowRedirects = true;
+
+  /// 默认是否启用书源 CookieJar（自动保存响应 Set-Cookie）。
+  static const bool defaultEnabledCookieJar = true;
 
   final String url;
 
@@ -54,6 +58,15 @@ class SourceRequest {
 
   /// 指定 DNS 解析 IP。
   final String? dnsIp;
+
+  /// 书源级 `enabledCookieJar` 开关。
+  ///
+  /// 官方文档只确证该字段用于“自动保存响应 Set-Cookie”；据此最小实现为：
+  /// `true` 时把响应 `Set-Cookie` 写入 [CookieStore]，`false` 时不写入。
+  /// 公开代码推断 `false` 不阻止附带 [CookieStore] 中已保存的 Cookie，
+  /// 手工 `Cookie` 请求头行为不变；该推断非官方明文，且当前 [CookieStore]
+  /// 按 URL/domain 工作，没有书源分区。
+  final bool enabledCookieJar;
 }
 
 /// 书源 HTTP 响应。

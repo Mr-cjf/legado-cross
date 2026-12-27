@@ -21,8 +21,8 @@
 | 实现状态 | 行数 |
 | --- | ---: |
 | 已实现 | 92 |
-| 部分实现 | 18 |
-| 仅模型 | 19 |
+| 部分实现 | 19 |
+| 仅模型 | 18 |
 | 静默忽略 | 0 |
 | 未实现 | 21 |
 | 明确诊断 | 14 |
@@ -46,7 +46,7 @@
 | `enabled` | 仅模型 | 待验证 | `apps/reader/lib/core/models/book_source.dart:18,63,105,145`；`apps/reader/lib/core/impl/default_book_source_validator.dart:34` | 解析器不读；仅 UI 与 MCP 列表层读取 | `core/book_source_validator_test.dart`、`services/mcp/mcp_tools_test.dart` | 无运行证据 |
 | `enabledExplore` | 仅模型 | 待验证 | `apps/reader/lib/core/models/book_source.dart:19,64,106,146`；`apps/reader/lib/core/impl/default_book_source_validator.dart:35` | 解析器不读；仅校验与存取 | `core/book_source_validator_test.dart` | 无运行证据 |
 | `jsLib` | 仅模型 | 待验证 | `apps/reader/lib/core/models/book_source.dart:20,65,107,147`；`apps/reader/lib/core/impl/default_book_source_validator.dart:20` | 无独立诊断（JS 能力现状见 §5） | `core/book_source_validator_test.dart` | 无运行证据 |
-| `enabledCookieJar` | 仅模型 | 待验证 | `apps/reader/lib/core/models/book_source.dart:21,66,108,148`（默认 true）；`apps/reader/lib/core/engine/in_memory_cookie_store.dart:9` | 运行时无判断，CookieStore 始终启用 | `core/book_source_validator_test.dart` | 无运行证据 |
+| `enabledCookieJar` | 部分实现 | 待验证 | `apps/reader/lib/core/models/book_source.dart:42,96,138`（默认 true）；`apps/reader/lib/core/parser/source_parser.dart:1246`；`apps/reader/lib/core/contracts/source_http_client.dart:18,62-69`；`apps/reader/lib/core/engine/dart_io_source_http_client.dart:145-159,179-184`；`apps/reader/lib/core/engine/in_memory_cookie_store.dart:9` | `SourceParser` 将书源级开关透传到 `SourceRequest.enabledCookieJar`（默认 true）；HTTP client 仍发送 CookieStore 已有 Cookie，手工 `Cookie` 请求头与 CookieStore 合并；仅 true 时保存响应 `Set-Cookie`（含重定向每一跳），false 时不保存但响应 `setCookieHeaders` 原样返回；重定向逐跳读取已有 Cookie。官方文档只确证该字段用于「自动保存响应 Set-Cookie」；「false 不阻止发送存量 Cookie」属当前实现/公开代码推断，非官方文档明文；Cookie 按域名/路径共享、无书源分区 | `core/engine/http_client_test.dart`、`core/parser/search_test.dart`、`core/services/source_debugger_test.dart` | 见「阶段性验收」 |
 | `concurrentRate` | 仅模型 | 待验证 | `apps/reader/lib/core/impl/default_book_source_validator.dart:171-185,426-440`（仅格式校验，复用 `ConcurrentRate.hasValidFormat`）；`apps/reader/lib/core/engine/source_rate_limiter.dart:82-171`（限速器本身已备，**未接入请求入口**，见 §4） | 格式非法时校验报错并给出具体原因；运行时请求入口尚未调用限速器 | `core/book_source_validator_test.dart` | 无运行证据 |
 | `header` | 已实现 | 待验证 | `apps/reader/lib/core/parser/url_utils.dart:238-281`（`parseSourceHeaders` / `mergeRequestHeaders`）；`apps/reader/lib/core/parser/source_parser.dart:881-884`（请求构造时合并，请求级覆盖书源级） | 非合法 JSON 或非字符串值时抛 `invalidFormat`（`书源 header 不是合法 JSON`） | `core/parser/search_test.dart`（夹具含 header 合并场景时） | 无运行证据 |
 | `loginUrl` | 仅模型 | 待验证 | `apps/reader/lib/core/models/book_source.dart:24,69,150`；`apps/reader/lib/core/impl/default_book_source_validator.dart:21` | 无（无登录流程） | `core/book_source_validator_test.dart` | 无运行证据 |
@@ -150,7 +150,7 @@
 | 发现 JSON `style` / `infoMap` | 部分实现 | 待验证 | `apps/reader/lib/core/parser/source_parser.dart:136-145,164-237,241-251`；`apps/reader/lib/core/parser/parse_models.dart:45-141,143-178` | 语义待验证：`style` 按已知 Flexbox 参数键名解析为 `ExploreLayout`（未识别键入 `extra`）；`infoMap` 解析为标量 `infoFields`（嵌套值丢弃）；只有解析，**未接入渲染** | `core/parser/explore_test.dart:17` | 无运行证据 |
 | HTTP 代理（`proxy`）传输 | 已实现 | 待验证 | `apps/reader/lib/core/engine/dart_io_source_http_client.dart:65-75,305-340` | 代理地址不可解析 / 认证格式错误抛 `ArgumentError`；`socks*://` / `https://` 代理不支持；首次请求时按需构造临时 `HttpClient` 并设置 `findProxy` | 无 | 无运行证据 |
 | HTTP `dnsIp` 解析 | 已实现 | 待验证 | `apps/reader/lib/core/engine/dart_io_source_http_client.dart:74-82,345-360` | 非 IP 抛 `ArgumentError`；通过 `connectionFactory` + `Socket.startConnect` 直连指定 IP（平台说明见文件头 `:30-33`）；与 `proxy` 互斥 | 无 | 无运行证据 |
-| HTTP 重定向中间 `Set-Cookie` | 已实现 | 待验证 | `apps/reader/lib/core/engine/dart_io_source_http_client.dart:16-17,43,116-215,172-178,241-244` | 手动逐跳跟随重定向（最多 5 次），逐跳收集 `Set-Cookie` 并写入 CookieStore；最终响应的 `setCookieHeaders` 包含链路各跳；超过 5 次抛 `RedirectException` | `core/engine/dart_io_source_http_client_test.dart` | 无运行证据 |
+| HTTP 重定向中间 `Set-Cookie` | 已实现 | 待验证 | `apps/reader/lib/core/engine/dart_io_source_http_client.dart:16-17,43,116-215,172-184,241-244` | 手动逐跳跟随重定向（最多 5 次），逐跳收集 `Set-Cookie`；仅 `SourceRequest.enabledCookieJar=true` 时写入 CookieStore（false 不写入，但仍收集进最终响应的 `setCookieHeaders`）；每跳仍读取 CookieStore 已有 Cookie 并合并手工 `Cookie` 头；最终响应的 `setCookieHeaders` 包含链路各跳；超过 5 次抛 `RedirectException` | `core/engine/http_client_test.dart` | 见「阶段性验收」 |
 | 并发限速（`concurrentRate` 执行） | 部分实现 | 待验证 | `apps/reader/lib/core/engine/source_rate_limiter.dart:15-57`（`ConcurrentRate` 解析）、`:82-171`（预约制限速器）、`:174-228`（预约状态）；`apps/reader/lib/core/impl/default_book_source_validator.dart:171-185` | 语义待验证：限速器本身已实现（单值间距 / `次数/窗口` 两种假设），但**尚未接入 `SourceParser` 请求入口**（`source_rate_limiter.dart:81` 注释；全库无调用方）；等待超时抛 `TimeoutException`、取消抛 `SourceRateCancelledException` | 无 | 无运行证据 |
 | 登录 UI JSON 数组 / `{"version":2}` 动态协议（`loginUi(state)` / `loginAction(action, state, form)`） | 未实现 | 待验证 | `apps/reader/lib/core/models/book_source.dart:25,70`（仅模型字段，无登录流程） | 无 | 无 | 无运行证据 |
 
@@ -169,7 +169,7 @@
 | `source.*`：`get`/`put`、`getVariable`/`putVariable`、`getHeaderMap`、`getLoginHeader`/`putLoginHeader`/`removeLoginHeader`、`getLoginInfo`/`putLoginInfo`/`removeLoginInfo`、`refreshExplore`/`refreshJSLib`、`getKey` | 未实现 | 待验证 | 仓库内无实现（`source.getVariable('x')` 仅在 `{{}}` 字段模板子集，`apps/reader/lib/core/engine/default_rule_engine.dart:597-602`；地址模板仅单次白名单展开 `source.getBookSourceUrl()` 取当前书源真实 `bookSourceUrl`，见 `apps/reader/lib/core/parser/dynamic_url_template.dart:410-443`，不执行通用 JS 或其他 `source.*` 函数，`getKey`/`getVariable` 不在本轮地址兼容承诺内） | 地址模板中的其他 `source.*` 表达式在请求前抛 `invalidFormat`（安全文案），不执行脚本 | `core/engine/rule_engine_test.dart:363,373`（仅字段模板子集）、`core/parser/search_url_template_test.dart` | 无运行证据 |
 | `book.*`：`name`/`bookUrl`/`tocUrl`/`getVariable`/`putVariable` | 未实现 | 待验证 | 仓库内无实现 | 无 | 无 | 无运行证据 |
 | `chapter.*`：`title`/`url`/`index`/`tag`/`getVariable`/`putVariable`/`putImgUrl`/`putLyric`/`update` | 未实现 | 待验证 | 仓库内无实现 | 无 | 无 | 无运行证据 |
-| `cookie.*`：`getCookie`/`setCookie`/`removeCookie`/`replaceCookie`/`setWebCookie` | 未实现 | 待验证 | 仓库内无实现（底层 Cookie 存储自身启用：`apps/reader/lib/core/engine/in_memory_cookie_store.dart:9`） | 无（JS 桥接方法不存在） | 无 | 无运行证据 |
+| `cookie.*`：`getCookie`/`setCookie`/`removeCookie`/`replaceCookie`/`setWebCookie` | 未实现 | 待验证 | 仓库内无实现（底层 Cookie 存储自身启用：`apps/reader/lib/core/engine/in_memory_cookie_store.dart:9`；书源 `enabledCookieJar` 仅控制响应 `Set-Cookie` 是否保存，见 §1；Cookie 按域名/路径共享、无书源分区） | 无（JS 桥接方法不存在；`source.cookie`/`cache` 桥接与 WebView Cookie 共享未实现/未证实） | 无 | 无运行证据 |
 | `cache.*`：`get`/`put`/`delete`/`getFile`/`putFile`/`getFromMemory`/`putMemory`/`deleteMemory` | 未实现 | 待验证 | 仓库内无实现 | 无 | 无 | 无运行证据 |
 
 ## 6. 事件回调与 `mainJs` 契约（规范 §1 :29-30）
@@ -258,6 +258,7 @@
 - 201 条样本（`apps/reader/test/core/compat/fixtures/legado_book_source_201.json.gz`）`BookSourceCodec` 往返通过。
 - 静态 validator 快照：113 accepted、85 accepted-with-warnings、3 rejected、0 未捕获异常；真实 `importJson` 导入结果 198 success / 3 failed（失败项即被拒的 3 条）。
 - URL 选项单引号 JS 字面量支持：已提交 `8537d8d`；`url_utils_test` 15 tests 通过。
+- 书源 `enabledCookieJar`：`SourceParser` 将书源级开关透传到 `SourceRequest.enabledCookieJar`；`DartIoSourceHttpClient` 仅在该开关为 true 时保存响应 `Set-Cookie`（重定向逐跳生效），false 时不保存但仍原样返回响应 `setCookieHeaders`；无论开关取值，HTTP client 仍发送 CookieStore 中已有 Cookie，手工 `Cookie` 请求头仍与 CookieStore 合并；重定向逐跳读取已有 Cookie。**口径边界**：官方文档只确证该字段用于「自动保存响应 Set-Cookie」；「false 不阻止发送存量 Cookie」属当前实现/公开代码推断，不是官方文档明文。Cookie 按域名/路径共享、无书源分区，`source.cookie`/`cache` 桥接与 WebView Cookie 共享仍未完成/未证实。测试结果：`core/engine/http_client_test.dart`、`core/parser/search_test.dart`、`core/services/source_debugger_test.dart` 共 75 项通过；`flutter analyze --no-pub lib test/core/engine/http_client_test.dart test/core/parser/search_test.dart test/core/services/source_debugger_test.dart` 无问题。
 - URL 选项 `bodyJs`：已从「出现即 `invalidFormat`」改为解析并原样保留脚本；`SourceParser` 在 HTTP 成功响应解码后、规则解析前执行脚本（响应文本为 `result`，取首条字符串结果作为后续响应体）；`body` 与 `bodyJs` 可共存（`body` 仍为请求体）。测试结果：`url_utils_test` 29 项、fake SourceParser bodyJs 12 项、真实 JS evaluator（`JsInterpreterEvaluator`）search/toc 2 项、parser 298 项通过。已对齐的语义：空/空白 `bodyJs` 按未配置处理（不报错、不调用求值器，原响应继续走规则）；HTTP 响应体为空/空白但配置了非空 `bodyJs` 时仍执行脚本（`result` 收到原始空/空白文本）；脚本返回空字符串时把空串交给下游规则、不在 bodyJs 阶段报 emptyResult。尚未覆盖：XML 补全、特殊类型、WebView、Cookie 共享，以及完整 201 源运行；异常与返回类型约束官方未公开，本实现按自身策略明确报错，不作官方语义声明；URL 选项 `js`/`webView` 仍不支持。
 
-**边界（重要）**：以上仅为静态校验、编解码与局部脚本/URL 选项能力的验收，**不构成全量规则运行兼容**。裸 `@js:` 的 `result.split(...).map(...).join(...)` 在两行 URL 上已验证（未改生产代码），其他 JSONPath/数组与宿主桥接仍待验收；`bodyJs` 已通过 fake 与真实 JS evaluator 局部验证，但未覆盖 XML 补全、特殊类型、WebView、Cookie 共享以及完整 201 源运行；仍缺：host APIs（`java.*`）、URL 选项 `js`/`webView`（仍不支持）、Cookie/cache 桥接，以及正文端到端抓取解析链路的完整验证。
+**边界（重要）**：以上仅为静态校验、编解码与局部脚本/URL 选项能力的验收，**不构成全量规则运行兼容**。裸 `@js:` 的 `result.split(...).map(...).join(...)` 在两行 URL 上已验证（未改生产代码），其他 JSONPath/数组与宿主桥接仍待验收；`bodyJs` 已通过 fake 与真实 JS evaluator 局部验证，但未覆盖 XML 补全、特殊类型、WebView、Cookie 共享以及完整 201 源运行；`enabledCookieJar` 仅覆盖响应 `Set-Cookie` 保存开关与请求透传，不包含 Cookie 按书源隔离；仍缺：host APIs（`java.*`）、URL 选项 `js`/`webView`（仍不支持）、`source.cookie`/`cache` 桥接、WebView Cookie 共享，以及正文端到端抓取解析链路的完整验证。
