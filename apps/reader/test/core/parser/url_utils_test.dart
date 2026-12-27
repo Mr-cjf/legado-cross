@@ -100,4 +100,77 @@ void main() {
       expect(category.pageUrl(4), '/list/xuanhuan/4.html');
     });
   });
+
+  group('URL 尾随选项单引号 JS 字面量（真实书源样本）', () {
+    test('拆分并解析含单引号 headers 字符串的真实 searchUrl', () {
+      // 201 条附件样本 idx 98「📃游湖小说网手机版」searchUrl 原文。
+      const raw =
+          "/search.asp?word={{key}},{\n"
+          "'charset': 'gbk', 'headers': \"{'User-Agent':"
+          "'Mozilla/5.0 (iPhone; CPU iPhone OS 13_2_3 like Mac OS X) "
+          'AppleWebKit/605.1.15 (KHTML, like Gecko) '
+          "Version/13.0.3 Mobile/15E148 Safari/604.1'}\"\n"
+          '}';
+      final split = splitUrlOptions(raw, phase: 'search');
+      expect(split.url, '/search.asp?word={{key}}');
+      expect(split.options['charset'], 'gbk');
+      expect(split.options['headers'], isA<String>());
+
+      final options = parseUrlRequestOptions(split.options, phase: 'search');
+      expect(options.charset, 'gbk');
+      expect(
+        options.headers['User-Agent'],
+        'Mozilla/5.0 (iPhone; CPU iPhone OS 13_2_3 like Mac OS X) '
+        'AppleWebKit/605.1.15 (KHTML, like Gecko) '
+        'Version/13.0.3 Mobile/15E148 Safari/604.1',
+      );
+    });
+
+    test('拆分并解析单引号 method/body/charset 的真实 searchUrl', () {
+      // 201 条附件样本 idx 54「🔞永远的神小说🪜」searchUrl 原文。
+      const raw =
+          'http://www.yydsxs.com/searchok.html,{\n'
+          "'charset': 'utf-8',\n"
+          "'method': 'POST',\n"
+          "'body': 'token=&searchkey={{key}}&action=login&submit='\n"
+          '}';
+      final split = splitUrlOptions(raw, phase: 'search');
+      expect(split.url, 'http://www.yydsxs.com/searchok.html');
+
+      final options = parseUrlRequestOptions(split.options, phase: 'search');
+      expect(options.charset, 'utf-8');
+      expect(options.method, 'POST');
+      expect(options.body, 'token=&searchkey={{key}}&action=login&submit=');
+    });
+
+    test('stripUrlOptions 与 resolveUrl 保留单引号选项后缀', () {
+      // 201 条附件样本 idx 95「PO18全本」searchUrl 原文。
+      const raw =
+          '/modules/article/search.php,{\n'
+          "'charset':'utf-8',\n"
+          "'method':'POST',\n"
+          "'body':'searchkey={{key}}'\n"
+          '}';
+      expect(stripUrlOptions(raw), '/modules/article/search.php');
+      final resolved = resolveUrl('https://example.test/', raw);
+      expect(
+        resolved,
+        startsWith('https://example.test/modules/article/search.php,{'),
+      );
+      final split = splitUrlOptions(resolved, phase: 'search');
+      expect(split.url, 'https://example.test/modules/article/search.php');
+      expect(
+        parseUrlRequestOptions(split.options, phase: 'search').method,
+        'POST',
+      );
+    });
+
+    test('不执行表达式：选项值含未加引号标识符时仍判为非法格式', () {
+      const raw = "https://example.test/s,{headers:{'User-Agent': ua}}";
+      expect(
+        () => splitUrlOptions(raw, phase: 'search'),
+        throwsA(isA<ParserException>()),
+      );
+    });
+  });
 }

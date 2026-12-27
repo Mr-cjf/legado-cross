@@ -189,9 +189,13 @@ UrlRequestOptions parseUrlRequestOptions(
   }
   var headers = const <String, String>{};
   if (raw.containsKey('headers')) {
+    final rawHeaders = raw['headers'];
+    final decodedHeaders = rawHeaders is String
+        ? _tryDecodeJsonObject(rawHeaders)
+        : rawHeaders;
     headers = Map<String, String>.unmodifiable(
       _decodeHeaderMap(
-        raw['headers'],
+        decodedHeaders,
         'URL 选项 headers',
         (message) => fail(message),
       ),
@@ -355,15 +359,294 @@ bool _hasUnsupportedTemplate(String value) {
 }
 
 Map<String, dynamic>? _tryDecodeJsonObject(String text) {
-  try {
-    final decoded = jsonDecode(text);
-    if (decoded is Map) {
-      return Map<String, dynamic>.from(decoded);
-    }
-  } catch (_) {
-    // 不是合法 JSON 对象，交由调用方尝试更早的切分点。
+  final decoded = _tryDecodeJsonOrJsLiteral(text);
+  if (decoded is Map) {
+    return Map<String, dynamic>.from(decoded);
   }
   return null;
+}
+
+/// 先按 JSON 解析，失败后回退到受限 JS 字面量解析。
+///
+/// 仅用于 URL 尾随选项这类数据字面量：支持单引号字符串、无引号键、嵌套对象
+/// 与数组、数字、布尔、null；不支持表达式、函数调用、模板字符串或未加引号的
+/// 标识符取值，避免把书源脚本语法误当作配置解析。
+Object? _tryDecodeJsonOrJsLiteral(String text) {
+  try {
+    return jsonDecode(text);
+  } catch (_) {
+    // JSON 解析失败，继续尝试真实书源常见的 JS 字面量写法。
+  }
+  try {
+    return _JsLiteralParser(text).parse();
+  } catch (_) {
+    return null;
+  }
+}
+
+class _JsLiteralParser {
+  _JsLiteralParser(this._source);
+
+  final String _source;
+  int _pos = 0;
+
+  Object? parse() {
+    _skipWhitespace();
+    final value = _parseValue();
+    _skipWhitespace();
+    if (_pos != _source.length) {
+      throw const FormatException('Unexpected trailing characters');
+    }
+    return value;
+  }
+
+  Object? _parseValue() {
+    _skipWhitespace();
+    if (_pos >= _source.length) {
+      throw const FormatException('Unexpected end of JS literal');
+    }
+    final char = _source.codeUnitAt(_pos);
+    if (char == 0x7b) return _parseObject();
+    if (char == 0x5b) return _parseArray();
+    if (char == 0x27 || char == 0x22) return _parseString(_source[_pos]);
+    if (char == 0x2d || _isDigit(char)) return _parseNumber();
+    final identifier = _tryParseIdentifier();
+    if (identifier == 'true') return true;
+    if (identifier == 'false') return false;
+    if (identifier == 'null') return null;
+    throw FormatException('Unsupported JS literal at $_pos');
+  }
+
+  Map<String, dynamic> _parseObject() {
+    _pos++;
+    final result = <String, dynamic>{};
+    _skipWhitespace();
+    if (_peekChar() == '}') {
+      _pos++;
+      return result;
+    }
+    while (true) {
+      _skipWhitespace();
+      final key = _parseKey();
+      _skipWhitespace();
+      if (_peekChar() != ':') {
+        throw const FormatException('Expected ":" after object key');
+      }
+      _pos++;
+      result[key] = _parseValue();
+      _skipWhitespace();
+      final next = _peekChar();
+      if (next == ',') {
+        _pos++;
+        _skipWhitespace();
+        if (_peekChar() == '}') {
+          _pos++;
+          return result;
+        }
+        continue;
+      }
+      if (next == '}') {
+        _pos++;
+        return result;
+      }
+      throw const FormatException('Expected "," or "}" in object');
+    }
+  }
+
+  List<dynamic> _parseArray() {
+    _pos++;
+    final result = <dynamic>[];
+    _skipWhitespace();
+    if (_peekChar() == ']') {
+      _pos++;
+      return result;
+    }
+    while (true) {
+      result.add(_parseValue());
+      _skipWhitespace();
+      final next = _peekChar();
+      if (next == ',') {
+        _pos++;
+        _skipWhitespace();
+        if (_peekChar() == ']') {
+          _pos++;
+          return result;
+        }
+        continue;
+      }
+      if (next == ']') {
+        _pos++;
+        return result;
+      }
+      throw const FormatException('Expected "," or "]" in array');
+    }
+  }
+
+  String _parseKey() {
+    _skipWhitespace();
+    final char = _peekChar();
+    if (char == "'" || char == '"') return _parseString(char);
+    final identifier = _tryParseIdentifier();
+    if (identifier == null) {
+      throw const FormatException('Expected object key');
+    }
+    return identifier;
+  }
+
+  String _parseString(String quote) {
+    _pos++;
+    final buffer = StringBuffer();
+    while (_pos < _source.length) {
+      final char = _source[_pos++];
+      if (char == quote) return buffer.toString();
+      if (char == '\\') {
+        if (_pos >= _source.length) {
+          throw const FormatException('Unterminated escape in string');
+        }
+        final escaped = _source[_pos++];
+        if (escaped == "'") {
+          buffer.write("'");
+        } else if (escaped == '"') {
+          buffer.write('"');
+        } else if (escaped == '\\') {
+          buffer.write('\\');
+        } else if (escaped == '/') {
+          buffer.write('/');
+        } else if (escaped == 'b') {
+          buffer.write('\b');
+        } else if (escaped == 'f') {
+          buffer.write('\f');
+        } else if (escaped == 'n') {
+          buffer.write('\n');
+        } else if (escaped == 'r') {
+          buffer.write('\r');
+        } else if (escaped == 't') {
+          buffer.write('\t');
+        } else if (escaped == 'u') {
+          if (_pos + 4 > _source.length) {
+            throw const FormatException('Invalid unicode escape');
+          }
+          final code = int.tryParse(
+            _source.substring(_pos, _pos + 4),
+            radix: 16,
+          );
+          if (code == null) {
+            throw const FormatException('Invalid unicode escape');
+          }
+          buffer.writeCharCode(code);
+          _pos += 4;
+        } else if (escaped == 'x') {
+          if (_pos + 2 > _source.length) {
+            throw const FormatException('Invalid hex escape');
+          }
+          final code = int.tryParse(
+            _source.substring(_pos, _pos + 2),
+            radix: 16,
+          );
+          if (code == null) {
+            throw const FormatException('Invalid hex escape');
+          }
+          buffer.writeCharCode(code);
+          _pos += 2;
+        } else if (escaped == '\n') {
+          // JS 行续接：忽略反斜杠与换行。
+        } else if (escaped == '\r') {
+          if (_pos < _source.length && _source[_pos] == '\n') _pos++;
+        } else {
+          buffer.write(escaped);
+        }
+        continue;
+      }
+      if (char == '\n' || char == '\r') {
+        throw const FormatException('Unterminated string');
+      }
+      buffer.write(char);
+    }
+    throw const FormatException('Unterminated string');
+  }
+
+  num _parseNumber() {
+    final start = _pos;
+    if (_peekChar() == '-') _pos++;
+    final integerStart = _pos;
+    while (_pos < _source.length && _isDigit(_source.codeUnitAt(_pos))) {
+      _pos++;
+    }
+    if (_pos == integerStart) {
+      throw const FormatException('Invalid number');
+    }
+    if (_peekChar() == '.') {
+      _pos++;
+      final fractionStart = _pos;
+      while (_pos < _source.length && _isDigit(_source.codeUnitAt(_pos))) {
+        _pos++;
+      }
+      if (_pos == fractionStart) {
+        throw const FormatException('Invalid number');
+      }
+    }
+    final exponent = _peekChar();
+    if (exponent == 'e' || exponent == 'E') {
+      _pos++;
+      final sign = _peekChar();
+      if (sign == '+' || sign == '-') _pos++;
+      final exponentStart = _pos;
+      while (_pos < _source.length && _isDigit(_source.codeUnitAt(_pos))) {
+        _pos++;
+      }
+      if (_pos == exponentStart) {
+        throw const FormatException('Invalid number');
+      }
+    }
+    final number = num.tryParse(_source.substring(start, _pos));
+    if (number == null) {
+      throw const FormatException('Invalid number');
+    }
+    return number;
+  }
+
+  String? _tryParseIdentifier() {
+    if (_pos >= _source.length) return null;
+    final first = _source.codeUnitAt(_pos);
+    if (!_isIdentifierStart(first)) return null;
+    final start = _pos++;
+    while (_pos < _source.length &&
+        _isIdentifierPart(_source.codeUnitAt(_pos))) {
+      _pos++;
+    }
+    return _source.substring(start, _pos);
+  }
+
+  String _peekChar() => _pos < _source.length ? _source[_pos] : '';
+
+  void _skipWhitespace() {
+    while (_pos < _source.length) {
+      final char = _source.codeUnitAt(_pos);
+      if (char == 0x20 ||
+          char == 0x09 ||
+          char == 0x0a ||
+          char == 0x0d ||
+          char == 0x0b ||
+          char == 0x0c ||
+          char == 0xa0 ||
+          char == 0xfeff) {
+        _pos++;
+      } else {
+        break;
+      }
+    }
+  }
+
+  static bool _isDigit(int char) => char >= 0x30 && char <= 0x39;
+
+  static bool _isIdentifierStart(int char) =>
+      (char >= 0x41 && char <= 0x5a) ||
+      (char >= 0x61 && char <= 0x7a) ||
+      char == 0x5f ||
+      char == 0x24;
+
+  static bool _isIdentifierPart(int char) =>
+      _isIdentifierStart(char) || _isDigit(char);
 }
 
 Map<String, String> _decodeHeaderMap(
