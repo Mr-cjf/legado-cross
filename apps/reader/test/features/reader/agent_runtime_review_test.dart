@@ -329,6 +329,18 @@ class _ReviewInnerHost implements AgentHost {
   }
 }
 
+/// 模拟「Web 宿主就绪」：真实生产宿主是 `WebAgentHost`，测试注入的 fake 内部
+/// 宿主不产生地址，这里在宿主就绪时暴露 [webUri]，用于验证 Web 活跃会话期间
+/// 的运行时更新/回退保护。
+class _WebReadyEmbeddedHost extends EmbeddedAgentHost {
+  _WebReadyEmbeddedHost({super.hostFactory});
+
+  @override
+  Uri? get webUri => state == AgentHostState.ready
+      ? Uri.parse('http://127.0.0.1:65535/')
+      : null;
+}
+
 /// 桌面（Windows）定向更新后端 fake。
 class _ReviewBackend implements RuntimeUpdateBackend {
   _ReviewBackend({required this.current, this.previousRuntime});
@@ -499,6 +511,7 @@ class _ReviewEnv {
 Future<_ReviewEnv> _buildEnv({
   required _ReviewBackend backend,
   bool mobile = false,
+  bool webReady = false,
   Map<String, String> initialStorage = _manual,
   Map<String, String> credentialValues = const <String, String>{
     'DEEPSEEK_API_KEY': 'sk-test',
@@ -525,13 +538,15 @@ Future<_ReviewEnv> _buildEnv({
     storage.writeString(entry.key, entry.value);
   }
   final state = _ReviewState()..startError = startError;
-  final embeddedHost = EmbeddedAgentHost(
-    hostFactory: () {
-      final inner = _ReviewInnerHost(state);
-      state.inners.add(inner);
-      return inner;
-    },
-  );
+  AgentHost makeInner() {
+    final inner = _ReviewInnerHost(state);
+    state.inners.add(inner);
+    return inner;
+  }
+
+  final embeddedHost = webReady
+      ? _WebReadyEmbeddedHost(hostFactory: makeInner)
+      : EmbeddedAgentHost(hostFactory: makeInner);
   final configStore = _MemConfigStore();
   if (hostConfig != null) configStore.config = hostConfig;
   final credentialsStore = _MemCredentialsStore();
@@ -1174,6 +1189,69 @@ void main() {
       expect(env.storage.snapshot[_suppressedKey] ?? '', isNot(contains('2.0.0')));
       expect(chat.sessionUnbound, isTrue);
       expect(await chat.sendMessage('不该发出去'), isFalse);
+    });
+  });
+
+  group('Web 活跃会话保护', () {
+    test('Web 宿主就绪：升级/回退/自动更新被明确提示阻断且不重启宿主，纯查询仍可运行', () async {
+      final backend = _ReviewBackend(current: _rt('1.9.0'))
+        ..release = _release('2.0.0')
+        ..previousRuntime = _rt('1.8.0');
+      final env = await _buildEnv(backend: backend, webReady: true);
+      addTearDown(env.dispose);
+
+      expect(env.agent.embeddedWebUri, isNotNull);
+      expect(env.agent.embeddedHostState, AgentHostState.ready);
+
+      // 不涉及状态写入的查询（检查更新）仍可运行。
+      await env.agent.checkRuntimeUpdate();
+      expect(env.agent.runtimeUpdateAvailable, isTrue);
+      expect(env.agent.availableRuntimeVersion, '2.0.0');
+
+      // 手动升级：明确非敏感提示，不下载/不激活/不重启宿主。
+      await env.agent.applyRuntimeUpdate();
+      expect(env.agent.runtimeUpdateMessage, '请先关闭AI助手/内嵌模式后再更新');
+      expect(env.agent.runtimeUpdateMessage, isNot(contains('127.0.0.1')));
+      expect(backend.stageCalls, 0);
+      expect(backend.activateCalls, 0);
+      expect(env.state.inners, hasLength(1));
+      expect(env.state.inner!.calls.where((c) => c == 'close'), isEmpty);
+      expect(env.agent.embeddedHostState, AgentHostState.ready);
+      expect(env.agent.currentRuntimeVersion, '1.9.0');
+
+      // 回退：同样阻断，不查询可回退版本、不切换。
+      final previousCalls = backend.previousCalls;
+      final rollbackCalls = backend.rollbackCalls;
+      await env.agent.rollbackRuntimeUpdate();
+      expect(env.agent.runtimeUpdateMessage, '请先关闭AI助手/内嵌模式后再更新');
+      expect(backend.previousCalls, previousCalls);
+      expect(backend.rollbackCalls, rollbackCalls);
+      expect(env.state.inners, hasLength(1));
+      expect(env.agent.currentRuntimeVersion, '1.9.0');
+
+      // 自动策略：后台自动更新同样被阻断，不打断 Web 会话。
+      await env.agent.setRuntimeUpdatePolicy(RuntimeUpdatePolicy.automatic);
+      await settleHostEvents(10);
+      expect(env.agent.runtimeUpdateMessage, '请先关闭AI助手/内嵌模式后再更新');
+      expect(backend.stageCalls, 0);
+      expect(backend.activateCalls, 0);
+      expect(env.state.inners, hasLength(1));
+      expect(env.agent.embeddedHostState, AgentHostState.ready);
+    });
+
+    test('Web 不活跃（非 Web 宿主）：升级仍走原流程并重启宿主', () async {
+      final backend = _ReviewBackend(current: _rt('1.9.0'))
+        ..release = _release('2.0.0');
+      final env = await _buildEnv(backend: backend);
+      addTearDown(env.dispose);
+
+      expect(env.agent.embeddedWebUri, isNull);
+      await env.agent.checkRuntimeUpdate();
+      await env.agent.applyRuntimeUpdate();
+      expect(env.agent.runtimeUpdateMessage, contains('已更新到运行时 2.0.0'));
+      expect(backend.stageCalls, 1);
+      expect(backend.activateCalls, 1);
+      expect(env.state.inners, hasLength(2));
     });
   });
 }

@@ -17,6 +17,15 @@ const Duration _runtimeCheckInterval = Duration(hours: 24);
 const Duration _runtimeRollbackProbeInterval = Duration(seconds: 30);
 const Duration _runtimeBusyRetryDelay = Duration(milliseconds: 50);
 
+/// 内嵌 Web 宿主活跃时的更新/回退阻断提示。
+///
+/// 当前生产工厂是 `WebAgentHost`，页面内会话忙闲状态对 Flutter 侧不透明，
+/// 无法确认 Web UI 是否有进行中的回合/审批/提问；只要
+/// [AgentIntegrationController.embeddedWebUri] 非空，就保守阻断整个 Web
+/// 活跃会话期间的更新/回退（不下载/替换、不重启宿主），提示用户先关闭。
+/// 文案只说明「先关闭再更新」，不暴露宿主状态、会话内容或版本信息。
+const String _runtimeWebActiveBlockedMessage = '请先关闭AI助手/内嵌模式后再更新';
+
 enum _RuntimeActivateOutcome { activated, notIdle, failed, cancelled }
 
 enum _RuntimeApplyOutcome { activated, retryIdle, failed, cancelled }
@@ -344,6 +353,21 @@ Future<void> _runtimeCheckImpl(
 // 应用更新
 // ---------------------------------------------------------------------------
 
+/// Web 宿主活跃会话保护：若 [AgentIntegrationController.embeddedWebUri] 非空，
+/// 写入明确提示并返回 true，调用方必须立即返回，不得下载/替换或重启宿主。
+///
+/// Web 页面内是否有进行中的回合/审批/提问对 Flutter 侧不透明，无法确认具体
+/// turn 是否忙碌，因此保守阻断整个 Web 活跃会话。纯检测（检查更新、查询可回退
+/// 版本）不调用本函数，保持不受影响。
+bool _runtimeBlockForActiveWebSession(AgentIntegrationController c) {
+  if (c.embeddedWebUri == null) return false;
+  if (!c._disposed) {
+    c._runtimeUpdateMessage = _runtimeWebActiveBlockedMessage;
+    c._notify();
+  }
+  return true;
+}
+
 Future<void> _runtimeApply(AgentIntegrationController c) async {
   try {
     final outcome = await _runtimeApplyManual(c);
@@ -368,6 +392,9 @@ Future<_RuntimeApplyOutcome> _runtimeApplyManual(
   if (c._mode != AgentMode.embedded) {
     c._runtimeUpdateMessage = '请先启用内嵌 Agent 模式后再更新运行时';
     c._notify();
+    return _RuntimeApplyOutcome.cancelled;
+  }
+  if (_runtimeBlockForActiveWebSession(c)) {
     return _RuntimeApplyOutcome.cancelled;
   }
   if (c._runtimeStateUnconfirmed) {
@@ -407,6 +434,9 @@ Future<_RuntimeApplyOutcome> _runtimeApplyReleaseImpl(
   if (automatic &&
       (c._runtimeUpdatePolicy != RuntimeUpdatePolicy.automatic ||
           _isAutoSuppressed(c, release.runtimeVersion))) {
+    return _RuntimeApplyOutcome.cancelled;
+  }
+  if (_runtimeBlockForActiveWebSession(c)) {
     return _RuntimeApplyOutcome.cancelled;
   }
   if (c._runtimeStateUnconfirmed) {
@@ -567,6 +597,10 @@ Future<_RuntimeActivateOutcome> _runtimeActivateOnQueue(
       return _RuntimeActivateOutcome.cancelled;
     }
     if (automatic && c._runtimeUpdatePolicy != RuntimeUpdatePolicy.automatic) {
+      return _RuntimeActivateOutcome.cancelled;
+    }
+    // Web 活跃会话二次保护：下载/等待期间 Web 视图可能重新就绪，绝不重启宿主。
+    if (_runtimeBlockForActiveWebSession(c)) {
       return _RuntimeActivateOutcome.cancelled;
     }
     // 队列内二次空闲检查：正在进行的模式操作/安装/其他更新不抢占。
@@ -837,6 +871,9 @@ Future<void> _runtimeRollback(AgentIntegrationController c) async {
     c._notify();
     return;
   }
+  if (_runtimeBlockForActiveWebSession(c)) {
+    return;
+  }
   if (c._runtimeStateUnconfirmed) {
     c._runtimeUpdateMessage =
         '无法确认当前运行时状态，请重新连接或重试启动同步后再回退运行时';
@@ -938,6 +975,11 @@ Future<_RuntimeActivateOutcome> _runtimeRollbackOnQueue(
 }) {
   return _runtimeEnqueueMode(c, () async {
     if (_isRuntimeOpStale(c, op) || c._disposed || c._mode != AgentMode.embedded) {
+      return _RuntimeActivateOutcome.cancelled;
+    }
+    // Web 活跃会话二次保护：查询/准备启动配置期间 Web 视图可能重新就绪，
+    // 绝不重启宿主（restartWithConfig）打断用户会话。
+    if (_runtimeBlockForActiveWebSession(c)) {
       return _RuntimeActivateOutcome.cancelled;
     }
     if (c._busy || c._installingRuntime || c._mobileUnpairing) {
