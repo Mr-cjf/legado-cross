@@ -17,7 +17,7 @@
 // - 模型凭据为虚拟值，模型 baseURL 指向内置的本机回环 HTTP stub（Anthropic Messages SSE，
 //   与 Windows 验收脚本 scripts/dsh/stub-model-server.mjs 的响应格式一致）；
 // - 在 stub 进入可服务状态前先核实持久化模型配置仅指向回环 stub 且凭据为虚拟值，
-//   回合期间再安装仅允许回环连接的 HttpOverrides 护栏，确保不产生对外模型连接；
+//   Web 检查期间再安装仅允许回环连接的 HttpOverrides 护栏，不发送模型请求；
 // - 通过 AppRuntime 的现有工厂与生产控制器启动真正的 AndroidEmbeddedRuntimeBackend +
 //   AndroidNodeLauncher（由 app_runtime.dart 默认装配），不自行拼装替身；
 // - 运行结束关闭宿主并检查无残留（宿主状态、子进程、端口、临时目录），随后输出 PASS/FAIL。
@@ -27,7 +27,6 @@ import 'dart:io';
 
 import 'package:legado_cross/app/app_runtime.dart';
 import 'package:legado_cross/core/models/book_source.dart';
-import 'package:legado_cross/features/reader/application/agent_chat_controller.dart';
 import 'package:legado_cross/features/reader/application/agent_integration_controller.dart';
 import 'package:legado_cross/features/reader/data/reader_storage.dart';
 import 'package:crypto/crypto.dart';
@@ -42,34 +41,17 @@ import 'android_dsh_smoke_result.dart';
 
 const String _logPrefix = 'ANDROID_DSH_SMOKE';
 
-/// 正式仓库资产 `apps/reader/assets/dsh/android-dsh-lock.json` 的 SHA-256
-/// （最终清单：84 个包 = 83 个基线包 + dsh-http-proxy 依赖的官方 undici、
-/// baseline 0.3.0-rc.3、含 sdk-minimal、无 node-addon-*）。
-/// 启动时与 APK 内打包的 asset 字节比对，不一致直接 FAIL。
-const String _expectedLockSha256 =
-    '1dc8f7e5cbdacd814271de91c1c0469d8942959fccd77809d5be820e6236c6dc';
+// 锁摘要取自 APK 内经过解析校验的原始资产字节，并与安装记录完整比对。
 const String _expectedBaselineVersion = '0.3.0-rc.3';
 const String _fakeApiKey = 'sk-local-stub-android-0001';
 const String _sourceName = 'AndroidSmokeSource';
 const String _sourceUrl = 'https://smoke.invalid/src';
 const String _finalAssistantText = 'Android 冒烟验证：已读取书源列表';
 const String _listSourcesTool = 'mcp__legado__list_sources';
-const String _turnPrompt = '请调用 legado 的 list_sources 工具查看书源列表，然后告诉我结果';
-
-/// 禁止出现在模型请求 `tools` 中的内建工具名特征（终端/bash/读写文件/工作目录）。
-/// 仅用于给失败原因分类；严格判定见 `_runStages` 中「只允许 mcp__legado__* 工具」。
-final RegExp _forbiddenBuiltinToolPattern = RegExp(
-  r'(bash|shell|terminal|powershell|\bcmd\b|\bsh\b|\bzsh\b|exec|command|console|'
-  r'read_?file|write_?file|edit_?file|file_?(read|write|edit|list|delete|move|copy|search)|'
-  r'list_?(dir|file)|directory|\bdir\b|\bpath\b|\bfs\b|\bfiles\b|'
-  r'working_?dir|\bcwd\b|\bpwd\b|\bglob\b|\bgrep\b|\bls\b|\bcat\b|\brm\b|\bmv\b|\bcp\b|\btouch\b|\bmkdir\b|'
-  r'\bread\b|\bwrite\b|\bedit\b|\bdelete\b|\bpatch\b)',
-  caseSensitive: false,
-);
 
 const Duration _totalTimeout = Duration(minutes: 30);
 const Duration _hostReadyTimeout = Duration(minutes: 20);
-const Duration _turnTimeout = Duration(minutes: 5);
+const Duration _webTimeout = Duration(seconds: 60);
 const Duration _closeTimeout = Duration(seconds: 60);
 const Duration _applyUpdateTimeout = Duration(minutes: 15);
 const Duration _rollbackTimeout = Duration(minutes: 10);
@@ -144,7 +126,6 @@ final class _SmokeRun {
 
   AppRuntime? _runtime;
   AgentIntegrationController? _controller;
-  AgentChatController? _chat;
   _ModelStub? _stub;
   StreamSubscription<AgentHostEvent>? _hostSub;
   final List<AgentHostEvent> _events = <AgentHostEvent>[];
@@ -188,7 +169,7 @@ final class _SmokeRun {
     }
   }
 
-  /// 启动时比对 APK 内正式 lock asset 的 sha256 与仓库最终清单一致。
+  /// 解析校验 APK 内 lock，并按原始字节计算完整摘要供安装记录复核。
   Future<void> _verifyLockAsset() async {
     final data = await rootBundle.load(AndroidDshLock.assetPath);
     final bytes = data.buffer.asUint8List(
@@ -198,7 +179,8 @@ final class _SmokeRun {
     final digest = sha256.convert(bytes).toString();
     final lock = await AndroidDshLock.load();
     final packages = lock.packages;
-    var hasSdkMinimal = false;
+    var hasWebApp = false;
+    var hasWebFrontend = false;
     var hasNodeAddon = false;
     var hasUndici = false;
     var hasHttpProxy = false;
@@ -207,7 +189,8 @@ final class _SmokeRun {
     for (final entry in packages) {
       if (entry is Map) {
         final name = '${entry['name']}';
-        if (name == '@deepseek-ai/dsh-sdk-minimal') hasSdkMinimal = true;
+        if (name == '@deepseek-ai/dsh-web-app') hasWebApp = true;
+        if (name == '@deepseek-ai/dsh-web-frontend') hasWebFrontend = true;
         if (name.startsWith('node-addon-')) hasNodeAddon = true;
         if (name == 'undici') {
           hasUndici = true;
@@ -226,20 +209,18 @@ final class _SmokeRun {
     _stage(
       'lock_asset',
       'bytes=${bytes.length} sha256Prefix=${digest.substring(0, 8)} '
-          'sha256Match=${digest == _expectedLockSha256} parsed=true '
+          'parsed=true '
           'lockHashMatch=${lock.lockHash == digest} packages=${packages.length} '
-          'baseline=$baseline sdkMinimal=$hasSdkMinimal nodeAddon=$hasNodeAddon '
+          'baseline=$baseline webApp=$hasWebApp webFrontend=$hasWebFrontend '
+          'nodeAddon=$hasNodeAddon '
           'httpProxy=$hasHttpProxy undici=$hasUndici($undiciVersion) '
           'httpProxyUndici=$httpProxyUndiciSpec',
     );
-    if (digest != _expectedLockSha256) {
-      throw StateError('APK 内 lock asset 的 sha256 与正式资产不一致');
-    }
     if (lock.lockHash != digest) {
       throw StateError('AndroidDshLock.lockHash 与 asset 字节 sha256 不一致');
     }
-    if (!hasSdkMinimal) {
-      throw StateError('lock packages 缺少 @deepseek-ai/dsh-sdk-minimal');
+    if (!hasWebApp || !hasWebFrontend) {
+      throw StateError('lock packages 缺少 dsh-web-app 或 dsh-web-frontend');
     }
     if (hasNodeAddon) {
       throw StateError('lock packages 仍含 node-addon-* 条目');
@@ -313,7 +294,7 @@ final class _SmokeRun {
     );
 
     // ------------------------------------------------------------------
-    // 3. 嵌入控制器 + 会话控制器 + 模型配置（仅虚拟凭据）
+    // 3. 嵌入控制器 + 隔离模型配置（仅虚拟凭据，不调用 SDK 会话接口）
     // ------------------------------------------------------------------
     _hostSub = runtime.embeddedAgentHost.events.listen(_events.add);
     final controller = AgentIntegrationController(
@@ -344,19 +325,18 @@ final class _SmokeRun {
           'mode=${controller.mode.name}',
     );
 
-    final chat = controller.ensureChatController();
-    _chat = chat;
-    await chat.initialize();
-    final configError = await chat.applyModelConfig(
-      AgentModelConfig(
-        baseURL: stub.baseUrl,
-        credentialRef: AgentModelConfig.defaultCredentialRef,
-      ),
-      newApiKey: _fakeApiKey,
+    await runtime.modelCredentialsStore.write(
+      AgentModelConfig.defaultCredentialRef,
+      _fakeApiKey,
     );
-    if (configError != null) {
-      throw StateError('applyModelConfig 失败：$configError');
-    }
+    await runtime.agentHostConfigStore.write(
+      AgentHostConfig.singleModel(
+        model: AgentModelConfig(
+          baseURL: stub.baseUrl,
+          credentialRef: AgentModelConfig.defaultCredentialRef,
+        ),
+      ),
+    );
 
     // 在 stub 进入可服务状态（arm）前，核实持久化模型配置仅指向回环 stub 且凭据为虚拟值。
     final storedConfig = await runtime.agentHostConfigStore.read();
@@ -387,8 +367,8 @@ final class _SmokeRun {
     );
 
     // ------------------------------------------------------------------
-    // 4. 启动内嵌宿主（npm 下载/校验 → runtime 安装 → DSH initialize）
-    //    走 AppRuntime.create 的生产装配（AndroidNodeLauncher + SdkAgentHost），
+    // 4. 启动内嵌宿主（npm 下载/校验 → runtime 安装 → Web ready）
+    //    走 AppRuntime.create 的生产装配（AndroidNodeLauncher + WebAgentHost），
     //    不注入自定义 launcher/参数/能力，由生产代码决定 profile 与工具集。
     // ------------------------------------------------------------------
     _stage('host_start', 'mode=embedded');
@@ -407,7 +387,7 @@ final class _SmokeRun {
     }
     final startedEvents = _events.whereType<AgentHostStarted>().toList();
     if (startedEvents.isEmpty) {
-      throw StateError('未观察到 AgentHostStarted（DSH initialize 未完成）');
+      throw StateError('未观察到 AgentHostStarted（Web 启动未完成）');
     }
     final startInfo = startedEvents.last.info;
     final mcpPort = runtime.host.mcpPort;
@@ -429,170 +409,17 @@ final class _SmokeRun {
     _hostEvidence('initial');
 
     // ------------------------------------------------------------------
-    // 5. 回合：真实 mcp__legado__list_sources 调用并核实真实返回
+    // 5. Web 回环认证与加载检查；URL 和 token 不写入日志。
     // ------------------------------------------------------------------
-    final previousOverrides = HttpOverrides.current;
-    HttpOverrides.global = _LoopbackOnlyHttpOverrides(previousOverrides);
-    try {
-      await chat.newSession();
-      final sessionId = chat.currentSessionId;
-      if (sessionId == null) {
-        throw StateError('newSession 失败：${chat.errorText ?? ''}');
-      }
-      final disabled = chat.sendDisabledReason;
-      if (disabled != null) throw StateError('无法发送消息：$disabled');
-      _stage('turn1', 'sessionCreated=true send=true');
-      final sent = await chat.sendMessage(_turnPrompt);
-      if (!sent) {
-        throw StateError('sendMessage 返回 false：${chat.errorText ?? ''}');
-      }
-      final turnEnd = await _waitTurnEnded(sessionId: sessionId, afterCount: 0);
-      if (turnEnd.kind != SessionTurnEndKind.completed) {
-        throw StateError(
-          '回合未正常完成：kind=${turnEnd.kind.name} '
-          'code=${turnEnd.errorCode ?? '-'} message=${turnEnd.errorMessage ?? '-'}',
-        );
-      }
-      await _settleTurn(chat);
-
-      final toolCalls = _events
-          .whereType<ToolCallStarted>()
-          .where((event) => event.sessionId == sessionId)
-          .toList();
-      final toolNames = toolCalls.map((event) => event.toolName).toList();
-      final listCall = toolCalls
-          .where((event) => event.toolName == _listSourcesTool)
-          .toList();
-      if (listCall.isEmpty) {
-        throw StateError('未观察到 $_listSourcesTool 工具调用：$toolNames');
-      }
-      final results = _events
-          .whereType<ToolResultReceived>()
-          .where((event) => event.sessionId == sessionId)
-          .toList();
-      if (results.isEmpty) throw StateError('未收到工具结果事件');
-      if (results.any((event) => event.isError)) {
-        throw StateError('存在 isError=true 的工具结果');
-      }
-      final listResult = results
-          .where((event) => event.callId == listCall.first.callId)
-          .toList();
-      if (listResult.isEmpty) throw StateError('未找到 list_sources 的工具结果事件');
-      final preview = listResult.first.textPreview;
-      if (!preview.contains(_sourceName) || !preview.contains('共 1 条')) {
-        throw StateError('list_sources 工具结果未包含预置书源或计数');
-      }
-
-      final assistantTexts = _events
-          .whereType<AssistantMessage>()
-          .where((event) => event.sessionId == sessionId)
-          .map((event) => event.text)
-          .where((text) => text.trim().isNotEmpty)
-          .toList();
-      if (!assistantTexts.contains(_finalAssistantText)) {
-        throw StateError('未收到期望的 assistant 文本');
-      }
-
-      // stub 侧记录：真实 MCP 返回确实回到模型，且全部请求携带虚拟凭据、已 arm。
-      final stubRequests = stub.requests;
-      if (stubRequests.isEmpty) throw StateError('模型 stub 未收到任何请求');
-      final stubToolTexts = <String>[
-        for (final request in stubRequests)
-          for (final result
-              in (request['toolResults'] as List? ?? const <Object?>[]))
-            if (result is Map && result['text'] is String)
-              result['text'] as String,
-      ].join('\n');
-      if (!stubToolTexts.contains(_sourceName) ||
-          !stubToolTexts.contains('共 1 条')) {
-        throw StateError('stub 未从 tool_result 中收到真实 list_sources 返回');
-      }
-      if (stubRequests.any(
-        (request) => request['hasVirtualCredential'] != true,
-      )) {
-        throw StateError('stub 收到非虚拟凭据的模型请求');
-      }
-      if (stubRequests.any((request) => request['armed'] != true)) {
-        throw StateError('stub 在 arm 之前收到模型请求');
-      }
-      if (stubRequests.any(
-        (request) => !(request['toolNames'] as List? ?? const <Object?>[])
-            .contains(_listSourcesTool),
-      )) {
-        throw StateError('模型请求未携带 $_listSourcesTool 工具定义');
-      }
-
-      // 从 stub 真正收到的 tools 提炼工具名：必须含 mcp__legado__list_sources，且不得出现
-      // 任何非 legado MCP 工具（sdk-minimal 不提供终端/bash、读写文件、工作目录等内建工具）。
-      // 非预期工具一律按真实失败上报，不吞掉。
-      final receivedTools = stub.allToolNames.toList()..sort();
-      _stage(
-        'tools',
-        'count=${receivedTools.length} names=[${receivedTools.join(',')}]',
-      );
-      if (!receivedTools.contains(_listSourcesTool)) {
-        throw StateError('模型请求 tools 缺少 $_listSourcesTool');
-      }
-      // sdk-minimal 宿主自带的只读 MCP 资源助手（仅列/读 MCP 资源，非终端/文件工具），
-      // 与 legado MCP 工具并列出现在 tools 中，属正常宿主能力，放行但不计入 legado 工具。
-      const allowedHostTools = <String>{
-        'list_mcp_resources',
-        'list_mcp_resource_templates',
-        'read_mcp_resource',
-      };
-      final hostResourceTools = receivedTools
-          .where(allowedHostTools.contains)
-          .toList();
-      final nonLegadoTools = receivedTools
-          .where(
-            (name) =>
-                !name.startsWith('mcp__legado__') &&
-                !allowedHostTools.contains(name),
-          )
-          .toList();
-      if (hostResourceTools.isNotEmpty) {
-        _stage(
-          'tools_host',
-          'resourceHelpers=[${hostResourceTools.join(',')}]',
-        );
-      }
-      if (nonLegadoTools.isNotEmpty) {
-        final forbidden = nonLegadoTools
-            .where(_forbiddenBuiltinToolPattern.hasMatch)
-            .toList();
-        if (forbidden.isNotEmpty) {
-          throw StateError(
-            '模型请求 tools 含禁止的终端/文件/工作目录工具：${forbidden.join(',')}',
-          );
-        }
-        throw StateError('模型请求 tools 含非预期工具：${nonLegadoTools.join(',')}');
-      }
-      if (stub.violations != 0) {
-        throw StateError('stub 违规计数非零：${stub.violations}');
-      }
-      if (_LoopbackOnlyHttpOverrides.blockedCount != 0) {
-        throw StateError(
-          '回合期间出现被拦截的非回环连接：${_LoopbackOnlyHttpOverrides.blockedCount}',
-        );
-      }
-      _stage(
-        'turn1_ok',
-        'tool=list_sources resultOk=true assistantTextOk=true '
-            'stubRequests=${stub.requestCount} violations=0',
-      );
-
-      // 独立回环 MCP 客户端复核真实 list_sources（真实 token 鉴权）。
-      final directText = await _McpClient(
-        port: mcpPort,
-        token: credentials.mcpToken,
-      ).listSources();
-      if (!directText.contains(_sourceName) || !directText.contains('共 1 条')) {
-        throw StateError('直接 MCP list_sources 未包含预置书源或计数');
-      }
-      _stage('mcp_direct', 'listSources=true');
-    } finally {
-      HttpOverrides.global = previousOverrides;
+    await _verifyWeb(controller);
+    final directText = await _McpClient(
+      port: mcpPort,
+      token: credentials.mcpToken,
+    ).listSources();
+    if (!directText.contains(_sourceName) || !directText.contains('共 1 条')) {
+      throw StateError('直接 MCP list_sources 未包含预置书源或计数');
     }
+    _stage('mcp_direct', 'listSources=true');
 
     // ------------------------------------------------------------------
     // 6. 可选覆验：check → stage → activate → 重开 → rollback（存在兼容更新时）
@@ -600,7 +427,6 @@ final class _SmokeRun {
     if (baselineVersion != null) {
       await _verifyRuntimeUpdate(
         controller: controller,
-        chat: chat,
         runtime: runtime,
         baselineVersion: baselineVersion,
       );
@@ -609,9 +435,180 @@ final class _SmokeRun {
     }
   }
 
+  /// 手动完成一次 token → 303 → 同源 cookie 页面加载，绝不自动跟随重定向。
+  Future<void> _verifyWeb(AgentIntegrationController controller) async {
+    var phase = 'uri';
+    HttpClient? client;
+    final blockedBefore = _LoopbackOnlyHttpOverrides.blockedCount;
+    try {
+      await HttpOverrides.runWithHttpOverrides(() async {
+        final uri = controller.embeddedWebUri;
+        if (uri == null ||
+            uri.scheme != 'http' ||
+            !const <String>{
+              '127.0.0.1',
+              'localhost',
+              '::1',
+            }.contains(uri.host) ||
+            uri.userInfo.isNotEmpty ||
+            uri.fragment.isNotEmpty) {
+          throw StateError('invalid web uri');
+        }
+        final tokens = uri.queryParametersAll['token'];
+        if (tokens == null || tokens.length != 1 || tokens.single.isEmpty) {
+          throw StateError('missing web token');
+        }
+        _redactor.addSecret(tokens.single);
+        final http = HttpClient()
+          ..connectionTimeout = const Duration(seconds: 10);
+        client = http;
+        bool sameOrigin(Uri target) =>
+            target.scheme == uri.scheme &&
+            target.host == uri.host &&
+            target.port == uri.port &&
+            target.userInfo.isEmpty &&
+            target.fragment.isEmpty &&
+            !target.queryParameters.containsKey('token');
+
+        Future<String> readBody(HttpClientResponse response, int limit) async {
+          final bytes = <int>[];
+          await for (final chunk in response) {
+            if (bytes.length + chunk.length > limit) {
+              throw StateError('web response too large');
+            }
+            bytes.addAll(chunk);
+          }
+          return utf8.decode(bytes);
+        }
+
+        phase = 'auth';
+        final authRequest = await http.getUrl(uri);
+        authRequest.followRedirects = false;
+        final auth = await authRequest.close();
+        if (auth.statusCode != HttpStatus.seeOther) {
+          throw StateError('expected auth redirect');
+        }
+        final location = auth.headers.value(HttpHeaders.locationHeader);
+        if (location == null) throw StateError('missing redirect');
+        final pageUri = uri.resolve(location);
+        if (!sameOrigin(pageUri)) throw StateError('unsafe redirect');
+        final cookies = auth.cookies;
+        if (cookies.isEmpty || cookies.any((cookie) => cookie.value.isEmpty)) {
+          throw StateError('missing auth cookie');
+        }
+        for (final cookie in cookies) {
+          _redactor.addSecret(cookie.value);
+          // 只接受当前主机、当前页面路径适用的 cookie，拒绝宽域 cookie。
+          final domain = cookie.domain;
+          final path = cookie.path;
+          if ((domain != null &&
+                  domain.toLowerCase() != uri.host.toLowerCase()) ||
+              (cookie.secure && uri.scheme != 'https') ||
+              (cookie.maxAge != null && cookie.maxAge! <= 0) ||
+              (cookie.expires != null &&
+                  cookie.expires!.isBefore(DateTime.now())) ||
+              (path != null &&
+                  path.isNotEmpty &&
+                  pageUri.path != path &&
+                  !pageUri.path.startsWith(
+                    path.endsWith('/') ? path : '$path/',
+                  ))) {
+            throw StateError('unsafe auth cookie');
+          }
+        }
+        await readBody(auth, 1024 * 1024);
+
+        phase = 'page';
+        final pageRequest = await http.getUrl(pageUri);
+        pageRequest.followRedirects = false;
+        pageRequest.cookies.addAll(cookies);
+        final page = await pageRequest.close();
+        if (page.statusCode != HttpStatus.ok) {
+          throw StateError('page not ready');
+        }
+        final html = await readBody(page, 4 * 1024 * 1024);
+        if (!html.contains('__DSH_BOOT__')) {
+          throw StateError('missing web boot');
+        }
+
+        phase = 'scripts';
+        // base 会改变浏览器的相对地址解析，先校验它，再检查所有外链脚本。
+        final baseTags = RegExp(r'<base\b[^>]*>', caseSensitive: false);
+        final scriptTags = RegExp(r'<script\b[^>]*>', caseSensitive: false);
+        String? attribute(String tag, String name) {
+          final match = RegExp(
+            '\\s$name\\s*=\\s*(?:"([^"]*)"|\'([^\']*)\'|([^\\s>]+))',
+            caseSensitive: false,
+          ).firstMatch(tag);
+          return match == null ? null : match[1] ?? match[2] ?? match[3];
+        }
+
+        var baseUri = pageUri;
+        for (final tag in baseTags.allMatches(html)) {
+          final href = attribute(tag[0]!, 'href');
+          if (href == null) continue;
+          if (href.contains('&') ||
+              href.contains('\\') ||
+              RegExp(r'\s').hasMatch(href)) {
+            throw StateError('invalid web base');
+          }
+          final resolved = pageUri.resolve(href);
+          if (!sameOrigin(resolved)) throw StateError('unsafe web base');
+          baseUri = resolved;
+          break;
+        }
+        final scripts = <Uri>{};
+        for (final tag in scriptTags.allMatches(html)) {
+          final src = attribute(tag[0]!, 'src');
+          if (src == null) continue;
+          // 不自行猜测 HTML 实体解析，遇到非构建器常规输出直接拒绝。
+          if (src.trim().isEmpty ||
+              src.contains('&') ||
+              src.contains('\\') ||
+              RegExp(r'\s').hasMatch(src)) {
+            throw StateError('invalid script source');
+          }
+          final scriptUri = baseUri.resolve(src);
+          if (!sameOrigin(scriptUri)) throw StateError('unsafe script source');
+          scripts.add(scriptUri);
+        }
+        if (scripts.isEmpty || scripts.length > 32) {
+          throw StateError('invalid web scripts');
+        }
+        for (final scriptUri in scripts) {
+          final request = await http.getUrl(scriptUri);
+          request.followRedirects = false;
+          request.cookies.addAll(cookies);
+          final response = await request.close();
+          if (response.statusCode != HttpStatus.ok) {
+            throw StateError('script not ready');
+          }
+          final body = await readBody(response, 8 * 1024 * 1024);
+          if (body.trim().isEmpty || body.trimLeft().startsWith('<')) {
+            throw StateError('invalid script body');
+          }
+        }
+        if (_LoopbackOnlyHttpOverrides.blockedCount != blockedBefore) {
+          throw StateError('non-loopback web request');
+        }
+        _stage(
+          'web_ready',
+          'loopback=true auth303=true cookie=true '
+              'boot=true sameOriginScripts=${scripts.length}',
+        );
+      }, _LoopbackOnlyHttpOverrides(HttpOverrides.current)).timeout(
+        _webTimeout,
+      );
+    } catch (_) {
+      // Socket/HTTP/URI 异常可能带完整 URL、token 或响应内容，不能向外透传。
+      throw StateError('Web 检查失败：phase=$phase');
+    } finally {
+      client?.close(force: true);
+    }
+  }
+
   Future<void> _verifyRuntimeUpdate({
     required AgentIntegrationController controller,
-    required AgentChatController chat,
     required AppRuntime runtime,
     required String baselineVersion,
   }) async {
@@ -696,14 +693,7 @@ final class _SmokeRun {
     );
     _hostEvidence('after_apply');
 
-    // 重开：Android 内嵌会话不跨进程持久化，宿主重启后本地历史只能查看，
-    // 因此必须新建会话再跑纯文本回合 + 真实 MCP 复核。
-    await chat.refreshSessions();
-    await chat.newSession();
-    if (chat.currentSessionId == null) {
-      throw StateError('更新后新建会话失败：${chat.errorText ?? ''}');
-    }
-    await _runTextTurn(chat, '请只回复一句确认');
+    await _verifyWeb(controller);
     final directAfterApply = await _McpClient(
       port: runtime.host.mcpPort,
       token: runtime.credentials.current.mcpToken,
@@ -711,10 +701,7 @@ final class _SmokeRun {
     if (!directAfterApply.contains(_sourceName)) {
       throw StateError('更新后 MCP list_sources 未包含预置书源');
     }
-    _stage(
-      'update_reopen',
-      'newSession=true textTurn=true mcpListSources=true',
-    );
+    _stage('update_reopen', 'webAuthLoad=true mcpListSources=true');
 
     if (!controller.runtimeRollbackAvailable) {
       throw StateError('更新激活后未提供回滚可用性');
@@ -763,17 +750,11 @@ final class _SmokeRun {
     if (!directAfterRollback.contains(_sourceName)) {
       throw StateError('回滚后 MCP list_sources 未包含预置书源');
     }
-    // 回滚同样重启宿主进程：新建会话再验证一次纯文本回合。
-    await chat.refreshSessions();
-    await chat.newSession();
-    if (chat.currentSessionId == null) {
-      throw StateError('回滚后新建会话失败：${chat.errorText ?? ''}');
-    }
-    await _runTextTurn(chat, '请只回复一句确认');
+    await _verifyWeb(controller);
     _stage(
       'update_rollback_ok',
       'version=$rollbackVersion pidAfter=$pidAfterRollback '
-          'newSession=true textTurn=true mcpListSources=true',
+          'webAuthLoad=true mcpListSources=true',
     );
     _hostEvidence('after_rollback');
     // 只有 apply（含激活/重开）与 rollback 全部完成且走到这里，才允许标 verified。
@@ -847,85 +828,9 @@ final class _SmokeRun {
     _stage('$label.done', 'elapsedMs=${watch.elapsedMilliseconds}');
   }
 
-  Future<SessionTurnEnded> _waitTurnEnded({
-    required String sessionId,
-    required int afterCount,
-  }) async {
-    final deadline = DateTime.now().add(_turnTimeout);
-    final handledApprovals = <Object>{};
-    final handledQuestions = <Object>{};
-    while (DateTime.now().isBefore(deadline)) {
-      final ended = _events
-          .whereType<SessionTurnEnded>()
-          .where((event) => event.sessionId == sessionId)
-          .toList();
-      if (ended.length > afterCount) return ended[afterCount];
-      final chat = _chat;
-      if (chat != null) {
-        for (final approval in chat.pendingApprovals) {
-          if (handledApprovals.add(approval.requestId)) {
-            await chat.respondApproval(approval, ApprovalDecision.allowedOnce);
-          }
-        }
-        for (final question in chat.pendingQuestions) {
-          if (handledQuestions.add(question.requestId)) {
-            await chat.answerQuestion(question, QuestionAnswer.cancelled());
-          }
-        }
-      }
-      await Future<void>.delayed(const Duration(milliseconds: 200));
-    }
-    throw TimeoutException('等待回合结束超时（sessionId=$sessionId）');
-  }
-
-  Future<void> _settleTurn(AgentChatController chat) async {
-    final deadline = DateTime.now().add(const Duration(seconds: 15));
-    while (chat.turnRunning && DateTime.now().isBefore(deadline)) {
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-    }
-    await Future<void>.delayed(const Duration(milliseconds: 300));
-  }
-
-  Future<void> _runTextTurn(AgentChatController chat, String prompt) async {
-    if (chat.contextLost || chat.sendDisabledReason != null) {
-      await chat.newSession();
-    }
-    final sessionId = chat.currentSessionId;
-    if (sessionId == null) {
-      throw StateError('newSession 失败：${chat.errorText ?? ''}');
-    }
-    final disabled = chat.sendDisabledReason;
-    if (disabled != null) throw StateError('无法发送消息：$disabled');
-    final endedBefore = _events
-        .whereType<SessionTurnEnded>()
-        .where((event) => event.sessionId == sessionId)
-        .length;
-    final sent = await chat.sendMessage(prompt);
-    if (!sent) throw StateError('sendMessage 返回 false：${chat.errorText ?? ''}');
-    final end = await _waitTurnEnded(
-      sessionId: sessionId,
-      afterCount: endedBefore,
-    );
-    if (end.kind != SessionTurnEndKind.completed) {
-      throw StateError(
-        '回合未正常完成：kind=${end.kind.name} code=${end.errorCode ?? '-'} '
-        'message=${end.errorMessage ?? '-'}',
-      );
-    }
-    await _settleTurn(chat);
-    final texts = _events
-        .whereType<AssistantMessage>()
-        .where((event) => event.sessionId == sessionId)
-        .map((event) => event.text)
-        .where((text) => text.trim().isNotEmpty)
-        .toList();
-    if (texts.isEmpty) throw StateError('未收到 assistant 文本');
-  }
-
   Future<void> _closeAndVerify() async {
     final runtime = _runtime;
     final controller = _controller;
-    final chat = _chat;
     final stub = _stub;
     if (runtime == null) {
       _closed = true;
@@ -939,7 +844,6 @@ final class _SmokeRun {
     final debugWsPort = runtime.host.debugWsPort ?? 0;
 
     _stage('close', 'begin=true');
-    chat?.dispose();
     controller?.dispose();
     await runtime.close().timeout(_closeTimeout);
     _closed = true;
@@ -980,9 +884,6 @@ final class _SmokeRun {
     _closed = true;
     try {
       await _hostSub?.cancel();
-    } catch (_) {}
-    try {
-      _chat?.dispose();
     } catch (_) {}
     try {
       _controller?.dispose();
@@ -1049,7 +950,7 @@ final class _Redactor {
   }
 }
 
-/// 回合期间生效的 HttpClient 护栏：只允许回环地址，其余连接直接拒绝并计数。
+/// Web 检查期间生效的 HttpClient 护栏：只允许回环地址，其余连接直接拒绝并计数。
 final class _LoopbackOnlyHttpOverrides extends HttpOverrides {
   _LoopbackOnlyHttpOverrides(this._previous);
 

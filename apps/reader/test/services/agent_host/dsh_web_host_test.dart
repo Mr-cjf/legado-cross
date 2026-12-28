@@ -3,10 +3,12 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:legado_cross/app/embedded_agent_host.dart';
 import 'package:legado_cross/services/agent_host/agent_host.dart';
 import 'package:legado_cross/services/agent_host/agent_patch_builder.dart';
 import 'package:legado_cross/services/agent_host/agent_process_launcher.dart';
 import 'package:legado_cross/services/agent_host/dsh_web_host.dart';
+import 'package:legado_cross/services/agent_host/web_agent_host.dart';
 
 const String _apiKey = 'sk-test-api-key-SECRET-1';
 const String _mcpToken = 'mcp-token-SECRET-2';
@@ -36,6 +38,7 @@ final class _FakeDshProcess implements AgentHostProcess {
   bool terminated = false;
   int terminateCalls = 0;
   int killTreeCalls = 0;
+  final List<String> stdinLines = <String>[];
 
   @override
   Stream<AgentStdoutFrame> get stdoutFrames => _stdout.stream;
@@ -50,7 +53,7 @@ final class _FakeDshProcess implements AgentHostProcess {
   Future<int> get exitCode => _exit.future;
 
   @override
-  void writeLine(String line) {}
+  void writeLine(String line) => stdinLines.add(line);
 
   @override
   Future<void> closeStdin() async {
@@ -84,9 +87,21 @@ final class _FakeDshProcess implements AgentHostProcess {
 }
 
 final class _FakeLauncher implements AgentProcessLauncher {
-  _FakeLauncher(this.process);
+  _FakeLauncher(this.process) : _processes = null;
+
+  _FakeLauncher.sequence(List<_FakeDshProcess> processes)
+    : process = processes.first,
+      _processes = List<_FakeDshProcess>.of(processes);
 
   final _FakeDshProcess process;
+  final List<_FakeDshProcess>? _processes;
+  final List<_FakeDshProcess> _launched = <_FakeDshProcess>[];
+  final List<List<String>> argumentHistory = <List<String>>[];
+  final List<Map<String, String>> environmentHistory = <Map<String, String>>[];
+  int peakActive = 0;
+
+  int get active =>
+      _launched.where((process) => !process._exit.isCompleted).length;
 
   int launchCalls = 0;
   String? executablePath;
@@ -110,7 +125,12 @@ final class _FakeLauncher implements AgentProcessLauncher {
     this.environment =
         environment == null ? null : Map<String, String>.of(environment);
     this.spawnViaShell = spawnViaShell;
-    return process;
+    argumentHistory.add(List<String>.of(arguments));
+    environmentHistory.add(Map<String, String>.of(environment ?? const {}));
+    final next = _processes?[launchCalls - 1] ?? process;
+    _launched.add(next);
+    if (active > peakActive) peakActive = active;
+    return next;
   }
 }
 
@@ -167,6 +187,155 @@ void main() {
 
   tearDown(() {
     if (temp.existsSync()) temp.deleteSync(recursive: true);
+  });
+
+  group('EmbeddedAgentHost + WebAgentHost 单宿主生命周期', () {
+    test('start → restartWithConfig → stop → start → close 始终仅一个 Web 进程', () async {
+      final firstUri = Uri.parse('http://127.0.0.1:4321/?token=first-web');
+      final secondUri = Uri.parse('http://127.0.0.1:5432/?token=second-web');
+      final thirdUri = Uri.parse('http://127.0.0.1:6543/?token=third-web');
+      final processes = <_FakeDshProcess>[
+        _FakeDshProcess()..emitLine('dsh web listening on $firstUri'),
+        _FakeDshProcess()..emitLine('dsh web listening on $secondUri'),
+        _FakeDshProcess()..emitLine('dsh web listening on $thirdUri'),
+      ];
+      final launcher = _FakeLauncher.sequence(processes);
+      final host = EmbeddedAgentHost(
+        hostFactory: () => WebAgentHost(launcher: launcher),
+      );
+      addTearDown(host.close);
+      final events = <AgentHostEvent>[];
+      final subscription = host.events.listen(events.add);
+      addTearDown(subscription.cancel);
+      final config = _buildConfig(temp);
+      final changedConfig = buildResolvedAgentLaunchConfig(
+        runtime: _runtime,
+        model: _model,
+        apiKey: 'sk-new-config',
+        dshHome: config.dshHome,
+        workingDirectory: config.workingDirectory,
+        patchesDirectory: config.patchesDirectory,
+        mcpEndpoint: 'http://127.0.0.1:9876/mcp',
+        mcpToken: 'new-mcp-token',
+      );
+
+      expect(host.webUri, isNull);
+      final first = await host.start(config);
+      expect(first.serverName, 'dsh web');
+      expect(first.capabilities, AgentCapabilities.none);
+      expect(host.state, AgentHostState.ready);
+      expect(host.webUri, firstUri);
+      expect(launcher.active, 1);
+
+      final second = await host.restartWithConfig(changedConfig);
+      expect(second.capabilities, AgentCapabilities.none);
+      expect(host.state, AgentHostState.ready);
+      expect(host.webUri, secondUri);
+      expect(host.webUri, isNot(firstUri));
+      expect(processes[0].terminateCalls, 1);
+      expect(processes[0].stdinClosed, isTrue);
+      expect(launcher.environmentHistory[1]['DEEPSEEK_API_KEY'], 'sk-new-config');
+      expect(launcher.active, 1);
+
+      // Web 交互由页面负责，Flutter 代理不能偷偷创建 SDK 宿主或握手。
+      expect(host.capabilities, AgentCapabilities.none);
+      await expectLater(host.listSessions(), throwsUnsupportedError);
+      await expectLater(host.newSession(), throwsUnsupportedError);
+      await expectLater(host.openSession('web-session'), throwsUnsupportedError);
+      await expectLater(host.prompt('web-session', '找书'), throwsUnsupportedError);
+      await expectLater(
+        host.respondApproval(RpcRequestId.fromWire(1), ApprovalDecision.rejected),
+        throwsUnsupportedError,
+      );
+      await expectLater(
+        host.answerQuestion(RpcRequestId.fromWire(2), const QuestionAnswer()),
+        throwsUnsupportedError,
+      );
+      expect(launcher.launchCalls, 2);
+
+      await host.stop();
+      expect(host.state, AgentHostState.stopped);
+      expect(host.webUri, isNull);
+      expect(host.capabilities, AgentCapabilities.none);
+      expect(launcher.active, 0);
+      await host.stop();
+      expect(launcher.launchCalls, 2);
+
+      await host.start(changedConfig);
+      expect(host.webUri, thirdUri);
+      expect(launcher.active, 1);
+      await host.close();
+      await host.close();
+      expect(host.state, AgentHostState.closed);
+      expect(host.webUri, isNull);
+      expect(launcher.active, 0);
+      expect(launcher.peakActive, 1);
+      expect(launcher.launchCalls, 3);
+
+      for (final arguments in launcher.argumentHistory) {
+        expect(arguments, <String>[
+          '--profile',
+          'web',
+          '--patch',
+          '${config.patchesDirectory}/$legadoMcpPatchFileName',
+          '--port',
+          '0',
+          '--no-open',
+        ]);
+        expect(arguments, isNot(contains('sdk')));
+      }
+      for (final process in processes) {
+        expect(process.stdinLines, isEmpty);
+        expect(process.stdinClosed, isTrue);
+        expect(process.terminateCalls, 1);
+        expect(process.killTreeCalls, 0);
+      }
+      expect(events.whereType<AgentHostStarted>(), hasLength(3));
+      final exits = events.whereType<AgentHostExited>().toList();
+      expect(exits, hasLength(3));
+      expect(exits.every((event) => event.expected), isTrue);
+    });
+
+    test('并发提交 start/restartWithConfig/stop 仍经外层队列串行回收', () async {
+      final processes = <_FakeDshProcess>[
+        _FakeDshProcess()
+          ..emitLine('http://127.0.0.1:4321/?token=queued-first'),
+        _FakeDshProcess()
+          ..emitLine('http://127.0.0.1:5432/?token=queued-second'),
+      ];
+      final launcher = _FakeLauncher.sequence(processes);
+      final host = EmbeddedAgentHost(
+        hostFactory: () => WebAgentHost(launcher: launcher),
+      );
+      addTearDown(host.close);
+      final config = _buildConfig(temp);
+
+      final starting = host.start(config);
+      final restarting = host.restartWithConfig(config);
+      final stopping = host.stop();
+      await Future.wait<void>(<Future<void>>[
+        starting.then<void>((_) {}),
+        restarting.then<void>((_) {}),
+        stopping,
+      ]);
+
+      expect(host.state, AgentHostState.stopped);
+      expect(host.webUri, isNull);
+      expect(launcher.launchCalls, 2);
+      expect(launcher.peakActive, 1);
+      expect(launcher.active, 0);
+      for (final arguments in launcher.argumentHistory) {
+        expect(arguments.take(2), <String>['--profile', 'web']);
+        expect(arguments, isNot(contains('sdk')));
+      }
+      for (final process in processes) {
+        expect(process.stdinLines, isEmpty);
+        expect(process.terminateCalls, 1);
+      }
+      await host.close();
+      expect(host.state, AgentHostState.closed);
+      expect(launcher.active, 0);
+    });
   });
 
   group('DshWebHost.start', () {

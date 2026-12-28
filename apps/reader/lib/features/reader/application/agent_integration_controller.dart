@@ -160,7 +160,13 @@ class AgentIntegrationController extends ChangeNotifier {
                      agentHostLayout.modelCredentialsFile,
                    ),
                  )),
-       _operatingSystem = operatingSystem ?? Platform.operatingSystem;
+        _operatingSystem = operatingSystem ?? Platform.operatingSystem {
+    _embeddedHostSubscription = this.embeddedAgentHost.events.listen(
+      _onEmbeddedHostEvent,
+      // 错误详情可能含带令牌的地址；启动失败仍由原有启动流程负责呈现。
+      onError: (Object error, StackTrace stack) {},
+    );
+  }
 
   /// 模式持久化键（v2）；兼容迁移旧 `reader.agent.v1`。
   static const String storageKey = AgentModeSettings.v2Key;
@@ -210,6 +216,9 @@ class AgentIntegrationController extends ChangeNotifier {
   bool _disposed = false;
 
   // 内嵌模式状态
+  static const String _embeddedHostExitedMessage =
+      '内嵌 AI 助手连接已中断，请重试启动';
+  StreamSubscription<AgentHostEvent>? _embeddedHostSubscription;
   String? _embeddedError;
   AgentRuntimeInstallProgress? _runtimeInstallProgress;
   bool _installingRuntime = false;
@@ -242,10 +251,7 @@ class AgentIntegrationController extends ChangeNotifier {
   // 模式切换串行队列：并发 setMode/重试/重启按调用顺序排队。
   Future<void> _modeQueue = Future<void>.value();
 
-  // 内嵌 Web 宿主清理钩子：由持有 DshWebHost 的界面按所有者注册；退出时
-  // 统一等待停止，避免关窗后残留 dsh Web 进程。
-  final Map<Object, Future<void> Function()> _webCleanupHooks =
-      <Object, Future<void> Function()>{};
+  // 退出开始后立即封锁新启动；最终关闭由宿主所有者负责。
   bool _webShutdownRequested = false;
   Future<void>? _webShutdownFuture;
 
@@ -326,40 +332,27 @@ class AgentIntegrationController extends ChangeNotifier {
       _embeddedError == null &&
       embeddedAgentHost.state == AgentHostState.ready;
 
+  /// 内嵌 Web 视图（当前 tab）应加载的地址：仅内嵌模式且宿主就绪时返回，
+  /// 其它状态（关闭/外接/未就绪/出错）返回 null，视图据此卸载并停止加载。
+  Uri? get embeddedWebUri =>
+      !_webShutdownRequested && _mode == AgentMode.embedded && embeddedReady
+          ? embeddedAgentHost.webUri
+          : null;
+
   /// 是否已开始退出前停止内嵌 Web 宿主；为 true 后不得再启动新宿主。
   bool get webShutdownRequested => _webShutdownRequested;
 
-  /// 按所有者注册内嵌 Web 宿主清理回调；退出流程开始或控制器已释放时返回
-  /// false，调用方不得再启动宿主。
-  bool registerWebCleanup(Object owner, Future<void> Function() cleanup) {
-    if (_disposed || _webShutdownRequested) return false;
-    _webCleanupHooks[owner] = cleanup;
-    return true;
-  }
-
-  /// 注销指定所有者的 Web 宿主清理回调（幂等）。
-  void unregisterWebCleanup(Object owner) {
-    _webCleanupHooks.remove(owner);
-  }
-
-  /// 等待所有已注册的内嵌 Web 宿主停止；幂等，退出时应在关闭运行时之前调用。
-  Future<void> closeWebHosts() {
+  /// 同步阻止新启动及在途安装完成后的续启；不关闭外部所有者的宿主。
+  /// 正式退出随后直接等待 AppRuntime.close()，避免 stop/close 双重关停。
+  void prepareForShutdown() {
     _webShutdownRequested = true;
-    return _webShutdownFuture ??= _runWebCleanupHooks();
   }
 
-  Future<void> _runWebCleanupHooks() async {
-    final hooks = List<Future<void> Function()>.of(_webCleanupHooks.values);
-    _webCleanupHooks.clear();
-    await Future.wait<void>(
-      hooks.map((hook) async {
-        try {
-          await hook();
-        } catch (error, stack) {
-          debugPrint('停止内嵌 AI 助手 Web 宿主失败: $error\n$stack');
-        }
-      }),
-    );
+  /// 冒烟入口兼容：阻止续启并等待统一宿主停止（不进入终态）。
+  /// 正式应用退出使用 [prepareForShutdown] 后由 AppRuntime 统一关闭。
+  Future<void> closeWebHosts() {
+    prepareForShutdown();
+    return _webShutdownFuture ??= embeddedAgentHost.stop();
   }
 
   /// 内嵌会话存储（未注入且无目录布局时为 null）。
@@ -579,7 +572,10 @@ class AgentIntegrationController extends ChangeNotifier {
 
   /// 串行执行模式切换相关操作；单次失败不毒化队列。
   Future<void> _enqueueMode(Future<void> Function() action) {
-    final result = _modeQueue.then((_) => action());
+    final result = _modeQueue.then((_) async {
+      if (_disposed || _webShutdownRequested) return;
+      await action();
+    });
     _modeQueue = result.then<void>(
       (_) {},
       onError: (Object error, StackTrace stack) {},
@@ -597,7 +593,7 @@ class AgentIntegrationController extends ChangeNotifier {
       await _persistMode(mode);
     }
     // 持久化期间控制器可能已被释放：释放后不再启动/重配任何本地进程。
-    if (_disposed) return;
+    if (_disposed || _webShutdownRequested) return;
     switch (mode) {
       case AgentMode.off:
         if (previous == AgentMode.off) {
@@ -633,7 +629,7 @@ class AgentIntegrationController extends ChangeNotifier {
   }
 
   Future<void> _startHost({bool busyAlreadySet = false}) async {
-    if (_disposed) return;
+    if (_disposed || _webShutdownRequested) return;
     if (!busyAlreadySet) _busy = true;
     try {
       await host.start();
@@ -649,6 +645,33 @@ class AgentIntegrationController extends ChangeNotifier {
   // -------------------------------------------------------------------------
   // 内嵌 Agent
   // -------------------------------------------------------------------------
+
+  void _onEmbeddedHostEvent(AgentHostEvent event) {
+    if (_disposed ||
+        _webShutdownRequested ||
+        _mode != AgentMode.embedded ||
+        _embeddedStartCancelled) {
+      return;
+    }
+    final state = embeddedAgentHost.state;
+    if (event is AgentHostStarted) {
+      // 事件经广播异步派发；过期的 ready 不得恢复已退出的地址。
+      if (state != AgentHostState.ready) return;
+      if (_embeddedError == _embeddedHostExitedMessage) {
+        _embeddedError = null;
+      }
+      _notify();
+    } else if (event is AgentHostExited) {
+      // 只接受当前宿主的停止状态：旧一代迟到的退出不得覆盖新启动/ready。
+      if (state != AgentHostState.stopped) return;
+      if (!event.expected) {
+        // 不读取退出事件中的 stderr、地址等详情，也不覆盖更具体的启动错误。
+        _embeddedError ??= _embeddedHostExitedMessage;
+      }
+      // 正常停止也需卸载页面，但不能误报为异常；URI 始终由现有 getter 判定。
+      _notify();
+    }
+  }
 
   /// 获取（必要时惰性创建）内嵌会话控制器。
   ///
@@ -767,66 +790,8 @@ class AgentIntegrationController extends ChangeNotifier {
   /// 启动宿主，由随后的模式切换统一关停，避免覆盖关停或重复启宿主。
   bool get _embeddedStartCancelled =>
       _disposed ||
+      _webShutdownRequested ||
       (_requestedMode != null && _requestedMode != AgentMode.embedded);
-
-  /// 解析内嵌 Agent 的启动配置，供内嵌 Web 宿主等复用：确保本地 MCP 服务
-  /// 运行 → 定位/安装运行时 → 读取模型配置与凭证并构建启动参数。
-  ///
-  /// 不启动、不重启内嵌宿主；失败时抛出 [AgentHostException]（文案已脱敏）。
-  Future<ResolvedAgentLaunchConfig> resolveEmbeddedLaunchConfig() async {
-    if (_disposed) {
-      throw AgentHostException(AgentHostErrorCode.hostClosed, '控制器已关闭');
-    }
-    _embeddedError = null;
-    if (_mobileBackend != null) {
-      await _runtimeMobileStartGate(this);
-      if (_disposed) {
-        throw AgentHostException(AgentHostErrorCode.hostClosed, '控制器已关闭');
-      }
-      final gateError = _embeddedError;
-      if (gateError != null) {
-        throw AgentHostException(
-          AgentHostErrorCode.runtimeUnavailable,
-          gateError,
-        );
-      }
-    }
-    _notify();
-
-    // 1. 本地服务（MCP/调试 WS）须运行，内嵌 Agent 通过 MCP 调用工具。
-    if (!await _ensureHostMcpRunning()) {
-      throw AgentHostException(
-        AgentHostErrorCode.runtimeUnavailable,
-        _embeddedError ?? '启动本地 MCP 服务失败',
-      );
-    }
-
-    // 2. 定位运行时；未安装时自动下载安装后重试定位。
-    final runtime = await _ensureEmbeddedRuntimeReady();
-    if (runtime == null) {
-      if (_embeddedStartCancelled) {
-        throw AgentHostException(
-          AgentHostErrorCode.hostClosed,
-          '内嵌 Agent 启动已取消',
-        );
-      }
-      throw AgentHostException(
-        AgentHostErrorCode.runtimeUnavailable,
-        _embeddedError ?? '内嵌 Agent 运行时不可用',
-      );
-    }
-
-    // 3. 读取模型配置与凭证，构建启动参数。
-    final plan = await _runtimeBuildLaunchConfig(this, runtime);
-    final config = plan.config;
-    if (config == null) {
-      throw AgentHostException(
-        AgentHostErrorCode.invalidConfig,
-        plan.error ?? '构建内嵌 Agent 启动参数失败',
-      );
-    }
-    return config;
-  }
 
   /// 内嵌 Agent 启动流程：本地服务 → 运行时定位/安装 → 读取配置/凭证 →
   /// 构建启动参数 → 启动（或按新配置重启）宿主。
@@ -834,7 +799,7 @@ class AgentIntegrationController extends ChangeNotifier {
     required bool restartIfReady,
     required bool coldStart,
   }) async {
-    if (_disposed) return;
+    if (_embeddedStartCancelled) return;
     _embeddedError = null;
     if (_mobileBackend != null) {
       await _runtimeMobileStartGate(this);
@@ -1007,6 +972,7 @@ class AgentIntegrationController extends ChangeNotifier {
   ///
   /// 失败时写入 [embeddedError] 并通知，返回 false。
   Future<bool> _ensureHostMcpRunning() async {
+    if (_embeddedStartCancelled) return false;
     if (host.mcpRunning) return true;
     try {
       await host.start();
@@ -1440,19 +1406,24 @@ class AgentIntegrationController extends ChangeNotifier {
       _actionError = '轮换令牌失败：${_friendly(error)}';
     } finally {
       try {
-        if (!_disposed && wasEnabled && _mode != AgentMode.off) {
+        if (!_disposed &&
+            !_webShutdownRequested &&
+            wasEnabled &&
+            _mode != AgentMode.off) {
           final delay = rotateRestartDelay;
           if (delay != null && delay > Duration.zero) {
             await Future<void>.delayed(delay);
           }
-          try {
-            await host.start();
-          } catch (error) {
-            _actionError ??= '重启本地服务失败：${_friendly(error)}';
-          }
-          // 内嵌 Agent 的 MCP 令牌已变化：按新令牌重启内嵌宿主使其继续可用。
-          if (_mode == AgentMode.embedded && _actionError == null) {
-            await _startEmbedded(restartIfReady: true, chatLockHeld: true);
+          if (!_disposed && !_webShutdownRequested) {
+            try {
+              await host.start();
+            } catch (error) {
+              _actionError ??= '重启本地服务失败：${_friendly(error)}';
+            }
+            // 内嵌 Agent 的 MCP 令牌已变化：按新令牌重启内嵌宿主使其继续可用。
+            if (_mode == AgentMode.embedded && _actionError == null) {
+              await _startEmbedded(restartIfReady: true, chatLockHeld: true);
+            }
           }
         }
       } finally {
@@ -1532,7 +1503,9 @@ class AgentIntegrationController extends ChangeNotifier {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
-    unawaited(closeWebHosts());
+    prepareForShutdown();
+    unawaited(_embeddedHostSubscription?.cancel());
+    _embeddedHostSubscription = null;
     _runtimeUpdateOnDispose(this);
     _disposeChatController();
     if (_ownsEmbeddedHost) {

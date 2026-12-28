@@ -36,7 +36,7 @@
 
 **VIEW-ASSISTANT AI 助手（2026-12-27 已实现；Windows 真机运行与 WebView2 实际渲染待验证）**
 - 主导航第 4 个 tab（顺序 书架 → 发现 → 书源 → AI 助手）：`reader_shell.dart` 的 IndexedStack、`_ShellBottomNavigation`（窄屏底栏）与 `_ShellSidebar`（宽屏侧栏）均已加入；书架页 `shelf_page.dart` 自带 NavigationBar 也加第 4 项（新参数 `onOpenAssistant`，为 null 时不显示），旧书架「AI 助手」按钮与 `_onOpenEmbeddedAgent` 已删除。
-- `ai_assistant_tab.dart`（`AiAssistantTab`）：`agentController.mode == AgentMode.embedded` 时经 `AgentIntegrationController.resolveEmbeddedLaunchConfig()` 取启动配置 → `DshWebHost.start()` 拿到带 token 的本地地址 → `AiAssistantWebView` 加载；非 embedded / 启动中 / 启动失败（可重试）有中文占位，dispose 或切离 embedded 时停止 dsh Web 进程；异常文案与日志不含完整地址或 token。
+- `ai_assistant_tab.dart`（`AiAssistantTab`）：`agentController.mode == AgentMode.embedded` 时读控制器发布的 `embeddedWebUri` → `AiAssistantWebView` 加载；宿主由 `AgentIntegrationController` 经统一 Web 宿主串行启停（单个 Web 进程），tab 不创建、不停止进程；非 embedded / 启动中 / 启动失败（可重试）有中文占位；异常文案与日志不含完整地址或 token。
 - `dsh_web_host.dart`（`DshWebHost`）：另起 `dsh --profile web --patch <legado-mcp patch> --port 0 --no-open`，解析 stdout 的 `http://127.0.0.1:<port>/?token=…`，超时/退出/回收/脱敏；单测 `apps/reader/test/services/agent_host/dsh_web_host_test.dart` 11 项。
 - `ai_assistant_web_view.dart`（`AiAssistantWebView`）：Windows 用 `webview_windows` 0.4.0（WebView2），iOS/macOS 代码层用 `webview_flutter` 4.14.1，其他平台中文占位（Android 当前在 `ai_assistant_tab.dart` 代码层阻止启动内置 Web 宿主，显示不支持占位）；加载失败可重试。依赖许可登记见 `THIRD_PARTY_NOTICES.md`、`docs/licensing.md` §7。
 - 旧自研会话界面（`agent_chat/**`、`embedded_agent_gate.dart`、`model_config_dialog.dart` 等）仍在仓但已无入口（停用），待后续清理。验收：`flutter analyze --no-pub` 0 issue；全量 `flutter test --no-pub` 2952 通过 / 0 失败 / 8 跳过（Linux 容器，Flutter 3.50.4）。

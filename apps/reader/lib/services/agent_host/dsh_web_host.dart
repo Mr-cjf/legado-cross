@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'agent_host_errors.dart';
+import 'agent_host_models.dart' show AgentHostProcessInfo;
 import 'agent_model_config.dart';
 import 'agent_patch_builder.dart';
 import 'agent_process_launcher.dart';
@@ -38,10 +39,10 @@ final class DshWebHost {
     this.onUnexpectedExit,
     bool? isWindows,
     Map<String, String>? inheritedEnvironment,
-  })  : _config = launchConfig,
-        _launcher = launcher ?? IoAgentProcessLauncher(),
-        _isWindows = isWindows ?? Platform.isWindows,
-        _parentEnvironment = inheritedEnvironment;
+  }) : _config = launchConfig,
+       _launcher = launcher ?? IoAgentProcessLauncher(),
+       _isWindows = isWindows ?? Platform.isWindows,
+       _parentEnvironment = inheritedEnvironment;
 
   /// 启动等待监听地址的默认超时。
   static const Duration defaultStartTimeout = Duration(seconds: 30);
@@ -91,12 +92,31 @@ final class DshWebHost {
 
   Uri? _uri;
   final List<String> _diagnostics = <String>[];
+  final Set<AgentHostProcess> _ownedProcesses = <AgentHostProcess>{};
+  int _pendingLaunches = 0;
 
   /// 最近一次成功解析出的 Web 地址；未启动或已停止时为 null。
   Uri? get uri => _uri;
 
   /// 是否持有运行中的 dsh Web 进程。
   bool get isRunning => _current?.process != null;
+
+  /// 启动未返回或进程尚未确认退出时，不允许上层另起一个宿主。
+  bool get hasPendingProcess =>
+      _pendingLaunches != 0 || _ownedProcesses.isNotEmpty;
+
+  /// 仅暴露真实运行进程的非敏感元数据，不包含 Web token。
+  AgentHostProcessInfo? get processInfo {
+    final process = _current?.process;
+    if (process == null) return null;
+    return AgentHostProcessInfo(
+      processId: process.pid,
+      executablePath: _config.runtime.executablePath,
+      source: _config.runtime.source,
+      spawnViaShell: process.spawnViaShell,
+      runtimeVersion: _config.runtime.version,
+    );
+  }
 
   /// 脱敏后的诊断日志（stdout / stderr 尾部）。
   List<String> get diagnostics => List<String>.unmodifiable(_diagnostics);
@@ -201,7 +221,7 @@ final class DshWebHost {
         isWindows: _isWindows,
       );
       if (session.cancelled) throw const _StartCancelled();
-      final process = await _launcher.launch(
+      final process = await _launch(
         executablePath: executablePath,
         arguments: arguments,
         workingDirectory: _config.workingDirectory,
@@ -303,6 +323,38 @@ final class DshWebHost {
     await session.cancelStreams();
   }
 
+  Future<AgentHostProcess> _launch({
+    required String executablePath,
+    required List<String> arguments,
+    required String workingDirectory,
+    required Map<String, String> environment,
+    required bool spawnViaShell,
+  }) async {
+    _pendingLaunches++;
+    try {
+      final process = await _launcher.launch(
+        executablePath: executablePath,
+        arguments: arguments,
+        workingDirectory: workingDirectory,
+        environment: environment,
+        spawnViaShell: spawnViaShell,
+      );
+      _ownedProcesses.add(process);
+      unawaited(
+        process.exitCode.then<void>(
+          (_) {
+            _ownedProcesses.remove(process);
+          },
+          // 无法确认退出时保留所有权，阻止上层并行启动另一进程。
+          onError: (Object _) {},
+        ),
+      );
+      return process;
+    } finally {
+      _pendingLaunches--;
+    }
+  }
+
   /// 释放一个子进程，确保整棵进程树都被清掉。
   ///
   /// 经 `cmd.exe` 包装启动时（[AgentHostProcess.spawnViaShell]，Windows 上的
@@ -310,7 +362,7 @@ final class DshWebHost {
   /// 在父进程仍存活时先整棵树强杀，不能只 terminate 外层就收工。
   Future<void> _releaseProcess(AgentHostProcess process) async {
     try {
-      await process.closeStdin();
+      await process.closeStdin().timeout(AgentHostTimeouts.shutdown);
     } catch (_) {
       // 进程已退出 / stdin 已关闭：EOF 尽力而为。
     }
@@ -318,11 +370,11 @@ final class DshWebHost {
       // 先杀整棵树（此时父 cmd 还活着，taskkill /T 才能枚举到子进程），
       // 再补一次软终止（幂等）。
       await _killTree(process);
-      process.terminate();
+      _terminate(process);
       await _waitExit(process, killWait);
       return;
     }
-    process.terminate();
+    _terminate(process);
     var exited = await _waitExit(process, terminateGrace);
     if (!exited) {
       await _killTree(process);
@@ -330,9 +382,17 @@ final class DshWebHost {
     }
   }
 
+  void _terminate(AgentHostProcess process) {
+    try {
+      process.terminate();
+    } catch (_) {
+      // 软终止失败仍继续有界等待 / 强杀。
+    }
+  }
+
   Future<void> _killTree(AgentHostProcess process) async {
     try {
-      await process.killTree();
+      await process.killTree().timeout(killWait);
     } catch (_) {
       // 强杀失败：继续等待并复位。
     }
@@ -345,8 +405,8 @@ final class DshWebHost {
     } on TimeoutException {
       return false;
     } catch (_) {
-      // 进程未正常给出退出码：视为已终止。
-      return true;
+      // 无退出码不能证明已终止，继续尝试强杀。
+      return false;
     }
   }
 
@@ -368,10 +428,7 @@ final class DshWebHost {
     }
 
     unawaited(
-      process.exitCode.then(
-        handle,
-        onError: (Object _) => handle(null),
-      ),
+      process.exitCode.then(handle, onError: (Object _) => handle(null)),
     );
   }
 
@@ -380,10 +437,7 @@ final class DshWebHost {
   // ---------------------------------------------------------------------------
 
   /// 等待 stdout 中出现本地监听 URL。
-  Future<Uri> _waitForListenUri(
-    _WebSession session,
-    AgentHostProcess process,
-  ) {
+  Future<Uri> _waitForListenUri(_WebSession session, AgentHostProcess process) {
     final completer = Completer<Uri>();
     Timer? timer;
 
@@ -402,9 +456,7 @@ final class DshWebHost {
     });
 
     // stop 取消本代时立即打断等待，不必等满 startTimeout。
-    unawaited(
-      session.cancelSignal.then((_) => fail(const _StartCancelled())),
-    );
+    unawaited(session.cancelSignal.then((_) => fail(const _StartCancelled())));
 
     session.stdoutSub = process.stdoutLines.listen(
       (line) {
@@ -506,7 +558,9 @@ final class DshWebHost {
     return uri;
   }
 
-  static final RegExp _loopbackIPv4Pattern = RegExp(r'^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$');
+  static final RegExp _loopbackIPv4Pattern = RegExp(
+    r'^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$',
+  );
 
   static bool _isLoopbackHost(String host) {
     final lower = host.toLowerCase();
@@ -632,14 +686,14 @@ final class _WebSession {
     this.stderrSub = null;
     if (stdoutSub != null) {
       try {
-        await stdoutSub.cancel();
+        await stdoutSub.cancel().timeout(AgentHostTimeouts.killWait);
       } catch (_) {
         // 已结束：忽略。
       }
     }
     if (stderrSub != null) {
       try {
-        await stderrSub.cancel();
+        await stderrSub.cancel().timeout(AgentHostTimeouts.killWait);
       } catch (_) {
         // 已结束：忽略。
       }
