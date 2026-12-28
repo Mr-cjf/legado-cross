@@ -57,6 +57,15 @@ add_subdirectory("runner")
 # them to the application.
 include(flutter/generated_plugins.cmake)
 
+# === webview_windows 插件与 MSVC 旧协程(/await)的兼容处理 ===
+# 上游 webview_windows 0.4.0 的 windows/CMakeLists.txt 自带 /await，MSVC 14.52
+# （VS 2022 17.14 / VS 18）起 <experimental/coroutine> 会以 error C2338 / STL1011
+# 报错。此处按微软建议仅对 webview_windows_plugin 做 PRIVATE 宏定义，不放宽
+# /W4 /WX 或压制其他警告；上游改用 C++20 <coroutine> 后整段删除。
+if(MSVC AND TARGET webview_windows_plugin)
+  target_compile_definitions(webview_windows_plugin PRIVATE
+    _SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS)
+endif()
 
 # === Installation ===
 # Support files are copied into place next to the executable, so that it can

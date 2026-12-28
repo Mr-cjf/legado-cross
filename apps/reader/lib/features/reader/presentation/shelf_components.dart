@@ -639,6 +639,7 @@ class ShelfSidebar extends StatelessWidget {
     this.compactHeight = false,
     this.onOpenDiscover,
     this.onOpenSources,
+    this.onOpenAssistant,
   });
 
   static const double width = 232;
@@ -655,6 +656,7 @@ class ShelfSidebar extends StatelessWidget {
   final bool compactHeight;
   final VoidCallback? onOpenDiscover;
   final VoidCallback? onOpenSources;
+  final VoidCallback? onOpenAssistant;
 
   /// Agent 接入控制器；为 null 时不显示 AGENT 接入块。
   final AgentIntegrationController? agentController;
@@ -733,6 +735,14 @@ class ShelfSidebar extends StatelessWidget {
                           _SidebarNavItem(
                             icon: Icons.source_outlined,
                             label: '书源',
+                            rail: rail,
+                            compactHeight: compactHeight,
+                            onTap: open,
+                          ),
+                        if (onOpenAssistant case final open?)
+                          _SidebarNavItem(
+                            icon: Icons.smart_toy_outlined,
+                            label: 'AI 助手',
                             rail: rail,
                             compactHeight: compactHeight,
                             onTap: open,

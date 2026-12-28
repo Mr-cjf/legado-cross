@@ -180,9 +180,11 @@ node scripts/agent-smoke/mcp-smoke.mjs --token '<token>' --expect-tools 15
 
 外接 dsh（§1–§10）之外，App 可直接启动并管理官方 dsh runtime 子进程（内嵌模式），用户无需安装 Node/dsh。
 
+> **现行入口（2026-12-27 起；已实现 / Windows 真机与 WebView2 渲染待验证）**：内嵌 dsh 不再在书架点「AI 助手」进入自研会话页，而是**主导航第 4 个 tab「AI 助手」**（顺序 书架 → 发现 → 书源 → AI 助手；`reader_shell.dart` 的 IndexedStack/底栏/侧栏与书架页自带 NavigationBar 均已加入，`shelf_page.dart` 新增 `onOpenAssistant` 参数，旧书架「AI 助手」按钮与 `_onOpenEmbeddedAgent` 已删除）。`embedded` 模式下该 tab 经 `AgentIntegrationController.resolveEmbeddedLaunchConfig()` → `DshWebHost.start()` 启动 `dsh --profile web --patch <legado-mcp patch> --port 0 --no-open`，解析 stdout 的 `http://127.0.0.1:<port>/?token=…`，用 WebView 渲染 dsh 官方 Web UI（Windows 走 `webview_windows` 0.4.0 / WebView2，iOS/macOS 代码层走 `webview_flutter` 4.14.1，其他平台显示中文占位；Android 当前在 `ai_assistant_tab.dart` 代码层阻止启动内置 Web 宿主并显示「当前平台暂不支持内嵌 dsh 界面」占位）。旧自研会话界面（`agent_chat/**`、`embedded_agent_gate.dart`、`model_config_dialog.dart` 等）仍在仓中但**已无入口（停用）**，待后续清理；下文 §11.1 步骤 2、§11.5 与 §11.8 中关于自研会话页/模型配置对话框的操作为停用前行为，现行以 dsh 官方 Web UI 为准。**双宿主现状（已知，待后续收敛）**：`embedded` 模式下 `AgentIntegrationController._startEmbeddedCore` 仍调用 `embeddedAgentHost.start(...)` 启动 SDK 宿主 `SdkAgentHost`（`--profile sdk`，stdio NDJSON-RPC，旧行为保留），而「AI 助手」tab 另经 `DshWebHost.start()` 启动 Web 宿主（`--profile web`），当前同时存在两个宿主进程；旧自绘会话 UI 已无入口（停用）。验收现状：`flutter analyze --no-pub` 0 issue，全量 `flutter test --no-pub` 2952 通过 / 0 失败 / 8 跳过（Linux 容器，Flutter 3.50.4）；**Windows 真机运行与 WebView2 实际渲染未验证**。
+
 ### 11.1 首次使用与开启方式（Windows x64）
 1. 在书架点「Agent 接入」，把接入模式选为**内嵌 dsh**。若本机没有可用运行时（未设置 `LEGADO_DSH_PATH`、没有已校验的下载 runtime，且 PATH 中没有开发期 `dsh`），首次进入会从官方 PyPI 下载约 91 MB 的 wheel 并校验（wheel 大小与 SHA-256、解包文件集合及 entry/companions 校验，进度显示在横幅）；之后的进入直接复用已安装 runtime。
-2. 回到书架点「AI 助手」进入会话页。尚未保存 API Key 时，顶部横幅会提示并提供「去配置」；也可在会话页顶栏点「模型配置」打开同一对话框。
+2. 关闭面板后打开主导航第 4 个 tab「AI 助手」（书架 → 发现 → 书源 → AI 助手；旧书架「AI 助手」按钮已删除）。`embedded` 模式下该 tab 启动内嵌 dsh Web 宿主并加载 dsh 官方 Web UI（见本节开头「现行入口」）。以下第 3、4 条中的模型配置对话框与横幅属于旧自研会话页（已无入口/停用）；现行模型配置在 dsh 官方 Web UI 中进行，Windows 真机与 WebView2 实际渲染待验证。
 3. 模型配置对话框分为**模型列表页**与**编辑页**两级（多模型配置档案见 §11.8，已随 `1.0.3+4` 试用版发布）。列表页显示当前使用模型，可「添加模型」、对非当前档案「设为当前」、编辑或删除档案；编辑页填写 Provider（默认 `deepseek-official`）与 Model（默认 `deepseek-v4-flash`），Base URL、代理 URL、推理强度、Max Tokens 收在默认折叠的「高级设置」中，均可留空（Base URL 如填写须为绝对 http(s) URL，不含 userinfo/query/fragment，路径为空或 `/`；明文 http 会明文传输 API Key，建议 https）。API Key 必填，保存后不回显（已保存时显示「已保存（不显示）」，留空表示沿用）；清除需二次确认。各档案的 API Key 相互隔离，保存与清除只作用于当前档案；删除配置不清除已保存的 Key；变更接口地址后不沿用变更前地址的旧 Key。配置与 Key 仅以明文保存在本机（未加密）。
 4. 内嵌模式已启用时，**只有影响当前使用模型（active）的保存才会自动重启内嵌宿主并生效**（设为当前、编辑当前模型参数、写入或清除当前模型的 API Key），**无需重启 App**；新增档案、编辑/删除非当前档案、清除其他档案的 Key 只保存不重启。重启会中断正在进行的回合并丢失会话上下文，本地历史仍可查看，需新建会话继续（重新打开历史会话时会尝试 `session/resume`，失败按新会话打开并提示上下文丢失）。
 - **运行时更新与手机路径（Wave 7 验收后的新工作）**：当前发布基线为 `0.3.0rc2` / `0.3.0-rc.2`（不表示用户机已完成升级）。Windows x64 受管运行时支持应用内独立更新、激活与回退，保留旧版与数据；`LEGADO_DSH_PATH` 或 PATH 等未托管路径不参与更新和回退。Android 默认走 `AndroidEmbeddedRuntimeBackend`，只需安装一个 APK，内置 Node 运行器，首次启用内嵌 DSH 需联网准备运行依赖，无需另装 Termux、Ubuntu 或配对同机伴侣，App 不下载、不执行 Linux x64/arm64 runtime 二进制，也不新增 Android 权限。旧“用户自装 Termux + proot-distro Ubuntu 24.04 并配对同机伴侣”路线仅为历史实验，不是现行安装步骤或验收依据。Android 真机与真实 API 模型未验证，不构成官方 Android 支持，iOS 不承诺。详见 [dsh-updates.md](dsh-updates.md)、[android-dsh.md](android-dsh.md)。
@@ -203,13 +205,14 @@ node scripts/agent-smoke/mcp-smoke.mjs --token '<token>' --expect-tools 15
 - `scripts/dsh/runtime-manifest.json` 与 `apps/reader/assets/dsh/runtime-manifest.json` 保持逐字节一致。
 
 ### 11.4 进程与隔离
-- 启动参数固定为 `--profile sdk --patch <patches/legado-mcp.patch.yml>`；`DSH_HOME` 指向 `agent_host/dsh_home/`，不读写用户 `~/.dsh`；遥测关闭（`DSH_TELEMETRY_MODE=DISABLED`）。
+- 现行内嵌 Web 宿主（「AI 助手」tab）启动参数为 `--profile web --patch <patches/legado-mcp.patch.yml> --port 0 --no-open`（端口 0 由内核分配，`--no-open` 不拉起系统浏览器），从 stdout 解析 `http://127.0.0.1:<port>/?token=…` 供 WebView 加载；只接受回环 http URL 且 token 查询参数非空，异常文本与日志脱敏、不输出 token 原文；超时、进程退出与回收由 `DshWebHost` 管理（单测 11 项）。旧自研会话宿主的 `--profile sdk --patch <patches/legado-mcp.patch.yml>`（NDJSON-RPC over stdio）仍保留在 `SdkAgentHost`，且 `embedded` 模式下仍会由 `AgentIntegrationController._startEmbeddedCore` → `EmbeddedAgentHost.start()` 启动（旧行为保留）；它与「AI 助手」tab 启动的 `DshWebHost` 并存，当前为双宿主（已知，待后续收敛）。旧自绘会话 UI 已无入口（停用）。`DSH_HOME` 指向 `agent_host/dsh_home/`，不读写用户 `~/.dsh`；遥测关闭（`DSH_TELEMETRY_MODE=DISABLED`）。
 - 子进程环境按白名单过滤，仅注入 `DSH_HOME`、遥测开关、`DEEPSEEK_API_KEY`、可选 `DEEPSEEK_BASE_URL`、`HTTP(S)_PROXY` 等；MCP 令牌只写入临时 patch（不进入 argv、事件或日志）。
 - 内嵌模式共用本地 MCP Server（§5 的 15 工具，回环）与调试 WebSocket；草案确认保存仍由本机 UI 完成。
 
-### 11.5 会话、审批、提问与停止
+### 11.5 会话、审批、提问与停止（旧自研会话页，UI 已停用/无入口，待清理；SDK 宿主仍会启动）
+- 以下为旧自研会话页（`agent_chat/**`、`embedded_agent_gate.dart`）的行为记录；现行为 dsh 官方 Web UI（见本节开头「现行入口」）。旧自绘会话 UI 已无入口（停用），但其底层 SDK 宿主 `SdkAgentHost` 在 `embedded` 模式下仍会启动（双宿主现状见 §11.4）。
 - 支持会话列表/新建/打开（`session/resume`，失败不抛错而按新会话打开并提示上下文丢失）、发送消息、工具调用事件、审批（允许一次/拒绝）、提问（选项/补充/取消/提交）、`stopAndRestart`。
-- `--profile sdk` 限制：**不支持取消单个回合**；界面上的「停止并重启」会重启宿主、中断当前回合并丢失上下文（重启后持久化会话仍在，可重新打开；历史 7M 验收记录中 `openSession` 后 `contextState=active`、加载 16 条 App 本地历史事件，`resumed=true` 为旧 harness 推导字段、非独立核验，见 `docs/evidence/wave-7/acceptance-real-model.md` E4）；无协议级版本协商/能力探测（App 侧运行时版本由版本库管理，见 [dsh-updates.md](dsh-updates.md)）；会话标题取首条 prompt 前 32 字符；单类挂起交互请求上限 64。
+- `--profile sdk` 限制（SDK 宿主在 `embedded` 模式下仍会启动，协议限制仍适用；「停止并重启」界面已随旧自绘会话 UI 无入口）：**不支持取消单个回合**；旧自绘会话页的「停止并重启」会重启宿主、中断当前回合并丢失上下文（重启后持久化会话仍在，可重新打开；历史 7M 验收记录中 `openSession` 后 `contextState=active`、加载 16 条 App 本地历史事件，`resumed=true` 为旧 harness 推导字段、非独立核验，见 `docs/evidence/wave-7/acceptance-real-model.md` E4）；无协议级版本协商/能力探测（App 侧运行时版本由版本库管理，见 [dsh-updates.md](dsh-updates.md)）；会话标题取首条 prompt 前 32 字符；单类挂起交互请求上限 64。
 
 ### 11.6 验收 harness（两项可选，各自开关，默认跳过）
 默认 `flutter test` 不运行这两项验收，仅在各自开关开启时才执行（stub 验收会联网下载 runtime 并运行本地 stub；真实模型验收会联网调用官方 API）；**不要在任何命令或文件中填写真实密钥**。
@@ -241,7 +244,9 @@ node scripts/agent-smoke/mcp-smoke.mjs --token '<token>' --expect-tools 15
 - 通用：Android 内置 PRoot 因合规阻塞（`docs/evidence/wave-7/android-probe/report.md`）未采纳。Android 默认走 `AndroidEmbeddedRuntimeBackend`，只需安装一个 APK，内置 Node 运行器，首次启用内嵌 DSH 需联网准备运行依赖，无需另装 Termux、Ubuntu 或配对同机伴侣，App 不下载、不执行 Linux x64/arm64 runtime，也无新增权限。旧“用户自装 Termux + proot-distro Ubuntu 24.04 并配对同机伴侣”路线仅为历史实验，不是现行安装步骤或验收依据。Android 真机与真实 API 模型未验证，不构成官方 Android 支持，iOS 不承诺，见 [android-dsh.md](android-dsh.md)。iOS/macOS/Linux/HarmonyOS 应用内嵌未构建/未验证。官方上游仅提供 Linux/Windows/macOS 等平台包。
 
 ### 11.7 相关文件
-- `apps/reader/lib/services/agent_host/`（契约/宿主/runtime/存储）、`lib/app/embedded_agent_host.dart`、`lib/app/agent_credentials.dart`、`lib/features/reader/application/agent_integration_controller.dart`、`agent_chat_controller.dart`、`lib/features/reader/presentation/agent_chat/`、`embedded_agent_gate.dart`。
+- 现行 AI 助手（WebView 渲染 dsh 官方 Web UI）：`apps/reader/lib/services/agent_host/dsh_web_host.dart`、`lib/features/reader/presentation/ai_assistant/ai_assistant_tab.dart`、`ai_assistant_web_view.dart`、`lib/features/reader/presentation/reader_shell.dart`、`shelf_page.dart`、`lib/features/reader/application/agent_integration_controller.dart`（`resolveEmbeddedLaunchConfig`）；测试 `apps/reader/test/services/agent_host/dsh_web_host_test.dart`（11 项）、`test/features/reader/reader_shell_navigation_test.dart`、`reader_shell_responsive_test.dart`、`shelf_page_test.dart`、`embedded_agent_gate_test.dart`。
+- 共享服务层与 SDK 宿主（`embedded` 模式下仍在使用；其中 `SdkAgentHost` 与 Web 宿主并存，双宿主已知待后续收敛）：`apps/reader/lib/services/agent_host/`（契约/宿主/runtime/存储）、`lib/app/embedded_agent_host.dart`、`lib/app/agent_credentials.dart`、`agent_chat_controller.dart`。
+- （旧自绘会话界面，UI 已停用/无入口，待清理）`lib/features/reader/presentation/agent_chat/`、`embedded_agent_gate.dart`、`model_config_dialog.dart`。
 - `scripts/dsh/stub-model-server.mjs`、`scripts/dsh/runtime-manifest.json`、`apps/reader/assets/dsh/runtime-manifest.json`、`scripts/android-probe/`（Android 探测产物）。
 - 测试与证据：`docs/evidence/wave-7/acceptance-real-model.md`、`docs/evidence/wave-7/logs/real/`、`docs/evidence/wave-7/sdk-model-options.md`、`docs/evidence/wave-7/acceptance-k.md`、`docs/evidence/wave-7/logs/k/`、[embedded-shutdown.md](evidence/wave-7/embedded-shutdown.md)（关闭后端口重绑独立离线补验），以及 `runtime-probe.md`、`protocol-probe.md`、`runtime-license-inventory.md`、`distribution-review.md`、`android-probe/report.md`。
 - 验收 harness：`apps/reader/test/integration/embedded_agent_acceptance_test.dart`（stub）、`embedded_agent_real_model_test.dart`（真实模型），均默认跳过，见 §11.6。

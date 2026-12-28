@@ -12,6 +12,7 @@ import '../data/reader_controller.dart';
 import '../data/reader_models.dart';
 import '../data/source_import_service.dart';
 import 'add_source_dialog.dart';
+import 'ai_assistant/ai_assistant_tab.dart';
 import 'book_detail_page.dart';
 import 'book_search_page.dart';
 import 'book_sources_page.dart';
@@ -85,6 +86,7 @@ class _ReaderShellState extends State<ReaderShell> {
   static const int _shelfTab = 0;
   static const int _discoverTab = 1;
   static const int _sourcesTab = 2;
+  static const int _assistantTab = 3;
 
   final ValueNotifier<int> _manageRevision = ValueNotifier<int>(0);
   final Set<int> _visitedTabs = <int>{_shelfTab};
@@ -199,6 +201,7 @@ class _ReaderShellState extends State<ReaderShell> {
       onOpenDiscover: () => _selectTab(_discoverTab),
       onOpenSearch: () => unawaited(_pushSearchRoute()),
       onOpenSources: _openSourcesFromShelf,
+      onOpenAssistant: () => _selectTab(_assistantTab),
       onOpenDetail: _openShelfDetail,
       onImportSources: _importSources,
     );
@@ -238,6 +241,13 @@ class _ReaderShellState extends State<ReaderShell> {
         refreshRevision: revision,
         staticExternalSources: services.staticExternalSources,
       ),
+    );
+  }
+
+  Widget _buildAssistantTab() {
+    return AiAssistantTab(
+      key: const ValueKey<String>('assistant'),
+      agentController: widget.agentController,
     );
   }
 
@@ -521,7 +531,7 @@ class _ReaderShellState extends State<ReaderShell> {
             : 0.0;
         final bottomBarHeight = showShellNavigation && compact ? 70.0 : 0.0;
 
-        // 三页始终处在同一个 IndexedStack 槽位；改变导航形态或断点时只调整
+        // 四页始终处在同一个 IndexedStack 槽位；改变导航形态或断点时只调整
         // 侧栏/底栏槽位的宽高，不替换 IndexedStack 的父链，保留各页实例状态。
         final content = IndexedStack(
           index: _tab,
@@ -533,6 +543,10 @@ class _ReaderShellState extends State<ReaderShell> {
               const SizedBox.shrink(),
             if (_visitedTabs.contains(_sourcesTab))
               _buildSourcesTab(controller)
+            else
+              const SizedBox.shrink(),
+            if (_visitedTabs.contains(_assistantTab))
+              _buildAssistantTab()
             else
               const SizedBox.shrink(),
           ],
@@ -703,7 +717,7 @@ class _ReaderRouteState extends State<_ReaderRoute> {
   }
 }
 
-/// 发现 / 书源标签页的窄屏底部导航。
+/// 发现 / 书源 / AI 助手标签页的窄屏底部导航。
 class _ShellBottomNavigation extends StatelessWidget {
   const _ShellBottomNavigation({required this.tab, required this.onSelect});
 
@@ -733,12 +747,17 @@ class _ShellBottomNavigation extends StatelessWidget {
           selectedIcon: Icon(Icons.source),
           label: '书源',
         ),
+        NavigationDestination(
+          icon: Icon(Icons.smart_toy_outlined),
+          selectedIcon: Icon(Icons.smart_toy),
+          label: 'AI 助手',
+        ),
       ],
     );
   }
 }
 
-/// 发现 / 书源标签页的宽屏侧栏。
+/// 发现 / 书源 / AI 助手标签页的宽屏侧栏。
 class _ShellSidebar extends StatelessWidget {
   const _ShellSidebar({
     required this.tab,
@@ -780,6 +799,13 @@ class _ShellSidebar extends StatelessWidget {
               selected: tab == 2,
               showLabel: wide,
               onTap: () => onSelect(2),
+            ),
+            _ShellNavEntry(
+              icon: Icons.smart_toy_outlined,
+              label: 'AI 助手',
+              selected: tab == 3,
+              showLabel: wide,
+              onTap: () => onSelect(3),
             ),
           ],
         ),

@@ -634,11 +634,13 @@ Agent 发起调试（经调试 WS 127.0.0.1:1235 通知客户端）
 
 本节记录 Wave 7 内嵌 dsh Agent 会话 UI 的实际落地与 §6 原规划的对应关系（核对自 `apps/reader/lib/features/reader/presentation/agent_chat/`、`embedded_agent_gate.dart`、`agent_integration_panel.dart`、`shelf_page.dart` 与 `application/agent_chat_controller.dart`、`agent_integration_controller.dart`）。
 
+> **2026-12-27 后续变更（已实现 / Windows 真机与 WebView2 渲染待验证）**：内嵌 dsh 的入口与呈现方式改为在 App 内嵌 WebView 渲染 dsh 官方 Web UI。主导航新增第 4 个 tab「AI 助手」（顺序 书架 → 发现 → 书源 → AI 助手；`reader_shell.dart` 的 IndexedStack/底栏/侧栏与书架页自带 NavigationBar 均加入，`shelf_page.dart` 新增 `onOpenAssistant` 参数）；旧书架「AI 助手」按钮与 `_onOpenEmbeddedAgent` 已删除。`ai_assistant_tab.dart` 在 `embedded` 模式下经 `AgentIntegrationController.resolveEmbeddedLaunchConfig()` → `DshWebHost.start()`（`dsh --profile web --patch <legado-mcp patch> --port 0 --no-open`，解析 stdout 的 `http://127.0.0.1:<port>/?token=…`）→ `AiAssistantWebView` 加载；Windows 用 `webview_windows` 0.4.0（WebView2），iOS/macOS 代码层用 `webview_flutter` 4.14.1，其他平台显示中文占位（Android 当前在 `ai_assistant_tab.dart` 代码层阻止启动内置 Web 宿主，显示「当前平台暂不支持内嵌 dsh 界面」占位）。下方 9.1–9.3 中「书架『AI 助手』入口」「会话页」「模型配置对话框」等为旧自研会话界面（`agent_chat/**`、`embedded_agent_gate.dart` 等仍在仓但**已无入口/停用**，待清理）的历史记录。验收：`flutter analyze --no-pub` 0 issue，全量 `flutter test --no-pub` 2952 通过 / 0 失败 / 8 跳过（Linux 容器，Flutter 3.50.4）；**Windows 真机运行与 WebView2 实际渲染未验证**。
+
 ### 9.1 已实现
 - **三态模式选择器**：「Agent 接入」面板提供「关闭 / 外接 dsh / 内嵌 dsh」三选一（替代原单一总开关），持久化 `reader.agent.v2` 并迁移旧 `reader.agent.v1`。
 - **内嵌启动序与状态呈现**：进入内嵌模式依次执行本地服务（MCP/调试 WS）→ 定位/首次下载安装 runtime（进度横幅：下载、校验安装包、解压、校验运行时文件、完成）→ 读取模型配置/API Key → 启动/重启宿主；未启用内嵌、未配置 API Key、启动失败/重试、重启中等状态由 `EmbeddedAgentGate` 横幅与「去配置 / 重试」入口呈现。
-- **书架「AI 助手」入口**：仅内嵌模式显示（手机与桌面书架各有入口），点击进入会话页。
-- **会话页**：会话列表（新建会话、状态点、「上下文已丢失」提示、空态）、对话区（消息气泡、系统事件、运行中/失败/已中断/空闲状态、空会话示例建议指令）、输入框与停止入口、停止并重启确认弹窗。
+- **书架「AI 助手」入口（旧自研入口，已删除；现行见上方 2026-12-27 变更：主导航第 4 个 tab「AI 助手」）**：仅内嵌模式显示（手机与桌面书架各有入口），点击进入会话页。
+- **会话页（旧自研界面，已停用/无入口，待清理）**：会话列表（新建会话、状态点、「上下文已丢失」提示、空态）、对话区（消息气泡、系统事件、运行中/失败/已中断/空闲状态、空会话示例建议指令）、输入框与停止入口、停止并重启确认弹窗。
 - **工具调用卡**：运行中/成功/失败状态、耗时、可展开参数与结果。
 - **审批卡**：工具名与请求说明，「拒绝」与「允许一次」。
 - **提问卡**：选项（单选/多选）、补充输入，支持取消与提交，含提交中状态。
@@ -648,7 +650,7 @@ Agent 发起调试（经调试 WS 127.0.0.1:1235 通知客户端）
 - **书源草案确认**：书架「Agent 接入」面板底部「书源草案」区展示草案卡片；未验证点「调试」，通过后显示「已验证」，点「确认保存」才写入正式书源库；过期（stale）显示「需重新调试」；覆盖已有书源、取消/删除草案均有二次确认。
 
 ### 9.2 与原 §6 规划的差异（未实现 / 未在代码中检索到）
-- 未在代码中检索到独立的「会话」导航入口或桌面第二栏会话列表；会话页仅由内嵌模式书架「AI 助手」入口进入（`agent_chat_page.dart` 单页承载列表与对话）。
+- 未在代码中检索到独立的「会话」导航入口或桌面第二栏会话列表；会话页仅由内嵌模式书架「AI 助手」入口进入（`agent_chat_page.dart` 单页承载列表与对话）。**（2026-12-27 更新：已新增主导航第 4 个 tab「AI 助手」，但内容为 WebView 渲染的 dsh 官方 Web UI；旧 `agent_chat_page.dart` 会话页已无入口/停用；桌面第二栏会话列表仍未实现。）**
 - 未在代码中检索到 §6.7 的「打开调试」跳转调试面板与「发送调试结果给 Agent」回修环系统消息（内嵌模式由宿主经 MCP 直接创建/调试验证草案，最终在本机确认保存）。
 - 未在代码中检索到草案卡版本对比（diff）、确认弹窗的「覆盖同名 / 另存为副本」三选一、分组编辑（实际仅实现「覆盖确认」与「取消/删除确认」二次对话框，无「另存为副本」）。
 - 未在代码中检索到 `@` 引用书源选择器与结构化上下文标签；空会话实际显示的是示例建议指令（如「为示例站点生成一个书源草案」「调试现有书源并解释失败原因」「查看 MCP 工具能做什么」），不是原规划的三条快捷指令按钮。
@@ -656,6 +658,6 @@ Agent 发起调试（经调试 WS 127.0.0.1:1235 通知客户端）
 - 以上仅按代码现状记录，未在 Wave 7 做改造；如需补齐，列为后续待办。
 
 ### 9.3 Wave 7 新增决策点
-1. **停止 = 重启宿主并丢上下文**：`--profile sdk` 不支持取消单个回合，界面以确认弹窗说明「停止并重启」会中断当前回合并丢失会话上下文（无进行中回合时提示重启会关闭当前会话、重启后需重新打开/新建）；持久化会话记录仍保留在磁盘（验收中重启后 `openSession` resumed=true、加载 16 条事件）。
+1. **停止 = 重启宿主并丢上下文**：`--profile sdk` 不支持取消单个回合，界面以确认弹窗说明「停止并重启」会中断当前回合并丢失会话上下文（无进行中回合时提示重启会关闭当前会话、重启后需重新打开/新建）；持久化会话记录仍保留在磁盘（验收中重启后 `openSession` resumed=true、加载 16 条事件）。**（2026-12-27 更新：现行 AI 助手走 `--profile web` 并渲染 dsh 官方 Web UI，自研「停止并重启」界面已无入口；Web UI 下的停止/取消回合行为待 Windows 真机验证。）**
 2. **三态替代单开关**：`off` / `external` / `embedded` 互斥；内嵌与外接共用本地 MCP（15 工具）与调试 WS；切换模式会停止离开模式的宿主/服务。
 3. **外置模式不带会话 UI**：外接 dsh 继续使用 dsh 自身 Web 会话界面（`scripts/start-dsh-agent.ps1`），App 只保留面板与草案确认，不在 App 侧实现外置会话页。
