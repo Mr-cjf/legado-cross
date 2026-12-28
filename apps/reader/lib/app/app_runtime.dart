@@ -20,32 +20,13 @@ import '../services/agent_host/file_agent_session_store.dart';
 import '../services/agent_host/file_model_credentials_store.dart';
 import '../services/agent_host/runtime_installer_impl.dart';
 import '../services/agent_host/runtime_locator_impl.dart';
-import '../services/agent_host/sdk_agent_host.dart';
+import '../services/agent_host/web_agent_host.dart';
 import '../services/agent_host/windows_runtime_update_backend.dart';
 import '../services/debug_ws/debug_ws.dart';
 import '../services/mcp/mcp.dart';
 import 'agent_credentials.dart';
 import 'embedded_agent_host.dart';
 import 'service_host.dart';
-
-/// 会话历史保守判定：仅当索引存在该会话记录且事件日志不存在/为空（真正
-/// 从未产生回合的空会话）时返回 `false`；无索引记录、日志非空（含坏行）、
-/// 索引损坏、读取失败一律返回 `true`，保守走真实 `session/resume`。
-Future<bool> _sessionHasHistory(
-  AgentSessionStore store,
-  AgentHostLayout layout,
-  String sessionId,
-) async {
-  try {
-    final summary = await store.findSession(sessionId);
-    if (summary == null) return true;
-    final file = File(layout.sessionEventsFile(sessionId));
-    if (!await file.exists()) return false;
-    return await file.length() > 0;
-  } catch (_) {
-    return true;
-  }
-}
 
 /// 运行时装配目标平台（默认按当前进程判断；仅测试注入）。
 enum AppRuntimePlatform { android, windowsX64, other }
@@ -151,11 +132,10 @@ class AppRuntime {
   /// 身份稳定的内嵌 Agent 宿主代理（由 [close] 优先关闭）。
   EmbeddedAgentHost get embeddedAgentHost => _embeddedAgentHost;
 
-  /// 内嵌宿主的统一装配入口（Android 与桌面分支共用）：仅对确认有索引记录且
-  /// 从未产生回合的空会话跳过 `session/resume`，其余情况保守保留真实恢复。
-  /// [memoryOnlySessions] 仅在 Android 内嵌（[AndroidNodeLauncher] / sdk-minimal
-  /// 无会话持久化）时启用：本进程活跃会话重选跳过 resume，跨进程历史会话按
-  /// lost 提示；桌面分支保持默认 false 的真实 resume 契约。
+  /// 内嵌宿主的统一装配入口（Android 与桌面分支共用）：统一创建
+  /// [WebAgentHost]（官方 dsh Web UI 宿主）。[sessionStore]、[layout] 与
+  /// [memoryOnlySessions] 保留以兼容既有测试注入签名；[WebAgentHost] 自行
+  /// 管理会话与启动配置。
   @visibleForTesting
   static AgentHostFactory embeddedHostFactory({
     required AgentSessionStore sessionStore,
@@ -163,12 +143,7 @@ class AppRuntime {
     AgentProcessLauncher? launcher,
     bool memoryOnlySessions = false,
   }) {
-    return () => SdkAgentHost(
-      launcher: launcher,
-      sessionHasHistory: (sessionId) =>
-          _sessionHasHistory(sessionStore, layout, sessionId),
-      memoryOnlySessions: memoryOnlySessions,
-    );
+    return () => WebAgentHost(launcher: launcher);
   }
 
   /// 装配运行时。
@@ -182,7 +157,7 @@ class AppRuntime {
   ///   [WindowsRuntimeUpdateBackend]；无清单维持原样（定位器/安装器为 null）；
   /// - Android：无论清单如何，[runtimeInstaller] 为 null，[runtimeLocator] 为
   ///   [AndroidEmbeddedRuntimeBackend]（随 APK 的 Node 与本地 npm 包，不依赖
-  ///   本机伴侣或配对），内嵌宿主经 [AndroidNodeLauncher] 启动 [SdkAgentHost]
+  ///   本机伴侣或配对），内嵌宿主经 [AndroidNodeLauncher] 启动 [WebAgentHost]
   ///   （不下载/执行任何桌面 runtime 二进制）；
   /// - 其它平台维持原样。
   static Future<AppRuntime> create({

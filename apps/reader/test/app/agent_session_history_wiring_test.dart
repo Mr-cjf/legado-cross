@@ -8,6 +8,8 @@ import 'package:legado_cross/app/embedded_agent_host.dart';
 import 'package:legado_cross/services/agent_host/agent_host.dart';
 import 'package:legado_cross/services/agent_host/agent_process_launcher.dart';
 import 'package:legado_cross/services/agent_host/file_agent_session_store.dart';
+import 'package:legado_cross/services/agent_host/sdk_agent_host.dart';
+import 'package:legado_cross/services/agent_host/web_agent_host.dart';
 
 const String _mcpToken = 'mcp-wiring-secret';
 const String _apiKey = 'sk-wiring-secret';
@@ -101,6 +103,7 @@ final class _FakeProcess implements AgentHostProcess {
 
 final class _FakeLauncher implements AgentProcessLauncher {
   final List<_FakeProcess> processes = <_FakeProcess>[];
+  final List<List<String>> launchArguments = <List<String>>[];
   int _nextPid = 6000;
 
   @override
@@ -112,8 +115,42 @@ final class _FakeLauncher implements AgentProcessLauncher {
     bool spawnViaShell = false,
   }) async {
     final process = _FakeProcess(_nextPid++);
+    launchArguments.add(List<String>.of(arguments));
     processes.add(process);
     return process;
+  }
+}
+
+/// 旧 SDK 历史恢复契约仅由测试显式装配，不经过生产 Web 工厂。
+AgentHostFactory _sdkHostFactory({
+  required AgentSessionStore sessionStore,
+  required AgentHostLayout layout,
+  required AgentProcessLauncher launcher,
+  bool memoryOnlySessions = false,
+}) {
+  return () => SdkAgentHost(
+    launcher: launcher,
+    sessionHasHistory: (sessionId) =>
+        _sessionHasHistory(sessionStore, layout, sessionId),
+    memoryOnlySessions: memoryOnlySessions,
+  );
+}
+
+/// 只有索引存在且事件日志缺失或为空时，才能证明是从未产生回合的空会话。
+/// 无索引、非空日志（含坏行）或读取失败均保守尝试真实 resume。
+Future<bool> _sessionHasHistory(
+  AgentSessionStore store,
+  AgentHostLayout layout,
+  String sessionId,
+) async {
+  try {
+    final summary = await store.findSession(sessionId);
+    if (summary == null) return true;
+    final file = File(layout.sessionEventsFile(sessionId));
+    if (!await file.exists()) return false;
+    return await file.length() > 0;
+  } catch (_) {
+    return true;
   }
 }
 
@@ -230,7 +267,63 @@ void main() {
     }
   });
 
-  test('AppRuntime 工厂接线：空会话换宿主后跳过 resume 且可发送 prompt', () async {
+  test('AppRuntime 生产工厂：仅创建独立 Web 宿主，以 Web profile 启动且无 SDK 握手', () async {
+    final sep = Platform.pathSeparator;
+    final layout = AgentHostLayout('${temp.path}${sep}agent_host');
+    final store = FileAgentSessionStore(layout: layout);
+    addTearDown(store.close);
+    final launcher = _FakeLauncher();
+
+    // 旧的 Android 内存会话标志不能把生产工厂切回 SDK。
+    for (final memoryOnlySessions in <bool>[false, true]) {
+      final factory = AppRuntime.embeddedHostFactory(
+        sessionStore: store,
+        layout: layout,
+        launcher: launcher,
+        memoryOnlySessions: memoryOnlySessions,
+      );
+      final host = factory();
+      final nextHost = factory();
+      addTearDown(host.close);
+      addTearDown(nextHost.close);
+      expect(host, isA<WebAgentHost>());
+      expect(host, isNot(isA<SdkAgentHost>()));
+      expect(nextHost, isA<WebAgentHost>());
+      expect(nextHost, isNot(isA<SdkAgentHost>()));
+      expect(nextHost, isNot(same(host)));
+      final index = launcher.processes.length;
+      expect(host.state, AgentHostState.stopped);
+      expect(nextHost.state, AgentHostState.stopped);
+
+      final startFuture = host.start(_makeConfig(temp.path));
+      final watch = Stopwatch()..start();
+      while (launcher.processes.length <= index) {
+        if (watch.elapsed > _waitTimeout) fail('等待 Web 宿主进程启动超时');
+        await pumpEventQueue();
+      }
+      // 确保 launch 返回后的 stdout 订阅已建立，再发送真实 Web 就绪信号。
+      await pumpEventQueue();
+      final process = launcher.processes[index];
+      final uri = Uri.parse('http://127.0.0.1:23456/?token=web-wiring-token');
+      process._frames.add(AgentStdoutFrame(uri.toString()));
+      final started = await startFuture.timeout(_waitTimeout);
+      expect(host.state, AgentHostState.ready);
+      expect((host as WebAgentHost).webUri, uri);
+      expect(started.serverName, 'dsh web');
+      expect(launcher.processes, hasLength(index + 1));
+      expect(
+        launcher.launchArguments[index],
+        containsAllInOrder(<String>['--profile', 'web']),
+      );
+      expect(launcher.launchArguments[index], isNot(contains('sdk')));
+      expect(launcher.launchArguments[index], isNot(contains('sdk-minimal')));
+      expect(process.rpcsWithMethod('initialize'), isEmpty);
+      expect(process.writtenLines, isEmpty);
+      await host.close();
+    }
+  });
+
+  test('显式 SDK 测试工厂：空会话换宿主后跳过 resume 且可发送 prompt', () async {
     final sep = Platform.pathSeparator;
     final layout = AgentHostLayout('${temp.path}${sep}agent_host');
     final store = FileAgentSessionStore(layout: layout);
@@ -238,7 +331,7 @@ void main() {
     await store.createSession(_summary('sess-empty', DateTime.utc(2026, 1, 1)));
     final launcher = _FakeLauncher();
     final host = EmbeddedAgentHost(
-      hostFactory: AppRuntime.embeddedHostFactory(
+      hostFactory: _sdkHostFactory(
         sessionStore: store,
         layout: layout,
         launcher: launcher,
@@ -289,7 +382,7 @@ void main() {
     expect((await prompt2).messageId, 'm-2');
   });
 
-  test('AppRuntime 工厂接线：有历史会话真实 resume 成功 active、失败 lost，坏行日志不当作空会话', () async {
+  test('显式 SDK 测试工厂：有历史会话真实 resume 成功 active、失败 lost，坏行日志不当作空会话', () async {
     final sep = Platform.pathSeparator;
     final layout = AgentHostLayout('${temp.path}${sep}agent_host');
     final store = FileAgentSessionStore(layout: layout);
@@ -318,7 +411,7 @@ void main() {
 
     final launcher = _FakeLauncher();
     final host = EmbeddedAgentHost(
-      hostFactory: AppRuntime.embeddedHostFactory(
+      hostFactory: _sdkHostFactory(
         sessionStore: store,
         layout: layout,
         launcher: launcher,
@@ -380,13 +473,13 @@ void main() {
     expect(broken.contextState, AgentSessionContextState.active);
   });
 
-  test('AppRuntime 工厂接线：无索引记录或查询异常仍保守真实 resume', () async {
+  test('显式 SDK 测试工厂：无索引记录或查询异常仍保守真实 resume', () async {
     final sep = Platform.pathSeparator;
     final layout = AgentHostLayout('${temp.path}${sep}agent_host');
     final store = FileAgentSessionStore(layout: layout);
     final launcher = _FakeLauncher();
     final host = EmbeddedAgentHost(
-      hostFactory: AppRuntime.embeddedHostFactory(
+      hostFactory: _sdkHostFactory(
         sessionStore: store,
         layout: layout,
         launcher: launcher,
@@ -427,7 +520,7 @@ void main() {
   });
 
   test(
-    'AppRuntime Android 与桌面分支：runtime 唯一 store/layout 装配内嵌宿主可跳过空会话 resume',
+    '显式 SDK 测试工厂：复用 AppRuntime Android 与桌面 store/layout 可跳过空会话 resume',
     () async {
       for (final platform in <AppRuntimePlatform>[
         AppRuntimePlatform.android,
@@ -457,7 +550,7 @@ void main() {
 
           final launcher = _FakeLauncher();
           final host = EmbeddedAgentHost(
-            hostFactory: AppRuntime.embeddedHostFactory(
+            hostFactory: _sdkHostFactory(
               sessionStore: runtime.agentSessionStore,
               layout: runtime.agentHostLayout,
               launcher: launcher,
@@ -480,101 +573,95 @@ void main() {
     },
   );
 
-  test(
-    'AppRuntime Android 内存会话接线：A→B→A 跳过 resume，跨进程历史会话按 lost 提示且空会话不受影响',
-    () async {
-      final sep = Platform.pathSeparator;
-      final layout = AgentHostLayout('${temp.path}${sep}agent_host');
-      final store = FileAgentSessionStore(layout: layout);
-      addTearDown(store.close);
-      final at = DateTime.utc(2026, 1, 4);
-      await store.createSession(_summary('sess-empty', at));
-      await store.createSession(_summary('sess-history', at));
-      await store.appendDraft(
-        AgentSessionEventDraft.userMessage(
-          sessionId: 'sess-history',
-          text: 'old',
-          at: at,
-        ),
-      );
-      final launcher = _FakeLauncher();
-      final host = EmbeddedAgentHost(
-        hostFactory: AppRuntime.embeddedHostFactory(
-          sessionStore: store,
-          layout: layout,
-          launcher: launcher,
-          memoryOnlySessions: true,
-        ),
-      );
-      addTearDown(host.close);
-      final config = _makeConfig(temp.path);
-      final process = await _startHost(host, config, launcher, 0);
+  test('显式 SDK 测试工厂（内存会话）：A→B→A 跳过 resume，跨进程历史会话按 lost 提示且空会话不受影响', () async {
+    final sep = Platform.pathSeparator;
+    final layout = AgentHostLayout('${temp.path}${sep}agent_host');
+    final store = FileAgentSessionStore(layout: layout);
+    addTearDown(store.close);
+    final at = DateTime.utc(2026, 1, 4);
+    await store.createSession(_summary('sess-empty', at));
+    await store.createSession(_summary('sess-history', at));
+    await store.appendDraft(
+      AgentSessionEventDraft.userMessage(
+        sessionId: 'sess-history',
+        text: 'old',
+        at: at,
+      ),
+    );
+    final launcher = _FakeLauncher();
+    final host = EmbeddedAgentHost(
+      hostFactory: _sdkHostFactory(
+        sessionStore: store,
+        layout: layout,
+        launcher: launcher,
+        memoryOnlySessions: true,
+      ),
+    );
+    addTearDown(host.close);
+    final config = _makeConfig(temp.path);
+    final process = await _startHost(host, config, launcher, 0);
 
-      // 跨进程已发消息历史会话：按 lost 返回中文提示，不发送 resume。
-      final history = await host.openSession('sess-history');
-      expect(history.contextState, AgentSessionContextState.lost);
-      expect(history.resumed, isFalse);
-      expect(history.notice, '本地聊天记录仍可查看，请新建会话继续');
-      expect(process.rpcsWithMethod('session/resume'), isEmpty);
+    // 跨进程已发消息历史会话：按 lost 返回中文提示，不发送 resume。
+    final history = await host.openSession('sess-history');
+    expect(history.contextState, AgentSessionContextState.lost);
+    expect(history.resumed, isFalse);
+    expect(history.notice, '本地聊天记录仍可查看，请新建会话继续');
+    expect(process.rpcsWithMethod('session/resume'), isEmpty);
 
-      // 空会话仍跳过 resume 开放 active。
-      final empty = await host.openSession('sess-empty');
-      expect(empty.contextState, AgentSessionContextState.active);
-      expect(empty.resumed, isFalse);
-      expect(empty.notice, isNull);
-      expect(process.rpcsWithMethod('session/resume'), isEmpty);
+    // 空会话仍跳过 resume 开放 active。
+    final empty = await host.openSession('sess-empty');
+    expect(empty.contextState, AgentSessionContextState.active);
+    expect(empty.resumed, isFalse);
+    expect(empty.notice, isNull);
+    expect(process.rpcsWithMethod('session/resume'), isEmpty);
 
-      // A 发消息 → B → 回到 A：跳过 resume 继续可用。
-      final a = (await host.newSession()).session.id;
-      final idleA = host.events
-          .firstWhere(
-            (event) =>
-                event is SessionStatusChanged &&
-                event.sessionId == a &&
-                event.status == SessionStatus.idle,
-          )
-          .timeout(
-            _waitTimeout,
-            onTimeout: () => fail('等待会话 $a 的 idle 状态事件超时'),
-          );
-      final promptA = host.prompt(a, 'hello a');
-      final queryA = await _waitForRpc(process, 'session/query', sessionId: a);
-      process.emitJson(<String, Object?>{
-        'jsonrpc': '2.0',
-        'id': queryA['id'],
-        'result': <String, Object?>{'kind': 'prompt', 'messageId': 'm-a1'},
-      });
-      // 回执后回合仍为活动状态，补发 idle 结束回合以便切换会话。
-      process.emitJson(<String, Object?>{
-        'jsonrpc': '2.0',
-        'method': 'session.status',
-        'params': <String, Object?>{'sessionId': a, 'status': 'idle'},
-      });
-      expect((await promptA).messageId, 'm-a1');
-      await idleA;
+    // A 发消息 → B → 回到 A：跳过 resume 继续可用。
+    final a = (await host.newSession()).session.id;
+    final idleA = host.events
+        .firstWhere(
+          (event) =>
+              event is SessionStatusChanged &&
+              event.sessionId == a &&
+              event.status == SessionStatus.idle,
+        )
+        .timeout(_waitTimeout, onTimeout: () => fail('等待会话 $a 的 idle 状态事件超时'));
+    final promptA = host.prompt(a, 'hello a');
+    final queryA = await _waitForRpc(process, 'session/query', sessionId: a);
+    process.emitJson(<String, Object?>{
+      'jsonrpc': '2.0',
+      'id': queryA['id'],
+      'result': <String, Object?>{'kind': 'prompt', 'messageId': 'm-a1'},
+    });
+    // 回执后回合仍为活动状态，补发 idle 结束回合以便切换会话。
+    process.emitJson(<String, Object?>{
+      'jsonrpc': '2.0',
+      'method': 'session.status',
+      'params': <String, Object?>{'sessionId': a, 'status': 'idle'},
+    });
+    expect((await promptA).messageId, 'm-a1');
+    await idleA;
 
-      final b = (await host.newSession()).session.id;
-      expect(b, isNot(a));
+    final b = (await host.newSession()).session.id;
+    expect(b, isNot(a));
 
-      final back = await host.openSession(a);
-      expect(back.contextState, AgentSessionContextState.active);
-      expect(back.resumed, isFalse);
-      expect(process.rpcsWithMethod('session/resume'), isEmpty);
+    final back = await host.openSession(a);
+    expect(back.contextState, AgentSessionContextState.active);
+    expect(back.resumed, isFalse);
+    expect(process.rpcsWithMethod('session/resume'), isEmpty);
 
-      final promptA2 = host.prompt(a, 'again a');
-      final queryA2 = await _waitForRpc(
-        process,
-        'session/query',
-        sessionId: a,
-        occurrence: 2,
-      );
-      expect((queryA2['params'] as Map)['sessionId'], a);
-      process.emitJson(<String, Object?>{
-        'jsonrpc': '2.0',
-        'id': queryA2['id'],
-        'result': <String, Object?>{'kind': 'prompt', 'messageId': 'm-a2'},
-      });
-      expect((await promptA2).messageId, 'm-a2');
-    },
-  );
+    final promptA2 = host.prompt(a, 'again a');
+    final queryA2 = await _waitForRpc(
+      process,
+      'session/query',
+      sessionId: a,
+      occurrence: 2,
+    );
+    expect((queryA2['params'] as Map)['sessionId'], a);
+    process.emitJson(<String, Object?>{
+      'jsonrpc': '2.0',
+      'id': queryA2['id'],
+      'result': <String, Object?>{'kind': 'prompt', 'messageId': 'm-a2'},
+    });
+    expect((await promptA2).messageId, 'm-a2');
+  });
 }

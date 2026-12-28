@@ -7,6 +7,7 @@ import 'package:legado_cross/services/agent_host/agent_host_layout.dart';
 import 'package:legado_cross/services/agent_host/agent_process_launcher.dart';
 import 'package:legado_cross/services/agent_host/android_node_launcher.dart';
 import 'package:legado_cross/services/agent_host/android_sdk_profile.dart';
+import 'package:legado_cross/services/agent_host/android_web_profile.dart';
 
 const String _channelName = 'legado/embedded_node';
 
@@ -192,6 +193,21 @@ void main() {
 
     String compatPatchPath() =>
         '${layout.patchesDirectory}/$androidSdkCompatPatchFileName';
+
+    String webCompatPatchPath() =>
+        '${layout.patchesDirectory}/$androidWebCompatPatchFileName';
+
+    List<String> webArgs({String? patchPath, bool withHost = false}) =>
+        <String>[
+          '--profile',
+          androidWebProfile,
+          '--patch',
+          patchPath ?? layout.defaultPatchFile,
+          if (withHost) ...<String>['--host', androidWebLoopbackHost],
+          '--port',
+          '0',
+          '--no-open',
+        ];
 
     Map<String, String> expectedBaseEnv() => <String, String>{
       'DSH_HOME': layout.dshHomeDirectory,
@@ -616,6 +632,446 @@ void main() {
       expect(delegate.calls.single.spawnViaShell, isFalse);
       expect(compatCalls, 0);
       expect(File(compatPatchPath()).existsSync(), isFalse);
+    });
+
+    test('接受 DshWebHost 固定 Web 序列，保持 web profile 并先叠 Android Web 兼容 patch 再叠 MCP patch', () async {
+      final launcher = buildLauncher();
+      final patchPath = layout.defaultPatchFile;
+
+      final process = await launcher.launch(
+        executablePath: entryPath,
+        arguments: webArgs(patchPath: patchPath),
+        workingDirectory: layout.workspaceDirectory,
+        environment: <String, String>{
+          'DEEPSEEK_API_KEY': 'sk-test-key',
+          'DEEPSEEK_BASE_URL': 'https://api.example.test',
+        },
+      );
+
+      expect(process, isA<_FakeProcess>());
+      final call = delegate.calls.single;
+      expect(call.executablePath, nodePath);
+      expect(call.arguments, <String>[
+        '--expose-internals',
+        '--require',
+        compatModulePath,
+        entryPath,
+        '--profile',
+        androidWebProfile,
+        '--patch',
+        webCompatPatchPath(),
+        '--patch',
+        patchPath,
+        '--port',
+        '0',
+        '--no-open',
+      ]);
+      // Node 预加载必须在入口之前；Web 不替换成 sdk-minimal。
+      expect(
+        call.arguments.indexOf('--expose-internals'),
+        lessThan(call.arguments.indexOf(entryPath)),
+      );
+      expect(
+        call.arguments.indexOf('--require'),
+        lessThan(call.arguments.indexOf(entryPath)),
+      );
+      expect(call.arguments, isNot(contains(androidSdkProfile)));
+      expect(call.arguments, isNot(contains('sdk')));
+      expect(call.arguments.where((arg) => arg == '--patch'), hasLength(2));
+      expect(
+        call.arguments.indexOf(webCompatPatchPath()),
+        lessThan(call.arguments.indexOf(patchPath)),
+      );
+      expect(call.arguments, isNot(contains('--host')));
+      expect(call.workingDirectory, layout.workspaceDirectory);
+      expect(call.spawnViaShell, isFalse);
+      expect(call.environment, <String, String>{
+        ...expectedBaseEnv(),
+        'DEEPSEEK_API_KEY': 'sk-test-key',
+        'DEEPSEEK_BASE_URL': 'https://api.example.test',
+      });
+      // Web 兼容 patch 落盘；SDK 兼容 patch 不被写入。
+      expect(
+        File(webCompatPatchPath()).readAsStringSync(),
+        buildAndroidWebCompatPatch(),
+      );
+      expect(File(compatPatchPath()).existsSync(), isFalse);
+      expect(File(compatModulePath).existsSync(), isTrue);
+    });
+
+    test('接受固定 --host 127.0.0.1 并保持固定参数顺序', () async {
+      final launcher = buildLauncher();
+      final patchPath = layout.defaultPatchFile;
+
+      await launcher.launch(
+        executablePath: entryPath,
+        arguments: webArgs(patchPath: patchPath, withHost: true),
+        workingDirectory: layout.workspaceDirectory,
+      );
+
+      final call = delegate.calls.single;
+      expect(call.arguments, <String>[
+        '--expose-internals',
+        '--require',
+        compatModulePath,
+        entryPath,
+        '--profile',
+        androidWebProfile,
+        '--patch',
+        webCompatPatchPath(),
+        '--patch',
+        patchPath,
+        '--host',
+        androidWebLoopbackHost,
+        '--port',
+        '0',
+        '--no-open',
+      ]);
+      expect(call.spawnViaShell, isFalse);
+      expect(call.arguments, isNot(contains(androidSdkProfile)));
+    });
+
+    test('接受绝对 .yaml patch 并规范化路径，仅启动一次 Node 进程', () async {
+      final launcher = buildLauncher();
+      final yamlPatch = File('${layout.patchesDirectory}/mcp.yaml')
+        ..createSync(recursive: true)
+        ..writeAsStringSync('[]');
+      final normalizedPatchPath = _forward(yamlPatch.path);
+      final messyPatchPath = '$root/patches/../patches/mcp.yaml';
+
+      final process = await launcher.launch(
+        executablePath: entryPath,
+        arguments: webArgs(patchPath: messyPatchPath, withHost: true),
+        workingDirectory: layout.workspaceDirectory,
+      );
+
+      expect(process, isA<_FakeProcess>());
+      expect(delegate.calls, hasLength(1));
+      final call = delegate.calls.single;
+      expect(call.executablePath, nodePath);
+      expect(call.arguments, <String>[
+        '--expose-internals',
+        '--require',
+        compatModulePath,
+        entryPath,
+        '--profile',
+        androidWebProfile,
+        '--patch',
+        webCompatPatchPath(),
+        '--patch',
+        normalizedPatchPath,
+        '--host',
+        androidWebLoopbackHost,
+        '--port',
+        '0',
+        '--no-open',
+      ]);
+      expect(call.arguments.where((arg) => arg == '--patch'), hasLength(2));
+      expect(call.arguments, isNot(contains(androidSdkProfile)));
+      expect(call.spawnViaShell, isFalse);
+    });
+
+    test('拒绝 Web 序列中的非法端口、远端地址与冒充参数，且不调用 nodePath/委托', () async {
+      var nodePathCalls = 0;
+      final launcher = buildLauncher(
+        nodePathProvider: () async {
+          nodePathCalls++;
+          return nodePath;
+        },
+      );
+      final patchPath = layout.defaultPatchFile;
+      final cases = <List<String>>[
+        // 非 0 端口。
+        <String>[
+          '--profile',
+          'web',
+          '--patch',
+          patchPath,
+          '--port',
+          '1',
+          '--no-open',
+        ],
+        <String>[
+          '--profile',
+          'web',
+          '--patch',
+          patchPath,
+          '--port',
+          '8080',
+          '--no-open',
+        ],
+        // 远端/非回环监听地址。
+        <String>[
+          '--profile',
+          'web',
+          '--patch',
+          patchPath,
+          '--host',
+          '0.0.0.0',
+          '--port',
+          '0',
+          '--no-open',
+        ],
+        <String>[
+          '--profile',
+          'web',
+          '--patch',
+          patchPath,
+          '--host',
+          'localhost',
+          '--port',
+          '0',
+          '--no-open',
+        ],
+        <String>[
+          '--profile',
+          'web',
+          '--patch',
+          patchPath,
+          '--host',
+          '::',
+          '--port',
+          '0',
+          '--no-open',
+        ],
+        // 缺项或顺序不符。
+        <String>['--profile', 'web', '--patch', patchPath, '--port', '0'],
+        <String>[
+          '--profile',
+          'web',
+          '--patch',
+          patchPath,
+          '--no-open',
+          '--port',
+          '0',
+        ],
+        <String>['--profile', 'web', '--port', '0', '--no-open'],
+        <String>['--profile', 'web', '--patch', patchPath],
+        <String>[
+          '--profile',
+          'web',
+          '--patch',
+          patchPath,
+          '--host',
+          androidWebLoopbackHost,
+        ],
+        <String>[
+          '--profile',
+          'web',
+          '--host',
+          androidWebLoopbackHost,
+          '--patch',
+          patchPath,
+          '--port',
+          '0',
+          '--no-open',
+        ],
+        <String>[
+          '--host',
+          androidWebLoopbackHost,
+          '--profile',
+          'web',
+          '--patch',
+          patchPath,
+          '--port',
+          '0',
+          '--no-open',
+        ],
+        <String>[
+          '--profile',
+          'web',
+          '--patch',
+          patchPath,
+          '--port',
+          '0',
+          '--host',
+          androidWebLoopbackHost,
+          '--no-open',
+        ],
+        // 冒充或额外选项。
+        <String>[
+          '--profile',
+          'web',
+          '--patch',
+          patchPath,
+          '--port',
+          '0',
+          '--no-open',
+          '--dump-config',
+        ],
+        <String>[
+          '--profile',
+          'web',
+          '--patch',
+          patchPath,
+          '--port',
+          '0',
+          '--no-open',
+          '--extra',
+        ],
+        <String>[
+          '--profile',
+          'web',
+          '--patch',
+          patchPath,
+          '--port',
+          '0',
+          '--no-open',
+          '--no-open',
+        ],
+        <String>[
+          '--profile',
+          'web',
+          '--patch',
+          patchPath,
+          '--port',
+          '0',
+          '--no-open',
+          '--patch',
+          patchPath,
+        ],
+        <String>[
+          '--profile',
+          'web',
+          '--patch',
+          patchPath,
+          '--host',
+          '127.0.0.1',
+          '--host',
+          '127.0.0.1',
+          '--port',
+          '0',
+          '--no-open',
+        ],
+        <String>[
+          '--profile',
+          'web',
+          '--patch',
+          patchPath,
+          '--port',
+          '0',
+          '--no-open',
+          '--host',
+          '127.0.0.1',
+        ],
+        // 非法 patch 路径。
+        <String>[
+          '--profile',
+          'web',
+          '--patch',
+          'relative.yml',
+          '--port',
+          '0',
+          '--no-open',
+        ],
+        <String>[
+          '--profile',
+          'web',
+          '--patch',
+          './relative.yml',
+          '--port',
+          '0',
+          '--no-open',
+        ],
+        <String>[
+          '--profile',
+          'web',
+          '--patch',
+          'patches/mcp.yml',
+          '--port',
+          '0',
+          '--no-open',
+        ],
+        <String>[
+          '--profile',
+          'web',
+          '--patch',
+          '../mcp.yml',
+          '--port',
+          '0',
+          '--no-open',
+        ],
+        <String>[
+          '--profile',
+          'web',
+          '--patch',
+          '$root/evil.txt',
+          '--port',
+          '0',
+          '--no-open',
+        ],
+        <String>[
+          '--profile',
+          'web',
+          '--patch',
+          '$patchPath\n',
+          '--port',
+          '0',
+          '--no-open',
+        ],
+        // 冒充 Web 序列的非固定 profile。
+        <String>[
+          '--profile',
+          'sdk',
+          '--patch',
+          patchPath,
+          '--port',
+          '0',
+          '--no-open',
+        ],
+        <String>[
+          '--profile',
+          'sdk-minimal',
+          '--patch',
+          patchPath,
+          '--port',
+          '0',
+          '--no-open',
+        ],
+      ];
+
+      for (final args in cases) {
+        final error = await _captureError(
+          () => launcher.launch(
+            executablePath: entryPath,
+            arguments: args,
+            workingDirectory: layout.workspaceDirectory,
+          ),
+        );
+        expect(
+          error.code,
+          AgentHostErrorCode.invalidConfig,
+          reason: args.join(' '),
+        );
+        expect(error.message, contains('启动参数无效'));
+        expect(error.message, isNot(contains(tempDir.path)));
+      }
+      expect(nodePathCalls, 0);
+      expect(delegate.calls, isEmpty);
+      expect(File(webCompatPatchPath()).existsSync(), isFalse);
+    });
+
+    test('Web 兼容 patch 原子覆盖旧文件且不遗留临时文件', () async {
+      final webCompatFile = File(webCompatPatchPath())
+        ..createSync(recursive: true)
+        ..writeAsStringSync('stale');
+      final launcher = buildLauncher();
+
+      await launcher.launch(
+        executablePath: entryPath,
+        arguments: webArgs(),
+        workingDirectory: layout.workspaceDirectory,
+      );
+
+      expect(webCompatFile.readAsStringSync(), isNot(contains('stale')));
+      expect(
+        webCompatFile.readAsStringSync(),
+        buildAndroidWebCompatPatch(),
+      );
+      final leftovers = Directory(layout.patchesDirectory)
+          .listSync()
+          .where((entry) => entry.path.endsWith('.tmp'));
+      expect(leftovers, isEmpty);
     });
 
     test('原子覆盖旧 Android 兼容 patch 且不遗留临时文件', () async {

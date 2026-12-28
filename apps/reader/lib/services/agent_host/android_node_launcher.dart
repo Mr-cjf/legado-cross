@@ -8,6 +8,7 @@ import 'agent_model_config.dart';
 import 'agent_process_launcher.dart';
 import 'android_node_compat.dart';
 import 'android_sdk_profile.dart';
+import 'android_web_profile.dart';
 
 /// 准备 Android 自有 Node 兼容模块，返回可直接用于 `node --require` 的绝对
 /// `.cjs` 路径；默认接入 [prepareAndroidNodeCompat]。
@@ -24,7 +25,13 @@ typedef AndroidNodeCompatPreparer =
 /// - 只接受 `--version` 或 `SdkAgentHost` 实际调用
 ///   `['--profile', 'sdk', '--patch', <绝对 yml 路径>]`；Android 上转换为官方
 ///   `--profile sdk-minimal`，先加载本类生成的 Android 兼容 patch，再加载
-///   MCP patch；其他任意 argv 一律拒绝；
+///   MCP patch；
+/// - 另接受 `DshWebHost` 的固定 Web 序列 `['--profile', 'web', '--patch',
+///   <绝对 yml 路径>, '--port', '0', '--no-open']`（可选插入固定
+///   `['--host', '127.0.0.1']`，位置固定在 `--patch` 之后、`--port` 之前）；
+///   Web 保持官方 `--profile web`（不替换成 `sdk-minimal`），先加载本类生成的
+///   Android Web 兼容 patch，再加载 MCP patch；端口只允许 `0`、监听地址只允许
+///   `127.0.0.1`，其他任意 argv 一律拒绝；
 /// - 子进程环境只由本类构造：固定 `DSH_HOME`/`HOME`/`TMPDIR`/`PATH`/
 ///   `LD_LIBRARY_PATH`、`NO_PROXY`（回环直连）与禁遥测开关，仅从输入环境转发 `DEEPSEEK_API_KEY`、
 ///   `DEEPSEEK_BASE_URL`、`HTTP_PROXY`、`HTTPS_PROXY`；`NODE_OPTIONS`、
@@ -94,6 +101,9 @@ final class AndroidNodeLauncher implements AgentProcessLauncher {
   static const String _msgCompatUnavailable =
       '安卓内嵌 Node 兼容模块不可用，请重新安装应用后重试';
 
+  /// `DshWebHost.ephemeralPort`：由内核分配空闲端口。
+  static const String _webEphemeralPort = '0';
+
   final AgentHostLayout layout;
   final Future<String?> Function() _nodePath;
   final AndroidNodeCompatPreparer _prepareAndroidNodeCompat;
@@ -156,6 +166,28 @@ final class AndroidNodeLauncher implements AgentProcessLauncher {
     if (invocation.isVersionOnly) {
       // dsh 的 --version 在 profile 启动前由 commander 处理并退出，不需要兼容模块。
       nodeArguments = <String>[executablePath, '--version'];
+    } else if (invocation.isWeb) {
+      final compatModulePath = await _resolveCompatModulePath();
+      final compatPatchPath = await _writeWebCompatPatch();
+      nodeArguments = <String>[
+        '--expose-internals',
+        '--require',
+        compatModulePath,
+        executablePath,
+        '--profile',
+        androidWebProfile,
+        '--patch',
+        compatPatchPath,
+        '--patch',
+        invocation.mcpPatchPath!,
+        if (invocation.loopbackHost) ...<String>[
+          '--host',
+          androidWebLoopbackHost,
+        ],
+        '--port',
+        _webEphemeralPort,
+        '--no-open',
+      ];
     } else {
       final compatModulePath = await _resolveCompatModulePath();
       final compatPatchPath = await _writeCompatPatch();
@@ -200,19 +232,62 @@ final class AndroidNodeLauncher implements AgentProcessLauncher {
         arguments[0] == '--profile' &&
         arguments[1] == 'sdk' &&
         arguments[2] == '--patch') {
-      final rawPatch = arguments[3];
-      if (rawPatch.isEmpty || _containsControlChars(rawPatch)) {
-        throw _argumentsInvalid();
-      }
-      final normalized = _normalizePath(rawPatch);
-      if (normalized == null) throw _argumentsInvalid();
-      final lower = normalized.toLowerCase();
-      if (!(lower.endsWith('.yml') || lower.endsWith('.yaml'))) {
-        throw _argumentsInvalid();
-      }
-      return _AndroidDshInvocation(normalized);
+      return _AndroidDshInvocation(_validatePatchPath(arguments[3]));
     }
+    final web = _resolveWebInvocation(arguments);
+    if (web != null) return web;
     throw _argumentsInvalid();
+  }
+
+  /// 解析 `DshWebHost` 的固定 Web 参数序列：
+  /// `--profile web --patch <绝对 yml> [--host 127.0.0.1] --port 0 --no-open`。
+  ///
+  /// 只接受这一个序列（`--host` 可选且只能取固定回环地址）；任意其他选项、
+  /// 非 `0` 端口、非回环地址一律返回 null（由调用方抛「启动参数无效」）。
+  _AndroidDshInvocation? _resolveWebInvocation(List<String> arguments) {
+    if (arguments.length < 7) return null;
+    if (arguments[0] != '--profile' || arguments[1] != androidWebProfile) {
+      return null;
+    }
+    if (arguments[2] != '--patch') return null;
+    var index = 3;
+    final String mcpPatchPath;
+    try {
+      mcpPatchPath = _validatePatchPath(arguments[index]);
+    } on AgentHostException {
+      return null;
+    }
+    index++;
+    var loopbackHost = false;
+    if (index + 1 < arguments.length &&
+        arguments[index] == '--host' &&
+        arguments[index + 1] == androidWebLoopbackHost) {
+      loopbackHost = true;
+      index += 2;
+    }
+    if (index + 3 != arguments.length) return null;
+    if (arguments[index] != '--port') return null;
+    if (arguments[index + 1] != _webEphemeralPort) return null;
+    if (arguments[index + 2] != '--no-open') return null;
+    return _AndroidDshInvocation(
+      mcpPatchPath,
+      profile: _AndroidDshProfile.web,
+      loopbackHost: loopbackHost,
+    );
+  }
+
+  /// 校验 patch 参数：非空、无控制字符、绝对路径、`.yml`/`.yaml` 扩展名。
+  String _validatePatchPath(String rawPatch) {
+    if (rawPatch.isEmpty || _containsControlChars(rawPatch)) {
+      throw _argumentsInvalid();
+    }
+    final normalized = _normalizePath(rawPatch);
+    if (normalized == null) throw _argumentsInvalid();
+    final lower = normalized.toLowerCase();
+    if (!(lower.endsWith('.yml') || lower.endsWith('.yaml'))) {
+      throw _argumentsInvalid();
+    }
+    return normalized;
   }
 
   Future<String> _resolveCompatModulePath() async {
@@ -237,10 +312,24 @@ final class AndroidNodeLauncher implements AgentProcessLauncher {
   }
 
   Future<String> _writeCompatPatch() async {
-    try {
-      final file = await writeAndroidSdkCompatPatch(
+    return _writePatchFile(
+      () => writeAndroidSdkCompatPatch(
         patchesDirectory: layout.patchesDirectory,
-      );
+      ),
+    );
+  }
+
+  Future<String> _writeWebCompatPatch() async {
+    return _writePatchFile(
+      () => writeAndroidWebCompatPatch(
+        patchesDirectory: layout.patchesDirectory,
+      ),
+    );
+  }
+
+  Future<String> _writePatchFile(Future<File> Function() writer) async {
+    try {
+      final file = await writer();
       final normalized = _normalizePath(file.path);
       if (normalized == null) {
         throw AgentHostException(
@@ -441,9 +530,27 @@ final class AndroidNodeLauncher implements AgentProcessLauncher {
 }
 
 final class _AndroidDshInvocation {
-  const _AndroidDshInvocation(this.mcpPatchPath);
+  const _AndroidDshInvocation(
+    this.mcpPatchPath, {
+    this.profile = _AndroidDshProfile.sdkMinimal,
+    this.loopbackHost = false,
+  });
 
   final String? mcpPatchPath;
+  final _AndroidDshProfile profile;
+
+  /// 是否携带固定的 `--host 127.0.0.1`（仅 Web 序列可能出现）。
+  final bool loopbackHost;
 
   bool get isVersionOnly => mcpPatchPath == null;
+
+  bool get isWeb => !isVersionOnly && profile == _AndroidDshProfile.web;
+}
+
+enum _AndroidDshProfile {
+  /// `--profile sdk` 在 Android 上转换为官方 `sdk-minimal`。
+  sdkMinimal,
+
+  /// Web 宿主保持官方 `web` profile，不替换成 `sdk-minimal`。
+  web,
 }

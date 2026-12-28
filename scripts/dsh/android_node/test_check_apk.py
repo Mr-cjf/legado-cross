@@ -64,6 +64,8 @@ def valid_lock() -> dict:
             "@deepseek-ai/dsh": BASE_VERSION,
             "@deepseek-ai/dsh-http-proxy": BASE_VERSION,
             "@deepseek-ai/dsh-sdk-minimal": BASE_VERSION,
+            "@deepseek-ai/dsh-web-app": BASE_VERSION,
+            "@deepseek-ai/dsh-web-frontend": BASE_VERSION,
             "undici": "^7.16.0",
             "node-addon-require-builtin": "^0.1.10",
             "some-lib": "^1.0.0",
@@ -73,6 +75,8 @@ def valid_lock() -> dict:
             pkg("@deepseek-ai/dsh-base"),
             pkg("@deepseek-ai/dsh-http-proxy"),
             pkg("@deepseek-ai/dsh-sdk-minimal"),
+            pkg("@deepseek-ai/dsh-web-app"),
+            pkg("@deepseek-ai/dsh-web-frontend"),
             pkg("undici", version="7.16.0"),
             pkg("some-lib"),
         ],
@@ -179,6 +183,38 @@ class CheckLockProductConstraintTests(unittest.TestCase):
         self.assertIn("undici", doc["dependencies"], "依赖声明仍在，不得误当已安装包")
         fails, _, _ = run_check(doc)
         self.assertTrue(any("packages 缺少必需包 undici" in m for m in fails), fails)
+
+    def test_missing_web_app_package_rejected_even_if_declared(self) -> None:
+        doc = valid_lock()
+        doc["packages"] = [it for it in doc["packages"] if it["name"] != "@deepseek-ai/dsh-web-app"]
+        self.assertIn("@deepseek-ai/dsh-web-app", doc["dependencies"], "依赖声明仍在，不得误当已安装包")
+        fails, _, _ = run_check(doc)
+        self.assertTrue(any("packages 缺少必需包 @deepseek-ai/dsh-web-app" in m for m in fails), fails)
+
+    def test_missing_web_frontend_package_rejected_even_if_declared(self) -> None:
+        doc = valid_lock()
+        doc["packages"] = [it for it in doc["packages"] if it["name"] != "@deepseek-ai/dsh-web-frontend"]
+        self.assertIn("@deepseek-ai/dsh-web-frontend", doc["dependencies"], "依赖声明仍在，不得误当已安装包")
+        fails, _, _ = run_check(doc)
+        self.assertTrue(any("packages 缺少必需包 @deepseek-ai/dsh-web-frontend" in m for m in fails), fails)
+
+    def test_web_app_version_mismatch_rejected(self) -> None:
+        doc = valid_lock()
+        find_pkg(doc, "@deepseek-ai/dsh-web-app").update(
+            pkg("@deepseek-ai/dsh-web-app", version="0.3.0-rc.2"))
+        fails, _, _ = run_check(doc)
+        self.assertTrue(any(
+            "@deepseek-ai/dsh-web-app 必须以版本 0.3.0-rc.3 位于 node_modules/@deepseek-ai/dsh-web-app"
+            in m for m in fails), fails)
+
+    def test_web_frontend_wrong_path_rejected(self) -> None:
+        doc = valid_lock()
+        find_pkg(doc, "@deepseek-ai/dsh-web-frontend")["path"] = \
+            "node_modules/foo/node_modules/@deepseek-ai/dsh-web-frontend"
+        fails, _, _ = run_check(doc)
+        self.assertTrue(any(
+            "@deepseek-ai/dsh-web-frontend 必须以版本 0.3.0-rc.3 "
+            "位于 node_modules/@deepseek-ai/dsh-web-frontend" in m for m in fails), fails)
 
     def test_sdk_minimal_version_mismatch_rejected(self) -> None:
         doc = valid_lock()

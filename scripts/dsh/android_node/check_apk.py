@@ -15,8 +15,10 @@
    packages 条目的结构（条目数上限 1024，与 Dart 一致）、官方 npm 来源与规范 SHA-512 SRI（子包须含
    dependencies、optionalDependencies、peerDependencies 三张对象表且键值为非空字符串，无则 {}）；
    并按产品约束
-   要求 packages 实际包含与基线同版的 @deepseek-ai/dsh-sdk-minimal 配置包以及按需加载的
-   @deepseek-ai/dsh-http-proxy、undici 包条目（不把根 dependencies 声明误当已安装包，不硬编码依赖总数）、
+   要求 packages 实际包含与基线同版的 @deepseek-ai/dsh-sdk-minimal 配置包、按需加载的
+   @deepseek-ai/dsh-http-proxy、undici 包条目，以及 Web 入口必需的 @deepseek-ai/dsh-web-app、
+   @deepseek-ai/dsh-web-frontend（这两项须与基线同版且位于 node_modules/<name> 真实路径；
+   不把根 dependencies 声明误当已安装包，不硬编码依赖总数）、
    所有 @deepseek-ai/dsh-* 与基线同版、不得携带 node-addon-* 原生包（依赖映射里的纯 JS 适配包
    node-addon-require-builtin 不在此列）；
 5. 全包扫描禁止项：node_modules/@deepseek-ai、PRoot、Termux、Ubuntu/rootfs、*.whl、
@@ -84,6 +86,9 @@ LOCK_SDK_MINIMAL = "@deepseek-ai/dsh-sdk-minimal"
 # 按需加载的必需包条目（只认 packages 条目，不把根 dependencies 声明误当已安装包）；
 # sdk-minimal 由下方单独检查（另要求同版与固定 path）。
 LOCK_REQUIRED_RUNTIME_PACKAGES = ("@deepseek-ai/dsh-http-proxy", "undici")
+# Web 入口必需包：Web 助手运行时加载；必须与基线同版并落在 node_modules/<name>，
+# 不接受嵌套/别处落位（防止把别的版本或伪造路径当成随包条目）。
+LOCK_REQUIRED_WEB_PACKAGES = ("@deepseek-ai/dsh-web-app", "@deepseek-ai/dsh-web-frontend")
 LOCK_NODE_ADDON_PREFIX = "node-addon-"
 # RuntimeRelease 规范版本：MAJOR.MINOR.PATCH 或 MAJOR.MINOR.PATCH-rc.N（无前导零）。
 LOCK_BASELINE_VERSION = re.compile(
@@ -741,6 +746,19 @@ def check_lock(report: Report, zf: zipfile.ZipFile, names: set[str], gen) -> Non
                 it["version"] == baseline_version and it["path"] == sdk_path for it in sdk_entries):
             actual = [(it["version"], it["path"]) for it in sdk_entries]
             problems.append(f"{LOCK_SDK_MINIMAL} 必须以版本 {baseline_version} 位于 {sdk_path}，实际 {actual}")
+        for required in LOCK_REQUIRED_WEB_PACKAGES:
+            required_path = f"node_modules/{required}"
+            located = [it for it in entries if it["name"] == required]
+            if not located:
+                problems.append(f"packages 缺少必需包 {required}"
+                                f"（Web 入口依赖，须有实际包条目，不能只写在 dependencies 声明里）")
+            elif baseline_version is not None and not any(
+                    it["version"] == baseline_version and it["path"] == required_path for it in located):
+                actual = [(it["version"], it["path"]) for it in located]
+                problems.append(f"{required} 必须以版本 {baseline_version} 位于 {required_path}，实际 {actual}")
+            elif baseline_version is None and not any(it["path"] == required_path for it in located):
+                actual = [it["path"] for it in located]
+                problems.append(f"{required} 必须位于 {required_path}，实际 {actual}")
         if baseline_version is not None:
             if deps is not None and deps.get(LOCK_SDK_MINIMAL) != baseline_version:
                 problems.append(f"dependencies[{LOCK_SDK_MINIMAL!r}] 必须为基线版本 {baseline_version!r}，"
