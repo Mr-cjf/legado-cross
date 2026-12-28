@@ -118,6 +118,7 @@ void main() {
     VoidCallback? onDiscover,
     VoidCallback? onSearch,
     ShelfOpenSourcesCallback? onSources,
+    VoidCallback? onAssistant,
     ShelfOpenDetailCallback? onDetail,
     OpenBookCallback? onRead,
     Future<void> Function(BuildContext context)? onImportSources,
@@ -143,6 +144,7 @@ void main() {
       onOpenDiscover: onDiscover,
       onOpenSearch: onSearch,
       onOpenSources: onSources,
+      onOpenAssistant: onAssistant,
       onOpenDetail: onDetail,
       onImportSources: onImportSources,
       isActive: active,
@@ -185,6 +187,22 @@ void main() {
     await _tap(tester, find.text('发现'));
     await _tap(tester, find.text('书源'));
     expect(actions, ['search', 'search', 'discover', 'sources']);
+  });
+
+  testWidgets('手机底栏提供第 4 项「AI 助手」入口并回调', (tester) async {
+    final actions = <String>[];
+    await pumpShelf(
+      tester,
+      onDiscover: () {},
+      onSources: () async {},
+      onAssistant: () => actions.add('assistant'),
+    );
+
+    final nav = tester.widget<NavigationBar>(find.byType(NavigationBar));
+    expect(nav.destinations, hasLength(4));
+    expect(find.text('AI 助手'), findsOneWidget);
+    await _tap(tester, find.text('AI 助手'));
+    expect(actions, ['assistant']);
   });
 
   testWidgets('书源多分组与阅读状态交叉筛选，空态可以清除筛选', (tester) async {

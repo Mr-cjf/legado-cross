@@ -218,8 +218,21 @@ class _ReaderRootState extends State<_ReaderRoot> {
   }
 
   Future<AppExitResponse> _handleExitRequested() async {
-    await _closeRuntime();
+    await _shutdownAndClose();
     return AppExitResponse.exit;
+  }
+
+  /// 先等待内嵌 Web 宿主停止（阻止其继续启动），再关闭运行时。
+  Future<void> _shutdownAndClose() async {
+    final controller = widget.agentController;
+    if (controller != null) {
+      try {
+        await controller.closeWebHosts();
+      } catch (error, stack) {
+        debugPrint('停止 AI 助手 Web 宿主失败: $error\n$stack');
+      }
+    }
+    await _closeRuntime();
   }
 
   Future<void> _closeRuntime() async {
@@ -234,7 +247,7 @@ class _ReaderRootState extends State<_ReaderRoot> {
   void dispose() {
     _lifecycle.dispose();
     widget.agentController?.dispose();
-    unawaited(_closeRuntime());
+    unawaited(_shutdownAndClose());
     super.dispose();
   }
 

@@ -104,3 +104,4 @@ git branch --show-current
 | `modu-ui-handoff/README.md` | Modu UI 交接稿落地，覆盖八个视图、十二个用例与响应式规范 | `feature/modu-ui-handoff` | 开发中 |
 | `reader-same-url-sources/README.md` | 同址异名书源同时保留（既有基线）；2026-12-26 扩展动态来源地址、搜索/发现字段规则、可搜能力判定与安全错误反馈 | `fix/reader-same-url-sources` | 已发布试用版（`1.0.3+4` / `preview-f6e9a5c`；离线验证通过；真实网站取书等待验证，整体仍为开发中） |
 | [discovery-source-selection/README.md](discovery-source-selection/README.md) | 换源分类、目录和图片内容兼容、更新网络中断修复；`main` 按改动选择 Android APK、Windows x64 ZIP，支持手动选择 | `fix/discovery-source-selection` | 开发中（`1.0.4+5` PR run `52016474822` 已通过全量 Flutter 检查与五端调试构建；release 打包、正式签名和真机待验） |
+| `dsh-web-ui/README.md` | 内嵌 dsh 改为 WebView 渲染 dsh 官方 Web UI，并新增主导航第 4 个 tab「AI 助手」（旧自研会话 UI 停用待清理；双宿主待收敛） | `dsh-9a9929af-7f74` | 开发中（本地实现与前次离线验证完成；Android 目前阻止内置 Web、Windows 真机 WebView2 与 Android 真机未验证；提交/PR/合并/预发布待实际结果） |

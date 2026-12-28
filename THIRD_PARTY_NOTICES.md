@@ -53,6 +53,26 @@
 > - flutter_web_plugins 0.0.0（Flutter SDK 内置，file_picker_web 引入）—— BSD-3-Clause
 > - dbus 0.8.1（file_picker_linux 引入，仅 Linux 代码使用）—— **Mozilla Public License 2.0（MPL-2.0，弱著佐权/文件级 copyleft，非 GPL/AGPL/LGPL）**；源码原样未改，仅随 Linux 桌面构建编译；该版源码可从 https://pub.dev/api/archives/dbus-0.8.1.tar.gz 获得，上游 https://github.com/canonical/dbus.dart 。其 NOTICES.Z 可能含跨平台许可文本，不等于编译进对应平台代码。对外分发含 Linux 的二进制时需履行 MPL-2.0 对受覆盖源码的提供义务
 
+## 内嵌 dsh Web UI 的 WebView 渲染依赖（`apps/reader/pubspec.yaml`）
+
+用于在 App 内嵌渲染 dsh 官方 Web UI：Android/iOS/macOS 走 Flutter 官方 `webview_flutter`，Windows 走 `webview_windows`（WebView2）。Android 当前在入口层阻止启动内置 Web 宿主，`webview_flutter_android` 仍随 APK 编译。
+
+| 名称 | 解析版本 | 用途 | 许可 |
+|---|---|---|---|
+| webview_flutter | 4.14.1（pubspec 约束 `^4.14.1`） | 内嵌 dsh Web UI 渲染的官方 Flutter WebView 插件；Android 由系统 `android.webkit.WebView` 承载，iOS/macOS 由系统 `WKWebView` 承载 | BSD-3-Clause（Copyright 2013 The Flutter Authors） |
+| webview_windows | 0.4.0（pubspec 约束 `^0.4.0`） | Windows 平台内嵌 dsh Web UI 渲染（基于 Microsoft Edge WebView2） | BSD-3-Clause（Copyright (c) 2021 Niklas Schulze） |
+
+> 传递依赖（pubspec.lock 解析，已逐个核对 pub cache 中各包 LICENSE 文件）：
+> - webview_flutter 默认平台实现：webview_flutter_android 4.14.1（Android）、webview_flutter_wkwebview 3.27.2（iOS/macOS）—— BSD-3-Clause（Copyright 2013 The Flutter Authors）
+> - webview_flutter_platform_interface 2.15.1（webview_flutter 及其两个平台实现共用）—— BSD-3-Clause（Copyright 2013 The Flutter Authors）
+> - webview_windows 0.4.0 无第三方 Dart 传递依赖（其 pubspec 仅依赖 Flutter SDK）
+
+> 随产物编译的平台实现细节（与上文 `androidx.core:core` 条目同口径，非 Flutter 包）：
+> - `webview_flutter_android` 4.14.1 的 `android/build.gradle.kts` 声明 `implementation("androidx.annotation:annotation:1.10.0")` 与 `implementation("androidx.webkit:webkit:1.15.0")`（AndroidX，来源 Google Maven `https://dl.google.com/dl/android/maven2/`，Apache-2.0；`junit`、`mockito`、`androidx.test` 仅 `testImplementation`，不进 APK）。本项目未单独归档 AndroidX 的 NOTICE 文本。
+> - `webview_windows` 0.4.0 在构建期由 `windows/CMakeLists.txt` 经 NuGet 拉取 `Microsoft.Windows.ImplementationLibrary` 1.0.220914.1（WIL，MIT）与 `Microsoft.Web.WebView2` 1.0.1210.39（WebView2 SDK，按其自带 Microsoft 许可条款，**未逐条法务核对**）用于编译链接；这些 NuGet 包不在本仓库源码中，也不由本项目再分发。
+
+> 平台外部组件（**不随本仓库或安装包分发，本仓库不打包、不镜像、不重分发**）：Windows 端 `webview_windows` 依赖系统已安装的 **Microsoft Edge WebView2 Runtime**（Microsoft 专有许可，非开源许可；插件 README 要求 Windows 10 1809+，并需在初始化前调用 `getWebViewVersion()` 判断，返回 null 时应引导用户从 Microsoft 官方页面 https://developer.microsoft.com/en-us/microsoft-edge/webview2/ 安装）。Android 端使用系统 WebView、iOS/macOS 端使用系统 `WKWebView`，均由操作系统与系统更新提供，同样不随包分发。
+
 ## Android 应用内更新安装依赖（androidx.core:core，`apps/reader/android`）
 
 | 名称 | 声明版本 | 用途 | 许可 |

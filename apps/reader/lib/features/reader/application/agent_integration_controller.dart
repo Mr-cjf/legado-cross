@@ -242,6 +242,13 @@ class AgentIntegrationController extends ChangeNotifier {
   // 模式切换串行队列：并发 setMode/重试/重启按调用顺序排队。
   Future<void> _modeQueue = Future<void>.value();
 
+  // 内嵌 Web 宿主清理钩子：由持有 DshWebHost 的界面按所有者注册；退出时
+  // 统一等待停止，避免关窗后残留 dsh Web 进程。
+  final Map<Object, Future<void> Function()> _webCleanupHooks =
+      <Object, Future<void> Function()>{};
+  bool _webShutdownRequested = false;
+  Future<void>? _webShutdownFuture;
+
   RuntimeUpdateBackend? get _updateBackend {
     final locator = runtimeLocator;
     return locator is RuntimeUpdateBackend ? locator : null;
@@ -318,6 +325,42 @@ class AgentIntegrationController extends ChangeNotifier {
   bool get embeddedReady =>
       _embeddedError == null &&
       embeddedAgentHost.state == AgentHostState.ready;
+
+  /// 是否已开始退出前停止内嵌 Web 宿主；为 true 后不得再启动新宿主。
+  bool get webShutdownRequested => _webShutdownRequested;
+
+  /// 按所有者注册内嵌 Web 宿主清理回调；退出流程开始或控制器已释放时返回
+  /// false，调用方不得再启动宿主。
+  bool registerWebCleanup(Object owner, Future<void> Function() cleanup) {
+    if (_disposed || _webShutdownRequested) return false;
+    _webCleanupHooks[owner] = cleanup;
+    return true;
+  }
+
+  /// 注销指定所有者的 Web 宿主清理回调（幂等）。
+  void unregisterWebCleanup(Object owner) {
+    _webCleanupHooks.remove(owner);
+  }
+
+  /// 等待所有已注册的内嵌 Web 宿主停止；幂等，退出时应在关闭运行时之前调用。
+  Future<void> closeWebHosts() {
+    _webShutdownRequested = true;
+    return _webShutdownFuture ??= _runWebCleanupHooks();
+  }
+
+  Future<void> _runWebCleanupHooks() async {
+    final hooks = List<Future<void> Function()>.of(_webCleanupHooks.values);
+    _webCleanupHooks.clear();
+    await Future.wait<void>(
+      hooks.map((hook) async {
+        try {
+          await hook();
+        } catch (error, stack) {
+          debugPrint('停止内嵌 AI 助手 Web 宿主失败: $error\n$stack');
+        }
+      }),
+    );
+  }
 
   /// 内嵌会话存储（未注入且无目录布局时为 null）。
   AgentSessionStore? get agentSessionStore => _agentSessionStore;
@@ -726,6 +769,65 @@ class AgentIntegrationController extends ChangeNotifier {
       _disposed ||
       (_requestedMode != null && _requestedMode != AgentMode.embedded);
 
+  /// 解析内嵌 Agent 的启动配置，供内嵌 Web 宿主等复用：确保本地 MCP 服务
+  /// 运行 → 定位/安装运行时 → 读取模型配置与凭证并构建启动参数。
+  ///
+  /// 不启动、不重启内嵌宿主；失败时抛出 [AgentHostException]（文案已脱敏）。
+  Future<ResolvedAgentLaunchConfig> resolveEmbeddedLaunchConfig() async {
+    if (_disposed) {
+      throw AgentHostException(AgentHostErrorCode.hostClosed, '控制器已关闭');
+    }
+    _embeddedError = null;
+    if (_mobileBackend != null) {
+      await _runtimeMobileStartGate(this);
+      if (_disposed) {
+        throw AgentHostException(AgentHostErrorCode.hostClosed, '控制器已关闭');
+      }
+      final gateError = _embeddedError;
+      if (gateError != null) {
+        throw AgentHostException(
+          AgentHostErrorCode.runtimeUnavailable,
+          gateError,
+        );
+      }
+    }
+    _notify();
+
+    // 1. 本地服务（MCP/调试 WS）须运行，内嵌 Agent 通过 MCP 调用工具。
+    if (!await _ensureHostMcpRunning()) {
+      throw AgentHostException(
+        AgentHostErrorCode.runtimeUnavailable,
+        _embeddedError ?? '启动本地 MCP 服务失败',
+      );
+    }
+
+    // 2. 定位运行时；未安装时自动下载安装后重试定位。
+    final runtime = await _ensureEmbeddedRuntimeReady();
+    if (runtime == null) {
+      if (_embeddedStartCancelled) {
+        throw AgentHostException(
+          AgentHostErrorCode.hostClosed,
+          '内嵌 Agent 启动已取消',
+        );
+      }
+      throw AgentHostException(
+        AgentHostErrorCode.runtimeUnavailable,
+        _embeddedError ?? '内嵌 Agent 运行时不可用',
+      );
+    }
+
+    // 3. 读取模型配置与凭证，构建启动参数。
+    final plan = await _runtimeBuildLaunchConfig(this, runtime);
+    final config = plan.config;
+    if (config == null) {
+      throw AgentHostException(
+        AgentHostErrorCode.invalidConfig,
+        plan.error ?? '构建内嵌 Agent 启动参数失败',
+      );
+    }
+    return config;
+  }
+
   /// 内嵌 Agent 启动流程：本地服务 → 运行时定位/安装 → 读取配置/凭证 →
   /// 构建启动参数 → 启动（或按新配置重启）宿主。
   Future<void> _startEmbeddedCore({
@@ -745,129 +847,13 @@ class AgentIntegrationController extends ChangeNotifier {
     _notify();
 
     // 1. 本地服务（MCP/调试 WS）须运行，内嵌 Agent 通过 MCP 调用工具。
-    if (!host.mcpRunning) {
-      try {
-        await host.start();
-      } catch (error) {
-        _embeddedError = '启动本地服务失败：${_redact(_friendly(error))}';
-        _notify();
-        return;
-      }
-    }
-    if (!host.mcpRunning) {
-      final detail = host.mcpError;
-      _embeddedError = detail == null
-          ? '启动本地 MCP 服务失败'
-          : '启动本地 MCP 服务失败：${_redact(_friendly(detail))}';
-      _notify();
-      return;
-    }
+    if (!await _ensureHostMcpRunning()) return;
 
     if (_embeddedStartCancelled) return;
 
     // 2. 定位运行时；未安装时自动下载安装后重试定位。
-    final manifest = runtimeManifest;
-    final locator = runtimeLocator;
-    final mobileBackend = _mobileBackend;
-    final embeddedAndroid = _embeddedAndroidBackend;
-    if (locator == null ||
-        (manifest == null &&
-            mobileBackend == null &&
-            embeddedAndroid == null)) {
-      _embeddedError = '缺少内嵌 Agent 运行时清单';
-      _notify();
-      return;
-    }
-    ResolvedRuntime? runtime;
-    if (embeddedAndroid != null) {
-      // Android 单 APK 内嵌：直接以 ensureInstalled(...进度) 启动/首装，
-      // 不经 locate()（后端 locate 等价于无进度 ensureInstalled）。
-      runtime = await _ensureEmbeddedAndroidRuntime(embeddedAndroid);
-      if (_disposed) return;
-      if (_embeddedStartCancelled) return;
-      if (runtime == null) {
-        _notify();
-        return;
-      }
-    } else {
-      try {
-        runtime = await locator.locate();
-      } on AgentHostException catch (error) {
-        _embeddedError = _runtimeErrorText(error);
-        _notify();
-        return;
-      } catch (error) {
-        _embeddedError = '定位内嵌 Agent 运行时失败：${_redact(_friendly(error))}';
-        _notify();
-        return;
-      }
-      if (runtime == null && mobileBackend != null) {
-        _embeddedError = '手机伴侣上未找到可用的内嵌 Agent 运行时，请先在伴侣端安装';
-        _notify();
-        return;
-      }
-    }
-    if (runtime == null) {
-      final desktopManifest = manifest!;
-      if (!_manifestSupportedOnCurrentPlatform(desktopManifest)) {
-        _embeddedError = '当前平台暂无内嵌 Agent 运行时（仅提供 Windows x64）';
-        _notify();
-        return;
-      }
-      final installer = runtimeInstaller;
-      if (installer == null) {
-        _embeddedError = '缺少内嵌 Agent 运行时安装器';
-        _notify();
-        return;
-      }
-      if (_installingRuntime) return;
-      _installingRuntime = true;
-      _runtimeInstallProgress = const AgentRuntimeInstallProgress(
-        phase: AgentRuntimeInstallPhase.downloading,
-        message: '准备下载内嵌 Agent 运行时…',
-      );
-      _notify();
-      try {
-        await installer.install(
-          desktopManifest,
-          onProgress: (progress) {
-            if (_disposed) return;
-            _runtimeInstallProgress = progress;
-            _notify();
-          },
-        );
-      } on AgentHostException catch (error) {
-        _runtimeInstallProgress = null;
-        _embeddedError = _runtimeErrorText(error);
-        _notify();
-        return;
-      } catch (error) {
-        _runtimeInstallProgress = null;
-        _embeddedError = '安装内嵌 Agent 运行时失败：${_redact(_friendly(error))}';
-        _notify();
-        return;
-      } finally {
-        _installingRuntime = false;
-      }
-      _runtimeInstallProgress = null;
-      _notify();
-      try {
-        runtime = await locator.locate();
-      } on AgentHostException catch (error) {
-        _embeddedError = _runtimeErrorText(error);
-        _notify();
-        return;
-      } catch (error) {
-        _embeddedError = '定位内嵌 Agent 运行时失败：${_redact(_friendly(error))}';
-        _notify();
-        return;
-      }
-      if (runtime == null) {
-        _embeddedError = '安装后仍无法定位内嵌 Agent 运行时';
-        _notify();
-        return;
-      }
-    }
+    final runtime = await _ensureEmbeddedRuntimeReady();
+    if (runtime == null) return;
 
     if (_embeddedStartCancelled) return;
 
@@ -1015,6 +1001,141 @@ class AgentIntegrationController extends ChangeNotifier {
       }
     }
     _notify();
+  }
+
+  /// 确保本地 MCP 服务运行（内嵌 Agent 通过 MCP 调用工具）。
+  ///
+  /// 失败时写入 [embeddedError] 并通知，返回 false。
+  Future<bool> _ensureHostMcpRunning() async {
+    if (host.mcpRunning) return true;
+    try {
+      await host.start();
+    } catch (error) {
+      _embeddedError = '启动本地服务失败：${_redact(_friendly(error))}';
+      _notify();
+      return false;
+    }
+    if (!host.mcpRunning) {
+      final detail = host.mcpError;
+      _embeddedError = detail == null
+          ? '启动本地 MCP 服务失败'
+          : '启动本地 MCP 服务失败：${_redact(_friendly(detail))}';
+      _notify();
+      return false;
+    }
+    return true;
+  }
+
+  /// 定位内嵌 Agent 运行时；未安装时自动下载安装后重试定位。
+  ///
+  /// 失败时写入 [embeddedError] 并通知；被取消时直接返回，两者均返回 null。
+  Future<ResolvedRuntime?> _ensureEmbeddedRuntimeReady() async {
+    if (_embeddedStartCancelled) return null;
+
+    final manifest = runtimeManifest;
+    final locator = runtimeLocator;
+    final mobileBackend = _mobileBackend;
+    final embeddedAndroid = _embeddedAndroidBackend;
+    if (locator == null ||
+        (manifest == null &&
+            mobileBackend == null &&
+            embeddedAndroid == null)) {
+      _embeddedError = '缺少内嵌 Agent 运行时清单';
+      _notify();
+      return null;
+    }
+    ResolvedRuntime? runtime;
+    if (embeddedAndroid != null) {
+      // Android 单 APK 内嵌：直接以 ensureInstalled(...进度) 启动/首装，
+      // 不经 locate()（后端 locate 等价于无进度 ensureInstalled）。
+      runtime = await _ensureEmbeddedAndroidRuntime(embeddedAndroid);
+      if (_disposed) return null;
+      if (_embeddedStartCancelled) return null;
+      if (runtime == null) {
+        _notify();
+        return null;
+      }
+    } else {
+      try {
+        runtime = await locator.locate();
+      } on AgentHostException catch (error) {
+        _embeddedError = _runtimeErrorText(error);
+        _notify();
+        return null;
+      } catch (error) {
+        _embeddedError = '定位内嵌 Agent 运行时失败：${_redact(_friendly(error))}';
+        _notify();
+        return null;
+      }
+      if (runtime == null && mobileBackend != null) {
+        _embeddedError = '手机伴侣上未找到可用的内嵌 Agent 运行时，请先在伴侣端安装';
+        _notify();
+        return null;
+      }
+    }
+    if (runtime == null) {
+      final desktopManifest = manifest!;
+      if (!_manifestSupportedOnCurrentPlatform(desktopManifest)) {
+        _embeddedError = '当前平台暂无内嵌 Agent 运行时（仅提供 Windows x64）';
+        _notify();
+        return null;
+      }
+      final installer = runtimeInstaller;
+      if (installer == null) {
+        _embeddedError = '缺少内嵌 Agent 运行时安装器';
+        _notify();
+        return null;
+      }
+      if (_installingRuntime) return null;
+      _installingRuntime = true;
+      _runtimeInstallProgress = const AgentRuntimeInstallProgress(
+        phase: AgentRuntimeInstallPhase.downloading,
+        message: '准备下载内嵌 Agent 运行时…',
+      );
+      _notify();
+      try {
+        await installer.install(
+          desktopManifest,
+          onProgress: (progress) {
+            if (_disposed) return;
+            _runtimeInstallProgress = progress;
+            _notify();
+          },
+        );
+      } on AgentHostException catch (error) {
+        _runtimeInstallProgress = null;
+        _embeddedError = _runtimeErrorText(error);
+        _notify();
+        return null;
+      } catch (error) {
+        _runtimeInstallProgress = null;
+        _embeddedError = '安装内嵌 Agent 运行时失败：${_redact(_friendly(error))}';
+        _notify();
+        return null;
+      } finally {
+        _installingRuntime = false;
+      }
+      _runtimeInstallProgress = null;
+      _notify();
+      try {
+        runtime = await locator.locate();
+      } on AgentHostException catch (error) {
+        _embeddedError = _runtimeErrorText(error);
+        _notify();
+        return null;
+      } catch (error) {
+        _embeddedError = '定位内嵌 Agent 运行时失败：${_redact(_friendly(error))}';
+        _notify();
+        return null;
+      }
+      if (runtime == null) {
+        _embeddedError = '安装后仍无法定位内嵌 Agent 运行时';
+        _notify();
+        return null;
+      }
+    }
+    if (_embeddedStartCancelled) return null;
+    return runtime;
   }
 
   /// 受限制运行时（旧手机伴侣 / Android 单 APK 内嵌）只支持默认
@@ -1411,6 +1532,7 @@ class AgentIntegrationController extends ChangeNotifier {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    unawaited(closeWebHosts());
     _runtimeUpdateOnDispose(this);
     _disposeChatController();
     if (_ownsEmbeddedHost) {

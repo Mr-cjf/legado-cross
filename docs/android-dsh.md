@@ -22,7 +22,7 @@
 3. 在面板顶部的「接入模式」中选择 **内嵌 dsh**（三档为「关闭 / 外接 dsh / 内嵌 dsh」）。
    - 面板说明为「外接 dsh 使用你自行启动的 dsh；内嵌 dsh 已内置在本 App 中。启用后仅在本机回环地址监听 MCP 与调试 WS，并校验访问令牌。」Android 另有提示「Android 本机内嵌无需另装应用：首次启用会联网从 npm 下载并校验运行时，之后可独立更新；本机模式仍需联网调用模型，模型配置（仅 DEEPSEEK_API_KEY）保存在 App 内。」
    - 只想阅读、不需要任何本机服务时选 **关闭**，会停止内嵌 dsh 与本机 MCP/调试服务。选 **外接 dsh** 会停止内嵌 dsh，但仍会启动本机 MCP 与调试服务，供你自己启动的 dsh 连接。
-4. 第一次启用时，App 会先准备运行时（见 §4）。安装完成后，书架会出现 **AI 助手** 入口（仅内嵌 dsh 模式下显示），点击进入对话页。首次准备完成后的面板示例见 [内嵌 dsh 已就绪（裁剪截图）](evidence/wave-7/android-release-ui/04-embedded-ready.png)。
+4. 第一次启用时，App 会先准备运行时（见 §4）。安装完成后主导航第 4 个 tab「AI 助手」提供内嵌入口（旧版书架「AI 助手」按钮已删除）。现行内嵌 dsh 以 WebView 渲染 dsh 官方 Web UI（已实现，当前仅 Windows 桌面端走 WebView；Android 在代码层阻止启动内置 Web 宿主并显示「当前平台暂不支持内嵌 dsh 界面」占位，Android 真机与系统 WebView 实际渲染未验证），下文关于旧自研对话页、模型配置对话框与「会话上下文已丢失」提示的说明属于已停用/无入口的旧自研界面。首次准备完成后的面板示例见 [内嵌 dsh 已就绪（裁剪截图）](evidence/wave-7/android-release-ui/04-embedded-ready.png)。
 
 ## 3. 在 App 内配置模型和 API Key
 
