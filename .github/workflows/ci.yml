@@ -273,6 +273,11 @@ jobs:
     with:
       artifact-id: ${{ needs.build-android-test-artifact.outputs.artifact-id }}
       version: ${{ needs.build-android-test-artifact.outputs.version }}
+    secrets:
+      LEGADO_ANDROID_KEYSTORE_BASE64: ${{ secrets.LEGADO_ANDROID_KEYSTORE_BASE64 }}
+      LEGADO_ANDROID_STORE_PASSWORD: ${{ secrets.LEGADO_ANDROID_STORE_PASSWORD }}
+      LEGADO_ANDROID_KEY_ALIAS: ${{ secrets.LEGADO_ANDROID_KEY_ALIAS }}
+      LEGADO_ANDROID_KEY_PASSWORD: ${{ secrets.LEGADO_ANDROID_KEY_PASSWORD }}
 
   build-windows:
     name: Windows 调试版

@@ -1,6 +1,7 @@
 import hashlib
 import io
 import json
+import signal
 import subprocess
 import tempfile
 import time
@@ -18,6 +19,11 @@ NEW_APK = b"synthetic new APK"
 SIGNER_A = "a1" * 32
 SIGNER_B = "b2" * 32
 STAMP = "c3" * 32
+DEFAULT_TAG = "preview-123abcd"
+LEGACY_TAG = compare.LEGACY_DEBUG_TAG
+LEGACY_SHA = compare.LEGACY_DEBUG_SHA256
+RELEASE_CERT = "f7" * 32
+OTHER_CERT = "e8" * 32
 ASSET_URL = (
     "https://github.com/Mr-cjf/legado-cross/releases/download/"
     "preview-123abcd/legado-cross-android.apk"
@@ -26,6 +32,24 @@ ASSET_URL = (
 
 class FakeResponse(io.BytesIO):
     status = 200
+
+
+class PortableSignal:
+    """Delegate the POSIX-only SIGALRM API, no-oping it where the platform lacks it."""
+
+    def __init__(self, real):
+        self._real = real
+        self.SIGALRM = getattr(real, "SIGALRM", None)
+
+    def signal(self, _signum, handler):
+        if self.SIGALRM is None:
+            return None
+        return self._real.signal(self.SIGALRM, handler)
+
+    def alarm(self, seconds):
+        if self.SIGALRM is None:
+            return 0
+        return self._real.alarm(seconds)
 
 
 def signer_output(*digests):
@@ -44,6 +68,7 @@ class CompareAndroidSignersTest(unittest.TestCase):
         self.manifest = self.directory / "preview.json"
         self.apk = self.directory / "new.apk"
         self.apk.write_bytes(NEW_APK)
+        resources.enter_context(mock.patch.object(compare, "signal", PortableSignal(signal)))
         self.asset = {
             "name": "legado-cross-android.apk",
             "state": "uploaded",
@@ -53,12 +78,29 @@ class CompareAndroidSignersTest(unittest.TestCase):
         }
         self.opener = resources.enter_context(mock.patch.object(compare.urllib.request, "build_opener"))
         self.run_apksigner = resources.enter_context(mock.patch.object(compare.subprocess, "run"))
-        self.response = FakeResponse(OLD_APK)
-        self.opener.return_value.open.return_value = self.response
+        self.reset_download()
+        self.tag = DEFAULT_TAG
 
-    def run_main(self):
+    def reset_download(self, payload=OLD_APK):
+        """main() closes the download response, so every invocation needs a fresh one."""
+        self.response = FakeResponse(payload)
+        self.opener.return_value.open.return_value = self.response
+        return self.response
+
+    def set_tag(self, tag):
+        self.tag = tag
+        self.asset["browser_download_url"] = f"{compare.RELEASE_URL}{tag}/{compare.APK_NAME}"
+
+    def queue_signers(self, old_digests, new_digests):
+        """Queue verified signer digests for the old APK (first) and the new APK (second)."""
+        self.run_apksigner.side_effect = [
+            subprocess.CompletedProcess([], 0, signer_output(*old_digests), ""),
+            subprocess.CompletedProcess([], 0, signer_output(*new_digests), ""),
+        ]
+
+    def run_main(self, *extra_args):
         self.manifest.write_text(json.dumps([{
-            "tag_name": "preview-123abcd",
+            "tag_name": self.tag,
             "draft": False,
             "prerelease": True,
             "assets": [self.asset],
@@ -66,7 +108,9 @@ class CompareAndroidSignersTest(unittest.TestCase):
         stdout = io.StringIO()
         stderr = io.StringIO()
         with redirect_stdout(stdout), redirect_stderr(stderr):
-            code = compare.main(["--apk", str(self.apk), "--manifest", str(self.manifest)])
+            code = compare.main(
+                ["--apk", str(self.apk), "--manifest", str(self.manifest), *extra_args]
+            )
         return code, stdout.getvalue(), stderr.getvalue()
 
     def test_matching_sets_ignore_order_case_and_source_stamp(self):
@@ -162,6 +206,7 @@ class CompareAndroidSignersTest(unittest.TestCase):
             with self.subTest(destination=destination), self.assertRaises(compare.VerificationError):
                 handler.redirect_request(request, None, 302, "Found", {}, destination)
 
+    @unittest.skipUnless(hasattr(signal, "SIGALRM"), "需要 SIGALRM 的运行环境")
     def test_download_has_a_wall_clock_deadline(self):
         with (
             mock.patch.object(compare, "DOWNLOAD_TIMEOUT_SECONDS", 1),
@@ -184,11 +229,128 @@ class CompareAndroidSignersTest(unittest.TestCase):
     def test_missing_or_malformed_signer_digests_are_unverifiable(self):
         for output in (signer_output(), signer_output(SIGNER_A, "invalid")):
             with self.subTest(output=output):
-                self.opener.return_value.open.return_value = FakeResponse(OLD_APK)
+                self.reset_download()
                 self.run_apksigner.return_value = subprocess.CompletedProcess([], 0, output, "")
                 code, _, stderr = self.run_main()
                 self.assertEqual(code, 2)
                 self.assertIn("signer 证书 SHA-256", stderr)
+
+    def test_matching_official_signer_without_migration_flag_is_allowed(self):
+        self.queue_signers((RELEASE_CERT,), (RELEASE_CERT,))
+        code, stdout, stderr = self.run_main()
+        self.assertEqual(code, 0)
+        self.assertIn("签名匹配：", stdout)
+        self.assertEqual(stderr, "")
+
+    def test_debug_to_official_without_migration_flag_is_incompatible(self):
+        self.set_tag(LEGACY_TAG)
+        self.queue_signers((LEGACY_SHA,), (RELEASE_CERT,))
+        code, stdout, stderr = self.run_main()
+        self.assertEqual(code, 1)
+        self.assertIn("不兼容：", stderr)
+        self.assertEqual(stdout, "")
+
+    def test_debug_migration_from_preview_db15d36_is_allowed(self):
+        self.set_tag(LEGACY_TAG)
+        self.queue_signers((LEGACY_SHA,), (RELEASE_CERT,))
+        code, stdout, stderr = self.run_main(f"--allow-debug-migration-from={LEGACY_TAG}")
+        self.assertEqual(code, 3)
+        self.assertIn("首次正式签名迁移：", stdout)
+        self.assertNotIn("不兼容", stdout + stderr)
+        self.assertEqual(stderr, "")
+
+    def test_migration_flag_with_other_tag_or_manifest_tag_is_incompatible(self):
+        with self.subTest(case="flag names another tag"):
+            self.reset_download()
+            self.set_tag(LEGACY_TAG)
+            self.queue_signers((LEGACY_SHA,), (RELEASE_CERT,))
+            code, stdout, stderr = self.run_main("--allow-debug-migration-from=preview-other")
+            self.assertEqual(code, 1)
+            self.assertIn("不兼容：", stderr)
+            self.assertNotIn("首次正式签名迁移", stdout)
+        with self.subTest(case="manifest tag is not the legacy tag"):
+            self.reset_download()
+            self.set_tag(DEFAULT_TAG)
+            self.queue_signers((LEGACY_SHA,), (RELEASE_CERT,))
+            code, stdout, stderr = self.run_main(f"--allow-debug-migration-from={LEGACY_TAG}")
+            self.assertEqual(code, 1)
+            self.assertIn("不兼容：", stderr)
+            self.assertNotIn("首次正式签名迁移", stdout)
+
+    def test_migration_requires_the_exact_legacy_debug_certificate(self):
+        self.set_tag(LEGACY_TAG)
+        self.queue_signers((OTHER_CERT,), (RELEASE_CERT,))
+        code, stdout, stderr = self.run_main(f"--allow-debug-migration-from={LEGACY_TAG}")
+        self.assertEqual(code, 1)
+        self.assertIn("不兼容：", stderr)
+        self.assertNotIn("首次正式签名迁移", stdout)
+
+    def test_migration_rejects_old_apk_with_multiple_signers(self):
+        self.set_tag(LEGACY_TAG)
+        self.queue_signers((LEGACY_SHA, OTHER_CERT), (RELEASE_CERT,))
+        code, stdout, stderr = self.run_main(f"--allow-debug-migration-from={LEGACY_TAG}")
+        self.assertEqual(code, 1)
+        self.assertIn("不兼容：", stderr)
+        self.assertNotIn("首次正式签名迁移", stdout)
+
+    def test_migration_rejects_new_apk_with_multiple_or_debug_signers(self):
+        flag = f"--allow-debug-migration-from={LEGACY_TAG}"
+        self.set_tag(LEGACY_TAG)
+        with self.subTest(case="multiple new signers"):
+            self.reset_download()
+            self.queue_signers((LEGACY_SHA,), (RELEASE_CERT, OTHER_CERT))
+            code, stdout, stderr = self.run_main(flag)
+            self.assertEqual(code, 1)
+            self.assertIn("不兼容：", stderr)
+            self.assertNotIn("首次正式签名迁移", stdout)
+        with self.subTest(case="new signer holds the legacy debug certificate"):
+            self.reset_download()
+            self.queue_signers((RELEASE_CERT,), (LEGACY_SHA,))
+            code, stdout, _ = self.run_main(flag)
+            self.assertEqual(code, 1)
+            self.assertNotIn("首次正式签名迁移", stdout)
+        with self.subTest(case="debug certificate on both sides is only a match"):
+            self.reset_download()
+            self.queue_signers((LEGACY_SHA,), (LEGACY_SHA,))
+            code, stdout, _ = self.run_main(flag)
+            self.assertEqual(code, 0)
+            self.assertIn("签名匹配：", stdout)
+
+    def test_migration_download_failure_is_unverifiable(self):
+        self.set_tag(LEGACY_TAG)
+        self.asset["digest"] = "sha256:" + "0" * 64
+        code, stdout, stderr = self.run_main(f"--allow-debug-migration-from={LEGACY_TAG}")
+        self.assertEqual(code, 2)
+        self.assertIn("不可验证：", stderr)
+        self.assertEqual(stdout, "")
+        self.run_apksigner.assert_not_called()
+
+    def test_migration_apksigner_failure_is_unverifiable(self):
+        self.set_tag(LEGACY_TAG)
+        self.run_apksigner.return_value = subprocess.CompletedProcess(
+            [], 1, signer_output(LEGACY_SHA), "DOES NOT VERIFY"
+        )
+        code, stdout, stderr = self.run_main(f"--allow-debug-migration-from={LEGACY_TAG}")
+        self.assertEqual(code, 2)
+        self.assertIn("不可验证：", stderr)
+        self.assertIn("DOES NOT VERIFY", stderr)
+        self.assertEqual(stdout, "")
+
+    def test_post_switch_manifest_rejects_different_signer_even_with_debug_flag(self):
+        self.set_tag(DEFAULT_TAG)
+        self.queue_signers((RELEASE_CERT,), (OTHER_CERT,))
+        code, stdout, stderr = self.run_main(f"--allow-debug-migration-from={LEGACY_TAG}")
+        self.assertEqual(code, 1)
+        self.assertIn("不兼容：", stderr)
+        self.assertEqual(stdout, "")
+
+    def test_post_switch_manifest_with_same_signer_is_matching_not_migration(self):
+        self.set_tag(DEFAULT_TAG)
+        self.queue_signers((RELEASE_CERT,), (RELEASE_CERT,))
+        code, stdout, stderr = self.run_main(f"--allow-debug-migration-from={LEGACY_TAG}")
+        self.assertEqual(code, 0)
+        self.assertIn("签名匹配：", stdout)
+        self.assertEqual(stderr, "")
 
 
 if __name__ == "__main__":

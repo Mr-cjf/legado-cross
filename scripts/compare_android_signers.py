@@ -31,6 +31,10 @@ SOCKET_TIMEOUT_SECONDS = 15
 APKSIGNER_TIMEOUT_SECONDS = 30
 INCOMPATIBLE = 1
 UNVERIFIABLE = 2
+MIGRATION_ALLOWED = 3
+
+LEGACY_DEBUG_TAG = "preview-db15d36"
+LEGACY_DEBUG_SHA256 = "b93f6fbe5181e133e1bc8e0b7fa31be71691c69e0e440096c11b97931fb826d1"
 
 HEX_DIGEST = re.compile(r"[0-9a-fA-F]{64}")
 SIGNER_CERT = re.compile(r"Signer #[1-9][0-9]* certificate SHA-256 digest:\s*(.*)")
@@ -45,6 +49,7 @@ class ReleaseAsset:
     url: str
     size: int
     sha256: str
+    tag: str
 
 
 def read_release_asset(manifest: Path) -> ReleaseAsset:
@@ -88,7 +93,7 @@ def read_release_asset(manifest: Path) -> ReleaseAsset:
         or not HEX_DIGEST.fullmatch(digest[7:])
     ):
         raise VerificationError("旧 APK 缺少有效的 SHA-256 校验值")
-    return ReleaseAsset(url, size, digest[7:].lower())
+    return ReleaseAsset(url, size, digest[7:].lower(), tag)
 
 
 class ReleaseRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -177,6 +182,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="比较官方旧 APK 与新 APK 的签名证书集合。")
     parser.add_argument("--apk", type=Path, required=True, help="新 APK 文件")
     parser.add_argument("--manifest", type=Path, required=True, help="已发布试用版清单")
+    parser.add_argument(
+        "--allow-debug-migration-from",
+        default=None,
+        help="允许从该试用版 tag 的 debug 签名首次迁移到正式签名",
+    )
     args = parser.parse_args(argv)
 
     try:
@@ -191,6 +201,15 @@ def main(argv: list[str] | None = None) -> int:
     except (VerificationError, OSError) as error:
         print(f"不可验证：{error}", file=sys.stderr)
         return UNVERIFIABLE
+
+    if (
+        args.allow_debug_migration_from == asset.tag == LEGACY_DEBUG_TAG
+        and old_signers == {LEGACY_DEBUG_SHA256}
+        and len(new_signers) == 1
+        and LEGACY_DEBUG_SHA256 not in new_signers
+    ):
+        print("首次正式签名迁移：旧试用版无法直接覆盖更新。")
+        return MIGRATION_ALLOWED
 
     if old_signers != new_signers:
         print("不兼容：新旧 APK 签名证书 SHA-256 集合不同。", file=sys.stderr)
