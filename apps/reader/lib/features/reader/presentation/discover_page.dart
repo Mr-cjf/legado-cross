@@ -17,6 +17,7 @@ import '../data/source_import_preview.dart' show sourceSearchUnavailableReason;
 import 'category_book_list.dart';
 import 'reader_theme.dart';
 import 'region_status.dart';
+import 'source_log_sheet.dart';
 
 /// 发现工作区。父级提供可用宽高，并在书源变更后递增 [sourcesRevision]。
 class DiscoverPage extends StatefulWidget {
@@ -65,6 +66,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
   final _panelAnchors = <String, GlobalKey>{};
   final _catalogScroll = ScrollController();
   final _catalogHeaderKey = GlobalKey();
+  final _log = SourceOperationLog();
 
   List<_DiscoverSource> _sources = const [];
   List<_DiscoverSource> _visibleSources = const [];
@@ -119,6 +121,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
 
   @override
   void dispose() {
+    _log.dispose();
     _query.dispose();
     _catalogHeading.dispose();
     _resultHeading.dispose();
@@ -258,7 +261,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
 
     List<BookSource> sources;
     try {
-      sources = await widget.repository.getAll();
+      sources = await _log.run('读取发现', () => widget.repository.getAll());
     } catch (_) {
       if (!mounted || request != _catalogRequest) return;
       setState(() {
@@ -271,6 +274,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
 
     final catalog = <_DiscoverSource>[];
     var invalidSources = 0;
+    var categoryErrorRecorded = false;
     for (final source in sources) {
       if (!source.enabledExplore ||
           (source.exploreUrl?.trim().isEmpty ?? true)) {
@@ -291,8 +295,13 @@ class _DiscoverPageState extends State<DiscoverPage> {
         }
       } on ParserException catch (error) {
         if (error.kind != ParserErrorKind.emptyResult) invalidSources++;
+        if (!categoryErrorRecorded) {
+          categoryErrorRecorded = true;
+          _log.note('发现分类', error: error);
+        }
       }
     }
+    _log.note('发现分类', count: catalog.length);
 
     final active = _active;
     final previous = _sourceFor(active?.$1);
@@ -509,6 +518,23 @@ class _DiscoverPageState extends State<DiscoverPage> {
     );
   }
 
+  Widget _withLog(Widget status) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        status,
+        Padding(
+          padding: const EdgeInsets.only(bottom: 12),
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: SourceLogButton(log: _log),
+          ),
+        ),
+      ],
+    );
+  }
+
   Widget _catalogStatus(List<_DiscoverSource> matches) {
     if (_loading) {
       return RegionStatus(
@@ -518,46 +544,56 @@ class _DiscoverPageState extends State<DiscoverPage> {
       );
     }
     if (_catalogFailed || _invalidSources > 0) {
-      return RegionStatus(
-        kind: RegionStatusKind.error,
-        message: '发现书源读取失败',
-        description: _catalogFailed
-            ? '暂时无法读取书源目录，请稍后重试。'
-            : '$_invalidSources 个书源的发现配置无法解析，请检查发现规则。',
-        cacheNote: _catalogFailed && _sources.isNotEmpty ? '已保留上次读取的目录。' : null,
-        onAction: () => unawaited(_readSources()),
-        returnFocusNode: _catalogHeading,
+      return _withLog(
+        RegionStatus(
+          kind: RegionStatusKind.error,
+          message: '发现书源读取失败',
+          description: _catalogFailed
+              ? '暂时无法读取书源目录，请稍后重试。'
+              : '$_invalidSources 个书源的发现配置无法解析，请检查发现规则。',
+          cacheNote: _catalogFailed && _sources.isNotEmpty
+              ? '已保留上次读取的目录。'
+              : null,
+          onAction: () => unawaited(_readSources()),
+          returnFocusNode: _catalogHeading,
+        ),
       );
     }
     final missing = _missingTarget;
     if (missing != null) {
-      return RegionStatus(
-        kind: RegionStatusKind.empty,
-        message: '目标书源没有可用的发现分类',
-        description: '「$missing」当前没有可展示的发现分类，请检查该书源的发现规则，或在书源管理中重新进入。',
-        actionLabel: '刷新目录',
-        onAction: () => unawaited(_readSources()),
-        returnFocusNode: _catalogHeading,
+      return _withLog(
+        RegionStatus(
+          kind: RegionStatusKind.empty,
+          message: '目标书源没有可用的发现分类',
+          description: '「$missing」当前没有可展示的发现分类，请检查该书源的发现规则，或在书源管理中重新进入。',
+          actionLabel: '刷新目录',
+          onAction: () => unawaited(_readSources()),
+          returnFocusNode: _catalogHeading,
+        ),
       );
     }
     if (_sources.isEmpty) {
-      return RegionStatus(
-        kind: RegionStatusKind.empty,
-        message: '还没有可展示的发现书源',
-        description: '添加带有发现入口的书源，或在书源管理中开启发现。',
-        actionLabel: widget.onManageSources == null ? null : '管理书源',
-        onAction: widget.onManageSources,
-        returnFocusNode: _catalogHeading,
+      return _withLog(
+        RegionStatus(
+          kind: RegionStatusKind.empty,
+          message: '还没有可展示的发现书源',
+          description: '添加带有发现入口的书源，或在书源管理中开启发现。',
+          actionLabel: widget.onManageSources == null ? null : '管理书源',
+          onAction: widget.onManageSources,
+          returnFocusNode: _catalogHeading,
+        ),
       );
     }
     if (matches.isEmpty) {
-      return RegionStatus(
-        kind: RegionStatusKind.empty,
-        message: '没有匹配的书源',
-        description: '试试更短的名称或其他分组。',
-        actionLabel: '清除筛选',
-        onAction: _clearFilters,
-        returnFocusNode: _catalogHeading,
+      return _withLog(
+        RegionStatus(
+          kind: RegionStatusKind.empty,
+          message: '没有匹配的书源',
+          description: '试试更短的名称或其他分组。',
+          actionLabel: '清除筛选',
+          onAction: _clearFilters,
+          returnFocusNode: _catalogHeading,
+        ),
       );
     }
     return RegionStatus(
@@ -588,12 +624,19 @@ class _DiscoverPageState extends State<DiscoverPage> {
               key: _catalogHeaderKey,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Focus(
-                  focusNode: _catalogHeading,
-                  child: Semantics(
-                    header: true,
-                    child: Text('发现书源', style: _titleStyle(palette, 21)),
-                  ),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Focus(
+                        focusNode: _catalogHeading,
+                        child: Semantics(
+                          header: true,
+                          child: Text('发现书源', style: _titleStyle(palette, 21)),
+                        ),
+                      ),
+                    ),
+                    SourceLogButton(log: _log, compact: true),
+                  ],
                 ),
                 const SizedBox(height: 12),
                 _sourceFilters(palette, groups),
@@ -939,7 +982,10 @@ class _DiscoverPageState extends State<DiscoverPage> {
                   baseUrl: source.bookSourceUrl,
                 )
               : null,
-          loadPage: (page) => parser.exploreBooks(source, category, page: page),
+          loadPage: (page) => _log.run(
+            '发现书单',
+            () => parser.exploreBooks(source, category, page: page),
+          ),
           onOpenBook: (book) => widget.onOpenBook(book, source),
           isInShelf: isInShelf == null
               ? null
@@ -947,6 +993,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
           onBack: _returnToCatalog,
           returnFocusNode: _resultHeading,
           header: header,
+          logButton: SourceLogButton(log: _log),
         ),
       ),
     );
@@ -979,11 +1026,21 @@ class _DiscoverPageState extends State<DiscoverPage> {
             ),
           ],
         ),
-        Semantics(
-          header: true,
-          child: Padding(
-            padding: const EdgeInsets.only(bottom: 12),
-            child: Text(_entryTitle(category), style: _titleStyle(palette, 24)),
+        Padding(
+          padding: const EdgeInsets.only(bottom: 12),
+          child: Row(
+            children: [
+              Expanded(
+                child: Semantics(
+                  header: true,
+                  child: Text(
+                    _entryTitle(category),
+                    style: _titleStyle(palette, 24),
+                  ),
+                ),
+              ),
+              SourceLogButton(log: _log, compact: true),
+            ],
           ),
         ),
         if (showPicker &&

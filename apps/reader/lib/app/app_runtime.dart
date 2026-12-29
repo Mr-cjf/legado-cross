@@ -1,9 +1,13 @@
 import 'dart:io';
 
-import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/foundation.dart' show debugPrint, visibleForTesting;
 import 'package:path_provider/path_provider.dart';
 
+import '../core/contracts/rule_engine.dart';
+import '../core/contracts/source_web_view.dart';
 import '../core/engine/dart_io_source_http_client.dart';
+import '../core/engine/js_disk_cache.dart';
+import '../core/engine/js_source_variable_store.dart';
 import '../core/impl/default_book_source_validator.dart';
 import '../core/persistence/atomic_json_store.dart';
 import '../core/persistence/file_book_source_repository.dart';
@@ -25,6 +29,7 @@ import '../services/agent_host/windows_runtime_update_backend.dart';
 import '../services/debug_ws/debug_ws.dart';
 import '../services/mcp/mcp.dart';
 import 'agent_credentials.dart';
+import 'android_source_web_view.dart';
 import 'embedded_agent_host.dart';
 import 'service_host.dart';
 
@@ -72,6 +77,8 @@ class AppRuntime {
     this._credentials,
     this._host,
     this._cookieStore,
+    this._jsDiskCache,
+    this._jsSourceVariableStore,
     this._sourcesStore,
     this._draftsStore,
     this._cookiesStore,
@@ -89,12 +96,20 @@ class AppRuntime {
   /// 数据目录名（位于应用支持目录下）。
   static const String directoryName = 'agent_store';
 
+  /// JS 磁盘缓存子目录名（位于数据目录下）。
+  static const String jsDiskCacheDirectoryName = 'js_cache';
+
+  /// 书源变量持久存储子目录名（位于数据目录下）。
+  static const String jsSourceVariableDirectoryName = 'js_source_variables';
+
   final Directory _directory;
   final AppServices _services;
   final SourceDraftService _draftService;
   final AgentCredentialsStore _credentials;
   final ServiceHost _host;
   final FileCookieStore _cookieStore;
+  final JsDiskCache _jsDiskCache;
+  final JsSourceVariableStore _jsSourceVariableStore;
   final AtomicJsonStore _sourcesStore;
   final AtomicJsonStore _draftsStore;
   final AtomicJsonStore _cookiesStore;
@@ -120,6 +135,12 @@ class AppRuntime {
 
   /// 本地服务宿主（已构造，未启动）。
   ServiceHost get host => _host;
+
+  /// 书源 JS 磁盘缓存（由本运行时负责打开与关闭）。
+  JsDiskCache get jsDiskCache => _jsDiskCache;
+
+  /// 书源变量持久存储（由本运行时负责 flush）。
+  JsSourceVariableStore get jsSourceVariableStore => _jsSourceVariableStore;
 
   /// MCP 活动跟踪器（与服务宿主共享同一实例）。
   McpActivityTracker get activity => _activity;
@@ -185,6 +206,9 @@ class AppRuntime {
   ///   本机伴侣或配对），内嵌宿主经 [AndroidNodeLauncher] 启动 [SdkAgentHost]
   ///   （不下载/执行任何桌面 runtime 二进制）；
   /// - 其它平台维持原样。
+  ///
+  /// 书源 WebView 渲染仅在 Android 目标平台注入现有 [AndroidSourceWebView]；
+  /// 其它平台不注入（`ruleContent.webJs` 保持「能力未接入」诊断）。
   static Future<AppRuntime> create({
     String? dataDirectory,
     AppServicesConfig config = const AppServicesConfig(),
@@ -193,9 +217,15 @@ class AppRuntime {
   }) async {
     final base = dataDirectory ?? (await getApplicationSupportDirectory()).path;
     final directory = Directory(_join(base, directoryName));
-    final sourcesStore = AtomicJsonStore(_join(directory.path, 'sources.v1.json'));
-    final cookiesStore = AtomicJsonStore(_join(directory.path, 'cookies.v1.json'));
-    final draftsStore = AtomicJsonStore(_join(directory.path, 'drafts.v1.json'));
+    final sourcesStore = AtomicJsonStore(
+      _join(directory.path, 'sources.v1.json'),
+    );
+    final cookiesStore = AtomicJsonStore(
+      _join(directory.path, 'cookies.v1.json'),
+    );
+    final draftsStore = AtomicJsonStore(
+      _join(directory.path, 'drafts.v1.json'),
+    );
     final tokensStore = AtomicJsonStore(
       _join(directory.path, AgentCredentialsStore.fileName),
     );
@@ -205,12 +235,55 @@ class AppRuntime {
     final validator = const DefaultBookSourceValidator();
     final cookieStore = await FileCookieStore.open(cookiesStore);
 
+    // 书源 JS 磁盘缓存与书源变量存储都限定在既有数据目录的子目录内，
+    // 不读写数据目录之外的路径。
+    final jsDiskCache = JsDiskCache(
+      directory: Directory(_join(directory.path, jsDiskCacheDirectoryName)),
+      onError: reportStorageDiagnostic,
+    );
+    try {
+      await jsDiskCache.open();
+    } catch (_) {
+      // open 内部已把 I/O 失败降级为脱敏 E_STORAGE 诊断；此处兜底防止
+      // 意外异常阻断应用启动，缓存仍可继续在内存中使用。只补发脱敏诊断，
+      // 不输出可能含路径的原始异常。
+      reportStorageDiagnostic(RuleDiagnosticCode.storage, 'open');
+    }
+    JsSourceVariableStore jsSourceVariableStore;
+    try {
+      jsSourceVariableStore = await loadJsSourceVariableStoreFromDirectory(
+        _join(directory.path, jsSourceVariableDirectoryName),
+        onError: reportStorageDiagnostic,
+      );
+    } catch (_) {
+      // 加载失败降级为进程内变量存储，不阻断启动；只补发脱敏诊断，
+      // 不输出可能含路径的原始异常。
+      reportStorageDiagnostic(RuleDiagnosticCode.storage, 'open');
+      jsSourceVariableStore = JsSourceVariableStore(
+        save: (_) async {},
+        onError: reportStorageDiagnostic,
+      );
+    }
+
+    final targetPlatform = platformOverride ?? _detectPlatform();
+    // 书源 WebView 渲染适配器：仅在 Android 目标平台且平台声明支持时注入；
+    // 其它平台保持未注入，普通书源与既有解析路径不受影响。
+    SourceWebView? sourceWebView;
+    if (targetPlatform == AppRuntimePlatform.android) {
+      final androidWebView = AndroidSourceWebView();
+      if (androidWebView.isSupported) {
+        sourceWebView = androidWebView;
+      }
+    }
     final seeded = createDefaultAppServices(
       config: config,
       innerHttpClient: DartIoSourceHttpClient(cookieStore: cookieStore),
       repository: repository,
       validator: validator,
       cookieStore: cookieStore,
+      diskCache: jsDiskCache,
+      variableStore: jsSourceVariableStore,
+      webView: sourceWebView,
       staticExternalSources: true,
     );
     final draftService = await SourceDraftService.open(
@@ -243,7 +316,9 @@ class AppRuntime {
       activity: activity,
     );
 
-    final agentHostLayout = AgentHostLayout(_join(directory.path, 'agent_host'));
+    final agentHostLayout = AgentHostLayout(
+      _join(directory.path, 'agent_host'),
+    );
     final agentHostConfigStore = FileAgentHostConfigStore(
       store: AtomicJsonStore(agentHostLayout.configFile),
       legacyStore: AtomicJsonStore(agentHostLayout.legacyConfigFile),
@@ -252,7 +327,6 @@ class AppRuntime {
       store: AtomicJsonStore(agentHostLayout.modelCredentialsFile),
     );
     final agentSessionStore = FileAgentSessionStore(layout: agentHostLayout);
-    final targetPlatform = platformOverride ?? _detectPlatform();
     final AgentRuntimeInstaller? runtimeInstaller;
     final AgentRuntimeLocator? runtimeLocator;
     final EmbeddedAgentHost embeddedAgentHost;
@@ -309,6 +383,8 @@ class AppRuntime {
       credentials,
       host,
       cookieStore,
+      jsDiskCache,
+      jsSourceVariableStore,
       sourcesStore,
       draftsStore,
       cookiesStore,
@@ -325,7 +401,7 @@ class AppRuntime {
   }
 
   /// 关闭运行时：先关闭内嵌 Agent 宿主代理，再停止本地服务并释放 [services]，
-  /// 落盘 Cookie，最后关闭各持久层。
+  /// 落盘 Cookie、JS 磁盘缓存与书源变量，最后关闭各持久层。
   ///
   /// 幂等：重复调用返回同一个 Future。各步骤的错误被收集，最后抛出首个错误。
   Future<void> close() => _closeFuture ??= _close();
@@ -348,6 +424,8 @@ class AppRuntime {
     await attempt(_host.close);
     await attempt(_cookieStore.flush);
     await attempt(_draftService.close);
+    await attempt(_jsDiskCache.close);
+    await attempt(_jsSourceVariableStore.flush);
     await attempt(_agentHostConfigStore.close);
     await attempt(_modelCredentialsStore.close);
     await attempt(_agentSessionStore.close);
@@ -364,9 +442,20 @@ class AppRuntime {
   static String _join(String base, String child) =>
       '$base${Platform.pathSeparator}$child';
 
+  /// 存储失败共用的脱敏诊断回调：只输出受控错误码与成员名，不含路径、
+  /// 书源值等敏感信息；供 JS 磁盘缓存与书源变量存储的加载/持久化失败
+  /// 诊断注入使用（[code] 取自 [RuleDiagnosticCode]，[member] 为受控成员名
+  /// `open` / `persist`）。
+  @visibleForTesting
+  static void reportStorageDiagnostic(String code, String member) {
+    debugPrint('[js-storage] $code ($member)');
+  }
+
   static AppRuntimePlatform _detectPlatform() {
     if (Platform.isAndroid) return AppRuntimePlatform.android;
-    if (Platform.isWindows && _isX64Process) return AppRuntimePlatform.windowsX64;
+    if (Platform.isWindows && _isX64Process) {
+      return AppRuntimePlatform.windowsX64;
+    }
     return AppRuntimePlatform.other;
   }
 

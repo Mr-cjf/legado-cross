@@ -21,6 +21,7 @@ import 'dsh_licenses_page.dart';
 import 'dsh_runtime_update_section.dart';
 import 'mobile_companion_section.dart';
 import 'reader_theme.dart';
+import 'source_log_sheet.dart';
 
 /// 令牌遮蔽圆点数量。
 const String kTokenMask = '••••••••••••';
@@ -197,7 +198,14 @@ class _AgentIntegrationPanelState extends State<AgentIntegrationPanel> {
   bool _mcpErrorExpanded = false;
   bool _wsErrorExpanded = false;
 
+  /// 按草案 id 隔离的操作日志：每个草案只持有自己的日志，避免跨草案串记录。
+  final Map<String, SourceOperationLog> _draftLogs =
+      <String, SourceOperationLog>{};
+
   AgentIntegrationController get _controller => widget.controller;
+
+  SourceOperationLog _logFor(String draftId) =>
+      _draftLogs.putIfAbsent(draftId, SourceOperationLog.new);
 
   @override
   void initState() {
@@ -210,6 +218,10 @@ class _AgentIntegrationPanelState extends State<AgentIntegrationPanel> {
   void dispose() {
     _mcpRevealTimer?.cancel();
     _wsRevealTimer?.cancel();
+    for (final log in _draftLogs.values) {
+      log.dispose();
+    }
+    _draftLogs.clear();
     super.dispose();
   }
 
@@ -359,8 +371,67 @@ class _AgentIntegrationPanelState extends State<AgentIntegrationPanel> {
     await _runAndToast(() => _controller.cancelDraft(draft.id));
   }
 
-  Future<void> _verifyDraft(SourceDraft draft) =>
-      _runAndToast(() => _controller.verifyDraft(draft.id));
+  Future<void> _verifyDraft(SourceDraft draft) {
+    // 每次验证都写入该草案专属日志：只记固定阶段名、成败短码与阶段数量，
+    // 不写入 VerificationStage.message、正文、脚本或任何身份信息。
+    final log = _logFor(draft.id);
+    return _runAndToast(() async {
+      await log.run('书源调试', () async {
+        try {
+          await _controller.verifyDraft(draft.id);
+        } catch (error) {
+          log.note('书源调试', code: 'fail', error: error);
+          rethrow;
+        }
+        final current = _controller.drafts.firstWhere(
+          (item) => item.id == draft.id,
+          orElse: () => draft,
+        );
+        // 只采信本轮产生的新验证快照：控制器正常返回但未产生新结果时
+        // （忙碌直接返回、刷新失败或仍沿用上一轮快照）不能当作本轮成功。
+        final verification = current.verification;
+        final fresh =
+            verification != null &&
+                !identical(verification, draft.verification) &&
+                (draft.verification == null ||
+                    verification.checkedAt.isAfter(
+                      draft.verification!.checkedAt,
+                    ))
+            ? verification
+            : null;
+        final failed =
+            _controller.actionError != null ||
+            current.status != DraftStatus.verified ||
+            (current.lastError?.trim().isNotEmpty ?? false) ||
+            fresh == null ||
+            !fresh.verified ||
+            fresh.stages.any((stage) => !stage.ok);
+        log.note(
+          '书源调试',
+          code: failed ? 'fail' : 'ok',
+          count: fresh?.stages.length ?? 0,
+        );
+        if (fresh == null) return;
+        for (final stage in fresh.stages) {
+          log.note(
+            _verificationStageLabel(stage.stage),
+            code: stage.ok ? 'ok' : 'fail',
+          );
+        }
+      });
+    });
+  }
+
+  /// 验证阶段名到固定中文标签的映射：未知阶段统一为「验证阶段」，
+  /// 避免把任意字符串写入日志。
+  static String _verificationStageLabel(String stage) => switch (stage) {
+    'search' => '搜索',
+    'explore' => '发现',
+    'bookInfo' => '详情',
+    'toc' => '目录',
+    'content' => '正文',
+    _ => '验证阶段',
+  };
 
   /// 打开本机伴侣说明 / 配对 / 解除绑定对话框。
   ///
@@ -1060,6 +1131,7 @@ class _AgentIntegrationPanelState extends State<AgentIntegrationPanel> {
         DraftCard(
           controller: controller,
           draft: draft,
+          log: _logFor(draft.id),
           onConfirm: () => unawaited(_confirmDraft(draft)),
           onVerify: () => unawaited(_verifyDraft(draft)),
           onCancel: () => unawaited(_cancelDraft(draft)),

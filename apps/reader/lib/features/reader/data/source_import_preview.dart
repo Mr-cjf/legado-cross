@@ -9,7 +9,16 @@
 /// - `invalid`：非对象条目、校验未通过或地址不可用（不可勾选）。
 library;
 
+import '../../../core/engine/js_library_scope.dart';
 import '../../../core/legado_core.dart';
+
+final RegExp _libraryFunctionTemplatePattern = RegExp(
+  r'\{\{\s*[A-Za-z_][A-Za-z0-9_]*\s*\(\s*\)\s*\}\}',
+);
+
+final RegExp _localFunctionCallPattern = RegExp(
+  r'^([A-Za-z_][A-Za-z0-9_]*)\s*\(\s*\)$',
+);
 
 /// 把书源地址规范化为稳定主键：协议/主机小写、去掉片段与根路径之外的差异，
 /// 并按原型 `new URL(...).href` 口径为根地址补尾斜杠。
@@ -60,7 +69,89 @@ String? sourceSearchUnavailableReason(
     _missingSearchConfiguration(source) ??
     (staticExternal
         ? null
-        : searchUrlUnsupportedReason(source.searchUrl!, source.bookSourceUrl));
+        : searchUrlUnsupportedReason(
+            source.searchUrl!,
+            source.bookSourceUrl,
+            localFunctionValues: _staticLocalFunctionValues(source),
+          ));
+
+/// 纯静态预检搜索地址中的 `{{name()}}` 本地函数模板：
+///
+/// 仅当 `jsLib` 先通过 [JsLibraryScope.wrap] 的 AST 预检、不含保留函数名，
+/// 且模板中出现的零参函数名全部已在库中声明时，才为这些函数返回同源占位
+/// 取值，让 [searchUrlUnsupportedReason] 继续完成主机、用户信息与尾随选项
+/// 校验；不执行任何脚本、不访问网络，真实取值与主机来源校验留到运行时。
+/// 普通模板（不含 `{{name()}}`）直接返回空映射，保持原有路径不变。
+Map<String, String> _staticLocalFunctionValues(BookSource source) {
+  final rawSearchUrl = source.searchUrl;
+  final jsLib = source.jsLib;
+  if (rawSearchUrl == null || jsLib == null) {
+    return const <String, String>{};
+  }
+  // 与 SourceParser.search 运行时使用同一共享纯函数：先去掉尾随 JSON 选项内
+  // 字符串之外的结构空白，再判断控制字符与零参函数模板，保证预检与运行时对
+  // 同一规范化值解析模板函数。
+  final searchUrl = normalizeUrlOptionWhitespace(rawSearchUrl) ?? rawSearchUrl;
+  if (_hasControlCharacter(searchUrl) ||
+      !_libraryFunctionTemplatePattern.hasMatch(searchUrl)) {
+    return const <String, String>{};
+  }
+  final wrapped = JsLibraryScope.wrap(jsLib);
+  if (!wrapped.ok || JsLibraryScope.hasReservedIdentifiers(wrapped)) {
+    return const <String, String>{};
+  }
+  final names = _templateFunctionNames(searchUrl, wrapped.identifiers.toSet());
+  if (names == null || names.isEmpty) {
+    return const <String, String>{};
+  }
+  final placeholder = _localFunctionPlaceholder(source.bookSourceUrl);
+  if (placeholder == null) {
+    return const <String, String>{};
+  }
+  return <String, String>{for (final name in names) name: placeholder};
+}
+
+List<String>? _templateFunctionNames(String template, Set<String> declared) {
+  final names = <String>[];
+  final seen = <String>{};
+  var cursor = 0;
+  while (true) {
+    final open = template.indexOf('{{', cursor);
+    if (open < 0) break;
+    final close = template.indexOf('}}', open + 2);
+    if (close < 0) break;
+    final inner = template.substring(open + 2, close).trim();
+    cursor = close + 2;
+    final match = _localFunctionCallPattern.firstMatch(inner);
+    if (match == null) continue;
+    final name = match.group(1)!;
+    if (!declared.contains(name) || !seen.add(name)) continue;
+    if (names.length >= JsLibraryScope.maxTemplateFunctionResolutions) {
+      return null;
+    }
+    names.add(name);
+  }
+  return names;
+}
+
+String? _localFunctionPlaceholder(String bookSourceUrl) {
+  final uri = Uri.tryParse(bookSourceUrl);
+  if (uri == null) return null;
+  final scheme = uri.scheme.toLowerCase();
+  if ((scheme != 'http' && scheme != 'https') ||
+      uri.host.isEmpty ||
+      uri.userInfo.isNotEmpty) {
+    return null;
+  }
+  return '$scheme://${uri.authority}/';
+}
+
+bool _hasControlCharacter(String value) {
+  for (final unit in value.codeUnits) {
+    if (unit < 0x20 || unit == 0x7f) return true;
+  }
+  return false;
+}
 
 bool sourceHasSearchCapability(
   BookSource source, {

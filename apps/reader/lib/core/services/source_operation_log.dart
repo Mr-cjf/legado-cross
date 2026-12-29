@@ -1,0 +1,682 @@
+import 'dart:async';
+import 'dart:io';
+
+/// 当前操作日志（内存、非持久化、纯 Dart）。
+///
+/// 面向“直接点开当前操作日志”的界面：调用方用 [run] 包裹一次书源操作
+/// （搜索 / 发现 / 详情 / 目录 / 正文等），HTTP 等底层链路用 [mark] 或
+/// [note] 追加阶段事件；界面只读取 [lines] 展示字符串，并监听 [changes] 刷新。
+///
+/// 隐私边界：模块只保存固定中文标签、固定短码、计数与毫秒数，不读取也不
+/// 呈现 Cookie、请求/响应头、正文、完整 URL、原异常文本或任何私密值。
+/// 调用方只允许传固定中文 label（不含书名、关键词、URL 等用户数据）。
+///
+/// 隔离：每次 [run] 用 `runZoned` 绑定一个独立操作上下文；不使用任何
+/// 可变静态全局状态，晚到的异步回调只能看到自己原来的操作上下文，
+/// 不会串到后续或其它实例的操作。
+///
+/// 文本格式（[lines] 返回的每一行）：
+/// - 操作开始：`HH:mm:ss #操作号 [开始] 标签`
+/// - 操作事件：`HH:mm:ss #操作号 [阶段] 短码 字段 数量ms 错误:类别`
+/// - 操作结束：`HH:mm:ss #操作号 [完成|失败|部分失败|取消] 标签 耗时ms 错误:类别 零请求|未响应 n/m|记录关闭 n|HTTP n/m`
+/// - 独立事件（Zone 外 [note]）：`HH:mm:ss 独立 [阶段] 短码 字段 数量 错误:类别`
+///
+/// HTTP 事件的固定约定（由 `LoggingSourceHttpClient` 通过 [mark] 写入）：
+/// - stage：`HTTP 记录#<日志编号>` 或 `HTTP 记录关闭`；
+/// - code：响应状态码（未收到响应时为 null）；
+/// - field：`方法 仅主机`（不含路径、查询、片段、认证信息）；
+/// - count：耗时毫秒；
+/// - error：仅用于映射固定错误类别。
+///
+/// 记录关闭（`recording=false`）时只有一个固定事件 `HTTP 记录关闭`：不带
+/// code / field / count / error。关掉记录后，主机、状态码、耗时等 HTTP
+/// metadata 不得再出现在操作日志里。
+///
+/// 状态区分：整个操作没有任何 HTTP 事件记为「零请求」；有 HTTP 事件但
+/// 日志记录关闭（只有「记录关闭」标记）记为「记录关闭」，且不计入
+/// 「未响应」；已记录但没拿到响应码的才算「未响应」。三者互不混淆。
+///
+/// 摘要结果：抛出异常记为「失败」并带错误类别；正常返回时按操作内已明确
+/// 记录的业务结果选择，优先级为「失败」（`fail` / `failed` / `error` /
+/// `全部失败`）>「部分失败」（`部分失败`）>「取消」（`取消` / `cancelled`）；
+/// 都没有时才是「完成」。HTTP 事件（单个请求失败可能重试成功）不参与判定。
+class SourceOperationLog {
+  SourceOperationLog({
+    this.maxOperations = defaultMaxOperations,
+    this.maxEventsPerOperation = defaultMaxEventsPerOperation,
+    this.maxTextLength = defaultMaxTextLength,
+  }) : assert(maxOperations > 0, 'maxOperations 必须大于 0'),
+       assert(maxEventsPerOperation > 0, 'maxEventsPerOperation 必须大于 0'),
+       assert(maxTextLength >= 40, 'maxTextLength 不能小于 40');
+
+  /// 默认保留操作条数（独立事件条数同样受此上限约束）。
+  static const int defaultMaxOperations = 20;
+
+  /// 默认每个操作保留的事件条数。
+  static const int defaultMaxEventsPerOperation = 24;
+
+  /// 默认单行文本长度上限。
+  static const int defaultMaxTextLength = 160;
+
+  /// 操作标签长度上限。
+  static const int maxLabelLength = 40;
+
+  /// 阶段名长度上限。
+  static const int maxStageLength = 24;
+
+  /// 短码（HTTP 状态码 / 固定码）长度上限。
+  static const int maxCodeLength = 16;
+
+  /// 字段文本（`方法 主机` / 固定字段名）长度上限。
+  static const int maxFieldLength = 56;
+
+  /// 固定错误类别：超时。
+  static const String errorTimeout = '超时';
+
+  /// 固定错误类别：DNS 解析失败。
+  static const String errorDns = 'DNS';
+
+  /// 固定错误类别：TLS / 证书握手失败。
+  static const String errorTls = 'TLS';
+
+  /// 固定错误类别：连接被重置。
+  static const String errorReset = '重置';
+
+  /// 固定错误类别：响应头接收前连接断开。
+  static const String errorBeforeHeader = '响应头前断开';
+
+  /// 固定错误类别：连接被拒绝。
+  static const String errorRefused = '连接被拒绝';
+
+  /// 固定错误类别：网络不可达。
+  static const String errorUnreachable = '网络不可达';
+
+  /// 固定错误类别：响应接收中断。
+  static const String errorInterrupted = '接收中断';
+
+  /// 固定错误类别：其它连接失败。
+  static const String errorConnection = '连接失败';
+
+  /// 固定错误类别：其它 HTTP 异常。
+  static const String errorHttp = 'HTTP 异常';
+
+  /// 固定错误类别：格式错误。
+  static const String errorFormat = '格式错误';
+
+  /// 固定错误类别：书源解析失败。
+  static const String errorParser = '解析失败';
+
+  /// 固定错误类别：未归类的其它错误。
+  static const String errorOther = '其他';
+
+  /// 当前 Zone 中操作上下文的绑定键（只是键，不保存可变状态）。
+  static final Object _zoneKey = Object();
+
+  /// 保留的最大操作条数。
+  final int maxOperations;
+
+  /// 每个操作保留的最大事件条数。
+  final int maxEventsPerOperation;
+
+  /// 单行文本最大长度。
+  final int maxTextLength;
+
+  final List<_Operation> _operations = <_Operation>[];
+  final List<_Event> _standaloneEvents = <_Event>[];
+  final StreamController<void> _changes = StreamController<void>.broadcast(
+    sync: true,
+  );
+
+  int _nextOperationId = 1;
+  bool _disposed = false;
+
+  /// 日志内容变化通知（操作开始/结束、追加事件、淘汰旧操作、销毁等）。
+  Stream<void> get changes => _changes.stream;
+
+  /// 在独立操作 Zone 中执行 [action]。
+  ///
+  /// - [label] 只允许固定中文标签（如「搜索」「目录」），不得包含任何
+  ///   用户数据；超长会被截断；
+  /// - 记录开始时间、递增操作号、耗时与最终状态；
+  /// - 捕获异常并映射为固定错误类别，然后**原样 rethrow**，不吞异常；
+  /// - 日志侧任何内部错误都不会影响 [action] 的执行与结果；
+  /// - 已 [dispose] 时直接执行 [action]，不记录。
+  Future<T> run<T>(String label, Future<T> Function() action) async {
+    if (_disposed) return action();
+    final operation = _Operation(
+      id: _nextOperationId++,
+      label: _clip(label, maxLabelLength),
+      startedAt: DateTime.now(),
+    );
+    try {
+      _addOperation(operation);
+    } catch (_) {
+      // 日志错误不得影响正常业务。
+    }
+    final stopwatch = Stopwatch()..start();
+    try {
+      final result = await runZoned<Future<T>>(
+        () => action(),
+        zoneValues: <Object?, Object?>{
+          _zoneKey: _OperationContext(this, operation),
+        },
+      );
+      stopwatch.stop();
+      operation.finish(
+        durationMs: stopwatch.elapsedMilliseconds,
+        errorCategory: null,
+      );
+      _notify();
+      return result;
+    } catch (error) {
+      stopwatch.stop();
+      operation.finish(
+        durationMs: stopwatch.elapsedMilliseconds,
+        errorCategory: _classifyError(error),
+      );
+      _notify();
+      rethrow;
+    }
+  }
+
+  /// 追加一条阶段事件。
+  ///
+  /// - 当前 Zone 绑定了本实例的未结束操作时写入该操作；
+  /// - 否则（Zone 外、操作已结束、已 [dispose]、或属于其它实例的 Zone）
+  ///   写入独立事件，不会串到任何其它操作；
+  /// - [stage] 为固定中文阶段名；[code] 为固定短码；[field] 为固定字段名
+  ///   （HTTP 约定为「方法 主机」）；[count] 为数量（HTTP 为耗时毫秒）；
+  ///   [error] 只用于分类，绝不输出原异常文本；
+  /// - 任何日志内部错误都被吞掉，不影响正常应用逻辑。
+  void note(
+    String stage, {
+    String? code,
+    String? field,
+    int? count,
+    Object? error,
+  }) {
+    try {
+      if (_disposed) return;
+      final context = Zone.current[_zoneKey];
+      if (context is _OperationContext && identical(context.log, this)) {
+        if (_appendToOperation(
+          context.operation,
+          stage: stage,
+          code: code,
+          field: field,
+          count: count,
+          error: error,
+        )) {
+          return;
+        }
+      }
+      _addStandalone(
+        stage: stage,
+        code: code,
+        field: field,
+        count: count,
+        error: error,
+      );
+    } catch (_) {
+      // 日志错误不得影响正常应用逻辑。
+    }
+  }
+
+  /// 仅在当前 Zone 已绑定操作时追加阶段事件；否则静默忽略。
+  ///
+  /// 不创建 Zone、不保存全局当前操作；晚到的异步只能写入自己原来所属
+  /// 且未结束的操作，不会串到后续操作。语义同 [note]，但 Zone 外不记录。
+  static void mark(
+    String stage, {
+    String? code,
+    String? field,
+    int? count,
+    Object? error,
+  }) {
+    try {
+      final context = Zone.current[_zoneKey];
+      if (context is! _OperationContext) return;
+      context.log._markInZone(
+        context.operation,
+        stage: stage,
+        code: code,
+        field: field,
+        count: count,
+        error: error,
+      );
+    } catch (_) {
+      // 日志错误不得影响正常应用逻辑。
+    }
+  }
+
+  /// 供界面直接展示的文本行。
+  ///
+  /// 新的操作在上，操作内按时序排列（开始 → 事件 → 结束）；无数据时
+  /// 返回 `const <String>[]`。独立事件在最上方，按新 → 旧排列。
+  ///
+  /// [filter] 非空时按操作 label 包含匹配，仅输出 label 包含该子串的
+  /// 操作（连同其全部行）；此时独立事件（无操作 label）不输出。
+  List<String> lines({String? filter}) {
+    try {
+      if (_disposed) return const <String>[];
+      final keyword = filter?.trim();
+      final hasFilter = keyword != null && keyword.isNotEmpty;
+      final result = <String>[];
+      if (!hasFilter) {
+        for (final event in _standaloneEvents.reversed) {
+          result.add(_formatEvent(operationId: null, event: event));
+        }
+      }
+      for (final operation in _operations.reversed) {
+        if (hasFilter && !operation.label.contains(keyword)) continue;
+        result.addAll(_formatOperation(operation));
+      }
+      if (result.isEmpty) return const <String>[];
+      return List<String>.unmodifiable(result);
+    } catch (_) {
+      // 日志错误不得影响界面读取。
+      return const <String>[];
+    }
+  }
+
+  /// 释放变更流并清空内容；幂等。之后 [lines] 返回 `const <String>[]`，
+  /// [run] 仍执行原动作但不记录。
+  void dispose() {
+    if (_disposed) return;
+    _disposed = true;
+    _operations.clear();
+    _standaloneEvents.clear();
+    try {
+      _changes.close();
+    } catch (_) {
+      // 忽略关闭错误。
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // 内部实现
+  // -------------------------------------------------------------------------
+
+  void _markInZone(
+    _Operation operation, {
+    required String stage,
+    String? code,
+    String? field,
+    int? count,
+    Object? error,
+  }) {
+    if (_disposed) return;
+    _appendToOperation(
+      operation,
+      stage: stage,
+      code: code,
+      field: field,
+      count: count,
+      error: error,
+    );
+  }
+
+  bool _appendToOperation(
+    _Operation operation, {
+    required String stage,
+    String? code,
+    String? field,
+    int? count,
+    Object? error,
+  }) {
+    if (_disposed || operation.finished || operation.detached) return false;
+    final event = _buildEvent(
+      stage: stage,
+      code: code,
+      field: field,
+      count: count,
+      error: error,
+    );
+    if (operation.events.length >= maxEventsPerOperation) {
+      operation.events.removeAt(0);
+      operation.droppedEvents += 1;
+    }
+    operation.events.add(event);
+    operation.observe(event);
+    _notify();
+    return true;
+  }
+
+  void _addStandalone({
+    required String stage,
+    String? code,
+    String? field,
+    int? count,
+    Object? error,
+  }) {
+    _standaloneEvents.add(
+      _buildEvent(
+        stage: stage,
+        code: code,
+        field: field,
+        count: count,
+        error: error,
+      ),
+    );
+    while (_standaloneEvents.length > maxOperations) {
+      _standaloneEvents.removeAt(0);
+    }
+    _notify();
+  }
+
+  void _addOperation(_Operation operation) {
+    _operations.add(operation);
+    while (_operations.length > maxOperations) {
+      final evicted = _operations.removeAt(0);
+      evicted.detached = true;
+    }
+    _notify();
+  }
+
+  _Event _buildEvent({
+    required String stage,
+    String? code,
+    String? field,
+    int? count,
+    Object? error,
+  }) {
+    return _Event(
+      time: DateTime.now(),
+      stage: _clip(stage, maxStageLength),
+      code: code == null ? null : _clip(code, maxCodeLength),
+      field: field == null ? null : _clip(field, maxFieldLength),
+      count: count,
+      errorCategory: error == null ? null : _classifyError(error),
+    );
+  }
+
+  void _notify() {
+    try {
+      if (_changes.isClosed) return;
+      _changes.add(null);
+    } catch (_) {
+      // 监听方异常或流已关闭时忽略，不影响业务。
+    }
+  }
+
+  List<String> _formatOperation(_Operation operation) {
+    final startTime = _formatTime(operation.startedAt);
+    final result = <String>[
+      _clip(
+        '$startTime #${operation.id} [开始] ${operation.label}',
+        maxTextLength,
+      ),
+    ];
+    if (operation.droppedEvents > 0) {
+      result.add(
+        _clip(
+          '$startTime #${operation.id} '
+          '[事件截断] 已省略 ${operation.droppedEvents} 条',
+          maxTextLength,
+        ),
+      );
+    }
+    for (final event in operation.events) {
+      result.add(_formatEvent(operationId: operation.id, event: event));
+    }
+    if (operation.finished) {
+      result.add(_formatSummary(operation));
+    } else {
+      result.add(
+        _clip(
+          '${_formatTime(DateTime.now())} #${operation.id} '
+          '[进行中] ${operation.label}',
+          maxTextLength,
+        ),
+      );
+    }
+    return result;
+  }
+
+  String _formatEvent({required int? operationId, required _Event event}) {
+    final buffer = StringBuffer()
+      ..write(_formatTime(event.time))
+      ..write(' ')
+      ..write(operationId == null ? '独立' : '#$operationId')
+      ..write(' [${event.stage}]');
+    final code = event.code;
+    if (code != null && code.isNotEmpty) {
+      buffer.write(' $code');
+    }
+    final field = event.field;
+    if (field != null && field.isNotEmpty) {
+      buffer.write(' $field');
+    }
+    final count = event.count;
+    if (count != null) {
+      buffer.write(event.isHttp ? ' ${count}ms' : ' 数量 $count');
+    }
+    final errorCategory = event.errorCategory;
+    if (errorCategory != null) {
+      buffer.write(' 错误:$errorCategory');
+    }
+    return _clip(buffer.toString(), maxTextLength);
+  }
+
+  String _formatSummary(_Operation operation) {
+    final timeText = _formatTime(operation.finishedAt ?? operation.startedAt);
+    final buffer = StringBuffer()
+      ..write(timeText)
+      ..write(' #${operation.id} ')
+      ..write('[${operation.resultLabel}]')
+      ..write(' ${operation.label} ${operation.durationMs}ms');
+    final errorCategory = operation.errorCategory;
+    if (errorCategory != null) {
+      buffer.write(' 错误:$errorCategory');
+    }
+    if (operation.httpAttempts == 0) {
+      buffer.write(' 零请求');
+    } else {
+      // 记录关闭的事件没有响应码，属于「未记录」而不是「未响应」。
+      final missing =
+          operation.httpAttempts -
+          operation.httpResponded -
+          operation.httpClosed;
+      if (missing > 0) {
+        buffer.write(' 未响应 $missing/${operation.httpAttempts}');
+      }
+      if (operation.httpClosed > 0) {
+        buffer.write(' 记录关闭 ${operation.httpClosed}');
+      }
+      if (missing == 0 && operation.httpClosed == 0) {
+        buffer.write(
+          ' HTTP ${operation.httpResponded}/${operation.httpAttempts}',
+        );
+      }
+    }
+    return _clip(buffer.toString(), maxTextLength);
+  }
+
+  static String _formatTime(DateTime time) {
+    final hour = time.hour.toString().padLeft(2, '0');
+    final minute = time.minute.toString().padLeft(2, '0');
+    final second = time.second.toString().padLeft(2, '0');
+    return '$hour:$minute:$second';
+  }
+}
+
+/// 操作日志的固定错误分类：只返回固定中文类别，绝不返回原异常文本。
+String _classifyError(Object error) {
+  try {
+    if (error is TimeoutException) return SourceOperationLog.errorTimeout;
+    if (error is HandshakeException) return SourceOperationLog.errorTls;
+    if (error is TlsException) return SourceOperationLog.errorTls;
+    if (error is SocketException) {
+      final osError = error.osError;
+      if (osError != null) {
+        final code = osError.errorCode;
+        if (code == 110) return SourceOperationLog.errorTimeout;
+        if (code == 111) return SourceOperationLog.errorRefused;
+        if (code == 104 || code == 32 || code == 54) {
+          return SourceOperationLog.errorReset;
+        }
+        if (code == 101 || code == 113) {
+          return SourceOperationLog.errorUnreachable;
+        }
+      }
+      final message = error.message.toLowerCase();
+      if (message.contains('header')) {
+        return SourceOperationLog.errorBeforeHeader;
+      }
+      if (message.contains('failed host lookup') ||
+          message.contains('no address associated') ||
+          message.contains('nodename nor servname') ||
+          message.contains('name or service not known') ||
+          message.contains('temporary failure in name resolution')) {
+        return SourceOperationLog.errorDns;
+      }
+      if (message.contains('connection reset') ||
+          message.contains('reset by peer')) {
+        return SourceOperationLog.errorReset;
+      }
+      if (message.contains('connection refused')) {
+        return SourceOperationLog.errorRefused;
+      }
+      if (message.contains('network is unreachable') ||
+          message.contains('no route to host')) {
+        return SourceOperationLog.errorUnreachable;
+      }
+      if (message.contains('timed out') || message.contains('timeout')) {
+        return SourceOperationLog.errorTimeout;
+      }
+      return SourceOperationLog.errorConnection;
+    }
+    if (error is HttpException) {
+      final message = error.message.toLowerCase();
+      if (message.contains('header')) {
+        return SourceOperationLog.errorBeforeHeader;
+      }
+      if (message.contains('connection closed') ||
+          message.contains('connection terminated') ||
+          message.contains('broken pipe')) {
+        return SourceOperationLog.errorInterrupted;
+      }
+      return SourceOperationLog.errorHttp;
+    }
+    if (error is FormatException) return SourceOperationLog.errorFormat;
+    final typeName = error.runtimeType.toString();
+    if (typeName.contains('ParserException')) {
+      return SourceOperationLog.errorParser;
+    }
+    return SourceOperationLog.errorOther;
+  } catch (_) {
+    return SourceOperationLog.errorOther;
+  }
+}
+
+final RegExp _whitespacePattern = RegExp(r'\s+');
+
+/// 压缩空白并截断到 [max] 个 UTF-16 码元（不切断代理对）。
+String _clip(String value, int max) {
+  final compact = value.replaceAll(_whitespacePattern, ' ').trim();
+  if (compact.length <= max) return compact;
+  if (max <= 0) return '';
+  var end = max - 1;
+  if (end > 0) {
+    final unit = compact.codeUnitAt(end - 1);
+    if (unit >= 0xD800 && unit <= 0xDBFF) end -= 1;
+  }
+  return '${compact.substring(0, end)}…';
+}
+
+class _Operation {
+  _Operation({required this.id, required this.label, required this.startedAt});
+
+  final int id;
+  final String label;
+  final DateTime startedAt;
+
+  DateTime? finishedAt;
+  int durationMs = 0;
+  String? errorCategory;
+  bool finished = false;
+  bool detached = false;
+  int droppedEvents = 0;
+  int httpAttempts = 0;
+  int httpResponded = 0;
+  int httpClosed = 0;
+  final List<_Event> events = <_Event>[];
+
+  void finish({required int durationMs, required String? errorCategory}) {
+    finished = true;
+    finishedAt = DateTime.now();
+    this.durationMs = durationMs < 0 ? 0 : durationMs;
+    this.errorCategory = errorCategory;
+  }
+
+  /// 明确记录业务失败事件的固定短码。
+  static const Set<String> _failureCodes = <String>{
+    'fail',
+    'failed',
+    'error',
+    '全部失败',
+  };
+
+  /// 明确记录操作取消的固定短码。
+  static const Set<String> _cancelledCodes = <String>{'cancelled', '取消'};
+
+  /// 摘要结果标签：不能只凭 Future 正常返回判完成；HTTP 事件不参与判定，
+  /// 避免把失败后重试成功的单个请求误报为失败。
+  String get resultLabel {
+    if (errorCategory != null) return '失败';
+    var hasPartialFailure = false;
+    var hasCancelled = false;
+    for (final event in events) {
+      if (event.isHttp) continue;
+      final code = event.code;
+      if (code == null || code.isEmpty) continue;
+      if (_failureCodes.contains(code)) return '失败';
+      if (code == '部分失败') {
+        hasPartialFailure = true;
+      } else if (_cancelledCodes.contains(code)) {
+        hasCancelled = true;
+      }
+    }
+    if (hasPartialFailure) return '部分失败';
+    if (hasCancelled) return '取消';
+    return '完成';
+  }
+
+  void observe(_Event event) {
+    if (!event.isHttp) return;
+    httpAttempts += 1;
+    if (event.httpResponded) httpResponded += 1;
+    if (event.httpClosed) httpClosed += 1;
+  }
+}
+
+class _Event {
+  _Event({
+    required this.time,
+    required this.stage,
+    this.code,
+    this.field,
+    this.count,
+    this.errorCategory,
+  });
+
+  final DateTime time;
+  final String stage;
+  final String? code;
+  final String? field;
+  final int? count;
+  final String? errorCategory;
+
+  bool get isHttp => stage.startsWith('HTTP');
+
+  bool get httpClosed => isHttp && stage.contains('记录关闭');
+
+  bool get httpResponded => isHttp && code != null && code!.isNotEmpty;
+}
+
+class _OperationContext {
+  _OperationContext(this.log, this.operation);
+
+  final SourceOperationLog log;
+  final _Operation operation;
+}

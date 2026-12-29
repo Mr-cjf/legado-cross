@@ -7,6 +7,7 @@ import 'package:charset/charset.dart';
 
 import '../contracts/source_http_client.dart';
 import 'charset_decoder.dart';
+import 'js_http_bridge.dart' show JsHttpBridgeException;
 
 /// 基于 `dart:io HttpClient` 的书源 HTTP 客户端实现。
 ///
@@ -21,12 +22,16 @@ import 'charset_decoder.dart';
 ///   `CONNECT` 隧道转发并仍按目标域名校验证书
 /// - 指定解析 IP（[SourceRequest.dnsIp]）：直连该 IP，Host 头与 TLS
 ///   SNI/证书校验仍使用 URL 原域名
+/// - 请求级响应字节上限（[SourceRequest.maxResponseBytes]）：流式接收时累计
+///   字节，超限立即取消订阅并报 `response_too_large` 资源诊断，不先拼完整
+///   响应
 ///
 /// 明确拒绝（抛错而非静默降级）：
 /// - `socks*://` 代理、`https://` 代理：dart:io `HttpClient` 原生不支持，
 ///   抛 [UnsupportedError]
 /// - `proxy` 与 `dnsIp` 同时指定：互斥，抛 [ArgumentError]
 /// - 无法解析的代理地址、非 IP 的 `dnsIp`：抛 [ArgumentError]
+/// - `maxResponseBytes` 非正：抛 [ArgumentError]，不允许退化为无限制
 /// - 重定向次数超过 [_maxRedirects]：抛 [RedirectException]
 ///
 /// 平台说明：[SourceRequest.dnsIp] 基于 dart:io 公共能力
@@ -35,7 +40,7 @@ import 'charset_decoder.dart';
 /// dart:io 实现。
 class DartIoSourceHttpClient implements SourceHttpClient {
   DartIoSourceHttpClient({HttpClient? httpClient, this.cookieStore})
-      : _client = httpClient ?? HttpClient();
+    : _client = httpClient ?? HttpClient();
 
   final HttpClient _client;
 
@@ -65,6 +70,7 @@ class DartIoSourceHttpClient implements SourceHttpClient {
   @override
   Future<SourceResponse> send(SourceRequest request) async {
     final stopwatch = Stopwatch()..start();
+    final byteLimit = _resolveByteLimit(request.maxResponseBytes);
     final proxyDirective = _buildProxyDirective(request.proxy);
     final dnsIp = _normalizeDnsIp(request.dnsIp);
     if (proxyDirective != null && dnsIp != null) {
@@ -86,14 +92,28 @@ class DartIoSourceHttpClient implements SourceHttpClient {
     }
     final client = ephemeral ?? _client;
     HttpClientRequest? httpReq;
+    var timedOut = false;
 
     try {
       return await _run(
         request,
         client,
         stopwatch,
+        byteLimit: byteLimit,
         onRequest: (req) => httpReq = req,
-      ).timeout(request.timeout);
+        isCancelled: () => timedOut,
+      ).timeout(
+        request.timeout,
+        onTimeout: () {
+          // 先标记本次请求已超时并中止当前请求，防止迟到的 openUrl
+          // 继续写入请求体或向源站发起新请求。
+          timedOut = true;
+          _safeAbort(httpReq);
+          return Future<SourceResponse>.error(
+            TimeoutException('请求超时（${request.timeout.inMilliseconds}ms）'),
+          );
+        },
+      );
     } on TimeoutException {
       _safeAbort(httpReq);
       final uri = Uri.tryParse(request.url);
@@ -120,7 +140,9 @@ class DartIoSourceHttpClient implements SourceHttpClient {
     SourceRequest request,
     HttpClient client,
     Stopwatch stopwatch, {
+    required int? byteLimit,
     required void Function(HttpClientRequest request) onRequest,
+    required bool Function() isCancelled,
   }) async {
     final collectedSetCookies = <String>[];
     var currentUri = Uri.parse(request.url);
@@ -131,8 +153,18 @@ class DartIoSourceHttpClient implements SourceHttpClient {
     var currentHeaders = Map<String, String>.from(request.headers);
     var followedRedirects = 0;
 
+    void checkCancelled(HttpClientRequest? req) {
+      if (!isCancelled()) return;
+      _safeAbort(req);
+      throw TimeoutException('请求超时，已取消后续请求');
+    }
+
     while (true) {
+      // 每次发起新请求前检查：超时后不再进入下一跳。
+      checkCancelled(null);
       final req = await client.openUrl(currentMethod, currentUri);
+      // 迟到的 openUrl 结果只能中止，不能继续设置请求头/写请求体/close。
+      checkCancelled(req);
       onRequest(req);
       // 重定向由本实现手动逐跳处理，以便收集链路中间响应的 Set-Cookie。
       req.followRedirects = false;
@@ -159,6 +191,7 @@ class DartIoSourceHttpClient implements SourceHttpClient {
         req.headers.set(HttpHeaders.cookieHeader, mergedCookie);
       }
 
+      checkCancelled(req);
       // 请求体（bodyBytes 优先于 body，与契约一致）
       if (currentBodyBytes != null) {
         req.contentLength = currentBodyBytes.length;
@@ -172,7 +205,10 @@ class DartIoSourceHttpClient implements SourceHttpClient {
         req.contentLength = 0;
       }
 
+      checkCancelled(req);
       final res = await req.close();
+      // close 返回期间若已超时，不再消费响应或写 CookieStore。
+      checkCancelled(req);
 
       // 逐跳收集 Set-Cookie（含中间跳与最终响应）；仅书源开关为 true 时
       // 写入 CookieStore。false 不阻止附带 CookieStore 中已保存的 Cookie。
@@ -189,6 +225,7 @@ class DartIoSourceHttpClient implements SourceHttpClient {
           location != null &&
           location.isNotEmpty &&
           _isRedirectResponse(currentMethod, res.statusCode)) {
+        checkCancelled(req);
         await res.drain<void>();
         if (followedRedirects >= _maxRedirects) {
           throw RedirectException(
@@ -234,16 +271,14 @@ class DartIoSourceHttpClient implements SourceHttpClient {
           };
         }
 
+        checkCancelled(req);
         currentUri = nextUri;
         currentUrl = nextUri.toString();
         continue;
       }
 
-      final builder = BytesBuilder(copy: false);
-      await for (final chunk in res) {
-        builder.add(chunk);
-      }
-      final bytes = builder.takeBytes();
+      checkCancelled(req);
+      final bytes = await _readLimitedBody(res, byteLimit);
       stopwatch.stop();
 
       final headers = <String, String>{};
@@ -272,9 +307,82 @@ class DartIoSourceHttpClient implements SourceHttpClient {
     }
   }
 
+  /// 解析请求级响应字节上限。
+  ///
+  /// `null` 表示不额外限制（保持既有默认行为）；非正值不是“放宽限制”的写法，
+  /// 一律明确拒绝，避免 `0`/负数被当成无限制而静默失去上限。
+  static int? _resolveByteLimit(int? raw) {
+    if (raw == null) return null;
+    if (raw <= 0) {
+      throw ArgumentError.value(raw, 'maxResponseBytes', '必须是正整数；null 表示不额外限制');
+    }
+    return raw;
+  }
+
+  /// 流式累计响应字节；超过 [limit] 时立即取消订阅并报资源诊断。
+  ///
+  /// 不把完整响应先拼进内存再判断：一旦累计字节超过上限，立刻
+  /// `cancel()` 底层订阅，丢弃已收数据并抛出 [SourceResponseLimitException]
+  /// （诊断码沿用既有 `response_too_large`）。[limit] 为 null 时不设上限，
+  /// 行为与改动前一致。
+  static Future<Uint8List> _readLimitedBody(
+    HttpClientResponse res,
+    int? limit,
+  ) {
+    final completer = Completer<Uint8List>();
+    final builder = BytesBuilder(copy: false);
+    StreamSubscription<List<int>>? subscription;
+    var receivedBytes = 0;
+
+    void cancelSubscription() {
+      final sub = subscription;
+      if (sub != null) unawaited(sub.cancel());
+    }
+
+    void fail(Object error) {
+      cancelSubscription();
+      if (!completer.isCompleted) {
+        // 超限后已收数据不再保留，避免内存继续增长。
+        builder.clear();
+        completer.completeError(error);
+      }
+    }
+
+    subscription = res.listen(
+      (chunk) {
+        receivedBytes += chunk.length;
+        if (limit != null && receivedBytes > limit) {
+          fail(
+            SourceResponseLimitException(
+              limit: limit,
+              receivedBytes: receivedBytes,
+            ),
+          );
+          return;
+        }
+        builder.add(chunk);
+      },
+      onError: (Object error, StackTrace stackTrace) {
+        cancelSubscription();
+        if (!completer.isCompleted) {
+          completer.completeError(error, stackTrace);
+        }
+      },
+      onDone: () {
+        if (!completer.isCompleted) {
+          completer.complete(builder.takeBytes());
+        }
+      },
+      cancelOnError: true,
+    );
+    return completer.future;
+  }
+
   static void _safeAbort(HttpClientRequest? req) {
     if (req == null) return;
     try {
+      // 迟到 open 被取消时 req 尚未 close，先消费 done 的异常再 abort。
+      req.done.ignore();
       req.abort();
     } catch (_) {
       // 请求可能已结束，忽略
@@ -411,4 +519,31 @@ class DartIoSourceHttpClient implements SourceHttpClient {
       '$contentType; charset=${charset.trim()}',
     );
   }
+}
+
+/// 响应体超过 [SourceRequest.maxResponseBytes] 时的资源诊断。
+///
+/// 诊断码沿用既有 JS 桥的 `response_too_large`，并实现
+/// [JsHttpBridgeException] 的隐式接口：JsHttpBridge 中
+/// `on JsHttpBridgeException rethrow` 分支会原样上抛本异常，诊断码不会被
+/// 改写成 `transport_failed`。只暴露上限与已收字节数，不含 URL 或响应内容。
+class SourceResponseLimitException implements JsHttpBridgeException {
+  const SourceResponseLimitException({
+    required this.limit,
+    required this.receivedBytes,
+  });
+
+  @override
+  final String code = 'response_too_large';
+
+  /// 允许的最大响应字节数。
+  final int limit;
+
+  /// 已累计收到的字节数（触发时已严格大于 [limit]）。
+  final int receivedBytes;
+
+  @override
+  String toString() =>
+      'SourceResponseLimitException($code, limit=$limit, '
+      'received=$receivedBytes)';
 }

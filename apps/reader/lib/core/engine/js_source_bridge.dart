@@ -20,10 +20,21 @@
 /// - 只读：不提供 `setVariable` / `putVariable` / `set` / `put` / `write`
 ///   等任何写入成员；输入 `headers` 只在构造期一次性过滤并编码为字符串，
 ///   不保留其可变引用，构造后修改入参不影响桥内容。
+/// - 显式传入 [JsSourceVariableStore] 时额外注入唯一写入成员
+///   `setVariable(value)`（对应 Legado `source.setVariable`）：只写当前内部
+///   `sourceKey` 的书源变量一个位，不提供写任意字段或跨源能力。写入即时
+///   更新内存，同一脚本内后续 `getVariable()` 可读；持久化由 store 异步合并
+///   落盘，`variable` 属性仍是构造期快照。`value` 接受 null（清除覆盖）、
+///   字符串、有限数字与布尔（转字符串）；其余类型或内部键为空按
+///   `E_JS_EXCEPTION` 上报，超长/分区数超限按 `E_RESOURCE_LIMIT` 上报。
+///   未传 store 时保持纯只读快照（成员集合与既有契约一致）。
 /// - `getKey()` / `getVariable()` 忽略多余实参（Legado 同名方法无参）。
 library;
 
 import 'dart:convert';
+
+import '../contracts/rule_engine.dart';
+import 'js_source_variable_store.dart';
 
 /// 敏感请求头名称（规范化后：小写、去掉 `-` 与 `_`）精确匹配集合。
 const Set<String> _sensitiveHeaderNames = <String>{
@@ -84,28 +95,88 @@ Map<String, String> _sanitizeHeaders(Map<String, String> headers) {
 /// - [baseUrl]：当前页面 URL（默认空串），与书源 URL 相互独立。
 /// - [sourceKey]：内部书源主键；为 null 或空串时回退 [bookSourceUrl]。
 /// - [headers]：书源公开请求头快照；敏感头在构造期剔除，入参不会被保留。
+/// - [variableStore]：书源变量持久存储；为 null 时不注入 `setVariable`。
+/// - [onHostError]：桥拒绝调用时的脱敏诊断回调：`(错误码, 成员名)`；
+///   成员名只固定为 `setVariable`。
 Map<String, dynamic> buildJsSourceBridge({
   required String bookSourceUrl,
   String? variable,
   String baseUrl = '',
   String? sourceKey,
   Map<String, String> headers = const <String, String>{},
+  JsSourceVariableStore? variableStore,
+  void Function(String code, String member)? onHostError,
 }) {
-  final resolvedKey =
-      (sourceKey == null || sourceKey.isEmpty) ? bookSourceUrl : sourceKey;
+  final resolvedKey = (sourceKey == null || sourceKey.isEmpty)
+      ? bookSourceUrl
+      : sourceKey;
   // 构造期一次性过滤并编码：不保留 headers 的可变引用，也不暴露可变容器。
   final headerText = jsonEncode(_sanitizeHeaders(headers));
 
   dynamic getKey([dynamic unused]) => bookSourceUrl;
-  dynamic getVariable([dynamic unused]) => variable;
+  // 初始读取兼容书源快照（BookSource.extra['variable']）：store 有覆盖条目
+  // 时优先读覆盖值，否则回退 [variable] 原样快照。
+  dynamic currentVariable = variableStore == null
+      ? variable
+      : variableStore.variableFor(resolvedKey, initialSourceVariable: variable);
+  dynamic getVariable([dynamic unused]) => currentVariable;
 
-  return <String, dynamic>{
+  dynamic setVariable([dynamic value]) {
+    final store = variableStore;
+    if (store == null || resolvedKey.trim().isEmpty) {
+      onHostError?.call(RuleDiagnosticCode.jsException, 'setVariable');
+      return null;
+    }
+    final normalized = _normalizeVariableValue(value);
+    if (identical(normalized, _invalidVariableValue)) {
+      onHostError?.call(RuleDiagnosticCode.jsException, 'setVariable');
+      return null;
+    }
+    final result = store.write(resolvedKey, normalized as String?);
+    switch (result) {
+      case JsSourceVariableWriteResult.written:
+        // 同脚本可读：写入/清除后立即可见；清除只移除覆盖条目，同脚本读 null，
+        // 重启后由读方回退到书源快照值。
+        currentVariable = normalized;
+      case JsSourceVariableWriteResult.tooLong:
+      case JsSourceVariableWriteResult.tooManySources:
+        onHostError?.call(RuleDiagnosticCode.resourceLimit, 'setVariable');
+      case JsSourceVariableWriteResult.invalidSourceKey:
+        onHostError?.call(RuleDiagnosticCode.jsException, 'setVariable');
+    }
+    return null;
+  }
+
+  final bridge = <String, dynamic>{
     'getKey': getKey,
     'bookSourceUrl': bookSourceUrl,
     'getVariable': getVariable,
-    'variable': variable,
+    'variable': currentVariable,
     'baseUrl': baseUrl,
     'sourceKey': resolvedKey,
     'header': headerText,
   };
+  if (variableStore != null) {
+    bridge['setVariable'] = setVariable;
+  }
+  return bridge;
+}
+
+/// 非法 JS 参数哨兵（`null` 表示清除覆盖，不能复用）。
+const Object _invalidVariableValue = Object();
+
+/// 规范化 `setVariable` 入参：null 透传（清除覆盖）、字符串原样、有限数字
+/// 与布尔转字符串；其余类型返回 [_invalidVariableValue]。
+Object? _normalizeVariableValue(dynamic value) {
+  if (value == null) return null;
+  if (value is String) return value;
+  if (value is bool) return value ? 'true' : 'false';
+  if (value is num) {
+    if (!value.isFinite) return _invalidVariableValue;
+    if (value == value.truncateToDouble()) {
+      return value.toInt().toString();
+    }
+    return value.toString();
+  }
+  return _invalidVariableValue;
 }

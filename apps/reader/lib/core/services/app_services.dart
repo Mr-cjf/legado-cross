@@ -1,14 +1,21 @@
+import 'dart:io';
+
 import '../../services/agent/source_draft_service.dart';
 import '../contracts/book_source_repository.dart';
 import '../contracts/book_source_validator.dart';
 import '../contracts/rule_engine.dart';
 import '../contracts/source_http_client.dart';
+import '../contracts/source_web_view.dart';
 import '../engine/dart_io_source_http_client.dart';
 import '../engine/default_rule_engine.dart';
 import '../engine/in_memory_cookie_store.dart';
 import '../engine/in_memory_js_host_cache.dart';
+import '../engine/js_disk_cache.dart';
 import '../engine/js_evaluator.dart';
+import '../engine/js_execution_evaluator.dart';
 import '../engine/js_interpreter_evaluator.dart';
+import '../engine/js_rule_variables.dart';
+import '../engine/js_source_variable_store.dart';
 import '../engine/source_rate_limiter.dart';
 import '../impl/default_book_source_validator.dart';
 import '../impl/in_memory_book_source_repository.dart';
@@ -54,8 +61,11 @@ class AppServicesConfig {
 }
 
 /// 公共应用服务聚合器（供 MCP Server、调试 WS Server、阅读器共用）。
+///
+/// 资源所有权：注入到 [parser] 的 [SourceWebView] 实例归本服务所有，由
+/// [close] 统一释放；调用方交出后不得再持有或重复关闭。
 class AppServices {
-  const AppServices({
+  AppServices({
     required this.repository,
     required this.validator,
     required this.ruleEngine,
@@ -66,6 +76,7 @@ class AppServices {
     required this.debugger,
     required this.checker,
     this.draftService,
+    this.ruleVariables,
     this.staticExternalSources = false,
   });
 
@@ -84,21 +95,72 @@ class AppServices {
   /// 书源草案服务；由需要持久化草案的宿主（如 `AppRuntime`）注入。
   final SourceDraftService? draftService;
 
+  /// 默认 JS 求值器使用的 `rule.*` 规则变量存储（仅默认求值器路径创建）。
+  ///
+  /// 由本服务托管生命周期，[close] 时随其他资源一起关闭；传入自定义
+  /// `jsEvaluator` 时为 null，不影响其自身的变量存储。
+  final JsRuleVariables? ruleVariables;
+
   /// 是否对保留域名 `.invalid` 的静态外部源启用静态外部源语义。
   ///
   /// 默认关闭，保持普通存储与测试使用的 fake 服务原行为；真实客户端
   /// `AppRuntime.create` 显式传入 `true`。
   final bool staticExternalSources;
 
-  /// 释放底层 HTTP 资源。
-  void close() => httpClient.close();
+  /// 所拥有的书源 WebView 实例（与 [parser] 共享同一实例，由 [close] 释放）。
+  SourceWebView? get webView => parser.webView;
+
+  // 仅默认装配登记自建求值器；外部注入的求值器仍由调用方管理。
+  void Function()? _closeOwnedJsEvaluator;
+  bool _closed = false;
+
+  /// 先停止自建 JS 求值器，再释放 WebView、规则变量与底层 HTTP 资源。
+  ///
+  /// 幂等：重复调用不会重复关闭求值器及其余资源。
+  /// 即使 JS 或 WebView 关闭抛错，仍会继续释放其余资源。
+  void close() {
+    if (_closed) return;
+    _closed = true;
+    try {
+      _closeOwnedJsEvaluator?.call();
+    } finally {
+      try {
+        webView?.close();
+      } finally {
+        try {
+          ruleVariables?.close();
+        } finally {
+          httpClient.close();
+        }
+      }
+    }
+  }
 }
 
 /// 创建默认装配的应用服务。
 ///
 /// - 未注入 [innerHttpClient] 时使用 [DartIoSourceHttpClient]（绑定 [cookieStore]）；
 /// - 未注入 [httpLogStore] 时按 [config] 创建内存日志存储；
-/// - 未注入 [repository] 时创建内存仓库并载入 [initialSources]。
+/// - 未注入 [repository] 时创建内存仓库并载入 [initialSources]；
+/// - 未注入 [jsEvaluator] 时创建 [JsInterpreterEvaluator]，并按需默认实例化
+///   [diskCache] / [variableStore]（见下），并把带日志装饰的 [httpClient]
+///   以 `httpClient` 注入求值器的异步 HTTP 宿主（`java.ajax` /
+///   `java.connect` 等），与解析层共用同一传输、Cookie 与 HTTP 日志链路；
+/// - [webView] 原样传给 [SourceParser]；未注入时为 null，`ruleContent.webJs`
+///   保持「能力未接入」诊断。实例所有权随注入转交（由持有该 parser 的
+///   [AppServices] 在 `close()` 中释放一次），调用方不得另行关闭。
+///
+/// [diskCache] 与 [variableStore] 仅用于默认 JS 求值器；传入自定义
+/// [jsEvaluator] 时保持原样，不由本函数覆盖或管理其缓存、变量存储与
+/// HTTP 宿主。
+/// 未显式传入时提供进程内默认实例：默认 [diskCache] 指向系统临时目录下的
+/// 固定子目录但不调用 `open()`（仅内存镜像，不读写磁盘）；默认
+/// [variableStore] 使用无落盘回调的存储（仅进程内）。需要跨重启持久化的
+/// 宿主（如 `AppRuntime`）应显式构造并注入，同时自行负责 flush/close。
+/// 默认路径另创建一份 [JsRuleVariables] 作为求值器的 `ruleVariables`
+/// 命名参数传入，并由返回的 [AppServices] 托管、在 [AppServices.close]
+/// 中关闭；传入自定义 [jsEvaluator] 时不创建、不注入。
+/// 默认创建的求值器同样由服务关闭；外部注入的求值器不转交所有权。
 AppServices createDefaultAppServices({
   AppServicesConfig config = const AppServicesConfig(),
   Iterable<BookSource> initialSources = const <BookSource>[],
@@ -107,8 +169,11 @@ AppServices createDefaultAppServices({
   BookSourceValidator? validator,
   RuleEngine? ruleEngine,
   JsEvaluator? jsEvaluator,
+  JsDiskCache? diskCache,
+  JsSourceVariableStore? variableStore,
   CookieStore? cookieStore,
   HttpLogStore? httpLogStore,
+  SourceWebView? webView,
   bool staticExternalSources = false,
 }) {
   final effectiveCookieStore = cookieStore ?? InMemoryCookieStore();
@@ -133,11 +198,34 @@ AppServices createDefaultAppServices({
   // 与同一个 CookieStore；`cache.*` 按内部 `sourceKey` 分区隔离，不跨书源串数据。
   // 注入自定义 [jsEvaluator] 时由其自行决定缓存与 Cookie 存储，这里不覆盖。
   final effectiveJsHostCache = InMemoryJsHostCache();
+  // 默认实例化路径：未注入时仅构造进程内可用的实例，不主动读写磁盘。
+  // 持久化实例（目录 + open/flush）由宿主（如 AppRuntime）显式创建并注入，
+  // 生命周期也由宿主管理。
+  final effectiveDiskCache =
+      diskCache ??
+      JsDiskCache(
+        directory: Directory(
+          '${Directory.systemTemp.path}'
+          '${Platform.pathSeparator}legado_cross_js_cache',
+        ),
+      );
+  final effectiveVariableStore =
+      variableStore ?? JsSourceVariableStore(save: (_) async {});
+  // 仅默认求值器路径创建并托管规则变量存储；自定义 evaluator 不注入、
+  // 不共享，避免影响其自身行为。
+  final effectiveRuleVariables = jsEvaluator == null ? JsRuleVariables() : null;
   final effectiveJsEvaluator =
       jsEvaluator ??
       JsInterpreterEvaluator(
         cookieStore: effectiveCookieStore,
         jsHostCache: effectiveJsHostCache,
+        diskCache: effectiveDiskCache,
+        variableStore: effectiveVariableStore,
+        ruleVariables: effectiveRuleVariables,
+        // 异步 HTTP 宿主复用同一个带日志装饰的客户端，Cookie 与日志链路一致。
+        httpClient: httpClient,
+        // 与解析层共享同一 WebView 适配器，不重复创建，生命周期仍归本服务。
+        webView: webView,
       );
   final effectiveRuleEngine =
       ruleEngine ?? DefaultRuleEngine(jsEvaluator: effectiveJsEvaluator);
@@ -148,6 +236,7 @@ AppServices createDefaultAppServices({
     httpClient: httpClient,
     rateLimiter: rateLimiter,
     jsEvaluator: effectiveJsEvaluator,
+    webView: webView,
     maxPages: config.maxPages,
   );
   final effectiveRepository =
@@ -168,7 +257,7 @@ AppServices createDefaultAppServices({
     searchKeyword: config.checkerSearchKeyword,
     perSourceTimeout: config.checkerPerSourceTimeout,
   );
-  return AppServices(
+  final services = AppServices(
     repository: effectiveRepository,
     validator: effectiveValidator,
     ruleEngine: effectiveRuleEngine,
@@ -178,6 +267,12 @@ AppServices createDefaultAppServices({
     parser: parser,
     debugger: debugger,
     checker: checker,
+    ruleVariables: effectiveRuleVariables,
     staticExternalSources: staticExternalSources,
   );
+  if (jsEvaluator == null && effectiveJsEvaluator is JsExecutionEvaluator) {
+    // 引擎与 parser 共用同一个实例，只登记一次关闭回调。
+    services._closeOwnedJsEvaluator = effectiveJsEvaluator.close;
+  }
+  return services;
 }

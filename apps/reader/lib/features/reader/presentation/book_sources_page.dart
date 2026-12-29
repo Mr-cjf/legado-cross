@@ -9,6 +9,9 @@ import '../data/source_import_preview.dart';
 import 'book_source_editor.dart';
 import 'reader_theme.dart';
 import 'region_status.dart';
+import 'source_actions_dialog.dart';
+import 'source_login_link.dart';
+import 'source_log_sheet.dart';
 
 enum _SourceFilter {
   all('全部书源'),
@@ -20,7 +23,7 @@ enum _SourceFilter {
   final String label;
 }
 
-enum _SourceAction { edit, pin, search, refresh, delete }
+enum _SourceAction { edit, pin, search, login, localActions, refresh, delete }
 
 String _sourceName(BookSource source) => source.bookSourceName.trim().isEmpty
     ? '未命名书源'
@@ -79,6 +82,7 @@ class BookSourcesPage extends StatefulWidget {
 }
 
 class _BookSourcesPageState extends State<BookSourcesPage> {
+  final _log = SourceOperationLog();
   final _filter = TextEditingController();
   final _filterFocus = FocusNode();
   final Set<String> _selected = {};
@@ -121,6 +125,7 @@ class _BookSourcesPageState extends State<BookSourcesPage> {
 
   @override
   void dispose() {
+    _log.dispose();
     _filter.dispose();
     _filterFocus.dispose();
     super.dispose();
@@ -134,7 +139,7 @@ class _BookSourcesPageState extends State<BookSourcesPage> {
       _showCache = false;
     });
     try {
-      final sources = await widget.repository.getAll();
+      final sources = await _log.run('书源读取', () => widget.repository.getAll());
       if (!mounted || request != _loadRequest) return;
       final urls = sources.map((source) => source.sourceKey).toSet();
       final groups = sources.expand(_groups).toSet();
@@ -194,7 +199,7 @@ class _BookSourcesPageState extends State<BookSourcesPage> {
     });
     final _SourceOperationResult result;
     try {
-      result = await action(repository);
+      result = await _log.run('书源操作', () => action(repository));
     } catch (_) {
       if (mounted && widget.repository == repository) {
         setState(() {
@@ -361,6 +366,116 @@ class _BookSourcesPageState extends State<BookSourcesPage> {
         onSuccess: () => callback(updated),
       );
     }, failure: '无法打开书源入口，请重试。');
+  }
+
+  Future<void> _openLogin(BookSource source) async {
+    await _operate(
+      (repository) async {
+        final current = await _findExactSource(repository, source.sourceKey);
+        if (current == null) {
+          return const _SourceOperationResult(message: '该书源已移除。');
+        }
+        final link = SourceLoginLink.fromSource(current);
+        if (link == null) {
+          return const _SourceOperationResult(message: '该书源暂不支持外部网页登录。');
+        }
+        if (!mounted || widget.repository != repository) {
+          return const _SourceOperationResult();
+        }
+        final phone = MediaQuery.sizeOf(context).width < 600;
+        final confirmed = await showDialog<bool>(
+          context: context,
+          barrierColor: ModuPalette.dialogScrim,
+          animationStyle: MediaQuery.disableAnimationsOf(context)
+              ? AnimationStyle.noAnimation
+              : null,
+          builder: (context) => AlertDialog(
+            alignment: phone ? Alignment.bottomCenter : Alignment.center,
+            insetPadding: phone ? EdgeInsets.zero : null,
+            shape: phone
+                ? const RoundedRectangleBorder(
+                    borderRadius: BorderRadius.vertical(
+                      top: Radius.circular(18),
+                    ),
+                  )
+                : null,
+            title: const Text('在浏览器打开登录页？'),
+            content: const Text(
+              '仅在外部浏览器打开该书源的登录页。登录状态不会自动同步到阅读，'
+              '也不代表该书源已登录；此操作不会收集或保存你的账号密码。',
+            ),
+            scrollable: true,
+            actions: [
+              TextButton(
+                style: TextButton.styleFrom(minimumSize: _tapSize),
+                onPressed: () => Navigator.pop(context, false),
+                child: const Text('取消'),
+              ),
+              FilledButton(
+                style: FilledButton.styleFrom(minimumSize: _tapSize),
+                onPressed: () => Navigator.pop(context, true),
+                child: const Text('打开浏览器'),
+              ),
+            ],
+          ),
+        );
+        if (!mounted || confirmed != true || widget.repository != repository) {
+          return const _SourceOperationResult();
+        }
+        // 确认期间的外部编辑或删除不能悄悄替换用户刚确认的目标。
+        final latest = await _findExactSource(repository, source.sourceKey);
+        if (!mounted || widget.repository != repository) {
+          return const _SourceOperationResult();
+        }
+        if (latest == null ||
+            latest.bookSourceUrl != current.bookSourceUrl ||
+            latest.loginUrl != current.loginUrl ||
+            SourceLoginLink.fromSource(latest) == null) {
+          return const _SourceOperationResult(message: '书源已变更，请重新打开菜单。');
+        }
+        return _SourceOperationResult(message: await link.open());
+      },
+      failure: '无法读取登录入口，请稍后重试。',
+      showProgress: false,
+    );
+  }
+
+  Future<void> _openLocalActions(BookSource source) async {
+    await _operate(
+      (repository) async {
+        final current = await _findExactSource(repository, source.sourceKey);
+        if (current == null) {
+          return const _SourceOperationResult(message: '该书源已移除。');
+        }
+        if (!SourceActionsDialog.supports(current)) {
+          return const _SourceOperationResult(message: '此书源未声明可用的纯按钮本地操作。');
+        }
+        if (!mounted || widget.repository != repository) {
+          return const _SourceOperationResult();
+        }
+        await SourceActionsDialog.show(
+          context,
+          source: current,
+          isCurrent: () async {
+            if (!mounted || widget.repository != repository) return false;
+            final latest = await _findExactSource(
+              repository,
+              current.sourceKey,
+            );
+            return mounted &&
+                widget.repository == repository &&
+                latest != null &&
+                latest.sourceKey == current.sourceKey &&
+                latest.loginUi == current.loginUi &&
+                latest.loginUrl == current.loginUrl &&
+                latest.bookSourceUrl == current.bookSourceUrl;
+          },
+        );
+        return const _SourceOperationResult();
+      },
+      failure: '无法打开本地书源操作，请稍后重试。',
+      showProgress: false,
+    );
   }
 
   Future<void> _pin(BookSource source) async {
@@ -536,9 +651,19 @@ class _BookSourcesPageState extends State<BookSourcesPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Semantics(
-          header: true,
-          child: Text('书源管理', style: Theme.of(context).textTheme.titleLarge),
+        Row(
+          children: [
+            Expanded(
+              child: Semantics(
+                header: true,
+                child: Text(
+                  '书源管理',
+                  style: Theme.of(context).textTheme.titleLarge,
+                ),
+              ),
+            ),
+            SourceLogButton(log: _log, compact: true),
+          ],
         ),
         const SizedBox(height: 8),
         Wrap(
@@ -716,6 +841,14 @@ class _BookSourcesPageState extends State<BookSourcesPage> {
             onAction: _retryOperation,
             fallbackFocusNode: _filterFocus,
           ),
+        if (_loadFailed || _operationError != null)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: SourceLogButton(log: _log),
+            ),
+          ),
         if (_notice case final notice?)
           Padding(
             padding: const EdgeInsets.only(bottom: 8),
@@ -803,6 +936,10 @@ class _BookSourcesPageState extends State<BookSourcesPage> {
                           _SourceAction.search => _openSource(
                             source,
                             discover: false,
+                          ),
+                          _SourceAction.login => _openLogin(source),
+                          _SourceAction.localActions => _openLocalActions(
+                            source,
                           ),
                           _SourceAction.refresh => _refresh(),
                           _SourceAction.delete => _remove([
@@ -916,6 +1053,16 @@ class _SourceRowState extends State<_SourceRow> {
               ),
           child: const Text('搜索'),
         ),
+        if (SourceLoginLink.fromSource(source) != null)
+          const PopupMenuItem(
+            value: _SourceAction.login,
+            child: Text('在浏览器打开登录页'),
+          ),
+        if (SourceActionsDialog.supports(source))
+          const PopupMenuItem(
+            value: _SourceAction.localActions,
+            child: Text('书源操作（本地）'),
+          ),
         const PopupMenuItem(value: _SourceAction.refresh, child: Text('刷新')),
         PopupMenuItem(
           value: _SourceAction.delete,

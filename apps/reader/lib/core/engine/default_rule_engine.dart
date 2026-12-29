@@ -5,6 +5,8 @@ import '../parser/conditional_static_selector.dart';
 import 'css_rule.dart';
 import 'html_xpath.dart';
 import 'js_evaluator.dart';
+import 'js_execution_context.dart';
+import 'js_execution_evaluator.dart';
 import 'json_path.dart';
 import 'regex_rule.dart';
 import 'rule_parser.dart';
@@ -42,7 +44,7 @@ abstract interface class SessionAwareJsEvaluator implements JsEvaluator {
 /// - `@js:` / `<js>` / `base@js:`：委托给 [JsEvaluator]；未注入时先尝试
 ///   受限静态子集（含按当前页面 URL 选择分支），子集外记录"暂不支持"
 ///   日志、输出 `E_CAPABILITY_UNSUPPORTED` 诊断并返回空结果
-class DefaultRuleEngine implements RuleEngine {
+class DefaultRuleEngine implements JsExecutionRuleEngine {
   DefaultRuleEngine({JsEvaluator? jsEvaluator}) : _js = jsEvaluator;
 
   final JsEvaluator? _js;
@@ -59,6 +61,7 @@ class DefaultRuleEngine implements RuleEngine {
       logs,
       diagnostics,
       session: request.session,
+      execution: request.execution,
     );
     final trimmed = values.where((v) => v.isNotEmpty).toList();
     if (request.mode == RuleResultMode.first && trimmed.length > 1) {
@@ -71,6 +74,21 @@ class DefaultRuleEngine implements RuleEngine {
     return RuleResponse(values: trimmed, logs: logs, diagnostics: diagnostics);
   }
 
+  @override
+  JsExecutionContext? beginJsExecution({
+    Duration budget = const Duration(seconds: 30),
+  }) {
+    final evaluator = _js;
+    if (evaluator is JsExecutionEvaluator) {
+      return evaluator.beginExecution(budget: budget);
+    }
+    return null;
+  }
+
+  @override
+  Future<RuleResponse> evaluateWithExecution(RuleRequest request) =>
+      evaluate(request);
+
   // ------------------------------------------------------------ 组合运算
 
   Future<List<String>> _evalRule(
@@ -81,6 +99,7 @@ class DefaultRuleEngine implements RuleEngine {
     List<String> logs,
     List<JsDiagnostic> diagnostics, {
     RuleEvaluationSession? session,
+    JsExecutionContext? execution,
   }) async {
     final trimmed = rule.trim();
     if (trimmed.isEmpty) return const <String>[];
@@ -97,6 +116,7 @@ class DefaultRuleEngine implements RuleEngine {
           logs,
           diagnostics,
           session: session,
+          execution: execution,
         );
         if (result.any((value) => value.isNotEmpty)) {
           logs.add('[||] 命中分支: ${part.trim()}');
@@ -118,6 +138,7 @@ class DefaultRuleEngine implements RuleEngine {
         logs,
         diagnostics,
         session: session,
+        execution: execution,
       );
     }
 
@@ -132,6 +153,7 @@ class DefaultRuleEngine implements RuleEngine {
         logs,
         diagnostics,
         session: session,
+        execution: execution,
       );
     }
 
@@ -143,6 +165,7 @@ class DefaultRuleEngine implements RuleEngine {
       logs,
       diagnostics,
       session: session,
+      execution: execution,
     );
   }
 
@@ -154,6 +177,7 @@ class DefaultRuleEngine implements RuleEngine {
     List<String> logs,
     List<JsDiagnostic> diagnostics, {
     RuleEvaluationSession? session,
+    JsExecutionContext? execution,
   }) async {
     if (mode == RuleResultMode.first) {
       final joined = StringBuffer();
@@ -166,6 +190,7 @@ class DefaultRuleEngine implements RuleEngine {
           logs,
           diagnostics,
           session: session,
+          execution: execution,
         );
         if (result.isNotEmpty) joined.write(result.first);
       }
@@ -183,6 +208,7 @@ class DefaultRuleEngine implements RuleEngine {
           logs,
           diagnostics,
           session: session,
+          execution: execution,
         ),
       );
     }
@@ -210,6 +236,7 @@ class DefaultRuleEngine implements RuleEngine {
     List<String> logs,
     List<JsDiagnostic> diagnostics, {
     RuleEvaluationSession? session,
+    JsExecutionContext? execution,
   }) async {
     var acc = <String>[''];
     for (final part in parts) {
@@ -221,6 +248,7 @@ class DefaultRuleEngine implements RuleEngine {
         logs,
         diagnostics,
         session: session,
+        execution: execution,
       );
       if (list.isEmpty) return const <String>[];
       final next = <String>[];
@@ -538,6 +566,7 @@ class DefaultRuleEngine implements RuleEngine {
     List<String> logs,
     List<JsDiagnostic> diagnostics, {
     RuleEvaluationSession? session,
+    JsExecutionContext? execution,
   }) async {
     if (_js == null && route.incompleteReason != null) {
       logs.add(
@@ -573,6 +602,7 @@ class DefaultRuleEngine implements RuleEngine {
             logs,
             diagnostics,
             session: session,
+            execution: execution,
           );
         }
       }
@@ -593,6 +623,7 @@ class DefaultRuleEngine implements RuleEngine {
         logs,
         diagnostics,
         session: session,
+        execution: execution,
       );
       if (baseValues.isEmpty) {
         if (_js == null) {
@@ -605,6 +636,7 @@ class DefaultRuleEngine implements RuleEngine {
             logs,
             diagnostics,
             session: session,
+            execution: execution,
           );
         }
         return const <String>[];
@@ -623,6 +655,7 @@ class DefaultRuleEngine implements RuleEngine {
               logs,
               diagnostics,
               session: session,
+              execution: execution,
             ),
           );
         }
@@ -638,6 +671,7 @@ class DefaultRuleEngine implements RuleEngine {
       logs,
       diagnostics,
       session: session,
+      execution: execution,
     );
   }
 
@@ -651,30 +685,41 @@ class DefaultRuleEngine implements RuleEngine {
     List<String> logs,
     List<JsDiagnostic> diagnostics, {
     RuleEvaluationSession? session,
+    JsExecutionContext? execution,
   }) async {
     // `##$##` 独立模板语法：先于普通 `##` 替换识别。
-    final templateParts = _splitRuleTopLevel(rule, r'##$##');
-    if (templateParts.length > 1) {
-      final baseRule = templateParts.first.trim();
-      final template = templateParts.sublist(1).join(r'##$##');
-      final baseValues = await _evalSegmentBase(
-        baseRule,
-        content,
-        ctx,
-        mode,
-        logs,
-        diagnostics,
-        session: session,
-      );
-      return _evalDollarTemplate(
-        baseValues,
-        template,
-        ctx,
-        mode,
-        logs,
-        diagnostics,
-        session: session,
-      );
+    //
+    // 真实书源的 `##$##` 也可能是合法 `##pattern##replacement`：`$` 是正则
+    // 结尾锚点，替换文本是 URL 尾随选项（`,{...}`，可含单引号 JS 字面量），
+    // 用于把请求选项追加到地址末尾。带选择器前缀的这类规则必须优先走现有
+    // 正则替换，替换结果再由 URL 解析层按既有路径拆分地址与尾选项，不能把
+    // 尾选项当模板表达式求值。
+    if (!_isUrlOptionDollarReplacement(rule)) {
+      final templateParts = _splitRuleTopLevel(rule, r'##$##');
+      if (templateParts.length > 1) {
+        final baseRule = templateParts.first.trim();
+        final template = templateParts.sublist(1).join(r'##$##');
+        final baseValues = await _evalSegmentBase(
+          baseRule,
+          content,
+          ctx,
+          mode,
+          logs,
+          diagnostics,
+          session: session,
+          execution: execution,
+        );
+        return _evalDollarTemplate(
+          baseValues,
+          template,
+          ctx,
+          mode,
+          logs,
+          diagnostics,
+          session: session,
+          execution: execution,
+        );
+      }
     }
 
     final split = _splitReplacementRule(rule);
@@ -687,6 +732,7 @@ class DefaultRuleEngine implements RuleEngine {
       logs,
       diagnostics,
       session: session,
+      execution: execution,
     );
     if (split.hasReplacement) {
       values = values
@@ -704,6 +750,35 @@ class DefaultRuleEngine implements RuleEngine {
     return values;
   }
 
+  /// 规则是否为「带选择器前缀的 `##$##<URL 尾随选项>`」形式。
+  ///
+  /// 该形式整体是合法 `##pattern##replacement`：pattern 为 `$`（正则结尾
+  /// 锚点），replacement 是 `,{...}` 形式的请求选项（真实书源常用单引号 JS
+  /// 字面量）。这里只做形态判定，不解析选项内容、不改写引号；替换得到的
+  /// `<地址>,{...}` 仍由 URL 解析层按既有路径校验与拆分。未命中时保持原有
+  /// `##$##` 模板求值及其诊断不变。
+  bool _isUrlOptionDollarReplacement(String rule) {
+    final split = _splitReplacementRule(rule);
+    if (!split.hasReplacement || split.pattern != r'$') return false;
+    if (split.rule.trim().isEmpty) return false;
+    return _isUrlOptionSuffix(split.replacement);
+  }
+
+  /// `,{...}` 形态判定：`$` 替换后追加到地址末尾的 URL 尾随选项。
+  bool _isUrlOptionSuffix(String replacement) {
+    final text = replacement.trimLeft();
+    if (!text.startsWith(',')) return false;
+    var i = 1;
+    while (i < text.length &&
+        _isOptionStructuralWhitespace(text.codeUnitAt(i))) {
+      i++;
+    }
+    return i < text.length && text[i] == '{' && text.endsWith('}');
+  }
+
+  static bool _isOptionStructuralWhitespace(int unit) =>
+      unit == 0x20 || unit == 0x09 || unit == 0x0a || unit == 0x0d;
+
   Future<List<String>> _evalSegmentBase(
     String rule,
     Object? content,
@@ -712,6 +787,7 @@ class DefaultRuleEngine implements RuleEngine {
     List<String> logs,
     List<JsDiagnostic> diagnostics, {
     RuleEvaluationSession? session,
+    JsExecutionContext? execution,
   }) async {
     final route = _findJsRoute(rule);
     if (route != null) {
@@ -723,6 +799,7 @@ class DefaultRuleEngine implements RuleEngine {
         logs,
         diagnostics,
         session: session,
+        execution: execution,
       );
     }
     return _evalBase(
@@ -733,6 +810,7 @@ class DefaultRuleEngine implements RuleEngine {
       logs,
       diagnostics,
       session: session,
+      execution: execution,
     );
   }
 
@@ -744,6 +822,7 @@ class DefaultRuleEngine implements RuleEngine {
     List<String> logs,
     List<JsDiagnostic> diagnostics, {
     RuleEvaluationSession? session,
+    JsExecutionContext? execution,
   }) async {
     if (rule.isEmpty) {
       if (content is String && content.isNotEmpty) return <String>[content];
@@ -762,6 +841,7 @@ class DefaultRuleEngine implements RuleEngine {
         logs,
         diagnostics,
         session: session,
+        execution: execution,
       );
     }
 
@@ -796,6 +876,7 @@ class DefaultRuleEngine implements RuleEngine {
           logs,
           diagnostics,
           session: session,
+          execution: execution,
         );
       }
       return _evalTemplate(rule, ctx, mode, logs, diagnostics);
@@ -891,6 +972,7 @@ class DefaultRuleEngine implements RuleEngine {
     List<JsDiagnostic> diagnostics, {
     bool asTemplate = false,
     RuleEvaluationSession? session,
+    JsExecutionContext? execution,
   }) async {
     final evaluator = _js;
     if (evaluator == null) {
@@ -950,6 +1032,7 @@ class DefaultRuleEngine implements RuleEngine {
         context: ctx,
         asTemplate: asTemplate,
         session: session,
+        execution: execution,
       );
       logs.addAll(result.logs);
       for (final diagnostic in result.diagnostics) {
@@ -974,8 +1057,11 @@ class DefaultRuleEngine implements RuleEngine {
     }
   }
 
-  /// 调用 [evaluator]：支持会话透传的实现优先走 `evaluateWithSession`，
-  /// 其余实现保持原有 `evaluate` 签名调用。
+  /// 调用 [evaluator]：
+  /// - 提供共享 [execution] 时，仅支持 `evaluateWithExecution` 的实现可执行；
+  ///   其余实现固定拒绝，不能丢失预算后回退同步路径；
+  /// - 未提供 [execution] 时保持旧路径：会话透传实现走 `evaluateWithSession`，
+  ///   其余实现走原有 `evaluate` 签名调用。
   Future<JsEvaluationResult> _invokeJs(
     JsEvaluator evaluator,
     String script, {
@@ -983,7 +1069,31 @@ class DefaultRuleEngine implements RuleEngine {
     required RuleContext context,
     bool asTemplate = false,
     RuleEvaluationSession? session,
+    JsExecutionContext? execution,
   }) {
+    if (execution != null) {
+      if (evaluator is JsExecutionEvaluator) {
+        return evaluator.evaluateWithExecution(
+          script,
+          content: content,
+          context: context,
+          execution: execution,
+          asTemplate: asTemplate,
+        );
+      }
+      return Future<JsEvaluationResult>.value(
+        const JsEvaluationResult(
+          diagnostics: <JsDiagnostic>[
+            JsDiagnostic(
+              code: RuleDiagnosticCode.capabilityUnsupported,
+              message: '[js] 当前 JS 求值器不支持共享执行预算，已拒绝执行',
+              capability: 'js',
+              errorType: 'ASYNC_UNSAFE',
+            ),
+          ],
+        ),
+      );
+    }
     if (evaluator is SessionAwareJsEvaluator) {
       return evaluator.evaluateWithSession(
         script,
@@ -1253,6 +1363,7 @@ class DefaultRuleEngine implements RuleEngine {
     List<String> logs,
     List<JsDiagnostic> diagnostics, {
     RuleEvaluationSession? session,
+    JsExecutionContext? execution,
   }) async {
     try {
       final result = await _invokeJs(
@@ -1262,6 +1373,7 @@ class DefaultRuleEngine implements RuleEngine {
         context: ctx,
         asTemplate: true,
         session: session,
+        execution: execution,
       );
       logs.addAll(result.logs);
       for (final diagnostic in result.diagnostics) {
@@ -1302,6 +1414,7 @@ class DefaultRuleEngine implements RuleEngine {
     List<String> logs,
     List<JsDiagnostic> diagnostics, {
     RuleEvaluationSession? session,
+    JsExecutionContext? execution,
   }) async {
     if (baseValues.isEmpty) return const <String>[];
     final payload = template.trim();
@@ -1321,6 +1434,7 @@ class DefaultRuleEngine implements RuleEngine {
             logs,
             diagnostics,
             session: session,
+            execution: execution,
           ),
         );
         continue;

@@ -1,38 +1,116 @@
 /// 基于纯 Dart `js_interpreter` 的 [JsEvaluator] 实现。
 ///
 /// 只提供 Legado JS 规则的最小执行能力：
-/// - 全局 `result`（当前规则内容）、`baseUrl`、`sourceKey`；
+/// - 全局 `result`（当前规则内容）、`baseUrl`、`sourceKey`；上下文提供时另有
+///   `book`、`chapter`；
 /// - `java.log(...)` 日志桥，写入 [JsEvaluationResult.logs]；
+/// - `java.toast(message)` 受限消息桥：只在显式注入 [sourceFormToast] 的
+///   表单本地求值会话中注入（见 [JsSourceFormActions] 与
+///   [buildJsSourceFormToastBridge]），消息长度、条数与去重均受限；默认
+///   规则执行不注入该成员，也不把它写入日志或诊断；
 /// - `java.base64Encode` / `java.base64Decode` / `java.encodeURI` 同步桥
 ///   （见 [buildJsSyncJavaBridge]）；
+/// - `java.getString(rule)` / `java.getElements(rule)` / `java.setContent(text)`
+///   本地文档桥（见 [buildJsDocumentBridge]）：每次求值用本次实际初始内容
+///   （与全局 `result` 同源）新建一个隔离实例，只做本地选择器匹配，拒绝
+///   `@js:` / `<js>` / `{{}}` / 正则 / XPath / JSONPath 等未支持能力，拒绝
+///   一律复用 [onHostError] 上报脱敏诊断；
 /// - `cache.getFromMemory` / `cache.putMemory` / `cache.deleteMemory` 内存桥
-///   （见 [InMemoryJsHostCache]，按内部 `sourceKey` 分区）；
-/// - `source` 只读书源快照（见 [buildJsSourceBridge]，取自 [RuleContext] 的
-///   `sourceUrl` / `sourceVariable` / `sourceHeaders`）；
+///   （见 [InMemoryJsHostCache]，按内部 `sourceKey` 分区）；显式注入
+///   [JsDiskCache] 时叠加磁盘桥 `cache.get` / `cache.put` / `cache.delete`
+///   （同样只按内部 `sourceKey` 分区，不使用 URL 回退）；
+/// - `source` 书源快照（见 [buildJsSourceBridge]，取自 [RuleContext] 的
+///   `sourceUrl` / `sourceVariable` / `sourceHeaders`）；显式注入
+///   [JsSourceVariableStore] 时额外提供 `source.setVariable(value)` 写回
+///   当前内部 `sourceKey`；
+/// - 规则临时变量桥 `java.put(key, value)` / `java.get(key)`：每次求值只
+///   绑定一次 [JsRuleVariablesView]（未注入 [ruleVariables] 时使用单次临时
+///   表，仅本次求值内可见）。`java.put` 同步写入且只接受两个字符串实参；
+///   `java.get` 单参普通键只读该视图（未命中返回 null，绝不回退到网络），
+///   明确 `http(s)://` 地址、显式路径（`/`、`./`、`../` 开头）或多参调用
+///   委托现有受限网络 get 的 [JSNativeFunction]（不重复执行）；缺少安全
+///   上下文时网络形态被拒绝，不支持的类型上报脱敏诊断并返回 null；
 /// - `cookie` 最小桥：`cookie.getCookie(url)`、`cookie.setCookie(url, value)`、
-///   `cookie.removeCookie(url)`（仅注入 [cookieStore] 时提供，见 [_cookieBridge]）；
-/// - 模板 `{{表达式}}` 转为 JS 模板字符串求值。
+///   `cookie.removeCookie(url)`（仅注入 [cookieStore] 时提供，见 [_cookieBridge]；
+///   操作前校验目标与可信 `sourceUrl` 同 scheme / host / 有效端口，拒绝
+///   userinfo 与不可信来源并脱敏诊断）；
+/// - 异步 HTTP 宿主桥 `java.ajax(url)` / `java.connect(url)`：仅在同时注入
+///   [httpClient] 且当前规则具备可校验的安全上下文（`sourceUrl` / `sourceKey`
+///   可解析为同源公网 HTTP(S) 基址）时开放，见 [JsHttpBridge.forClient] 与
+///   [JsAsyncHost.bindAll]；缺少安全上下文时不注入这两个成员（脚本引用即
+///   `E_JS_EXCEPTION`），不降级为无校验网络访问；
+/// - 同一安全上下文下同时开放 `java.get(url[, headers])` 与
+///   `java.post(url, body[, headers])`（只接受白名单非敏感请求头与有界
+///   UTF-8 文本请求体）；两者返回只读响应对象（`body()` / `header(name)` /
+///   `code()`，见 [buildJsSourceResponseObject]），对象在来源校验、响应头
+///   白名单过滤与限额检查之后构造。`java.ajax` 仍返回正文文本，
+///   `java.connect` 保持既有脱敏字段映射不变；
+/// - 受限 WebView 宿主桥 `java.webView(html, url, js)`：仅在显式注入
+///   [webView] 且书源基址可校验时绑定，见 [JsWebViewBridge]。只渲染调用方
+///   已加载的 HTML，基准地址必须与书源同源，未支持的签名/平台与超限一律
+///   脱敏拒绝；本层不发起网络请求、不重放脚本，也不在单次求值结束时关闭
+///   共享的 [webView] 适配器；
+/// - 模板 `{{表达式}}` 转为顶层 JS 表达式求值：每个插值先经
+///   [adaptLegacyHostExpression] 处理旧式同步宿主写法，再以顶层
+///   `await (...)` 等待 Promise 完成（不把未完成的 Promise 字符串化成
+///   `[object Promise]` 当作正文）；不是单个受支持 JS 表达式的插值返回
+///   明确诊断。
 ///
-/// 不实现 `java.ajax` / `java.connect` 等异步或网络类宿主调用、磁盘缓存、
-/// WebView、`source.*` 写回与定时器；脚本触发未实现的宿主能力时以
+/// 求值前对实际 JS 代码调用 [adaptLegacyHostExpression]（位于任何 IIFE
+/// 包裹之前），只为受支持的旧式同步宿主写法注入 `await`；普通 JS、已有
+/// `await` 与同步工具原样保留。
+///
+/// 求值统一走异步入口 [JSInterpreter.evalAsyncToDart]：单次执行不重放，
+/// 每次求值结束在 `finally` 中关闭 HTTP 桥（[JsHttpBridge.close]）与
+/// 异步宿主（[JsAsyncHost.close]），停止后不结算残留 Promise 或恢复微任务。
+///
+/// 不实现定时器与任意原生 Java 访问；WebView 只在显式注入 [webView] 时按
+/// 上述受限桥开放；`cache.*` 磁盘缓存与
+/// `source.setVariable` 写回仅在显式注入对应
+/// 存储时接线，未注入时保持纯内存/只读行为。脚本触发未实现的宿主能力时以
 /// `E_JS_EXCEPTION` 诊断返回，宿主桥拒绝的调用以对应错误码进入诊断。
+/// `java.toast` 仅在表单本地会话显式注入 [sourceFormToast] 时追加，默认
+/// 规则执行路径保持不注入。
 library;
 
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:js_interpreter/js_interpreter.dart';
 
 import '../contracts/rule_engine.dart';
 import '../contracts/source_http_client.dart';
+import '../contracts/source_web_view.dart';
 import 'in_memory_js_host_cache.dart';
+import 'js_async_host.dart';
+import 'js_disk_cache.dart';
+import 'js_document_bridge.dart';
 import 'js_evaluator.dart';
+import 'js_execution_context.dart';
+import 'js_execution_evaluator.dart';
+import 'js_host_await.dart';
+import 'js_http_bridge.dart';
+import 'js_rule_variables.dart';
+import 'js_sleep_bridge.dart';
 import 'js_source_bridge.dart';
+import 'js_source_form_actions.dart';
+import 'js_source_variable_store.dart';
 import 'js_sync_java_bridge.dart';
+import 'js_webview_bridge.dart';
 
 const Object _unset = Object();
 
-class JsInterpreterEvaluator implements JsEvaluator {
-  const JsInterpreterEvaluator({this.cookieStore, this.jsHostCache});
+class JsInterpreterEvaluator implements JsExecutionEvaluator {
+  const JsInterpreterEvaluator({
+    this.cookieStore,
+    this.jsHostCache,
+    this.diskCache,
+    this.variableStore,
+    this.ruleVariables,
+    this.httpClient,
+    this.webView,
+    this.sourceFormToast,
+  });
 
   /// `cookie.*` 桥使用的 Cookie 存储。
   ///
@@ -50,6 +128,46 @@ class JsInterpreterEvaluator implements JsEvaluator {
   /// 未显式注入 [jsHostCache] 时使用的默认缓存。
   static final InMemoryJsHostCache _defaultHostCache = InMemoryJsHostCache();
 
+  /// `cache.*` 磁盘持久化桥使用的缓存（`get` / `put` / `delete`）。
+  ///
+  /// 为 null 时 `cache.*` 保持 [jsHostCache] 的纯内存行为；注入时保留原
+  /// 内存 API 并叠加磁盘方法表，两者都按内部 `sourceKey` 分区（不使用 URL
+  /// 回退）。缓存生命周期（`open` / `close`）由调用方管理，求值结束时只对
+  /// 已打开的缓存 `flush`。
+  final JsDiskCache? diskCache;
+
+  /// `source.setVariable` 写回使用的书源变量持久存储。
+  ///
+  /// 为 null 时 `source` 保持纯只读快照（不注入 `setVariable`）；注入时
+  /// 写回当前内部 `sourceKey`，并在求值结束的异步边界等待持久化落盘。
+  final JsSourceVariableStore? variableStore;
+
+  /// `java.get` / `java.put` 使用的规则临时变量表。
+  ///
+  /// 为 null 时每次求值使用独立临时表（读写只在本次求值内可见，不跨求值
+  /// 保留）；注入时每次求值按当前内部 `sourceKey` 调用一次
+  /// [JsRuleVariables.bind]，并在 `java.get` / `java.put` 之间共享同一视图。
+  final JsRuleVariables? ruleVariables;
+
+  /// 异步 HTTP 宿主（`java.ajax` / `java.connect` 等）使用的书源 HTTP 客户端。
+  final SourceHttpClient? httpClient;
+
+  /// `java.webView(html, url, js)` 使用的书源 WebView 渲染能力。
+  ///
+  /// 为 null 时不注入 `webView` 成员（脚本引用即 `E_JS_EXCEPTION`）；注入时
+  /// 只开放 [JsWebViewBridge] 的受限调用：渲染调用方已加载的 HTML、基准地址
+  /// 必须与书源同源，失败按稳定错误码脱敏拒绝。适配器由调用方持有，单次求值
+  /// 结束只结束桥（[JsWebViewBridge.close]），不关闭共享适配器。
+  final SourceWebView? webView;
+
+  /// 表单本地求值会话的受限 `java.toast` 消息回调。
+  ///
+  /// 默认 null：不注入 `java.toast`，默认规则执行不受影响。只有
+  /// [JsSourceFormActions] 在已校验的受限求值器副本上显式注入会话级回调，
+  /// 并由 [buildJsSourceFormToastBridge] 约束消息长度、条数与去重；该回调
+  /// 不写入日志或诊断，也不附带来源、URL、凭据或系统前缀。
+  final void Function(String message)? sourceFormToast;
+
   /// 单条脚本的最大长度（字符）。
   static const int maxScriptLength = 65536;
 
@@ -63,6 +181,29 @@ class JsInterpreterEvaluator implements JsEvaluator {
   /// 循环非法调用造成无界内存增长。
   static const int maxHostDiagnostics = 16;
 
+  // 保留 const 构造兼容；可变生命周期按求值器实例隔离，不放入共享缓存。
+  static final Expando<_EvaluatorExecutionState> _executionStates =
+      Expando<_EvaluatorExecutionState>();
+  _EvaluatorExecutionState get _executionState =>
+      _executionStates[this] ??= _EvaluatorExecutionState();
+
+  @override
+  JsExecutionContext beginExecution({
+    Duration budget = const Duration(seconds: 30),
+  }) => _executionState.scope.begin(budget: budget);
+
+  @override
+  void close() {
+    final state = _executionState;
+    state.scope.close();
+    for (final execution in state.active.keys.toList(growable: false)) {
+      execution.cancel(JsStopReason.scopeClosed);
+    }
+    for (final cleanup in state.cleanups.toList(growable: false)) {
+      cleanup();
+    }
+  }
+
   @override
   Future<JsEvaluationResult> evaluate(
     String script, {
@@ -70,6 +211,83 @@ class JsInterpreterEvaluator implements JsEvaluator {
     required RuleContext context,
     bool asTemplate = false,
   }) async {
+    JsExecutionContext? execution;
+    try {
+      execution = beginExecution();
+      return await evaluateWithExecution(
+        script,
+        content: content,
+        context: context,
+        execution: execution,
+        asTemplate: asTemplate,
+      );
+    } on JsExecutionStopped {
+      return _failure(
+        const <String>[],
+        Stopwatch()..start(),
+        const <JsDiagnostic>[],
+        errorType: 'other',
+      );
+    } finally {
+      execution?.dispose();
+    }
+  }
+
+  @override
+  Future<JsEvaluationResult> evaluateWithExecution(
+    String script, {
+    Object? content,
+    required RuleContext context,
+    required JsExecutionContext execution,
+    bool asTemplate = false,
+  }) async {
+    final state = _executionState;
+    final stopwatch = Stopwatch()..start();
+    try {
+      if (state.scope.isClosed) {
+        throw const JsExecutionStopped(JsStopReason.scopeClosed);
+      }
+      execution.checkActive();
+      state.active.update(execution, (count) => count + 1, ifAbsent: () => 1);
+      try {
+        return await execution.guard(
+          () => _evaluate(
+            script,
+            content: content,
+            context: context,
+            execution: execution,
+            asTemplate: asTemplate,
+          ),
+        );
+      } finally {
+        final count = state.active[execution] ?? 1;
+        if (count <= 1) {
+          state.active.remove(execution);
+        } else {
+          state.active[execution] = count - 1;
+        }
+      }
+    } catch (error) {
+      final metadata = _safeErrorMetadata(error);
+      return _failure(
+        const <String>[],
+        stopwatch,
+        const <JsDiagnostic>[],
+        errorType: metadata.errorType,
+        scriptLine: metadata.scriptLine,
+        scriptCol: metadata.scriptCol,
+      );
+    }
+  }
+
+  Future<JsEvaluationResult> _evaluate(
+    String script, {
+    Object? content,
+    required RuleContext context,
+    required JsExecutionContext execution,
+    bool asTemplate = false,
+  }) async {
+    execution.checkActive();
     final logs = <String>[];
     // 宿主桥拒绝调用时收集的脱敏诊断（只含错误码与成员名）。
     //
@@ -124,21 +342,131 @@ class JsInterpreterEvaluator implements JsEvaluator {
       );
     }
 
+    final String rawCode;
+    if (asTemplate) {
+      final conversion = _templateToJs(script);
+      final templateCode = conversion.code;
+      if (templateCode == null) {
+        const message = '[js] 模板表达式不受支持：仅支持单个 JS 表达式';
+        return JsEvaluationResult(
+          logs: <String>[message],
+          diagnostics: <JsDiagnostic>[
+            JsDiagnostic(
+              code: RuleDiagnosticCode.jsException,
+              message: message,
+              capability: 'js',
+              elapsedMs: stopwatch.elapsedMilliseconds,
+            ),
+          ],
+        );
+      }
+      rawCode = templateCode;
+    } else {
+      rawCode = script;
+    }
+    // 实际 JS 求值前接入旧式同步宿主写法的 await 注入：位于任何 IIFE 包裹
+    // 之前，只作用于实际 JS 代码；普通 JS、已有 await 与同步工具原样保留。
+    final code = adaptLegacyHostExpression(rawCode);
+
     final interpreter = JSInterpreter();
-    interpreter.setGlobal('result', _contentText(content));
+    // 本次求值的实际初始文档内容：与全局 `result` 同源，也作为本地文档桥
+    // 隔离实例的初始内容。
+    final contentText = _contentText(content);
+    interpreter.setGlobal('result', contentText);
     interpreter.setGlobal('baseUrl', context.baseUrl);
     interpreter.setGlobal('sourceKey', context.sourceKey ?? '');
-    interpreter.setGlobal('java', <String, dynamic>{
+    final book = context.book;
+    if (book != null) {
+      interpreter.setGlobal('book', book);
+    }
+    final chapter = context.chapter;
+    if (chapter != null) {
+      interpreter.setGlobal('chapter', chapter);
+    }
+    final javaBridge = <String, dynamic>{
       'log': _logBridge(logs),
       ...buildJsSyncJavaBridge(onError: onHostError),
-    });
-    interpreter.setGlobal(
-      'cache',
-      (jsHostCache ?? _defaultHostCache).bridgeFor(
-        context.sourceKey,
-        onError: onHostError,
-      ),
+      // 本地文档桥：每次求值新建隔离实例（内容与调用计数按求值隔离），
+      // 拒绝复用同一 [onHostError] 收集脱敏诊断。
+      ...buildJsDocumentBridge(content: contentText, onError: onHostError),
+    };
+    // 变量视图：每次求值只 bind 一次；未注入 [ruleVariables] 时使用单次
+    // 临时表（读写只在本次求值内可见，不跨求值保留）。
+    final ruleVars = ruleVariables;
+    final ruleVariableView = ruleVars == null
+        ? JsRuleVariables().bind(null)
+        : ruleVars.bind(context.sourceKey);
+    // 异步宿主：每次求值新建一个，绑定 `ajax` / `connect` 为返回 Promise 的
+    // 原生函数。HTTP 桥只在有安全上下文时构造（见 [_httpBridgeFor]），
+    // 构造失败时不注入这两个成员，避免放开无校验的网络访问。
+    final asyncHost = JsAsyncHost(
+      interpreter: interpreter,
+      onError: onHostError,
+      execution: execution,
     );
+    final httpBridge = _httpBridgeFor(context, execution);
+    JSNativeFunction? networkGet;
+    if (httpBridge != null) {
+      javaBridge.addAll(
+        asyncHost.bindAll(<String, JsAsyncHandler>{
+          'ajax': httpBridge.bridgeFor('ajax'),
+          'connect': httpBridge.bridgeFor('connect'),
+          // `post` 返回只读响应对象（body()/header(name)/code()）；
+          // 响应头剔除与不可公开响应的诊断以 (错误码, 固定成员名) 上报。
+          'post': httpBridge.bridgeFor('post', onDenied: onHostError),
+        }),
+      );
+      // 网络 `get` 只绑定一次为受限 [JSNativeFunction]，由变量桥按形态派发；
+      // 每次调用只执行一次处理函数，响应对象与诊断语义保持既有实现。
+      networkGet = asyncHost.bind(
+        'get',
+        httpBridge.bridgeFor('get', onDenied: onHostError),
+      );
+    }
+    // 规则临时变量桥：`put` 同步写入；`get` 单参普通键只读本次变量视图
+    // （未命中绝不发请求），明确 URL / 显式路径 / 多参形态才委托网络 get。
+    javaBridge['get'] = _ruleGetBridge(
+      view: ruleVariableView,
+      networkGet: networkGet,
+      onHostError: onHostError,
+    );
+    javaBridge['put'] = _rulePutBridge(ruleVariableView, onHostError);
+    // 受限 WebView 桥：只在显式注入适配器且书源基址可校验时开放。每次调用只
+    // 渲染一次，失败按稳定错误码脱敏拒绝，不联网、不重放脚本。
+    final webViewBridge = _webViewBridgeFor(context, onHostError);
+    if (webViewBridge != null) {
+      javaBridge[JsWebViewBridge.memberName] = asyncHost.bind(
+        JsWebViewBridge.memberName,
+        webViewBridge.handle,
+        timeout: webViewBridge.hostTimeout,
+      );
+    }
+    // 表单本地会话的受限 toast 桥：只在显式注入 [sourceFormToast] 时追加
+    // `java.toast(message)`，默认规则执行不注入。消息长度/条数/去重由
+    // [buildJsSourceFormToastBridge] 与会话层共同约束；不写入日志或诊断，
+    // 也不附带来源、URL、凭据或系统提示。
+    final formToast = sourceFormToast;
+    if (formToast != null) {
+      javaBridge.addAll(buildJsSourceFormToastBridge(onToast: formToast));
+    }
+    interpreter.setGlobal('java', javaBridge);
+    interpreter.setGlobal(
+      'Packages',
+      createPackagesSleepBridge(host: asyncHost, execution: execution),
+    );
+    final cacheBridge = (jsHostCache ?? _defaultHostCache).bridgeFor(
+      context.sourceKey,
+      onError: onHostError,
+    );
+    // 磁盘缓存桥只叠加 `get` / `put` / `delete`；原有内存方法表保持不变，
+    // 且两者都只按内部 `sourceKey` 分区，不使用 URL 回退。
+    final disk = diskCache;
+    if (disk != null) {
+      cacheBridge.addAll(
+        disk.bridgeFor(context.sourceKey, onError: onHostError),
+      );
+    }
+    interpreter.setGlobal('cache', cacheBridge);
     interpreter.setGlobal(
       'source',
       buildJsSourceBridge(
@@ -147,31 +475,93 @@ class JsInterpreterEvaluator implements JsEvaluator {
         baseUrl: context.baseUrl,
         sourceKey: context.sourceKey,
         headers: context.sourceHeaders,
+        variableStore: variableStore,
+        onHostError: onHostError,
       ),
     );
     final store = cookieStore;
     if (store != null) {
-      interpreter.setGlobal('cookie', _cookieBridge(store, context.baseUrl));
+      interpreter.setGlobal(
+        'cookie',
+        _cookieBridge(store, context.baseUrl, context.sourceUrl, onHostError),
+      );
     }
 
-    final code = asTemplate ? _templateToJs(script) : script;
     dynamic value;
+    Object? scriptError;
+    void cleanup() {
+      httpBridge?.close();
+      webViewBridge?.close();
+      asyncHost.close();
+    }
+
+    _executionState.cleanups.add(cleanup);
+    // 停止时只关闭桥，不通过拒绝 Promise 后排空微任务来恢复脚本。
+    unawaited(execution.stopped.then((_) => cleanup()));
     try {
-      value = interpreter.evalToDart(code);
-    } on JSSyntaxError catch (error) {
-      if (!asTemplate && _isTopLevelReturn(error)) {
-        // Legado 的 Rhino 脚本允许顶层 `return`；js_interpreter 只允许
-        // 函数内 return，这里包一层 IIFE 重试。
-        try {
-          value = interpreter.evalToDart('(function(){\n$script\n})()');
-        } catch (retryError) {
-          return _failure(logs, retryError, stopwatch, hostDiagnosticList());
+      try {
+        value = await execution.guard(() => interpreter.evalAsyncToDart(code));
+      } on JSSyntaxError catch (error) {
+        if (!asTemplate && _isTopLevelReturn(error)) {
+          // Legado 的 Rhino 脚本允许顶层 `return`；js_interpreter 只允许
+          // 函数内 return，这里包一层 `async` 函数重试：函数体内的 `await`
+          // （含显式 `await` 与注入的旧式宿主写法 `await`）与顶层 `return`
+          // 同时合法；IIFE 返回的 Promise 由 evalAsyncToDart 等待解析，
+          // 不把未完成的 Promise 当作求值结果。重试只在顶层 return 解析
+          // 错误时发生，运行时异常不重放脚本。
+          try {
+            value = await execution.guard(
+              () => interpreter.evalAsyncToDart(
+                '(async function(){\n$code\n})()',
+              ),
+            );
+          } catch (retryError) {
+            scriptError = retryError;
+          }
+        } else {
+          scriptError = error;
         }
-      } else {
-        return _failure(logs, error, stopwatch, hostDiagnosticList());
+      } catch (error) {
+        scriptError = error;
       }
-    } catch (error) {
-      return _failure(logs, error, stopwatch, hostDiagnosticList());
+    } finally {
+      // 单次执行不重放：求值结束（含异常）后关闭 HTTP 桥（拒绝尚未开始的
+      // 请求）、WebView 桥（只结束本次求值的桥，不关闭共享适配器）与异步
+      // 宿主（丢弃残留等待与迟到结果，不通过排空微任务恢复脚本）。
+      cleanup();
+      _executionState.cleanups.remove(cleanup);
+    }
+
+    // 写回后的异步边界：等待书源变量持久化落盘，并对已打开的磁盘缓存等待
+    // 写盘队列清空（未打开时不 flush，避免写盘覆盖尚未加载的磁盘分区）。
+    // 持久化失败不改变本次求值结果与既有错误处理：变量存储的落盘错误由
+    // store 自身的 onPersistError 上报，磁盘缓存内部已转为脱敏诊断。
+    final sourceVariables = variableStore;
+    if (sourceVariables != null) {
+      try {
+        await execution.guard(sourceVariables.flush);
+      } catch (_) {
+        // 落盘错误已由 store 上报，保留其可重试的脏快照。
+      }
+    }
+    if (disk != null && disk.isOpened) {
+      try {
+        await execution.guard(disk.flush);
+      } catch (_) {
+        // JsDiskCache 内部队列已捕获磁盘错误并转为脱敏诊断。
+      }
+    }
+
+    if (scriptError != null) {
+      final metadata = _safeErrorMetadata(scriptError);
+      return _failure(
+        logs,
+        stopwatch,
+        hostDiagnosticList(),
+        errorType: metadata.errorType,
+        scriptLine: metadata.scriptLine,
+        scriptCol: metadata.scriptCol,
+      );
     }
 
     final values = _toValues(value);
@@ -200,13 +590,149 @@ class JsInterpreterEvaluator implements JsEvaluator {
   static bool _isTopLevelReturn(JSSyntaxError error) =>
       error.toString().contains('Return statement outside function');
 
+  /// 按当前规则上下文构造受限 HTTP 桥；无安全上下文时返回 null（不开放）。
+  ///
+  /// 安全上下文要求：注入了 [httpClient]，且非空 `sourceUrl` 可解析为
+  /// 合法的公网 HTTP(S) 基址。
+  /// [JsHttpBridge.forClient] 的校验失败（非 HTTP(S)、无主机、私网或内网
+  /// 主机、userinfo 等）一律视为无安全上下文，不注入 `ajax` / `connect`。
+  JsHttpBridge? _httpBridgeFor(
+    RuleContext context,
+    JsExecutionContext execution,
+  ) {
+    final client = httpClient;
+    if (client == null) return null;
+    final raw = (context.sourceUrl ?? '').trim();
+    if (raw.isEmpty) return null;
+    final baseUri = Uri.tryParse(raw);
+    if (baseUri == null) return null;
+    try {
+      return JsHttpBridge.forClient(
+        client: _ExecutionHttpClient(client, execution),
+        baseUri: baseUri,
+        sourceKey: context.sourceKey ?? '',
+      );
+    } on JsHttpBridgeException {
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 按当前规则上下文构造受限 WebView 桥；未注入适配器或缺安全上下文时返回
+  /// null（不注入 `webView` 成员）。
+  ///
+  /// 安全上下文要求 [webView] 非空，且非空 `sourceUrl` 可解析为合法的
+  /// http(s) 基址。解析失败或桥构造拒绝一律视为无
+  /// 安全上下文，不开放该成员；适配器是否声明平台支持在调用时判定，以便以
+  /// `E_CAPABILITY_UNSUPPORTED` 明确拒绝而不是静默吞掉。
+  JsWebViewBridge? _webViewBridgeFor(
+    RuleContext context,
+    void Function(String code, String member)? onHostError,
+  ) {
+    final adapter = webView;
+    if (adapter == null) return null;
+    final raw = (context.sourceUrl ?? '').trim();
+    if (raw.isEmpty) return null;
+    final baseUri = Uri.tryParse(raw);
+    if (baseUri == null) return null;
+    try {
+      return JsWebViewBridge(
+        webView: adapter,
+        sourceUri: baseUri,
+        onError: onHostError,
+      );
+    } on JsWebViewBridgeException {
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 优先读取 JSException 的固定自有数据字段，不读 message/stack 或转换对象。
+  /// evalAsyncToDart 若已转为字符串，只认开头的标准类型，不恢复行列或扫描正文。
+  static _SafeErrorMetadata _safeErrorMetadata(Object error) {
+    String? name;
+    int? scriptLine;
+    int? scriptCol;
+    if (error is LibraryAwaitRejected) {
+      name = 'ASYNC_UNSAFE';
+    } else if (error is JSException) {
+      // name 是库异常构造时已保存的 Dart 字符串；安全数据字段存在时优先使用。
+      name = error.name;
+      final value = error.value;
+      if (value is JSObject) {
+        final ownName = _ownErrorData(value, 'name');
+        if (ownName is JSString) name = ownName.value;
+        scriptLine = _safeErrorPosition(
+          _ownErrorData(value, 'lineNumber'),
+          minimum: 1,
+        );
+        scriptCol = _safeErrorPosition(
+          _ownErrorData(value, 'columnNumber'),
+          minimum: 0,
+        );
+      }
+    } else if (error is JSError) {
+      name = error.name;
+    } else if (error is TimeoutException) {
+      name = 'TimeoutException';
+    } else if (error is String) {
+      name = RegExp(
+        r'^(Error|EvalError|RangeError|ReferenceError|SyntaxError|TypeError|URIError|TimeoutException)(?::|$)',
+      ).firstMatch(error)?.group(1);
+    }
+    final errorType = switch (name) {
+      'Error' => 'Error',
+      'EvalError' => 'EvalError',
+      'RangeError' => 'RangeError',
+      'ReferenceError' => 'ReferenceError',
+      'SyntaxError' => 'SyntaxError',
+      'TypeError' => 'TypeError',
+      'URIError' => 'URIError',
+      'TimeoutException' => 'TimeoutException',
+      'ASYNC_UNSAFE' => 'ASYNC_UNSAFE',
+      _ => 'other',
+    };
+    return _SafeErrorMetadata(errorType, scriptLine, scriptCol);
+  }
+
+  /// 仅普通 JSObject 的描述符查询已确认是纯数据读取；拒绝 Proxy 及其他子类，
+  /// 避免覆写方法或代理 trap 执行脚本。不查原型，不调用 getProperty/getter。
+  static JSValue? _ownErrorData(JSObject object, String key) {
+    if (object.runtimeType != JSObject) return null;
+    final descriptor = object.getOwnPropertyDescriptor(key);
+    if (descriptor == null ||
+        !descriptor.isData ||
+        !descriptor.hasValueProperty) {
+      return null;
+    }
+    return descriptor.value;
+  }
+
+  static int? _safeErrorPosition(JSValue? value, {required int minimum}) {
+    if (value is! JSNumber) return null;
+    final number = value.value;
+    if (!number.isFinite ||
+        number < minimum ||
+        number > 1000000 ||
+        number != number.truncateToDouble()) {
+      return null;
+    }
+    return number.toInt();
+  }
+
   static JsEvaluationResult _failure(
     List<String> logs,
-    Object error,
     Stopwatch stopwatch,
-    List<JsDiagnostic> hostDiagnostics,
-  ) {
-    final message = '[js] JS 执行失败: $error';
+    List<JsDiagnostic> hostDiagnostics, {
+    String? errorType,
+    int? scriptLine,
+    int? scriptCol,
+  }) {
+    // 只回显固定脱敏文案：原始异常消息可能携带脚本片段、URL 或宿主细节，
+    // 分类与诊断码（E_JS_EXCEPTION）承担定位职责。
+    const message = '[js] JS 执行失败: 异常详情已脱敏';
     return JsEvaluationResult(
       logs: <String>[...logs, message],
       diagnostics: <JsDiagnostic>[
@@ -216,6 +742,9 @@ class JsInterpreterEvaluator implements JsEvaluator {
           message: message,
           capability: 'js',
           elapsedMs: stopwatch.elapsedMilliseconds,
+          errorType: errorType,
+          scriptLine: scriptLine,
+          scriptCol: scriptCol,
         ),
       ],
     );
@@ -255,6 +784,104 @@ class JsInterpreterEvaluator implements JsEvaluator {
     return log;
   }
 
+  /// `java.get` 派发桥：单参普通键同步读本次求值绑定的变量视图，未命中
+  /// 返回 null 且绝不发起网络请求；明确 `http(s)://` URL、显式路径
+  /// （`/`、`./`、`../` 开头）或多参调用委托现有受限网络 get 的
+  /// [JSNativeFunction]（每次调用只执行一次）。非字符串实参、无参或未注入
+  /// 网络桥时上报脱敏诊断并返回 null。
+  static JSNativeFunction _ruleGetBridge({
+    required JsRuleVariablesView view,
+    required JSNativeFunction? networkGet,
+    required void Function(String code, String member) onHostError,
+  }) {
+    return JSNativeFunction(
+      functionName: 'get',
+      nativeImpl: (List<JSValue> args) {
+        if (!_isNetworkGetCall(args)) {
+          if (args.length != 1 || args.first is! JSString) {
+            onHostError(RuleDiagnosticCode.jsException, 'get');
+            return JSValueFactory.nullValue();
+          }
+          final value = view.get(args.first.toString());
+          return value == null
+              ? JSValueFactory.nullValue()
+              : JSValueFactory.string(value);
+        }
+        final network = networkGet;
+        if (network == null) {
+          onHostError(RuleDiagnosticCode.permissionDenied, 'get');
+          return JSValueFactory.nullValue();
+        }
+        return network.call(args);
+      },
+    );
+  }
+
+  /// 判定 `java.get` 调用是否为网络形态：多参，或唯一实参是明确的
+  /// `http(s)://` 地址、以 `/` 开头的路径或以 `./` / `../` 开头的相对路径。
+  /// 其余单参字符串一律视为变量键（非字符串由调用方按不支持类型拒绝）。
+  static bool _isNetworkGetCall(List<JSValue> args) {
+    if (args.length > 1) return true;
+    if (args.length != 1) return false;
+    final arg = args.first;
+    if (arg is! JSString) return false;
+    final target = arg.toString();
+    final lower = target.toLowerCase();
+    if (lower.startsWith('http://') || lower.startsWith('https://')) {
+      return true;
+    }
+    return target.startsWith('/') ||
+        target.startsWith('./') ||
+        target.startsWith('../');
+  }
+
+  /// `java.put(key, value)` 同步桥：只接受两个字符串实参并写入本次求值的
+  /// 变量视图，不把其它类型字符串化；参数个数/类型非法、变量表拒绝写入或
+  /// 超限时只上报脱敏诊断并返回 null。
+  static dynamic _rulePutBridge(
+    JsRuleVariablesView view,
+    void Function(String code, String member) onHostError,
+  ) {
+    dynamic put([
+      dynamic key = _unset,
+      dynamic value = _unset,
+      dynamic c = _unset,
+      dynamic d = _unset,
+      dynamic e = _unset,
+      dynamic f = _unset,
+      dynamic g = _unset,
+      dynamic h = _unset,
+    ]) {
+      if (!identical(c, _unset) ||
+          !identical(d, _unset) ||
+          !identical(e, _unset) ||
+          !identical(f, _unset) ||
+          !identical(g, _unset) ||
+          !identical(h, _unset)) {
+        onHostError(RuleDiagnosticCode.capabilityUnsupported, 'put');
+        return null;
+      }
+      if (key is! String || value is! String) {
+        onHostError(RuleDiagnosticCode.jsException, 'put');
+        return null;
+      }
+      switch (view.put(key, value)) {
+        case JsRuleVariableWriteResult.written:
+          return null;
+        case JsRuleVariableWriteResult.resourceLimit:
+          onHostError(RuleDiagnosticCode.resourceLimit, 'put');
+          return null;
+        case JsRuleVariableWriteResult.invalidKey:
+        case JsRuleVariableWriteResult.invalidValue:
+        case JsRuleVariableWriteResult.closed:
+          onHostError(RuleDiagnosticCode.jsException, 'put');
+          return null;
+      }
+    }
+
+    return put;
+  }
+
   /// `cookie.*` 最小桥（对应规范中 `cookie.getCookie` / `setCookie` /
   /// `removeCookie`）。
   ///
@@ -270,25 +897,53 @@ class JsInterpreterEvaluator implements JsEvaluator {
   ///   Cookie 时按条多次调用。`value` 缺失/为空时不写入。
   /// - `removeCookie(url)`：调用 [CookieStore.clear] 清除该 URL 域下的 Cookie。
   /// - `url` 省略/为空字符串时回退到当前规则的 `baseUrl`；两者都为空时不读不写。
+  /// - 每次操作前校验目标与可信 `sourceUrl` 同 scheme / 规范化 host / 有效
+  ///   端口，并拒绝含 userinfo 的目标及不可信来源（缺失或非法 `sourceUrl`）；
+  ///   拒绝时不触碰 [CookieStore]，只调用 [onHostError] 上报固定错误码与
+  ///   成员名，不回显 URL、userinfo 或底层异常文本。
   ///
   /// 底层 [CookieStore] 按域名/路径共享、没有书源分区，因此桥接后的 Cookie
   /// 与其他 HTTP 请求共用同一存储。
-  static Map<String, dynamic> _cookieBridge(CookieStore store, String baseUrl) {
+  static Map<String, dynamic> _cookieBridge(
+    CookieStore store,
+    String baseUrl,
+    String? sourceUrl,
+    void Function(String code, String member)? onHostError,
+  ) {
+    final trustedOrigin = _parseCookieOrigin(sourceUrl ?? '');
+
     String resolveUrl(dynamic url) {
       final text = url == null ? '' : _stringifyValue(url).trim();
       return text.isEmpty ? baseUrl.trim() : text;
     }
 
+    bool checkTarget(String target, String member) {
+      final origin = _parseCookieOrigin(target);
+      if (origin != null &&
+          trustedOrigin != null &&
+          origin.scheme == trustedOrigin.scheme &&
+          origin.host == trustedOrigin.host &&
+          origin.port == trustedOrigin.port) {
+        return true;
+      }
+      // 脱敏拒绝：只上报固定错误码与固定成员名。
+      onHostError?.call(RuleDiagnosticCode.permissionDenied, member);
+      return false;
+    }
+
     dynamic getCookie([dynamic url]) {
       final target = resolveUrl(url);
       if (target.isEmpty) return '';
+      if (!checkTarget(target, 'cookie.getCookie')) return '';
       return store.getCookieHeader(target) ?? '';
     }
 
     dynamic setCookie([dynamic url, dynamic value]) {
       final target = resolveUrl(url);
       final text = value == null ? '' : _stringifyValue(value).trim();
-      if (target.isEmpty || text.isEmpty) return null;
+      if (target.isEmpty) return null;
+      if (!checkTarget(target, 'cookie.setCookie')) return null;
+      if (text.isEmpty) return null;
       store.saveFromResponse(target, <String>[text]);
       return null;
     }
@@ -296,6 +951,7 @@ class JsInterpreterEvaluator implements JsEvaluator {
     dynamic removeCookie([dynamic url]) {
       final target = resolveUrl(url);
       if (target.isEmpty) return null;
+      if (!checkTarget(target, 'cookie.removeCookie')) return null;
       store.clear(target);
       return null;
     }
@@ -307,27 +963,104 @@ class JsInterpreterEvaluator implements JsEvaluator {
     };
   }
 
-  /// 把含 `{{表达式}}` 的规则模板转为 JS 模板字符串；无模板时按普通脚本执行。
-  static String _templateToJs(String template) {
-    if (!template.contains('{{')) return template;
-    final buffer = StringBuffer('`');
-    var last = 0;
-    for (final match in RegExp(r'\{\{([\s\S]*?)\}\}').allMatches(template)) {
-      buffer.write(_escapeTemplateText(template.substring(last, match.start)));
-      buffer.write(r'${');
-      buffer.write(match.group(1)!.trim());
-      buffer.write('}');
-      last = match.end;
-    }
-    buffer.write(_escapeTemplateText(template.substring(last)));
-    buffer.write('`');
-    return buffer.toString();
+  /// 解析并严格校验 Cookie 目标/可信来源：只接受无 userinfo、端口有效的
+  /// HTTP(S) 绝对地址；非法输入返回 null（调用方按不可信来源拒绝）。
+  static _CookieOrigin? _parseCookieOrigin(String raw) {
+    final text = raw.trim();
+    if (text.isEmpty || _hasControlCharacters(text)) return null;
+    if (_authorityHasAtSign(text)) return null;
+    final uri = Uri.tryParse(text);
+    if (uri == null) return null;
+    final scheme = uri.scheme.toLowerCase();
+    if (scheme != 'http' && scheme != 'https') return null;
+    if (uri.host.isEmpty || uri.userInfo.isNotEmpty) return null;
+    if (uri.hasPort && (uri.port < 1 || uri.port > 65535)) return null;
+    return _CookieOrigin(
+      scheme,
+      _normalizeCookieHost(uri.host),
+      uri.hasPort ? uri.port : (scheme == 'https' ? 443 : 80),
+    );
   }
 
-  static String _escapeTemplateText(String text) => text
-      .replaceAll(r'\', r'\\')
-      .replaceAll('`', r'\`')
-      .replaceAll(r'${', r'\${');
+  /// authority 部分是否存在 userinfo 标记（含空 userinfo，如 `https://@host`）。
+  static bool _authorityHasAtSign(String raw) {
+    final schemeEnd = raw.indexOf('://');
+    if (schemeEnd < 0) return false;
+    final start = schemeEnd + 3;
+    var end = raw.length;
+    for (final delimiter in const <String>['/', '?', '#']) {
+      final index = raw.indexOf(delimiter, start);
+      if (index >= 0 && index < end) end = index;
+    }
+    return raw.substring(start, end).contains('@');
+  }
+
+  static bool _hasControlCharacters(String value) {
+    for (var i = 0; i < value.length; i++) {
+      final code = value.codeUnitAt(i);
+      if (code < 0x20 || code == 0x7f) return true;
+    }
+    return false;
+  }
+
+  static String _normalizeCookieHost(String rawHost) {
+    var host = rawHost.trim().toLowerCase();
+    if (host.length > 2 && host.startsWith('[') && host.endsWith(']')) {
+      host = host.substring(1, host.length - 1);
+    }
+    return host;
+  }
+
+  /// 把含 `{{表达式}}` 的规则模板转为顶层 JS 表达式；无模板时按普通脚本执行。
+  ///
+  /// 每个 `{{表达式}}` 先经 [adaptLegacyHostExpression] 处理旧式同步宿主写法
+  /// （`JSON.parse(java.ajax(...))` / `String(java.ajax(...))`），再以顶层
+  /// `await (...)` 求值后与文本片段按 JS 字符串拼接：表达式返回 Promise 时
+  /// 等待其完成，不会把未完成的 Promise 字符串化为 `[object Promise]` 当作
+  /// 正文。表达式不是单个受支持的 JS 表达式时返回不支持结果（不执行任何
+  /// 部分求值），由调用方给出明确诊断。
+  static _TemplateConversion _templateToJs(String template) {
+    if (!template.contains('{{')) return _TemplateConversion.ok(template);
+    final buffer = StringBuffer("''");
+    var last = 0;
+    for (final match in RegExp(r'\{\{([\s\S]*?)\}\}').allMatches(template)) {
+      final text = template.substring(last, match.start);
+      if (text.isNotEmpty) {
+        buffer.write(' + ${_jsStringLiteral(text)}');
+      }
+      final expression = adaptLegacyHostExpression(match.group(1)!.trim());
+      if (!_isSingleJsExpression(expression)) {
+        return const _TemplateConversion.unsupported();
+      }
+      buffer.write(' + await ($expression)');
+      last = match.end;
+    }
+    final tail = template.substring(last);
+    if (tail.isNotEmpty) {
+      buffer.write(' + ${_jsStringLiteral(tail)}');
+    }
+    return _TemplateConversion.ok(buffer.toString());
+  }
+
+  /// 单个受支持 JS 表达式：以 `(表达式)` 形式在允许顶层 `await` 的语法下
+  /// 解析，必须恰好是一条表达式语句；空表达式、多条语句与语法错误返回 false。
+  static bool _isSingleJsExpression(String expression) {
+    if (expression.trim().isEmpty) return false;
+    final Program program;
+    try {
+      program = JSParser.parseString('($expression)', allowTopLevelAwait: true);
+    } catch (_) {
+      return false;
+    }
+    if (program.body.length != 1) return false;
+    return program.body.single is ExpressionStatement;
+  }
+
+  /// JS 双引号字符串字面量：JSON 转义后再转义行分隔符，避免脚本换行歧义。
+  static String _jsStringLiteral(String text) =>
+      jsonEncode(text)
+          .replaceAll('\u2028', r'\u2028')
+          .replaceAll('\u2029', r'\u2029');
 
   static List<String> _toValues(dynamic value) {
     if (value == null) return const <String>[];
@@ -393,4 +1126,60 @@ class JsInterpreterEvaluator implements JsEvaluator {
     if (value == value.truncateToDouble()) return value.toInt().toString();
     return value.toString();
   }
+}
+
+class _EvaluatorExecutionState {
+  final JsExecutionScope scope = JsExecutionScope();
+  final Map<JsExecutionContext, int> active = <JsExecutionContext, int>{};
+  final Set<void Function()> cleanups = <void Function()>{};
+}
+
+/// 仅复制请求并收紧剩余超时；不重启、不重放，也不声称取消底层 socket。
+class _ExecutionHttpClient implements SourceHttpClient {
+  _ExecutionHttpClient(this.client, this.execution);
+
+  final SourceHttpClient client;
+  final JsExecutionContext execution;
+
+  @override
+  Future<SourceResponse> send(SourceRequest request) {
+    return execution.guard(() {
+      execution.checkActive();
+      final remaining = execution.remaining;
+      execution.checkActive();
+      final timeout = request.timeout <= remaining
+          ? request.timeout
+          : remaining;
+      return client.send(request.copyWith(timeout: timeout));
+    });
+  }
+
+  @override
+  void close() {} // 共享客户端由服务持有，单次执行不能关闭它。
+}
+
+/// 脱敏的错误元数据；缺少安全结构化位置时保持 null，不解析消息或栈补全。
+class _SafeErrorMetadata {
+  const _SafeErrorMetadata(this.errorType, this.scriptLine, this.scriptCol);
+
+  final String errorType;
+  final int? scriptLine;
+  final int? scriptCol;
+}
+
+/// 模板转换结果：成功时 [code] 为可求值的顶层 JS 表达式，不支持时为 null。
+class _TemplateConversion {
+  const _TemplateConversion.ok(this.code);
+  const _TemplateConversion.unsupported() : code = null;
+
+  final String? code;
+}
+
+/// Cookie 桥校验后的来源三元组（scheme / 规范化 host / 有效端口）。
+class _CookieOrigin {
+  const _CookieOrigin(this.scheme, this.host, this.port);
+
+  final String scheme;
+  final String host;
+  final int port;
 }
