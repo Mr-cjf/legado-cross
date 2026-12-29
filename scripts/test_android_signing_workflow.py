@@ -1,11 +1,13 @@
-"""离线契约测试：正式签名工作流缺失 Secrets 必须显式失败且无法上传正式包。
+"""离线契约测试：正式签名工作流（动态证书指纹、Secret 映射与迁移警告）。
 
-只读取工作流文本并执行其中的签名步骤脚本，不联网、不读取真实签名材料。
+只读取工作流文本并执行其中的步骤脚本，用 PATH 替身代替 apksigner / python3 / zipalign，
+不联网、不读取真实签名材料、不调用真实 apksigner，也不访问 GitHub。
 """
 
+import collections
 import os
+import re
 import subprocess
-import sys
 import tempfile
 import textwrap
 import unittest
@@ -21,6 +23,54 @@ SECRET_NAMES = (
     "LEGADO_ANDROID_KEY_ALIAS",
     "LEGADO_ANDROID_KEY_PASSWORD",
 )
+CONFIG_NAMES = (
+    "EXPECTED_SIGNER_SHA256",
+    "LEGADO_ANDROID_CERT_SHA256",
+    "MIGRATION_FROM",
+    "APK_WORK_DIR",
+    "RUNNER_TEMP",
+)
+GH_FILE_NAMES = ("GITHUB_OUTPUT", "GITHUB_STEP_SUMMARY", "GITHUB_ENV")
+LEGACY_DEBUG_SHA256 = "b93f6fbe5181e133e1bc8e0b7fa31be71691c69e0e440096c11b97931fb826d1"
+VALID_SIGNER_SHA256 = "ab" * 32
+MIGRATION_OUTPUT = "首次正式签名迁移：旧试用版无法直接覆盖更新。"
+MATCH_OUTPUT = "签名匹配：新旧 APK 的 1 个 signer 证书 SHA-256 一致。覆盖安装仍需设备验证。"
+STEP_SIGN = "使用发布证书重签 APK"
+STEP_VERIFY = "校验正式签名与旧版兼容性"
+STEP_UPLOAD = "上传正式签名附件"
+
+APKSIGNER_STUB = """
+out=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --out) out="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+printf 'signed' > "$out"
+exit "${STUB_APKSIGNER_STATUS:-0}"
+"""
+
+PYTHON3_STUB = """
+script="$1"
+shift
+case "$script" in
+  *compare_android_signers.py)
+    if [[ -n "${STUB_ARGV_LOG:-}" ]]; then printf '%s\\n' "$@" > "$STUB_ARGV_LOG"; fi
+    printf '%s\\n' "${STUB_COMPARE_OUTPUT:-}"
+    exit "${STUB_COMPARE_STATUS:-0}"
+    ;;
+  *check_android_artifact.py)
+    if [[ -n "${STUB_CHECK_ARGV_LOG:-}" ]]; then printf '%s\\n' "$@" > "$STUB_CHECK_ARGV_LOG"; fi
+    exit "${STUB_CHECK_STATUS:-0}"
+    ;;
+esac
+printf 'python3 替身收到未预期脚本：%s\\n' "$script" >&2
+exit 97
+"""
+
+RunResult = collections.namedtuple("RunResult", "result output env summary")
+VerifyRun = collections.namedtuple("VerifyRun", "run compare_argv check_argv")
 
 
 def step_run(text, name):
@@ -52,79 +102,212 @@ def step_run(text, name):
     return textwrap.dedent("\n".join(block))
 
 
+def write_bash_stub(directory, name, body):
+    """写一个 bash 替身可执行文件并返回其路径（显式 LF，避免 Windows CRLF 破坏 shebang）。"""
+    path = directory / name
+    path.write_text("#!/usr/bin/env bash\n" + textwrap.dedent(body).lstrip("\n"),
+                    encoding="utf-8", newline="\n")
+    path.chmod(0o700)
+    return path
+
+
+GIT_BASH_CANDIDATES = (
+    "C:/Program Files/Git/bin/bash.exe",
+    "C:/Program Files/Git/usr/bin/bash.exe",
+    "C:/Program Files (x86)/Git/bin/bash.exe",
+    "C:/Program Files (x86)/Git/usr/bin/bash.exe",
+)
+
+
+def shell_path(path):
+    """Windows 路径转正斜杠，便于 Git Bash 使用；非 Windows 保持原样。"""
+    return str(path).replace("\\", "/") if os.name == "nt" else str(path)
+
+
+def find_bash():
+    """返回可用的 bash 可执行文件；Windows 下优先 Git Bash（可用 LEGADO_TEST_BASH 覆盖）。"""
+    override = os.environ.get("LEGADO_TEST_BASH")
+    if override:
+        return override
+    if os.name != "nt":
+        return "bash"
+    for candidate in GIT_BASH_CANDIDATES:
+        if os.path.isfile(candidate):
+            return candidate
+    return "bash"
+
+
+def git_tool_dirs():
+    """Windows 下 Git Bash 的工具目录（base64 / mktemp / tr 等）；非 Windows 或非 Git Bash 返回空列表。"""
+    if os.name != "nt":
+        return []
+    bash_path = Path(find_bash().replace("\\", "/"))
+    if bash_path.name.lower() != "bash.exe":
+        return []
+    root = bash_path.parent.parent if bash_path.parent.name.lower() == "bin" else bash_path.parent
+    if root.name.lower() == "usr":
+        root = root.parent
+    dirs = []
+    for candidate in (root / "bin", root / "usr" / "bin", root / "mingw64" / "bin"):
+        if candidate.is_dir():
+            text = shell_path(candidate)
+            if text not in dirs:
+                dirs.append(text)
+    return dirs
+
+
+def test_path_value(bin_dir=None):
+    """组合子进程 PATH：优先测试替身目录，其次 Git Bash 工具目录，最后保留原 PATH。"""
+    parts = []
+    if bin_dir is not None:
+        parts.append(shell_path(bin_dir))
+    parts.extend(git_tool_dirs())
+    base = os.environ.get("PATH") or os.environ.get("Path") or ""
+    if base:
+        parts.append(base)
+    return os.pathsep.join(parts)
+
+
 class SigningWorkflowContractTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.signing_text = SIGNING.read_text(encoding="utf-8")
         cls.ci_text = CI.read_text(encoding="utf-8")
-        cls.sign_script = step_run(cls.signing_text, "使用发布证书重签 APK")
+        cls.sign_script = step_run(cls.signing_text, STEP_SIGN)
+        cls.verify_script = step_run(cls.signing_text, STEP_VERIFY)
 
-    def run_sign(self, env_values, secrets):
-        """在合成的 GITHUB_OUTPUT 环境中执行签名步骤脚本。"""
+    # ---- 执行辅助 ----
+
+    def _run(self, script, env_values, prepare=None):
+        """在与 GitHub Actions bash shell 相近的 -e -o pipefail 下执行步骤脚本。"""
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         root = Path(temporary.name)
         output = root / "github_output"
-        output.write_text("", encoding="utf-8")
+        output.write_text("", encoding="utf-8", newline="\n")
+        env_file = root / "github_env"
+        env_file.write_text("", encoding="utf-8", newline="\n")
+        summary = root / "summary"
+        summary.write_text("", encoding="utf-8", newline="\n")
         env = {key: value for key, value in os.environ.items()
-               if key not in SECRET_NAMES and key not in {"GITHUB_OUTPUT", "GITHUB_STEP_SUMMARY"}}
+               if not key.startswith("STUB_")
+               and key not in SECRET_NAMES
+               and key not in CONFIG_NAMES
+               and key not in GH_FILE_NAMES}
+        if prepare is not None:
+            env.update(prepare(root))
         env.update(env_values)
-        env.update(secrets)
-        env["GITHUB_OUTPUT"] = str(output)
-        env["GITHUB_STEP_SUMMARY"] = str(root / "summary")
-        env["RUNNER_TEMP"] = str(root)
+        env["GITHUB_OUTPUT"] = shell_path(output)
+        env["GITHUB_STEP_SUMMARY"] = shell_path(summary)
+        env["GITHUB_ENV"] = shell_path(env_file)
+        env.setdefault("RUNNER_TEMP", shell_path(root))
         result = subprocess.run(
-            ["bash", "-c", self.sign_script], env=env, capture_output=True, text=True, check=False,
+            [find_bash(), "-e", "-o", "pipefail", "-c", script],
+            env=env, capture_output=True, encoding="utf-8", errors="replace", check=False,
         )
-        return result, output.read_text(encoding="utf-8")
+        return RunResult(
+            result,
+            output.read_text(encoding="utf-8"),
+            env_file.read_text(encoding="utf-8"),
+            summary.read_text(encoding="utf-8"),
+        )
+
+    def run_sign(self, env_values=None, secrets=None, prepare=None):
+        """在合成的 GitHub 环境中执行签名步骤脚本。"""
+        combined = dict(env_values or {})
+        combined.update(secrets or {})
+        return self._run(self.sign_script, combined, prepare=prepare)
+
+    def run_verify(self, *, compare_status=0, compare_output=MATCH_OUTPUT,
+                   check_status=0, migration_from="", signer=VALID_SIGNER_SHA256):
+        """用替身 python3 / zipalign 执行兼容性校验步骤脚本。"""
+        logs = {}
+
+        def prepare(root):
+            work = root / "work"
+            work.mkdir()
+            (work / "signed.apk").write_bytes(b"synthetic-signed-apk")
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            write_bash_stub(bin_dir, "zipalign", "exit 0\n")
+            write_bash_stub(bin_dir, "python3", PYTHON3_STUB)
+            logs["compare"] = root / "compare_argv"
+            logs["check"] = root / "check_argv"
+            return {
+                "PATH": test_path_value(bin_dir),
+                "APK_WORK_DIR": shell_path(work),
+                "STUB_COMPARE_STATUS": str(compare_status),
+                "STUB_COMPARE_OUTPUT": compare_output,
+                "STUB_CHECK_STATUS": str(check_status),
+                "STUB_ARGV_LOG": shell_path(logs["compare"]),
+                "STUB_CHECK_ARGV_LOG": shell_path(logs["check"]),
+            }
+
+        run = self._run(
+            self.verify_script,
+            {"EXPECTED_SIGNER_SHA256": signer, "MIGRATION_FROM": migration_from},
+            prepare=prepare,
+        )
+        compare_argv = logs["compare"].read_text(encoding="utf-8") if logs["compare"].exists() else ""
+        check_argv = logs["check"].read_text(encoding="utf-8") if logs["check"].exists() else ""
+        return VerifyRun(run, compare_argv, check_argv)
+
+    def prepare_signing_work(self, root):
+        """准备可成功重签的最小工作目录与 apksigner 替身。"""
+        work = root / "work"
+        work.mkdir()
+        (work / "aligned.apk").write_bytes(b"synthetic-apk")
+        bin_dir = root / "bin"
+        bin_dir.mkdir()
+        write_bash_stub(bin_dir, "apksigner", APKSIGNER_STUB)
+        return {
+            "PATH": test_path_value(bin_dir),
+            "APK_WORK_DIR": shell_path(work),
+        }
+
+    def signed_secrets(self):
+        secrets = {name: "synthetic-value" for name in SECRET_NAMES}
+        secrets["LEGADO_ANDROID_KEYSTORE_BASE64"] = "c3ludGhldGlj"
+        return secrets
+
+    # ---- 既有有效断言（保留） ----
 
     def test_environment_is_android_signing(self):
         self.assertIn("environment: android-signing", self.signing_text)
 
     def test_missing_all_secrets_fails_explicitly(self):
-        result, output = self.run_sign({}, {})
-        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("::error::android-signing 缺少签名配置", result.stdout + result.stderr)
+        run = self.run_sign({}, {})
+        combined = run.result.stdout + run.result.stderr
+        self.assertNotEqual(run.result.returncode, 0, combined)
+        self.assertIn("::error::android-signing 缺少签名配置", combined)
         for name in SECRET_NAMES:
-            self.assertIn(name, result.stdout + result.stderr)
-        self.assertNotIn("signed=true", output)
+            self.assertIn(name, combined)
+        self.assertNotIn("signed=true", run.output)
 
     def test_missing_single_secret_fails_and_names_it(self):
         secrets = {name: "synthetic-value" for name in SECRET_NAMES}
         del secrets["LEGADO_ANDROID_KEY_PASSWORD"]
-        result, output = self.run_sign({}, secrets)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("LEGADO_ANDROID_KEY_PASSWORD", result.stdout + result.stderr)
-        self.assertNotIn("signed=true", output)
+        run = self.run_sign({}, secrets)
+        self.assertNotEqual(run.result.returncode, 0)
+        self.assertIn("LEGADO_ANDROID_KEY_PASSWORD", run.result.stdout + run.result.stderr)
+        self.assertNotIn("signed=true", run.output)
 
     def test_no_skip_notice_for_unconfigured_secrets(self):
         self.assertNotIn("跳过正式签名", self.signing_text)
         self.assertNotIn("未配置签名密钥", self.signing_text)
 
     def test_complete_secrets_produce_signed_output(self):
-        temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        root = Path(temporary.name)
-        work = root / "work"
-        work.mkdir()
-        (work / "aligned.apk").write_bytes(b"synthetic-apk")
-        stub = root / "apksigner"
-        stub.write_text(
-            f"#!{sys.executable}\nimport sys\nopen(sys.argv[sys.argv.index('--out') + 1], 'wb').write(b'signed')\n",
-            encoding="utf-8",
+        run = self.run_sign(
+            {"EXPECTED_SIGNER_SHA256": VALID_SIGNER_SHA256},
+            self.signed_secrets(),
+            prepare=self.prepare_signing_work,
         )
-        stub.chmod(0o700)
-        secrets = {name: "synthetic-value" for name in SECRET_NAMES}
-        secrets["LEGADO_ANDROID_KEYSTORE_BASE64"] = "c3ludGhldGlj"
-        result, output = self.run_sign(
-            {"PATH": f"{root}{os.pathsep}{os.environ['PATH']}", "APK_WORK_DIR": str(work)},
-            secrets,
-        )
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("signed=true", output)
+        combined = run.result.stdout + run.result.stderr
+        self.assertEqual(run.result.returncode, 0, combined)
+        self.assertIn("signed=true", run.output)
 
     def test_upload_is_gated_by_signed_output(self):
-        upload = self.signing_text.split("- name: 上传正式签名附件", 1)[1]
+        upload = self.signing_text.split(f"- name: {STEP_UPLOAD}", 1)[1]
         self.assertIn("if: steps.sign.outputs.signed == 'true'", upload)
 
     def test_only_main_and_non_pr_callers(self):
@@ -138,9 +321,194 @@ class SigningWorkflowContractTest(unittest.TestCase):
         self.assertIn("needs.analyze-test.result == 'success'", caller)
         self.assertIn("needs.build-android-test-artifact.result == 'success'", caller)
 
-    def test_legacy_fingerprint_check_preserved(self):
-        self.assertIn("b93f6fbe5181e133e1bc8e0b7fa31be71691c69e0e440096c11b97931fb826d1", self.signing_text)
-        self.assertIn("scripts/compare_android_signers.py", self.signing_text)
+    # ---- 动态指纹与 Secret 声明（替换旧调试指纹硬断言） ----
+
+    def test_ci_maps_all_signing_secrets(self):
+        caller = self.ci_text.split("sign-android:", 1)[1].split("build-windows:", 1)[0]
+        for name in SECRET_NAMES:
+            self.assertIn(f"{name}: ${{{{ secrets.{name} }}}}", caller)
+
+    def test_workflow_declares_required_secrets(self):
+        declared = self.signing_text.split("    secrets:", 1)[1].split("permissions:", 1)[0]
+        for name in SECRET_NAMES:
+            self.assertRegex(declared, rf"{re.escape(name)}:\s*\n\s+required: true")
+
+    def test_signing_uses_dynamic_cert_fingerprint(self):
+        self.assertIn("vars.LEGADO_ANDROID_CERT_SHA256", self.signing_text)
+        self.assertIn("EXPECTED_SIGNER_SHA256", self.sign_script)
+        self.assertIn('>> "$GITHUB_ENV"', self.sign_script)
+        # 旧调试指纹只允许出现在签名步骤的拒绝逻辑中，不得在校验步骤硬编码
+        self.assertIn("legacy_debug_sha256", self.sign_script)
+        self.assertIn(LEGACY_DEBUG_SHA256, self.sign_script)
+        self.assertNotIn(LEGACY_DEBUG_SHA256, self.verify_script)
+        self.assertIn("--expected-signer-sha256", self.verify_script)
+        self.assertIn('"$EXPECTED_SIGNER_SHA256"', self.verify_script)
+
+    def test_migration_hook_references_vars(self):
+        self.assertIn("vars.LEGADO_ANDROID_MIGRATION_FROM", self.signing_text)
+        self.assertIn("MIGRATION_FROM", self.verify_script)
+        self.assertIn("--allow-debug-migration-from=$MIGRATION_FROM", self.verify_script)
+        self.assertIn("3:*首次正式签名迁移：*", self.verify_script)
+        self.assertIn("首次正式签名迁移：", self.verify_script)
+        self.assertIn("GITHUB_STEP_SUMMARY", self.verify_script)
+        self.assertIn("scripts/compare_android_signers.py", self.verify_script)
+
+    # ---- 签名步骤：指纹配置行为 ----
+
+    def test_missing_cert_variable_fails(self):
+        for env_values in ({}, {"EXPECTED_SIGNER_SHA256": ""}):
+            with self.subTest(env_values=env_values):
+                run = self.run_sign(env_values, self.signed_secrets())
+                combined = run.result.stdout + run.result.stderr
+                self.assertNotEqual(run.result.returncode, 0, combined)
+                self.assertIn("::error::", combined)
+                self.assertIn("LEGADO_ANDROID_CERT_SHA256", combined)
+                self.assertNotIn("signed=true", run.output)
+
+    def test_invalid_cert_variable_fails(self):
+        invalid_values = (
+            "zz" * 32,
+            VALID_SIGNER_SHA256[:-1],
+            VALID_SIGNER_SHA256 + "0",
+        )
+        for value in invalid_values:
+            with self.subTest(value=value[:8]):
+                run = self.run_sign(
+                    {"EXPECTED_SIGNER_SHA256": value}, self.signed_secrets()
+                )
+                combined = run.result.stdout + run.result.stderr
+                self.assertNotEqual(run.result.returncode, 0, combined)
+                self.assertIn("::error::", combined)
+                self.assertIn("格式无效", combined)
+                self.assertNotIn("signed=true", run.output)
+
+    def test_legacy_debug_fingerprint_rejected(self):
+        legacy = ":".join(
+            LEGACY_DEBUG_SHA256[i:i + 2] for i in range(0, 64, 2)
+        ).upper()
+        run = self.run_sign(
+            {"EXPECTED_SIGNER_SHA256": legacy}, self.signed_secrets(),
+            prepare=self.prepare_signing_work,
+        )
+        combined = run.result.stdout + run.result.stderr
+        self.assertNotEqual(run.result.returncode, 0, combined)
+        self.assertIn("旧调试证书指纹", combined)
+        self.assertNotIn("signed=true", run.output)
+
+    def test_cert_fingerprint_normalized_to_github_env(self):
+        spaced = ":".join(
+            VALID_SIGNER_SHA256[i:i + 2] for i in range(0, 64, 2)
+        ).upper()
+        run = self.run_sign(
+            {"EXPECTED_SIGNER_SHA256": spaced},
+            self.signed_secrets(),
+            prepare=self.prepare_signing_work,
+        )
+        self.assertEqual(run.result.returncode, 0, run.result.stdout + run.result.stderr)
+        self.assertIn(f"EXPECTED_SIGNER_SHA256={VALID_SIGNER_SHA256}", run.env)
+        self.assertNotIn(spaced, run.env)
+
+    # ---- 兼容性校验步骤：迁移警告、失败与参数 ----
+
+    def test_matching_signers_passes(self):
+        verify = self.run_verify(compare_status=0, compare_output=MATCH_OUTPUT)
+        self.assertEqual(verify.run.result.returncode, 0,
+                         verify.run.result.stdout + verify.run.result.stderr)
+        self.assertIn("签名匹配：", verify.run.result.stdout)
+        self.assertIn("签名证书匹配", verify.run.summary)
+
+    def test_migration_warning_allowed(self):
+        verify = self.run_verify(
+            compare_status=3,
+            compare_output=MIGRATION_OUTPUT,
+            migration_from="preview-db15d36",
+        )
+        self.assertEqual(verify.run.result.returncode, 0,
+                         verify.run.result.stdout + verify.run.result.stderr)
+        self.assertIn("::warning::首次正式签名迁移：", verify.run.result.stdout)
+        for keyword in ("首次正式签名迁移", "备份", "卸载", "手动安装", "preview-db15d36"):
+            self.assertIn(keyword, verify.run.summary)
+
+    def test_unexpected_compare_status_fails(self):
+        cases = (
+            (3, "旧试用版无法直接覆盖更新。", "缺少迁移标识"),
+            (1, "不兼容：新旧 APK 签名证书 SHA-256 集合不同。", "签名不兼容"),
+            (2, "不可验证：旧 APK 下载失败（OSError）", "无法确认"),
+            (7, "unexpected", "意外结果"),
+        )
+        for status, output, expected in cases:
+            with self.subTest(status=status):
+                verify = self.run_verify(compare_status=status, compare_output=output)
+                combined = verify.run.result.stdout + verify.run.result.stderr
+                self.assertNotEqual(verify.run.result.returncode, 0, combined)
+                self.assertIn("::error::", combined)
+                self.assertIn(expected, combined)
+                self.assertNotIn("::warning::首次正式签名迁移：", verify.run.result.stdout)
+
+    def test_migration_flag_passed_only_when_set(self):
+        verify = self.run_verify(
+            compare_status=3,
+            compare_output=MIGRATION_OUTPUT,
+            migration_from="preview-db15d36",
+        )
+        self.assertEqual(verify.run.result.returncode, 0,
+                         verify.run.result.stdout + verify.run.result.stderr)
+        self.assertIn("--allow-debug-migration-from=preview-db15d36", verify.compare_argv)
+
+        verify_empty = self.run_verify(compare_status=0, compare_output=MATCH_OUTPUT)
+        self.assertEqual(verify_empty.run.result.returncode, 0,
+                         verify_empty.run.result.stdout + verify_empty.run.result.stderr)
+        self.assertNotIn("--allow-debug-migration-from", verify_empty.compare_argv)
+        self.assertIn("--manifest", verify_empty.compare_argv)
+
+    def test_artifact_check_uses_expected_signer_and_blocks_upload(self):
+        verify = self.run_verify(check_status=1)
+        combined = verify.run.result.stdout + verify.run.result.stderr
+        self.assertNotEqual(verify.run.result.returncode, 0, combined)
+        self.assertIn("--expected-signer-sha256", verify.check_argv)
+        self.assertIn(VALID_SIGNER_SHA256, verify.check_argv)
+        # 校验失败后比较步骤不会再执行，后续上传步骤也不满足签名门控
+        self.assertEqual(verify.compare_argv, "")
+        self.assertNotIn("signed=true", verify.run.output)
+        upload = self.signing_text.split(f"- name: {STEP_UPLOAD}", 1)[1]
+        self.assertIn("if: steps.sign.outputs.signed == 'true'", upload)
+
+    def test_failure_paths_never_upload(self):
+        verify_block = self.signing_text.split(f"- name: {STEP_VERIFY}", 1)[1] \
+            .split(f"- name: {STEP_UPLOAD}", 1)[0]
+        upload = self.signing_text.split(f"- name: {STEP_UPLOAD}", 1)[1]
+        self.assertIn("if: steps.sign.outputs.signed == 'true'", verify_block)
+        self.assertIn("if: steps.sign.outputs.signed == 'true'", upload)
+        # signed=true 只能写在 apksigner 重签之后
+        self.assertLess(self.sign_script.index("apksigner sign"),
+                        self.sign_script.index("signed=true"))
+
+        secrets = self.signed_secrets()
+        failure_envs = (
+            {},
+            {"EXPECTED_SIGNER_SHA256": "zz" * 32},
+            {"EXPECTED_SIGNER_SHA256": LEGACY_DEBUG_SHA256},
+        )
+        for env_values in failure_envs:
+            with self.subTest(env_values=env_values.get("EXPECTED_SIGNER_SHA256")):
+                run = self.run_sign(env_values, secrets)
+                self.assertNotEqual(run.result.returncode, 0)
+                self.assertNotIn("signed=true", run.output)
+
+        # apksigner 失败同样不写 signed=true
+        def prepare_failing_apksigner(root):
+            env = self.prepare_signing_work(root)
+            env["STUB_APKSIGNER_STATUS"] = "1"
+            return env
+
+        failing = self.run_sign(
+            {"EXPECTED_SIGNER_SHA256": VALID_SIGNER_SHA256},
+            secrets,
+            prepare=prepare_failing_apksigner,
+        )
+        self.assertNotEqual(failing.result.returncode, 0)
+        self.assertIn("::error::apksigner 重签 APK 失败。", failing.result.stdout + failing.result.stderr)
+        self.assertNotIn("signed=true", failing.output)
 
 
 if __name__ == "__main__":

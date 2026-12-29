@@ -126,18 +126,27 @@
 
 ### GitHub Actions 签名配置与发版验收（维护者）
 
-在仓库 **Settings → Environments → android-signing** 中将部署分支限制为 `main`，并一次性保存以下 Environment Secrets。沿用上一公开版 APK 的原签名密钥和对应口令。密钥库、其 Base64 内容和口令只通过受控配置录入，勿放进聊天、Git、构建日志或附件。
+在仓库 **Settings → Environments → android-signing** 中将部署分支限制为 `main`，并一次性保存以下 Environment Secrets。正式发布 APK 使用正式发布证书签名，不再沿用上一公开版 APK 的原签名密钥；密钥库、其 Base64 内容和口令只通过受控配置录入，勿放进聊天、Git、构建日志或附件。
 
 | Secret | 含义 |
 | --- | --- |
-| `LEGADO_ANDROID_KEYSTORE_BASE64` | 原签名密钥库文件的 Base64 编码 |
+| `LEGADO_ANDROID_KEYSTORE_BASE64` | 正式签名密钥库文件的单行 Base64 编码 |
 | `LEGADO_ANDROID_STORE_PASSWORD` | 密钥库口令 |
-| `LEGADO_ANDROID_KEY_ALIAS` | 密钥库内原签名私钥条目的别名 |
-| `LEGADO_ANDROID_KEY_PASSWORD` | 该私钥条目的口令 |
+| `LEGADO_ANDROID_KEY_ALIAS` | 密钥库内正式发布私钥条目的别名 |
+| `LEGADO_ANDROID_KEY_PASSWORD` | 该私钥条目的口令（PKCS12 密钥库可与密钥库口令使用同一口令） |
 
-可信的签名作业绑定 `android-signing`，仅在推送到 `main` 或手动选择 `main` 时运行。这四项 Secret 仅注入签名步骤。后续发版沿用已保存的配置，无需逐次输入。
+同一环境还需配置以下 Environment variables：
+
+| Variable | 含义 |
+| --- | --- |
+| `LEGADO_ANDROID_CERT_SHA256` | 公开的正式签名证书 SHA-256 指纹：对正式 keystore 运行 `keytool -list -v`，取 SHA256 指纹去掉冒号转小写（64 位十六进制）。工作流在签名前校验该值格式，并拒绝旧调试指纹 `b93f6fbe5181e133e1bc8e0b7fa31be71691c69e0e440096c11b97931fb826d1`；签名后用该值作为 `--expected-signer-sha256` 校验重签 APK |
+| `LEGADO_ANDROID_MIGRATION_FROM` | 可选。首次迁移时设为 `preview-db15d36`，仅对当前公开旧版放行一次「调试签名 → 正式签名」迁移检查；确认迁移完成并发布正式签名新版后撤下 |
+
+可信的签名作业绑定 `android-signing`，仅在推送到 `main` 或手动选择 `main` 时运行。四个 Secret 由 `ci.yml` 的签名作业按名显式传入被调用的签名工作流，仅注入签名步骤。后续发版沿用已保存的配置，无需逐次输入。
 
 - **测试附件**的名称以 `-test-only` 结尾，使用调试证书，只供干净安装测试。
-- **签名附件**取自使用原密钥的签名作业，通过以下两项验收后方可用于发布和旧版升级。
-  1. **核验证书指纹**。分别对签名附件中的新 APK 和上一公开版 APK 运行 `apksigner verify --print-certs`，确认两者签名验证通过且签名证书 SHA-256 指纹一致。
-  2. **在真机上覆盖更新**。用已装上一公开版的 Android 真机测试，确认新旧 APK 包名一致、新版 `versionCode` 更高，直接覆盖安装后能启动，且书架、书源和阅读进度保留。遇到签名冲突或指纹无法确认时，暂停升级并保留现有安装和数据。
+- **签名附件**由签名作业使用正式发布证书重签测试附件生成，通过以下验收后方可用于发布和升级。
+  1. **核验证书指纹**。对签名附件中的新 APK 运行 `apksigner verify --print-certs`，确认签名验证通过且签名证书 SHA-256 指纹等于 `LEGADO_ANDROID_CERT_SHA256`（旧公开版 `preview-db15d36` 使用测试/debug 签名，首次迁移时两者指纹不同属预期）。
+  2. **真机安装**。首次正式签名迁移版按「备份 → 卸载旧版 `preview-db15d36` → 手动安装」验证，确认新版能启动；后续正式签名新版在已装正式签名旧版的 Android 真机上测试覆盖安装，确认包名一致、新版 `versionCode` 更高、能启动且书架、书源和阅读进度保留。遇到签名冲突或指纹无法确认时，暂停升级并保留现有安装和数据。
+- **首次迁移**：旧公开试用版 `preview-db15d36` 使用测试/debug 签名，与正式发布证书不兼容，无法直接覆盖安装更新。首次正式签名发布时，用户需先备份重要数据、卸载旧版 `preview-db15d36`、再手动安装正式签名 APK；此后正式签名版本保持同包名、同证书、更高 `versionCode`，可直接覆盖安装并保留数据。`LEGADO_ANDROID_MIGRATION_FROM` 仅在签名作业校验时对 `preview-db15d36` 放行一次并给出警告，不会改变上述用户侧步骤。
+- **发布衔接**：首次正式签名版公开发布后，用真实资产信息更新 `updates/preview.json` 与 `README.md` 下载入口，再撤下 `LEGADO_ANDROID_MIGRATION_FROM`。`updates/preview.json` 首条切换为新证书版本后，即使迁移变量未撤下，也不会再命中旧版迁移例外。
