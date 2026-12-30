@@ -75,6 +75,10 @@
 - 切章复验：`chapterTitleChanged`、`chapterContentChanged`、`chapterSwitched` 全部为 true；正文长度 248 → 277。
 - `flowCompleted=true`，`readingStatus=verified`。
 - 证据：`live/log-ui/history/096-20261230T100301019.json`（仓库外），sha256 前缀 `1fc29333…`。
+- 搜索流程（同候选 096，`UI_RUN_FLOW=search`）：index 95（编号 096）六项闭环也全部为 true；切章 `chapterTitleChanged`、`chapterContentChanged`、`chapterSwitched` 全为 true，正文长度 248 → 277；`flowCompleted=true`、`readingStatus=verified`、`tocState=ok`。
+- 搜索流程 UI 阶段：`search → detail → directory → logSheet → tocExpand → reader → content → chapter`；7 次请求全部完成。
+- 搜索流程证据：`live/log-ui/history/096-20261230T110959403.json`（仓库外），sha256 前缀 `1fc29333…`。
+- 候选 192（index 191）换关键词「我的」仍为 `search/noResult`，不重试。
 - 外部 runner 测试侧修复 `log_ui_test.dart` 目录行 finder（排除头部 IconButton、点击非当前章），新 SHA 前缀 `898a2d2d…`，属外部 runner 目录，不在本仓。
 - 本次未在本仓重跑 `flutter test` 或静态分析；其他验收项仍未完成。
 
@@ -120,3 +124,4 @@
 | 2026-12-27 | 提交前文档一致性修正 | 将「不新增通用 JavaScript 支持」明确为不开放任意宿主/JVM/异步能力，补录受限同步 `cache` 内存、`source` 只读快照、`java` 编码白名单与既有 `cookie` 桥的交付范围；标明最终修复后未运行测试，历史通过记录不作为本次通过证据 | 交付范围、功能与行为、阶段成果、验收标准 | 已同步文档；未改生产/测试/版本文件，未提交、未联网、未运行测试 |
 | 2026-12-29 | 提交前同步真实验证事实 | 将「最终修复后未运行测试或静态分析」更新为真实结果：apps/reader `dart analyze lib` 退出码 0（`No issues found!`）；仍**未运行 `flutter test`**，真机与真实站点验收未完成，相关验收项保持未勾选 | 阶段成果、验收标准、更新日期 | 已同步文档并随本次提交纳入；未改代码与版本号，未发版 |
 | 2026-12-30 | 补录外部 runner 真实站点 discover 流程验收结果与测试侧目录行 finder 修复 | 从「真实站点验收未完成」更新为记录 096 六项闭环、切章复验、正文长度 248→277 与 `readingStatus=verified`；本仓无代码/版本号改动；外部证据与 runner 修复不在本仓；真机、release、正式签名、第三个漫画源动态分类与搜索流程仍待验 | 阶段成果、验收标准、更新日期 | 已同步文档并随本次提交纳入；未改代码与版本号，未发版 |
+| 2026-12-30 | 补录外部 runner 真实站点 search 流程验收结果 | 记录 096 以 `UI_RUN_FLOW=search` 完成六项闭环与切章复验，候选 192（index 191）换关键词仍 `search/noResult`（不重试）；本仓无代码/版本号改动 | 阶段成果、更新日期 | 已同步文档并随本次提交纳入；未改代码与版本号，未发版 |
