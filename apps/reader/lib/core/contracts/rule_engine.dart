@@ -295,6 +295,7 @@ class RuleContext {
     this.sourceUrl,
     this.sourceVariable,
     this.sourceHeaders = const <String, String>{},
+    this.sourceEnabledCookieJar = false,
     this.charset,
     this.xpathElementAsXml = false,
     this.cssElementAsHtml = false,
@@ -338,6 +339,13 @@ class RuleContext {
   /// 只包含 User-Agent、Accept、Accept-Language、Content-Type 等公开配置项，
   /// Cookie / Authorization 等敏感头不出现在快照中。默认空映射。
   final Map<String, String> sourceHeaders;
+
+  /// 书源快照：书源持久字段 `enabledCookieJar`。
+  ///
+  /// true 时桥接层（`java.connect` / `java.ajax` / `java.get` / `java.post`）
+  /// 把响应 `Set-Cookie` 写入共享 Cookie 存储；false 时不写入但既有 Cookie
+  /// 仍随请求附带。默认 false：未显式声明时保持桥接层不写 Cookie 的既有行为。
+  final bool sourceEnabledCookieJar;
 
   /// 页面字符集（null 表示自动检测）。
   final String? charset;
@@ -384,6 +392,7 @@ class RuleContext {
     sourceUrl: sourceUrl,
     sourceVariable: sourceVariable,
     sourceHeaders: sourceHeaders,
+    sourceEnabledCookieJar: sourceEnabledCookieJar,
     charset: charset,
     xpathElementAsXml: xpathElementAsXml,
     cssElementAsHtml: cssElementAsHtml,
@@ -403,6 +412,7 @@ class RuleContext {
     sourceUrl: sourceUrl,
     sourceVariable: sourceVariable,
     sourceHeaders: sourceHeaders,
+    sourceEnabledCookieJar: sourceEnabledCookieJar,
     charset: charset,
     xpathElementAsXml: value,
     cssElementAsHtml: cssElementAsHtml,
@@ -422,6 +432,7 @@ class RuleContext {
     sourceUrl: sourceUrl,
     sourceVariable: sourceVariable,
     sourceHeaders: sourceHeaders,
+    sourceEnabledCookieJar: sourceEnabledCookieJar,
     charset: charset,
     xpathElementAsXml: xpathElementAsXml,
     cssElementAsHtml: value,
@@ -441,6 +452,7 @@ class RuleContext {
     sourceUrl: sourceUrl,
     sourceVariable: sourceVariable,
     sourceHeaders: sourceHeaders,
+    sourceEnabledCookieJar: sourceEnabledCookieJar,
     charset: charset,
     xpathElementAsXml: xpathElementAsXml,
     cssElementAsHtml: cssElementAsHtml,
@@ -459,6 +471,7 @@ class RuleContext {
     sourceUrl: sourceUrl,
     sourceVariable: sourceVariable,
     sourceHeaders: sourceHeaders,
+    sourceEnabledCookieJar: sourceEnabledCookieJar,
     charset: charset,
     xpathElementAsXml: xpathElementAsXml,
     cssElementAsHtml: cssElementAsHtml,

@@ -14,6 +14,20 @@ const String _html = '''
 </body></html>
 ''';
 
+const String _containerHtml = '''
+<html><body>
+<div class="container-a">
+  <div class="grid-item" data-a="1">A1</div>
+  <div class="grid-item" data-a="2">A2</div>
+  <div class="grid-item" data-a="3">A3</div>
+</div>
+<div class="container-b">
+  <div class="grid-item" data-b="1">B1</div>
+  <div class="grid-item" data-b="2">B2</div>
+</div>
+</body></html>
+''';
+
 const String _json =
     '{"code":0,"data":{"name":"斗破","list":[{"id":1,"name":"甲","type":"x"},'
     '{"id":2,"name":"乙","type":"y"},{"id":3,"name":"丙","type":"x"}]}}';
@@ -330,6 +344,53 @@ void main() {
         mode: RuleResultMode.all,
       );
       expect(res.values, <String>['/book/1第一本', '/book/2第二本', '/book/3第三本']);
+    });
+
+    test('列表容器上下文 && 按分支顺序追加（3 项 + 2 项 → 5 项）', () async {
+      final res = await run(
+        '.container-a .grid-item&&.container-b .grid-item',
+        content: _containerHtml,
+        mode: RuleResultMode.all,
+        context: const RuleContext(cssElementAsHtml: true),
+      );
+      expect(res.values, hasLength(5));
+      expect(res.values[0], contains('data-a="1"'));
+      expect(res.values[1], contains('data-a="2"'));
+      expect(res.values[2], contains('data-a="3"'));
+      expect(res.values[3], contains('data-b="1"'));
+      expect(res.values[4], contains('data-b="2"'));
+      for (final value in res.values) {
+        expect(
+          RegExp(r'class="grid-item"').allMatches(value).length,
+          1,
+          reason: '每个容器条目应独立成项，不应把两分支 HTML 拼成一项',
+        );
+      }
+    });
+
+    test('列表容器上下文 && 追加顺序跟随规则分支顺序而非 DOM 顺序', () async {
+      final res = await run(
+        '.container-b .grid-item&&.container-a .grid-item',
+        content: _containerHtml,
+        mode: RuleResultMode.all,
+        context: const RuleContext(cssElementAsHtml: true),
+      );
+      expect(res.values, hasLength(5));
+      expect(res.values[0], contains('data-b="1"'));
+      expect(res.values[1], contains('data-b="2"'));
+      expect(res.values[2], contains('data-a="1"'));
+      expect(res.values[3], contains('data-a="2"'));
+      expect(res.values[4], contains('data-a="3"'));
+    });
+
+    test('标量上下文 && 单值拼接与 all 按索引合并保持不变', () async {
+      final first = await run('@css:.item a&&@css:.author');
+      expect(first.values, <String>['第一本作者甲']);
+      final all = await run(
+        '@css:.item a@href&&@css:.item a',
+        mode: RuleResultMode.all,
+      );
+      expect(all.values, <String>['/book/1第一本', '/book/2第二本', '/book/3第三本']);
     });
 
     test('%% 交叉合并', () async {

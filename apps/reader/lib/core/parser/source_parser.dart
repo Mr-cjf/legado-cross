@@ -16,6 +16,7 @@ import 'content_block_extractor.dart';
 import 'content_blocks.dart';
 import 'js_static.dart';
 import 'literal_image_array_rule.dart';
+import 'login_check_js.dart';
 import 'offline_sample.dart';
 import 'parse_models.dart';
 import 'parser_exception.dart';
@@ -137,6 +138,7 @@ class SourceParser {
       fieldPrefix: 'ruleSearch',
       pageUrl: pageUrl,
       body: response.body,
+      applyCheckKeyWord: true,
     );
   }
 
@@ -901,6 +903,9 @@ class SourceParser {
       fieldPrefix: effectiveFieldPrefix,
       pageUrl: pageUrl,
       body: response.body,
+      // Legado 语义：checkKeyWord 仅用于搜索校验；发现阶段即使整条回退
+      // ruleSearch，也不执行该过滤（Icu 等发现源据此正常返回书单）。
+      applyCheckKeyWord: false,
     );
   }
 
@@ -910,6 +915,12 @@ class SourceParser {
 
   /// 抓取 [bookUrl] 页面并按 `ruleBookInfo` 解析书籍详情。
   ///
+  /// 可选的 [book] 为调用方从真实解析产物构建的只读书籍上下文快照（如
+  /// [buildJsBookBridge] 的返回值），原样透传进本阶段每个 [RuleContext]，
+  /// 供 `{{book.name}}` / `{{book.coverUrl}}` 等规则读取。缺省为 null 时，
+  /// 仅在 [fallbackName] 非空的情况下退化为最小 `{name: fallbackName}`
+  /// 投影；否则保持 null，不伪造其他字段。
+  ///
   /// 可选的 [fallbackName] 仅用于书源缺少 `ruleBookInfo.name`、提供了可用的
   /// `ruleBookInfo.tocUrl` 规则且调用方传入真实非空书名时：此时以
   /// [fallbackName] 的 trim 结果作为书名跳过 name 必取，仍按原规则从详情页
@@ -918,6 +929,7 @@ class SourceParser {
     BookSource source,
     String bookUrl, {
     String? fallbackName,
+    Map<String, dynamic>? book,
   }) async {
     final sample = OfflineSample.tryParse(source);
     if (sample != null) {
@@ -927,7 +939,12 @@ class SourceParser {
       stage: '详情',
       field: 'ruleBookInfo.name',
       countOf: (_) => 1,
-      action: () => _bookInfo(source, bookUrl, fallbackName: fallbackName),
+      action: () => _bookInfo(
+        source,
+        bookUrl,
+        fallbackName: fallbackName,
+        book: book,
+      ),
     );
   }
 
@@ -935,6 +952,7 @@ class SourceParser {
     BookSource source,
     String bookUrl, {
     String? fallbackName,
+    Map<String, dynamic>? book,
   }) async {
     const phase = 'bookInfo';
     if (bookUrl.trim().isEmpty) {
@@ -955,7 +973,18 @@ class SourceParser {
     }
     final response = await _fetch(phase: phase, url: bookUrl, source: source);
     final pageUrl = _pageUrl(response, bookUrl);
-    var context = _sourceContext(source: source, pageUrl: pageUrl);
+    // 书籍上下文：调用方传入的只读快照优先；未提供时仅在 fallbackName
+    // 非空的情况下退化为最小 `{name}` 投影，否则保持 null（旧行为）。
+    final bookContext =
+        book ??
+        (resolvedFallbackName.isEmpty
+            ? null
+            : <String, dynamic>{'name': resolvedFallbackName});
+    var context = _sourceContext(
+      source: source,
+      pageUrl: pageUrl,
+      book: bookContext,
+    );
     Object? content = response.body;
     if (rule.init != null && rule.init!.trim().isNotEmpty) {
       final initResponse = await _eval(
@@ -1438,6 +1467,10 @@ class SourceParser {
     final imageSourceHint = imageSourceKindHint(staticContentRule);
     final subSelector = rule.subContent?.trim() ?? '';
     final subImageSourceHint = imageSourceKindHint(subSelector);
+    // `ruleContent.imageStyle` 的显示模式：仅在显式为 `FULL` 且提取的正文值
+    // 确实含 `<img` 标签时，文字源也进入图文块路径（见下方页面循环）。
+    final imageStyle = parseContentImageStyle(rule.imageStyle);
+    final fullImageStyle = imageStyle?.mode == ContentImageMode.full;
     // 跨页共享：同一图片 URL 只输出一次，避免重复追加。
     final seenImageSrcs = <String>{};
     final chapterBlocks = <ContentBlock>[];
@@ -1588,7 +1621,17 @@ class SourceParser {
       final pageBlocks = <ContentBlock>[];
       // 仅图片型书源（bookSourceType == 2）启用图文块模式；文字源（含 type 0）
       // 即使 @html 内嵌表情或广告图，也沿用原有文本提取、清洗与替换路径。
-      if (source.bookSourceType == bookSourceTypeImage &&
+      // 例外：`ruleContent.imageStyle` 显式为 `FULL` 且提取的正文值确实含
+      // `<img` 标签时，文字源也走同一条图文块路径并保留图片块；提取值不含
+      // 图片标签或未配置 imageStyle 的 type 0 行为保持不变。
+      final contentHasImgTag = <String>[
+        ...extraction.values,
+        ...subValues,
+      ].any((value) => value.contains('<img'));
+      final useImageBlocks =
+          source.bookSourceType == bookSourceTypeImage ||
+          (fullImageStyle && contentHasImgTag);
+      if (useImageBlocks &&
           (extraction.values.isNotEmpty ||
               subValues.isNotEmpty ||
               webJsImageUrls.isNotEmpty)) {
@@ -1682,8 +1725,8 @@ class SourceParser {
     // （纯图正文 content 可为空串）；纯文本正文 blocks 保持空列表，content
     // 维持原有文本语义。
     final hasImages =
-        source.bookSourceType == bookSourceTypeImage &&
-        chapterBlocks.any((block) => block.isImage);
+        chapterBlocks.any((block) => block.isImage) &&
+        (source.bookSourceType == bookSourceTypeImage || fullImageStyle);
     final List<ContentBlock> finalBlocks;
     final String contentText;
     if (hasImages) {
@@ -1713,7 +1756,7 @@ class SourceParser {
       content: contentText.trim(),
       pages: pages,
       resources: resources,
-      imageStyle: parseContentImageStyle(rule.imageStyle),
+      imageStyle: imageStyle,
       diagnostics: diagnostics,
       blocks: finalBlocks,
     );
@@ -2517,41 +2560,53 @@ class SourceParser {
         statusCode: response.statusCode,
       );
     }
+    // 书源 `loginCheckJs`：在 HTTP 成功响应之后、bodyJs / webView 处理之前
+    // 执行一次登录检查，脚本拿到响应对象（`result.body` / `result.url`），
+    // 脚本对响应的修改（新正文、新 URL、`java.connect` 的新响应）回写到
+    // 后续解析；任何异常或能力缺失都只降级为原响应，不中断解析。
+    final SourceResponse checkedResponse = await _applyLoginCheckJs(
+      script: source.loginCheckJs,
+      response: response,
+      phase: phase,
+      url: finalUrl,
+      source: source,
+    );
+    final checkedUrl = _pageUrl(checkedResponse, request.url);
     final bodyJs = built.bodyJs;
     final SourceResponse httpResponse;
     if (bodyJs == null) {
-      if (response.body.trim().isEmpty) {
+      if (checkedResponse.body.trim().isEmpty) {
         throw ParserException.fromDiagnostic(
           diagnostic: const JsDiagnostic(
             code: RuleDiagnosticCode.noMatch,
             message: '响应正文为空',
           ),
           phase: phase,
-          url: finalUrl,
-          statusCode: response.statusCode,
+          url: checkedUrl,
+          statusCode: checkedResponse.statusCode,
         );
       }
-      httpResponse = response;
+      httpResponse = checkedResponse;
     } else {
       // 配置了 bodyJs 时即便原始响应 body 为空/空白也执行脚本，
       // 与官方 AnalyzeUrl 普通 HTTP 分支只判断 bodyJs != null 一致。
       final body = await _applyBodyJs(
         script: bodyJs,
-        response: response,
+        response: checkedResponse,
         phase: phase,
-        url: finalUrl,
+        url: checkedUrl,
         source: source,
       );
       httpResponse = SourceResponse(
-        url: response.url,
-        statusCode: response.statusCode,
+        url: checkedResponse.url,
+        statusCode: checkedResponse.statusCode,
         body: body,
-        headers: response.headers,
-        setCookieHeaders: response.setCookieHeaders,
-        contentType: response.contentType,
-        charset: response.charset,
-        bodyBytes: response.bodyBytes,
-        duration: response.duration,
+        headers: checkedResponse.headers,
+        setCookieHeaders: checkedResponse.setCookieHeaders,
+        contentType: checkedResponse.contentType,
+        charset: checkedResponse.charset,
+        bodyBytes: checkedResponse.bodyBytes,
+        duration: checkedResponse.duration,
       );
     }
     // URL 选项 `webView:true`：把本次传输层已获取的 HTML 交给平台离屏渲染，
@@ -2562,6 +2617,63 @@ class SourceParser {
       response: httpResponse,
       phase: phase,
       requestUrl: request.url,
+    );
+  }
+
+  /// 执行书源 `loginCheckJs`：在 HTTP 成功响应之后、bodyJs 之前运行一次
+  /// 登录检查脚本，并把脚本对响应的修改回写到后续解析。
+  ///
+  /// 脚本以 Legado 形态拿到响应对象：全局 `result` 为 `{body, url}`，
+  /// 脚本内的 `result.body()` / `result.url()` 由
+  /// [buildLoginCheckJsScript] 改写为属性访问；脚本可以用字符串返回替换正文，
+  /// 也可以把 `result` 换成新响应对象（如 `java.connect(url)` 的返回值）。
+  /// 包裹脚本以 JSON 信封回传修改（见 [decodeLoginCheckJsOutcome]）。
+  ///
+  /// 未注入 JS 引擎、脚本执行失败、无结果或信封非法时一律降级返回原响应，
+  /// 不中断解析。
+  Future<SourceResponse> _applyLoginCheckJs({
+    required String? script,
+    required SourceResponse response,
+    required String phase,
+    required String url,
+    required BookSource source,
+  }) async {
+    if (script == null || script.trim().isEmpty) return response;
+    final evaluator = jsEvaluator;
+    if (evaluator == null) return response;
+    final JsEvaluationResult result;
+    try {
+      result = await evaluator.evaluate(
+        buildLoginCheckJsScript(script: script, url: url),
+        content: response.body,
+        context: _sourceContext(source: source, pageUrl: url),
+      );
+    } catch (_) {
+      // 登录检查失败只降级，不中断解析。
+      return response;
+    }
+    final outcome = decodeLoginCheckJsOutcome(result.values);
+    if (outcome == null || outcome.isEmpty) return response;
+    return _loginCheckedResponse(response, outcome);
+  }
+
+  /// 按 `loginCheckJs` 信封构造回写后的响应。
+  ///
+  /// 只替换信封给出的字段；`headers` 与 `duration` 沿用原响应。
+  /// 新响应不再携带原始响应字节与 `Set-Cookie` 行：正文已被脚本改写，
+  /// 旧的二进制视图与 Cookie 行不再对应新正文。
+  SourceResponse _loginCheckedResponse(
+    SourceResponse response,
+    LoginCheckJsOutcome outcome,
+  ) {
+    return SourceResponse(
+      url: outcome.url ?? response.url,
+      statusCode: outcome.statusCode ?? response.statusCode,
+      body: outcome.body ?? response.body,
+      headers: response.headers,
+      contentType: outcome.contentType ?? response.contentType,
+      charset: outcome.charset ?? response.charset,
+      duration: response.duration,
     );
   }
 
@@ -2875,6 +2987,8 @@ class SourceParser {
     sourceUrl: source.bookSourceUrl,
     sourceVariable: _sourceVariableSnapshot(source),
     sourceHeaders: _sourceHeaderSnapshot(source.header),
+    // 书源级 Cookie 开关：桥接层据此决定是否保存响应 Set-Cookie。
+    sourceEnabledCookieJar: source.enabledCookieJar,
     // 只读书籍 / 章节快照：由调用方从真实解析产物传入，缺省为 null，
     // 不按 URL 推导伪造。
     book: book,
@@ -2890,6 +3004,7 @@ class SourceParser {
     required String fieldPrefix,
     required String pageUrl,
     required String body,
+    required bool applyCheckKeyWord,
   }) async {
     final context = _sourceContext(source: source, pageUrl: pageUrl);
     final listResponse = await _eval(
@@ -3028,7 +3143,7 @@ class SourceParser {
       if (skippedEntry != null) throw skippedEntry;
     }
     final checkKeyWord = rule.checkKeyWord?.trim() ?? '';
-    if (checkKeyWord.isNotEmpty) {
+    if (applyCheckKeyWord && checkKeyWord.isNotEmpty) {
       final matched = books
           .where(
             (b) =>

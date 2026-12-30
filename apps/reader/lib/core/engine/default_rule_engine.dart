@@ -38,7 +38,8 @@ abstract interface class SessionAwareJsEvaluator implements JsEvaluator {
 /// - `##$##` 独立模板替换（语义待验证：`基础规则##$##模板`，基础结果作为
 ///   `value` 注入模板上下文；模板部分走模板求值，需要 JS 引擎而当前未接入
 ///   时输出 `E_CAPABILITY_UNSUPPORTED` 诊断，不静默当字面量替换）
-/// - `||`（首个非空）、`&&`（拼接 / 按索引合并）、`%%`（交叉合并）
+/// - `||`（首个非空）、`&&`（标量拼接 / 按索引合并；列表容器上下文按分支
+///   顺序追加）、`%%`（交叉合并）
 /// - `@get:` 取书源变量、`{{}}` 模板（纯变量/JSONPath 子集；注入 [JsEvaluator] 后交给 JS；
 ///   需要 JS 引擎而未接入时输出 `E_CAPABILITY_UNSUPPORTED` 诊断）
 /// - `@js:` / `<js>` / `base@js:`：委托给 [JsEvaluator]；未注入时先尝试
@@ -212,6 +213,18 @@ class DefaultRuleEngine implements JsExecutionRuleEngine {
         ),
       );
     }
+    // 列表容器上下文（bookList / chapterList 等）：`&&` 按分支出现顺序追加，
+    // 每个分支命中的容器条目完整保留（对应 Legado `getElements` 语义）。
+    // 标量字段上下文不进入此分支，保持原有按索引拼接行为不变。
+    if (_isListContainerContext(ctx)) {
+      final out = <String>[];
+      for (final list in results) {
+        for (final value in list) {
+          if (value.isNotEmpty) out.add(value);
+        }
+      }
+      return out;
+    }
     final maxLength = results.fold<int>(
       0,
       (max, list) => list.length > max ? list.length : max,
@@ -227,6 +240,14 @@ class DefaultRuleEngine implements JsExecutionRuleEngine {
     }
     return out;
   }
+
+  /// 当前求值是否处于「列表容器」上下文（bookList / chapterList / init 等）。
+  ///
+  /// 解析层通过 [RuleContext.cssElementAsHtml] / [RuleContext.xpathElementAsXml]
+  /// 标记容器字段：命中元素以原始 HTML/XML 保留，交给后续条目字段继续解析；
+  /// 单值字段（name、author 等）该标记为 false，走标量规则语义。
+  static bool _isListContainerContext(RuleContext ctx) =>
+      ctx.cssElementAsHtml || ctx.xpathElementAsXml;
 
   Future<List<String>> _evalCross(
     List<String> parts,

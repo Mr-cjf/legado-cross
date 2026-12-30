@@ -42,6 +42,7 @@ BookSource _imageSource({
   String? replaceRegex,
   String? sourceRegex,
   String? header,
+  String? imageStyle,
   int bookSourceType = 2,
 }) {
   return BookSource.fromJson(<String, dynamic>{
@@ -56,6 +57,7 @@ BookSource _imageSource({
       'nextContentUrl': ?nextContentUrl,
       'replaceRegex': ?replaceRegex,
       'sourceRegex': ?sourceRegex,
+      'imageStyle': ?imageStyle,
     },
   });
 }
@@ -454,6 +456,79 @@ void main() {
       expect(result.content, isNot(contains('<img')));
       expect(result.content, isNot(contains('emoji.png')));
       expect(result.content, isNot(contains('ad.jpg')));
+    });
+
+    test('type=0 文字源 imageStyle=FULL 且正文含 img 标签时切图文模式并保留图片块', () async {
+      const html =
+          '<html><body><div id="content">'
+          '<p>第一段内容</p>'
+          '<img data-original="/comic/01.jpg" alt="插图一">'
+          '<p>第二段内容</p>'
+          '<img data-original="/comic/02.jpg">'
+          '</div></body></html>';
+      final http = FakeSourceHttpClient(<String, Object>{_chapterUrl: html});
+      final parser = SourceParser(
+        ruleEngine: DefaultRuleEngine(),
+        httpClient: http,
+      );
+
+      final result = await parser.content(
+        _imageSource(
+          content: '#content@html',
+          imageStyle: 'FULL',
+          bookSourceType: 0,
+        ),
+        _chapterUrl,
+      );
+
+      expect(result.imageStyle?.mode, ContentImageMode.full);
+      expect(result.hasBlocks, isTrue);
+      expect(result.blocks.map((b) => b.type).toList(), <String>[
+        ContentBlock.typeText,
+        ContentBlock.typeImage,
+        ContentBlock.typeText,
+        ContentBlock.typeImage,
+      ]);
+      // 页面图片只有 data-original（无 src），仍按懒加载属性提取。
+      expect(
+        result.blocks.where((b) => b.isImage).map((b) => b.src).toList(),
+        <String>[
+          'https://comic.example/comic/01.jpg',
+          'https://comic.example/comic/02.jpg',
+        ],
+      );
+      expect(
+        result.blocks.firstWhere((b) => b.isImage).alt,
+        '插图一',
+      );
+      // 图片标签改由图片块承载，正文文本不再包含 <img。
+      expect(result.content, isNot(contains('<img')));
+      expect(result.content, contains('第一段内容'));
+      expect(result.content, contains('第二段内容'));
+    });
+
+    test('type=0 文字源 imageStyle=FULL 但正文不含 img 标签时仍走文本路径', () async {
+      const html =
+          '<html><body><div id="content"><p>纯文本正文</p></div></body></html>';
+      final http = FakeSourceHttpClient(<String, Object>{_chapterUrl: html});
+      final parser = SourceParser(
+        ruleEngine: DefaultRuleEngine(),
+        httpClient: http,
+      );
+
+      final result = await parser.content(
+        _imageSource(
+          content: '#content@html',
+          imageStyle: 'FULL',
+          bookSourceType: 0,
+        ),
+        _chapterUrl,
+      );
+
+      expect(result.imageStyle?.mode, ContentImageMode.full);
+      expect(result.blocks, isEmpty);
+      expect(result.hasBlocks, isFalse);
+      expect(result.content, contains('纯文本正文'));
     });
 
     test('type=2 漫画源保留图文顺序和图片替代文本', () async {

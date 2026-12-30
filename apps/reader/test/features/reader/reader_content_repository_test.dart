@@ -1143,6 +1143,7 @@ class _FakeParser extends SourceParser {
     BookSource source,
     String bookUrl, {
     String? fallbackName,
+    Map<String, dynamic>? book,
   }) async {
     bookInfoCalls += 1;
     return BookInfo(name: '静态详情', author: '作者', bookUrl: bookUrl);
