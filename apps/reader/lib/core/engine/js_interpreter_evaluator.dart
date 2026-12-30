@@ -96,6 +96,7 @@ import 'js_execution_context.dart';
 import 'js_execution_evaluator.dart';
 import 'js_host_await.dart';
 import 'js_http_bridge.dart';
+import 'js_jsoup_bridge.dart';
 import 'js_rule_variables.dart';
 import 'js_sleep_bridge.dart';
 import 'js_source_bridge.dart';
@@ -118,6 +119,7 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
     this.sourceFormToast,
     this.onToast,
     this.enableToast = false,
+    this.enableJsoup = false,
   });
 
   /// `cookie.*` 桥使用的 Cookie 存储。
@@ -186,6 +188,13 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
 
   /// 未提供 [onToast] 时是否仍注入 no-op 的 `java.toast` / `java.longToast`。
   final bool enableToast;
+
+  /// 是否注入 `org.jsoup.Jsoup` 桥（`org.jsoup.Jsoup.parse(html)`）。
+  ///
+  /// 默认 false：不注入 `org` 全局对象，默认注入表与既有行为保持不变。
+  /// 为 true 时注入最小子集（见 `js_jsoup_bridge.dart`）：只做本地 HTML 解析
+  /// 与 CSS 选择，不联网、不执行脚本、不暴露原生 DOM 对象。
+  final bool enableJsoup;
 
   /// 单条脚本的最大长度（字符）。
   static const int maxScriptLength = 65536;
@@ -475,6 +484,11 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
       javaBridge.addAll(buildJsToastBridge(onToast: toast));
     }
     interpreter.setGlobal('java', javaBridge);
+    // Jsoup 桥：仅在显式开启 [enableJsoup] 时注入 `org` 全局对象，默认注入
+    // 表不变；只做本地解析与 CSS 选择，不联网、不执行脚本。
+    if (enableJsoup) {
+      interpreter.setGlobal('org', buildJsJsoupBridge());
+    }
     interpreter.setGlobal(
       'Packages',
       createPackagesSleepBridge(host: asyncHost, execution: execution),
