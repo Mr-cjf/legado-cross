@@ -827,7 +827,9 @@ void main() {
       expect(toc.single.title, '第一章');
       final chapter = await repo.loadChapter(book, 0);
       expect(chapter.content, '正文');
-      expect(built.parser.bookInfoCalls, 2, reason: '详情一次，目录阶段读取详情规则一次');
+      // 详情快照在来源键、书籍地址、书源配置与目录输入一致时由目录阶段复用，
+      // 不再二次解析详情规则；开关默认关闭时静态源仍不阻断的语义不变。
+      expect(built.parser.bookInfoCalls, 1, reason: '详情一次，目录阶段复用同一成功详情快照');
       expect(built.parser.tocCalls, 1);
       expect(built.parser.contentCalls, 1);
     });

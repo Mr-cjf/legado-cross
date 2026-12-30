@@ -658,6 +658,8 @@ class _AddSourceDialogState extends State<_AddSourceDialog> {
                 header: true,
                 child: Text(
                   title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: Theme.of(context).textTheme.titleLarge,
                 ),
               ),
