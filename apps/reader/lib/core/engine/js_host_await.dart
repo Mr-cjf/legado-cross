@@ -281,7 +281,15 @@ String _adaptLegacyAsyncHostCalls(String script) {
     if (prefixEnd > 0 && tokens[prefixEnd - 1].type == TokenType.keywordAsync) {
       prefixEnd--;
     }
-    if (prefixEnd != 1 || tokens[0].type != TokenType.leftParen) continue;
+    // IIFE 必须是最后一个顶层表达式语句：`(` 要么位于脚本开头，要么紧跟
+    // 前一条顶层语句的分号（如 `java.longToast(...);\n(function(){...})()`）。
+    if (prefixEnd < 1 || tokens[prefixEnd - 1].type != TokenType.leftParen) {
+      continue;
+    }
+    final parenStart = prefixEnd - 1;
+    if (parenStart > 0 && tokens[parenStart - 1].type != TokenType.semicolon) {
+      continue;
+    }
     final afterBrace = scope.end + 1;
     if (afterBrace + 2 >= tokens.length) continue;
     if (tokens[afterBrace].type != TokenType.rightParen ||
@@ -290,7 +298,9 @@ String _adaptLegacyAsyncHostCalls(String script) {
       continue;
     }
     var tail = afterBrace + 3;
-    if (tokens[tail].type == TokenType.semicolon) tail++;
+    if (tail < tokens.length && tokens[tail].type == TokenType.semicolon) {
+      tail++;
+    }
     if (tail != tokens.length) continue;
     convertibleRoot = scope;
     break;

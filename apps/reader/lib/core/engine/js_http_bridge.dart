@@ -4,7 +4,9 @@ import 'dart:io' show InternetAddress, InternetAddressType;
 
 import 'package:js_interpreter/js_interpreter.dart';
 
+import '../contracts/rule_engine.dart';
 import '../contracts/source_http_client.dart';
+import 'js_async_host.dart';
 import 'js_source_response.dart';
 
 /// 可注入的主机解析器：返回目标主机的全部 IP 字面量地址。
@@ -268,7 +270,9 @@ class JsHttpBridge {
     } on JsHttpBridgeException {
       rethrow;
     } catch (_) {
-      throw const JsHttpBridgeException('transport_failed');
+      // 传输层失败（连接重置/中断等）映射为可重试的 HTTP 诊断，见
+      // [JsHttpTransportException]；安全校验拒绝仍走上面的 JsHttpBridgeException。
+      throw const JsHttpTransportException();
     }
     _validateResponse(response);
     return response;
@@ -914,4 +918,24 @@ class JsHttpBridgeException implements Exception {
 
   @override
   String toString() => 'JsHttpBridgeException($code)';
+}
+
+/// HTTP 传输层失败（连接重置、网络中断等）的脱敏异常。
+///
+/// 保留 `transport_failed` 的既有诊断文案，同时实现
+/// [JsAsyncHostCodedError]，使 [JsAsyncHost] 把对外错误码归为
+/// [RuleDiagnosticCode.http]（而不是 `E_JS_EXCEPTION`）：上层
+/// `parseExploreUrlAsync` 等据此识别为网络/HTTP 错误并执行有限重试。
+/// 安全校验（同源、公网、重定向、请求头等）拒绝仍抛
+/// [JsHttpBridgeException]，归类保持 `E_JS_EXCEPTION` 不变。
+class JsHttpTransportException
+    implements JsHttpBridgeException, JsAsyncHostCodedError {
+  const JsHttpTransportException();
+
+  /// 对外诊断码：可重试的 HTTP 诊断。
+  @override
+  String get code => RuleDiagnosticCode.http;
+
+  @override
+  String toString() => 'JsHttpBridgeException(transport_failed)';
 }

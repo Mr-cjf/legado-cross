@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:legado_cross/core/contracts/rule_engine.dart';
 import 'package:legado_cross/core/contracts/source_http_client.dart';
+import 'package:legado_cross/core/engine/js_reading_context.dart';
 import 'package:legado_cross/core/parser/parser.dart';
 
 import 'parser_test_support.dart';
@@ -78,8 +79,84 @@ void main() {
       expect(nameRequest.content, 'info-container');
       expect(nameRequest.context.baseUrl, _bookUrl);
       expect(nameRequest.context.sourceKey, testSourceUrl);
+      // 旧调用方未传 book / fallbackName：详情阶段不注入伪造的 book 快照。
+      expect(nameRequest.context.book, isNull);
       final downloadRequest = engine.requestsFor('.download@href').single;
       expect(downloadRequest.mode, RuleResultMode.all);
+    });
+
+    test('ruleBookInfo 求值注入调用方 book 快照（{{book.name}} / {{book.coverUrl}}）', () async {
+      final http = FakeSourceHttpClient(<String, Object>{_bookUrl: _bookHtml});
+      final engine = FakeRuleEngine((request) {
+        final book = request.context.book;
+        if (request.rule == '{{book.name}}') {
+          return one(book?['name'] as String? ?? '');
+        }
+        if (request.rule == '{{book.coverUrl}}') {
+          return one(book?['coverUrl'] as String? ?? '');
+        }
+        return const RuleResponse();
+      });
+      final parser = SourceParser(ruleEngine: engine, httpClient: http);
+      final bridge = buildJsBookBridge(
+        book: const BookInfo(
+          name: '缓存书名',
+          author: '作者乙',
+          bookUrl: _bookUrl,
+          tocUrl: 'https://example.test/toc/cached',
+          coverUrl: 'https://img.example.test/cover/1.jpg',
+        ),
+      );
+      // 书籍快照补齐 coverUrl 投影。
+      expect(bridge['coverUrl'], 'https://img.example.test/cover/1.jpg');
+
+      final info = await parser.bookInfo(
+        bookInfoSource(
+          ruleBookInfo: <String, dynamic>{
+            'name': '{{book.name}}',
+            'coverUrl': '{{book.coverUrl}}',
+          },
+        ),
+        _bookUrl,
+        book: bridge,
+      );
+
+      expect(info.name, '缓存书名');
+      expect(info.coverUrl, 'https://img.example.test/cover/1.jpg');
+      final nameRequest = engine.requestsFor('{{book.name}}').single;
+      expect(nameRequest.context.book?['name'], '缓存书名');
+      expect(
+        nameRequest.context.book?['coverUrl'],
+        'https://img.example.test/cover/1.jpg',
+      );
+    });
+
+    test('未传 book 且 fallbackName 非空时退化为 {name: fallbackName}', () async {
+      final http = FakeSourceHttpClient(<String, Object>{_bookUrl: _bookHtml});
+      final engine = FakeRuleEngine((request) {
+        if (request.rule == '{{book.name}}') {
+          return one(request.context.book?['name'] as String? ?? '未注入 book');
+        }
+        return const RuleResponse();
+      });
+      final parser = SourceParser(ruleEngine: engine, httpClient: http);
+
+      final info = await parser.bookInfo(
+        bookInfoSource(
+          ruleBookInfo: <String, dynamic>{
+            'name': '{{book.name}}',
+            'tocUrl': 'a.toc@href',
+          },
+        ),
+        _bookUrl,
+        fallbackName: '  回退书名  ',
+      );
+
+      expect(info.name, '回退书名');
+      expect(
+        engine.requestsFor('{{book.name}}').single.context.book,
+        <String, dynamic>{'name': '回退书名'},
+      );
     });
 
     test('未配置 tocUrl 时回退为详情页 URL，canReName 0 为 false', () async {

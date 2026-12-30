@@ -6,15 +6,16 @@
 ///   `Map<String, dynamic>`，供 JS 宿主分别注入为 `book` / `chapter` 全局
 ///   对象；全部成员都是只读字段或只读快照方法，不发起任何 IO/网络，不持有
 ///   书库、变量仓库或请求对象引用，也不保留可写入的集合引用。
-/// - 字段取自现有模型：[BookInfo] 投影 `name` / `bookUrl` / `tocUrl`；
-///   [Chapter] 投影 `title` / `url` / `index`，`tag` 由调用方按需提供。
+/// - 字段取自现有模型：[BookInfo] 投影 `name` / `bookUrl` / `tocUrl` /
+///   `coverUrl`；[Chapter] 投影 `title` / `url` / `index`，`tag` 由调用方
+///   按需提供。
 ///   缺失的可选值（`variable` / `tag`）原样保留为 null，不用空串、默认
 ///   文本或模型里的其他标志伪造；真实空串保持空串，不 trim、不补默认值。
 /// - 只读：不提供 `putVariable` / `setVariable` / `putImgUrl` / `putLyric`
 ///   / `update` 等任何写入成员。`getVariable()` 返回构造时已固化的只读
 ///   变量快照原文（未提供为 null，空串保持空串），忽略多余实参，不暴露
 ///   也不回写底层变量存储。
-/// - URL 凭据过滤：投影 `bookUrl` / `tocUrl` / `url` 时，若 URL 的
+/// - URL 凭据过滤：投影 `bookUrl` / `tocUrl` / `coverUrl` / `url` 时，若 URL 的
 ///   authority 段含 userinfo（`user:pass@`），只剥离 userinfo 段，其余
 ///   scheme / host / port / path / query / fragment 原样保留；无 userinfo
 ///   的 URL 原样返回，避免向 JS 泄露 URL 内嵌凭据。
@@ -58,7 +59,8 @@ String _stripUrlCredentials(String raw) {
 
 /// 构造只读 `book` 上下文快照。
 ///
-/// - [book]：现有书籍详情模型；投影 `name` / `bookUrl` / `tocUrl`。
+/// - [book]：现有书籍详情模型；投影 `name` / `bookUrl` / `tocUrl` /
+///   `coverUrl`（`coverUrl` 与 URL 字段同规则，剥离 userinfo 凭据段）。
 /// - [variable]：调用方显式提供的书籍变量只读快照（原样保留；未提供为
 ///   null，空串保持空串）；不读取也不持有任何变量仓库。
 Map<String, dynamic> buildJsBookBridge({
@@ -72,6 +74,7 @@ Map<String, dynamic> buildJsBookBridge({
     'name': book.name,
     'bookUrl': _stripUrlCredentials(book.bookUrl),
     'tocUrl': _stripUrlCredentials(book.tocUrl),
+    'coverUrl': _stripUrlCredentials(book.coverUrl),
     'getVariable': getVariable,
   };
 }

@@ -132,4 +132,72 @@ void main() {
     expect(error.field, 'ruleExplore.bookList');
     expect(error.message, contains('ruleSearch'));
   });
+
+  group('发现阶段不执行 checkKeyWord 过滤', () {
+    test('ruleExplore 为空 + ruleSearch.checkKeyWord 不匹配时 exploreBooks 仍返回书单', () async {
+      final parser = parserWith(_html);
+      final source = _source(
+        ruleExplore: <String, dynamic>{},
+        ruleSearch: <String, dynamic>{
+          ..._rule('class.result', kind: '.tag@text'),
+          'checkKeyWord': '绿帽',
+        },
+      );
+
+      final books = await parser.exploreBooks(source, _category);
+
+      expect(books, hasLength(1));
+      expect(books.single.name, '搜索条目');
+      expect(books.single.bookUrl, '$testSourceUrl/r/1');
+    });
+
+    test('ruleExplore 自带 checkKeyWord 不匹配时 exploreBooks 同样不过滤', () async {
+      final parser = parserWith(_html);
+      final source = _source(
+        ruleExplore: <String, dynamic>{
+          ..._rule('class.entry', kind: '.tag@text'),
+          'checkKeyWord': '不存在的关键词',
+        },
+        ruleSearch: _rule('class.result', kind: '.tag@text'),
+      );
+
+      final books = await parser.exploreBooks(source, _category);
+
+      expect(books.map((book) => book.name), ['条目甲', '条目乙']);
+    });
+
+    test('同一书源 search 阶段仍执行 checkKeyWord 过滤并报错', () async {
+      final searchUrl =
+          'https://example.test/search?q=${Uri.encodeComponent('绿帽')}&page=1';
+      final parser = SourceParser(
+        ruleEngine: DefaultRuleEngine(),
+        httpClient: FakeSourceHttpClient(<String, Object>{
+          _url: _html,
+          searchUrl: _html,
+        }),
+      );
+      final source = BookSource.fromJson(<String, dynamic>{
+        'bookSourceUrl': testSourceUrl,
+        'bookSourceName': '回退源',
+        'searchUrl': 'https://example.test/search?q={{key}}&page={{page}}',
+        'exploreUrl': '[{"title":"分类","url":"/list/{{page}}.html"}]',
+        'ruleExplore': <String, dynamic>{},
+        'ruleSearch': <String, dynamic>{
+          ..._rule('class.result', kind: '.tag@text'),
+          'checkKeyWord': '绿帽',
+        },
+      });
+
+      final books = await parser.exploreBooks(source, _category);
+      expect(books, hasLength(1));
+
+      final error = await captureParserException(
+        () => parser.search(source, '绿帽'),
+      );
+      expect(error.kind, ParserErrorKind.emptyResult);
+      expect(error.outcome, RuleOutcome.noMatch);
+      expect(error.phase, 'search');
+      expect(error.field, 'ruleSearch.checkKeyWord');
+    });
+  });
 }

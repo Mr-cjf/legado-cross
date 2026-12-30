@@ -135,6 +135,19 @@ void main() {
       );
     });
 
+    test('前置语句 + 末尾同步 IIFE 仍可转换，前置语句原样保留', () {
+      expect(
+        adaptLegacyHostExpression(
+          "java.longToast('start');\n"
+          '(function(){ var html = java.connect(url).getBody();'
+          ' return html; })();',
+        ),
+        "java.longToast('start');\n"
+        '(async function(){ var html = (await java.connect(url)).getBody();'
+        ' return html; })();',
+      );
+    });
+
     test('嵌套非 async 函数内不改写（fail-closed）', () {
       const source =
           'var f = function(){ return java.connect(url).getBody(); };\n'
@@ -229,6 +242,29 @@ void main() {
 
       expect(result.diagnostics, isEmpty);
       expect(result.values, <String>['ajax-ok']);
+    });
+
+    test('前置 longToast 语句 + 同步 IIFE 经自动 await 取值', () async {
+      final events = <String>[];
+      final http = FakeSourceHttpClient(<String, Object>{
+        '$_host/so': 'iife-ok',
+      });
+      final evaluator = JsInterpreterEvaluator(
+        httpClient: http,
+        enableToast: true,
+        onToast: (message, {long}) => events.add('toast:$message'),
+      );
+
+      final result = await evaluator.evaluate(
+        "java.longToast('start');\n"
+        '(function(){ var html = java.connect("$_host/so").getBody();'
+        ' return html; })();',
+        context: const RuleContext(baseUrl: _host, sourceUrl: _host),
+      );
+
+      expect(result.diagnostics, isEmpty);
+      expect(result.values, <String>['iife-ok']);
+      expect(events, <String>['toast:start']);
     });
   });
 }

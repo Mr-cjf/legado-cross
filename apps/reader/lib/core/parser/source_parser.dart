@@ -137,6 +137,7 @@ class SourceParser {
       fieldPrefix: 'ruleSearch',
       pageUrl: pageUrl,
       body: response.body,
+      applyCheckKeyWord: true,
     );
   }
 
@@ -901,6 +902,9 @@ class SourceParser {
       fieldPrefix: effectiveFieldPrefix,
       pageUrl: pageUrl,
       body: response.body,
+      // Legado 语义：checkKeyWord 仅用于搜索校验；发现阶段即使整条回退
+      // ruleSearch，也不执行该过滤（Icu 等发现源据此正常返回书单）。
+      applyCheckKeyWord: false,
     );
   }
 
@@ -910,6 +914,12 @@ class SourceParser {
 
   /// 抓取 [bookUrl] 页面并按 `ruleBookInfo` 解析书籍详情。
   ///
+  /// 可选的 [book] 为调用方从真实解析产物构建的只读书籍上下文快照（如
+  /// [buildJsBookBridge] 的返回值），原样透传进本阶段每个 [RuleContext]，
+  /// 供 `{{book.name}}` / `{{book.coverUrl}}` 等规则读取。缺省为 null 时，
+  /// 仅在 [fallbackName] 非空的情况下退化为最小 `{name: fallbackName}`
+  /// 投影；否则保持 null，不伪造其他字段。
+  ///
   /// 可选的 [fallbackName] 仅用于书源缺少 `ruleBookInfo.name`、提供了可用的
   /// `ruleBookInfo.tocUrl` 规则且调用方传入真实非空书名时：此时以
   /// [fallbackName] 的 trim 结果作为书名跳过 name 必取，仍按原规则从详情页
@@ -918,6 +928,7 @@ class SourceParser {
     BookSource source,
     String bookUrl, {
     String? fallbackName,
+    Map<String, dynamic>? book,
   }) async {
     final sample = OfflineSample.tryParse(source);
     if (sample != null) {
@@ -927,7 +938,12 @@ class SourceParser {
       stage: '详情',
       field: 'ruleBookInfo.name',
       countOf: (_) => 1,
-      action: () => _bookInfo(source, bookUrl, fallbackName: fallbackName),
+      action: () => _bookInfo(
+        source,
+        bookUrl,
+        fallbackName: fallbackName,
+        book: book,
+      ),
     );
   }
 
@@ -935,6 +951,7 @@ class SourceParser {
     BookSource source,
     String bookUrl, {
     String? fallbackName,
+    Map<String, dynamic>? book,
   }) async {
     const phase = 'bookInfo';
     if (bookUrl.trim().isEmpty) {
@@ -955,7 +972,18 @@ class SourceParser {
     }
     final response = await _fetch(phase: phase, url: bookUrl, source: source);
     final pageUrl = _pageUrl(response, bookUrl);
-    var context = _sourceContext(source: source, pageUrl: pageUrl);
+    // 书籍上下文：调用方传入的只读快照优先；未提供时仅在 fallbackName
+    // 非空的情况下退化为最小 `{name}` 投影，否则保持 null（旧行为）。
+    final bookContext =
+        book ??
+        (resolvedFallbackName.isEmpty
+            ? null
+            : <String, dynamic>{'name': resolvedFallbackName});
+    var context = _sourceContext(
+      source: source,
+      pageUrl: pageUrl,
+      book: bookContext,
+    );
     Object? content = response.body;
     if (rule.init != null && rule.init!.trim().isNotEmpty) {
       final initResponse = await _eval(
@@ -1438,6 +1466,10 @@ class SourceParser {
     final imageSourceHint = imageSourceKindHint(staticContentRule);
     final subSelector = rule.subContent?.trim() ?? '';
     final subImageSourceHint = imageSourceKindHint(subSelector);
+    // `ruleContent.imageStyle` 的显示模式：仅在显式为 `FULL` 且提取的正文值
+    // 确实含 `<img` 标签时，文字源也进入图文块路径（见下方页面循环）。
+    final imageStyle = parseContentImageStyle(rule.imageStyle);
+    final fullImageStyle = imageStyle?.mode == ContentImageMode.full;
     // 跨页共享：同一图片 URL 只输出一次，避免重复追加。
     final seenImageSrcs = <String>{};
     final chapterBlocks = <ContentBlock>[];
@@ -1588,7 +1620,17 @@ class SourceParser {
       final pageBlocks = <ContentBlock>[];
       // 仅图片型书源（bookSourceType == 2）启用图文块模式；文字源（含 type 0）
       // 即使 @html 内嵌表情或广告图，也沿用原有文本提取、清洗与替换路径。
-      if (source.bookSourceType == bookSourceTypeImage &&
+      // 例外：`ruleContent.imageStyle` 显式为 `FULL` 且提取的正文值确实含
+      // `<img` 标签时，文字源也走同一条图文块路径并保留图片块；提取值不含
+      // 图片标签或未配置 imageStyle 的 type 0 行为保持不变。
+      final contentHasImgTag = <String>[
+        ...extraction.values,
+        ...subValues,
+      ].any((value) => value.contains('<img'));
+      final useImageBlocks =
+          source.bookSourceType == bookSourceTypeImage ||
+          (fullImageStyle && contentHasImgTag);
+      if (useImageBlocks &&
           (extraction.values.isNotEmpty ||
               subValues.isNotEmpty ||
               webJsImageUrls.isNotEmpty)) {
@@ -1682,8 +1724,8 @@ class SourceParser {
     // （纯图正文 content 可为空串）；纯文本正文 blocks 保持空列表，content
     // 维持原有文本语义。
     final hasImages =
-        source.bookSourceType == bookSourceTypeImage &&
-        chapterBlocks.any((block) => block.isImage);
+        chapterBlocks.any((block) => block.isImage) &&
+        (source.bookSourceType == bookSourceTypeImage || fullImageStyle);
     final List<ContentBlock> finalBlocks;
     final String contentText;
     if (hasImages) {
@@ -1713,7 +1755,7 @@ class SourceParser {
       content: contentText.trim(),
       pages: pages,
       resources: resources,
-      imageStyle: parseContentImageStyle(rule.imageStyle),
+      imageStyle: imageStyle,
       diagnostics: diagnostics,
       blocks: finalBlocks,
     );
@@ -2890,6 +2932,7 @@ class SourceParser {
     required String fieldPrefix,
     required String pageUrl,
     required String body,
+    required bool applyCheckKeyWord,
   }) async {
     final context = _sourceContext(source: source, pageUrl: pageUrl);
     final listResponse = await _eval(
@@ -3028,7 +3071,7 @@ class SourceParser {
       if (skippedEntry != null) throw skippedEntry;
     }
     final checkKeyWord = rule.checkKeyWord?.trim() ?? '';
-    if (checkKeyWord.isNotEmpty) {
+    if (applyCheckKeyWord && checkKeyWord.isNotEmpty) {
       final matched = books
           .where(
             (b) =>
