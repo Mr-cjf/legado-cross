@@ -89,6 +89,7 @@ import '../contracts/source_http_client.dart';
 import '../contracts/source_web_view.dart';
 import 'in_memory_js_host_cache.dart';
 import 'js_async_host.dart';
+import 'js_browser_await_bridge.dart';
 import 'js_disk_cache.dart';
 import 'js_document_bridge.dart';
 import 'js_evaluator.dart';
@@ -469,6 +470,19 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
         timeout: webViewBridge.hostTimeout,
       );
     }
+    // 浏览器人机验证桥：`java.startBrowserAwait(url, title)`。与 WebView 桥
+    // 使用相同的书源来源解析与同源上下文；只要来源可校验就绑定（即使未注入
+    // [webView] 或适配器不支持浏览器验证），让脚本得到固定的
+    // `E_CAPABILITY_UNSUPPORTED` 而不是成员缺失异常。验证成功后 Cookie 由
+    // 桥写入共享 [cookieStore]，不回传给脚本。
+    final browserAwaitBridge = _browserAwaitBridgeFor(context, onHostError);
+    if (browserAwaitBridge != null) {
+      javaBridge[JsBrowserAwaitBridge.memberName] = asyncHost.bind(
+        JsBrowserAwaitBridge.memberName,
+        browserAwaitBridge.handle,
+        timeout: browserAwaitBridge.hostTimeout,
+      );
+    }
     // 表单本地会话的受限 toast 桥：只在显式注入 [sourceFormToast] 时追加
     // `java.toast(message)`，默认规则执行不注入。消息长度/条数/去重由
     // [buildJsSourceFormToastBridge] 与会话层共同约束；不写入日志或诊断，
@@ -531,6 +545,7 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
     void cleanup() {
       httpBridge?.close();
       webViewBridge?.close();
+      browserAwaitBridge?.close();
       asyncHost.close();
     }
 
@@ -682,6 +697,38 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
         onError: onHostError,
       );
     } on JsWebViewBridgeException {
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 按当前规则上下文构造浏览器人机验证桥；来源不可校验时返回 null
+  /// （不注入 `startBrowserAwait` 成员）。
+  ///
+  /// 来源解析与 [_webViewBridgeFor] 相同：非空 `sourceUrl` 可解析为合法的
+  /// http(s) 基址。`webView` 未实现 [SourceBrowserAwaitHost] 时 host 为
+  /// null，桥仍绑定并以 `E_CAPABILITY_UNSUPPORTED` 明确拒绝。
+  JsBrowserAwaitBridge? _browserAwaitBridgeFor(
+    RuleContext context,
+    void Function(String code, String member)? onHostError,
+  ) {
+    final raw = (context.sourceUrl ?? '').trim();
+    if (raw.isEmpty) return null;
+    final baseUri = Uri.tryParse(raw);
+    if (baseUri == null) return null;
+    final adapter = webView;
+    final SourceBrowserAwaitHost? host = adapter is SourceBrowserAwaitHost
+        ? adapter as SourceBrowserAwaitHost
+        : null;
+    try {
+      return JsBrowserAwaitBridge(
+        host: host,
+        sourceUri: baseUri,
+        cookieStore: cookieStore,
+        onError: onHostError,
+      );
+    } on JsBrowserAwaitBridgeException {
       return null;
     } catch (_) {
       return null;

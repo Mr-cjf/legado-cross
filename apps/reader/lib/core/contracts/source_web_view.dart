@@ -27,6 +27,15 @@ abstract final class SourceWebViewErrorCode {
 
   /// 平台返回值不符合约定（缺少 `html` 等）。
   static const String invalidResponse = 'E_WEBVIEW_INVALID_RESPONSE';
+
+  /// 浏览器人机验证被用户取消或窗口关闭。
+  static const String browserCancelled = 'E_WEBVIEW_BROWSER_CANCELLED';
+
+  /// 浏览器人机验证超时（用户未在时限内完成验证）。
+  static const String browserTimeout = 'E_WEBVIEW_BROWSER_TIMEOUT';
+
+  /// 浏览器人机验证能力不可用（平台缺失、通道缺失或已有验证在进行）。
+  static const String browserUnavailable = 'E_WEBVIEW_BROWSER_UNAVAILABLE';
 }
 
 /// WebView 渲染脱敏异常。
@@ -120,3 +129,51 @@ abstract interface class SourceWebView {
 
 /// 计算字符串的 UTF-8 字节数，供体积上限校验复用。
 int sourceWebViewUtf8Bytes(String value) => utf8.encode(value).length;
+
+/// 浏览器人机验证请求。
+///
+/// [url] 是需要人机验证的页面地址，须为 http(s)；实现不自行发起网络请求。
+class SourceBrowserAwaitRequest {
+  const SourceBrowserAwaitRequest({
+    required this.url,
+    required this.title,
+    this.timeout = SourceWebViewLimits.defaultTimeout,
+  });
+
+  /// 需要人机验证的页面地址（http(s)）。
+  final String url;
+
+  /// 展示给用户的窗口标题。
+  final String title;
+
+  /// 本次等待超时；实现将其限制在 [SourceWebViewLimits.minTimeout] 与
+  /// [SourceWebViewLimits.maxTimeout] 之间。
+  final Duration timeout;
+}
+
+/// 浏览器人机验证结果。
+class SourceBrowserAwaitResult {
+  const SourceBrowserAwaitResult({this.cookieHeader});
+
+  /// 验证完成后回写的 Cookie 请求头文本（`a=b; c=d` 形态）；无 Cookie 时
+  /// 为 null。内容不回传给脚本，只供 CookieStore 写入。
+  final String? cookieHeader;
+}
+
+/// 浏览器人机验证能力。
+///
+/// 实现负责参数校验、超时与错误脱敏；失败时抛出 [SourceWebViewException]，
+/// 不以空结果冒充验证成功。
+abstract interface class SourceBrowserAwaitHost {
+  /// 平台是否声明支持该能力；原生插件是否注册只能在 [openBrowserAwait]
+  /// 时发现。
+  bool get supportsBrowserAwait;
+
+  /// 打开浏览器窗口等待用户完成人机验证；失败抛 [SourceWebViewException]。
+  Future<SourceBrowserAwaitResult> openBrowserAwait(
+    SourceBrowserAwaitRequest request,
+  );
+
+  /// 取消进行中的验证窗口；无进行中验证时为空操作。
+  void cancelBrowserAwait();
+}

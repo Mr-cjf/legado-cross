@@ -23,11 +23,18 @@ const String kSourceWebViewRenderMethod = 'render';
 /// WebView 并以错误回复挂起请求；不关闭原生通道，避免旧实例误伤新任务。
 const String kSourceWebViewCancelMethod = 'cancel';
 
+/// 打开浏览器人机验证窗口的方法名：入参 `{url, title, timeoutMs}`，
+/// 返回 `{cookie: String?}`。
+const String kSourceWebViewOpenBrowserAwaitMethod = 'openBrowserAwait';
+
+/// 取消浏览器人机验证窗口的方法名（无参）。
+const String kSourceWebViewCancelBrowserAwaitMethod = 'cancelBrowserAwait';
+
 /// 本地兜底超时相对请求超时的宽限，让原生侧先返回自己的超时错误。
 const Duration _nativeTimeoutGrace = Duration(milliseconds: 500);
 
 /// Android 原生 WebView 渲染实现。
-class AndroidSourceWebView implements SourceWebView {
+class AndroidSourceWebView implements SourceWebView, SourceBrowserAwaitHost {
   AndroidSourceWebView({this._platform, MethodChannel? channel})
     : _channel = channel ?? const MethodChannel(kSourceWebViewChannelName);
 
@@ -45,6 +52,9 @@ class AndroidSourceWebView implements SourceWebView {
 
   /// 本实例尚未完成的渲染请求标识；[close] 只取消这些请求。
   final Set<String> _pendingRequestIds = <String>{};
+
+  /// 是否有浏览器人机验证在途；[close] 据此发送一次取消。
+  bool _browserAwaitPending = false;
 
   @override
   bool get isSupported => _targetPlatform == TargetPlatform.android;
@@ -115,8 +125,93 @@ class AndroidSourceWebView implements SourceWebView {
     if (_closed) return;
     _closed = true;
     if (!isSupported) return;
+    cancelBrowserAwait();
     for (final requestId in _pendingRequestIds.toList(growable: false)) {
       unawaited(_cancelNative(requestId));
+    }
+  }
+
+  @override
+  bool get supportsBrowserAwait => isSupported;
+
+  /// 打开浏览器人机验证窗口并等待用户完成；成功返回验证 Cookie 头。
+  ///
+  /// 非 Android 平台、能力已关闭或已有验证在进行时抛 [SourceWebViewException]；
+  /// 本地兜底超时相对请求超时预留宽限，让原生侧先返回自己的超时错误。
+  @override
+  Future<SourceBrowserAwaitResult> openBrowserAwait(
+    SourceBrowserAwaitRequest request,
+  ) async {
+    if (!supportsBrowserAwait) {
+      throw const SourceWebViewException(
+        SourceWebViewErrorCode.browserUnavailable,
+        '当前平台不支持浏览器人机验证',
+      );
+    }
+    if (_closed) {
+      throw const SourceWebViewException(
+        SourceWebViewErrorCode.browserUnavailable,
+        '浏览器人机验证能力已关闭',
+      );
+    }
+    if (_browserAwaitPending) {
+      throw const SourceWebViewException(
+        SourceWebViewErrorCode.browserUnavailable,
+        '浏览器人机验证正在进行',
+      );
+    }
+    final validated = _validateBrowserAwaitRequest(request);
+    _browserAwaitPending = true;
+    final Object? raw;
+    try {
+      raw = await _channel
+          .invokeMethod<Object?>(
+            kSourceWebViewOpenBrowserAwaitMethod,
+            <String, Object?>{
+              'url': validated.url,
+              'title': validated.title,
+              'timeoutMs': validated.timeout.inMilliseconds,
+            },
+          )
+          .timeout(validated.timeout + _nativeTimeoutGrace);
+    } on TimeoutException {
+      throw const SourceWebViewException(
+        SourceWebViewErrorCode.browserTimeout,
+        '浏览器人机验证超时',
+      );
+    } on MissingPluginException {
+      throw const SourceWebViewException(
+        SourceWebViewErrorCode.browserUnavailable,
+        '浏览器人机验证能力不可用',
+      );
+    } on PlatformException catch (error) {
+      throw _mapBrowserAwaitPlatformException(error.code);
+    } catch (_) {
+      throw const SourceWebViewException(
+        SourceWebViewErrorCode.renderFailed,
+        '浏览器人机验证失败',
+      );
+    } finally {
+      _browserAwaitPending = false;
+    }
+    return _parseBrowserAwaitResult(raw);
+  }
+
+  /// 取消进行中的浏览器人机验证；无在途验证时为空操作。
+  @override
+  void cancelBrowserAwait() {
+    if (!_browserAwaitPending) return;
+    unawaited(_cancelBrowserAwaitNative());
+  }
+
+  /// 尽力通知原生侧取消浏览器人机验证；任何失败都不向调用方传播。
+  Future<void> _cancelBrowserAwaitNative() async {
+    try {
+      await _channel.invokeMethod<void>(
+        kSourceWebViewCancelBrowserAwaitMethod,
+      );
+    } catch (_) {
+      // 插件缺失、引擎已销毁或原生拒绝时忽略：取消只是尽力终止。
     }
   }
 
@@ -266,6 +361,107 @@ class AndroidSourceWebView implements SourceWebView {
         return const SourceWebViewException(
           SourceWebViewErrorCode.renderFailed,
           '网页渲染失败',
+        );
+    }
+  }
+
+  /// 浏览器人机验证标题的最大 UTF-8 字节数。
+  static const int _maxBrowserAwaitTitleBytes = 256;
+
+  /// 校验浏览器人机验证请求并返回规范化后的地址、标题与超时；失败抛出
+  /// 脱敏异常。
+  ({String url, String title, Duration timeout}) _validateBrowserAwaitRequest(
+    SourceBrowserAwaitRequest request,
+  ) {
+    final url = request.url.trim();
+    final uri = Uri.tryParse(url);
+    if (url.isEmpty ||
+        uri == null ||
+        !uri.hasScheme ||
+        (uri.scheme != 'http' && uri.scheme != 'https') ||
+        uri.host.isEmpty) {
+      throw const SourceWebViewException(
+        SourceWebViewErrorCode.invalidRequest,
+        '浏览器人机验证地址无效',
+      );
+    }
+    final title = request.title.trim();
+    if (title.isEmpty) {
+      throw const SourceWebViewException(
+        SourceWebViewErrorCode.invalidRequest,
+        '浏览器人机验证标题为空',
+      );
+    }
+    if (sourceWebViewUtf8Bytes(title) > _maxBrowserAwaitTitleBytes) {
+      throw const SourceWebViewException(
+        SourceWebViewErrorCode.invalidRequest,
+        '浏览器人机验证标题过长',
+      );
+    }
+    final timeout = request.timeout;
+    if (timeout <= Duration.zero) {
+      throw const SourceWebViewException(
+        SourceWebViewErrorCode.invalidRequest,
+        '浏览器人机验证超时时间无效',
+      );
+    }
+    final clamped = timeout < SourceWebViewLimits.minTimeout
+        ? SourceWebViewLimits.minTimeout
+        : (timeout > SourceWebViewLimits.maxTimeout
+              ? SourceWebViewLimits.maxTimeout
+              : timeout);
+    return (url: url, title: title, timeout: clamped);
+  }
+
+  /// 解析浏览器人机验证原生返回值；不符合约定时抛出脱敏异常。
+  SourceBrowserAwaitResult _parseBrowserAwaitResult(Object? raw) {
+    if (raw is! Map<Object?, Object?>) {
+      throw const SourceWebViewException(
+        SourceWebViewErrorCode.invalidResponse,
+        '浏览器人机验证返回无效结果',
+      );
+    }
+    final rawCookie = raw['cookie'];
+    if (rawCookie == null) return const SourceBrowserAwaitResult();
+    if (rawCookie is! String) {
+      throw const SourceWebViewException(
+        SourceWebViewErrorCode.invalidResponse,
+        '浏览器人机验证返回无效结果',
+      );
+    }
+    return SourceBrowserAwaitResult(cookieHeader: rawCookie);
+  }
+
+  /// 把浏览器人机验证的平台错误码映射为固定错误与中文消息。
+  SourceWebViewException _mapBrowserAwaitPlatformException(String code) {
+    switch (code) {
+      case 'cancelled':
+      case 'disposed':
+        return const SourceWebViewException(
+          SourceWebViewErrorCode.browserCancelled,
+          '浏览器人机验证已取消',
+        );
+      case 'timeout':
+        return const SourceWebViewException(
+          SourceWebViewErrorCode.browserTimeout,
+          '浏览器人机验证超时',
+        );
+      case 'unavailable':
+      case 'busy':
+      case 'capabilityUnavailable':
+        return const SourceWebViewException(
+          SourceWebViewErrorCode.browserUnavailable,
+          '浏览器人机验证能力不可用',
+        );
+      case 'invalidRequest':
+        return const SourceWebViewException(
+          SourceWebViewErrorCode.invalidRequest,
+          '浏览器人机验证请求无效',
+        );
+      default:
+        return const SourceWebViewException(
+          SourceWebViewErrorCode.renderFailed,
+          '浏览器人机验证失败',
         );
     }
   }

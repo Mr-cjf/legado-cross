@@ -33,6 +33,16 @@ import 'js_execution_context.dart';
 /// 异步宿主回调：参数为 JS 实参转换后的 Dart 值，可同步或异步返回结果。
 typedef JsAsyncHandler = FutureOr<Object?> Function(List<Object?> args);
 
+/// 宿主桥异常的稳定错误码接口。
+///
+/// 桥处理函数抛出实现该接口的异常时，[JsAsyncHost] 用其 [code] 作为 JS
+/// Promise 的拒绝错误码（而不是一律 `E_JS_EXCEPTION`）；错误消息仍使用
+/// 固定文案，不包含异常文本或参数。
+abstract interface class JsAsyncHostCodedError {
+  /// 固定错误码（取自 [RuleDiagnosticCode] 或桥内部码）。
+  String get code;
+}
+
 /// 单个脚本执行期间把异步宿主方法绑定为 JS Promise 的适配器。
 ///
 /// 典型集成方式（由调用方负责将 [bindAll] 合并进宿主对象并改用异步求值）：
@@ -243,8 +253,13 @@ class JsAsyncHost {
         }
         _complete(call, converted);
       },
-      onError: (Object _, StackTrace _) {
+      onError: (Object error, StackTrace _) {
         if (!_canContinue(call)) return;
+        if (error is JsAsyncHostCodedError) {
+          // 桥抛出的脱敏异常自带稳定错误码：保留该码，消息仍用固定文案。
+          _fail(call, error.code, _failedMessage(member));
+          return;
+        }
         _fail(call, RuleDiagnosticCode.jsException, _failedMessage(member));
       },
     );
