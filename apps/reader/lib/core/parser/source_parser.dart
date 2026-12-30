@@ -726,11 +726,22 @@ class SourceParser {
         field: 'exploreUrl.url',
       );
     }
-    final bookListRule = source.ruleExplore.bookList;
-    if (bookListRule == null || bookListRule.trim().isEmpty) {
+    // Legado BookList.analyzeBookList 语义：ruleExplore.bookList 为空时整条
+    // 规则回退 ruleSearch（不是逐字段拼接）；两者都空才报 ruleMissing。
+    final exploreBookList = source.ruleExplore.bookList?.trim() ?? '';
+    final searchBookList = source.ruleSearch.bookList?.trim() ?? '';
+    final BookListRule effectiveRule;
+    final String effectiveFieldPrefix;
+    if (exploreBookList.isNotEmpty) {
+      effectiveRule = source.ruleExplore;
+      effectiveFieldPrefix = 'ruleExplore';
+    } else if (searchBookList.isNotEmpty) {
+      effectiveRule = source.ruleSearch;
+      effectiveFieldPrefix = 'ruleSearch';
+    } else {
       throw _ruleMissing(
         phase: phase,
-        message: '缺少规则字段 ruleExplore.bookList',
+        message: '缺少规则字段 ruleExplore.bookList（已尝试回退 ruleSearch.bookList，同样为空）',
         field: 'ruleExplore.bookList',
       );
     }
@@ -760,9 +771,9 @@ class SourceParser {
     final pageUrl = _pageUrl(response, url);
     return _parseBookList(
       source: source,
-      rule: source.ruleExplore,
+      rule: effectiveRule,
       phase: phase,
-      fieldPrefix: 'ruleExplore',
+      fieldPrefix: effectiveFieldPrefix,
       pageUrl: pageUrl,
       body: response.body,
     );
