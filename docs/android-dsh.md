@@ -140,13 +140,13 @@
 | Variable | 含义 |
 | --- | --- |
 | `LEGADO_ANDROID_CERT_SHA256` | 公开的正式签名证书 SHA-256 指纹：对正式 keystore 运行 `keytool -list -v`，取 SHA256 指纹去掉冒号转小写（64 位十六进制）。工作流在签名前校验该值格式，并拒绝旧调试指纹 `b93f6fbe5181e133e1bc8e0b7fa31be71691c69e0e440096c11b97931fb826d1`；签名后用该值作为 `--expected-signer-sha256` 校验重签 APK |
-| `LEGADO_ANDROID_MIGRATION_FROM` | 可选。首次迁移时设为 `preview-db15d36`，仅对当前公开旧版放行一次「调试签名 → 正式签名」迁移检查；确认迁移完成并发布正式签名新版后撤下 |
+| `LEGADO_ANDROID_MIGRATION_FROM` | 可选。工作流保留该迁移放行机制：设为 `preview-db15d36` 时仅对旧公开版放行一次「调试签名 → 正式签名」迁移检查；该变量已于 2026-12-30 撤下，当前不再配置（`updates/preview.json` 首条已是正式签名版 `preview-6f1b942`，不再命中迁移例外） |
 
 可信的签名作业绑定 `android-signing`，仅在推送到 `main` 或手动选择 `main` 时运行。四个 Secret 由 `ci.yml` 的签名作业按名显式传入被调用的签名工作流，仅注入签名步骤。后续发版沿用已保存的配置，无需逐次输入。
 
 - **测试附件**的名称以 `-test-only` 结尾，使用调试证书，只供干净安装测试。
 - **签名附件**由签名作业使用正式发布证书重签测试附件生成，通过以下验收后方可用于发布和升级。
   1. **核验证书指纹**。对签名附件中的新 APK 运行 `apksigner verify --print-certs`，确认签名验证通过且签名证书 SHA-256 指纹等于 `LEGADO_ANDROID_CERT_SHA256`（旧公开版 `preview-db15d36` 使用测试/debug 签名，首次迁移时两者指纹不同属预期）。
-  2. **真机安装**。首次正式签名迁移版按「备份 → 卸载旧版 `preview-db15d36` → 手动安装」验证，确认新版能启动；后续正式签名新版在已装正式签名旧版的 Android 真机上测试覆盖安装，确认包名一致、新版 `versionCode` 更高、能启动且书架、书源和阅读进度保留。遇到签名冲突或指纹无法确认时，暂停升级并保留现有安装和数据。
+  2. **真机安装**。首次正式签名迁移版按「备份 → 卸载旧版 `preview-db15d36` → 手动安装」验证，确认新版能启动；后续正式签名新版在已装正式签名旧版的 Android 真机上测试覆盖安装，确认包名一致、新版 `versionCode` 更高、能启动且书架、书源和阅读进度保留。遇到签名冲突或指纹无法确认时，暂停升级并保留现有安装和数据。截至 2026-12-30，真机迁移安装与后续覆盖安装验收尚无记录，待补。
 - **首次迁移**：旧公开试用版 `preview-db15d36` 使用测试/debug 签名，与正式发布证书不兼容，无法直接覆盖安装更新。首次正式签名发布时，用户需先备份重要数据、卸载旧版 `preview-db15d36`、再手动安装正式签名 APK；此后正式签名版本保持同包名、同证书、更高 `versionCode`，可直接覆盖安装并保留数据。`LEGADO_ANDROID_MIGRATION_FROM` 仅在签名作业校验时对 `preview-db15d36` 放行一次并给出警告，不会改变上述用户侧步骤。
-- **发布衔接**：首次正式签名版公开发布后，用真实资产信息更新 `updates/preview.json` 与 `README.md` 下载入口，再撤下 `LEGADO_ANDROID_MIGRATION_FROM`。`updates/preview.json` 首条切换为新证书版本后，即使迁移变量未撤下，也不会再命中旧版迁移例外。
+- **发布衔接**：首次正式签名版 `1.0.6+7`（`preview-6f1b942`）已公开发布，`updates/preview.json` 与 `README.md` 下载入口已按真实资产信息更新；`LEGADO_ANDROID_MIGRATION_FROM` 已于 2026-12-30 撤下并复核（workflow 支持机制仍在，当前不再配置该变量）。`updates/preview.json` 首条切换为新证书版本后，即使再次配置迁移变量，也不会再命中旧版迁移例外。
