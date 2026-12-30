@@ -16,6 +16,7 @@ import 'content_block_extractor.dart';
 import 'content_blocks.dart';
 import 'js_static.dart';
 import 'literal_image_array_rule.dart';
+import 'login_check_js.dart';
 import 'offline_sample.dart';
 import 'parse_models.dart';
 import 'parser_exception.dart';
@@ -2559,41 +2560,53 @@ class SourceParser {
         statusCode: response.statusCode,
       );
     }
+    // 书源 `loginCheckJs`：在 HTTP 成功响应之后、bodyJs / webView 处理之前
+    // 执行一次登录检查，脚本拿到响应对象（`result.body` / `result.url`），
+    // 脚本对响应的修改（新正文、新 URL、`java.connect` 的新响应）回写到
+    // 后续解析；任何异常或能力缺失都只降级为原响应，不中断解析。
+    final SourceResponse checkedResponse = await _applyLoginCheckJs(
+      script: source.loginCheckJs,
+      response: response,
+      phase: phase,
+      url: finalUrl,
+      source: source,
+    );
+    final checkedUrl = _pageUrl(checkedResponse, request.url);
     final bodyJs = built.bodyJs;
     final SourceResponse httpResponse;
     if (bodyJs == null) {
-      if (response.body.trim().isEmpty) {
+      if (checkedResponse.body.trim().isEmpty) {
         throw ParserException.fromDiagnostic(
           diagnostic: const JsDiagnostic(
             code: RuleDiagnosticCode.noMatch,
             message: '响应正文为空',
           ),
           phase: phase,
-          url: finalUrl,
-          statusCode: response.statusCode,
+          url: checkedUrl,
+          statusCode: checkedResponse.statusCode,
         );
       }
-      httpResponse = response;
+      httpResponse = checkedResponse;
     } else {
       // 配置了 bodyJs 时即便原始响应 body 为空/空白也执行脚本，
       // 与官方 AnalyzeUrl 普通 HTTP 分支只判断 bodyJs != null 一致。
       final body = await _applyBodyJs(
         script: bodyJs,
-        response: response,
+        response: checkedResponse,
         phase: phase,
-        url: finalUrl,
+        url: checkedUrl,
         source: source,
       );
       httpResponse = SourceResponse(
-        url: response.url,
-        statusCode: response.statusCode,
+        url: checkedResponse.url,
+        statusCode: checkedResponse.statusCode,
         body: body,
-        headers: response.headers,
-        setCookieHeaders: response.setCookieHeaders,
-        contentType: response.contentType,
-        charset: response.charset,
-        bodyBytes: response.bodyBytes,
-        duration: response.duration,
+        headers: checkedResponse.headers,
+        setCookieHeaders: checkedResponse.setCookieHeaders,
+        contentType: checkedResponse.contentType,
+        charset: checkedResponse.charset,
+        bodyBytes: checkedResponse.bodyBytes,
+        duration: checkedResponse.duration,
       );
     }
     // URL 选项 `webView:true`：把本次传输层已获取的 HTML 交给平台离屏渲染，
@@ -2604,6 +2617,63 @@ class SourceParser {
       response: httpResponse,
       phase: phase,
       requestUrl: request.url,
+    );
+  }
+
+  /// 执行书源 `loginCheckJs`：在 HTTP 成功响应之后、bodyJs 之前运行一次
+  /// 登录检查脚本，并把脚本对响应的修改回写到后续解析。
+  ///
+  /// 脚本以 Legado 形态拿到响应对象：全局 `result` 为 `{body, url}`，
+  /// 脚本内的 `result.body()` / `result.url()` 由
+  /// [buildLoginCheckJsScript] 改写为属性访问；脚本可以用字符串返回替换正文，
+  /// 也可以把 `result` 换成新响应对象（如 `java.connect(url)` 的返回值）。
+  /// 包裹脚本以 JSON 信封回传修改（见 [decodeLoginCheckJsOutcome]）。
+  ///
+  /// 未注入 JS 引擎、脚本执行失败、无结果或信封非法时一律降级返回原响应，
+  /// 不中断解析。
+  Future<SourceResponse> _applyLoginCheckJs({
+    required String? script,
+    required SourceResponse response,
+    required String phase,
+    required String url,
+    required BookSource source,
+  }) async {
+    if (script == null || script.trim().isEmpty) return response;
+    final evaluator = jsEvaluator;
+    if (evaluator == null) return response;
+    final JsEvaluationResult result;
+    try {
+      result = await evaluator.evaluate(
+        buildLoginCheckJsScript(script: script, url: url),
+        content: response.body,
+        context: _sourceContext(source: source, pageUrl: url),
+      );
+    } catch (_) {
+      // 登录检查失败只降级，不中断解析。
+      return response;
+    }
+    final outcome = decodeLoginCheckJsOutcome(result.values);
+    if (outcome == null || outcome.isEmpty) return response;
+    return _loginCheckedResponse(response, outcome);
+  }
+
+  /// 按 `loginCheckJs` 信封构造回写后的响应。
+  ///
+  /// 只替换信封给出的字段；`headers` 与 `duration` 沿用原响应。
+  /// 新响应不再携带原始响应字节与 `Set-Cookie` 行：正文已被脚本改写，
+  /// 旧的二进制视图与 Cookie 行不再对应新正文。
+  SourceResponse _loginCheckedResponse(
+    SourceResponse response,
+    LoginCheckJsOutcome outcome,
+  ) {
+    return SourceResponse(
+      url: outcome.url ?? response.url,
+      statusCode: outcome.statusCode ?? response.statusCode,
+      body: outcome.body ?? response.body,
+      headers: response.headers,
+      contentType: outcome.contentType ?? response.contentType,
+      charset: outcome.charset ?? response.charset,
+      duration: response.duration,
     );
   }
 
@@ -2917,6 +2987,8 @@ class SourceParser {
     sourceUrl: source.bookSourceUrl,
     sourceVariable: _sourceVariableSnapshot(source),
     sourceHeaders: _sourceHeaderSnapshot(source.header),
+    // 书源级 Cookie 开关：桥接层据此决定是否保存响应 Set-Cookie。
+    sourceEnabledCookieJar: source.enabledCookieJar,
     // 只读书籍 / 章节快照：由调用方从真实解析产物传入，缺省为 null，
     // 不按 URL 推导伪造。
     book: book,

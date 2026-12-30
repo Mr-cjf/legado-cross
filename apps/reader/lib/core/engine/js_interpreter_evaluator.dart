@@ -667,6 +667,10 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
         client: _ExecutionHttpClient(client, execution),
         baseUri: baseUri,
         sourceKey: context.sourceKey ?? '',
+        // 书源静态请求头（已按公开白名单快照）与 Cookie 开关透传给桥；
+        // 桥内再与自身白名单取交集，不扩大既有白名单。
+        sourceHeaders: context.sourceHeaders,
+        enabledCookieJar: context.sourceEnabledCookieJar,
       );
     } on JsHttpBridgeException {
       return null;

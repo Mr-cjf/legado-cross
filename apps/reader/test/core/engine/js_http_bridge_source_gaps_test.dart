@@ -1,0 +1,686 @@
+/// `java.connect` 三个缺口回归：书源请求头继承、Cookie 开关透传、3xx 逐跳重定向。
+///
+/// 覆盖：
+/// - 书源静态请求头（如 User-Agent）继承到 `java.connect` / `java.ajax`，
+///   与桥接层白名单取交集；白名单外/敏感/CRLF/超长的书源头静默剔除；
+/// - `get` / `post` 显式请求头经白名单校验后覆盖同名书源头，敏感头/CRLF/
+///   超长仍直接拒绝且不发请求；
+/// - 书源 `enabledCookieJar` 透传到每一跳：`true` 保存 `Set-Cookie` 且下一跳
+///   可见，`false` 不保存新 Cookie 但仍附带已有 Cookie；
+/// - 3xx 由桥接层逐跳处理（最多 5 跳）：相对/绝对 Location、循环拒绝、
+///   304/无 Location 拒绝、跨协议/主机/端口/userinfo/私网拒绝、后续 DNS
+///   变私网不发下一跳、超时与请求预算不重置、响应体上限。
+library;
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:legado_cross/core/contracts/rule_engine.dart';
+import 'package:legado_cross/core/contracts/source_http_client.dart';
+import 'package:legado_cross/core/engine/in_memory_cookie_store.dart';
+import 'package:legado_cross/core/engine/js_http_bridge.dart';
+import 'package:legado_cross/core/engine/js_interpreter_evaluator.dart';
+import 'package:legado_cross/core/models/book_source.dart';
+import 'package:legado_cross/core/parser/parser.dart';
+
+import '../parser/parser_test_support.dart';
+
+/// 公网 IP 字面量：桥静态校验通过且不需要 DNS 解析。
+const String _host = 'https://93.184.216.34';
+const String _connectUrl = '$_host/so';
+const String _ua =
+    'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 '
+    '(KHTML, like Gecko) Chrome/127.0.0.0 Mobile Safari/537.36';
+
+/// 离线 fake HTTP 客户端：模拟 `DartIoSourceHttpClient` 的 Cookie 行为。
+///
+/// 每次请求先读取共享 [cookieStore] 的 Cookie 头（记录到 [cookieHeaders]），
+/// 再按 [SourceRequest.enabledCookieJar] 决定是否保存响应 `Set-Cookie`。
+class _StubHttpClient implements SourceHttpClient {
+  _StubHttpClient({
+    Map<String, Object>? routes,
+    this.cookieStore,
+    this.delay = const <String, Duration>{},
+  }) : routes = routes ?? <String, Object>{};
+
+  final Map<String, Object> routes;
+  final InMemoryCookieStore? cookieStore;
+  final Map<String, Duration> delay;
+  final List<SourceRequest> requests = <SourceRequest>[];
+  final List<String?> cookieHeaders = <String?>[];
+
+  @override
+  Future<SourceResponse> send(SourceRequest request) async {
+    requests.add(request);
+    cookieHeaders.add(cookieStore?.getCookieHeader(request.url));
+    final wait = delay[request.url];
+    if (wait != null) {
+      await Future<void>.delayed(wait);
+    }
+    final entry = routes[request.url];
+    if (entry == null) {
+      return SourceResponse(
+        url: request.url,
+        statusCode: 404,
+        body: 'not found',
+      );
+    }
+    if (entry is Exception || entry is Error) {
+      throw entry;
+    }
+    if (entry is SourceResponse) {
+      if (request.enabledCookieJar && entry.setCookieHeaders.isNotEmpty) {
+        cookieStore?.saveFromResponse(request.url, entry.setCookieHeaders);
+      }
+      if (entry.url.isNotEmpty) return entry;
+      return SourceResponse(
+        url: request.url,
+        statusCode: entry.statusCode,
+        body: entry.body,
+        headers: entry.headers,
+        setCookieHeaders: entry.setCookieHeaders,
+        contentType: entry.contentType,
+        charset: entry.charset,
+        bodyBytes: entry.bodyBytes,
+      );
+    }
+    return SourceResponse(
+      url: request.url,
+      statusCode: 200,
+      body: entry as String,
+    );
+  }
+
+  @override
+  void close() {}
+}
+
+SourceResponse _redirect(String location, {int status = 302}) => SourceResponse(
+  url: '',
+  statusCode: status,
+  body: '',
+  headers: <String, String>{'Location': location},
+);
+
+SourceResponse _textResponse(
+  String body, {
+  List<String> setCookieHeaders = const <String>[],
+}) => SourceResponse(
+  url: '',
+  statusCode: 200,
+  body: body,
+  setCookieHeaders: setCookieHeaders,
+);
+
+Matcher _bridgeError(String code) => throwsA(
+  isA<JsHttpBridgeException>().having((error) => error.code, 'code', code),
+);
+
+JsHttpBridge _clientBridge({
+  required _StubHttpClient client,
+  String base = 'https://example.com',
+  Duration timeout = const Duration(seconds: 5),
+  int maxRequests = JsHttpBridge.defaultMaxRequestsPerEvaluation,
+  int maxResponseBytes = JsHttpBridge.defaultMaxResponseBytes,
+  JsHttpHostResolver? resolver,
+  Map<String, String> sourceHeaders = const <String, String>{},
+  bool enabledCookieJar = false,
+}) => JsHttpBridge.forClient(
+  client: client,
+  baseUri: Uri.parse(base),
+  sourceKey: 'test-source',
+  timeout: timeout,
+  maxRequestsPerEvaluation: maxRequests,
+  maxResponseBytes: maxResponseBytes,
+  hostResolver: resolver ?? (_) async => <String>['93.184.216.34'],
+  sourceHeaders: sourceHeaders,
+  enabledCookieJar: enabledCookieJar,
+);
+
+Future<Object?> _ajax(JsHttpBridge bridge, String url) =>
+    bridge.bridgeFor('ajax')(<Object?>[url]);
+
+void main() {
+  group('书源请求头继承', () {
+    test('java.connect 与 java.ajax 继承书源静态 User-Agent', () async {
+      final http = _StubHttpClient(
+        routes: <String, Object>{_connectUrl: 'ok', '$_host/ajax': 'ajax-ok'},
+      );
+      final evaluator = JsInterpreterEvaluator(httpClient: http);
+      final result = await evaluator.evaluate(
+        '(async () => {'
+        '  const r = await java.connect("$_connectUrl");'
+        '  const a = await java.ajax("$_host/ajax");'
+        '  return r.getBody() + "|" + a;'
+        '})()',
+        context: const RuleContext(
+          baseUrl: _host,
+          sourceUrl: _host,
+          sourceHeaders: <String, String>{'User-Agent': _ua},
+        ),
+      );
+
+      expect(result.diagnostics, isEmpty);
+      expect(result.values, <String>['ok|ajax-ok']);
+      expect(http.requests, hasLength(2));
+      for (final request in http.requests) {
+        expect(request.headers, <String, String>{'user-agent': _ua});
+      }
+    });
+
+    test('书源静态头与白名单取交集，敏感/CRLF/超长项一律不透传', () async {
+      final longValue = 'a' * (JsHttpBridge.maxRequestHeaderLength + 1);
+      final http = _StubHttpClient(routes: <String, Object>{_connectUrl: 'ok'});
+      final evaluator = JsInterpreterEvaluator(httpClient: http);
+      final result = await evaluator.evaluate(
+        '(async () => (await java.connect("$_connectUrl")).getBody())()',
+        context: RuleContext(
+          baseUrl: _host,
+          sourceUrl: _host,
+          sourceHeaders: <String, String>{
+            'User-Agent': _ua,
+            'Accept': 'text/html',
+            'Cache-Control': longValue,
+            'Accept-Encoding': 'gzip',
+            'Accept-Language': 'zh\r\nX-Injected: 1',
+            'Referer': 'https://other.example/',
+            'Cookie': 'sid=leak',
+            'Authorization': 'Bearer leak',
+            'X-Custom': 'v',
+          },
+        ),
+      );
+
+      expect(result.diagnostics, isEmpty);
+      expect(result.values, <String>['ok']);
+      // 仅白名单内的合法项外发：User-Agent 与 Accept。
+      expect(http.requests.single.headers, <String, String>{
+        'user-agent': _ua,
+        'accept': 'text/html',
+      });
+    });
+
+    test('get 显式请求头覆盖书源同名头，敏感/CRLF/超长仍直接拒绝', () async {
+      final http = _StubHttpClient(routes: <String, Object>{_connectUrl: 'ok'});
+      final evaluator = JsInterpreterEvaluator(httpClient: http);
+      const context = RuleContext(
+        baseUrl: _host,
+        sourceUrl: _host,
+        sourceHeaders: <String, String>{'User-Agent': _ua},
+      );
+
+      final override = await evaluator.evaluate(
+        '(async () => {'
+        '  const r = await java.get("$_connectUrl", {"User-Agent": "Override"});'
+        '  return r.body();'
+        '})()',
+        context: context,
+      );
+      expect(override.diagnostics, isEmpty);
+      expect(override.values, <String>['ok']);
+      expect(http.requests.single.headers, <String, String>{
+        'user-agent': 'Override',
+      });
+
+      Future<String> attempt(String headersJs) async {
+        final result = await evaluator.evaluate(
+          '(async () => {'
+          '  try {'
+          '    await java.get("$_connectUrl", $headersJs);'
+          '    return "accepted";'
+          '  } catch (e) {'
+          '    return "rejected:" + e.code;'
+          '  }'
+          '})()',
+          context: context,
+        );
+        expect(result.values, hasLength(1));
+        return result.values.single;
+      }
+
+      final longValue = 'a' * (JsHttpBridge.maxRequestHeaderLength + 1);
+      expect(
+        await attempt('{"Cookie": "sid=leak"}'),
+        'rejected:E_JS_EXCEPTION',
+      );
+      expect(
+        await attempt('{"Authorization": "Bearer leak"}'),
+        'rejected:E_JS_EXCEPTION',
+      );
+      expect(
+        await attempt('{"User-Agent": "UA\\r\\nX-Injected: 1"}'),
+        'rejected:E_JS_EXCEPTION',
+      );
+      expect(
+        await attempt('{"User-Agent": "$longValue"}'),
+        'rejected:E_JS_EXCEPTION',
+      );
+      // 拒绝的显式头请求不会发出（只保留前面 override 的 1 次）。
+      expect(http.requests, hasLength(1));
+    });
+  });
+
+  group('Cookie 开关透传', () {
+    test('enabledCookieJar=true：Set-Cookie 写入、下一跳与后续请求可见', () async {
+      final store = InMemoryCookieStore();
+      final http = _StubHttpClient(
+        routes: <String, Object>{
+          '$_host/start': SourceResponse(
+            url: '',
+            statusCode: 302,
+            body: '',
+            headers: const <String, String>{'Location': '/step'},
+            setCookieHeaders: const <String>['sid=1; Path=/'],
+          ),
+          '$_host/step': _textResponse(
+            'step',
+            setCookieHeaders: const <String>['tag=2; Path=/'],
+          ),
+          '$_host/next': 'next',
+        },
+        cookieStore: store,
+      );
+      final evaluator = JsInterpreterEvaluator(httpClient: http);
+      final result = await evaluator.evaluate(
+        '(async () => {'
+        '  const a = await java.connect("/start");'
+        '  const b = await java.connect("/next");'
+        '  return a.getBody() + "|" + b.getBody();'
+        '})()',
+        context: const RuleContext(
+          baseUrl: _host,
+          sourceUrl: _host,
+          sourceEnabledCookieJar: true,
+        ),
+      );
+
+      expect(result.diagnostics, isEmpty);
+      expect(result.values, <String>['step|next']);
+      expect(http.requests.map((request) => request.url).toList(), <String>[
+        '$_host/start',
+        '$_host/step',
+        '$_host/next',
+      ]);
+      expect(
+        http.requests.every((request) => request.enabledCookieJar),
+        isTrue,
+      );
+      // 第一跳无 Cookie；重定向下一跳已带首跳写入的 sid；后续请求带齐两条。
+      expect(http.cookieHeaders, <String?>[null, 'sid=1', 'sid=1; tag=2']);
+      expect(store.getCookieHeader('$_host/any'), 'sid=1; tag=2');
+    });
+
+    test('enabledCookieJar=false：不写新 Cookie，但仍附带已有 Cookie', () async {
+      final store = InMemoryCookieStore();
+      store.saveFromResponse(_host, <String>['a=1; Path=/']);
+      final http = _StubHttpClient(
+        routes: <String, Object>{
+          '$_host/start': SourceResponse(
+            url: '',
+            statusCode: 302,
+            body: '',
+            headers: const <String, String>{'Location': '/step'},
+            setCookieHeaders: const <String>['sid=2; Path=/'],
+          ),
+          '$_host/step': _textResponse(
+            'done',
+            setCookieHeaders: const <String>['tag=3; Path=/'],
+          ),
+        },
+        cookieStore: store,
+      );
+      final evaluator = JsInterpreterEvaluator(httpClient: http);
+      final result = await evaluator.evaluate(
+        '(async () => (await java.connect("/start")).getBody())()',
+        context: const RuleContext(
+          baseUrl: _host,
+          sourceUrl: _host,
+          sourceEnabledCookieJar: false,
+        ),
+      );
+
+      expect(result.diagnostics, isEmpty);
+      expect(result.values, <String>['done']);
+      expect(
+        http.requests.every((request) => !request.enabledCookieJar),
+        isTrue,
+      );
+      expect(http.cookieHeaders, <String?>['a=1', 'a=1']);
+      expect(store.getCookieHeader('$_host/any'), 'a=1');
+    });
+
+    test('forClient 透传书源静态头与 enabledCookieJar', () async {
+      final client = _StubHttpClient(
+        routes: <String, Object>{'https://example.com/a': 'ok'},
+      );
+      final bridge = _clientBridge(
+        client: client,
+        sourceHeaders: const <String, String>{
+          'User-Agent': 'Source-UA',
+          'Accept-Encoding': 'gzip',
+          'Cookie': 'sid=leak',
+        },
+        enabledCookieJar: true,
+      );
+
+      expect(await _ajax(bridge, 'https://example.com/a'), 'ok');
+      final request = client.requests.single;
+      expect(request.headers, <String, String>{'user-agent': 'Source-UA'});
+      expect(request.enabledCookieJar, isTrue);
+    });
+  });
+
+  group('3xx 逐跳重定向（桥接层）', () {
+    test('相对与绝对 Location 逐跳成功，每跳保持 IP 固定/无代理/不自动跟随', () async {
+      final client = _StubHttpClient(
+        routes: <String, Object>{
+          'https://example.com/a': _redirect('/b'),
+          'https://example.com/b': _redirect(
+            'https://example.com/c',
+            status: 301,
+          ),
+          'https://example.com/c': 'final-body',
+        },
+      );
+      final bridge = _clientBridge(client: client);
+
+      expect(await _ajax(bridge, 'https://example.com/a'), 'final-body');
+      expect(client.requests.map((request) => request.url).toList(), <String>[
+        'https://example.com/a',
+        'https://example.com/b',
+        'https://example.com/c',
+      ]);
+      for (final request in client.requests) {
+        expect(request.followRedirects, isFalse);
+        expect(request.proxy, isNull);
+        expect(request.dnsIp, '93.184.216.34');
+      }
+    });
+
+    test('最多 5 跳：5 次重定向成功，第 6 次拒绝', () async {
+      Map<String, Object> chain(int redirects) {
+        final routes = <String, Object>{};
+        for (var i = 0; i < redirects; i++) {
+          routes['https://example.com/r$i'] = _redirect('/r${i + 1}');
+        }
+        routes['https://example.com/r$redirects'] = 'ok';
+        return routes;
+      }
+
+      final okClient = _StubHttpClient(routes: chain(5));
+      final okBridge = _clientBridge(client: okClient);
+      expect(await _ajax(okBridge, 'https://example.com/r0'), 'ok');
+      expect(okClient.requests, hasLength(6));
+
+      final deniedClient = _StubHttpClient(routes: chain(6));
+      final deniedBridge = _clientBridge(client: deniedClient);
+      await expectLater(
+        _ajax(deniedBridge, 'https://example.com/r0'),
+        _bridgeError('redirect_denied'),
+      );
+      // 第 6 个重定向响应到达后拒绝，r6 不再发出。
+      expect(deniedClient.requests, hasLength(6));
+      expect(deniedClient.requests.last.url, 'https://example.com/r5');
+    });
+
+    test('循环重定向拒绝', () async {
+      final client = _StubHttpClient(
+        routes: <String, Object>{
+          'https://example.com/a': _redirect('/b'),
+          'https://example.com/b': _redirect('/a'),
+        },
+      );
+      final bridge = _clientBridge(client: client);
+
+      await expectLater(
+        _ajax(bridge, 'https://example.com/a'),
+        _bridgeError('redirect_denied'),
+      );
+      expect(client.requests, hasLength(2));
+    });
+
+    test('304 与无 Location 的 3xx 一律拒绝', () async {
+      final notModified = _StubHttpClient(
+        routes: <String, Object>{
+          'https://example.com/a': const SourceResponse(
+            url: '',
+            statusCode: 304,
+            body: '',
+          ),
+        },
+      );
+      await expectLater(
+        _ajax(_clientBridge(client: notModified), 'https://example.com/a'),
+        _bridgeError('redirect_denied'),
+      );
+      expect(notModified.requests, hasLength(1));
+
+      final noLocation = _StubHttpClient(
+        routes: <String, Object>{
+          'https://example.com/a': const SourceResponse(
+            url: '',
+            statusCode: 302,
+            body: '',
+          ),
+        },
+      );
+      await expectLater(
+        _ajax(_clientBridge(client: noLocation), 'https://example.com/a'),
+        _bridgeError('redirect_denied'),
+      );
+      expect(noLocation.requests, hasLength(1));
+    });
+
+    test('跨协议/主机/端口/userinfo/私网/scheme 的跳转目标一律拒绝', () async {
+      const locations = <String>[
+        'https://other.com/x',
+        'http://example.com/x',
+        'https://example.com:8443/x',
+        'https://user:pass@example.com/x',
+        'https://127.0.0.1/x',
+        '//evil.com/x',
+        'javascript:alert(1)',
+      ];
+      for (final location in locations) {
+        final client = _StubHttpClient(
+          routes: <String, Object>{
+            'https://example.com/a': _redirect(location),
+          },
+        );
+        await expectLater(
+          _ajax(_clientBridge(client: client), 'https://example.com/a'),
+          _bridgeError('redirect_denied'),
+          reason: location,
+        );
+        expect(client.requests, hasLength(1), reason: location);
+      }
+    });
+
+    test('后续 DNS 解析出现私网地址时不得发出下一跳', () async {
+      var calls = 0;
+      final client = _StubHttpClient(
+        routes: <String, Object>{
+          'https://example.com/a': _redirect('/b'),
+          'https://example.com/b': 'never',
+        },
+      );
+      final bridge = _clientBridge(
+        client: client,
+        resolver: (_) async {
+          calls++;
+          return calls == 1
+              ? <String>['93.184.216.34']
+              : <String>['93.184.216.34', '10.0.0.5'];
+        },
+      );
+
+      await expectLater(
+        _ajax(bridge, 'https://example.com/a'),
+        _bridgeError('private_network_denied'),
+      );
+      expect(calls, 2);
+      expect(client.requests, hasLength(1));
+    });
+
+    test('首跳 DNS 私网同样拒绝且不发请求', () async {
+      final client = _StubHttpClient(
+        routes: <String, Object>{'https://example.com/a': 'never'},
+      );
+      final bridge = _clientBridge(
+        client: client,
+        resolver: (_) async => <String>['10.0.0.5'],
+      );
+
+      await expectLater(
+        _ajax(bridge, 'https://example.com/a'),
+        _bridgeError('private_network_denied'),
+      );
+      expect(client.requests, isEmpty);
+    });
+
+    test('超时预算跨跳不重置：后续跳剩余时间更小，超限归为 timeout', () async {
+      final quick = _StubHttpClient(
+        routes: <String, Object>{'$_host/a': _redirect('/b'), '$_host/b': 'ok'},
+        delay: <String, Duration>{'$_host/a': const Duration(milliseconds: 60)},
+      );
+      final quickBridge = _clientBridge(
+        client: quick,
+        base: _host,
+        timeout: const Duration(seconds: 5),
+      );
+      expect(await _ajax(quickBridge, '$_host/a'), 'ok');
+      expect(quick.requests, hasLength(2));
+      expect(quick.requests[1].timeout, lessThan(quick.requests[0].timeout));
+      expect(quick.requests[1].timeout, lessThan(const Duration(seconds: 5)));
+
+      final slow = _StubHttpClient(
+        routes: <String, Object>{'$_host/a': _redirect('/b'), '$_host/b': 'ok'},
+        delay: <String, Duration>{
+          '$_host/a': const Duration(milliseconds: 40),
+          '$_host/b': const Duration(milliseconds: 140),
+        },
+      );
+      final slowBridge = _clientBridge(
+        client: slow,
+        base: _host,
+        timeout: const Duration(milliseconds: 100),
+      );
+      await expectLater(_ajax(slowBridge, '$_host/a'), _bridgeError('timeout'));
+      expect(slow.requests, hasLength(2));
+      // 等待模拟传输的定时器结束，避免测试结束时残留挂起定时器。
+      await Future<void>.delayed(const Duration(milliseconds: 160));
+    });
+
+    test('请求预算跨跳计数：超预算拒绝，未超预算成功', () async {
+      final denied = _StubHttpClient(
+        routes: <String, Object>{
+          'https://example.com/a': _redirect('/b'),
+          'https://example.com/b': _redirect('/c'),
+          'https://example.com/c': 'ok',
+        },
+      );
+      await expectLater(
+        _ajax(
+          _clientBridge(client: denied, maxRequests: 2),
+          'https://example.com/a',
+        ),
+        _bridgeError('request_limit'),
+      );
+      expect(denied.requests, hasLength(2));
+
+      final allowed = _StubHttpClient(
+        routes: <String, Object>{
+          'https://example.com/a': _redirect('/b'),
+          'https://example.com/b': 'ok',
+        },
+      );
+      expect(
+        await _ajax(
+          _clientBridge(client: allowed, maxRequests: 2),
+          'https://example.com/a',
+        ),
+        'ok',
+      );
+      expect(allowed.requests, hasLength(2));
+    });
+
+    test('响应体上限同样约束重定向后的最终响应', () async {
+      final client = _StubHttpClient(
+        routes: <String, Object>{
+          'https://example.com/a': _redirect('/b'),
+          'https://example.com/b': 'x' * 11,
+        },
+      );
+      final bridge = _clientBridge(client: client, maxResponseBytes: 10);
+
+      await expectLater(
+        _ajax(bridge, 'https://example.com/a'),
+        _bridgeError('response_too_large'),
+      );
+    });
+  });
+
+  group('evaluator / parser 集成', () {
+    test('java.connect 逐跳跟随 3xx 并返回最终响应', () async {
+      final http = _StubHttpClient(
+        routes: <String, Object>{
+          '$_host/start': _redirect('/dir/final'),
+          '$_host/dir/final': 'final-body',
+        },
+      );
+      final evaluator = JsInterpreterEvaluator(httpClient: http);
+      final result = await evaluator.evaluate(
+        '(async () => {'
+        '  const r = await java.connect("/start");'
+        '  return r.getBody() + "|" + r.code() + "|" + r.url;'
+        '})()',
+        context: const RuleContext(baseUrl: _host, sourceUrl: _host),
+      );
+
+      expect(result.diagnostics, isEmpty);
+      expect(result.values, <String>['final-body|200|$_host/dir/final']);
+      expect(http.requests, hasLength(2));
+    });
+
+    test(
+      'SourceParser 把书源 header / enabledCookieJar 透传到 java.connect',
+      () async {
+        final store = InMemoryCookieStore();
+        final http = _StubHttpClient(
+          routes: <String, Object>{
+            _connectUrl: _textResponse(
+              'ok',
+              setCookieHeaders: const <String>['sid=icu; Path=/'],
+            ),
+          },
+          cookieStore: store,
+        );
+        final evaluator = JsInterpreterEvaluator(
+          httpClient: http,
+          cookieStore: store,
+        );
+        final parser = SourceParser(
+          ruleEngine: FakeRuleEngine(keyedRules(<String, Object>{})),
+          httpClient: http,
+          jsEvaluator: evaluator,
+        );
+        final source = BookSource.fromJson(<String, dynamic>{
+          'bookSourceUrl': _host,
+          'bookSourceName': 'Icu 占位源',
+          'header': '{"User-Agent": "$_ua", "Accept-Encoding": "gzip"}',
+          'enabledCookieJar': true,
+          'exploreUrl':
+              '<js>(async () => { await java.connect("/so");'
+              ' return "[{\\"title\\":\\"分类\\",\\"url\\":\\"/list/{{page}}.html\\"}]";'
+              ' })()</js>',
+        });
+
+        expect(await parser.parseExploreUrlAsync(source), hasLength(1));
+        final request = http.requests.single;
+        expect(request.headers['user-agent'], _ua);
+        expect(request.headers.containsKey('accept-encoding'), isFalse);
+        expect(request.enabledCookieJar, isTrue);
+        expect(http.cookieHeaders.single, isNull);
+        expect(store.getCookieHeader('$_host/any'), 'sid=icu');
+      },
+    );
+  });
+}

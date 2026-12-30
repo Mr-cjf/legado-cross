@@ -22,10 +22,18 @@ typedef JsHttpHostResolver = Future<List<String>> Function(String host);
 /// - 目标主机必须是公网地址：IP 字面量做静态校验，域名在发送前解析并校验
 ///   全部解析地址，任一地址非公网即拒绝；解析出的公网地址通过
 ///   [SourceRequest.dnsIp] 固定，避免连接阶段重新解析造成 DNS 重绑定；
-/// - 强制 `followRedirects: false`，3xx 响应一律拒绝，不依赖请求后的
-///   `response.url` 检查来发现跨源或私网跳转；
-/// - 不设置代理；`ajax` / `connect` 不传任何请求头，`get` / `post` 只接受
-///   白名单内的非敏感请求头（Cookie、Authorization、Proxy-* 等一律拒绝），
+/// - 底层强制 `followRedirects: false`，重定向由桥接层逐跳处理：仅
+///   301/302/303/307/308 且带合法 `Location` 时跟随（最多 5 跳）；每跳重新
+///   做同源、全 DNS 公网与 IP 固定校验，共用同一超时与请求预算；循环、304、
+///   无 Location、跨协议/主机/端口、userinfo 与私网跳转一律拒绝；
+/// - 不设置代理；所有入口（`ajax` / `connect` / `get` / `post`）继承书源
+///   静态请求头（[RuleContext.sourceHeaders]），与允许白名单取交集：白名单
+///   之外的项（含 Accept-Encoding、Referer）、敏感头（Cookie、Authorization、
+///   Proxy-* 等）与非法值（控制字符/超长）静默剔除，绝不外发；`get` /
+///   `post` 的显式请求头仍按白名单校验（敏感头与非法头直接拒绝）并大小写
+///   不敏感覆盖同名书源头；
+/// - 书源 `enabledCookieJar` 开关透传到每一跳 [SourceRequest]：`true` 时由
+///   客户端保存响应 `Set-Cookie`，`false` 时不保存但仍附带已有 Cookie；
 ///   connect 与 `get` / `post` 共用同一份响应头白名单
 ///   （[jsResponsePublicHeaderNames]），白名单之外的自定义头（含
 ///   `X-Session-Token` 一类会话头）一律不回显；
@@ -51,7 +59,8 @@ class JsHttpBridge {
   }) : sourceKey = '',
        maxRequestsPerEvaluation = defaultMaxRequestsPerEvaluation,
        maxResponseBytes = defaultMaxResponseBytes,
-       _enforcePublicNetwork = false {
+       _enforcePublicNetwork = false,
+       _sourceHeaders = const <String, String>{} {
     _validateBaseUri(baseUri, requirePublicHost: false);
     // 旧式注入只有 `(Uri) => SourceResponse` 的 GET 通道：显式限定为无请求
     // 头、无请求体的 GET，其余形态一律拒绝，不静默改造请求。
@@ -67,7 +76,9 @@ class JsHttpBridge {
     required this.maxResponseBytes,
     required Future<SourceResponse> Function(Uri, _BridgeRequest) transmit,
     required bool enforcePublicNetwork,
-  }) : _enforcePublicNetwork = enforcePublicNetwork {
+    required Map<String, String> sourceHeaders,
+  }) : _enforcePublicNetwork = enforcePublicNetwork,
+       _sourceHeaders = _sanitizeSourceHeaders(sourceHeaders) {
     _validateBaseUri(baseUri, requirePublicHost: enforcePublicNetwork);
     _transmit = transmit;
   }
@@ -84,6 +95,8 @@ class JsHttpBridge {
     int maxRequestsPerEvaluation = defaultMaxRequestsPerEvaluation,
     int maxResponseBytes = defaultMaxResponseBytes,
     JsHttpHostResolver? hostResolver,
+    Map<String, String> sourceHeaders = const <String, String>{},
+    bool enabledCookieJar = false,
   }) {
     _validateBaseUri(baseUri, requirePublicHost: true);
     if (timeout <= Duration.zero ||
@@ -97,6 +110,7 @@ class JsHttpBridge {
       timeout: timeout,
       maxResponseBytes: maxResponseBytes,
       hostResolver: hostResolver ?? _defaultResolveHost,
+      enabledCookieJar: enabledCookieJar,
     );
     final bridge = JsHttpBridge._(
       baseUri: baseUri,
@@ -108,7 +122,18 @@ class JsHttpBridge {
       maxRequestsPerEvaluation: maxRequestsPerEvaluation,
       maxResponseBytes: maxResponseBytes,
       enforcePublicNetwork: true,
+      sourceHeaders: sourceHeaders,
     );
+    // 每次跟随重定向前预留一次请求预算，并检查取消状态。
+    sender.beforeRedirectHop = () {
+      if (bridge._closed) {
+        throw const JsHttpBridgeException('cancelled');
+      }
+      if (bridge._requestsUsed >= bridge.maxRequestsPerEvaluation) {
+        throw const JsHttpBridgeException('request_limit');
+      }
+      bridge._requestsUsed++;
+    };
     bridge._onClose = sender.cancel;
     return bridge;
   }
@@ -127,6 +152,9 @@ class JsHttpBridge {
   final int maxResponseBytes;
 
   final bool _enforcePublicNetwork;
+
+  /// 书源静态请求头（已与白名单取交集、小写键）；每次请求都会附带。
+  final Map<String, String> _sourceHeaders;
 
   /// 受限传输入口：请求方法、白名单请求头与有界文本请求体都由本桥校验后
   /// 传入；[JsHttpBridge] 旧式构造退化为仅 GET 的注入通道。
@@ -262,9 +290,10 @@ class JsHttpBridge {
       throw const JsHttpBridgeException('request_limit');
     }
     _requestsUsed++;
+    final effectiveSpec = _withSourceHeaders(spec);
     final SourceResponse response;
     try {
-      response = await _transmit(target, spec).timeout(timeout);
+      response = await _transmit(target, effectiveSpec).timeout(timeout);
     } on TimeoutException {
       throw const JsHttpBridgeException('timeout');
     } on JsHttpBridgeException {
@@ -278,12 +307,67 @@ class JsHttpBridge {
     return response;
   }
 
+  /// 合并书源静态请求头与请求级显式请求头（后者大小写不敏感覆盖同名项）。
+  ///
+  /// 书源静态头已在构造期与白名单取交集（见 [_sanitizeSourceHeaders]），
+  /// 请求级显式头由 [_parseRequestHeaders] 按原规则校验，二者都不会放宽
+  /// 白名单或敏感头限制。
+  _BridgeRequest _withSourceHeaders(_BridgeRequest spec) {
+    if (_sourceHeaders.isEmpty) return spec;
+    if (spec.headers.isEmpty) {
+      return _BridgeRequest(
+        method: spec.method,
+        headers: _sourceHeaders,
+        body: spec.body,
+      );
+    }
+    final merged = <String, String>{..._sourceHeaders};
+    for (final entry in spec.headers.entries) {
+      merged[entry.key] = entry.value;
+    }
+    return _BridgeRequest(
+      method: spec.method,
+      headers: Map<String, String>.unmodifiable(merged),
+      body: spec.body,
+    );
+  }
+
+  /// 书源静态请求头与允许白名单取交集（小写键）。
+  ///
+  /// 只保留 [_allowedRequestHeaders] 内、非敏感、名/值长度受限且不含控制
+  /// 字符的条目；白名单之外的公开项（如 Accept-Encoding、Referer）、敏感头
+  /// （Cookie、Authorization、Proxy-* 等）与畸形/超长/CRLF 值一律静默丢弃，
+  /// 绝不外发；请求级白名单校验不受影响。
+  static Map<String, String> _sanitizeSourceHeaders(Map<String, String> raw) {
+    if (raw.isEmpty) return const <String, String>{};
+    final filtered = <String, String>{};
+    for (final entry in raw.entries) {
+      final name = entry.key;
+      final value = entry.value;
+      if (name.length > maxRequestHeaderLength ||
+          value.length > maxRequestHeaderLength ||
+          _containsControlChars(name) ||
+          _containsControlChars(value)) {
+        continue;
+      }
+      final lower = name.toLowerCase();
+      if (_isSensitiveHeaderName(lower) || !_isAllowedHeaderName(lower)) {
+        continue;
+      }
+      if (filtered.containsKey(lower)) continue;
+      filtered[lower] = value;
+    }
+    if (filtered.isEmpty) return const <String, String>{};
+    return Map<String, String>.unmodifiable(filtered);
+  }
+
   /// 映射 `java.ajax(url)`、`java.connect(url)`、`java.get(url[, headers])`
   /// 与 `java.post(url, body[, headers])` 到 JS 可调用回调。
   ///
   /// 四个入口共用同一份 [_fetch] 校验（同源、公网 DNS 固定、超时、请求预算、
-  /// 响应体上限、3xx 拒绝）；`get` / `post` 只额外接受白名单非敏感请求头，
-  /// `post` 必须显式传入有界 UTF-8 文本请求体。
+  /// 响应体上限、3xx 逐跳跟随/拒绝）；所有入口继承书源静态请求头，`get` /
+  /// `post` 的显式头经白名单校验后覆盖同名书源头，`post` 必须显式传入有界
+  /// UTF-8 文本请求体。
   ///
   /// 返回形态（当前实现策略）：
   /// - `ajax` 仍返回纯文本正文（截断到 [maxOutputChars]），不改既有语义；
@@ -530,7 +614,8 @@ class JsHttpBridge {
   }
 
   void _validateResponse(SourceResponse response) {
-    // 请求已强制 followRedirects: false；3xx 仍一律拒绝，避免任何跳转绕过。
+    // 真实客户端路径已在 [_ClientSender] 逐跳处理并拒绝非法重定向；这里对
+    // 残留 3xx（旧式注入路径或未跟随的 3xx）一律拒绝，避免任何跳转绕过。
     if (response.statusCode >= 300 && response.statusCode < 400) {
       throw const JsHttpBridgeException('redirect_denied');
     }
@@ -793,6 +878,7 @@ class _ClientSender {
     required this.timeout,
     required this.maxResponseBytes,
     required this.hostResolver,
+    required this.enabledCookieJar,
   });
 
   final SourceHttpClient client;
@@ -800,19 +886,31 @@ class _ClientSender {
   final Duration timeout;
   final int maxResponseBytes;
   final JsHttpHostResolver hostResolver;
-  final Map<String, String> _verifiedIps = <String, String>{};
+
+  /// 书源级 Cookie 开关：透传到每一跳 [SourceRequest.enabledCookieJar]。
+  final bool enabledCookieJar;
+
+  /// 跟随重定向前预留下一次请求预算；由 [JsHttpBridge.forClient] 注入。
+  ///
+  /// 抛 [JsHttpBridgeException]（`request_limit` / `cancelled`）时不再发下一跳。
+  void Function()? beforeRedirectHop;
+
   bool _cancelled = false;
+
+  /// 单次求值内允许跟随的最大重定向跳数（与客户端实现保持一致）。
+  static const int _maxRedirectHops = 5;
 
   /// 取消：此后不会再开始新的解析或发送，也不复用到待发请求。
   void cancel() {
     _cancelled = true;
   }
 
-  /// 单次请求：整个流程共用同一个单调时钟与截止时间（[timeout]）。
+  /// 单次请求（含逐跳重定向）：整个流程共用同一个单调时钟与截止时间
+  /// （[timeout]），超时与请求预算都不因跳转重置。
   Future<SourceResponse> send(Uri target, _BridgeRequest spec) async {
     final clock = Stopwatch()..start();
     try {
-      return await _send(target, spec, clock);
+      return await _sendFollowingRedirects(target, spec, clock);
     } on TimeoutException {
       throw const JsHttpBridgeException('timeout');
     } finally {
@@ -820,7 +918,105 @@ class _ClientSender {
     }
   }
 
-  Future<SourceResponse> _send(
+  /// 逐跳跟随重定向：底层始终 `followRedirects: false`，每跳由本方法显式
+  /// 校验 `Location`、同源、公网 DNS 与 IP 固定，最多 [_maxRedirectHops] 跳。
+  Future<SourceResponse> _sendFollowingRedirects(
+    Uri target,
+    _BridgeRequest spec,
+    Stopwatch clock,
+  ) async {
+    var currentUri = target;
+    var currentSpec = spec;
+    var redirects = 0;
+    final visited = <String>{target.toString()};
+    while (true) {
+      final response = await _sendHop(currentUri, currentSpec, clock);
+      final status = response.statusCode;
+      if (status < 300 || status >= 400) {
+        return response;
+      }
+      final nextUri = _redirectTarget(currentUri, response);
+      if (redirects >= _maxRedirectHops) {
+        throw const JsHttpBridgeException('redirect_denied');
+      }
+      // 循环重定向：目标已在本链路上访问过，直接拒绝。
+      if (!visited.add(nextUri.toString())) {
+        throw const JsHttpBridgeException('redirect_denied');
+      }
+      // 下一跳发出前预留请求预算并检查取消（预算不因跳转重置）。
+      final beforeHop = beforeRedirectHop;
+      if (beforeHop != null) beforeHop();
+      _ensureActive();
+      redirects++;
+      currentSpec = _redirectedSpec(currentSpec, status);
+      currentUri = nextUri;
+    }
+  }
+
+  /// 校验并解析 `Location`：仅 301/302/303/307/308 可跟随；304、无 Location
+  /// 或非法值一律拒绝；目标必须与书源同源且通过静态公网校验。
+  Uri _redirectTarget(Uri currentUri, SourceResponse response) {
+    if (!_isFollowableRedirectStatus(response.statusCode)) {
+      throw const JsHttpBridgeException('redirect_denied');
+    }
+    final rawLocation = _headerValue(response.headers, 'location');
+    if (rawLocation == null) {
+      throw const JsHttpBridgeException('redirect_denied');
+    }
+    final location = rawLocation.trim();
+    if (location.isEmpty ||
+        location.length > JsHttpBridge.maxUrlLength ||
+        JsHttpBridge._containsControlChars(location)) {
+      throw const JsHttpBridgeException('redirect_denied');
+    }
+    final parsed = Uri.tryParse(location);
+    if (parsed == null) {
+      throw const JsHttpBridgeException('redirect_denied');
+    }
+    final nextUri = currentUri.resolveUri(parsed);
+    try {
+      JsHttpBridge._validateTargetUri(
+        nextUri,
+        baseUri,
+        requirePublicHost: true,
+      );
+    } on JsHttpBridgeException {
+      // 跨协议/主机/端口、userinfo、私网字面量等跳转目标统一按重定向拒绝。
+      throw const JsHttpBridgeException('redirect_denied');
+    }
+    return nextUri;
+  }
+
+  static bool _isFollowableRedirectStatus(int status) =>
+      status == 301 ||
+      status == 302 ||
+      status == 303 ||
+      status == 307 ||
+      status == 308;
+
+  static String? _headerValue(Map<String, String> headers, String lowerName) {
+    for (final entry in headers.entries) {
+      if (entry.key.trim().toLowerCase() == lowerName) return entry.value;
+    }
+    return null;
+  }
+
+  /// 重定向后的请求形态：303 改 GET 并丢弃请求体；301/302/303 不再重发
+  /// 请求体，307/308 保留方法与请求体（与客户端逐跳语义一致）。
+  static _BridgeRequest _redirectedSpec(_BridgeRequest spec, int status) {
+    var method = spec.method;
+    var body = spec.body;
+    if (status == 303 && method.toUpperCase() != 'HEAD') {
+      method = 'GET';
+      body = null;
+    } else if (status != 307 && status != 308) {
+      body = null;
+    }
+    return _BridgeRequest(method: method, headers: spec.headers, body: body);
+  }
+
+  /// 单跳发送：重新做同源/公网静态校验，解析全部 DNS 地址并固定公网 IP。
+  Future<SourceResponse> _sendHop(
     Uri target,
     _BridgeRequest spec,
     Stopwatch clock,
@@ -840,7 +1036,7 @@ class _ClientSender {
       followRedirects: false,
       proxy: null,
       dnsIp: dnsIp,
-      enabledCookieJar: false,
+      enabledCookieJar: enabledCookieJar,
       maxResponseBytes: maxResponseBytes,
     );
     return client.send(request);
@@ -867,8 +1063,8 @@ class _ClientSender {
     if (host.contains(':') || JsHttpBridge._looksLikeNumericHost(host)) {
       return null;
     }
-    final cached = _verifiedIps[host];
-    if (cached != null) return cached;
+    // 每跳都重新解析并校验全部地址（不使用跨跳缓存）：后续 DNS 变为私网时
+    // 必须在发出下一跳之前拒绝。
     final List<String> resolved;
     try {
       resolved = await hostResolver(host).timeout(budget);
@@ -901,7 +1097,6 @@ class _ClientSender {
     if (selected == null) {
       throw const JsHttpBridgeException('destination_unverified');
     }
-    _verifiedIps[host] = selected;
     return selected;
   }
 }
