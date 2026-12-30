@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:charset/charset.dart';
@@ -22,6 +23,10 @@ import 'js_http_bridge.dart' show JsHttpBridgeException;
 ///   `CONNECT` 隧道转发并仍按目标域名校验证书
 /// - 指定解析 IP（[SourceRequest.dnsIp]）：直连该 IP，Host 头与 TLS
 ///   SNI/证书校验仍使用 URL 原域名
+/// - 指定解析 IP 名单（[SourceRequest.dnsIps]）：按名单轮换连接，逐个尝试
+///   （必须等到 TCP + TLS 握手成功才算成功），失败销毁连接后按 100ms×2^n
+///   的指数退避（封顶 1s、±20% 抖动）换下一个 IP；名单大于尝试预算时随机
+///   轮转起点；总尝试次数有上限且与超时/取消共享截止时间
 /// - 请求级响应字节上限（[SourceRequest.maxResponseBytes]）：流式接收时累计
 ///   字节，超限立即取消订阅并报 `response_too_large` 资源诊断，不先拼完整
 ///   响应
@@ -29,8 +34,10 @@ import 'js_http_bridge.dart' show JsHttpBridgeException;
 /// 明确拒绝（抛错而非静默降级）：
 /// - `socks*://` 代理、`https://` 代理：dart:io `HttpClient` 原生不支持，
 ///   抛 [UnsupportedError]
-/// - `proxy` 与 `dnsIp` 同时指定：互斥，抛 [ArgumentError]
-/// - 无法解析的代理地址、非 IP 的 `dnsIp`：抛 [ArgumentError]
+/// - `proxy` 与 `dnsIp`/`dnsIps` 同时指定、`dnsIp` 与 `dnsIps` 同时指定：
+///   互斥，抛 [ArgumentError]
+/// - 无法解析的代理地址、非 IP 的 `dnsIp`/`dnsIps` 项、空的 `dnsIps`：
+///   抛 [ArgumentError]
 /// - `maxResponseBytes` 非正：抛 [ArgumentError]，不允许退化为无限制
 /// - 重定向次数超过 [_maxRedirects]：抛 [RedirectException]
 ///
@@ -39,14 +46,58 @@ import 'js_http_bridge.dart' show JsHttpBridgeException;
 /// Windows / macOS / Linux 均可用，未使用平台专属 API；HarmonyOS 沿用
 /// dart:io 实现。
 class DartIoSourceHttpClient implements SourceHttpClient {
-  DartIoSourceHttpClient({HttpClient? httpClient, this.cookieStore})
-    : _client = httpClient ?? HttpClient();
+  DartIoSourceHttpClient({
+    HttpClient? httpClient,
+    this.cookieStore,
+    Future<void> Function(Duration duration)? wait,
+    int? Function(int max)? randomInt,
+    this.maxConnectionAttempts = defaultMaxConnectionAttempts,
+    IpConnectionTaskFactory? connector,
+  }) : _client = httpClient ?? HttpClient(),
+       _wait = wait ?? Future<void>.delayed,
+       _randomInt = randomInt ?? _defaultRandomInt,
+       _connector = connector ?? IpConnectionDialer.defaultConnector;
 
   final HttpClient _client;
 
   /// 可选 Cookie 存储；非空时自动附加 Cookie 请求头，并在
   /// [SourceRequest.enabledCookieJar] 为 `true` 时保存响应 Set-Cookie。
   final CookieStore? cookieStore;
+
+  /// 单次请求的连接尝试总预算（含多 IP 轮换的每一次拨号）。
+  ///
+  /// 预算在超时与取消之外单独限制拨号次数，避免名单很长时长时间重试。
+  final int maxConnectionAttempts;
+
+  static const int defaultMaxConnectionAttempts = 10;
+
+  /// 可注入的等待实现，供测试用假时钟验证退避与取消。
+  final Future<void> Function(Duration duration) _wait;
+
+  /// 可注入的随机整数源，返回 [0, max) 的整数；供测试固定轮转起点。
+  final int? Function(int max) _randomInt;
+
+  /// 可注入的连接实现；默认用 dart:io 真实拨号。
+  final IpConnectionTaskFactory _connector;
+
+  static int? _defaultRandomInt(int max) {
+    if (max <= 1) return 0;
+    return Random().nextInt(max);
+  }
+
+  /// 最近一次 [send] 的连接尝试统计（诊断用）。
+  ///
+  /// 每次 [send] 开始时重置；包含每次尝试的 IP、耗时、错误类别以及最终
+  /// 成功轮次。只保留脱敏信息（不含 URL、请求头或响应内容）。
+  List<ConnectionAttemptRecord> get lastAttempts =>
+      List<ConnectionAttemptRecord>.unmodifiable(_lastAttempts);
+
+  List<ConnectionAttemptRecord> _lastAttempts = <ConnectionAttemptRecord>[];
+
+  /// 最近一次 [send] 成功时的轮次（1 基）；未成功为 null。
+  int? get lastSuccessAttempt => _lastSuccessAttempt;
+
+  int? _lastSuccessAttempt;
 
   static const int _maxRedirects = 5;
 
@@ -73,21 +124,45 @@ class DartIoSourceHttpClient implements SourceHttpClient {
     final byteLimit = _resolveByteLimit(request.maxResponseBytes);
     final proxyDirective = _buildProxyDirective(request.proxy);
     final dnsIp = _normalizeDnsIp(request.dnsIp);
-    if (proxyDirective != null && dnsIp != null) {
-      throw ArgumentError('proxy 与 dnsIp 互斥，不能同时指定');
+    final dnsIps = _normalizeDnsIps(request.dnsIps);
+    if (dnsIp != null && dnsIps != null) {
+      throw ArgumentError('dnsIp 与 dnsIps 互斥，不能同时指定');
+    }
+    if (proxyDirective != null && (dnsIp != null || dnsIps != null)) {
+      throw ArgumentError('proxy 与 dnsIp/dnsIps 互斥，不能同时指定');
     }
 
+    _lastAttempts = <ConnectionAttemptRecord>[];
+    _lastSuccessAttempt = null;
+
     HttpClient? ephemeral;
+    IpConnectionDialer? dialer;
     if (proxyDirective != null) {
       ephemeral = HttpClient()..findProxy = (_) => proxyDirective;
-    } else if (dnsIp != null) {
-      final address = _parseIpLiteral(dnsIp);
+    } else if (dnsIp != null || dnsIps != null) {
+      final addresses = dnsIps != null
+          ? <InternetAddress>[
+              for (final value in dnsIps) _parseIpLiteral(value),
+            ]
+          : <InternetAddress>[_parseIpLiteral(dnsIp!)];
+      final created = IpConnectionDialer(
+        addresses: addresses,
+        maxAttempts: maxConnectionAttempts,
+        timeout: request.timeout,
+        clock: stopwatch,
+        wait: _wait,
+        randomInt: _randomInt,
+        connector: _connector,
+        onAttempt: (record) => _lastAttempts.add(record),
+        onSuccessAttempt: (attempt) => _lastSuccessAttempt = attempt,
+      );
+      dialer = created;
       ephemeral = HttpClient()
         ..findProxy = (_) {
           return 'DIRECT';
         }
         ..connectionFactory = (Uri uri, String? proxyHost, int? proxyPort) {
-          return _connectViaIp(address, uri);
+          return created.connect(uri);
         };
     }
     final client = ephemeral ?? _client;
@@ -108,6 +183,7 @@ class DartIoSourceHttpClient implements SourceHttpClient {
           // 先标记本次请求已超时并中止当前请求，防止迟到的 openUrl
           // 继续写入请求体或向源站发起新请求。
           timedOut = true;
+          dialer?.cancel();
           _safeAbort(httpReq);
           return Future<SourceResponse>.error(
             TimeoutException('请求超时（${request.timeout.inMilliseconds}ms）'),
@@ -127,6 +203,7 @@ class DartIoSourceHttpClient implements SourceHttpClient {
       _safeAbort(httpReq);
       rethrow;
     } finally {
+      dialer?.close();
       ephemeral?.close(force: true);
     }
   }
@@ -463,6 +540,24 @@ class DartIoSourceHttpClient implements SourceHttpClient {
     return value;
   }
 
+  /// 归一化 `dnsIps`：去空白、去空项、去重（保持首次出现顺序）。
+  ///
+  /// 显式传入空名单直接拒绝，不静默退化成“交给系统 DNS 解析”。
+  static List<String>? _normalizeDnsIps(List<String>? raw) {
+    if (raw == null) return null;
+    final seen = <String>{};
+    final result = <String>[];
+    for (final item in raw) {
+      final value = item.trim();
+      if (value.isEmpty) continue;
+      if (seen.add(value)) result.add(value);
+    }
+    if (result.isEmpty) {
+      throw ArgumentError.value(raw, 'dnsIps', '至少需要一个合法的 IP 地址');
+    }
+    return result;
+  }
+
   static InternetAddress _parseIpLiteral(String value) {
     var text = value;
     if (text.startsWith('[') && text.endsWith(']')) {
@@ -470,24 +565,9 @@ class DartIoSourceHttpClient implements SourceHttpClient {
     }
     final address = InternetAddress.tryParse(text);
     if (address == null) {
-      throw ArgumentError.value(value, 'dnsIp', '需要合法的 IP 地址');
+      throw ArgumentError.value(value, 'dnsIp/dnsIps', '需要合法的 IP 地址');
     }
     return address;
-  }
-
-  /// 直连指定 IP；HTTPS 目标在此完成 TLS 握手，SNI 与证书校验使用原域名。
-  static Future<ConnectionTask<Socket>> _connectViaIp(
-    InternetAddress address,
-    Uri uri,
-  ) {
-    final port = uri.port;
-    return Socket.startConnect(address, port).then((task) {
-      if (!uri.isScheme('https')) return task;
-      final secure = task.socket.then<Socket>(
-        (socket) => SecureSocket.secure(socket, host: uri.host),
-      );
-      return ConnectionTask.fromSocket<Socket>(secure, task.cancel);
-    });
   }
 
   static bool _methodAllowsBody(String method) {
@@ -546,4 +626,289 @@ class SourceResponseLimitException implements JsHttpBridgeException {
   String toString() =>
       'SourceResponseLimitException($code, limit=$limit, '
       'received=$receivedBytes)';
+}
+
+/// 一次连接尝试的脱敏统计：目标 IP、耗时、错误类别与结果。
+class ConnectionAttemptRecord {
+  const ConnectionAttemptRecord({
+    required this.address,
+    required this.attempt,
+    required this.duration,
+    required this.succeeded,
+    this.errorKind,
+  });
+
+  /// 本次拨号使用的 IP 字面量。
+  final String address;
+
+  /// 轮次（1 基，含退避等待之前的拨号）。
+  final int attempt;
+
+  /// 本次尝试耗时（含 TLS 握手）。
+  final Duration duration;
+
+  /// 是否成功（TCP + TLS 握手均完成）。
+  final bool succeeded;
+
+  /// 失败类别；成功时为 null。仅脱敏枚举，不含底层异常文本。
+  final String? errorKind;
+
+  @override
+  String toString() =>
+      'ConnectionAttemptRecord(#$attempt $address '
+      '${succeeded ? 'ok' : (errorKind ?? 'failed')} '
+      '${duration.inMilliseconds}ms)';
+}
+
+/// 单次连接拨号实现：连到指定 IP（HTTPS 时同时完成 TLS 握手）。
+typedef IpConnectionTaskFactory =
+    Future<ConnectionTask<Socket>> Function(InternetAddress address, Uri uri);
+
+/// 多 IP 连接拨号器：按名单轮换拨号，失败后退避重试，受总尝试预算、
+/// 超时与取消共同约束。
+///
+/// 安全边界：每次拨号只改变「连到哪个已验证 IP」，Host 头、TLS SNI 与
+/// 证书校验始终使用 URL 原域名（[SecureSocket.secure] 的 host 参数），
+/// 绝不放宽。
+class IpConnectionDialer {
+  IpConnectionDialer({
+    required this.addresses,
+    required this.maxAttempts,
+    required this.timeout,
+    required this.clock,
+    required this.wait,
+    required this.randomInt,
+    required this.connector,
+    required this.onAttempt,
+    required this.onSuccessAttempt,
+  });
+
+  /// 已验证的公网 IP 名单（去重、按优先级）。
+  final List<InternetAddress> addresses;
+
+  /// 单次请求的连接尝试总预算（≥1）。
+  final int maxAttempts;
+
+  /// 请求超时截止时间（与上层共用同一份预算）。
+  final Duration timeout;
+
+  /// 请求级单调计时器（与上层共用，不因重试重置）。
+  final Stopwatch clock;
+
+  final Future<void> Function(Duration duration) wait;
+  final int? Function(int max) randomInt;
+
+  /// 单次拨号实现；默认 [defaultConnector]。
+  final IpConnectionTaskFactory connector;
+
+  final void Function(ConnectionAttemptRecord record) onAttempt;
+  final void Function(int attempt) onSuccessAttempt;
+
+  /// 退避上限（不含抖动）。
+  static const Duration backoffCap = Duration(seconds: 1);
+
+  /// 退避基数：第 n 次重试等待 100ms × 2^n。
+  static const Duration backoffBase = Duration(milliseconds: 100);
+
+  bool _cancelled = false;
+  final Completer<void> _cancelSignal = Completer<void>();
+
+  /// 默认连接实现：直连指定 IP，HTTPS 目标在此完成 TLS 握手，
+  /// SNI 与证书校验使用原域名。
+  static Future<ConnectionTask<Socket>> defaultConnector(
+    InternetAddress address,
+    Uri uri,
+  ) async {
+    final task = await Socket.startConnect(address, uri.port);
+    if (!uri.isScheme('https')) return task;
+    final secure = task.socket.then<Socket>((socket) async {
+      try {
+        // 使用原域名做 SNI 与证书/主机名校验，绝不放宽。
+        return await SecureSocket.secure(socket, host: uri.host);
+      } catch (_) {
+        // TLS 握手失败：立即销毁底层连接，避免半开 socket 泄漏。
+        try {
+          socket.destroy();
+        } catch (_) {
+          // 已销毁时忽略
+        }
+        rethrow;
+      }
+    });
+    return ConnectionTask.fromSocket<Socket>(secure, task.cancel);
+  }
+
+  /// 取消：此后不再开始新的拨号，也不再等待退避。
+  void cancel() {
+    _cancelled = true;
+    if (!_cancelSignal.isCompleted) _cancelSignal.complete();
+  }
+
+  /// 资源清理：中止尚未完成的拨号并释放连接。
+  void close() {
+    cancel();
+  }
+
+  /// 计算第 [retryIndex] 次重试（0 基）的退避时长：
+  /// 100ms × 2^retryIndex，封顶 1s，再叠加 ±20% 抖动。
+  Duration backoffFor(int retryIndex) {
+    final rawMs = backoffBase.inMilliseconds * (1 << retryIndex);
+    final cappedMs = rawMs > backoffCap.inMilliseconds
+        ? backoffCap.inMilliseconds
+        : rawMs;
+    // 抖动：在 [0.8c, 1.2c] 之间均匀取样，保持毫秒精度。
+    final lowMs = cappedMs * 0.8;
+    final span = cappedMs * 0.4;
+    final offset = randomInt(span.round() + 1) ?? 0;
+    return Duration(milliseconds: (lowMs + offset).round());
+  }
+
+  Duration get _remaining => timeout - clock.elapsed;
+
+  bool get _expired => _remaining <= Duration.zero;
+
+  /// 建立连接：返回 [ConnectionTask]，其 `socket` 只有在 TCP（及 HTTPS 的
+  /// TLS 握手）成功后才完成；失败时自动换下一个 IP 并退避重试。
+  Future<ConnectionTask<Socket>> connect(Uri uri) async {
+    final plan = _buildPlan();
+    Object? lastError;
+    StackTrace? lastStack;
+    var index = 0;
+    var deadlineHit = false;
+    for (final address in plan) {
+      if (_cancelled) break;
+      if (_expired) {
+        deadlineHit = true;
+        break;
+      }
+      if (index > 0) {
+        final delay = backoffFor(index - 1);
+        if (delay > _remaining) {
+          deadlineHit = true;
+          break;
+        }
+        // 退避等待可被取消/超时立即打断，避免残留等待。
+        await Future.any<void>(<Future<void>>[
+          wait(delay),
+          _cancelSignal.future,
+        ]);
+        if (_cancelled) break;
+        if (_expired) {
+          deadlineHit = true;
+          break;
+        }
+      }
+      index++;
+      final attempt = index;
+      final attemptClock = Stopwatch()..start();
+      Socket? socket;
+      ConnectionTask<Socket>? task;
+      try {
+        task = await connector(address, uri);
+        socket = await task.socket;
+        attemptClock.stop();
+        onAttempt(
+          ConnectionAttemptRecord(
+            address: address.address,
+            attempt: attempt,
+            duration: attemptClock.elapsed,
+            succeeded: true,
+          ),
+        );
+        onSuccessAttempt(attempt);
+        return ConnectionTask.fromSocket<Socket>(
+          Future<Socket>.value(socket),
+          () {},
+        );
+      } catch (error, stack) {
+        attemptClock.stop();
+        // 失败必须销毁已建立的连接，避免半开连接泄漏；同时取消连接任务。
+        _disposeFailedAttempt(task, socket, error);
+        onAttempt(
+          ConnectionAttemptRecord(
+            address: address.address,
+            attempt: attempt,
+            duration: attemptClock.elapsed,
+            succeeded: false,
+            errorKind: _classifyError(error),
+          ),
+        );
+        lastError = error;
+        lastStack = stack;
+      }
+    }
+    if (deadlineHit && lastError == null) {
+      // 预算或截止时间先耗尽：交由上层按超时语义处理（共享同一份截止时间）。
+      throw TimeoutException('连接尝试预算已耗尽');
+    }
+    Error.throwWithStackTrace(
+      lastError ?? const SocketException('连接尝试预算或超时已耗尽'),
+      lastStack ?? StackTrace.current,
+    );
+  }
+
+  /// 名单大于预算时随机轮转起点，否则保持给定顺序。
+  List<InternetAddress> _buildPlan() {
+    if (addresses.isEmpty) return const <InternetAddress>[];
+    final budget = maxAttempts < 1 ? 1 : maxAttempts;
+    if (addresses.length <= budget) {
+      return addresses.take(budget).toList(growable: false);
+    }
+    final start = (randomInt(addresses.length) ?? 0) % addresses.length;
+    return <InternetAddress>[
+      for (var i = 0; i < budget; i++)
+        addresses[(start + i) % addresses.length],
+    ];
+  }
+
+  /// 错误类别归类（脱敏枚举）：只区分可辨识的类别，不回传异常文本。
+  /// 失败收尾：先取消连接任务，再销毁可能已建立的半开连接。
+  ///
+  /// TLS 握手失败时 `task.socket` 可能已经交出了底层 TCP socket 才抛错，
+  /// 因此还要监听一次失败结果取出并销毁该 socket，避免连接泄漏。
+  static void _disposeFailedAttempt(
+    ConnectionTask<Socket>? task,
+    Socket? socket,
+    Object error,
+  ) {
+    try {
+      task?.cancel();
+    } catch (_) {
+      // 任务已完成/已取消时忽略
+    }
+    try {
+      socket?.destroy();
+    } catch (_) {
+      // 已销毁/不可销毁时忽略
+    }
+    final pending = task?.socket;
+    if (pending != null) {
+      unawaited(
+        pending.then<void>(
+          (lateSocket) {
+            try {
+              lateSocket.destroy();
+            } catch (_) {
+              // 已销毁时忽略
+            }
+          },
+          onError: (Object _, StackTrace _) {},
+        ),
+      );
+    }
+  }
+
+  static String _classifyError(Object error) {
+    if (error is TimeoutException) return 'timeout';
+    if (error is HandshakeException) return 'tls_handshake_failed';
+    if (error is TlsException) return 'tls_error';
+    if (error is SocketException) {
+      final message = error.message.toLowerCase();
+      if (message.contains('reset')) return 'connection_reset';
+      if (message.contains('refused')) return 'connection_refused';
+      if (message.contains('timed out')) return 'connect_timeout';
+      return 'socket_error';
+    }
+    return 'unknown';
+  }
 }

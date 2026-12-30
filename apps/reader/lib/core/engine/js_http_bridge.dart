@@ -20,8 +20,9 @@ typedef JsHttpHostResolver = Future<List<String>> Function(String host);
 /// 通过 [JsHttpBridge.forClient] 构造的真实客户端路径执行以下策略：
 /// - 仅允许与 [baseUri] 同源的普通 GET，禁止 URL userinfo；
 /// - 目标主机必须是公网地址：IP 字面量做静态校验，域名在发送前解析并校验
-///   全部解析地址，任一地址非公网即拒绝；解析出的公网地址通过
-///   [SourceRequest.dnsIp] 固定，避免连接阶段重新解析造成 DNS 重绑定；
+///   全部解析地址，任一地址非公网即拒绝；解析出的全部公网地址去重后通过
+///   [SourceRequest.dnsIps] 交给连接层轮换（避免连接阶段重新解析造成 DNS
+///   重绑定），Host 头与 TLS 证书校验仍使用原域名；
 /// - 底层强制 `followRedirects: false`，重定向由桥接层逐跳处理：仅
 ///   301/302/303/307/308 且带合法 `Location` 时跟随（最多 5 跳）；每跳重新
 ///   做同源、全 DNS 公网与 IP 固定校验，共用同一超时与请求预算；循环、304、
@@ -1023,7 +1024,7 @@ class _ClientSender {
   ) async {
     _ensureActive();
     JsHttpBridge._validateTargetUri(target, baseUri, requirePublicHost: true);
-    final dnsIp = await _verifiedPublicIp(target, _remaining(clock));
+    final dnsIps = await _verifiedPublicIps(target, _remaining(clock));
     // 解析耗时可能吃掉全部预算，或被求值结束取消：发出前再拒绝一次。
     _ensureActive();
     final remaining = _remaining(clock);
@@ -1035,7 +1036,9 @@ class _ClientSender {
       timeout: remaining,
       followRedirects: false,
       proxy: null,
-      dnsIp: dnsIp,
+      // 单个已验证地址沿用旧的 dnsIp 单 IP 语义；多个地址交给连接层轮换。
+      dnsIp: dnsIps != null && dnsIps.length == 1 ? dnsIps.single : null,
+      dnsIps: dnsIps != null && dnsIps.length > 1 ? dnsIps : null,
       enabledCookieJar: enabledCookieJar,
       maxResponseBytes: maxResponseBytes,
     );
@@ -1057,7 +1060,11 @@ class _ClientSender {
     }
   }
 
-  Future<String?> _verifiedPublicIp(Uri target, Duration budget) async {
+  /// 解析并校验目标主机的全部地址，返回去重后的公网 IP 名单。
+  ///
+  /// 任一地址非公网即整体拒绝（返回 null 表示目标是 IP 字面量、无需固定）。
+  /// 保持全部已验证地址而不是只取首个，供连接层按顺序轮换。
+  Future<List<String>?> _verifiedPublicIps(Uri target, Duration budget) async {
     final host = JsHttpBridge._normalizeHost(target.host);
     // IP 字面量已在静态校验中确认是公网地址，无需再解析或固定。
     if (host.contains(':') || JsHttpBridge._looksLikeNumericHost(host)) {
@@ -1078,8 +1085,10 @@ class _ClientSender {
     if (resolved.isEmpty) {
       throw const JsHttpBridgeException('destination_unverified');
     }
-    String? selectedIpv4;
-    String? selectedAny;
+    final selected = <String>[];
+    final seen = <String>{};
+    final ipv4 = <String>[];
+    final others = <String>[];
     for (final raw in resolved) {
       final address = InternetAddress.tryParse(raw);
       if (address == null) {
@@ -1088,13 +1097,17 @@ class _ClientSender {
       if (!JsHttpBridge._isPublicAddress(address)) {
         throw const JsHttpBridgeException('private_network_denied');
       }
-      selectedAny ??= address.address;
+      if (!seen.add(address.address)) continue;
       if (address.type == InternetAddressType.IPv4) {
-        selectedIpv4 ??= address.address;
+        ipv4.add(address.address);
+      } else {
+        others.add(address.address);
       }
     }
-    final selected = selectedIpv4 ?? selectedAny;
-    if (selected == null) {
+    // 优先 IPv4（保持既有偏好），其后跟随其余已验证地址；连接层按此顺序轮换。
+    selected.addAll(ipv4);
+    selected.addAll(others);
+    if (selected.isEmpty) {
       throw const JsHttpBridgeException('destination_unverified');
     }
     return selected;

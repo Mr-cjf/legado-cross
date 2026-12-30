@@ -15,6 +15,7 @@ class SourceRequest {
     this.followRedirects = defaultFollowRedirects,
     this.proxy,
     this.dnsIp,
+    this.dnsIps,
     this.enabledCookieJar = defaultEnabledCookieJar,
     this.maxResponseBytes,
   }) : assert(
@@ -63,6 +64,14 @@ class SourceRequest {
   /// 指定 DNS 解析 IP。
   final String? dnsIp;
 
+  /// 去重后的全部已验证解析 IP 候选（按优先级排序）。
+  ///
+  /// 与 [dnsIp] 语义一致但允许连接层轮换：连接失败时按顺序尝试下一地址，
+  /// 直到全部尝试失败或预算耗尽。与 [dnsIp]、[proxy] 三者互斥；只指定
+  /// [dnsIp] 时保持原有单 IP 语义不变。Host 头、TLS SNI 与证书校验仍使用
+  /// URL 原域名，绝不因轮换放宽。
+  final List<String>? dnsIps;
+
   /// 书源级 `enabledCookieJar` 开关。
   ///
   /// 官方文档只确证该字段用于“自动保存响应 Set-Cookie”；据此最小实现为：
@@ -94,6 +103,7 @@ class SourceRequest {
     bool? followRedirects,
     String? proxy,
     String? dnsIp,
+    List<String>? dnsIps,
     bool? enabledCookieJar,
     int? maxResponseBytes,
   }) {
@@ -108,6 +118,7 @@ class SourceRequest {
       followRedirects: followRedirects ?? this.followRedirects,
       proxy: proxy ?? this.proxy,
       dnsIp: dnsIp ?? this.dnsIp,
+      dnsIps: dnsIps ?? this.dnsIps,
       enabledCookieJar: enabledCookieJar ?? this.enabledCookieJar,
       maxResponseBytes: _mergeResponseLimit(
         this.maxResponseBytes,

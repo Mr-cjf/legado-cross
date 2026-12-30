@@ -114,6 +114,19 @@
 - 入口：下载见 [README](../../../README.md) 顶部；校验见 [SHA256SUMS.txt](https://github.com/Mr-cjf/legado-cross/releases/download/preview-394d901/SHA256SUMS.txt)；Windows 说明见 [windows-install.md](../../windows-install.md)；证据入口见 [docs/evidence/icu-live-acceptance/README.md](../../evidence/icu-live-acceptance/README.md)。
 - 真机验收仍未做（Android 真机与真实 API 模型未验证），未勾选验收项保持未勾选。
 
+## 复核优化（第二轮）
+
+针对 Icu 验收遗留问题做的一轮复核优化，共六项，均已入仓并带测试：
+
+1. **`loginCheckJs` 的 `StrResponse` 成员契约**：`login_check_js.dart` 的 token 级改写补齐 Legado `StrResponse` 成员——`result.body()` / `result.url()` / `result.headers()` 改写为属性访问，`result.code()` / `result.code` → `result.statusCode`，`result.message()` / `result.message` 与 `result.isSuccessful()` / `result.isSuccessful` → 注入的辅助函数；全局 `result` 注入 `{body, url, statusCode, headers, message}`（`headers` 为公开白名单过滤后的响应头）。字符串 / 模板字面量 / 行块注释 / 正则字面量内的同名文本原样保留，`x.result.body()` 这类属性访问不改写，赋值形态不改写为函数调用。
+2. **失败不静默 + 非 2xx 也执行登录检查**：`SourceParser._applyLoginCheckJs` 在 HTTP 状态判定之前、`bodyJs` 之前执行一次 `loginCheckJs`（非 2xx 响应同样执行）；未注入 JS 引擎、脚本执行失败、无结果或信封非法时降级为原响应并附固定诊断码 `E_LOGIN_CHECK`（`loginCheckFailedCode`，固定文案，不含脚本、响应正文、URL 或凭据），不再静默吞掉；脚本合法执行且未修改响应（`kind: original`）不产生诊断。
+3. **验收 harness 入仓**：`apps/reader/tool/live_acceptance/`（`run.dart` + `README.md`）把真实联网六步固化为可重复命令与断言阈值（分类 ≥55 / 书单 ≥1 / 搜索 ≥30 / 详情 `name`+`coverUrl` 非空 / 目录 ≥100 / 正文 `imageBlocks>0`），每步带重试与耗时统计；`apps/reader/test/live_acceptance/live_acceptance_test.dart` 由 `LEGADO_LIVE_ACCEPTANCE=1` 门控（默认跳过，`flutter test` 不联网），书源 JSON 只由运行时 `--source` / `LEGADO_ACCEPTANCE_SOURCE` 提供，不入库。
+4. **TLS reset 观测与多地址轮换 / 退避**：`SourceRequest.dnsIps`（去重后的全部已验证公网 IP 名单，与 `dnsIp` / `proxy` 互斥）交给连接层 `IpConnectionDialer`（`dart_io_source_http_client.dart`）：逐个 IP 拨号（必须 TCP + TLS 握手成功才算成功），失败销毁连接后按 100ms×2^n（封顶 1s、±20% 抖动）退避换下一个 IP，名单大于预算时随机轮转起点，总尝试预算 `maxConnectionAttempts=10` 与请求超时 / 取消共用截止时间；每次尝试记录脱敏统计（`ConnectionAttemptRecord`：IP / 耗时 / 错误类别 / 成功轮次，`lastAttempts` / `lastSuccessAttempt`）。`js_http_bridge.dart` 解析并校验全部地址、把全部公网地址交给 `dnsIps`，任一地址非公网即整体拒绝；Host 头、TLS SNI 与证书校验始终使用原域名。新增测试 `apps/reader/test/core/engine/dart_io_source_http_client_retry_test.dart`（14 项）。
+5. **书源→引擎能力静态审计器**：`apps/reader/tool/source_audit/`（`audit.dart` + `README.md`）对书源规则文本做静态能力盘点（JS 宿主成员、模板占位、选择器语法、正文规则取值），输出文本或 JSON 报告与风险汇总，不执行脚本、不联网、不改书源；测试 `apps/reader/test/tool/source_audit_test.dart`（28 项）。
+6. **record / replay 双轨验收**：`apps/reader/tool/live_acceptance/replay.dart` 提供 `RecordingSourceHttpClient`（真实联网录制并脱敏，移除 `set-cookie` / `cookie` / `authorization` 等敏感头）与 `ReplaySourceHttpClient`（按 URL 回放，未命中抛 `ReplayMissException` 且不当作可重试网络错误），`run.dart --record` / `--replay` 用同一套断言离线可跑；测试 `apps/reader/test/live_acceptance/live_acceptance_replay_test.dart`（10 项，合成 HTML，不联网）。
+
+验证：`flutter test` 全量 3139 通过 / 9 跳过；`flutter analyze` 0 issues；harness 真实联网 6 步断言通过；replay 10 条测试通过；audit 28 条测试通过。真实书源 JSON、录制 fixture 与抓取样本仍不入库。
+
 ## 验收标准
 
 - [x] 真实联网六阶段（发现分类 / 书单 / 搜索 / 详情 / 目录 / 正文）全部通过，结果为 57 分类、3 书单、37 搜索、128 章、25 图片块；证据见 [证据入口](../../evidence/icu-live-acceptance/README.md) 与仓库外 `/root/workspace/handoff/icu-acceptance/`。
@@ -121,6 +134,7 @@
 - [x] 离线全量验证：`flutter test --no-pub` 输出 `+3079 ~8: All tests passed!`（0 失败、8 跳过）；`flutter analyze --no-pub` 输出 `No issues found!`。
 - [x] 能力矩阵 `docs/compat/legado-capability-matrix.md` 与实际行为、行号一致。
 - [x] 本次提交不含真实书源 JSON、抓取样本与 `/tmp` harness 脚本；证据包在仓库外。
+- [x] 复核优化六项已入仓并带测试：`loginCheckJs` 的 `StrResponse` 成员契约、失败不静默 + 非 2xx 也执行登录检查（诊断 `E_LOGIN_CHECK`）、验收 harness 入仓、`SourceRequest.dnsIps` + `IpConnectionDialer` 多地址轮换 / 退避、书源能力静态审计器、record / replay 双轨；`flutter test` 全量 3139 通过 / 9 跳过，`flutter analyze` 0 issues。
 - [ ] 真机与发布验收（本轮未做，不纳入本分支完成判定）。
 
 ## 依赖与待确认事项
