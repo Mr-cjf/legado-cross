@@ -8,6 +8,10 @@
 ///   表单本地求值会话中注入（见 [JsSourceFormActions] 与
 ///   [buildJsSourceFormToastBridge]），消息长度、条数与去重均受限；默认
 ///   规则执行不注入该成员，也不把它写入日志或诊断；
+/// - `java.toast(message)` / `java.longToast(message)` 通用消息桥：仅在显式
+///   注入 [onToast] 或 [enableToast] 为 true 时追加，回调收到 `(消息, long)`；
+///   未提供 [onToast] 时 [enableToast] 提供 no-op 桥，脚本调用不抛
+///   ReferenceError；默认规则执行不注入，注入表保持既有行为；
 /// - `java.base64Encode` / `java.base64Decode` / `java.encodeURI` 同步桥
 ///   （见 [buildJsSyncJavaBridge]）；
 /// - `java.getString(rule)` / `java.getElements(rule)` / `java.setContent(text)`
@@ -71,7 +75,8 @@
 /// 存储时接线，未注入时保持纯内存/只读行为。脚本触发未实现的宿主能力时以
 /// `E_JS_EXCEPTION` 诊断返回，宿主桥拒绝的调用以对应错误码进入诊断。
 /// `java.toast` 仅在表单本地会话显式注入 [sourceFormToast] 时追加，默认
-/// 规则执行路径保持不注入。
+/// 规则执行路径保持不注入；通用 `toast` / `longToast` 需要显式提供
+/// [onToast] 或 [enableToast]。
 library;
 
 import 'dart:async';
@@ -111,6 +116,8 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
     this.httpClient,
     this.webView,
     this.sourceFormToast,
+    this.onToast,
+    this.enableToast = false,
   });
 
   /// `cookie.*` 桥使用的 Cookie 存储。
@@ -168,6 +175,17 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
   /// 并由 [buildJsSourceFormToastBridge] 约束消息长度、条数与去重；该回调
   /// 不写入日志或诊断，也不附带来源、URL、凭据或系统前缀。
   final void Function(String message)? sourceFormToast;
+
+  /// 发现脚本 / explore 解析等通用规则路径的 toast 消息回调。
+  ///
+  /// 回调收到消息文本与是否长提示（`long`：`java.longToast` 为 true，
+  /// `java.toast` 为 false）。为 null 且 [enableToast] 为 false 时不注入
+  /// `java.toast` / `java.longToast`，默认注入表保持不变；[enableToast] 为
+  /// true 且未提供回调时注入 no-op 桥，脚本调用不抛 ReferenceError。
+  final void Function(String message, {bool? long})? onToast;
+
+  /// 未提供 [onToast] 时是否仍注入 no-op 的 `java.toast` / `java.longToast`。
+  final bool enableToast;
 
   /// 单条脚本的最大长度（字符）。
   static const int maxScriptLength = 65536;
@@ -449,6 +467,12 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
     final formToast = sourceFormToast;
     if (formToast != null) {
       javaBridge.addAll(buildJsSourceFormToastBridge(onToast: formToast));
+    }
+    // 通用 toast 桥：仅在显式提供回调（或显式开启 no-op）时追加，
+    // 默认注入表不变；`longToast` 以 `long: true` 标记长提示。
+    final toast = onToast;
+    if (toast != null || enableToast) {
+      javaBridge.addAll(buildJsToastBridge(onToast: toast));
     }
     interpreter.setGlobal('java', javaBridge);
     interpreter.setGlobal(
@@ -1189,4 +1213,39 @@ class _CookieOrigin {
   final String scheme;
   final String host;
   final int port;
+}
+
+/// 构造通用 `java.toast(message)` / `java.longToast(message)` 桥。
+///
+/// 只接受单个字符串实参：非字符串或缺少实参时静默返回 null，不上报诊断、
+/// 不回显消息原文；[onToast] 为 null 时为 no-op（配合 [enableToast] 使用）。
+/// `longToast` 以 `long: true` 调用回调，`toast` 以 `long: false` 调用。
+Map<String, dynamic> buildJsToastBridge({
+  required void Function(String message, {bool? long})? onToast,
+}) {
+  dynamic toast([dynamic message]) {
+    _deliverJsToast(onToast, message, long: false);
+    return null;
+  }
+
+  dynamic longToast([dynamic message]) {
+    _deliverJsToast(onToast, message, long: true);
+    return null;
+  }
+
+  return <String, dynamic>{'toast': toast, 'longToast': longToast};
+}
+
+/// 把单条字符串消息交给 toast 回调；非字符串静默丢弃，回调异常不影响求值。
+void _deliverJsToast(
+  void Function(String message, {bool? long})? onToast,
+  dynamic message, {
+  required bool long,
+}) {
+  if (onToast == null || message is! String) return;
+  try {
+    onToast(message, long: long);
+  } catch (_) {
+    // 回调异常不改变脚本求值结果。
+  }
 }

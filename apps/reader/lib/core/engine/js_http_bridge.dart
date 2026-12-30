@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show InternetAddress, InternetAddressType;
 
+import 'package:js_interpreter/js_interpreter.dart';
+
 import '../contracts/source_http_client.dart';
 import 'js_source_response.dart';
 
@@ -27,8 +29,10 @@ typedef JsHttpHostResolver = Future<List<String>> Function(String host);
 ///   `X-Session-Token` 一类会话头）一律不回显；
 /// - `get` / `post` 返回由 [buildJsSourceResponseObject] 构造的只读响应对象
 ///   （JS 侧仅 `body()` / `header(name)` / `code()`），构造发生在来源校验、
-///   白名单头过滤与限额检查之后；`ajax` 仍返回正文文本，`connect` 保持既有
-///   脱敏字段映射不变；
+///   白名单头过滤与限额检查之后；`ajax` 仍返回正文文本，`connect` 返回既有
+///   脱敏字段（`url` / `statusCode` / `body` / `headers` / `contentType` /
+///   `charset`）并额外补齐 `getBody()` / `code()` / `isSuccessful()` /
+///   `toString()` 方法（见 [_describe]）；
 /// - `post` 只接受显式传入的 UTF-8 文本请求体且大小有界，不猜测内容类型、
 ///   不做隐式 JSON 编码；旧式注入（只有 GET 通道）下 `post` 明确拒绝，绝不
 ///   静默退化成 GET；
@@ -279,10 +283,12 @@ class JsHttpBridge {
   ///
   /// 返回形态（当前实现策略）：
   /// - `ajax` 仍返回纯文本正文（截断到 [maxOutputChars]），不改既有语义；
-  /// - `connect` 保持既有脱敏字段映射（`url` / `statusCode` / `body` /
-  ///   `headers` / `contentType` / `charset`），兼容已有脚本；其中 `headers`
-  ///   与 `get` / `post` 共用 [JsSourceResponse.sanitizePublicHeaders] 白名单，
-  ///   未列举的头（含自定义敏感头）不进入返回结构；
+  /// - `connect` 保持既有脱敏字段（`url` / `statusCode` / `body` /
+  ///   `headers` / `contentType` / `charset`），兼容已有脚本，并补齐
+  ///   `getBody()` / `code()` / `isSuccessful()` / `toString()` 方法；
+  ///   `headers` 与 `get` / `post` 共用
+  ///   [JsSourceResponse.sanitizePublicHeaders] 白名单，未列举的头（含自定义
+  ///   敏感头）不进入返回结构；
   /// - `get` / `post` 返回只读响应对象（`body()` / `header(name)` /
   ///   `code()`），由 [_responseObject] 在响应通过全部校验后构造。
   ///
@@ -361,15 +367,77 @@ class JsHttpBridge {
 
   /// `connect` 的脱敏返回结构：字段固定，`headers` 走 `get` / `post` 同一
   /// 白名单（[jsResponsePublicHeaderNames]），只保留公开元数据头。
-  static Map<String, Object?> _describe(SourceResponse response) {
-    return <String, Object?>{
-      'url': response.url,
-      'statusCode': response.statusCode,
-      'body': _truncate(response.body),
-      'headers': JsSourceResponse.sanitizePublicHeaders(response.headers),
-      'contentType': response.contentType,
-      'charset': response.charset,
-    };
+  ///
+  /// 属性（`url` / `statusCode` / `body` / `headers` / `contentType` /
+  /// `charset`）保持既有可读形态；同一对象上同名属性与函数不能共存，因此
+  /// 冲突名（`body` / `url` / `headers`）以既有属性为准，方法入口改为
+  /// `getBody()`（正文）、`code()`（= `statusCode`）、`isSuccessful()`
+  /// （2xx）与 `toString()`（正文）。
+  static JSObject _describe(SourceResponse response) {
+    final body = _truncate(response.body);
+    final object = JSValueFactory.object();
+    object.setProperty('url', JSValueFactory.string(response.url));
+    object.setProperty(
+      'statusCode',
+      JSValueFactory.number(response.statusCode),
+    );
+    object.setProperty('body', JSValueFactory.string(body));
+    object.setProperty(
+      'headers',
+      JSValueFactory.fromDart(
+        JsSourceResponse.sanitizePublicHeaders(response.headers),
+      ),
+    );
+    final contentType = response.contentType;
+    object.setProperty(
+      'contentType',
+      contentType == null
+          ? JSValueFactory.nullValue()
+          : JSValueFactory.string(contentType),
+    );
+    final charset = response.charset;
+    object.setProperty(
+      'charset',
+      charset == null
+          ? JSValueFactory.nullValue()
+          : JSValueFactory.string(charset),
+    );
+    _defineMethod(object, 'getBody', () => JSValueFactory.string(body));
+    _defineMethod(
+      object,
+      'code',
+      () => JSValueFactory.number(response.statusCode),
+    );
+    _defineMethod(
+      object,
+      'isSuccessful',
+      () => JSValueFactory.boolean(
+        response.statusCode >= 200 && response.statusCode < 300,
+      ),
+    );
+    _defineMethod(object, 'toString', () => JSValueFactory.string(body));
+    return object;
+  }
+
+  /// 以不可覆写、不可删除、可枚举的方式定义零参方法。
+  static void _defineMethod(
+    JSObject object,
+    String name,
+    JSValue Function() impl,
+  ) {
+    object.defineProperty(
+      name,
+      PropertyDescriptor(
+        value: JSNativeFunction(
+          functionName: name,
+          expectedArgs: 0,
+          nativeImpl: (List<JSValue> _) => impl(),
+        ),
+        writable: false,
+        enumerable: true,
+        configurable: false,
+      ),
+    );
   }
 
   /// 校验文本请求体：UTF-8 编码后不得超过 [maxRequestBodyBytes]。
