@@ -6,9 +6,9 @@
 | 需求名称 | 以真实 Icu 书源做六阶段端到端联网验收，并修复验收暴露的解析与 JS 宿主能力缺口 |
 | 绑定功能分支 | dsh-52f927f3-cd6e |
 | 目标合并分支 | main |
-| 需求状态 | 已合并（PR #8 合并 `03bfb8c`；版本号已升至 `1.0.9+10` 待发布；真机验收与发布未做） |
+| 需求状态 | 已合并（PR #8 合并 `03bfb8c`）并随 `1.0.9+10` 发布 `preview-394d901`（CI run `52793976920` success）；真机验收未做 |
 | 创建日期 | 2026-12-30 |
-| 更新日期 | 2026-12-31（含 1.0.9+10 发版准备） |
+| 更新日期 | 2026-12-31（含 1.0.9+10 发布记录回写） |
 
 ## 背景与目标
 
@@ -103,6 +103,17 @@
 - 分支 `dsh-52f927f3-cd6e`，基线 `origin/main` = `cc2d657`；PR #8 已合并入 `main`（merge 提交 `03bfb8c`，2026-12-30T16:30:57Z）。
 - 发版准备分支 `feat/icu-acceptance-followup`（基于 `origin/main` `03bfb8c`）：应用版本号 `1.0.8+9` → `1.0.9+10`，只改 `apps/reader/pubspec.yaml` 的 `version` 与本需求文档、需求索引状态；提交后推送并开 PR，实际结果以 PR 记录为准。
 
+### 2026-12-31 发布记录（1.0.9+10 / preview-394d901）
+
+- 预发布 [preview-394d901](https://github.com/Mr-cjf/legado-cross/releases/tag/preview-394d901)（`墨读 1.0.9 试用版`，prerelease，Release id `504265132`）已创建，代码基线 `394d9018`；构建 CI run [`52793976920`](https://github.com/Mr-cjf/legado-cross/actions/runs/52793976920) 为 `success`（`main` push，head `394d9018`）。
+- 三资产 sha256（与 Release 上传的 `SHA256SUMS.txt` 一致）：
+  - `legado-cross-android.apk`（104730396 B）：`7897f690c2048574e4b3f3ce3bd05e8d1b1f3d98ab092e70155a7a3419c72714`
+  - `legado-cross-windows-x64.zip`（16692893 B）：`8a54aab4407e1a30d1cba2853c06899e1e039422366a49c5376d2d13f8966c28`
+  - `SHA256SUMS.txt`（186 B）：`57318e807a85af3bbd0885e630e55a1aa5621462b0120720b310b8b0ac237e79`
+- 发版后回写已同步：`updates/preview.json`（仅保留 `preview-394d901` 一条与三项资产，body 与 Release 一致）、`README.md`（下载入口 / 版本说明 / 校验和链接切到 `preview-394d901`，补 `preview-3362b4f`（1.0.8+9）可直接覆盖升级）、`docs/windows-install.md`（适用范围、代码基线 `394d9018` 与 SHA256SUMS 链接）、`docs/versions/README.md` 本需求索引状态、本文档发布记录。
+- 入口：下载见 [README](../../../README.md) 顶部；校验见 [SHA256SUMS.txt](https://github.com/Mr-cjf/legado-cross/releases/download/preview-394d901/SHA256SUMS.txt)；Windows 说明见 [windows-install.md](../../windows-install.md)；证据入口见 [docs/evidence/icu-live-acceptance/README.md](../../evidence/icu-live-acceptance/README.md)。
+- 真机验收仍未做（Android 真机与真实 API 模型未验证），未勾选验收项保持未勾选。
+
 ## 验收标准
 
 - [x] 真实联网六阶段（发现分类 / 书单 / 搜索 / 详情 / 目录 / 正文）全部通过，结果为 57 分类、3 书单、37 搜索、128 章、25 图片块；证据见 [证据入口](../../evidence/icu-live-acceptance/README.md) 与仓库外 `/root/workspace/handoff/icu-acceptance/`。
@@ -119,7 +130,7 @@
   - 站点偶发风控：分类页可能返回人机验证页，书源脚本会调用 `java.startBrowserAwait` 走 Android WebView 弹窗验证；纯 Dart harness 无 WebView 宿主时该调用固定返回 `E_CAPABILITY_UNSUPPORTED`，本次表现为 run8-try1 的 `E_JS_EXCEPTION`，重试轮成功。
   - 第一轮记录的两项 JS 宿主缺口已修复：`loginCheckJs` 已接入响应流程并支持 `result.body()`/`result.url()` 信封通道；`java.connect` 已继承书源请求头（含 UA）、透传 `enabledCookieJar` 并支持逐跳安全 3xx。
   - 登录流程（`loginUrl` / `loginUi`）仍未实现，非本轮验收范围。
-- 真机验收与发布按授权与发布流程另行执行；本需求分支的提交、推送与 PR 合并已完成，版本号已升至 `1.0.9+10`，发布记录待发版后回写。
+- 真机验收按授权与发布流程另行执行；本需求分支的提交、推送与 PR 合并已完成，`1.0.9+10` 已发布 `preview-394d901` 并完成发版后回写（见「2026-12-31 发布记录」）。
 
 ## 关联文档
 
@@ -136,3 +147,4 @@
 | 2026-12-30 | 用户明确授权本地提交、推送分支并开 PR，要求补齐该分支绑定的主需求文档 | 原无该分支绑定的需求文档、无验收记录 → 新建唯一绑定主文档，纳入本次 6 项修复与真实联网验收事实 | 本文档、[版本与功能分支规范](../README.md) 需求索引 | 新建本文件并登记索引；未改其它 managed 文件正文；未改版本号，未发版 |
 | 2026-12-30 | 第二轮整改：补齐 Icu 验收记录为「未实现/限制」的两处 JS 宿主缺口并重新验证 | 原记录 `loginCheckJs` 未接入响应流程、`java.connect` 不继承书源请求头/Cookie 且拒绝 3xx → 改为已修复（`loginCheckJs` 接入响应流程 + `result.body()`/`result.url()` 信封通道；`java.connect` 继承白名单书源 header 含 UA / 透传 `enabledCookieJar` / 逐跳安全 3xx）；全量测试由 `+3053 ~8` 更新为 `+3079 ~8`，真实联网以 run8 为准 | 本文档、[证据入口](../../evidence/icu-live-acceptance/README.md)、[Legado 能力矩阵](../../compat/legado-capability-matrix.md)、仓库外证据包 | 更新阶段成果、验收标准与已知限制；已知限制仅留站点网络波动与偶发风控；未改版本号，未发版 |
 | 2026-12-31 | 用户授权发版，做 1.0.9+10 版本号与文档准备 | 原「本轮不做版本号变更」、版本号 `1.0.8+9`、需求状态「待验收（待 PR 评审与合并）」 → 版本号升 `1.0.9+10`；需求状态更新为已合并（PR #8 合并 `03bfb8c`）且版本号就绪待发布 | `apps/reader/pubspec.yaml`、本文档、[版本与功能分支规范](../README.md) 需求索引 | 只改 `pubspec.yaml` 的 `version` 与两份文档的状态 / 记录；未改代码与 lock；真机验收与发布仍待执行 |
+| 2026-12-31 | 用户授权发版后回写发布信息与下载入口 | 原「版本号就绪待发布、发布记录待发版后回写」 → `1.0.9+10` 已发布 `preview-394d901`（Release id `504265132`，CI run `52793976920` success），补录三资产 sha256 与已同步清单 | `updates/preview.json`、`README.md`、`docs/windows-install.md`、本文档、[版本与功能分支规范](../README.md) 需求索引 | 同步下载入口 / 校验链接 / 索引状态并补发布记录；未改代码、版本号与 workflows；真机验收仍未做 |
