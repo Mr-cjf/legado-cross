@@ -62,8 +62,10 @@
 ///   明确诊断。
 ///
 /// 求值前对实际 JS 代码调用 [adaptLegacyHostExpression]（位于任何 IIFE
-/// 包裹之前），只为受支持的旧式同步宿主写法注入 `await`；普通 JS、已有
-/// `await` 与同步工具原样保留。
+/// 包裹之前），只为受支持的旧式同步宿主写法注入 `await`：`java.ajax`、
+/// `java.connect`（含 `.getBody()` / `.body` 成员链，改写为
+/// `(await java.connect(...)).getBody()`）与 `java.startBrowserAwait`；
+/// 普通 JS、已有 `await` 与同步工具原样保留。
 ///
 /// 求值统一走异步入口 [JSInterpreter.evalAsyncToDart]：单次执行不重放，
 /// 每次求值结束在 `finally` 中关闭 HTTP 桥（[JsHttpBridge.close]）与
