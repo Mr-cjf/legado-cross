@@ -1137,19 +1137,33 @@ class _FakeParser extends SourceParser {
   int contentCalls = 0;
 
   @override
-  Future<BookInfo> bookInfo(BookSource source, String bookUrl) async {
+  Future<BookInfo> bookInfo(
+    BookSource source,
+    String bookUrl, {
+    String? fallbackName,
+  }) async {
     bookInfoCalls += 1;
     return BookInfo(name: '静态详情', author: '作者', bookUrl: bookUrl);
   }
 
   @override
-  Future<TocResult> toc(BookSource source, String tocUrl) async {
+  Future<TocResult> toc(
+    BookSource source,
+    String tocUrl, {
+    Map<String, dynamic>? book,
+    Map<String, dynamic>? chapter,
+  }) async {
     tocCalls += 1;
     return tocResult;
   }
 
   @override
-  Future<ContentResult> content(BookSource source, String chapterUrl) async {
+  Future<ContentResult> content(
+    BookSource source,
+    String chapterUrl, {
+    Map<String, dynamic>? book,
+    Map<String, dynamic>? chapter,
+  }) async {
     contentCalls += 1;
     return onContent(chapterUrl);
   }
