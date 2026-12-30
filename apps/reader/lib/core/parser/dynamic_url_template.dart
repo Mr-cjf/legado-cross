@@ -2,10 +2,7 @@
 ///
 /// 白名单仅支持：
 /// - `{{key}}`：搜索关键词，按 [Uri.encodeComponent] 编码；
-/// - `{{page}}`：页码；
-/// - 页码算术表达式（如 `{{(page - 1) * 20}}`）：仅支持标识符 `page`、非负
-///   十进制常量、`+` `-` `*` 与括号，允许空白；有长度、深度、节点数与数值
-///   范围上限，结果必须为非负整数，不执行任意 JS；
+/// - `{{page}}`：页码（仅字面 `page`，算术、括号等其它写法一律拒绝）；
 /// - `{{source.getBookSourceUrl()}}`：当前书源地址原值（不补斜杠、不 trim）。
 /// - `{{baseUrl}}`：搜索真实基址（搜索初始地址即书源基址），与
 ///   `{{source.getBookSourceUrl()}}` 使用同一受限校验与原值插入规则。
@@ -45,31 +42,12 @@ const Set<String> supportedEncodeUriCharsets = <String>{
   'utf8',
 };
 
-/// 单个页码算术表达式允许的最大字符数（含空白与括号）。
-const int maxPageExpressionLength = 256;
-
-/// 页码算术表达式允许的最大括号嵌套深度。
-const int maxPageExpressionDepth = 16;
-
-/// 页码算术表达式允许的最大语法节点数（操作数与运算符之和）。
-const int maxPageExpressionNodeCount = 64;
-
-/// 页码算术表达式中十进制常量允许的最大值。
-const int maxPageExpressionConstant = 1000000000;
-
-/// 页码算术表达式中间值与最终结果的绝对值上限。
-const int maxPageExpressionMagnitude = 1000000000000000;
-
 /// 来源地址占位符用于地址开头却无分界拼接、导致主机改变时的固定原因。
 const String _sourceStartHostBoundaryReason = '来源地址占位符用于地址开头时不能直接拼接改变书源主机';
 
 const String _localFunctionValueReason = '本地函数取值无效或包含不允许的字符';
 
 const String _localFunctionHostReason = '本地函数取值不能改变书源地址的主机来源';
-
-const String _invalidPageExpressionReason = '页码表达式格式无效或超出安全范围';
-
-const String _negativePageExpressionReason = '页码表达式结果不能为负数';
 
 const String _invalidEncodeUriExpressionReason = 'java.encodeURI 模板写法不受支持';
 
@@ -124,9 +102,7 @@ bool isDynamicScriptUrlTemplate(String value) =>
 ///
 /// 已知占位符：
 /// - `{{key}}`（要求 [key] 非空）；
-/// - `{{page}}`（要求 [page] 非空）；
-/// - 页码算术表达式（如 `{{(page - 1) * 20}}`，要求 [page] 非空），仅支持
-///   `page`、非负十进制常量、`+` `-` `*`、括号与空白，结果必须为非负整数；
+/// - `{{page}}`（要求 [page] 非空，仅支持字面 `page`）；
 /// - `{{source.getBookSourceUrl()}}`（要求 [bookSourceUrl] 为合法来源地址）。
 /// - `{{baseUrl}}`：与 `{{source.getBookSourceUrl()}}` 同义，取搜索真实基址
 ///   （搜索初始地址为书源基址），同样要求 [bookSourceUrl] 为合法来源地址。
@@ -376,10 +352,6 @@ _ExpandedPlaceholder _expandPlaceholder(
   if (_keyEncodeUriShapePattern.hasMatch(inner)) {
     return _ExpandedPlaceholder(_expandKeyEncodeUri(inner, key));
   }
-  final pageExpression = _expandPageExpression(inner, page);
-  if (pageExpression != null) {
-    return _ExpandedPlaceholder(pageExpression);
-  }
   final localFunctionValue = _localFunctionValue(inner, localFunctionValues);
   if (localFunctionValue != null) {
     return _ExpandedPlaceholder(localFunctionValue, usedLocalFunction: true);
@@ -495,232 +467,6 @@ String? _localFunctionValue(String inner, Map<String, String> values) {
     throw const DynamicUrlTemplateException(_localFunctionValueReason);
   }
   return value;
-}
-
-/// 展开页码算术表达式；不是页码表达式时返回 null。
-String? _expandPageExpression(String inner, int? page) {
-  if (!_containsPageIdentifier(inner)) {
-    return null;
-  }
-  if (page == null) {
-    throw const DynamicUrlTemplateException('当前上下文不能展开页码占位符');
-  }
-  if (inner.length > maxPageExpressionLength) {
-    throw const DynamicUrlTemplateException(_invalidPageExpressionReason);
-  }
-  final value = _PageExpressionParser(inner, page).parse();
-  if (value < 0) {
-    throw const DynamicUrlTemplateException(_negativePageExpressionReason);
-  }
-  return '$value';
-}
-
-/// 表达式是否含独立标识符 `page`（前后不是标识符字符）。
-bool _containsPageIdentifier(String value) {
-  const word = 'page';
-  var index = value.indexOf(word);
-  while (index >= 0) {
-    final before = index == 0 ? -1 : value.codeUnitAt(index - 1);
-    final afterIndex = index + word.length;
-    final after = afterIndex >= value.length
-        ? -1
-        : value.codeUnitAt(afterIndex);
-    if (!_isIdentifierPart(before) && !_isIdentifierPart(after)) {
-      return true;
-    }
-    index = value.indexOf(word, index + 1);
-  }
-  return false;
-}
-
-bool _isIdentifierPart(int unit) {
-  return (unit >= 0x30 && unit <= 0x39) ||
-      (unit >= 0x41 && unit <= 0x5a) ||
-      (unit >= 0x61 && unit <= 0x7a) ||
-      unit == 0x5f ||
-      unit == 0x24;
-}
-
-/// 有界递归下降的页码算术解析器：仅 `page`、非负十进制常量、`+` `-` `*`、
-/// 括号与空白；不执行任意 JS，所有中间结果与结果都受范围限制。
-class _PageExpressionParser {
-  _PageExpressionParser(this._source, this._page);
-
-  final String _source;
-  final int _page;
-  int _index = 0;
-  int _depth = 0;
-  int _nodes = 0;
-
-  int parse() {
-    final value = _parseSum();
-    _skipWhitespace();
-    if (_index != _source.length) {
-      _fail();
-    }
-    return value;
-  }
-
-  int _parseSum() {
-    var value = _parseProduct();
-    while (true) {
-      _skipWhitespace();
-      if (_consume('+')) {
-        _countNode();
-        value = _add(value, _parseProduct());
-      } else if (_consume('-')) {
-        _countNode();
-        value = _subtract(value, _parseProduct());
-      } else {
-        return value;
-      }
-    }
-  }
-
-  int _parseProduct() {
-    var value = _parsePrimary();
-    while (true) {
-      _skipWhitespace();
-      if (_consume('*')) {
-        _countNode();
-        value = _multiply(value, _parsePrimary());
-      } else {
-        return value;
-      }
-    }
-  }
-
-  int _parsePrimary() {
-    _skipWhitespace();
-    if (_index >= _source.length) {
-      _fail();
-    }
-    final unit = _source.codeUnitAt(_index);
-    if (unit == 0x28) {
-      _depth++;
-      if (_depth > maxPageExpressionDepth) {
-        _fail();
-      }
-      _index++;
-      final value = _parseSum();
-      _skipWhitespace();
-      if (!_consume(')')) {
-        _fail();
-      }
-      _depth--;
-      return value;
-    }
-    if (unit >= 0x30 && unit <= 0x39) {
-      return _parseNumber();
-    }
-    if (_startsWithPageIdentifier()) {
-      _index += 4;
-      _countNode();
-      _checkRange(_page);
-      return _page;
-    }
-    _fail();
-  }
-
-  int _parseNumber() {
-    var value = 0;
-    final start = _index;
-    while (_index < _source.length) {
-      final unit = _source.codeUnitAt(_index);
-      if (unit < 0x30 || unit > 0x39) {
-        break;
-      }
-      final digit = unit - 0x30;
-      if (value > (maxPageExpressionConstant - digit) ~/ 10) {
-        _fail();
-      }
-      value = value * 10 + digit;
-      _index++;
-    }
-    if (_index == start) {
-      _fail();
-    }
-    _countNode();
-    return value;
-  }
-
-  bool _startsWithPageIdentifier() {
-    if (!_source.startsWith('page', _index)) {
-      return false;
-    }
-    final afterIndex = _index + 4;
-    if (afterIndex >= _source.length) {
-      return true;
-    }
-    return !_isIdentifierPart(_source.codeUnitAt(afterIndex));
-  }
-
-  void _skipWhitespace() {
-    while (_index < _source.length) {
-      final unit = _source.codeUnitAt(_index);
-      if (unit == 0x20 || unit == 0x09 || unit == 0x0a || unit == 0x0d) {
-        _index++;
-      } else {
-        break;
-      }
-    }
-  }
-
-  bool _consume(String token) {
-    if (_source.startsWith(token, _index)) {
-      _index += token.length;
-      return true;
-    }
-    return false;
-  }
-
-  void _countNode() {
-    _nodes++;
-    if (_nodes > maxPageExpressionNodeCount) {
-      _fail();
-    }
-  }
-
-  int _add(int a, int b) {
-    _checkRange(a);
-    _checkRange(b);
-    final result = a + b;
-    _checkRange(result);
-    return result;
-  }
-
-  int _subtract(int a, int b) {
-    _checkRange(a);
-    _checkRange(b);
-    final result = a - b;
-    _checkRange(result);
-    return result;
-  }
-
-  int _multiply(int a, int b) {
-    _checkRange(a);
-    _checkRange(b);
-    if (a != 0) {
-      final limit = maxPageExpressionMagnitude ~/ a.abs();
-      if (b > limit || b < -limit) {
-        _fail();
-      }
-    }
-    final result = a * b;
-    _checkRange(result);
-    return result;
-  }
-
-  void _checkRange(int value) {
-    if (value > maxPageExpressionMagnitude ||
-        value < -maxPageExpressionMagnitude) {
-      _fail();
-    }
-  }
-
-  Never _fail() {
-    throw const DynamicUrlTemplateException(_invalidPageExpressionReason);
-  }
 }
 
 String _bookSourceUrlValue(String? raw) {

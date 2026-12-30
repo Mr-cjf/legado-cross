@@ -2781,8 +2781,10 @@ class SourceParser {
     final itemContext = context.withRootElementAttributes(true);
     // 发现列表常混有分隔、导航等非书籍容器：条目字段「正常无匹配」时跳过该
     // 空项并继续解析后续真实条目；配置缺失、脚本错误、资源上限等仍直接透出。
-    // 整页无有效条目时以首条诊断失败，不伪造书名或地址。
-    ParserException? firstSkippedEntry;
+    // 整页无有效条目时优先上报已取到书名的地址跳过诊断，否则以首条书名诊断
+    // 失败，不伪造书名或地址。
+    ParserException? firstSkippedNameEntry;
+    ParserException? firstSkippedBookUrlEntry;
     for (var i = 0; i < items.length; i++) {
       final item = items[i];
       final String name;
@@ -2799,7 +2801,7 @@ class SourceParser {
       } on ParserException catch (error) {
         if (phase != 'explore' || error.outcome != RuleOutcome.noMatch) rethrow;
         // 发现列表可能混有分隔等非书籍元素。整页无书名时保留首条错误。
-        firstSkippedEntry ??= error;
+        firstSkippedNameEntry ??= error;
         continue;
       }
       final author = await _scalar(
@@ -2849,10 +2851,10 @@ class SourceParser {
           i,
         );
       } on ParserException catch (error) {
-        // 有书名却取不到地址的空项同样跳过；整页无有效条目时仍以首条诊断
-        // 失败，不伪造地址。
+        // 有书名却取不到地址的空项同样跳过；整页无有效条目时优先上报本项
+        // 诊断，否则回落到首条书名诊断，不伪造地址。
         if (phase != 'explore' || error.outcome != RuleOutcome.noMatch) rethrow;
-        firstSkippedEntry ??= error;
+        firstSkippedBookUrlEntry ??= error;
         continue;
       }
       final coverRaw = await _scalar(
@@ -2885,7 +2887,10 @@ class SourceParser {
         ),
       );
     }
-    if (books.isEmpty && firstSkippedEntry != null) throw firstSkippedEntry;
+    if (books.isEmpty) {
+      final skippedEntry = firstSkippedBookUrlEntry ?? firstSkippedNameEntry;
+      if (skippedEntry != null) throw skippedEntry;
+    }
     final checkKeyWord = rule.checkKeyWord?.trim() ?? '';
     if (checkKeyWord.isNotEmpty) {
       final matched = books
