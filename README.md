@@ -2,11 +2,11 @@
 
 ## 下载试用版
 
-**[下载 Android APK](https://github.com/Mr-cjf/legado-cross/releases/download/preview-db15d36/legado-cross-android.apk)**　**[下载 Windows x64 ZIP](https://github.com/Mr-cjf/legado-cross/releases/download/preview-db15d36/legado-cross-windows-x64.zip)**
+**[下载 Android APK](https://github.com/Mr-cjf/legado-cross/releases/download/preview-6f1b942/legado-cross-android.apk)**　**[下载 Windows x64 ZIP](https://github.com/Mr-cjf/legado-cross/releases/download/preview-6f1b942/legado-cross-windows-x64.zip)**
 
-[版本说明](https://github.com/Mr-cjf/legado-cross/releases/tag/preview-db15d36) · [SHA-256 校验和](https://github.com/Mr-cjf/legado-cross/releases/download/preview-db15d36/SHA256SUMS.txt)
+[版本说明](https://github.com/Mr-cjf/legado-cross/releases/tag/preview-6f1b942) · [SHA-256 校验和](https://github.com/Mr-cjf/legado-cross/releases/download/preview-6f1b942/SHA256SUMS.txt)
 
-Android 7.0 及以上（minSdk 24），安装这一个 APK 即可。本版采用测试签名，与 Actions 或其他同包名测试包的签名可能不同，签名冲突时无法直接覆盖安装，请先备份重要数据，不要盲目卸载旧应用。
+Android 7.0 及以上（minSdk 24），安装这一个 APK 即可。本版使用正式发布签名，与旧测试签名版不兼容覆盖安装——先备份阅读数据，卸载旧版 `preview-db15d36`，再手动安装本版 APK，此后同证书可覆盖升级。
 
 Windows x64 完整解压压缩包后打开 `legado-cross-windows-x64` 文件夹运行 `legado_cross.exe`。本版未签名，运行前需安装 VC++ 2015–2022 x64 Redistributable，详见 [windows-install.md](docs/windows-install.md)。
 

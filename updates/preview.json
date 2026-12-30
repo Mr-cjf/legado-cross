@@ -1,31 +1,31 @@
 [
   {
-    "tag_name": "preview-db15d36",
-    "name": "墨读 1.0.4 试用版",
-    "body": "<!-- legado-cross-version: 1.0.4+5 -->\n\n# 墨读 1.0.4 试用版\n\n本次改进：\n\n- 发现页换源更准：从「看分类」「在此搜书」进入时，只落到你选中的那个书源，不再跑到别的源。\n- 同址不同书源隔离：同一个网址下的不同书源不再互相串台，书单与搜索结果各自归属。\n- 部分书源脚本规则兼容：目录和正文中部分 `@js:` / `<js>` 规则可按原样解析，不需要改你的书源。\n- 受限脚本支持：书架和书源解析用到几个受限的脚本成员（cookie、内存缓存、只读书源信息、基础编码）；遇到不支持的成员会直接报错，不会假装成功。\n\n## 怎么试\n\n1. 在书源管理里选中一个图片书源，点「看分类」，确认只展开这个书源并显示它自己的书单。\n2. 点「在此搜书」输入书名，确认结果来自你选中的书源。\n3. 打开一个用 `@js:` 目录或正文规则的漫画源，看目录和图片是否正常显示。\n\n## 已知限制\n\n- 没有新增通用 JavaScript 运行时。`java.ajax` 等联网/异步成员、`java.webView`、`source.*` 写回、磁盘缓存都未实现，相应书源仍会报能力不支持。\n- 本版未做真机实测验收：Android 真机与 Windows 干净环境尚未验证，部分站点能否取到书目和正文仍待验证。\n- 内嵌 DSH 首次使用需联网。模型 API Key 以明文保存在本机，请只在可信设备上配置。\n\n## 安装\n\n升级前请先备份重要数据。\n\n- Android 7.0 及以上可安装 APK。本版沿用上一公开试用版相同的测试签名；与其他签名的同包名安装包可能无法互相覆盖安装，遇到冲突请先保留原应用。\n- Windows x64 请完整解压 ZIP 后运行 `legado_cross.exe`。程序未签名，需要 VC++ 2015–2022 x64 运行库。\n",
+    "tag_name": "preview-6f1b942",
+    "name": "墨读 1.0.6 试用版",
+    "body": "<!-- legado-cross-version: 1.0.6+7 -->\n\n# 墨读 1.0.6 试用版\n\n这是墨读 1.0.6 的试用构建，包含书源运行时、阅读闭环与发布流程的多项修复，供试用与回归验证。\n\n## 本次改进\n\n- 书源 JS 宿主桥：受限能力与未实现成员明确报错，避免静默失败或误导性行为。\n- 真实站点发现/搜索流程：六项 UI 闭环（发现分类选书 → 详情 → 目录 → 阅读并切章等）与切章正文变化验收通过。\n- Android 正式发布签名：首次迁移到正式发布签名证书。\n- Android WebView / release lint 修复。\n- 更新网络中断重试与进度清理：下载中断后可重试，失败时清理残留进度。\n- 动态 URL 模板白名单收紧，减少非预期请求范围。\n\n## 怎么试\n\n1. 安装应用后，导入自己的书源。\n2. 在发现页选择分类进入选书流程。\n3. 进入书籍详情，再进入目录。\n4. 阅读并切换章节，确认正文随章节变化。\n5. 也可在搜书页搜索后进入书籍详情。\n\n## 已知限制\n\n- 暂无通用 JS 运行时，部分依赖完整 JS 能力的书源可能受限。\n- 部分站点可能因网络状况或站点规则变化而暂时不可用。\n- Windows 版本未签名，运行需要已安装 VC++ 2015–2022 x64 运行库。\n\n## 安装 / 升级\n\n- Android 7.0 及以上。\n- **首次正式签名迁移**：先备份数据，卸载旧版 `preview-db15d36`，再手动安装本次正式签名 APK；此后同证书版本可覆盖升级。\n- Windows：解压后运行 `legado_cross.exe`。\n\n## 校验\n\n下载后请核对 `SHA256SUMS.txt`：\n\n- `legado-cross-android.apk`：`397455f399cdc5014408107c6bd829b266b406ee8c3028ac267ddec2494a4734`\n- `legado-cross-windows-x64.zip`：`b2b998526f197ee6284902c42d6dd74e3f56871525c228b4433e68d0dea60bf8`\n",
     "draft": false,
     "prerelease": true,
     "assets": [
       {
         "name": "legado-cross-android.apk",
         "state": "uploaded",
-        "size": 103919307,
-        "digest": "sha256:1701d0b5d3d1e6c3e93fc2edae5a96577c3a248c375e0218b28a275d9e67627c",
-        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/preview-db15d36/legado-cross-android.apk"
+        "size": 104640284,
+        "digest": "sha256:397455f399cdc5014408107c6bd829b266b406ee8c3028ac267ddec2494a4734",
+        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/preview-6f1b942/legado-cross-android.apk"
       },
       {
         "name": "legado-cross-windows-x64.zip",
         "state": "uploaded",
-        "size": 16244465,
-        "digest": "sha256:4dc39c0c0bcbcb696ad4a7a95ba31e3ec11a2f460561fdba047cbb687187a4dd",
-        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/preview-db15d36/legado-cross-windows-x64.zip"
+        "size": 16665962,
+        "digest": "sha256:b2b998526f197ee6284902c42d6dd74e3f56871525c228b4433e68d0dea60bf8",
+        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/preview-6f1b942/legado-cross-windows-x64.zip"
       },
       {
         "name": "SHA256SUMS.txt",
         "state": "uploaded",
         "size": 186,
-        "digest": "sha256:d7b2ff837e0a4a9f0692a302f2402835bb564deb13e9f25896e4163489f02ad4",
-        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/preview-db15d36/SHA256SUMS.txt"
+        "digest": "sha256:f7aced63f68a27ee3d073fbe7b85b4a3db1d11cb49442787fad2f94f0b201807",
+        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/preview-6f1b942/SHA256SUMS.txt"
       }
     ]
   }
