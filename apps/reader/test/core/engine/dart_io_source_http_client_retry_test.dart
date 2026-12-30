@@ -37,13 +37,10 @@ class _FakeSocket implements Socket {
 
 /// 假连接工厂：按 IP 决定成功/失败，并记录每次拨号。
 class _FakeConnector {
-  _FakeConnector({
-    required this.failingIps,
-    this.responseBytes = const <int>[],
-  });
+  _FakeConnector({required this.failingIps});
 
   final Set<String> failingIps;
-  final List<int> responseBytes;
+  final List<int> responseBytes = const <int>[];
   final List<String> dialed = <String>[];
   final List<_FakeSocket> created = <_FakeSocket>[];
 
