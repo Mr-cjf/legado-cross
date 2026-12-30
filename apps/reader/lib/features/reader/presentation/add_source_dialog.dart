@@ -11,6 +11,7 @@ import 'book_result_row.dart';
 import 'book_source_editor.dart' show bookSourceTypeLabel;
 import 'reader_theme.dart';
 import 'region_status.dart';
+import 'source_log_sheet.dart';
 
 /// 打开「添加书源」对话框：导入书源 → 关键词搜索 → 加入书架。
 /// 返回本次成功加入书架的书籍数量。
@@ -71,6 +72,7 @@ class _AddSourceDialogState extends State<_AddSourceDialog> {
   final FocusNode _keywordFocus = FocusNode();
   final FocusNode _inputFocus = FocusNode();
   final FocusNode _titleFocus = FocusNode(skipTraversal: true);
+  final SourceOperationLog _log = SourceOperationLog();
 
   _Stage _stage = _Stage.input;
   bool _busy = false;
@@ -119,6 +121,7 @@ class _AddSourceDialogState extends State<_AddSourceDialog> {
     _keywordFocus.dispose();
     _inputFocus.dispose();
     _titleFocus.dispose();
+    _log.dispose();
     super.dispose();
   }
 
@@ -129,6 +132,7 @@ class _AddSourceDialogState extends State<_AddSourceDialog> {
       all = await widget.importService.services.repository.getAll();
     } catch (_) {
       // 读取失败不计入空态：停在输入阶段，原有导入入口仍可用。
+      _log.note('书源读取', code: 'readFailed', count: 0);
       return;
     }
     if (!mounted) return;
@@ -143,6 +147,8 @@ class _AddSourceDialogState extends State<_AddSourceDialog> {
       return;
     }
     final candidates = all.where(_isSearchCandidate).toList();
+    // 独立事件（无在途操作）：只记固定阶段与可搜书源数量。
+    _log.note('书源读取', code: 'ok', count: candidates.length);
     if (candidates.isNotEmpty) {
       final selected =
           candidates.where(_isSearchable).firstOrNull ?? candidates.first;
@@ -268,8 +274,11 @@ class _AddSourceDialogState extends State<_AddSourceDialog> {
         _savedSources = saved;
         _selectedSourceKey = selected?.sourceKey;
       });
+      // 独立事件（无在途操作）：只记固定阶段与已保存书源数量。
+      _log.note('书源重读', code: 'ok', count: saved.length);
     } catch (_) {
       if (!mounted) return;
+      _log.note('书源重读', code: 'readFailed', count: 0);
       setState(() {
         _busy = false;
         _savedReadFailed = true;
@@ -281,6 +290,7 @@ class _AddSourceDialogState extends State<_AddSourceDialog> {
     if (_busy) return Future<void>.value();
     final raw = _inputController.text.trim();
     if (raw.isEmpty) {
+      _log.note('导入校验', code: 'validation', count: 0);
       setState(() {
         _canReuse = false;
         _error = '请先粘贴书源链接或书源 JSON。';
@@ -315,7 +325,17 @@ class _AddSourceDialogState extends State<_AddSourceDialog> {
       _retryInput = false;
     });
     try {
-      final preview = await load();
+      final preview = await _log.run('导入预览', () async {
+        final result = await load();
+        if (result == null) {
+          // 文件选择被取消：只记录固定状态码，不写入任何用户内容。
+          _log.note('导入校验', code: 'cancelled', count: 0);
+        } else {
+          // 只记录通过校验、可保存的书源实际数量。
+          _log.note('导入校验', code: 'validation', count: result.selectableCount);
+        }
+        return result;
+      });
       if (!mounted) return;
       setState(() {
         _busy = false;
@@ -356,10 +376,25 @@ class _AddSourceDialogState extends State<_AddSourceDialog> {
     });
   }
 
+  /// 保留原错误提示，并在其后直接放文字「查看日志」入口。
+  ///
+  /// 错误文本用 Expanded 约束宽度，窄屏时优先换行，按钮始终可见可点。
+  Widget _errorWithLog(String message) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        Expanded(child: _InlineNotice(message: message)),
+        const SizedBox(width: 8),
+        SourceLogButton(log: _log),
+      ],
+    );
+  }
+
   Future<void> _confirmPreview() async {
     final preview = _preview;
     if (_busy || preview == null) return;
     if (_selectedIndexes.isEmpty) {
+      _log.note('导入校验', code: 'validation', count: 0);
       setState(() => _error = '请勾选至少一个需要保存的书源。');
       return;
     }
@@ -369,10 +404,13 @@ class _AddSourceDialogState extends State<_AddSourceDialog> {
     });
     final SourceImportOutcome outcome;
     try {
-      outcome = await widget.importService.confirmPreview(
-        preview,
-        selectedIndexes: _selectedIndexes,
-        preserveLocal: _preserveLocal,
+      outcome = await _log.run(
+        '导入确认',
+        () => widget.importService.confirmPreview(
+          preview,
+          selectedIndexes: _selectedIndexes,
+          preserveLocal: _preserveLocal,
+        ),
       );
     } on SourceImportException catch (error) {
       _inputError(error.message, fromFile: false, canRetry: false);
@@ -435,7 +473,13 @@ class _AddSourceDialogState extends State<_AddSourceDialog> {
       _addingId = null;
     });
     try {
-      final books = await widget.importService.search(source, keyword);
+      final books = await _log.run('搜索', () async {
+        final result = await widget.importService.search(source, keyword);
+        // 只记固定解析阶段与结果数量，不含关键词、书名或任何站点信息；
+        // 重复搜索各自生成新操作号，历史保留在同一 SourceOperationLog。
+        _log.note('搜索解析', code: 'ok', count: result.length);
+        return result;
+      });
       if (!mounted || request != _searchRequest) return;
       setState(() {
         _busy = false;
@@ -619,6 +663,7 @@ class _AddSourceDialogState extends State<_AddSourceDialog> {
               ),
             ),
           ),
+          SourceLogButton(log: _log, compact: true),
           IconButton(
             tooltip: '关闭',
             onPressed: _blocked ? null : _close,
@@ -675,7 +720,7 @@ class _AddSourceDialogState extends State<_AddSourceDialog> {
                 const SizedBox(height: 4),
               ],
               if (_stage == _Stage.preview && _error != null)
-                _InlineNotice(message: _error!),
+                _errorWithLog(_error!),
               Wrap(
                 alignment: WrapAlignment.end,
                 spacing: 8,
@@ -778,7 +823,7 @@ class _AddSourceDialogState extends State<_AddSourceDialog> {
           '最大 ${_formatFileLimit(widget.importService.maxFileImportBytes)}。',
           style: TextStyle(color: palette.muted, fontSize: 11, height: 1.5),
         ),
-        if (_errorFromFile && _error != null) _InlineNotice(message: _error!),
+        if (_errorFromFile && _error != null) _errorWithLog(_error!),
         const Padding(
           padding: EdgeInsets.symmetric(vertical: 12),
           child: Row(
@@ -814,7 +859,7 @@ class _AddSourceDialogState extends State<_AddSourceDialog> {
             }
           },
         ),
-        if (!_errorFromFile && _error != null) _InlineNotice(message: _error!),
+        if (!_errorFromFile && _error != null) _errorWithLog(_error!),
         if (_retryInput)
           TextButton(onPressed: _submitImport, child: const Text('重试识别')),
         if (_busy)
@@ -910,8 +955,7 @@ class _AddSourceDialogState extends State<_AddSourceDialog> {
                     _error = null;
                   }),
           ),
-        if (preview.selectableCount == 0)
-          const _InlineNotice(message: '没有可保存的书源，请修正内容后重新选择。'),
+        if (preview.selectableCount == 0) _errorWithLog('没有可保存的书源，请修正内容后重新选择。'),
         Padding(
           padding: const EdgeInsets.only(top: 8),
           child: Text(

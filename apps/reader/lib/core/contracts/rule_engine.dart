@@ -1,3 +1,5 @@
+import '../engine/js_execution_context.dart' show JsExecutionContext;
+
 /// 规则求值诊断错误码（字符串常量，供跨层传递与序列化）。
 ///
 /// 调用方通过 [RuleDiagnosticCode] 的分类辅助方法（或 [JsDiagnostic.isError]）
@@ -173,6 +175,8 @@ class JsDiagnostic {
     this.scriptCol,
     this.elapsedMs,
     this.jsStack,
+    this.errorType,
+    this.reasonCode,
   });
 
   /// 错误码，取值见 [RuleDiagnosticCode]。
@@ -204,6 +208,13 @@ class JsDiagnostic {
 
   /// JS 栈帧（如有）。
   final List<String>? jsStack;
+
+  /// 脱敏异常类型（如有）：仅 Error、EvalError、RangeError、ReferenceError、
+  /// SyntaxError、TypeError、URIError、TimeoutException 或 other，不含异常原文。
+  final String? errorType;
+
+  /// 可选的固定细分原因码；仅传递源码定义的枚举值，不承载脚本或异常原文。
+  final String? reasonCode;
 
   /// 是否代表错误（[RuleDiagnosticCode.noMatch] 不算错误）。
   bool get isError => RuleDiagnosticCode.isError(code);
@@ -289,6 +300,9 @@ class RuleContext {
     this.cssElementAsHtml = false,
     this.rootElementAttributes = false,
     this.legadoUrlExtractor = false,
+    this.book,
+    this.chapter,
+    this.jsLib,
   });
 
   /// 当前页面 URL，用于相对 URL 解析。
@@ -347,6 +361,21 @@ class RuleContext {
   /// 默认 HTML 规则的末段按提取器求值，用于 Legado 目录地址标量。
   final bool legadoUrlExtractor;
 
+  /// 当前书籍投影（供求值器向 JS 规则暴露 `book.*`）。
+  ///
+  /// 原样透传解析器产物，保留内部主键，不用 URL 替代；不包含敏感上下文。
+  final Map<String, dynamic>? book;
+
+  /// 当前章节投影（供求值器向 JS 规则暴露 `chapter.*`）。
+  ///
+  /// 原样透传解析器产物，保留内部主键，不用 URL 替代；不包含敏感上下文。
+  final Map<String, dynamic>? chapter;
+
+  /// 书源内联库脚本文本（`jsLib`），供求值器注入共享 JS 库。
+  ///
+  /// 仅在书源真实配置了 `jsLib` 时非空；不包含敏感上下文。
+  final String? jsLib;
+
   RuleContext withVariable(String key, Object? value) => RuleContext(
     baseUrl: baseUrl,
     sourceKey: sourceKey,
@@ -360,6 +389,9 @@ class RuleContext {
     cssElementAsHtml: cssElementAsHtml,
     rootElementAttributes: rootElementAttributes,
     legadoUrlExtractor: legadoUrlExtractor,
+    book: book,
+    chapter: chapter,
+    jsLib: jsLib,
   );
 
   /// 派生只改变 [xpathElementAsXml] 的上下文。
@@ -376,6 +408,9 @@ class RuleContext {
     cssElementAsHtml: cssElementAsHtml,
     rootElementAttributes: rootElementAttributes,
     legadoUrlExtractor: legadoUrlExtractor,
+    book: book,
+    chapter: chapter,
+    jsLib: jsLib,
   );
 
   /// 派生只改变 [cssElementAsHtml] 的上下文。
@@ -392,6 +427,9 @@ class RuleContext {
     cssElementAsHtml: value,
     rootElementAttributes: rootElementAttributes,
     legadoUrlExtractor: legadoUrlExtractor,
+    book: book,
+    chapter: chapter,
+    jsLib: jsLib,
   );
 
   /// 派生只改变 [rootElementAttributes] 的上下文。
@@ -408,6 +446,9 @@ class RuleContext {
     cssElementAsHtml: cssElementAsHtml,
     rootElementAttributes: value,
     legadoUrlExtractor: legadoUrlExtractor,
+    book: book,
+    chapter: chapter,
+    jsLib: jsLib,
   );
 
   RuleContext withLegadoUrlExtractor() => RuleContext(
@@ -423,6 +464,9 @@ class RuleContext {
     cssElementAsHtml: cssElementAsHtml,
     rootElementAttributes: rootElementAttributes,
     legadoUrlExtractor: true,
+    book: book,
+    chapter: chapter,
+    jsLib: jsLib,
   );
 }
 
@@ -443,6 +487,7 @@ class RuleRequest {
     this.context = const RuleContext(),
     this.mode = RuleResultMode.first,
     this.session,
+    this.execution,
   });
 
   /// 规则字符串（Legado 规则语法，见规范第 1 节「规则语法」）。
@@ -456,6 +501,13 @@ class RuleRequest {
 
   /// 所属求值会话（可选；Wave A2.5 接入前由调用方按需传入）。
   final RuleEvaluationSession? session;
+
+  /// 可选：本次求值借用的共享 JS 执行预算。
+  ///
+  /// 调用方在需要让同一模板的多次求值共享一份预算时传入；预算由调用方
+  /// 持有并负责 dispose，规则引擎只借用、不续期、不释放。默认 null 表示
+  /// 保持既有求值路径不变。仅引用纯 Dart 的预算值类型，不引入运行副作用。
+  final JsExecutionContext? execution;
 }
 
 /// 规则求值响应。
@@ -489,4 +541,21 @@ class RuleResponse {
 abstract interface class RuleEngine {
   /// 对单条规则求值。实现需支持规范第 1 节中的规则语法与组合分隔符。
   Future<RuleResponse> evaluate(RuleRequest request);
+}
+
+/// 可选能力：规则引擎支持透传共享 JS 执行预算。
+///
+/// 仅实现 [RuleEngine.evaluate] 的第三方引擎保持原有同步路径兼容；需要共享
+/// 预算的调用方先通过 [beginJsExecution] 取得预算，再交给
+/// [evaluateWithExecution] 求值，引擎须把 [RuleRequest.execution] 透传给支持
+/// 共享执行预算的 JS 求值器。不实现本接口时调用方应走旧同步路径，且库函数
+/// 异步规划等受影响路径必须固定拒绝，不能把预算丢失后继续执行。
+abstract interface class JsExecutionRuleEngine implements RuleEngine {
+  /// 创建一份共享 JS 执行预算；引擎没有支持共享预算的求值器时返回 null。
+  JsExecutionContext? beginJsExecution({
+    Duration budget = const Duration(seconds: 30),
+  });
+
+  /// 使用 [request] 求值；[request.execution] 非空时由引擎透传共享预算。
+  Future<RuleResponse> evaluateWithExecution(RuleRequest request);
 }

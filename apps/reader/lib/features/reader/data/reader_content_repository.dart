@@ -4,6 +4,9 @@ library;
 
 import 'dart:convert';
 
+import 'package:legado_cross/core/services/source_operation_log.dart';
+
+import '../../../core/engine/js_reading_context.dart';
 import '../../../core/legado_core.dart';
 import '../../../core/models/static_source.dart';
 import '../../../core/parser/offline_sample.dart';
@@ -38,6 +41,7 @@ class ContentBookRef {
     required this.bookUrl,
     this.tocUrl = '',
     this.origin = BookOrigin.network,
+    this.title = '',
   });
 
   /// 从书架书或试读书构建。
@@ -48,6 +52,7 @@ class ContentBookRef {
       bookUrl: book.bookUrl,
       tocUrl: book.tocUrl,
       origin: book.origin,
+      title: book.title,
     );
   }
 
@@ -71,6 +76,7 @@ class ContentBookRef {
           : BookshelfBook.networkId(resolvedSource, resolvedBookUrl),
       sourceUrl: resolvedSource,
       bookUrl: resolvedBookUrl,
+      title: book.name,
     );
   }
 
@@ -82,6 +88,10 @@ class ContentBookRef {
   final String bookUrl;
   final String tocUrl;
   final BookOrigin origin;
+
+  /// 真实书名快照（搜索结果的 `name` 或书架的 `title`）；仅用于书源缺少
+  /// `ruleBookInfo.name` 且配置了 `tocUrl` 规则时作为详情解析回退，空串表示未知。
+  final String title;
 
   bool get isDemo => origin == BookOrigin.demo;
 }
@@ -108,6 +118,35 @@ class ReaderContentRepository {
   final Map<String, ChapterText> _chapterMemo = <String, ChapterText>{};
   final Map<String, Set<int>> _cacheIndexMemo = <String, Set<int>>{};
 
+  /// 已真实解析到的书籍详情快照（仅来自 [SourceParser.bookInfo] 成功结果）。
+  ///
+  /// 供后续 toc / content 透传 `book` 上下文；未解析到时不写入，也不按
+  /// URL 或书架条目字段补造。
+  final Map<String, BookInfo> _bookInfoMemo = <String, BookInfo>{};
+
+  /// 详情快照的写入序号（按书架 id）：值越大表示数据越新。清除缓存也会
+  /// 推进序号，使清除之前发起的在途请求无法把过期详情写回。
+  final Map<String, int> _bookInfoStamp = <String, int>{};
+  int _bookInfoSeq = 0;
+
+  /// 快照的身份标签（按书籍 id）：记录该快照解析时使用的来源键与书籍地址。
+  /// 只读读取快照时必须与请求方一致，避免同 id 不同来源/地址的详情串源。
+  final Map<String, ({String sourceUrl, String bookUrl})> _bookInfoOrigin =
+      <String, ({String sourceUrl, String bookUrl})>{};
+
+  /// 成功详情快照的目录上下文（按书籍 id）：书源配置（含 bookInfo / toc
+  /// 规则）与目录输入。仅当来源、书籍、配置与目录输入全部一致时才允许
+  /// 目录前置详情复用快照；仅驻留内存，不持久化也不输出。
+  final Map<String, ({String sourceConfig, String tocUrl, String title})>
+  _bookInfoTocContext =
+      <String, ({String sourceConfig, String tocUrl, String title})>{};
+
+  /// 在途详情请求：按「书籍 id + 来源键」共享同一个 Future，两个入口只会
+  /// 发出一次请求；结束（成功或失败）只移除本次登记的 Future，失败后下一次
+  /// 调用会重新发起。
+  final Map<String, _BookInfoInflight> _bookInfoInflight =
+      <String, _BookInfoInflight>{};
+
   bool isDemoBook(BookshelfBook book) => book.origin == BookOrigin.demo;
 
   // -------------------------------------------------------------------------
@@ -132,6 +171,7 @@ class ReaderContentRepository {
   Future<List<ChapterInfo>> loadTocFor(ContentBookRef ref) async {
     final loaded = await _loadTocFor(ref);
     _tocCompleteMemo[ref.id] = loaded.isComplete;
+    SourceOperationLog.mark('目录加载', code: '完成');
     return loaded.chapters;
   }
 
@@ -172,15 +212,22 @@ class ReaderContentRepository {
     final loaded = await _fetchToc(ref);
     if (!loaded.isComplete) return loaded;
     _tocMemo[ref.id] = loaded.chapters;
-    await _storage.writeString(
-      tocKey(ref.id),
-      jsonEncode(<String, dynamic>{
-        'version': 1,
-        'chapters': <Map<String, dynamic>>[
-          for (final chapter in loaded.chapters) chapter.toJson(),
-        ],
-      }),
-    );
+    SourceOperationLog.mark('目录缓存', code: '开始');
+    try {
+      await _storage.writeString(
+        tocKey(ref.id),
+        jsonEncode(<String, dynamic>{
+          'version': 1,
+          'chapters': <Map<String, dynamic>>[
+            for (final chapter in loaded.chapters) chapter.toJson(),
+          ],
+        }),
+      );
+      SourceOperationLog.mark('目录缓存', code: '完成');
+    } catch (_) {
+      SourceOperationLog.mark('目录缓存', code: '失败');
+      rethrow;
+    }
     return loaded;
   }
 
@@ -219,25 +266,54 @@ class ReaderContentRepository {
     _ensureConnectableSource(services, source);
     final bookUrl = ref.bookUrl.trim();
     var tocUrl = ref.tocUrl.trim();
+    final fallbackName = ref.title.trim();
+    final hasTocUrlRule = (source.ruleBookInfo.tocUrl ?? '').trim().isNotEmpty;
 
     try {
       // 离线回放样本命中本地回放路径时，即使静态 ruleBookInfo.name 为空，
       // 也允许经 parser 走样本详情（纯本地，不联网）。
+      // 普通源缺少 name 规则但提供 tocUrl 规则且有真实书名时，允许回退书名
+      // 读取详情以取得真实目录地址；完全没有详情规则时仍沿用 bookUrl 直达目录。
       final hasBookInfoRule =
           (source.ruleBookInfo.name ?? '').trim().isNotEmpty ||
+          (fallbackName.isNotEmpty && hasTocUrlRule) ||
           _isReplaySamplePath(source, bookUrl);
       if (hasBookInfoRule && bookUrl.isNotEmpty) {
         try {
-          final info = await services.parser.bookInfo(source, bookUrl);
+          // 前置详情单独留痕：开始 → 完成 / 规则回退 / 解析失败，便于在操作
+          // 日志里区分「目录前置详情失败」与「实际目录请求失败」。
+          SourceOperationLog.mark('目录前置详情', code: '开始');
+          // 详情由共享在途请求解析（详情页可能同时请求同一本书），
+          // 快照写回由那次请求按失效序号完成。
+          // 仅已有成功快照且来源、书籍、书源配置与目录上下文完全一致时
+          // 复用；否则沿用共享在途请求重新解析。
+          final info =
+              _reusableBookInfoForToc(ref, source) ??
+              await _sharedBookInfo(
+                ref,
+                source,
+                stage: '目录',
+                field: 'ruleBookInfo.tocUrl',
+              );
           if (info.tocUrl.trim().isNotEmpty) {
             tocUrl = info.tocUrl.trim();
           }
+          SourceOperationLog.mark('目录前置详情', code: '完成');
         } on ParserException catch (error) {
           if (error.outcome != RuleOutcome.noMatch &&
               error.outcome != RuleOutcome.ruleMissing) {
+            SourceOperationLog.mark('目录前置详情', code: '解析失败');
             rethrow;
           }
           // 详情页解析失败时继续尝试：直接把书籍地址当作目录地址。
+          SourceOperationLog.mark('目录前置详情', code: '规则回退');
+        } catch (error) {
+          // 非解析类失败（网络等）会让目录请求尚未发出就失败：补一条受控
+          // 阶段事件，便于在日志中区分「目录前置详情」与目录请求本身；
+          // 解析错误已由 parser 内部标记，不在这里重复。原样上抛，保持
+          // 既有错误转换路径不变。
+          SourceOperationLog.mark('目录前置详情', code: '详情失败', error: error);
+          rethrow;
         }
       }
       if (tocUrl.isEmpty) tocUrl = bookUrl;
@@ -248,7 +324,14 @@ class ReaderContentRepository {
         );
       }
 
-      final result = await services.parser.toc(source, tocUrl);
+      SourceOperationLog.mark('目录请求', code: '开始');
+      final result = await services.parser.toc(
+        source,
+        tocUrl,
+        // 目录阶段没有章节：只透传真实已知的书籍详情快照（缺省为 null）。
+        book: _bookBridge(peekBookInfoFor(ref)),
+      );
+      SourceOperationLog.mark('目录请求', code: '完成');
       final chapters = <ChapterInfo>[];
       for (final chapter in result.chapters) {
         final url = chapter.url.trim();
@@ -261,6 +344,7 @@ class ReaderContentRepository {
           ),
         );
       }
+      SourceOperationLog.mark('目录解析', code: '完成', count: chapters.length);
       if (chapters.isEmpty) {
         throw const ReaderLoadException('这本网络书籍暂时没有可读的章节，书源规则可能需要调整。');
       }
@@ -377,7 +461,19 @@ class ReaderContentRepository {
       throw const ReaderLoadException('这一章缺少正文地址，可能书源规则需要调整。');
     }
     try {
-      final result = await services.parser.content(source, chapter.url);
+      final result = await services.parser.content(
+        source,
+        chapter.url,
+        book: _bookBridge(peekBookInfoFor(ref)),
+        // 章节快照由已加载目录中的真实条目与序号构建；tag / variable 不伪造。
+        chapter: buildJsChapterBridge(
+          chapter: Chapter(
+            index: index,
+            title: chapter.title,
+            url: chapter.url,
+          ),
+        ),
+      );
       final content = result.content.trim();
       final title = chapter.title;
       // 只有 bookSourceType == 2 的图文流才使用解析块。文字来源忽略附带块：
@@ -483,6 +579,13 @@ class ReaderContentRepository {
     await _storage.remove(cacheIndexKey(bookId));
     _cacheIndexMemo.remove(bookId);
     _tocMemo.remove(bookId);
+    _bookInfoMemo.remove(bookId);
+    _bookInfoOrigin.remove(bookId);
+    _bookInfoTocContext.remove(bookId);
+    // 推进序号，使清理前发起的在途详情请求无法把旧结果写回；同时丢弃在途
+    // 登记，让清理后的调用重新解析。
+    _bookInfoStamp[bookId] = ++_bookInfoSeq;
+    _bookInfoInflight.removeWhere((key, _) => key.startsWith('$bookId\u0000'));
     _chapterMemo.removeWhere(
       (key, _) => key.startsWith('$_chapterPrefix$bookId#'),
     );
@@ -494,8 +597,12 @@ class ReaderContentRepository {
 
   /// 加载书籍详情（详情页用）。
   ///
-  /// 书源未配置 `ruleBookInfo.name`、缺少书籍地址或为演示书籍时返回 null，
-  /// 由调用方用列表条目字段兜底；网络/解析失败抛出 [ReaderLoadException]。
+  /// 书源未配置 `ruleBookInfo.name` 且不满足回退条件、缺少书籍地址或为演示
+  /// 书籍时返回 null，由调用方用列表条目字段兜底；网络/解析失败抛出
+  /// [ReaderLoadException]。
+  ///
+  /// 书源缺少 `ruleBookInfo.name` 但配置了 `tocUrl` 规则且调用方带有真实
+  /// 书名（搜索 `name` / 书架 `title`）时，允许以该书名作为回退读取详情。
   ///
   /// 离线回放样本的书籍地址位于本地回放前缀内时，即使静态
   /// `ruleBookInfo.name` 为空也交给 [SourceParser.bookInfo] 读取样本详情；
@@ -508,11 +615,16 @@ class ReaderContentRepository {
     final bookUrl = ref.bookUrl.trim();
     if (bookUrl.isEmpty) return null;
     final replayBook = _isReplaySamplePath(source, bookUrl);
-    if ((source.ruleBookInfo.name ?? '').trim().isEmpty && !replayBook) {
+    final fallbackName = ref.title.trim();
+    final hasTocUrlRule = (source.ruleBookInfo.tocUrl ?? '').trim().isNotEmpty;
+    if ((source.ruleBookInfo.name ?? '').trim().isEmpty &&
+        !replayBook &&
+        !(fallbackName.isNotEmpty && hasTocUrlRule)) {
       return null;
     }
     try {
-      return await services.parser.bookInfo(source, bookUrl);
+      // 与目录加载共用同一条在途请求：打开详情时两端只会发出一次请求。
+      return await _sharedBookInfo(ref, source);
     } on ParserException catch (error) {
       throw _fromParser(error, phase: '详情');
     }
@@ -526,6 +638,129 @@ class ReaderContentRepository {
     return loadBookInfoFor(
       ContentBookRef.fromSearchBook(book, sourceUrl: sourceUrl),
     );
+  }
+
+  /// 在途详情请求的主键：已有书籍 id + 来源键。
+  String _bookInfoKey(ContentBookRef ref) =>
+      '${ref.id}\u0000${ref.sourceUrl.trim()}';
+
+  /// 共享在途详情请求：同一本书、同一来源键只调用一次
+  /// [SourceParser.bookInfo]；成功结果按失效序号写回快照，失败不缓存，
+  /// 下一次调用会重新发起。
+  Future<BookInfo> _sharedBookInfo(
+    ContentBookRef ref,
+    BookSource source, {
+    String stage = '详情',
+    String field = 'ruleBookInfo.name',
+  }) {
+    final key = _bookInfoKey(ref);
+    final pending = _bookInfoInflight[key];
+    if (pending != null) {
+      // 目录加载命中在途详情请求时复用同一 Future，明确记录复用事件。
+      SourceOperationLog.mark(stage, code: '复用详情请求', field: field);
+      return pending.future;
+    }
+
+    final stamp = _bookInfoStamp[ref.id] ?? 0;
+    final inflight = _BookInfoInflight();
+    _bookInfoInflight[key] = inflight;
+    final future = _runSharedBookInfo(ref, source, stamp, key, inflight);
+    inflight.future = future;
+    return future;
+  }
+
+  Future<BookInfo> _runSharedBookInfo(
+    ContentBookRef ref,
+    BookSource source,
+    int stamp,
+    String key,
+    _BookInfoInflight inflight,
+  ) async {
+    try {
+      final fallbackName = ref.title.trim();
+      final info = await _requireServices().parser.bookInfo(
+        source,
+        ref.bookUrl.trim(),
+        // 书源缺少 name 规则时由 parser 按其自身条件决定是否采用回退书名。
+        fallbackName: fallbackName.isEmpty ? null : fallbackName,
+      );
+      // 清除缓存会推进序号：清理前发起的请求不能把旧详情写回快照。
+      if ((_bookInfoStamp[ref.id] ?? 0) == stamp) {
+        _bookInfoMemo[ref.id] = info;
+        _bookInfoOrigin[ref.id] = (
+          sourceUrl: source.sourceKey.trim(),
+          bookUrl: ref.bookUrl.trim(),
+        );
+        final context = _tocContextOf(ref, source);
+        if (context == null) {
+          _bookInfoTocContext.remove(ref.id);
+        } else {
+          _bookInfoTocContext[ref.id] = context;
+        }
+      }
+      return info;
+    } finally {
+      // 仅移除本次登记的 Future；清理后新发起的请求不受影响。
+      if (identical(_bookInfoInflight[key], inflight)) {
+        _bookInfoInflight.remove(key);
+      }
+    }
+  }
+
+  /// 从真实 [BookInfo] 构建只读 `book` 上下文快照；没有真实详情时为 null。
+  Map<String, dynamic>? _bookBridge(BookInfo? info) =>
+      info == null ? null : buildJsBookBridge(book: info);
+
+  /// 详情快照的目录上下文：书源配置（含 bookInfo / toc 规则）与目录输入。
+  /// 配置无法编码时返回 null，调用方据此不复用。
+  ({String sourceConfig, String tocUrl, String title})? _tocContextOf(
+    ContentBookRef ref,
+    BookSource source,
+  ) {
+    String sourceConfig;
+    try {
+      sourceConfig = jsonEncode(source.toJson());
+    } catch (_) {
+      return null;
+    }
+    return (
+      sourceConfig: sourceConfig,
+      tocUrl: ref.tocUrl.trim(),
+      title: ref.title.trim(),
+    );
+  }
+
+  /// 仅当已有成功详情快照，且来源键、书籍地址、书源配置与目录输入都与
+  /// 当前请求一致时返回快照；否则返回 null，由调用方走原解析流程。
+  BookInfo? _reusableBookInfoForToc(ContentBookRef ref, BookSource source) {
+    final info = _bookInfoMemo[ref.id];
+    if (info == null) return null;
+    final origin = _bookInfoOrigin[ref.id];
+    if (origin == null ||
+        origin.sourceUrl != ref.sourceUrl.trim() ||
+        origin.bookUrl != ref.bookUrl.trim()) {
+      return null;
+    }
+    final saved = _bookInfoTocContext[ref.id];
+    final current = _tocContextOf(ref, source);
+    if (saved == null || current == null || saved != current) return null;
+    return info;
+  }
+
+  /// 只读读取已真实解析到的书籍详情快照：不发起任何请求，也不补造数据。
+  ///
+  /// 仅当快照存在且其解析时的来源键与书籍地址都与 [ref] 一致时才返回，
+  /// 避免同 id 不同来源/地址的书籍串用快照；未解析到或身份不一致时为 null。
+  BookInfo? peekBookInfoFor(ContentBookRef ref) {
+    final info = _bookInfoMemo[ref.id];
+    if (info == null) return null;
+    final origin = _bookInfoOrigin[ref.id];
+    if (origin == null) return null;
+    if (origin.sourceUrl != ref.sourceUrl.trim() ||
+        origin.bookUrl != ref.bookUrl.trim()) {
+      return null;
+    }
+    return info;
   }
 
   /// 按来源键 `BookSource.sourceKey` 查找书源（旧书源即 `bookSourceUrl`；
@@ -636,4 +871,9 @@ class ReaderContentRepository {
       canRetry: error.kind != ParserErrorKind.ruleMissing,
     );
   }
+}
+
+/// 在途详情请求的占位：保存共享 Future，并以对象身份判断是否仍是当前登记。
+class _BookInfoInflight {
+  late Future<BookInfo> future;
 }

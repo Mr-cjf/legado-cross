@@ -18,6 +18,7 @@ import 'book_search_page.dart'
 import 'reader_theme.dart';
 import 'region_status.dart';
 import 'shelf_components.dart' show confirmShelfBookRemoval;
+import 'source_log_sheet.dart';
 
 /// 目录行最小高度（visual-spec 要求整行可点且高度不低于 49）。
 const double _chapterRowMinHeight = 49;
@@ -91,6 +92,10 @@ class _BookDetailPageState extends State<BookDetailPage> {
   int _searchOriginCount = 0;
   String? _actionError;
   String? _actionNotice;
+  String? _actionLogFilter;
+
+  /// 书源操作日志：只记固定中文阶段名、结果数与错误类型，不含地址或正文。
+  final _log = SourceOperationLog();
 
   ReaderController get _controller => widget.controller;
   ReaderContentRepository get _repository => _controller.content;
@@ -131,6 +136,7 @@ class _BookDetailPageState extends State<BookDetailPage> {
     _sourceFocus.dispose();
     _directoryFocus.dispose();
     _readFocus.dispose();
+    _log.dispose();
     super.dispose();
   }
 
@@ -270,6 +276,7 @@ class _BookDetailPageState extends State<BookDetailPage> {
     _directoryError = null;
     _actionError = null;
     _actionNotice = null;
+    _actionLogFilter = null;
     _sourceSearchIssues = const [];
     _loadingInfo = true;
     _loadingDirectory = true;
@@ -282,7 +289,14 @@ class _BookDetailPageState extends State<BookDetailPage> {
     String? sourceName;
     Object? error;
     try {
-      info = await _repository.loadBookInfoFor(ref);
+      info = await _log.run('详情加载', () async {
+        try {
+          return await _repository.loadBookInfoFor(ref);
+        } catch (failure) {
+          _log.note('详情', error: failure);
+          rethrow;
+        }
+      });
     } catch (failure) {
       error = failure;
     }
@@ -314,11 +328,22 @@ class _BookDetailPageState extends State<BookDetailPage> {
 
   Future<void> _loadDirectory(ContentBookRef ref, int generation) async {
     try {
-      final chapters = await _repository.loadTocFor(ref);
+      final chapters = await _log.run('目录加载', () async {
+        try {
+          final loaded = await _repository.loadTocFor(ref);
+          _log.note('目录', count: loaded.length);
+          return loaded;
+        } catch (failure) {
+          _log.note('目录', error: failure);
+          rethrow;
+        }
+      });
       if (!mounted || generation != _generation) return;
       setState(() {
         _chapters = chapters;
+        _directoryError = null;
         _loadingDirectory = false;
+        _syncInfoForDirectory();
       });
     } catch (error) {
       if (!mounted || generation != _generation) return;
@@ -341,8 +366,28 @@ class _BookDetailPageState extends State<BookDetailPage> {
     setState(() {
       _loadingDirectory = true;
       _directoryError = null;
+      _syncInfoForDirectory();
     });
     _directoryRequest = _loadDirectory(_ref, _generation);
+  }
+
+  /// 目录重试或成功时同步详情侧状态：仓库已缓存真实详情快照则直接刷新
+  /// 展示并清除旧详情错误（详情与目录共享在途请求，快照来自同一次解析）；
+  /// 仓库无快照且详情此前失败时联动重试详情加载。详情仍在加载中时不打断
+  /// 在途请求，由其自身完成时写回状态。
+  void _syncInfoForDirectory() {
+    if (_loadingInfo) return;
+    final peeked = _repository.peekBookInfoFor(_ref);
+    if (peeked != null) {
+      _info = peeked;
+      _infoError = null;
+      return;
+    }
+    if (_infoError != null) {
+      _infoError = null;
+      _loadingInfo = true;
+      unawaited(_loadInfo(_ref, _generation));
+    }
   }
 
   bool get _canChooseSource =>
@@ -364,12 +409,16 @@ class _BookDetailPageState extends State<BookDetailPage> {
       _searchingSources = willSearch;
       _actionError = null;
       _actionNotice = null;
+      _actionLogFilter = null;
     });
     bool isCurrent() => mounted && generation == _generation;
 
     try {
       if (willSearch) {
-        final sources = await service.services.repository.getAll();
+        final sources = await _log.run(
+          '换源读取',
+          () => service.services.repository.getAll(),
+        );
         if (!isCurrent()) return;
         for (final source in sources) {
           final key = _sourceKey(source.sourceKey);
@@ -398,12 +447,30 @@ class _BookDetailPageState extends State<BookDetailPage> {
             ));
           }
         }
-        final result = await searchBookSources(
-          service,
-          alternatives,
-          _entry.name,
-          isCurrent: isCurrent,
-        );
+        final result = await _log.run('换源搜索', () async {
+          try {
+            final found = await searchBookSources(
+              service,
+              alternatives,
+              _entry.name,
+              isCurrent: isCurrent,
+            );
+            _log.note('换源', count: found.books.length);
+            if (found.failedSources > 0) {
+              _log.note(
+                '换源失败',
+                code: found.failedSources >= alternatives.length
+                    ? '全部失败'
+                    : '部分失败',
+                count: found.failedSources,
+              );
+            }
+            return found;
+          } catch (failure) {
+            _log.note('换源', error: failure);
+            rethrow;
+          }
+        });
         if (!isCurrent()) return;
         final sameBook = mergeSearchResults([_entry, ...result.books])
             .firstWhere((group) => group.entries.contains(_entry));
@@ -425,6 +492,7 @@ class _BookDetailPageState extends State<BookDetailPage> {
             _actionError = result.failedSources == alternatives.length
                 ? '换源查找失败，请重试。'
                 : '部分书源查找失败，请重试换源。';
+            _actionLogFilter = '换源';
           });
           return;
         }
@@ -440,6 +508,7 @@ class _BookDetailPageState extends State<BookDetailPage> {
         setState(() {
           _searchingSources = false;
           _actionError = '书源加载失败，请重试换源。';
+          _actionLogFilter = '换源';
         });
       }
     } finally {
@@ -463,7 +532,12 @@ class _BookDetailPageState extends State<BookDetailPage> {
   }
 
   Widget _sourceSearchDetails(BuildContext context) => TextButton(
-    onPressed: () => showSourceSearchIssues(context, _sourceSearchIssues),
+    onPressed: () => showSourceSearchIssues(
+      context,
+      _sourceSearchIssues,
+      log: _log,
+      logFilter: '换源',
+    ),
     child: const Text('查看明细'),
   );
 
@@ -485,7 +559,15 @@ class _BookDetailPageState extends State<BookDetailPage> {
                 ? null
                 : () => Navigator.pop(context, entry),
           ),
-        if (_sourceSearchIssues.isNotEmpty) _sourceSearchDetails(context),
+        Wrap(
+          spacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            if (_sourceSearchIssues.isNotEmpty) _sourceSearchDetails(context),
+            // 只读取同一实例的既有脱敏记录，不重新搜索、不新建日志。
+            SourceLogButton(log: _log, filter: '换源'),
+          ],
+        ),
       ],
     );
     if (MediaQuery.sizeOf(context).width < 600) {
@@ -627,6 +709,7 @@ class _BookDetailPageState extends State<BookDetailPage> {
       _busy = true;
       _actionError = null;
       _actionNotice = null;
+      _actionLogFilter = null;
     });
     try {
       if (await _isOfflineReplayBook()) {
@@ -675,6 +758,7 @@ class _BookDetailPageState extends State<BookDetailPage> {
       _busy = true;
       _actionError = null;
       _actionNotice = null;
+      _actionLogFilter = null;
     });
     try {
       // 目录请求完成后再移除，避免删除缓存后旧请求又写回目录。
@@ -700,35 +784,46 @@ class _BookDetailPageState extends State<BookDetailPage> {
       _busy = true;
       _actionError = null;
       _actionNotice = null;
+      _actionLogFilter = null;
     });
     try {
-      if (!_inShelf) {
-        final trial = controller.startTrial(
-          target,
-          chapterIndex: chapterIndex,
-          chapterCount: chapters.length,
-        );
-        if (trial != null) target = trial.book;
-      } else if (chapterIndex != null) {
-        await controller.saveProgress(
-          ReadingProgress(
-            bookId: target.id,
+      await _log.run('打开阅读', () async {
+        try {
+          if (!_inShelf) {
+            final trial = controller.startTrial(
+              target,
+              chapterIndex: chapterIndex,
+              chapterCount: chapters.length,
+            );
+            if (trial != null) target = trial.book;
+          } else if (chapterIndex != null) {
+            await controller.saveProgress(
+              ReadingProgress(
+                bookId: target.id,
+                chapterIndex: chapterIndex,
+                chapterCount: chapters.length,
+                updatedAt: DateTime.now(),
+              ),
+              immediate: true,
+            );
+          }
+          if (!mounted || generation != _generation) return;
+          widget.onOpenBook(
+            target,
             chapterIndex: chapterIndex,
-            chapterCount: chapters.length,
-            updatedAt: DateTime.now(),
-          ),
-          immediate: true,
-        );
-      }
-      if (!mounted || generation != _generation) return;
-      widget.onOpenBook(
-        target,
-        chapterIndex: chapterIndex,
-        chapter: chapterIndex == null ? null : chapters[chapterIndex],
-      );
+            chapter: chapterIndex == null ? null : chapters[chapterIndex],
+          );
+        } catch (failure) {
+          _log.note('打开阅读', error: failure);
+          rethrow;
+        }
+      });
     } catch (_) {
       if (mounted && generation == _generation) {
-        setState(() => _actionError = '打开阅读失败，请重试。');
+        setState(() {
+          _actionError = '打开阅读失败，请重试。';
+          _actionLogFilter = '打开阅读';
+        });
       }
     } finally {
       if (mounted && generation == _generation) setState(() => _busy = false);
@@ -807,6 +902,7 @@ class _BookDetailPageState extends State<BookDetailPage> {
                             ),
                           ),
                         ),
+                        SourceLogButton(log: _log, compact: true),
                       ],
                     ),
                   ),
@@ -859,6 +955,7 @@ class _BookDetailPageState extends State<BookDetailPage> {
         onAction: _canRetry(_infoError) ? _retryInfo : null,
         fallbackFocusNode: _readFocus,
       ),
+      if (_infoError != null) _logLink('详情'),
       Semantics(header: true, child: const Text('书籍信息')),
       const SizedBox(height: 8),
       _field(context, '作者', book.author),
@@ -911,6 +1008,12 @@ class _BookDetailPageState extends State<BookDetailPage> {
             ? _buildChapters(viewport)
             : null,
       ),
+      // 目录可能复用详情请求，实际错误记在「详情加载」；失败时直接展示本页
+      // 全部记录（含详情加载与目录加载），空目录仍按目录阶段筛选。
+      if (_directoryError != null)
+        _logLink(null, const ValueKey('directory-log-action'))
+      else if (!_loadingDirectory && _chapters?.isEmpty == true)
+        _logLink('目录', const ValueKey('directory-log-action')),
       if (book.kind.isNotEmpty) _field(context, '分类', book.kind),
       if (_firstText(_info?.wordCount, _entry.wordCount).isNotEmpty)
         _field(context, '字数', _firstText(_info?.wordCount, _entry.wordCount)),
@@ -1024,6 +1127,13 @@ class _BookDetailPageState extends State<BookDetailPage> {
     );
   }
 
+  /// 失败与空态旁的日志入口：可见文字按钮，按阶段过滤（缺省展示本页全部），
+  /// 位于重试下方不覆盖重试。
+  Widget _logLink([String? filter, Key? key]) => Align(
+    alignment: AlignmentDirectional.centerStart,
+    child: SourceLogButton(key: key, log: _log, filter: filter),
+  );
+
   Widget _buildActions() {
     final progress = _controller.progressFor(_book);
     final started = progress?.hasStarted == true;
@@ -1035,8 +1145,10 @@ class _BookDetailPageState extends State<BookDetailPage> {
       children: [
         if (_actionNotice != null)
           Semantics(liveRegion: true, child: Text(_actionNotice!)),
-        if (_actionError != null)
+        if (_actionError != null) ...[
           Semantics(liveRegion: true, child: Text(_actionError!)),
+          if (_actionLogFilter != null) _logLink(_actionLogFilter!),
+        ],
         if (!_pickingSource && _sourceSearchIssues.isNotEmpty) ...[
           if (_sourceSearchIssues.length == 1)
             Text(

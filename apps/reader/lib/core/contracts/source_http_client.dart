@@ -16,7 +16,11 @@ class SourceRequest {
     this.proxy,
     this.dnsIp,
     this.enabledCookieJar = defaultEnabledCookieJar,
-  });
+    this.maxResponseBytes,
+  }) : assert(
+         maxResponseBytes == null || maxResponseBytes > 0,
+         'maxResponseBytes 必须是正整数；null 表示不额外限制',
+       );
 
   /// 默认 HTTP 方法。
   static const String defaultMethod = 'GET';
@@ -67,6 +71,57 @@ class SourceRequest {
   /// 手工 `Cookie` 请求头行为不变；该推断非官方明文，且当前 [CookieStore]
   /// 按 URL/domain 工作，没有书源分区。
   final bool enabledCookieJar;
+
+  /// 响应体字节上限；null 表示不额外限制（保持既有默认行为）。
+  ///
+  /// 只接受正数：非正值不是“放宽限制”的写法，客户端会明确拒绝，禁止静默
+  /// 失去上限。实现必须在接收响应流时累计字节，超限立即取消订阅并报告
+  /// `response_too_large` 资源诊断，不得先拼完整响应再判断。
+  final int? maxResponseBytes;
+
+  /// 复制请求并覆盖部分字段。
+  ///
+  /// [maxResponseBytes] 按“原有限额与新限额取较小值”合并：重定向或包装复制
+  /// 只能收紧、不能放大已有上限；调用方传 null 表示保留原有限额。
+  SourceRequest copyWith({
+    String? url,
+    String? method,
+    Map<String, String>? headers,
+    String? body,
+    List<int>? bodyBytes,
+    String? charset,
+    Duration? timeout,
+    bool? followRedirects,
+    String? proxy,
+    String? dnsIp,
+    bool? enabledCookieJar,
+    int? maxResponseBytes,
+  }) {
+    return SourceRequest(
+      url: url ?? this.url,
+      method: method ?? this.method,
+      headers: headers ?? this.headers,
+      body: body ?? this.body,
+      bodyBytes: bodyBytes ?? this.bodyBytes,
+      charset: charset ?? this.charset,
+      timeout: timeout ?? this.timeout,
+      followRedirects: followRedirects ?? this.followRedirects,
+      proxy: proxy ?? this.proxy,
+      dnsIp: dnsIp ?? this.dnsIp,
+      enabledCookieJar: enabledCookieJar ?? this.enabledCookieJar,
+      maxResponseBytes: _mergeResponseLimit(
+        this.maxResponseBytes,
+        maxResponseBytes,
+      ),
+    );
+  }
+
+  /// 取原有限额与新限额的较小者；任一为 null 时取另一侧。
+  static int? _mergeResponseLimit(int? current, int? next) {
+    if (current == null) return next;
+    if (next == null) return current;
+    return current <= next ? current : next;
+  }
 }
 
 /// 书源 HTTP 响应。

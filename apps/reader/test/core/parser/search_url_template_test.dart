@@ -69,7 +69,6 @@ const List<String> _guessedExpressions = <String>[
   '{{source.getKey()}}search?q={{key}}',
   '{{source.bookSourceUrl}}search?q={{key}}',
   '{{bookSourceUrl}}search?q={{key}}',
-  '{{baseUrl}}search?q={{key}}',
   '{{source.getVariable("sg") ?? "xs"}}search?q={{key}}',
   '{{key + "&x=1"}}search',
   '{{(page)}}search',
@@ -95,6 +94,104 @@ void main() {
         page: 1,
       );
       expect(built, 'https://example.test/sub/search?q=k');
+    });
+
+    test('展开 {{baseUrl}}：与来源地址占位符同义（有基址）', () {
+      expect(
+        buildSearchUrl(
+          searchUrl: '{{baseUrl}}search?q={{key}}&page={{page}}',
+          bookSourceUrl: _sourceWithSlash,
+          key: 'k',
+          page: 2,
+        ),
+        'https://example.test/search?q=k&page=2',
+      );
+      expect(
+        searchUrlUnsupportedReason(
+          '{{baseUrl}}search?q={{key}}&page={{page}}',
+          _sourceWithSlash,
+        ),
+        isNull,
+      );
+      expect(
+        buildSearchUrl(
+          searchUrl: '{{ baseUrl }}/search?q={{key}}',
+          bookSourceUrl: testSourceUrl,
+          key: 'k',
+          page: 1,
+        ),
+        'https://example.test/search?q=k',
+      );
+      expect(
+        buildSearchUrl(
+          searchUrl: '{{baseUrl}}search,{"method":"POST","body":"q={{key}}"}',
+          bookSourceUrl: _sourceWithSlash,
+          key: 'k',
+          page: 1,
+        ),
+        'https://example.test/search,{"method":"POST","body":"q=k"}',
+      );
+      expect(
+        buildSearchUrl(
+          searchUrl: 'https://api.test/s?q={{key}}&b={{baseUrl}}',
+          bookSourceUrl: _sourceWithSlash,
+          key: 'k',
+          page: 1,
+        ),
+        'https://api.test/s?q=k&b=https://example.test/',
+      );
+    });
+
+    test('{{baseUrl}} 缺基址时拒绝（与来源地址占位符同口径）', () {
+      for (final template in <String>[
+        '{{baseUrl}}search?q={{key}}',
+        '{{baseUrl}}/search?q={{key}}',
+      ]) {
+        expect(
+          () => buildSearchUrl(
+            searchUrl: template,
+            bookSourceUrl: '',
+            key: 'k',
+            page: 1,
+          ),
+          throwsA(isA<DynamicUrlTemplateException>()),
+          reason: template,
+        );
+        expect(
+          searchUrlUnsupportedReason(template, ''),
+          isNotNull,
+          reason: template,
+        );
+      }
+    });
+
+    test('{{baseUrl}} 无分界拼接改变主机（跨主机）时拒绝且不泄漏地址', () {
+      const template = '{{baseUrl}}search?q={{key}}';
+      expect(
+        () => buildSearchUrl(
+          searchUrl: template,
+          bookSourceUrl: testSourceUrl,
+          key: 'k',
+          page: 1,
+        ),
+        throwsA(isA<DynamicUrlTemplateException>()),
+      );
+      final reason = searchUrlUnsupportedReason(template, testSourceUrl);
+      expect(reason, isNotNull);
+      expect(reason, isNot(contains('example.test')));
+      expect(reason, isNot(contains('baseUrl')));
+    });
+
+    test('单遍展开：{{baseUrl}} 注入值中的占位符不会被二次解释', () {
+      expect(
+        () => buildSearchUrl(
+          searchUrl: '{{baseUrl}}/search',
+          bookSourceUrl: 'https://example.test/{{key}}/',
+          key: 'k',
+          page: 1,
+        ),
+        throwsA(isA<DynamicUrlTemplateException>()),
+      );
     });
 
     test('来源占位符在地址开头且无分界拼接会改变主机时拒绝', () {
@@ -223,7 +320,7 @@ void main() {
       expect(built, 'https://example.test/search?q=k&page=3');
     });
 
-    test('仅白名单支持 source.getBookSourceUrl()，猜测表达式不再接受', () {
+    test('白名单之外的猜测型表达式不再接受（baseUrl 见同义展开用例）', () {
       for (final template in _guessedExpressions) {
         expect(
           () => buildSearchUrl(
@@ -806,13 +903,67 @@ void main() {
       expect(books.single.name, '发现书一');
     });
 
+    test('分类地址 {{baseUrl}}：与来源地址占位符同义展开', () async {
+      const url = 'https://example.test/list/2.html';
+      final http = FakeSourceHttpClient(<String, Object>{
+        url: '<html>list</html>',
+      });
+      final parser = SourceParser(
+        ruleEngine: _exploreEngine(),
+        httpClient: http,
+      );
+      const category = ExploreCategory(
+        title: '分类',
+        url: '{{baseUrl}}list/{{page}}.html',
+      );
+
+      final books = await parser.exploreBooks(
+        _exploreBookSource(_sourceWithSlash),
+        category,
+        page: 2,
+      );
+
+      expect(http.requests.single.url, url);
+      expect(books.single.name, '发现书一');
+    });
+
+    test('分类地址 {{baseUrl}} 缺基址或无分界改变主机时拒绝且不发请求', () async {
+      expect(
+        () => const ExploreCategory(
+          title: '分类',
+          url: '{{baseUrl}}list/{{page}}.html',
+        ).pageUrl(1, bookSourceUrl: ''),
+        throwsA(isA<DynamicUrlTemplateException>()),
+      );
+
+      final http = FakeSourceHttpClient(<String, Object>{});
+      final parser = SourceParser(
+        ruleEngine: _exploreEngine(),
+        httpClient: http,
+      );
+      final error = await captureParserException(
+        () => parser.exploreBooks(
+          _exploreBookSource(testSourceUrl),
+          const ExploreCategory(
+            title: '分类',
+            url: '{{baseUrl}}list/{{page}}.html',
+          ),
+          page: 2,
+        ),
+      );
+      expect(error.kind, ParserErrorKind.invalidFormat);
+      expect(error.phase, 'explore');
+      expect(error.field, 'exploreUrl.url');
+      expect(error.message, isNot(contains('example.test')));
+      expect(http.requests, isEmpty);
+    });
+
     test('非法与猜测型分类表达式抛 invalidFormat 且不发请求', () async {
       const cases = <String>[
         '{{getUrl()}}',
         '@js:getUrl()',
         'javascript:getUrl()',
         '{{source.getBookSourceUrl()}}list/{{keyword}}',
-        '{{baseUrl}}list/{{page}}.html',
         '{{source.getVariable("x")}}list/{{page}}.html',
         '{{page + 1}}list',
       ];
@@ -863,6 +1014,38 @@ void main() {
         () => category.pageUrl(1, bookSourceUrl: _sourceWithSlash),
         throwsA(isA<DynamicUrlTemplateException>()),
       );
+    });
+  });
+
+  group('assertNoUnsupportedUrlTemplates', () {
+    test('残留的 key/page 占位符放行，其余（含 {{baseUrl}}）仍按未接入拒绝', () {
+      expect(
+        () => assertNoUnsupportedUrlTemplates(
+          'https://example.test/s?q={{key}}&page={{page}}',
+          phase: 'detail',
+        ),
+        returnsNormally,
+      );
+      for (final url in <String>[
+        'https://example.test/{{baseUrl}}/book/1',
+        'https://example.test/{{sourceKey}}/book/1',
+        'https://example.test/{{Url()}}/book/1',
+      ]) {
+        expect(
+          () => assertNoUnsupportedUrlTemplates(url, phase: 'detail'),
+          throwsA(
+            isA<ParserException>()
+                .having((e) => e.kind, 'kind', ParserErrorKind.invalidFormat)
+                .having((e) => e.message, 'message', contains('未接入'))
+                .having(
+                  (e) => e.message,
+                  'message',
+                  isNot(contains('example.test')),
+                ),
+          ),
+          reason: url,
+        );
+      }
     });
   });
 }

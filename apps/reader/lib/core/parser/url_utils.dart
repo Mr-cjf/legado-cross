@@ -23,10 +23,13 @@ const List<String> _supportedOptionKeys = <String>[
   'followRedirects',
   'proxy',
   'dnsIp',
+  'webView',
 ];
 
-/// 规范中存在、但当前版本尚未接入的 URL 尾随选项键。
-const List<String> _deferredOptionKeys = <String>['js', 'webView'];
+/// 规范中存在、但当前版本尚未接入的 URL 尾随选项键（脚本型选项）。
+///
+/// `webView` 已按布尔开关接入（见 [parseUrlRequestOptions]），不在其中。
+const List<String> _deferredOptionKeys = <String>['js'];
 
 /// 展开书源 URL 模板：支持 `{{key}}`（URL 编码）与 `{{page}}`。
 String expandUrlTemplate(
@@ -58,6 +61,7 @@ class UrlRequestOptions {
     this.followRedirects,
     this.proxy,
     this.dnsIp,
+    this.webView,
   });
 
   /// 已规范化为大写的 HTTP 方法；null 表示未指定。
@@ -86,6 +90,10 @@ class UrlRequestOptions {
 
   /// 指定 DNS 解析 IP；null 表示未指定。
   final String? dnsIp;
+
+  /// 是否对已获取的页面 HTML 做离屏 WebView 渲染；null 表示未指定，
+  /// false 与未指定等价（严格保留普通行为）。
+  final bool? webView;
 }
 
 /// 拆分书源 URL 与其尾随 JSON 选项对象：`<url>,{...}`。
@@ -146,12 +154,95 @@ String stripUrlOptions(String raw) {
   return text.substring(0, scan.comma).trim();
 }
 
+/// 规范化 URL 模板 / 地址中尾随 `,{...}` JSON 选项的结构空白。
+///
+/// 真实书源常在尾随选项内部用换行排版，这些空白位于 JSON 记号之间（字符串
+/// 字面量之外），对选项语义没有影响，却会让「模板含控制字符」的前置校验拒绝
+/// 整条地址。本函数只修正这类结构空白：
+///
+/// - 用与 [splitUrlOptions] 相同的候选扫描把地址与选项原文分开；
+/// - 仅当选项段是**严格 JSON 对象**时生效：删除 JSON 字符串字面量之外的结构
+///   空白（换行 / 回车 / 制表 / 空格），得到 `<地址>,<紧凑 JSON>`；随后以
+///   「紧凑文本重新解析并编码的结果与原文一致」自检，保证键、值、顺序与数值
+///   语义都不变，字符串内部的字符与转义原样保留；
+/// - 结构空白也覆盖 `,` 与 `{` 之间的换行/回车（真实书源把选项整体换行到
+///   下一行时就是这种写法），此时紧凑结果里的这处空白同样被删除；
+/// - 地址段仍含控制字符（`< 0x20` 或 DEL）时返回 null：这类控制字符不属于
+///   选项排版，交由调用方既有校验路径拒绝；
+/// - 无尾随选项，或选项不是严格 JSON（例如真实书源常见的单引号 JS 字面量）
+///   时原样返回（已去首尾空白），不扩大可接受的选项语法。
+///
+/// 返回 null 只表示「不能安全规范化」，调用方应回退到原文继续既有校验。
+String? normalizeUrlOptionWhitespace(String raw) {
+  final text = raw.trim();
+  if (!text.endsWith('}')) return text;
+  final scan = _scanOptionStart(text);
+  if (scan.comma < 0) return text;
+  final address = text.substring(0, scan.comma);
+  if (_containsControlCharacter(address)) return null;
+  final jsonText = text.substring(scan.brace);
+  // 整条文本没有控制字符时无需规范化：空格不会触发控制字符校验。此处按整条
+  // 判定（而非只看选项段），让 `,` 与 `{` 之间的换行也进入下面的紧凑路径；
+  // 地址段已在上面确认不含控制字符。
+  if (!_containsControlCharacter(text)) return text;
+  final Object? decoded;
+  try {
+    decoded = jsonDecode(jsonText);
+  } catch (_) {
+    // 非严格 JSON（单引号/无引号键等）保持原文，走既有的 JS 字面量路径。
+    return text;
+  }
+  if (decoded is! Map) return text;
+  final compact = _stripJsonStructuralWhitespace(jsonText);
+  if (_containsControlCharacter(compact)) return text;
+  final Object? reDecoded;
+  try {
+    reDecoded = jsonDecode(compact);
+  } catch (_) {
+    return text;
+  }
+  if (jsonEncode(reDecoded) != jsonEncode(decoded)) return text;
+  return '$address,$compact';
+}
+
+/// 删除 JSON 文本中字符串字面量之外的结构空白；字符串内的字符与转义原样保留。
+String _stripJsonStructuralWhitespace(String json) {
+  final out = StringBuffer();
+  var inString = false;
+  var escaped = false;
+  for (var index = 0; index < json.length; index++) {
+    final unit = json.codeUnitAt(index);
+    if (inString) {
+      out.writeCharCode(unit);
+      if (escaped) {
+        escaped = false;
+      } else if (unit == 0x5c) {
+        escaped = true;
+      } else if (unit == 0x22) {
+        inString = false;
+      }
+      continue;
+    }
+    if (unit == 0x22) {
+      inString = true;
+      out.writeCharCode(unit);
+      continue;
+    }
+    if (unit == 0x0a || unit == 0x0d || unit == 0x09 || unit == 0x20) continue;
+    out.writeCharCode(unit);
+  }
+  return out.toString();
+}
+
 /// 解析并校验 URL 尾随选项。
 ///
 /// - 互斥键（`proxy` 与 `dnsIp`）同时出现时报错；
 /// - `body` 与 `bodyJs` 可共存：`body` 作为请求体，`bodyJs` 作为响应体二次
 ///   处理脚本原样保留；
-/// - `js` / `webView` 当前版本未接入，出现即报错；
+/// - `js`（脚本选项）当前版本未接入，出现即报错；
+/// - `webView` 仅支持布尔开关：`true` 表示把传输层已获取的 HTML 交给平台
+///   离屏渲染后供原有规则解析（不另发请求），`false` 严格保留普通行为；
+///   非布尔值（如脚本字符串）报错，不做隐式转换；
 /// - 未知键报错；
 /// - 值类型不符合预期时报错。
 UrlRequestOptions parseUrlRequestOptions(
@@ -171,7 +262,7 @@ UrlRequestOptions parseUrlRequestOptions(
   }
   for (final key in _deferredOptionKeys) {
     if (raw.containsKey(key)) {
-      throw fail('URL 选项 $key 暂未接入，当前版本不支持该能力');
+      throw fail('URL 选项 $key（脚本选项）暂未接入，当前版本不支持该能力');
     }
   }
   for (final key in raw.keys) {
@@ -233,6 +324,14 @@ UrlRequestOptions parseUrlRequestOptions(
     }
     followRedirects = value;
   }
+  bool? webView;
+  if (raw.containsKey('webView')) {
+    final value = raw['webView'];
+    if (value is! bool) {
+      throw fail('URL 选项 webView 必须是布尔值（脚本形式 webView 暂不支持）');
+    }
+    webView = value;
+  }
   final proxy = raw.containsKey('proxy')
       ? _requireNonEmptyString(raw['proxy'], 'proxy', fail)
       : null;
@@ -250,6 +349,7 @@ UrlRequestOptions parseUrlRequestOptions(
     followRedirects: followRedirects,
     proxy: proxy,
     dnsIp: dnsIp,
+    webView: webView,
   );
 }
 
@@ -299,8 +399,14 @@ Map<String, String> mergeRequestHeaders({
   return Map<String, String>.unmodifiable(result);
 }
 
-/// 校验 URL 中不含当前版本未接入的模板占位符（如 `{{baseUrl}}` /
-/// `{{sourceKey}}` / `{{Url()}}`）；残留的 `{{key}}` / `{{page}}` 允许通过。
+/// 校验 URL 中不含当前版本未接入的模板占位符（如 `{{sourceKey}}` /
+/// `{{Url()}}`）；残留的 `{{key}}` / `{{page}}` 允许通过。
+///
+/// `{{baseUrl}}` 与 `{{source.getBookSourceUrl()}}` 已在搜索 / 发现地址的白名单
+/// 展开（[expandUrlTemplateWithContext]）与规则模板子集（`RuleContext.baseUrl`）
+/// 中展开；只有在这些层都未展开时（例如 JS 规则把模板符号当字面量返回）才会
+/// 残留到这里，此时仍按未接入拒绝并给出固定安全文案，避免把带花括号的地址交给
+/// 网络层。
 void assertNoUnsupportedUrlTemplates(String url, {required String phase}) {
   for (final match in _templatePattern.allMatches(url)) {
     final expr = (match.group(1) ?? '').trim();
@@ -349,7 +455,10 @@ String resolveUrl(String baseUrl, String ref) {
     final comma = text.lastIndexOf(',', searchFrom);
     if (comma < 0) break;
     var brace = comma + 1;
-    while (brace < text.length && (text[brace] == ' ' || text[brace] == '\t')) {
+    // `,` 与 `{` 之间允许 JSON 结构空白（空格 / 制表 / 换行 / 回车）：
+    // 真实书源常把选项整体换行排版，这处空白不改变选项归属。
+    while (brace < text.length &&
+        _isStructuralJsonWhitespace(text.codeUnitAt(brace))) {
       brace++;
     }
     if (brace < text.length && text[brace] == '{') {
@@ -363,6 +472,18 @@ String resolveUrl(String baseUrl, String ref) {
   return (comma: -1, brace: -1, sawCandidate: sawCandidate);
 }
 
+/// 是否为 JSON 结构空白（`0x20` / `0x09` / `0x0a` / `0x0d`）。
+///
+/// 严格限定为 JSON 规范允许的四个空白码位：垂直制表、换页等其它控制字符
+/// 不视为排版空白，仍交由调用方的控制字符校验拒绝。
+bool _isStructuralJsonWhitespace(int unit) =>
+    unit == 0x20 || unit == 0x09 || unit == 0x0a || unit == 0x0d;
+
+/// 是否残留未在模板展开层处理掉的占位符（`{{key}}` / `{{page}}` 除外）。
+///
+/// 用于 [resolveUrl] 原样返回含占位符的引用，避免 `Uri.resolve` 将其百分号
+/// 编码；`{{baseUrl}}` 若未在 [expandUrlTemplateWithContext] 中展开而残留到
+/// 这里，同样按占位符处理，交由 [assertNoUnsupportedUrlTemplates] 报明确异常。
 bool _hasUnsupportedTemplate(String value) {
   for (final match in _templatePattern.allMatches(value)) {
     final lower = (match.group(1) ?? '').trim().toLowerCase();
@@ -734,10 +855,12 @@ String _requireNonEmptyString(
 /// 构建搜索请求地址（白名单模板展开、相对地址按 [bookSourceUrl] 解析与 HTTP(S) 校验）。
 ///
 /// - [searchUrl]：书源原始搜索地址模板（可含 `{{key}}` / `{{page}}` /
-///   `{{source.getBookSourceUrl()}}` 与 URL 尾随选项）；
+///   `{{source.getBookSourceUrl()}}` / `{{baseUrl}}` 与 URL 尾随选项）；
 /// - [bookSourceUrl]：运行时 `BookSource.bookSourceUrl` 原值（不自动补斜杠，
 ///   不使用内部 sourceKey）；
-/// - [key]：搜索关键词（`key` 占位符按 URL 编码插入）；[page]：页码。
+/// - [key]：搜索关键词（`key` 占位符按 URL 编码插入）；[page]：页码；
+/// - [localFunctionValues]：已解析的本地函数模板取值映射；默认空映射时
+///   含本地函数占位符的模板仍按原受限逻辑拒绝。
 ///
 /// 返回展开并解析后的地址（尾随选项原样保留，交由请求构造阶段拆分）。
 /// 失败抛出 [DynamicUrlTemplateException]（固定安全原因，不含原始表达式/地址/
@@ -747,12 +870,14 @@ String buildSearchUrl({
   required String bookSourceUrl,
   required String key,
   required int page,
+  Map<String, String> localFunctionValues = const {},
 }) {
   return _resolveSearchUrl(
     searchUrl: searchUrl,
     bookSourceUrl: bookSourceUrl,
     key: key,
     page: page,
+    localFunctionValues: localFunctionValues,
   ).resolved;
 }
 
@@ -761,13 +886,21 @@ String buildSearchUrl({
 ///
 /// 与 [SourceParser.search] 运行时使用同一 URL 构建/校验逻辑；关键词/页码使用
 /// 占位样本。
-String? searchUrlUnsupportedReason(String searchUrl, String bookSourceUrl) {
+///
+/// [localFunctionValues] 为预检用的可选明确映射；本函数保持静态，不执行
+/// 任何真实脚本，也不访问网络。
+String? searchUrlUnsupportedReason(
+  String searchUrl,
+  String bookSourceUrl, {
+  Map<String, String> localFunctionValues = const {},
+}) {
   try {
     final built = _resolveSearchUrl(
       searchUrl: searchUrl,
       bookSourceUrl: bookSourceUrl,
       key: 'keyword',
       page: 1,
+      localFunctionValues: localFunctionValues,
     );
     parseUrlRequestOptions(built.options, phase: 'search');
     return null;
@@ -784,8 +917,11 @@ _resolveSearchUrl({
   required String bookSourceUrl,
   required String key,
   required int page,
+  Map<String, String> localFunctionValues = const {},
 }) {
-  final trimmed = searchUrl.trim();
+  // 先规范化尾随 JSON 选项内字符串之外的结构空白，使预检与运行时对同一个
+  // 值继续做动态模板展开与选项解析（地址段控制字符由后续校验拒绝）。
+  final trimmed = (normalizeUrlOptionWhitespace(searchUrl) ?? searchUrl).trim();
   if (trimmed.isEmpty) {
     throw const DynamicUrlTemplateException('书源未配置搜索地址');
   }
@@ -797,6 +933,7 @@ _resolveSearchUrl({
     key: key,
     page: page,
     bookSourceUrl: bookSourceUrl,
+    localFunctionValues: localFunctionValues,
   );
   if (isDynamicScriptUrlTemplate(expanded)) {
     throw const DynamicUrlTemplateException('搜索地址是动态脚本地址，当前版本不支持');

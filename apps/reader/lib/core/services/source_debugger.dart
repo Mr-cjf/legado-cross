@@ -97,12 +97,9 @@ ParsedDebugKey parseDebugKey(String rawKey) {
 ///
 /// 中间 state 10/20/30/40 仅内部使用，不作为事件发出。
 class DebugEvent {
-  const DebugEvent.log(String this.text)
-    : state = null,
-      timedOut = false;
+  const DebugEvent.log(String this.text) : state = null, timedOut = false;
 
-  const DebugEvent.state(int this.state, {this.timedOut = false})
-    : text = null;
+  const DebugEvent.state(int this.state, {this.timedOut = false}) : text = null;
 
   final String? text;
   final int? state;
@@ -197,9 +194,7 @@ class CandidateVerification {
       if (item is! Map) {
         throw const FormatException('CandidateVerification.stages 条目必须是对象');
       }
-      stages.add(
-        VerificationStage.fromJson(Map<String, dynamic>.from(item)),
-      );
+      stages.add(VerificationStage.fromJson(Map<String, dynamic>.from(item)));
     }
     return CandidateVerification(
       verified: verified,
@@ -371,7 +366,8 @@ class SourceDebugger {
   /// 对候选书源执行只读完整验证链：搜索（无结果且有探索规则时回落探索）
   /// → 详情 → 目录 → 首章正文。
   ///
-  /// 不读写任何持久化：使用临时 [SourceParser] 复用当前规则引擎与 HTTP 客户端；
+  /// 不读写任何持久化：使用临时 [SourceParser] 复用当前规则引擎、HTTP 客户端与
+  /// [SourceParser.webView] 能力；
   /// 不修改 [debug]/[DebugResult] 行为，也不占用调试通道。
   /// 阶段失败/超时/异常均记录为 `ok=false` 并继续或跳过后续阶段，不向上抛出；
   /// [isCancelled] 提供时在每个阶段进入前检查，返回 true 则中止后续阶段并抛出
@@ -392,16 +388,19 @@ class SourceDebugger {
         throw const VerificationCancelledException();
       }
     }
+
     final keyword = searchKeyword.trim().isEmpty
         ? verifyDefaultKeyword
         : searchKeyword.trim();
     final effectiveTimeout = timeout ?? defaultTimeout;
     // 候选书源的调试与验证请求均由 candidateParser 经 SourceParser._buildRequest
     // 构造，书源级 enabledCookieJar 等请求配置随候选 BookSource 传入。
+    // 共享当前 parser 的 webView 实例，确保候选验证与应用内解析发出相同能力。
     final candidateParser = SourceParser(
       ruleEngine: parser.ruleEngine,
       httpClient: parser.httpClient,
       jsEvaluator: parser.jsEvaluator,
+      webView: parser.webView,
       maxPages: maxPages,
     );
     final stages = <VerificationStage>[];
@@ -550,7 +549,9 @@ class SourceDebugger {
     checkCancelled();
     Chapter? chapter;
     try {
-      final toc = await run(() => candidateParser.toc(source, foundInfo.tocUrl));
+      final toc = await run(
+        () => candidateParser.toc(source, foundInfo.tocUrl),
+      );
       final chapters = toc.chapters;
       if (chapters.isEmpty) {
         stages.add(
@@ -845,11 +846,8 @@ bool _hasExploreRule(BookSource source) {
   return bookList.isNotEmpty;
 }
 
-VerificationStage _skippedStage(String stage) => VerificationStage(
-  stage: stage,
-  ok: false,
-  message: '前置阶段未通过，已跳过',
-);
+VerificationStage _skippedStage(String stage) =>
+    VerificationStage(stage: stage, ok: false, message: '前置阶段未通过，已跳过');
 
 /// 校验错误文案：短文本命中常见错误提示时视为无效正文。
 final RegExp _errorTextPattern = RegExp(

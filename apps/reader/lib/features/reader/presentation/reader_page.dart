@@ -17,6 +17,7 @@ import 'reader_style_panel.dart';
 import 'reader_theme.dart';
 import 'reader_toc_panel.dart';
 import 'region_status.dart';
+import 'source_log_sheet.dart';
 
 /// 阅读页：翻页、滚动和图文流共用目录、样式与阅读进度。
 class ReaderPage extends StatefulWidget {
@@ -71,6 +72,9 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
   late ReaderSettings _settings;
   late ReaderPaperPreferences _paperPreferences;
   Brightness? _brightnessOverride;
+
+  /// 本章/本书来源操作的本地记录，只在阅读页内查看，不写正文、标题与网址。
+  final _log = SourceOperationLog();
 
   // ---- 目录与章节 ----
   List<ChapterInfo>? _toc;
@@ -154,6 +158,21 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
 
   bool get _isTrial => widget.controller.isTrialBook(widget.book.id);
   bool get _canAddTrial => widget.allowTrialAdd && !_isOfflineComic;
+
+  /// 图片失败时补一条本地记录（只记错误码与异常，不记网址与标题）。
+  ReaderImageLoader? get _loggedImageLoader {
+    final loader = widget.imageLoader;
+    if (loader == null) return null;
+    return (block) {
+      try {
+        return loader(block);
+      } catch (error) {
+        _log.note('图片加载', code: 'provider', error: error);
+        rethrow;
+      }
+    };
+  }
+
   Brightness get _brightness =>
       _brightnessOverride ?? Theme.of(context).brightness;
   ReaderPaper get _paper => _paperPreferences.forBrightness(_brightness);
@@ -288,6 +307,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     _styleFocus.dispose();
     _dockTocFocus.dispose();
     _dockSettingsFocus.dispose();
+    _log.dispose();
     super.dispose();
   }
 
@@ -345,8 +365,10 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     }
     if (!mounted || request != _bookRequestId || _leaving) return;
     try {
-      final (chapters: toc, :isComplete) = await controller.content
-          .loadTocWithStatus(book);
+      final (chapters: toc, :isComplete) = await _log.run(
+        '目录加载',
+        () => controller.content.loadTocWithStatus(book),
+      );
       if (!mounted || request != _bookRequestId || _leaving) return;
       if (toc.isEmpty) {
         setState(() {
@@ -424,9 +446,9 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     });
 
     try {
-      final text = await widget.controller.content.loadChapter(
-        widget.book,
-        index,
+      final text = await _log.run(
+        '章节加载',
+        () => widget.controller.content.loadChapter(widget.book, index),
       );
       if (!mounted || requestId != _chapterRequestId || _leaving) return;
       final length = text.charLength;
@@ -1280,6 +1302,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
       bookmarks: widget.controller.bookmarksFor(widget.book.id).toSet(),
       onClose: onClose,
       onRetry: _tocErrorCanRetry ? () => unawaited(_loadInitial()) : null,
+      errorFooter: SourceLogButton(log: _log, filter: '目录'),
       onSelect: (index) {
         if (_chapterLoading) return;
         if (closeOnSelect) onClose();
@@ -1422,6 +1445,11 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
                   palette: palette,
                   onTap: () => widget.onOpenDetails?.call(widget.book),
                 ),
+              // 40 宽只为窄屏留出标题空间：顶栏按钮多时不让标题被挤没或整行溢出。
+              SizedBox(
+                width: 40,
+                child: SourceLogButton(log: _log, compact: true),
+              ),
             ],
           ),
         ),
@@ -2098,6 +2126,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
             ? () => unawaited(_loadInitial())
             : _handleBack,
         actionLabel: _tocErrorCanRetry ? '重试' : '返回',
+        footer: SourceLogButton(log: _log, filter: '目录'),
       );
     }
     if (toc == null) {
@@ -2124,6 +2153,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
         ].whereType<String>().join('\n'),
         onAction: _chapterErrorCanRetry ? _retryChapter : _openTocFromStatus,
         actionLabel: _chapterErrorCanRetry ? '重试' : '返回目录',
+        footer: SourceLogButton(log: _log, filter: '章节'),
       );
     }
     if (_chapterLoading || chapter == null) {
@@ -2156,7 +2186,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
               brightness: _imageBrightness,
               onPositionChanged: _onImagePositionChanged,
               onZoomChanged: _changeZoom,
-              imageLoader: widget.imageLoader,
+              imageLoader: _loggedImageLoader,
               fallbackFocusNode: _readerFocus,
               chapterUrl: toc[_chapterIndex].url,
               offlineReplay: _isOfflineComic,
@@ -2208,6 +2238,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     String? description,
     VoidCallback? onAction,
     String? actionLabel,
+    Widget? footer,
   }) {
     return Center(
       child: SingleChildScrollView(
@@ -2224,6 +2255,12 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
             actionLabel: actionLabel,
             showSpinner: !_imageMode,
             returnFocusNode: _readerFocus,
+            child: footer == null
+                ? null
+                : Padding(
+                    padding: const EdgeInsets.fromLTRB(24, 0, 24, 28),
+                    child: Center(child: footer),
+                  ),
           ),
         ),
       ),

@@ -213,9 +213,9 @@ class ExploreCategory {
   /// 构造第 [page] 页的 URL。
   ///
   /// 不传 [bookSourceUrl] 时保持旧行为（仅展开 `{{page}}`，其余占位符原样
-  /// 保留）；传入时改用与搜索共用的白名单动态模板展开（仅支持 `{{page}}` 与
-  /// `{{source.getBookSourceUrl()}}`，其他未知表达式抛出
-  /// [DynamicUrlTemplateException]）。
+  /// 保留）；传入时改用与搜索共用的白名单动态模板展开（仅支持 `{{page}}`、
+  /// `{{source.getBookSourceUrl()}}` 与同义的 `{{baseUrl}}`，其他未知表达式
+  /// 抛出 [DynamicUrlTemplateException]）。
   String pageUrl(int page, {String? bookSourceUrl}) {
     if (bookSourceUrl == null) return expandUrlTemplate(url, page: page);
     if (isDynamicUrl) {

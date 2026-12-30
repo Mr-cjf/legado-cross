@@ -8,6 +8,8 @@ import java.io.IOException
 
 class MainActivity : FlutterActivity() {
     private var appUpdateChannel: AppUpdateChannel? = null
+    private var sourceWebViewChannel: SourceWebViewChannel? = null
+    private var sourceLoginLinkChannel: SourceLoginLinkChannel? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -47,11 +49,23 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+        val webViewChannel = SourceWebViewChannel(this)
+        sourceWebViewChannel = webViewChannel
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "legado/source_webview")
+            .setMethodCallHandler(webViewChannel)
+        val loginLinkChannel = SourceLoginLinkChannel(this)
+        sourceLoginLinkChannel = loginLinkChannel
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "legado/source_login_link")
+            .setMethodCallHandler(loginLinkChannel)
     }
 
     override fun onDestroy() {
         appUpdateChannel?.dispose()
         appUpdateChannel = null
+        sourceWebViewChannel?.dispose()
+        sourceWebViewChannel = null
+        sourceLoginLinkChannel?.dispose()
+        sourceLoginLinkChannel = null
         super.onDestroy()
     }
 }

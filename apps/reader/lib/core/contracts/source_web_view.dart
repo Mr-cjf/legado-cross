@@ -1,0 +1,122 @@
+/// 书源 WebView 渲染能力契约（纯 Dart，不依赖 Flutter）。
+///
+/// 调用方必须先用现有传输层取得页面 HTML，再构造 [SourceWebViewRequest] 交给
+/// [SourceWebView]；实现不得自行发起网络请求，也不得把 HTML 当作 URL 加载。
+library;
+
+import 'dart:convert';
+
+/// WebView 渲染能力的稳定错误码。
+///
+/// 调用方按错误码判断失败类型，不要匹配 [SourceWebViewException.message] 文案。
+abstract final class SourceWebViewErrorCode {
+  /// 当前平台不支持或原生插件缺失（能力不可用）。
+  static const String capabilityUnavailable = 'E_WEBVIEW_UNAVAILABLE';
+
+  /// 请求参数不合法（HTML/baseUrl 缺失、baseUrl 非 http(s)、超时无效等）。
+  static const String invalidRequest = 'E_WEBVIEW_INVALID_REQUEST';
+
+  /// 输入或输出超过体积上限。
+  static const String payloadTooLarge = 'E_WEBVIEW_PAYLOAD_TOO_LARGE';
+
+  /// 渲染或脚本执行超时。
+  static const String timeout = 'E_WEBVIEW_TIMEOUT';
+
+  /// 平台渲染失败（脚本异常、WebView 异常等）。
+  static const String renderFailed = 'E_WEBVIEW_RENDER_FAILED';
+
+  /// 平台返回值不符合约定（缺少 `html` 等）。
+  static const String invalidResponse = 'E_WEBVIEW_INVALID_RESPONSE';
+}
+
+/// WebView 渲染脱敏异常。
+///
+/// 只携带稳定错误码与固定中文消息，不包含 HTML、脚本、URL、平台原始异常
+/// 文案或本地路径。
+class SourceWebViewException implements Exception {
+  const SourceWebViewException(this.code, this.message);
+
+  /// [SourceWebViewErrorCode] 中的稳定错误码。
+  final String code;
+
+  /// 面向用户与诊断的固定中文消息。
+  final String message;
+
+  @override
+  String toString() => 'SourceWebViewException($code): $message';
+}
+
+/// WebView 渲染的体积与超时限制。
+abstract final class SourceWebViewLimits {
+  /// 输入与输出 HTML 的最大 UTF-8 字节数（2 MiB）。
+  static const int maxHtmlBytes = 2 * 1024 * 1024;
+
+  /// 可选脚本的最大 UTF-8 字节数（128 KiB）。
+  static const int maxScriptBytes = 128 * 1024;
+
+  /// 脚本结果字符串的最大 UTF-8 字节数（512 KiB）。
+  static const int maxResultBytes = 512 * 1024;
+
+  /// 默认超时时间。
+  static const Duration defaultTimeout = Duration(seconds: 15);
+
+  /// 允许的最小超时时间。
+  static const Duration minTimeout = Duration(milliseconds: 100);
+
+  /// 允许的最大超时时间。
+  static const Duration maxTimeout = Duration(seconds: 60);
+}
+
+/// WebView 渲染请求。
+///
+/// [html] 必须由调用方经现有传输层预先获取；实现不另行联网。
+class SourceWebViewRequest {
+  const SourceWebViewRequest({
+    required this.html,
+    required this.baseUrl,
+    this.script,
+    this.timeout = SourceWebViewLimits.defaultTimeout,
+  });
+
+  /// 待渲染的页面 HTML（传输层已获取）。
+  final String html;
+
+  /// 页面基准地址，仅用于解析相对资源与 `document.baseURI`，须为 http(s)。
+  final String baseUrl;
+
+  /// 渲染完成后在页面上下文执行的可选脚本。
+  final String? script;
+
+  /// 本次渲染超时；实现将其限制在 [SourceWebViewLimits.minTimeout] 与
+  /// [SourceWebViewLimits.maxTimeout] 之间。
+  final Duration timeout;
+}
+
+/// WebView 渲染结果。
+class SourceWebViewResult {
+  const SourceWebViewResult({required this.html, this.result});
+
+  /// 渲染或脚本执行后的页面 HTML。
+  final String html;
+
+  /// 脚本返回值；未提供脚本或无返回值时为 null。
+  final String? result;
+}
+
+/// 书源 WebView 渲染能力。
+///
+/// 实现负责参数校验、超时、体积上限与错误脱敏；失败时抛出
+/// [SourceWebViewException]，不得以原始 HTML 或空结果冒充渲染成功。
+abstract interface class SourceWebView {
+  /// 平台是否声明支持该能力；原生插件是否注册只能在 [render] 时发现。
+  bool get isSupported;
+
+  /// 渲染 [request] 中的 HTML，并按需执行 [SourceWebViewRequest.script]。
+  Future<SourceWebViewResult> render(SourceWebViewRequest request);
+
+  /// 释放底层资源；无状态实现可为空操作。
+  void close();
+}
+
+/// 计算字符串的 UTF-8 字节数，供体积上限校验复用。
+int sourceWebViewUtf8Bytes(String value) => utf8.encode(value).length;

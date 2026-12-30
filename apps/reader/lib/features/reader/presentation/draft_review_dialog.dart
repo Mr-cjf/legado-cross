@@ -9,6 +9,7 @@ import '../../../core/legado_core.dart';
 import '../../../services/agent/source_draft_models.dart';
 import '../application/agent_integration_controller.dart';
 import 'reader_theme.dart';
+import 'source_log_sheet.dart';
 
 /// 覆盖已有书源的确认对话框；返回 true 表示用户选择覆盖保存。
 Future<bool> showOverwriteSourceDialog(
@@ -138,6 +139,7 @@ class DraftCard extends StatefulWidget {
     required this.onConfirm,
     required this.onVerify,
     required this.onCancel,
+    this.log,
   });
 
   final AgentIntegrationController controller;
@@ -145,6 +147,9 @@ class DraftCard extends StatefulWidget {
   final VoidCallback onConfirm;
   final VoidCallback onVerify;
   final VoidCallback onCancel;
+
+  /// 当前草案专属的操作日志；为空时不显示日志入口（如单卡复用场景）。
+  final SourceOperationLog? log;
 
   @override
   State<DraftCard> createState() => _DraftCardState();
@@ -297,6 +302,8 @@ class _DraftCardState extends State<DraftCard> {
                   onPressed: controller.busy ? null : widget.onVerify,
                   child: Text(verifyLabel),
                 ),
+              // 日志入口紧邻验证/重新调试控件；无验证记录时也能安全查看。
+              if (widget.log != null) SourceLogButton(log: widget.log!),
               if (!applied)
                 FilledButton(
                   onPressed: confirmEnabled ? widget.onConfirm : null,

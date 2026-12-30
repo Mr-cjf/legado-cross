@@ -231,15 +231,23 @@ class CssRule {
         .toList();
     if (parts.isEmpty) return const <String>[];
 
-    // 条目根属性：列表规则保留的元素 HTML 交给子规则时，单段属性名
-    // （如 `title`、`href`）按条目根元素（唯一根）的同名属性取值。
+    // 条目根上下文：列表规则保留的元素 HTML 交给子规则时，单段规则作用于
+    // 条目根元素（唯一根）：
+    // - 独立 `text`（含 `@text`，顶层 `@` 分段后同为单段）取条目根元素的
+    //   聚合文本（复用现有 text 提取路径），不能当成 `<text>` 标签选择器；
+    //   仅在条目上下文生效，避免整页输入被拼成书名或列表模式被改错。
+    // - 单段属性名（如 `title`、`href`）按根元素同名属性取值。
     if (rootElementAttributes && parts.length == 1) {
       final part = parts.single;
-      if (_looksLikeAttributeName(part) && _fixedExtractor(part) == null) {
-        final root = _singleContentRootElement(doc);
-        if (root != null && _scopeHasAttribute(<dom.Element>[root], part)) {
-          return _collectValues(<dom.Element>[root], part, all: all);
-        }
+      final root = _singleContentRootElement(doc);
+      if (root != null && part == 'text') {
+        return _collectValues(<dom.Element>[root], 'text', all: all);
+      }
+      if (root != null &&
+          _looksLikeAttributeName(part) &&
+          _fixedExtractor(part) == null &&
+          _scopeHasAttribute(<dom.Element>[root], part)) {
+        return _collectValues(<dom.Element>[root], part, all: all);
       }
     }
 

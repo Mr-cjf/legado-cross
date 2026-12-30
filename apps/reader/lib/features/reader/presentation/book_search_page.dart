@@ -13,6 +13,7 @@ import 'book_result_row.dart';
 import 'reader_theme.dart';
 import 'region_status.dart';
 import 'shelf_components.dart' show splitBookSourceGroups;
+import 'source_log_sheet.dart';
 
 typedef SourceSearchIssue = ({String sourceName, String reason});
 
@@ -78,8 +79,10 @@ Future<SourceSearchResults> searchBookSources(
 
 Future<void> showSourceSearchIssues(
   BuildContext context,
-  List<SourceSearchIssue> issues,
-) => showDialog<void>(
+  List<SourceSearchIssue> issues, {
+  SourceOperationLog? log,
+  String? logFilter,
+}) => showDialog<void>(
   context: context,
   animationStyle: MediaQuery.disableAnimationsOf(context)
       ? AnimationStyle.noAnimation
@@ -102,6 +105,8 @@ Future<void> showSourceSearchIssues(
       ),
     ),
     actions: [
+      // 只读取同一实例的既有脱敏记录，不重新搜索、不新建日志。
+      if (log != null) SourceLogButton(log: log, filter: logFilter),
       TextButton(
         onPressed: () => Navigator.pop(context),
         child: const Text('关闭'),
@@ -149,6 +154,7 @@ class _BookSearchPageState extends State<BookSearchPage> {
   static const _pageSize = 3;
   static const _allSources = 'all';
 
+  final _log = SourceOperationLog();
   late final _query = TextEditingController(text: widget.initialQuery);
   final _queryFocus = FocusNode(debugLabel: '搜书关键词');
   final _submitFocus = FocusNode(debugLabel: '开始搜书');
@@ -195,6 +201,7 @@ class _BookSearchPageState extends State<BookSearchPage> {
 
   @override
   void dispose() {
+    _log.dispose();
     _query.dispose();
     _queryFocus.dispose();
     _submitFocus.dispose();
@@ -374,13 +381,17 @@ class _BookSearchPageState extends State<BookSearchPage> {
   Future<void> _search(String raw, {bool retry = false}) async {
     final keyword = raw.trim();
     if (keyword.isEmpty || keyword.length > 60) {
+      _log.note('搜书', code: '未发送', field: keyword.isEmpty ? '关键词为空' : '关键词超长');
       setState(() {
         _fieldError = keyword.isEmpty ? '请输入书名或作者' : '请输入 60 字以内的关键词';
       });
       _queryFocus.requestFocus();
       return;
     }
-    if (_loadingSources || _sourcesFailed) return;
+    if (_loadingSources || _sourcesFailed) {
+      _log.note('搜书', code: '未发送', field: _loadingSources ? '书源加载中' : '书源加载失败');
+      return;
+    }
 
     final generation = ++_generation;
     final pagerFocused = _isPagerFocus(FocusManager.instance.primaryFocus);
@@ -396,17 +407,33 @@ class _BookSearchPageState extends State<BookSearchPage> {
       }
     });
     if (sources.isEmpty) {
+      _log.note('搜书', code: '未发送', field: '没有可用书源');
       if (pagerFocused) _restoreFocusAfterPagerChange();
       return;
     }
 
     bool isCurrent() => mounted && generation == _generation;
-    final outcome = await searchBookSources(
-      widget.importService,
-      sources,
-      keyword,
-      isCurrent: isCurrent,
-    );
+    final outcome = await _log.run('搜书', () async {
+      final result = await searchBookSources(
+        widget.importService,
+        sources,
+        keyword,
+        isCurrent: isCurrent,
+      );
+      if (!isCurrent()) {
+        if (mounted) _log.note('搜书', code: '取消');
+        return result;
+      }
+      _log.note('搜索结果', count: result.books.length);
+      if (result.failures.isNotEmpty) {
+        _log.note(
+          '搜索失败',
+          code: result.failures.length >= sources.length ? '全部失败' : '部分失败',
+          count: result.failures.length,
+        );
+      }
+      return result;
+    });
     if (!isCurrent()) return;
 
     setState(() {
@@ -499,6 +526,7 @@ class _BookSearchPageState extends State<BookSearchPage> {
                               ),
                             ),
                           ),
+                          SourceLogButton(log: _log, compact: true),
                         ],
                       ),
                     ),
@@ -769,9 +797,21 @@ class _BookSearchPageState extends State<BookSearchPage> {
           ? Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                TextButton(
-                  onPressed: () => showSourceSearchIssues(context, _failures),
-                  child: const Text('查看明细'),
+                Wrap(
+                  spacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    TextButton(
+                      onPressed: () => showSourceSearchIssues(
+                        context,
+                        _failures,
+                        log: _log,
+                        logFilter: '搜书',
+                      ),
+                      child: const Text('查看明细'),
+                    ),
+                    SourceLogButton(log: _log),
+                  ],
                 ),
                 ?results,
               ],
@@ -798,6 +838,9 @@ class _BookSearchPageState extends State<BookSearchPage> {
                             ),
                         ],
                       )
+                    : kind == RegionStatusKind.empty ||
+                          kind == RegionStatusKind.error
+                    ? Center(child: SourceLogButton(log: _log))
                     : null),
     );
   }

@@ -16,6 +16,7 @@ import 'book_cover.dart';
 import 'reader_theme.dart';
 import 'region_status.dart';
 import 'shelf_components.dart';
+import 'source_log_sheet.dart';
 
 /// 打开书籍回调；[restart] 为 true 表示从第一章开头重新阅读。
 typedef OpenBookCallback = void Function(BookshelfBook book, {bool restart});
@@ -90,6 +91,9 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
   bool _listLayout = false;
   bool _busy = false;
 
+  /// 书架本地操作日志：只记录书源快照读取，不发起网络请求。
+  final SourceOperationLog _log = SourceOperationLog();
+
   /// 注入的导入书源回调是否正在进行，防止连点重复弹出。
   bool _importingSources = false;
 
@@ -161,6 +165,7 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
     _shelfSearch.dispose();
     _shelfSearchFocus.dispose();
     _shelfSearchButtonFocus.dispose();
+    _log.dispose();
     super.dispose();
   }
 
@@ -199,7 +204,10 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
   Future<void> _refreshSources() async {
     final request = ++_sourceRequest;
     try {
-      final sources = await widget.importService.services.repository.getAll();
+      final sources = await _log.run(
+        '书源读取',
+        () => widget.importService.services.repository.getAll(),
+      );
       if (!mounted || request != _sourceRequest) return;
       setState(
         () => _sources = {
@@ -207,7 +215,7 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
         },
       );
     } catch (_) {
-      // 书源库暂时不可读时，先展示书架快照。
+      // 书源库暂时不可读时先展示书架快照；失败类别已由本地操作日志记录。
     }
   }
 
@@ -684,6 +692,7 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
               onPressed: _busy ? null : _onAddSource,
               icon: const Icon(Icons.add_link_rounded),
             ),
+          SourceLogButton(log: _log, compact: true),
           if (!formFactor.isExpanded && _appUpdateService != null)
             AppUpdateEntryButton(
               iconOnly:
