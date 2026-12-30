@@ -1,31 +1,31 @@
 [
   {
-    "tag_name": "preview-3362b4f",
-    "name": "墨读 1.0.8 试用版",
-    "body": "<!-- legado-cross-version: 1.0.8+9 -->\n\n# 墨读 1.0.8 试用版\n\n## 本次改进\n\n- 修复 `<js>` exploreUrl 同步写法：`java.connect(...).getBody()` 与 `java.startBrowserAwait(...)` 现在会自动注入 await，解决动态发现源解析失败的问题。\n- 包含 1.0.7 全部改进：\n  - 动态 exploreUrl 支持 JS 执行\n  - Jsoup 子集支持\n  - `connect.getBody()` 支持\n  - `longToast` 支持\n  - `startBrowserAwait` 支持\n  - `ruleExplore` 到 `ruleSearch` 的回退\n\n## 怎么试\n\n1. 导入自己的书源。\n2. 发现页选择分类。\n3. 打开书单。\n4. 进入详情页。\n5. 查看目录。\n6. 开始阅读并切换章节。\n7. 遇到人机验证时，按弹窗提示完成验证后继续。\n\n## 已知限制\n\n- 同 1.0.7：Jsoup 仅提供最小子集，不支持专有伪类。\n- HTML 响应体限制 2 MiB，结果数上限 5000，超出会被截断。\n- 非 Android 平台不支持 `startBrowserAwait`。\n- 不提供通用 JS 运行时。\n- Windows 构建未签名，需要安装 VC++ 运行库。\n\n## 安装 / 升级\n\n- Android 7.0 及以上。\n- 1.0.6 / 1.0.7 使用同一正式签名证书，可直接覆盖升级。\n- 旧的测试签名 1.0.4（preview-db15d36）需先备份，卸载旧版后再手动安装。\n- Windows：解压后直接运行。\n",
+    "tag_name": "preview-394d901",
+    "name": "墨读 1.0.9 试用版",
+    "body": "<!-- legado-cross-version: 1.0.9+10 -->\n\n# 墨读 1.0.9 试用版\n\n## 本次改进\n\n### 解析与 JS 执行（六项修复）\n\n- `js_host_await` 改为「前置语句 + IIFE」注入，带前置语句与立即执行函数的 JS 片段可以正常等待宿主调用。\n- 列表规则 `&&` 改为按分支依次追加，多个选择器的结果会全部合并，不再互相覆盖。\n- `bookInfo` 补齐 `{{book.*}}` 上下文，详情页规则里可以直接引用当前书籍字段。\n- 正文 `content` 补齐 `type: 0` + `FULL` 图文块解析，正文中的图片段落随文本一起保留。\n- `transport_failed` 归一为 `E_HTTP`，底层传输失败进入可重试路径，而不是直接判为书源错误。\n- `checkKeyWord` 仅作用于搜索链路，发现页与正文解析不再被关键词校验误拦截。\n\n### 能力补齐（两处）\n\n- 接入 `loginCheckJs`，并补齐 `result.body()` 与 `result.url()`，登录校验脚本可以读取响应体与最终 URL。\n- `java.connect` 继承书源请求头与 Cookie，并对重定向做逐跳安全校验（3xx 只跳到安全目标）。\n\n### 真实验收\n\n- Icu 书源真实联网验收通过：57 个分类、37 条搜索结果、128 章目录、25 个图块。\n\n## 验证结果\n\n- `flutter test`：3079 通过 / 8 跳过\n- `flutter analyze`：0 issues\n- 真实联网：57 分类 / 37 条 / 128 章 / 25 图块\n\n## 怎么试\n\n1. 导入自己的书源。\n2. 发现页选择分类。\n3. 打开书单。\n4. 进入详情页。\n5. 查看目录。\n6. 开始阅读并切换章节。\n7. 遇到人机验证时，按弹窗提示完成验证后继续。\n\n## 已知限制\n\n- 同 1.0.8：Jsoup 仅提供最小子集，不支持专有伪类。\n- HTML 响应体限制 2 MiB，结果数上限 5000，超出会被截断。\n- 非 Android 平台不支持 `startBrowserAwait`。\n- 不提供通用 JS 运行时。\n- Windows 构建未签名，需要安装 VC++ 运行库。\n\n## 安装 / 升级\n\n- Android 7.0 及以上。\n- 1.0.6 及之后的版本使用同一正式签名证书，可直接覆盖升级。\n- 旧的测试签名 1.0.4（preview-db15d36）需先备份，卸载旧版后再手动安装。\n- Windows：解压后直接运行。\n\n---\n\n[![](https://img.shields.io/badge/powered_by-dsh-4D6BFE?style=flat-square&logo=deepseek&logoColor=white)](https://github.com/deepseek-ai/deepseek-harness)\n",
     "draft": false,
     "prerelease": true,
     "assets": [
       {
         "name": "legado-cross-android.apk",
         "state": "uploaded",
-        "size": 104709916,
-        "digest": "sha256:9db247a98060d1400cf4f7ccb4a70bdbe1ee960ea2239a01ae25b279aebe210a",
-        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/preview-3362b4f/legado-cross-android.apk"
+        "size": 104730396,
+        "digest": "sha256:7897f690c2048574e4b3f3ce3bd05e8d1b1f3d98ab092e70155a7a3419c72714",
+        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/preview-394d901/legado-cross-android.apk"
       },
       {
         "name": "legado-cross-windows-x64.zip",
         "state": "uploaded",
-        "size": 16687309,
-        "digest": "sha256:e8385b159e42cdb1fa41227c1199be4db113bc18b120c36f83850cca846a06b2",
-        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/preview-3362b4f/legado-cross-windows-x64.zip"
+        "size": 16692893,
+        "digest": "sha256:8a54aab4407e1a30d1cba2853c06899e1e039422366a49c5376d2d13f8966c28",
+        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/preview-394d901/legado-cross-windows-x64.zip"
       },
       {
         "name": "SHA256SUMS.txt",
         "state": "uploaded",
         "size": 186,
-        "digest": "sha256:356890cb9bcfc628896212d05f56ac9f845b8417f8dc3f7abf5df64478b67236",
-        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/preview-3362b4f/SHA256SUMS.txt"
+        "digest": "sha256:57318e807a85af3bbd0885e630e55a1aa5621462b0120720b310b8b0ac237e79",
+        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/preview-394d901/SHA256SUMS.txt"
       }
     ]
   }
