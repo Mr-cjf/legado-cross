@@ -10,6 +10,7 @@ import '../engine/source_rate_limiter.dart';
 import '../engine/js_execution_context.dart';
 import '../engine/js_evaluator.dart';
 import '../engine/js_library_scope.dart';
+import '../engine/js_source_response.dart';
 import '../models/book_source.dart';
 import '../models/rules.dart';
 import 'content_block_extractor.dart';
@@ -2549,29 +2550,42 @@ class SourceParser {
       );
     }
     final finalUrl = _pageUrl(response, request.url);
-    if (!response.isSuccess) {
-      throw ParserException.fromDiagnostic(
-        diagnostic: JsDiagnostic(
-          code: RuleDiagnosticCode.http,
-          message: 'HTTP 状态码 ${response.statusCode}',
-        ),
-        phase: phase,
-        url: finalUrl,
-        statusCode: response.statusCode,
-      );
-    }
-    // 书源 `loginCheckJs`：在 HTTP 成功响应之后、bodyJs / webView 处理之前
-    // 执行一次登录检查，脚本拿到响应对象（`result.body` / `result.url`），
-    // 脚本对响应的修改（新正文、新 URL、`java.connect` 的新响应）回写到
-    // 后续解析；任何异常或能力缺失都只降级为原响应，不中断解析。
-    final SourceResponse checkedResponse = await _applyLoginCheckJs(
+    // 书源 `loginCheckJs`：在 HTTP 状态判定之前、bodyJs / webView 处理之前
+    // 执行一次登录检查——非 2xx 响应（如 401 未登录页）同样交给脚本，
+    // 脚本可以改写正文 / 状态码或换成 `java.connect` 的新响应；检查后再
+    // 按回写后的状态码判定 HTTP 成功与否。脚本未注入、执行失败或信封
+    // 非法时降级为原响应并产出固定诊断（[loginCheckFailedCode]），不静默。
+    final loginCheck = await _applyLoginCheckJs(
       script: source.loginCheckJs,
       response: response,
       phase: phase,
       url: finalUrl,
       source: source,
     );
+    final loginCheckDiagnostic = loginCheck.diagnostic;
+    if (loginCheckDiagnostic != null) {
+      SourceOperationLog.mark(
+        '登录检查',
+        code: loginCheckDiagnostic.code,
+        field: 'loginCheckJs',
+      );
+    }
+    final SourceResponse checkedResponse = loginCheck.response;
     final checkedUrl = _pageUrl(checkedResponse, request.url);
+    if (!checkedResponse.isSuccess) {
+      throw ParserException.fromDiagnostic(
+        diagnostic: JsDiagnostic(
+          code: RuleDiagnosticCode.http,
+          message: 'HTTP 状态码 ${checkedResponse.statusCode}',
+          // 登录检查已降级时把固定失败码作为细分原因保留，便于排查
+          // 「脚本没能修正未登录响应」与普通 HTTP 失败的区别。
+          reasonCode: loginCheckDiagnostic?.code,
+        ),
+        phase: phase,
+        url: checkedUrl,
+        statusCode: checkedResponse.statusCode,
+      );
+    }
     final bodyJs = built.bodyJs;
     final SourceResponse httpResponse;
     if (bodyJs == null) {
@@ -2620,46 +2634,97 @@ class SourceParser {
     );
   }
 
-  /// 执行书源 `loginCheckJs`：在 HTTP 成功响应之后、bodyJs 之前运行一次
+  /// 执行书源 `loginCheckJs`：在 HTTP 状态判定之前、bodyJs 之前运行一次
   /// 登录检查脚本，并把脚本对响应的修改回写到后续解析。
   ///
   /// 脚本以 Legado 形态拿到响应对象：全局 `result` 为 `{body, url}`，
-  /// 脚本内的 `result.body()` / `result.url()` 由
-  /// [buildLoginCheckJsScript] 改写为属性访问；脚本可以用字符串返回替换正文，
-  /// 也可以把 `result` 换成新响应对象（如 `java.connect(url)` 的返回值）。
+  /// 并附带 `statusCode` / `headers`（公开白名单过滤后）/ `message`；脚本内的
+  /// `result.body()` / `result.url()` / `result.headers()` 由
+  /// [buildLoginCheckJsScript] 改写为属性访问，`result.code()` /
+  /// `result.isSuccessful()` / `result.message()` 改写为状态码读取与辅助函数；
+  /// 脚本可以用字符串返回替换正文，也可以把 `result` 换成新响应对象
+  /// （如 `java.connect(url)` 的返回值）。
   /// 包裹脚本以 JSON 信封回传修改（见 [decodeLoginCheckJsOutcome]）。
   ///
-  /// 未注入 JS 引擎、脚本执行失败、无结果或信封非法时一律降级返回原响应，
-  /// 不中断解析。
-  Future<SourceResponse> _applyLoginCheckJs({
+  /// 未配置脚本时原样返回、不产生诊断；脚本合法执行且未修改响应
+  /// （`kind: original`）同样不产生诊断。未注入 JS 引擎、脚本执行失败、
+  /// 无结果或信封非法时一律降级返回原响应，并附一条固定诊断
+  /// （[loginCheckFailedCode]），不静默、不中断解析；诊断文案为固定文本，
+  /// 不含脚本、响应正文、URL 或凭据。
+  Future<({SourceResponse response, JsDiagnostic? diagnostic})>
+  _applyLoginCheckJs({
     required String? script,
     required SourceResponse response,
     required String phase,
     required String url,
     required BookSource source,
   }) async {
-    if (script == null || script.trim().isEmpty) return response;
+    if (script == null || script.trim().isEmpty) {
+      return (response: response, diagnostic: null);
+    }
     final evaluator = jsEvaluator;
-    if (evaluator == null) return response;
+    if (evaluator == null) {
+      return (
+        response: response,
+        diagnostic: _loginCheckFailedDiagnostic(
+          message: '[js] 当前未接入 JS 引擎，loginCheckJs 已跳过，沿用原响应',
+        ),
+      );
+    }
     final JsEvaluationResult result;
     try {
       result = await evaluator.evaluate(
-        buildLoginCheckJsScript(script: script, url: url),
+        buildLoginCheckJsScript(
+          script: script,
+          url: url,
+          statusCode: response.statusCode,
+          // 响应头与 `java.connect` 共用公开白名单：敏感头与自定义私有头
+          // 不进入脚本可见的 `result.headers`。
+          headers: JsSourceResponse.sanitizePublicHeaders(response.headers),
+        ),
         content: response.body,
         context: _sourceContext(source: source, pageUrl: url),
       );
     } catch (_) {
-      // 登录检查失败只降级，不中断解析。
-      return response;
+      // 登录检查失败只降级，不中断解析，但必须留下固定诊断。
+      return (
+        response: response,
+        diagnostic: _loginCheckFailedDiagnostic(
+          message: 'loginCheckJs 执行失败，已沿用原响应',
+        ),
+      );
     }
     final outcome = decodeLoginCheckJsOutcome(result.values);
-    if (outcome == null || outcome.isEmpty) return response;
-    return _loginCheckedResponse(response, outcome);
+    if (outcome == null) {
+      return (
+        response: response,
+        diagnostic: _loginCheckFailedDiagnostic(
+          message: 'loginCheckJs 未产出合法结果信封，已沿用原响应',
+        ),
+      );
+    }
+    if (outcome.isEmpty) return (response: response, diagnostic: null);
+    return (
+      response: _loginCheckedResponse(response, outcome),
+      diagnostic: null,
+    );
+  }
+
+  /// `loginCheckJs` 降级时使用的固定诊断。
+  ///
+  /// 只携带固定错误码与固定文案：不含脚本原文、响应正文、URL 或凭据。
+  static JsDiagnostic _loginCheckFailedDiagnostic({required String message}) {
+    return JsDiagnostic(
+      code: loginCheckFailedCode,
+      message: message,
+      capability: 'js',
+      ruleField: 'loginCheckJs',
+    );
   }
 
   /// 按 `loginCheckJs` 信封构造回写后的响应。
   ///
-  /// 只替换信封给出的字段；`headers` 与 `duration` 沿用原响应。
+  /// 只替换信封给出的字段；`duration` 沿用原响应。
   /// 新响应不再携带原始响应字节与 `Set-Cookie` 行：正文已被脚本改写，
   /// 旧的二进制视图与 Cookie 行不再对应新正文。
   SourceResponse _loginCheckedResponse(
@@ -2670,11 +2735,31 @@ class SourceParser {
       url: outcome.url ?? response.url,
       statusCode: outcome.statusCode ?? response.statusCode,
       body: outcome.body ?? response.body,
-      headers: response.headers,
+      headers: _mergeLoginCheckedHeaders(response.headers, outcome.headers),
       contentType: outcome.contentType ?? response.contentType,
       charset: outcome.charset ?? response.charset,
       duration: response.duration,
     );
+  }
+
+  /// 合并脚本回写的响应头。
+  ///
+  /// 脚本只能看到公开白名单响应头，因此回写时保留原响应中脚本不可见的
+  /// 头（如 `set-cookie`、`authorization` 等凭据头），公开头以脚本结果为准。
+  /// 脚本未回写响应头时原样沿用。
+  Map<String, String> _mergeLoginCheckedHeaders(
+    Map<String, String> original,
+    Map<String, String>? rewritten,
+  ) {
+    if (rewritten == null) return original;
+    final merged = <String, String>{};
+    original.forEach((name, value) {
+      if (!jsResponsePublicHeaderNames.contains(name.trim().toLowerCase())) {
+        merged[name] = value;
+      }
+    });
+    merged.addAll(rewritten);
+    return merged;
   }
 
   /// 执行 URL 选项 `bodyJs`：在 HTTP 成功响应解码之后、交给规则解析之前，

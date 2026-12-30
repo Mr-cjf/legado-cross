@@ -53,6 +53,18 @@
 
 完整校验值见证据包内 `SHA256SUMS.txt`。
 
+## 入仓工具与测试（复核优化）
+
+原仓库外 `/tmp` harness 已固化为入仓工具，验收可重复执行：
+
+- 真实联网验收 harness：`apps/reader/tool/live_acceptance/run.dart`（用法与阈值见同目录 `README.md`），测试入口 `apps/reader/test/live_acceptance/live_acceptance_test.dart`（`LEGADO_LIVE_ACCEPTANCE=1` 门控，默认跳过，`flutter test` 不联网）。
+- record / replay 双轨：`apps/reader/tool/live_acceptance/replay.dart`（`RecordingSourceHttpClient` 脱敏录制、`ReplaySourceHttpClient` 离线回放），测试 `apps/reader/test/live_acceptance/live_acceptance_replay_test.dart`（10 项，合成 HTML、不联网）。
+- 书源→引擎能力静态审计器：`apps/reader/tool/source_audit/audit.dart`（文本 / JSON 报告，用法见同目录 `README.md`），测试 `apps/reader/test/tool/source_audit_test.dart`（28 项）。
+- 多地址轮换与退避：`apps/reader/lib/core/engine/dart_io_source_http_client.dart`（`IpConnectionDialer`）与 `SourceRequest.dnsIps`，测试 `apps/reader/test/core/engine/dart_io_source_http_client_retry_test.dart`（14 项）。
+- `loginCheckJs` 契约与诊断：`apps/reader/lib/core/parser/login_check_js.dart` 与 `apps/reader/lib/core/parser/source_parser.dart`（诊断码 `E_LOGIN_CHECK`），测试 `apps/reader/test/core/parser/login_check_js_test.dart`。
+
+复核验证：`flutter test` 全量 3139 通过 / 9 跳过，`flutter analyze` 0 issues；harness 真实联网 6 步断言通过；replay 10 条测试通过；audit 28 条测试通过。真实书源 JSON、录制 fixture 与抓取样本仍不入库。
+
 ## 复现命令
 
 ```bash
@@ -71,6 +83,14 @@ cd apps/reader && PUB_CACHE=/root/.pub-cache /tmp/flutter-src/bin/flutter test -
 cd /tmp/legado-live-reader
 /tmp/dart-sdk/bin/dart run bin/live_icu.dart    # 五步：发现/搜索/详情/目录/正文（run8）
 /tmp/dart-sdk/bin/dart run bin/live_icu2.dart   # exploreBooks（run8）
+
+# 入仓 harness（flutter test 形态，门控开启才联网；书源 JSON 由运行时提供）
+cd apps/reader && LEGADO_LIVE_ACCEPTANCE=1 LEGADO_ACCEPTANCE_SOURCE=/tmp/icu-source.json \
+  /tmp/flutter-src/bin/flutter test --no-pub test/live_acceptance/live_acceptance_test.dart
+
+# 入仓离线测试：replay（10 项，不联网）与能力静态审计（28 项）
+cd apps/reader && /tmp/flutter-src/bin/flutter test --no-pub \
+  test/live_acceptance/live_acceptance_replay_test.dart test/tool/source_audit_test.dart
 ```
 
 结论依赖真实网络，站点侧 TLS 行为与偶发风控会导致偶发失败，复现需按「已知限制」判断。
