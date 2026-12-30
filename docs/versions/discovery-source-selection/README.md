@@ -8,7 +8,7 @@
 | 目标合并分支 | main |
 | 需求状态 | 已合并，1.0.6+7 试用版已发布；真机验收待用户完成 |
 | 创建日期 | 2026-12-26 |
-| 更新日期 | 2026-12-30 |
+| 更新日期 | 2026-12-31 |
 
 ## 背景与目标
 
@@ -60,6 +60,12 @@
 
 （以下为各阶段快照，均为阶段结果，不代表最终候选验收）
 
+### 2026-12-31 JS 运行时扩展（文档补录）
+
+- 提交链：`6907e49`（发现书单在 `ruleExplore.bookList` 为空时整条回退 `ruleSearch`，与 Legado 一致）→ `f2bcc07`（`java.connect(url)` 响应保留 `url`/`statusCode`/`body`/`headers`/`contentType`/`charset` 属性并补 `getBody()` 等方法；`java.toast`/`longToast` 受控回调或显式启用）→ `50b2599`（`org.jsoup.Jsoup` 最小子集：`parse`/`select`/`selectFirst`/`text`/`attr`/`nextElementSibling`/`hasClass`/`equals`/`size`/`get`，受 `package:html` 选择器限制，HTML 2 MiB 截断、选择结果上限 5000）→ `732ebd7`（动态 `exploreUrl` 支持 `<js>`/`@js:`/`javascript:` 异步执行 JS 并解析分类（JSON 数组或文本行），失败/空回退旧静态 G/B/W 提取）→ `2c4be11`（`java.startBrowserAwait(url, title)`：Android WebView 弹窗验证，用户完成/取消/超时，验证 Cookie 回写共享 `CookieStore`；非 Android 固定返回 `E_CAPABILITY_UNSUPPORTED`）。
+- 各提交附带定向测试文件（`explore_rule_fallback_test.dart`、`js_connect_toast_bridge_test.dart`、`js_jsoup_bridge_test.dart`、`explore_async_test.dart`、`js_browser_await_bridge_test.dart`），但本次仅做文档补录，**未运行任何测试、构建或真机验收**，不代表真机和真实站点验收通过。
+- 剩余待办：真机验收、第三个漫画源动态分类、`LEGADO_ANDROID_MIGRATION_FROM` 撤下。
+
 - 已核实：分支基点 `c3972a4` 与 `origin/main` 同点（0/0 提交差）；未改动基线 `flutter test --no-pub test/core` 36 个文件 590 条全部通过、0 失败。
 - 已核实：换源分类定向回归 33 项通过（发现页 25 项 + 外壳流程 8 项），覆盖迟到请求不覆盖、定向展开与清旧结果、缺分类提示、窄屏长目录定位及添加书源对话框 2 例。
 - 已核实：受限静态求值与目录、图片内容相关定向测试通过（`static_url_transform_test.dart` 13/13、核心静态语义 5 个文件合计 90 项、`context-clean` 后 `flutter test --no-pub test/core/engine` 190 项全部通过、`literal_image_array_rule_test.dart` 与 `content_source_blocks_test.dart` 新增用例通过）；`flutter analyze --no-pub` 仅有 2 条与本改动无关的既有 info。
@@ -105,6 +111,7 @@
 - [x] `1.0.4+5` 历史候选（修复前快照）通过 Flutter 静态分析与全量测试，详见上方本地验收记录；该结果不代表本次最终修复，最终修复后未重新运行 `flutter test`，仅运行 `dart analyze lib`（退出码 0）。
 - [ ] 默认装配的 JS 解释器提供受限同步 `java` 编码白名单、内存 `cache` 与 `source` 只读快照，未实现宿主成员有明确诊断；最终修复后未运行 `flutter test`（`dart analyze lib` 退出码 0），待验收。
 - [ ] 完成真实站点的换源分类与阅读链路复验，补验第三个漫画源的动态分类，完成候选真机验收。真实站点 discover/search 流程六项闭环与切章复验已通过；第三个漫画源动态分类与真机验收仍待验。
+- [ ] JS 运行时扩展：`ruleExplore.bookList` 为空时整条回退 `ruleSearch`；动态 `exploreUrl` 异步执行 `<js>`/`@js:`/`javascript:` 并解析分类（JSON 数组或文本行），失败/空回退旧静态 G/B/W 提取；`java.connect(url).getBody()`、`java.toast`/`longToast`、`org.jsoup.Jsoup` 最小子集、`java.startBrowserAwait(url, title)`（Android WebView 验证，非 Android 固定不支持）按记录行为可用；未运行测试与真机验证。
 - [x] 在 `main` 上实跑按改动与手动选择的 release 打包，核对实际 Android APK、Windows x64 ZIP 产物；PR 基础构建已由 run `52016474822` 验证。证据：CI run `52686976157` success，APK sha256 `397455f3…`、Windows ZIP sha256 `b2b99852…` 与发布资产核对一致。
 - [x] 提交前确认改动不含真实书源、用户附件、样本内容与抓取数据；历史候选的提交与推送已完成，本次修复随本次提交推送，发布仍按授权与发布流程另行执行。
 
@@ -132,3 +139,4 @@
 | 2026-12-30 | 补录外部 runner 真实站点 discover 流程验收结果与测试侧目录行 finder 修复 | 从「真实站点验收未完成」更新为记录 096 六项闭环、切章复验、正文长度 248→277 与 `readingStatus=verified`；本仓无代码/版本号改动；外部证据与 runner 修复不在本仓；真机、release、正式签名、第三个漫画源动态分类与搜索流程仍待验 | 阶段成果、验收标准、更新日期 | 已同步文档并随本次提交纳入；未改代码与版本号，未发版 |
 | 2026-12-30 | 补录外部 runner 真实站点 search 流程验收结果 | 记录 096 以 `UI_RUN_FLOW=search` 完成六项闭环与切章复验，候选 192（index 191）换关键词仍 `search/noResult`（不重试）；本仓无代码/版本号改动 | 阶段成果、更新日期 | 已同步文档并随本次提交纳入；未改代码与版本号，未发版 |
 | 2026-12-30 | 1.0.6+7 试用版发布后同步发布信息与下载入口 | 需求状态由「开发中」更新为已合并并发布 `1.0.6+7` pre-release `preview-6f1b942`；补录 CI run `52686976157` success 与三项发布资产 sha256 核对；将 main 实跑 release 打包验收项改为已勾选并注证据；真实站点 discover/search 流程六项闭环与切章复验已通过，第三个漫画源动态分类与真机验收仍待验 | 需求状态、阶段成果、验收标准、变更记录、更新日期 | 已同步文档并纳入本次提交；未改代码与版本号；真机验收待用户完成 |
+| 2026-12-31 | 补录 JS 运行时扩展（提交 6907e49、f2bcc07、50b2599、732ebd7、2c4be11）能力与验收记录 | 阶段成果新增 2026-12-31 条目（ruleExplore 回退、动态 exploreUrl 异步 JS、java.connect().getBody()、toast/longToast、org.jsoup.Jsoup 子集、startBrowserAwait）；验收标准新增未勾选项；依赖与待确认事项不变（真机、第三个漫画源仍待验）；未改代码/版本/pubspec | 阶段成果、验收标准、变更记录、更新日期 | 已同步文档并纳入本次提交；未改代码与版本号；仅静态文档补录，未运行测试/构建/真机验收，不声称真机验收通过 |
