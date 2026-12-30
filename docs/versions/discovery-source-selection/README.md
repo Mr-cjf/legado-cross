@@ -111,7 +111,7 @@
 ## 依赖与待确认事项
 
 - 第三个漫画源的动态分类依赖外部脚本，相关链路待补验。小说目录抽验仅取得第一页的 18 章，已按不完整目录处理。
-- 本候选 PR 已通过基础构建，但尚无 release 安装包；Android 正式签名材料未配置。`updates/preview.json`、下载入口与发布链接仍对应上一试用版。
+- `1.0.6+7` 试用版已发布 `preview-6f1b942`，`updates/preview.json`、下载入口与发布链接已同步；仍待：真机验收（用户自做）、第三个漫画源动态分类、`LEGADO_ANDROID_MIGRATION_FROM` 撤下（待 workflow 权限）。
 - 发布按 [app-self-update 发布与维护说明](../app-self-update/README.md) 的每版试用版检查项，验收后由有权执行者处理。
 
 ## 关联文档
