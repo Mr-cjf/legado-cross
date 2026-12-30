@@ -281,7 +281,8 @@ class _DiscoverPageState extends State<DiscoverPage> {
         continue;
       }
       try {
-        final entries = parser.parseExploreUrl(source);
+        final entries = await parser.parseExploreUrlAsync(source);
+        if (!mounted || request != _catalogRequest) return;
         if (entries.any((entry) => !_isHeading(entry))) {
           catalog.add(
             _DiscoverSource(

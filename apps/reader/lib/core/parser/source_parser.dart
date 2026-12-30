@@ -289,6 +289,131 @@ class SourceParser {
   List<ExploreCategory> parseExploreUrl(BookSource source) =>
       parseExploreCategories(source.exploreUrl);
 
+  /// 解析书源 `exploreUrl`，动态发现脚本（`<js>` / `@js:` / `javascript:`）
+  /// 走异步 JS 求值；非动态前缀时与同步 [parseExploreUrl] 等价。
+  ///
+  /// 动态前缀时先剥离包装执行脚本，把返回值 trim 后交给
+  /// [parseExploreCategories] 解析（JSON 数组或旧式列表）。JS 求值失败
+  /// （能力未接入 / 执行异常）或返回空字符串时回退同步静态提取（G/B/W
+  /// 兼容）；回退也失败时抛出原 JS 错误的 [ParserException]，保住
+  /// capability / 执行异常等诊断分类。
+  Future<List<ExploreCategory>> parseExploreUrlAsync(
+    BookSource source, {
+    String phase = 'explore',
+  }) async {
+    final raw = source.exploreUrl;
+    final trimmed = raw?.trim() ?? '';
+    if (raw == null ||
+        trimmed.isEmpty ||
+        !startsWithDynamicScriptPrefix(trimmed)) {
+      return parseExploreCategories(raw, phase: phase);
+    }
+    final script = _extractExploreJsScript(trimmed);
+    String evaluated = '';
+    ParserException? jsError;
+    final evaluator = jsEvaluator;
+    if (evaluator == null) {
+      jsError = ParserException.fromDiagnostic(
+        diagnostic: const JsDiagnostic(
+          code: RuleDiagnosticCode.capabilityUnsupported,
+          message: '[js] 当前未接入 JS 引擎，动态 exploreUrl 暂不支持',
+          capability: 'js',
+          ruleField: 'exploreUrl',
+        ),
+        phase: phase,
+        field: 'exploreUrl',
+        rule: raw,
+      );
+    } else if (script.isNotEmpty) {
+      try {
+        final result = await evaluator.evaluate(
+          script,
+          context: _sourceContext(
+            source: source,
+            pageUrl: source.bookSourceUrl,
+          ),
+        );
+        final diagnostic = _dominantDiagnostic(result.diagnostics);
+        if (diagnostic != null) {
+          jsError = ParserException.fromDiagnostic(
+            diagnostic: JsDiagnostic(
+              code: diagnostic.code,
+              message: diagnostic.message,
+              capability: diagnostic.capability ?? 'js',
+              className: diagnostic.className,
+              member: diagnostic.member,
+              ruleField: 'exploreUrl',
+              errorType: diagnostic.errorType,
+              reasonCode: diagnostic.reasonCode,
+              scriptLine: diagnostic.scriptLine,
+              scriptCol: diagnostic.scriptCol,
+              elapsedMs: diagnostic.elapsedMs,
+              jsStack: diagnostic.jsStack,
+            ),
+            phase: phase,
+            field: 'exploreUrl',
+            rule: raw,
+          );
+        } else {
+          for (final value in result.values) {
+            final candidate = value.trim();
+            if (candidate.isNotEmpty) {
+              evaluated = candidate;
+              break;
+            }
+          }
+        }
+      } on ParserException catch (error) {
+        jsError = error;
+      } catch (error) {
+        jsError = ParserException(
+          kind: ParserErrorKind.ruleEvaluation,
+          phase: phase,
+          message: '动态 exploreUrl 求值异常: $error',
+          field: 'exploreUrl',
+          rule: raw,
+          cause: error,
+        );
+      }
+    }
+    if (evaluated.isNotEmpty) {
+      try {
+        return parseExploreCategories(evaluated, phase: phase);
+      } on ParserException catch (parseError) {
+        // 脚本返回内容不是合法分类数据：仍尝试静态提取（G/B/W 兼容）。
+        try {
+          return parseExploreCategories(raw, phase: phase);
+        } on ParserException {
+          throw jsError ?? parseError;
+        }
+      }
+    }
+    try {
+      return parseExploreCategories(raw, phase: phase);
+    } on ParserException catch (fallbackError) {
+      throw jsError ?? fallbackError;
+    }
+  }
+
+  /// 剥离动态 exploreUrl 的脚本包装：`<js>…</js>` 去头尾，`@js:` 与
+  /// `javascript:` 去头（前缀识别大小写不敏感，切片保持原文）。
+  static String _extractExploreJsScript(String text) {
+    final lower = text.toLowerCase();
+    if (lower.startsWith(jsPostProcessPrefix)) {
+      return text.substring(jsPostProcessPrefix.length).trim();
+    }
+    if (lower.startsWith(jsProtocolPrefix)) {
+      return text.substring(jsProtocolPrefix.length).trim();
+    }
+    if (lower.startsWith(jsTagOpen)) {
+      var code = text.substring(jsTagOpen.length);
+      final close = code.toLowerCase().lastIndexOf(jsTagClose);
+      if (close >= 0) code = code.substring(0, close);
+      return code.trim();
+    }
+    return text.trim();
+  }
+
   /// 解析原始 exploreUrl：JSON 数组、旧式「标题::地址」逐行列表，或 JS 动态
   /// 发现脚本（只静态提取）。三者优先级为：动态脚本 → JSON → 旧式列表。
   ///

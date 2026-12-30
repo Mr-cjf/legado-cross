@@ -226,6 +226,11 @@ AppServices createDefaultAppServices({
         httpClient: httpClient,
         // 与解析层共享同一 WebView 适配器，不重复创建，生命周期仍归本服务。
         webView: webView,
+        // 动态发现脚本（exploreUrl）常用 java.toast / java.longToast 与
+        // org.jsoup.Jsoup：默认装配开启 no-op toast 桥与 Jsoup 桥，
+        // 避免书源脚本调用即抛 ReferenceError。
+        enableToast: true,
+        enableJsoup: true,
       );
   final effectiveRuleEngine =
       ruleEngine ?? DefaultRuleEngine(jsEvaluator: effectiveJsEvaluator);

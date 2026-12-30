@@ -453,7 +453,7 @@ class SourceDebugger {
     checkCancelled();
     if (book == null && _hasExploreRule(source)) {
       try {
-        final categories = candidateParser.parseExploreUrl(source);
+        final categories = await candidateParser.parseExploreUrlAsync(source);
         final category = categories.firstWhere(
           (c) => c.url.trim().isNotEmpty,
           orElse: () => categories.first,
