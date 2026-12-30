@@ -32,7 +32,8 @@
 ///   上下文时网络形态被拒绝，不支持的类型上报脱敏诊断并返回 null；
 /// - `cookie` 最小桥：`cookie.getCookie(url)`、`cookie.setCookie(url, value)`、
 ///   `cookie.removeCookie(url)`（仅注入 [cookieStore] 时提供，见 [_cookieBridge]；
-///   操作前校验目标与可信 `sourceUrl` 同 scheme / host / 有效端口，拒绝
+///   操作前校验目标与可信来源同 scheme / host / 有效端口：有非空 `sourceUrl`
+///   时只认该来源，未提供 `sourceUrl` 时回退当前规则 `baseUrl`；拒绝
 ///   userinfo 与不可信来源并脱敏诊断）；
 /// - 异步 HTTP 宿主桥 `java.ajax(url)` / `java.connect(url)`：仅在同时注入
 ///   [httpClient] 且当前规则具备可校验的安全上下文（`sourceUrl` / `sourceKey`
@@ -897,10 +898,11 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
   ///   Cookie 时按条多次调用。`value` 缺失/为空时不写入。
   /// - `removeCookie(url)`：调用 [CookieStore.clear] 清除该 URL 域下的 Cookie。
   /// - `url` 省略/为空字符串时回退到当前规则的 `baseUrl`；两者都为空时不读不写。
-  /// - 每次操作前校验目标与可信 `sourceUrl` 同 scheme / 规范化 host / 有效
-  ///   端口，并拒绝含 userinfo 的目标及不可信来源（缺失或非法 `sourceUrl`）；
-  ///   拒绝时不触碰 [CookieStore]，只调用 [onHostError] 上报固定错误码与
-  ///   成员名，不回显 URL、userinfo 或底层异常文本。
+  /// - 每次操作前校验目标与可信来源同 scheme / 规范化 host / 有效端口：
+  ///   上下文提供非空 `sourceUrl` 时只认该来源（非法即拒绝，不回退；缺失
+  ///   `sourceUrl` 时回退当前规则 `baseUrl` 作为可信来源），并拒绝含 userinfo
+  ///   的目标及不可信来源；拒绝时不触碰 [CookieStore]，只调用 [onHostError]
+  ///   上报固定错误码与成员名，不回显 URL、userinfo 或底层异常文本。
   ///
   /// 底层 [CookieStore] 按域名/路径共享、没有书源分区，因此桥接后的 Cookie
   /// 与其他 HTTP 请求共用同一存储。
@@ -910,7 +912,12 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
     String? sourceUrl,
     void Function(String code, String member)? onHostError,
   ) {
-    final trustedOrigin = _parseCookieOrigin(sourceUrl ?? '');
+    // 书源来源（sourceUrl）存在时以其为准；未提供时沿用规则页面地址
+    // （baseUrl）作为可信来源，目标仍须与该来源同源，不是无限制放行。
+    final sourceText = (sourceUrl ?? '').trim();
+    final trustedOrigin = _parseCookieOrigin(
+      sourceText.isEmpty ? baseUrl : sourceText,
+    );
 
     String resolveUrl(dynamic url) {
       final text = url == null ? '' : _stringifyValue(url).trim();
