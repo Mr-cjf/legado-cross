@@ -6,6 +6,7 @@ import 'package:flutter/services.dart' show rootBundle;
 import 'package:material_ui/material_ui.dart';
 
 import 'app/app_runtime.dart';
+import 'core/services/app_services.dart';
 import 'features/reader/application/agent_integration_controller.dart';
 import 'features/reader/data/reader_controller.dart';
 import 'features/reader/data/reader_storage.dart';
@@ -15,7 +16,7 @@ import 'features/reader/presentation/reader_theme.dart';
 import 'features/reader/presentation/shelf_components.dart';
 import 'services/agent_host/agent_host.dart' show AgentRuntimeManifest;
 
-/// 墨读 · legado-cross 本地阅读器入口。
+/// 映想 · legado-cross 本地阅读器入口。
 ///
 /// 启动流程（不阻塞首帧）：
 /// 1. [runApp] 立即挂载 [_BootstrapApp]（加载页），首帧后再异步执行
@@ -66,7 +67,14 @@ class _BootstrapAppState extends State<_BootstrapApp> {
     try {
       // Android 使用随 APK 的内嵌运行时，不加载 Windows 运行时清单。
       final manifest = Platform.isAndroid ? null : await _loadRuntimeManifest();
-      runtime = await AppRuntime.create(runtimeManifest: manifest);
+      runtime = await AppRuntime.create(
+        runtimeManifest: manifest,
+        // 生产装配显式启用 worker 求值：书源 JS 超时/取消可强制终止 worker
+        // isolate，不阻塞主 isolate；测试不传配置即保持 inProcess。
+        config: const AppServicesConfig(
+          jsEvaluationMode: JsEvaluationMode.worker,
+        ),
+      );
       final storage = await FileReaderStorage.createDefault();
       final controller = ReaderController(
         storage: storage,
@@ -156,7 +164,7 @@ class _BootstrapAppState extends State<_BootstrapApp> {
         importService == null ||
         agentController == null) {
       return MaterialApp(
-        title: '墨读 · legado-cross',
+        title: '映想 · legado-cross',
         debugShowCheckedModeBanner: false,
         theme: buildShelfTheme(),
         home: const Scaffold(

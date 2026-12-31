@@ -60,7 +60,7 @@ void main() {
       );
     });
 
-    test('墨读新会话默认 20/1.95 与 kModuReaderDefaults 同源', () {
+    test('映想新会话默认 20/1.95 与 kModuReaderDefaults 同源', () {
       expect(ReaderSettings.moduDefaults.fontSize, 20);
       expect(ReaderSettings.moduDefaults.lineHeight, closeTo(1.95, 1e-9));
       expect(kModuReaderDefaults, ReaderSettings.moduDefaults);

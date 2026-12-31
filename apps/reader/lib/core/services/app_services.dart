@@ -10,6 +10,7 @@ import '../engine/dart_io_source_http_client.dart';
 import '../engine/default_rule_engine.dart';
 import '../engine/in_memory_cookie_store.dart';
 import '../engine/in_memory_js_host_cache.dart';
+import '../engine/isolate_js_evaluator.dart';
 import '../engine/js_disk_cache.dart';
 import '../engine/js_evaluator.dart';
 import '../engine/js_execution_evaluator.dart';
@@ -17,6 +18,7 @@ import '../engine/js_interpreter_evaluator.dart';
 import '../engine/js_rule_variables.dart';
 import '../engine/js_source_variable_store.dart';
 import '../engine/source_rate_limiter.dart';
+import '../engine/system_proxy_provider.dart';
 import '../impl/default_book_source_validator.dart';
 import '../impl/in_memory_book_source_repository.dart';
 import '../models/book_source.dart';
@@ -26,6 +28,15 @@ import 'http_log_store.dart';
 import 'logging_source_http_client.dart';
 import 'source_checker.dart';
 import 'source_debugger.dart';
+
+/// 默认 JS 求值器的执行位置。
+enum JsEvaluationMode {
+  /// 在宿主 isolate 内用纯 Dart 解释器求值（测试与工具的默认）。
+  inProcess,
+
+  /// 在独立 worker isolate 内求值，超时/取消可强制终止 worker（生产入口启用）。
+  worker,
+}
 
 /// 应用服务装配配置。
 class AppServicesConfig {
@@ -37,6 +48,7 @@ class AppServicesConfig {
     this.checkerMaxUrls = 50,
     this.checkerSearchKeyword = '我的',
     this.checkerPerSourceTimeout = const Duration(seconds: 20),
+    this.jsEvaluationMode = JsEvaluationMode.inProcess,
   });
 
   /// HTTP 日志容量上限。
@@ -59,6 +71,12 @@ class AppServicesConfig {
 
   /// 单书源校验超时。
   final Duration checkerPerSourceTimeout;
+
+  /// 默认 JS 求值器的执行位置。
+  ///
+  /// 默认 [JsEvaluationMode.inProcess]，保证测试与 FakeAsync 不被 worker
+  /// isolate 干扰；生产启动路径（`main.dart`）显式传 [JsEvaluationMode.worker]。
+  final JsEvaluationMode jsEvaluationMode;
 }
 
 /// 公共应用服务聚合器（供 MCP Server、调试 WS Server、阅读器共用）。
@@ -140,6 +158,41 @@ class AppServices {
       }
     }
   }
+
+  /// 以当前装配为模板，复制出承载宿主专属服务的副本。
+  ///
+  /// 宿主（如 `AppRuntime`）在默认装配之后需追加自有的 [SourceDraftService]
+  /// 与 [DiscoverCatalogCache]；这些字段为 final，不能事后写入，故返回新实例。
+  /// 副本与原实例共享全部底层资源（parser / httpClient / 规则变量与自建 JS
+  /// 求值器），默认装配登记的求值器关闭句柄也随副本继承，因此副本的 [close]
+  /// 会连同自建求值器一起关闭，不会漏掉 worker isolate 与其接收端口。
+  ///
+  /// 调用方应丢弃原实例，只持有并关闭返回的副本（两者共享同一批资源，不应
+  /// 重复关闭）。
+  AppServices withHostServices({
+    SourceDraftService? draftService,
+    DiscoverCatalogCache? discoverCatalogCache,
+    bool? staticExternalSources,
+  }) {
+    final host = AppServices(
+      repository: repository,
+      validator: validator,
+      ruleEngine: ruleEngine,
+      cookieStore: cookieStore,
+      httpLogStore: httpLogStore,
+      httpClient: httpClient,
+      parser: parser,
+      debugger: debugger,
+      checker: checker,
+      draftService: draftService ?? this.draftService,
+      ruleVariables: ruleVariables,
+      staticExternalSources:
+          staticExternalSources ?? this.staticExternalSources,
+      discoverCatalogCache: discoverCatalogCache ?? this.discoverCatalogCache,
+    );
+    host._closeOwnedJsEvaluator = _closeOwnedJsEvaluator;
+    return host;
+  }
 }
 
 /// 创建默认装配的应用服务。
@@ -147,10 +200,13 @@ class AppServices {
 /// - 未注入 [innerHttpClient] 时使用 [DartIoSourceHttpClient]（绑定 [cookieStore]）；
 /// - 未注入 [httpLogStore] 时按 [config] 创建内存日志存储；
 /// - 未注入 [repository] 时创建内存仓库并载入 [initialSources]；
-/// - 未注入 [jsEvaluator] 时创建 [JsInterpreterEvaluator]，并按需默认实例化
-///   [diskCache] / [variableStore]（见下），并把带日志装饰的 [httpClient]
-///   以 `httpClient` 注入求值器的异步 HTTP 宿主（`java.ajax` /
-///   `java.connect` 等），与解析层共用同一传输、Cookie 与 HTTP 日志链路；
+/// - 未注入 [jsEvaluator] 时创建默认求值器：按
+///   [AppServicesConfig.jsEvaluationMode] 选择 [JsInterpreterEvaluator]
+///   （`inProcess`，默认）或 [IsolateJsEvaluator]（`worker`），两者注入相同
+///   依赖；并按需默认实例化 [diskCache] / [variableStore]（见下），并把带
+///   日志装饰的 [httpClient] 以 `httpClient` 注入求值器的异步 HTTP 宿主
+///   （`java.ajax` / `java.connect` 等），与解析层共用同一传输、Cookie 与
+///   HTTP 日志链路；
 /// - [webView] 原样传给 [SourceParser]；未注入时为 null，`ruleContent.webJs`
 ///   保持「能力未接入」诊断。实例所有权随注入转交（由持有该 parser 的
 ///   [AppServices] 在 `close()` 中释放一次），调用方不得另行关闭。
@@ -190,7 +246,10 @@ AppServices createDefaultAppServices({
       );
   final inner =
       innerHttpClient ??
-      DartIoSourceHttpClient(cookieStore: effectiveCookieStore);
+      DartIoSourceHttpClient(
+        cookieStore: effectiveCookieStore,
+        systemProxyProvider: SystemProxyProvider(),
+      );
   final httpClient = LoggingSourceHttpClient(
     inner: inner,
     logStore: effectiveLogStore,
@@ -219,24 +278,40 @@ AppServices createDefaultAppServices({
   // 仅默认求值器路径创建并托管规则变量存储；自定义 evaluator 不注入、
   // 不共享，避免影响其自身行为。
   final effectiveRuleVariables = jsEvaluator == null ? JsRuleVariables() : null;
-  final effectiveJsEvaluator =
-      jsEvaluator ??
-      JsInterpreterEvaluator(
-        cookieStore: effectiveCookieStore,
-        jsHostCache: effectiveJsHostCache,
-        diskCache: effectiveDiskCache,
-        variableStore: effectiveVariableStore,
-        ruleVariables: effectiveRuleVariables,
-        // 异步 HTTP 宿主复用同一个带日志装饰的客户端，Cookie 与日志链路一致。
-        httpClient: httpClient,
-        // 与解析层共享同一 WebView 适配器，不重复创建，生命周期仍归本服务。
-        webView: webView,
-        // 动态发现脚本（exploreUrl）常用 java.toast / java.longToast 与
-        // org.jsoup.Jsoup：默认装配开启 no-op toast 桥与 Jsoup 桥，
-        // 避免书源脚本调用即抛 ReferenceError。
-        enableToast: true,
-        enableJsoup: true,
-      );
+  // 默认求值器按配置选择执行位置：inProcess 走纯 Dart 解释器，worker 走独立
+  // worker isolate（超时/取消可强制终止）。两者构造依赖完全一致，装配点只切
+  // 换执行位置。
+  //
+  // 异步 HTTP 宿主复用同一个带日志装饰的客户端，Cookie 与日志链路一致；
+  // 与解析层共享同一 WebView 适配器，不重复创建，生命周期仍归本服务；
+  // 动态发现脚本（exploreUrl）常用 java.toast / java.longToast 与
+  // org.jsoup.Jsoup：默认装配开启 no-op toast 桥与 Jsoup 桥，避免书源脚本
+  // 调用即抛 ReferenceError。
+  JsEvaluator buildDefaultJsEvaluator() => switch (config.jsEvaluationMode) {
+    JsEvaluationMode.inProcess => JsInterpreterEvaluator(
+      cookieStore: effectiveCookieStore,
+      jsHostCache: effectiveJsHostCache,
+      diskCache: effectiveDiskCache,
+      variableStore: effectiveVariableStore,
+      ruleVariables: effectiveRuleVariables,
+      httpClient: httpClient,
+      webView: webView,
+      enableToast: true,
+      enableJsoup: true,
+    ),
+    JsEvaluationMode.worker => IsolateJsEvaluator(
+      cookieStore: effectiveCookieStore,
+      jsHostCache: effectiveJsHostCache,
+      diskCache: effectiveDiskCache,
+      variableStore: effectiveVariableStore,
+      ruleVariables: effectiveRuleVariables,
+      httpClient: httpClient,
+      webView: webView,
+      enableToast: true,
+      enableJsoup: true,
+    ),
+  };
+  final effectiveJsEvaluator = jsEvaluator ?? buildDefaultJsEvaluator();
   final effectiveRuleEngine =
       ruleEngine ?? DefaultRuleEngine(jsEvaluator: effectiveJsEvaluator);
   final effectiveValidator = validator ?? const DefaultBookSourceValidator();

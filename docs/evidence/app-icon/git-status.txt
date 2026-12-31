@@ -1,0 +1,99 @@
+ M README.md
+ M apps/reader/android/app/src/main/AndroidManifest.xml
+ M apps/reader/android/app/src/main/res/drawable-v21/launch_background.xml
+ M apps/reader/android/app/src/main/res/drawable/launch_background.xml
+ M apps/reader/android/app/src/main/res/mipmap-hdpi/ic_launcher.png
+ M apps/reader/android/app/src/main/res/mipmap-mdpi/ic_launcher.png
+ M apps/reader/android/app/src/main/res/mipmap-xhdpi/ic_launcher.png
+ M apps/reader/android/app/src/main/res/mipmap-xxhdpi/ic_launcher.png
+ M apps/reader/android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png
+ M apps/reader/ios/Runner/Assets.xcassets/AppIcon.appiconset/Icon-App-1024x1024@1x.png
+ M apps/reader/ios/Runner/Assets.xcassets/AppIcon.appiconset/Icon-App-20x20@1x.png
+ M apps/reader/ios/Runner/Assets.xcassets/AppIcon.appiconset/Icon-App-20x20@2x.png
+ M apps/reader/ios/Runner/Assets.xcassets/AppIcon.appiconset/Icon-App-20x20@3x.png
+ M apps/reader/ios/Runner/Assets.xcassets/AppIcon.appiconset/Icon-App-29x29@1x.png
+ M apps/reader/ios/Runner/Assets.xcassets/AppIcon.appiconset/Icon-App-29x29@2x.png
+ M apps/reader/ios/Runner/Assets.xcassets/AppIcon.appiconset/Icon-App-29x29@3x.png
+ M apps/reader/ios/Runner/Assets.xcassets/AppIcon.appiconset/Icon-App-40x40@1x.png
+ M apps/reader/ios/Runner/Assets.xcassets/AppIcon.appiconset/Icon-App-40x40@2x.png
+ M apps/reader/ios/Runner/Assets.xcassets/AppIcon.appiconset/Icon-App-40x40@3x.png
+ M apps/reader/ios/Runner/Assets.xcassets/AppIcon.appiconset/Icon-App-60x60@2x.png
+ M apps/reader/ios/Runner/Assets.xcassets/AppIcon.appiconset/Icon-App-60x60@3x.png
+ M apps/reader/ios/Runner/Assets.xcassets/AppIcon.appiconset/Icon-App-76x76@1x.png
+ M apps/reader/ios/Runner/Assets.xcassets/AppIcon.appiconset/Icon-App-76x76@2x.png
+ M apps/reader/ios/Runner/Assets.xcassets/AppIcon.appiconset/Icon-App-83.5x83.5@2x.png
+ M apps/reader/ios/Runner/Assets.xcassets/LaunchImage.imageset/LaunchImage.png
+ M apps/reader/ios/Runner/Assets.xcassets/LaunchImage.imageset/LaunchImage@2x.png
+ M apps/reader/ios/Runner/Assets.xcassets/LaunchImage.imageset/LaunchImage@3x.png
+ M apps/reader/ios/Runner/Base.lproj/LaunchScreen.storyboard
+ M apps/reader/ios/Runner/Info.plist
+ M apps/reader/lib/features/reader/data/reader_settings.dart
+ M apps/reader/lib/features/reader/presentation/reader_shell.dart
+ M apps/reader/lib/features/reader/presentation/reader_theme.dart
+ M apps/reader/lib/features/reader/presentation/shelf_components.dart
+ M apps/reader/lib/features/reader/presentation/shelf_page.dart
+ M apps/reader/lib/main.dart
+ M apps/reader/linux/CMakeLists.txt
+ M apps/reader/linux/runner/my_application.cc
+ M apps/reader/macos/Runner/Assets.xcassets/AppIcon.appiconset/app_icon_1024.png
+ M apps/reader/macos/Runner/Assets.xcassets/AppIcon.appiconset/app_icon_128.png
+ M apps/reader/macos/Runner/Assets.xcassets/AppIcon.appiconset/app_icon_16.png
+ M apps/reader/macos/Runner/Assets.xcassets/AppIcon.appiconset/app_icon_256.png
+ M apps/reader/macos/Runner/Assets.xcassets/AppIcon.appiconset/app_icon_32.png
+ M apps/reader/macos/Runner/Assets.xcassets/AppIcon.appiconset/app_icon_512.png
+ M apps/reader/macos/Runner/Assets.xcassets/AppIcon.appiconset/app_icon_64.png
+ M apps/reader/macos/Runner/Info.plist
+ M apps/reader/test/features/reader/reader_style_panel_test.dart
+ M apps/reader/test/features/reader/reader_widget_test.dart
+ M apps/reader/windows/runner/Runner.rc
+ M apps/reader/windows/runner/main.cpp
+ M apps/reader/windows/runner/resources/app_icon.ico
+ M docs/platform-matrix.md
+ M docs/versions/README.md
+?? .plan-mode/plan.md
+?? apps/reader/android/app/src/main/res/drawable-hdpi/launch_image.png
+?? apps/reader/android/app/src/main/res/drawable-mdpi/launch_image.png
+?? apps/reader/android/app/src/main/res/drawable-xhdpi/launch_image.png
+?? apps/reader/android/app/src/main/res/drawable-xxhdpi/launch_image.png
+?? apps/reader/android/app/src/main/res/drawable-xxxhdpi/launch_image.png
+?? apps/reader/android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml
+?? apps/reader/android/app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml
+?? apps/reader/android/app/src/main/res/mipmap-hdpi/ic_launcher_background.png
+?? apps/reader/android/app/src/main/res/mipmap-hdpi/ic_launcher_foreground.png
+?? apps/reader/android/app/src/main/res/mipmap-hdpi/ic_launcher_monochrome.png
+?? apps/reader/android/app/src/main/res/mipmap-hdpi/ic_launcher_round.png
+?? apps/reader/android/app/src/main/res/mipmap-mdpi/ic_launcher_background.png
+?? apps/reader/android/app/src/main/res/mipmap-mdpi/ic_launcher_foreground.png
+?? apps/reader/android/app/src/main/res/mipmap-mdpi/ic_launcher_monochrome.png
+?? apps/reader/android/app/src/main/res/mipmap-mdpi/ic_launcher_round.png
+?? apps/reader/android/app/src/main/res/mipmap-xhdpi/ic_launcher_background.png
+?? apps/reader/android/app/src/main/res/mipmap-xhdpi/ic_launcher_foreground.png
+?? apps/reader/android/app/src/main/res/mipmap-xhdpi/ic_launcher_monochrome.png
+?? apps/reader/android/app/src/main/res/mipmap-xhdpi/ic_launcher_round.png
+?? apps/reader/android/app/src/main/res/mipmap-xxhdpi/ic_launcher_background.png
+?? apps/reader/android/app/src/main/res/mipmap-xxhdpi/ic_launcher_foreground.png
+?? apps/reader/android/app/src/main/res/mipmap-xxhdpi/ic_launcher_monochrome.png
+?? apps/reader/android/app/src/main/res/mipmap-xxhdpi/ic_launcher_round.png
+?? apps/reader/android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_background.png
+?? apps/reader/android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_foreground.png
+?? apps/reader/android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_monochrome.png
+?? apps/reader/android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png
+?? apps/reader/android/app/src/main/res/values-night-v31/styles.xml
+?? apps/reader/android/app/src/main/res/values-v31/styles.xml
+?? apps/reader/linux/dev.example.legado_cross.desktop
+?? apps/reader/linux/runner/resources/app_icon.png
+?? docs/design/app-icon/README.md
+?? docs/design/app-icon/exports/linux/icon-128.png
+?? docs/design/app-icon/exports/linux/icon-256.png
+?? docs/design/app-icon/exports/linux/icon-48.png
+?? docs/design/app-icon/master-1024.png
+?? docs/design/app-icon/preview/preview-sizes.png
+?? docs/design/app-icon/tray/tray-linux.png
+?? docs/design/app-icon/tray/tray-macos-template.png
+?? docs/design/app-icon/tray/tray-macos-template@2x.png
+?? docs/design/app-icon/tray/tray-windows.ico
+?? docs/evidence/app-icon/README.md
+?? docs/evidence/app-icon/git-status.txt
+?? docs/evidence/app-icon/windows-window.png
+?? docs/versions/app-icon/README.md
+?? scripts/generate_app_icons.py

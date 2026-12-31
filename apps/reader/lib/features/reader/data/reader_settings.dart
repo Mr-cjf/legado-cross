@@ -191,7 +191,7 @@ class ReaderSettings {
 
   static const ReaderSettings defaults = ReaderSettings();
 
-  /// 新会话尚未保存任何样式设置时的墨读默认样式。
+  /// 新会话尚未保存任何样式设置时的映想默认样式。
   static const ReaderSettings moduDefaults = ReaderSettings(
     fontSize: 20.0,
     lineHeight: 1.95,

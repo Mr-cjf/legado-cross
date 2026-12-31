@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:legado_cross/app/app_runtime.dart';
 import 'package:legado_cross/core/legado_core.dart';
+import 'package:legado_cross/core/engine/isolate_js_evaluator.dart';
 import 'package:legado_cross/services/agent/source_draft_models.dart';
 import 'package:legado_cross/services/agent_host/agent_host.dart';
 import 'package:legado_cross/services/agent_host/file_agent_host_config_store.dart';
@@ -93,6 +94,42 @@ void main() {
     expect(restored.status, isNot(DraftStatus.verified));
 
     expect(second.host.isRunning, isFalse);
+  });
+
+  test('worker 模式保留规则变量，close 关闭自建 JS 求值器（worker）', () async {
+    final runtime = await AppRuntime.create(
+      dataDirectory: temp.path,
+      config: const AppServicesConfig(
+        jsEvaluationMode: JsEvaluationMode.worker,
+      ),
+      platformOverride: AppRuntimePlatform.windowsX64,
+    );
+
+    // 默认装配登记的规则变量与自建求值器关闭句柄必须随宿主装配保留。
+    expect(runtime.services.ruleVariables, isNotNull);
+    final evaluator = runtime.services.parser.jsEvaluator;
+    expect(evaluator, isA<IsolateJsEvaluator>());
+
+    final before = await evaluator!.evaluate(
+      '1+1',
+      context: const RuleContext(),
+    );
+    expect(before.diagnostics, isEmpty);
+    expect(before.values, <String>['2']);
+
+    await runtime.close();
+
+    // 关闭后求值返回已取消诊断：自建求值器（worker isolate 及其接收端口）
+    // 随运行时一起关闭，不会泄漏。
+    final after = await evaluator.evaluate(
+      '1+1',
+      context: const RuleContext(),
+    );
+    expect(
+      after.diagnostics.map((d) => d.code),
+      contains(RuleDiagnosticCode.cancelled),
+    );
+    expect(after.values, isEmpty);
   });
 
   test('close 幂等，关闭后数据仍可重新打开', () async {

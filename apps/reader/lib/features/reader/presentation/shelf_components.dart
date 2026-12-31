@@ -125,7 +125,7 @@ class ShelfLogo extends StatelessWidget {
   }
 }
 
-/// 品牌行：印章 + 「墨读」+ 英文副标；trailing 可放页面级操作。
+/// 品牌行：印章 + 「映想」+ 英文副标；trailing 可放页面级操作。
 class ShelfBrandRow extends StatelessWidget {
   const ShelfBrandRow({
     super.key,
@@ -153,7 +153,7 @@ class ShelfBrandRow extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: [
             const Text(
-              '墨读',
+              '映想',
               style: TextStyle(
                 fontFamilyFallback: kReaderSerifFallback,
                 fontSize: 18,
@@ -1289,7 +1289,7 @@ class ShelfSplash extends StatelessWidget {
                 const ShelfLogo(size: 64),
                 const SizedBox(height: 18),
                 const Text(
-                  '墨读',
+                  '映想',
                   style: TextStyle(
                     color: ShelfPalette.text,
                     fontFamilyFallback: kReaderSerifFallback,

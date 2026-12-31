@@ -8,6 +8,7 @@ import '../core/contracts/source_web_view.dart';
 import '../core/engine/dart_io_source_http_client.dart';
 import '../core/engine/js_disk_cache.dart';
 import '../core/engine/js_source_variable_store.dart';
+import '../core/engine/system_proxy_provider.dart';
 import '../core/impl/default_book_source_validator.dart';
 import '../core/persistence/atomic_json_store.dart';
 import '../core/persistence/file_book_source_repository.dart';
@@ -197,6 +198,10 @@ class AppRuntime {
   ///
   /// 书源 WebView 渲染仅在 Android 目标平台注入现有 [AndroidSourceWebView]；
   /// 其它平台不注入（`ruleContent.webJs` 保持「能力未接入」诊断）。
+  ///
+  /// [config] 默认使用进程内 JS 求值（[AppServicesConfig.jsEvaluationMode] 为
+  /// `inProcess`）：测试不传配置即保持 inProcess，不受 worker isolate 与
+  /// FakeAsync 干扰；生产入口 `main.dart` 显式传入 worker 模式。
   static Future<AppRuntime> create({
     String? dataDirectory,
     AppServicesConfig config = const AppServicesConfig(),
@@ -272,6 +277,7 @@ class AppRuntime {
       innerHttpClient: DartIoSourceHttpClient(
         cookieStore: cookieStore,
         affinityCacheFile: _join(directory.path, ipAffinityCacheFileName),
+        systemProxyProvider: SystemProxyProvider(),
       ),
       repository: repository,
       validator: validator,
@@ -287,18 +293,12 @@ class AppRuntime {
       debugger: seeded.debugger,
       searchKeyword: config.checkerSearchKeyword,
     );
-    final services = AppServices(
-      repository: seeded.repository,
-      validator: seeded.validator,
-      ruleEngine: seeded.ruleEngine,
-      cookieStore: seeded.cookieStore,
-      httpLogStore: seeded.httpLogStore,
-      httpClient: seeded.httpClient,
-      parser: seeded.parser,
-      debugger: seeded.debugger,
-      checker: seeded.checker,
+    // 默认装配已登记自建 JS 求值器的关闭句柄与规则变量；追加宿主专属的草案
+    // 服务与发现目录缓存时须经 [AppServices.withHostServices] 复制，不能另建
+    // 新实例，否则会丢掉这两项（生产 worker 模式下泄漏 worker isolate 与其
+    // 接收端口，`rule.*` 规则变量也不再共享给默认求值器）。
+    final services = seeded.withHostServices(
       draftService: draftService,
-      staticExternalSources: true,
       discoverCatalogCache: discoverCatalogCache,
     );
     final activity = McpActivityTracker();

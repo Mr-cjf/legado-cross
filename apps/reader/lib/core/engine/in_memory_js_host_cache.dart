@@ -71,6 +71,78 @@ class InMemoryJsHostCache {
     return _buckets[key]?.entries.length ?? 0;
   }
 
+  /// 导出指定内部 `sourceKey` 分区的条目快照（不可变副本）。
+  ///
+  /// [sourceKey] 为空/空白或分区不存在时返回空映射，不创建分区、不改任何
+  /// 状态。返回值是调用时刻的副本，不随后续写入变化，也不暴露内部可变容器。
+  /// 供 worker isolate 初始化同名分区（见 [replaceBucket]）。
+  Map<String, Object> snapshotFor(String? sourceKey) {
+    final normalized = sourceKey?.trim() ?? '';
+    if (normalized.isEmpty) return const <String, Object>{};
+    final bucket = _buckets[normalized];
+    if (bucket == null) return const <String, Object>{};
+    return Map<String, Object>.unmodifiable(
+      Map<String, Object>.from(bucket.entries),
+    );
+  }
+
+  /// 用 [values] 整体替换指定内部 `sourceKey` 分区（worker 回放宿主写入）。
+  ///
+  /// 原子语义（与 `bridgeFor` 的写入容量规则一致）：
+  /// - 值必须是 `String`、`bool` 或有限 `num`；`null`、`NaN`、`Infinity`、
+  ///   `List` / `Map` 等一律拒绝；
+  /// - 键/值长度、分区条目数、共享总量与分区数任一超限，任一值类型非法，
+  ///   或 [sourceKey] 为空/空白时返回 false，且不修改任何已有条目、不创建
+  ///   空分区、不驱逐任何分区；
+  /// - [values] 为空时删除该分区并回收容量（幂等，返回 true）。
+  bool replaceBucket(String sourceKey, Map<String, Object?> values) {
+    final normalized = sourceKey.trim();
+    if (normalized.isEmpty) return false;
+    final existing = _buckets[normalized];
+    final oldLength = existing?.totalLength ?? 0;
+    final incoming = <String, Object>{};
+    var newLength = 0;
+    for (final entry in values.entries) {
+      final key = entry.key;
+      final value = entry.value;
+      if (key.length > maxKeyLength) return false;
+      final normalizedValue = _validValue(value);
+      // null 不是合法存储值，_validValue 对非法输入统一返回 null。
+      if (normalizedValue == null) return false;
+      final valueLength = _valueLength(normalizedValue);
+      if (valueLength > maxValueLength) return false;
+      incoming[key] = normalizedValue;
+      newLength += key.length + valueLength;
+    }
+    if (incoming.length > maxEntries) return false;
+    if (existing == null &&
+        incoming.isNotEmpty &&
+        _buckets.length >= maxBuckets) {
+      return false;
+    }
+    if (newLength > maxTotalLength) return false;
+    if (_totalLength - oldLength + newLength > maxTotalLength) return false;
+    if (incoming.isEmpty) {
+      if (existing != null) {
+        _buckets.remove(normalized);
+        _totalLength -= oldLength;
+      }
+      return true;
+    }
+    if (existing == null) {
+      _buckets[normalized] = _CacheBucket()
+        ..entries.addAll(incoming)
+        ..totalLength = newLength;
+    } else {
+      existing.entries
+        ..clear()
+        ..addAll(incoming);
+      existing.totalLength = newLength;
+    }
+    _totalLength += newLength - oldLength;
+    return true;
+  }
+
   /// 为一次求值构造 `cache` 全局对象。
   ///
   /// - [sourceKey] 为当前求值上下文的内部书源标识；为空/空白时使用当次独立

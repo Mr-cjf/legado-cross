@@ -327,7 +327,7 @@ void main() {
     expect(
       controller.settings.fontSize,
       kModuReaderDefaults.fontSize,
-      reason: '新会话未保存设置时应采用墨读默认字号 20',
+      reason: '新会话未保存设置时应采用映想默认字号 20',
     );
     await _pumpStandaloneReader(tester, controller: controller, book: book);
     expect(

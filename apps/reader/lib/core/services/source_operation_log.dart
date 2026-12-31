@@ -34,7 +34,10 @@ import '../parser/parser_exception.dart';
 /// - code：响应状态码（未收到响应时为 null）；
 /// - field：`方法 仅主机`（不含路径、查询、片段、认证信息）；
 /// - count：耗时毫秒；
-/// - error：仅用于映射固定错误类别。
+/// - error：仅用于映射固定错误类别；
+/// - detail（可选）：代理 / PAC / DoH 固定诊断键值
+///   `proxySource=… pacFallback=… dohFallback=… dohIps=…`（仅内层客户端
+///   提供请求级快照时写入）。
 ///
 /// 记录关闭（`recording=false`）时只有一个固定事件 `HTTP 记录关闭`：不带
 /// code / field / count / error。关掉记录后，主机、状态码、耗时等 HTTP
