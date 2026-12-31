@@ -1,31 +1,31 @@
 [
   {
-    "tag_name": "preview-14d0a2d",
-    "name": "墨读 1.0.10 试用版",
-    "body": "<!-- legado-cross-version: 1.0.10+11 -->\n\n# 墨读 1.0.10 试用版\n\n## 本次改进\n\n### 真机反馈：失败看得清、重试真生效\n\n- **日志详细化**：`SourceOperationLog` 支持 `detail` 与堆栈摘要（统一脱敏），解析失败细分为七类错误标签，不再只有一句笼统的失败。\n- **发现页逐源记录**：每个书源单独写失败原因，单个源异常不再中断整页，`loading` 在 `finally` 里复位。\n- **搜索不再吞错**：失败写入日志并向调用方抛出可展示信息，不再静默返回空列表。\n- **发现 / 搜索重试与超时**：发现 30s 超时 + 2 次重试，搜索 30s + 1 次；JS 桥超时归入可重试的 `E_HTTP`。\n- **JS 执行超时归 `E_TIMEOUT`**：`deadlineExceeded` 映射为可重试的超时诊断码，其余停止原因（取消 / scope 关闭 / 已释放）归 `E_CANCELLED`；求值中途被停止时，已收集的宿主诊断随失败结果一起保留，不再丢失。\n- **单 IP 拨号尝试限时**：`IpConnectionDialer` 每次 TCP + TLS 握手只受单次尝试限时（默认 3s，取 `min(attemptTimeout, 剩余预算)`），遇到黑洞 IP 不会再吃满整份预算；超时 / 取消立即销毁半开 socket 并切换下一个 IP。\n- **多 IP 轮换与退避**：逐个已验证公网 IP 拨号（TCP + TLS 都成功才算通过），失败后 100ms×2ⁿ 退避（封顶 1s、±20% 抖动），随机轮转起点，尝试预算 10 且与超时 / 取消共用截止时间；Host / SNI / 证书校验仍用原域名。\n\n上述修复来自 PR #11 / #13 / #14。\n\n## 验证结果\n\n- `flutter test`：3171 通过 / 9 跳过（0 失败）\n- `flutter analyze`：0 issues\n\n## 怎么试\n\n1. 导入自己的书源。\n2. 发现页选择分类；某个源失败时，页面上会显示具体的错误标签与原因。\n3. 打开书单。\n4. 进入详情页。\n5. 查看目录。\n6. 开始阅读并切换章节。\n7. 遇到人机验证时，按弹窗提示完成验证后继续。\n\n## 已知限制\n\n- 同 1.0.8：Jsoup 仅提供最小子集，不支持专有伪类。\n- HTML 响应体限制 2 MiB，结果数上限 5000，超出会被截断。\n- 非 Android 平台不支持 `startBrowserAwait`。\n- 不提供通用 JS 运行时。\n- Windows 构建未签名，需要安装 VC++ 运行库。\n\n## 安装 / 升级\n\n- Android 7.0 及以上。\n- 1.0.6 及之后的版本使用同一正式签名证书，可直接覆盖升级。\n- 旧的测试签名 1.0.4（preview-db15d36）需先备份，卸载旧版后再手动安装。\n- Windows：解压后直接运行。\n\n---\n\n[![](https://img.shields.io/badge/powered_by-dsh-4D6BFE?style=flat-square&logo=deepseek&logoColor=white)](https://github.com/deepseek-ai/deepseek-harness)\n",
+    "tag_name": "preview-614359c",
+    "name": "墨读 1.0.11 试用版",
+    "body": "<!-- legado-cross-version: 1.0.11+12 -->\n\n# 墨读 1.0.11 试用版\n\n## 本次改进\n\n### 发现更快、连接更稳\n\n- **发现分类持久化缓存**：分类缓存落盘保存。命中缓存时直接展示、不再联网；未命中时才联网拉取并回写缓存；书源配置指纹变化时自动重新拉取；拉取失败时保留旧缓存并给出提示；下拉刷新会强制重新拉取。\n- **IP 亲和缓存**：记住上次成功连接的 IP，下次优先使用；持久化保存并设 30 分钟 TTL；连接失败时清除对应记录。\n- **保留多 IP 轮换 / 超时修复**：单 IP 拨号尝试限时（超时 / 取消立即销毁半开 socket）、多 IP 轮换与退避（100ms×2ⁿ、封顶 1s、±20% 抖动）保持不变。\n\n## 验证结果\n\n- CI run 52904338593：success（main `614359ce`）\n\n## 怎么试\n\n1. 导入自己的书源。\n2. 进入发现页选择分类：首次联网拉取并写入缓存；再次进入（或断网后）命中缓存直接展示。\n3. 修改书源配置（指纹变化）后再次进入，会自动重新拉取分类。\n4. 下拉刷新发现页，强制重新拉取最新分类。\n5. 打开书单 → 进入详情页 → 查看目录 → 开始阅读并切换章节。\n6. 遇到人机验证时，按弹窗提示完成验证后继续。\n\n## 已知限制\n\n- 同 1.0.10：Jsoup 仅提供最小子集，不支持专有伪类。\n- HTML 响应体限制 2 MiB，结果数上限 5000，超出会被截断。\n- 非 Android 平台不支持 `startBrowserAwait`。\n- 不提供通用 JS 运行时。\n- Windows 构建未签名，需要安装 VC++ 运行库。\n\n## 安装 / 升级\n\n- Android 7.0 及以上。\n- 1.0.6 及之后的版本使用同一正式签名证书，可直接覆盖升级。\n- 旧的测试签名 1.0.4（preview-db15d36）需先备份，卸载旧版后再手动安装。\n- Windows：解压后直接运行。\n\n---\n\n[![](https://img.shields.io/badge/powered_by-dsh-4D6BFE?style=flat-square&logo=deepseek&logoColor=white)](https://github.com/deepseek-ai/deepseek-harness)\n",
     "draft": false,
     "prerelease": true,
     "assets": [
       {
         "name": "legado-cross-android.apk",
         "state": "uploaded",
-        "size": 104795932,
-        "digest": "sha256:239ec16a9ae87068a21850df6821bc24cb14ba75a6fdb85ca9b979f8f7b878d7",
-        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/preview-14d0a2d/legado-cross-android.apk"
+        "size": 104836892,
+        "digest": "sha256:76e563646167ff3540a82e881b710af7f021c08eb567ac751833f0adffa3f278",
+        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/preview-614359c/legado-cross-android.apk"
       },
       {
         "name": "legado-cross-windows-x64.zip",
         "state": "uploaded",
-        "size": 16716542,
-        "digest": "sha256:305926f9c19ed1609e9a54acad82562043607f249761b576c83acab863fa3028",
-        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/preview-14d0a2d/legado-cross-windows-x64.zip"
+        "size": 16729027,
+        "digest": "sha256:6d0392311af77953b1ffd8f313fb1272738112f1a7d28b4eec7400d73b2ad5f8",
+        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/preview-614359c/legado-cross-windows-x64.zip"
       },
       {
         "name": "SHA256SUMS.txt",
         "state": "uploaded",
         "size": 186,
-        "digest": "sha256:3c93533723a7c1d4754b8c48b84420c8037d27634b6481f1a032b8239fa4b0c9",
-        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/preview-14d0a2d/SHA256SUMS.txt"
+        "digest": "sha256:f31852be51ffc921f3cff4d144fe4d72f39e1144c593535e768a3f06ef28bfa0",
+        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/preview-614359c/SHA256SUMS.txt"
       }
     ]
   }

@@ -6,9 +6,9 @@
 | 需求名称 | 以真实 Icu 书源做六阶段端到端联网验收，并修复验收暴露的解析与 JS 宿主能力缺口 |
 | 绑定功能分支 | dsh-52f927f3-cd6e |
 | 目标合并分支 | main |
-| 需求状态 | 已合并（PR #8 合并 `03bfb8c`）并随 `1.0.9+10` 发布 `preview-394d901`（CI run `52793976920` success）、随 `1.0.10+11` 发布 `preview-14d0a2d`（Release id `504791307`，CI run `52881793405` success）；真机验收未做 |
+| 需求状态 | 已合并（PR #8 合并 `03bfb8c`）并随 `1.0.9+10` 发布 `preview-394d901`（CI run `52793976920` success）、随 `1.0.10+11` 发布 `preview-14d0a2d`（Release id `504791307`，CI run `52881793405` success）、随 `1.0.11+12` 发布 `preview-614359c`（Release id `504949615`，CI run `52904338593` success）；真机验收未做 |
 | 创建日期 | 2026-12-30 |
-| 更新日期 | 2026-12-31（含 1.0.9+10 发布记录回写、真机反馈修复与 1.0.10+11 升版及发布记录回写） |
+| 更新日期 | 2026-12-31（含 1.0.9+10 发布记录回写、真机反馈修复与 1.0.10+11 升版及发布记录回写、1.0.11+12 升版及发布记录回写） |
 
 ## 背景与目标
 
@@ -125,6 +125,17 @@
 - 入口：下载见 [README](../../../README.md) 顶部；校验见 [SHA256SUMS.txt](https://github.com/Mr-cjf/legado-cross/releases/download/preview-14d0a2d/SHA256SUMS.txt)；Windows 说明见 [windows-install.md](../../windows-install.md)；证据入口见 [docs/evidence/icu-live-acceptance/README.md](../../evidence/icu-live-acceptance/README.md)。
 - 真机验收仍未做（Android 真机与真实 API 模型未验证），未勾选验收项保持未勾选。
 
+### 2026-12-31 发布记录（1.0.11+12 / preview-614359c）
+
+- 预发布 [preview-614359c](https://github.com/Mr-cjf/legado-cross/releases/tag/preview-614359c)（`墨读 1.0.11 试用版`，prerelease，Release id `504949615`）已创建，代码基线 `614359ce`；构建 CI run [`52904338593`](https://github.com/Mr-cjf/legado-cross/actions/runs/52904338593) 为 `success`（`main` push，head `614359ce`）。
+- 三资产 sha256（与 Release 上传的 `SHA256SUMS.txt` 一致）：
+  - `legado-cross-android.apk`（104836892 B）：`76e563646167ff3540a82e881b710af7f021c08eb567ac751833f0adffa3f278`
+  - `legado-cross-windows-x64.zip`（16729027 B）：`6d0392311af77953b1ffd8f313fb1272738112f1a7d28b4eec7400d73b2ad5f8`
+  - `SHA256SUMS.txt`（186 B）：`f31852be51ffc921f3cff4d144fe4d72f39e1144c593535e768a3f06ef28bfa0`
+- 发版后回写已同步：`updates/preview.json`（仅保留 `preview-614359c` 一条与三项资产，body 与 Release 一致）、`README.md`（下载入口 / 版本说明 / 校验和链接切到 `preview-614359c`，当前试用版标注 1.0.11+12，补 `preview-14d0a2d`（1.0.10+11）可直接覆盖升级）、`docs/windows-install.md`（适用范围、代码基线 `614359ce` 与 SHA256SUMS 链接）、`docs/versions/README.md` 本需求索引状态、本文档发布记录。
+- 入口：下载见 [README](../../../README.md) 顶部；校验见 [SHA256SUMS.txt](https://github.com/Mr-cjf/legado-cross/releases/download/preview-614359c/SHA256SUMS.txt)；Windows 说明见 [windows-install.md](../../windows-install.md)；证据入口见 [docs/evidence/icu-live-acceptance/README.md](../../evidence/icu-live-acceptance/README.md)。
+- 真机验收仍未做（Android 真机与真实 API 模型未验证），未勾选验收项保持未勾选。
+
 ## 复核优化（第二轮）
 
 针对 Icu 验收遗留问题做的一轮复核优化，共六项，均已入仓并带测试：
@@ -176,7 +187,7 @@
   - 站点偶发风控：分类页可能返回人机验证页，书源脚本会调用 `java.startBrowserAwait` 走 Android WebView 弹窗验证；纯 Dart harness 无 WebView 宿主时该调用固定返回 `E_CAPABILITY_UNSUPPORTED`，本次表现为 run8-try1 的 `E_JS_EXCEPTION`，重试轮成功。
   - 第一轮记录的两项 JS 宿主缺口已修复：`loginCheckJs` 已接入响应流程并支持 `result.body()`/`result.url()` 信封通道；`java.connect` 已继承书源请求头（含 UA）、透传 `enabledCookieJar` 并支持逐跳安全 3xx。
   - 登录流程（`loginUrl` / `loginUi`）仍未实现，非本轮验收范围。
-- 真机验收按授权与发布流程另行执行；本需求分支的提交、推送与 PR 合并已完成，`1.0.9+10` 已发布 `preview-394d901`、`1.0.10+11` 已发布 `preview-14d0a2d`，均已完成发版后回写（见「2026-12-31 发布记录」）。
+- 真机验收按授权与发布流程另行执行；本需求分支的提交、推送与 PR 合并已完成，`1.0.9+10` 已发布 `preview-394d901`、`1.0.10+11` 已发布 `preview-14d0a2d`、`1.0.11+12` 已发布 `preview-614359c`，均已完成发版后回写（见「2026-12-31 发布记录」）。
 
 ## 关联文档
 
@@ -196,3 +207,4 @@
 | 2026-12-31 | 用户授权发版后回写发布信息与下载入口 | 原「版本号就绪待发布、发布记录待发版后回写」 → `1.0.9+10` 已发布 `preview-394d901`（Release id `504265132`，CI run `52793976920` success），补录三资产 sha256 与已同步清单 | `updates/preview.json`、`README.md`、`docs/windows-install.md`、本文档、[版本与功能分支规范](../README.md) 需求索引 | 同步下载入口 / 校验链接 / 索引状态并补发布记录；未改代码、版本号与 workflows；真机验收仍未做 |
 | 2026-12-31 | 「1.0.9+10」真机反馈发现页「解析失败」与搜索卡死，用户授权修复并升版「1.0.10+11」 | 原版本号 `1.0.9+10`、无真机反馈修复记录 → 追加「真机反馈修复（1.0.10+11）」一节并升版 `1.0.10+11` | `apps/reader/pubspec.yaml`、本文档 | 只改 `pubspec.yaml` 的 `version` 并追加本节与变更记录；日志详细化与重试实现见代码提交；未改 lock |
 | 2026-12-31 | 用户授权发版后回写 1.0.10+11 发布信息与下载入口 | 原「1.0.10+11 升版完成、发布记录待发版后回写」 → `1.0.10+11` 已发布 `preview-14d0a2d`（Release id `504791307`，CI run `52881793405` success），补录三资产 sha256 与已同步清单 | `updates/preview.json`、`README.md`、`docs/windows-install.md`、本文档、[版本与功能分支规范](../README.md) 需求索引 | 同步下载入口 / 校验链接 / 索引状态并补发布记录；未改代码、版本号与 workflows；真机验收仍未做 |
+| 2026-12-31 | 用户授权发版后回写 1.0.11+12 发布信息与下载入口 | 原「1.0.11+12 升版完成、发布记录待发版后回写」 → `1.0.11+12` 已发布 `preview-614359c`（Release id `504949615`，CI run `52904338593` success），补录三资产 sha256 与已同步清单 | `updates/preview.json`、`README.md`、`docs/windows-install.md`、本文档、[版本与功能分支规范](../README.md) 需求索引 | 同步下载入口 / 校验链接 / 索引状态并补发布记录；未改代码、版本号与 workflows；真机验收仍未做 |
