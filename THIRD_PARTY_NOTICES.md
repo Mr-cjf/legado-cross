@@ -73,6 +73,26 @@
 
 > 平台外部组件（**不随本仓库或安装包分发，本仓库不打包、不镜像、不重分发**）：Windows 端 `webview_windows` 依赖系统已安装的 **Microsoft Edge WebView2 Runtime**（Microsoft 专有许可，非开源许可；插件 README 要求 Windows 10 1809+，并需在初始化前调用 `getWebViewVersion()` 判断，返回 null 时应引导用户从 Microsoft 官方页面 https://developer.microsoft.com/en-us/microsoft-edge/webview2/ 安装）。Android 端使用系统 WebView、iOS/macOS 端使用系统 `WKWebView`，均由操作系统与系统更新提供，同样不随包分发。
 
+## 统一 Dart 书源验证 WebView 依赖（flutter_inappwebview，`apps/reader/pubspec.yaml`）
+
+用于统一 Android/iOS/macOS/Windows 的 Dart 书源验证宿主（内嵌 WebView + CookieManager）。来源：pub.dev https://pub.dev/packages/flutter_inappwebview ，上游 GitHub https://github.com/pichillilorenzo/flutter_inappwebview 。许可全文为 Apache License 2.0（https://www.apache.org/licenses/LICENSE-2.0 ），各包 pub cache `LICENSE` 附录版权行均为 `Copyright 2023 Lorenzo Pichilli`。
+
+| 名称 | 解析版本 | 用途 | 许可 |
+|---|---|---|---|
+| flutter_inappwebview | 6.1.5（pubspec 精确锁定 `6.1.5`） | 统一 Dart 书源验证宿主（Android/iOS/macOS/Windows 内嵌 WebView + CookieManager） | Apache-2.0（Copyright 2023 Lorenzo Pichilli） |
+
+> 传递依赖（pubspec.lock 解析，已逐个核对 pub cache 中各包 LICENSE 文件：均为 Apache License 2.0 全文，附录版权行为 `Copyright 2023 Lorenzo Pichilli`）：
+> - flutter_inappwebview 平台实现：flutter_inappwebview_android 1.1.3、flutter_inappwebview_ios 1.1.2、flutter_inappwebview_macos 1.1.2、flutter_inappwebview_windows 0.6.0、flutter_inappwebview_web 1.1.2 —— Apache-2.0
+> - 公共接口与注解：flutter_inappwebview_platform_interface 1.3.0+1、flutter_inappwebview_internal_annotations 1.3.0 —— Apache-2.0
+> - 上述包引用的 `plugin_platform_interface` 2.1.8、`web` 1.1.2 与 `flutter_web_plugins` 0.0.0（Flutter SDK 内置）均已在「系统文件选择依赖」一节登记（`web` 1.1.2 同时由 `flutter_inappwebview_web` 引入，许可同前），无其它新增第三方 Dart 包
+
+> 随产物编译的平台实现细节（与上文 `webview_flutter_android` 条目同口径，非 Flutter 包）：
+> - `flutter_inappwebview_android` 1.1.3 的 `android/build.gradle` 以 `implementation`（进 APK）声明 `androidx.webkit:webkit:1.12.0`、`androidx.browser:browser:1.8.0`、`androidx.appcompat:appcompat:1.6.1`、`androidx.swiperefreshlayout:swiperefreshlayout:1.1.0`（AndroidX，来源 Google Maven `https://dl.google.com/dl/android/maven2/`，Apache-2.0）；本项目未单独归档 AndroidX 的 NOTICE 文本。
+> - `flutter_inappwebview_windows` 0.6.0 的 `windows/CMakeLists.txt` 在构建期经 NuGet 拉取 `Microsoft.Windows.ImplementationLibrary` 1.0.231216.1（WIL，MIT）、`Microsoft.Web.WebView2` 1.0.2792.45（WebView2 SDK，按其自带 Microsoft 许可条款）与 `nlohmann.json` 3.11.2（MIT，JSON for Modern C++）用于编译链接；这些 NuGet 包不在本仓库源码中，也不由本项目再分发。
+> - `flutter_inappwebview_ios` 1.1.2 与 `flutter_inappwebview_macos` 1.1.2 的 podspec 声明 CocoaPods 依赖 `OrderedSet ~>6.0.3`（构建期拉取）；本机无 CocoaPods 缓存，其许可**未在本地核实**。以上均**未逐条法务核对，不构成合规保证**。
+
+> 平台外部组件（**不随本仓库或安装包分发**）：Windows 端 `flutter_inappwebview_windows` 依赖系统已安装的 **Microsoft Edge WebView2 Runtime**（Microsoft 专有许可，非开源许可）；Android 端使用系统 WebView、iOS/macOS 端使用系统 `WKWebView`，与上一节口径一致，均由操作系统与系统更新提供，不随包分发。
+
 ## Android 应用内更新安装依赖（androidx.core:core，`apps/reader/android`）
 
 | 名称 | 声明版本 | 用途 | 许可 |
