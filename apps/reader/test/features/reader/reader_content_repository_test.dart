@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:legado_cross/core/legado_core.dart';
 import 'package:legado_cross/core/models/static_source.dart';
+import 'package:legado_cross/core/parser/html_formatter.dart';
 import 'package:legado_cross/core/parser/offline_sample.dart';
 import 'package:legado_cross/features/reader/data/demo_books.dart';
 import 'package:legado_cross/features/reader/data/reader_content_repository.dart';
@@ -237,6 +238,284 @@ void main() {
         repo.loadChapter(networkBook, 0),
         throwsA(isA<ReaderLoadException>()),
       );
+    });
+  });
+
+  group('章节正文缓存 schema 版本', () {
+    // 升级前（v1）的缓存前缀：章节正文存的是原始 HTML。旧 key 不再被读取。
+    const legacyChapterPrefix = 'reader.chapter.v1.';
+    const legacyCacheIndexPrefix = 'reader.cacheindex.v1.';
+    final legacyBook = _networkBookFor(
+      _textSource,
+      'https://text.test/book/legacy',
+    );
+
+    test('章节与索引缓存 key 带 schema 版本，目录缓存 key 不受影响', () {
+      expect(ReaderContentRepository.chapterCacheSchemaVersion, 2);
+      expect(
+        ReaderContentRepository.chapterKey(legacyBook.id, 1),
+        'reader.chapter.v2.${legacyBook.id}#1',
+      );
+      expect(
+        ReaderContentRepository.cacheIndexKey(legacyBook.id),
+        'reader.cacheindex.v2.${legacyBook.id}',
+      );
+      expect(
+        ReaderContentRepository.tocKey(legacyBook.id),
+        'reader.toc.v1.${legacyBook.id}',
+        reason: '目录缓存结构未变，不随正文 schema 升级',
+      );
+    });
+
+    test('旧 key 的原始 HTML 正文与旧索引不再被读取', () async {
+      final storage = InMemoryReaderStorage();
+      await storage.writeString(
+        '$legacyChapterPrefix${legacyBook.id}#0',
+        jsonEncode(<String, dynamic>{
+          'title': '第一章',
+          'content': '<p>原始 HTML 正文</p>',
+          'cachedAt': 1700000000000,
+        }),
+      );
+      await storage.writeString(
+        '$legacyCacheIndexPrefix${legacyBook.id}',
+        jsonEncode(<String, dynamic>{
+          'chapters': <int>[0],
+        }),
+      );
+      final repo = ReaderContentRepository(storage: storage);
+
+      // 旧索引不计入离线章节数（否则会误报「已缓存可离线阅读」）。
+      expect(await repo.cachedChapterIndexes(legacyBook.id), isEmpty);
+      expect(await repo.cachedChapterCount(legacyBook), 0);
+      // 旧正文视为未命中：没有书源服务时走重新下载路径并报错。
+      await expectLater(
+        repo.loadChapter(legacyBook, 0),
+        throwsA(isA<ReaderLoadException>()),
+      );
+      // 旧文件保留在存储中但不再读取，等清理缓存时一并删除。
+      expect(
+        await storage.readString('$legacyChapterPrefix${legacyBook.id}#0'),
+        isNotNull,
+      );
+    });
+
+    test('旧缓存失效后重新下载，并按新 schema 写入缓存', () async {
+      final storage = InMemoryReaderStorage();
+      await storage.writeString(
+        '$legacyChapterPrefix${legacyBook.id}#0',
+        jsonEncode(<String, dynamic>{
+          'title': '第一章',
+          'content': '<p>原始 HTML 正文</p>',
+          'cachedAt': 1700000000000,
+        }),
+      );
+      await storage.writeString(
+        '$legacyCacheIndexPrefix${legacyBook.id}',
+        jsonEncode(<String, dynamic>{
+          'chapters': <int>[0],
+        }),
+      );
+      final built = _buildServices(
+        source: _textSource,
+        toc: const TocResult(
+          chapters: <Chapter>[
+            Chapter(
+              index: 0,
+              title: '第一章',
+              url: 'https://text.test/c/legacy-1',
+            ),
+          ],
+        ),
+        onContent: (url) async =>
+            const ContentResult(title: '第一章', content: '解析后的正文'),
+      );
+      addTearDown(built.services.close);
+      final repo = ReaderContentRepository(
+        storage: storage,
+        services: built.services,
+      );
+
+      final chapter = await repo.loadChapter(legacyBook, 0);
+      expect(built.parser.contentCalls, 1, reason: '旧缓存未命中，需要重新下载');
+      expect(chapter.fromCache, isFalse);
+      expect(chapter.content, '解析后的正文');
+
+      final raw = await storage.readString(
+        ReaderContentRepository.chapterKey(legacyBook.id, 0),
+      );
+      expect(raw, isNotNull, reason: '新缓存写入带 schema 版本的 key');
+      final decoded = jsonDecode(raw!) as Map<String, dynamic>;
+      expect(
+        decoded['schemaVersion'],
+        ReaderContentRepository.chapterCacheSchemaVersion,
+      );
+      expect(decoded['content'], '解析后的正文');
+      expect(await repo.cachedChapterIndexes(legacyBook.id), <int>{0});
+
+      // 新实例离线回读命中新 key。
+      final offline = await ReaderContentRepository(storage: storage)
+          .loadChapter(legacyBook, 0);
+      expect(offline.fromCache, isTrue);
+      expect(offline.content, '解析后的正文');
+      // 旧 HTML 缓存没有被覆盖或当成命中数据。
+      expect(
+        await storage.readString('$legacyChapterPrefix${legacyBook.id}#0'),
+        contains('原始 HTML 正文'),
+      );
+    });
+
+    test('新 key 下 schemaVersion 不符的正文缓存视为未命中', () async {
+      final storage = InMemoryReaderStorage();
+      await storage.writeString(
+        ReaderContentRepository.chapterKey(legacyBook.id, 0),
+        jsonEncode(<String, dynamic>{
+          'schemaVersion': 1,
+          'title': '第一章',
+          'content': '<p>旧 HTML</p>',
+          'cachedAt': 1700000000000,
+        }),
+      );
+      final repo = ReaderContentRepository(storage: storage);
+
+      await expectLater(
+        repo.loadChapter(legacyBook, 0),
+        throwsA(isA<ReaderLoadException>()),
+      );
+    });
+
+    test('缺失 schemaVersion 的遗留缓存里的原始 HTML 正文在读取时兜底为分段纯文本', () async {
+      final storage = InMemoryReaderStorage();
+      await storage.writeString(
+        ReaderContentRepository.chapterKey(legacyBook.id, 0),
+        jsonEncode(<String, dynamic>{
+          'title': '第一章',
+          'content': '<div>开场<p>段1</p><p>段2</p></div>',
+          'cachedAt': 1700000000000,
+        }),
+      );
+      await storage.writeString(
+        ReaderContentRepository.cacheIndexKey(legacyBook.id),
+        jsonEncode(<String, dynamic>{
+          'chapters': <int>[0],
+        }),
+      );
+      final repo = ReaderContentRepository(storage: storage);
+
+      final chapter = await repo.loadChapter(legacyBook, 0);
+      expect(chapter.fromCache, isTrue);
+      expect(chapter.content, '开场\n段1\n段2');
+      expect(chapter.content, isNot(contains('<div')));
+      expect(chapter.content, isNot(contains('<p')));
+      expect(chapter.paragraphs, <String>['开场', '段1', '段2']);
+      expect(HtmlFormatter.looksLikeHtml(chapter.content), isFalse);
+
+      // 幂等：新实例再次读取同一遗留缓存，结果完全一致。
+      final again = await ReaderContentRepository(storage: storage)
+          .loadChapter(legacyBook, 0);
+      expect(again.content, chapter.content);
+      // 兜底只发生在读取侧：缓存文件仍保留原始 payload，不被改写。
+      expect(
+        await storage.readString(
+          ReaderContentRepository.chapterKey(legacyBook.id, 0),
+        ),
+        contains('<div>开场'),
+      );
+    });
+
+    test('schemaVersion 正确的 v2 缓存里若含原始 HTML 也在读取时兜底', () async {
+      final storage = InMemoryReaderStorage();
+      await storage.writeString(
+        ReaderContentRepository.chapterKey(legacyBook.id, 0),
+        jsonEncode(<String, dynamic>{
+          'schemaVersion': ReaderContentRepository.chapterCacheSchemaVersion,
+          'title': '第一章',
+          'content': '<div>开场<p>段1</p><p>段2</p></div>',
+          'cachedAt': 1700000000000,
+        }),
+      );
+      final repo = ReaderContentRepository(storage: storage);
+
+      final chapter = await repo.loadChapter(legacyBook, 0);
+      expect(chapter.fromCache, isTrue);
+      expect(chapter.content, '开场\n段1\n段2');
+      expect(chapter.content, isNot(contains('<div')));
+      expect(chapter.content, isNot(contains('<p')));
+      expect(chapter.paragraphs, <String>['开场', '段1', '段2']);
+    });
+
+    test('正常 v2 纯文本（含 a<b 比较式）不被兜底误转换', () async {
+      final storage = InMemoryReaderStorage();
+      const plain = '条件 a<b && c>d 时隐藏，1 < 2 && 3 > 2 照常显示。\n第二段保持不变。';
+      expect(
+        HtmlFormatter.looksLikeHtml(plain),
+        isFalse,
+        reason: '测试前提：纯文本比较式不应被判为 HTML',
+      );
+      await storage.writeString(
+        ReaderContentRepository.chapterKey(legacyBook.id, 0),
+        jsonEncode(<String, dynamic>{
+          'schemaVersion': ReaderContentRepository.chapterCacheSchemaVersion,
+          'title': '第一章',
+          'content': plain,
+          'cachedAt': 1700000000000,
+        }),
+      );
+      final repo = ReaderContentRepository(storage: storage);
+
+      final chapter = await repo.loadChapter(legacyBook, 0);
+      expect(chapter.fromCache, isTrue);
+      expect(chapter.content, plain);
+      expect(chapter.paragraphs, <String>[
+        '条件 a<b && c>d 时隐藏，1 < 2 && 3 > 2 照常显示。',
+        '第二段保持不变。',
+      ]);
+    });
+
+    test('清理缓存同时删除旧 schema 的正文与索引残留', () async {
+      final storage = InMemoryReaderStorage();
+      await storage.writeString(
+        ReaderContentRepository.chapterKey(legacyBook.id, 0),
+        jsonEncode(<String, dynamic>{
+          'schemaVersion': ReaderContentRepository.chapterCacheSchemaVersion,
+          'title': '第一章',
+          'content': '新正文',
+          'cachedAt': 1700000000000,
+        }),
+      );
+      await storage.writeString(
+        ReaderContentRepository.cacheIndexKey(legacyBook.id),
+        jsonEncode(<String, dynamic>{
+          'chapters': <int>[0],
+        }),
+      );
+      await storage.writeString(
+        '$legacyChapterPrefix${legacyBook.id}#0',
+        jsonEncode(<String, dynamic>{
+          'title': '第一章',
+          'content': '<p>旧 HTML</p>',
+          'cachedAt': 1,
+        }),
+      );
+      await storage.writeString(
+        '$legacyChapterPrefix${legacyBook.id}#3',
+        jsonEncode(<String, dynamic>{
+          'title': '第四章',
+          'content': '<p>旧 HTML 4</p>',
+          'cachedAt': 1,
+        }),
+      );
+      await storage.writeString(
+        '$legacyCacheIndexPrefix${legacyBook.id}',
+        jsonEncode(<String, dynamic>{
+          'chapters': <int>[0, 3],
+        }),
+      );
+      final repo = ReaderContentRepository(storage: storage);
+
+      await repo.clearBookCache(legacyBook.id);
+
+      expect(storage.snapshot, isEmpty);
     });
   });
 
@@ -942,6 +1221,40 @@ void main() {
 
       expect(built.http.attempts, isEmpty, reason: '离线样本应完全不发起 HTTP 请求');
       expect(built.rules.attempts, isEmpty, reason: '离线样本不应触发规则/JS 求值');
+    });
+
+    test('清理缓存作废详情快照与目录缓存，再次加载即为强制重拉', () async {
+      final built = replayServices(realSource);
+      addTearDown(built.services.close);
+      final storage = InMemoryReaderStorage();
+      final repo = ReaderContentRepository(
+        storage: storage,
+        services: built.services,
+      );
+      final book = fixtureBook(realSource);
+      final ref = ContentBookRef.fromShelfBook(book);
+
+      expect(await repo.loadBookInfoFor(ref), isNotNull);
+      expect(await repo.loadTocFor(ref), hasLength(12));
+      expect(repo.peekBookInfoFor(ref), isNotNull);
+      expect(
+        await storage.readString(ReaderContentRepository.tocKey(book.id)),
+        isNotNull,
+      );
+
+      await repo.clearBookCache(book.id);
+
+      expect(repo.peekBookInfoFor(ref), isNull, reason: '清理须作废详情快照');
+      expect(
+        await storage.readString(ReaderContentRepository.tocKey(book.id)),
+        isNull,
+      );
+
+      // 清理后重拉：详情与目录都重新解析成功，且仍不触网。
+      expect(await repo.loadBookInfoFor(ref), isNotNull);
+      expect(await repo.loadTocFor(ref), hasLength(12));
+      expect(repo.peekBookInfoFor(ref), isNotNull);
+      expect(built.http.attempts, isEmpty, reason: '离线样本重拉不发起 HTTP 请求');
     });
 
     test('越界书籍路径不发 HTTP：详情返回 null，目录抛加载错误', () async {
