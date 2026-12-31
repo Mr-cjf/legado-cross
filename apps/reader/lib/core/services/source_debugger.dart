@@ -405,6 +405,9 @@ class SourceDebugger {
       jsEvaluator: parser.jsEvaluator,
       webView: parser.webView,
       maxPages: maxPages,
+      browserAwaitHost: parser.browserAwaitHost,
+      cookieStore: parser.cookieStore,
+      challengeRetryDelay: parser.challengeRetryDelay,
     );
     final stages = <VerificationStage>[];
     final stopwatch = Stopwatch()..start();

@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:legado_cross/core/contracts/source_http_client.dart';
+import 'package:legado_cross/core/contracts/source_web_view.dart';
+import 'package:legado_cross/core/engine/in_memory_cookie_store.dart';
 import 'package:legado_cross/core/engine/source_rate_limiter.dart';
 import 'package:legado_cross/core/impl/in_memory_book_source_repository.dart';
 import 'package:legado_cross/core/models/book_source.dart';
@@ -106,6 +108,28 @@ Future<void> _waitUntil(bool Function() condition) async {
     await Future<void>.delayed(Duration.zero);
   }
   expect(condition(), isTrue, reason: '等待条件超时');
+}
+
+/// 浏览器人机验证 fake 宿主：记录弹窗次数并按需返回 Cookie 头。
+class _FakeAwaitHost implements SourceBrowserAwaitHost {
+  _FakeAwaitHost({this.cookieHeader});
+
+  final String? cookieHeader;
+  int openCalls = 0;
+
+  @override
+  bool get supportsBrowserAwait => true;
+
+  @override
+  Future<SourceBrowserAwaitResult> openBrowserAwait(
+    SourceBrowserAwaitRequest request,
+  ) async {
+    openCalls++;
+    return SourceBrowserAwaitResult(cookieHeader: cookieHeader);
+  }
+
+  @override
+  void cancelBrowserAwait() {}
 }
 
 /// 可手动放行的 HTTP 客户端，用于互斥与超时测试。
@@ -371,6 +395,50 @@ void main() {
   });
 
   group('SourceDebugger.verifyCandidate', () {
+    test('透传 parser 的 browserAwaitHost 与 cookieStore：候选验证命中挑战页会弹窗', () async {
+      const searchUrl = 'https://example.test/search?q=abc&page=1';
+      final http = FakeSourceHttpClient(
+        _routes()
+          ..[searchUrl] = const SourceResponse(
+            url: searchUrl,
+            statusCode: 200,
+            body:
+                '<html><head><title>Just a moment...</title></head>'
+                '<body>checking</body></html>',
+          ),
+      );
+      final host = _FakeAwaitHost(cookieHeader: 'cf_clearance=ok');
+      final store = InMemoryCookieStore();
+      final debugger = SourceDebugger(
+        repository: InMemoryBookSourceRepository(
+          initialSources: <BookSource>[_fullSource()],
+        ),
+        parser: SourceParser(
+          ruleEngine: FakeRuleEngine(_handler()),
+          httpClient: http,
+          browserAwaitHost: host,
+          cookieStore: store,
+          challengeRetryDelay: Duration.zero,
+        ),
+        defaultTimeout: const Duration(seconds: 5),
+      );
+
+      final verification = await debugger.verifyCandidate(
+        _fullSource(),
+        searchKeyword: 'abc',
+      );
+
+      // 搜索命中挑战页：弹窗 1 次（重试仍挑战即停，不循环），Cookie 写回
+      // 传给候选 parser 的 CookieStore。
+      expect(host.openCalls, 1);
+      expect(store.getCookieHeader(searchUrl), 'cf_clearance=ok');
+      final searchStage = verification.stages.first;
+      expect(searchStage.stage, SourceDebugger.verifyStageSearch);
+      expect(searchStage.ok, isFalse);
+      expect(searchStage.message, contains('诊断码: E_RISK_CONTROL'));
+      expect(searchStage.message, contains('原因: challenge'));
+    });
+
     test('完整链成功：search → bookInfo → toc → content，只读不写库', () async {
       final http = FakeSourceHttpClient(_routes());
       final debugger = _debuggerFor(http);
