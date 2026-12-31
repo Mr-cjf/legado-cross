@@ -252,12 +252,13 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
         execution: execution,
         asTemplate: asTemplate,
       );
-    } on JsExecutionStopped {
+    } on JsExecutionStopped catch (error) {
       return _failure(
         const <String>[],
         Stopwatch()..start(),
         const <JsDiagnostic>[],
         errorType: 'other',
+        diagnosticCode: _diagnosticCodeForStopped(error),
       );
     } finally {
       execution?.dispose();
@@ -274,6 +275,9 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
   }) async {
     final state = _executionState;
     final stopwatch = Stopwatch()..start();
+    // 本次求值已收集的宿主诊断：求值中途被 execution 停止时也要随失败诊断
+    // 一起保留（不因停止而丢失）。
+    final hostDiagnostics = <JsDiagnostic>[];
     try {
       if (state.scope.isClosed) {
         throw const JsExecutionStopped(JsStopReason.scopeClosed);
@@ -287,6 +291,7 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
             content: content,
             context: context,
             execution: execution,
+            hostDiagnostics: hostDiagnostics,
             asTemplate: asTemplate,
           ),
         );
@@ -303,10 +308,11 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
       return _failure(
         const <String>[],
         stopwatch,
-        const <JsDiagnostic>[],
+        hostDiagnostics,
         errorType: metadata.errorType,
         scriptLine: metadata.scriptLine,
         scriptCol: metadata.scriptCol,
+        diagnosticCode: _diagnosticCodeForStopped(error),
       );
     }
   }
@@ -316,6 +322,7 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
     Object? content,
     required RuleContext context,
     required JsExecutionContext execution,
+    required List<JsDiagnostic> hostDiagnostics,
     bool asTemplate = false,
   }) async {
     execution.checkActive();
@@ -325,7 +332,6 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
     // 有界：按 `(错误码, 成员名)` 去重，最多收集 [maxHostDiagnostics] 条；
     // 超出后只记录一次截断标记，并在结果中附加一条脱敏的截断诊断，防止
     // 脚本循环非法调用造成无界内存增长。
-    final hostDiagnostics = <JsDiagnostic>[];
     final seenHostErrors = <String>{};
     var hostDiagnosticsTruncated = false;
     final stopwatch = Stopwatch()..start();
@@ -617,6 +623,7 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
         errorType: metadata.errorType,
         scriptLine: metadata.scriptLine,
         scriptCol: metadata.scriptCol,
+        diagnosticCode: _diagnosticCodeForStopped(scriptError),
       );
     }
 
@@ -645,6 +652,16 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
 
   static bool _isTopLevelReturn(JSSyntaxError error) =>
       error.toString().contains('Return statement outside function');
+
+  /// execution 停止原因映射诊断码：`deadlineExceeded` → `E_TIMEOUT`（可重试
+  /// 的瞬态超时）；其余停止原因（取消 / scope 关闭 / 已释放）→ `E_CANCELLED`。
+  /// 非 execution 停止的普通 JS 异常保持 `E_JS_EXCEPTION`，不改为可重试。
+  static String _diagnosticCodeForStopped(Object error) {
+    if (error is! JsExecutionStopped) return RuleDiagnosticCode.jsException;
+    return error.reason == JsStopReason.deadlineExceeded
+        ? RuleDiagnosticCode.timeout
+        : RuleDiagnosticCode.cancelled;
+  }
 
   /// 按当前规则上下文构造受限 HTTP 桥；无安全上下文时返回 null（不开放）。
   ///
@@ -821,16 +838,22 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
     String? errorType,
     int? scriptLine,
     int? scriptCol,
+    String diagnosticCode = RuleDiagnosticCode.jsException,
   }) {
     // 只回显固定脱敏文案：原始异常消息可能携带脚本片段、URL 或宿主细节，
-    // 分类与诊断码（E_JS_EXCEPTION）承担定位职责。
-    const message = '[js] JS 执行失败: 异常详情已脱敏';
+    // 分类与诊断码承担定位职责。execution 停止改用超时类固定文案与诊断码，
+    // 普通 JS 异常仍归类 E_JS_EXCEPTION（不可重试）。
+    final message = switch (diagnosticCode) {
+      RuleDiagnosticCode.timeout => '[js] JS 执行超时: 执行预算已耗尽',
+      RuleDiagnosticCode.cancelled => '[js] JS 执行已取消或中止',
+      _ => '[js] JS 执行失败: 异常详情已脱敏',
+    };
     return JsEvaluationResult(
       logs: <String>[...logs, message],
       diagnostics: <JsDiagnostic>[
         ...hostDiagnostics,
         JsDiagnostic(
-          code: RuleDiagnosticCode.jsException,
+          code: diagnosticCode,
           message: message,
           capability: 'js',
           elapsedMs: stopwatch.elapsedMilliseconds,

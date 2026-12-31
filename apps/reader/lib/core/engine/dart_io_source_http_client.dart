@@ -26,7 +26,9 @@ import 'js_http_bridge.dart' show JsHttpBridgeException;
 /// - 指定解析 IP 名单（[SourceRequest.dnsIps]）：按名单轮换连接，逐个尝试
 ///   （必须等到 TCP + TLS 握手成功才算成功），失败销毁连接后按 100ms×2^n
 ///   的指数退避（封顶 1s、±20% 抖动）换下一个 IP；名单大于尝试预算时随机
-///   轮转起点；总尝试次数有上限且与超时/取消共享截止时间
+///   轮转起点；总尝试次数有上限且与超时/取消共享截止时间；单个 IP 的
+///   TCP + TLS 尝试限时 min([attemptTimeout], 总剩余预算)，超时立即取消
+///   连接任务并销毁 socket，再换下一个 IP（避免黑洞 IP 耗尽整份预算）
 /// - 请求级响应字节上限（[SourceRequest.maxResponseBytes]）：流式接收时累计
 ///   字节，超限立即取消订阅并报 `response_too_large` 资源诊断，不先拼完整
 ///   响应
@@ -53,6 +55,7 @@ class DartIoSourceHttpClient implements SourceHttpClient {
     int? Function(int max)? randomInt,
     this.maxConnectionAttempts = defaultMaxConnectionAttempts,
     IpConnectionTaskFactory? connector,
+    this.attemptTimeout = IpConnectionDialer.defaultAttemptTimeout,
   }) : _client = httpClient ?? HttpClient(),
        _wait = wait ?? Future<void>.delayed,
        _randomInt = randomInt ?? _defaultRandomInt,
@@ -70,6 +73,9 @@ class DartIoSourceHttpClient implements SourceHttpClient {
   final int maxConnectionAttempts;
 
   static const int defaultMaxConnectionAttempts = 10;
+
+  /// 单个 IP 的 TCP + TLS 尝试超时上限（实际取它与总剩余预算的较小值）。
+  final Duration attemptTimeout;
 
   /// 可注入的等待实现，供测试用假时钟验证退避与取消。
   final Future<void> Function(Duration duration) _wait;
@@ -149,6 +155,7 @@ class DartIoSourceHttpClient implements SourceHttpClient {
         addresses: addresses,
         maxAttempts: maxConnectionAttempts,
         timeout: request.timeout,
+        attemptTimeout: attemptTimeout,
         clock: stopwatch,
         wait: _wait,
         randomInt: _randomInt,
@@ -681,7 +688,8 @@ class IpConnectionDialer {
     required this.connector,
     required this.onAttempt,
     required this.onSuccessAttempt,
-  });
+    this.attemptTimeout = defaultAttemptTimeout,
+  }) : assert(attemptTimeout > Duration.zero, 'attemptTimeout 必须为正');
 
   /// 已验证的公网 IP 名单（去重、按优先级）。
   final List<InternetAddress> addresses;
@@ -691,6 +699,13 @@ class IpConnectionDialer {
 
   /// 请求超时截止时间（与上层共用同一份预算）。
   final Duration timeout;
+
+  /// 单个 IP 的 TCP + TLS 握手尝试超时上限：每次尝试实际限时
+  /// min([attemptTimeout], 总剩余预算)。
+  final Duration attemptTimeout;
+
+  /// 单 IP 尝试的默认超时上限。
+  static const Duration defaultAttemptTimeout = Duration(seconds: 3);
 
   /// 请求级单调计时器（与上层共用，不因重试重置）。
   final Stopwatch clock;
@@ -803,9 +818,68 @@ class IpConnectionDialer {
       final attemptClock = Stopwatch()..start();
       Socket? socket;
       ConnectionTask<Socket>? task;
+      // 单次尝试限时：attemptTimeout 与总剩余预算取较小值，黑洞 IP（SYN 丢弃）
+      // 只消耗这一段，超时后取消任务、销毁连接并换下一个 IP。
+      final remaining = _remaining;
+      final limit = attemptTimeout < remaining ? attemptTimeout : remaining;
+      final settled = Completer<Socket>();
+      var stopped = false;
+      void settleError(Object error, StackTrace stack) {
+        if (!settled.isCompleted) settled.completeError(error, stack);
+      }
+
+      void stopAttempt(Object error) {
+        if (stopped) return;
+        stopped = true;
+        settleError(error, StackTrace.current);
+      }
+
+      final attemptTimer = Timer(limit, () {
+        stopAttempt(TimeoutException('单 IP 连接尝试超时（${limit.inMilliseconds}ms）'));
+      });
+      unawaited(
+        _cancelSignal.future.then(
+          (_) => stopAttempt(TimeoutException('连接尝试已取消')),
+        ),
+      );
+      unawaited(
+        Future<ConnectionTask<Socket>>.sync(
+          () => connector(address, uri),
+        ).then<void>(
+          (created) {
+            task = created;
+            if (stopped) {
+              // 拨号迟于超时/取消返回：立即取消任务并释放半开连接。
+              _disposeFailedAttempt(created, null, TimeoutException('连接尝试已中止'));
+              return;
+            }
+            created.socket.then<void>(
+              (value) {
+                if (stopped || settled.isCompleted) {
+                  try {
+                    value.destroy();
+                  } catch (_) {
+                    // 已销毁时忽略
+                  }
+                  return;
+                }
+                socket = value;
+                if (!settled.isCompleted) settled.complete(value);
+              },
+              onError: (Object error, StackTrace stack) {
+                settleError(error, stack);
+              },
+            );
+          },
+          onError: (Object error, StackTrace stack) {
+            settleError(error, stack);
+          },
+        ),
+      );
       try {
-        task = await connector(address, uri);
-        socket = await task.socket;
+        final connected = await settled.future;
+        socket = connected;
+        attemptTimer.cancel();
         attemptClock.stop();
         onAttempt(
           ConnectionAttemptRecord(
@@ -817,10 +891,12 @@ class IpConnectionDialer {
         );
         onSuccessAttempt(attempt);
         return ConnectionTask.fromSocket<Socket>(
-          Future<Socket>.value(socket),
+          Future<Socket>.value(connected),
           () {},
         );
       } catch (error, stack) {
+        attemptTimer.cancel();
+        stopped = true;
         attemptClock.stop();
         // 失败必须销毁已建立的连接，避免半开连接泄漏；同时取消连接任务。
         _disposeFailedAttempt(task, socket, error);
@@ -884,16 +960,13 @@ class IpConnectionDialer {
     final pending = task?.socket;
     if (pending != null) {
       unawaited(
-        pending.then<void>(
-          (lateSocket) {
-            try {
-              lateSocket.destroy();
-            } catch (_) {
-              // 已销毁时忽略
-            }
-          },
-          onError: (Object _, StackTrace _) {},
-        ),
+        pending.then<void>((lateSocket) {
+          try {
+            lateSocket.destroy();
+          } catch (_) {
+            // 已销毁时忽略
+          }
+        }, onError: (Object _, StackTrace _) {}),
       );
     }
   }
