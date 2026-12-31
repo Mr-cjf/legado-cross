@@ -10,6 +10,7 @@ import 'package:file_picker/file_picker.dart';
 
 import '../../../core/legado_core.dart';
 import '../../../core/models/static_source.dart';
+import '../../../core/services/source_operation_log.dart';
 import 'reader_models.dart';
 import 'source_file_picker.dart';
 import 'source_import_preview.dart';
@@ -198,6 +199,7 @@ class SourceImportService {
     this.maxFileImportBytes = defaultMaxFileImportBytes,
     this.pickFile,
     this.cacheDirectoryProvider,
+    this.searchRetryPolicy = searchParserRetryPolicy,
   });
 
   /// 从本地文件导入书源时的默认字节上限（16 MiB）。
@@ -217,6 +219,10 @@ class SourceImportService {
 
   /// 测试可注入的 Android 应用缓存目录；默认由 `path_provider` 提供。
   final AndroidCacheDirectoryProvider? cacheDirectoryProvider;
+
+  /// 逐源搜索的超时与有限重试策略；默认 30s 超时、最多重试 1 次、
+  /// 间隔 500ms，仅对可重试（瞬态）错误重试。
+  final ParserRetryPolicy searchRetryPolicy;
 
   // -------------------------------------------------------------------------
   // 导入
@@ -993,13 +999,42 @@ class SourceImportService {
     if (unavailable != null) {
       throw SourceSearchException._safe(unavailable);
     }
-    try {
-      return await services.parser.search(source, key);
-    } catch (error) {
-      final message = sourceSearchFailureMessage(error);
-      if (message == null) return const [];
-      throw SourceSearchException._safe(message);
+    // 逐源超时 + 有限重试：仅对瞬态（HTTP / 超时）错误重试，重试次数写入日志
+    // 与失败信息。
+    final outcome = await runWithParserRetry(
+      () => services.parser.search(source, key),
+      policy: searchRetryPolicy,
+      phase: 'search',
+    );
+    final error = outcome.error;
+    if (error == null) return outcome.value!;
+    final message = sourceSearchFailureMessage(error);
+    final label = sourceSearchDisplayName(source);
+    final stack = outcome.stackTrace ?? StackTrace.current;
+    final detailPrefix = '$label ${message == null ? '无匹配' : '出错'} '
+        '重试${outcome.retries}次';
+    if (message == null) {
+      // 正常无匹配：与真正的搜索出错分开记录，不当作失败。
+      SourceOperationLog.mark(
+        '搜索解析',
+        code: '无结果',
+        field: label,
+        error: error,
+        detail: SourceOperationLog.describeError(error, prefix: detailPrefix),
+        stack: stack.toString(),
+      );
+      return const [];
     }
+    SourceOperationLog.mark(
+      '搜索解析',
+      code: '失败',
+      field: label,
+      error: error,
+      detail: SourceOperationLog.describeError(error, prefix: detailPrefix),
+      stack: stack.toString(),
+    );
+    final retryNote = outcome.retries > 0 ? '（已重试 ${outcome.retries} 次）' : '';
+    throw SourceSearchException._safe('$message$retryNote');
   }
 
   /// 把搜索结果转成书架条目。

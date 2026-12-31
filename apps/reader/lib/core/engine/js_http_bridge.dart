@@ -296,7 +296,7 @@ class JsHttpBridge {
     try {
       response = await _transmit(target, effectiveSpec).timeout(timeout);
     } on TimeoutException {
-      throw const JsHttpBridgeException('timeout');
+      throw const JsHttpTimeoutException();
     } on JsHttpBridgeException {
       rethrow;
     } catch (_) {
@@ -913,7 +913,7 @@ class _ClientSender {
     try {
       return await _sendFollowingRedirects(target, spec, clock);
     } on TimeoutException {
-      throw const JsHttpBridgeException('timeout');
+      throw const JsHttpTimeoutException();
     } finally {
       clock.stop();
     }
@@ -1049,7 +1049,7 @@ class _ClientSender {
   Duration _remaining(Stopwatch clock) {
     final remaining = timeout - clock.elapsed;
     if (remaining <= Duration.zero) {
-      throw const JsHttpBridgeException('timeout');
+      throw const JsHttpTimeoutException();
     }
     return remaining;
   }
@@ -1076,7 +1076,7 @@ class _ClientSender {
     try {
       resolved = await hostResolver(host).timeout(budget);
     } on TimeoutException {
-      throw const JsHttpBridgeException('timeout');
+      throw const JsHttpTimeoutException();
     } on JsHttpBridgeException {
       rethrow;
     } catch (_) {
@@ -1137,13 +1137,41 @@ class JsHttpBridgeException implements Exception {
 /// 安全校验（同源、公网、重定向、请求头等）拒绝仍抛
 /// [JsHttpBridgeException]，归类保持 `E_JS_EXCEPTION` 不变。
 class JsHttpTransportException
-    implements JsHttpBridgeException, JsAsyncHostCodedError {
+    implements JsHttpBridgeException, JsAsyncHostDiagnosticError {
   const JsHttpTransportException();
+
+  /// 既有桥内部错误码（保持原诊断文案与存量判别不变）。
+  @override
+  String get code => 'transport_failed';
 
   /// 对外诊断码：可重试的 HTTP 诊断。
   @override
-  String get code => RuleDiagnosticCode.http;
+  String get diagnosticCode => RuleDiagnosticCode.http;
 
   @override
   String toString() => 'JsHttpBridgeException(transport_failed)';
+}
+
+/// HTTP 桥超时（[JsHttpBridge.timeout] 预算耗尽或传输层抛出
+/// [TimeoutException]）的脱敏异常。
+///
+/// 保留 `timeout` 的既有诊断文案，同时实现 [JsAsyncHostCodedError]，使
+/// [JsAsyncHost] 把对外错误码归为 [RuleDiagnosticCode.http]（而不是
+/// `E_JS_EXCEPTION`）：上层 `parseExploreUrlAsync` / 搜索路径据此识别为
+/// 瞬态错误并执行有限重试。安全校验（同源、公网、重定向、请求头等）拒绝
+/// 仍抛 [JsHttpBridgeException]，归类保持 `E_JS_EXCEPTION` 不变。
+class JsHttpTimeoutException
+    implements JsHttpBridgeException, JsAsyncHostDiagnosticError {
+  const JsHttpTimeoutException();
+
+  /// 既有桥内部错误码（保持 `timeout` 的存量判别与裸异常语义）。
+  @override
+  String get code => 'timeout';
+
+  /// 对外诊断码：可重试的 HTTP 诊断（超时属于瞬态网络错误）。
+  @override
+  String get diagnosticCode => RuleDiagnosticCode.http;
+
+  @override
+  String toString() => 'JsHttpBridgeException(timeout)';
 }

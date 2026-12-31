@@ -46,6 +46,12 @@ Future<SourceSearchResults> searchBookSources(
       final source = queue[index];
       final unavailable = sourceSearchUnavailableReason(source);
       if (unavailable != null) {
+        SourceOperationLog.mark(
+          '搜索失败',
+          code: '未发送',
+          field: sourceSearchDisplayName(source),
+          detail: '${sourceSearchDisplayName(source)}：$unavailable',
+        );
         failures[index] = (
           sourceName: sourceSearchDisplayName(source),
           reason: unavailable,
@@ -54,13 +60,22 @@ Future<SourceSearchResults> searchBookSources(
       }
       try {
         results[index] = await service.search(source, keyword);
-      } catch (error) {
+      } catch (error, stack) {
         final reason = sourceSearchFailureMessage(error);
+        final name = sourceSearchDisplayName(source);
+        SourceOperationLog.mark(
+          '搜索失败',
+          code: reason == null ? '无结果' : '失败',
+          field: name,
+          error: error,
+          detail: SourceOperationLog.describeError(
+            error,
+            prefix: '$name ${reason == null ? '无匹配' : '出错'}',
+          ),
+          stack: stack.toString(),
+        );
         if (reason != null) {
-          failures[index] = (
-            sourceName: sourceSearchDisplayName(source),
-            reason: reason,
-          );
+          failures[index] = (sourceName: name, reason: reason);
         }
       }
     }
@@ -271,7 +286,14 @@ class _BookSearchPageState extends State<BookSearchPage> {
       if (!_scopeReset && query != null && query.trim().isNotEmpty) {
         unawaited(_search(query));
       }
-    } catch (_) {
+    } catch (error, stack) {
+      _log.note(
+        '读取书源',
+        code: '失败',
+        error: error,
+        detail: SourceOperationLog.describeError(error),
+        stack: stack.toString(),
+      );
       if (!mounted || generation != _generation) return;
       setState(() {
         _loadingSources = false;
@@ -424,12 +446,22 @@ class _BookSearchPageState extends State<BookSearchPage> {
         if (mounted) _log.note('搜书', code: '取消');
         return result;
       }
-      _log.note('搜索结果', count: result.books.length);
-      if (result.failures.isNotEmpty) {
+      final hasFailures = result.failures.isNotEmpty;
+      _log.note(
+        '搜索结果',
+        code: result.books.isEmpty ? (hasFailures ? '无结果(含失败)' : '无结果') : null,
+        count: result.books.length,
+        detail:
+            '命中 ${result.books.length} 本 / 失败 ${result.failures.length} 个书源 / 参与 ${sources.length} 个',
+      );
+      if (hasFailures) {
         _log.note(
           '搜索失败',
           code: result.failures.length >= sources.length ? '全部失败' : '部分失败',
           count: result.failures.length,
+          detail: result.failures
+              .map((failure) => '${failure.sourceName}：${failure.reason}')
+              .join('；'),
         );
       }
       return result;

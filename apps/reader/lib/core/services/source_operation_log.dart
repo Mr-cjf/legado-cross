@@ -1,15 +1,21 @@
 import 'dart:async';
 import 'dart:io';
 
+import '../contracts/rule_engine.dart' show RuleDiagnosticCode, RuleOutcome;
+import '../parser/parser_exception.dart';
+
 /// 当前操作日志（内存、非持久化、纯 Dart）。
 ///
 /// 面向“直接点开当前操作日志”的界面：调用方用 [run] 包裹一次书源操作
 /// （搜索 / 发现 / 详情 / 目录 / 正文等），HTTP 等底层链路用 [mark] 或
 /// [note] 追加阶段事件；界面只读取 [lines] 展示字符串，并监听 [changes] 刷新。
 ///
-/// 隐私边界：模块只保存固定中文标签、固定短码、计数与毫秒数，不读取也不
-/// 呈现 Cookie、请求/响应头、正文、完整 URL、原异常文本或任何私密值。
-/// 调用方只允许传固定中文 label（不含书名、关键词、URL 等用户数据）。
+/// 隐私边界：模块只保存固定中文标签、固定短码、计数与毫秒数；为排查问题
+/// 额外保存调用方显式传入的 [detail] 与堆栈摘要（[stack]）。[detail] /
+/// [stack] 在写入前统一脱敏：URL 只保留 `scheme://host/…`、疑似凭据键值
+/// 替换为 `***`、空白压缩并限长。模块自身绝不会把 `error.toString()` 写入
+/// 日志，错误只经 [_classifyError] 映射为固定类别。调用方不得把正文、
+/// Cookie 或请求头等私密内容拼进 [detail]。
 ///
 /// 隔离：每次 [run] 用 `runZoned` 绑定一个独立操作上下文；不使用任何
 /// 可变静态全局状态，晚到的异步回调只能看到自己原来的操作上下文，
@@ -18,6 +24,8 @@ import 'dart:io';
 /// 文本格式（[lines] 返回的每一行）：
 /// - 操作开始：`HH:mm:ss #操作号 [开始] 标签`
 /// - 操作事件：`HH:mm:ss #操作号 [阶段] 短码 字段 数量ms 错误:类别`
+///   有 [detail] / [stack] 时在事件行下方追加缩进续行：
+///   `     ↳ 详情: …`、`     ↳ 堆栈: 帧1 | 帧2 | …`
 /// - 操作结束：`HH:mm:ss #操作号 [完成|失败|部分失败|取消] 标签 耗时ms 错误:类别 零请求|未响应 n/m|记录关闭 n|HTTP n/m`
 /// - 独立事件（Zone 外 [note]）：`HH:mm:ss 独立 [阶段] 短码 字段 数量 错误:类别`
 ///
@@ -70,6 +78,15 @@ class SourceOperationLog {
   /// 字段文本（`方法 主机` / 固定字段名）长度上限。
   static const int maxFieldLength = 56;
 
+  /// 事件详情（[detail]）长度上限。
+  static const int maxDetailLength = 400;
+
+  /// 堆栈摘要（[stack]）长度上限。
+  static const int maxStackLength = 400;
+
+  /// 堆栈摘要保留的最大帧数。
+  static const int maxStackFrames = 6;
+
   /// 固定错误类别：超时。
   static const String errorTimeout = '超时';
 
@@ -105,6 +122,27 @@ class SourceOperationLog {
 
   /// 固定错误类别：书源解析失败。
   static const String errorParser = '解析失败';
+
+  /// 解析失败细分：超时 / 预算耗尽。
+  static const String errorParserTimeout = '解析失败(超时)';
+
+  /// 解析失败细分：网络 / HTTP。
+  static const String errorParserNetwork = '解析失败(网络)';
+
+  /// 解析失败细分：JS 执行异常。
+  static const String errorParserJs = '解析失败(JS异常)';
+
+  /// 解析失败细分：格式错误（JSON / 正则等）。
+  static const String errorParserFormat = '解析失败(格式错误)';
+
+  /// 解析失败细分：规则执行成功但无匹配结果。
+  static const String errorParserNoMatch = '解析失败(无匹配)';
+
+  /// 解析失败细分：所需能力未接入。
+  static const String errorParserCapability = '解析失败(能力缺失)';
+
+  /// 解析失败细分：书源缺少必需规则字段。
+  static const String errorParserRuleMissing = '解析失败(规则缺失)';
 
   /// 固定错误类别：未归类的其它错误。
   static const String errorOther = '其他';
@@ -194,6 +232,8 @@ class SourceOperationLog {
     String? field,
     int? count,
     Object? error,
+    String? detail,
+    String? stack,
   }) {
     try {
       if (_disposed) return;
@@ -206,6 +246,8 @@ class SourceOperationLog {
           field: field,
           count: count,
           error: error,
+          detail: detail,
+          stack: stack,
         )) {
           return;
         }
@@ -216,6 +258,8 @@ class SourceOperationLog {
         field: field,
         count: count,
         error: error,
+        detail: detail,
+        stack: stack,
       );
     } catch (_) {
       // 日志错误不得影响正常应用逻辑。
@@ -232,6 +276,8 @@ class SourceOperationLog {
     String? field,
     int? count,
     Object? error,
+    String? detail,
+    String? stack,
   }) {
     try {
       final context = Zone.current[_zoneKey];
@@ -243,6 +289,8 @@ class SourceOperationLog {
         field: field,
         count: count,
         error: error,
+        detail: detail,
+        stack: stack,
       );
     } catch (_) {
       // 日志错误不得影响正常应用逻辑。
@@ -264,7 +312,7 @@ class SourceOperationLog {
       final result = <String>[];
       if (!hasFilter) {
         for (final event in _standaloneEvents.reversed) {
-          result.add(_formatEvent(operationId: null, event: event));
+          result.addAll(_formatEvent(operationId: null, event: event));
         }
       }
       for (final operation in _operations.reversed) {
@@ -293,6 +341,33 @@ class SourceOperationLog {
     }
   }
 
+  /// 构造可写入 [note] / [mark] 的 `detail` 错误摘要。
+  ///
+  /// [ParserException] 只取结构化字段（kind / phase / field / 诊断码 /
+  /// 状态码 / message）；其它异常只取类型名与消息。写入日志前还会由
+  /// `_cleanDetail` 统一脱敏（URL 只留主机、凭据键值打码、限长）。
+  /// [prefix] 用于标注失败发生的上下文（如书源序号与名称）。
+  static String describeError(Object error, {String? prefix}) {
+    final parts = <String>[];
+    final head = prefix?.trim();
+    if (head != null && head.isNotEmpty) parts.add(head);
+    if (error is ParserException) {
+      parts.add('kind=${error.kind.name}');
+      parts.add('phase=${error.phase}');
+      final field = error.field;
+      if (field != null && field.isNotEmpty) parts.add('field=$field');
+      final code = error.diagnostic?.code;
+      if (code != null && code.isNotEmpty) parts.add('code=$code');
+      final status = error.statusCode;
+      if (status != null) parts.add('status=$status');
+      parts.add('msg=${error.message}');
+    } else {
+      parts.add('type=${error.runtimeType}');
+      parts.add('msg=$error');
+    }
+    return parts.join(' ');
+  }
+
   // -------------------------------------------------------------------------
   // 内部实现
   // -------------------------------------------------------------------------
@@ -304,6 +379,8 @@ class SourceOperationLog {
     String? field,
     int? count,
     Object? error,
+    String? detail,
+    String? stack,
   }) {
     if (_disposed) return;
     _appendToOperation(
@@ -313,6 +390,8 @@ class SourceOperationLog {
       field: field,
       count: count,
       error: error,
+      detail: detail,
+      stack: stack,
     );
   }
 
@@ -323,6 +402,8 @@ class SourceOperationLog {
     String? field,
     int? count,
     Object? error,
+    String? detail,
+    String? stack,
   }) {
     if (_disposed || operation.finished || operation.detached) return false;
     final event = _buildEvent(
@@ -331,6 +412,8 @@ class SourceOperationLog {
       field: field,
       count: count,
       error: error,
+      detail: detail,
+      stack: stack,
     );
     if (operation.events.length >= maxEventsPerOperation) {
       operation.events.removeAt(0);
@@ -348,6 +431,8 @@ class SourceOperationLog {
     String? field,
     int? count,
     Object? error,
+    String? detail,
+    String? stack,
   }) {
     _standaloneEvents.add(
       _buildEvent(
@@ -356,6 +441,8 @@ class SourceOperationLog {
         field: field,
         count: count,
         error: error,
+        detail: detail,
+        stack: stack,
       ),
     );
     while (_standaloneEvents.length > maxOperations) {
@@ -379,6 +466,8 @@ class SourceOperationLog {
     String? field,
     int? count,
     Object? error,
+    String? detail,
+    String? stack,
   }) {
     return _Event(
       time: DateTime.now(),
@@ -387,6 +476,8 @@ class SourceOperationLog {
       field: field == null ? null : _clip(field, maxFieldLength),
       count: count,
       errorCategory: error == null ? null : _classifyError(error),
+      detail: _cleanDetail(detail),
+      stack: _summarizeStack(stack),
     );
   }
 
@@ -417,7 +508,7 @@ class SourceOperationLog {
       );
     }
     for (final event in operation.events) {
-      result.add(_formatEvent(operationId: operation.id, event: event));
+      result.addAll(_formatEvent(operationId: operation.id, event: event));
     }
     if (operation.finished) {
       result.add(_formatSummary(operation));
@@ -433,7 +524,10 @@ class SourceOperationLog {
     return result;
   }
 
-  String _formatEvent({required int? operationId, required _Event event}) {
+  List<String> _formatEvent({
+    required int? operationId,
+    required _Event event,
+  }) {
     final buffer = StringBuffer()
       ..write(_formatTime(event.time))
       ..write(' ')
@@ -455,7 +549,16 @@ class SourceOperationLog {
     if (errorCategory != null) {
       buffer.write(' 错误:$errorCategory');
     }
-    return _clip(buffer.toString(), maxTextLength);
+    final lines = <String>[_clip(buffer.toString(), maxTextLength)];
+    final detail = event.detail;
+    if (detail != null && detail.isNotEmpty) {
+      lines.add('     ↳ 详情: $detail');
+    }
+    final stack = event.stack;
+    if (stack != null && stack.isNotEmpty) {
+      lines.add('     ↳ 堆栈: $stack');
+    }
+    return lines;
   }
 
   String _formatSummary(_Operation operation) {
@@ -559,6 +662,7 @@ String _classifyError(Object error) {
       return SourceOperationLog.errorHttp;
     }
     if (error is FormatException) return SourceOperationLog.errorFormat;
+    if (error is ParserException) return _classifyParserError(error);
     final typeName = error.runtimeType.toString();
     if (typeName.contains('ParserException')) {
       return SourceOperationLog.errorParser;
@@ -569,7 +673,50 @@ String _classifyError(Object error) {
   }
 }
 
+/// 解析失败细分：按 kind / phase / 诊断码 / 五态结果给出可定位类别。
+String _classifyParserError(ParserException error) {
+  final outcome = error.outcome;
+  final code = error.diagnostic?.code;
+  if (outcome == RuleOutcome.timeout || error.cause is TimeoutException) {
+    return SourceOperationLog.errorParserTimeout;
+  }
+  if (outcome == RuleOutcome.capabilityUnsupported) {
+    return SourceOperationLog.errorParserCapability;
+  }
+  if (outcome == RuleOutcome.ruleMissing) {
+    return SourceOperationLog.errorParserRuleMissing;
+  }
+  if (outcome == RuleOutcome.noMatch) {
+    return SourceOperationLog.errorParserNoMatch;
+  }
+  if (error.kind == ParserErrorKind.http || code == RuleDiagnosticCode.http) {
+    return SourceOperationLog.errorParserNetwork;
+  }
+  if (error.kind == ParserErrorKind.invalidFormat) {
+    return SourceOperationLog.errorParserFormat;
+  }
+  if (code != null && RuleDiagnosticCode.isTimeoutOrCancelled(code)) {
+    return SourceOperationLog.errorParserTimeout;
+  }
+  if (code != null && RuleDiagnosticCode.isUnsupported(code)) {
+    return SourceOperationLog.errorParserCapability;
+  }
+  if (error.kind == ParserErrorKind.ruleEvaluation) {
+    return SourceOperationLog.errorParserJs;
+  }
+  return SourceOperationLog.errorParser;
+}
+
 final RegExp _whitespacePattern = RegExp(r'\s+');
+
+final RegExp _urlPattern = RegExp(r'https?://[^\s<>"\)\]}]+');
+
+final RegExp _credentialPattern = RegExp(
+  r'''\b(token|password|passwd|pwd|secret|cookie|authorization|session|credential|api[_-]?key|access[_-]?key|key)\b\s*[=:]\s*[^\s&;，。"']+''',
+  caseSensitive: false,
+);
+
+final RegExp _controlPattern = RegExp(r'[\x00-\x1F\x7F]');
 
 /// 压缩空白并截断到 [max] 个 UTF-16 码元（不切断代理对）。
 String _clip(String value, int max) {
@@ -582,6 +729,49 @@ String _clip(String value, int max) {
     if (unit >= 0xD800 && unit <= 0xDBFF) end -= 1;
   }
   return '${compact.substring(0, end)}…';
+}
+
+/// 写入日志前的统一脱敏：URL 只保留 `scheme://host:port/…`，凭据键值打码，
+/// 控制字符转空格。
+String _sanitize(String value) {
+  var text = value.replaceAllMapped(_urlPattern, (match) {
+    final raw = match.group(0)!;
+    final uri = Uri.tryParse(raw);
+    final host = uri?.host ?? '';
+    if (host.isEmpty) return '[链接]';
+    final rawScheme = uri?.scheme ?? '';
+    final scheme = rawScheme.isEmpty ? 'http' : rawScheme;
+    final port = uri != null && uri.hasPort ? ':${uri.port}' : '';
+    return '$scheme://$host$port/…';
+  });
+  text = text.replaceAllMapped(
+    _credentialPattern,
+    (match) => '${match.group(1)}=***',
+  );
+  return text.replaceAll(_controlPattern, ' ');
+}
+
+String? _cleanDetail(String? detail) {
+  if (detail == null) return null;
+  final text = _clip(_sanitize(detail), SourceOperationLog.maxDetailLength);
+  return text.isEmpty ? null : text;
+}
+
+/// 堆栈摘要：只保留前 [SourceOperationLog.maxStackFrames] 帧并脱敏。
+String? _summarizeStack(String? stack) {
+  if (stack == null) return null;
+  final frames = stack
+      .split('\n')
+      .map((line) => line.trim())
+      .where((line) => line.isNotEmpty)
+      .take(SourceOperationLog.maxStackFrames)
+      .toList();
+  if (frames.isEmpty) return null;
+  final text = _clip(
+    _sanitize(frames.join(' | ')),
+    SourceOperationLog.maxStackLength,
+  );
+  return text.isEmpty ? null : text;
 }
 
 class _Operation {
@@ -658,6 +848,8 @@ class _Event {
     this.field,
     this.count,
     this.errorCategory,
+    this.detail,
+    this.stack,
   });
 
   final DateTime time;
@@ -666,6 +858,8 @@ class _Event {
   final String? field;
   final int? count;
   final String? errorCategory;
+  final String? detail;
+  final String? stack;
 
   bool get isHttp => stage.startsWith('HTTP');
 
