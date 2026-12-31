@@ -688,7 +688,7 @@ void main() {
     await pumpShelf(tester, size: const Size(1440, 900), textScale: 2.0);
 
     expect(tester.getSize(find.byType(ShelfSidebar)).width, 232);
-    expect(find.text('墨读'), findsOneWidget);
+    expect(find.text('映想'), findsOneWidget);
     expect(find.text('全部书籍'), findsWidgets);
     final paragraph = tester.renderObject<RenderParagraph>(
       find.text('LEGADO-CROSS READER'),
