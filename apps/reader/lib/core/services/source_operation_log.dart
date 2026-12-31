@@ -376,7 +376,7 @@ class SourceOperationLog {
     return parts.join(' ');
   }
 
-  /// 日志可显示的原因码白名单（16 个固定枚举）。
+  /// 日志可显示的原因码白名单（17 个固定枚举）。
   ///
   /// 白名单之外的取值一律记为 `unknown`，避免把脚本或异常原文写进日志。
   static const Set<String> _loggableReasonCodes = <String>{
@@ -396,6 +396,7 @@ class SourceOperationLog {
     'response_too_large',
     'cancelled',
     'risk_control',
+    'challenge',
   };
 
   static String? _safeReasonCode(String? raw) {

@@ -37,6 +37,13 @@ abstract final class RuleDiagnosticCode {
   /// 风控细分原因码（与 [riskControl] 配套，供日志原因码白名单识别）。
   static const String riskControlReason = 'risk_control';
 
+  /// 挑战页细分原因码（与 [riskControl] 配套，供日志原因码白名单识别）。
+  ///
+  /// 由挑战页识别器（`core/parser/challenge_detector.dart`）命中后写入，
+  /// 与按 HTTP 状态码判定的 [riskControlReason] 区分，便于排查
+  /// 「站点要求人机验证」类拦截。
+  static const String riskControlChallengeReason = 'challenge';
+
   /// 加解密能力执行失败。
   static const String crypto = 'E_CRYPTO';
 

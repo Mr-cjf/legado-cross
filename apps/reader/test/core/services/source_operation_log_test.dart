@@ -108,6 +108,18 @@ void main() {
           '解析失败(风控)',
         ),
         (
+          ParserException.fromDiagnostic(
+            diagnostic: const JsDiagnostic(
+              code: RuleDiagnosticCode.riskControl,
+              message: '站点要求人机验证，当前请求被拦截',
+              reasonCode: RuleDiagnosticCode.riskControlChallengeReason,
+            ),
+            phase: 'search',
+            statusCode: 403,
+          ),
+          '解析失败(风控)',
+        ),
+        (
           const ParserException(
             kind: ParserErrorKind.http,
             phase: 'search',
@@ -252,6 +264,21 @@ void main() {
       expect(riskDetail, contains('code=E_RISK_CONTROL'));
       expect(riskDetail, contains('reason=risk_control'));
       expect(riskDetail, contains('status=403'));
+
+      final challenge = ParserException.fromDiagnostic(
+        diagnostic: const JsDiagnostic(
+          code: RuleDiagnosticCode.riskControl,
+          message: '站点要求人机验证，当前请求被拦截',
+          reasonCode: RuleDiagnosticCode.riskControlChallengeReason,
+        ),
+        phase: 'search',
+        statusCode: 403,
+      );
+      final challengeDetail = SourceOperationLog.describeError(challenge);
+      expect(challengeDetail, contains('code=E_RISK_CONTROL'));
+      expect(challengeDetail, contains('reason=challenge'));
+      expect(challengeDetail, contains('status=403'));
+      expect(challengeDetail, isNot(contains('reason=unknown')));
 
       final unknown = ParserException.fromDiagnostic(
         diagnostic: const JsDiagnostic(
