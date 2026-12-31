@@ -21,7 +21,8 @@ import 'regex_rule.dart';
 /// 支持的提取（`@attr` 或 Legado 规则的最后一段）：
 /// - `text`（默认）：元素聚合文本
 /// - `ownText`：元素自身直接文本节点拼接
-/// - `html` / `outerHtml`：元素 outerHtml
+/// - `html` / `outerHtml`：元素 outerHtml，先移除子树内的 `script` / `style`
+/// - `all`：元素 outerHtml，保留 `script` / `style`（Legado `@all` 语义）
 /// - `innerHtml`：元素 innerHtml
 /// - `tag`：元素标签名（`localName`）
 /// - 其它名称：按 HTML 属性名提取（如 `href`、`data-id`，以及含 `:` 的
@@ -367,6 +368,7 @@ class CssRule {
       case 'text':
       case 'ownText':
       case 'html':
+      case 'all':
       case 'innerHtml':
       case 'outerHtml':
       case 'tag':
@@ -1149,7 +1151,11 @@ class CssRule {
       }
       return buffer.toString();
     }
-    if (attr == 'html' || attr == 'outerHtml') return el.outerHtml;
+    if (attr == 'html' || attr == 'outerHtml') {
+      return _htmlWithoutScriptAndStyle(el);
+    }
+    // Legado `@all`：outerHtml 原样返回，不移除 script / style。
+    if (attr == 'all') return el.outerHtml;
     if (attr == 'innerHtml') return el.innerHtml;
     if (attr == 'tag') return el.localName ?? '';
     final direct = el.attributes[attr];
@@ -1161,6 +1167,19 @@ class CssRule {
       }
     }
     return null;
+  }
+
+  /// `html` / `outerHtml` 提取：元素 outerHtml，先移除子树内的 `script` /
+  /// `style`（对齐 Legado `AnalyzeByJSoup.getResultLast` 的 html 分支）。
+  ///
+  /// 文档实例由 [HtmlDocumentCache] 在多次求值间共享，不能原地改 DOM：在元素
+  /// 深拷贝上移除后再序列化，保证同一文档上其它规则（及后续 `@all`）不受影响。
+  static String _htmlWithoutScriptAndStyle(dom.Element el) {
+    final clone = el.clone(true);
+    for (final node in clone.querySelectorAll('script, style')) {
+      node.remove();
+    }
+    return clone.outerHtml;
   }
 
   // ---------------------------------------------------------------------------

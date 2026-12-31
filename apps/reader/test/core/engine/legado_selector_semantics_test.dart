@@ -38,6 +38,12 @@ const String _xml =
     '<rss><channel><item><title>A</title></item>'
     '<item><title>B</title></item></channel></rss>';
 
+const String _scriptHtml = '''
+<html><body>
+<div id="article"><script>var ad = "广告";</script><style>.ad{display:none}</style><p>正文<script>track();</script></p></div>
+</body></html>
+''';
+
 /// 直接调用 Legado 默认路径的 CSS 规则求值。
 List<String> _legado(String content, String rule, {bool all = true}) {
   return CssRule.evaluate(
@@ -232,6 +238,63 @@ void main() {
         '四',
         '五',
       ]);
+    });
+  });
+
+  group('Legado 提取器：@html 移除 script/style，@all 保留', () {
+    test('@html 移除元素内的 script / style 内容', () {
+      final values = _legado(_scriptHtml, 'id.article@html');
+      expect(values, hasLength(1));
+      final html = values.single;
+      expect(html, contains('id="article"'));
+      expect(html, contains('<p>正文</p>'));
+      expect(html, isNot(contains('<script')));
+      expect(html, isNot(contains('track()')));
+      expect(html, isNot(contains('var ad')));
+      expect(html, isNot(contains('<style')));
+      expect(html, isNot(contains('.ad{display:none}')));
+    });
+
+    test('@outerHtml 与 @html 同样移除 script / style', () {
+      expect(
+        _legado(_scriptHtml, 'id.article@outerHtml'),
+        _legado(_scriptHtml, 'id.article@html'),
+      );
+    });
+
+    test('@all 保留 script / style（不移除）', () {
+      final all = _legado(_scriptHtml, 'id.article@all').single;
+      expect(all, contains('<script>var ad = "广告";</script>'));
+      expect(all, contains('<style>.ad{display:none}</style>'));
+      expect(all, contains('track()'));
+    });
+
+    test('无 script/style 时 @html 结果与 @all 一致（行为未变）', () {
+      final html = _legado(_attrHtml, 'div#box@html').single;
+      expect(html, contains('<div id="box">'));
+      expect(html, contains('<span>内容</span>'));
+      expect(html, contains('xlink:href="/x"'));
+      expect(html, _legado(_attrHtml, 'div#box@all').single);
+    });
+
+    test('移除只发生在本次提取，不污染共享缓存文档', () {
+      final first = _legado(_scriptHtml, 'id.article@html').single;
+      expect(first, isNot(contains('<script')));
+      // 同一份内容（命中 HtmlDocumentCache 同一文档）再取 @all 仍含 script/style。
+      final all = _legado(_scriptHtml, 'id.article@all').single;
+      expect(all, contains('<script>var ad = "广告";</script>'));
+      expect(all, contains('<style>.ad{display:none}</style>'));
+      // 再取一次 @html 结果稳定。
+      expect(_legado(_scriptHtml, 'id.article@html').single, first);
+    });
+
+    test('引擎入口 @@id.article@html / @@id.article@all 与 @css 路径生效', () async {
+      final html = await run('@@id.article@html', content: _scriptHtml);
+      expect(html.values.single, isNot(contains('<script')));
+      final all = await run('@@id.article@all', content: _scriptHtml);
+      expect(all.values.single, contains('<script>var ad = "广告";</script>'));
+      final css = await run('@css:#article@html', content: _scriptHtml);
+      expect(css.values.single, isNot(contains('<script')));
     });
   });
 
