@@ -2180,6 +2180,7 @@ class SourceParser {
     RuleDiagnosticCode.permissionDenied,
     RuleDiagnosticCode.jsException,
     RuleDiagnosticCode.http,
+    RuleDiagnosticCode.riskControl,
     RuleDiagnosticCode.crypto,
     RuleDiagnosticCode.storage,
     RuleDiagnosticCode.resourceLimit,
@@ -2573,13 +2574,21 @@ class SourceParser {
     final SourceResponse checkedResponse = loginCheck.response;
     final checkedUrl = _pageUrl(checkedResponse, request.url);
     if (!checkedResponse.isSuccess) {
+      // 只按 HTTP 状态码判定风控：403 / 429 归为风控诊断码，其它非 2xx
+      // 保持 E_HTTP；不解析响应正文、不读自定义响应头，也不改变请求行为。
+      final risk = RuleDiagnosticCode.isRiskControlStatus(
+        checkedResponse.statusCode,
+      );
       throw ParserException.fromDiagnostic(
         diagnostic: JsDiagnostic(
-          code: RuleDiagnosticCode.http,
+          code: risk ? RuleDiagnosticCode.riskControl : RuleDiagnosticCode.http,
           message: 'HTTP 状态码 ${checkedResponse.statusCode}',
           // 登录检查已降级时把固定失败码作为细分原因保留，便于排查
-          // 「脚本没能修正未登录响应」与普通 HTTP 失败的区别。
-          reasonCode: loginCheckDiagnostic?.code,
+          // 「脚本没能修正未登录响应」与普通 HTTP 失败的区别；无登录检查
+          // 原因时，风控状态记录风控原因码。
+          reasonCode:
+              loginCheckDiagnostic?.code ??
+              (risk ? RuleDiagnosticCode.riskControlReason : null),
         ),
         phase: phase,
         url: checkedUrl,

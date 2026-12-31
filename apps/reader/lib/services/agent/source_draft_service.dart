@@ -130,7 +130,7 @@ class SourceDraftService {
     required AtomicJsonStore store,
     required BookSourceRepository repository,
     required SourceDebugger debugger,
-    String searchKeyword = '我的',
+    String searchKeyword = '',
   }) async {
     if (repository is! FileBookSourceRepository) {
       throw ArgumentError.value(
@@ -139,9 +139,9 @@ class SourceDraftService {
         'SourceDraftService 需要支持条件提交的 FileBookSourceRepository',
       );
     }
-    final keyword = searchKeyword.trim().isEmpty
-        ? SourceDebugger.verifyDefaultKeyword
-        : searchKeyword.trim();
+    // 空串表示由验证路径（`SourceDebugger.verifyCandidate`）按校验词表随机取词，
+    // 实际使用的关键词会记录在搜索阶段文案中，便于复现。
+    final keyword = searchKeyword.trim();
     final drafts = <String, SourceDraft>{};
     var envelopeRevision = 0;
     final StoredJson stored;

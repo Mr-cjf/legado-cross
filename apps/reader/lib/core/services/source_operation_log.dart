@@ -132,6 +132,9 @@ class SourceOperationLog {
   /// 解析失败细分：网络 / HTTP。
   static const String errorParserNetwork = '解析失败(网络)';
 
+  /// 解析失败细分：风控（HTTP 403 / 429）。
+  static const String errorParserRisk = '解析失败(风控)';
+
   /// 解析失败细分：JS 执行异常。
   static const String errorParserJs = '解析失败(JS异常)';
 
@@ -373,7 +376,7 @@ class SourceOperationLog {
     return parts.join(' ');
   }
 
-  /// 日志可显示的桥内部原因码白名单（15 个固定枚举）。
+  /// 日志可显示的原因码白名单（16 个固定枚举）。
   ///
   /// 白名单之外的取值一律记为 `unknown`，避免把脚本或异常原文写进日志。
   static const Set<String> _loggableReasonCodes = <String>{
@@ -392,6 +395,7 @@ class SourceOperationLog {
     'request_body_too_large',
     'response_too_large',
     'cancelled',
+    'risk_control',
   };
 
   static String? _safeReasonCode(String? raw) {
@@ -719,6 +723,10 @@ String _classifyParserError(ParserException error) {
   }
   if (outcome == RuleOutcome.noMatch) {
     return SourceOperationLog.errorParserNoMatch;
+  }
+  if (code == RuleDiagnosticCode.riskControl ||
+      RuleDiagnosticCode.isRiskControlStatus(error.statusCode)) {
+    return SourceOperationLog.errorParserRisk;
   }
   if (error.kind == ParserErrorKind.http || code == RuleDiagnosticCode.http) {
     return SourceOperationLog.errorParserNetwork;

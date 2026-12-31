@@ -4,6 +4,7 @@ import 'package:legado_cross/core/contracts/source_http_client.dart';
 import 'package:legado_cross/core/engine/isolate_js_evaluator.dart';
 import 'package:legado_cross/core/engine/js_interpreter_evaluator.dart';
 import 'package:legado_cross/core/models/book_source.dart';
+import 'package:legado_cross/core/parser/verify_search_keywords.dart';
 import 'package:legado_cross/core/services/services.dart';
 
 import '../parser/parser_test_support.dart';
@@ -34,6 +35,16 @@ void main() {
     expect(services.debugger, isNotNull);
     expect(services.checker, isNotNull);
     expect(await services.repository.getAll(), isEmpty);
+  });
+
+  test('默认校验关键词为空串，装配后的 SourceChecker 从词表取词', () {
+    const config = AppServicesConfig();
+    expect(config.checkerSearchKeyword, '');
+
+    final services = createDefaultAppServices();
+    addTearDown(services.close);
+
+    expect(kVerifySearchKeywords, contains(services.checker.searchKeyword));
   });
 
   test('可传入配置、初始书源与注入的 HTTP 客户端 / 规则引擎', () async {

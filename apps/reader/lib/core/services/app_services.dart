@@ -46,7 +46,7 @@ class AppServicesConfig {
     this.maxPages = 20,
     this.debugTimeout = const Duration(seconds: 120),
     this.checkerMaxUrls = 50,
-    this.checkerSearchKeyword = '我的',
+    this.checkerSearchKeyword = '',
     this.checkerPerSourceTimeout = const Duration(seconds: 20),
     this.jsEvaluationMode = JsEvaluationMode.inProcess,
   });
@@ -66,7 +66,7 @@ class AppServicesConfig {
   /// 单次书源校验最大地址数。
   final int checkerMaxUrls;
 
-  /// 书源校验搜索关键词。
+  /// 书源校验搜索关键词（空串表示装配时从校验词表随机取词）。
   final String checkerSearchKeyword;
 
   /// 单书源校验超时。

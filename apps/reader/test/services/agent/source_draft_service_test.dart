@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:legado_cross/core/contracts/source_http_client.dart';
 import 'package:legado_cross/core/models/book_source.dart';
 import 'package:legado_cross/core/parser/parser.dart';
+import 'package:legado_cross/core/parser/verify_search_keywords.dart';
 import 'package:legado_cross/core/persistence/atomic_json_store.dart';
 import 'package:legado_cross/core/persistence/file_book_source_repository.dart';
 import 'package:legado_cross/core/services/services.dart';
@@ -484,6 +485,22 @@ void main() {
       expect(failed.lastError, contains('content'));
       expect(failed.verification!.verified, isFalse);
       expect(h.http.requests, isNotEmpty);
+    });
+
+    test('未显式配置关键词时由校验路径从词表取词并记录在搜索阶段文案', () async {
+      final h = await _Harness.open(searchKeyword: '');
+      addTearDown(h.dispose);
+
+      final draft = await h.service.createDraft(_source());
+      final verified = await h.service.verifyDraft(draft.id);
+
+      final searchStage = verified.verification!.stages.firstWhere(
+        (stage) => stage.stage == 'search',
+      );
+      // 默认不显式指定关键词：实际关键词来自词表，并记录在搜索阶段文案中。
+      final matched = RegExp(r'搜索关键词：(.+)$').firstMatch(searchStage.message);
+      expect(matched, isNotNull);
+      expect(kVerifySearchKeywords, contains(matched!.group(1)));
     });
 
     test('失败草案修订后回到 unverified 并清空失败信息', () async {
