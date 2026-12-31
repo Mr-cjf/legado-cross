@@ -1,9 +1,9 @@
 import 'package:html/dom.dart' as dom;
-import 'package:html/parser.dart' as html_parser;
 import 'package:xml/xml.dart';
 import 'package:xml/xpath.dart';
 
 import '../contracts/rule_engine.dart';
+import 'html_document_cache.dart';
 
 /// XPath 规则求值（基于 `package:xml` 的 XPath 引擎）。
 ///
@@ -21,6 +21,13 @@ import '../contracts/rule_engine.dart';
 /// 未知函数 / 未知变量）时，会向 [diagnostics] 追加一条
 /// `RuleDiagnosticCode.capabilityUnsupported` 诊断，避免把「能力缺失」静默
 /// 当成「正常无匹配」。
+///
+/// 解析结果按内容做 LRU 缓存（HTML 解析见 [HtmlDocumentCache]，XML 树解析 /
+/// 转换见本类的 `_xmlParseCache` / `_xmlDocumentCache`），同一份内容重复求值
+/// 复用同一文档实例。容量上限与 [HtmlDocumentCache] 共用：条目数
+/// [HtmlDocumentCache.maxEntries]、单条长度
+/// [HtmlDocumentCache.maxEntryLength]、总字符数
+/// [HtmlDocumentCache.maxTotalLength]。
 class HtmlXPath {
   HtmlXPath._();
 
@@ -101,15 +108,31 @@ class HtmlXPath {
     return out;
   }
 
+  /// 合法 XML 文本的解析结果缓存（解析失败不入缓存）。
+  static final ContentLruCache<XmlDocument> _xmlParseCache =
+      ContentLruCache<XmlDocument>();
+
+  /// HTML 转 XML 树的转换结果缓存。
+  static final ContentLruCache<XmlDocument> _xmlDocumentCache =
+      ContentLruCache<XmlDocument>();
+
+  static int _xmlParseCount = 0;
+  static int _xmlConvertCount = 0;
+
+  /// 真正调用 `XmlDocument.parse` 的次数（XML 解析缓存命中不计入；解析失败
+  /// 的尝试也计入，因为确实发起了一次解析）。
+  static int get debugXmlParseCount => _xmlParseCount;
+
+  /// 真正执行 HTML→XML 转换的次数（转换缓存命中不计入）。
+  static int get debugXmlConvertCount => _xmlConvertCount;
+
   static XmlDocument? _parseDocument(String text) {
     final trimmed = text.trimLeft();
     if (trimmed.isEmpty) return null;
     if (trimmed.startsWith('<?xml') || trimmed.startsWith('<')) {
-      try {
-        return XmlDocument.parse(text);
-      } catch (_) {
-        // 不是合法 XML（例如普通 HTML 片段），回退到 HTML 转 XML 树
-      }
+      final parsed = _parseXml(text);
+      if (parsed != null) return parsed;
+      // 不是合法 XML（例如普通 HTML 片段），回退到 HTML 转 XML 树
     }
     try {
       return parseHtmlAsXml(text);
@@ -118,15 +141,38 @@ class HtmlXPath {
     }
   }
 
+  /// 按 XML 解析并缓存成功结果；失败返回 null（由调用方回退 HTML 路径）。
+  static XmlDocument? _parseXml(String text) {
+    final cached = _xmlParseCache.lookup(text);
+    if (cached != null) return cached;
+    _xmlParseCount++;
+    try {
+      final parsed = XmlDocument.parse(text);
+      _xmlParseCache.store(text, parsed);
+      return parsed;
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// 把 HTML 字符串解析为 XML 树：注释丢弃，标签名与属性名做合法性清洗，
   /// 文本节点去除 XML 非法控制字符。
+  ///
+  /// HTML 解析本身由 [HtmlDocumentCache] 按内容复用；转换出的 [XmlDocument]
+  /// 也按同一文本做 LRU 缓存（命中返回同一实例），避免同一份内容被反复转换。
+  /// 容量上限与 [HtmlDocumentCache] 一致（条目数、单条长度、总字符数），超长
+  /// 或空内容不写入缓存。缓存结果只用于只读查询 / 序列化。
   static XmlDocument parseHtmlAsXml(String html) {
-    final document = html_parser.parse(html);
+    final cached = _xmlDocumentCache.lookup(html);
+    if (cached != null) return cached;
+    _xmlConvertCount++;
+    final document = HtmlDocumentCache.parse(html);
     final root = document.documentElement;
-    if (root == null) {
-      return XmlDocument(<XmlNode>[XmlElement(XmlName('root'))]);
-    }
-    return XmlDocument(<XmlNode>[_convertElement(root, isRoot: true)]);
+    final parsed = root == null
+        ? XmlDocument(<XmlNode>[XmlElement(XmlName('root'))])
+        : XmlDocument(<XmlNode>[_convertElement(root, isRoot: true)]);
+    _xmlDocumentCache.store(html, parsed);
+    return parsed;
   }
 
   static XmlElement _convertElement(dom.Element el, {bool isRoot = false}) {

@@ -2,11 +2,11 @@
 
 ## 下载试用版
 
-**[下载 Android APK](https://github.com/Mr-cjf/legado-cross/releases/download/preview-c6af740/legado-cross-android.apk)**　**[下载 Windows x64 ZIP](https://github.com/Mr-cjf/legado-cross/releases/download/preview-c6af740/legado-cross-windows-x64.zip)**
+**[下载 Android APK](https://github.com/Mr-cjf/legado-cross/releases/download/preview-cb0aa73/legado-cross-android.apk)**　**[下载 Windows x64 ZIP](https://github.com/Mr-cjf/legado-cross/releases/download/preview-cb0aa73/legado-cross-windows-x64.zip)**
 
-[版本说明](https://github.com/Mr-cjf/legado-cross/releases/tag/preview-c6af740) · [SHA-256 校验和](https://github.com/Mr-cjf/legado-cross/releases/download/preview-c6af740/SHA256SUMS.txt)
+[版本说明](https://github.com/Mr-cjf/legado-cross/releases/tag/preview-cb0aa73) · [SHA-256 校验和](https://github.com/Mr-cjf/legado-cross/releases/download/preview-cb0aa73/SHA256SUMS.txt)
 
-当前试用版为 1.0.14+15（`preview-c6af740`）。Android 7.0 及以上（minSdk 24），安装这一个 APK 即可。本版使用正式发布签名，与旧测试签名版不兼容覆盖安装——先备份阅读数据，卸载旧版 `preview-db15d36`，再手动安装本版 APK，此后同证书可覆盖升级。已安装 `preview-6f1b942`（1.0.6+7）可直接覆盖升级。已安装 `preview-903a8de`（1.0.7+8）可直接覆盖升级。已安装 `preview-3362b4f`（1.0.8+9）可直接覆盖升级。已安装 `preview-394d901`（1.0.9+10）可直接覆盖升级。已安装 `preview-14d0a2d`（1.0.10+11）可直接覆盖升级。已安装 `preview-614359c`（1.0.11+12）可直接覆盖升级。已安装 `preview-8204dcb`（1.0.12+13）可直接覆盖升级。已安装 `preview-e231a17`（1.0.13+14）可直接覆盖升级。
+当前试用版为 1.0.15+16（`preview-cb0aa73`）。Android 7.0 及以上（minSdk 24），安装这一个 APK 即可。本版使用正式发布签名，与旧测试签名版不兼容覆盖安装——先备份阅读数据，卸载旧版 `preview-db15d36`，再手动安装本版 APK，此后同证书可覆盖升级。已安装 `preview-6f1b942`（1.0.6+7）可直接覆盖升级。已安装 `preview-903a8de`（1.0.7+8）可直接覆盖升级。已安装 `preview-3362b4f`（1.0.8+9）可直接覆盖升级。已安装 `preview-394d901`（1.0.9+10）可直接覆盖升级。已安装 `preview-14d0a2d`（1.0.10+11）可直接覆盖升级。已安装 `preview-614359c`（1.0.11+12）可直接覆盖升级。已安装 `preview-8204dcb`（1.0.12+13）可直接覆盖升级。已安装 `preview-e231a17`（1.0.13+14）可直接覆盖升级。已安装 `preview-c6af740`（1.0.14+15）可直接覆盖升级。
 
 Windows x64：将 `legado-cross-windows-x64.zip` 完整解压到任意可写目录后运行其中的 `legado_cross.exe`（本分支起打包脚本改为平铺结构、无顶层目录，解压即用；当前公开预发布 `preview-c6af740` 的包内顶层为 `legado-cross-windows-x64/` 目录）。本版未签名，运行前需安装 VC++ 2015–2022 x64 Redistributable，详见 [windows-install.md](docs/windows-install.md)。
 
