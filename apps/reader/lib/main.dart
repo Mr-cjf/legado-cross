@@ -16,6 +16,12 @@ import 'features/reader/presentation/reader_theme.dart';
 import 'features/reader/presentation/shelf_components.dart';
 import 'services/agent_host/agent_host.dart' show AgentRuntimeManifest;
 
+/// 应用级导航键：书源人机验证宿主通过它在全局 Navigator 上弹出验证窗口。
+///
+/// 传给 [ReaderApp] 的 `MaterialApp`；`AppRuntime.create` 创建统一的人机验证
+/// 宿主（Android / Windows / macOS / iOS）时复用同一 key（由下方接线传入）。
+final GlobalKey<NavigatorState> appNavigatorKey = GlobalKey<NavigatorState>();
+
 /// 映想 · legado-cross 本地阅读器入口。
 ///
 /// 启动流程（不阻塞首帧）：
@@ -69,6 +75,8 @@ class _BootstrapAppState extends State<_BootstrapApp> {
       final manifest = Platform.isAndroid ? null : await _loadRuntimeManifest();
       runtime = await AppRuntime.create(
         runtimeManifest: manifest,
+        // 人机验证宿主通过这个 key 在全局 Navigator 上弹出验证窗口。
+        navigatorKey: appNavigatorKey,
         // 生产装配显式启用 worker 求值：书源 JS 超时/取消可强制终止 worker
         // isolate，不阻塞主 isolate；测试不传配置即保持 inProcess。
         config: const AppServicesConfig(
@@ -180,6 +188,7 @@ class _BootstrapAppState extends State<_BootstrapApp> {
         controller: controller,
         importService: importService,
         agentController: agentController,
+        navigatorKey: appNavigatorKey,
       ),
     );
   }
