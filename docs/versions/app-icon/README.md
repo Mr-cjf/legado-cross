@@ -6,9 +6,9 @@
 | 需求名称 | 应用图标与显示名 |
 | 绑定功能分支 | feature/设计应用图标 |
 | 目标合并分支 | main |
-| 需求状态 | 待验收 |
+| 需求状态 | 已合并（PR #20 合并 `e231a17`）并随 `1.0.13+14` 发布 `preview-e231a17`（Release id `505259286`，CI run `52948161474` success）；五端实机验收待设备验证 |
 | 创建日期 | 2026-12-31 |
-| 更新日期 | 2026-12-31 |
+| 更新日期 | 2026-12-31（含 1.0.13+14 发布记录回写） |
 
 ## 背景与目标
 
@@ -71,6 +71,17 @@ legado-cross 阅读器（`apps/reader`，Flutter 客户端）六个平台（Andr
 - **S5 证据与文档收尾（2026-12-31 完成）**：验收证据 `docs/evidence/app-icon/README.md`（逐条验收表、未验证端清单、截图）与 `docs/evidence/app-icon/git-status.txt`；同步 `docs/platform-matrix.md` 图标/显示名状态与顶层 `README.md` 待办行；本需求文档状态更新为「待验收」并同步 `docs/versions/README.md` 索引。
 - **S6 Android 资源修复与构建补验（2026-12-31 完成）**：`drawable/launch_background.xml` 与 `drawable-v21/launch_background.xml` 将颜色字面量误用于 `android:drawable`（aapt2 报错），改为 `<item><shape android:shape="rectangle"><solid android:color="#F8F7F3" /></shape></item>`（提交 `5449d2a`）；纯 ASCII 副本 + `FLUTTER_STORAGE_BASE_URL=https://storage.googleapis.com` 下 `flutter build apk --debug --no-pub` exit 0（64.3s），`app-debug.apk` 173,930,998 B（sha256 `CDBFD825AE5291C3EF56D81D5794208366E62F5177A301AA8A9292D611DBD385`），aapt2 校验 label=映想、roundIcon、五档图标与 anydpi-v26、v31 启动屏属性通过；实机与 Android 12+ 冷启动仍待验证；同名测试断言随显示名同步（提交 `78bef60`）。证据见 `docs/evidence/app-icon/README.md` 第 7 项补验。
 
+### 2026-12-31 发布记录（1.0.13+14 / preview-e231a17）
+
+- 预发布 [preview-e231a17](https://github.com/Mr-cjf/legado-cross/releases/tag/preview-e231a17)（`映想 1.0.13 试用版`，prerelease，Release id `505259286`）已创建，代码基线 `e231a17`（PR #20 合并 `e231a17ae4cdf624bdea14c9ecbf28f03fb2ff73`）；构建 CI run [`52948161474`](https://github.com/Mr-cjf/legado-cross/actions/runs/52948161474) 为 `success`（`main` push，head `e231a17ae4cdf624bdea14c9ecbf28f03fb2ff73`）。
+- 三资产 sha256（与 Release 上传的 `SHA256SUMS.txt` 一致）：
+  - `legado-cross-android.apk`（105014532 B）：`8b67448003586bfb331189e81ccc7cda1721822b5c4465386d583fcc8df1adc7`
+  - `legado-cross-windows-x64.zip`（16733593 B）：`ba2d73a0e042926c44345636a507bf92db642e833e58cb60abd842d2eea3cf5e`
+  - `SHA256SUMS.txt`（186 B）：`bcbb44d4414f990f2d7fafbc9061a9ba19662f36ded717d3efb7427829375f11`
+- 发版后回写已同步：`updates/preview.json`（仅保留 `preview-e231a17` 一条与三项资产，body 与 Release 一致）、`README.md`（下载入口 / 版本说明 / 校验和链接切到 `preview-e231a17`，当前试用版标注 1.0.13+14，补 `preview-8204dcb`（1.0.12+13）可直接覆盖升级）、`docs/windows-install.md`（适用范围、代码基线 `e231a17` 与 SHA256SUMS 链接）、`docs/versions/README.md` 本需求索引状态、本文档发布记录。
+- 入口：下载见 [README](../../../README.md) 顶部；校验见 [SHA256SUMS.txt](https://github.com/Mr-cjf/legado-cross/releases/download/preview-e231a17/SHA256SUMS.txt)；Windows 说明见 [windows-install.md](../../windows-install.md)；证据入口见 [docs/evidence/app-icon/README.md](../../evidence/app-icon/README.md)。
+- 五端实机验收仍未做（Android 实机图标/启动图与 Android 12+ 冷启动、iOS/macOS/Linux 实机待设备验证；Windows 已本机启动验证），未勾选验收项保持未勾选。
+
 ## 应用图标与显示名全量落地（1.0.13+14）
 
 本轮把「页窗」图标与「映想」显示名落到六个平台与全部资源，并修复 Android 启动背景资源缺陷：
@@ -123,3 +134,4 @@ legado-cross 阅读器（`apps/reader`，Flutter 客户端）六个平台（Andr
 | 2026-12-31 | 视觉审阅反馈（Android 12+ 启动屏米白页与窗口同色、iOS 启动屏白底边界、16px 圆日辨识度、macOS 18px 托盘模板连通） | 新增 v31 启动屏墨绿图标衬底、storyboard 背景 `#F8F7F3`；小尺寸档几何改为页片 25%×50%/偏移 27%/圆日半径 11.5%/日心上移 3.125%（16px 圆日 3.68px、页缝 4.70px）；托盘模板改用独立 `TRAY` 几何（页片 24%×50%/偏移 26.5%/圆日半径 7.0%） | `scripts/generate_app_icons.py`、全部 68 个生成产物、`values-v31`/`values-night-v31` `styles.xml`、`LaunchScreen.storyboard`、两份 README | 已完成：`--check` exit 0、两次生成 sha256 一致；Android 12+ 冷启动与 iOS/macOS 实机观感待验证 |
 | 2026-12-31 | 最终验证与证据收尾（S4/S5） | 状态「进行中」→「待验收」；验收标准勾选已完成项，未验证端保留 `[ ]` 并标「待设备验证」；补 S4/S5 证据引用 | 本文件、`docs/versions/README.md` 索引、`docs/evidence/app-icon/README.md`、`docs/evidence/app-icon/git-status.txt`、`docs/platform-matrix.md`、`README.md` | Windows 构建+启动+截图已验证；静态校验、幂等、标准验证命令与文本检查全部通过；Android APK 本机未构建（环境原因），其余端待设备验证 |
 | 2026-12-31 | Android 补验发现真实资源缺陷（aapt2 颜色字面量误用于 `android:drawable`） | 启动背景颜色改为 `<shape><solid android:color="#F8F7F3" /></shape>`；Android 状态由「待验证（APK 未构建）」改为「部分验证（debug APK 构建 + aapt2 校验通过，实机待验证）」，实机项保持未勾 | 两个 `launch_background.xml`、`shelf_page_test.dart` 显示名断言、`docs/evidence/app-icon/README.md`、`docs/platform-matrix.md`、本文件 | 修复后纯 ASCII 副本构建 exit 0（64.3s，173,930,998 B），aapt2 校验通过；实机待验证 |
+| 2026-12-31 | 用户授权发版后回写 1.0.13+14 发布信息与下载入口 | 原「1.0.13+14 升版完成、发布记录待发版后回写」 → `1.0.13+14` 已发布 `preview-e231a17`（Release id `505259286`，CI run `52948161474` success），补录三资产 sha256 与已同步清单 | `updates/preview.json`、`README.md`、`docs/windows-install.md`、本文档、[版本与功能分支规范](../README.md) 需求索引 | 同步下载入口 / 校验链接 / 索引状态并补发布记录；未改代码、版本号与 workflows；五端实机验收仍未做 |

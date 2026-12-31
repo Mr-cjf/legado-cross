@@ -2,11 +2,11 @@
 
 ## 下载试用版
 
-**[下载 Android APK](https://github.com/Mr-cjf/legado-cross/releases/download/preview-8204dcb/legado-cross-android.apk)**　**[下载 Windows x64 ZIP](https://github.com/Mr-cjf/legado-cross/releases/download/preview-8204dcb/legado-cross-windows-x64.zip)**
+**[下载 Android APK](https://github.com/Mr-cjf/legado-cross/releases/download/preview-e231a17/legado-cross-android.apk)**　**[下载 Windows x64 ZIP](https://github.com/Mr-cjf/legado-cross/releases/download/preview-e231a17/legado-cross-windows-x64.zip)**
 
-[版本说明](https://github.com/Mr-cjf/legado-cross/releases/tag/preview-8204dcb) · [SHA-256 校验和](https://github.com/Mr-cjf/legado-cross/releases/download/preview-8204dcb/SHA256SUMS.txt)
+[版本说明](https://github.com/Mr-cjf/legado-cross/releases/tag/preview-e231a17) · [SHA-256 校验和](https://github.com/Mr-cjf/legado-cross/releases/download/preview-e231a17/SHA256SUMS.txt)
 
-当前试用版为 1.0.12+13（`preview-8204dcb`）。Android 7.0 及以上（minSdk 24），安装这一个 APK 即可。本版使用正式发布签名，与旧测试签名版不兼容覆盖安装——先备份阅读数据，卸载旧版 `preview-db15d36`，再手动安装本版 APK，此后同证书可覆盖升级。已安装 `preview-6f1b942`（1.0.6+7）可直接覆盖升级。已安装 `preview-903a8de`（1.0.7+8）可直接覆盖升级。已安装 `preview-3362b4f`（1.0.8+9）可直接覆盖升级。已安装 `preview-394d901`（1.0.9+10）可直接覆盖升级。已安装 `preview-14d0a2d`（1.0.10+11）可直接覆盖升级。已安装 `preview-614359c`（1.0.11+12）可直接覆盖升级。
+当前试用版为 1.0.13+14（`preview-e231a17`）。Android 7.0 及以上（minSdk 24），安装这一个 APK 即可。本版使用正式发布签名，与旧测试签名版不兼容覆盖安装——先备份阅读数据，卸载旧版 `preview-db15d36`，再手动安装本版 APK，此后同证书可覆盖升级。已安装 `preview-6f1b942`（1.0.6+7）可直接覆盖升级。已安装 `preview-903a8de`（1.0.7+8）可直接覆盖升级。已安装 `preview-3362b4f`（1.0.8+9）可直接覆盖升级。已安装 `preview-394d901`（1.0.9+10）可直接覆盖升级。已安装 `preview-14d0a2d`（1.0.10+11）可直接覆盖升级。已安装 `preview-614359c`（1.0.11+12）可直接覆盖升级。已安装 `preview-8204dcb`（1.0.12+13）可直接覆盖升级。
 
 Windows x64 完整解压压缩包后打开 `legado-cross-windows-x64` 文件夹运行 `legado_cross.exe`。本版未签名，运行前需安装 VC++ 2015–2022 x64 Redistributable，详见 [windows-install.md](docs/windows-install.md)。
 
