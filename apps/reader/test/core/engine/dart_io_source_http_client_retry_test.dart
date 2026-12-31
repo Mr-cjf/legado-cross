@@ -454,6 +454,153 @@ void main() {
       expect(http.requests.single.dnsIps, isNull);
     });
   });
+
+  group('单 IP 尝试限时（黑洞 IP 不耗尽总预算）', () {
+    test('首 IP 永不完成、次 IP 可用：按单 IP 超时切换并成功', () async {
+      final connector = _BlackholeConnector(
+        hangingIps: <String>{'93.184.216.34'},
+      );
+      final attempts = <ConnectionAttemptRecord>[];
+      int? successAttempt;
+      final stopwatch = Stopwatch()..start();
+      final dialer = IpConnectionDialer(
+        addresses: <InternetAddress>[
+          InternetAddress('93.184.216.34'),
+          InternetAddress('93.184.216.35'),
+        ],
+        maxAttempts: 10,
+        timeout: const Duration(seconds: 30),
+        attemptTimeout: const Duration(milliseconds: 50),
+        clock: stopwatch,
+        wait: (_) async {},
+        randomInt: (_) => 0,
+        connector: connector.call,
+        onAttempt: attempts.add,
+        onSuccessAttempt: (attempt) => successAttempt = attempt,
+      );
+
+      final task = await dialer.connect(Uri.parse('https://example.com/'));
+      final socket = await task.socket;
+
+      expect(stopwatch.elapsed, lessThan(const Duration(seconds: 2)));
+      expect(connector.dialed, <String>['93.184.216.34', '93.184.216.35']);
+      expect(successAttempt, 2);
+      expect(attempts.map((a) => a.errorKind).toList(), <String?>[
+        'timeout',
+        null,
+      ]);
+      expect(socket, same(connector.availableSockets.last));
+      // 超时的首 IP 连接任务被取消；迟到 socket 完成时立即销毁。
+      expect(connector.cancelled, 1);
+      connector.completePending();
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(connector.hangingSockets.single.destroyed, isTrue);
+    });
+
+    test('全部 IP 黑洞：在总预算内以 TimeoutException 失败且尝试记为 timeout', () async {
+      final connector = _BlackholeConnector(
+        hangingIps: <String>{'93.184.216.34', '93.184.216.35'},
+      );
+      final attempts = <ConnectionAttemptRecord>[];
+      final stopwatch = Stopwatch()..start();
+      final dialer = IpConnectionDialer(
+        addresses: <InternetAddress>[
+          InternetAddress('93.184.216.34'),
+          InternetAddress('93.184.216.35'),
+        ],
+        maxAttempts: 10,
+        timeout: const Duration(milliseconds: 300),
+        attemptTimeout: const Duration(milliseconds: 40),
+        clock: stopwatch,
+        wait: (_) async {},
+        randomInt: (_) => 0,
+        connector: connector.call,
+        onAttempt: attempts.add,
+        onSuccessAttempt: (_) {},
+      );
+
+      await expectLater(
+        dialer.connect(Uri.parse('https://example.com/')),
+        throwsA(isA<TimeoutException>()),
+      );
+      expect(stopwatch.elapsed, lessThan(const Duration(milliseconds: 300)));
+      expect(attempts, hasLength(2));
+      expect(
+        attempts.every((a) => !a.succeeded && a.errorKind == 'timeout'),
+        isTrue,
+      );
+      expect(connector.cancelled, 2);
+    });
+
+    test('客户端 send：全黑洞 IP 在总预算内以 TimeoutException 失败', () async {
+      final connector = _BlackholeConnector(
+        hangingIps: <String>{'93.184.216.34', '93.184.216.35'},
+      );
+      final client = DartIoSourceHttpClient(
+        connector: connector.call,
+        wait: (_) async {},
+        attemptTimeout: const Duration(milliseconds: 40),
+      );
+      addTearDown(client.close);
+      final stopwatch = Stopwatch()..start();
+
+      await expectLater(
+        client.send(
+          SourceRequest(
+            url: 'https://example.com/',
+            dnsIps: const <String>['93.184.216.34', '93.184.216.35'],
+            timeout: const Duration(milliseconds: 300),
+          ),
+        ),
+        throwsA(isA<TimeoutException>()),
+      );
+      expect(stopwatch.elapsed, lessThan(const Duration(seconds: 2)));
+      expect(client.lastAttempts, isNotEmpty);
+      expect(
+        client.lastAttempts.every((a) => a.errorKind == 'timeout'),
+        isTrue,
+      );
+    });
+  });
+}
+
+/// 黑洞连接工厂：`hangingIps` 内的 IP 永不完成，其余 IP 立即返回可用 socket。
+class _BlackholeConnector {
+  _BlackholeConnector({Set<String>? hangingIps})
+    : hangingIps = hangingIps ?? <String>{};
+
+  final Set<String> hangingIps;
+  final List<String> dialed = <String>[];
+  final List<Completer<Socket>> pending = <Completer<Socket>>[];
+  final List<_FakeSocket> hangingSockets = <_FakeSocket>[];
+  final List<_FakeSocket> availableSockets = <_FakeSocket>[];
+  int cancelled = 0;
+
+  Future<ConnectionTask<Socket>> call(InternetAddress address, Uri uri) async {
+    dialed.add(address.address);
+    if (!hangingIps.contains(address.address)) {
+      final socket = _FakeSocket(const <int>[]);
+      availableSockets.add(socket);
+      return ConnectionTask.fromSocket<Socket>(
+        Future<Socket>.value(socket),
+        () {},
+      );
+    }
+    final completer = Completer<Socket>();
+    final socket = _FakeSocket(const <int>[]);
+    pending.add(completer);
+    hangingSockets.add(socket);
+    return ConnectionTask.fromSocket<Socket>(completer.future, () {
+      cancelled++;
+    });
+  }
+
+  /// 让所有挂起的黑洞连接迟到完成（用于验证晚到 socket 被销毁）。
+  void completePending() {
+    for (var i = 0; i < pending.length; i++) {
+      if (!pending[i].isCompleted) pending[i].complete(hangingSockets[i]);
+    }
+  }
 }
 
 /// 记录请求的假客户端。
