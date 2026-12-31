@@ -151,6 +151,14 @@
    - 逐源解析重试策略（`parser_retry.dart`）仅对瞬态错误（`E_HTTP` / 超时类）重试：发现页 30s 超时 + 最多 2 次重试，搜索 30s 超时 + 最多 1 次重试（重试间隔均为 500ms）。
 3. **验证**：`flutter test` 全量 3165 通过 / 9 跳过（0 失败）；`flutter analyze` 0 issues。
 
+## 发现分类缓存与 IP 亲和（1.0.11+12）
+
+本轮为发现页补上持久化分类缓存与连接层 IP 亲和，两类缓存均持久化在本地：
+
+1. **发现分类持久化缓存（`DiscoverCatalogCache`）**：以 `sourceKey + exploreUrl` 生成指纹缓存发现分类；命中缓存直接展示（不联网），未命中才联网拉取并回写；书源或 `exploreUrl` 指纹变化时失效重拉；拉取失败保留旧缓存并向用户提示；手动刷新强制重拉；书源删除后清理对应孤儿缓存。
+2. **IP 亲和缓存（`IpAffinityCache`）**：按 host 记住上次成功连接的 IP，下次拨号时优先排序；持久化存储，TTL 30 分钟、上限 32 条；连接失败清除对应记录。仅影响候选 IP 的排序，既有安全校验（地址校验、TLS SNI / Host / 证书校验等）不变。
+3. **验证**：`flutter test` 全量 3192 通过 / 9 跳过；`flutter analyze` 0 issues。
+
 ## 验收标准
 
 - [x] 真实联网六阶段（发现分类 / 书单 / 搜索 / 详情 / 目录 / 正文）全部通过，结果为 57 分类、3 书单、37 搜索、128 章、25 图片块；证据见 [证据入口](../../evidence/icu-live-acceptance/README.md) 与仓库外 `/root/workspace/handoff/icu-acceptance/`。

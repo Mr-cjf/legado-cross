@@ -21,6 +21,7 @@ import '../impl/default_book_source_validator.dart';
 import '../impl/in_memory_book_source_repository.dart';
 import '../models/book_source.dart';
 import '../parser/parser.dart';
+import 'discover_catalog_cache.dart';
 import 'http_log_store.dart';
 import 'logging_source_http_client.dart';
 import 'source_checker.dart';
@@ -78,6 +79,7 @@ class AppServices {
     this.draftService,
     this.ruleVariables,
     this.staticExternalSources = false,
+    this.discoverCatalogCache,
   });
 
   final BookSourceRepository repository;
@@ -106,6 +108,9 @@ class AppServices {
   /// 默认关闭，保持普通存储与测试使用的 fake 服务原行为；真实客户端
   /// `AppRuntime.create` 显式传入 `true`。
   final bool staticExternalSources;
+
+  /// 发现目录（exploreUrl 解析结果）持久化缓存；未注入时不缓存。
+  final DiscoverCatalogCache? discoverCatalogCache;
 
   /// 所拥有的书源 WebView 实例（与 [parser] 共享同一实例，由 [close] 释放）。
   SourceWebView? get webView => parser.webView;

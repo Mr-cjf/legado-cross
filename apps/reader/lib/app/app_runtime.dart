@@ -13,6 +13,7 @@ import '../core/persistence/atomic_json_store.dart';
 import '../core/persistence/file_book_source_repository.dart';
 import '../core/persistence/file_cookie_store.dart';
 import '../core/services/app_services.dart';
+import '../core/services/discover_catalog_cache.dart';
 import '../services/agent/source_draft_service.dart';
 import '../services/agent_host/agent_host.dart';
 import '../services/agent_host/agent_process_launcher.dart';
@@ -45,6 +46,8 @@ enum AppRuntimePlatform { android, windowsX64, other }
 /// - `cookies.v1.json`（Cookie）；
 /// - `drafts.v1.json`（书源草案）；
 /// - `tokens.v1.json`（Agent 访问令牌）；
+/// - `discover_catalog.v1.json`（发现分类目录缓存）；
+/// - `ip_affinity.v1.json`（书源 HTTP 的成功 IP 亲和缓存，仅影响拨号排序）；
 /// - `agent_host/`（内嵌 Agent 的配置、模型凭证、会话索引与运行时目录，见
 ///   [AgentHostLayout]）。
 ///
@@ -60,6 +63,8 @@ class AppRuntime {
     this._cookieStore,
     this._jsDiskCache,
     this._jsSourceVariableStore,
+    this._discoverCatalogCache,
+    this._discoverCatalogStore,
     this._sourcesStore,
     this._draftsStore,
     this._cookiesStore,
@@ -83,6 +88,9 @@ class AppRuntime {
   /// 书源变量持久存储子目录名（位于数据目录下）。
   static const String jsSourceVariableDirectoryName = 'js_source_variables';
 
+  /// 成功 IP 亲和缓存文件名（位于数据目录下）。
+  static const String ipAffinityCacheFileName = 'ip_affinity.v1.json';
+
   final Directory _directory;
   final AppServices _services;
   final SourceDraftService _draftService;
@@ -91,6 +99,8 @@ class AppRuntime {
   final FileCookieStore _cookieStore;
   final JsDiskCache _jsDiskCache;
   final JsSourceVariableStore _jsSourceVariableStore;
+  final DiscoverCatalogCache _discoverCatalogCache;
+  final AtomicJsonStore _discoverCatalogStore;
   final AtomicJsonStore _sourcesStore;
   final AtomicJsonStore _draftsStore;
   final AtomicJsonStore _cookiesStore;
@@ -122,6 +132,9 @@ class AppRuntime {
 
   /// 书源变量持久存储（由本运行时负责 flush）。
   JsSourceVariableStore get jsSourceVariableStore => _jsSourceVariableStore;
+
+  /// 发现目录缓存（本地优先展示，按需联网刷新）。
+  DiscoverCatalogCache get discoverCatalogCache => _discoverCatalogCache;
 
   /// MCP 活动跟踪器（与服务宿主共享同一实例）。
   McpActivityTracker get activity => _activity;
@@ -204,6 +217,10 @@ class AppRuntime {
     final tokensStore = AtomicJsonStore(
       _join(directory.path, AgentCredentialsStore.fileName),
     );
+    final discoverCatalogStore = AtomicJsonStore(
+      _join(directory.path, 'discover_catalog.v1.json'),
+    );
+    final discoverCatalogCache = DiscoverCatalogCache(discoverCatalogStore);
 
     final credentials = await AgentCredentialsStore.open(tokensStore);
     final repository = await FileBookSourceRepository.open(sourcesStore);
@@ -252,7 +269,10 @@ class AppRuntime {
     }
     final seeded = createDefaultAppServices(
       config: config,
-      innerHttpClient: DartIoSourceHttpClient(cookieStore: cookieStore),
+      innerHttpClient: DartIoSourceHttpClient(
+        cookieStore: cookieStore,
+        affinityCacheFile: _join(directory.path, ipAffinityCacheFileName),
+      ),
       repository: repository,
       validator: validator,
       cookieStore: cookieStore,
@@ -279,6 +299,7 @@ class AppRuntime {
       checker: seeded.checker,
       draftService: draftService,
       staticExternalSources: true,
+      discoverCatalogCache: discoverCatalogCache,
     );
     final activity = McpActivityTracker();
     final host = ServiceHost(
@@ -360,6 +381,8 @@ class AppRuntime {
       cookieStore,
       jsDiskCache,
       jsSourceVariableStore,
+      discoverCatalogCache,
+      discoverCatalogStore,
       sourcesStore,
       draftsStore,
       cookiesStore,
@@ -401,6 +424,7 @@ class AppRuntime {
     await attempt(_draftService.close);
     await attempt(_jsDiskCache.close);
     await attempt(_jsSourceVariableStore.flush);
+    await attempt(_discoverCatalogStore.close);
     await attempt(_agentHostConfigStore.close);
     await attempt(_modelCredentialsStore.close);
     await attempt(_agentSessionStore.close);
