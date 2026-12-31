@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io' show InternetAddress, InternetAddressType;
+import 'dart:io' show InternetAddress;
 
 import 'package:js_interpreter/js_interpreter.dart';
 
@@ -11,22 +11,22 @@ import 'js_source_response.dart';
 
 /// 可注入的主机解析器：返回目标主机的全部 IP 字面量地址。
 ///
-/// 默认使用 [InternetAddress.lookup]；离线测试或自定义网络环境可注入。
-/// 解析结果为空、无法解析或任一地址不是公网地址时，桥会明确拒绝请求。
+/// 仅保留公共类型与 [JsHttpBridge.forClient] 参数以兼容既有调用方与测试；
+/// 当前发送路径既不在桥接层解析 DNS，也不固定任何 IP（解析交给系统），
+/// 因此注入的解析器不会被调用。
 typedef JsHttpHostResolver = Future<List<String>> Function(String host);
 
 /// 独立 JS HTTP 适配器：同源校验、网络目的地校验、限长、超时与脱敏。
 ///
 /// 通过 [JsHttpBridge.forClient] 构造的真实客户端路径执行以下策略：
 /// - 仅允许与 [baseUri] 同源的普通 GET，禁止 URL userinfo；
-/// - 目标主机必须是公网地址：IP 字面量做静态校验，域名在发送前解析并校验
-///   全部解析地址，任一地址非公网即拒绝；解析出的全部公网地址去重后通过
-///   [SourceRequest.dnsIps] 交给连接层轮换（避免连接阶段重新解析造成 DNS
-///   重绑定），Host 头与 TLS 证书校验仍使用原域名；
+/// - 目标主机必须通过静态公网校验：IP 字面量直接校验是否公网，拒绝歧义
+///   数字主机与受限后缀；不 pin，DNS 解析交给系统，Host 头与 TLS 证书
+///   校验仍使用原域名；
 /// - 底层强制 `followRedirects: false`，重定向由桥接层逐跳处理：仅
 ///   301/302/303/307/308 且带合法 `Location` 时跟随（最多 5 跳）；每跳重新
-///   做同源、全 DNS 公网与 IP 固定校验，共用同一超时与请求预算；循环、304、
-///   无 Location、跨协议/主机/端口、userinfo 与私网跳转一律拒绝；
+///   做同源与静态公网校验，共用同一超时与请求预算；循环、304、无 Location、
+///   跨协议/主机/端口、userinfo 与私网字面量跳转一律拒绝；
 /// - 不设置代理；所有入口（`ajax` / `connect` / `get` / `post`）继承书源
 ///   静态请求头（[RuleContext.sourceHeaders]），与允许白名单取交集：白名单
 ///   之外的项（含 Accept-Encoding、Referer）、敏感头（Cookie、Authorization、
@@ -48,10 +48,10 @@ typedef JsHttpHostResolver = Future<List<String>> Function(String host);
 ///   不做隐式 JSON 编码；旧式注入（只有 GET 通道）下 `post` 明确拒绝，绝不
 ///   静默退化成 GET；
 /// - 限制单次超时、响应字节数与每次求值的请求次数；
-/// - 单次请求使用单调时钟截止时间：DNS 解析、发出前、发送阶段共用同一份
-///   预算，解析或取消导致的迟到请求不会再发出；[close] 可拒绝尚未开始的 IO；
-/// - HTTPS 仍由注入客户端按 URL 原域名完成证书与主机名校验（含固定 IP 场景），
-///   本桥不关闭证书校验。
+/// - 单次请求使用单调时钟截止时间：发出前检查与发送阶段共用同一份预算，
+///   取消导致的迟到请求不会再发出；[close] 可拒绝尚未开始的 IO；
+/// - HTTPS 仍由注入客户端按 URL 原域名完成证书与主机名校验，本桥不关闭
+///   证书校验。
 class JsHttpBridge {
   JsHttpBridge({
     required this.baseUri,
@@ -87,7 +87,8 @@ class JsHttpBridge {
   /// 真实客户端工厂：用 [SourceRequest] 与 [SourceHttpClient.send] 发送请求。
   ///
   /// 每个实例对应一次求值，请求计数在实例内累计。HTTPS 服务器身份校验由
-  /// 注入客户端保持：固定公网 IP 时 URL 与 TLS 主机名仍为原域名。
+  /// 注入客户端保持：URL 与 TLS 主机名仍为原域名。[hostResolver] 仅为兼容
+  /// 保留，桥不保存也不调用它（DNS 解析交给系统，不 pin 地址）。
   factory JsHttpBridge.forClient({
     required SourceHttpClient client,
     required Uri baseUri,
@@ -110,7 +111,6 @@ class JsHttpBridge {
       baseUri: baseUri,
       timeout: timeout,
       maxResponseBytes: maxResponseBytes,
-      hostResolver: hostResolver ?? _defaultResolveHost,
       enabledCookieJar: enabledCookieJar,
     );
     final bridge = JsHttpBridge._(
@@ -245,8 +245,7 @@ class JsHttpBridge {
   /// 结束本次求值：之后到达的请求一律拒绝，不再开始新的 IO。
   ///
   /// 已在飞行中的请求无法中断（[SourceHttpClient] 契约没有取消入口），
-  /// 但它们仍受自身剩余超时约束；解析中或解析完成但尚未发出的请求会在
-  /// 下一个检查点被拒绝。
+  /// 但它们仍受自身剩余超时约束；尚未发出的请求会在下一个检查点被拒绝。
   void close() {
     if (_closed) return;
     _closed = true;
@@ -366,7 +365,7 @@ class JsHttpBridge {
   /// 映射 `java.ajax(url)`、`java.connect(url)`、`java.get(url[, headers])`
   /// 与 `java.post(url, body[, headers])` 到 JS 可调用回调。
   ///
-  /// 四个入口共用同一份 [_fetch] 校验（同源、公网 DNS 固定、超时、请求预算、
+  /// 四个入口共用同一份 [_fetch] 校验（同源、静态公网校验、超时、请求预算、
   /// 响应体上限、3xx 逐跳跟随/拒绝）；所有入口继承书源静态请求头，`get` /
   /// `post` 的显式头经白名单校验后覆盖同名书源头，`post` 必须显式传入有界
   /// UTF-8 文本请求体。
@@ -859,7 +858,7 @@ class JsHttpBridge {
   }
 }
 
-/// 真实客户端的受限发送器：发送前解析并固定公网地址，构造固定 SourceRequest。
+/// 真实客户端的受限发送器：发送前做静态公网校验，构造 SourceRequest。
 /// 单次受限传输的请求描述：方法、白名单请求头与有界文本请求体。
 class _BridgeRequest {
   const _BridgeRequest({
@@ -879,7 +878,6 @@ class _ClientSender {
     required this.baseUri,
     required this.timeout,
     required this.maxResponseBytes,
-    required this.hostResolver,
     required this.enabledCookieJar,
   });
 
@@ -887,7 +885,6 @@ class _ClientSender {
   final Uri baseUri;
   final Duration timeout;
   final int maxResponseBytes;
-  final JsHttpHostResolver hostResolver;
 
   /// 书源级 Cookie 开关：透传到每一跳 [SourceRequest.enabledCookieJar]。
   final bool enabledCookieJar;
@@ -902,7 +899,7 @@ class _ClientSender {
   /// 单次求值内允许跟随的最大重定向跳数（与客户端实现保持一致）。
   static const int _maxRedirectHops = 5;
 
-  /// 取消：此后不会再开始新的解析或发送，也不复用到待发请求。
+  /// 取消：此后不会再开始新的发送，也不复用到待发请求。
   void cancel() {
     _cancelled = true;
   }
@@ -921,7 +918,7 @@ class _ClientSender {
   }
 
   /// 逐跳跟随重定向：底层始终 `followRedirects: false`，每跳由本方法显式
-  /// 校验 `Location`、同源、公网 DNS 与 IP 固定，最多 [_maxRedirectHops] 跳。
+  /// 校验 `Location`、同源与静态公网校验，最多 [_maxRedirectHops] 跳。
   Future<SourceResponse> _sendFollowingRedirects(
     Uri target,
     _BridgeRequest spec,
@@ -1017,7 +1014,7 @@ class _ClientSender {
     return _BridgeRequest(method: method, headers: spec.headers, body: body);
   }
 
-  /// 单跳发送：重新做同源/公网静态校验，解析全部 DNS 地址并固定公网 IP。
+  /// 单跳发送：只做同源与静态公网校验，不 pin，DNS 解析交给系统。
   Future<SourceResponse> _sendHop(
     Uri target,
     _BridgeRequest spec,
@@ -1025,8 +1022,7 @@ class _ClientSender {
   ) async {
     _ensureActive();
     JsHttpBridge._validateTargetUri(target, baseUri, requirePublicHost: true);
-    final dnsIps = await _verifiedPublicIps(target, _remaining(clock));
-    // 解析耗时可能吃掉全部预算，或被求值结束取消：发出前再拒绝一次。
+    // 发送前再检查一次取消状态。
     _ensureActive();
     final remaining = _remaining(clock);
     final request = SourceRequest(
@@ -1037,9 +1033,8 @@ class _ClientSender {
       timeout: remaining,
       followRedirects: false,
       proxy: null,
-      // 单个已验证地址沿用旧的 dnsIp 单 IP 语义；多个地址交给连接层轮换。
-      dnsIp: dnsIps != null && dnsIps.length == 1 ? dnsIps.single : null,
-      dnsIps: dnsIps != null && dnsIps.length > 1 ? dnsIps : null,
+      dnsIp: null,
+      dnsIps: null,
       enabledCookieJar: enabledCookieJar,
       maxResponseBytes: maxResponseBytes,
     );
@@ -1060,64 +1055,6 @@ class _ClientSender {
       throw const JsHttpBridgeException('cancelled');
     }
   }
-
-  /// 解析并校验目标主机的全部地址，返回去重后的公网 IP 名单。
-  ///
-  /// 任一地址非公网即整体拒绝（返回 null 表示目标是 IP 字面量、无需固定）。
-  /// 保持全部已验证地址而不是只取首个，供连接层按顺序轮换。
-  Future<List<String>?> _verifiedPublicIps(Uri target, Duration budget) async {
-    final host = JsHttpBridge._normalizeHost(target.host);
-    // IP 字面量已在静态校验中确认是公网地址，无需再解析或固定。
-    if (host.contains(':') || JsHttpBridge._looksLikeNumericHost(host)) {
-      return null;
-    }
-    // 每跳都重新解析并校验全部地址（不使用跨跳缓存）：后续 DNS 变为私网时
-    // 必须在发出下一跳之前拒绝。
-    final List<String> resolved;
-    try {
-      resolved = await hostResolver(host).timeout(budget);
-    } on TimeoutException {
-      throw const JsHttpTimeoutException();
-    } on JsHttpBridgeException {
-      rethrow;
-    } catch (_) {
-      throw const JsHttpBridgeException('destination_unverified');
-    }
-    if (resolved.isEmpty) {
-      throw const JsHttpBridgeException('destination_unverified');
-    }
-    final selected = <String>[];
-    final seen = <String>{};
-    final ipv4 = <String>[];
-    final others = <String>[];
-    for (final raw in resolved) {
-      final address = InternetAddress.tryParse(raw);
-      if (address == null) {
-        throw const JsHttpBridgeException('destination_unverified');
-      }
-      if (!JsHttpBridge._isPublicAddress(address)) {
-        throw const JsHttpBridgeException('private_network_denied');
-      }
-      if (!seen.add(address.address)) continue;
-      if (address.type == InternetAddressType.IPv4) {
-        ipv4.add(address.address);
-      } else {
-        others.add(address.address);
-      }
-    }
-    // 优先 IPv4（保持既有偏好），其后跟随其余已验证地址；连接层按此顺序轮换。
-    selected.addAll(ipv4);
-    selected.addAll(others);
-    if (selected.isEmpty) {
-      throw const JsHttpBridgeException('destination_unverified');
-    }
-    return selected;
-  }
-}
-
-Future<List<String>> _defaultResolveHost(String host) async {
-  final addresses = await InternetAddress.lookup(host);
-  return <String>[for (final address in addresses) address.address];
 }
 
 /// 脱敏错误：只携带固定错误码，不回传 URL、凭据或底层异常文本。

@@ -15,12 +15,14 @@ class HttpLogEntry {
     Map<String, String> responseHeaders = const <String, String>{},
     String? responseBody,
     String? error,
+    Map<String, String> metadata = const <String, String>{},
   }) : url = HttpLogSanitizer.sanitizeUrl(url),
        requestHeaders = HttpLogSanitizer.sanitizeHeaders(requestHeaders),
        requestBody = HttpLogSanitizer.sanitizeBody(requestBody),
        responseHeaders = HttpLogSanitizer.sanitizeHeaders(responseHeaders),
        responseBody = HttpLogSanitizer.sanitizeBody(responseBody),
-       error = _sanitizeError(error);
+       error = _sanitizeError(error),
+       metadata = HttpLogSanitizer.sanitizeHeaders(metadata);
 
   static String? _sanitizeError(String? error) {
     if (error == null) return null;
@@ -47,6 +49,9 @@ class HttpLogEntry {
   final String? responseBody;
   final String? error;
 
+  /// 固定诊断 metadata（仅枚举/计数等非敏感字段；未提供时为空）。
+  final Map<String, String> metadata;
+
   /// 摘要行：`#<id> <时间> <方法> <url> -> <statusCode> <duration>ms`。
   String get summaryLine {
     final status = statusCode?.toString() ?? 'ERR';
@@ -64,6 +69,12 @@ class HttpLogEntry {
       ..writeln('durationMs: $durationMs');
     if (error != null) {
       buffer.writeln('error: $error');
+    }
+    if (metadata.isNotEmpty) {
+      buffer.writeln('--- metadata ---');
+      for (final entry in metadata.entries) {
+        buffer.writeln('${entry.key}: ${entry.value}');
+      }
     }
     buffer.writeln('--- request headers ---');
     _writeHeaders(buffer, requestHeaders);

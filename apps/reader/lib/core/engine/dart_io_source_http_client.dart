@@ -9,7 +9,9 @@ import 'package:charset/charset.dart';
 import '../contracts/source_http_client.dart';
 import '../persistence/atomic_json_store.dart';
 import 'charset_decoder.dart';
+import 'doh_resolver.dart';
 import 'js_http_bridge.dart' show JsHttpBridgeException;
+import 'system_proxy_provider.dart';
 
 /// 基于 `dart:io HttpClient` 的书源 HTTP 客户端实现。
 ///
@@ -22,6 +24,21 @@ import 'js_http_bridge.dart' show JsHttpBridgeException;
 ///   为 `false` 时仍附加 [cookieStore] 中已保存的 Cookie 但不保存新响应
 /// - HTTP 代理（[SourceRequest.proxy]）：明文 HTTP 代理，HTTPS 目标经
 ///   `CONNECT` 隧道转发并仍按目标域名校验证书
+/// - 系统代理（Android Wi-Fi 手动代理）：未显式指定 [SourceRequest.proxy]
+///   且未指定 `dnsIp`/`dnsIps` 时读取系统 ProxyInfo，通过请求级临时
+///   HttpClient 应用 `findProxy`；排除列表命中走直连，PAC 配置不支持并降级
+///   直连记录。优先级：显式 [SourceRequest.proxy] > 系统代理 > 直连
+/// - DoH 兜底解析（[DohResolver]）：仅当直连路径（无显式
+///   [SourceRequest.proxy]、无 `dnsIp`/`dnsIps`、系统代理未生效、`uri.host`
+///   不是 IP 字面量）且**请求尚未发送**（连接阶段，请求体未写完/未
+///   `close()`）发生连接失败（[SocketException] / [TimeoutException]）时，
+///   用 DoH 查询该域名的公网 IP 并按 `dnsIps` 机制重试一次；请求一旦进入
+///   发送阶段（`close()` 之前置 sent 标志）后再发生 `SocketException`，
+///   直接抛原错，不重放请求（避免 POST 被提交两次）。重试仍用原域名做
+///   Host 头、TLS SNI 与证书校验，只消耗请求剩余预算，且不会递归触发 DoH。
+///   重试的固定 IP 只绑定 DoH 解析的那个 host：跨主机重定向（重定向到其它
+///   域名）切回默认连接策略——不再使用固定 IP，并重新遵循系统代理。结果
+///   记录在 [lastDohFallback] 与 [lastDohIps]
 /// - 指定解析 IP（[SourceRequest.dnsIp]）：直连该 IP，Host 头与 TLS
 ///   SNI/证书校验仍使用 URL 原域名
 /// - 指定解析 IP 名单（[SourceRequest.dnsIps]）：按名单轮换连接，逐个尝试
@@ -51,7 +68,8 @@ import 'js_http_bridge.dart' show JsHttpBridgeException;
 /// `HttpClient.connectionFactory` 与 `Socket.startConnect`，Android / iOS /
 /// Windows / macOS / Linux 均可用，未使用平台专属 API；HarmonyOS 沿用
 /// dart:io 实现。
-class DartIoSourceHttpClient implements SourceHttpClient {
+class DartIoSourceHttpClient
+    implements SourceHttpClient, SourceRequestDiagnosticsProvider {
   DartIoSourceHttpClient({
     HttpClient? httpClient,
     this.cookieStore,
@@ -62,7 +80,14 @@ class DartIoSourceHttpClient implements SourceHttpClient {
     this.attemptTimeout = IpConnectionDialer.defaultAttemptTimeout,
     IpAffinityCache? affinityCache,
     String? affinityCacheFile,
-  }) : _client = httpClient ?? HttpClient(),
+    SystemProxyProvider? systemProxyProvider,
+    HttpClient Function()? httpClientFactory,
+    DohResolver? dohResolver,
+    Duration connectionTimeout = defaultConnectionTimeout,
+  }) : _client = _createClient(httpClient, connectionTimeout),
+       _dohResolver = dohResolver ?? DohResolver(),
+       _systemProxyProvider = systemProxyProvider ?? SystemProxyProvider(),
+       _httpClientFactory = httpClientFactory ?? _defaultHttpClientFactory,
        _affinity =
            affinityCache ?? IpAffinityCache(filePath: affinityCacheFile),
        _wait = wait ?? Future<void>.delayed,
@@ -70,6 +95,34 @@ class DartIoSourceHttpClient implements SourceHttpClient {
        _connector = connector ?? IpConnectionDialer.defaultConnector;
 
   final HttpClient _client;
+
+  /// 系统代理读取器（Android Wi-Fi 手动代理）；默认读取原生通道。
+  final SystemProxyProvider _systemProxyProvider;
+
+  /// 请求级临时 HttpClient 工厂（测试可注入；默认新建 dart:io HttpClient）。
+  final HttpClient Function() _httpClientFactory;
+
+  static HttpClient _defaultHttpClientFactory() => HttpClient();
+
+  /// DoH 兜底解析器；仅在直连连接失败时按需调用。
+  final DohResolver _dohResolver;
+
+  /// 内部新建 [HttpClient] 的默认连接超时；外部注入的 `httpClient` 不受影响。
+  static const Duration defaultConnectionTimeout = Duration(seconds: 8);
+
+  /// 创建默认 HttpClient：只对内部新建实例设置 [connectionTimeout]，
+  /// 不修改外部注入的 [httpClient]。
+  static HttpClient _createClient(
+    HttpClient? injected,
+    Duration connectionTimeout,
+  ) {
+    if (injected != null) return injected;
+    final client = HttpClient();
+    if (connectionTimeout > Duration.zero) {
+      client.connectionTimeout = connectionTimeout;
+    }
+    return client;
+  }
 
   /// 可选 Cookie 存储；非空时自动附加 Cookie 请求头，并在
   /// [SourceRequest.enabledCookieJar] 为 `true` 时保存响应 Set-Cookie。
@@ -119,6 +172,48 @@ class DartIoSourceHttpClient implements SourceHttpClient {
 
   int? _lastSuccessAttempt;
 
+  /// 最近一次 [send] 使用的代理来源：`explicit` / `system` / `none`。
+  ///
+  /// PAC 配置不支持，降级直连时来源为 `none`，并由
+  /// [lastProxyDiagnostic] 记录 `pac_unsupported_fallback_direct`。
+  String? get lastProxySource => _lastProxySource;
+  String? _lastProxySource;
+
+  /// 最近一次 [send] 的代理降级诊断（脱敏枚举，不含代理主机等配置）。
+  String? get lastProxyDiagnostic => _lastProxyDiagnostic;
+  String? _lastProxyDiagnostic;
+
+  /// 最近一次 [send] 的 DoH 兜底状态：`none` / `used` / `success` / `failed`。
+  ///
+  /// 每次 [send] 开始时重置为 `none`；`used` 表示已发起 DoH 查询，
+  /// `success` 表示 DoH 重试成功，`failed` 表示解析为空、预算耗尽或重试失败。
+  String get lastDohFallback => _lastDohFallback;
+  String _lastDohFallback = 'none';
+
+  /// 最近一次 [send] 中 DoH 解析到的公网 IP 数量（未触发/解析为空时为 0）。
+  int get lastDohIps => _lastDohIps;
+  int _lastDohIps = 0;
+
+  /// 请求级诊断快照（按请求对象身份绑定）：并发请求各自独立，不串用。
+  final Expando<SourceRequestDiagnostics> _requestSnapshots =
+      Expando<SourceRequestDiagnostics>('SourceRequestDiagnostics');
+
+  /// 读取 [request] 对应的代理 / PAC / DoH 诊断快照（不消费）。
+  @override
+  SourceRequestDiagnostics? diagnosticsFor(SourceRequest request) =>
+      _requestSnapshots[request];
+
+  /// 取出并清除 [request] 对应的诊断快照；不存在时返回 null。
+  ///
+  /// 日志装饰器在 [send] 结束后调用；只消费一次，避免同一请求对象复用时
+  /// 读到旧快照。
+  @override
+  SourceRequestDiagnostics? takeDiagnostics(SourceRequest request) {
+    final snapshot = _requestSnapshots[request];
+    if (snapshot != null) _requestSnapshots[request] = null;
+    return snapshot;
+  }
+
   static const int _maxRedirects = 5;
 
   static const Set<String> _restrictedHeaders = <String>{
@@ -140,7 +235,26 @@ class DartIoSourceHttpClient implements SourceHttpClient {
 
   @override
   Future<SourceResponse> send(SourceRequest request) async {
+    final tracker = _RequestDiagnosticsTracker();
+    try {
+      return await _send(request, tracker);
+    } finally {
+      // 无论成功或失败，都把本次请求的固定枚举/计数与请求对象绑定，供日志
+      // 装饰器读取；并发请求各自使用自己的 tracker，不会串。
+      _requestSnapshots[request] = tracker.snapshot();
+    }
+  }
+
+  Future<SourceResponse> _send(
+    SourceRequest request,
+    _RequestDiagnosticsTracker diagnostics,
+  ) async {
     final stopwatch = Stopwatch()..start();
+    final deadline = DateTime.now().add(request.timeout);
+    final parsedUri = Uri.tryParse(request.url);
+    final target = parsedUri == null
+        ? request.url
+        : '${parsedUri.host}${parsedUri.path.isEmpty ? '/' : parsedUri.path}';
     final byteLimit = _resolveByteLimit(request.maxResponseBytes);
     final proxyDirective = _buildProxyDirective(request.proxy);
     final dnsIp = _normalizeDnsIp(request.dnsIp);
@@ -154,12 +268,22 @@ class DartIoSourceHttpClient implements SourceHttpClient {
 
     _lastAttempts = <ConnectionAttemptRecord>[];
     _lastSuccessAttempt = null;
+    _lastProxySource = 'none';
+    _lastProxyDiagnostic = null;
+    _lastDohFallback = 'none';
+    _lastDohIps = 0;
     await _affinity.ensureLoaded();
 
     HttpClient? ephemeral;
     IpConnectionDialer? dialer;
+    // 本次请求是否实际经系统代理的 PROXY 指令发出（命中排除列表走
+    // DIRECT 不算）。系统代理生效时不做 DoH 兜底，保持代理优先级不变。
+    var systemProxyApplied = false;
+    // 系统代理配置（读取一次，供直连与 DoH 重试的跨主机重定向复用）。
+    SystemProxyInfo? systemProxy;
     if (proxyDirective != null) {
-      ephemeral = HttpClient()..findProxy = (_) => proxyDirective;
+      _setProxySource(diagnostics, 'explicit');
+      ephemeral = _httpClientFactory()..findProxy = (_) => proxyDirective;
     } else if (dnsIp != null || dnsIps != null) {
       final addresses = dnsIps != null
           ? <InternetAddress>[
@@ -180,28 +304,78 @@ class DartIoSourceHttpClient implements SourceHttpClient {
         onSuccessAttempt: (attempt) => _lastSuccessAttempt = attempt,
       );
       dialer = created;
-      ephemeral = HttpClient()
+      ephemeral = _httpClientFactory()
         ..findProxy = (_) {
           return 'DIRECT';
         }
         ..connectionFactory = (Uri uri, String? proxyHost, int? proxyPort) {
           return created.connect(uri);
         };
+    } else {
+      final remaining = deadline.difference(DateTime.now());
+      if (remaining <= Duration.zero) {
+        throw TimeoutException(
+          '请求超时（${request.timeout.inMilliseconds}ms）: $target',
+        );
+      }
+      SystemProxyInfo? proxy;
+      try {
+        proxy = await _systemProxyProvider.getProxy().timeout(remaining);
+      } on TimeoutException {
+        throw TimeoutException(
+          '请求超时（${request.timeout.inMilliseconds}ms）: $target',
+        );
+      }
+      systemProxy = proxy;
+      if (systemProxy != null) {
+        if (systemProxy.hasPac) {
+          // 不支持 PAC 自动代理配置：降级直连并记录诊断。
+          _setProxyDiagnostic(
+            diagnostics,
+            'pac_unsupported_fallback_direct',
+          );
+        } else if (systemProxy.hasHostProxy) {
+          _setProxySource(diagnostics, 'system');
+          final resolvedProxy = systemProxy;
+          ephemeral = _httpClientFactory()
+            ..findProxy = (Uri uri) {
+              final directive = resolvedProxy.directiveForHost(uri.host);
+              if (directive.startsWith('PROXY ')) systemProxyApplied = true;
+              return directive;
+            };
+        }
+      }
     }
     final client = ephemeral ?? _client;
     HttpClientRequest? httpReq;
     var timedOut = false;
+    // 请求是否已进入发送阶段（请求体写完、`req.close()` 之前置位）。
+    //
+    // 只有 sent == false（连接阶段，尚未向源站发出请求）才允许 DoH 兜底重试；
+    // 一旦已发送，连接层再失败也只能抛原错，避免 POST 等请求被重放两次。
+    var requestSent = false;
+
+    // 直连路径（无显式 proxy、无 dnsIp/dnsIps）才允许 DoH 兜底。
+    final directEligible =
+        proxyDirective == null && dnsIp == null && dnsIps == null;
 
     try {
+      final remaining = deadline.difference(DateTime.now());
+      if (remaining <= Duration.zero) {
+        throw TimeoutException(
+          '请求超时（${request.timeout.inMilliseconds}ms）: $target',
+        );
+      }
       return await _run(
         request,
         client,
         stopwatch,
         byteLimit: byteLimit,
         onRequest: (req) => httpReq = req,
+        onSent: () => requestSent = true,
         isCancelled: () => timedOut,
       ).timeout(
-        request.timeout,
+        remaining,
         onTimeout: () {
           // 先标记本次请求已超时并中止当前请求，防止迟到的 openUrl
           // 继续写入请求体或向源站发起新请求。
@@ -215,20 +389,224 @@ class DartIoSourceHttpClient implements SourceHttpClient {
       );
     } on TimeoutException {
       _safeAbort(httpReq);
-      final uri = Uri.tryParse(request.url);
-      final target = uri == null
-          ? request.url
-          : '${uri.host}${uri.path.isEmpty ? '/' : uri.path}';
+      if (directEligible && !requestSent) {
+        final retried = await _retryViaDoh(
+          request,
+          stopwatch,
+          deadline: deadline,
+          byteLimit: byteLimit,
+          systemProxyApplied: systemProxyApplied,
+          systemProxy: systemProxy,
+          diagnostics: diagnostics,
+        );
+        if (retried != null) return retried;
+      }
       throw TimeoutException(
         '请求超时（${request.timeout.inMilliseconds}ms）: $target',
       );
-    } catch (_) {
+    } catch (error) {
       _safeAbort(httpReq);
+      // 仅在请求尚未发送（连接阶段失败）时才用 DoH 解析结果重试一次；
+      // 已发送后发生 SocketException 直接抛原错，不重放请求。
+      if (directEligible && !requestSent && error is SocketException) {
+        final retried = await _retryViaDoh(
+          request,
+          stopwatch,
+          deadline: deadline,
+          byteLimit: byteLimit,
+          systemProxyApplied: systemProxyApplied,
+          systemProxy: systemProxy,
+          diagnostics: diagnostics,
+        );
+        if (retried != null) return retried;
+      }
       rethrow;
     } finally {
       dialer?.close();
       ephemeral?.close(force: true);
     }
+  }
+
+  /// 直连失败后的 DoH 兜底：按 DoH 解析到的公网 IP 重试一次。
+  ///
+  /// 返回 null 表示未触发或重试失败，调用方应抛出原始错误。触发前提：
+  /// 系统代理未生效、请求尚未发送、`uri.host` 不是 IP 字面量、且请求仍有
+  /// 剩余预算（`request.timeout - 已耗时间 > 0`）。重试沿用 `dnsIps` 机制
+  /// （请求级临时 HttpClient + [IpConnectionDialer]），Host 头、TLS SNI 与
+  /// 证书校验仍使用原域名；重试本身直接调用 [_run]，不会再触发 DoH。
+  ///
+  /// 固定 IP 只绑定 DoH 解析的那个 host：跨主机重定向时切回默认连接策略，
+  /// 不再沿用固定 IP，并重新遵循 [systemProxy] 给出的系统代理指令。
+  Future<SourceResponse?> _retryViaDoh(
+    SourceRequest request,
+    Stopwatch stopwatch, {
+    required DateTime deadline,
+    required int? byteLimit,
+    required bool systemProxyApplied,
+    required SystemProxyInfo? systemProxy,
+    required _RequestDiagnosticsTracker diagnostics,
+  }) async {
+    // 系统代理生效（实际走了 PROXY 指令）时不触发 DoH。
+    if (systemProxyApplied) return null;
+    final uri = Uri.tryParse(request.url);
+    if (uri == null || uri.host.isEmpty) return null;
+    // IP 字面量无需 DNS/DoH 解析。
+    if (InternetAddress.tryParse(uri.host) != null) return null;
+
+    final remaining = deadline.difference(DateTime.now());
+    if (remaining <= Duration.zero) return null;
+
+    _setDohFallback(diagnostics, 'used');
+    var ips = const <String>[];
+    try {
+      ips = await _dohResolver.resolve(uri.host).timeout(remaining);
+    } catch (_) {
+      ips = const <String>[];
+    }
+    if (ips.isEmpty) {
+      _setDohFallback(diagnostics, 'failed');
+      return null;
+    }
+    _setDohIps(diagnostics, ips.length);
+
+    final addresses = <InternetAddress>[];
+    try {
+      for (final value in ips) {
+        addresses.add(_parseIpLiteral(value));
+      }
+    } on ArgumentError {
+      _setDohFallback(diagnostics, 'failed');
+      return null;
+    }
+
+    final retryRemaining = deadline.difference(DateTime.now());
+    if (retryRemaining <= Duration.zero) {
+      _setDohFallback(diagnostics, 'failed');
+      return null;
+    }
+
+    final retryDialer = IpConnectionDialer(
+      addresses: addresses,
+      maxAttempts: maxConnectionAttempts,
+      timeout: request.timeout,
+      attemptTimeout: attemptTimeout,
+      clock: stopwatch,
+      wait: _wait,
+      randomInt: _randomInt,
+      connector: _connector,
+      affinity: _affinity,
+      onAttempt: (record) => _lastAttempts.add(record),
+      onSuccessAttempt: (attempt) => _lastSuccessAttempt = attempt,
+    );
+    // DoH 固定 IP 只绑定被解析的那个 host：只有目标 host 与它一致时
+    // 才用固定 IP 拨号。跨主机重定向不得沿用该 IP（否则会把 A 的 IP
+    // 用在 B 上），改为切回默认连接策略并重新遵循系统代理。
+    final boundHost = IpAffinityCache.normalizeHost(uri.host);
+    final retryClient = _httpClientFactory()
+      ..findProxy = (Uri target) {
+        if (IpAffinityCache.normalizeHost(target.host) == boundHost) {
+          return 'DIRECT';
+        }
+        final directive = systemProxy?.directiveForHost(target.host) ?? 'DIRECT';
+        if (directive.startsWith('PROXY ')) {
+          _setProxySource(diagnostics, 'system');
+        }
+        return directive;
+      }
+      ..connectionFactory = (Uri target, String? proxyHost, int? proxyPort) {
+        if (IpAffinityCache.normalizeHost(target.host) == boundHost) {
+          return retryDialer.connect(target);
+        }
+        return _defaultConnect(target, proxyHost, proxyPort);
+      };
+    HttpClientRequest? retryReq;
+    var retryTimedOut = false;
+    try {
+      final response = await _run(
+        request,
+        retryClient,
+        stopwatch,
+        byteLimit: byteLimit,
+        onRequest: (req) => retryReq = req,
+        onSent: () {},
+        isCancelled: () => retryTimedOut,
+      ).timeout(
+        retryRemaining,
+        onTimeout: () {
+          retryTimedOut = true;
+          retryDialer.cancel();
+          _safeAbort(retryReq);
+          return Future<SourceResponse>.error(
+            TimeoutException(
+              'DoH 重试超时（${retryRemaining.inMilliseconds}ms）',
+            ),
+          );
+        },
+      );
+      _setDohFallback(diagnostics, 'success');
+      return response;
+    } catch (error) {
+      _safeAbort(retryReq);
+      if (error is SocketException ||
+          error is TimeoutException ||
+          error is HttpException) {
+        _setDohFallback(diagnostics, 'failed');
+        return null;
+      }
+      rethrow;
+    } finally {
+      retryDialer.close();
+      retryClient.close(force: true);
+    }
+  }
+
+  /// 同时更新既有实例级 getter 状态与本次请求的局部快照状态。
+  ///
+  /// 实例级字段保持既有「最近一次 send」语义不变；请求级快照只写本次
+  /// tracker，保证并发请求互不覆盖。
+  void _setProxySource(_RequestDiagnosticsTracker tracker, String value) {
+    _lastProxySource = value;
+    tracker.proxySource = value;
+  }
+
+  void _setProxyDiagnostic(
+    _RequestDiagnosticsTracker tracker,
+    String? value,
+  ) {
+    _lastProxyDiagnostic = value;
+    tracker.proxyDiagnostic = value;
+  }
+
+  void _setDohFallback(_RequestDiagnosticsTracker tracker, String value) {
+    _lastDohFallback = value;
+    tracker.dohFallback = value;
+  }
+
+  void _setDohIps(_RequestDiagnosticsTracker tracker, int value) {
+    _lastDohIps = value;
+    tracker.dohIps = value;
+  }
+
+  Future<ConnectionTask<Socket>> _defaultConnect(
+    Uri target,
+    String? proxyHost,
+    int? proxyPort,
+  ) async {
+    final useProxy = proxyHost != null && proxyPort != null;
+    final host = useProxy ? proxyHost : target.host;
+    final port = useProxy ? proxyPort : target.port;
+    final addresses = await InternetAddress.lookup(host);
+    if (addresses.isEmpty) {
+      throw SocketException('Failed host lookup: $host');
+    }
+    final task = await Socket.startConnect(addresses.first, port);
+    if (useProxy || target.scheme != 'https') {
+      return task;
+    }
+    return ConnectionTask.fromSocket(
+      task.socket.then((socket) => SecureSocket.secure(socket, host: target.host)),
+      task.cancel,
+    );
   }
 
   @override
@@ -242,6 +620,7 @@ class DartIoSourceHttpClient implements SourceHttpClient {
     Stopwatch stopwatch, {
     required int? byteLimit,
     required void Function(HttpClientRequest request) onRequest,
+    required void Function() onSent,
     required bool Function() isCancelled,
   }) async {
     final collectedSetCookies = <String>[];
@@ -306,6 +685,9 @@ class DartIoSourceHttpClient implements SourceHttpClient {
       }
 
       checkCancelled(req);
+      // 请求体写完后即视为进入发送阶段：此后连接层再失败（如写请求体/读响应
+      // 期间被重置）不得再触发 DoH 重放，避免 POST 等请求被提交两次。
+      onSent();
       final res = await req.close();
       // close 返回期间若已超时，不再消费响应或写 CookieStore。
       checkCancelled(req);
@@ -886,6 +1268,61 @@ class _IpAffinityEntry {
 
   final String ip;
   final int savedAtMs;
+}
+
+/// 单次请求的代理 / PAC / DoH 诊断快照（仅固定枚举与计数）。
+///
+/// 不含代理主机、DoH 端点、URL、请求头等任何配置或敏感信息，可安全写入
+/// 操作日志与 HTTP 日志的固定 metadata 字段。
+class SourceRequestDiagnostics {
+  const SourceRequestDiagnostics({
+    required this.proxySource,
+    required this.pacFallback,
+    required this.dohFallback,
+    required this.dohIps,
+  });
+
+  /// 代理来源枚举：`explicit` / `system` / `none`。
+  final String proxySource;
+
+  /// 系统代理为 PAC 自动配置（不支持）并降级直连。
+  final bool pacFallback;
+
+  /// DoH 兜底状态枚举：`none` / `used` / `success` / `failed`。
+  final String dohFallback;
+
+  /// DoH 解析到的公网 IP 数量（未触发或解析为空时为 0）。
+  final int dohIps;
+
+  @override
+  String toString() =>
+      'SourceRequestDiagnostics(proxySource=$proxySource, '
+      'pacFallback=$pacFallback, dohFallback=$dohFallback, dohIps=$dohIps)';
+}
+
+/// 提供请求级诊断快照的书源 HTTP 客户端能力（供日志装饰器读取）。
+abstract interface class SourceRequestDiagnosticsProvider
+    implements SourceHttpClient {
+  /// 读取 [request] 对应的诊断快照（不消费）。
+  SourceRequestDiagnostics? diagnosticsFor(SourceRequest request);
+
+  /// 取出并清除 [request] 对应的诊断快照。
+  SourceRequestDiagnostics? takeDiagnostics(SourceRequest request);
+}
+
+/// 单次 `send` 的请求级诊断累积器；只在本次请求内部使用。
+class _RequestDiagnosticsTracker {
+  String proxySource = 'none';
+  String? proxyDiagnostic;
+  String dohFallback = 'none';
+  int dohIps = 0;
+
+  SourceRequestDiagnostics snapshot() => SourceRequestDiagnostics(
+    proxySource: proxySource,
+    pacFallback: proxyDiagnostic == 'pac_unsupported_fallback_direct',
+    dohFallback: dohFallback,
+    dohIps: dohIps,
+  );
 }
 
 /// 一次连接尝试的脱敏统计：目标 IP、耗时、错误类别与结果。
