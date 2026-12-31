@@ -2,11 +2,11 @@
 
 ## 下载试用版
 
-**[下载 Android APK](https://github.com/Mr-cjf/legado-cross/releases/download/preview-3356371/legado-cross-android.apk)**　**[下载 Windows x64 ZIP](https://github.com/Mr-cjf/legado-cross/releases/download/preview-3356371/legado-cross-windows-x64.zip)**　**[下载 macOS Universal ZIP](https://github.com/Mr-cjf/legado-cross/releases/download/preview-3356371/legado-cross-macos-universal.zip)**　**[下载 Linux x64 tar.gz](https://github.com/Mr-cjf/legado-cross/releases/download/preview-3356371/legado-cross-linux-x64.tar.gz)**
+**[下载 Android APK](https://github.com/Mr-cjf/legado-cross/releases/download/preview-d0b1b26/legado-cross-android.apk)**　**[下载 Windows x64 ZIP](https://github.com/Mr-cjf/legado-cross/releases/download/preview-d0b1b26/legado-cross-windows-x64.zip)**
 
-[版本说明](https://github.com/Mr-cjf/legado-cross/releases/tag/preview-3356371) · [SHA-256 校验和](https://github.com/Mr-cjf/legado-cross/releases/download/preview-3356371/SHA256SUMS.txt)
+[版本说明](https://github.com/Mr-cjf/legado-cross/releases/tag/preview-d0b1b26) · [SHA-256 校验和](https://github.com/Mr-cjf/legado-cross/releases/download/preview-d0b1b26/SHA256SUMS.txt)
 
-当前试用版为 1.0.16+17（`preview-3356371`）。Android 7.0 及以上（minSdk 24），安装这一个 APK 即可。本版使用正式发布签名，与旧测试签名版不兼容覆盖安装——先备份阅读数据，卸载旧版 `preview-db15d36`，再手动安装本版 APK，此后同证书可覆盖升级。已安装 `preview-6f1b942`（1.0.6+7）可直接覆盖升级。已安装 `preview-903a8de`（1.0.7+8）可直接覆盖升级。已安装 `preview-3362b4f`（1.0.8+9）可直接覆盖升级。已安装 `preview-394d901`（1.0.9+10）可直接覆盖升级。已安装 `preview-14d0a2d`（1.0.10+11）可直接覆盖升级。已安装 `preview-614359c`（1.0.11+12）可直接覆盖升级。已安装 `preview-8204dcb`（1.0.12+13）可直接覆盖升级。已安装 `preview-e231a17`（1.0.13+14）可直接覆盖升级。已安装 `preview-c6af740`（1.0.14+15）可直接覆盖升级。已安装 `preview-cb0aa73`（1.0.15+16）可直接覆盖升级。
+当前试用版为 1.0.16+17（`preview-d0b1b26`）。Android 7.0 及以上（minSdk 24），安装这一个 APK 即可。本版使用正式发布签名，与旧测试签名版不兼容覆盖安装——先备份阅读数据，卸载旧版 `preview-db15d36`，再手动安装本版 APK，此后同证书可覆盖升级。已安装 `preview-6f1b942`（1.0.6+7）可直接覆盖升级。已安装 `preview-903a8de`（1.0.7+8）可直接覆盖升级。已安装 `preview-3362b4f`（1.0.8+9）可直接覆盖升级。已安装 `preview-394d901`（1.0.9+10）可直接覆盖升级。已安装 `preview-14d0a2d`（1.0.10+11）可直接覆盖升级。已安装 `preview-614359c`（1.0.11+12）可直接覆盖升级。已安装 `preview-8204dcb`（1.0.12+13）可直接覆盖升级。已安装 `preview-e231a17`（1.0.13+14）可直接覆盖升级。已安装 `preview-c6af740`（1.0.14+15）可直接覆盖升级。已安装 `preview-cb0aa73`（1.0.15+16）可直接覆盖升级。
 
 Windows x64：将 `legado-cross-windows-x64.zip` 完整解压到任意可写目录后运行其中的 `legado_cross.exe`（本分支起打包脚本改为平铺结构、无顶层目录，解压即用；当前公开预发布 `preview-c6af740` 的包内顶层为 `legado-cross-windows-x64/` 目录）。本版未签名，运行前需安装 VC++ 2015–2022 x64 Redistributable，详见 [windows-install.md](docs/windows-install.md)。
 
@@ -28,7 +28,7 @@ Android 的验证范围限于模拟器，尚未验证 ARM64 真机与真实模�
 - **Linux**：新增发行包 `legado-cross-linux-x64.tar.gz`（保留可执行权限）；应用内下载校验后生成 `apply_update.sh` 替换可写安装目录；安装在系统包管理目录等不可写位置时替换失败并写入失败结果、界面提示更新失败，可手动解压新版覆盖更新。
 - **iOS**：仅检查版本并打开官方发布页，不提供应用内安装。
 
-已知限制：macOS 采用直发 Release（关闭沙盒，不走 App Store），需 Developer ID 签名并完成公证；未签名或未公证的包仅用于测试，不得作为正式发行。当前公开试用预发布（`preview-3356371` / 1.0.16+17）起同时提供 Android APK、Windows x64 ZIP、macOS universal ZIP 与 Linux x64 tar.gz 四端资产（另附合并 `SHA256SUMS.txt`），四端 CI 发布随本分支（`feature/background-app-update`）引入，详见 [background-app-update](docs/versions/background-app-update/README.md)。本机仅 Windows 可验证应用内更新流程，macOS/Linux/iOS 待验证，状态见 [platform-matrix.md](docs/platform-matrix.md)。
+已知限制：macOS 采用直发 Release（关闭沙盒，不走 App Store），需 Developer ID 签名并完成公证；未签名或未公证的包仅用于测试，不得作为正式发行。当前公开试用预发布（`preview-d0b1b26` / 1.0.16+17）提供 Android APK、Windows x64 ZIP 与合并 `SHA256SUMS.txt` 三资产；四端发行包（另含 macOS universal ZIP、Linux x64 tar.gz）由本分支（`feature/background-app-update`）引入的四端 CI 发布支持，详见 [background-app-update](docs/versions/background-app-update/README.md)。本机仅 Windows 可验证应用内更新流程，macOS/Linux/iOS 待验证，状态见 [platform-matrix.md](docs/platform-matrix.md)。
 
 ## 安装包与文档入口
 
