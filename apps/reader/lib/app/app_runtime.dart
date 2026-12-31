@@ -276,6 +276,7 @@ class AppRuntime {
       config: config,
       innerHttpClient: DartIoSourceHttpClient(
         cookieStore: cookieStore,
+        defaultUserAgent: DartIoSourceHttpClient.defaultUserAgentValue,
         affinityCacheFile: _join(directory.path, ipAffinityCacheFileName),
         systemProxyProvider: SystemProxyProvider(),
       ),
