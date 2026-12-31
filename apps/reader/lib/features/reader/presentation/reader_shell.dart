@@ -217,6 +217,7 @@ class _ReaderShellState extends State<ReaderShell> {
       discoverJumpRevision: _discoverJumpRevision,
       sourcesRevision: _sourcesRevision,
       staticExternalSources: services.staticExternalSources,
+      catalogCache: services.discoverCatalogCache,
       onOpenBook: _openDiscoverBook,
       onManageSources: () => _selectTab(_sourcesTab),
       onSearchSource: (source) =>

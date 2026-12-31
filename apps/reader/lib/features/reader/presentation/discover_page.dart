@@ -14,6 +14,7 @@ import '../../../core/parser/parser_retry.dart';
 import '../../../core/parser/source_dispatch.dart';
 import '../../../core/parser/source_parser.dart';
 import '../../../core/parser/url_utils.dart' show resolveUrl, splitUrlOptions;
+import '../../../core/services/discover_catalog_cache.dart';
 import '../data/source_import_preview.dart' show sourceSearchUnavailableReason;
 import 'category_book_list.dart';
 import 'reader_theme.dart';
@@ -35,6 +36,7 @@ class DiscoverPage extends StatefulWidget {
     this.sourcesRevision = 0,
     this.staticExternalSources = false,
     this.exploreRetryPolicy = exploreParserRetryPolicy,
+    this.catalogCache,
   });
 
   final BookSourceRepository repository;
@@ -57,6 +59,9 @@ class DiscoverPage extends StatefulWidget {
   /// 逐源加载发现分类的超时与有限重试策略；默认 30s 超时、最多重试 2 次、
   /// 间隔 500ms，仅对可重试（瞬态）错误重试。
   final ParserRetryPolicy exploreRetryPolicy;
+
+  /// 发现分类目录缓存；为 null 时退化为每次联网解析、不缓存。
+  final DiscoverCatalogCache? catalogCache;
 
   @override
   State<DiscoverPage> createState() => _DiscoverPageState();
@@ -89,6 +94,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
   int _invalidSources = 0;
   int _catalogRequest = 0;
   int _selectionRevision = 0;
+  List<String> _cacheWarnings = const [];
 
   @override
   void initState() {
@@ -257,7 +263,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
     return height + 1;
   }
 
-  Future<void> _readSources() async {
+  Future<void> _readSources({bool forceRefresh = false}) async {
     final request = ++_catalogRequest;
     final parser = widget.parser;
     setState(() {
@@ -286,18 +292,95 @@ class _DiscoverPageState extends State<DiscoverPage> {
       }
       if (!mounted || request != _catalogRequest) return;
 
-      final catalog = <_DiscoverSource>[];
-      var invalidSources = 0;
-      var failedSources = 0;
-      var consideredSources = 0;
+      // 有效发现源：开启发现且配置了 exploreUrl。
+      final candidates = <(int, BookSource)>[];
       for (var index = 0; index < sources.length; index++) {
         final source = sources[index];
         if (!source.enabledExplore ||
             (source.exploreUrl?.trim().isEmpty ?? true)) {
           continue;
         }
-        consideredSources++;
+        candidates.add((index, source));
+      }
+
+      final cache = widget.catalogCache;
+      var cached = const <String, DiscoverCatalogEntry>{};
+      if (cache != null) {
+        try {
+          cached = await cache.load();
+        } catch (_) {
+          cached = const <String, DiscoverCatalogEntry>{};
+        }
+        if (!mounted || request != _catalogRequest) return;
+        // 清理已删除或关闭发现书源的孤儿缓存。
+        try {
+          await cache.removeMissing({
+            for (final (_, source) in candidates) source.sourceKey,
+          });
+        } catch (_) {
+          // 缓存清理失败不影响目录展示。
+        }
+        if (!mounted || request != _catalogRequest) return;
+      }
+
+      final active = _active;
+      final previous = _sourceFor(active?.$1);
+      final focusSource = _pendingSourceUrl;
+      final firstCatalog = _sources.isEmpty;
+      final hadResults = _showResults;
+
+      final byKey = <String, _DiscoverSource>{};
+      final pending = <(int, BookSource)>[];
+      final staleCache = <String, DiscoverCatalogEntry>{};
+      for (final item in candidates) {
+        final (_, source) = item;
+        final entry = cached[source.sourceKey];
+        final fingerprint = DiscoverCatalogCache.fingerprintOf(
+          source.exploreUrl,
+        );
+        final cacheHit =
+            entry != null &&
+            entry.exploreUrlFingerprint == fingerprint &&
+            entry.entries.any((item) => !_isHeading(item));
+        if (!forceRefresh && cacheHit) {
+          // 本地段：命中缓存且指纹一致，直接展示，不联网解析。
+          byKey[source.sourceKey] = _DiscoverSource(
+            source,
+            entry.entries,
+            staticExternal:
+                widget.staticExternalSources &&
+                isStaticExternalSource(source),
+            fromCache: true,
+          );
+        } else {
+          pending.add(item);
+          if (entry != null) staleCache[source.sourceKey] = entry;
+        }
+      }
+
+      if (byKey.isNotEmpty && pending.isNotEmpty) {
+        // 先展示已命中缓存的目录，其余源后台联网更新，不阻塞已有内容。
+        final localCatalog = _orderedCatalog(candidates, byKey);
+        setState(() {
+          _sources = localCatalog;
+          _loading = true;
+          _catalogFailed = false;
+          _invalidSources = 0;
+          if (!localCatalog.any((source) => source.groups.contains(_group))) {
+            _group = '';
+          }
+        });
+      }
+
+      var invalidSources = 0;
+      var failedSources = 0;
+      final cacheWarnings = <String>[];
+      for (final (index, source) in pending) {
         final label = _sourceLogLabel(source, index);
+        final key = source.sourceKey;
+        final fingerprint = DiscoverCatalogCache.fingerprintOf(
+          source.exploreUrl,
+        );
         try {
           // 逐源超时 + 有限重试：仅对瞬态（HTTP / 超时）错误重试，重试次数写入
           // 日志详情；加载代次变化（重复点击 / 重新读取）后不再重试。
@@ -311,6 +394,34 @@ class _DiscoverPageState extends State<DiscoverPage> {
           final error = outcome.error;
           if (error != null) {
             failedSources++;
+            final fallback = staleCache[key];
+            if (fallback != null &&
+                fallback.entries.any((item) => !_isHeading(item))) {
+              // 联网失败但存在旧缓存：保留旧缓存展示并提示。
+              final reason = SourceOperationLog.describeError(error);
+              cacheWarnings.add('$label 显示的是缓存，刷新失败: $reason');
+              _log.note(
+                '发现分类',
+                code: '缓存',
+                field: label,
+                error: error,
+                detail: SourceOperationLog.describeError(
+                  error,
+                  prefix: '$label 重试${outcome.retries}次后显示缓存',
+                ),
+                stack: outcome.stackTrace?.toString(),
+              );
+              byKey[key] = _DiscoverSource(
+                source,
+                fallback.entries,
+                staticExternal:
+                    widget.staticExternalSources &&
+                    isStaticExternalSource(source),
+                fromCache: true,
+                cacheNote: '显示的是缓存，刷新失败: $reason',
+              );
+              continue;
+            }
             if (error.kind != ParserErrorKind.emptyResult) invalidSources++;
             _log.note(
               '发现分类',
@@ -335,15 +446,21 @@ class _DiscoverPageState extends State<DiscoverPage> {
           }
           final entries = outcome.value!;
           if (entries.any((entry) => !_isHeading(entry))) {
-            catalog.add(
-              _DiscoverSource(
-                source,
-                entries,
-                staticExternal:
-                    widget.staticExternalSources &&
-                    isStaticExternalSource(source),
-                ),
+            byKey[key] = _DiscoverSource(
+              source,
+              entries,
+              staticExternal:
+                  widget.staticExternalSources &&
+                  isStaticExternalSource(source),
             );
+            if (cache != null) {
+              try {
+                await cache.save(key, fingerprint, entries);
+              } catch (_) {
+                // 缓存写入失败不影响本次展示。
+              }
+              if (!mounted || request != _catalogRequest) return;
+            }
           }
         } catch (error, stack) {
           // 非 ParserException 同样记录并继续处理其余书源，不能逃出循环。
@@ -359,27 +476,23 @@ class _DiscoverPageState extends State<DiscoverPage> {
           );
         }
       }
+      final catalog = _orderedCatalog(candidates, byKey);
       _log.note(
         '发现分类',
         code: failedSources == 0
             ? null
-            : (failedSources >= consideredSources ? '全部失败' : '部分失败'),
+            : (failedSources >= candidates.length ? '全部失败' : '部分失败'),
         count: catalog.length,
         detail:
-            '成功 ${catalog.length} / 失败 $failedSources / 可解析书源 ${sources.length}',
+            '成功 ${catalog.length} / 失败 $failedSources / 可解析书源 ${sources.length}'
+            '${cacheWarnings.isEmpty ? '' : ' / 缓存兜底 ${cacheWarnings.length}'}',
       );
 
-      final active = _active;
-      final previous = _sourceFor(active?.$1);
-      final focusSource = _pendingSourceUrl;
-      final firstCatalog = _sources.isEmpty;
-      final hadResults = _showResults;
-      // 定向目标按 sourceKey 在新目录里定位：新读到的目录才作数，
-      // 避免刚导入的书源被当成“没有发现入口”。
       final target = _matchSource(catalog, focusSource);
       setState(() {
         _sources = catalog;
         _invalidSources = invalidSources;
+        _cacheWarnings = cacheWarnings;
         _loading = false;
         _expanded.retainAll(catalog.map((source) => source.key));
         if (!catalog.any((source) => source.groups.contains(_group))) {
@@ -438,6 +551,21 @@ class _DiscoverPageState extends State<DiscoverPage> {
         });
       }
     }
+  }
+
+  /// 按书源声明顺序整理已解析 / 缓存的目录项。
+  List<_DiscoverSource> _orderedCatalog(
+    List<(int, BookSource)> candidates,
+    Map<String, _DiscoverSource> byKey,
+  ) {
+    final result = <_DiscoverSource>[];
+    final seen = <String>{};
+    for (final (_, source) in candidates) {
+      final key = source.sourceKey;
+      final entry = byKey[key];
+      if (entry != null && seen.add(key)) result.add(entry);
+    }
+    return result;
   }
 
   /// 发现日志里的书源标识：序号 + 书源名（不含地址与规则）。
@@ -637,7 +765,19 @@ class _DiscoverPageState extends State<DiscoverPage> {
           cacheNote: _catalogFailed && _sources.isNotEmpty
               ? '已保留上次读取的目录。'
               : null,
-          onAction: () => unawaited(_readSources()),
+          onAction: () => unawaited(_readSources(forceRefresh: true)),
+          returnFocusNode: _catalogHeading,
+        ),
+      );
+    }
+    if (_cacheWarnings.isNotEmpty) {
+      return _withLog(
+        RegionStatus(
+          kind: RegionStatusKind.error,
+          message: '部分书源刷新失败，显示的是缓存',
+          description: _cacheWarnings.join('\n'),
+          actionLabel: '刷新目录',
+          onAction: () => unawaited(_readSources(forceRefresh: true)),
           returnFocusNode: _catalogHeading,
         ),
       );
@@ -650,7 +790,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
           message: '目标书源没有可用的发现分类',
           description: '「$missing」当前没有可展示的发现分类，请检查该书源的发现规则，或在书源管理中重新进入。',
           actionLabel: '刷新目录',
-          onAction: () => unawaited(_readSources()),
+          onAction: () => unawaited(_readSources(forceRefresh: true)),
           returnFocusNode: _catalogHeading,
         ),
       );
@@ -718,6 +858,25 @@ class _DiscoverPageState extends State<DiscoverPage> {
                         ),
                       ),
                     ),
+                    if (widget.catalogCache != null)
+                      ModuAction(
+                        label: '刷新发现目录',
+                        onPressed: () =>
+                            unawaited(_readSources(forceRefresh: true)),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 6),
+                          child: Center(
+                            widthFactor: 1,
+                            child: Text(
+                              '刷新',
+                              style: TextStyle(
+                                color: palette.green,
+                                fontSize: 11,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
                     SourceLogButton(log: _log, compact: true),
                   ],
                 ),
@@ -860,6 +1019,14 @@ class _DiscoverPageState extends State<DiscoverPage> {
                                 fontSize: 11,
                               ),
                             ),
+                            if (entry.cacheNote != null)
+                              Text(
+                                entry.cacheNote!,
+                                style: TextStyle(
+                                  color: palette.accent,
+                                  fontSize: 11,
+                                ),
+                              ),
                           ],
                         ),
                       ),
@@ -1223,11 +1390,23 @@ class _DiscoverPageState extends State<DiscoverPage> {
 }
 
 class _DiscoverSource {
-  _DiscoverSource(this.source, this.entries, {this.staticExternal = false});
+  _DiscoverSource(
+    this.source,
+    this.entries, {
+    this.staticExternal = false,
+    this.fromCache = false,
+    this.cacheNote,
+  });
 
   final BookSource source;
   final List<ExploreCategory> entries;
   final bool staticExternal;
+
+  /// 分类是否来自本地缓存（未联网解析）。
+  final bool fromCache;
+
+  /// 缓存兜底提示（联网刷新失败但保留旧缓存时非空）。
+  final String? cacheNote;
 
   /// 真实请求地址（解析、展示、请求用）。
   String get url => source.bookSourceUrl;
