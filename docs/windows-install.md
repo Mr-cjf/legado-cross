@@ -8,11 +8,13 @@
 
 ## 1. 发行包内容
 
-zip 顶层目录为 `legado-cross-windows-x64/`，完整解压后包含：
+zip 为**平铺结构（没有顶层目录）**，解压即用；完整解压后根目录直接包含：
 
-- `legado_cross.exe`（主程序）、`flutter_windows.dll`、`dartjni.dll`、`native_assets.json`；
-- `data/app.so`、`data/icudtl.dat`、`data/flutter_assets/`（含第三方许可汇总 `NOTICES.Z`、字体、着色器、`assets/dsh/runtime-manifest.json`、`assets/dsh/android-dsh-lock.json` 等）；
+- `legado_cross.exe`（主程序）、`flutter_windows.dll`、`dartjni.dll` 等根级 `*.dll`、`native_assets.json`；
+- `data/` 子目录：`data/app.so`、`data/icudtl.dat`、`data/flutter_assets/`（含第三方许可汇总 `NOTICES.Z`、字体、着色器、`assets/dsh/runtime-manifest.json`、`assets/dsh/android-dsh-lock.json` 等）；
 - `LICENSE`、`THIRD_PARTY_NOTICES.md`（与仓库根目录文件逐字节一致）。
+
+> 布局变更：公开预发布 `preview-c6af740` 及更早的 zip 顶层目录为 `legado-cross-windows-x64/`；本分支（`feature/background-app-update`）起 `scripts/package_windows.py` 改为平铺布局（无顶层目录、解压即用），后续发行的包均为平铺结构。
 
 发行包**不包含** dsh 运行时二进制：内嵌 dsh 的运行时由应用按内置清单 `assets/dsh/runtime-manifest.json` 在需要时从官方 PyPI 下载并校验，不随安装包分发。
 
@@ -26,9 +28,9 @@ zip 顶层目录为 `legado-cross-windows-x64/`，完整解压后包含：
 
 ## 3. 完整解压后运行
 
-1. 将 zip 内的**全部文件**完整解压到同一个目录（保持 `legado-cross-windows-x64/` 目录结构与 `data/` 子目录原样）；不要只复制 `legado_cross.exe`，也不要在压缩包预览窗口中直接双击运行。
-2. 运行解压目录中的 `legado_cross.exe`（例如 `legado-cross-windows-x64\legado_cross.exe`）。
-3. 程序数据不会写入解压目录（见 §6），升级时替换解压目录即可，但请先按 §6 确认数据位置。
+1. 将 zip 内的**全部文件**完整解压到同一个目录（平铺结构，保持根目录文件与 `data/` 子目录原样；`preview-c6af740` 及更早的包会解压出 `legado-cross-windows-x64/` 顶层目录）；不要只复制 `legado_cross.exe`，也不要在压缩包预览窗口中直接双击运行。
+2. 运行解压目录中的 `legado_cross.exe`（平铺布局即解压目录本身；`preview-c6af740` 为 `legado-cross-windows-x64\legado_cross.exe`）。
+3. 程序数据不会写入解压目录（见 §6）。升级可手动替换解压目录，或使用应用内自更新（见 §7）。
 
 ## 4. 首次运行与联网
 
@@ -59,11 +61,27 @@ zip 顶层目录为 `legado-cross-windows-x64/`，完整解压后包含：
 
 - `reader_store\`：阅读侧本地存储，包括书架（`reader.shelf.v1`）、阅读进度（`reader.progress.v1`）、阅读设置（`reader.settings.v1`）等；
 - `agent_store\`：书源 `sources.v1.json`、Cookie `cookies.v1.json`、书源草案 `drafts.v1.json`、访问令牌 `tokens.v1.json`；`agent_host\` 下的模型配置与凭证、会话记录、`dsh_home\`（内嵌 dsh 的 `DSH_HOME`，不读写用户目录下的 `~/.dsh`）、已安装运行时 `runtimes\win-x64\<版本>\`、下载缓存、`workspace\`、`resource_cache\` 等。
+- `app_updates\`：应用自更新状态（`state.json`）、下载暂存（`staging\`）、替换备份（`backup\`）与替换结果（`apply_result.json`）。
 
 以下行为**不会删除**上述数据：
 
 - 正常运行、退出应用；
 - 内嵌 dsh 运行时更新或回退（只切换运行时版本，不删除已安装版本目录，不改动阅读数据、聊天记录与运行时数据）；
+- 应用自更新安装、替换或失败回滚（只处理程序文件与 `app_updates\` 下的暂存、备份，不删除上述阅读与 Agent 数据）；
 - 「卸载」：zip 发行包不附带卸载程序，删除解压目录只移除程序本体，不会删除 `%APPDATA%\dev.example\legado_cross` 下的数据。
 
 如需彻底清除本机数据，请先退出应用，再自行删除 `%APPDATA%\dev.example\legado_cross` 目录（删除后不可恢复，请先自行备份）。
+
+## 7. 应用内自更新、备份与回滚
+
+- 入口：书架「检查应用更新」。应用启动后、回到前台以及距上次检查满 24 小时时自动检查新版本；发现新版本只提示，不自动下载、不静默安装；同一版本只主动提示一次。失败自动重试 3 次（2s / 5s / 10s），界面显示第 n/3 次与倒计时；下载支持断点续传，重启后保留分片并自动继续未完成的下载（不重置重试预算，预算耗尽转失败），同时恢复未完成的重试与待确认操作。
+- 安装流程：应用内下载 `legado-cross-windows-x64.zip` 并校验长度与 SHA-256 后，在 `<support>\app_updates\staging` 暂存并校验目录布局；退出应用后运行生成的替换脚本 `apply_update.ps1`（等待当前进程退出最多 60s，每 250ms 轮询），先备份旧文件到 `<support>\app_updates\backup`，再替换并重启应用；替换失败自动回滚，结果写入 `<support>\app_updates\apply_result.json`（`status` 为 `success` 或 `failed`）。
+- 手动升级：把新版 zip 解压覆盖到解压目录即可（覆盖前可自行备份整个目录）。
+- 回滚：应用内替换失败会自动回滚；如需手动回滚，恢复 `<support>\app_updates\backup` 中的备份或重新解压旧版压缩包。状态文件为 `<support>\app_updates\state.json`。
+
+## 8. 已知限制
+
+- 本压缩包未签名，Windows 可能提示未知发布者；未签名包不可作为正式发行。
+- macOS 采用直发 Release（关闭沙盒，不走 App Store），正式发行需 Developer ID 签名并完成公证；未签名或未公证的包仅用于测试，不得作为正式发行。
+- Linux 发行包为 `legado-cross-linux-x64.tar.gz`（保留可执行权限）；仅能替换可写安装目录，安装在系统包管理目录等不可写位置时替换失败并写入失败结果、界面提示更新失败，可手动解压新版覆盖更新。
+- 本机（Windows）以外平台的应用内更新链路（macOS/Linux 替换、iOS 发布页外链）尚未在本机验证，状态见 [platform-matrix.md](platform-matrix.md)。
