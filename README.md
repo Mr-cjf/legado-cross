@@ -122,4 +122,4 @@ flutter run -d windows
 ## 发布前待办
 
 - 将 org 占位 `dev.example` 替换为实际组织标识（影响 Android applicationId、iOS/macOS bundle id 等）。
-- 补全各平台图标、签名材料（不入库）与发布配置。
+- 图标已完成（「页窗」图标与「映想」显示名，见 [docs/versions/app-icon/README.md](docs/versions/app-icon/README.md) 与 [docs/design/app-icon/README.md](docs/design/app-icon/README.md)）；签名材料（不入库）与发布配置仍待补全。

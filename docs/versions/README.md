@@ -102,3 +102,4 @@ git branch --show-current
 | `app-self-update/README.md` | 书架手动「检查应用更新」，Android 应用内下载校验后调起系统安装，Windows x64 引导下载新版 ZIP | 待绑定（用户明确授权直接使用 `main`） | 开发中 |
 | `multi-model-profiles-v2/README.md` | 内嵌 dsh 多模型配置档案（v2 配置存储、只读 v1 迁移、按档案隔离的本地 API Key 与重启一致性） | `feature/multi-model-profiles-v2` | 已合并（已合入本地 `main`，尚未推送；`1.0.2+3` 试用版候选尚未发布；修复 `c5eb3c0`、`6ff7256` 已合入） |
 | `modu-ui-handoff/README.md` | Modu UI 交接稿落地，覆盖八个视图、十二个用例与响应式规范 | `feature/modu-ui-handoff` | 开发中 |
+| `app-icon/README.md` | 「页窗」应用图标与「映想」显示名：六端图标/启动图/托盘资源、确定性生成脚本与设计规范 | `feature/设计应用图标` | 待验收 |
