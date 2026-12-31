@@ -94,6 +94,26 @@ set(INSTALL_BUNDLE_LIB_DIR "${CMAKE_INSTALL_PREFIX}/lib")
 install(TARGETS ${BINARY_NAME} RUNTIME DESTINATION "${CMAKE_INSTALL_PREFIX}"
   COMPONENT Runtime)
 
+# === 桌面集成：桌面入口与 hicolor 主题图标（不改 APPLICATION_ID / BINARY_NAME） ===
+set(DESKTOP_FILE "${CMAKE_CURRENT_SOURCE_DIR}/${APPLICATION_ID}.desktop")
+install(FILES "${DESKTOP_FILE}"
+  DESTINATION "${CMAKE_INSTALL_PREFIX}/share/applications"
+  COMPONENT Runtime)
+
+set(APP_ICON_EXPORTS_DIR
+  "${CMAKE_CURRENT_SOURCE_DIR}/../../../docs/design/app-icon/exports/linux")
+foreach(icon_size 48 128 256)
+  install(FILES "${APP_ICON_EXPORTS_DIR}/icon-${icon_size}.png"
+    DESTINATION "${CMAKE_INSTALL_PREFIX}/share/icons/hicolor/${icon_size}x${icon_size}/apps"
+    RENAME "${APPLICATION_ID}.png"
+    COMPONENT Runtime)
+endforeach()
+
+# 可执行文件同目录的备用图标（供桌面打包/后续窗口图标逻辑使用）。
+install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/runner/resources/app_icon.png"
+  DESTINATION "${CMAKE_INSTALL_PREFIX}"
+  COMPONENT Runtime)
+
 install(FILES "${FLUTTER_ICU_DATA_FILE}" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}"
   COMPONENT Runtime)
 

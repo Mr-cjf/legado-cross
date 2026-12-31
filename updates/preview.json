@@ -1,31 +1,31 @@
 [
   {
-    "tag_name": "preview-8204dcb",
-    "name": "墨读 1.0.12 试用版",
-    "body": "<!-- legado-cross-version: 1.0.12+13 -->\n\n# 墨读 1.0.12 试用版\n\n## 本次改进\n\n### 连接问题看得见、失败原因分得清\n\n- **connect 拒绝原因可见**：连接被拒绝时不再只给一句笼统的报错。内部 15 种错误码会映射为可读的诊断码，并附带 `reasonCode`，同时写入日志——遇到连不上时能直接看出是证书、DNS、超时、被拒绝还是被拦截，方便判断该改书源还是该换网络。\n- **重试分类**：按失败原因决定是否重试。DNS 解析失败、transport 级错误、timeout 属于可重试，会自动退避重试；权限类（证书校验失败、被系统或策略拒绝等）不重试，直接报错，避免无意义的反复尝试拖慢响应、掩盖真实原因。\n- **保留多 IP 轮换 / 超时修复 / IP 亲和缓存**：单 IP 拨号尝试限时（超时 / 取消立即销毁半开 socket）、多 IP 轮换与退避（100ms×2ⁿ、封顶 1s、±20% 抖动）、IP 亲和缓存（30 分钟 TTL）保持不变。\n\n## 验证结果\n\n- CI run 52916314224：success（main `8204dcbd`）\n\n## 怎么试\n\n1. 导入自己的书源。\n2. 正常进入发现页 / 书单 → 详情页 → 目录 → 开始阅读，确认日常链路不受影响。\n3. 故意配一个连不上的书源地址（如不存在的域名、错误端口、错误证书的 https 地址），触发一次请求：\n   - 域名不存在 → 属于 DNS 失败，应看到自动重试后仍失败的提示；\n   - 端口拒绝 / 网络不可达 → 属于 transport 类错误，同样会自动重试；\n   - 超时 → 自动重试；\n   - 证书校验失败等权限类错误 → 不重试，直接给出错误提示。\n4. 查看日志中的诊断码与 `reasonCode`，确认拒绝原因可读且与上面的失败类型对应。\n5. 遇到人机验证时，按弹窗提示完成验证后继续。\n\n## 已知限制\n\n- 同 1.0.11：Jsoup 仅提供最小子集，不支持专有伪类。\n- HTML 响应体限制 2 MiB，结果数上限 5000，超出会被截断。\n- 非 Android 平台不支持 `startBrowserAwait`。\n- 不提供通用 JS 运行时。\n- Windows 构建未签名，需要安装 VC++ 运行库。\n- 诊断码 / `reasonCode` 只用于定位与日志，不改变书源本身的行为；重试分类对权限类错误是\"不重试\"，需要修好书源或网络后手动再试。\n\n## 安装 / 升级\n\n- Android 7.0 及以上。\n- 1.0.6 及之后的版本使用同一正式签名证书，可直接覆盖升级。\n- 旧的测试签名 1.0.4（preview-db15d36）需先备份，卸载旧版后再手动安装。\n- Windows：解压后直接运行。\n\n---\n\n[![](https://img.shields.io/badge/powered_by-dsh-4D6BFE?style=flat-square&logo=deepseek&logoColor=white)](https://github.com/deepseek-ai/deepseek-harness)\n",
+    "tag_name": "preview-e231a17",
+    "name": "映想 1.0.13 试用版",
+    "body": "<!-- legado-cross-version: 1.0.13+14 -->\n\n# 映想 1.0.13 试用版\n\n## 本次改进\n\n### 全新应用图标「页窗」与显示名「映想」\n\n- **图标「页窗」**：墨绿底 `#2A5142`、两片高低错落的米白书页 `#F8F7F3`、页缝中的赭金圆日 `#D6A475`；由 `scripts/generate_app_icons.py` 确定性生成（68 项产物，`--check` 校验通过，连续两次生成逐字节一致）。\n- **六端图标 / 启动图全量替换**（替换 Flutter 模板占位图标与 1×1 占位启动图）：\n  - Android：传统 / 圆形 / 自适应（前景、背景、单色）图标与旧版启动图，五档密度（mdpi–xxxhdpi），`mipmap-anydpi-v26` 自适应描述；\n  - iOS：AppIcon 15 槽位（含 1024，全不透明 RGB）+ LaunchImage 三档（168×185 / 336×370 / 504×555）；\n  - macOS：AppIcon 7 张（16–1024，RGBA 圆角方）；\n  - Windows：`app_icon.ico`（16 / 32 / 48 / 256 四帧）；\n  - Linux：运行器图标 `app_icon.png`（256）+ hicolor 导出 48 / 128 / 256 + `dev.example.legado_cross.desktop` 桌面入口；\n  - 托盘资源（仅图像，未接代码）：Windows ICO、macOS template 18 / 36、Linux 32。\n- **显示名「映想」**：Android `android:label`、iOS/macOS `Info.plist`、Windows `FileDescription` 与窗口标题、Linux 桌面入口、应用内品牌文案与测试断言统一由「墨读」改为「映想」；应用标识（applicationId / Bundle ID / 包名）保持原样。\n- **修复 Android 启动背景颜色资源**：`drawable/launch_background.xml` 与 `drawable-v21/launch_background.xml` 将颜色字面量误用于 `android:drawable`（aapt2 报错），改为 `<shape><solid android:color=\"#F8F7F3\" /></shape>`；启动背景为米白 `#F8F7F3` + 居中「页窗」启动图。\n- **启动屏视觉修正**：Android 12+ 启动屏图标衬底设为墨绿 `#2A5142`（日/夜 v31 LaunchTheme，恢复米白书页与赭金圆日的对比）；iOS `LaunchScreen.storyboard` 窗口背景改为 `#F8F7F3`，与 LaunchImage 纸底一致、消除浅色矩形边界；小尺寸档（≤24px）放大页缝与圆日、macOS 托盘模板改用独立几何，16 / 18px 下两页与圆日仍可辨。\n\n本次合并 PR #20（`feature/设计应用图标`），merge commit `e231a17`；1.0.12 之后 main 未合入其他功能改动。\n\n## 验证结果\n\n- main CI run 52948161474：全 job 成功（静态检查与单元测试 341s、macOS 142s、iOS 247s、Linux 265s、Windows release ZIP 393s、Android release 测试 313s、Android 正式签名 29s）。\n- APK 签名证书 SHA-256 与仓库变量 `LEGADO_ANDROID_CERT_SHA256` 一致；badging 为 versionCode 14 / versionName 1.0.13 / label 映想。\n- 三资产 SHA-256（apk + zip 两行与 `SHA256SUMS.txt` 内容一致）：\n\n```text\n8b67448003586bfb331189e81ccc7cda1721822b5c4465386d583fcc8df1adc7  legado-cross-android.apk\nba2d73a0e042926c44345636a507bf92db642e833e58cb60abd842d2eea3cf5e  legado-cross-windows-x64.zip\nbcbb44d4414f990f2d7fafbc9061a9ba19662f36ded717d3efb7427829375f11  SHA256SUMS.txt\n```\n\n- 分支内本机验证：`python scripts/generate_app_icons.py --check` 68 项通过、连续两次生成逐字节一致；`flutter analyze --no-pub` 无 issue；Windows debug 构建并启动验证窗口标题与图标；Android debug 构建成功并校验 label=映想、roundIcon、五档图标与 v31 启动屏属性。\n\n## 怎么试\n\n1. **Android**：安装 `legado-cross-android.apk`；查看桌面 / 应用抽屉图标（「页窗」传统 / 圆形 / 自适应 / 单色）与名称「映想」。\n2. **Android 12+ 冷启动**：看启动屏图标为墨绿 `#2A5142` 衬底；Android 12 以下看米白底 + 居中「页窗」启动图。\n3. **Windows**：解压 `legado-cross-windows-x64.zip` 替换旧目录后运行；查看窗口标题栏 / 任务栏图标与窗口标题「映想」。\n4. **iOS / macOS / Linux**：构建后查看 AppIcon、iOS 启动屏底色（`#F8F7F3`）、系统显示名「映想」、Linux `.desktop` 名称与运行器图标。\n5. 正常进入发现页 / 书单 → 详情 → 目录 → 阅读，确认日常链路与旧数据不受影响。\n\n## 已知限制\n\n- 五端实机验证未完成：Android 实机图标 / 启动图观感、Android 12+ 冷启动、iOS / macOS / Linux 实机均待设备验证（Windows 已本机启动验证）。\n- 应用标识仍为 `dev.example`，正式发布前需替换。\n- Windows 数据目录沿用 `%APPDATA%\\dev.example\\legado_cross`（`ProductName` 保留 `legado_cross` 以兼容旧数据；仅 `FileDescription` 与窗口标题改为「映想」）。\n- 本地 `flutter test` 有 3 项既有 Windows / Node 环境基线失败（与本次改动无关，CI 上通过）。\n- 托盘资源仅提供图像，未接入托盘功能或依赖。\n- Windows 构建未签名，需要安装 VC++ 运行库。\n\n## 安装 / 升级\n\n- Android 7.0 及以上；签名证书与 1.0.12 一致，可直接覆盖安装。\n- Windows：解压替换旧版本目录即可。\n\n---\n\n[![](https://img.shields.io/badge/powered_by-dsh-4D6BFE?style=flat-square&logo=deepseek&logoColor=white)](https://github.com/deepseek-ai/deepseek-harness)\n",
     "draft": false,
     "prerelease": true,
     "assets": [
       {
         "name": "legado-cross-android.apk",
         "state": "uploaded",
-        "size": 104836892,
-        "digest": "sha256:e147543942118bf1bdcc5a105375f9625085daa04cb9deffc5a0e9ba7a5ac39e",
-        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/preview-8204dcb/legado-cross-android.apk"
+        "size": 105014532,
+        "digest": "sha256:8b67448003586bfb331189e81ccc7cda1721822b5c4465386d583fcc8df1adc7",
+        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/preview-e231a17/legado-cross-android.apk"
       },
       {
         "name": "legado-cross-windows-x64.zip",
         "state": "uploaded",
-        "size": 16726099,
-        "digest": "sha256:1a30abf2f988a89194412cf9c9c09034e821363194172c494c9cf366dd64906c",
-        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/preview-8204dcb/legado-cross-windows-x64.zip"
+        "size": 16733593,
+        "digest": "sha256:ba2d73a0e042926c44345636a507bf92db642e833e58cb60abd842d2eea3cf5e",
+        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/preview-e231a17/legado-cross-windows-x64.zip"
       },
       {
         "name": "SHA256SUMS.txt",
         "state": "uploaded",
         "size": 186,
-        "digest": "sha256:cf44f49ab418a6a2f067ef97fb9f84adca25e253682ed08c02dd89247d8f9eae",
-        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/preview-8204dcb/SHA256SUMS.txt"
+        "digest": "sha256:bcbb44d4414f990f2d7fafbc9061a9ba19662f36ded717d3efb7427829375f11",
+        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/preview-e231a17/SHA256SUMS.txt"
       }
     ]
   }

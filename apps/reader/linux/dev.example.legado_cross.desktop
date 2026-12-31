@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=映想
+Comment=本地阅读器
+Exec=legado_cross
+Icon=dev.example.legado_cross
+Terminal=false
+Categories=Office;
