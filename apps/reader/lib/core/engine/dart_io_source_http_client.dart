@@ -73,6 +73,7 @@ class DartIoSourceHttpClient
   DartIoSourceHttpClient({
     HttpClient? httpClient,
     this.cookieStore,
+    this.defaultUserAgent = defaultUserAgentValue,
     Future<void> Function(Duration duration)? wait,
     int? Function(int max)? randomInt,
     this.maxConnectionAttempts = defaultMaxConnectionAttempts,
@@ -106,6 +107,18 @@ class DartIoSourceHttpClient
 
   /// DoH 兜底解析器；仅在直连连接失败时按需调用。
   final DohResolver _dohResolver;
+
+  /// 默认 User-Agent：书源未显式设置任何 `user-agent` 请求头时使用。
+  ///
+  /// 固定值、跨平台一致，避免 `dart:io` 默认的 `Dart/<ver> (dart:io)` 成为
+  /// 站点风控的显眼信号；不伪造 `sec-ch-ua` / `Accept-CH` / `sec-fetch-*`
+  /// 等客户端提示头（与真实 TLS/HTTP2 指纹不一致反而更可疑）。
+  static const String defaultUserAgentValue =
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+      '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+  /// 默认 User-Agent 兜底值；传 `null`（或空串）可完全关闭，作为逃生口。
+  final String? defaultUserAgent;
 
   /// 内部新建 [HttpClient] 的默认连接超时；外部注入的 `httpClient` 不受影响。
   static const Duration defaultConnectionTimeout = Duration(seconds: 8);
@@ -636,6 +649,15 @@ class DartIoSourceHttpClient
       if (!isCancelled()) return;
       _safeAbort(req);
       throw TimeoutException('请求超时，已取消后续请求');
+    }
+
+    // 默认 User-Agent：书源未提供任何 `user-agent` 头（大小写不敏感）时补默认值，
+    // 绝不覆盖书源显式 UA；重定向复用同一 map，跨跳 UA 保持一致。
+    final fallbackUserAgent = defaultUserAgent;
+    if (fallbackUserAgent != null &&
+        fallbackUserAgent.isNotEmpty &&
+        !currentHeaders.keys.any((key) => key.toLowerCase() == 'user-agent')) {
+      currentHeaders['User-Agent'] = fallbackUserAgent;
     }
 
     while (true) {

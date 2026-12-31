@@ -119,6 +119,7 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
     this.ruleVariables,
     this.httpClient,
     this.webView,
+    this.browserAwaitHost,
     this.sourceFormToast,
     this.onToast,
     this.enableToast = false,
@@ -172,6 +173,14 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
   /// 必须与书源同源，失败按稳定错误码脱敏拒绝。适配器由调用方持有，单次求值
   /// 结束只结束桥（[JsWebViewBridge.close]），不关闭共享适配器。
   final SourceWebView? webView;
+
+  /// `java.startBrowserAwait` 使用的浏览器人机验证宿主。
+  ///
+  /// 优先于 [webView] 自带的验证能力：统一宿主（如 `AppRuntime` 装配的
+  /// InAppWebView 宿主）在这里注入时，即使未注入 [webView] 或 [webView] 不
+  /// 实现 [SourceBrowserAwaitHost]，`java.startBrowserAwait` 也走该宿主。
+  /// 为 null 时回退 [webView]（若其实现 [SourceBrowserAwaitHost]）。
+  final SourceBrowserAwaitHost? browserAwaitHost;
 
   /// 表单本地求值会话的受限 `java.toast` 消息回调。
   ///
@@ -733,8 +742,9 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
   /// （不注入 `startBrowserAwait` 成员）。
   ///
   /// 来源解析与 [_webViewBridgeFor] 相同：非空 `sourceUrl` 可解析为合法的
-  /// http(s) 基址。`webView` 未实现 [SourceBrowserAwaitHost] 时 host 为
-  /// null，桥仍绑定并以 `E_CAPABILITY_UNSUPPORTED` 明确拒绝。
+  /// http(s) 基址。验证宿主优先取 [browserAwaitHost]（统一宿主），未注入时
+  /// 回退 [webView]（若其实现 [SourceBrowserAwaitHost]）；两者都取不到时
+  /// host 为 null，桥仍绑定并以 `E_CAPABILITY_UNSUPPORTED` 明确拒绝。
   JsBrowserAwaitBridge? _browserAwaitBridgeFor(
     RuleContext context,
     void Function(String code, String member)? onHostError,
@@ -744,9 +754,11 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
     final baseUri = Uri.tryParse(raw);
     if (baseUri == null) return null;
     final adapter = webView;
-    final SourceBrowserAwaitHost? host = adapter is SourceBrowserAwaitHost
-        ? adapter as SourceBrowserAwaitHost
-        : null;
+    final SourceBrowserAwaitHost? host =
+        browserAwaitHost ??
+        (adapter is SourceBrowserAwaitHost
+            ? adapter as SourceBrowserAwaitHost
+            : null);
     try {
       return JsBrowserAwaitBridge(
         host: host,

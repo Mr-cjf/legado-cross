@@ -13,6 +13,8 @@ import '../engine/js_library_scope.dart';
 import '../engine/js_source_response.dart';
 import '../models/book_source.dart';
 import '../models/rules.dart';
+import 'browser_await_target.dart';
+import 'challenge_detector.dart';
 import 'content_block_extractor.dart';
 import 'content_blocks.dart';
 import 'html_formatter.dart';
@@ -38,6 +40,9 @@ class SourceParser {
     this.jsEvaluator,
     this.webView,
     this.maxPages = 20,
+    this.browserAwaitHost,
+    this.cookieStore,
+    this.challengeRetryDelay = const Duration(milliseconds: 300),
   }) : assert(maxPages > 0, 'maxPages 必须大于 0');
 
   final RuleEngine ruleEngine;
@@ -56,6 +61,19 @@ class SourceParser {
   /// 才把已通过现有传输层获取的页面 HTML 交给平台渲染；实现不另发请求。
   /// 未注入时保持原有的「能力未接入」诊断，未配置网页规则的普通书源不受影响。
   final SourceWebView? webView;
+
+  /// 浏览器人机验证宿主（挑战页自动恢复闭环使用）。
+  ///
+  /// 未注入或平台声明不支持时，命中挑战页不弹窗，直接给出固定的
+  /// `E_RISK_CONTROL` + `challenge` 诊断；实现不另发请求。
+  final SourceBrowserAwaitHost? browserAwaitHost;
+
+  /// 验证完成后回写 Cookie 的存储；为 null 时不回写。
+  final CookieStore? cookieStore;
+
+  /// 浏览器人机验证完成、重发验证后的等待时长（测试可注入
+  /// `Duration.zero` 避免真实等待）。
+  final Duration challengeRetryDelay;
 
   /// 目录 / 正文分页抓取的最大页数（含首页）。
   final int maxPages;
@@ -2188,6 +2206,7 @@ class SourceParser {
     RuleDiagnosticCode.permissionDenied,
     RuleDiagnosticCode.jsException,
     RuleDiagnosticCode.http,
+    RuleDiagnosticCode.riskControl,
     RuleDiagnosticCode.crypto,
     RuleDiagnosticCode.storage,
     RuleDiagnosticCode.resourceLimit,
@@ -2583,16 +2602,38 @@ class SourceParser {
         field: 'loginCheckJs',
       );
     }
-    final SourceResponse checkedResponse = loginCheck.response;
-    final checkedUrl = _pageUrl(checkedResponse, request.url);
+    var checkedResponse = loginCheck.response;
+    var checkedUrl = _pageUrl(checkedResponse, request.url);
+    // 挑战页（人机验证 / 反爬挑战）识别：在 `loginCheckJs` 处理之后、非 2xx
+    // 判定之前插入。命中后按固定分支表决定「不弹窗直接拦截」或「弹窗验证 →
+    // 回写 Cookie → 用同一 SourceRequest 只重发一次」；未命中时完全走原路径。
+    if (detectChallenge(checkedResponse).isChallenge) {
+      checkedResponse = await _recoverFromChallenge(
+        phase: phase,
+        request: request,
+        source: source,
+        response: checkedResponse,
+        url: checkedUrl,
+        loginCheckDiagnostic: loginCheckDiagnostic,
+      );
+      checkedUrl = _pageUrl(checkedResponse, request.url);
+    }
     if (!checkedResponse.isSuccess) {
+      // 只按 HTTP 状态码判定风控：403 / 429 归为风控诊断码，其它非 2xx
+      // 保持 E_HTTP；不解析响应正文、不读自定义响应头，也不改变请求行为。
+      final risk = RuleDiagnosticCode.isRiskControlStatus(
+        checkedResponse.statusCode,
+      );
       throw ParserException.fromDiagnostic(
         diagnostic: JsDiagnostic(
-          code: RuleDiagnosticCode.http,
+          code: risk ? RuleDiagnosticCode.riskControl : RuleDiagnosticCode.http,
           message: 'HTTP 状态码 ${checkedResponse.statusCode}',
           // 登录检查已降级时把固定失败码作为细分原因保留，便于排查
-          // 「脚本没能修正未登录响应」与普通 HTTP 失败的区别。
-          reasonCode: loginCheckDiagnostic?.code,
+          // 「脚本没能修正未登录响应」与普通 HTTP 失败的区别；无登录检查
+          // 原因时，风控状态记录风控原因码。
+          reasonCode:
+              loginCheckDiagnostic?.code ??
+              (risk ? RuleDiagnosticCode.riskControlReason : null),
         ),
         phase: phase,
         url: checkedUrl,
@@ -2646,6 +2687,173 @@ class SourceParser {
       phase: phase,
       requestUrl: request.url,
     );
+  }
+
+  /// 挑战页自动恢复闭环：弹窗等待人机验证 → 回写 Cookie → 用同一
+  /// [SourceRequest] 只重发一次。
+  ///
+  /// 决策分支（决策完备，任一「不能自动」的路径都直接抛固定诊断，不弹窗、
+  /// 不多发请求）：
+  /// - `loginCheckDiagnostic != null`：登录检查脚本已降级，跳过自动验证，
+  ///   避免「用户取消脚本弹窗 → 立刻再弹」；
+  /// - 未注入 [browserAwaitHost] 或平台声明不支持：不弹窗；
+  /// - 目标地址未通过同源 / 公网校验：不弹窗；
+  /// - 否则弹窗等待验证并回写 Cookie，随后用同一 `SourceRequest` 重发一次；
+  ///   第二次仍挑战或非 2xx 直接拦截，不进入第二次恢复。
+  ///
+  /// 所有失败路径都只抛 `E_RISK_CONTROL` +
+  /// [RuleDiagnosticCode.riskControlChallengeReason] 的固定中文文案；
+  /// `statusCode` 记首次响应的状态码；不携带 Cookie 值、响应正文或页面标题
+  /// 原文。平台异常一律不外传原文；[SourceWebViewException] 也全部映射为
+  /// `E_RISK_CONTROL`，绝不降级成 `E_CAPABILITY_UNSUPPORTED`。
+  Future<SourceResponse> _recoverFromChallenge({
+    required String phase,
+    required SourceRequest request,
+    required BookSource source,
+    required SourceResponse response,
+    required String url,
+    required JsDiagnostic? loginCheckDiagnostic,
+  }) async {
+    final firstStatusCode = response.statusCode;
+
+    if (loginCheckDiagnostic != null) {
+      throw _challengeBlocked(
+        phase: phase,
+        url: url,
+        statusCode: firstStatusCode,
+        message: '站点要求人机验证，当前请求被拦截',
+      );
+    }
+    final host = browserAwaitHost;
+    if (host == null || !host.supportsBrowserAwait) {
+      throw _challengeBlocked(
+        phase: phase,
+        url: url,
+        statusCode: firstStatusCode,
+        message: '当前平台暂不支持自动人机验证，请稍后重试',
+      );
+    }
+    final sourceUri = Uri.tryParse(stripUrlOptions(source.bookSourceUrl));
+    final target = sourceUri == null
+        ? null
+        : resolveBrowserAwaitUrl(raw: url, sourceUri: sourceUri);
+    if (target == null || !isPublicBrowserAwaitHost(target)) {
+      throw _challengeBlocked(
+        phase: phase,
+        url: url,
+        statusCode: firstStatusCode,
+        message: '当前平台暂不支持自动人机验证，请稍后重试',
+      );
+    }
+    final store = cookieStore;
+    final targetUrl = target.toString();
+    final SourceBrowserAwaitResult awaitResult;
+    try {
+      awaitResult = await host.openBrowserAwait(
+        SourceBrowserAwaitRequest(
+          url: targetUrl,
+          // 固定窗口标题，不携带挑战页标题原文。
+          title: '人机验证',
+          timeout: SourceWebViewLimits.maxTimeout,
+          userAgent: pickAwaitUserAgent(request.headers),
+          preloadCookieHeader: store?.getCookieHeader(targetUrl),
+        ),
+      );
+    } on SourceWebViewException catch (error) {
+      throw _challengeBlocked(
+        phase: phase,
+        url: url,
+        statusCode: firstStatusCode,
+        message: _challengeAwaitErrorMessage(error.code),
+      );
+    } catch (_) {
+      // 平台原始异常文本一律不外传。
+      throw _challengeBlocked(
+        phase: phase,
+        url: url,
+        statusCode: firstStatusCode,
+        message: '人机验证失败，书源请求被站点拦截',
+      );
+    }
+    final cookieHeader = awaitResult.cookieHeader;
+    if (store != null && cookieHeader != null && cookieHeader.trim().isNotEmpty) {
+      // Cookie 值不回传脚本、不进日志，只写入 CookieStore。
+      store.saveFromResponse(
+        targetUrl,
+        browserAwaitCookieLines(cookieHeader, target),
+      );
+    }
+    await Future<void>.delayed(challengeRetryDelay);
+    // 用同一 `SourceRequest`（_buildRequest 结果）重发一次：不重新
+    // _buildRequest、限速器照常，且只有这一次重发。
+    final SourceResponse retried;
+    try {
+      retried = await _sendRequest(
+        phase: phase,
+        request: request,
+        source: source,
+      );
+    } on ParserException {
+      rethrow;
+    } catch (e) {
+      throw ParserException.fromDiagnostic(
+        diagnostic: JsDiagnostic(
+          code: RuleDiagnosticCode.http,
+          message: 'HTTP 请求异常: $e',
+        ),
+        phase: phase,
+        url: request.url,
+        cause: e,
+      );
+    }
+    // 第二次仍挑战或非 2xx：固定文案拦截，不再次进入恢复，绝不循环。
+    if (detectChallenge(retried).isChallenge || !retried.isSuccess) {
+      throw _challengeBlocked(
+        phase: phase,
+        url: _pageUrl(retried, request.url),
+        statusCode: firstStatusCode,
+        message: '完成人机验证后仍被站点拦截',
+      );
+    }
+    return retried;
+  }
+
+  /// 构造挑战页拦截的固定诊断异常（`E_RISK_CONTROL` + `challenge`）。
+  ///
+  /// 只携带固定中文文案与首次响应状态码，不包含 Cookie 值、响应正文或标题原文。
+  static ParserException _challengeBlocked({
+    required String phase,
+    required String url,
+    required int statusCode,
+    required String message,
+  }) {
+    return ParserException.fromDiagnostic(
+      diagnostic: JsDiagnostic(
+        code: RuleDiagnosticCode.riskControl,
+        message: message,
+        reasonCode: RuleDiagnosticCode.riskControlChallengeReason,
+      ),
+      phase: phase,
+      url: url,
+      statusCode: statusCode,
+    );
+  }
+
+  /// 把 [SourceWebViewException] 错误码映射为固定中文文案（按码判别，不匹配
+  /// 平台文案）；所有错误码都保持 `E_RISK_CONTROL`，绝不降级为能力不支持。
+  static String _challengeAwaitErrorMessage(String code) {
+    switch (code) {
+      case SourceWebViewErrorCode.browserCancelled:
+        return '人机验证已取消，书源请求被站点拦截';
+      case SourceWebViewErrorCode.browserTimeout:
+      case SourceWebViewErrorCode.timeout:
+        return '人机验证超时，请稍后重试';
+      case SourceWebViewErrorCode.browserUnavailable:
+      case SourceWebViewErrorCode.capabilityUnavailable:
+        return '当前平台暂不支持自动人机验证，请稍后重试';
+      default:
+        return '人机验证失败，书源请求被站点拦截';
+    }
   }
 
   /// 执行书源 `loginCheckJs`：在 HTTP 状态判定之前、bodyJs 之前运行一次

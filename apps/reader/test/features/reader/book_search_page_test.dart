@@ -608,7 +608,8 @@ void main() {
         .widget<SelectableText>(find.byType(SelectableText))
         .data!;
     expect(logText, contains('[搜索失败] 失败 松窗书房'));
-    expect(logText, contains('错误:解析失败(网络)'));
+    // 403 属风控状态：日志细分归「风控」，kind 仍是 http。
+    expect(logText, contains('错误:解析失败(风控)'));
     expect(logText, contains('password=***'));
     expect(logText, isNot(contains('password=private')));
     expect(logText, contains('↳ 详情:'));

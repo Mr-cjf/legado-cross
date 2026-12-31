@@ -49,6 +49,9 @@ dependencies:
   webview_flutter: ^4.14.1
   # Windows 平台 WebView（WebView2）。
   webview_windows: ^0.4.0
+  # 统一 Dart 书源验证宿主（Android / iOS / macOS / Windows 内嵌 WebView +
+  # CookieManager）；锁定确切版本以保证解析可复现。
+  flutter_inappwebview: 6.1.5
 
 dev_dependencies:
   flutter_test:

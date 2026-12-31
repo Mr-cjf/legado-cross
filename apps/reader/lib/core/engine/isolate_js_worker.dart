@@ -574,6 +574,14 @@ class _JsWorker {
                 _config.variableMaxSources ?? defaultJsSourceVariableMaxSources,
           )
         : null;
+    // 浏览器人机验证宿主：主 isolate 声明支持时（即使没有 WebView 渲染适配器，
+    // 例如桌面统一宿主）也注入经 RPC 转发的宿主；与 WebView 复用同一个适配器
+    // 实例。主 isolate 未声明支持时保持 null，脚本得到固定的
+    // `E_CAPABILITY_UNSUPPORTED`，不会发出无意义的验证 RPC。
+    final _RpcSourceWebView? rpcWebView =
+        _config.capabilities.webView || _config.browserAwait
+        ? _RpcSourceWebView(this, browserAwaitSupported: _config.browserAwait)
+        : null;
     final evaluator = JsInterpreterEvaluator(
       cookieStore: _config.capabilities.cookieStore
           ? _RpcCookieStore(_cookies, this)
@@ -585,9 +593,8 @@ class _JsWorker {
       httpClient: _config.capabilities.httpClient
           ? _RpcSourceHttpClient(this)
           : null,
-      webView: _config.capabilities.webView
-          ? _RpcSourceWebView(this, browserAwaitSupported: _config.browserAwait)
-          : null,
+      webView: _config.capabilities.webView ? rpcWebView : null,
+      browserAwaitHost: _config.browserAwait ? rpcWebView : null,
       sourceFormToast: _config.formToast
           ? (text) => _sendToast(text, long: false, form: true)
           : null,

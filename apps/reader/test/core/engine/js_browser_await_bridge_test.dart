@@ -64,6 +64,29 @@ class _FakeAwaitHost implements SourceWebView, SourceBrowserAwaitHost {
   void close() {}
 }
 
+/// 只实现验证契约的统一宿主 fake（不实现 [SourceWebView]，模拟桌面统一宿主）。
+class _HostOnly implements SourceBrowserAwaitHost {
+  _HostOnly({this.supports = true, this.cookieHeader});
+
+  final bool supports;
+  final String? cookieHeader;
+  int openCalls = 0;
+
+  @override
+  bool get supportsBrowserAwait => supports;
+
+  @override
+  Future<SourceBrowserAwaitResult> openBrowserAwait(
+    SourceBrowserAwaitRequest request,
+  ) async {
+    openCalls++;
+    return SourceBrowserAwaitResult(cookieHeader: cookieHeader);
+  }
+
+  @override
+  void cancelBrowserAwait() {}
+}
+
 void main() {
   group('JsBrowserAwaitBridge.handle', () {
     test('成功：Cookie 头拆行写入 CookieStore，返回 null', () async {
@@ -374,6 +397,69 @@ void main() {
       );
 
       expect(result.values, <String>['err:${RuleDiagnosticCode.cancelled}']);
+    });
+
+    test('browserAwaitHost 优先于 webView 自带的验证能力', () async {
+      final hostOnly = _HostOnly(cookieHeader: 'token=host');
+      final webView = _FakeAwaitHost(cookieHeader: 'token=webview');
+      final evaluator = JsInterpreterEvaluator(
+        webView: webView,
+        browserAwaitHost: hostOnly,
+        cookieStore: InMemoryCookieStore(),
+      );
+
+      final result = await evaluator.evaluate(
+        '(async () => {'
+        '  await java.startBrowserAwait("$_sourceUrl/verify", "验证");'
+        '  return "ok";'
+        '})()',
+        context: const RuleContext(baseUrl: _sourceUrl, sourceUrl: _sourceUrl),
+      );
+
+      expect(result.values, <String>['ok']);
+      expect(hostOnly.openCalls, 1);
+      expect(webView.openCalls, 0);
+    });
+
+    test('只注入 browserAwaitHost（无 webView）时 JS 桥仍可用', () async {
+      final hostOnly = _HostOnly(cookieHeader: 'token=host');
+      final evaluator = JsInterpreterEvaluator(
+        browserAwaitHost: hostOnly,
+        cookieStore: InMemoryCookieStore(),
+      );
+
+      final result = await evaluator.evaluate(
+        '(async () => {'
+        '  await java.startBrowserAwait("$_sourceUrl/verify", "验证");'
+        '  return "ok";'
+        '})()',
+        context: const RuleContext(baseUrl: _sourceUrl, sourceUrl: _sourceUrl),
+      );
+
+      expect(result.values, <String>['ok']);
+      expect(hostOnly.openCalls, 1);
+    });
+
+    test('browserAwaitHost 声明平台不支持时仍得到 E_CAPABILITY_UNSUPPORTED', () async {
+      final hostOnly = _HostOnly(supports: false);
+      final evaluator = JsInterpreterEvaluator(browserAwaitHost: hostOnly);
+
+      final result = await evaluator.evaluate(
+        '(async () => {'
+        '  try {'
+        '    await java.startBrowserAwait("$_sourceUrl/verify", "验证");'
+        '    return "resolved";'
+        '  } catch (e) {'
+        '    return "err:" + e.code;'
+        '  }'
+        '})()',
+        context: const RuleContext(baseUrl: _sourceUrl, sourceUrl: _sourceUrl),
+      );
+
+      expect(result.values, <String>[
+        'err:${RuleDiagnosticCode.capabilityUnsupported}',
+      ]);
+      expect(hostOnly.openCalls, 0);
     });
   });
 }

@@ -73,6 +73,7 @@ class IsolateJsEvaluator implements JsExecutionEvaluator {
     this.ruleVariables,
     this.httpClient,
     this.webView,
+    this.browserAwaitHost,
     this.sourceFormToast,
     this.onToast,
     this.enableToast = false,
@@ -97,8 +98,17 @@ class IsolateJsEvaluator implements JsExecutionEvaluator {
   /// 异步 HTTP 宿主（`java.ajax` / `java.connect` 等）使用的书源 HTTP 客户端。
   final SourceHttpClient? httpClient;
 
-  /// `java.webView` / `java.startBrowserAwait` 使用的 WebView 适配器。
+  /// `java.webView` 使用的 WebView 适配器。
   final SourceWebView? webView;
+
+  /// `java.startBrowserAwait` 使用的浏览器人机验证宿主。
+  ///
+  /// 优先于 [webView] 自带的验证能力：统一宿主（如 `AppRuntime` 装配的
+  /// InAppWebView 宿主）在这里注入时，即使未注入 [webView] 或 [webView] 不
+  /// 实现 [SourceBrowserAwaitHost]，`java.startBrowserAwait` 也经
+  /// [openBrowserAwait] 走该宿主；为 null 时回退 [webView]。该宿主同时
+  /// 决定 worker 的 `browserAwait` 能力位（见 [_config]）。
+  final SourceBrowserAwaitHost? browserAwaitHost;
 
   /// 表单本地求值会话的受限 `java.toast` 消息回调。
   final void Function(String message)? sourceFormToast;
@@ -342,10 +352,28 @@ class IsolateJsEvaluator implements JsExecutionEvaluator {
     capabilities: _capabilities(),
     toast: onToast != null || enableToast,
     formToast: sourceFormToast != null,
-    browserAwait: webView is SourceBrowserAwaitHost,
+    browserAwait: _browserAwaitHost != null,
     variableMaxLength: variableStore?.maxVariableLength,
     variableMaxSources: variableStore?.maxSources,
   );
+
+  /// 浏览器人机验证宿主：优先统一宿主 [browserAwaitHost]，未注入时回退
+  /// [webView]（若其实现 [SourceBrowserAwaitHost]）。
+  ///
+  /// worker 的 `browserAwait` 能力位按「是否接入宿主」声明（与原先
+  /// `webView is SourceBrowserAwaitHost` 的接入语义一致）；平台是否真正支持
+  /// 在每次验证 RPC 时按宿主的 `supportsBrowserAwait` 实时判定，不支持时回
+  /// `browserUnavailable`，worker 侧映射为固定的 `E_CAPABILITY_UNSUPPORTED`。
+  /// 这样统一宿主的 `supportsBrowserAwait`（依赖 Navigator 是否就绪）不受
+  /// worker 启动时机的固化影响。
+  SourceBrowserAwaitHost? get _browserAwaitHost {
+    final host = browserAwaitHost;
+    if (host != null) return host;
+    final adapter = webView;
+    return adapter is SourceBrowserAwaitHost
+        ? adapter as SourceBrowserAwaitHost
+        : null;
+  }
 
   /// Cookie 快照：支持快照的存储（`FileCookieStore` / `InMemoryCookieStore`）
   /// 都把当前记录播进 worker 镜像；其它实现返回 null，worker 侧按空镜像
@@ -819,11 +847,8 @@ class IsolateJsEvaluator implements JsExecutionEvaluator {
   }
 
   Future<Object?> _handleBrowserAwaitRpc(Map<String, Object?> payload) async {
-    final adapter = webView;
-    final SourceBrowserAwaitHost? host = adapter is SourceBrowserAwaitHost
-        ? adapter as SourceBrowserAwaitHost
-        : null;
-    if (host == null) {
+    final host = _browserAwaitHost;
+    if (host == null || !host.supportsBrowserAwait) {
       throw const SourceWebViewException(
         SourceWebViewErrorCode.browserUnavailable,
         'worker rpc',

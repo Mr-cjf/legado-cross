@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/foundation.dart' show debugPrint, visibleForTesting;
+import 'package:flutter/widgets.dart' show GlobalKey, NavigatorState;
 import 'package:path_provider/path_provider.dart';
 
 import '../core/contracts/rule_engine.dart';
@@ -34,6 +35,7 @@ import '../services/mcp/mcp.dart';
 import 'agent_credentials.dart';
 import 'android_source_web_view.dart';
 import 'embedded_agent_host.dart';
+import 'inappwebview_source_browser_await_host.dart';
 import 'service_host.dart';
 
 /// 运行时装配目标平台（默认按当前进程判断；仅测试注入）。
@@ -205,6 +207,12 @@ class AppRuntime {
   /// 书源 WebView 渲染仅在 Android 目标平台注入现有 [AndroidSourceWebView]；
   /// 其它平台不注入（`ruleContent.webJs` 保持「能力未接入」诊断）。
   ///
+  /// 浏览器人机验证（挑战页自动恢复与 JS 桥 `java.startBrowserAwait`）统一走
+  /// 注入的 InAppWebView 宿主：宿主自行按平台声明 `supportsBrowserAwait`
+  /// （Android / Windows / macOS / iOS 支持，Linux 不支持），平台不支持时
+  /// 两条路径都给出固定的能力不可用诊断而不弹窗。[navigatorKey] 用于在
+  /// 全局 Navigator 上弹出验证窗口；为 null 时宿主无法弹出窗口（判为不支持）。
+  ///
   /// [config] 默认使用进程内 JS 求值（[AppServicesConfig.jsEvaluationMode] 为
   /// `inProcess`）：测试不传配置即保持 inProcess，不受 worker isolate 与
   /// FakeAsync 干扰；生产入口 `main.dart` 显式传入 worker 模式。
@@ -212,6 +220,7 @@ class AppRuntime {
     String? dataDirectory,
     AppServicesConfig config = const AppServicesConfig(),
     AgentRuntimeManifest? runtimeManifest,
+    GlobalKey<NavigatorState>? navigatorKey,
     @visibleForTesting AppRuntimePlatform? platformOverride,
   }) async {
     final base = dataDirectory ?? (await getApplicationSupportDirectory()).path;
@@ -278,10 +287,16 @@ class AppRuntime {
         sourceWebView = androidWebView;
       }
     }
+    // 统一浏览器人机验证宿主：挑战页自动恢复与 JS 桥 `java.startBrowserAwait`
+    // 共用同一实例；平台是否支持由宿主自己的 `supportsBrowserAwait` 声明。
+    final browserAwaitHost = InAppWebViewSourceBrowserAwaitHost(
+      navigatorKey: navigatorKey,
+    );
     final seeded = createDefaultAppServices(
       config: config,
       innerHttpClient: DartIoSourceHttpClient(
         cookieStore: cookieStore,
+        defaultUserAgent: DartIoSourceHttpClient.defaultUserAgentValue,
         affinityCacheFile: _join(directory.path, ipAffinityCacheFileName),
         systemProxyProvider: SystemProxyProvider(),
       ),
@@ -291,6 +306,7 @@ class AppRuntime {
       diskCache: jsDiskCache,
       variableStore: jsSourceVariableStore,
       webView: sourceWebView,
+      browserAwaitHost: browserAwaitHost,
       staticExternalSources: true,
     );
     final draftService = await SourceDraftService.open(

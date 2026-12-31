@@ -1,7 +1,7 @@
 /// 解析层瞬态错误判定与有限重试的单元测试。
 ///
 /// 覆盖 `isRetryableParserError` 的分类矩阵，以及 `runWithParserRetry` 的
-/// 重试次数、不可重试短路、超时转换、竞态守卫与非解析异常透传。
+/// 重试次数、不可重试短路、超时转换、竞态守卫、非解析异常透传与退避抖动。
 library;
 
 import 'dart:async';
@@ -17,11 +17,17 @@ ParserException _httpError({int? statusCode}) => ParserException(
   statusCode: statusCode,
 );
 
-ParserException _evalError(String code, {Object? cause, String? reasonCode}) =>
+ParserException _evalError(
+  String code, {
+  Object? cause,
+  String? reasonCode,
+  int? statusCode,
+}) =>
     ParserException(
       kind: ParserErrorKind.ruleEvaluation,
       phase: 'explore',
       message: '规则求值失败',
+      statusCode: statusCode,
       cause: cause,
       diagnostic: JsDiagnostic(
         code: code,
@@ -34,6 +40,38 @@ void main() {
   group('isRetryableParserError', () {
     test('http 归为可重试', () {
       expect(isRetryableParserError(_httpError(statusCode: 503)), isTrue);
+    });
+
+    test('403/429 不重试，500/502/503/无状态码保持可重试', () {
+      expect(isRetryableParserError(_httpError(statusCode: 403)), isFalse);
+      expect(isRetryableParserError(_httpError(statusCode: 429)), isFalse);
+      expect(isRetryableParserError(_httpError(statusCode: 500)), isTrue);
+      expect(isRetryableParserError(_httpError(statusCode: 502)), isTrue);
+      expect(isRetryableParserError(_httpError(statusCode: 503)), isTrue);
+      expect(isRetryableParserError(_httpError()), isTrue);
+    });
+
+    test('状态码短路同时覆盖 kind=ruleEvaluation（规则求值来源）', () {
+      // 诊断码 E_HTTP 本身可重试，但 403/429 状态码优先判为不可重试。
+      expect(
+        isRetryableParserError(
+          _evalError(RuleDiagnosticCode.http, statusCode: 403),
+        ),
+        isFalse,
+      );
+      expect(
+        isRetryableParserError(
+          _evalError(RuleDiagnosticCode.http, statusCode: 429),
+        ),
+        isFalse,
+      );
+      // 500 仍按瞬态诊断码判定为可重试，不被新短路误伤。
+      expect(
+        isRetryableParserError(
+          _evalError(RuleDiagnosticCode.http, statusCode: 500),
+        ),
+        isTrue,
+      );
     });
 
     test('瞬态诊断码（E_HTTP/E_TIMEOUT/E_HOST_TIMEOUT）可重试', () {
@@ -167,6 +205,23 @@ void main() {
       expect(calls, 1);
     });
 
+    test('runWithParserRetry 遇 403 直接失败：calls=1、retries=0', () async {
+      var calls = 0;
+      final outcome = await runWithParserRetry<String>(
+        () async {
+          calls++;
+          throw _httpError(statusCode: 403);
+        },
+        policy: policy,
+        phase: 'explore',
+      );
+
+      expect(outcome.succeeded, isFalse);
+      expect(outcome.error!.statusCode, 403);
+      expect(outcome.retries, 0);
+      expect(calls, 1);
+    });
+
     test('destination_unverified（E_HTTP）重试，权限拒绝 0 次重试', () async {
       var dnsCalls = 0;
       final dnsOutcome = await runWithParserRetry<String>(
@@ -284,6 +339,101 @@ void main() {
         throwsA(isA<StateError>()),
       );
       expect(calls, 1);
+    });
+  });
+
+  group('退避与抖动', () {
+    const backoffPolicy = ParserRetryPolicy(
+      timeout: Duration(seconds: 1),
+      maxRetries: 2,
+      retryDelay: Duration(milliseconds: 500),
+    );
+
+    test('第 1 次等待 ∈ [400,600]ms、第 2 次 ∈ [800,1200]ms（抖动下界）', () async {
+      final waits = <Duration>[];
+      var calls = 0;
+      final outcome = await runWithParserRetry<String>(
+        () async {
+          calls++;
+          throw _httpError(statusCode: 503);
+        },
+        policy: backoffPolicy,
+        phase: 'explore',
+        wait: (duration) async {
+          waits.add(duration);
+        },
+        randomInt: (max) => 0,
+      );
+
+      expect(outcome.succeeded, isFalse);
+      expect(calls, 3);
+      expect(waits, hasLength(2));
+      expect(waits[0].inMilliseconds, inInclusiveRange(400, 600));
+      expect(waits[1].inMilliseconds, inInclusiveRange(800, 1200));
+    });
+
+    test('抖动上界（randomInt 返回 max）仍落在验收区间', () async {
+      final waits = <Duration>[];
+      var calls = 0;
+      final outcome = await runWithParserRetry<String>(
+        () async {
+          calls++;
+          throw _httpError(statusCode: 503);
+        },
+        policy: backoffPolicy,
+        phase: 'explore',
+        wait: (duration) async {
+          waits.add(duration);
+        },
+        randomInt: (max) => max,
+      );
+
+      expect(outcome.succeeded, isFalse);
+      expect(calls, 3);
+      expect(waits, hasLength(2));
+      expect(waits[0].inMilliseconds, inInclusiveRange(400, 600));
+      expect(waits[1].inMilliseconds, inInclusiveRange(800, 1200));
+    });
+
+    test('delayForRetry(8) 受 backoffCap 封顶：∈ [6400,9600]ms', () {
+      expect(
+        backoffPolicy.delayForRetry(8, randomInt: (max) => 0).inMilliseconds,
+        inInclusiveRange(6400, 9600),
+      );
+      expect(
+        backoffPolicy.delayForRetry(8, randomInt: (max) => max).inMilliseconds,
+        inInclusiveRange(6400, 9600),
+      );
+    });
+
+    test('retryDelay 非正时 delayForRetry 返回零且不调用 wait', () async {
+      const zeroDelayPolicy = ParserRetryPolicy(
+        timeout: Duration(seconds: 1),
+        maxRetries: 2,
+        retryDelay: Duration.zero,
+      );
+      expect(zeroDelayPolicy.delayForRetry(0), Duration.zero);
+      expect(zeroDelayPolicy.delayForRetry(3), Duration.zero);
+
+      var calls = 0;
+      var waits = 0;
+      final outcome = await runWithParserRetry<String>(
+        () async {
+          calls++;
+          throw _httpError(statusCode: 503);
+        },
+        policy: zeroDelayPolicy,
+        phase: 'explore',
+        wait: (duration) async {
+          waits++;
+        },
+        randomInt: (max) => 0,
+      );
+
+      expect(outcome.succeeded, isFalse);
+      expect(outcome.retries, 2);
+      expect(calls, 3);
+      expect(waits, 0);
     });
   });
 }

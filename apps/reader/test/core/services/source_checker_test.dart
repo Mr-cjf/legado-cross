@@ -5,6 +5,7 @@ import 'package:legado_cross/core/contracts/source_http_client.dart';
 import 'package:legado_cross/core/impl/in_memory_book_source_repository.dart';
 import 'package:legado_cross/core/models/book_source.dart';
 import 'package:legado_cross/core/parser/parser.dart';
+import 'package:legado_cross/core/parser/verify_search_keywords.dart';
 import 'package:legado_cross/core/services/services.dart';
 
 import '../parser/parser_test_support.dart';
@@ -86,6 +87,12 @@ Future<SourceResponse> _handler(SourceRequest request) async {
         url: request.url,
         statusCode: 404,
         body: 'not found',
+      );
+    case 'risk.test':
+      return SourceResponse(
+        url: request.url,
+        statusCode: 403,
+        body: 'forbidden',
       );
     case 'timeout.test':
       return Completer<SourceResponse>().future;
@@ -244,5 +251,60 @@ void main() {
     expect(lines.first, contains('https://pass.test -> 通过'));
     expect(lines.last, contains('未完成：校验已取消'));
     expect(report.unfinished, hasLength(1));
+  });
+
+  test('风控状态码在失败原因中标注（风控：403）', () async {
+    final repository = InMemoryBookSourceRepository(
+      initialSources: <BookSource>[
+        _source(
+          'https://risk.test',
+          searchUrl: 'https://risk.test/search?q={{key}}',
+        ),
+      ],
+    );
+    final parser = SourceParser(
+      ruleEngine: FakeRuleEngine(_engineHandler()),
+      httpClient: _RoutingHttpClient(_handler),
+    );
+    final checker = SourceChecker(
+      repository: repository,
+      parser: parser,
+      searchKeyword: 'abc',
+    );
+
+    final report = await checker.check(<String>['https://risk.test']);
+
+    expect(report.failed, hasLength(1));
+    expect(report.failed.single.reason, contains('HTTP 状态码 403（风控：403）'));
+    expect(
+      report.summaryText,
+      contains('- https://risk.test：搜索校验失败: HTTP 状态码 403（风控：403）'),
+    );
+  });
+
+  test('未显式配置搜索关键词时从词表取词并在请求中使用', () async {
+    final client = _RoutingHttpClient(_handler);
+    final parser = SourceParser(
+      ruleEngine: FakeRuleEngine(_engineHandler()),
+      httpClient: client,
+    );
+    final checker = SourceChecker(
+      repository: InMemoryBookSourceRepository(
+        initialSources: <BookSource>[
+          _source(
+            'https://pass.test',
+            searchUrl: 'https://pass.test/search?q={{key}}&page={{page}}',
+          ),
+        ],
+      ),
+      parser: parser,
+    );
+
+    expect(kVerifySearchKeywords, contains(checker.searchKeyword));
+
+    final report = await checker.check(<String>['https://pass.test']);
+    expect(report.passed, hasLength(1));
+    final uri = Uri.parse(client.requests.single.url);
+    expect(uri.queryParameters['q'], checker.searchKeyword);
   });
 }

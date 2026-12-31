@@ -6,6 +6,7 @@ import 'dart:convert';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/legado_core.dart';
+import '../../../services/agent/source_draft_diff.dart';
 import '../../../services/agent/source_draft_models.dart';
 import '../application/agent_integration_controller.dart';
 import 'reader_theme.dart';
@@ -158,6 +159,48 @@ class DraftCard extends StatefulWidget {
 class _DraftCardState extends State<DraftCard> {
   bool _expanded = false;
 
+  /// 字段级差异（相对正式库基底）的异步加载结果。
+  Future<List<DraftFieldChange>>? _fieldChanges;
+
+  @override
+  void initState() {
+    super.initState();
+    _fieldChanges = _loadFieldChanges();
+  }
+
+  @override
+  void didUpdateWidget(covariant DraftCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final previous = oldWidget.draft;
+    final current = widget.draft;
+    if (previous.id != current.id ||
+        previous.revision != current.revision ||
+        previous.bookSourceUrl != current.bookSourceUrl ||
+        previous.operation != current.operation ||
+        oldWidget.controller != widget.controller) {
+      _fieldChanges = _loadFieldChanges();
+    }
+  }
+
+  /// 读取正式库基底并计算候选的字段差异；不阻塞卡片渲染。
+  Future<List<DraftFieldChange>> _loadFieldChanges() async {
+    final draft = widget.draft;
+    final candidate = draft.candidate;
+    if (draft.operation == DraftOperation.delete || candidate == null) {
+      return const <DraftFieldChange>[];
+    }
+    BookSource? baseline;
+    try {
+      baseline = await widget.controller.repository.getByUrl(
+        draft.bookSourceUrl,
+      );
+    } catch (_) {
+      // 读取失败时按新建书源处理：候选字段全部记为新增，仍不阻塞卡片。
+      baseline = null;
+    }
+    return diffSourceFields(baseline, candidate);
+  }
+
   @override
   Widget build(BuildContext context) {
     final controller = widget.controller;
@@ -248,6 +291,8 @@ class _DraftCardState extends State<DraftCard> {
             ),
           ],
           if (canExpand) ...[
+            const SizedBox(height: 10),
+            _DraftFieldDiffSection(changes: _fieldChanges),
             const SizedBox(height: 6),
             Align(
               alignment: Alignment.centerLeft,
@@ -330,6 +375,138 @@ class _DraftCardState extends State<DraftCard> {
   static String _prettyJson(BookSource source) {
     const encoder = JsonEncoder.withIndent('  ');
     return encoder.convert(source.toJson());
+  }
+}
+
+/// 字段变更区块：摘要行 + 每字段一行（新增 / 修改 / 删除）。
+///
+/// 基底相比候选的差异在 [DraftCard] 的 State 内异步读取；未完成时只显示占位，
+/// 不阻塞卡片的其它按钮。
+class _DraftFieldDiffSection extends StatelessWidget {
+  const _DraftFieldDiffSection({required this.changes});
+
+  final Future<List<DraftFieldChange>>? changes;
+
+  @override
+  Widget build(BuildContext context) {
+    return FutureBuilder<List<DraftFieldChange>>(
+      future: changes,
+      builder: (context, snapshot) {
+        final list = snapshot.data;
+        final added =
+            list
+                ?.where(
+                  (change) => change.kind == DraftFieldChangeKind.added,
+                )
+                .length ??
+            0;
+        final modified =
+            list
+                ?.where(
+                  (change) => change.kind == DraftFieldChangeKind.modified,
+                )
+                .length ??
+            0;
+        final removed =
+            list
+                ?.where(
+                  (change) => change.kind == DraftFieldChangeKind.removed,
+                )
+                .length ??
+            0;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              '字段变更',
+              style: TextStyle(
+                color: ShelfPalette.muted,
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const SizedBox(height: 4),
+            if (snapshot.hasError)
+              const Text(
+                '字段变更读取失败',
+                style: TextStyle(color: ShelfPalette.faint, fontSize: 11.5),
+              )
+            else if (list == null)
+              const Text(
+                '正在读取正式库基底…',
+                style: TextStyle(color: ShelfPalette.faint, fontSize: 11.5),
+              )
+            else if (list.isEmpty)
+              const Text(
+                '与正式库一致（无字段变更）',
+                style: TextStyle(color: ShelfPalette.faint, fontSize: 11.5),
+              )
+            else ...[
+              Text(
+                '新增 $added / 修改 $modified / 删除 $removed',
+                style: const TextStyle(
+                  color: ShelfPalette.faint,
+                  fontSize: 11.5,
+                ),
+              ),
+              for (final change in list) _DraftFieldChangeRow(change: change),
+            ],
+          ],
+        );
+      },
+    );
+  }
+}
+
+/// 单条字段变更：`＋` 新增 / `～ 旧 → 新` 修改 / `－` 删除。
+class _DraftFieldChangeRow extends StatelessWidget {
+  const _DraftFieldChangeRow({required this.change});
+
+  final DraftFieldChange change;
+
+  @override
+  Widget build(BuildContext context) {
+    final prefix = switch (change.kind) {
+      DraftFieldChangeKind.added => '＋',
+      DraftFieldChangeKind.modified => '～',
+      DraftFieldChangeKind.removed => '－',
+    };
+    final color = switch (change.kind) {
+      DraftFieldChangeKind.added => ShelfPalette.celadon,
+      DraftFieldChangeKind.modified => ShelfPalette.accent,
+      DraftFieldChangeKind.removed => ShelfPalette.danger,
+    };
+    final detail = switch (change.kind) {
+      DraftFieldChangeKind.added => change.after ?? '',
+      DraftFieldChangeKind.modified =>
+        '${change.before ?? ''} → ${change.after ?? ''}',
+      DraftFieldChangeKind.removed => change.before ?? '',
+    };
+    return Padding(
+      key: ValueKey<String>('draft-field-change-${change.field}'),
+      padding: const EdgeInsets.only(top: 4),
+      child: Text.rich(
+        TextSpan(
+          children: [
+            TextSpan(
+              text: '$prefix ${change.field}',
+              style: TextStyle(color: color, fontWeight: FontWeight.w700),
+            ),
+            if (detail.isNotEmpty)
+              TextSpan(
+                text: '：$detail',
+                style: const TextStyle(color: ShelfPalette.muted),
+              ),
+          ],
+        ),
+        style: const TextStyle(
+          color: ShelfPalette.text,
+          fontSize: 12,
+          height: 1.5,
+          fontFamily: 'monospace',
+        ),
+      ),
+    );
   }
 }
 
