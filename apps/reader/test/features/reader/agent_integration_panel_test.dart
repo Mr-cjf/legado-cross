@@ -304,6 +304,16 @@ BookSource _candidateWithUrl(String url, {String name = '第二源'}) {
   return BookSource.fromJson(json);
 }
 
+/// 字段 diff 测试用的旧版基底：改名、换 searchUrl、多出 jsLib、缺少 exploreUrl。
+BookSource _diffBaseline() {
+  final json = Map<String, dynamic>.from(mcpVerifyCandidate().toJson());
+  json['bookSourceName'] = '旧版源';
+  json['searchUrl'] = 'https://example.test/old?q={{key}}&page={{page}}';
+  json['jsLib'] = 'const legacy = 1;';
+  json.remove('exploreUrl');
+  return BookSource.fromJson(json);
+}
+
 Future<void> _pumpShelf(
   WidgetTester tester,
   _Env env, {
@@ -1312,6 +1322,10 @@ void main() {
     tester,
   ) async {
     final env = await _prepareEnv(tester);
+    // 字段变更区块会拉高卡片：加大视口，保证按钮仍落在可点区域内。
+    tester.view.physicalSize = const Size(900, 1400);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
     var verifyCalls = 0;
     var cancelCalls = 0;
     var confirmCalls = 0;
@@ -1380,6 +1394,60 @@ void main() {
       ),
     );
     expect(find.widgetWithText(OutlinedButton, '调试'), findsOneWidget);
+    // 删除草案不展示字段变更 diff。
+    expect(find.text('字段变更'), findsNothing);
+  });
+
+  testWidgets('DraftCard 字段变更：只显示变更字段，保留候选 JSON 展开入口', (
+    tester,
+  ) async {
+    final env = await _prepareEnv(tester);
+    await tester.runAsync(() => env.repository.save(_diffBaseline()));
+
+    tester.view.physicalSize = const Size(900, 1800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildShelfTheme(),
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: DraftCard(
+              key: const ValueKey<String>('draft-diff-card'),
+              controller: env.agent,
+              draft: _fakeDraft(),
+              onConfirm: () {},
+              onVerify: () {},
+              onCancel: () {},
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 摘要行：新增 1（exploreUrl）/ 修改 2（bookSourceName、searchUrl）/ 删除 1（jsLib）。
+    expect(find.text('字段变更'), findsOneWidget);
+    expect(find.text('新增 1 / 修改 2 / 删除 1'), findsOneWidget);
+
+    // 变更字段逐条出现。
+    expect(find.textContaining('～ bookSourceName'), findsOneWidget);
+    expect(find.textContaining('～ searchUrl'), findsOneWidget);
+    expect(find.textContaining('＋ exploreUrl'), findsOneWidget);
+    expect(find.textContaining('－ jsLib'), findsOneWidget);
+
+    // 未变更字段不得出现在字段变更区块（候选 JSON 尚未展开）。
+    expect(find.textContaining('ruleContent'), findsNothing);
+    expect(find.textContaining('bookSourceType'), findsNothing);
+    expect(find.textContaining('bookSourceUrl'), findsNothing);
+
+    // 保留「展开候选 JSON」入口且仍可展开。
+    expect(find.text('展开候选 JSON'), findsOneWidget);
+    await tester.tap(find.text('展开候选 JSON'));
+    await tester.pumpAndSettle();
+    expect(find.text('收起候选 JSON'), findsOneWidget);
+    expect(find.textContaining('"ruleContent"'), findsOneWidget);
   });
 
   testWidgets('轮换令牌成功后：回遮对应令牌并取消旧回遮计时器', (tester) async {
@@ -1523,7 +1591,7 @@ void main() {
     // 等 SnackBar 退场后，滚回顶部查看错误横幅并关闭。
     await tester.pump(const Duration(seconds: 5));
     await tester.pumpAndSettle();
-    await tester.drag(_panelList(tester), const Offset(0, 600));
+    await tester.drag(_panelList(tester), const Offset(0, 1200));
     await tester.pumpAndSettle();
     expect(find.textContaining('读取书源库失败'), findsOneWidget);
     final closeErr = find.byTooltip('关闭提示');
