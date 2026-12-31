@@ -648,6 +648,9 @@ class ShelfSidebar extends StatelessWidget {
     this.agentController,
     this.onOpenAgent,
     this.onCheckAppUpdate,
+    this.appUpdateBadge = false,
+    this.appUpdateProgress,
+    this.appUpdateStatus,
     this.rail = false,
     this.phoneRail = false,
     this.compactHeight = false,
@@ -694,8 +697,17 @@ class ShelfSidebar extends StatelessWidget {
   final AgentIntegrationController? agentController;
   final VoidCallback? onOpenAgent;
 
-  /// 阅读 App 自身更新入口；为 null 时不显示（非 Android / Windows）。
+  /// 阅读 App 自身更新入口；为 null 时不显示（未注入更新管理器）。
   final VoidCallback? onCheckAppUpdate;
+
+  /// 更新入口的角标（发现新版本、可安装或更新失败）。
+  final bool appUpdateBadge;
+
+  /// 更新入口的下载进度（0..1）；为 null 时不显示环形进度。
+  final double? appUpdateProgress;
+
+  /// 更新入口的状态文本（如「正在下载 45%」「第 1/3 次重试」）。
+  final String? appUpdateStatus;
 
   @override
   Widget build(BuildContext context) {
@@ -783,7 +795,13 @@ class ShelfSidebar extends StatelessWidget {
         ),
         if (onCheckAppUpdate case final check?) ...[
           const SizedBox(height: 12),
-          AppUpdateEntryButton(desktop: true, onPressed: check),
+          AppUpdateEntryButton(
+            desktop: true,
+            onPressed: check,
+            badge: appUpdateBadge,
+            progress: appUpdateProgress,
+            status: appUpdateStatus,
+          ),
         ],
         if (onOpenNavigationSettings != null || onToggleExpanded != null)
           const SizedBox(height: 12),
@@ -1354,12 +1372,18 @@ class ShelfSplash extends StatelessWidget {
 ///
 /// 默认显示带字的「检查应用更新」；[iconOnly] 为 true 时收成一个 44×44 的
 /// 系统更新图标，保留 tooltip 与语义标签，适合极窄屏或大字号品牌行。
+///
+/// [badge] 在图标/按钮上叠加提示圆点；[progress] 非空时用环形进度替换图标；
+/// [status] 为非空时在文案下方显示一行状态说明（图标模式并入 tooltip 与语义）。
 class AppUpdateEntryButton extends StatelessWidget {
   const AppUpdateEntryButton({
     super.key,
     required this.onPressed,
     this.iconOnly = false,
     this.desktop = false,
+    this.badge = false,
+    this.progress,
+    this.status,
   });
 
   static const String label = '检查应用更新';
@@ -1371,14 +1395,40 @@ class AppUpdateEntryButton extends StatelessWidget {
   /// 桌面侧栏底部使用：更宽松的按钮与 celadon 强调色。
   final bool desktop;
 
+  /// 是否有需要提醒的状态（发现新版本、可安装、更新失败）。
+  final bool badge;
+
+  /// 下载进度（0..1）；非 null 时用环形进度替换图标。
+  final double? progress;
+
+  /// 状态文本（如「正在下载 45%」「第 1/3 次重试」）；非 null 时显示在文案下方。
+  final String? status;
+
   @override
   Widget build(BuildContext context) {
+    final statusText = status;
+    final tooltipMessage = statusText == null
+        ? tooltip
+        : '$tooltip · $statusText';
+    final semanticsLabel = statusText == null
+        ? label
+        : '$label · $statusText';
+    final dot = Container(
+      key: const ValueKey<String>('app-update-entry-badge'),
+      width: 9,
+      height: 9,
+      decoration: BoxDecoration(
+        color: ShelfPalette.accent,
+        shape: BoxShape.circle,
+        border: Border.all(color: ShelfPalette.surface, width: 1.5),
+      ),
+    );
     if (iconOnly) {
       return Tooltip(
-        message: tooltip,
+        message: tooltipMessage,
         child: Semantics(
           button: true,
-          label: label,
+          label: semanticsLabel,
           child: Material(
             color: Colors.transparent,
             child: InkWell(
@@ -1394,10 +1444,29 @@ class AppUpdateEntryButton extends StatelessWidget {
                   color: ShelfPalette.surface.withValues(alpha: 0.8),
                   border: Border.all(color: ShelfPalette.line),
                 ),
-                child: const Icon(
-                  Icons.system_update_rounded,
-                  size: 20,
-                  color: ShelfPalette.accent,
+                child: Stack(
+                  alignment: Alignment.center,
+                  clipBehavior: Clip.none,
+                  children: [
+                    if (progress != null)
+                      SizedBox(
+                        width: 30,
+                        height: 30,
+                        child: CircularProgressIndicator(
+                          value: progress,
+                          strokeWidth: 2.4,
+                          color: ShelfPalette.accent,
+                          backgroundColor: ShelfPalette.line,
+                        ),
+                      )
+                    else
+                      const Icon(
+                        Icons.system_update_rounded,
+                        size: 20,
+                        color: ShelfPalette.accent,
+                      ),
+                    if (badge) Positioned(right: 5, top: 5, child: dot),
+                  ],
                 ),
               ),
             ),
@@ -1433,16 +1502,56 @@ class AppUpdateEntryButton extends StatelessWidget {
               fontWeight: FontWeight.w700,
             ),
           );
+    final Widget icon = progress != null
+        ? SizedBox(
+            width: 18,
+            height: 18,
+            child: CircularProgressIndicator(
+              value: progress,
+              strokeWidth: 2,
+              color: desktop ? ShelfPalette.celadon : null,
+            ),
+          )
+        : const Icon(Icons.system_update_alt_rounded, size: 18);
     return Tooltip(
-      message: tooltip,
+      message: tooltipMessage,
       child: OutlinedButton.icon(
         key: ValueKey<String>(
           desktop ? 'app-update-entry-desktop' : 'app-update-entry',
         ),
         onPressed: onPressed,
         style: style,
-        icon: const Icon(Icons.system_update_alt_rounded, size: 18),
-        label: const Text(label),
+        icon: badge
+            ? Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  icon,
+                  Positioned(right: -3, top: -3, child: dot),
+                ],
+              )
+            : icon,
+        label: statusText == null
+            ? const Text(label)
+            : Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(label),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 160),
+                    child: Text(
+                      statusText,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w500,
+                        height: 1.2,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
       ),
     );
   }

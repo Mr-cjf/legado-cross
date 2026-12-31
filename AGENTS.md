@@ -108,8 +108,32 @@ pwsh scripts/build.ps1 -Platform windows   # Windows debug
 - `apps/reader/pubspec.lock` 需要入库；签名材料、`local.properties`、`.env*` 不入库。
 
 ## 试用版发布
-- 一个独立可验收的功能或 Bug 修复通过相关验证后，就单独发一个 GitHub 试用版（pre-release），不攒多项一起发；发版仍按现有流程与授权人工执行，不自动发版。
-- 发布前按 [app-self-update 发布与维护说明](docs/versions/app-self-update/README.md) 的检查项执行：`preview-<7位提交>` 与独占行版本标记、Android 版本与构建号递增、同包名与签名、双端包与校验、公开链接实测、同步 `updates/preview.json` 和下载入口。
+- 一个独立可验收的功能或 Bug 修复通过相关验证后，就单独发一个 GitHub 试用版（pre-release），不攒多项一起发；发版仍按现有流程与授权人工执行，不自动发版（`ci.yml` 只产出 CI artifact，不含 `gh release` 步骤）。
+- 发布前按 [app-self-update 发布与维护说明](docs/versions/app-self-update/README.md) 与 [background-app-update](docs/versions/background-app-update/README.md) 的检查项执行：`preview-<7位提交>` 与独占行版本标记、Android 版本与构建号递增、同包名与签名、四端发行产物与校验、公开链接实测、同步 `updates/preview.json` 和下载入口。
+- **四端发行产物**（Release 资产名固定，均由 CI 各 release job 产出 artifact 并各自附带 `SHA256SUMS.txt`；多端发布时用 `python3 scripts/merge_checksums.py --output SHA256SUMS.txt INPUT...` 合并为单一 `SHA256SUMS.txt`）：
+  - `legado-cross-android.apk`（Android，正式签名由 `android-signing.yml` 门禁）；
+  - `legado-cross-windows-x64.zip`（Windows x64，平铺结构、无顶层目录、解压即用；打包脚本 `scripts/package_windows.py`）；
+  - `legado-cross-macos-universal.zip`（macOS，顶层为 `legado_cross.app/`；打包脚本 `scripts/package_macos.py`）；
+  - `legado-cross-linux-x64.tar.gz`（Linux x64，无顶层目录、保留可执行权限；打包脚本 `scripts/package_linux.py`）；
+  - `SHA256SUMS.txt`（覆盖全部已发布资产）。
+- **CI 触发与产物**（`.github/workflows/ci.yml`，仅 `refs/heads/main` 允许打包）：
+  - push 到 `main`：由 `python3 scripts/ci_changed_targets.py "$BEFORE" "$AFTER"` 按改动选择 `android`/`windows`/`linux`/`macos` 四端（共享文件或 `apps/reader/lib/`、`packages/` 等变更时四端全选；文档与测试文件不触发打包）。
+  - 手动 `workflow_dispatch`：`target` 取 `both`（`android`+`windows`，默认）、`android`、`windows`、`linux`、`macos`、`desktop`（`linux`+`macos`）、`all`（四端）。
+  - `build-windows-release`：`pwsh -NoProfile -File scripts/build.ps1 -Platform windows -Mode release` 后 `python scripts/package_windows.py --release-dir apps/reader/build/windows/x64/runner/Release --output build/windows-artifact`，artifact `legado-cross-windows-<版本>-<sha>`。
+  - `build-linux-release`：`bash scripts/build.sh linux release` 后 `python3 scripts/package_linux.py --release-dir apps/reader/build/linux/x64/release/bundle --output build/linux-artifact`，artifact `legado-cross-linux-<版本>-<sha>`。
+  - `build-macos-release`：`bash scripts/build.sh macos release`（产物 `apps/reader/build/macos/Build/Products/Release/legado_cross.app`），签名/公证后 `python3 scripts/package_macos.py --release-dir apps/reader/build/macos/Build/Products/Release --output build/macos-artifact`，artifact `legado-cross-macos-<版本>-<sha>`；缺凭据时 artifact 名追加 `-unsigned`。
+  - `build-summary` 汇总平台选择、检查与测试及各端 release 产物结果。
+- **macOS 签名/公证凭据**（GitHub Actions secrets/vars，不入库；CI 依次执行 `codesign`、`xcrun notarytool submit --wait --timeout 30m`、`xcrun stapler staple` 与 `spctl --assess`）：
+  - secrets：`LEGADO_MACOS_CERTIFICATE_BASE64`、`LEGADO_MACOS_CERTIFICATE_PASSWORD`、`LEGADO_MACOS_KEYCHAIN_PASSWORD`、`LEGADO_MACOS_NOTARY_APPLE_ID`、`LEGADO_MACOS_NOTARY_PASSWORD`、`LEGADO_MACOS_NOTARY_TEAM_ID`；
+  - vars：`LEGADO_MACOS_SIGNING_IDENTITY`；
+  - 任一凭据缺失时 CI 给出警告、产物标记 `unsigned`，该产物仅用于测试，**不得作为正式发行**；正式 macOS 发行必须等签名与公证凭据齐全且 `spctl` 校验通过。
+- **人工发布顺序**（不预填虚构资产，不自动发版）：
+  1. 在 `main` 触发 CI（push 或 `workflow_dispatch` 选择目标平台），等待各 release job 与 `build-summary` 完成；
+  2. 下载对应 artifact，核对产物名、`SHA256SUMS.txt` 与校验和（多端用 `scripts/merge_checksums.py` 合并）；
+  3. 人工执行 `gh release create preview-<7位提交> ...` 上传资产，并在发布说明写入独占行版本标记；
+  4. 实测公开下载链接与 `SHA256SUMS.txt` 摘要；
+  5. 同步更新 `updates/preview.json`、README 下载入口与相关文档；
+  6. 复核各端验证状态标注，不把待验证项写成已验证。
 - 每个试用版反馈给用户时包含：直接下载入口、本次更新点、最短验证路径；不改动已发布版本与历史标记。
 
 ## 许可与合规红线

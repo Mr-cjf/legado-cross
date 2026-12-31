@@ -1227,4 +1227,357 @@ void main() {
       expect(protocol.metadataCalls, <Uri>[appUpdateReleasesUri]);
     });
   });
+
+  group('五端资产与版本比较', () {
+    AppUpdateCatalog catalogOf(
+      AppUpdatePlatform platform,
+      ScriptedTransport transport,
+    ) => AppUpdateCatalog(platform: platform, transport: transport);
+
+    test('macOS/Linux 按平台能力取资产名，SHA256SUMS 多行多资产精确匹配', () async {
+      final macPayload = utf8Bytes('legado-cross-macos-universal-zip');
+      final macSha = sha256Hex(macPayload);
+      final linuxPayload = utf8Bytes('legado-cross-linux-x64-tar-gz');
+      final linuxSha = sha256Hex(linuxPayload);
+      final sums =
+          '$otherSha  $androidAsset\r\n'
+          '$macSha  $macosAsset\n'
+          '$linuxSha *$linuxAsset\n'
+          '$otherSha  $windowsAsset\n';
+      final sumsUri = Uri.parse(appUpdateAssetUrl('v1.0.14+15', sumsAsset));
+
+      for (final platform in <AppUpdatePlatform>[
+        AppUpdatePlatform.macos,
+        AppUpdatePlatform.linux,
+      ]) {
+        final payload = platform == AppUpdatePlatform.macos
+            ? macPayload
+            : linuxPayload;
+        final sha = platform == AppUpdatePlatform.macos ? macSha : linuxSha;
+        final assetName = platform.assetName!;
+        final transport = ScriptedTransport();
+        transport.setMetadataJson(
+          appUpdateReleasesUri,
+          jsonOf(<Object?>[
+            releaseJson(
+              tag: 'v1.0.14+15',
+              name: 'legado-cross 1.0.14',
+              body: '<!-- legado-cross-version: 1.0.14+15 -->',
+              assets: <Object?>[
+                macosAssetJson(tag: 'v1.0.14+15', size: macPayload.length),
+                linuxAssetJson(tag: 'v1.0.14+15', size: linuxPayload.length),
+                sumsAssetJson(tag: 'v1.0.14+15'),
+              ],
+            ),
+          ]),
+        );
+        transport.setMetadataJson(sumsUri, sums);
+
+        final result = await catalogOf(
+          platform,
+          transport,
+        ).check(const AppVersion('1.0.13', 14));
+        expect(result, isNotNull, reason: platform.name);
+        expect(result!.version, const AppVersion('1.0.14', 15));
+        expect(
+          result.url,
+          Uri.parse(appUpdateAssetUrl('v1.0.14+15', assetName)),
+          reason: platform.name,
+        );
+        expect(result.sizeBytes, payload.length);
+        expect(result.sha256, sha, reason: platform.name);
+        expect(result.hasDownloadAsset, isTrue);
+        expect(transport.metadataCalls, <Uri>[appUpdateReleasesUri, sumsUri]);
+      }
+    });
+
+    test('桌面平台三段更高时 build 不递增也更新；相同三段按 build 比较', () async {
+      for (final platform in <AppUpdatePlatform>[
+        AppUpdatePlatform.windows,
+        AppUpdatePlatform.macos,
+        AppUpdatePlatform.linux,
+      ]) {
+        final payload = utf8Bytes('desktop-${platform.name}');
+        final sha = sha256Hex(payload);
+        final assetName = platform.assetName!;
+        ScriptedTransport transportFor({
+          required String version,
+          required int build,
+        }) {
+          final transport = ScriptedTransport();
+          transport.setMetadataJson(
+            appUpdateReleasesUri,
+            jsonOf(<Object?>[
+              releaseJson(
+                tag: 'v$version+$build',
+                name: 'legado-cross $version',
+                body: '<!-- legado-cross-version: $version+$build -->',
+                assets: <Object?>[
+                  assetJson(
+                    name: assetName,
+                    tag: 'v$version+$build',
+                    size: payload.length,
+                    digest: 'sha256:$sha',
+                  ),
+                ],
+              ),
+            ]),
+          );
+          return transport;
+        }
+
+        // 三段更高但 build 倒退：非 Android 仍算更新。
+        final higher = await catalogOf(
+          platform,
+          transportFor(version: '2.0.0', build: 2),
+        ).check(const AppVersion('1.0.1', 9));
+        expect(higher, isNotNull, reason: platform.name);
+        expect(higher!.version, const AppVersion('2.0.0', 2));
+
+        // 三段相同：build 更大才算更新。
+        final buildBump = await catalogOf(
+          platform,
+          transportFor(version: '1.0.1', build: 2),
+        ).check(const AppVersion('1.0.1', 1));
+        expect(buildBump, isNotNull, reason: platform.name);
+        expect(
+          await catalogOf(
+            platform,
+            transportFor(version: '1.0.1', build: 2),
+          ).check(const AppVersion('1.0.1', 2)),
+          isNull,
+          reason: platform.name,
+        );
+        expect(
+          await catalogOf(
+            platform,
+            transportFor(version: '1.0.1', build: 2),
+          ).check(const AppVersion('1.0.1', 3)),
+          isNull,
+          reason: platform.name,
+        );
+
+        // 相同三段且任一方 build 缺失：不算更新。
+        expect(
+          await catalogOf(
+            platform,
+            transportFor(version: '1.0.1', build: 2),
+          ).check(const AppVersion('1.0.1', null)),
+          isNull,
+          reason: platform.name,
+        );
+
+        // 当前 build 缺失但三段更高：算更新。
+        final noBuildCurrent = await catalogOf(
+          platform,
+          transportFor(version: '1.0.2', build: 1),
+        ).check(const AppVersion('1.0.1', null));
+        expect(noBuildCurrent, isNotNull, reason: platform.name);
+        expect(noBuildCurrent!.version, const AppVersion('1.0.2', 1));
+      }
+    });
+
+    test('当前版本为空串或不可解析时报错且不请求网络（五端）', () async {
+      for (final platform in AppUpdatePlatform.values) {
+        for (final current in <AppVersion>[
+          const AppVersion('', null),
+          const AppVersion('1.0', 1),
+          const AppVersion('v1.0.1', null),
+          const AppVersion('1.0.1.x', 1),
+          const AppVersion('1.0.1', -1),
+        ]) {
+          final transport = ScriptedTransport();
+          await expectLater(
+            catalogOf(platform, transport).check(current),
+            throwsUpdate('当前版本信息无效'),
+            reason: '${platform.name} $current',
+          );
+          expect(transport.metadataCalls, isEmpty, reason: platform.name);
+        }
+      }
+    });
+
+    test('各平台缺本平台资产时报对应文案', () async {
+      for (final platform in <AppUpdatePlatform>[
+        AppUpdatePlatform.android,
+        AppUpdatePlatform.windows,
+        AppUpdatePlatform.macos,
+        AppUpdatePlatform.linux,
+      ]) {
+        final transport = ScriptedTransport();
+        transport.setMetadataJson(
+          appUpdateReleasesUri,
+          jsonOf(<Object?>[
+            releaseJson(
+              tag: 'v1.0.1+2',
+              name: 'legado-cross 1.0.1',
+              body: '<!-- legado-cross-version: 1.0.1+2 -->',
+              assets: <Object?>[sumsAssetJson()],
+            ),
+          ]),
+        );
+        await expectLater(
+          catalogOf(platform, transport).check(const AppVersion('1.0.0', 1)),
+          throwsUpdate('新版本缺少 ${platform.assetLabel}'),
+          reason: platform.name,
+        );
+      }
+    });
+  });
+
+  group('iOS 发布页外链', () {
+    AppUpdateCatalog iosCatalog(ScriptedTransport transport) =>
+        AppUpdateCatalog(platform: AppUpdatePlatform.ios, transport: transport);
+
+    ScriptedTransport iosTransport({
+      String tag = 'preview-abc1234',
+      String name = '',
+      String body = '<!-- legado-cross-version: 1.0.14+15 -->',
+      List<Object?> assets = const <Object?>[],
+    }) {
+      final transport = ScriptedTransport();
+      transport.setMetadataJson(
+        appUpdateReleasesUri,
+        jsonOf(<Object?>[
+          releaseJson(tag: tag, name: name, body: body, assets: assets),
+        ]),
+      );
+      return transport;
+    }
+
+    test('版本标记 + preview-<7位小写hex> tag 即可，不要求任何资产', () async {
+      final transport = iosTransport();
+
+      final result = await iosCatalog(
+        transport,
+      ).check(const AppVersion('1.0.13', 14));
+
+      expect(result, isNotNull);
+      expect(result!.version, const AppVersion('1.0.14', 15));
+      expect(result.tag, 'preview-abc1234');
+      expect(result.url, Uri.parse(appUpdateReleasePageUrl('preview-abc1234')));
+      expect(isAllowedAppUpdateReleasePageUri(result.url), isTrue);
+      expect(result.hasDownloadAsset, isFalse);
+      expect(result.sizeBytes, 0);
+      expect(result.sha256, '');
+      expect(transport.metadataCalls, <Uri>[appUpdateReleasesUri]);
+    });
+
+    test('iOS 按 semver+build 比较：三段更高即可，相同三段比较 build', () async {
+      final higher = await iosCatalog(
+        iosTransport(
+          tag: 'preview-abc1234',
+          body: '<!-- legado-cross-version: 1.0.15+1 -->',
+        ),
+      ).check(const AppVersion('1.0.14', 99));
+      expect(higher, isNotNull);
+      expect(higher!.version, const AppVersion('1.0.15', 1));
+
+      expect(
+        await iosCatalog(
+          iosTransport(),
+        ).check(const AppVersion('1.0.14', 15)),
+        isNull,
+      );
+
+      final buildBump = await iosCatalog(
+        iosTransport(),
+      ).check(const AppVersion('1.0.14', 14));
+      expect(buildBump, isNotNull);
+    });
+
+    test('iOS tag 非 preview-<7位小写hex> 时报标签无效', () async {
+      for (final tag in <String>[
+        'v1.0.14+15',
+        'preview-ABC1234',
+        'preview-abc123',
+        'preview-abc12345',
+        'preview-xyz1234',
+        'nightly-abc1234',
+      ]) {
+        await expectLater(
+          iosCatalog(
+            iosTransport(tag: tag),
+          ).check(const AppVersion('1.0.13', 14)),
+          throwsUpdate('新版本标签信息无效'),
+          reason: tag,
+        );
+      }
+    });
+
+    test('iOS 缺少版本标记时报错', () async {
+      // preview tag 且标题能解析版本，但发布体没有版本标记。
+      await expectLater(
+        iosCatalog(
+          iosTransport(
+            tag: 'preview-abc1234',
+            name: 'legado-cross 1.0.14 试用版',
+            body: '',
+          ),
+        ).check(const AppVersion('1.0.13', 14)),
+        throwsUpdate('新版本缺少版本标记'),
+      );
+
+      // preview tag 且标题也无法解析版本：无法识别发布版本。
+      await expectLater(
+        iosCatalog(
+          iosTransport(tag: 'preview-abc1234', body: ''),
+        ).check(const AppVersion('1.0.13', 14)),
+        throwsUpdate('无法识别发布版本信息'),
+      );
+
+      // 旧 preview-2594e5c 同样要求版本标记。
+      await expectLater(
+        iosCatalog(
+          iosTransport(tag: 'preview-2594e5c', body: ''),
+        ).check(const AppVersion('0.9.9', 0)),
+        throwsUpdate('新版本缺少版本标记'),
+      );
+    });
+
+    test('iOS 忽略资产列表，缺少 APK/ZIP 也不影响外链结果', () async {
+      final transport = iosTransport(
+        assets: <Object?>[sumsAssetJson(tag: 'preview-abc1234')],
+      );
+      final result = await iosCatalog(
+        transport,
+      ).check(const AppVersion('1.0.13', 14));
+      expect(result, isNotNull);
+      expect(result!.hasDownloadAsset, isFalse);
+      expect(transport.metadataCalls, <Uri>[appUpdateReleasesUri]);
+    });
+
+    test('iOS 支持 preview.json 回退', () async {
+      final transport = ScriptedTransport();
+      transport.setMetadataJson(
+        appUpdateReleasesUri,
+        '{"message":"API rate limit exceeded"}',
+        statusCode: 403,
+      );
+      transport.setMetadataJson(
+        appUpdatePreviewFallbackUri,
+        jsonOf(<Object?>[
+          releaseJson(
+            tag: 'preview-c6af740',
+            name: 'legado-cross 1.0.14',
+            body: '<!-- legado-cross-version: 1.0.14+15 -->',
+          ),
+        ]),
+      );
+
+      final result = await iosCatalog(
+        transport,
+      ).check(const AppVersion('1.0.13', 14));
+      expect(result, isNotNull);
+      expect(result!.tag, 'preview-c6af740');
+      expect(
+        result.url,
+        Uri.parse(appUpdateReleasePageUrl('preview-c6af740')),
+      );
+      expect(transport.metadataCalls, <Uri>[
+        appUpdateReleasesUri,
+        appUpdatePreviewFallbackUri,
+      ]);
+    });
+  });
 }

@@ -4,7 +4,8 @@ import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/models/book_source.dart';
-import '../../../services/app_update/app_update_service.dart';
+import '../../../services/app_update/app_update_manager.dart';
+import '../../../services/app_update/app_update_scheduler.dart';
 import '../application/agent_integration_controller.dart';
 import '../data/reader_controller.dart';
 import '../data/reader_models.dart';
@@ -39,7 +40,8 @@ class ShelfPage extends StatefulWidget {
     required this.importService,
     required this.onOpenBook,
     this.agentController,
-    this.appUpdateService,
+    this.appUpdateManager,
+    this.appUpdateScheduler,
     this.onOpenDiscover,
     this.onOpenSearch,
     this.onOpenSources,
@@ -73,9 +75,11 @@ class ShelfPage extends StatefulWidget {
   /// Agent 接入控制器；为 null 时不显示 Agent 接入入口。
   final AgentIntegrationController? agentController;
 
-  /// 阅读 App 自身更新服务；为 null 时由 [createAppUpdateService] 按平台解析，
-  /// 解析结果为 null（非 Android / Windows）则不显示更新入口。
-  final AppUpdateService? appUpdateService;
+  /// 阅读 App 自身更新管理器；为 null 时不显示更新入口（测试可不注入）。
+  final AppUpdateManager? appUpdateManager;
+
+  /// 更新调度器；应用恢复时通知它检查是否到点自动检查（测试可不注入）。
+  final AppUpdateScheduler? appUpdateScheduler;
 
   @override
   State<ShelfPage> createState() => _ShelfPageState();
@@ -105,9 +109,6 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
   /// 上一次的书架签名，用于只在书架变化时刷新离线统计。
   String? _shelfSignature;
 
-  /// 当前平台可用的应用更新服务；不支持的平台为 null。
-  AppUpdateService? _appUpdateService;
-
   /// 更新对话框是否已打开，用于防止连点重复弹出。
   bool _appUpdateDialogOpen = false;
 
@@ -117,20 +118,8 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     widget.controller.addListener(_onControllerChanged);
     _shelfSignature = _signatureOf(widget.controller.books);
-    _appUpdateService = _resolveAppUpdateService();
     unawaited(_refreshOfflineCount());
     unawaited(_refreshSources());
-  }
-
-  AppUpdateService? _resolveAppUpdateService() {
-    final injected = widget.appUpdateService;
-    if (injected != null) return injected;
-    try {
-      return createAppUpdateService();
-    } catch (_) {
-      // 平台通道不可用时静默隐藏入口，不影响书架其余功能。
-      return null;
-    }
   }
 
   @override
@@ -139,6 +128,7 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
     if (state == AppLifecycleState.resumed) {
       unawaited(widget.agentController?.refreshDrafts());
       unawaited(_refreshSources());
+      widget.appUpdateScheduler?.onAppResumed();
     }
   }
 
@@ -154,9 +144,6 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
     if (oldWidget.importService != widget.importService) {
       _sources = const {};
       unawaited(_refreshSources());
-    }
-    if (oldWidget.appUpdateService != widget.appUpdateService) {
-      setState(() => _appUpdateService = _resolveAppUpdateService());
     }
   }
 
@@ -292,11 +279,11 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
 
   /// 点击应用更新入口：立即开始检查并弹出更新对话框（防连点重复弹出）。
   Future<void> _onCheckAppUpdate() async {
-    final service = _appUpdateService;
-    if (service == null || _appUpdateDialogOpen) return;
+    final manager = widget.appUpdateManager;
+    if (manager == null || _appUpdateDialogOpen) return;
     _appUpdateDialogOpen = true;
     try {
-      await showAppUpdateDialog(context, service: service);
+      await showAppUpdateDialog(context, manager: manager);
     } finally {
       _appUpdateDialogOpen = false;
     }
@@ -309,6 +296,54 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
     await controller.updateSettings(
       controller.settings.copyWith(sidebarHand: hand),
     );
+  }
+
+  /// 更新入口的视觉状态：角标、下载进度与一行状态说明。
+  ({bool badge, double? progress, String? status}) _appUpdateEntryState(
+    AppUpdateManager manager,
+  ) {
+    switch (manager.phase) {
+      case AppUpdateManagerPhase.idle:
+      case AppUpdateManagerPhase.upToDate:
+      case AppUpdateManagerPhase.cancelled:
+        return (badge: false, progress: null, status: null);
+      case AppUpdateManagerPhase.checking:
+        return (badge: false, progress: null, status: '正在检查更新…');
+      case AppUpdateManagerPhase.available:
+        return (badge: true, progress: null, status: '发现新版本');
+      case AppUpdateManagerPhase.downloading:
+        final percent = (manager.progress * 100).round().clamp(0, 100);
+        return (
+          badge: false,
+          progress: manager.progress,
+          status: '正在下载 $percent%',
+        );
+      case AppUpdateManagerPhase.verifying:
+        return (badge: false, progress: 1, status: '正在校验更新…');
+      case AppUpdateManagerPhase.readyToInstall:
+        return (badge: true, progress: null, status: '下载完成，可安装');
+      case AppUpdateManagerPhase.installing:
+        return (badge: false, progress: null, status: '正在打开安装器…');
+      case AppUpdateManagerPhase.permissionRequired:
+        return (badge: false, progress: null, status: '需要安装权限');
+      case AppUpdateManagerPhase.installerOpened:
+        return (badge: false, progress: null, status: '已交给系统安装');
+      case AppUpdateManagerPhase.restarting:
+        return (badge: false, progress: null, status: '正在重启应用…');
+      case AppUpdateManagerPhase.retryWaiting:
+        final attempt = manager.retryCount < 1 ? 1 : manager.retryCount;
+        return (
+          badge: false,
+          progress: null,
+          status: '第 $attempt/${manager.maxRetries} 次重试',
+        );
+      case AppUpdateManagerPhase.failed:
+        return (badge: true, progress: null, status: '更新失败，点击重试');
+      case AppUpdateManagerPhase.openingReleasePage:
+        return (badge: false, progress: null, status: '正在打开下载页面…');
+      case AppUpdateManagerPhase.releasePageOpened:
+        return (badge: false, progress: null, status: '已打开下载页面');
+    }
   }
 
   Future<void> _onAddDemo() async {
@@ -387,6 +422,7 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
         listenable: Listenable.merge(<Listenable>[
           widget.controller,
           if (widget.agentController != null) widget.agentController!,
+          if (widget.appUpdateManager != null) widget.appUpdateManager!,
         ]),
         builder: (context, _) {
           final palette = ModuPalette.of(context);
@@ -432,6 +468,10 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
                     final short = !compact && constraints.maxHeight <= 560;
                     final controller = widget.controller;
                     final hand = controller.settings.sidebarHand;
+                    final updateManager = widget.appUpdateManager;
+                    final updateState = updateManager == null
+                        ? null
+                        : _appUpdateEntryState(updateManager);
                     // 书架自带导航：任一时刻只出现这一套侧栏（手机 72px、平板
                     // 80px 图标栏、桌面 232px 图文侧栏），取消手机底部标签栏。
                     return ModuSidebarFrame(
@@ -446,9 +486,12 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
                         offlineChapters: _offlineChapters,
                         agentController: widget.agentController,
                         onOpenAgent: _onOpenAgent,
-                        onCheckAppUpdate: desktop && _appUpdateService != null
+                        onCheckAppUpdate: desktop && updateManager != null
                             ? _onCheckAppUpdate
                             : null,
+                        appUpdateBadge: updateState?.badge ?? false,
+                        appUpdateProgress: updateState?.progress,
+                        appUpdateStatus: updateState?.status,
                         rail: !slot.expanded,
                         phoneRail: slot.tier == SidebarTier.phone,
                         compactHeight: short,
@@ -601,6 +644,10 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
         ? viewportWidth < 360 || largeText
         : workspaceWidth <= 600 || largeText;
     final search = widget.onOpenSearch;
+    final updateManager = widget.appUpdateManager;
+    final updateState = updateManager == null
+        ? null
+        : _appUpdateEntryState(updateManager);
     final shortcutHint = Theme.of(context).platform == TargetPlatform.macOS
         ? '⌘ K'
         : 'Ctrl K';
@@ -700,13 +747,16 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
               icon: const Icon(Icons.add_link_rounded),
             ),
           SourceLogButton(log: _log, compact: true),
-          if (!formFactor.isExpanded && _appUpdateService != null)
+          if (!formFactor.isExpanded && updateManager != null)
             AppUpdateEntryButton(
               iconOnly:
                   viewportWidth < 340 ||
                   largeText ||
                   (compact && search != null),
               onPressed: _onCheckAppUpdate,
+              badge: updateState?.badge ?? false,
+              progress: updateState?.progress,
+              status: updateState?.status,
             ),
           if (formFactor.isMedium && widget.agentController != null)
             AgentStatusDot(
