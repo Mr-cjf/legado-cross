@@ -219,6 +219,17 @@ void main() {
     ).readAsBytesSync();
     expect(asset, source);
   });
+
+  test('装配即启动主线程停顿监测，close 后停止', () async {
+    final runtime = await AppRuntime.create(
+      dataDirectory: temp.path,
+      platformOverride: AppRuntimePlatform.windowsX64,
+    );
+
+    expect(runtime.mainThreadStallMonitor.isRunning, isTrue);
+    await runtime.close();
+    expect(runtime.mainThreadStallMonitor.isRunning, isFalse);
+  });
 }
 
 String _slash(String value) => value.replaceAll('\\', '/');

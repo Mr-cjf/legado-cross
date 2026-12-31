@@ -53,6 +53,20 @@ Iterable<int?> _ranks(WidgetTester tester) => tester
     .widgetList<BookResultRow>(find.byType(BookResultRow))
     .map((row) => row.rank);
 
+List<String> _names(WidgetTester tester) => tester
+    .widgetList<BookResultRow>(find.byType(BookResultRow))
+    .map((row) => row.book.name)
+    .toList();
+
+/// 从列表顶部下拉触发 [RefreshIndicator]：先滚动物理回弹，再由指示器收尾。
+Future<void> _pullToRefresh(WidgetTester tester) async {
+  await tester.fling(find.byType(CustomScrollView), const Offset(0, 500), 1000);
+  await tester.pump();
+  await tester.pump(const Duration(seconds: 1));
+  await tester.pump(const Duration(seconds: 1));
+  await tester.pump(const Duration(seconds: 1));
+}
+
 void main() {
   testWidgets('每批展示三本，保留排名与来源，键盘可追加到末批', (tester) async {
     final requested = <int>[];
@@ -393,5 +407,135 @@ void main() {
     expect(opened, [book, book]);
     expect(tester.takeException(), isNull);
     semantics.dispose();
+  });
+
+  testWidgets('下拉刷新重载第 1 页，丢弃已追加的书与旧分页状态', (tester) async {
+    final requested = <int>[];
+    var epoch = 0;
+    await _pumpList(
+      tester,
+      CategoryBookList(
+        sourceName: '小书屋',
+        ranked: true,
+        hasPageTemplate: true,
+        onOpenBook: (_) {},
+        loadPage: (page) async {
+          requested.add(page);
+          if (page != 1) return _books(4, 5);
+          return epoch == 0 ? _books(1, 3) : _books(7, 9);
+        },
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(_names(tester), ['书目 1', '书目 2', '书目 3']);
+
+    await tester.tap(_action('加载更多'));
+    await tester.pumpAndSettle();
+    expect(_names(tester), ['书目 1', '书目 2', '书目 3', '书目 4', '书目 5']);
+    expect(requested, [1, 2]);
+
+    epoch = 1;
+    await _pullToRefresh(tester);
+    expect(requested, [1, 2, 1]);
+    expect(_names(tester), ['书目 7', '书目 8', '书目 9']);
+    expect(find.text('已显示 3 本'), findsOneWidget);
+    expect(_ranks(tester), [1, 2, 3]);
+
+    // 分页已归零：再追加仍从第 2 页开始，接在刷新后的结果后面。
+    await tester.tap(_action('加载更多'));
+    await tester.pumpAndSettle();
+    expect(requested, [1, 2, 1, 2]);
+    expect(_names(tester), ['书目 7', '书目 8', '书目 9', '书目 4', '书目 5']);
+    expect(_ranks(tester), [1, 2, 3, 4, 5]);
+  });
+
+  testWidgets('刷新进行中时再次下拉被忽略，不并发请求', (tester) async {
+    final requested = <int>[];
+    final pending = Completer<List<SearchBook>>();
+    var pageOneCalls = 0;
+    await _pumpList(
+      tester,
+      CategoryBookList(
+        sourceName: '小书屋',
+        hasPageTemplate: true,
+        onOpenBook: (_) {},
+        loadPage: (page) async {
+          requested.add(page);
+          if (page != 1) return _books(4, 5);
+          if (++pageOneCalls == 1) return _books(1, 3);
+          return pending.future;
+        },
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(_names(tester), ['书目 1', '书目 2', '书目 3']);
+
+    await _pullToRefresh(tester);
+    expect(requested, [1, 1]);
+    expect(find.byType(BookResultRow), findsNothing);
+
+    await _pullToRefresh(tester);
+    expect(requested, [1, 1]);
+
+    pending.complete(_books(7, 9));
+    await tester.pumpAndSettle();
+    expect(_names(tester), ['书目 7', '书目 8', '书目 9']);
+    expect(requested, [1, 1]);
+  });
+
+  testWidgets('加载更多进行中时下拉刷新被忽略，不打断追加', (tester) async {
+    final requested = <int>[];
+    final pageTwo = Completer<List<SearchBook>>();
+    await _pumpList(
+      tester,
+      CategoryBookList(
+        sourceName: '小书屋',
+        hasPageTemplate: true,
+        onOpenBook: (_) {},
+        loadPage: (page) async {
+          requested.add(page);
+          return page == 1 ? _books(1, 3) : pageTwo.future;
+        },
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(_action('加载更多'));
+    await tester.pump();
+    expect(requested, [1, 2]);
+
+    await _pullToRefresh(tester);
+    expect(requested, [1, 2]);
+    expect(_names(tester), ['书目 1', '书目 2', '书目 3']);
+
+    pageTwo.complete(_books(4, 5));
+    await tester.pumpAndSettle();
+    expect(requested, [1, 2]);
+    expect(_names(tester), ['书目 1', '书目 2', '书目 3', '书目 4', '书目 5']);
+  });
+
+  testWidgets('下拉刷新清除失败态并重新加载第 1 页', (tester) async {
+    final requested = <int>[];
+    await _pumpList(
+      tester,
+      CategoryBookList(
+        sourceName: '小书屋',
+        hasPageTemplate: true,
+        onOpenBook: (_) {},
+        loadPage: (page) async {
+          requested.add(page);
+          if (requested.length == 1) throw StateError('fetch failed');
+          return _books(1, 3);
+        },
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('加载失败'), findsOneWidget);
+    expect(find.byType(BookResultRow), findsNothing);
+
+    await _pullToRefresh(tester);
+    await tester.pumpAndSettle();
+    expect(find.text('加载失败'), findsNothing);
+    expect(_names(tester), ['书目 1', '书目 2', '书目 3']);
+    expect(requested, [1, 1]);
   });
 }

@@ -73,6 +73,7 @@ Future<void> _pumpPage(
   void Function(SearchBook, BookSource)? onOpenBook,
   ValueChanged<BookSource>? onSearchSource,
   VoidCallback? onManageSources,
+  bool settle = true,
 }) async {
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = size;
@@ -96,7 +97,7 @@ Future<void> _pumpPage(
       ),
     ),
   );
-  await tester.pumpAndSettle();
+  if (settle) await tester.pumpAndSettle();
 }
 
 SourceParser _multiParser(FakeSourceHttpClient client, {int count = 20}) =>
@@ -1799,6 +1800,82 @@ void main() {
     expect(logText, contains('重试1次'));
     expect(logText, contains('kind=http'));
     expect(logText, contains('msg=解析超时'));
+  });
+
+  testWidgets('发现目录下拉刷新重新读取，刷新后展示新分类', (tester) async {
+    final source = _source(
+      '下拉源',
+      'https://pull.test',
+      '[{"title":"首次分类","url":"/history"}]',
+    );
+    final client = FakeSourceHttpClient({'https://pull.test/history': 'one'});
+    final parser = _ScriptedExploreParser(
+      client,
+      onCall: (call) async => <ExploreCategory>[
+        ExploreCategory(title: call == 1 ? '首次分类' : '刷新分类', url: '/history'),
+      ],
+    );
+    await _pumpPage(
+      tester,
+      repository: InMemoryBookSourceRepository(initialSources: [source]),
+      client: client,
+      parser: parser,
+    );
+    expect(parser.calls, 1);
+    expect(_choice('首次分类'), findsOneWidget);
+
+    await tester.fling(
+      find.byType(CustomScrollView),
+      const Offset(0, 400),
+      1000,
+    );
+    await tester.pumpAndSettle();
+
+    expect(parser.calls, 2);
+    expect(_choice('刷新分类'), findsOneWidget);
+    expect(_choice('首次分类'), findsNothing);
+  });
+
+  testWidgets('发现目录下拉刷新读取进行中不重复触发', (tester) async {
+    final source = _source(
+      '慢源',
+      'https://slowpull.test',
+      '[{"title":"慢分类","url":"/history"}]',
+    );
+    final client = FakeSourceHttpClient({
+      'https://slowpull.test/history': 'one',
+    });
+    final pending = Completer<List<ExploreCategory>>();
+    final parser = _ScriptedExploreParser(
+      client,
+      onCall: (_) => pending.future,
+    );
+    await _pumpPage(
+      tester,
+      repository: InMemoryBookSourceRepository(initialSources: [source]),
+      client: client,
+      parser: parser,
+      settle: false,
+    );
+    await tester.pump();
+    expect(parser.calls, 1);
+    expect(find.text('正在读取发现书源…'), findsOneWidget);
+
+    await tester.fling(
+      find.byType(CustomScrollView),
+      const Offset(0, 400),
+      1000,
+    );
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump(const Duration(seconds: 1));
+    expect(parser.calls, 1);
+
+    pending.complete(const <ExploreCategory>[
+      ExploreCategory(title: '慢分类', url: '/history'),
+    ]);
+    await tester.pumpAndSettle();
+    expect(_choice('慢分类'), findsOneWidget);
+    expect(find.text('正在读取发现书源…'), findsNothing);
   });
 }
 
