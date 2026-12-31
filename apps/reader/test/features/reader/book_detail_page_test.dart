@@ -60,17 +60,30 @@ class _DetailContent extends ReaderContentRepository {
   final Future<List<ChapterInfo>> Function(ContentBookRef)? directory;
   final directories = <ContentBookRef>[];
 
+  /// 按发生顺序记录详情加载、目录加载与清缓存，供下拉刷新用例核对顺序。
+  final events = <String>[];
+  final clearedBooks = <String>[];
+
   @override
   Future<BookInfo?> loadBookInfoFor(ContentBookRef ref) async {
+    events.add('info');
     final load = info;
     return load == null ? null : await load(ref);
   }
 
   @override
   Future<List<ChapterInfo>> loadTocFor(ContentBookRef ref) async {
+    events.add('directory');
     directories.add(ref);
     final load = directory;
     return load == null ? _chapters : await load(ref);
+  }
+
+  @override
+  Future<void> clearBookCache(String bookId) async {
+    events.add('clear');
+    clearedBooks.add(bookId);
+    await super.clearBookCache(bookId);
   }
 
   @override
@@ -369,6 +382,89 @@ void main() {
     );
     expect(infoCalls, 2);
     expect(directoryCalls, 2);
+  });
+
+  testWidgets('下拉刷新先清掉该书缓存，再重拉详情与目录', (tester) async {
+    final storage = InMemoryReaderStorage();
+    final bookId = BookshelfBook.networkId(
+      _firstAuthor.origin,
+      _firstAuthor.bookUrl,
+    );
+    var infoCalls = 0;
+    var directoryCalls = 0;
+    final repository = _DetailContent(
+      storage,
+      info: (_) async {
+        infoCalls++;
+        return BookInfo(
+          name: _first.name,
+          author: '林舟',
+          bookUrl: _first.bookUrl,
+          status: infoCalls == 1 ? '连载中' : '已完结',
+          intro: infoCalls == 1 ? '首版简介。' : '刷新后的简介。',
+        );
+      },
+      directory: (_) async {
+        directoryCalls++;
+        return directoryCalls == 1
+            ? _chapters
+            : const [
+                ..._chapters,
+                ChapterInfo(title: '第四章 归港', url: 'chapter/4'),
+              ];
+      },
+    );
+    // 旧目录缓存：刷新后必须被清掉，不能继续留在本地。
+    await storage.writeString(
+      ReaderContentRepository.tocKey(bookId),
+      '{"version":1,"chapters":[{"title":"旧缓存章","url":"old/1"}]}',
+    );
+    await pumpDetail(
+      tester,
+      _DetailController(storage, repository),
+      entry: _firstAuthor,
+    );
+    expect(repository.events, ['info', 'directory']);
+    expect(
+      tester.widget<SelectableText>(find.byType(SelectableText)).data,
+      '首版简介。',
+    );
+    expect(find.text('3 章'), findsOneWidget);
+    expect(find.text('连载中'), findsWidgets);
+
+    final list = find.byType(ListView).first;
+    expect(
+      tester.widget<ListView>(list).physics,
+      isA<AlwaysScrollableScrollPhysics>(),
+    );
+    await tester.fling(list, const Offset(0, 320), 1000);
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pumpAndSettle();
+
+    expect(repository.clearedBooks, [bookId]);
+    expect(repository.events, [
+      'info',
+      'directory',
+      'clear',
+      'info',
+      'directory',
+    ]);
+    expect(
+      await storage.readString(ReaderContentRepository.tocKey(bookId)),
+      isNull,
+    );
+    expect(infoCalls, 2);
+    expect(directoryCalls, 2);
+    expect(
+      tester.widget<SelectableText>(find.byType(SelectableText)).data,
+      '刷新后的简介。',
+    );
+    expect(find.text('4 章'), findsOneWidget);
+    expect(find.text('已完结'), findsWidgets);
+    expect(find.text('连载中'), findsNothing);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('从第二章试读，放弃与改源后入架分别保留预期状态', (tester) async {
