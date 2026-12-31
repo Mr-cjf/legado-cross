@@ -30,7 +30,12 @@
     .settings-row .trailing { margin-left:auto; color:var(--muted); font-size:11px; }
     .settings-row:hover { color:var(--green); }
     .profile-foot { font:12px/2 var(--serif); color:var(--muted); letter-spacing:2px; padding-top:10px; }
-    .bottom-nav { display:none; }
+    .hand-setting { flex-wrap:wrap; }
+    .hand-setting>div { flex:1 1 180px; }
+    .hand-options { display:flex; padding:3px; border-radius:10px; background:var(--soft); }
+    .hand-options .button { min-width:60px; padding-inline:10px; }
+    .hand-options .button:hover { background:var(--surface); }
+    .hand-options [aria-pressed="true"].button { color:var(--on-green); background:var(--green); }
     /* AI 助手：流式预览区（尚未落定的内容，虚线框 + 浅底 + 生成中角标，区别于正式消息） */
     .assistant-stream-preview { margin:20px 0; padding:18px 22px; border:1px dashed var(--accent); border-radius:12px; background:var(--soft); color:var(--muted); font-size:13px; line-height:2; max-width:90%; white-space:pre-wrap; overflow-wrap:anywhere; }
     .assistant-stream-preview::before { content:"生成中"; display:block; margin-bottom:7px; font-size:9px; letter-spacing:.4px; color:var(--accent); }

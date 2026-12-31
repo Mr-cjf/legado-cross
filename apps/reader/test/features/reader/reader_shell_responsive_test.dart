@@ -7,6 +7,7 @@ import 'package:legado_cross/core/models/rules.dart';
 import 'package:legado_cross/core/parser/parse_models.dart';
 import 'package:legado_cross/core/services/app_services.dart';
 import 'package:legado_cross/features/reader/data/reader_controller.dart';
+import 'package:legado_cross/features/reader/data/reader_settings.dart';
 import 'package:legado_cross/features/reader/data/reader_storage.dart';
 import 'package:legado_cross/features/reader/data/source_import_service.dart';
 import 'package:legado_cross/features/reader/presentation/book_cover.dart';
@@ -18,6 +19,7 @@ import 'package:legado_cross/features/reader/presentation/reader_shell.dart';
 import 'package:legado_cross/features/reader/presentation/reader_theme.dart';
 import 'package:legado_cross/features/reader/presentation/shelf_components.dart';
 import 'package:legado_cross/features/reader/presentation/shelf_page.dart';
+import 'package:legado_cross/features/reader/presentation/sidebar_navigation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/parser/parser_test_support.dart';
@@ -90,9 +92,10 @@ class _RecordingSearchService extends SourceImportService {
 }
 
 class _ShellHarness {
-  _ShellHarness({required this.search});
+  _ShellHarness({required this.search, required this.controller});
 
   final _RecordingSearchService search;
+  final ReaderController controller;
 }
 
 Future<_ShellHarness> _pumpShell(
@@ -122,7 +125,7 @@ Future<_ShellHarness> _pumpShell(
     ReaderApp(controller: controller, importService: search),
   );
   await tester.pumpAndSettle();
-  return _ShellHarness(search: search);
+  return _ShellHarness(search: search, controller: controller);
 }
 
 Future<void> _resize(WidgetTester tester, Size size) async {
@@ -148,8 +151,9 @@ List<Object> _drainExceptions(WidgetTester tester) {
   return errors;
 }
 
+/// 侧栏入口按 ModuAction 语义标签点击：手机图标栏收起时不渲染文字。
 Future<void> _tapNav(WidgetTester tester, String label) =>
-    _tapFinder(tester, find.text(label).last);
+    _tapFinder(tester, _shelfNav(label).last);
 
 Future<void> _focusInsideShelf(WidgetTester tester) async {
   for (var i = 0; i < 12; i++) {
@@ -197,17 +201,18 @@ void _expectOnShelf(WidgetTester tester, {required Size viewport}) {
   );
   expect(find.byType(DiscoverPage), findsNothing);
   expect(find.byType(BookSourcesPage), findsNothing);
-  final shellSidebars = _sidebarBoxes(tester, find.byType(ShelfPage));
-  expect(shellSidebars, findsNothing, reason: '书架 tab 不应残留壳层侧栏');
-  if (viewport.width < 600) {
-    expect(find.byType(ShelfSidebar), findsNothing);
-    expect(find.byType(NavigationBar), findsOneWidget, reason: '手机档书架使用自身底栏');
-  } else {
-    final expectedWidth = viewport.width >= 1200 ? 232.0 : 80.0;
-    expect(find.byType(NavigationBar), findsNothing);
-    expect(find.byType(ShelfSidebar), findsOneWidget);
-    expect(tester.getSize(find.byType(ShelfSidebar)).width, expectedWidth);
-  }
+  // 全档位取消底部标签栏：书架自带一套侧栏，手机 72px、平板 80px、桌面 232px。
+  expect(find.byType(NavigationBar), findsNothing, reason: '书架不再使用底部标签栏');
+  expect(find.byType(ShelfSidebar), findsOneWidget);
+  final expectedWidth = viewport.width < 600
+      ? 72.0
+      : (viewport.width >= 1200 ? 232.0 : 80.0);
+  expect(tester.getSize(find.byType(ShelfSidebar)).width, expectedWidth);
+  expect(
+    _sidebarBoxes(tester, find.byType(ShelfPage)),
+    findsOneWidget,
+    reason: '书架 tab 只应有书架自带的一侧栏',
+  );
 }
 
 /// 断言当前仍停留在指定非首页 tab，并且根据视口宽度只存在一套壳层导航。
@@ -233,40 +238,31 @@ void _expectShellTab(
 
   final fieldRect = tester.getRect(field);
   final sidebarWidth = viewport.width < 600
-      ? 0.0
+      ? 72.0
       : (viewport.width >= 1200 ? 232.0 : 80.0);
-  final bottomLimit = viewport.width < 600
-      ? viewport.height - 70
-      : viewport.height;
   expect(field.hitTestable(), findsOneWidget, reason: '筛选输入应保持可见可交互');
   expect(fieldRect.left, greaterThanOrEqualTo(sidebarWidth));
   expect(fieldRect.right, lessThanOrEqualTo(viewport.width));
   expect(fieldRect.top, greaterThanOrEqualTo(0));
-  expect(fieldRect.bottom, lessThanOrEqualTo(bottomLimit));
+  expect(fieldRect.bottom, lessThanOrEqualTo(viewport.height));
 
   final pageRect = tester.getRect(find.byType(page));
   final sidebars = _sidebarBoxes(tester, find.byType(page));
-  if (viewport.width < 600) {
-    final nav = find.byType(NavigationBar);
-    expect(nav, findsOneWidget, reason: '<600 应只有一套壳层底栏');
-    expect(sidebars, findsNothing);
-    expect(find.byType(ShelfSidebar), findsNothing);
-    expect(tester.getSize(nav).width, viewport.width);
-    expect(tester.getSize(nav).height, 70);
-    expect(tester.getBottomLeft(nav).dy, viewport.height);
-    expect(tester.widget<NavigationBar>(nav).selectedIndex, tabIndex);
-    expect(pageRect.left, 0);
-    expect(pageRect.width, viewport.width);
-    expect(pageRect.bottom, viewport.height - 70);
-  } else {
-    expect(find.byType(NavigationBar), findsNothing, reason: '>=600 不应保留底部导航');
-    expect(sidebars, findsOneWidget, reason: '>=600 应只有一套壳层侧栏');
-    expect(find.byType(ShelfSidebar), findsNothing, reason: '不应同时出现书架侧栏');
-    expect(tester.getTopLeft(sidebars).dx, 0);
-    expect(tester.getSize(sidebars).width, sidebarWidth);
-    expect(pageRect.left, sidebarWidth);
-    expect(pageRect.width, viewport.width - sidebarWidth);
-  }
+  expect(find.byType(NavigationBar), findsNothing, reason: '全档位取消底部导航');
+  expect(sidebars, findsOneWidget, reason: '应只有一套壳层侧栏');
+  expect(find.byType(ShelfSidebar), findsNothing, reason: '不应同时出现书架侧栏');
+  expect(tester.getTopLeft(sidebars).dx, 0);
+  expect(tester.getSize(sidebars).width, sidebarWidth);
+  expect(pageRect.left, sidebarWidth);
+  expect(pageRect.width, viewport.width - sidebarWidth);
+  expect(pageRect.bottom, viewport.height);
+  final selectedTile = tester.widget<SidebarNavTile>(
+    find.byWidgetPredicate(
+      (widget) => widget is SidebarNavTile && widget.selected,
+    ),
+  );
+  const navLabels = <String>['书架', '发现', '书源', 'AI 助手'];
+  expect(selectedTile.label, navLabels[tabIndex], reason: '侧栏应选中当前 tab');
 }
 
 void main() {
@@ -321,7 +317,7 @@ void main() {
         expect(_sourceHeading('白鹭文苑'), findsNothing);
       }
 
-      await _tapFinder(tester, find.byTooltip('书架'));
+      await _tapFinder(tester, _shelfNav('书架').last);
       _expectOnShelf(tester, viewport: const Size(1200, 900));
       expect(tester.takeException(), isNull);
     });
@@ -367,7 +363,7 @@ void main() {
         expect(_sourceHeading('白鹭文苑'), findsNothing);
       }
 
-      await _tapFinder(tester, find.byTooltip('书架'));
+      await _tapFinder(tester, _shelfNav('书架').last);
       _expectOnShelf(tester, viewport: const Size(1199, 900));
       expect(tester.takeException(), isNull);
     });
@@ -394,7 +390,7 @@ void main() {
       expect(_sourceHeading('山川文库'), findsOneWidget);
       expect(_sourceHeading('白鹭文苑'), findsNothing);
 
-      await _tapFinder(tester, find.byTooltip('书架'));
+      await _tapFinder(tester, _shelfNav('书架').last);
       final toShelfErrors = _drainExceptions(tester);
       expect(find.byType(ShelfPage), findsOneWidget);
       expect(find.byType(DiscoverPage), findsNothing);
@@ -494,7 +490,7 @@ void main() {
         expect(find.byKey(const ValueKey(_secondDiscoverUrl)), findsNothing);
       }
 
-      await _tapFinder(tester, find.byTooltip('书架'));
+      await _tapFinder(tester, _shelfNav('书架').last);
       _expectOnShelf(tester, viewport: const Size(1200, 900));
       expect(tester.takeException(), isNull);
     });
@@ -541,7 +537,7 @@ void main() {
         expect(find.byKey(const ValueKey(_secondDiscoverUrl)), findsNothing);
       }
 
-      await _tapFinder(tester, find.byTooltip('书架'));
+      await _tapFinder(tester, _shelfNav('书架').last);
       _expectOnShelf(tester, viewport: const Size(1199, 900));
       expect(tester.takeException(), isNull);
     });
@@ -645,7 +641,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('AI 助手 tab：窄屏底栏 4 项可进入，跨断点保持单套导航并可返回书架', (tester) async {
+  testWidgets('AI 助手 tab：窄屏图标栏 4 项可进入，跨断点保持单套导航并可返回书架', (tester) async {
     await _pumpShell(tester, size: const Size(599, 900));
 
     await _tapNav(tester, 'AI 助手');
@@ -666,21 +662,63 @@ void main() {
       expect(tester.takeException(), isNull, reason: '尺寸 $size 不应出现布局异常');
       expect(find.byType(AiAssistantTab), findsOneWidget);
       expect(find.byType(ShelfPage), findsNothing);
-      if (size.width < 600) {
-        final nav = find.byType(NavigationBar);
-        expect(nav, findsOneWidget, reason: '窄屏应只有一套壳层底栏');
-        final bar = tester.widget<NavigationBar>(nav);
-        expect(bar.destinations, hasLength(4));
-        expect(bar.selectedIndex, 3);
-      } else {
-        expect(find.byType(NavigationBar), findsNothing);
-        expect(_sidebarBoxes(tester, find.byType(AiAssistantTab)), findsOneWidget);
-        expect(find.byTooltip('AI 助手').hitTestable(), findsOneWidget);
-      }
+      expect(find.byType(NavigationBar), findsNothing, reason: '窄屏已取消底部标签栏');
+      expect(_sidebarBoxes(tester, find.byType(AiAssistantTab)), findsOneWidget);
+      expect(
+        find.byType(SidebarNavTile),
+        findsNWidgets(4),
+        reason: '侧栏应有书架/发现/书源/AI 助手 4 项',
+      );
+      final tile = tester.widget<SidebarNavTile>(
+        find.byWidgetPredicate(
+          (widget) => widget is SidebarNavTile && widget.label == 'AI 助手',
+        ),
+      );
+      expect(tile.selected, isTrue, reason: '侧栏应选中 AI 助手');
     }
 
-    await _tapFinder(tester, find.byTooltip('书架'));
+    await _tapFinder(tester, _shelfNav('书架').last);
     _expectOnShelf(tester, viewport: const Size(1200, 900));
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('右手模式：侧栏贴右缘、正文让位镜像，切回左手后复位', (tester) async {
+    final harness = await _pumpShell(tester, size: const Size(1440, 900));
+
+    // 默认左手：232px 侧栏贴左缘，正文在其右侧。
+    expect(tester.getTopLeft(find.byType(ShelfSidebar)).dx, 0);
+    expect(tester.getSize(find.byType(ShelfSidebar)).width, 232);
+
+    // 切到右手：整套位置镜像，正文改在左侧留位，任一时刻仍只有一套侧栏。
+    await harness.controller.updateSettings(
+      harness.controller.settings.copyWith(sidebarHand: SidebarHand.right),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull, reason: '右手模式不应出现布局异常');
+    expect(tester.getTopLeft(find.byType(ShelfSidebar)).dx, 1440 - 232);
+    final workspace = tester.getRect(
+      find.byKey(const ValueKey('shelf-workspace')),
+    );
+    expect(workspace.left, 0, reason: '右手时正文让出右侧 232px');
+    expect(workspace.width, 1440 - 232);
+    expect(_sidebarBoxes(tester, find.byType(ShelfPage)), findsOneWidget);
+    expect(find.byType(NavigationBar), findsNothing);
+
+    // 非首页 tab 同样镜像，且不出现第二套侧栏。
+    await _tapNav(tester, '发现');
+    expect(find.byType(DiscoverPage), findsOneWidget);
+    final sidebars = _sidebarBoxes(tester, find.byType(DiscoverPage));
+    expect(sidebars, findsOneWidget, reason: '右手时发现 tab 仍只有一套侧栏');
+    expect(tester.getTopLeft(sidebars).dx, 1440 - 232);
+    expect(find.byType(ShelfSidebar), findsNothing);
+
+    // 切回左手：侧栏回到左缘，正文让位方向复位。
+    await harness.controller.updateSettings(
+      harness.controller.settings.copyWith(sidebarHand: SidebarHand.left),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(tester.getTopLeft(sidebars).dx, 0);
+    expect(find.byType(DiscoverPage), findsOneWidget, reason: '换手不重置当前 tab');
   });
 }

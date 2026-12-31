@@ -60,7 +60,7 @@
       else if(action==='add-trial-exit'){addBook(currentBook.id,bookState(currentBook).sourceId);finishExitReader();}
       else if(action==='resume-trial'){exitPending=false;closeDialog($('#main-dialog'));}
       else if(action==='import')openImport();
-      else if(action==='theme')toggleTheme();
+      else if(action==='theme')toggleTheme(button);
       else if(action==='sort')showSort();
       else if(action==='style')openStyle();
       else if(action==='connect')showConnection();

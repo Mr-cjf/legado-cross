@@ -8,6 +8,7 @@ import '../../../services/app_update/app_update_service.dart';
 import '../application/agent_integration_controller.dart';
 import '../data/reader_controller.dart';
 import '../data/reader_models.dart';
+import '../data/reader_settings.dart';
 import '../data/source_import_service.dart';
 import 'add_source_dialog.dart';
 import 'agent_integration_panel.dart';
@@ -16,6 +17,7 @@ import 'book_cover.dart';
 import 'reader_theme.dart';
 import 'region_status.dart';
 import 'shelf_components.dart';
+import 'sidebar_navigation.dart';
 import 'source_log_sheet.dart';
 
 /// 打开书籍回调；[restart] 为 true 表示从第一章开头重新阅读。
@@ -300,6 +302,15 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
     }
   }
 
+  /// 切换左右手模式：与壳层共享同一份设置，切换后保留当前筛选与滚动位置。
+  Future<void> _setSidebarHand(SidebarHand hand) async {
+    final controller = widget.controller;
+    if (controller.settings.sidebarHand == hand) return;
+    await controller.updateSettings(
+      controller.settings.copyWith(sidebarHand: hand),
+    );
+  }
+
   Future<void> _onAddDemo() async {
     if (_busy) return;
     setState(() => _busy = true);
@@ -420,56 +431,52 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
                         : ReaderFormFactor.medium;
                     final short = !compact && constraints.maxHeight <= 560;
                     final controller = widget.controller;
-                    return Column(
-                      children: [
-                        Expanded(
-                          child: Row(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              if (!compact)
-                                ShelfSidebar(
-                                  controller: controller,
-                                  filter: _filter,
-                                  onFilterChanged: _onFilterChanged,
-                                  onAddDemo: _onAddDemo,
-                                  onAddSource: _onAddSource,
-                                  busy: _busy,
-                                  offlineChapters: _offlineChapters,
-                                  agentController: widget.agentController,
-                                  onOpenAgent: _onOpenAgent,
-                                  onCheckAppUpdate:
-                                      desktop && _appUpdateService != null
-                                      ? _onCheckAppUpdate
-                                      : null,
-                                  rail: !desktop,
-                                  compactHeight: short,
-                                  onOpenDiscover: widget.onOpenDiscover,
-                                  onOpenSources: widget.onOpenSources == null
-                                      ? null
-                                      : _onOpenSources,
-                                  onOpenAssistant: widget.onOpenAssistant,
-                                ),
-                              Expanded(
-                                key: const ValueKey('shelf-workspace'),
-                                child: LayoutBuilder(
-                                  builder: (context, workspace) =>
-                                      _buildWorkspace(
-                                        formFactor,
-                                        width,
-                                        workspace.maxWidth,
-                                        short,
-                                      ),
-                                ),
-                              ),
-                            ],
+                    final hand = controller.settings.sidebarHand;
+                    // 书架自带导航：任一时刻只出现这一套侧栏（手机 72px、平板
+                    // 80px 图标栏、桌面 232px 图文侧栏），取消手机底部标签栏。
+                    return ModuSidebarFrame(
+                      hand: hand,
+                      sidebarBuilder: (context, slot) => ShelfSidebar(
+                        controller: controller,
+                        filter: _filter,
+                        onFilterChanged: _onFilterChanged,
+                        onAddDemo: _onAddDemo,
+                        onAddSource: _onAddSource,
+                        busy: _busy,
+                        offlineChapters: _offlineChapters,
+                        agentController: widget.agentController,
+                        onOpenAgent: _onOpenAgent,
+                        onCheckAppUpdate: desktop && _appUpdateService != null
+                            ? _onCheckAppUpdate
+                            : null,
+                        rail: !slot.expanded,
+                        phoneRail: slot.tier == SidebarTier.phone,
+                        compactHeight: short,
+                        hand: hand,
+                        onToggleExpanded: slot.toggle,
+                        onOpenNavigationSettings: () => unawaited(
+                          showSidebarHandDialog(
+                            context,
+                            hand: hand,
+                            onChanged: (next) =>
+                                unawaited(_setSidebarHand(next)),
                           ),
                         ),
-                        if (compact &&
-                            (widget.onOpenDiscover != null ||
-                                widget.onOpenSources != null ||
-                                widget.onOpenAssistant != null))
-                          _buildMobileNavigation(),
-                      ],
+                        onOpenDiscover: widget.onOpenDiscover,
+                        onOpenSources: widget.onOpenSources == null
+                            ? null
+                            : _onOpenSources,
+                        onOpenAssistant: widget.onOpenAssistant,
+                      ),
+                      child: LayoutBuilder(
+                        key: const ValueKey('shelf-workspace'),
+                        builder: (context, workspace) => _buildWorkspace(
+                          formFactor,
+                          width,
+                          workspace.maxWidth,
+                          short,
+                        ),
+                      ),
                     );
                   },
                 ),
@@ -708,50 +715,6 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
             ),
         ],
       ),
-    );
-  }
-
-  Widget _buildMobileNavigation() {
-    final destinations = <(NavigationDestination, VoidCallback?)>[
-      (
-        const NavigationDestination(
-          icon: Icon(Icons.local_library_outlined),
-          label: '书架',
-        ),
-        null,
-      ),
-      if (widget.onOpenDiscover != null)
-        (
-          const NavigationDestination(
-            icon: Icon(Icons.explore_outlined),
-            label: '发现',
-          ),
-          widget.onOpenDiscover,
-        ),
-      if (widget.onOpenSources != null)
-        (
-          const NavigationDestination(
-            icon: Icon(Icons.source_outlined),
-            label: '书源',
-          ),
-          _onOpenSources,
-        ),
-      if (widget.onOpenAssistant != null)
-        (
-          const NavigationDestination(
-            icon: Icon(Icons.smart_toy_outlined),
-            label: 'AI 助手',
-          ),
-          widget.onOpenAssistant,
-        ),
-    ];
-    return NavigationBar(
-      height: 70,
-      animationDuration: MediaQuery.disableAnimationsOf(context)
-          ? Duration.zero
-          : null,
-      destinations: [for (final destination in destinations) destination.$1],
-      onDestinationSelected: (index) => destinations[index].$2?.call(),
     );
   }
 

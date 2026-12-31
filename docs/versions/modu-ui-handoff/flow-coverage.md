@@ -1,7 +1,7 @@
 # modu-ui-handoff：flow / transition / CASE 到 Flutter 测试覆盖清单
 
 > 快照：2026-12-26（第七轮；只登记有定向通过或日志确证、且能按用例名与断言定位的行为；全量分析/测试/静态校验结果以 [README 验收记录](README.md#阶段成果) 为准，本文不重复数字；四条录屏人工走查未完成）。
-> 输入：[flows.json](../../design/modu-ui-handoff/flows.json)（8 视图 / 11 flow / 60 transitions / 12 CASE）、[flutter-map.md](../../design/modu-ui-handoff/flutter-map.md) 的 Flutter 规则（原型专用行为以 Flutter 适配为准）、各测试源码的真实用例名与断言。
+> 输入：[flows.json](../../design/modu-ui-handoff/flows.json)（8 视图 / 11 flow / 68 transitions / 12 CASE）、[flutter-map.md](../../design/modu-ui-handoff/flutter-map.md) 的 Flutter 规则（原型专用行为以 Flutter 适配为准）、各测试源码的真实用例名与断言。
 > 本轮已确证：`reader_shell_navigation_test` 7 条全过（原发现/开关与搜书试读 4 条，加上在架/试读/图文三组「阅读器→详情选章实际跳转、退出重开与同章重复指令」）；`reader_shell_switch_source_test` 2 条均过（滚动模式偏移 43；默认分页模式真实 UI 翻到非首页后换源、回书架重开仍同一章同一非首页）；`discover_page_test` 20 条（含双栏重复激活聚焦不重拉/不丢页码与滚动、图库选择器键盘、同源显式跳转、静态外部源、04 回放及「还没有可展示的发现书源」空态文案/读屏语义/管理按钮）与 `category_book_list_test` 7 条；更早 `discover_page_test` + `category_book_list_test` + `reader_tuku_flow_test` 三文件合跑 25 条是测试条数，不是 25 种组合（130 为组合总数，代表性筛选动作有测试）；`reader_shell_sources_flow_test` 7 条全过（第 7 条为真实 ReaderApp 01→同址 02 更新：默认勾选保留后手动取消保存，弹窗显示「成功导入 1 个书源。」「成功更新 1 个。」，仓库仅 1 份并按 02 配置（分组「旧书」、停用搜索、开启发现），管理与发现即时刷新、0 请求、空书架；03 精确提示「成功导入 3 个书源，另有 1 个未通过校验。」；保留勾选分支由测试宿主覆盖而非完整 ReaderApp）、`reader_shell_responsive_test` 7 条、`reader_controls_flow_test` 5 条、`reader_tuku_flow_test` 04 真实 ReaderApp 回放（非零滚动恢复误差 ≤0.5、退出后零 HttpClient / 规则 / 网络）、`offline_sample` 解析器组、`add_source_dialog_test` 复用 04 可搜可看分类但禁入架、`reader_persistence_test` 04 拒入架/拒切源与重启保护、各页面 widget 测试（发现/书单/搜书/详情/图文/书源管理/书架/响应式/控件）。
 > 导入统计口径：成功统计仅在导入弹窗 `_ImportSummaryBox` 显示，测试断言的精确文案为「成功导入 1 个书源。」（01 新增）、「成功更新 1 个。」（02 同址更新）、「成功导入 3 个书源，另有 1 个未通过校验。」（03 混合批次）；无额外壳层 SnackBar 要求。
 > 全量口径：全量分析/测试/静态校验已通过（早于第 7 条补测），详见 [README 验收记录](README.md#阶段成果)，本文不重复数字、不将静态校验等同业务测试。仍缺项仅为人工走查：`visual-spec.md` 四条录屏路线人工走查未完成（未标为通过），见 [§5.2](#52-人工走查与口径边界)。
@@ -11,12 +11,12 @@
 
 | 归类 | 数量 | 判定口径 |
 | --- | ---: | --- |
-| 直接 | 45 | 该 transition 的核心行为已被真实用例断言覆盖（含经 Flutter 适配后的入口/文案） |
+| 直接 | 47 | 该 transition 的核心行为已被真实用例断言覆盖（含经 Flutter 适配后的入口/文案） |
 | 部分 | 0 | 页面层或单段有测试，跨页衔接、壳层联动或端到端链尚未通过/未验证（本轮无剩余部分项） |
 | 替代 | 15 | 原型行为由 Flutter 适配替代，已有适配后的测试（见 [§5.1](#51-flutter-适配替代替代不算缺失)），不声称与原行为逐字等价 |
-| 无 | 0 | — |
+| 无 | 6 | 原型侧栏收展 / 左右手 / 悬浮二级导航 / 手势 / Escape 遮罩 / 跨断点保持（`t-sidebar-*`）：Flutter 侧已落地三档侧栏（72/80/232、取消底部标签栏、左右手镜像；`sidebar_navigation.dart` 的 `ModuSidebarFrame`），并已有左右手与手机 72px 断言的新用例（见 §3.11），但未取得本轮定向通过记录，不计入覆盖 |
 | 不适用 | 0 | — |
-| 合计 | 60 | 11 flow 分表合计与 `flows.json` 一致 |
+| 合计 | 68 | 11 flow 分表合计与 `flows.json` 一致 |
 
 ## 1. 测试文件索引与壳层现状
 
@@ -85,7 +85,7 @@
 
 ## 3. 逐 flow / transition 映射
 
-> 动作列为 `flows.json` 中该 transition 的原始动作的简明定位；状态：直接 / 部分 / 替代。口径边界与人工走查见 §5.2。表格合计与 §0 一致（45 直接 / 0 部分 / 15 替代）。
+> 动作列为 `flows.json` 中该 transition 的原始动作的简明定位；状态：直接 / 部分 / 替代 / 无。口径边界与人工走查见 §5.2。表格合计与 §0 一致（47 直接 / 0 部分 / 15 替代 / 6 无）；三档侧栏落地只改写判定说明，不改变分档计数。
 
 ### 3.1 flow-catalog-browse（直接 6 / 替代 2）
 
@@ -100,11 +100,13 @@
 | t-detail-return-list | VIEW-DETAIL→VIEW-LIST｜点「返回原书单」 | 直接 | `reader_tuku_flow_test.dart`（放弃试读回详情→详情 tooltip「返回」→ DiscoverPage 书单：地址仍 `/catalog/fictional-entry/`、筛选「示例栏目甲」「示例栏目乙」「示例栏目丙」仍在、滚底「第 2 页」、目标书/五/六在、二不在）；`book_detail_page_test.dart`（`onBack` 回调） |
 | t-list-back-catalog | VIEW-LIST→VIEW-DISCOVER｜点「书源目录」`data-action="discover-catalog"` | 直接 | `reader_shell_navigation_test.dart` 同上（点「书源目录」→无 CategoryBookList、筛选词「山川」保留、科学仍展开、焦点回到「人文」）；`discover_page_test.dart`「内容宽度 760 两侧切换单栏和双栏，保留当前书单」 |
 
-### 3.2 flow-cross-source-search（直接 5）
+### 3.2 flow-cross-source-search（直接 7）
 
 | transition | 原型动作（准确起止） | 判定 | Flutter 用例 / 断言 |
 | --- | --- | --- | --- |
 | t-search-open | VIEW-SHELF→VIEW-SEARCH｜顶栏 `data-action="search"` / Ctrl+K / `/` 或空态 | 直接 | `reader_shell_navigation_test.dart`「书架→搜书→详情→指定章节试读：系统返回取消与放弃、点退出放弃均清试读且不入架，原路返回搜书保留查询与页码」「书架→搜书→详情→第二章试读→加入并返回：详情与书架入架，重开应用续读第二章并能返回书架」（真实 ReaderApp 从书架搜书「潮」进入搜索）；`reader_shell_responsive_test.dart`「桌面 Ctrl+K 在真实壳层打开搜书、提交查询并返回书架」（windows 1440×900 真实 ReaderApp：书架 Ctrl+K→BookSearchPage，提交「雾港」→ 请求 `(_shelfSourceUrl, '雾港')`、「1 部作品 · 1 个候选来源」、标题「雾港来信」，tooltip「返回」回书架）；`shelf_page_test.dart`「桌面 Ctrl+K 打开外部搜书一次，长按、输入框与弹窗都不重复触发」「搜书快捷键提示只在桌面 1440 常规档显示 Ctrl K」「macOS 桌面搜书提示显示 ⌘ K」（外部搜书回调）；`book_search_page_test.dart` 独立页面 |
+| t-search-suggest-open | VIEW-SEARCH→VIEW-SEARCH｜输入或聚焦 `#book-search-input`，200ms 去抖后打开框下联想面板 | 直接 | `book_search_suggest_test.dart`「框下联想」组：`输入停 200ms 才出建议，加载态可区分`、`面板以输入框为锚点：左右齐边、下方 6px、上限 220`、`方向键从首末项开始并停到边界，Enter 选中活动项提交`、`无活动项时方向键不改词，空态回车提交原词`、`Esc 收起保留输入，点击外部也收起`、`减少动效取消旋转与出现动画，文字仍可读`、`普通动效：出现时淡入 150ms`、`窄屏展开时隐藏范围控件，收起后恢复`、`宽屏点搜索范围先收起建议`、`读屏：实时播报加载、条数与空态，行带序号与总数`、`组合输入期间暂停联想，组合结束重新计时`；`buildSearchSuggestions` 组（`书名前缀至多两条，再排作者、历史与其余书名，同文案去重`、`只取包含关键词的建议，limit 截断，作者与书名可同文案去重`、`匹配片段只标首次出现`） |
+| t-search-suggest-history | VIEW-SEARCH→VIEW-SEARCH｜提交后 `afterSubmit()` 记入最近搜索，空框聚焦回看历史 | 直接 | `book_search_suggest_test.dart`「空框聚焦无历史不展开」「空框聚焦有历史时只列最近搜索」「点击建议回填、提交并记入最近搜索」；`SearchHistoryStore` 组「按提交顺序记录：新词置顶、去重、上限截断」「内容损坏、非字符串与重复项按空或去重处理」及 `buildSearchSuggestions`「空词只返回最近搜索，没有历史返回空列表」 |
 | t-search-submit | VIEW-SEARCH→VIEW-SEARCH｜点 `data-query="潮汐档案"` 或提交 `#book-search-form` | 直接 | `book_search_page_test.dart`「跨源同书归并，去掉同源重复，行与链接传同一组候选」（输入「  雾港  」、请求仅启用两源、「1 部作品 · 2 个候选来源」）；`book_search_scope_test.dart`「空输入与超过 60 字的关键词被拦截，60 字可提交」；`reader_shell_navigation_test.dart` 同上（「5 部作品 · 5 个候选来源」） |
 | t-search-scope | VIEW-SEARCH→VIEW-SEARCH｜`#search-scope` 切 `source:lamp` / `all` | 直接 | `book_search_page_test.dart`（切「分组 · 推荐」→最后请求仅第一源、「1 部作品 · 1 个候选来源」）；`reader_shell_sources_flow_test.dart`「关闭已有源的发现开关后…」（切 `source:$_liubaiUrl` 自动重搜只请求留白书局）「复用已有源去搜书/去逛逛…」（scope=`source:$_liubaiUrl`）；`book_search_scope_test.dart`「混合静态源只查真实源，错误分母按真实源计算」「仅静态范围不请求真实源，空态提示后可切到全部参与源」 |
 | t-search-open-detail | VIEW-SEARCH→VIEW-DETAIL｜点结果 `data-open-detail` 打开《潮汐档案》 | 直接 | `reader_shell_navigation_test.dart`「书架→搜书→详情→指定章节试读…」「书架→搜书→详情→第二章试读→加入并返回…」（翻到「第 2 / 2 页」点「详情链接 · https://one.example/book/5」→ `BookDetailPage`「书籍详情」）；`book_search_page_test.dart`「跨源同书归并，去掉同源重复，行与链接传同一组候选」（点击标题与详情链接传给 `onOpenDetail` 同一组候选） |
@@ -191,15 +193,21 @@
 | t-list-filter-empty | VIEW-LIST→VIEW-LIST｜书单 0 结果→点 `data-action="clear-result-filter"` | 替代 | Flutter 筛选为「在架筛选/题材/状态」，空态按钮为「清除书单筛选」：`category_book_list_test.dart`「在架筛选保留榜单名次，空筛选可清除并继续追加」「列表解析无匹配显示空态，字段解析失败走重试」；`discover_page_test.dart`「目录重试保留指定书源，书单重试保留分类并能从空态返回」 |
 | t-discover-external-empty | VIEW-LIST→VIEW-IMPORT｜外部静态入口无书→点 `data-action="sample-import"` | 替代 | Flutter 展示「入口已记录，尚未连接书源」，无内置示例源导入按钮：`discover_page_test.dart`「外部静态源展示静态分类但不联网，可返回并在宽窄屏切换其它源」；`discover_page_test.dart`「静态外部开关默认关闭，保留域名书源仍按联网书单处理」 |
 
-### 3.11 flow-viewport-switch（直接 3 / 替代 3）
+### 3.11 flow-viewport-switch（直接 3 / 替代 3 / 无 6）
 
 | transition | 原型动作（准确起止） | 判定 | Flutter 用例 / 断言 |
 | --- | --- | --- | --- |
 | t-viewport-mobile-results | VIEW-DISCOVER→VIEW-LIST｜容器内容盒宽 C ≤760 点入口 `chooseEntry` | 直接 | `discover_page_test.dart`「内容宽度 760 两侧切换单栏和双栏，保留当前书单」（820 宽 C=760 单栏：点「人文」→书单显示、目录隐藏、「书源目录」出现）；`reader_tuku_flow_test.dart`（390×844 手机真实 App 进书单、翻到第 2 页、返回同书单第 2 页） |
 | t-viewport-mobile-back | VIEW-LIST→VIEW-DISCOVER｜C ≤760 点 `.results-back`「书源目录」/C >760 面包屑「发现」 | 直接 | `discover_page_test.dart` 同上（点「书源目录」→目录恢复、无 CategoryBookList；821 宽双栏时目录与书单并存）；`reader_shell_navigation_test.dart`（书源目录返回保留筛选与展开状态、焦点回「人文」）；`reader_tuku_flow_test.dart`（详情返回同一书单第 2 页） |
 | t-viewport-desktop-split | VIEW-LIST→VIEW-LIST｜容器内容盒宽 C >760 双栏/权重布局 | 直接 | `discover_page_test.dart`「内容宽度 760 两侧切换单栏和双栏，保留当前书单」「宽版按分类布局权重排版，窄版入口三列且分组项独占一行」「双栏重复激活已选分类聚焦已有结果，不重拉、不丢页码和滚动」「图库分类选择器键盘切换后焦点留在选中按钮，指针切换不抢焦点」；`modu_responsive_test.dart`（599/600、1.8 倍字号、紧凑横屏与 320 窄屏） |
-| t-viewport-phone-nav | VIEW-DISCOVER→VIEW-SHELF｜≤599 点底部导航 `.bottom-nav` | 替代 | Flutter 以 600 断点为界显示底部导航与 80px 图标侧栏：`reader_shell_responsive_test.dart` 7 条（「599/600 边界保留同一 State、筛选输入与单套导航，并可返回书架」发现与书源管理各一条：<600 仅一套 `NavigationBar` 底栏高 70、无 `ShelfSidebar`，600/599/1199/1200 切换同 State 且筛选保留、tooltip「书架」可返回）；`modu_responsive_test.dart`「书架同一 State 跨 360/600 与 1199/1200 切换保留查找词与结果，底栏和 80/232 侧栏对应」「599/600 边界下紧凑网格网络书显示作者与来源无溢出，跨断点查找状态保留」「大字下书架网格在 320/599/600/1199/1200 切换无溢出且保留作者与来源」「紧凑横屏短高下书架、搜书与详情页无布局错误且主要操作可见」；`shelf_page_test.dart`「空书架引导搜书，手机的发现和书源入口可用」 |
-| t-viewport-tablet-rail | VIEW-SOURCES→VIEW-SOURCES｜600–1199 点图标侧栏 `data-nav="sources"` | 替代 | `reader_shell_responsive_test.dart`「1199/1200 边界保留同一 State、筛选输入与 80/232 侧栏宽度，并可返回书架」（发现/书源管理各一条：`ShelfSidebar` 80、>=600 唯一侧栏、状态与筛选保留）「书源管理→书架→书源管理并跨 599→600 保留筛选与启用筛选状态」；`modu_responsive_test.dart`（80/232 侧栏切换）；`shelf_page_test.dart`「1440 桌面 232 侧栏英文副标完整显示，默认字号与大字数下都不截断」「跨视口宽度按工作区选列，切换列表仍保留分组」；`book_sources_page_test.dart`「窄版快捷入口单独一行，跨断点保留筛选和最小触控尺寸」 |
+| t-sidebar-hand-toggle | VIEW-SHELF→VIEW-SHELF｜`#navigation-settings` 的 `button[data-hand]` / `[data-action="toggle-hand"]` 切换左右手 | 无 | Flutter 已实现左右手对话框与栏位镜像（`sidebar_navigation.dart` 的 `SidebarSurface(hand:)`、`showSidebarHandDialog`），新增 `reader_shell_responsive_test.dart`「右手模式：侧栏贴右缘、正文让位镜像，切回左手后复位」（232px 侧栏贴右、正文让出右侧、切回左手复位），但本轮无该用例的执行记录，不计入覆盖 |
+| t-sidebar-toggle-expand | VIEW-SHELF→VIEW-SHELF｜`#sidebar-toggle` 收展 80px 图标栏与 232px 全文栏 | 无 | Flutter 已实现 `ModuSidebarFrame._setExpanded()`（220/260 ms、`kSidebarMotionCurve`），但无定向收展用例名确证；不计入覆盖 |
+| t-sidebar-flyout-group | VIEW-SHELF→VIEW-DISCOVER｜悬停/键盘打开 `#sidebar-flyout` 选二级分组 | 无 | Flutter 未实现悬浮二级导航（`sidebar_navigation.dart` 无 flyout 组与 `SidebarNavGroup` 之外的悬停面板），也无对应用例；不计入覆盖 |
+| t-sidebar-gesture | VIEW-SHELF→VIEW-SHELF｜侧栏内横滑收展（横移超过 36px 且大于纵移的 1.5 倍） | 无 | Flutter 已实现 `_onDragStart/_onDragUpdate/_onDragEnd` 手势，但无定向手势用例确证；不计入覆盖 |
+| t-sidebar-escape-veil | VIEW-SHELF→VIEW-SHELF｜点 `#sidebar-veil` 遮罩或按 Escape 收起手机抽屉 | 无 | Flutter 有 72px 图标栏与展开抽屉（`kSidebarPhoneRailWidth`、`kSidebarPhoneRevealShift`），但无 Escape/遮罩收起用例确证；不计入覆盖 |
+| t-sidebar-breakpoint-keep | VIEW-SOURCES→VIEW-SOURCES｜599↔600 与 1199↔1200 跨断点按该档初始形态重排 | 无 | 跨断点保留 State 由 `reader_shell_responsive_test.dart`「599/600 边界保留同一 State…」「1199/1200 边界保留同一 State…」确证（已计入 t-viewport-phone-nav / t-viewport-tablet-rail），侧栏按 `SidebarTier` 档位重置本身无用例名；不计入覆盖 |
+| t-viewport-phone-nav | VIEW-DISCOVER→VIEW-SHELF｜≤599 点 72px 图标栏 `data-nav="shelf"`（可先 `#sidebar-toggle` 展开抽屉） | 替代 | 原型与 Flutter 现均为三档侧栏：≤599 为 72px 图标栏（展开为带 `#sidebar-veil` 遮罩的抽屉、正文平移 32px），600–1199 为 80px 图标栏，≥1200 为 232px 完整侧栏，底部标签栏已取消，左右手镜像整套栏位（`kSidebarPhoneRailWidth=72`、`kSidebarRailWidth=80`、`kSidebarExpandedWidth=232`）：`reader_shell_responsive_test.dart` 7 条（「599/600 边界保留同一 State、筛选输入与单套导航，并可返回书架」发现与书源管理各一条：跨断点同 State、筛选保留、单套导航、tooltip「书架」可返回；「1199/1200 边界保留同一 State、筛选输入与 80/232 侧栏宽度，并可返回书架」；「右手模式：侧栏贴右缘、正文让位镜像，切回左手后复位」）；`modu_responsive_test.dart`「书架同一 State 跨 360/600 与 1199/1200 切换保留查找词与结果，底栏和 80/232 侧栏对应」（用例名沿用；断言为 360 宽 72px 图标栏、无 `NavigationBar`，600 宽 80px 图标栏）「599/600 边界下紧凑网格网络书显示作者与来源无溢出，跨断点查找状态保留」「大字下书架网格在 320/599/600/1199/1200 切换无溢出且保留作者与来源」「紧凑横屏短高下书架、搜书与详情页无布局错误且主要操作可见」；`shelf_page_test.dart`「空书架引导搜书，手机的发现和书源入口可用」；`reader_shell_navigation_test.dart`「手机图标栏 AI 助手入口：进入显示未接入提示，可切回书架」；单侧栏与无底栏另由 `reader_shell_responsive_test.dart` 右手模式用例断言 |
+| t-viewport-tablet-rail | VIEW-SOURCES→VIEW-SOURCES｜600–1199 点 80px 图标栏 `data-nav="sources"`（可 `#sidebar-toggle` 展开 232px） | 替代 | 原型平板档为 80px 图标栏（`--rail:80px`）、展开 232px（`data-sidebar="expanded"`）；Flutter 同为 80/232：`reader_shell_responsive_test.dart`「1199/1200 边界保留同一 State、筛选输入与 80/232 侧栏宽度，并可返回书架」（发现/书源管理各一条：`ShelfSidebar` 80、>=600 唯一侧栏、状态与筛选保留）「书源管理→书架→书源管理并跨 599→600 保留筛选与启用筛选状态」；`modu_responsive_test.dart`（80/232 侧栏切换）；`shelf_page_test.dart`「1440 桌面 232 侧栏英文副标完整显示，默认字号与大字数下都不截断」「跨视口宽度按工作区选列，切换列表仍保留分组」；`book_sources_page_test.dart`「窄版快捷入口单独一行，跨断点保留筛选和最小触控尺寸」 |
 | t-viewport-hash-route | VIEW-SHELF→VIEW-DISCOVER｜浏览器 hash/popstate 路由 | 替代 | Flutter 无浏览器地址栏路由，用 App 内导航与 `initialView`/页面状态替代：`reader_shell_navigation_test.dart`（真实 ReaderApp `initialView` 到 discover / sources，返回保留筛选、展开与焦点）；`reader_shell_responsive_test.dart`「发现→书架→发现往返保留筛选/分组状态，离屏页面不抛 Material 异常」「书源管理→书架→书源管理并跨 599→600 保留筛选与启用筛选状态」（同一 State、输入控制器、筛选/分组/启用筛选保留）；`book_search_scope_test.dart`「旧的书源读取晚返回不覆盖新范围与提示」；无浏览器前进后退用例 |
 
 ## 4. 12 个 CASE 到 Flutter 用例映射
@@ -217,7 +225,7 @@
 | CASE-IMPORT-UPDATE-SAME-URL | flow-import-same-url-update | `add_source_dialog_test.dart`（同址更新/新导入/保留设置/返回输入/失败事务；「复用 04 图库漫画可搜可看分类，但加入书架被拦截且无写入」）；`source_import_preview_test.dart`；`source_import_service_test.dart`；`reader_shell_sources_flow_test.dart` 7 条全过：「同址更新保留本地设置；混合批次加入书架 0 本的生命周期跨页刷新」（测试宿主，非完整 ReaderApp：02 默认保留勾选→保存弹窗精确提示「成功更新 1 个。」→仓库 1 条、时间/开关保持本地设置）「真实 ReaderApp 壳层：同址替换导入 02 后统计提示、管理页与发现页刷新新配置且仅一份、0 请求」（完整 ReaderApp：01 空书架导入显示「成功导入 1 个书源。」→02 默认勾选保留后手动取消→「成功更新 1 个。」；仓库仅 1 份「旧书」/停用搜索/开启发现，管理页与发现页即时刷新，0 请求、空书架）；提示统计仅在导入弹窗 `_ImportSummaryBox` 断言，无额外壳层 SnackBar 要求；`reader_tuku_flow_test.dart`（空书架导入 04）。t-import-back 为 Flutter 适配（替代）。 |
 | CASE-IMPORT-MIXED-STATIC | flow-import-mixed-static | `source_import_preview_test.dart`（03 逐项新增/无效/可更新/已存在）；`add_source_dialog_test.dart`（混合状态/输入顺序/确认成功 0 本入架）；`reader_shell_sources_flow_test.dart` 7 条全过：「同址更新保留本地设置；混合批次加入书架 0 本的生命周期跨页刷新」（03→新增 3、无效 1→弹窗精确提示「成功导入 3 个书源，另有 1 个未通过校验。」→仓库 4 条、缺名项未写入）「真实 ReaderApp 壳层：静态外部源批次导入落库，书架 0 本、不伪造书目、0 出站请求」（同样断言 03 精确提示）「真实 ReaderApp 壳层：普通源与静态外部源并存，搜书与发现只请求普通源」；`book_sources_page_test.dart`「静态外部源窄屏标示尚未连接且不误标示例，普通源与能力保持原样」；`discover_page_test.dart`（静态外部源不联网）；`book_search_scope_test.dart`（静态外部仅计数、不发请求）。导入统计仅在弹窗 `_ImportSummaryBox` 显示，无额外壳层 SnackBar 要求。 |
 | CASE-NO-RESULT-RECOVERY | flow-no-result-recovery | `book_search_scope_test.dart`（空态点击「搜索全部参与源」恢复全部与关键词、静态范围空态、失效范围提示）；`book_search_page_test.dart`（没有参与源→管理书源、零结果保留关键词、失败重试）；`discover_page_test.dart`（无匹配清除筛选、无源管理回调）；`category_book_list_test.dart`（在架筛选空态与清除、追加错误重试）；`shelf_page_test.dart`「书源多分组与阅读状态交叉筛选，空态可以清除筛选」。剩余：示例源入口为替代（无内置示例源）。 |
-| CASE-VIEWPORT-SWITCH | flow-viewport-switch | `reader_shell_responsive_test.dart` 7 条全过（真实 ReaderApp：599/600 与 1199/1200 边界保留同一 State、筛选输入与单套导航，发现 tab 与书源管理 tab 各两条；发现→书架→发现往返保留筛选/分组状态且无 Material 异常；书源管理→书架→书源管理跨 599→600 保留筛选与启用筛选状态；桌面 Ctrl+K 在真实壳层打开搜书并返回书架）；`discover_page_test.dart`（C≤760 单栏/C>760 双栏、单栏返回、权重、选择器键盘）；`modu_responsive_test.dart`（320 窄屏大字、紧凑横屏、599/600、1.8 倍字号、360/600 与 1199/1200 状态保留、1023/1024 阅读模式）；`shelf_page_test.dart`（按工作区选列、232 侧栏）；`book_sources_page_test.dart`（窄版跨断点）；`reader_tuku_flow_test.dart`（390×844 手机真实流）。剩余：hash/popstate 无浏览器路由用例（替代）。 |
+| CASE-VIEWPORT-SWITCH | flow-viewport-switch | `reader_shell_responsive_test.dart` 7 条全过（真实 ReaderApp：599/600 与 1199/1200 边界保留同一 State、筛选输入与单套导航，发现 tab 与书源管理 tab 各两条；发现→书架→发现往返保留筛选/分组状态且无 Material 异常；书源管理→书架→书源管理跨 599→600 保留筛选与启用筛选状态；桌面 Ctrl+K 在真实壳层打开搜书并返回书架）；`discover_page_test.dart`（C≤760 单栏/C>760 双栏、单栏返回、权重、选择器键盘）；`modu_responsive_test.dart`（320 窄屏大字、紧凑横屏、599/600、1.8 倍字号、360/600 与 1199/1200 状态保留、1023/1024 阅读模式）；`shelf_page_test.dart`（按工作区选列、232 侧栏）；`book_sources_page_test.dart`（窄版跨断点）；`reader_tuku_flow_test.dart`（390×844 手机真实流）。原型本轮新增的 6 条侧栏 transition（收展、左右手、悬浮二级导航、手势、Escape 遮罩、跨断点重置）在 Flutter 侧只有实现、无定向用例，计为无；剩余：hash/popstate 无浏览器路由用例（替代）。 |
 
 ## 5. 缺口与未验证项
 
@@ -231,7 +239,7 @@
 | 书单 facet/option 筛选 + 原型分页按钮 | 状态/地区/题材选择器 + 「下一页」/「加载更多」/滚动追加 | `discover_page_test.dart`、`category_book_list_test.dart`、`reader_tuku_flow_test.dart` | t-list-filter、t-list-next-page、t-list-filter-empty；CASE-CATALOG-BROWSE |
 | 混合批次整批拒绝、空名回退 hostname | 预览逐项判定（新增/无效/可更新/已存在），缺名项无效不写入；无效项不计入保存 | `source_import_preview_test.dart`、`add_source_dialog_test.dart`、`reader_shell_sources_flow_test.dart` | t-mixed-preview、t-mixed-invalid-batch；CASE-IMPORT-MIXED |
 | 「重新选择」清空内容 | 「返回输入」保留已粘贴内容与阶段状态 | `add_source_dialog_test.dart` | t-import-back；CASE-IMPORT-UPDATE |
-| 手机底部导航（≤599）与平板图标栏（600–1199） | 以 600 断点显示底栏；600–1199 为 80px 图标侧栏；1200+ 为 232px 完整侧栏 | `reader_shell_responsive_test.dart`（真实 ReaderApp 599/600、1199/1200 边界，唯一底栏/侧栏与状态保留）、`modu_responsive_test.dart`、`shelf_page_test.dart`、`book_sources_page_test.dart` | t-viewport-phone-nav、t-viewport-tablet-rail；CASE-VIEWPORT |
+| 侧栏三档形态：手机 72px 图标栏（≤599，取消底部标签栏、展开带遮罩）、平板 80px 图标栏（600–1199）、桌面 232px 完整侧栏（≥1200），左右手镜像 | 已按三档落地（`sidebar_navigation.dart` 的 `ModuSidebarFrame`：手机 72px 图标栏 + 遮罩抽屉、平板 80px、桌面 232px，全程无底部 `NavigationBar`，左右手镜像栏位与正文留位）；无底栏断言已写入响应式用例，左右手有「右手模式」用例但未取得本轮通过记录，六条侧栏 transition 仍计「无」 | `reader_shell_responsive_test.dart`（真实 ReaderApp 599/600、1199/1200 边界保留同一 State 与单套导航、80/232 侧栏；「右手模式：侧栏贴右缘、正文让位镜像，切回左手后复位」）、`modu_responsive_test.dart`（360 宽 72px 图标栏、无 `NavigationBar`）、`shelf_page_test.dart`、`book_sources_page_test.dart`；收展/遮罩/悬浮分组/手势见 `sidebar_navigation.dart`（无定向通过记录） | t-viewport-phone-nav、t-viewport-tablet-rail、t-sidebar-hand-toggle、t-sidebar-toggle-expand、t-sidebar-escape-veil；CASE-VIEWPORT |
 | 书单/发现外部静态源「离线演示」文案、导入确认能力摘要 | Flutter 用「入口已记录，尚未连接书源」、按 `bookSourceType` 标签与开关禁用表达；不显示能力摘要 | `discover_page_test.dart`、`book_sources_page_test.dart`、`add_source_dialog_test.dart` | t-mixed-discover-limit、t-switch-capability-disabled；CASE-IMPORT-MIXED |
 | 详情未入架主按钮「试读 / 继续试读」 | 主按钮文案改为「阅读 / 继续阅读」，行为仍是内存试读 | `book_detail_page_test.dart`「未入架入口显示阅读，点击行为仍是内存试读」「未入架入口按进度已开始且未完成显示继续阅读，已读完显示阅读」 | t-trial-open-from-detail、t-trial-discard；CASE-TRIAL-READ |
 | 发现页无可用源/能力说明中的「未配置发现」提示 | 无字面「未配置发现」独立文案：空态标题「还没有可展示的发现书源」+ 说明「添加带有发现入口的书源，或在书源管理中开启发现。」+ live region 语义 +「管理书源」按钮（「未配置搜索」仅书源页开关旁） | `discover_page_test.dart`「未配置发现的空态文案与读屏语义完整，可打开管理」；`book_sources_page_test.dart`「能力缺失的书源开关保留真实启用状态但禁用」 | t-switch-capability-disabled、t-discover-filter-empty、t-discover-no-source；CASE-INDEPENDENT-SWITCHES、CASE-NO-RESULT-RECOVERY |
@@ -243,11 +251,11 @@
 2. **全量与静态结果口径**：全量分析/测试/静态校验已通过（早于第 7 条补测），结果以 [README 验收记录](README.md#阶段成果) 为准；本文不重复数字，也不将静态校验 `validate_flows.py` 通过等同于业务测试通过。
 3. **同址更新两条分支的覆盖方式**：同址更新「保留本地设置（默认勾选）」分支由 `reader_shell_sources_flow_test.dart` 第 3 条页面联动测试宿主（非完整 ReaderApp）覆盖；完整 ReaderApp 第 7 条覆盖「默认勾选后手动取消保留→采用 02 新配置」分支，并断言管理与发现即时刷新、0 请求、空书架。
 4. **导入统计位置**：统计仅在导入弹窗 `_ImportSummaryBox` 显示并以精确字串断言（「成功导入 1 个书源。」「成功更新 1 个。」「成功导入 3 个书源，另有 1 个未通过校验。」），无额外壳层 SnackBar 要求。
-5. **transition 分档**：45 直接 / 0 部分 / 15 Flutter 适配替代；未完成事项为第 1 条（四条人工走查与正式平台 `main()` UI 走查，服务/控制器层补测不等同人工验收）。
+5. **transition 分档**：47 直接 / 0 部分 / 15 Flutter 适配替代 / 6 无（侧栏收展、左右手、悬浮二级导航、手势、Escape 遮罩、跨断点重置）；未完成事项为第 1 条（四条人工走查与正式平台 `main()` UI 走查，服务/控制器层补测不等同人工验收）。
 
 ## 6. 维护约定
 
 - 复核以代码中的真实用例名与断言为准，不按测试数量累计；不在正文堆叠重复的批次统计。
 - 只有能定位到真实用例名并通过的用例才进入证据列；失败、跳过或仅在补测计划中的用例不计。
-- 每次刷新只改本文件（`docs/versions/modu-ui-handoff/flow-coverage.md`），不改原型与其它文档；分表合计须等于 `flows.json` 的 11 flow / 60 transitions / 12 CASE。
-- 校验：用临时脚本核对 §0 合计等于各 flow 分表（`flows.json` 60 transitions、12 CASE 全覆盖不重复）、汇总数字一致、所有 Markdown 链接目标存在、无行尾空白、无乱码替换字符。
+- 每次刷新只改本文件（`docs/versions/modu-ui-handoff/flow-coverage.md`），不改原型与其它文档；分表合计须等于 `flows.json` 的 11 flow / 68 transitions / 12 CASE。
+- 校验：用临时脚本核对 §0 合计等于各 flow 分表（`flows.json` 68 transitions、12 CASE 全覆盖不重复）、汇总数字一致、所有 Markdown 链接目标存在、无行尾空白、无乱码替换字符。

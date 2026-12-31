@@ -71,7 +71,6 @@
       .source-row .source-management-actions { margin-left:53px; min-height:40px; }
       .source-row .source-management-actions .switch-hit { margin-left:14px; }
       .external-state p { font-size:11px; }
-      .bottom-nav button { font-size:9px; }
     }
     @media (max-width:480px) {
       .discover-entry-grid { --discover-entry-width:calc((100% - var(--entry-gap) * 2) / 3); }
@@ -79,22 +78,23 @@
     @media (max-width:360px) {
       .discover-entry-grid { --discover-entry-width:calc((100% - var(--entry-gap)) / 2); }
     }
-    @media (max-height:560px) and (min-width:600px) { .navigation { gap:5px; } .sidebar .navigation { gap:6px; } .sidebar .nav-item { min-height:44px; height:44px; } .discovery-intro { margin-bottom:16px; } }
+    @media (max-height:560px) and (min-width:600px) { .discovery-intro { margin-bottom:16px; } }
     @keyframes arrive { from { opacity:0; transform:translateY(8px); } to { opacity:1; transform:translateY(0); } }
     @keyframes dialog-in { from { opacity:0; translate:0 8px; } to { opacity:1; translate:0 0; } }
     @container (min-width:1320px) { .book-grid { grid-template-columns:repeat(7,minmax(0,1fr)); } }
     @container (max-width:930px) { .book-grid { grid-template-columns:repeat(5,minmax(0,1fr)); column-gap:27px; } .search-trigger { min-width:230px; } .header-actions { gap:12px; } }
     @container (max-width:780px) { .book-grid { grid-template-columns:repeat(4,minmax(0,1fr)); column-gap:25px; } .search-trigger { min-width:180px; } .search-trigger kbd { display:none; } .continue-card { height:208px; } .appbar { gap:16px; } }
     @container (max-width:600px) { .book-grid { grid-template-columns:repeat(3,minmax(0,1fr)); column-gap:24px; } .search-trigger { min-width:0; width:44px; padding:0; justify-content:center; border-color:transparent; } .search-trigger span { display:none; } .appbar-title h1 { font-size:27px; } .continue-copy { padding-left:25px; width:68%; } .continue-copy h2 { font-size:28px; } }
+    /* 平板展开后正文最窄仅 368px，空间不足时整组工具换行，保留 44px 热区。 */
+    @container (max-width:600px) {
+      .shelf-toolbar { flex-wrap:wrap; gap:4px 6px; }
+      .filters { gap:6px; }
+      .filter { min-width:44px; justify-content:center; }
+      .shelf-tools { gap:0; margin-inline-start:auto; }
+      .tool-separator { display:none; }
+    }
     @media (min-width:600px) and (max-width:1199px) {
-      .shell { grid-template-columns:80px minmax(0,1fr); }
-      .sidebar { width:80px; padding:29px 13px 18px; align-items:center; }
-      .sidebar .brand-copy,.nav-label,.nav-item span,.sidebar-note,.sidebar-footer .local-state { display:none; }
       .brand-mark { width:36px; height:40px; }
-      .sidebar .navigation { margin-top:45px; width:100%; gap:19px; }
-      .nav-item { width:52px; height:52px; padding:0; justify-content:center; border-radius:9px; }
-      .nav-item.active:before { left:0; top:20px; bottom:20px; }
-      .sidebar-footer { margin-top:auto; padding-top:18px; width:48px; justify-content:center; }
       .page-wrap { padding:0 30px 40px; }
       .appbar { min-height:112px; }
       .shelf-toolbar { margin-top:27px; }
@@ -103,10 +103,16 @@
       .source-import .button { margin-left:52px; }
     }
     @media (max-width:599px) {
-      .shell { display:block; }
-      .sidebar { display:none; }
-      .workspace { display:block; }
-      .page-wrap { padding:0 20px calc(103px + env(safe-area-inset-bottom)); }
+      /* 手机只为图标栏留位，展开时正文等宽平移，遮罩与侧栏分层。 */
+      .shell { --rail:72px; --sidebar-space:var(--rail); overflow-x:clip; }
+      .sidebar { padding-block:calc(12px + env(safe-area-inset-top)) calc(12px + env(safe-area-inset-bottom)); }
+      .nav-label { margin-block:6px; }
+      .workspace { transition:transform var(--sidebar-motion); }
+      html[data-sidebar="expanded"] body { overflow:hidden; }
+      html[data-sidebar="expanded"] .workspace { transform:translateX(calc(32px * var(--sidebar-sign))); }
+      html[data-sidebar="expanded"] .sidebar { box-shadow:var(--shadow); }
+      html[data-sidebar="expanded"] .sidebar-veil { display:block; position:fixed; inset:0; z-index:19; width:100%; padding:0; background:#101b163d; touch-action:none; }
+      .page-wrap { padding:0 20px calc(33px + env(safe-area-inset-bottom)); }
       .appbar { gap:10px; min-height:calc(79px + env(safe-area-inset-top)); padding-top:env(safe-area-inset-top); }
       .appbar-title { display:none; }
       .mobile-brand { display:flex; align-items:center; gap:9px; }
@@ -132,13 +138,11 @@
       .continue-bottom .button { min-height:44px; padding:0 13px; font-size:10px; gap:7px; }
       .continue-progress { font-size:8px; min-width:35px; }
       .continue-progress .mini-track { width:34px; margin-top:5px; }
-      .shelf-toolbar { margin:22px 0 20px; gap:10px; min-height:44px; }
-      .filters { gap:21px; }
+      .shelf-toolbar { margin:22px 0 20px; min-height:44px; }
+      .filters { gap:16px; }
       .filter { font-size:12px; min-height:44px; gap:4px; }
       .filter-count { font-size:9px; }
-      .shelf-tools { gap:0; margin-bottom:2px; margin-right:-8px; }
-      .shelf-tools .icon-button { width:44px; height:44px; }
-      .tool-separator { display:none; }
+      .shelf-tools { margin-bottom:2px; }
       .book-grid { column-gap:20px; row-gap:25px; }
       .book-title { margin-top:12px; font-size:12px; padding-right:19px; letter-spacing:0; }
       .book-author { font-size:9px; margin-top:3px; }
@@ -147,12 +151,6 @@
       .book-more { width:44px; height:44px; right:-13px; top:calc(100% - 63px); }
       .book-more .icon { width:14px; height:14px; }
       .shelf-end { margin-top:35px; font-size:9px; }
-      .bottom-nav { position:fixed; left:0; right:0; bottom:0; z-index:30; display:flex; padding:8px 11px calc(8px + env(safe-area-inset-bottom)); min-height:70px; background:var(--paper); border-top:1px solid var(--line); }
-      .bottom-nav button { flex:1; min-width:0; min-height:51px; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:4px; color:var(--muted); font-size:9px; letter-spacing:.5px; }
-      .bottom-nav button .icon { width:21px; height:21px; }
-      .bottom-nav button.active { color:var(--green); }
-      .bottom-nav button.active .icon { stroke-width:2; }
-      .bottom-nav button.active:after { content:""; position:absolute; width:4px; height:2px; border-radius:2px; bottom:calc(8px + env(safe-area-inset-bottom)); background:var(--green); }
       .section-intro { margin:14px 0 25px; }
       .section-intro h2 { font-size:24px; }
       .section-intro p { font-size:11px; }
@@ -220,7 +218,7 @@
       .contents-dialog .dialog-head { padding:22px 18px 15px 25px; }
       .style-dialog { width:100%; inset:auto 0 0; margin:0; max-height:86dvh; }
       .style-dialog .dialog-body { padding-bottom:30px; }
-      .toast { bottom:calc(87px + env(safe-area-inset-bottom)); font-size:11px; }
+      .toast { bottom:calc(17px + env(safe-area-inset-bottom)); font-size:11px; }
       body:has(.reader:not([hidden])) .toast { bottom:calc(108px + env(safe-area-inset-bottom)); }
     }
     @media (max-width:359px) {
@@ -242,12 +240,13 @@
       .style-slider { width:149px; }
       .detail-book h3 { font-size:20px; }
     }
-    @media (max-height:560px) and (min-width:600px) {
-      .sidebar { padding-top:16px; padding-bottom:10px; }
-      .sidebar .navigation { margin-top:21px; gap:7px; }
+    @media (max-height:680px) {
       .sidebar-note { display:none; }
-      .nav-label { margin-top:24px; }
-      .sidebar-footer { padding-top:8px; }
+      .sidebar { padding-block:calc(8px + env(safe-area-inset-top)) calc(8px + env(safe-area-inset-bottom)); }
+      .nav-label { margin-block:4px; }
+      .sidebar-footer { padding-top:6px; }
+    }
+    @media (max-height:560px) and (min-width:600px) {
       .appbar { min-height:86px; }
       .continue-card { height:158px; }
       .continue-copy { padding-top:14px; padding-bottom:14px; }
@@ -324,16 +323,14 @@
       .import-review-item .import-review-summary { flex-basis:9rem; }
       .import-review-item .import-review-row>[data-import-preview] { margin-inline-start:auto; }
       .results-summary { font-size:9px; }
-      .shelf-tools { gap:0; }
-      .shelf-tools .icon-button { width:38px; }
-      .shelf-toolbar { gap:6px; }
-      .filters { gap:16px; }
       .filter { font-size:11px; }
       .filter-count { display:none; }
       .reader-book-title { max-width:43%; }
       .reader:has(#reader-add:not([hidden])) .reader-book-title { max-width:38%; left:43%; }
     }
     @media (max-height:560px) and (min-width:600px) {
+      .sidebar { padding-top:calc(16px + env(safe-area-inset-top)); }
+      .navigation { --nav-height:44px; }
       .appbar,[data-view="discover"] .appbar,[data-view="search"] .appbar { min-height:64px; }
       .appbar-title h1 { font-size:25px; }
       .appbar-title p { display:none; }
@@ -345,9 +342,6 @@
       .continue-chapter { font-size:10px; }
       .continue-bottom .button { min-height:38px; }
       .shelf-toolbar { margin:10px 0 13px; }
-      .sidebar .navigation { margin-top:16px; gap:3px; }
-      .sidebar .nav-item { width:48px; height:44px; min-height:44px; }
-      .sidebar-footer { padding-top:6px; }
       .source-body { padding-left:0; }
       .reader-topbar { height:54px; }
       .reader-dock { min-height:58px; padding:5px 15px; bottom:9px; }
@@ -358,7 +352,10 @@
       .search-scope>span { display:none; }
       .search-ready { padding-top:16px; }
     }
-    @media (prefers-reduced-motion:reduce) { *,*:before,*:after { scroll-behavior:auto !important; animation:none !important; transition:none !important; } }
+    @media (prefers-reduced-motion:reduce) {
+      *,*:before,*:after { scroll-behavior:auto !important; animation:none !important; transition:none !important; }
+      ::view-transition-group(root),::view-transition-old(root),::view-transition-new(root) { animation:none !important; transition:none !important; clip-path:none !important; }
+    }
     /* 新增结构断点适配（只追加，不改既有规则） */
     @container (max-width:760px) {
       .discover-count { margin-top:14px; font-size:11px; }

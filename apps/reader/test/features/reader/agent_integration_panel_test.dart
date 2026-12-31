@@ -649,7 +649,9 @@ void main() {
     final env = await _prepareEnv(tester);
     await _pumpShelf(tester, env, width: 500, height: 900);
 
-    expect(find.byType(ShelfSidebar), findsNothing);
+    // 手机档取消底部导航：改为 72px 图标栏侧栏，标题栏仍有 Agent 入口按钮。
+    expect(find.byType(ShelfSidebar), findsOneWidget);
+    expect(tester.getSize(find.byType(ShelfSidebar)).width, ShelfSidebar.phoneRailWidth);
     final entry = find.byKey(const ValueKey<String>('agent-entry-button'));
     expect(entry, findsOneWidget);
     expect(find.byIcon(Icons.hub_rounded), findsOneWidget);

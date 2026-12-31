@@ -165,7 +165,7 @@
 
 ### `flows.json` 字面断言
 
-当前 `flows.json` 共有 515 条锚点记录：76 条 DOM `anchors`、355 条 `sourceAnchors`（含 4 条 `rewrittenAnchors`）、70 条 `runtime` 动态断言与 14 条 `removedAnchors`。`validate_flows.py` 按 `discovery.html` 的引用顺序合并 HTML 与本地 CSS、JS 文本，再检查字面匹配。改动下列值、文案或其所在表达式时需同步核对断言。其余结构锚点见 `stateKeys`、`VIEW-*`、转移 `t-*` 和 `CASE-*`。[流程定义](./flows.json) · [静态校验脚本](./validate_flows.py)
+当前 `flows.json` 共有 524 条锚点记录：76 条 DOM `anchors`、361 条 `sourceAnchors`（含 4 条 `rewrittenAnchors`）、73 条 `runtime` 动态断言与 14 条 `removedAnchors`。`validate_flows.py` 按 `discovery.html` 的引用顺序合并 HTML 与本地 CSS、JS 文本，再检查字面匹配。改动下列值、文案或其所在表达式时需同步核对断言。其余结构锚点见 `stateKeys`、`VIEW-*`、转移 `t-*` 和 `CASE-*`。[流程定义](./flows.json) · [静态校验脚本](./validate_flows.py)
 
 | 保留的字面值或表达式 | 锚点来源与原型落点 |
 |---|---|

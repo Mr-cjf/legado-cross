@@ -1,0 +1,471 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file: data:; style-src 'self' file: 'unsafe-inline'; script-src 'self' file: 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>墨读 · 搜书 · 框下联想</title>
+<style>
+:root {
+  --paper:#f8f7f3;--surface:#fffefa;--sidebar:#efeee8;--soft:#eeeee7;--ink:#263e35;
+  --text:#29382f;--muted:#7a8279;--line:#e4e5dc;--accent:#b47d4f;--accent-soft:#f0e5d6;
+  --green-soft:#e4ece4;--green:#2a5142;--on-green:#fbfaf2;--sub:#59695e;--match:#804b23;
+  --shadow:0 12px 32px #233a291a,0 2px 6px #233a2908;
+  --serif:"Noto Serif SC","Source Han Serif SC","Songti SC","STSong","SimSun",serif;
+  --sans:"PingFang SC","Microsoft YaHei UI","Microsoft YaHei","Noto Sans SC",sans-serif;color-scheme:light;
+}
+[data-theme=dark] {
+  --paper:#13201b;--surface:#1b2b23;--sidebar:#101b16;--soft:#22342a;--ink:#e0e8da;
+  --text:#d6dfd1;--muted:#96a492;--line:#304034;--accent:#d6a475;--accent-soft:#3d3425;
+  --green-soft:#2c4335;--green:#abc7ab;--on-green:#14281b;--sub:#b5c3b3;--match:#ffca92;
+  --shadow:0 12px 32px #0005,0 2px 6px #0002;color-scheme:dark;
+}
+* {box-sizing:border-box}
+[hidden] {display:none!important}
+body,h1,h2,h3,p,ul {margin:0}
+body {background:var(--paper);color:var(--text);font:14px/1.65 var(--sans);-webkit-font-smoothing:antialiased}
+button,input,select {font:inherit;background:none;color:inherit;border:0;min-width:0;padding:0}
+button,select {cursor:pointer;min-height:44px;touch-action:manipulation}
+button:focus-visible,select:focus-visible,[tabindex='-1']:focus-visible {outline:2px solid var(--accent);outline-offset:2px}
+button:hover {background:var(--soft)}
+h1,h2,h3,.brand {font-family:var(--serif);letter-spacing:.07em;color:var(--ink);line-height:1.4}
+h1 {font-size:clamp(30px,3vw,40px)}
+h2 {font-size:23px}
+h3 {font-size:18px}
+.sr {position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.icon {width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round;flex:none}
+main {width:min(1160px,92%);margin:auto;padding:20px 0 36px}
+header,.flex,.intro,.caption,.group,.field,.scope,.meta,.hint,.choice,.result,.keys,.status,.toolbar {display:flex;align-items:center;gap:10px}
+header,.intro,.caption,.meta,.toolbar {justify-content:space-between}
+header {border-bottom:1px solid var(--line);padding-bottom:16px}
+.brand {font-size:21px;font-weight:600;letter-spacing:.12em}
+.seal {display:grid;place-items:center;width:34px;height:38px;color:var(--on-green);background:var(--green);font:20px var(--serif);outline:1px solid var(--on-green);outline-offset:-4px;border-radius:3px 3px 7px 3px}
+.micro,.caption,.meta,.hint,.keys,footer {color:var(--sub);font-size:12px}
+.micro {letter-spacing:.06em}
+.group {gap:0;padding:3px;background:var(--sidebar);border-radius:11px}
+.group button {display:flex;gap:6px;align-items:center;justify-content:center;padding:0 14px;font-size:13px;border-radius:8px;white-space:nowrap}
+.group .icon {width:17px;height:17px}
+.group button[aria-pressed=true] {background:var(--surface);box-shadow:0 1px 4px #14281b14;color:var(--green);font-weight:600}
+.intro {margin:26px 0;flex-wrap:wrap;gap:18px;align-items:end}
+.intro p {margin-top:8px;color:var(--sub);font-size:13px}
+#states button[aria-pressed=true] {background:var(--green);color:var(--on-green)}
+#platforms {display:none}
+.stage {display:grid;grid-template-columns:minmax(0,1fr) 354px;gap:24px}
+.caption {margin:0 0 10px 2px;letter-spacing:.04em}
+.caption b {font-size:13px;color:var(--green)}
+.caption i {font:italic 19px var(--serif);color:var(--accent);margin-right:9px}
+.screen {position:relative;isolation:isolate;min-height:474px;padding:25px 28px;background:var(--surface);border:1px solid var(--line);border-radius:15px;container-type:inline-size}
+.toolbar {margin-bottom:20px}
+.toolbar small {display:flex;align-items:center;gap:6px;font-size:12px;color:var(--sub)}
+.toolbar small:before {content:'';width:6px;height:6px;background:#7e9a76;border-radius:50%}
+form {display:flex;align-items:center;gap:12px}
+.anchor {position:relative;flex:1;min-width:0}
+.field {height:48px;background:var(--paper);border:1px solid var(--line);border-radius:8px;padding-left:14px;color:var(--sub);gap:8px}
+.field:focus-within,.open .field {border-color:var(--green);box-shadow:0 0 0 3px var(--green-soft)}
+input {outline:none;flex:1;height:44px;color:var(--ink);font-size:16px;caret-color:var(--green)}
+input::placeholder {color:var(--sub);font-size:14px}
+input::-webkit-search-cancel-button {display:none}
+.field button {width:44px;display:grid;place-items:center;border-radius:7px;flex:none;color:var(--green)}
+.field .clear {margin-right:-8px;color:var(--sub)}
+.clear .icon {width:16px;height:16px}
+.scope {font-size:12px;gap:8px;color:var(--sub)}
+select {height:48px;background:var(--paper);border:1px solid var(--line);border-radius:8px;padding:0 8px;color:var(--ink);font-size:13px;flex:1}
+.popup {position:absolute;inset:calc(100% + 6px) 0 auto;z-index:10;background:var(--surface);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow);padding:5px;max-height:min(var(--cap,272px),var(--room,100dvh));overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:var(--muted) transparent;animation:show .15s ease-out}
+@keyframes show {from {opacity:0;transform:translateY(-3px)}}
+ul {padding:0;list-style:none}
+.choice {height:52px;padding:0 12px;gap:12px;border-radius:7px;cursor:pointer;color:var(--ink)}
+.choice .icon {width:18px;height:18px;color:var(--green)}
+.choice .label {font-size:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.choice small {margin-left:auto;font-size:12px;color:var(--sub);flex:none}
+.choice .enter {width:16px;visibility:hidden}
+.choice[aria-selected=true] {background:var(--green-soft);box-shadow:inset 3px 0 var(--green)}
+.choice[aria-selected=true] .enter {visibility:visible}
+mark {color:var(--match);background:var(--accent-soft);border-radius:3px;font-weight:600;padding:0 1px}
+.status {min-height:58px;padding:8px 12px;font-size:13px;color:var(--sub)}
+.loader {width:17px;height:17px;border-radius:50%;border:2px solid var(--line);border-top-color:var(--green);animation:spin .85s linear infinite;flex:none}
+@keyframes spin {to {transform:rotate(360deg)}}
+.meta {margin:16px 0;gap:8px;flex-wrap:wrap}
+.open .meta,.open .content {visibility:hidden}
+.chips {display:flex;flex-wrap:wrap;gap:8px;margin:12px 0 24px}
+.chips button {padding:0 14px;border-radius:24px;border:1px solid var(--line);font-size:13px}
+.empty {margin-top:32px}
+.empty p,.result p,.summary {font-size:13px;color:var(--sub);margin-top:6px;overflow-wrap:anywhere}
+.result {border-top:1px solid var(--line);padding:15px 0;gap:16px}
+.summary {margin-bottom:12px}
+.cover {width:50px;height:68px;border-radius:2px 5px 5px 2px;background:#436353;color:#fffbea;display:grid;place-items:center;writing-mode:vertical-rl;font:13px var(--serif);box-shadow:inset 4px 0 #0002;flex:none}
+.result:nth-child(odd) .cover {background:#855f42}
+.land {position:absolute;left:0;bottom:0;width:100%;height:145px;z-index:-1;border-radius:0 0 14px 14px;color:var(--green);pointer-events:none}
+.keys {margin:14px 0 0;gap:16px;flex-wrap:wrap}
+kbd {font:12px var(--sans);color:var(--green);padding:3px 6px;background:var(--surface);border:1px solid var(--line);border-radius:5px;margin-right:4px}
+.phone .screen {padding:22px 18px;border-radius:22px;--cap:220px}
+.phone .toolbar {margin-bottom:22px}
+.phone .field,.phone select {height:54px}
+.phone .field:before {content:'搜索书名或作者';position:absolute;top:-9px;left:12px;padding:0 5px;background:var(--surface);color:var(--green);font-size:11px}
+.phone .field {background:var(--surface)}
+.phone .land,.keyboard {display:none}
+.phone .open .keyboard {display:flex;position:absolute;inset:auto 0 0;align-items:center;justify-content:center;gap:10px;height:76px;color:var(--sub);font-size:12px;background:var(--soft);border-top:1px solid var(--line);border-radius:0 0 22px 22px;padding-bottom:10px}
+.keyboard:after {content:'';width:85px;height:4px;border-radius:10px;position:absolute;bottom:8px;background:var(--muted)}
+.hint {margin:12px 0 0;color:var(--green)}
+.rules {border-top:1px solid var(--line);margin:30px 0 20px;padding-top:22px;display:grid;grid-template-columns:repeat(3,1fr);gap:26px}
+.rules p {font-size:13px;line-height:1.9;margin-top:8px;color:var(--sub)}
+footer {border-top:1px solid var(--line);padding-top:16px}
+@container (max-width:540px) {
+  form {display:grid;grid-template-columns:minmax(0,1fr);gap:10px}
+  .scope {justify-content:space-between}
+  .scope select {max-width:72%}
+  .field {padding-left:10px;gap:5px}
+  .choice {gap:8px;padding:0 8px}
+  .popup {--cap:220px}
+  .open .scope {visibility:hidden}
+  .chips {gap:6px}
+  .chips button {padding:0 10px}
+}
+@media(max-width:980px) {
+  .stage {grid-template-columns:minmax(0,1fr) 330px;gap:16px}
+  .screen {padding:22px 16px}
+}
+@media(max-width:800px) {
+  main {width:min(92%,620px);padding-top:14px}
+  header {padding-bottom:12px}
+  .brand+.micro {display:none}
+  .intro {display:block;margin:18px 0 10px}
+  .group button {padding:0 10px}
+  #states {margin-top:16px}
+  #states button,#platforms button {flex:1;padding:0 2px;font-size:12px}
+  #platforms {display:flex;margin-bottom:14px}
+  .stage,.rules {grid-template-columns:minmax(0,1fr)}
+  .rules {gap:16px}
+  .stage[data-view=web] .phone,.stage[data-view=flutter] .web {display:none}
+  .phone {width:min(100%,390px);margin:auto}
+  .keys {gap:12px}
+  .screen {min-height:454px}
+  .phone .screen {min-height:474px}
+  .screen:focus-within .keyboard {visibility:hidden}
+}
+@media(prefers-reduced-motion:reduce) {* {animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></symbol>
+  <symbol id="moon" viewBox="0 0 24 24"><path d="M20.5 14A9 9 0 0 1 10 3.5 9 9 0 1 0 20.5 14Z"/></symbol>
+  <symbol id="search" viewBox="0 0 24 24"><circle cx="10" cy="10" r="6.8"/><path d="m15 15 6 6"/></symbol>
+  <symbol id="arrow" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></symbol>
+  <symbol id="clear" viewBox="0 0 24 24"><path d="m5 5 14 14M5 19 19 5"/></symbol>
+  <symbol id="book" viewBox="0 0 24 24"><path d="M12 6C9 4 5 4 2 5v14c3-1 7-1 10 1 3-2 7-2 10-1V5c-3-1-7-1-10 1v14"/></symbol>
+  <symbol id="author" viewBox="0 0 24 24"><circle cx="12" cy="7" r="4"/><path d="M4 21c0-9 16-9 16 0"/></symbol>
+  <symbol id="history" viewBox="0 0 24 24"><path d="M3 4v6h6M3 10a9 9 0 1 1 1 7m8-10v5l3 2"/></symbol>
+  <symbol id="enter" viewBox="0 0 24 24"><path d="M20 5v9H4m5-5-5 5 5 5"/></symbol>
+  <symbol id="keyboard" viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.1m4 0h.1m4 0h.1m4 0h.1M6 12h.1m4 0h.1m4 0h.1m4 0h.1M8 15h8"/></symbol>
+</svg>
+<main>
+  <header>
+    <div class="flex"><span class="seal" aria-hidden="true">墨</span><b class="brand">墨读</b><span class="micro">搜书交互设计稿</span></div>
+    <div class="group" id="themes" role="group" aria-label="预览主题">
+      <button data-theme-choice="light" aria-pressed="true"><svg class="icon" aria-hidden="true"><use href="#sun"/></svg>浅色</button>
+      <button data-theme-choice="dark" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#moon"/></svg>深色</button>
+    </div>
+  </header>
+  <div class="intro">
+    <div><h1>框下联想</h1><p>试着输入「山」或「许」，选一条建议，或直接回车搜书。</p></div>
+    <div class="group" id="states" role="group" aria-label="两端同步演示状态">
+      <button data-state="initial">初始</button><button data-state="typing">输入中</button><button data-state="loading">加载中</button><button data-state="empty">无匹配</button><button data-state="results">已提交</button>
+    </div>
+  </div>
+  <div class="group" id="platforms" role="group" aria-label="预览平台"><button data-view="web" aria-pressed="true">Web 搜书</button><button data-view="flutter" aria-pressed="false">Flutter 书源搜索</button></div>
+  <div class="stage" data-view="web">
+    <section class="web" aria-label="Web 搜书预览">
+      <div class="caption"><b><i>01</i>Web · 搜书</b><span>与输入框同宽</span></div>
+      <div class="screen"></div>
+      <div class="keys"><span><kbd>↑</kbd><kbd>↓</kbd>移动</span><span><kbd>Enter</kbd>选中或提交</span><span><kbd>Esc</kbd>收起</span><span><kbd>Tab</kbd>移出</span></div>
+    </section>
+    <section class="phone" aria-label="Flutter 书源搜索预览">
+      <div class="caption"><b><i>02</i>Flutter · 书源搜索</b><span>手机</span></div>
+      <div class="screen"></div>
+      <p class="hint">点按整行选中，向上滑查看更多建议。</p>
+    </section>
+  </div>
+  <div class="rules">
+    <section><h3>跟着输入框</h3><p>下移 6 px，圆角 12 px。每行 52 px，桌面可见 5 行，手机最多 4 行。键盘弹起时缩短列表，留出底部安全区。</p></section>
+    <section><h3>先选词，再搜书</h3><p>书名、作者和最近搜索用图标与文字区分。方向键只移动高亮，原词保留。收起列表后可更换范围，提交才搜索所选书源。</p></section>
+    <section><h3>待确认的提案</h3><p>停输 200 ms 后，从本地书库与最近搜索中取最多 8 条。空框聚焦时展示历史。样例只在当前页面保留，刷新即重置。</p></section>
+  </div>
+  <footer>墨读 · 离线交互样稿　两端可分别试用，顶部状态按钮可同时重置两端。加载中样例会停留，方便审阅。</footer>
+</main>
+<template id="preview">
+  <div class="toolbar"><h2>搜书</h2><small>本地示例</small></div>
+  <form>
+    <div class="anchor">
+      <div class="field">
+        <svg class="icon" aria-hidden="true"><use href="#search"/></svg>
+        <input type="search" role="combobox" aria-expanded="false" aria-autocomplete="list" aria-haspopup="listbox" autocomplete="off" placeholder="输入书名或作者" enterkeyhint="search" maxlength="100">
+        <button class="clear" type="button" aria-label="清空输入"><svg class="icon" aria-hidden="true"><use href="#clear"/></svg></button>
+        <button type="submit" aria-label="开始搜书"><svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></button>
+      </div>
+      <div class="popup" hidden>
+        <ul role="listbox" aria-label="搜索建议"></ul>
+        <div class="status" hidden></div>
+      </div>
+    </div>
+    <label class="scope">搜索范围<select><option value="all">全部参与源</option><option value="山舍书局">山舍书局</option><option value="汐声书房">汐声书房</option></select></label>
+  </form>
+  <div class="meta"></div><div class="content"></div>
+  <div class="sr" role="status" aria-live="polite" aria-atomic="true"></div>
+  <svg class="land" viewBox="0 0 700 145" preserveAspectRatio="none" aria-hidden="true">
+    <circle cx="594" cy="42" r="21" fill="var(--accent)" opacity=".38"/>
+    <path fill="currentColor" opacity=".06" d="M0 136Q80 121 170 131T368 108L473 76 525 82 578 62 618 74 700 21V145H0Z"/>
+    <path fill="currentColor" opacity=".09" d="M0 145Q200 124 297 137T474 109L504 102 530 79 548 86 585 76 630 98 700 55V145Z"/>
+    <path fill="currentColor" opacity=".13" d="M355 145Q452 122 496 128T590 107L636 99 675 81 700 89V145Z"/>
+    <path fill="none" stroke="currentColor" opacity=".55" d="M486 47q6 0 9 5 2-6 9-7m15-9q4 0 6 3 2-4 6-4M450 130h55m-33 5h47"/>
+  </svg>
+  <div class="keyboard" aria-hidden="true"><svg class="icon"><use href="#keyboard"/></svg>虚拟键盘上沿 · 示意</div>
+</template>
+<script>
+'use strict';
+const books = [
+  ['山海之间','沈岚',3],['山野图记','许青川',1],['雾港来信','林屿',2],['潮汐档案','许青川',3],
+  ['松下问剑','谢知微',1],['失重花园','周遥',2],['山茶手记','顾远',1],['山中来客','许知南',2],
+  ['长安夜行录','陆行舟',1],['雨停在岛上','陈汀',2],['雪线以北','顾远',1],['旧巷书店','许知南',1],
+  ['春日来迟','温禾',1],['远星回响','纪川',2],['青山入梦','林小满',3],['听山','周山',1],
+  ['江上月','陆山川',2],['山居岁月','林屿',1],['云山记','白露',2],['山海旧事','许山',3]
+];
+const names = {book:'书名',author:'作者',history:'最近搜索'};
+const states = document.querySelector('#states');
+const stage = document.querySelector('.stage');
+function pressed(group, selected) {
+  for (const button of group.children) button.setAttribute('aria-pressed',button===selected);
+}
+function node(tag, text, cls) {
+  const el = document.createElement(tag);
+  el.textContent = text;
+  if (cls) el.className = cls;
+  return el;
+}
+function icon(name) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg','svg');
+  const use = document.createElementNS(svg.namespaceURI,'use');
+  svg.setAttribute('class','icon '+name);
+  svg.setAttribute('aria-hidden','true');
+  use.setAttribute('href','#'+name);
+  svg.append(use);
+  return svg;
+}
+function createPreview(platform) {
+  const phone = platform==='flutter';
+  const screen = document.querySelector((phone?'.phone':'.web')+' .screen');
+  screen.append(document.querySelector('#preview').content.cloneNode(true));
+  const get = selector => screen.querySelector(selector);
+  const field=get('input'), scope=get('select'), list=get('ul'), popup=get('.popup'), status=get('.status');
+  const content=get('.content'), clear=get('.clear'), live=get('.sr'), meta=get('.meta');
+  const recent = ['山海','雾港来信','许青川'];
+  let items=[], active=-1, timer, composing=false, submitted='', previewing=false;
+  field.id=phone?'flutter-search-input':'book-search-input';
+  scope.id=phone?'flutter-scope':'search-scope';
+  list.id=platform+'-suggestions';
+  field.setAttribute('aria-controls',list.id);
+  field.setAttribute('aria-label',(phone?'Flutter':'Web')+' 搜索书名或作者');
+  if (phone) field.removeAttribute('maxlength');
+  const query=()=>field.value.trim();
+  function fit() {
+    if (popup.hidden || !screen.clientWidth) return;
+    const viewport=window.visualViewport;
+    let bottom=screen.getBoundingClientRect().bottom-(phone?76:0);
+    if (field===document.activeElement) {
+      const visible=viewport?viewport.height+viewport.offsetTop:innerHeight;
+      bottom=Math.min(bottom,visible);
+    }
+    const available=bottom-get('.field').getBoundingClientRect().bottom-6-12;
+    popup.style.setProperty('--room',Math.max(64,available)+'px');
+  }
+  function activate(index) {
+    active=index;
+    for (const [i,row] of [...list.children].entries()) row.setAttribute('aria-selected',i===active);
+    const row=list.children[index];
+    if (!row) {field.removeAttribute('aria-activedescendant');return;}
+    field.setAttribute('aria-activedescendant',row.id);
+    const top=row.offsetTop, bottom=top+row.offsetHeight;
+    if (top<popup.scrollTop) popup.scrollTop=top;
+    if (bottom>popup.scrollTop+popup.clientHeight) popup.scrollTop=bottom-popup.clientHeight;
+  }
+  function close() {
+    clearTimeout(timer);
+    activate(-1);
+    items=[];
+    popup.hidden=true;
+    list.replaceChildren();
+    screen.classList.remove('open');
+    field.setAttribute('aria-expanded','false');
+    live.textContent='';
+    previewing=false;
+  }
+  function render(loading=false, forceEmpty=false) {
+    clearTimeout(timer);
+    const q=query(), seen=new Set();
+    items=[];
+    function add(label,kind) {
+      if (items.length<8 && label.includes(q) && !seen.has(label)) {
+        items.push({label,kind});seen.add(label);
+      }
+    }
+    if (!loading && !forceEmpty) {
+      if (q) {
+        books.filter(([title])=>title.startsWith(q)).slice(0,2).forEach(([title])=>add(title,'book'));
+        books.forEach(([,author])=>add(author,'author'));
+      }
+      recent.forEach(text=>add(text,'history'));
+      if (q) books.forEach(([title])=>add(title,'book'));
+    }
+    list.replaceChildren();
+    items.forEach(({label,kind},index)=>{
+      const row=node('li','','choice'), labelNode=node('span','','label');
+      row.id=platform+'-item-'+index;
+      row.setAttribute('role','option');
+      const start=label.indexOf(q);
+      if (q) labelNode.append(label.slice(0,start),node('mark',q),label.slice(start+q.length));
+      else labelNode.textContent=label;
+      row.append(icon(kind),labelNode,node('small',names[kind]),icon('enter'));
+      row.onpointermove=e=>{if(e.pointerType==='mouse' && active!==index) activate(index);};
+      row.onmousedown=e=>e.preventDefault();
+      row.onclick=()=>submit(label);
+      list.append(row);
+    });
+    activate(-1);
+    clear.hidden=!field.value;
+    status.hidden=items.length>0;
+    const message=loading?'正在查找建议…':'没有匹配的建议，仍可直接搜书';
+    status.replaceChildren(loading?node('span','','loader'):icon('search'),node('span',message));
+    list.setAttribute('aria-busy',loading);
+    screen.classList.add('open');
+    popup.hidden=false;
+    popup.scrollTop=0;
+    field.setAttribute('aria-expanded','true');
+    fit();
+    live.textContent=items.length?`${q?'搜索建议':'最近搜索'}共 ${items.length} 条，可用上下键选择`:message;
+  }
+  function base() {
+    clear.hidden=!field.value;
+    const mask=scope.selectedIndex===0?3:scope.selectedIndex;
+    meta.textContent=`${mask===3?2:1} 个书源参与搜书`;
+    content.replaceChildren();
+    get('.land').hidden=!!submitted;
+    if (!submitted) {
+      if (!phone) {
+        const chips=node('div','','chips');
+        for (const title of ['潮汐档案','许青川','松下问剑','失重花园']) {
+          const btn=node('button',title);btn.onclick=()=>submit(title);chips.append(btn);
+        }
+        content.append(node('h3','搜索发现'),chips);
+      }
+      const empty=node('div','','empty');
+      empty.append(node('h3','把惦记的书，找回来。'),node('p','输入书名或作者，在所选书源中查找。'));
+      content.append(empty);
+      return;
+    }
+    const matches=books.filter(([title,author,src])=>(src&mask) && (title.includes(submitted)||author.includes(submitted)));
+    const summary=node('p',`“${submitted}” · 找到 ${matches.length} 部作品`,'summary');
+    summary.tabIndex=-1;
+    content.append(summary);
+    if (!matches.length) content.append(node('h3','没找到这本书，试试其他范围。'));
+    for (const [title,author,src] of matches) {
+      const row=node('div','','result'), desc=node('div',''), cover=node('span',title,'cover');
+      cover.setAttribute('aria-hidden','true');
+      desc.append(node('h3',title),node('p',`${author} · ${(mask&src)===3?2:1} 个来源`));
+      row.append(cover,desc);content.append(row);
+    }
+  }
+  function submit(text, demo=false) {
+    if (composing) return;
+    const term=text.trim();
+    close();
+    if (!term || (phone && term.length>60)) {
+      field.focus();close();
+      const error=term?'请输入 60 字以内的关键词':'请输入书名或作者';
+      meta.textContent=live.textContent=error;
+      return;
+    }
+    submitted=phone?term:term.slice(0,100);
+    field.value=submitted;
+    if (!demo) {
+      const i=recent.indexOf(submitted);
+      if (i>=0) recent.splice(i,1);
+      recent.unshift(submitted);recent.length=Math.min(8,recent.length);
+      pressed(states,null);
+    }
+    base();
+    if (!demo) {get('.summary').focus({preventScroll:true});live.textContent=get('.summary').textContent;}
+  }
+  function inputChanged() {
+    if (composing || document.activeElement!==field) return;
+    previewing=false;
+    pressed(states,null);
+    if (!query()) {submitted='';base();render();return;}
+    render(true);
+    timer=setTimeout(()=>render(),200);
+  }
+  field.onfocus=()=>{
+    if (popup.hidden && !composing) render();
+    const height=window.visualViewport?.height??innerHeight;
+    if (field.getBoundingClientRect().bottom>height-130) field.scrollIntoView({block:'start'});
+    fit();
+  };
+  field.onclick=()=>{if(popup.hidden && !composing) render();};
+  field.oninput=e=>{if(!e.isComposing) inputChanged();};
+  field.oncompositionstart=()=>{composing=true;close();};
+  field.oncompositionend=()=>{composing=false;inputChanged();};
+  field.onkeydown=e=>{
+    if (composing || e.isComposing || e.keyCode===229) return;
+    if (e.key==='Tab') {close();return;}
+    if (e.key==='Escape') {e.preventDefault();e.stopPropagation();close();return;}
+    if (e.key==='Enter') {e.preventDefault();submit(items[active]?.label??query());return;}
+    if (e.key==='ArrowDown' || e.key==='ArrowUp') {
+      e.preventDefault();
+      if (popup.hidden || !items.length) render();
+      if (items.length) activate(active<0?(e.key==='ArrowDown'?0:items.length-1):Math.max(0,Math.min(items.length-1,active+(e.key==='ArrowDown'?1:-1))));
+    }
+  };
+  field.onblur=e=>{if(!e.relatedTarget?.closest('#themes,#platforms')) close();};
+  get('form').onsubmit=e=>{e.preventDefault();submit(query());};
+  clear.onmousedown=e=>e.preventDefault();
+  clear.onclick=()=>{field.value='';field.focus();inputChanged();};
+  scope.onfocus=close;
+  scope.onchange=()=>{close();submitted='';base();};
+  document.addEventListener('pointerdown',e=>{
+    if (!get('.anchor').contains(e.target) && !e.target.closest('.group') && (!previewing || !e.target.closest('.screen') || screen.contains(e.target))) close();
+  });
+  window.addEventListener('resize',fit);
+  window.addEventListener('scroll',fit,{passive:true});
+  window.visualViewport?.addEventListener('resize',fit);
+  window.visualViewport?.addEventListener('scroll',fit);
+  return state=>{
+    close();
+    scope.selectedIndex=0;submitted='';
+    field.value=({initial:'',typing:'山',empty:'白鲸',loading:'许',results:'潮汐档案'})[state];
+    base();
+    if (state==='results') submit(field.value,true);
+    else if(state!=='initial') {
+      render(state==='loading',state==='empty');
+      if (state==='typing') activate(0);
+      previewing=true;
+    }
+  };
+}
+const previews=[createPreview('web'),createPreview('flutter')];
+function preset(button) {
+  pressed(states,button);
+  previews.forEach(show=>show(button.dataset.state));
+}
+for (const button of states.children) button.onclick=()=>preset(button);
+const themes=document.querySelector('#themes'), platforms=document.querySelector('#platforms');
+for (const button of themes.children) button.onclick=()=>{
+  document.documentElement.dataset.theme=button.dataset.themeChoice;
+  pressed(themes,button);
+};
+for (const button of platforms.children) button.onclick=()=>{
+  stage.dataset.view=button.dataset.view;
+  pressed(platforms,button);
+  window.dispatchEvent(new Event('resize'));
+};
+preset(states.children[1]);
+</script>
+</body>
+</html>

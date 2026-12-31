@@ -1,0 +1,363 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#f8f7f3">
+<title>墨读 · 昼夜主题切换 | Circular Theme Reveal</title>
+<style>
+/* 从原型 tokens-base 取值，day 和 night 仅供固定样本使用。 */
+:root,.day {
+  --paper:#f8f7f3; --surface:#fffefa; --sidebar:#efeee8; --soft:#eeeee7; --ink:#263e35;
+  --text:#29382f; --muted:#7a8279; --line:#e4e5dc; --accent:#b47d4f; --accent-soft:#f0e5d6;
+  --green-soft:#e4ece4; --green:#2a5142; --on-green:#fbfaf2;
+  --serif:"Noto Serif SC","Source Han Serif SC","Songti SC","STSong","SimSun",serif;
+  --sans:"PingFang SC","Microsoft YaHei UI","Microsoft YaHei","Noto Sans SC",sans-serif;
+  --read-paper:#f8f5ec; --read-ink:#394238; color-scheme:light;
+}
+[data-theme="dark"],.night {
+  --paper:#13201b; --surface:#1b2b23; --sidebar:#101b16; --soft:#22342a; --ink:#e0e8da;
+  --text:#d6dfd1; --muted:#96a492; --line:#304034; --accent:#d6a475; --accent-soft:#3d3425;
+  --green-soft:#2c4335; --green:#abc7ab; --on-green:#14281b;
+  color-scheme:dark;
+}
+::view-transition {pointer-events:none}
+::view-transition-group(root) {animation:none}
+::view-transition-old(root),::view-transition-new(root) {animation:none;mix-blend-mode:normal;opacity:1}
+::view-transition-old(root) {z-index:1}
+::view-transition-new(root) {z-index:2}
+@media (prefers-reduced-motion:reduce) {
+  *,*::before,*::after {animation:none!important;transition:none!important;scroll-behavior:auto!important}
+  ::view-transition-group(root),::view-transition-old(root),::view-transition-new(root) {
+    animation:none!important;transition:none!important;clip-path:none!important
+  }
+}
+* {box-sizing:border-box}
+body,h1,h2,h3,p,figure {margin:0}
+html,body {background:var(--paper);color:var(--text)}
+body {font:14px/1.65 var(--sans);-webkit-font-smoothing:antialiased}
+main {width:min(1120px,91%);margin:auto;padding:24px 0 42px}
+h1,h2,h3 {font-family:var(--serif);color:var(--ink);letter-spacing:.07em;line-height:1.35}
+h1 {font-size:clamp(30px,3vw,42px)}
+h2 {font-size:23px}
+h3 {font-size:21px}
+.flex,header,.heading,.sidebar-footer,.reader-bar,figcaption,.spec,.nav {display:flex;align-items:center;gap:12px}
+header,.heading,.sidebar-footer,figcaption {justify-content:space-between}
+header {border-bottom:1px solid var(--line);padding-bottom:18px;font-size:13px;color:var(--green)}
+header b {font:600 21px var(--serif);letter-spacing:.12em}
+.seal {display:grid;place-items:center;width:34px;height:38px;border-radius:3px 3px 7px 3px;background:var(--green);color:var(--on-green);font:20px/1 var(--serif);outline:1px solid var(--on-green);outline-offset:-4px}
+.heading {align-items:last baseline;flex-wrap:wrap;margin:38px 0 18px}
+.intro {margin:30px 0 25px}
+.intro p {margin-top:9px}
+.micro,.heading span,.entry,footer {font-size:12px;letter-spacing:.05em;color:var(--green)}
+.timing {text-align:right;font-size:12px;color:var(--green);letter-spacing:.06em}
+.timing b {display:block;font:500 27px/1.4 var(--serif)}
+.entry {margin:0 0 11px 2px}
+.entry i {font:italic 18px/1.2 var(--serif);color:var(--accent);margin-right:12px}
+.icon {width:21px;height:21px;flex:none;fill:none;stroke:currentColor;stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round}
+.sm {width:17px;height:17px}
+button {font:inherit;border:0;padding:0;cursor:pointer;color:inherit;background:none;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+button:focus-visible,.focus {outline:2px solid var(--accent);outline-offset:4px}
+.icon-button,.chrome,.sample {display:inline-grid;place-items:center;width:44px;height:44px;flex:none;border-radius:50%}
+.icon-button,.chrome {background:var(--green-soft);color:var(--green)}
+.chrome {border-radius:8px}
+.chrome:focus-visible {outline-offset:-2px}
+.chrome .icon {width:20px;height:20px}
+button:hover {color:var(--ink);background:var(--soft)}
+button:active,.pressed {background:var(--accent-soft);color:var(--ink)}
+.stage,.strip,.compare {display:grid;gap:18px}
+.stage {grid-template-columns:232px 1fr 1.15fr}
+.panel,.frame,.swatch {border:1px solid var(--line);border-radius:14px}
+.panel {height:268px;display:flex;flex-direction:column;background:var(--surface)}
+.sidebar {background:var(--sidebar);padding:19px 24px 16px}
+.nav {gap:14px;padding:0 16px;min-height:46px}
+.nav:first-child {border-radius:8px;color:var(--green);background:var(--green-soft);font-weight:600}
+.nav small,.trailing,.style .sm {margin-left:auto}
+.sidebar-footer {margin-top:auto;border-top:1px solid var(--line);padding-top:14px}
+.dot {display:inline-block;width:5px;height:5px;border-radius:50%;background:var(--green);margin-right:7px;vertical-align:middle}
+.profile {padding:24px clamp(16px,2vw,28px) 12px}
+.group {margin-top:21px;font-size:11px;letter-spacing:.16em;color:var(--green)}
+.settings-row {display:flex;align-items:center;gap:17px;width:100%;min-height:82px;border-bottom:1px solid var(--line);text-align:left;padding:14px 0}
+.settings-row strong,.style {font-size:13px;font-weight:500}
+.settings-row small {display:block;font-size:11px;margin-top:4px}
+.trailing {font-size:11px;white-space:nowrap;color:var(--green)}
+.settings-row .icon {color:var(--green)}
+.style {gap:17px;margin-top:auto;margin-bottom:9px}
+.reader {position:relative;isolation:isolate;overflow:hidden;background:var(--read-paper);color:var(--read-ink)}
+[data-theme="dark"] .reader {background:var(--surface);color:var(--text)}
+.reader-bar {height:75px;border-bottom:1px solid var(--line);gap:5px;padding:0 12px}
+.reader-bar span {flex:1;text-align:center;font:13px var(--serif)}
+.reader-bar>.icon {margin:0 11px}
+.excerpt {padding:20px 26px;font:15px/1.9 var(--serif)}
+.excerpt h3 {font-size:18px;margin-bottom:9px}
+.scenery {position:absolute;width:100%;height:104px;bottom:0;right:0;z-index:-1}
+.strip {grid-template-columns:repeat(3,1fr)}
+.frame {display:block;width:100%;height:auto;border-radius:10px}
+figcaption {margin-top:10px;color:var(--green);font-size:13px;flex-wrap:wrap;gap:4px}
+figcaption b {font:600 18px/1.5 var(--serif);color:var(--ink)}
+.compare {grid-template-columns:1fr 1fr}
+.swatch {background:var(--surface);color:var(--text);padding:20px 24px}
+.swatch h3 {font-size:18px;padding-bottom:10px}
+.spec {gap:18px;padding:14px 0;border-top:1px solid var(--line)}
+.spec small {display:block;font-size:12px;color:var(--green);overflow-wrap:anywhere}
+.note {margin-top:16px;font-size:13px;line-height:1.9}
+footer {margin-top:32px;border-top:1px solid var(--line);padding-top:18px}
+@media (max-width:980px) {
+  .stage {grid-template-columns:1fr 1fr}
+  .stage article:last-child {grid-column:1/-1}
+  .reader {height:235px}
+  .reader-bar {height:60px}
+  .scenery {width:68%}
+  .heading {gap:8px}
+  .strip {gap:12px}
+}
+@media (max-width:690px) {
+  main {width:90%;padding-top:17px}
+  .intro p {font-size:13px}
+  .timing {text-align:left}
+  .timing b {font:600 13px var(--sans);display:inline;margin-right:10px}
+  .stage,.compare,.strip {grid-template-columns:minmax(0,1fr);gap:22px}
+  .sidebar {height:auto;padding:12px 20px}
+  .nav:not(:first-child),.style {display:none}
+  .sidebar-footer {padding-top:10px;margin-top:10px}
+  .profile {height:auto;padding:16px 20px}
+  .group {margin-top:13px}
+  .settings-row {gap:12px}
+  .reader {height:236px}
+  .reader-bar {gap:3px;padding:0 7px}
+  .reader-bar>.icon {margin:0 7px}
+  .excerpt {font-size:14px;padding:18px}
+  .scenery {height:90px;width:100%}
+  .heading {margin-top:28px}
+  .heading span {width:100%}
+  .swatch {padding:16px}
+  .spec {gap:12px}
+}
+@media (max-width:599px) {.settings-row {min-height:80px}}
+@media (max-width:360px) {
+  header .micro,.reader-bar>.icon:last-child {display:none}
+  .settings-row {gap:7px}
+  .excerpt {font-size:13px}
+}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="moon" viewBox="0 0 24 24"><path d="M20.5 14.2A8.7 8.7 0 0 1 9.8 3.5 8.7 8.7 0 1 0 20.5 14.2Z"/></symbol>
+  <symbol id="sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4m11.2 11.2L19 19M5 19l1.4-1.4M17.6 6.4 19 5"/></symbol>
+  <symbol id="shelf" viewBox="0 0 24 24"><path d="M4 4v15M9 5v14m5-15v15m4-13 3 12M2 20h20M3 5h3m2 2h3m2-2h3m2 3 2-.5"/></symbol>
+  <symbol id="compass" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m16.5 7.5-3 6-6 3 3-6Z"/></symbol>
+  <symbol id="user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.6"/><path d="M5 20v-1.5A5.5 5.5 0 0 1 10.5 13h3a5.5 5.5 0 0 1 5.5 5.5V20"/></symbol>
+  <symbol id="right" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+  <symbol id="type" viewBox="0 0 24 24"><path d="m3 20 6-16 6 16M5 15h8m3-2h6m-3-3v10"/></symbol>
+  <symbol id="mountains" viewBox="0 0 440 104" preserveAspectRatio="none">
+    <circle cx="351" cy="32" r="19" fill="var(--accent)" opacity=".8"/>
+    <g fill="var(--green)">
+      <path opacity=".12" d="M0 72 Q32 49 53 60T102 58T144 52Q178 70 210 60T272 38Q282 36 306 46T340 45Q363 42 378 28T412 23L440 13V104H0Z"/>
+      <path opacity=".22" d="M0 78Q17 74 31 70Q39 64 58 71T105 75T156 73Q185 67 202 75T244 68Q259 54 277 59T301 56Q324 48 341 54T379 43T421 38L440 32V104H0Z"/>
+      <path opacity=".42" d="M0 67 Q23 69 57 81T128 79T193 87Q242 94 283 79T350 69Q398 42 440 54V104H0Z"/>
+      <path opacity=".78" d="M140 104Q186 95 242 94T325 87T382 77Q407 59 440 65V104Z"/>
+    </g>
+    <path d="M260 23q5 -1 8 3q2 -6 8 -6M285 17q4 -1 6 2q2 -4 6 -4M238 31q4 -1 6 2q2 -4 6 -4" stroke="var(--ink)" fill="none" stroke-linecap="round"/>
+  </symbol>
+  <symbol id="page" viewBox="0 0 320 160">
+    <rect width="320" height="160" fill="var(--paper)"/>
+    <use href="#mountains" x="66" y="78" width="254" height="82"/>
+    <rect width="66" height="160" fill="var(--sidebar)"/>
+    <path d="M66 0v160M12 110h42" stroke="var(--line)"/>
+    <rect x="14" y="17" width="39" height="29" rx="6" fill="var(--green-soft)"/>
+    <g fill="none" stroke="var(--green)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+      <use href="#shelf" x="25" y="22" width="18" height="18"/>
+      <use href="#compass" x="25" y="55" width="18" height="18"/>
+      <use href="#user" x="25" y="84" width="18" height="18"/>
+      <circle cx="35" cy="135" r="14" stroke="var(--accent)"/>
+    </g>
+    <text x="88" y="38" fill="var(--ink)" font-family="var(--serif)" font-size="17" letter-spacing="3">山中来信</text>
+    <path d="M90 55h126M90 65h152M90 75h98" fill="none" stroke="var(--muted)" opacity=".55" stroke-width="3" stroke-linecap="round"/>
+  </symbol>
+  <clipPath id="mid"><circle cx="35" cy="135" r="246.1986"/></clipPath>
+  <clipPath id="end"><circle cx="35" cy="135" r="320"/></clipPath>
+  <g id="origin"><circle cx="35" cy="135" r="4" fill="var(--accent)"/><circle cx="35" cy="135" r="8" stroke="var(--accent)" fill="none"/></g>
+</svg>
+<main>
+  <header>
+    <div class="flex"><span class="seal" aria-hidden="true">墨</span><b>墨读</b><span class="micro">／　交互动效</span></div>
+    <div class="flex" role="status"><svg class="icon sm" aria-hidden="true"><use id="mode-icon" href="#sun"/></svg><span id="mode">日间模式</span></div>
+  </header>
+  <section aria-labelledby="title">
+    <div class="heading intro">
+      <div><h1 id="title">昼夜主题切换</h1><p>点击月亮、太阳或「夜间模式」一行，看看新主题如何从按钮中心展开。</p></div>
+      <div class="timing"><b>550 ms</b>Circular Theme Reveal</div>
+    </div>
+    <div class="stage">
+      <article>
+        <p class="entry"><i>01</i>WEB　侧栏底部</p>
+        <div class="panel sidebar">
+          <div class="nav"><svg class="icon" aria-hidden="true"><use href="#shelf"/></svg>书架<small>7</small></div>
+          <div class="nav"><svg class="icon" aria-hidden="true"><use href="#compass"/></svg>发现</div>
+          <div class="nav"><svg class="icon" aria-hidden="true"><use href="#user"/></svg>我的</div>
+          <div class="sidebar-footer">
+            <span class="micro"><span class="dot"></span>静享阅读时光</span>
+            <button type="button" class="icon-button" data-action="theme" aria-label="切换夜间模式" title="切换夜间模式"><svg class="icon" aria-hidden="true"><use href="#moon"/></svg></button>
+          </div>
+        </div>
+      </article>
+      <article>
+        <p class="entry"><i>02</i>WEB　我的 · 阅读偏好</p>
+        <div class="panel profile">
+          <div class="flex"><svg class="icon" aria-hidden="true"><use href="#user"/></svg><h3>我的</h3></div>
+          <p class="group">阅读偏好</p>
+          <button type="button" class="settings-row" data-action="theme" aria-label="切换夜间模式" aria-describedby="theme-state" title="切换夜间模式">
+            <svg class="icon" aria-hidden="true"><use href="#moon"/></svg>
+            <span><strong>夜间模式</strong><small>深墨与青绿，陪你安静读到夜深。</small></span>
+            <span class="trailing" id="theme-state">未开启</span><svg class="icon sm" aria-hidden="true"><use href="#right"/></svg>
+          </button>
+          <div class="flex style"><svg class="icon" aria-hidden="true"><use href="#type"/></svg>阅读样式<svg class="icon sm" aria-hidden="true"><use href="#right"/></svg></div>
+        </div>
+      </article>
+      <article>
+        <p class="entry"><i>03</i>FLUTTER　阅读页顶栏</p>
+        <div class="panel reader">
+          <div class="reader-bar">
+            <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M20 12H5m7-7-7 7 7 7"/></svg>
+            <span>山中来信</span>
+            <button type="button" class="chrome" data-action="theme" aria-label="切换阅读夜间主题" title="切换阅读夜间主题"><svg class="icon" aria-hidden="true"><use href="#moon"/></svg></button>
+            <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 3h12v18l-6-4-6 4Z"/></svg>
+            <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
+          </div>
+          <div class="excerpt"><h3>第三章　暮色</h3><p>山风翻过一页书，<br>远处的灯火，一盏一盏亮了起来。</p></div>
+          <svg class="scenery" aria-hidden="true"><use href="#mountains" width="100%" height="100%"/></svg>
+        </div>
+      </article>
+    </div>
+  </section>
+  <section aria-labelledby="sequence">
+    <div class="heading"><h2 id="sequence">从圆心到最远角</h2><span>日间 → 夜间　·　cubic-bezier(.38, 0, .22, 1)</span></div>
+    <div class="strip">
+      <figure>
+        <svg class="frame day" viewBox="0 0 320 160" role="img" aria-label="0 毫秒，日间书页保持不动，左下按钮中心为圆心">
+          <use href="#page"/><use href="#origin"/>
+        </svg>
+        <figcaption><b>0 ms</b><span>起点 · 0%</span></figcaption>
+      </figure>
+      <figure>
+        <svg class="frame day" viewBox="0 0 320 160" role="img" aria-label="275 毫秒，左下圆心不动，圆内夜间主题扩展至最大半径的 76.94%">
+          <use href="#page"/><use class="night" href="#page" clip-path="url(#mid)"/>
+          <g class="night" stroke="var(--accent)" fill="none"><circle cx="35" cy="135" r="246.1986"/><path d="M35 135L257.51 29.6" stroke-dasharray="4 4"/><circle cx="257.51" cy="29.6" r="3" fill="var(--accent)"/></g>
+          <use class="night" href="#origin"/>
+        </svg>
+        <figcaption><b>275 ms</b><span>展开 · 76.94%</span></figcaption>
+      </figure>
+      <figure>
+        <svg class="frame day" viewBox="0 0 320 160" role="img" aria-label="550 毫秒，半径达 100%，夜间主题越过最远的右上角">
+          <use href="#page"/><use class="night" href="#page" clip-path="url(#end)"/>
+          <path class="night" d="M35 135L324.2 -2" fill="none" stroke="var(--accent)" stroke-dasharray="4 4"/><use class="night" href="#origin"/>
+        </svg>
+        <figcaption><b>550 ms</b><span>覆盖全屏 · 100%</span></figcaption>
+      </figure>
+    </div>
+    <p class="note">虚线表示半径。圆外的书页始终静止，圆内直接显示新主题。半径向上取整后再加 4 px，避免屏幕角落残留细边。半径用视口尺寸而非文档尺寸，滚动后切换同样完整覆盖。</p>
+  </section>
+  <section aria-labelledby="compare">
+    <div class="heading"><h2 id="compare">两个主题下的按钮</h2><span>固定样本 · 下方文字为 aria-label 或 Flutter 语义标签</span></div>
+    <div class="compare">
+      <article class="swatch day">
+        <h3>日间</h3>
+        <div class="spec"><span class="sample focus" aria-hidden="true"><svg class="icon"><use href="#moon"/></svg></span><div>侧栏 · 焦点<small>44 × 44 px　月亮 21 px</small><small>切换夜间模式</small></div></div>
+        <div class="spec"><span class="sample" aria-hidden="true"><svg class="icon"><use href="#moon"/></svg></span><div>我的 · 未开启<small>整行 ≥ 82 px　月亮 21 px</small><small>切换夜间模式</small></div></div>
+        <div class="spec"><span class="chrome pressed" aria-hidden="true"><svg class="icon"><use href="#moon"/></svg></span><div>阅读页 · 按下<small>44 × 44 dp　dark_mode_outlined 20 dp</small><small>切换阅读夜间主题</small></div></div>
+      </article>
+      <article class="swatch night">
+        <h3>夜间</h3>
+        <div class="spec"><span class="sample focus" aria-hidden="true"><svg class="icon"><use href="#sun"/></svg></span><div>侧栏 · 焦点<small>44 × 44 px　太阳 21 px</small><small>切换日间模式</small></div></div>
+        <div class="spec"><span class="sample" aria-hidden="true"><svg class="icon"><use href="#moon"/></svg></span><div>我的 · 已开启<small>整行 ≥ 82 px　月亮 21 px</small><small>切换日间模式</small></div></div>
+        <div class="spec"><span class="chrome pressed" aria-hidden="true"><svg class="icon"><use href="#sun"/></svg></span><div>阅读页 · 按下<small>44 × 44 dp　light_mode_outlined 20 dp</small><small>切换阅读日间主题</small></div></div>
+      </article>
+    </div>
+    <p class="note">Web 焦点环宽 2 px，外移 4 px。手机宽度小于 600 px 时，设置行最小高度为 80 px。阅读页焦点边框宽 2 dp。三处按下时都用暖色底标记，按钮中心保持不动。</p>
+  </section>
+  <footer>用 Tab 定位，按 Enter 或空格切换。开启「减少动态效果」或浏览器缺少 View Transitions 时，主题立即切换。<span id="motion-status"></span></footer>
+</main>
+<script>
+'use strict';
+const root = document.documentElement;
+const buttons = document.querySelectorAll('button[data-action="theme"]');
+const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
+let active = null;
+let requested = root.dataset.theme;
+let revision = 0;
+function applyTheme() {
+  const dark = requested === 'dark';
+  root.dataset.theme = requested;
+  document.querySelector('meta[name="theme-color"]').content = dark ? '#13201b' : '#f8f7f3';
+  document.getElementById('mode').textContent = dark ? '夜间模式' : '日间模式';
+  document.getElementById('mode-icon').setAttribute('href',dark ? '#moon' : '#sun');
+  document.getElementById('theme-state').textContent = dark ? '已开启' : '未开启';
+  for (const button of buttons) {
+    const label = button.classList.contains('chrome')
+      ? (dark ? '切换阅读日间主题' : '切换阅读夜间主题')
+      : (dark ? '切换日间模式' : '切换夜间模式');
+    button.title = label;
+    button.setAttribute('aria-label',label);
+    if (!button.classList.contains('settings-row')) button.querySelector('use').setAttribute('href',dark ? '#sun' : '#moon');
+  }
+}
+function stopReveal() {
+  if (active) active.skipTransition();
+  active = null;
+}
+function toggleTheme(event) {
+  const id = ++revision;
+  requested = requested === 'light' ? 'dark' : 'light';
+  stopReveal();
+  if (reduced.matches || typeof document.startViewTransition !== 'function' || requested === root.dataset.theme) {
+    applyTheme();
+    return;
+  }
+  const rect = event.currentTarget.getBoundingClientRect();
+  const x = rect.left + rect.width / 2;
+  const y = rect.top + rect.height / 2;
+  const radius = Math.ceil(Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y))) + 4;
+  const circle = r => `circle(${r}px at ${x}px ${y}px)`;
+  let transition;
+  try {
+    transition = document.startViewTransition(() => { if (id === revision) applyTheme(); });
+  } catch {
+    applyTheme();
+    return;
+  }
+  active = transition;
+  transition.ready.then(() => {
+    if (id !== revision || reduced.matches) return;
+    const reveal = root.animate({clipPath:[circle(0),circle(radius)]}, {
+      duration:550, easing:'cubic-bezier(.38,0,.22,1)', pseudoElement:'::view-transition-new(root)'
+    });
+    if (reveal?.effect?.pseudoElement !== '::view-transition-new(root)') {
+      reveal?.cancel();
+      stopReveal();
+      applyTheme();
+    }
+  }).catch(() => {
+    if (id !== revision) return;
+    stopReveal();
+    applyTheme();
+  });
+  const clear = () => { if (active === transition) active = null; };
+  transition.finished.then(clear,clear);
+}
+function syncMotion() {
+  const instant = reduced.matches || typeof document.startViewTransition !== 'function';
+  if (instant && active) {
+    ++revision;
+    stopReveal();
+    applyTheme();
+  }
+  document.getElementById('motion-status').textContent = instant ? ' 当前为即时切换。' : ' 当前为圆形展开。';
+}
+for (const button of buttons) button.addEventListener('click',toggleTheme);
+if (reduced.addEventListener) reduced.addEventListener('change',syncMotion);
+else reduced.addListener?.(syncMotion);
+syncMotion();
+</script>
+</body>
+</html>

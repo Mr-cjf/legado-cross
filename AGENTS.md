@@ -131,6 +131,10 @@ pwsh scripts/build.ps1 -Platform windows   # Windows debug
 
 ## 设计稿原型结构（docs/design/modu-ui-handoff/prototype/）
 
+**预览入口**（相对仓库根）：[三端预览器](docs/design/modu-ui-handoff/index.html) · [离线交互原型](docs/design/modu-ui-handoff/prototype/discovery.html) · [圆形主题揭示](docs/design/modu-ui-handoff/circular-theme-reveal/index.html) · [左右手侧边栏](docs/design/modu-ui-handoff/sidebar-navigation/index.html) · [搜索框下联想](docs/design/modu-ui-handoff/search-suggest/index.html)。
+
+改动交互或 UI 时须同步更新对应设计稿与 [UI 规范](docs/design/modu-ui-handoff/visual-spec.md)，不得只改代码不改稿。
+
 原型**不是单文件**，按职责拆成多文件，便于多个子代理并行修改：
 
 - `discovery.html`：骨架（head + CSP + 内联 SVG sprite + body 标记）+ 末尾按序 `<script src>`

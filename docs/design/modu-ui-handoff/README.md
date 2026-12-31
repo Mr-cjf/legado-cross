@@ -4,6 +4,18 @@
 
 样稿用本地书目、原创短章和图库漫画离线夹具演示导入、发现、搜书、详情、目录、文字阅读与图文流。Flutter 已有入口与待接入项见开发映射，历史实测按各自记录的版本查阅。[Flutter 接入位置](./flutter-map.md) · [实测记录](./verification.md)
 
+## UI 规范与新设计稿
+
+UI 规范的唯一入口是 [视觉规范](./visual-spec.md)：§1–§11 为离线原型实测，§12 统一动效 token，§13 无障碍统一要求，§14 规范同步规则（强制），§15 待用户确认项汇总，§16 三项新设计稿规格摘要，§17 多端自适应规范（强制，含 §17.8 验收清单）。以下三份新设计稿均为**已落地（原型 + Flutter；待用户确认视觉细节）**；代码改动影响交互或 UI 时的同步要求见 [视觉规范](./visual-spec.md) §14，多端自适应评估与验收见 §14 与 §17。
+
+| 设计稿 | 细目 | 交互稿 | 状态 |
+| --- | --- | --- | --- |
+| 昼夜主题切换（圆形揭示） | [circular-theme-reveal/README.md](./circular-theme-reveal/README.md) | [index.html](./circular-theme-reveal/index.html) | 已落地（原型 + Flutter；待用户确认视觉细节）（U-01～U-04） |
+| 侧边栏与左右手模式 | [sidebar-navigation/README.md](./sidebar-navigation/README.md) | [index.html](./sidebar-navigation/index.html) | 已落地（原型 + Flutter；待用户确认视觉细节）（U-05～U-08）；手机取消底部标签栏 |
+| 搜书框下联想 | [search-suggest/README.md](./search-suggest/README.md) | [index.html](./search-suggest/index.html) | 已落地（原型 + Flutter；待用户确认视觉细节）（U-09～U-12） |
+
+预览入口：[三端预览器](./index.html)（手机、平板、桌面三端走查外壳）· [交互原稿 prototype/discovery.html](./prototype/discovery.html)（浏览器离线原型）。
+
 历史原型截图供比对发现布局和文字阅读样式。当前分类选择、导入摘要及图文流可在交互原稿中查看。[三端发现页](./reference/overview.png) · [手机搜书到加架](./reference/route.png)
 
 [![手机搜书到加架四步截图，01 搜书《潮汐档案》，02 详情选来源与章节，03 阅读第二章，04 退出时选择暂不加入或加入并返回](./reference/route.png)](./reference/route.png)

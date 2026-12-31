@@ -5,8 +5,10 @@ import 'package:material_ui/material_ui.dart';
 import '../application/agent_integration_controller.dart';
 import '../data/reader_controller.dart';
 import '../data/reader_models.dart';
+import '../data/reader_settings.dart';
 import 'book_cover.dart';
 import 'reader_theme.dart';
+import 'sidebar_navigation.dart';
 
 Iterable<String> splitBookSourceGroups(String? value) => (value ?? '')
     .split(RegExp(r'[,，;；\n]'))
@@ -129,49 +131,57 @@ class ShelfBrandRow extends StatelessWidget {
     super.key,
     this.subtitle = 'LEGADO-CROSS READER',
     this.trailing,
+    this.mirror = false,
   });
 
   final String subtitle;
   final Widget? trailing;
 
+  /// 右手模式：整套位置对调，印章移到正文一侧，文字靠右对齐。
+  final bool mirror;
+
   @override
   Widget build(BuildContext context) {
-    return Row(
-      children: [
-        const ShelfLogo(size: 34),
-        const SizedBox(width: 12),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Text(
-                '墨读',
-                style: TextStyle(
-                  fontFamilyFallback: kReaderSerifFallback,
-                  fontSize: 18,
-                  fontWeight: FontWeight.w800,
-                  height: 1.1,
-                ),
+    final children = <Widget>[
+      const ShelfLogo(size: 34),
+      const SizedBox(width: 12),
+      Expanded(
+        child: Column(
+          crossAxisAlignment: mirror
+              ? CrossAxisAlignment.end
+              : CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text(
+              '墨读',
+              style: TextStyle(
+                fontFamilyFallback: kReaderSerifFallback,
+                fontSize: 18,
+                fontWeight: FontWeight.w800,
+                height: 1.1,
               ),
-              const SizedBox(height: 3),
-              // 副标不在固定宽度里硬截断：放不下时自然换行，大字下仍完整可读。
-              Text(
-                subtitle,
-                softWrap: true,
-                style: TextStyle(
-                  color: ModuPalette.of(context).muted,
-                  fontSize: 9.5,
-                  fontWeight: FontWeight.w600,
-                  letterSpacing: 2.0,
-                  height: 1.35,
-                ),
+            ),
+            const SizedBox(height: 3),
+            // 副标不在固定宽度里硬截断：放不下时自然换行，大字下仍完整可读。
+            Text(
+              subtitle,
+              softWrap: true,
+              textAlign: mirror ? TextAlign.end : TextAlign.start,
+              style: TextStyle(
+                color: ModuPalette.of(context).muted,
+                fontSize: 9.5,
+                fontWeight: FontWeight.w600,
+                letterSpacing: 2.0,
+                height: 1.35,
               ),
-            ],
-          ),
+            ),
+          ],
         ),
-        if (trailing != null) ...[const SizedBox(width: 8), trailing!],
-      ],
+      ),
+      if (trailing != null) ...[const SizedBox(width: 8), trailing!],
+    ];
+    return Row(
+      children: mirror ? children.reversed.toList() : children,
     );
   }
 }
@@ -621,7 +631,10 @@ class _FilterPill extends StatelessWidget {
   }
 }
 
-/// 带主导航和书架操作的桌面侧栏，平板用图标栏。
+/// 带主导航和书架操作的侧栏：手机 72px、平板 80px 图标栏，桌面 232px 图文侧栏。
+///
+/// 侧栏本身不自带宽度，宽度与左右手镜像由 [ModuSidebarFrame] 决定；这里只负责
+/// 内容顺序、内边距、边框方向与选中槽的镜像。
 class ShelfSidebar extends StatelessWidget {
   const ShelfSidebar({
     super.key,
@@ -636,7 +649,11 @@ class ShelfSidebar extends StatelessWidget {
     this.onOpenAgent,
     this.onCheckAppUpdate,
     this.rail = false,
+    this.phoneRail = false,
     this.compactHeight = false,
+    this.hand = SidebarHand.left,
+    this.onToggleExpanded,
+    this.onOpenNavigationSettings,
     this.onOpenDiscover,
     this.onOpenSources,
     this.onOpenAssistant,
@@ -644,6 +661,7 @@ class ShelfSidebar extends StatelessWidget {
 
   static const double width = 232;
   static const double railWidth = 80;
+  static const double phoneRailWidth = 72;
 
   final ReaderController controller;
   final ShelfFilter filter;
@@ -652,8 +670,22 @@ class ShelfSidebar extends StatelessWidget {
   final VoidCallback onAddSource;
   final bool busy;
   final int? offlineChapters;
+
+  /// 是否收起为图标栏（手机 72px / 平板 80px）。
   final bool rail;
+
+  /// 手机档图标栏：比平板图标栏窄 8px，内边距略紧。
+  final bool phoneRail;
   final bool compactHeight;
+
+  /// 左右手模式：决定边框方向、内边距、指示条与内容顺序的镜像。
+  final SidebarHand hand;
+
+  /// 收展键回调；为 null 时不显示收展键。
+  final VoidCallback? onToggleExpanded;
+
+  /// 「导航设置」入口回调；为 null 时不显示该入口。
+  final VoidCallback? onOpenNavigationSettings;
   final VoidCallback? onOpenDiscover;
   final VoidCallback? onOpenSources;
   final VoidCallback? onOpenAssistant;
@@ -669,131 +701,178 @@ class ShelfSidebar extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = ModuPalette.of(context);
     final legacyFilters = onOpenDiscover == null && onOpenSources == null;
-    final padding = EdgeInsets.fromLTRB(
-      rail ? 14 : 24,
-      compactHeight ? 16 : rail ? 24 : 42,
-      rail ? 14 : 24,
-      compactHeight ? 12 : 24,
-    );
-    return Container(
-      width: rail ? railWidth : width,
-      decoration: BoxDecoration(
-        color: palette.sidebar,
-        border: Border(right: BorderSide(color: palette.line)),
-      ),
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          return SingleChildScrollView(
-            key: const PageStorageKey('shelf-sidebar-scroll'),
-            primary: false,
-            child: ConstrainedBox(
-              constraints: BoxConstraints(
-                minHeight: constraints.hasBoundedHeight ? constraints.maxHeight : 0,
-              ),
+    final expanded = !rail;
+    final topPadding = compactHeight
+        ? 16.0
+        : (expanded || !phoneRail ? 22.0 : 12.0);
+    final bottomPadding = compactHeight
+        ? 12.0
+        : (expanded || !phoneRail ? 14.0 : 12.0);
+    final padding = expanded
+        ? hand.expandedPadding(top: topPadding, bottom: bottomPadding)
+        : hand.railPadding(top: topPadding, bottom: bottomPadding);
+    final entries = <SidebarNavEntry>[
+      if (legacyFilters && expanded) ...[
+        SidebarNavEntry(
+          key: const ValueKey<String>('shelf-nav-all'),
+          icon: Icons.local_library_outlined,
+          label: '全部书籍',
+          selected: filter == ShelfFilter.all,
+          onTap: () => onFilterChanged(ShelfFilter.all),
+        ),
+        for (final item in const <ShelfFilter>[
+          ShelfFilter.reading,
+          ShelfFilter.finished,
+        ])
+          SidebarNavEntry(
+            key: ValueKey<String>('shelf-nav-${item.name}'),
+            icon: item == ShelfFilter.reading
+                ? Icons.auto_stories_outlined
+                : Icons.check_circle_outline,
+            label: item.label,
+            selected: filter == item,
+            onTap: () => onFilterChanged(item),
+          ),
+      ] else
+        SidebarNavEntry(
+          key: const ValueKey<String>('shelf-nav-all'),
+          icon: Icons.local_library_outlined,
+          label: '书架',
+          selected: true,
+          onTap: () => onFilterChanged(ShelfFilter.all),
+        ),
+      if (onOpenDiscover case final open?)
+        SidebarNavEntry(
+          key: const ValueKey<String>('shelf-nav-discover'),
+          icon: Icons.explore_outlined,
+          label: '发现',
+          onTap: open,
+        ),
+      if (onOpenSources case final open?)
+        SidebarNavEntry(
+          key: const ValueKey<String>('shelf-nav-sources'),
+          icon: Icons.source_outlined,
+          label: '书源',
+          onTap: open,
+        ),
+      if (onOpenAssistant case final open?)
+        SidebarNavEntry(
+          key: const ValueKey<String>('shelf-nav-assistant'),
+          icon: Icons.smart_toy_outlined,
+          label: 'AI 助手',
+          onTap: open,
+        ),
+    ];
+    final foldIcon = expanded != hand.isRight
+        ? Icons.keyboard_double_arrow_left_rounded
+        : Icons.keyboard_double_arrow_right_rounded;
+    final foldLabel = expanded ? '收起侧边栏' : '展开侧边栏';
+    final footer = <Widget>[
+      if (expanded) ...[
+        OutlinedButton(
+          onPressed: busy ? null : onAddDemo,
+          child: Text(
+            busy ? '正在添加…' : '加入演示书籍',
+            textAlign: TextAlign.center,
+          ),
+        ),
+        const SizedBox(height: 8),
+        OutlinedButton(
+          onPressed: busy ? null : onAddSource,
+          child: const Text('添加书源', textAlign: TextAlign.center),
+        ),
+        if (onCheckAppUpdate case final check?) ...[
+          const SizedBox(height: 12),
+          AppUpdateEntryButton(desktop: true, onPressed: check),
+        ],
+        if (onOpenNavigationSettings != null || onToggleExpanded != null)
+          const SizedBox(height: 12),
+      ],
+      if (onOpenNavigationSettings case final open?)
+        SidebarActionButton(
+          key: const ValueKey<String>('shelf-sidebar-settings'),
+          icon: Icons.tune_rounded,
+          label: '导航设置',
+          expanded: expanded,
+          hand: hand,
+          onTap: open,
+        ),
+      if (onOpenNavigationSettings != null && onToggleExpanded != null)
+        const SizedBox(height: kSidebarEntryGap),
+      if (onToggleExpanded case final toggle?)
+        SidebarActionButton(
+          key: const ValueKey<String>('shelf-sidebar-fold'),
+          icon: foldIcon,
+          label: foldLabel,
+          expanded: expanded,
+          hand: hand,
+          filled: true,
+          onTap: toggle,
+        ),
+    ];
+    return SidebarSurface(
+      hand: hand,
+      child: Column(
+        children: [
+          Expanded(
+            child: SingleChildScrollView(
+              key: const PageStorageKey('shelf-sidebar-scroll'),
+              primary: false,
+              padding: padding,
               child: Column(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Padding(
-                    padding: padding,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        if (rail)
-                          const Center(child: ShelfLogo(size: 32))
-                        else
-                          const ShelfBrandRow(),
-                        SizedBox(height: compactHeight ? 12 : 24),
-                        _SidebarNavItem(
-                          icon: Icons.local_library_outlined,
-                          label: legacyFilters && !rail ? '全部书籍' : '书架',
-                          selected: !legacyFilters || filter == ShelfFilter.all,
-                          rail: rail,
-                          compactHeight: compactHeight,
-                          onTap: () => onFilterChanged(ShelfFilter.all),
-                        ),
-                        if (legacyFilters && !rail)
-                          for (final item in [ShelfFilter.reading, ShelfFilter.finished])
-                            _SidebarNavItem(
-                              icon: item == ShelfFilter.reading
-                                  ? Icons.auto_stories_outlined : Icons.check_circle_outline,
-                              label: item.label,
-                              selected: filter == item,
-                              rail: rail,
-                              compactHeight: compactHeight,
-                              onTap: () => onFilterChanged(item),
-                            ),
-                        if (onOpenDiscover case final open?)
-                          _SidebarNavItem(
-                            icon: Icons.explore_outlined,
-                            label: '发现',
-                            rail: rail,
-                            compactHeight: compactHeight,
-                            onTap: open,
-                          ),
-                        if (onOpenSources case final open?)
-                          _SidebarNavItem(
-                            icon: Icons.source_outlined,
-                            label: '书源',
-                            rail: rail,
-                            compactHeight: compactHeight,
-                            onTap: open,
-                          ),
-                        if (onOpenAssistant case final open?)
-                          _SidebarNavItem(
-                            icon: Icons.smart_toy_outlined,
-                            label: 'AI 助手',
-                            rail: rail,
-                            compactHeight: compactHeight,
-                            onTap: open,
-                          ),
-                        if (!rail && !compactHeight) ...[
-                          const SizedBox(height: 12),
-                          Divider(color: palette.line),
-                          _StatRow(
-                            label: '书架藏书',
-                            value: '${controller.books.length} 本',
-                          ),
-                          _StatRow(
-                            label: '本地缓存',
-                            value: offlineChapters == null ? '…' : '$offlineChapters 章',
-                          ),
-                        ],
-                        if (!rail && agentController != null) ...[
-                          const SizedBox(height: 12),
-                          Text('AGENT 接入', style: TextStyle(color: palette.muted, fontSize: 11)),
-                          _AgentSidebarTile(controller: agentController!, onTap: onOpenAgent),
-                        ],
-                      ],
-                    ),
+                  if (rail)
+                    const Center(child: ShelfLogo(size: 32))
+                  else
+                    const ShelfBrandRow(),
+                  SizedBox(height: compactHeight ? 12 : 24),
+                  SidebarNavGroup(
+                    entries: entries,
+                    expanded: expanded,
+                    hand: hand,
                   ),
-                  if (!rail)
-                    Padding(
-                      padding: EdgeInsets.fromLTRB(24, 0, 24, padding.bottom),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          OutlinedButton(
-                            onPressed: busy ? null : onAddDemo,
-                            child: Text(busy ? '正在添加…' : '加入演示书籍', textAlign: TextAlign.center),
-                          ),
-                          const SizedBox(height: 8),
-                          OutlinedButton(
-                            onPressed: busy ? null : onAddSource,
-                            child: const Text('添加书源', textAlign: TextAlign.center),
-                          ),
-                          if (onCheckAppUpdate case final check?) ...[
-                            const SizedBox(height: 12),
-                            AppUpdateEntryButton(desktop: true, onPressed: check),
-                          ],
-                        ],
-                      ),
+                  if (expanded && !compactHeight) ...[
+                    const SizedBox(height: 12),
+                    Divider(color: palette.line),
+                    _StatRow(
+                      label: '书架藏书',
+                      value: '${controller.books.length} 本',
                     ),
+                    _StatRow(
+                      label: '本地缓存',
+                      value: offlineChapters == null ? '…' : '$offlineChapters 章',
+                    ),
+                  ],
+                  if (expanded && agentController != null) ...[
+                    const SizedBox(height: 12),
+                    Text(
+                      'AGENT 接入',
+                      style: TextStyle(color: palette.muted, fontSize: 11),
+                    ),
+                    _AgentSidebarTile(
+                      controller: agentController!,
+                      onTap: onOpenAgent,
+                    ),
+                  ],
                 ],
               ),
             ),
-          );
-        },
+          ),
+          if (footer.isNotEmpty)
+            Padding(
+              padding: EdgeInsets.fromLTRB(
+                padding.left,
+                0,
+                padding.right,
+                padding.bottom,
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: footer,
+              ),
+            ),
+        ],
       ),
     );
   }
@@ -1025,69 +1104,6 @@ class _AgentSidebarTile extends StatelessWidget {
           ),
         );
       },
-    );
-  }
-}
-
-class _SidebarNavItem extends StatelessWidget {
-  const _SidebarNavItem({
-    required this.icon,
-    required this.label,
-    required this.onTap,
-    required this.rail,
-    required this.compactHeight,
-    this.selected = false,
-  });
-
-  final IconData icon;
-  final String label;
-  final bool selected;
-  final bool rail;
-  final bool compactHeight;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final palette = ModuPalette.of(context);
-    final color = selected ? palette.green : palette.text;
-    final glyph = Icon(icon, color: color, size: 21);
-    final item = ModuAction(
-      label: label,
-      onPressed: onTap,
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          color: selected ? palette.greenSoft : Colors.transparent,
-          borderRadius: BorderRadius.circular(8),
-        ),
-        child: ConstrainedBox(
-          constraints: BoxConstraints(minHeight: compactHeight || !rail ? 44 : 52),
-          child: Row(
-            mainAxisAlignment: rail ? MainAxisAlignment.center : MainAxisAlignment.start,
-            children: [
-              if (selected)
-                DecoratedBox(
-                  decoration: BoxDecoration(color: palette.green, borderRadius: BorderRadius.circular(3)),
-                  child: const SizedBox(width: 3, height: 20),
-                ),
-              SizedBox(width: rail ? 0 : selected ? 9 : 12),
-              glyph,
-              if (!rail) ...[
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(label, style: TextStyle(color: color, fontWeight: FontWeight.w600)),
-                ),
-              ],
-            ],
-          ),
-        ),
-      ),
-    );
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 4),
-      child: Semantics(
-        selected: selected,
-        child: rail ? Tooltip(message: label, excludeFromSemantics: true, child: item) : item,
-      ),
     );
   }
 }

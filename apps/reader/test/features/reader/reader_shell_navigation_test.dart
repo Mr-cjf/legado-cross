@@ -21,6 +21,7 @@ import 'package:legado_cross/features/reader/presentation/reader_page.dart';
 import 'package:legado_cross/features/reader/presentation/reader_shell.dart';
 import 'package:legado_cross/features/reader/presentation/reader_theme.dart';
 import 'package:legado_cross/features/reader/presentation/shelf_page.dart';
+import 'package:legado_cross/features/reader/presentation/sidebar_navigation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/parser/parser_test_support.dart';
@@ -343,9 +344,15 @@ Future<void> _tapFinder(WidgetTester tester, Finder target) async {
 Future<void> _tapText(WidgetTester tester, String label) =>
     _tapFinder(tester, find.text(label));
 
-/// 底部导航等按文本点击时取最后一个匹配（导航栏在页面内容之后渲染）。
-Future<void> _tapNav(WidgetTester tester, String label) =>
-    _tapFinder(tester, find.text(label).last);
+/// 侧栏导航入口按 ModuAction 语义标签点击：手机图标栏收起时不渲染文字。
+///
+/// 取最后一个匹配（侧栏在正文之后渲染），避免误击页面里同名的操作。
+Future<void> _tapNav(WidgetTester tester, String label) => _tapFinder(
+  tester,
+  find
+      .byWidgetPredicate((widget) => widget is ModuAction && widget.label == label)
+      .last,
+);
 
 Future<void> _systemBack(WidgetTester tester) async {
   await tester.binding.handlePopRoute();
@@ -695,15 +702,12 @@ void main() {
     expect(_choice('人文'), findsOneWidget);
   });
 
-  testWidgets('手机底栏 AI 助手 tab：进入显示未接入提示，可切回书架', (tester) async {
+  testWidgets('手机图标栏 AI 助手入口：进入显示未接入提示，可切回书架', (tester) async {
     await _pumpShell(tester, sources: [_textSource]);
-    final shelfNav = tester.widget<NavigationBar>(
-      find.byType(NavigationBar),
-    );
     expect(
-      shelfNav.destinations,
-      hasLength(4),
-      reason: '书架手机底栏应有书架/发现/书源/AI 助手 4 项',
+      find.byType(SidebarNavTile),
+      findsNWidgets(4),
+      reason: '书架手机图标栏应有书架/发现/书源/AI 助手 4 项',
     );
 
     await _tapNav(tester, 'AI 助手');
@@ -716,7 +720,7 @@ void main() {
     expect(find.byType(ShelfPage), findsNothing);
 
     await _tapNav(tester, '书架');
-    expect(find.byType(ShelfPage), findsOneWidget, reason: '点底栏书架应回到书架页');
+    expect(find.byType(ShelfPage), findsOneWidget, reason: '点侧栏书架应回到书架页');
     expect(find.byType(AiAssistantTab), findsNothing);
   });
 

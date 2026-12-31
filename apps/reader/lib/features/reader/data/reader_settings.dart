@@ -162,6 +162,18 @@ enum ReaderFontFamily {
   final String label;
 }
 
+/// 侧边栏左右手模式：决定侧栏贴左还是贴右，整套位置与方向镜像。
+///
+/// 设计稿与规范口径（visual-spec §4、§15 U-05）：默认左手，仅手动切换。
+enum SidebarHand {
+  left('左手'),
+  right('右手');
+
+  const SidebarHand(this.label);
+
+  final String label;
+}
+
 /// 阅读样式设置（全局共享并持久化）。
 class ReaderSettings {
   const ReaderSettings({
@@ -174,6 +186,7 @@ class ReaderSettings {
     this.pageMode = ReaderPageMode.auto,
     this.marginLevel = 1,
     this.fontFamily = ReaderFontFamily.serif,
+    this.sidebarHand = SidebarHand.left,
   });
 
   static const ReaderSettings defaults = ReaderSettings();
@@ -220,6 +233,9 @@ class ReaderSettings {
   final int marginLevel;
   final ReaderFontFamily fontFamily;
 
+  /// 侧边栏左右手模式（壳层与书架共享同一份偏好）。
+  final SidebarHand sidebarHand;
+
   ReaderThemePalette get palette => ReaderThemes.byId(themeId);
 
   /// 按视口宽度与边距档位计算左右边距（像素）。
@@ -248,6 +264,7 @@ class ReaderSettings {
     ReaderPageMode? pageMode,
     int? marginLevel,
     ReaderFontFamily? fontFamily,
+    SidebarHand? sidebarHand,
   }) {
     return ReaderSettings(
       fontSize: (fontSize ?? this.fontSize).clamp(minFontSize, maxFontSize),
@@ -268,6 +285,7 @@ class ReaderSettings {
         maxMarginLevel,
       ),
       fontFamily: fontFamily ?? this.fontFamily,
+      sidebarHand: sidebarHand ?? this.sidebarHand,
     );
   }
 
@@ -282,6 +300,7 @@ class ReaderSettings {
       'pageMode': pageMode.name,
       'marginLevel': marginLevel,
       'fontFamily': fontFamily.name,
+      'sidebarHand': sidebarHand.name,
     };
   }
 
@@ -330,6 +349,11 @@ class ReaderSettings {
         raw['fontFamily'],
         ReaderFontFamily.serif,
       ),
+      sidebarHand: _enumByName(
+        SidebarHand.values,
+        raw['sidebarHand'],
+        SidebarHand.left,
+      ),
     );
   }
 
@@ -344,7 +368,8 @@ class ReaderSettings {
         other.themeId == themeId &&
         other.pageMode == pageMode &&
         other.marginLevel == marginLevel &&
-        other.fontFamily == fontFamily;
+        other.fontFamily == fontFamily &&
+        other.sidebarHand == sidebarHand;
   }
 
   @override
@@ -358,6 +383,7 @@ class ReaderSettings {
     pageMode,
     marginLevel,
     fontFamily,
+    sidebarHand,
   );
 }
 

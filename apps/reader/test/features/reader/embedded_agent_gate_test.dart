@@ -832,20 +832,17 @@ void main() {
   });
 
   group('AI 助手 tab 入口', () {
-    testWidgets('书架旧「AI 助手」按钮已移除；手机底栏可进入 AI 助手 tab', (tester) async {
+    testWidgets('书架旧「AI 助手」按钮已移除；手机图标栏可进入 AI 助手 tab', (tester) async {
       final env = await _prepareEnv(tester, embedded: false);
       await _pumpShelf(tester, env);
       expect(_key('shelf-embedded-agent-button'), findsNothing);
       expect(_key('shelf-embedded-agent-button-desktop'), findsNothing);
 
-      // 切到手机视口：书架底栏提供第 4 项「AI 助手」。
+      // 切到手机视口：书架图标栏侧栏提供第 4 项「AI 助手」。
       tester.view.physicalSize = const Size(390, 844);
       await tester.pumpAndSettle();
-      final entry = find.descendant(
-        of: find.byType(NavigationBar),
-        matching: find.text('AI 助手'),
-      );
-      expect(entry, findsOneWidget, reason: '手机书架底栏应提供 AI 助手入口');
+      final entry = find.byKey(const ValueKey<String>('shelf-nav-assistant'));
+      expect(entry, findsOneWidget, reason: '手机书架图标栏应提供 AI 助手入口');
       await tester.tap(entry);
       await tester.pumpAndSettle();
 

@@ -6,7 +6,46 @@
       $$('[data-action="theme"]').forEach(button=>{if(button.classList.contains('icon-button'))button.innerHTML=icon(state.theme==='dark'?'sun':'moon');button.setAttribute('aria-label',state.theme==='dark'?'切换日间模式':'切换夜间模式');button.title=button.getAttribute('aria-label');});
       $('#theme-state').textContent=state.theme==='dark'?'已开启':'未开启';
     }
-    function toggleTheme() {state.theme=state.theme==='dark'?'light':'dark';applyTheme();save();}
+    // 昼夜主题圆形揭示：旧快照不动，仅裁剪 ::view-transition-new(root)，550ms cubic-bezier(.38,0,.22,1)。
+    // 减少动效、缺少 document.startViewTransition 或伪元素动画不可用时直接切换；连点跳过旧过渡。
+    const themeMotionQuery=window.matchMedia?window.matchMedia('(prefers-reduced-motion: reduce)'):{matches:false};
+    let themeRequested=state.theme,themeReveal=null,themeRevision=0;
+    function settleTheme(next) {themeRequested=next;state.theme=next;applyTheme();save();}
+    function stopThemeReveal() {if(themeReveal){try{themeReveal.skipTransition();}catch(_){}}themeReveal=null;}
+    function endThemeRevealForMotion() {
+      if(!themeMotionQuery.matches||!themeReveal)return;
+      ++themeRevision;
+      stopThemeReveal();
+      if(state.theme!==themeRequested)settleTheme(themeRequested);else applyTheme();
+    }
+    function toggleTheme(trigger) {
+      const id=++themeRevision,next=themeRequested==='dark'?'light':'dark';
+      themeRequested=next;
+      stopThemeReveal();
+      if(themeMotionQuery.matches||typeof document.startViewTransition!=='function'||next===state.theme){settleTheme(next);return;}
+      const button=trigger&&trigger.currentTarget?trigger.currentTarget:trigger;
+      const rect=button&&button.getBoundingClientRect?button.getBoundingClientRect():{left:innerWidth/2,top:innerHeight/2,width:0,height:0};
+      const x=rect.left+rect.width/2,y=rect.top+rect.height/2;
+      const radius=Math.ceil(Math.hypot(Math.max(x,innerWidth-x),Math.max(y,innerHeight-y)))+4;
+      const circle=r=>`circle(${r}px at ${x}px ${y}px)`;
+      let transition;
+      try{transition=document.startViewTransition(()=>{if(id===themeRevision)settleTheme(themeRequested);});}
+      catch(_){settleTheme(next);return;}
+      themeReveal=transition;
+      transition.ready.then(()=>{
+        if(id!==themeRevision||themeMotionQuery.matches)return;
+        const reveal=document.documentElement.animate({clipPath:[circle(0),circle(radius)]},{duration:550,easing:'cubic-bezier(.38,0,.22,1)',pseudoElement:'::view-transition-new(root)'});
+        if(reveal?.effect?.pseudoElement!=='::view-transition-new(root)'){reveal?.cancel();stopThemeReveal();applyTheme();}
+      }).catch(()=>{
+        if(id!==themeRevision)return;
+        stopThemeReveal();
+        if(state.theme!==themeRequested)settleTheme(themeRequested);else applyTheme();
+      });
+      const clear=()=>{if(themeReveal===transition)themeReveal=null;};
+      transition.finished.then(clear,clear);
+    }
+    if(themeMotionQuery.addEventListener)themeMotionQuery.addEventListener('change',endThemeRevealForMotion);
+    else if(themeMotionQuery.addListener)themeMotionQuery.addListener(endThemeRevealForMotion);
     function showSort() {
       const options=[['recent','最近阅读'],['title','书名顺序'],['progress','阅读进度']];
       showDialog('书架排序',`<p class="dialog-intro">用你习惯的方式，安放每一本书。</p>${options.map(([key,title])=>`<button class="choice-row" data-sort="${key}">${title}<span class="check-slot">${state.sort===key?icon('check','small'):''}</span></button>`).join('')}`);

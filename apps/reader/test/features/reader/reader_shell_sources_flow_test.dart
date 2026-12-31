@@ -219,8 +219,10 @@ Finder _action(String label) => find.byWidgetPredicate(
   (widget) => widget is ModuAction && widget.label == label,
 );
 
-Finder _navTab(String label) =>
-    find.descendant(of: find.byType(NavigationBar), matching: find.text(label));
+/// 侧栏导航入口按 ModuAction 语义标签点击（手机图标栏收起时不渲染文字）。
+Finder _navTab(String label) => find
+    .byWidgetPredicate((widget) => widget is ModuAction && widget.label == label)
+    .last;
 
 Finder _dialogFinder(Finder matching) =>
     find.descendant(of: find.byType(Dialog), matching: matching);

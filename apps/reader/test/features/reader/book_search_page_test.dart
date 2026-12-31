@@ -567,7 +567,8 @@ void main() {
 
     await tester.enterText(_field, '雾港');
     await tester.pumpAndSettle();
-    expect(liveLabels(), isEmpty);
+    // 输入后框下联想可展开，liveRegion 只播报建议，不再重复错误文案。
+    expect(liveLabels(), ['没有匹配的建议，仍可直接搜书']);
     expect(mentions('请输入书名或作者'), 0);
 
     await _keyboardSearch(tester, '书' * 61);
