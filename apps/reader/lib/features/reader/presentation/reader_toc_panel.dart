@@ -23,6 +23,7 @@ class ReaderTocPanel extends StatefulWidget {
     this.jumpingIndex,
     this.bookmarks = const <int>{},
     this.errorFooter,
+    this.onRefresh,
   });
 
   final List<ChapterInfo> toc;
@@ -45,6 +46,9 @@ class ReaderTocPanel extends StatefulWidget {
 
   /// 目录加载失败时追加在重试按钮下方的补充内容（如来源操作日志入口）。
   final Widget? errorFooter;
+
+  /// 下拉刷新回调：非空时目录支持下拉强制重拉（绕过缓存），并显示刷新指示器。
+  final Future<void> Function()? onRefresh;
 
   @override
   State<ReaderTocPanel> createState() => _ReaderTocPanelState();
@@ -194,25 +198,29 @@ class _ReaderTocPanelState extends State<ReaderTocPanel> {
           : widget.error != null
           ? RegionStatusKind.error
           : RegionStatusKind.empty;
-      return SingleChildScrollView(
-        padding: const EdgeInsets.symmetric(horizontal: 17, vertical: 12),
-        child: RegionStatus(
-          kind: kind,
-          message: switch (kind) {
-            RegionStatusKind.loading => '正在加载目录…',
-            RegionStatusKind.error => '目录加载失败',
-            _ => '这本书还没有目录信息。',
-          },
-          description: widget.error,
-          onAction: widget.onRetry,
-          actionLabel: '重新加载目录',
-          fallbackFocusNode: _closeFocus,
-          child: widget.errorFooter == null
-              ? null
-              : Padding(
-                  padding: const EdgeInsets.only(top: 4),
-                  child: Center(child: widget.errorFooter),
-                ),
+      return _wrapRefresh(
+        palette,
+        SingleChildScrollView(
+          physics: _refreshPhysics,
+          padding: const EdgeInsets.symmetric(horizontal: 17, vertical: 12),
+          child: RegionStatus(
+            kind: kind,
+            message: switch (kind) {
+              RegionStatusKind.loading => '正在加载目录…',
+              RegionStatusKind.error => '目录加载失败',
+              _ => '这本书还没有目录信息。',
+            },
+            description: widget.error,
+            onAction: widget.onRetry,
+            actionLabel: '重新加载目录',
+            fallbackFocusNode: _closeFocus,
+            child: widget.errorFooter == null
+                ? null
+                : Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: Center(child: widget.errorFooter),
+                  ),
+          ),
         ),
       );
     }
@@ -233,14 +241,36 @@ class _ReaderTocPanelState extends State<ReaderTocPanel> {
     final indexes = {
       for (var index = 0; index < keys.length; index++) keys[index]: index,
     };
-    return ListView.builder(
-      controller: _controller,
-      itemExtent: _itemExtent,
-      padding: const EdgeInsets.fromLTRB(17, 12, 17, 24),
-      itemCount: widget.toc.length,
-      findChildIndexCallback: (key) => indexes[key],
-      itemBuilder: (context, index) =>
-          _buildItem(context, index, palette, keys[index]),
+    return _wrapRefresh(
+      palette,
+      ListView.builder(
+        controller: _controller,
+        physics: _refreshPhysics,
+        itemExtent: _itemExtent,
+        padding: const EdgeInsets.fromLTRB(17, 12, 17, 24),
+        itemCount: widget.toc.length,
+        findChildIndexCallback: (key) => indexes[key],
+        itemBuilder: (context, index) =>
+            _buildItem(context, index, palette, keys[index]),
+      ),
+    );
+  }
+
+  /// 开启下拉刷新时必须允许「内容不足一屏」也能拖动，否则章节太少就拉不动。
+  ScrollPhysics? get _refreshPhysics => widget.onRefresh == null
+      ? null
+      : const AlwaysScrollableScrollPhysics(parent: ClampingScrollPhysics());
+
+  /// 用下拉刷新包住目录内容；未提供 [ReaderTocPanel.onRefresh] 时保持原样。
+  Widget _wrapRefresh(ReaderThemePalette palette, Widget child) {
+    final onRefresh = widget.onRefresh;
+    if (onRefresh == null) return child;
+    return RefreshIndicator(
+      key: const ValueKey('reader-toc-refresh'),
+      onRefresh: onRefresh,
+      color: palette.accent,
+      backgroundColor: palette.surface,
+      child: child,
     );
   }
 

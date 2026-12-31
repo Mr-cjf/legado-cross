@@ -896,6 +896,7 @@ class SourceParser {
         field: 'exploreUrl.url',
       );
     }
+    SourceOperationLog.mark('发现书单 准备请求');
     final response = await _fetch(phase: phase, url: url, source: source);
     final pageUrl = _pageUrl(response, url);
     return _parseBookList(
@@ -2535,6 +2536,7 @@ class SourceParser {
     required BookSource source,
   }) async {
     final built = await _buildRequest(phase: phase, url: url, source: source);
+    SourceOperationLog.mark('发现书单 请求构建完成');
     final request = built.request;
     final SourceResponse response;
     try {
@@ -2569,6 +2571,10 @@ class SourceParser {
       url: finalUrl,
       source: source,
     );
+    if (source.loginCheckJs != null &&
+        source.loginCheckJs!.trim().isNotEmpty) {
+      SourceOperationLog.mark('发现书单 登录检查');
+    }
     final loginCheckDiagnostic = loginCheck.diagnostic;
     if (loginCheckDiagnostic != null) {
       SourceOperationLog.mark(
@@ -2618,6 +2624,7 @@ class SourceParser {
         url: checkedUrl,
         source: source,
       );
+      SourceOperationLog.mark('发现书单 响应脚本');
       httpResponse = SourceResponse(
         url: checkedResponse.url,
         statusCode: checkedResponse.statusCode,
@@ -2873,16 +2880,24 @@ class SourceParser {
     final limiter = rateLimiter;
     if (limiter == null) return httpClient.send(request);
     var acquired = false;
+    final waitWatch = Stopwatch()..start();
+    int? waitMs;
     try {
-      return await limiter.run<SourceResponse>(
+      final response = await limiter.run<SourceResponse>(
         source.bookSourceUrl,
         source.concurrentRate,
         () {
           acquired = true;
+          waitMs = waitWatch.elapsedMilliseconds;
           return httpClient.send(request);
         },
         acquireTimeout: request.timeout,
       );
+      final waited = waitMs;
+      if (waited != null && waited > 200) {
+        SourceOperationLog.mark('发现书单 限速等待', count: waited);
+      }
+      return response;
     } on SourceRateCancelledException catch (e) {
       throw ParserException.fromDiagnostic(
         diagnostic: JsDiagnostic(
@@ -3110,6 +3125,7 @@ class SourceParser {
     final items = listResponse.values
         .where((v) => v.trim().isNotEmpty)
         .toList(growable: false);
+    SourceOperationLog.mark('发现书单 书单条目', count: items.length);
     if (items.isEmpty) {
       throw _responseException(
         listResponse,
@@ -3230,6 +3246,7 @@ class SourceParser {
         ),
       );
     }
+    SourceOperationLog.mark('发现书单 字段解析', count: books.length);
     if (books.isEmpty) {
       final skippedEntry = firstSkippedBookUrlEntry ?? firstSkippedNameEntry;
       if (skippedEntry != null) throw skippedEntry;

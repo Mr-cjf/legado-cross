@@ -79,6 +79,7 @@ class _BookDetailPageState extends State<BookDetailPage> {
   Object? _infoError;
   Object? _directoryError;
   Future<void>? _directoryRequest;
+  Future<void>? _infoRequest;
   int _bookRevision = 0;
   int _generation = 0;
   bool _loadingInfo = true;
@@ -280,8 +281,22 @@ class _BookDetailPageState extends State<BookDetailPage> {
     _sourceSearchIssues = const [];
     _loadingInfo = true;
     _loadingDirectory = true;
-    unawaited(_loadInfo(ref, generation));
+    _infoRequest = _loadInfo(ref, generation);
     _directoryRequest = _loadDirectory(ref, generation);
+  }
+
+  /// 手动下拉刷新：先清掉这本书的全部本地缓存（目录、正文与详情快照，
+  /// 同时让在途请求失效），再重拉详情与目录。返回的 Future 在两次加载
+  /// 都结束后完成，供 [RefreshIndicator] 收起指示器。
+  Future<void> _refresh() async {
+    if (_busy || _pickingSource) return;
+    final bookId = _book.id;
+    // 推进序号让在途请求作废：清理前发出的请求不会把旧目录/详情写回本页。
+    final generation = ++_generation;
+    await _repository.clearBookCache(bookId);
+    if (!mounted || generation != _generation) return;
+    setState(_reload);
+    await Future.wait(<Future<void>>[?_infoRequest, ?_directoryRequest]);
   }
 
   Future<void> _loadInfo(ContentBookRef ref, int generation) async {
@@ -359,7 +374,7 @@ class _BookDetailPageState extends State<BookDetailPage> {
       _loadingInfo = true;
       _infoError = null;
     });
-    unawaited(_loadInfo(_ref, _generation));
+    _infoRequest = _loadInfo(_ref, _generation);
   }
 
   void _retryDirectory() {
@@ -386,7 +401,7 @@ class _BookDetailPageState extends State<BookDetailPage> {
     if (_infoError != null) {
       _infoError = null;
       _loadingInfo = true;
-      unawaited(_loadInfo(_ref, _generation));
+      _infoRequest = _loadInfo(_ref, _generation);
     }
   }
 
@@ -908,9 +923,19 @@ class _BookDetailPageState extends State<BookDetailPage> {
                   ),
                 ),
                 Expanded(
-                  child: ListView(
-                    padding: EdgeInsets.fromLTRB(horizontal, 0, horizontal, 24),
-                    children: _buildInfo(context, viewport),
+                  child: RefreshIndicator(
+                    onRefresh: _refresh,
+                    child: ListView(
+                      // 内容不足一屏时也能下拉：刷新入口不依赖是否可滚动。
+                      physics: const AlwaysScrollableScrollPhysics(),
+                      padding: EdgeInsets.fromLTRB(
+                        horizontal,
+                        0,
+                        horizontal,
+                        24,
+                      ),
+                      children: _buildInfo(context, viewport),
+                    ),
                   ),
                 ),
                 Padding(

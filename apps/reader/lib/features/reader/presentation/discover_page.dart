@@ -263,6 +263,12 @@ class _DiscoverPageState extends State<DiscoverPage> {
     return height + 1;
   }
 
+  /// 下拉刷新发现目录；读取进行中不重复触发。
+  Future<void> _refreshCatalog() {
+    if (_loading) return Future<void>.value();
+    return _readSources(forceRefresh: true);
+  }
+
   Future<void> _readSources({bool forceRefresh = false}) async {
     final request = ++_catalogRequest;
     final parser = widget.parser;
@@ -838,84 +844,45 @@ class _DiscoverPageState extends State<DiscoverPage> {
       container: true,
       explicitChildNodes: true,
       label: '发现书源目录',
-      child: CustomScrollView(
-        primary: false,
-        controller: _catalogScroll,
-        slivers: [
-          SliverToBoxAdapter(
-            child: Column(
-              key: _catalogHeaderKey,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: Focus(
-                        focusNode: _catalogHeading,
-                        child: Semantics(
-                          header: true,
-                          child: Text('发现书源', style: _titleStyle(palette, 21)),
-                        ),
-                      ),
-                    ),
-                    if (widget.catalogCache != null)
-                      ModuAction(
-                        label: '刷新发现目录',
-                        onPressed: () =>
-                            unawaited(_readSources(forceRefresh: true)),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 6),
-                          child: Center(
-                            widthFactor: 1,
-                            child: Text(
-                              '刷新',
-                              style: TextStyle(
-                                color: palette.green,
-                                fontSize: 11,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    SourceLogButton(log: _log, compact: true),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                _sourceFilters(palette, groups),
-                if (matches.isNotEmpty)
+      child: RefreshIndicator(
+        onRefresh: _refreshCatalog,
+        color: palette.green,
+        backgroundColor: palette.paper,
+        child: CustomScrollView(
+          primary: false,
+          controller: _catalogScroll,
+          physics: const AlwaysScrollableScrollPhysics(),
+          slivers: [
+            SliverToBoxAdapter(
+              child: Column(
+                key: _catalogHeaderKey,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
                   Row(
                     children: [
                       Expanded(
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 12),
+                        child: Focus(
+                          focusNode: _catalogHeading,
                           child: Semantics(
-                            liveRegion:
-                                !_loading &&
-                                !_catalogFailed &&
-                                _invalidSources == 0,
+                            header: true,
                             child: Text(
-                              '${matches.length} / ${_sources.length} 个发现书源',
-                              style: TextStyle(
-                                color: palette.muted,
-                                fontSize: 11,
-                              ),
+                              '发现书源',
+                              style: _titleStyle(palette, 21),
                             ),
                           ),
                         ),
                       ),
-                      if (_group.isNotEmpty || query.isNotEmpty)
+                      if (widget.catalogCache != null)
                         ModuAction(
-                          label: '清除筛选',
-                          onPressed: () {
-                            _clearFilters();
-                            _focusAfterBuild(_catalogHeading);
-                          },
+                          label: '刷新发现目录',
+                          onPressed: () =>
+                              unawaited(_readSources(forceRefresh: true)),
                           child: Padding(
                             padding: const EdgeInsets.symmetric(horizontal: 6),
                             child: Center(
                               widthFactor: 1,
                               child: Text(
-                                '清除筛选',
+                                '刷新',
                                 style: TextStyle(
                                   color: palette.green,
                                   fontSize: 11,
@@ -924,30 +891,80 @@ class _DiscoverPageState extends State<DiscoverPage> {
                             ),
                           ),
                         ),
+                      SourceLogButton(log: _log, compact: true),
                     ],
                   ),
-                _catalogStatus(matches),
-              ],
-            ),
-          ),
-          SliverOpacity(
-            opacity: _loading ? .65 : 1,
-            sliver: SliverList(
-              delegate: SliverChildBuilderDelegate(
-                (context, index) =>
-                    _sourcePanel(matches[index], narrow, phone, palette),
-                childCount: matches.length,
-                findChildIndexCallback: (key) {
-                  final index = matches.indexWhere(
-                    (source) => ValueKey(source.key) == key,
-                  );
-                  return index < 0 ? null : index;
-                },
+                  const SizedBox(height: 12),
+                  _sourceFilters(palette, groups),
+                  if (matches.isNotEmpty)
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 12),
+                            child: Semantics(
+                              liveRegion:
+                                  !_loading &&
+                                  !_catalogFailed &&
+                                  _invalidSources == 0,
+                              child: Text(
+                                '${matches.length} / ${_sources.length} 个发现书源',
+                                style: TextStyle(
+                                  color: palette.muted,
+                                  fontSize: 11,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                        if (_group.isNotEmpty || query.isNotEmpty)
+                          ModuAction(
+                            label: '清除筛选',
+                            onPressed: () {
+                              _clearFilters();
+                              _focusAfterBuild(_catalogHeading);
+                            },
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                              ),
+                              child: Center(
+                                widthFactor: 1,
+                                child: Text(
+                                  '清除筛选',
+                                  style: TextStyle(
+                                    color: palette.green,
+                                    fontSize: 11,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  _catalogStatus(matches),
+                ],
               ),
             ),
-          ),
-          const SliverToBoxAdapter(child: SizedBox(height: 16)),
-        ],
+            SliverOpacity(
+              opacity: _loading ? .65 : 1,
+              sliver: SliverList(
+                delegate: SliverChildBuilderDelegate(
+                  (context, index) =>
+                      _sourcePanel(matches[index], narrow, phone, palette),
+                  childCount: matches.length,
+                  findChildIndexCallback: (key) {
+                    final index = matches.indexWhere(
+                      (source) => ValueKey(source.key) == key,
+                    );
+                    return index < 0 ? null : index;
+                  },
+                ),
+              ),
+            ),
+            const SliverToBoxAdapter(child: SizedBox(height: 16)),
+          ],
+        ),
       ),
     );
   }
