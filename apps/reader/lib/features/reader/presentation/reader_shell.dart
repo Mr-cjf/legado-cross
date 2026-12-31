@@ -7,6 +7,8 @@ import '../../../core/models/book_source.dart';
 import '../../../core/parser/parse_models.dart';
 import '../../../core/parser/search_merger.dart';
 import '../../../core/parser/source_dispatch.dart';
+import '../../../services/app_update/app_update_manager.dart';
+import '../../../services/app_update/app_update_scheduler.dart';
 import '../application/agent_integration_controller.dart';
 import '../data/reader_controller.dart';
 import '../data/reader_models.dart';
@@ -32,6 +34,8 @@ class ReaderApp extends StatelessWidget {
     required this.controller,
     required this.importService,
     this.agentController,
+    this.appUpdateManager,
+    this.appUpdateScheduler,
   });
 
   final ReaderController controller;
@@ -39,6 +43,12 @@ class ReaderApp extends StatelessWidget {
 
   /// Agent 接入控制器；为 null 时不显示「Agent 接入」入口（保持兼容）。
   final AgentIntegrationController? agentController;
+
+  /// 阅读 App 自身更新管理器；为 null 时不显示更新入口（保持兼容）。
+  final AppUpdateManager? appUpdateManager;
+
+  /// 阅读 App 自身更新调度器；应用恢复时通知它按需自动检查。
+  final AppUpdateScheduler? appUpdateScheduler;
 
   @override
   Widget build(BuildContext context) {
@@ -50,6 +60,8 @@ class ReaderApp extends StatelessWidget {
         controller: controller,
         importService: importService,
         agentController: agentController,
+        appUpdateManager: appUpdateManager,
+        appUpdateScheduler: appUpdateScheduler,
       ),
     );
   }
@@ -72,11 +84,19 @@ class ReaderShell extends StatefulWidget {
     required this.controller,
     required this.importService,
     this.agentController,
+    this.appUpdateManager,
+    this.appUpdateScheduler,
   });
 
   final ReaderController controller;
   final SourceImportService importService;
   final AgentIntegrationController? agentController;
+
+  /// 阅读 App 自身更新管理器；为 null 时不显示更新入口（保持兼容）。
+  final AppUpdateManager? appUpdateManager;
+
+  /// 阅读 App 自身更新调度器；应用恢复时通知它按需自动检查。
+  final AppUpdateScheduler? appUpdateScheduler;
 
   @override
   State<ReaderShell> createState() => _ReaderShellState();
@@ -196,6 +216,8 @@ class _ReaderShellState extends State<ReaderShell> {
       controller: controller,
       importService: widget.importService,
       agentController: widget.agentController,
+      appUpdateManager: widget.appUpdateManager,
+      appUpdateScheduler: widget.appUpdateScheduler,
       isActive: _tab == _shelfTab,
       onOpenBook: _openShelfBook,
       onOpenDiscover: () => _selectTab(_discoverTab),

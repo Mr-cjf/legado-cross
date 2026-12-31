@@ -3,8 +3,98 @@
 /// 仅供阅读器更新流程使用；不涉及外部文档、书源或 Agent 运行时更新。
 library;
 
-/// 支持应用内更新的平台。
-enum AppUpdatePlatform { android, windows }
+import 'dart:io' show Platform;
+
+/// 支持应用更新（应用内更新或发布页外链）的平台。
+enum AppUpdatePlatform { android, windows, macos, linux, ios }
+
+/// 平台的更新安装方式。
+enum AppUpdateInstallMethod {
+  /// 应用内下载后调起系统安装器（Android）。
+  inAppInstaller,
+
+  /// 应用内下载并校验后替换桌面包/安装目录（Windows / macOS / Linux）。
+  desktopReplace,
+
+  /// 不提供应用内资产，仅打开官方发布页（iOS）。
+  externalReleasePage,
+}
+
+/// 版本比较策略。
+enum AppUpdateVersionStrategy {
+  /// Android：三段版本递增时 build 必须同步递增；三段相同时仅 build 更大才算更新。
+  androidBuildIncrement,
+
+  /// 其它平台：semver 三段 + build。
+  semverBuild,
+}
+
+/// 平台能力与官方资产名契约；供 catalog / transport / impl 共用。
+extension AppUpdatePlatformCapabilities on AppUpdatePlatform {
+  /// 该平台的应用内下载资产名；iOS 无应用内资产，返回 `null`。
+  String? get assetName => switch (this) {
+    AppUpdatePlatform.android => 'legado-cross-android.apk',
+    AppUpdatePlatform.windows => 'legado-cross-windows-x64.zip',
+    AppUpdatePlatform.macos => 'legado-cross-macos-universal.zip',
+    AppUpdatePlatform.linux => 'legado-cross-linux-x64.tar.gz',
+    AppUpdatePlatform.ios => null,
+  };
+
+  /// 资产在错误提示中的中文名；iOS 无资产，返回 `null`。
+  String? get assetLabel => switch (this) {
+    AppUpdatePlatform.android => 'Android 安装包',
+    AppUpdatePlatform.windows => 'Windows 压缩包',
+    AppUpdatePlatform.macos => 'macOS 压缩包',
+    AppUpdatePlatform.linux => 'Linux 压缩包',
+    AppUpdatePlatform.ios => null,
+  };
+
+  /// 安装方式。
+  AppUpdateInstallMethod get installMethod => switch (this) {
+    AppUpdatePlatform.android => AppUpdateInstallMethod.inAppInstaller,
+    AppUpdatePlatform.windows ||
+    AppUpdatePlatform.macos ||
+    AppUpdatePlatform.linux => AppUpdateInstallMethod.desktopReplace,
+    AppUpdatePlatform.ios => AppUpdateInstallMethod.externalReleasePage,
+  };
+
+  /// 版本比较策略。
+  AppUpdateVersionStrategy get versionStrategy => switch (this) {
+    AppUpdatePlatform.android => AppUpdateVersionStrategy.androidBuildIncrement,
+    AppUpdatePlatform.windows ||
+    AppUpdatePlatform.macos ||
+    AppUpdatePlatform.linux ||
+    AppUpdatePlatform.ios => AppUpdateVersionStrategy.semverBuild,
+  };
+
+  /// 是否提供应用内下载资产（iOS 仅发布页外链）。
+  bool get hasInAppAsset => assetName != null;
+}
+
+/// 将平台标志映射为 [AppUpdatePlatform]；均不匹配时返回 `null`。
+AppUpdatePlatform? appUpdatePlatformFromFlags({
+  required bool isAndroid,
+  required bool isWindows,
+  required bool isMacOS,
+  required bool isLinux,
+  required bool isIOS,
+}) {
+  if (isAndroid) return AppUpdatePlatform.android;
+  if (isWindows) return AppUpdatePlatform.windows;
+  if (isMacOS) return AppUpdatePlatform.macos;
+  if (isLinux) return AppUpdatePlatform.linux;
+  if (isIOS) return AppUpdatePlatform.ios;
+  return null;
+}
+
+/// 当前运行平台；无法识别时返回 `null`。
+AppUpdatePlatform? currentAppUpdatePlatform() => appUpdatePlatformFromFlags(
+  isAndroid: Platform.isAndroid,
+  isWindows: Platform.isWindows,
+  isMacOS: Platform.isMacOS,
+  isLinux: Platform.isLinux,
+  isIOS: Platform.isIOS,
+);
 
 /// 应用版本：三段 [version]（`MAJOR.MINOR.PATCH`）+ 可选 [build]。
 class AppVersion {
@@ -27,6 +117,86 @@ class AppVersion {
   String toString() => build == null ? version : '$version+$build';
 }
 
+final RegExp _appVersionTriplePattern = RegExp(r'^(\d+)\.(\d+)\.(\d+)$');
+
+/// 官方仓库信息（用于构造发布页地址）。
+const String appUpdateRepositoryOwner = 'Mr-cjf';
+const String appUpdateRepositoryName = 'legado-cross';
+
+/// 构造 GitHub release tag 页面地址。
+String appUpdateReleasePageUrl(String tag) =>
+    'https://github.com/$appUpdateRepositoryOwner/$appUpdateRepositoryName/releases/tag/$tag';
+
+/// 构造 GitHub release tag 页面 [Uri]。
+Uri appUpdateReleasePageUri(String tag) =>
+    Uri.parse(appUpdateReleasePageUrl(tag));
+
+(int, int, int)? _parseAppVersionTriple(String version) {
+  final match = _appVersionTriplePattern.firstMatch(version);
+  if (match == null) return null;
+  return (
+    int.parse(match.group(1)!),
+    int.parse(match.group(2)!),
+    int.parse(match.group(3)!),
+  );
+}
+
+int _compareAppVersionTriples((int, int, int) a, (int, int, int) b) {
+  if (a.$1 != b.$1) return a.$1.compareTo(b.$1);
+  if (a.$2 != b.$2) return a.$2.compareTo(b.$2);
+  return a.$3.compareTo(b.$3);
+}
+
+/// 判断 [candidate] 是否比 [current] 更新。
+///
+/// 语义与原 `AppUpdateCatalog._isNewerThanCurrent` 一致：
+/// - 三段版本更低：不更新；
+/// - 三段版本相同：仅当双方 build 均已知且候选 build 更大才算更新；
+/// - 三段版本更高：Android 在双方 build 均已知且候选 build 未递增时抛
+///   [AppUpdateException]（新版本构建号未递增，无法安装更新），其它平台算更新。
+///
+/// 当前版本无效（三段格式不合法或 build 为负）抛
+/// `AppUpdateException('当前版本信息无效')`；候选版本无效抛
+/// `AppUpdateException('更新版本信息无效')`。
+bool isAppUpdateNewer({
+  required AppUpdatePlatform platform,
+  required AppVersion candidate,
+  required AppVersion current,
+}) {
+  final currentBuild = current.build;
+  if (currentBuild != null && currentBuild < 0) {
+    throw const AppUpdateException('当前版本信息无效');
+  }
+  final currentTriple = _parseAppVersionTriple(current.version);
+  if (currentTriple == null) {
+    throw const AppUpdateException('当前版本信息无效');
+  }
+  final candidateBuild = candidate.build;
+  if (candidateBuild != null && candidateBuild < 0) {
+    throw const AppUpdateException('更新版本信息无效');
+  }
+  final candidateTriple = _parseAppVersionTriple(candidate.version);
+  if (candidateTriple == null) {
+    throw const AppUpdateException('更新版本信息无效');
+  }
+
+  final comparison = _compareAppVersionTriples(candidateTriple, currentTriple);
+  if (comparison < 0) return false;
+  if (comparison == 0) {
+    return candidateBuild != null &&
+        currentBuild != null &&
+        candidateBuild > currentBuild;
+  }
+  if (platform.versionStrategy ==
+          AppUpdateVersionStrategy.androidBuildIncrement &&
+      candidateBuild != null &&
+      currentBuild != null &&
+      candidateBuild <= currentBuild) {
+    throw const AppUpdateException('新版本构建号未递增，无法安装更新');
+  }
+  return true;
+}
+
 /// 一个可用的官方发行版。
 class AppRelease {
   const AppRelease({
@@ -37,19 +207,38 @@ class AppRelease {
     required this.sha256,
   });
 
+  /// 外链型发行（iOS）：无应用内资产，仅携带官方发布页地址。
+  ///
+  /// [url] 为官方 release tag 页面地址，[sizeBytes] 为 0、[sha256] 为空串；
+  /// [hasDownloadAsset] 返回 `false`。
+  factory AppRelease.externalReleasePage({
+    required AppVersion version,
+    required String tag,
+  }) => AppRelease(
+    version: version,
+    tag: tag,
+    url: appUpdateReleasePageUri(tag),
+    sizeBytes: 0,
+    sha256: '',
+  );
+
   final AppVersion version;
 
   /// 已校验合法性的 GitHub release tag。
   final String tag;
 
-  /// 官方 `https://github.com/.../releases/download/<tag>/<asset>` 地址。
+  /// 官方 `https://github.com/.../releases/download/<tag>/<asset>` 地址；外链型
+  /// 发行为官方 release tag 页面地址。
   final Uri url;
 
-  /// 资产字节数（必须为正且在合理上限内）。
+  /// 资产字节数（应用内资产必须为正且在合理上限内；外链型发行为 0）。
   final int sizeBytes;
 
-  /// 资产 SHA-256，64 位小写十六进制。
+  /// 资产 SHA-256，64 位小写十六进制；外链型发行为空串。
   final String sha256;
+
+  /// 是否存在需要下载与校验的应用内资产；外链型发行（iOS）为 `false`。
+  bool get hasDownloadAsset => sizeBytes > 0 && sha256.isNotEmpty;
 
   @override
   bool operator ==(Object other) =>

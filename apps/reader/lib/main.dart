@@ -4,6 +4,8 @@ import 'dart:ui' show AppExitResponse;
 
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:material_ui/material_ui.dart';
+import 'package:path_provider/path_provider.dart'
+    show getApplicationSupportDirectory;
 
 import 'app/app_runtime.dart';
 import 'features/reader/application/agent_integration_controller.dart';
@@ -14,6 +16,10 @@ import 'features/reader/presentation/reader_shell.dart';
 import 'features/reader/presentation/reader_theme.dart';
 import 'features/reader/presentation/shelf_components.dart';
 import 'services/agent_host/agent_host.dart' show AgentRuntimeManifest;
+import 'services/app_update/app_update_manager.dart';
+import 'services/app_update/app_update_scheduler.dart';
+import 'services/app_update/app_update_service.dart';
+import 'services/app_update/app_update_store.dart';
 
 /// 映想 · legado-cross 本地阅读器入口。
 ///
@@ -45,6 +51,7 @@ class _BootstrapAppState extends State<_BootstrapApp> {
   ReaderController? _readerController;
   SourceImportService? _importService;
   AgentIntegrationController? _agentController;
+  AppUpdateRuntime? _appUpdateRuntime;
 
   @override
   void initState() {
@@ -63,6 +70,7 @@ class _BootstrapAppState extends State<_BootstrapApp> {
       });
     }
     AppRuntime? runtime;
+    AppUpdateRuntime? appUpdateRuntime;
     try {
       // Android 使用随 APK 的内嵌运行时，不加载 Windows 运行时清单。
       final manifest = Platform.isAndroid ? null : await _loadRuntimeManifest();
@@ -89,7 +97,9 @@ class _BootstrapAppState extends State<_BootstrapApp> {
         modelCredentialsStore: runtime.modelCredentialsStore,
         agentHostLayout: runtime.agentHostLayout,
       );
+      appUpdateRuntime = await AppUpdateRuntime.create();
       if (!mounted) {
+        appUpdateRuntime?.dispose();
         agentController.dispose();
         controller.dispose();
         await _closeQuietly(runtime);
@@ -100,11 +110,13 @@ class _BootstrapAppState extends State<_BootstrapApp> {
         _readerController = controller;
         _importService = importService;
         _agentController = agentController;
+        _appUpdateRuntime = appUpdateRuntime;
         _loading = false;
         _error = null;
       });
     } catch (error, stack) {
       debugPrint('启动失败: $error\n$stack');
+      appUpdateRuntime?.dispose();
       // runtime 已创建但后续步骤失败：先关闭已建运行时，避免泄漏。
       if (runtime != null) {
         await _closeQuietly(runtime);
@@ -113,6 +125,7 @@ class _BootstrapAppState extends State<_BootstrapApp> {
         setState(() {
           _loading = false;
           _error = error;
+          _appUpdateRuntime = null;
         });
       }
     }
@@ -168,12 +181,58 @@ class _BootstrapAppState extends State<_BootstrapApp> {
     return _ReaderRoot(
       runtime: runtime,
       agentController: agentController,
+      appUpdateRuntime: _appUpdateRuntime,
       child: ReaderApp(
         controller: controller,
         importService: importService,
         agentController: agentController,
+        appUpdateManager: _appUpdateRuntime?.manager,
+        appUpdateScheduler: _appUpdateRuntime?.scheduler,
       ),
     );
+  }
+}
+
+/// 阅读 App 自身更新运行时：更新管理器 + 自动检查调度器。
+///
+/// 仅 Android / Windows 有更新服务；其它平台或创建失败（应用支持目录不可用、
+/// 平台通道缺失等）返回 null，书架不显示更新入口，应用其余功能照常启动。
+class AppUpdateRuntime {
+  AppUpdateRuntime._(this.manager, this.scheduler);
+
+  static Future<AppUpdateRuntime?> create() async {
+    try {
+      final service = createAppUpdateService();
+      if (service == null) return null;
+      final supportDir = await getApplicationSupportDirectory();
+      final store = AppUpdateStore(supportDir: supportDir);
+      late final AppUpdateManager manager;
+      manager = AppUpdateManager(
+        service: service,
+        store: store,
+        // Windows 用服务的外链通道打开下载页；Android 走管理器默认的系统外链。
+        openReleasePageHandler: service.platform == AppUpdatePlatform.windows
+            ? (uri) async {
+                final release = manager.release;
+                if (release == null) return;
+                await service.openDownload(release);
+              }
+            : null,
+      );
+      return AppUpdateRuntime._(manager, AppUpdateScheduler(manager: manager));
+    } catch (error, stack) {
+      debugPrint('创建应用更新运行时失败: $error\n$stack');
+      return null;
+    }
+  }
+
+  final AppUpdateManager manager;
+  final AppUpdateScheduler scheduler;
+
+  /// 停止调度器并释放管理器；已排队的持久化写入由管理器自行完成。
+  void dispose() {
+    scheduler.dispose();
+    manager.dispose();
   }
 }
 
@@ -206,10 +265,12 @@ class _ReaderRoot extends StatefulWidget {
     required this.runtime,
     required this.child,
     this.agentController,
+    this.appUpdateRuntime,
   });
 
   final AppRuntime runtime;
   final AgentIntegrationController? agentController;
+  final AppUpdateRuntime? appUpdateRuntime;
   final Widget child;
 
   @override
@@ -227,11 +288,15 @@ class _ReaderRootState extends State<_ReaderRoot> {
       closeRuntime: widget.runtime.close,
       agentController: widget.agentController,
     );
-    _lifecycle = AppLifecycleListener(onExitRequested: _handleExitRequested);
+    _lifecycle = AppLifecycleListener(
+      onExitRequested: _handleExitRequested,
+      onResume: _handleResume,
+    );
     // 首帧后再初始化 Agent 接入（读取开关、必要时启动本地服务、刷新草案），
     // 不阻塞启动；初始化前控制器保持默认状态（enabled=false、草案为空）。
     WidgetsBinding.instance.addPostFrameCallback((_) {
       unawaited(_initAgent());
+      unawaited(_initAppUpdate());
     });
   }
 
@@ -245,6 +310,24 @@ class _ReaderRootState extends State<_ReaderRoot> {
     }
   }
 
+  /// 首帧后异步恢复更新状态并启动自动检查（延迟首检 + 24h 周期）。
+  Future<void> _initAppUpdate() async {
+    final runtime = widget.appUpdateRuntime;
+    if (runtime == null || !mounted) return;
+    try {
+      await runtime.manager.initialize();
+      if (!mounted) return;
+      runtime.scheduler.start();
+    } catch (error, stack) {
+      debugPrint('初始化应用更新失败: $error\n$stack');
+    }
+  }
+
+  /// 应用回到前台：通知调度器按需自动检查（内部有 24h 节流与忙碌跳过）。
+  void _handleResume() {
+    widget.appUpdateRuntime?.scheduler.onAppResumed();
+  }
+
   Future<AppExitResponse> _handleExitRequested() async {
     await _shutdown.close();
     return AppExitResponse.exit;
@@ -255,6 +338,7 @@ class _ReaderRootState extends State<_ReaderRoot> {
     _lifecycle.dispose();
     unawaited(_shutdown.close());
     widget.agentController?.dispose();
+    widget.appUpdateRuntime?.dispose();
     super.dispose();
   }
 

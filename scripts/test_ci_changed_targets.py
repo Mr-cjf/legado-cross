@@ -7,8 +7,14 @@ import sys
 import tempfile
 import unittest
 
+try:
+    from . import ci_changed_targets
+except ImportError:
+    import ci_changed_targets
+
 
 SCRIPT = Path(__file__).resolve().with_name("ci_changed_targets.py")
+TARGET_NAMES = ("android", "windows", "linux", "macos")
 
 
 class ChangedTargetsTest(unittest.TestCase):
@@ -57,42 +63,64 @@ class ChangedTargetsTest(unittest.TestCase):
 
     def assert_targets(self, before, after, expected, *, repo=None):
         result = self.select(before, after, repo=repo)
-        android, windows = expected
+        targets = dict.fromkeys(TARGET_NAMES, False)
+        targets.update(expected)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stderr, "")
-        self.assertEqual(result.stdout, f"android={android}\nwindows={windows}\n")
+        self.assertEqual(
+            result.stdout,
+            "".join(f"{name}={str(targets[name]).lower()}\n" for name in TARGET_NAMES),
+        )
 
     def test_path_rules(self):
+        all_targets = {"android": True, "windows": True, "linux": True, "macos": True}
         cases = {
-            ("true", "true"): [
+            "all": (all_targets, [
                 ".gitattributes", ".gitmodules", ".github/workflows/ci.yml",
                 "apps/reader/.metadata", "apps/reader/l10n.yaml", "apps/reader/pubspec.yaml",
                 "apps/reader/pubspec.lock", "apps/reader/lib/main.dart",
                 "apps/reader/assets/dsh/android-dsh-lock.json",
                 "apps/reader/assets/dsh/runtime-manifest.json",
                 "packages/shared/lib/shared.dart", "scripts/ci_changed_targets.py",
-            ],
-            ("true", "false"): [
+            ]),
+            "android": ({"android": True}, [
                 ".github/workflows/android-signing.yml", "apps/reader/android/build.gradle.kts",
-                "scripts/build.sh", "scripts/check_android_artifact.py",
+                "scripts/check_android_artifact.py",
                 "scripts/compare_android_signers.py", "scripts/dsh/android_node/build_android_node.py",
                 "scripts/dsh/android_node/check_apk.py", "scripts/dsh/android_node/licenses/NOTICE.txt",
-            ],
-            ("false", "true"): [
+            ]),
+            "windows": ({"windows": True}, [
                 "apps/reader/windows/runner/main.cpp", "scripts/build.ps1", "scripts/package_windows.py",
-            ],
-            ("false", "false"): [
+            ]),
+            "linux": ({"linux": True}, [
+                "apps/reader/linux/CMakeLists.txt", "apps/reader/linux/runner/my_application.cc",
+                "scripts/package_linux.py",
+            ]),
+            "macos": ({"macos": True}, [
+                "apps/reader/macos/Runner/MainFlutterWindow.swift",
+                "apps/reader/macos/Runner/Configs/AppInfo.xcconfig",
+                "scripts/package_macos.py",
+            ]),
+            # scripts/build.sh 同时是 Android 与 Linux/macOS 发行构建入口。
+            "build.sh": ({"android": True, "linux": True, "macos": True}, ["scripts/build.sh"]),
+            # 合并校验和脚本用于 Windows/Linux/macOS 三个桌面发行附件。
+            "merge_checksums.py": (
+                {"windows": True, "linux": True, "macos": True},
+                ["scripts/merge_checksums.py"],
+            ),
+            "none": ({}, [
                 "README.md", "docs/design/config.yaml", "apps/reader/android/README.md",
                 "apps/reader/test/widget_test.dart", "apps/reader/test_driver/driver.dart",
                 "apps/reader/android/app/src/androidTest/test.kt", "packages/shared/test/example.dart",
                 "scripts/test_ci_changed_targets.py", "scripts/test_check_android_artifact.py",
                 "scripts/dsh/android_node/test_check_apk.py", "updates/preview.json",
-                "scripts/dsh/runtime-manifest.json", "apps/reader/linux/CMakeLists.txt",
+                "scripts/dsh/runtime-manifest.json", "scripts/generate_app_icons.py",
                 "apps/reader/android-extra/build.gradle.kts", "apps/reader/lib_example/main.dart",
-            ],
+                "apps/reader/windows-extra/main.cpp", "apps/reader/macos_extra/main.swift",
+            ]),
         }
         before = self.base
-        for expected, paths in cases.items():
+        for expected, paths in cases.values():
             for path in paths:
                 with self.subTest(path=path):
                     self.write(path)
@@ -105,10 +133,10 @@ class ChangedTargetsTest(unittest.TestCase):
         android = self.commit()
         self.write("apps/reader/windows/runner/main.cpp")
         both = self.commit()
-        self.assert_targets(self.base, both, ("true", "true"))
-        self.assert_targets(android, both, ("false", "true"))
+        self.assert_targets(self.base, both, {"android": True, "windows": True})
+        self.assert_targets(android, both, {"windows": True})
         (self.repo / "apps/reader/windows/runner/main.cpp").unlink()
-        self.assert_targets(android, self.commit(), ("false", "false"))
+        self.assert_targets(android, self.commit(), {})
 
     def test_merge_and_divergent_push_compare_endpoint_trees(self):
         self.git("switch", "--quiet", "-c", "feature")
@@ -119,9 +147,9 @@ class ChangedTargetsTest(unittest.TestCase):
         main = self.commit()
         self.git("merge", "--quiet", "--no-ff", "--no-edit", "feature")
         merged = self.git("rev-parse", "HEAD")
-        self.assert_targets(main, merged, ("false", "true"))
-        self.assert_targets(feature, merged, ("true", "false"))
-        self.assert_targets(main, feature, ("true", "true"))
+        self.assert_targets(main, merged, {"windows": True})
+        self.assert_targets(feature, merged, {"android": True})
+        self.assert_targets(main, feature, {"android": True, "windows": True})
 
     def test_deletion_and_cross_target_rename(self):
         android_path = "apps/reader/android/fixture.txt"
@@ -131,28 +159,52 @@ class ChangedTargetsTest(unittest.TestCase):
         self.write(windows_path)
         (self.repo / android_path).unlink()
         windows = self.commit()
-        self.assert_targets(android, windows, ("true", "true"))
+        self.assert_targets(android, windows, {"android": True, "windows": True})
         (self.repo / windows_path).unlink()
-        self.assert_targets(windows, self.commit(), ("false", "true"))
+        self.assert_targets(windows, self.commit(), {"windows": True})
 
-    def test_paths_with_tabs_newlines_and_non_ascii_characters(self):
+    def test_desktop_targets_are_selected_independently(self):
+        self.write("apps/reader/linux/runner/fixture.cc")
+        linux = self.commit()
+        self.assert_targets(self.base, linux, {"linux": True})
+        self.write("apps/reader/macos/Runner/fixture.swift")
+        macos = self.commit()
+        self.assert_targets(linux, macos, {"macos": True})
+        self.assert_targets(macos, self.commit(), {})
+        self.write("apps/reader/lib/features/reader/fixture.dart")
+        self.assert_targets(macos, self.commit(), {
+            "android": True, "windows": True, "linux": True, "macos": True,
+        })
+
+    def test_paths_with_non_ascii_characters_and_spaces(self):
+        # Git for Windows 拒绝把含制表符/换行的路径写入索引，端到端只覆盖非 ASCII 与空格；
+        # 制表符与换行的解析由 test_tab_and_newline_paths_are_classified 直接覆盖。
         blob = self.git("hash-object", "-w", "--stdin", input_data=b"fixture\n")
         paths = [
-            "apps/reader/android/空 白\t制表\n换行.kt",
-            "docs/synthetic\napps/reader/windows/runner.cpp",
+            "apps/reader/android/空 白.kt",
+            "apps/reader/windows/runner 空白.cpp",
         ]
         records = "".join(f"100644 {blob}\t{path}\0" for path in paths)
         self.git("update-index", "-z", "--index-info", input_data=records.encode("utf-8"))
-        self.assert_targets(self.base, self.commit_index(), ("true", "false"))
+        self.assert_targets(self.base, self.commit_index(), {"android": True, "windows": True})
+
+    def test_tab_and_newline_paths_are_classified(self):
+        targets = ci_changed_targets.packaging_targets([
+            "apps/reader/android/空 白\t制表\n换行.kt".encode("utf-8"),
+            "docs/synthetic\napps/reader/windows/runner.cpp".encode("utf-8"),
+        ])
+        self.assertEqual(targets, {
+            "android": True, "windows": False, "linux": False, "macos": False,
+        })
 
     def test_first_push_uses_empty_tree_and_ignores_working_copy(self):
         self.write("docs/notes.md")
         docs = self.commit()
-        self.assert_targets("0" * 40, docs, ("false", "false"))
+        self.assert_targets("0" * 40, docs, {})
         self.write("apps/reader/windows/runner/main.cpp")
         windows = self.commit()
         self.write("apps/reader/lib/main.dart")
-        self.assert_targets("0" * 40, windows, ("false", "true"))
+        self.assert_targets("0" * 40, windows, {"windows": True})
 
     def test_fetches_missing_before_from_local_origin_by_sha(self):
         self.write("apps/reader/android/gradle.properties")
@@ -164,7 +216,7 @@ class ChangedTargetsTest(unittest.TestCase):
         self.assertEqual(self.git("rev-list", "--count", "HEAD", repo=clone), "1")
         self.git("cat-file", "-t", before, repo=clone, returncode=128)
         refs = self.git("show-ref", repo=clone)
-        self.assert_targets(before, after, ("false", "true"), repo=clone)
+        self.assert_targets(before, after, {"windows": True}, repo=clone)
         self.assertEqual(self.git("cat-file", "-t", before, repo=clone), "commit")
         self.assertEqual(self.git("show-ref", repo=clone), refs)
         self.assertFalse((clone / ".git/FETCH_HEAD").exists())
