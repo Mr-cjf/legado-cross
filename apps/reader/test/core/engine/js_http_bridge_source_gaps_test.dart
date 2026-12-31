@@ -12,6 +12,8 @@
 ///   变私网不发下一跳、超时与请求预算不重置、响应体上限。
 library;
 
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:legado_cross/core/contracts/rule_engine.dart';
 import 'package:legado_cross/core/contracts/source_http_client.dart';
@@ -239,19 +241,19 @@ void main() {
       final longValue = 'a' * (JsHttpBridge.maxRequestHeaderLength + 1);
       expect(
         await attempt('{"Cookie": "sid=leak"}'),
-        'rejected:E_JS_EXCEPTION',
+        'rejected:E_PERMISSION_DENIED',
       );
       expect(
         await attempt('{"Authorization": "Bearer leak"}'),
-        'rejected:E_JS_EXCEPTION',
+        'rejected:E_PERMISSION_DENIED',
       );
       expect(
         await attempt('{"User-Agent": "UA\\r\\nX-Injected: 1"}'),
-        'rejected:E_JS_EXCEPTION',
+        'rejected:E_PERMISSION_DENIED',
       );
       expect(
         await attempt('{"User-Agent": "$longValue"}'),
-        'rejected:E_JS_EXCEPTION',
+        'rejected:E_PERMISSION_DENIED',
       );
       // 拒绝的显式头请求不会发出（只保留前面 override 的 1 次）。
       expect(http.requests, hasLength(1));
@@ -615,6 +617,130 @@ void main() {
         _ajax(bridge, 'https://example.com/a'),
         _bridgeError('response_too_large'),
       );
+    });
+  });
+
+  group('拒绝原因的诊断码与 reasonCode', () {
+    Matcher denied(String code, String diagnosticCode) => throwsA(
+      isA<JsHttpBridgeException>()
+          .having((error) => error.code, 'code', code)
+          .having((error) => error.reasonCode, 'reasonCode', code)
+          .having(
+            (error) => error.diagnosticCode,
+            'diagnosticCode',
+            diagnosticCode,
+          ),
+    );
+
+    test('DNS 解析失败：destination_unverified → E_HTTP（可重试）', () async {
+      final client = _StubHttpClient();
+      final bridge = _clientBridge(
+        client: client,
+        resolver: (_) async => throw const SocketException('dns failed'),
+      );
+
+      await expectLater(
+        _ajax(bridge, 'https://example.com/a'),
+        denied('destination_unverified', RuleDiagnosticCode.http),
+      );
+      expect(client.requests, isEmpty);
+    });
+
+    test('DNS 解析结果为空：destination_unverified → E_HTTP', () async {
+      final client = _StubHttpClient();
+      final bridge = _clientBridge(
+        client: client,
+        resolver: (_) async => <String>[],
+      );
+
+      await expectLater(
+        _ajax(bridge, 'https://example.com/a'),
+        denied('destination_unverified', RuleDiagnosticCode.http),
+      );
+      expect(client.requests, isEmpty);
+    });
+
+    test('DNS 混入私网地址：private_network_denied → E_PERMISSION_DENIED', () async {
+      final client = _StubHttpClient();
+      final bridge = _clientBridge(
+        client: client,
+        resolver: (_) async => <String>['93.184.216.34', '10.0.0.5'],
+      );
+
+      await expectLater(
+        _ajax(bridge, 'https://example.com/a'),
+        denied('private_network_denied', RuleDiagnosticCode.permissionDenied),
+      );
+      expect(client.requests, isEmpty);
+    });
+
+    test('跨源目标：origin_denied → E_PERMISSION_DENIED', () async {
+      final client = _StubHttpClient();
+      final bridge = _clientBridge(client: client);
+
+      await expectLater(
+        _ajax(bridge, 'https://other.example/a'),
+        denied('origin_denied', RuleDiagnosticCode.permissionDenied),
+      );
+      expect(client.requests, isEmpty);
+    });
+
+    test('跨源重定向：redirect_denied → E_PERMISSION_DENIED', () async {
+      final client = _StubHttpClient(
+        routes: <String, Object>{
+          'https://example.com/a': _redirect('https://other.example/b'),
+        },
+      );
+      final bridge = _clientBridge(client: client);
+
+      await expectLater(
+        _ajax(bridge, 'https://example.com/a'),
+        denied('redirect_denied', RuleDiagnosticCode.permissionDenied),
+      );
+      expect(client.requests, hasLength(1));
+    });
+
+    test('请求预算超限：request_limit → E_RESOURCE_LIMIT', () async {
+      final client = _StubHttpClient(
+        routes: <String, Object>{
+          'https://example.com/a': 'ok',
+          'https://example.com/b': 'ok',
+        },
+      );
+      final bridge = _clientBridge(client: client, maxRequests: 1);
+
+      expect(await _ajax(bridge, 'https://example.com/a'), 'ok');
+      await expectLater(
+        _ajax(bridge, 'https://example.com/b'),
+        denied('request_limit', RuleDiagnosticCode.resourceLimit),
+      );
+    });
+
+    test('evaluator 收集的拒绝诊断携带 reasonCode（redirect_denied）', () async {
+      final http = _StubHttpClient(
+        routes: <String, Object>{
+          '$_host/a': _redirect('https://other.example/b'),
+        },
+      );
+      final evaluator = JsInterpreterEvaluator(httpClient: http);
+      final result = await evaluator.evaluate(
+        '(async () => {'
+        '  try {'
+        '    await java.connect("/a");'
+        '    return "ok";'
+        '  } catch (e) {'
+        '    return "err:" + e.code;'
+        '  }'
+        '})()',
+        context: const RuleContext(baseUrl: _host, sourceUrl: _host),
+      );
+
+      expect(result.values, <String>['err:E_PERMISSION_DENIED']);
+      final deniedDiagnostic = result.diagnostics.firstWhere(
+        (d) => d.code == RuleDiagnosticCode.permissionDenied,
+      );
+      expect(deniedDiagnostic.reasonCode, 'redirect_denied');
+      expect(deniedDiagnostic.member, 'connect');
     });
   });
 

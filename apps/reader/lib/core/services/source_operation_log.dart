@@ -358,6 +358,8 @@ class SourceOperationLog {
       if (field != null && field.isNotEmpty) parts.add('field=$field');
       final code = error.diagnostic?.code;
       if (code != null && code.isNotEmpty) parts.add('code=$code');
+      final reason = _safeReasonCode(error.diagnostic?.reasonCode);
+      if (reason != null) parts.add('reason=$reason');
       final status = error.statusCode;
       if (status != null) parts.add('status=$status');
       parts.add('msg=${error.message}');
@@ -366,6 +368,32 @@ class SourceOperationLog {
       parts.add('msg=$error');
     }
     return parts.join(' ');
+  }
+
+  /// 日志可显示的桥内部原因码白名单（15 个固定枚举）。
+  ///
+  /// 白名单之外的取值一律记为 `unknown`，避免把脚本或异常原文写进日志。
+  static const Set<String> _loggableReasonCodes = <String>{
+    'destination_unverified',
+    'transport_failed',
+    'timeout',
+    'private_network_denied',
+    'origin_denied',
+    'redirect_denied',
+    'header_not_allowed',
+    'sensitive_header_denied',
+    'response_not_publishable',
+    'invalid_request',
+    'unsupported_bridge',
+    'request_limit',
+    'request_body_too_large',
+    'response_too_large',
+    'cancelled',
+  };
+
+  static String? _safeReasonCode(String? raw) {
+    if (raw == null || raw.isEmpty) return null;
+    return _loggableReasonCodes.contains(raw) ? raw : 'unknown';
   }
 
   // -------------------------------------------------------------------------

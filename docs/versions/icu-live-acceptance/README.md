@@ -170,6 +170,19 @@
 2. **IP 亲和缓存（`IpAffinityCache`）**：按 host 记住上次成功连接的 IP，下次拨号时优先排序；持久化存储，TTL 30 分钟、上限 32 条；连接失败清除对应记录。仅影响候选 IP 的排序，既有安全校验（地址校验、TLS SNI / Host / 证书校验等）不变。
 3. **验证**：`flutter test` 全量 3192 通过 / 9 跳过；`flutter analyze` 0 issues。
 
+## connect 拒绝原因可见化与重试分类（1.0.12+13）
+
+本轮把 JS HTTP 桥的内部拒绝原因从「一律 `E_JS_EXCEPTION`」改为可见、可分类，并按原因决定是否重试：
+
+1. **15 种内部拒绝码 → 对外诊断码 + `reasonCode`**：`JsHttpBridgeException` 实现 `JsAsyncHostDiagnosticError`，`code` 仍保留桥内部原因码（15 种固定枚举：`destination_unverified` / `transport_failed` / `timeout` / `private_network_denied` / `origin_denied` / `redirect_denied` / `header_not_allowed` / `sensitive_header_denied` / `response_not_publishable` / `invalid_request` / `unsupported_bridge` / `request_limit` / `request_body_too_large` / `response_too_large` / `cancelled`），另把内部原因码作为 `reasonCode` 传给上层诊断与日志；`JsAsyncHost` 优先用 `diagnosticCode` 作为 JS Promise 的拒绝错误码（错误消息仍为固定文案，不含 URL / 参数 / 异常原文）。
+   - `E_HTTP`（可重试）：`destination_unverified` / `transport_failed` / `timeout`。
+   - `E_PERMISSION_DENIED`（不可重试）：`private_network_denied` / `origin_denied` / `redirect_denied` / `header_not_allowed` / `sensitive_header_denied` / `response_not_publishable`。
+   - `E_RESOURCE_LIMIT`：`request_limit` / `request_body_too_large` / `response_too_large`。
+   - `E_MEMBER_UNSUPPORTED`：`unsupported_bridge`；`E_CANCELLED`：`cancelled`；`E_JS_EXCEPTION`：`invalid_request` 及未知原因。
+2. **日志 `detail` 输出 `reason=`**：`SourceOperationLog` 的错误 `detail` 行新增 `reason=<内部原因码>`（白名单外一律记为 `unknown`，避免把脚本或异常原文写进日志），与既有 `code=` 并列，便于区分「网络抖动」与「被安全校验拒绝」。
+3. **重试分类**：`isRetryableParserError` 明确 `E_PERMISSION_DENIED` 与 `E_RESOURCE_LIMIT` / `E_CANCELLED` / `E_JS_EXCEPTION` 等一样不可重试；只有 `E_HTTP`（含桥的 `destination_unverified` / `transport_failed` / `timeout`）等瞬态错误走既有的逐源超时重试。
+4. **验证**：`flutter test` 全量 3205 通过 / 9 跳过（0 失败）；`flutter analyze` 0 issues。
+
 ## 验收标准
 
 - [x] 真实联网六阶段（发现分类 / 书单 / 搜索 / 详情 / 目录 / 正文）全部通过，结果为 57 分类、3 书单、37 搜索、128 章、25 图片块；证据见 [证据入口](../../evidence/icu-live-acceptance/README.md) 与仓库外 `/root/workspace/handoff/icu-acceptance/`。

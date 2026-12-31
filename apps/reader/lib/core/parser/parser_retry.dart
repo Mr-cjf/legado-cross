@@ -29,7 +29,8 @@ const Set<String> _transientDiagnosticCodes = <String>{
 /// 判定为不可重试（配置 / 能力 / 数据问题，重试无意义）：
 /// - [ParserErrorKind.invalidFormat]、[ParserErrorKind.ruleMissing]、
 ///   [ParserErrorKind.emptyResult]（含正常无匹配 E_NO_MATCH）；
-/// - 能力未接入类（E_CAPABILITY_UNSUPPORTED 等）、E_CANCELLED、
+/// - 能力未接入类（E_CAPABILITY_UNSUPPORTED 等）、E_PERMISSION_DENIED
+///   （同源 / 公网 / 重定向 / 请求头等安全拒绝）、E_CANCELLED、
 ///   E_BUDGET_EXCEEDED、E_RESOURCE_LIMIT、E_JS_EXCEPTION 等其余诊断码。
 bool isRetryableParserError(ParserException error) {
   switch (error.kind) {

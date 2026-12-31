@@ -207,9 +207,9 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
 
   /// 单次求值最多收集的宿主诊断条数。
   ///
-  /// 宿主桥拒绝调用时按 `(错误码, 成员名)` 去重后收集；达到上限后不再追加，
-  /// 只在结果末尾附加一条脱敏的截断说明（不含成员名与参数原文），防止脚本
-  /// 循环非法调用造成无界内存增长。
+  /// 宿主桥拒绝调用时按 `(错误码, 成员名, 原因码)` 去重后收集；达到上限后
+  /// 不再追加，只在结果末尾附加一条脱敏的截断说明（不含成员名与参数原文），
+  /// 防止脚本循环非法调用造成无界内存增长。
   static const int maxHostDiagnostics = 16;
 
   // 保留 const 构造兼容；可变生命周期按求值器实例隔离，不放入共享缓存。
@@ -329,14 +329,16 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
     final logs = <String>[];
     // 宿主桥拒绝调用时收集的脱敏诊断（只含错误码与成员名）。
     //
-    // 有界：按 `(错误码, 成员名)` 去重，最多收集 [maxHostDiagnostics] 条；
-    // 超出后只记录一次截断标记，并在结果中附加一条脱敏的截断诊断，防止
-    // 脚本循环非法调用造成无界内存增长。
+    // 有界：按 `(错误码, 成员名, 原因码)` 去重，最多收集 [maxHostDiagnostics]
+    // 条；超出后只记录一次截断标记，并在结果中附加一条脱敏的截断诊断，
+    // 防止脚本循环非法调用造成无界内存增长。
     final seenHostErrors = <String>{};
     var hostDiagnosticsTruncated = false;
     final stopwatch = Stopwatch()..start();
-    void onHostError(String code, String member) {
-      if (!seenHostErrors.add('$code\u0000$member')) return;
+    void onHostError(String code, String member, [String? reasonCode]) {
+      if (!seenHostErrors.add('$code\u0000$member\u0000${reasonCode ?? ''}')) {
+        return;
+      }
       if (hostDiagnostics.length >= maxHostDiagnostics) {
         hostDiagnosticsTruncated = true;
         return;
@@ -347,6 +349,7 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
           message: '[js] 宿主成员 $member 拒绝了本次调用',
           capability: 'js',
           member: member,
+          reasonCode: reasonCode,
           elapsedMs: stopwatch.elapsedMilliseconds,
         ),
       );
@@ -438,7 +441,7 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
     // 构造失败时不注入这两个成员，避免放开无校验的网络访问。
     final asyncHost = JsAsyncHost(
       interpreter: interpreter,
-      onError: onHostError,
+      onErrorWithReason: onHostError,
       execution: execution,
     );
     final httpBridge = _httpBridgeFor(context, execution);
