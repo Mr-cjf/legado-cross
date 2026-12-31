@@ -10,6 +10,7 @@ import '../../../core/models/static_source.dart';
 import '../../../core/parser/dynamic_url_template.dart';
 import '../../../core/parser/parse_models.dart';
 import '../../../core/parser/parser_exception.dart';
+import '../../../core/parser/parser_retry.dart';
 import '../../../core/parser/source_dispatch.dart';
 import '../../../core/parser/source_parser.dart';
 import '../../../core/parser/url_utils.dart' show resolveUrl, splitUrlOptions;
@@ -33,6 +34,7 @@ class DiscoverPage extends StatefulWidget {
     this.discoverJumpRevision = 0,
     this.sourcesRevision = 0,
     this.staticExternalSources = false,
+    this.exploreRetryPolicy = exploreParserRetryPolicy,
   });
 
   final BookSourceRepository repository;
@@ -51,6 +53,10 @@ class DiscoverPage extends StatefulWidget {
 
   /// 为 true 时，保留域名的外部静态书源只展示静态分类入口，不联网加载书单。
   final bool staticExternalSources;
+
+  /// 逐源加载发现分类的超时与有限重试策略；默认 30s 超时、最多重试 2 次、
+  /// 间隔 500ms，仅对可重试（瞬态）错误重试。
+  final ParserRetryPolicy exploreRetryPolicy;
 
   @override
   State<DiscoverPage> createState() => _DiscoverPageState();
@@ -259,109 +265,185 @@ class _DiscoverPageState extends State<DiscoverPage> {
       _catalogFailed = false;
     });
 
-    List<BookSource> sources;
     try {
-      sources = await _log.run('读取发现', () => widget.repository.getAll());
-    } catch (_) {
-      if (!mounted || request != _catalogRequest) return;
-      setState(() {
-        _loading = false;
-        _catalogFailed = true;
-      });
-      return;
-    }
-    if (!mounted || request != _catalogRequest) return;
-
-    final catalog = <_DiscoverSource>[];
-    var invalidSources = 0;
-    var categoryErrorRecorded = false;
-    for (final source in sources) {
-      if (!source.enabledExplore ||
-          (source.exploreUrl?.trim().isEmpty ?? true)) {
-        continue;
-      }
+      List<BookSource> sources;
       try {
-        final entries = await parser.parseExploreUrlAsync(source);
+        sources = await _log.run('读取发现', () => widget.repository.getAll());
+      } catch (error, stack) {
+        _log.note(
+          '发现源目录',
+          code: '失败',
+          error: error,
+          detail: SourceOperationLog.describeError(error),
+          stack: stack.toString(),
+        );
         if (!mounted || request != _catalogRequest) return;
-        if (entries.any((entry) => !_isHeading(entry))) {
-          catalog.add(
-            _DiscoverSource(
-              source,
-              entries,
-              staticExternal:
-                  widget.staticExternalSources &&
-                  isStaticExternalSource(source),
-            ),
+        setState(() {
+          _loading = false;
+          _catalogFailed = true;
+        });
+        return;
+      }
+      if (!mounted || request != _catalogRequest) return;
+
+      final catalog = <_DiscoverSource>[];
+      var invalidSources = 0;
+      var failedSources = 0;
+      var consideredSources = 0;
+      for (var index = 0; index < sources.length; index++) {
+        final source = sources[index];
+        if (!source.enabledExplore ||
+            (source.exploreUrl?.trim().isEmpty ?? true)) {
+          continue;
+        }
+        consideredSources++;
+        final label = _sourceLogLabel(source, index);
+        try {
+          // 逐源超时 + 有限重试：仅对瞬态（HTTP / 超时）错误重试，重试次数写入
+          // 日志详情；加载代次变化（重复点击 / 重新读取）后不再重试。
+          final outcome = await runWithParserRetry(
+            () => parser.parseExploreUrlAsync(source),
+            policy: widget.exploreRetryPolicy,
+            phase: 'explore',
+            shouldRetry: () => mounted && request == _catalogRequest,
+          );
+          if (!mounted || request != _catalogRequest) return;
+          final error = outcome.error;
+          if (error != null) {
+            failedSources++;
+            if (error.kind != ParserErrorKind.emptyResult) invalidSources++;
+            _log.note(
+              '发现分类',
+              code: '失败',
+              field: label,
+              error: error,
+              detail: SourceOperationLog.describeError(
+                error,
+                prefix: '$label 重试${outcome.retries}次',
+              ),
+              stack: outcome.stackTrace?.toString(),
+            );
+            continue;
+          }
+          if (outcome.retries > 0) {
+            _log.note(
+              '发现分类',
+              code: '重试成功',
+              field: label,
+              detail: '$label 重试${outcome.retries}次后成功',
+            );
+          }
+          final entries = outcome.value!;
+          if (entries.any((entry) => !_isHeading(entry))) {
+            catalog.add(
+              _DiscoverSource(
+                source,
+                entries,
+                staticExternal:
+                    widget.staticExternalSources &&
+                    isStaticExternalSource(source),
+                ),
+            );
+          }
+        } catch (error, stack) {
+          // 非 ParserException 同样记录并继续处理其余书源，不能逃出循环。
+          failedSources++;
+          invalidSources++;
+          _log.note(
+            '发现分类',
+            code: '异常',
+            field: label,
+            error: error,
+            detail: SourceOperationLog.describeError(error, prefix: label),
+            stack: stack.toString(),
           );
         }
-      } on ParserException catch (error) {
-        if (error.kind != ParserErrorKind.emptyResult) invalidSources++;
-        if (!categoryErrorRecorded) {
-          categoryErrorRecorded = true;
-          _log.note('发现分类', error: error);
-        }
       }
-    }
-    _log.note('发现分类', count: catalog.length);
+      _log.note(
+        '发现分类',
+        code: failedSources == 0
+            ? null
+            : (failedSources >= consideredSources ? '全部失败' : '部分失败'),
+        count: catalog.length,
+        detail:
+            '成功 ${catalog.length} / 失败 $failedSources / 可解析书源 ${sources.length}',
+      );
 
-    final active = _active;
-    final previous = _sourceFor(active?.$1);
-    final focusSource = _pendingSourceUrl;
-    final firstCatalog = _sources.isEmpty;
-    final hadResults = _showResults;
-    // 定向目标按 sourceKey 在新目录里定位：新读到的目录才作数，
-    // 避免刚导入的书源被当成“没有发现入口”。
-    final target = _matchSource(catalog, focusSource);
-    setState(() {
-      _sources = catalog;
-      _invalidSources = invalidSources;
-      _loading = false;
-      _expanded.retainAll(catalog.map((source) => source.key));
-      if (!catalog.any((source) => source.groups.contains(_group))) _group = '';
-      if (active != null) {
-        final current = _sourceFor(active.$1);
-        if (current == null ||
-            previous?.source.exploreUrl != current.source.exploreUrl) {
+      final active = _active;
+      final previous = _sourceFor(active?.$1);
+      final focusSource = _pendingSourceUrl;
+      final firstCatalog = _sources.isEmpty;
+      final hadResults = _showResults;
+      // 定向目标按 sourceKey 在新目录里定位：新读到的目录才作数，
+      // 避免刚导入的书源被当成“没有发现入口”。
+      final target = _matchSource(catalog, focusSource);
+      setState(() {
+        _sources = catalog;
+        _invalidSources = invalidSources;
+        _loading = false;
+        _expanded.retainAll(catalog.map((source) => source.key));
+        if (!catalog.any((source) => source.groups.contains(_group))) {
+          _group = '';
+        }
+        if (active != null) {
+          final current = _sourceFor(active.$1);
+          if (current == null ||
+              previous?.source.exploreUrl != current.source.exploreUrl) {
+            _active = null;
+            _catalogOrigin = null;
+            _showResults = false;
+          }
+        }
+        _pendingSourceUrl = null;
+        if (target != null) {
+          // 定向进入：只展开目标书源并清掉旧结果，
+          // 其余书源（含同址异名兄弟源）收起。
+          _expanded
+            ..clear()
+            ..add(target.key);
+          _query.clear();
+          _group = '';
+          _missingTarget = null;
+          // 同源重复进入：保留该源的分类选择，但显式跳转一律回到分类视图。
+          if (_active?.$1 != target.key) {
+            _active = null;
+            _catalogOrigin = null;
+          }
+          _showResults = false;
+        } else if (focusSource != null && focusSource.isNotEmpty) {
+          // 定向目标没有可用发现入口：清掉旧结果与残留筛选，
+          // 避免继续显示上一个源的书单或被旧筛选挡住目录。
           _active = null;
           _catalogOrigin = null;
           _showResults = false;
+          _query.clear();
+          _group = '';
+          _missingTarget = _missingTargetLabel(focusSource, sources);
+        } else if (firstCatalog && catalog.isNotEmpty) {
+          _expanded.add(catalog.first.key);
+          _missingTarget = null;
+        } else {
+          _missingTarget = null;
         }
+      });
+      if (hadResults && !_showResults) _focusAfterBuild(_catalogHeading);
+      // 归位焦点后再定位，焦点滚动不会把目标书源顶回目录顶部。
+      if (target != null) _revealSource(target.key);
+    } finally {
+      // 任何未预期异常也不能让「正在读取发现书源…」卡死。
+      if (mounted && request == _catalogRequest && _loading) {
+        setState(() {
+          _loading = false;
+          _catalogFailed = true;
+        });
       }
-      _pendingSourceUrl = null;
-      if (target != null) {
-        // 定向进入：只展开目标书源并清掉旧结果，
-        // 其余书源（含同址异名兄弟源）收起。
-        _expanded
-          ..clear()
-          ..add(target.key);
-        _query.clear();
-        _group = '';
-        _missingTarget = null;
-        // 同源重复进入：保留该源的分类选择，但显式跳转一律回到分类视图。
-        if (_active?.$1 != target.key) {
-          _active = null;
-          _catalogOrigin = null;
-        }
-        _showResults = false;
-      } else if (focusSource != null && focusSource.isNotEmpty) {
-        // 定向目标没有可用发现入口：清掉旧结果与残留筛选，
-        // 避免继续显示上一个源的书单或被旧筛选挡住目录。
-        _active = null;
-        _catalogOrigin = null;
-        _showResults = false;
-        _query.clear();
-        _group = '';
-        _missingTarget = _missingTargetLabel(focusSource, sources);
-      } else if (firstCatalog && catalog.isNotEmpty) {
-        _expanded.add(catalog.first.key);
-        _missingTarget = null;
-      } else {
-        _missingTarget = null;
-      }
-    });
-    if (hadResults && !_showResults) _focusAfterBuild(_catalogHeading);
-    // 归位焦点后再定位，焦点滚动不会把目标书源顶回目录顶部。
-    if (target != null) _revealSource(target.key);
+    }
+  }
+
+  /// 发现日志里的书源标识：序号 + 书源名（不含地址与规则）。
+  String _sourceLogLabel(BookSource source, int index) {
+    final name = source.bookSourceName.trim();
+    return '#${index + 1} ${name.isEmpty ? '未命名书源' : name}';
   }
 
   /// 定向目标缺少发现入口时的可读名称。

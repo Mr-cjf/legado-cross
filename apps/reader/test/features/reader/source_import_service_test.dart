@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:legado_cross/core/legado_core.dart';
 import 'package:legado_cross/features/reader/data/reader_models.dart';
@@ -305,6 +307,77 @@ void main() {
       expect(disabled.parser.searchCalls, 1);
     });
   });
+
+  group('搜索逐源超时与有限重试', () {
+    const policy = ParserRetryPolicy(
+      timeout: Duration(milliseconds: 50),
+      maxRetries: 1,
+      retryDelay: Duration.zero,
+    );
+
+    test('首次瞬态失败后重试成功', () async {
+      final (:service, :parser) = _retryService(policy, (call) async {
+        if (call == 1) {
+          throw const ParserException(
+            kind: ParserErrorKind.http,
+            phase: 'search',
+            message: '网络异常',
+            statusCode: 503,
+          );
+        }
+        return <SearchBook>[_searchBook()];
+      });
+
+      final result = await service.search(
+        _searchSource('https://example.test/source'),
+        '关键词',
+      );
+
+      expect(result, hasLength(1));
+      expect(parser.searchCalls, 2);
+    });
+
+    test('不可重试的格式错误不重试', () async {
+      final (:service, :parser) = _retryService(policy, (_) async {
+        throw const ParserException(
+          kind: ParserErrorKind.invalidFormat,
+          phase: 'search',
+          message: '格式错误',
+        );
+      });
+
+      await expectLater(
+        service.search(_searchSource('https://example.test/source'), '关键词'),
+        throwsA(
+          isA<SourceSearchException>().having(
+            (error) => error.message,
+            'message',
+            '搜索页面格式无法解析。',
+          ),
+        ),
+      );
+      expect(parser.searchCalls, 1);
+    });
+
+    test('单次超时按可重试失败处理并在失败信息里带上重试次数', () async {
+      final (:service, :parser) = _retryService(
+        policy,
+        (_) => Completer<List<SearchBook>>().future,
+      );
+
+      await expectLater(
+        service.search(_searchSource('https://example.test/source'), '关键词'),
+        throwsA(
+          isA<SourceSearchException>().having(
+            (error) => error.message,
+            'message',
+            '搜索超时，请稍后重试。（已重试 1 次）',
+          ),
+        ),
+      );
+      expect(parser.searchCalls, 2);
+    });
+  });
 }
 
 class _CountingSearchParser extends SourceParser {
@@ -359,4 +432,59 @@ BookSource _searchSource(String url) => BookSource(
     staticExternalSources: staticExternalSources,
   );
   return (service: SourceImportService(services), parser: parser);
+}
+
+SearchBook _searchBook() => const SearchBook(
+  name: '结果',
+  author: '作者',
+  bookUrl: 'https://example.test/book/1',
+);
+
+({SourceImportService service, _ScriptedSearchParser parser}) _retryService(
+  ParserRetryPolicy policy,
+  Future<List<SearchBook>> Function(int call) onCall,
+) {
+  final base = createDefaultAppServices();
+  final parser = _ScriptedSearchParser(
+    ruleEngine: base.ruleEngine,
+    httpClient: base.httpClient,
+    onCall: onCall,
+  );
+  final services = AppServices(
+    repository: base.repository,
+    validator: base.validator,
+    ruleEngine: base.ruleEngine,
+    cookieStore: base.cookieStore,
+    httpLogStore: base.httpLogStore,
+    httpClient: base.httpClient,
+    parser: parser,
+    debugger: base.debugger,
+    checker: base.checker,
+  );
+  return (
+    service: SourceImportService(services, searchRetryPolicy: policy),
+    parser: parser,
+  );
+}
+
+/// 搜索行为可控的假解析器：记录调用次数并按次序返回预设结果。
+class _ScriptedSearchParser extends SourceParser {
+  _ScriptedSearchParser({
+    required super.ruleEngine,
+    required super.httpClient,
+    required this.onCall,
+  });
+
+  final Future<List<SearchBook>> Function(int call) onCall;
+  int searchCalls = 0;
+
+  @override
+  Future<List<SearchBook>> search(
+    BookSource source,
+    String key, {
+    int page = 1,
+  }) {
+    searchCalls++;
+    return onCall(searchCalls);
+  }
 }

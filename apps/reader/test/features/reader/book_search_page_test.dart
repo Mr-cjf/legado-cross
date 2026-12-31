@@ -577,4 +577,45 @@ void main() {
     expect(service.requests, isEmpty);
     semantics.dispose();
   });
+
+  testWidgets('搜索失败与无结果分别入日志，详情脱敏并带堆栈', (tester) async {
+    final service = _SearchService(
+      createDefaultAppServices(initialSources: [_first, _second]),
+      (source, _) async {
+        if (source == _first) {
+          throw const ParserException(
+            kind: ParserErrorKind.http,
+            phase: 'search',
+            message: 'password=private',
+            statusCode: 403,
+          );
+        }
+        // 正常无匹配：不算失败，但日志要能与出错区分。
+        throw const ParserException(
+          kind: ParserErrorKind.emptyResult,
+          phase: 'search',
+          message: '未匹配到搜索结果',
+        );
+      },
+    );
+    await pumpSearch(tester, service, initialQuery: '雾港');
+    expect(find.text('1 个书源搜索失败'), findsOneWidget);
+
+    await tester.tap(find.text('查看日志'));
+    await tester.pumpAndSettle();
+    final logText = tester
+        .widget<SelectableText>(find.byType(SelectableText))
+        .data!;
+    expect(logText, contains('[搜索失败] 失败 松窗书房'));
+    expect(logText, contains('错误:解析失败(网络)'));
+    expect(logText, contains('password=***'));
+    expect(logText, isNot(contains('password=private')));
+    expect(logText, contains('↳ 详情:'));
+    expect(logText, contains('kind=http phase=search status=403'));
+    expect(logText, contains('↳ 堆栈:'));
+    // 无匹配的书源单独以「无结果」记录，不混入失败条目。
+    expect(logText, contains('[搜索失败] 无结果 白鹭书屋'));
+    expect(logText, contains('错误:解析失败(无匹配)'));
+    expect(logText, contains('[搜索失败] 部分失败 数量 1'));
+  });
 }

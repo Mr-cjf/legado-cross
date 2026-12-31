@@ -43,6 +43,17 @@ abstract interface class JsAsyncHostCodedError {
   String get code;
 }
 
+/// 宿主桥异常在既有桥内部码之外另带「对外诊断码」的可选接口。
+///
+/// 实现该接口的异常，[JsAsyncHost] 优先使用 [diagnosticCode] 作为 JS
+/// Promise 的拒绝错误码（取自 [RuleDiagnosticCode]），从而把网络 / 超时等
+/// 瞬态桥梁错误归类为可重试诊断码（如 `E_HTTP`），同时保留异常自身的
+/// 既有内部错误码（`code`，如 `'timeout'` / `'transport_failed'`）。
+abstract interface class JsAsyncHostDiagnosticError {
+  /// 对外诊断码（取自 [RuleDiagnosticCode]）。
+  String get diagnosticCode;
+}
+
 /// 单个脚本执行期间把异步宿主方法绑定为 JS Promise 的适配器。
 ///
 /// 典型集成方式（由调用方负责将 [bindAll] 合并进宿主对象并改用异步求值）：
@@ -255,6 +266,11 @@ class JsAsyncHost {
       },
       onError: (Object error, StackTrace _) {
         if (!_canContinue(call)) return;
+        if (error is JsAsyncHostDiagnosticError) {
+          // 优先使用对外诊断码：瞬态网络 / 超时错误归为 E_HTTP 等可重试码。
+          _fail(call, error.diagnosticCode, _failedMessage(member));
+          return;
+        }
         if (error is JsAsyncHostCodedError) {
           // 桥抛出的脱敏异常自带稳定错误码：保留该码，消息仍用固定文案。
           _fail(call, error.code, _failedMessage(member));
