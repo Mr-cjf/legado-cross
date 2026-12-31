@@ -9,6 +9,7 @@ import 'package:legado_cross/core/services/source_operation_log.dart';
 import '../../../core/engine/js_reading_context.dart';
 import '../../../core/legado_core.dart';
 import '../../../core/models/static_source.dart';
+import '../../../core/parser/html_formatter.dart';
 import '../../../core/parser/offline_sample.dart';
 import 'demo_books.dart';
 import 'reader_models.dart';
@@ -102,9 +103,24 @@ class ReaderContentRepository {
   final ReaderStorage _storage;
   final AppServices? _services;
 
+  /// 章节正文缓存 schema 版本。
+  ///
+  /// v1 缓存保存的是书源解析出的原始 HTML 片段，阅读时会把标签直接显示
+  /// 出来；v2 改为保存解析后的纯文本正文与图文流解析块。版本进入缓存
+  /// key，旧 key 的缓存不再被读取（章节重新下载），目录与书架等其它
+  /// 缓存不受影响。
+  static const int chapterCacheSchemaVersion = 2;
+
   static const String _tocPrefix = 'reader.toc.v1.';
-  static const String _chapterPrefix = 'reader.chapter.v1.';
-  static const String _cacheIndexPrefix = 'reader.cacheindex.v1.';
+  static const String _chapterPrefix =
+      'reader.chapter.v$chapterCacheSchemaVersion.';
+  static const String _cacheIndexPrefix =
+      'reader.cacheindex.v$chapterCacheSchemaVersion.';
+
+  /// 升级前（v1）的章节正文与索引前缀：不再读取，仅用于清理缓存时删除
+  /// 残留文件。
+  static const String _legacyChapterPrefix = 'reader.chapter.v1.';
+  static const String _legacyCacheIndexPrefix = 'reader.cacheindex.v1.';
 
   static String tocKey(String bookId) => '$_tocPrefix$bookId';
 
@@ -426,7 +442,18 @@ class ReaderContentRepository {
       if (raw == null || raw.isEmpty) return null;
       final decoded = jsonDecode(raw);
       if (decoded is! Map) return null;
-      final content = jsonString(decoded['content']);
+      // key 已带 schema 版本，这里再校验一次数据自带的版本：版本不符的
+      // 缓存视为未命中（重新下载），缺失时按当前版本兼容读取。
+      final schema = decoded['schemaVersion'];
+      if (schema != null && schema != chapterCacheSchemaVersion) return null;
+      // 读时幂等兜底：缺失 schemaVersion 的旧/遗留 payload 可能仍保存书源
+      // 解析出的原始 HTML 片段。交给上层前统一转成分段纯文本；
+      // `looksLikeHtml` 判定保守，正常纯文本（含 `a<b` 这类比较符）不会被
+      // 误改，已转换过的纯文本再次经过时结果不变（幂等）。
+      final rawContent = jsonString(decoded['content']);
+      final content = HtmlFormatter.looksLikeHtml(rawContent)
+          ? HtmlFormatter.format(rawContent)
+          : rawContent;
       final blocks = parseContentBlocks(decoded['blocks']);
       if (content.trim().isEmpty && blocks.isEmpty) return null;
       final title = jsonString(decoded['title']);
@@ -504,6 +531,7 @@ class ReaderContentRepository {
       await _storage.writeString(
         chapterKey(ref.id, index),
         jsonEncode(<String, dynamic>{
+          'schemaVersion': chapterCacheSchemaVersion,
           'title': title,
           'content': content,
           if (blocks.isNotEmpty)
@@ -531,9 +559,17 @@ class ReaderContentRepository {
   Future<Set<int>> cachedChapterIndexes(String bookId) async {
     final memo = _cacheIndexMemo[bookId];
     if (memo != null) return memo;
+    final set = await _readCachedIndex(cacheIndexKey(bookId));
+    _cacheIndexMemo[bookId] = set;
+    return set;
+  }
+
+  /// 从索引 key 读取章节序号集合；缺失或损坏时返回空集合，不影响阅读
+  /// （章节正文仍可单独命中）。
+  Future<Set<int>> _readCachedIndex(String key) async {
     final set = <int>{};
     try {
-      final raw = await _storage.readString(cacheIndexKey(bookId));
+      final raw = await _storage.readString(key);
       if (raw != null && raw.isNotEmpty) {
         final decoded = jsonDecode(raw);
         if (decoded is Map) {
@@ -545,7 +581,6 @@ class ReaderContentRepository {
     } catch (_) {
       // 索引损坏时当作没有缓存索引，不影响阅读（章节正文仍可单独命中）。
     }
-    _cacheIndexMemo[bookId] = set;
     return set;
   }
 
@@ -569,16 +604,32 @@ class ReaderContentRepository {
     );
   }
 
-  /// 清理某本书的全部本地缓存（目录、正文、索引与内存中的副本）。
+  /// 清理某本书的全部本地缓存（目录、正文、旧 schema 残留、索引、内存中
+  /// 的副本与详情快照）。
+  ///
+  /// 详情页的手动刷新（下拉刷新）复用本方法：清理后再次调用
+  /// [loadTocFor] / [loadChapterFor] / [loadBookInfoFor] 即为绕过缓存的
+  /// 强制重拉。清理同时推进详情快照序号并丢弃在途详情登记，使清理前发起
+  /// 的请求无法把旧结果写回。
   Future<void> clearBookCache(String bookId) async {
     final indexes = await cachedChapterIndexes(bookId);
     for (final index in indexes) {
       await _storage.remove(chapterKey(bookId, index));
     }
+    // 旧 schema 的正文与索引不再读取，清理时按旧索引一并删除。
+    final legacyIndexes = await _readCachedIndex(
+      '$_legacyCacheIndexPrefix$bookId',
+    );
+    for (final index in legacyIndexes) {
+      await _storage.remove('$_legacyChapterPrefix$bookId#$index');
+    }
+    await _storage.remove('$_legacyCacheIndexPrefix$bookId');
     await _storage.remove(tocKey(bookId));
     await _storage.remove(cacheIndexKey(bookId));
     _cacheIndexMemo.remove(bookId);
     _tocMemo.remove(bookId);
+    // 目录完整性记录随目录一起作废：清理后重新加载前不保留旧判定。
+    _tocCompleteMemo.remove(bookId);
     _bookInfoMemo.remove(bookId);
     _bookInfoOrigin.remove(bookId);
     _bookInfoTocContext.remove(bookId);

@@ -15,6 +15,7 @@ import '../models/book_source.dart';
 import '../models/rules.dart';
 import 'content_block_extractor.dart';
 import 'content_blocks.dart';
+import 'html_formatter.dart';
 import 'js_static.dart';
 import 'literal_image_array_rule.dart';
 import 'login_check_js.dart';
@@ -1628,7 +1629,7 @@ class SourceParser {
       final contentHasImgTag = <String>[
         ...extraction.values,
         ...subValues,
-      ].any((value) => value.contains('<img'));
+      ].any(_hasImageTag);
       final useImageBlocks =
           source.bookSourceType == bookSourceTypeImage ||
           (fullImageStyle && contentHasImgTag);
@@ -1714,6 +1715,18 @@ class SourceParser {
       currentUrl = nextUrl;
     }
     var rawContentText = segments.join('\n');
+    // 识别到图片块时：blocks 承载有序图文流，content 保留清理后的文本部分
+    // （纯图正文 content 可为空串）；纯文本正文 blocks 保持空列表，content
+    // 维持原有文本语义。
+    final hasImages =
+        chapterBlocks.any((block) => block.isImage) &&
+        (source.bookSourceType == bookSourceTypeImage || fullImageStyle);
+    // 文本路径：正文值若仍是 HTML（`@html` 取到的 outerHtml），先转成分段
+    // 纯文本再做 replaceRegex —— 顺序与 Legado 一致。图文块路径的文本由
+    // blocks 承载，保持原样。
+    if (!hasImages) {
+      rawContentText = _formatContentHtml(rawContentText);
+    }
     if (rule.replaceRegex != null && rule.replaceRegex!.trim().isNotEmpty) {
       rawContentText = _applyReplaceRegex(
         rawContentText,
@@ -1722,12 +1735,6 @@ class SourceParser {
         field: 'ruleContent.replaceRegex',
       );
     }
-    // 识别到图片块时：blocks 承载有序图文流，content 保留清理后的文本部分
-    // （纯图正文 content 可为空串）；纯文本正文 blocks 保持空列表，content
-    // 维持原有文本语义。
-    final hasImages =
-        chapterBlocks.any((block) => block.isImage) &&
-        (source.bookSourceType == bookSourceTypeImage || fullImageStyle);
     final List<ContentBlock> finalBlocks;
     final String contentText;
     if (hasImages) {
@@ -3367,6 +3374,22 @@ class SourceParser {
     }
     return (values: values, text: values.join('\n'), diagnostics: diagnostics);
   }
+
+  /// 文本路径的正文 HTML → 分段纯文本（Legado `HtmlFormatter.format` 的
+  /// 等价步骤）：只在文本呈现完整 HTML 标签形态时才转换（`a<b`、`x < y`
+  /// 这类纯文本比较符原样保留）；`<img>` 与其它标签一并删除。
+  static String _formatContentHtml(String text) {
+    if (!HtmlFormatter.looksLikeHtml(text)) return text;
+    return HtmlFormatter.format(text);
+  }
+
+  /// 是否含 `<img` 标签（大小写不敏感；`<image` 等标签名不同的不算）。
+  static final RegExp _imageTagPattern = RegExp(
+    r'<img\b',
+    caseSensitive: false,
+  );
+
+  static bool _hasImageTag(String value) => _imageTagPattern.hasMatch(value);
 
   String _applyReplaceRegex(
     String input,

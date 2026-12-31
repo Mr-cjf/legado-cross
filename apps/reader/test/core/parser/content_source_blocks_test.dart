@@ -531,6 +531,37 @@ void main() {
       expect(result.content, contains('纯文本正文'));
     });
 
+    test('type=0 文字源 imageStyle=FULL 时大写 IMG 标签同样进入图文块路径', () async {
+      final http = FakeSourceHttpClient(<String, Object>{_chapterUrl: 'page'});
+      final engine = FakeRuleEngine((request) {
+        if (request.rule == '#content@html') {
+          return one('<p>第一段正文</p><IMG DATA-ORIGINAL="/comic/01.jpg">');
+        }
+        return const RuleResponse();
+      });
+      final parser = SourceParser(ruleEngine: engine, httpClient: http);
+
+      final result = await parser.content(
+        _imageSource(
+          content: '#content@html',
+          imageStyle: 'FULL',
+          bookSourceType: 0,
+        ),
+        _chapterUrl,
+      );
+
+      expect(result.hasBlocks, isTrue);
+      expect(result.blocks.map((b) => b.type).toList(), <String>[
+        ContentBlock.typeText,
+        ContentBlock.typeImage,
+      ]);
+      expect(
+        result.blocks.where((b) => b.isImage).map((b) => b.src).toList(),
+        <String>['https://comic.example/comic/01.jpg'],
+      );
+      expect(result.content, '第一段正文');
+    });
+
     test('type=2 漫画源保留图文顺序和图片替代文本', () async {
       const html =
           '<html><body><div id="content">'
