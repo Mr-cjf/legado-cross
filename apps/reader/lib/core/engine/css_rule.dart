@@ -1,7 +1,7 @@
 import 'package:html/dom.dart' as dom;
-import 'package:html/parser.dart' as html_parser;
 
 import '../contracts/rule_engine.dart';
+import 'html_document_cache.dart';
 import 'regex_rule.dart';
 
 /// CSS 选择器与 Legado 默认规则的求值（基于纯 Dart `html` 包）。
@@ -54,7 +54,8 @@ class CssRule {
     if (trimmed.isEmpty) return const <String>[];
     dom.Document doc;
     try {
-      doc = html_parser.parse(content);
+      // 同一份内容在多个字段规则间复用解析结果（LRU，见 HtmlDocumentCache）。
+      doc = HtmlDocumentCache.parse(content);
     } catch (e) {
       logs.add('[css] HTML 解析失败: $e');
       return const <String>[];

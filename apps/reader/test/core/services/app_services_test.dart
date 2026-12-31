@@ -1,5 +1,8 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:legado_cross/core/contracts/rule_engine.dart';
 import 'package:legado_cross/core/contracts/source_http_client.dart';
+import 'package:legado_cross/core/engine/isolate_js_evaluator.dart';
+import 'package:legado_cross/core/engine/js_interpreter_evaluator.dart';
 import 'package:legado_cross/core/models/book_source.dart';
 import 'package:legado_cross/core/services/services.dart';
 
@@ -94,5 +97,65 @@ void main() {
       const SourceRequest(url: 'https://example.test/x'),
     );
     expect(services.httpLogStore.length, 0);
+  });
+
+  test('默认装配使用进程内 JS 求值器（inProcess）', () async {
+    final services = createDefaultAppServices();
+    addTearDown(services.close);
+
+    expect(services.parser.jsEvaluator, isA<JsInterpreterEvaluator>());
+  });
+
+  test('withHostServices 复制装配并继承自建求值器的关闭句柄与规则变量', () async {
+    final seeded = createDefaultAppServices(
+      config: const AppServicesConfig(
+        jsEvaluationMode: JsEvaluationMode.worker,
+      ),
+    );
+    final host = seeded.withHostServices();
+    addTearDown(host.close);
+
+    // 规则变量与自建 JS 求值器必须随复制保留。
+    expect(host.ruleVariables, isNotNull);
+    expect(host.ruleVariables, same(seeded.ruleVariables));
+    expect(host.parser, same(seeded.parser));
+
+    final evaluator = host.parser.jsEvaluator!;
+    final before = await evaluator.evaluate(
+      '1+1',
+      context: const RuleContext(),
+    );
+    expect(before.diagnostics, isEmpty);
+    expect(before.values, <String>['2']);
+
+    // 副本的 close 会关闭自建求值器（原装配登记的关闭句柄随复制继承）。
+    host.close();
+    final after = await evaluator.evaluate(
+      '1+1',
+      context: const RuleContext(),
+    );
+    expect(
+      after.diagnostics.map((d) => d.code),
+      contains(RuleDiagnosticCode.cancelled),
+    );
+    expect(after.values, isEmpty);
+  });
+
+  test('jsEvaluationMode=worker 时装配 IsolateJsEvaluator', () async {
+    final services = createDefaultAppServices(
+      config: const AppServicesConfig(
+        jsEvaluationMode: JsEvaluationMode.worker,
+      ),
+    );
+    addTearDown(services.close);
+
+    final evaluator = services.parser.jsEvaluator;
+    expect(evaluator, isA<IsolateJsEvaluator>());
+    final result = await evaluator!.evaluate(
+      '1+1',
+      context: const RuleContext(),
+    );
+    expect(result.diagnostics, isEmpty);
+    expect(result.values, <String>['2']);
   });
 }

@@ -21,6 +21,10 @@
 /// 包装对象不做身份缓存：每次调用都新建包装，`equals` 比较的是底层 DOM 节点
 /// 引用（同一解析文档内同一节点实例相同），因此
 /// `container.select('a').get(j).equals(link)` 这类写法成立。
+/// 底层 HTML 解析结果按内容走 [HtmlDocumentCache] 的 LRU，两次 `Jsoup.parse`
+/// 可能复用同一个 `dom.Document`；为保持上述身份语义，每次 `Jsoup.parse`
+/// 仍分配独立的解析标识，`equals` 只在同一次 `parse` 内成立（两次 `parse`
+/// 得到的文档互不相等）。
 ///
 /// 防护与容错：
 /// - HTML 长度上限 [jsJsoupMaxHtmlLength]（2 MiB），超限按码元安全边界截断后
@@ -31,8 +35,9 @@
 library;
 
 import 'package:html/dom.dart' as dom;
-import 'package:html/parser.dart' as html_parser;
 import 'package:js_interpreter/js_interpreter.dart';
+
+import 'html_document_cache.dart';
 
 /// 单次 `Jsoup.parse(html)` 接受的 HTML 最大字符数（2 MiB 量级）。
 const int jsJsoupMaxHtmlLength = 2 * 1024 * 1024;
@@ -40,10 +45,11 @@ const int jsJsoupMaxHtmlLength = 2 * 1024 * 1024;
 /// 单次 `select(css)` 返回的元素最大个数。
 const int jsJsoupMaxSelectResults = 5000;
 
-/// 包装对象内部槽名：底层 `dom.Element` / `dom.Document` / 元素列表。
+/// 包装对象内部槽名：底层 `dom.Element` / `dom.Document` / 元素列表 / 解析标识。
 const String _slotElement = 'jsoupElement';
 const String _slotDocument = 'jsoupDocument';
 const String _slotElements = 'jsoupElements';
+const String _slotParseToken = 'jsoupParseToken';
 
 /// `org.jsoup.Jsoup` 桥：按调用参数构造包装对象。
 class JsJsoupBridge {
@@ -72,23 +78,29 @@ class JsJsoupBridge {
   JSValue _parse(List<JSValue> args) {
     final html = _stringArg(args) ?? '';
     final clipped = _truncate(html, maxHtmlLength);
+    // 每次 parse 独立的解析标识：底层文档可能来自 LRU 缓存，用它维持
+    // 「两次 parse 得到的文档互不相等」的身份语义。
+    final parseToken = Object();
     dom.Document document;
     try {
-      document = html_parser.parse(clipped);
+      document = HtmlDocumentCache.parse(clipped);
     } catch (_) {
       // 解析异常不向脚本抛出：退回空文档，后续 select 得到空集合。
-      document = html_parser.parse('');
+      document = HtmlDocumentCache.parse('');
     }
-    return _documentObject(document);
+    return _documentObject(document, parseToken);
   }
 
   /// Document 包装：选择器作用于整篇文档，`attr` / `hasClass` 恒为空。
-  JSObject _documentObject(dom.Document document) {
+  JSObject _documentObject(dom.Document document, Object parseToken) {
     final object = JSValueFactory.object();
     object.setInternalSlot(_slotDocument, document);
+    object.setInternalSlot(_slotParseToken, parseToken);
     _defineMethod(object, 'select', 1, (args) {
       final css = _stringArg(args);
-      if (css == null) return _elementsObject(const <dom.Element>[]);
+      if (css == null) {
+        return _elementsObject(const <dom.Element>[], parseToken);
+      }
       List<dom.Element> found;
       try {
         found = document.querySelectorAll(css);
@@ -96,7 +108,7 @@ class JsJsoupBridge {
         // 选择器非法或解释器未实现：按无匹配处理。
         found = const <dom.Element>[];
       }
-      return _elementsObject(found);
+      return _elementsObject(found, parseToken);
     });
     _defineMethod(object, 'selectFirst', 1, (args) {
       final css = _stringArg(args);
@@ -109,7 +121,7 @@ class JsJsoupBridge {
       }
       return found == null
           ? JSValueFactory.nullValue()
-          : _elementObject(found);
+          : _elementObject(found, parseToken);
     });
     _defineMethod(
       object,
@@ -131,22 +143,26 @@ class JsJsoupBridge {
       (args) => JSValueFactory.nullValue(),
     );
     _defineMethod(object, 'equals', 1, (args) {
-      final target = _argObjectWithSlot(args, _slotDocument)
-          ?.getInternalSlot(_slotDocument);
+      final target = _argObjectWithSlot(args, _slotDocument);
       return JSValueFactory.boolean(
-        target is dom.Document && identical(target, document),
+        target != null &&
+            _hasSameParseToken(target, parseToken) &&
+            identical(target.getInternalSlot(_slotDocument), document),
       );
     });
     return object;
   }
 
   /// Element 包装。
-  JSObject _elementObject(dom.Element element) {
+  JSObject _elementObject(dom.Element element, Object parseToken) {
     final object = JSValueFactory.object();
     object.setInternalSlot(_slotElement, element);
+    object.setInternalSlot(_slotParseToken, parseToken);
     _defineMethod(object, 'select', 1, (args) {
       final css = _stringArg(args);
-      if (css == null) return _elementsObject(const <dom.Element>[]);
+      if (css == null) {
+        return _elementsObject(const <dom.Element>[], parseToken);
+      }
       List<dom.Element> found;
       try {
         found = element.querySelectorAll(css);
@@ -154,7 +170,7 @@ class JsJsoupBridge {
         // 选择器非法或解释器未实现：按无匹配处理。
         found = const <dom.Element>[];
       }
-      return _elementsObject(found);
+      return _elementsObject(found, parseToken);
     });
     _defineMethod(object, 'selectFirst', 1, (args) {
       final css = _stringArg(args);
@@ -167,7 +183,7 @@ class JsJsoupBridge {
       }
       return found == null
           ? JSValueFactory.nullValue()
-          : _elementObject(found);
+          : _elementObject(found, parseToken);
     });
     _defineMethod(
       object,
@@ -190,26 +206,28 @@ class JsJsoupBridge {
       final next = element.nextElementSibling;
       return next == null
           ? JSValueFactory.nullValue()
-          : _elementObject(next);
+          : _elementObject(next, parseToken);
     });
     _defineMethod(object, 'equals', 1, (args) {
-      final target = _argObjectWithSlot(args, _slotElement)
-          ?.getInternalSlot(_slotElement);
+      final target = _argObjectWithSlot(args, _slotElement);
       return JSValueFactory.boolean(
-        target is dom.Element && identical(target, element),
+        target != null &&
+            _hasSameParseToken(target, parseToken) &&
+            identical(target.getInternalSlot(_slotElement), element),
       );
     });
     return object;
   }
 
   /// Elements 集合包装：只读，元素个数受 [maxSelectResults] 限制。
-  JSObject _elementsObject(List<dom.Element> elements) {
+  JSObject _elementsObject(List<dom.Element> elements, Object parseToken) {
     final capped = elements.length > maxSelectResults
         ? elements.sublist(0, maxSelectResults)
         : elements;
     final list = List<dom.Element>.unmodifiable(capped);
     final object = JSValueFactory.object();
     object.setInternalSlot(_slotElements, list);
+    object.setInternalSlot(_slotParseToken, parseToken);
     _defineMethod(
       object,
       'size',
@@ -221,7 +239,7 @@ class JsJsoupBridge {
       if (index == null || index < 0 || index >= list.length) {
         return JSValueFactory.nullValue();
       }
-      return _elementObject(list[index]);
+      return _elementObject(list[index], parseToken);
     });
     _defineMethod(object, 'text', 0, (args) {
       final parts = <String>[];
@@ -249,8 +267,11 @@ class JsJsoupBridge {
       return JSValueFactory.boolean(false);
     });
     _defineMethod(object, 'equals', 1, (args) {
-      final other = _argObjectWithSlot(args, _slotElements)
-          ?.getInternalSlot(_slotElements);
+      final target = _argObjectWithSlot(args, _slotElements);
+      if (target == null || !_hasSameParseToken(target, parseToken)) {
+        return JSValueFactory.boolean(false);
+      }
+      final other = target.getInternalSlot(_slotElements);
       if (other is! List<dom.Element> || other.length != list.length) {
         return JSValueFactory.boolean(false);
       }
@@ -263,6 +284,10 @@ class JsJsoupBridge {
     });
     return object;
   }
+
+  /// 目标包装对象是否来自同一次 `Jsoup.parse` 调用。
+  static bool _hasSameParseToken(JSObject target, Object parseToken) =>
+      identical(target.getInternalSlot(_slotParseToken), parseToken);
 
   /// 以不可覆写、不可删除、可枚举的方式定义成员方法。
   static void _defineMethod(

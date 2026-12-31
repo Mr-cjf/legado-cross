@@ -230,6 +230,35 @@ class JsDiskCache {
     return entries;
   }
 
+  /// 指定 `sourceKey` 分区条目在 TTL 语义下的快照：`key -> (value, 剩余毫秒)`。
+  ///
+  /// 与 [snapshotFor] 相同：用实例自身时钟过滤过期条目，返回副本、不暴露内部
+  /// 容器；额外带出每条剩余的过期毫秒数（`null` 表示不过期）。供 isolate
+  /// worker 播种带 TTL 的影子分区，避免 `put(k, v, ttl)` 的过期语义在跨
+  /// isolate 传递时丢失（参见 `js_worker_protocol.dart` 的
+  /// `JsDiskCacheEntry`）。
+  Map<String, ({Object value, int? remainingTtlMs})> ttlSnapshotFor(
+    String? sourceKey,
+  ) {
+    final normalized = sourceKey?.trim() ?? '';
+    if (normalized.isEmpty) {
+      return <String, ({Object value, int? remainingTtlMs})>{};
+    }
+    final bucket = _buckets[normalized];
+    if (bucket == null) return <String, ({Object value, int? remainingTtlMs})>{};
+    final nowMs = _nowMs();
+    final entries = <String, ({Object value, int? remainingTtlMs})>{};
+    bucket.entries.forEach((key, entry) {
+      if (entry.isExpired(nowMs)) return;
+      final expiresAtMs = entry.expiresAtMs;
+      entries[key] = (
+        value: entry.value,
+        remainingTtlMs: expiresAtMs == null ? null : expiresAtMs - nowMs,
+      );
+    });
+    return entries;
+  }
+
   /// 为一次求值构造 `cache` 全局对象（同步方法表 `get` / `put` / `delete`）。
   ///
   /// - [sourceKey] 为当前求值上下文的内部书源标识；为空/空白时使用当次独立

@@ -181,6 +181,9 @@ class FakePersistableCookieStore implements PersistableCookieStore {
   void clear(String url) => _delegate.clear(url);
 
   @override
+  List<StoredCookie> snapshot() => _delegate.snapshot();
+
+  @override
   Future<void> flush() async {
     flushCount += 1;
     if (failFlush) {
