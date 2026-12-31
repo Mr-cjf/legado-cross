@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
+import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter/services.dart' show KeyDownEvent, LogicalKeyboardKey;
 import 'package:material_ui/material_ui.dart';
 
@@ -64,7 +66,8 @@ class ReaderPage extends StatefulWidget {
   State<ReaderPage> createState() => _ReaderPageState();
 }
 
-class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
+class _ReaderPageState extends State<ReaderPage>
+    with WidgetsBindingObserver, SingleTickerProviderStateMixin {
   static final _sessionPapers = Expando<ReaderPaperPreferences>();
   static const _imageProgressUnits = 10000;
 
@@ -72,6 +75,22 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
   late ReaderSettings _settings;
   late ReaderPaperPreferences _paperPreferences;
   Brightness? _brightnessOverride;
+
+  // ---- 主题揭示（圆形展开） ----
+  /// 揭示的目标亮度：抓图起即记录，落到 [_brightnessOverride] 前用于接管连点和降级。
+  Brightness? _revealTarget;
+
+  /// 旧画面快照，盖在圆形之外；结束、接管或退出时释放。
+  ui.Image? _revealSnapshot;
+  Offset? _revealOrigin;
+  Size? _revealSize;
+  /// 最近一次依赖的视口尺寸；变化（旋转 / 窗口调整）时安全结束揭示。
+  Size? _revealViewport;
+  late final AnimationController _revealController;
+  int _revealRevision = 0;
+  bool _revealAbortScheduled = false;
+  final _revealHostKey = GlobalKey(debugLabel: '阅读页主题揭示宿主');
+  final _nightButtonKey = GlobalKey(debugLabel: '阅读夜间主题按钮');
 
   /// 本章/本书来源操作的本地记录，只在阅读页内查看，不写正文、标题与网址。
   final _log = SourceOperationLog();
@@ -183,6 +202,10 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _revealController = AnimationController(
+      vsync: this,
+      duration: ReaderMotion.themeReveal,
+    )..addStatusListener(_handleRevealStatus);
     _scrollFractionNotifier = ValueNotifier<double>(0);
     _scrollController = ScrollController(keepScrollOffset: false);
     _readBookState(startAt: widget.initialChapterIndex);
@@ -292,11 +315,31 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final viewport = MediaQuery.sizeOf(context);
+    final viewportChanged =
+        _revealViewport != null && _revealViewport != viewport;
+    _revealViewport = viewport;
+    // 开启减少动态效果或视口尺寸变化（旋转 / 窗口调整）时立即结束揭示：
+    // 直接落到目标亮度，避免旧快照与新的按钮中心、最远角半径错位。
+    if (MediaQuery.disableAnimationsOf(context) || viewportChanged) {
+      _skipThemeReveal();
+    }
+  }
+
+  @override
   void dispose() {
     _dismissStyleSheetRoute();
     WidgetsBinding.instance.removeObserver(this);
     if (!_leaving) unawaited(_persistProgress(immediate: true));
     unawaited(widget.controller.flush());
+    _revealRevision++;
+    _revealController
+      ..removeStatusListener(_handleRevealStatus)
+      ..dispose();
+    _revealSnapshot?.dispose();
+    _revealSnapshot = null;
     _scrollController.dispose();
     _scrollFractionNotifier.dispose();
     _imagePosition.dispose();
@@ -689,11 +732,193 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     widget.onPaperPreferencesChanged?.call(next);
   }
 
+  /// 目前请求的亮度：揭示等待抓图或播放时，目标尚未落到 [_brightnessOverride]。
+  Brightness get _requestedBrightness => _revealTarget ?? _brightness;
+
+  /// 以顶栏夜间按钮为圆心切换纸色：新主题按圆形揭示展开（设计稿 550 ms）。
   void _toggleNight() {
-    final next = _brightness == Brightness.dark
+    final requested = _requestedBrightness == Brightness.dark
         ? Brightness.light
         : Brightness.dark;
-    setState(() => _brightnessOverride = next);
+    final geometry = _themeRevealGeometry();
+    if (geometry == null ||
+        requested == _brightness ||
+        MediaQuery.disableAnimationsOf(context)) {
+      _endThemeReveal();
+      setState(() => _brightnessOverride = requested);
+      return;
+    }
+    _startThemeReveal(requested, geometry.$1, geometry.$2);
+  }
+
+  /// 按钮中心（阅读页宿主局部坐标）与宿主尺寸；读不到时返回 null（走即时切换）。
+  (Offset origin, Size size)? _themeRevealGeometry() {
+    final button = _nightButtonKey.currentContext?.findRenderObject();
+    final host = _revealHostKey.currentContext?.findRenderObject();
+    if (button is! RenderBox || host is! RenderBox) return null;
+    if (!button.hasSize || !host.hasSize || host.size.isEmpty) return null;
+    final center = button.localToGlobal(button.size.center(Offset.zero));
+    return (host.globalToLocal(center), host.size);
+  }
+
+  void _startThemeReveal(Brightness target, Offset origin, Size size) {
+    final revision = ++_revealRevision;
+    final host = _revealHostKey.currentContext?.findRenderObject();
+    if (host is! RenderRepaintBoundary || !host.hasSize) {
+      _endThemeReveal();
+      setState(() => _brightnessOverride = target);
+      return;
+    }
+    final Future<ui.Image> shot;
+    try {
+      final ratio = MediaQuery.devicePixelRatioOf(context).clamp(1.0, 3.0);
+      shot = host.toImage(pixelRatio: ratio.toDouble());
+    } catch (_) {
+      // 抓图失败时直接切换，与减少动效同一降级路径。
+      _endThemeReveal();
+      setState(() => _brightnessOverride = target);
+      return;
+    }
+    // 抓图尚未完成也记录目标和几何：期间尺寸变化时降级路径可直接落定亮度并作废本次抓图。
+    _revealTarget = target;
+    _revealOrigin = origin;
+    _revealSize = size;
+    unawaited(_playThemeReveal(shot, target, origin, size, revision));
+  }
+
+  /// 抓图完成后应用新主题：旧画面留在圆外，圆内以裁剪揭示新主题。
+  Future<void> _playThemeReveal(
+    Future<ui.Image> shot,
+    Brightness target,
+    Offset origin,
+    Size size,
+    int revision,
+  ) async {
+    ui.Image? image;
+    try {
+      image = await shot;
+    } catch (_) {
+      image = null;
+    }
+    if (!mounted || revision != _revealRevision) {
+      image?.dispose();
+      return;
+    }
+    if (image == null) {
+      _endThemeReveal();
+      setState(() => _brightnessOverride = target);
+      return;
+    }
+    final host = _revealHostKey.currentContext?.findRenderObject();
+    if (host is! RenderBox || !host.hasSize || host.size != size) {
+      // 抓图期间视口 / 布局尺寸已变化：丢弃旧几何快照，直接落到目标亮度。
+      image.dispose();
+      _endThemeReveal();
+      setState(() => _brightnessOverride = target);
+      return;
+    }
+    final previous = _revealSnapshot;
+    _revealSnapshot = image;
+    _revealOrigin = origin;
+    _revealSize = size;
+    _revealTarget = target;
+    _revealController
+      ..stop()
+      ..value = 0;
+    setState(() => _brightnessOverride = target);
+    _retireRevealImage(previous);
+    unawaited(_revealController.forward());
+  }
+
+  void _handleRevealStatus(AnimationStatus status) {
+    if (status != AnimationStatus.completed) return;
+    _endThemeReveal();
+    if (mounted) setState(() {});
+  }
+
+  /// 减少动效或视口变化时立即结束揭示：目标亮度直接落定。
+  void _skipThemeReveal() {
+    final target = _revealTarget;
+    if (target == null && _revealSnapshot == null) return;
+    if (target != null) _brightnessOverride = target;
+    _endThemeReveal();
+  }
+
+  /// 结束揭示并释放快照；不改亮度、不触发重建（调用方负责）。
+  void _endThemeReveal() {
+    _revealRevision++;
+    final image = _revealSnapshot;
+    _revealSnapshot = null;
+    _revealOrigin = null;
+    _revealSize = null;
+    _revealTarget = null;
+    if (_revealController.isAnimating) _revealController.stop();
+    _retireRevealImage(image);
+  }
+
+  /// 快照可能还引用在已提交的图层里，下一帧之后再释放。
+  void _retireRevealImage(ui.Image? image) {
+    if (image == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) => image.dispose());
+  }
+
+  /// 揭示中视口或宿主尺寸变化（旋转 / 窗口调整）：下一帧结束揭示并落定目标亮度。
+  void _scheduleRevealAbort() {
+    if (_revealAbortScheduled) return;
+    final revision = _revealRevision;
+    _revealAbortScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _revealAbortScheduled = false;
+      if (!mounted || revision != _revealRevision) return;
+      if (_revealSize == null && _revealSnapshot == null) return;
+      setState(_skipThemeReveal);
+    });
+  }
+
+  /// 揭示半径：0 → 覆盖最远角的向上取整距离 + 4 逻辑像素余量（设计稿 §12.4）。
+  double _themeRevealRadius(Offset origin, Size size) {
+    final progress = ReaderMotion.themeRevealCurve.transform(
+      _revealController.value,
+    );
+    if (progress <= 0) return 0;
+    final dx = math.max(origin.dx, size.width - origin.dx);
+    final dy = math.max(origin.dy, size.height - origin.dy);
+    return (math.sqrt(dx * dx + dy * dy).ceilToDouble() + 4) * progress;
+  }
+
+  /// 圆形揭示层：圆外保留旧画面快照（不接收指针与语义），圆内露出新主题。
+  Widget? _buildThemeRevealOverlay(Size hostSize) {
+    final revealSize = _revealSize;
+    if (revealSize != null && revealSize != hostSize) {
+      // 包括抓图尚未完成、旧快照尚未建立的阶段：只要宿主尺寸与点击时不同就降级。
+      _scheduleRevealAbort();
+      return null;
+    }
+    final snapshot = _revealSnapshot;
+    final origin = _revealOrigin;
+    if (snapshot == null || origin == null) return null;
+    return Positioned.fill(
+      child: IgnorePointer(
+        child: ExcludeSemantics(
+          child: AnimatedBuilder(
+            animation: _revealController,
+            builder: (context, child) => ClipPath(
+              key: const ValueKey('reader-theme-reveal'),
+              clipper: _ThemeRevealClipper(
+                center: origin,
+                radius: _themeRevealRadius(origin, hostSize),
+              ),
+              child: child,
+            ),
+            child: RawImage(
+              image: snapshot,
+              fit: BoxFit.fill,
+              filterQuality: FilterQuality.low,
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   void _toggleChrome() {
@@ -1256,60 +1481,81 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
       },
       child: Theme(
         data: buildModuTheme(brightness: _paper.brightness),
-        child: Scaffold(
-          backgroundColor: palette.background,
-          resizeToAvoidBottomInset: false,
-          body: SafeArea(
-            child: Focus(
-              focusNode: _readerFocus,
-              autofocus: true,
-              onKeyEvent: _handleKeyEvent,
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Expanded(
-                    child: _buildReaderColumn(
-                      mode,
-                      palette,
-                      compactLandscape: compactLandscape,
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final reveal = _buildThemeRevealOverlay(constraints.biggest);
+            return Stack(
+              fit: StackFit.expand,
+              children: [
+                RepaintBoundary(
+                  key: _revealHostKey,
+                  child: Scaffold(
+                    backgroundColor: palette.background,
+                    resizeToAvoidBottomInset: false,
+                    body: SafeArea(
+                      child: Focus(
+                        focusNode: _readerFocus,
+                        autofocus: true,
+                        onKeyEvent: _handleKeyEvent,
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Expanded(
+                              child: _buildReaderColumn(
+                                mode,
+                                palette,
+                                compactLandscape: compactLandscape,
+                              ),
+                            ),
+                            if (_isDesktop && _showTocSide) ...[
+                              VerticalDivider(
+                                width: 1,
+                                thickness: 1,
+                                color: palette.divider,
+                              ),
+                              SizedBox(
+                                width: 360,
+                                child: _buildTocPanel(
+                                  onClose: () {
+                                    setState(() => _tocSideOpen = false);
+                                    _restoreFocus(
+                                      _tocReturnFocus,
+                                      _tocFocus,
+                                    );
+                                  },
+                                ),
+                              ),
+                            ],
+                            if (_isDesktop &&
+                                _styleSideOpen == true) ...[
+                              VerticalDivider(
+                                width: 1,
+                                thickness: 1,
+                                color: palette.divider,
+                              ),
+                              SizedBox(
+                                width: 316,
+                                child: _buildStylePanel(
+                                  onClose: () {
+                                    setState(() => _styleSideOpen = false);
+                                    _restoreFocus(
+                                      _styleReturnFocus,
+                                      _styleFocus,
+                                    );
+                                  },
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
                     ),
                   ),
-                  if (_isDesktop && _showTocSide) ...[
-                    VerticalDivider(
-                      width: 1,
-                      thickness: 1,
-                      color: palette.divider,
-                    ),
-                    SizedBox(
-                      width: 360,
-                      child: _buildTocPanel(
-                        onClose: () {
-                          setState(() => _tocSideOpen = false);
-                          _restoreFocus(_tocReturnFocus, _tocFocus);
-                        },
-                      ),
-                    ),
-                  ],
-                  if (_isDesktop && _styleSideOpen == true) ...[
-                    VerticalDivider(
-                      width: 1,
-                      thickness: 1,
-                      color: palette.divider,
-                    ),
-                    SizedBox(
-                      width: 316,
-                      child: _buildStylePanel(
-                        onClose: () {
-                          setState(() => _styleSideOpen = false);
-                          _restoreFocus(_styleReturnFocus, _styleFocus);
-                        },
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-          ),
+                ),
+                ?reveal,
+              ],
+            );
+          },
         ),
       ),
     );
@@ -1480,6 +1726,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
                   onTap: () => widget.onSwitchSource?.call(widget.book),
                 ),
               _ChromeButton(
+                key: _nightButtonKey,
                 icon: _brightness == Brightness.dark
                     ? Icons.light_mode_outlined
                     : Icons.dark_mode_outlined,
@@ -2799,6 +3046,7 @@ class _ChromeRegion extends StatelessWidget {
 
 class _ChromeButton extends StatelessWidget {
   const _ChromeButton({
+    super.key,
     required this.icon,
     required this.tooltip,
     required this.palette,
@@ -2834,6 +3082,27 @@ class _ChromeButton extends StatelessWidget {
       ),
     );
   }
+}
+
+/// 主题揭示的旧画面裁剪：保留圆形之外的区域，圆内露出新主题。
+class _ThemeRevealClipper extends CustomClipper<Path> {
+  const _ThemeRevealClipper({required this.center, required this.radius});
+
+  final Offset center;
+  final double radius;
+
+  @override
+  Path getClip(Size size) {
+    final bounds = Path()..addRect(Offset.zero & size);
+    if (radius <= 0) return bounds;
+    final revealed = Path()
+      ..addOval(Rect.fromCircle(center: center, radius: radius));
+    return Path.combine(PathOperation.difference, bounds, revealed);
+  }
+
+  @override
+  bool shouldReclip(_ThemeRevealClipper oldClipper) =>
+      oldClipper.center != center || oldClipper.radius != radius;
 }
 
 class _ProgressText extends StatelessWidget {

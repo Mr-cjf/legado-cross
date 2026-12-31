@@ -1,0 +1,439 @@
+{
+  "fontReport": {
+    "h1": [
+      {
+        "familyName": "WenQuanYi Zen Hei",
+        "postScriptName": "WenQuanYiZenHei",
+        "glyphCount": 2
+      }
+    ],
+    ".hero h2": [
+      {
+        "familyName": "WenQuanYi Zen Hei",
+        "postScriptName": "WenQuanYiZenHei",
+        "glyphCount": 4
+      }
+    ],
+    ".heading p": [
+      {
+        "familyName": "WenQuanYi Zen Hei",
+        "postScriptName": "WenQuanYiZenHei",
+        "glyphCount": 11
+      }
+    ],
+    "body": [],
+    ".top b": [
+      {
+        "familyName": "Liberation Serif",
+        "postScriptName": "LiberationSerif-Bold",
+        "glyphCount": 3
+      },
+      {
+        "familyName": "WenQuanYi Zen Hei",
+        "postScriptName": "WenQuanYiZenHei",
+        "glyphCount": 8
+      }
+    ],
+    ".nav-item .label": [
+      {
+        "familyName": "WenQuanYi Zen Hei",
+        "postScriptName": "WenQuanYiZenHei",
+        "glyphCount": 2
+      }
+    ],
+    ".book h3": [
+      {
+        "familyName": "WenQuanYi Zen Hei",
+        "postScriptName": "WenQuanYiZenHei",
+        "glyphCount": 4
+      }
+    ],
+    ".brand strong": [
+      {
+        "familyName": "WenQuanYi Zen Hei",
+        "postScriptName": "WenQuanYiZenHei",
+        "glyphCount": 2
+      }
+    ]
+  },
+  "results": [
+    {
+      "file": "/root/workspace/legado-cross/.agents/worktrees/dsh-7df910de-671d/docs/design/modu-ui-handoff/sidebar-navigation/previews/01-default-light-left-expanded.png",
+      "bytes": 132715,
+      "notes": "默认加载：亮色主题 + 左手模式；视口 1440 触发桌面断点(min-width:1200px)自动展开侧栏 232px，「书架 · 全部」分组。",
+      "state": {
+        "theme": "light",
+        "side": "left",
+        "shellOpen": true,
+        "h1": "书架",
+        "caption": "故事在这里，等你翻开。",
+        "message": "点击上方任一项体验交互，或进入「我的」调整侧边栏位置。",
+        "sizeText": "桌面 · 232 px · 左手",
+        "openNav": [
+          "shelf"
+        ],
+        "expandedNav": [],
+        "activeFilter": [
+          "全部"
+        ],
+        "flyoutHidden": true,
+        "flyoutText": "",
+        "sidebarRect": {
+          "x": 0,
+          "y": 91,
+          "w": 232,
+          "h": 809
+        },
+        "mainRect": {
+          "x": 232,
+          "y": 91,
+          "w": 1208,
+          "h": 809
+        },
+        "flyoutRect": null,
+        "coverCount": 7,
+        "itemCount": 0,
+        "pressedDemo": [],
+        "pressedHands": [
+          "left"
+        ],
+        "pressedColors": [],
+        "scrollWidth": 1440
+      },
+      "errors": []
+    },
+    {
+      "file": "/root/workspace/legado-cross/.agents/worktrees/dsh-7df910de-671d/docs/design/modu-ui-handoff/sidebar-navigation/previews/02-dark-right-hand.png",
+      "bytes": 130300,
+      "notes": "点击顶栏主题按钮 + 「右手」：暗色主题、右手模式（侧栏靠右展开 232px），当前页与分组保持不变。",
+      "state": {
+        "theme": "dark",
+        "side": "right",
+        "shellOpen": true,
+        "h1": "书架",
+        "caption": "故事在这里，等你翻开。",
+        "message": "侧栏和收展按钮已靠右，仍在「书架 · 全部」。",
+        "sizeText": "桌面 · 232 px · 右手",
+        "openNav": [
+          "shelf"
+        ],
+        "expandedNav": [],
+        "activeFilter": [
+          "全部"
+        ],
+        "flyoutHidden": true,
+        "flyoutText": "",
+        "sidebarRect": {
+          "x": 1208,
+          "y": 91,
+          "w": 232,
+          "h": 809
+        },
+        "mainRect": {
+          "x": 0,
+          "y": 91,
+          "w": 1208,
+          "h": 809
+        },
+        "flyoutRect": null,
+        "coverCount": 7,
+        "itemCount": 0,
+        "pressedDemo": [],
+        "pressedHands": [
+          "right"
+        ],
+        "pressedColors": [],
+        "scrollWidth": 1440
+      },
+      "errors": []
+    },
+    {
+      "file": "/root/workspace/legado-cross/.agents/worktrees/dsh-7df910de-671d/docs/design/modu-ui-handoff/sidebar-navigation/previews/03-demo04-dual-linkage-flyout.png",
+      "bytes": 107080,
+      "notes": "点击演示 04「双层联动」：一级「书架」保持高亮（绿指示条），悬浮子菜单切到「在读」分组，正文筛选出在读 3 本书；同时展示 01 凹槽与 03 悬浮子菜单。",
+      "state": {
+        "theme": "light",
+        "side": "left",
+        "shellOpen": true,
+        "h1": "书架",
+        "caption": "故事在这里，等你翻开。",
+        "message": "双层联动 · 切换书架分组，核对一级高亮和正文筛选。",
+        "sizeText": "桌面 · 232 px · 左手",
+        "openNav": [
+          "shelf"
+        ],
+        "expandedNav": [
+          "shelf"
+        ],
+        "activeFilter": [
+          "在读"
+        ],
+        "flyoutHidden": false,
+        "flyoutText": "书架 全部 在读 已读完",
+        "sidebarRect": {
+          "x": 0,
+          "y": 91,
+          "w": 232,
+          "h": 809
+        },
+        "mainRect": {
+          "x": 232,
+          "y": 91,
+          "w": 1208,
+          "h": 809
+        },
+        "flyoutRect": {
+          "x": 215,
+          "y": 183,
+          "w": 235,
+          "h": 196
+        },
+        "coverCount": 3,
+        "itemCount": 0,
+        "pressedDemo": [
+          "4"
+        ],
+        "pressedHands": [
+          "left"
+        ],
+        "pressedColors": [],
+        "scrollWidth": 1440
+      },
+      "errors": []
+    },
+    {
+      "file": "/root/workspace/legado-cross/.agents/worktrees/dsh-7df910de-671d/docs/design/modu-ui-handoff/sidebar-navigation/previews/04-demo02-collapsed-rail.png",
+      "bytes": 119649,
+      "notes": "点击演示 02「页面退让」：侧栏收起到 80px 图标栏，正文左边界从 232px 退回到 80px（按钮为 toggle，再点一次恢复）。",
+      "state": {
+        "theme": "light",
+        "side": "left",
+        "shellOpen": false,
+        "h1": "书架",
+        "caption": "故事在这里，等你翻开。",
+        "message": "页面退让 · 再点一次，观察正文如何随侧栏回到原位。",
+        "sizeText": "桌面 · 80 px · 左手",
+        "openNav": [
+          "shelf"
+        ],
+        "expandedNav": [],
+        "activeFilter": [
+          "全部"
+        ],
+        "flyoutHidden": true,
+        "flyoutText": "",
+        "sidebarRect": {
+          "x": 0,
+          "y": 91,
+          "w": 80,
+          "h": 809
+        },
+        "mainRect": {
+          "x": 80,
+          "y": 91,
+          "w": 1360,
+          "h": 809
+        },
+        "flyoutRect": null,
+        "coverCount": 7,
+        "itemCount": 0,
+        "pressedDemo": [
+          "2"
+        ],
+        "pressedHands": [
+          "left"
+        ],
+        "pressedColors": [],
+        "scrollWidth": 1440
+      },
+      "errors": []
+    },
+    {
+      "file": "/root/workspace/legado-cross/.agents/worktrees/dsh-7df910de-671d/docs/design/modu-ui-handoff/sidebar-navigation/previews/05-demo05-hand-switch-right.png",
+      "bytes": 131606,
+      "notes": "新页面亮色下点击演示 05「按钮换位」：切到右手模式，侧栏与收展按钮移到右侧，顶部工具条「右手」高亮。",
+      "state": {
+        "theme": "light",
+        "side": "right",
+        "shellOpen": true,
+        "h1": "书架",
+        "caption": "故事在这里，等你翻开。",
+        "message": "侧栏和收展按钮已靠右，仍在「书架 · 全部」。",
+        "sizeText": "桌面 · 232 px · 右手",
+        "openNav": [
+          "shelf"
+        ],
+        "expandedNav": [],
+        "activeFilter": [
+          "全部"
+        ],
+        "flyoutHidden": true,
+        "flyoutText": "",
+        "sidebarRect": {
+          "x": 1208,
+          "y": 91,
+          "w": 232,
+          "h": 809
+        },
+        "mainRect": {
+          "x": 0,
+          "y": 91,
+          "w": 1208,
+          "h": 809
+        },
+        "flyoutRect": null,
+        "coverCount": 7,
+        "itemCount": 0,
+        "pressedDemo": [
+          "5"
+        ],
+        "pressedHands": [
+          "right"
+        ],
+        "pressedColors": [],
+        "scrollWidth": 1440
+      },
+      "errors": []
+    },
+    {
+      "file": "/root/workspace/legado-cross/.agents/worktrees/dsh-7df910de-671d/docs/design/modu-ui-handoff/sidebar-navigation/previews/06-demo06-selection-continuity.png",
+      "bytes": 83782,
+      "notes": "先切到「发现 · 新书」，再点击演示 06「选中态延续」收起侧栏：提示条保留「发现 · 新书」，再次展开应保持该选中态。",
+      "state": {
+        "theme": "light",
+        "side": "left",
+        "shellOpen": false,
+        "h1": "发现",
+        "caption": "从一份新书单开始。",
+        "message": "选中态延续 · 保留「发现 · 新书」和滚动位置，再点一次可复核。",
+        "sizeText": "桌面 · 80 px · 左手",
+        "openNav": [
+          "discover"
+        ],
+        "expandedNav": [],
+        "activeFilter": [
+          "新书"
+        ],
+        "flyoutHidden": true,
+        "flyoutText": "",
+        "sidebarRect": {
+          "x": 0,
+          "y": 91,
+          "w": 80,
+          "h": 809
+        },
+        "mainRect": {
+          "x": 80,
+          "y": 91,
+          "w": 1360,
+          "h": 809
+        },
+        "flyoutRect": null,
+        "coverCount": 4,
+        "itemCount": 0,
+        "pressedDemo": [
+          "6"
+        ],
+        "pressedHands": [
+          "left"
+        ],
+        "pressedColors": [],
+        "scrollWidth": 1440
+      },
+      "errors": []
+    },
+    {
+      "file": "/root/workspace/legado-cross/.agents/worktrees/dsh-7df910de-671d/docs/design/modu-ui-handoff/sidebar-navigation/previews/07-profile-navigation-settings.png",
+      "bytes": 75620,
+      "notes": "点击标题栏「导航设置」进入「我的 · 导航设置」：左右手切换设置项与滑动手势说明。",
+      "state": {
+        "theme": "light",
+        "side": "left",
+        "shellOpen": true,
+        "h1": "我的",
+        "caption": "调整阅读空间。",
+        "message": "点击上方任一项体验交互，或进入「我的」调整侧边栏位置。",
+        "sizeText": "桌面 · 232 px · 左手",
+        "openNav": [
+          "profile"
+        ],
+        "expandedNav": [],
+        "activeFilter": [
+          "导航设置"
+        ],
+        "flyoutHidden": true,
+        "flyoutText": "",
+        "sidebarRect": {
+          "x": 0,
+          "y": 91,
+          "w": 232,
+          "h": 809
+        },
+        "mainRect": {
+          "x": 232,
+          "y": 91,
+          "w": 1208,
+          "h": 809
+        },
+        "flyoutRect": null,
+        "coverCount": 0,
+        "itemCount": 0,
+        "pressedDemo": [],
+        "pressedHands": [
+          "left",
+          "left"
+        ],
+        "pressedColors": [],
+        "scrollWidth": 1440
+      },
+      "errors": []
+    },
+    {
+      "file": "/root/workspace/legado-cross/.agents/worktrees/dsh-7df910de-671d/docs/design/modu-ui-handoff/sidebar-navigation/previews/08-profile-appearance-settings.png",
+      "bytes": 67881,
+      "notes": "在「我的」点击分组「外观」：亮色/暗色主题切换设置项。",
+      "state": {
+        "theme": "light",
+        "side": "left",
+        "shellOpen": true,
+        "h1": "我的",
+        "caption": "调整阅读空间。",
+        "message": "点击上方任一项体验交互，或进入「我的」调整侧边栏位置。",
+        "sizeText": "桌面 · 232 px · 左手",
+        "openNav": [
+          "profile"
+        ],
+        "expandedNav": [],
+        "activeFilter": [
+          "外观"
+        ],
+        "flyoutHidden": true,
+        "flyoutText": "",
+        "sidebarRect": {
+          "x": 0,
+          "y": 91,
+          "w": 232,
+          "h": 809
+        },
+        "mainRect": {
+          "x": 232,
+          "y": 91,
+          "w": 1208,
+          "h": 809
+        },
+        "flyoutRect": null,
+        "coverCount": 0,
+        "itemCount": 0,
+        "pressedDemo": [],
+        "pressedHands": [
+          "left"
+        ],
+        "pressedColors": [
+          "light"
+        ],
+        "scrollWidth": 1440
+      },
+      "errors": []
+    }
+  ]
+}

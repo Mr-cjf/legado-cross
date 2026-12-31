@@ -240,9 +240,13 @@ void main() {
     await tester.tap(addButton);
     expect(actions, ['search', 'import']);
 
-    // 底部导航（紧凑档）主要入口可见并触发回调。
-    final discover = find.text('发现').hitTestable();
-    final sources = find.text('书源').hitTestable();
+    // 手机图标栏（紧凑档）主要入口可见并触发回调。
+    final discover = find
+        .byKey(const ValueKey<String>('shelf-nav-discover'))
+        .hitTestable();
+    final sources = find
+        .byKey(const ValueKey<String>('shelf-nav-sources'))
+        .hitTestable();
     expect(discover, findsOneWidget);
     expect(sources, findsOneWidget);
     await tester.tap(discover);
@@ -561,16 +565,19 @@ void main() {
       size: const Size(360, 700),
     );
 
-    // 360 宽（<600）：手机档底部导航 >=70px，无侧栏。
+    // 360 宽（<600）：手机档取消底部标签栏，改为 72px 图标侧栏。
     expect(tester.takeException(), isNull);
-    expect(find.byType(ShelfSidebar), findsNothing);
-    expect(find.byType(NavigationBar), findsOneWidget);
+    expect(find.byType(NavigationBar), findsNothing);
+    expect(find.byType(ShelfSidebar), findsOneWidget);
+    expect(tester.getSize(find.byType(ShelfSidebar)).width, 72);
     expect(
-      tester.getSize(find.byType(NavigationBar)).height,
-      greaterThanOrEqualTo(70),
+      find.byKey(const ValueKey<String>('shelf-nav-discover')).hitTestable(),
+      findsOneWidget,
     );
-    expect(find.text('发现').hitTestable(), findsOneWidget);
-    expect(find.text('书源').hitTestable(), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey<String>('shelf-nav-sources')).hitTestable(),
+      findsOneWidget,
+    );
 
     // 手机书架内查找为全屏；输入查询词后只匹配「看潮」。
     final shelfSearchEntry = find.byTooltip('书架内查找');
@@ -584,7 +591,7 @@ void main() {
     expect(_title('看潮'), findsOneWidget);
     expect(_title('退潮'), findsNothing);
 
-    // 600 宽（中屏起始）：底栏隐藏、出现 80px 图标侧栏，查找词与匹配结果保留。
+    // 600 宽（中屏起始）：无底部标签栏，侧栏为 80px 图标栏，查找词与匹配结果保留。
     tester.view.physicalSize = const Size(600, 700);
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
@@ -635,9 +642,10 @@ void main() {
     expect(find.text('1 本书'), findsOneWidget);
     await tester.tap(find.byTooltip('关闭书架内查找'));
     await tester.pumpAndSettle();
-    expect(find.byType(NavigationBar), findsOneWidget);
+    expect(find.byType(ShelfSidebar), findsOneWidget);
+    expect(tester.getSize(find.byType(ShelfSidebar)).width, 72);
     expect(_title('退潮').hitTestable(), findsOneWidget);
-    await tester.tap(find.text('发现'));
+    await tester.tap(find.byKey(const ValueKey<String>('shelf-nav-discover')));
     expect(actions.last, 'discover');
     expect(tester.takeException(), isNull);
   });
@@ -670,7 +678,8 @@ void main() {
 
     // 599 宽（<600，紧凑 3 列网格）：网络书卡片完整显示作者与书源，无底部溢出。
     expect(tester.takeException(), isNull);
-    expect(find.byType(ShelfSidebar), findsNothing);
+    expect(find.byType(ShelfSidebar), findsOneWidget);
+    expect(tester.getSize(find.byType(ShelfSidebar)).width, 72);
     final grid = tester.widget<SliverGrid>(find.byType(SliverGrid));
     expect(
       (grid.gridDelegate as SliverGridDelegateWithFixedCrossAxisCount)

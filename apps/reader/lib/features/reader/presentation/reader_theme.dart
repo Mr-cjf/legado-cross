@@ -565,6 +565,12 @@ class ReaderMotion {
   static const Duration fast = Duration(milliseconds: 180);
   static const Duration medium = Duration(milliseconds: 320);
   static const Duration slow = Duration(milliseconds: 520);
+
+  /// 昼夜主题的圆形揭示（设计稿定稿 550 ms、`cubic-bezier(.38, 0, .22, 1)`）。
+  /// 只用于主题揭示；快 / 中 / 慢三档保持原值。
+  static const Duration themeReveal = Duration(milliseconds: 550);
+  static const Curve themeRevealCurve = Cubic(0.38, 0, 0.22, 1);
+
   static const Curve enter = Curves.easeOutCubic;
   static const Curve emphasized = Curves.easeOutExpo;
   static const Curve pop = Curves.easeOutBack;

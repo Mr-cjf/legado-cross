@@ -1,5 +1,8 @@
 import 'dart:async';
 
+import 'package:flutter/scheduler.dart' show SchedulerBinding, SchedulerPhase;
+import 'package:flutter/services.dart'
+    show KeyDownEvent, KeyRepeatEvent, LogicalKeyboardKey;
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/models/book_source.dart';
@@ -8,8 +11,11 @@ import '../../../core/parser/parse_models.dart';
 import '../../../core/parser/search_merger.dart';
 import '../data/reader_controller.dart';
 import '../data/reader_models.dart';
+import '../data/reader_storage.dart';
+import '../data/search_history_store.dart';
 import '../data/source_import_service.dart';
 import 'book_result_row.dart';
+import 'book_search_suggestions.dart';
 import 'reader_theme.dart';
 import 'region_status.dart';
 import 'shelf_components.dart' show splitBookSourceGroups;
@@ -144,6 +150,7 @@ class BookSearchPage extends StatefulWidget {
     this.onBack,
     this.staticExternalSources = false,
     this.staticExternalSourcePredicate,
+    this.searchHistory,
   });
 
   final ReaderController controller;
@@ -154,6 +161,9 @@ class BookSearchPage extends StatefulWidget {
   final VoidCallback? onOpenDiscover;
   final FutureOr<void> Function()? onOpenSources;
   final VoidCallback? onBack;
+
+  /// 最近搜索记录存储；省略时写入本机应用支持目录，插件不可用时退回内存。
+  final SearchHistoryStore? searchHistory;
 
   /// 是否把外部静态源当作仅记录来源（页面参数或服务旗标任一启用）。
   final bool staticExternalSources;
@@ -169,9 +179,19 @@ class _BookSearchPageState extends State<BookSearchPage> {
   static const _pageSize = 3;
   static const _allSources = 'all';
 
+  /// 框下联想：停输 200ms 再匹配、至多 8 条（设计稿 §16.3、U-10）。
+  static const Duration _suggestDebounce = Duration(milliseconds: 200);
+  static const int _maxSuggestions = 8;
+
+  /// 面板与输入外壳的间距、键盘上方留白、列表高度上限（设计稿「位置与尺寸提案」）。
+  static const double _suggestGap = 6;
+  static const double _suggestKeyboardGap = 12;
+  static const double _suggestCapCompact = 220;
+  static const double _suggestCapWide = 272;
+
   final _log = SourceOperationLog();
   late final _query = TextEditingController(text: widget.initialQuery);
-  final _queryFocus = FocusNode(debugLabel: '搜书关键词');
+  late final FocusNode _queryFocus;
   final _submitFocus = FocusNode(debugLabel: '开始搜书');
   final _previousPageFocus = FocusNode(debugLabel: '上一页');
   final _nextPageFocus = FocusNode(debugLabel: '下一页');
@@ -179,6 +199,23 @@ class _BookSearchPageState extends State<BookSearchPage> {
     debugLabel: '搜书结果摘要',
     skipTraversal: true,
   );
+  final _suggestLink = LayerLink();
+  final _suggestScroll = ScrollController();
+  final _suggestPortal = OverlayPortalController();
+  final _fieldShellKey = GlobalKey(debugLabel: '搜书输入外壳');
+  final Object _suggestTapGroup = Object();
+  Timer? _suggestTimer;
+  SearchHistoryStore? _historyStore;
+  List<String> _history = const [];
+  List<SearchSuggestion> _suggestions = const [];
+  int _activeSuggestion = -1;
+  bool _suggestOpen = false;
+  bool _suggestLoading = false;
+  bool _suggestFitting = false;
+  double? _suggestMaxHeight;
+  bool _settingQuery = false;
+  late String _lastQueryText;
+  late bool _lastComposing;
   List<BookSource> _sources = const [];
   List<BookSource> _participatingSources = const [];
   List<SearchBookGroup> _groups = const [];
@@ -196,7 +233,16 @@ class _BookSearchPageState extends State<BookSearchPage> {
   @override
   void initState() {
     super.initState();
+    _queryFocus = FocusNode(
+      debugLabel: '搜书关键词',
+      onKeyEvent: _handleFieldKeyEvent,
+    );
+    _lastQueryText = _query.text;
+    _lastComposing = _query.value.composing.isValid;
+    _queryFocus.addListener(_handleQueryFocusChanged);
+    _query.addListener(_handleQueryValueChanged);
     unawaited(_loadSources());
+    unawaited(_loadSearchHistory());
   }
 
   @override
@@ -205,7 +251,8 @@ class _BookSearchPageState extends State<BookSearchPage> {
     if (oldWidget.importService != widget.importService ||
         oldWidget.initialQuery != widget.initialQuery ||
         oldWidget.initialSourceUrl != widget.initialSourceUrl) {
-      _query.text = widget.initialQuery;
+      _setQueryText(widget.initialQuery);
+      _closeSuggestions();
       _submitted = null;
       _groups = const [];
       _failures = const [];
@@ -216,6 +263,10 @@ class _BookSearchPageState extends State<BookSearchPage> {
 
   @override
   void dispose() {
+    _suggestTimer?.cancel();
+    _queryFocus.removeListener(_handleQueryFocusChanged);
+    _query.removeListener(_handleQueryValueChanged);
+    _suggestScroll.dispose();
     _log.dispose();
     _query.dispose();
     _queryFocus.dispose();
@@ -350,6 +401,274 @@ class _BookSearchPageState extends State<BookSearchPage> {
   int get _scopedStaticExternalCount =>
       _scopedSources.where(_isStaticExternalSource).length;
 
+  // ---------------------------------------------------------------------
+  // 框下联想（设计稿 search-suggest：输入联想、历史、键盘与读屏）
+  // ---------------------------------------------------------------------
+
+  bool get _isComposing => _query.value.composing.isValid;
+
+  /// 列表高度上限：手机 220（4 行）、宽屏 272（5 行），含内边距与描边。
+  double _suggestCap() => MediaQuery.sizeOf(context).width < 600
+      ? _suggestCapCompact
+      : _suggestCapWide;
+
+  Future<void> _loadSearchHistory() async {
+    SearchHistoryStore? store = widget.searchHistory;
+    if (store == null) {
+      try {
+        store = SearchHistoryStore(
+          await FileReaderStorage.createDefault(),
+          maxEntries: _maxSuggestions,
+        );
+      } catch (_) {
+        store = null;
+      }
+    }
+    if (!mounted) return;
+    _historyStore = store;
+    if (store == null) return;
+    final entries = await store.load();
+    if (!mounted || entries.isEmpty) return;
+    setState(() => _history = entries);
+    if (_suggestOpen) _renderSuggestions();
+  }
+
+  void _recordSearchTerm(String keyword) {
+    final next = recordSearchTerm(
+      _history,
+      keyword,
+      maxEntries: _maxSuggestions,
+    );
+    if (sameSearchTerms(next, _history)) return;
+    setState(() => _history = next);
+    final store = _historyStore;
+    if (store != null) unawaited(store.save(next));
+  }
+
+  /// 程序回填输入框：不触发联想计时（选中建议、初始词与快捷词共用）。
+  void _setQueryText(String text) {
+    _settingQuery = true;
+    _query.value = _query.value.copyWith(
+      text: text,
+      selection: TextSelection.collapsed(offset: text.length),
+      composing: TextRange.empty,
+    );
+    _lastQueryText = _query.text;
+    _lastComposing = _query.value.composing.isValid;
+    _settingQuery = false;
+  }
+
+  void _handleQueryFocusChanged() {
+    if (!mounted) return;
+    if (_queryFocus.hasFocus) {
+      if (!_suggestOpen && !_isComposing) _renderSuggestions();
+    } else {
+      _closeSuggestions();
+    }
+  }
+
+  void _handleQueryTap() {
+    if (!_suggestOpen && !_isComposing) _renderSuggestions();
+  }
+
+  /// 输入监听：文本或输入法组合状态变化才重建联想（光标移动不重建）。
+  void _handleQueryValueChanged() {
+    final value = _query.value;
+    final text = value.text;
+    final composing = value.composing.isValid;
+    if (text == _lastQueryText && composing == _lastComposing) return;
+    _lastQueryText = text;
+    _lastComposing = composing;
+    if (_settingQuery || !_queryFocus.hasFocus) return;
+    _suggestTimer?.cancel();
+    _suggestTimer = null;
+    if (composing) {
+      // 输入法组合期间暂停联想，组合结束再计时。
+      _closeSuggestions();
+      return;
+    }
+    if (text.trim().isEmpty) {
+      _renderSuggestions();
+      return;
+    }
+    _renderSuggestions(loading: true);
+    _suggestTimer = Timer(_suggestDebounce, () {
+      _suggestTimer = null;
+      if (mounted) _renderSuggestions();
+    });
+  }
+
+  void _renderSuggestions({bool loading = false}) {
+    final query = _query.text.trim();
+    final items = loading
+        ? const <SearchSuggestion>[]
+        : buildSearchSuggestions(
+            query: query,
+            books: widget.controller.books,
+            history: _history,
+            limit: _maxSuggestions,
+          );
+    // 空词且没有历史时不展开（设计稿 U-11）。
+    if (!loading && query.isEmpty && items.isEmpty) {
+      _closeSuggestions();
+      return;
+    }
+    setState(() {
+      _suggestions = items;
+      _suggestLoading = loading;
+      _activeSuggestion = -1;
+      _suggestOpen = true;
+    });
+    _syncSuggestOverlay();
+    if (_suggestScroll.hasClients) _suggestScroll.jumpTo(0);
+    _schedulePanelFit();
+  }
+
+  void _closeSuggestions() {
+    _suggestTimer?.cancel();
+    _suggestTimer = null;
+    if (!_suggestOpen &&
+        _suggestions.isEmpty &&
+        !_suggestLoading &&
+        _activeSuggestion < 0) {
+      return;
+    }
+    if (!mounted) return;
+    setState(() {
+      _suggestOpen = false;
+      _suggestions = const [];
+      _suggestLoading = false;
+      _activeSuggestion = -1;
+    });
+    _syncSuggestOverlay();
+  }
+
+  /// 浮层开合跟随 [_suggestOpen]；构建期间不能改浮层，延后到本帧结束。
+  void _syncSuggestOverlay() {
+    if (_suggestOpen == _suggestPortal.isShowing) return;
+    if (SchedulerBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _syncSuggestOverlay();
+      });
+      return;
+    }
+    if (_suggestOpen) {
+      _suggestPortal.show();
+    } else {
+      _suggestPortal.hide();
+    }
+  }
+
+  void _activateSuggestion(int index) {
+    if (!_suggestOpen || index < 0 || index >= _suggestions.length) return;
+    if (_activeSuggestion == index) return;
+    setState(() => _activeSuggestion = index);
+    _ensureActiveVisible(index);
+  }
+
+  /// 高亮项跟随滚动，只在列表溢出时生效。
+  void _ensureActiveVisible(int index) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_suggestScroll.hasClients) return;
+      final position = _suggestScroll.position;
+      const row = SearchSuggestionPanel.rowHeight;
+      final top = index * row;
+      final bottom = top + row;
+      final double? target;
+      if (top < position.pixels) {
+        target = top;
+      } else if (bottom > position.pixels + position.viewportDimension) {
+        target = bottom - position.viewportDimension;
+      } else {
+        target = null;
+      }
+      if (target == null) return;
+      _suggestScroll.jumpTo(
+        target.clamp(position.minScrollExtent, position.maxScrollExtent),
+      );
+    });
+  }
+
+  /// 面板可用高度：取设计上限与键盘上方空间的较小值，不足一行则收起。
+  void _schedulePanelFit() {
+    if (_suggestFitting) return;
+    _suggestFitting = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _suggestFitting = false;
+      if (!mounted || !_suggestOpen) return;
+      final box = _fieldShellKey.currentContext?.findRenderObject();
+      if (box is! RenderBox || !box.hasSize) return;
+      final fieldBottom = box.localToGlobal(Offset(0, box.size.height)).dy;
+      final media = MediaQuery.of(context);
+      final visibleBottom =
+          media.size.height - media.viewInsets.bottom - _suggestKeyboardGap;
+      final room = visibleBottom - (fieldBottom + _suggestGap);
+      final cap = _suggestCap();
+      final next = room < cap ? room : cap;
+      if (next < SearchSuggestionPanel.minHeight) {
+        _closeSuggestions();
+        return;
+      }
+      if (_suggestMaxHeight == next) return;
+      setState(() => _suggestMaxHeight = next);
+    });
+  }
+
+  KeyEventResult _handleFieldKeyEvent(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+    final key = event.logicalKey;
+    final down = key == LogicalKeyboardKey.arrowDown;
+    final up = key == LogicalKeyboardKey.arrowUp;
+    if (down || up) {
+      if (_isComposing) return KeyEventResult.ignored;
+      if (!_suggestOpen) _renderSuggestions();
+      if (_suggestions.isEmpty) return KeyEventResult.ignored;
+      final current = _activeSuggestion;
+      final next = current < 0
+          ? (down ? 0 : _suggestions.length - 1)
+          : (current + (down ? 1 : -1)).clamp(0, _suggestions.length - 1);
+      _activateSuggestion(next);
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.escape) {
+      // Esc 保留输入并收起，先于全局快捷键处理。
+      if (!_suggestOpen) return KeyEventResult.ignored;
+      _closeSuggestions();
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.tab) {
+      // Tab 收起后按自然顺序移出，不拦截默认焦点遍历。
+      _closeSuggestions();
+      return KeyEventResult.ignored;
+    }
+    if (key == LogicalKeyboardKey.enter ||
+        key == LogicalKeyboardKey.numpadEnter) {
+      if (_isComposing) return KeyEventResult.ignored;
+      final active =
+          _activeSuggestion >= 0 && _activeSuggestion < _suggestions.length
+          ? _suggestions[_activeSuggestion]
+          : null;
+      // 无活动项时交给默认提交（搜索输入框原词），有活动项才选中提交。
+      if (active == null) return KeyEventResult.ignored;
+      _submitTerm(active.label);
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  /// 搜索提交入口：记入最近搜索并回填去空格后的词，校验仍由 [_search] 负责。
+  void _submitTerm(String raw, {bool retry = false}) {
+    final keyword = raw.trim();
+    if (!retry && keyword.isNotEmpty && keyword.length <= 60) {
+      _recordSearchTerm(keyword);
+      if (keyword != _query.text) _setQueryText(keyword);
+    }
+    unawaited(_search(raw, retry: retry));
+  }
+
   bool _isPagerFocus(FocusNode? node) =>
       node == _previousPageFocus || node == _nextPageFocus;
 
@@ -401,6 +720,7 @@ class _BookSearchPageState extends State<BookSearchPage> {
   }
 
   Future<void> _search(String raw, {bool retry = false}) async {
+    _closeSuggestions();
     final keyword = raw.trim();
     if (keyword.isEmpty || keyword.length > 60) {
       _log.note('搜书', code: '未发送', field: keyword.isEmpty ? '关键词为空' : '关键词超长');
@@ -476,11 +796,24 @@ class _BookSearchPageState extends State<BookSearchPage> {
       }
       _page = _page.clamp(0, _pageCount - 1).toInt();
     });
-    if (pagerFocused) _restoreFocusAfterPagerChange();
+    if (pagerFocused) {
+      _restoreFocusAfterPagerChange();
+    } else {
+      _focusResultSummaryAfterSubmit();
+    }
+  }
+
+  /// 提交后焦点移到结果摘要（§13.1）；输入框已不在焦点时不抢焦点。
+  void _focusResultSummaryAfterSubmit() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_queryFocus.hasFocus) return;
+      _focusResultSummaryOrQuery();
+    });
   }
 
   void _setScope(String scope) {
     if (_scope == scope) return;
+    _closeSuggestions();
     setState(() {
       _scope = scope;
       _scopeReset = false;
@@ -521,6 +854,8 @@ class _BookSearchPageState extends State<BookSearchPage> {
     final back =
         widget.onBack ??
         (Navigator.canPop(context) ? () => Navigator.maybePop(context) : null);
+    // 键盘或窗口变化后面板可用高度需要重算。
+    if (_suggestOpen) _schedulePanelFit();
 
     return Scaffold(
       backgroundColor: palette.paper,
@@ -600,46 +935,125 @@ class _BookSearchPageState extends State<BookSearchPage> {
     ],
   );
 
+  /// 输入外壳：浮层锚点、语义开合（expanded / controlsNodes）与浮层宿主。
+  Widget _buildQueryField(BuildContext context) {
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final width = constraints.maxWidth;
+        final field = TextField(
+          controller: _query,
+          focusNode: _queryFocus,
+          textInputAction: TextInputAction.search,
+          onChanged: (_) {
+            if (_fieldError != null) setState(() => _fieldError = null);
+          },
+          onTap: _handleQueryTap,
+          // 已聚焦时再点输入框也要重新展开（收起后要能点回来）。
+          onTapAlwaysCalled: true,
+          onSubmitted: _submitTerm,
+          decoration: InputDecoration(
+            labelText: '搜索书名或作者',
+            hintText: '输入书名或作者',
+            error: _fieldError == null
+                ? null
+                : Semantics(
+                    // InputDecorator 仅在平台不支持 announce 时给错误加 liveRegion，这里在支持的平台补上。
+                    liveRegion: MediaQuery.supportsAnnounceOf(context),
+                    child: Text(_fieldError!),
+                  ),
+            prefixIcon: const Icon(Icons.search_rounded),
+            suffixIcon: IconButton(
+              key: const ValueKey('book-search-submit'),
+              tooltip: '开始搜书',
+              focusNode: _submitFocus,
+              constraints: const BoxConstraints(
+                minWidth: kModuMinTapTarget,
+                minHeight: kModuMinTapTarget,
+              ),
+              onPressed: _loadingSources || _sourcesFailed
+                  ? null
+                  : () => _submitTerm(_query.text),
+              icon: const Icon(Icons.arrow_forward_rounded),
+            ),
+          ),
+        );
+        return Semantics(
+          container: true,
+          expanded: _suggestOpen,
+          // 组合框角色在当前 Flutter 版本未实现（debug 断言抛错），这里只暴露开合与关联。
+          controlsNodes: _suggestOpen
+              ? const <String>{kSearchSuggestionListId}
+              : null,
+          child: TapRegion(
+            groupId: _suggestTapGroup,
+            onTapOutside: (_) => _closeSuggestions(),
+            child: OverlayPortal(
+              controller: _suggestPortal,
+              overlayChildBuilder: (context) =>
+                  _buildSuggestOverlay(context, width, reduceMotion),
+              child: CompositedTransformTarget(
+                link: _suggestLink,
+                child: KeyedSubtree(key: _fieldShellKey, child: field),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  /// 框下浮层：跟随输入外壳底部 6px、左右齐边，宽度不含搜索范围。
+  Widget _buildSuggestOverlay(
+    BuildContext context,
+    double width,
+    bool reduceMotion,
+  ) {
+    if (!_suggestOpen || width <= 0) return const SizedBox.shrink();
+    final height = _suggestMaxHeight ?? _suggestCap();
+    return CompositedTransformFollower(
+      link: _suggestLink,
+      showWhenUnlinked: false,
+      targetAnchor: Alignment.bottomLeft,
+      followerAnchor: Alignment.topLeft,
+      offset: const Offset(0, _suggestGap),
+      // 浮层继承 Overlay 的紧约束，Align 放松后按输入框宽度排版（不撑满屏）。
+      child: Align(
+        alignment: Alignment.topLeft,
+        child: TapRegion(
+          groupId: _suggestTapGroup,
+          child: SizedBox(
+            width: width,
+            child: _SuggestAppear(
+              reduceMotion: reduceMotion,
+              child: SearchSuggestionPanel(
+                items: _suggestions,
+                activeIndex: _activeSuggestion,
+                loading: _suggestLoading,
+                query: _query.text,
+                maxHeight: height,
+                reduceMotion: reduceMotion,
+                scrollController: _suggestScroll,
+                onSelected: (suggestion) => _submitTerm(suggestion.label),
+                onHover: _activateSuggestion,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildMain(BuildContext context, double workspace) {
     final palette = ModuPalette.of(context);
     final sourceCount = _scopedSources.length;
     final staticExternalCount = _scopedStaticExternalCount;
     final searchableCount = _scopedSearchableSources.length;
-    final queryField = TextField(
-      controller: _query,
-      focusNode: _queryFocus,
-      textInputAction: TextInputAction.search,
-      onChanged: (_) {
-        if (_fieldError != null) setState(() => _fieldError = null);
-      },
-      onSubmitted: _search,
-      decoration: InputDecoration(
-        labelText: '搜索书名或作者',
-        hintText: '输入书名或作者',
-        error: _fieldError == null
-            ? null
-            : Semantics(
-                // InputDecorator 仅在平台不支持 announce 时给错误加 liveRegion，这里在支持的平台补上。
-                liveRegion: MediaQuery.supportsAnnounceOf(context),
-                child: Text(_fieldError!),
-              ),
-        prefixIcon: const Icon(Icons.search_rounded),
-        suffixIcon: IconButton(
-          key: const ValueKey('book-search-submit'),
-          tooltip: '开始搜书',
-          focusNode: _submitFocus,
-          constraints: const BoxConstraints(
-            minWidth: kModuMinTapTarget,
-            minHeight: kModuMinTapTarget,
-          ),
-          onPressed: _loadingSources || _sourcesFailed
-              ? null
-              : () => _search(_query.text),
-          icon: const Icon(Icons.arrow_forward_rounded),
-        ),
-      ),
-    );
+    final queryField = _buildQueryField(context);
     final scopeField = _buildScope();
+    final narrow = workspace <= 600;
+    // 窄屏展开联想时暂时隐藏被覆盖的范围控件（设计稿「范围与胶囊」）。
+    final hideScope = narrow && _suggestOpen;
 
     return Align(
       alignment: AlignmentDirectional.topStart,
@@ -648,10 +1062,12 @@ class _BookSearchPageState extends State<BookSearchPage> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            if (workspace <= 600) ...[
+            if (narrow) ...[
               queryField,
-              const SizedBox(height: 10),
-              scopeField,
+              if (!hideScope) ...[
+                const SizedBox(height: 10),
+                scopeField,
+              ],
             ] else
               Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -856,10 +1272,7 @@ class _BookSearchPageState extends State<BookSearchPage> {
                         children: [
                           const Text('试试搜索'),
                           TextButton(
-                            onPressed: () {
-                              _query.text = '雾港来信';
-                              unawaited(_search(_query.text));
-                            },
+                            onPressed: () => _submitTerm('雾港来信'),
                             child: const Text('雾港来信'),
                           ),
                           if (workspace <= 1050 &&
@@ -919,4 +1332,71 @@ class _BookSearchPageState extends State<BookSearchPage> {
       ],
     ),
   );
+}
+
+/// 面板出现动画：淡入并下移 3px，150ms；减少动效时直接呈现（设计稿「出现与收起」）。
+class _SuggestAppear extends StatefulWidget {
+  const _SuggestAppear({required this.reduceMotion, required this.child});
+
+  final bool reduceMotion;
+  final Widget child;
+
+  @override
+  State<_SuggestAppear> createState() => _SuggestAppearState();
+}
+
+class _SuggestAppearState extends State<_SuggestAppear>
+    with SingleTickerProviderStateMixin {
+  static const Duration _duration = Duration(milliseconds: 150);
+  static const double _shift = 3;
+
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: _duration,
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.reduceMotion) {
+      _controller.value = 1;
+    } else {
+      _controller.forward();
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant _SuggestAppear oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.reduceMotion && _controller.value != 1) {
+      _controller.value = 1;
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (widget.reduceMotion) return widget.child;
+    return AnimatedBuilder(
+      animation: _controller,
+      child: widget.child,
+      builder: (context, child) {
+        final t = Curves.easeOut.transform(_controller.value);
+        return Opacity(
+          opacity: t,
+          // 淡入期间也保留语义：加载与建议条数要即时播报，不等动画结束。
+          alwaysIncludeSemantics: true,
+          child: Transform.translate(
+            offset: Offset(0, _shift * (1 - t)),
+            child: child,
+          ),
+        );
+      },
+    );
+  }
 }

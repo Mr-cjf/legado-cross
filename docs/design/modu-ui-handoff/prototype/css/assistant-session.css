@@ -1321,8 +1321,8 @@
 
 @media (max-width: 599px) {
   #view-assistant .assistant-layout {
-    --assistant-shell-space: calc(175px + env(safe-area-inset-top) + env(safe-area-inset-bottom));
-    --assistant-composer-offset: calc(70px + env(safe-area-inset-bottom));
+    --assistant-shell-space: calc(105px + env(safe-area-inset-top) + env(safe-area-inset-bottom));
+    --assistant-composer-offset: env(safe-area-inset-bottom);
   }
 
   #assistant-workspace-tabs { align-self: stretch; }

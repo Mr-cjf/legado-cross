@@ -2,6 +2,33 @@
 
 组件尺寸取自当前离线原型。Flutter 按逻辑像素实现，浏览器现状和 Flutter 验收条件在对应组件下标注。视图编号沿用交接索引。[原型](./prototype/discovery.html) · [交接索引](./README.md) · [历史实测](./verification.md)
 
+## 规范状态与唯一入口（先读）
+
+**唯一入口**：本文件是墨读 UI 规范的唯一入口。其他文档、设计稿或代码注释与本文件冲突时，按本章「口径与冲突处置」表的处置执行；用户确认后的口径必须回写本文件，不得只留在设计稿或对话记录里。
+
+**规范版本**：统一版（在原有 §1–§11 基础上并入三份新设计稿）。§1–§11 为离线原型与历史实测；§12 起为跨设计稿的统一口径与强制流程；§17 为多端自适应强制规范（断点形态、安全区、文本缩放、输入方式、动态变化、浮层叠加与验收清单）。
+
+| 域 | 权威来源 | 状态 | 细目 |
+| --- | --- | --- | --- |
+| 现有原型（书架、发现、搜书、详情、目录、文字/图文阅读） | 本文件 §1–§11 + [交互原稿](./prototype/discovery.html) | 已实测 | [历史实测](./verification.md) |
+| 昼夜主题圆形揭示 | 本文件 §12.1、§12.4、§16.1 + [circular-theme-reveal](./circular-theme-reveal/README.md) | 已落地（原型 + Flutter；待用户确认视觉细节） | [单文件交互稿](./circular-theme-reveal/index.html)；实现锚点：[09-theme-connect.js:9–48](./prototype/js/09-theme-connect.js#L9-L48)、[responsive.css:355–358](./prototype/css/responsive.css#L355-L358)（减少动效）、`reader_theme.dart:561–575`（`ReaderMotion.themeReveal` 550 ms） |
+| 侧边栏、左右手模式、手机取消底部标签栏 | 本文件 §4「响应式与导航统一口径」、§12.1、§16.2 + [sidebar-navigation](./sidebar-navigation/README.md) | 已落地（原型 + Flutter；待用户确认视觉细节） | [交互稿](./sidebar-navigation/index.html)；实现锚点：[tokens-base.css:49–129](./prototype/css/tokens-base.css#L49-L129)（80/232 三档与左右手镜像）、[responsive.css:105–114](./prototype/css/responsive.css#L105-L114)（手机 72px 图标栏 + 遮罩）、[02-nav.js:22–191](./prototype/js/02-nav.js#L22-L191)（收展/左右手/二级导航/手势/Escape）、`apps/reader/lib/features/reader/presentation/sidebar_navigation.dart`（`ModuSidebarFrame`、`kSidebarPhoneRailWidth=72`、`kSidebarRailWidth=80`、`kSidebarExpandedWidth=232`） |
+| 搜书框下联想 | 本文件 §12.1、§13、§16.3 + [search-suggest](./search-suggest/README.md) | 已落地（原型 + Flutter；待用户确认视觉细节） | [交互稿](./search-suggest/index.html)；实现锚点：[04-search.js:75–327](./prototype/js/04-search.js#L75-L327)（200 ms 去抖、最多 8 条、220/272 上限、150 ms 出现）、`apps/reader/lib/features/reader/presentation/book_search_suggestions.dart`、`book_search_suggest_test.dart` |
+| 多端自适应（断点形态、安全区与键盘避让、文本缩放、输入方式、浮层叠加、验收清单） | 本文件 §4「断点定义（决议 D6）」+ §17（强制规范） | 强制规范 · 新增章节（含 U-13～U-16 待确认） | 见本文件 §17.8 验收清单 |
+
+状态用词固定为：**已实测**（离线原型实测事实）、**已落地**（设计稿口径已在原型与 Flutter 实现，后附实现锚点；视觉细节仍待用户确认）、**设计稿定稿 · 待用户确认**（设计稿给出明确参数但尚未落地时使用）、**提案 · 待用户确认**（设计稿自述为提案或待定使用）。三份新设计稿（§16.1–§16.3）当前均为「已落地」，后两档暂无在册条目，仅保留定义供后续设计稿使用。
+
+**口径与冲突处置**（逐条）：
+
+| 冲突点 | 旧口径与位置 | 当前统一口径 | 处置 |
+| --- | --- | --- | --- |
+| 手机导航形态 | 侧栏隐藏 + 底部导航 70px、5 项（§4「手机 `<600`」；§4 底部导航顺序段） | 取消底部标签栏与 70px 占位，改 72px 图标栏 + 左右手切换（sidebar-navigation 已落地口径） | 旧描述在本文件标注为**历史口径**；新口径写进 §4 统一表，已落地（原型 + Flutter），视觉细节与默认值待确认（U-05/U-06/U-07） |
+| 动效时长三分裂 | §6 过渡 `.15s`–`.25s`（无缓动；原型实测 `shelf-discover.css` 的 `.source-entry` 背景 `.15s`、`.cover` 变换 `.24s`）；circular-theme-reveal 550 ms `cubic-bezier(.38,0,.22,1)`；sidebar-navigation 220/260 ms `cubic-bezier(.22,.8,.28,1)`；Flutter `ReaderMotion` 现有 180/320/520 ms | 按语义分表，见 §12.1 | **不合并为一个时长**：旧 `.15s`–`.25s` 只约束既有微交互，边界见 §12.2 |
+| 断点 | §4 决议 D6 三档 `<600`、`[600,1200)`、`≥1200` | 与 D6 完全一致，sidebar-navigation 采用同一三档；仅手机档的侧栏形态改变 | 写进 §4「响应式与导航统一口径」，不新增断点 |
+| 触控下限 | 通则 44px，例外 40px（状态/地区按钮）、36px（详情链接、图文流章节选择器），见 §6 | 通则 44px + 已知例外清单，见 §13.2 | 新设计稿一律按 ≥44px，不新增例外；Flutter 可扩大有效触控区 |
+| 主题预设数量 | 应用主题 2 套（§3）；阅读纸张 4 套（§3、§8） | 两套独立体系、不合并计数，见 §3 口径段 | 补写口径，避免「主题数」歧义 |
+| 走查路线数量 | §11「录屏对应的三条路线」；三端预览器 4 条任务路线（`index.html:308-311` 的 `task-browse/search/read/sources`） | 用途不同：前者是录屏取证路线，后者是预览器可走查任务 | §11 补口径，不合并计数 |
+
 ## 1. 设计目标
 - 安静的中文阅读空间：暖纸底、墨绿为主色、赭石点缀；衬线标题 + 无衬线界面字；细分割线代替卡片堆叠。
 - 书、书源、入口优先：封面用 300:430 书封比例，纸质阴影与轻微书脊光照；不引入插画背景以外的装饰性位图。
@@ -43,6 +70,8 @@
 
 两种阅读模式沿用同一组纸张色。文字顶栏、底栏和图文流工具栏以 `--read-paper` 为底，标题和操作用 `--read-ink`，辅助文字用 `--read-muted`。应用主题和文字阅读样式独立设置。
 
+**主题与纸张的套数口径**：应用主题 **2 套**（`data-theme` 的 light / dark，见上表）；阅读纸张预设 **4 套**（`data-paper` 的 white / sand / celadon / night，见下）。两者独立设置、不合并计数，设置里的「夜间模式」只切应用主题。深色根变量不重设 `--read-paper` 与 `--read-ink`，Web 端夜间阅读仍走 `data-paper="night"`，无需新增 `[data-theme="dark"] .reader` 规则（[circular-theme-reveal](./circular-theme-reveal/README.md) 第 9 行）。三项新设计稿的取色逐项取自 [tokens-base.css](./prototype/css/tokens-base.css) 第 1–17 行（`:root` 第 1–10 行、`[data-theme="dark"]` 第 11–17 行），与本章表值一致，无新色值。
+
 封面类型化变量（仅 `.type-cover` 内联）：`--cover-bg`、`--cover-ink`（原型色对：`#839887/#f5f0dc`、`#805744/#f4e8cc`、`#4a6172/#e4e8d7`）。
 
 其他语义色包括选区 `#b7cbb4 / #1b3627`、开关开态 `#66866a`、Toast `#2c4337 / #f5f3e7`、对话框遮罩 `#10251c55` 配 `blur(5px)`、文字阅读进度条 `#7f977a` 与滑块 `#7d9474`，以及续读卡按钮 `#315441 / #fffdf4`（暗色 `#c3d4b9 / #213a2a`）。
@@ -60,7 +89,7 @@
 - `C≤760` 时，选分类后进入单栏书单并滚至顶部，返回入口为「书源目录」或面包屑「发现」。`C>760` 时并排显示目录与书单，经面包屑回目录。分类条目的宽度按 §5 的布局权重计算。
 - **桌面 ≥1200（`W`）**：`.shell` 232px 侧栏 + 内容；侧栏 `padding:42px 24px 24px`；顶栏 `min-height:121px`（发现/搜书 96px）。
 - **平板 600–1199（`W`）**：侧栏收为 80px 图标栏（`.nav-item` 52×52，隐藏文字与手记），`page-wrap` 左右 30px，顶栏 112px（发现/搜书 96px）。
-- **手机 <600（`W`）**：侧栏隐藏改底部导航（`min-height:70px`，5 项，`active` 带 2px 底点）；`page-wrap` 左右 20px、底部留 `103px + env(safe-area-inset-bottom)`；顶栏早期规则 `79px + safe-top`（发现/搜书 `72px + safe-top`），被后置规则覆盖为各页均为 `72px + safe-top`；续读卡 171 高、圆角 9；对话框改底部抽屉（`max-height:88dvh`，上圆角 18），书架查找全屏。
+- **手机 <600（`W`）**：**以下侧栏/底栏描述为历史口径（现原型实测），已被本章「响应式与导航统一口径」取代（该口径已落地，原型 + Flutter；视觉细节与参数待确认，见 U-05～U-07）**——侧栏隐藏改底部导航（`min-height:70px`，5 项，`active` 带 2px 底点）。其余实测仍有效：`page-wrap` 左右 20px、底部留 `103px + env(safe-area-inset-bottom)`（底栏取消后该底部留白需按新稿重算）；顶栏早期规则 `79px + safe-top`（发现/搜书 `72px + safe-top`），被后置规则覆盖为各页均为 `72px + safe-top`；续读卡 171 高、圆角 9；对话框改底部抽屉（`max-height:88dvh`，上圆角 18），书架查找全屏。
 - **窄手机 <360**：左右 16px，续读卡进度隐藏，书架 3 列间距 16px，筛选计数隐藏。
 - **紧凑横屏 `W≥600 && H≤560`**：侧栏顶部 16px、导航项 44px、隐藏手记；顶栏 64px（各页，标题 25px、副标题隐藏）；续读卡 136px；书架工具栏 margin 10/13；阅读顶栏高 54px、底部工具栏最小高 58px、正文上内边距 82px（原型早期横屏规则写 `padding-top:100px`，被后置规则覆盖为 82px）。
 - **减少动效**：`prefers-reduced-motion:reduce` 关闭所有动画与过渡。
@@ -75,7 +104,20 @@
 | 手机 <600 | 品牌标记 + 页名（书架显示「墨读」） | 「搜书」图文与导入图标 | `72px + safe-top`（各页最终值） |
 | 紧凑横屏 `W≥600 && H≤560` | 页名（隐藏副标题） | 搜书与导入 | 64px（各页） |
 
-**底部导航与主导航顺序（决议 D5，未来完整主导航的验收条件）**：五项从左到右固定为 书架 → 发现 → 书源 → AI 助手 → 我的；搜书不占导航项，从顶栏「搜书」进入。原型手机底部导航已按此顺序（`data-nav`：`shelf`、`discover`、`sources`、`assistant`、`profile`），完整主导航验收须保持顺序与「搜书从顶栏进入」。
+**底部导航与主导航顺序（决议 D5，未来完整主导航的验收条件）**：五项从左到右固定为 书架 → 发现 → 书源 → AI 助手 → 我的；搜书不占导航项，从顶栏「搜书」进入。原型手机底部导航已按此顺序（`data-nav`：`shelf`、`discover`、`sources`、`assistant`、`profile`），完整主导航验收须保持顺序与「搜书从顶栏进入」。**底栏载体已被本章下文的「响应式与导航统一口径」取代（手机改 72px 图标栏），D5 仅保留顺序约束。**
+
+**响应式与导航统一口径（新，已落地（原型 + Flutter）；视觉细节与参数待确认，见 U-05～U-08）**：`sidebar-navigation` 稿沿用决议 D6 的三档 `W` 断点，只改变导航形态；下表为当前统一口径，取代上文「手机隐藏侧栏改底部导航」的历史实现说明。该口径只需一套主导航，删除手机底栏及其占位。
+
+| `W`（CSS px，对应 Flutter logical px） | 首次进入的导航形态 | 展开 / 收起后的正文 |
+| --- | --- | --- |
+| 手机 `≤599` | **取消底部标签栏及其 70px 占位**，改 72px 图标栏（历史实现为底栏 70px；`html` 最小宽 280px，见 [tokens-base.css](./prototype/css/tokens-base.css) 第 19 行） | 展至 232px，正文保留原宽并向内平移 32px，余下区域由侧栏覆盖；遮罩期间正文不可操作，点遮罩、选择入口或按 Esc 收起 |
+| 平板 `600–1199` | 80px 图标栏（已实测） | 展至 232px，正文实际让出 152px |
+| 桌面 `≥1200` | 232px 图文侧栏（已实测） | 收至 80px，正文使用释放的宽度 |
+
+- **左右手镜像**：默认左手，仅支持手动切换（已落地；默认手别待确认，见 U-05）。左手时侧栏固定左缘、右侧 1px `--line` 分隔线、展开内边距左 22px 右 16px、选中槽 3×22px 指示条在左、二级菜单向右开；右手时整套位置对调，分隔线移到左侧、指示条靠右。文字阅读方向、图标语义和条目顺序不随换边改变；底部主题键与收展键随侧栏换边，方向箭头反转。
+- **尺寸与安全区**：导航入口高 48px（与 `.nav-item { min-height:48px }` 一致，[tokens-base.css](./prototype/css/tokens-base.css) 第 58 行）、操作热区至少 44px；侧栏尊重屏幕安全区，短屏可单独滚动侧栏。跨断点时使用新宽度的初始形态，当前图标、二级分组与正文滚动位置保持不变。
+- **展开方式**：点击侧栏下方收展键，或从栏内朝屏幕中间滑动（左手右滑展开、右手左滑展开、向外滑收起）；仅在横移超过 36px 且大于纵移的 1.5 倍时响应，正文保留滚动与系统返回手势（已落地；真机手势与参数待确认，见 U-07）。
+- **主导航顺序不变**：决议 D5 的五项顺序与「搜书从顶栏进入」仍然有效，该口径只取消手机底栏、不改变顺序。Flutter 端当前只有书架、发现、书源、AI 助手四项，第五项与导航设置入口的落点见 [sidebar-navigation 设置入口](./sidebar-navigation/README.md#设置入口和后续实现落点)。
 
 **建议（原型未设的精确阈值）**：Dart 侧按 D6 定义实现：壳层 `LayoutBuilder` 取 `W` 判定三档与紧凑覆盖，内容层取 `C` 复刻容器查询阈值；安全区用 `MediaQuery` 统一处理一次。其余数值（990/930/780/760/1320 等）按 `C` 判断，不新增断点。
 - **Flutter 开发建议（自适应验收预期，非原型或实机已验证事实）**：窗口跨 600/1200 主档或横竖屏切换时，保留当前书源、分类/搜索词与结果、详情与阅读的所选来源、章节和阅读位置，且不得因此重复加架或重复提交。
@@ -138,8 +180,8 @@
 - 状态和地区按钮为 40px，结果详情链接和图文流章节选择器为 36px。Flutter 可在保持视觉尺寸的同时扩大有效触控区。
 - 图标：`.icon` 21px、`.small` 17px、`stroke-width:1.65` 圆头；按钮内 15–18px。
 - 圆角：卡片/对话框 12–16px，按钮 6–8px，书封 `2px 5px 5px 2px`，标签 4px，推荐胶囊 20px。
-- 动效：视图入场 `arrive .35s`（8px 上移淡入）；对话框 `dialog-in .22s`；过渡 `.18s`–`.25s`；按钮按下 `translateY(1px)`。
-- 装饰图标从无障碍树隐藏。降低动效时取消过渡与旋转，状态文字保持可读。
+- 动效：视图入场 `arrive .35s`（8px 上移淡入）；对话框 `dialog-in .22s`；既有微交互过渡 `.15s`–`.25s`（`.icon-button` 背景与颜色 `.18s`、`.button` 背景与位移 `.18s`、折叠箭头 `.18s`、开关滑块位移 `.18s`、`.toast` 透明度与位移 `.2s`、阅读顶栏与底栏 `.25s`；另有 `.source-entry` 背景 `.15s`、`.cover` 变换 `.24s`）；按钮按下 `translateY(1px)`。**以上为既有原型实测，只约束这些微交互；主题揭示、侧栏收展、搜索联想各有独立 token，见 §12，不得互相套用。**
+- 装饰图标从无障碍树隐藏。降低动效时取消过渡与旋转，状态文字保持可读。焦点环、aria 口径与减少动效的统一条文见 §13。
 
 ## 7. 状态规范
 
@@ -210,6 +252,8 @@ Flutter 的键盘和读屏验收沿用来源可读名称、开关状态、选中
 
 以下为当前墨读走查路径。录屏记录的是对应操作的历史取证。[录屏实测](./verification.md#legado-真机录屏实测)
 
+**路线数量的口径**：本章三条是**录屏取证路线**（发现到详情、搜索与书源管理、图片阅读）。[三端预览器](./index.html) 提供的是**四条用户任务路线**（`index.html:308-311`：`task-browse` 导入书源到阅读、`task-search` 搜书选来源、`task-read` 试读后决定是否加架、`task-sources` 管理和复用已有源），[历史实测](./verification.md) 中的「路线一至四」指后者。两者用途不同，不合并计数；交接索引的「从导入走到阅读」是预览器的默认路线。
+
 ### 发现到详情
 
 导入图库漫画后从「看分类」进入，选「连载中」「日本」「恋爱」并翻到第 2 页。通过结果卡的「详情链接」进入详情，核对封面、书名及作者后的状态行。返回原书单核对分类选择、页码与滚动位置。
@@ -221,3 +265,294 @@ Flutter 的键盘和读屏验收沿用来源可读名称、开关状态、选中
 ### 图片阅读
 
 图库漫画的目标书在详情和阅读器目录均有 12 话。第一话按顺序显示旁白和六张图。核对键盘可选章、工具栏保留在滚动区外、手机横屏时可达末图，以及退出时保留原书单。空章和失败态验收按 §8 检查返回目录和单图重试。完整操作见交接首屏。[三端预览器](./index.html)
+
+## 12. 动效规范（统一）
+
+本章统一此前分散在 §6 与三份新设计稿中的时长与缓动。**原则**：不同语义的动效不共用一套时长；旧的 `.15s`–`.25s` 只约束既有微交互，不得套用到主题揭示、侧栏收展或搜索联想上。
+
+### 12.1 动效 token 表
+
+| 用途 | 时长 | 缓动 | 来源 | 状态 |
+| --- | --- | --- | --- | --- |
+| 主题圆形揭示（只裁剪 `::view-transition-new(root)` 的 `clip-path` 半径） | **550 ms** | `cubic-bezier(.38,0,.22,1)` | [circular-theme-reveal](./circular-theme-reveal/README.md):36 | 已落地 · 视觉细节待确认（U-01～U-04） |
+| 主题揭示降级（减少动效、缺 `startViewTransition`、快照失败、伪元素动画不支持） | 0（即时切换） | — | [circular-theme-reveal](./circular-theme-reveal/README.md):55 | 已落地 · 视觉细节待确认（U-01～U-04） |
+| 侧栏选中槽滑动（凹槽跟随） | 220 ms | `cubic-bezier(.22,.8,.28,1)`（与 260 ms 行同一曲线，稿中 `--motion-curve`） | [sidebar-navigation](./sidebar-navigation/README.md):42 | 已落地 · 参数待确认（U-07） |
+| 侧栏页面退让（展开、收起同时变化） | 260 ms | `cubic-bezier(.22,.8,.28,1)` | [sidebar-navigation](./sidebar-navigation/README.md):43 | 已落地 · 参数待确认（U-07） |
+| 侧栏悬浮子菜单 | 停留 140 ms 打开；斜穿相邻行保留 220 ms；离开两区 260 ms 后关闭 | 沿用侧栏缓动 | [sidebar-navigation](./sidebar-navigation/README.md):44 | 已落地 · 参数待确认（U-07） |
+| 按钮换位（收展键与槽位换边，正文边距平移） | 260 ms | 沿用侧栏缓动 | [sidebar-navigation](./sidebar-navigation/README.md):46 | 已落地 · 参数待确认（U-07） |
+| 搜索联想出现（淡入并向下移动 3px）；收起 | 150 ms；关闭立即生效 | 未指定（沿用稿中取值，待确认） | [search-suggest](./search-suggest/README.md):32 | 已落地 · 参数待确认（U-10） |
+| 搜索联想匹配防抖 | 200 ms（可在 150–250 ms 调整） | — | [search-suggest](./search-suggest/README.md):58 | 已落地 · 参数待确认（U-10） |
+| 视图入场 `arrive` | 350 ms | `ease`（8px 上移淡入） | 本文件 §6（[tokens-base.css](./prototype/css/tokens-base.css):84） | 已实测 |
+| 对话框 `dialog-in` | 220 ms | `ease` | 本文件 §6（[tokens-base.css](./prototype/css/tokens-base.css):87） | 已实测 |
+| 既有微交互过渡（`.icon-button` 背景与颜色、`.button` 与助手按钮背景与位移、折叠箭头、开关滑块、`.toast` 透明度与位移） | `.18s` / `.2s` | 默认 `ease` | 本文件 §6（[tokens-base.css](./prototype/css/tokens-base.css):35、37、102；[shelf-discover.css](./prototype/css/shelf-discover.css):80、191；[sources.css](./prototype/css/sources.css):17；[assistant-connect.css](./prototype/css/assistant-connect.css):42） | 已实测 |
+| 阅读顶栏与底栏显隐（`.reader-topbar`、`.reader-dock`） | `.25s` | 默认 `ease` | 本文件 §6（[reader.css](./prototype/css/reader.css):6、26） | 已实测 |
+| 按钮按下位移 | `translateY(1px)` | — | 本文件 §6 | 已实测 |
+| 区域加载圆环 `region-spin` | 0.8 s / 圈 | `linear` | 本文件 §7（[tokens-base.css](./prototype/css/tokens-base.css):107） | 已实测 |
+| Flutter `ReaderMotion` 现有动效 | 180 / 320 / 520 ms | 保留原值 | [circular-theme-reveal](./circular-theme-reveal/README.md):50（`reader_theme.dart:561–571`） | 已实测；主题揭示另加专用常量 |
+
+### 12.2 旧的 `0.15s–0.25s` 的适用边界
+
+- 适用于：`.icon-button` 悬停背景与颜色、`.button` 背景与按下位移、`.toast` 透明度与位移，以及 §6 已列的同类既有微交互。
+- **不适用**于：主题圆形揭示（550 ms）、侧栏收展与选中槽（220 / 260 ms）、搜索联想（150 ms 出现、200 ms 防抖）。
+- Flutter 主题揭示需要新增专用常量 `Duration(milliseconds: 550)` 与 `Cubic(0.38, 0, 0.22, 1)`，`ReaderMotion` 里现有的 180 / 320 / 520 ms 保留原值，不因本条改动（[circular-theme-reveal](./circular-theme-reveal/README.md):50）。
+
+### 12.3 减少动态效果与降级（统一）
+
+- Web：`prefers-reduced-motion: reduce` 同时覆盖普通元素与过渡伪元素；`matchMedia` 在启动前和偏好变更时检查，开启后立即结束过渡（[circular-theme-reveal](./circular-theme-reveal/README.md):29）。原型 [responsive.css:355–358](./prototype/css/responsive.css#L355-L358) 已同时关闭普通元素与 `::view-transition-*` 过渡伪元素动效；Web 原型已按本节接入圆形揭示与 `matchMedia` 偏好监听（[09-theme-connect.js:9–48](./prototype/js/09-theme-connect.js#L9-L48)）。
+- 降级选择：墨读主题切换在「减少动效、缺少 `document.startViewTransition`、快照失败、伪元素动画不支持」任一条件下**直接切换**（即时），不同位 Atlas 的 360 ms `fadeTheme`，避免正文与纸色在过渡中出现低对比（[circular-theme-reveal](./circular-theme-reveal/README.md):55）。
+- Flutter：`MediaQuery.disableAnimationsOf(context)` 为真、或抓图失败时直接切换；结束、取消、旋转、退出时释放图像与控制器（[circular-theme-reveal](./circular-theme-reveal/README.md):50）。
+- 侧栏：开启系统「减少动态效果」后取消位移过渡，保留选中反馈与跨区容错时间（[sidebar-navigation](./sidebar-navigation/README.md):49）。
+- 搜索联想：减少动效时取消位移、渐变与旋转，保留加载文字（[search-suggest](./search-suggest/README.md):32）。
+
+### 12.4 主题揭示的六项对齐（Atlas 对齐条件）
+
+1. `::view-transition-group(root)` 设 `animation:none`，新旧快照同时禁用默认动画与混合；只对上层 `::view-transition-new(root)` 的 `clip-path` 做圆形裁剪。
+2. 半径取最远角距离向上取整后补 4px，余量覆盖子像素边沿，按当前视口尺寸计算：`Math.ceil(Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y))) + 4`。
+3. 圆心取按钮的 `getBoundingClientRect()` 视口中心；「我的」整行作为按钮时圆心在行中心，键盘与鼠标结果一致。
+4. `::view-transition { pointer-events:none }`，过渡层不拦截后续点击。
+5. `prefers-reduced-motion` 同时覆盖普通元素与过渡伪元素，并配合 JS `matchMedia` 即时结束。
+6. 连点先 `skipTransition()`，由最近一次请求接管；序号拦截过期回调，两次点击回到初态则不再播动画；旧过渡结束时只释放自身引用。
+
+三项主题入口的尺寸与可访问名称见 §13.3。
+
+## 13. 无障碍统一要求
+
+### 13.1 焦点环与焦点管理
+
+- Web 全局 `:focus-visible` 为 2px `--accent`、偏移 4px（[tokens-base.css](./prototype/css/tokens-base.css):25）；详情目录入口用偏移 2px、阅读目录用偏移 4px（§5）。Flutter 用 2 逻辑像素焦点边框（[circular-theme-reveal](./circular-theme-reveal/README.md):21）。
+- 复用同一按钮节点以保持焦点：主题切换、搜索框提交后焦点移至结果摘要，校验失败保留输入焦点；关闭详情、目录、导入、退出确认时归还触发点（§7、[search-suggest](./search-suggest/README.md):39）。
+- 重建内容后优先保留当前控件焦点；控件消失时移到相邻控件或区域标题（§7）。
+
+### 13.2 触控下限（统一口径）
+
+- **通则：常规触控目标最小 44px**；图标按钮 44×44，`.button` 最小高 44px，`.text-button` 与单行输入最小高 44px，阅读目录行 49px，阅读顶栏返回与底栏按钮 48px，分页按钮 44px（§6）。
+- 已知例外（保留，不扩散）：状态与地区按钮 40px；结果详情链接、图文流章节选择器 36px（§6）。Flutter 可在保持视觉尺寸的同时扩大有效触控区。
+- 三项新设计稿一律满足 ≥44px，不新增例外：主题入口 44×44 / 设置行整行高 ≥82px（≤599px 时 80px）；侧栏入口高 48px、热区 ≥44px；联想整行可点、触控区 ≥44×44px（[circular-theme-reveal](./circular-theme-reveal/README.md):15–17、[sidebar-navigation](./sidebar-navigation/README.md):34、[search-suggest](./search-suggest/README.md):29）。
+
+### 13.3 aria / role 口径
+
+| 部件 | 语义要求 | 来源 |
+| --- | --- | --- |
+| 搜书输入框 | `role="combobox"`、`aria-autocomplete="list"`、`aria-expanded`、`aria-controls`；只在存在活动项时才设 `aria-activedescendant` | [search-suggest](./search-suggest/README.md):36 |
+| 联下列表 | `role="listbox"`；每行唯一 ID、`role="option"`、`aria-selected`；加载与空态文字独立于选项；`aria-live="polite"` 播报加载、建议条数与空态 | [search-suggest](./search-suggest/README.md):36、39 |
+| 主题按钮 | 可访问名称随主题变化：Web「切换夜间模式 / 切换日间模式」，Flutter「切换阅读夜间主题 / 切换阅读日间主题」；Web 沿用 `data-action="theme"`；状态区播报当前主题；设置行用 `aria-describedby` 补充开关状态 | [circular-theme-reveal](./circular-theme-reveal/README.md):15–17、54 |
+| 侧栏导航项 | 当前项保留 `aria-current="page"`；选中态 3px 左色条 + `--green-soft` 底 + `--green` 字；装饰图标对读屏隐藏 | [sidebar-navigation](./sidebar-navigation/README.md):42；§7 |
+| 分类 chip | 选中项 `aria-pressed` | §5「状态、地区、题材」 |
+| 区域加载 | 容器设 `aria-busy` 并降至 0.65 不透明度；圆环 `aria-hidden`，文字才是内容 | §7；[tokens-base.css](./prototype/css/tokens-base.css):105、115 |
+| 加载失败 | `role="alert"` 播报「加载失败」 | §7 |
+| 装饰图标 | 从无障碍树隐藏；朗读语义由按钮名称承担 | §6；[circular-theme-reveal](./circular-theme-reveal/README.md):54 |
+
+### 13.4 键盘
+
+- 搜索联想：↓ 从首项开始、↑ 从末项开始，到边界停止；悬停与方向键共用一个活动项；Enter 选中或提交，搜索箭头始终提交输入框原词；Esc 保留输入并收起，**先于全局快捷键处理**；Tab 收起并按自然顺序移出；点击外部或失焦也关闭。输入法组合期间暂停联想，不拦截候选词的方向键与确认键（Web 检查 `compositionstart/end`、`isComposing`、`keyCode === 229`；Flutter 检查 `TextEditingValue.composing`）（[search-suggest](./search-suggest/README.md):37–38）。
+- 侧栏：一级入口按朝向正文的方向键或 ↓ 打开，Tab 移动，Esc 关闭并返回入口；点浮层外关闭（[sidebar-navigation](./sidebar-navigation/README.md):49）。
+- 目录与菜单：原生章节 `<button>` 可 Tab 聚焦、Enter 或空格打开（§5）；书源行菜单支持右键、长按与 `Shift+F10`（§7）。
+- 主题切换：Tab 依次定位三个原生按钮，Enter 或空格执行（[circular-theme-reveal](./circular-theme-reveal/README.md):54）。
+
+### 13.5 减少动态效果
+
+统一按 §12.3 执行：Web `prefers-reduced-motion` 同时覆盖普通元素与过渡伪元素；Flutter 取 `MediaQuery.disableAnimationsOf(context)`；主题揭示即时切换；侧栏取消位移过渡；联想取消位移、渐变、旋转。Flutter 另用 `Semantics` 标记选中项、序号与总数，用 `liveRegion` 告知变化（[search-suggest](./search-suggest/README.md):39）。
+
+### 13.6 读屏验收
+
+沿用 §7：来源可读名称、开关状态、选中与忙碌语义；导入、查找、分页、追加、错误在对应区域播报一次。搜索联想的读屏实测留到实现阶段（[search-suggest](./search-suggest/README.md):39）。主题切换可从按钮边缘与键盘分别触发，检查圆心相同（[circular-theme-reveal](./circular-theme-reveal/README.md):56）。
+
+## 14. 规范同步规则（强制）
+
+**触发条件**：任何代码改动只要影响交互或 UI（`apps/reader/`、`prototype/` 均算），或 UI 交互有调整，都必须在**同一批改动**里同步更新对应设计稿与本规范，并在交付说明或 PR 中注明。未同步视为未完成。
+
+**多端自适应评估（新增强制）**：任何 UI 或交互改动，动手前必须列出三张清单：①**受影响端**（Web 原型 `prototype/`、Flutter 客户端 `apps/reader/`、三份设计稿）；②**受影响断点**（§17.2 矩阵中的档位，含紧凑横屏与横竖屏）；③**受影响输入方式**（触控、鼠标、键盘、混合设备）。改动与 §17.8 验证必须在同一批提交内完成，**不得只改一端或只验证单一尺寸**。
+
+**对应关系表**：
+
+| 变动范围 | 必须同步更新的设计稿 | 必须回写的规范章节 |
+| --- | --- | --- |
+| 主题切换、圆形揭示（Web `data-action="theme"`、Flutter 阅读页夜间、`startViewTransition` / `RepaintBoundary` 实现、降级路径、`ReaderMotion` 常量） | [circular-theme-reveal/index.html](./circular-theme-reveal/index.html) 与 [README.md](./circular-theme-reveal/README.md) | §3 颜色 token、§12.1、§12.3、§12.4、§13.3 |
+| 侧边栏、左右手、手机导航（取消底部标签栏、72/80/232 尺寸、悬浮子菜单、收展手势、`data-nav` 路由委托） | [sidebar-navigation/index.html](./sidebar-navigation/index.html) 与 [README.md](./sidebar-navigation/README.md) | §4「响应式与导航统一口径」、§6 触控、§12.1、§13.3–§13.4 |
+| 搜书框下联想（框下浮层、combobox 与键盘、防抖、条数上限、键盘避让、历史持久化） | [search-suggest/index.html](./search-suggest/index.html) 与 [README.md](./search-suggest/README.md) | §12.1、§13.3–§13.5、§15 |
+| 视觉 token（色值、字体、圆角、阴影、图标、动效常量） | 三份设计稿 README 中的取色/参数表（如受影响） | §2、§3、§6、§9、§12.1 |
+| 任意 UI/交互改动的多端自适应（断点形态、安全区与键盘避让、文本缩放、输入方式、动态变化、浮层叠加） | 受影响设计稿的 `index.html` 与 `README.md`（须写明受影响断点与输入方式） | §4、§17（含 §17.2 矩阵与 §17.8 逐项验收） |
+| 交互契约与静态锚点（`t-*`、`flow-*`、`anchors`、`sourceAnchors`） | 各设计稿 README 的实现落点与已同步契约清单（circular-theme-reveal「接入位置与平台差异」、sidebar-navigation「设置入口和实现落点」/「已同步的契约与验证」、search-suggest「设计依据与实现落点」） | 随改动更新 [flows.json](./flows.json)、[validate_flows.py](./validate_flows.py) 与 `docs/versions/modu-ui-handoff/flow-coverage.md` |
+
+**检查清单（每次改 UI 逐条勾）**：
+
+1. 本次改动是否影响 UI 或交互？（是则继续，否则不适用）
+2. 对应设计稿的 `index.html`（视觉/交互稿，含 `previews/` 截图）已同步。
+3. 对应设计稿的 `README.md` 参数、源码锚点行号、待确认项已更新。
+4. 本规范对应章节已更新：§3（色）/§4（断点与导航）/§6（尺寸）/§12（动效）/§13（无障碍）/§15（待确认）/§17（多端自适应）。
+5. 交互契约与锚点已同步，且 `python3 docs/design/modu-ui-handoff/validate_flows.py` 通过。
+6. 交付说明或 PR 写明：改了哪些 UI 交互、同步了哪个设计稿文件、本规范哪几节更新、哪些口径仍待确认。
+7. 仍未确认的口径已列入 §15，并说明实现是「先实现待确认」还是「等确认再实现」。
+8. 已列出本次改动的受影响端、断点与输入方式，并按 §17.8 完成对应验收项；未验证的项写明「未验证」与原因。
+9. 交付说明或 PR 已包含「自适应验证结果」：检查宽度/断点、对应端、是否通过（格式见 §17.8）。
+
+**其他强制条款**：
+
+- 未确认的提案不得写成「已实测」事实；若实现先行，设计稿与规范必须同时标注「已实现 · 待确认」，并保留 §15 条目直到用户确认。
+- 本文件与设计稿不一致时以本文件为准，同时必须把差异回写本文件，禁止长期双口径。
+- 三份新设计稿原「尚未改动原型、客户端或测试」「实现时同步验证」的自述已按实现落地回写为「已落地」与实现锚点（[sidebar-navigation](./sidebar-navigation/README.md):5 与「已同步的契约与验证」、[search-suggest](./search-suggest/README.md):5 与「设计依据与实现落点」、[circular-theme-reveal](./circular-theme-reveal/README.md):46–50）；后续新增设计稿若取自述未落地的方案，落地后须按同一规则回写。
+- 任何 UI/交互改动不得只改一端或单一尺寸；只改一端、只验证单一尺寸、或交付说明缺少「自适应验证结果」的，按 §17.8 判为不得交付。
+
+## 15. 待用户确认项汇总
+
+下表汇总三份设计稿的待确认项。**每项确认后必须同时回写**：①本文件对应章节（§3 / §4 / §12 / §13）并把本条从本表移出或标记已确认；②对应设计稿的 `README.md`「待用户确认 / 待确认」条目与 `index.html`；③如涉及实现，按 §14 同步代码、`flows.json` 与锚点。
+
+**与 §17 多端自适应的关系**：U-05（默认手别）、U-06（手机默认收起与跨断点初始形态）、U-07（手机覆盖范围、动效与悬停时长）本身属于多端自适应的待确认范围；在用户确认前一律按 §17.2 矩阵与 §17.6 动态变化条款的兜底口径执行，不得自行放宽。U-13～U-16 由 §17 直接产生。
+
+| 编号 | 设计稿 | 待确认内容 | 稿中当前取值 | 确认后回写位置 |
+| --- | --- | --- | --- | --- |
+| U-01 | circular-theme-reveal | 「我的」主题按钮圆心是否沿用整行中心，还是改从左侧月亮图标展开 | 沿用整行中心（键盘与鼠标一致） | 本文件 §12.4 第 3 条 |
+| U-02 | circular-theme-reveal | Flutter 是否采用随目标主题变化的语义提示，并维持仅影响当前阅读页的范围 | 建议暗色时改「切换阅读日间主题」，范围仍只到 `_brightnessOverride` | 本文件 §13.3 |
+| U-03 | circular-theme-reveal | 是否保留演示稿的青绿按钮底色与暖色按下反馈，或沿用各端原有的透明常态与原生反馈 | 稿中为青绿常态 + `--accent-soft` 按下 | 本文件 §3、§16.1 |
+| U-04 | circular-theme-reveal | 暗色时设置行可访问名称「切换日间模式」与固定可见文本「夜间模式」不同 | 建议保留可见标签「夜间模式」，加 `role="switch"` 与 `aria-pressed` | 本文件 §13.3 |
+| U-05 | sidebar-navigation | 首次使用默认左手还是右手，是否增加自动模式及判断依据 | 默认左手，仅手动切换 | 本文件 §4 左右手镜像 |
+| U-06 | sidebar-navigation | 手机是否默认收起，是否记住各断点上次展开状态 | 手机默认 72px，跨断点恢复对应初始形态 | 本文件 §4 统一表 |
+| U-07 | sidebar-navigation | 是否同时保留按钮与滑动两种展开方式，以及手机覆盖范围、动效参数与悬停时长 | 按钮 + 滑动并存；220 / 260 ms、`cubic-bezier(.22,.8,.28,1)`、停留 140 ms、跨区 220 / 260 ms；需真机确认单手可达性与系统手势冲突 | 本文件 §4 展开方式、§12.1 |
+| U-08 | sidebar-navigation | Flutter 是否同时保留侧栏与阅读样式面板两个设置入口，手别偏好是否跨设备同步 | 建议两处都可进，偏好由壳层与书架共享 | 本文件 §4、§16.2 |
+| U-09 | search-suggest | 建议来源与排序是否按搜索范围过滤 | 仅来自本地书库书名、作者与最近提交词，范围只作用于提交 | 本文件 §16.3 |
+| U-10 | search-suggest | 防抖时长与列表条数上限 | 防抖 200 ms（可调 150–250 ms）、列表至多 8 条 | 本文件 §12.1 |
+| U-11 | search-suggest | 是否需要历史记录：空词聚焦显示历史、跨会话持久化、关闭记录与清空入口 | 历史为空框展开前提、跨会话存储均属新增提案；未启用或无历史时空框不展开 | 本文件 §16.3、§15 |
+| U-12 | search-suggest | Web 与 Flutter 是否统一搜索词字数校验 | 暂各自沿用：Web 截取前 100 字，Flutter 60 字上限 | 本文件 §16.3 |
+| U-13 | 本规范 §17（新增） | 超宽屏（Web ≥1600px、Flutter 更宽 expanded）的内容策略：沿用现有最大宽居中，还是放大 `max-width` 或增设右栏 | 确认前沿用 §5 的 `max-width:1416px` 居中，不新增布局与第二套可点击区域 | 本文件 §5、§17.2 |
+| U-14 | 本规范 §17（新增） | 文本缩放的验收上限：Flutter `textScale` 是否以 2.0 为界，Web 是否接受 150% 浏览器缩放 | 按 Flutter textScale 1.0/1.3/2.0 与 Web 100%/125%/150% 验收 | 本文件 §17.4、§17.8 |
+| U-15 | 本规范 §17（新增） | 折叠屏、分屏与自由窗口是否必须常驻双栏，或一律按当前实际宽度走三档断点 | 一律按当前实际宽度走三档断点，不做常驻双栏 | 本文件 §17.2、§17.6 |
+| U-16 | 本规范 §17（新增） | Flutter 内部 1024 阈值（`ReaderFormFactor`、阅读边距、翻页模式）是否统一到 D6 的 600/1200 | 现状并存两套阈值（见 §17.2）；壳层与页面形态暂以 600/1200 为准 | 本文件 §4、§17.2 |
+
+## 16. 三项新设计稿规格摘要
+
+本章只做摘要，参数细节与源码锚点以各设计稿 README 为准；动效与无障碍的跨稿统一条款在 §12、§13。
+
+### 16.1 昼夜主题圆形揭示（circular-theme-reveal）
+
+- **入口与尺寸**：Web 侧栏底部 44×44px 圆形（21px 月亮 / 太阳）；Web「我的 · 夜间模式」整行高至少 82px、宽度 ≤599px 时为 80px，21px 月亮固定，尾部显示「未开启 / 已开启」；Flutter 阅读页顶栏最小 44×44 逻辑像素、圆角 8、20 的 `dark_mode_outlined` / `light_mode_outlined`。
+- **可访问名称**：Web「切换夜间模式 / 切换日间模式」，Flutter「切换阅读夜间主题 / 切换阅读日间主题」；Web 保留 `data-action="theme"`。
+- **入口常态与按下**：稿中主题按钮为青绿常态 + `--accent-soft` 按下反馈；是否保留该反馈或沿用各端原有的透明常态与原生反馈待确认（U-03）。
+- **取色**：浅色与深色变量逐项取自 [tokens-base.css](./prototype/css/tokens-base.css) 第 1–17 行（`:root` 第 1–10 行、`[data-theme="dark"]` 第 11–17 行）。日间阅读样本用 `--read-paper` 与 `--read-ink`；暗色根变量未重设这两项，夜间样本改用 `--surface` 与 `--text`，Web 端夜间阅读走 `data-paper="night"`。
+- **动效**：时长 **550 ms**、缓动 `cubic-bezier(.38,0,.22,1)`；只裁剪 `::view-transition-new(root)` 的 `clip-path`，六项对齐条件见 §12.4。分解图以 320×160 视口、圆心 (35, 135) 为例，终点半径 320；0 ms 半径 0、275 ms 半径 246.20（约 76.94%）、550 ms 半径 320（100%）。
+- **降级**：减少动效、缺 `document.startViewTransition`、快照失败或伪元素动画不支持时即时切换；Flutter 另在 `MediaQuery.disableAnimationsOf(context)` 为真或抓图失败时直接切换（§12.3）。`ReaderMotion` 现有 180 / 320 / 520 ms 保留，主题揭示新增 550 ms 专用常量。
+- **验收**：从按钮边缘与键盘分别触发时圆心相同；快速点击两次回到起始主题、三次到另一主题；滚动后切换四角完整覆盖。
+- **细目**：[circular-theme-reveal/README.md](./circular-theme-reveal/README.md) · [单文件交互稿](./circular-theme-reveal/index.html)。待确认见 U-01～U-04。
+
+### 16.2 侧边栏与左右手模式（sidebar-navigation）
+
+- **断点与形态**：手机 ≤599px 取消底部标签栏与 70px 占位、改 72px 图标栏；平板 600–1199px 80px 图标栏；桌面 ≥1200px 232px 图文侧栏。完整表见 §4「响应式与导航统一口径」。
+- **尺寸**：展开后 232px；展开内边距左 22px、右 16px；选中槽指示条 3×22px；导航入口高 48px、操作热区 ≥44px；侧栏尊重安全区，短屏可独立滚动。
+- **左右手**：默认左手、仅手动切换；右手整套位置对调（分隔线移到左侧、指示条靠右、箭头反转），文字阅读方向、图标语义与条目顺序不变。
+- **设置入口与偏好共享**：Flutter 是否同时保留侧栏与阅读样式面板两个设置入口、手别偏好是否跨设备同步待确认（U-08，[设置入口](./sidebar-navigation/README.md#设置入口和后续实现落点)）。
+- **六种交互**（已落地，原型 + Flutter；参数与视觉细节待确认，见 U-05～U-08）：凹槽跟随（选中槽共用）、页面退让（展开/收起时正文同步变化）、悬浮子菜单（含 10px 视觉间隙与透明热区）、双层联动（一级入口、筛选条与正文同步，每个一级入口独立记录分组）、按钮换位（收展键与槽位即时换边）、选中态延续（只改布局，保留页面节点、分组与滚动容器）。动效参数见 §12.1。
+- **手势与键盘**：点击收展键或滑动展开；横移 >36px 且 > 纵移 1.5 倍才响应；键盘方向键/↓ 打开、Tab 移动、Esc 关闭返回入口（§4、§13.4）。
+- **取色**：sidebar `#efeee8 / #101b16`；surface `#fffefa / #1b2b23`；paper `#f8f7f3 / #13201b`；green-soft `#e4ece4 / #2c4335`；green `#2a5142 / #abc7ab`；line `#e4e5dc / #304034`，与 §3 一致。
+- **细目**：[sidebar-navigation/README.md](./sidebar-navigation/README.md) · [交互稿](./sidebar-navigation/index.html)。待确认见 U-05～U-08。
+
+### 16.3 搜书框下联想（search-suggest）
+
+- **定位**：以输入外壳为锚点，左右齐边，顶部距外壳底边 6px；宽度不含搜索范围；浮层不推挤下方内容；局部层级 10，低于对话框。
+- **面板**：`--surface` 底、`--line` 1px 描边、圆角 12px、内边距 5px；主阴影 `0 12px 32px`，浅色 `#233a291a`、深色 `#0005`。
+- **列表**：每行 52px；桌面可见 5 行共 272px，手机最多 4 行共 220px（含内边距与边框）；至多 8 条，溢出仅列表滚动，高亮项跟随滚动；整行可点，触控区至少 44×44px。
+- **范围与胶囊**：宽屏范围控件在右侧，点它先收起建议；窄屏控件换行，展开时暂时隐藏被覆盖的范围控件，点空白或移出后恢复；两种下拉互斥。Web 只在起始页保留「搜索发现」胶囊，联想单独使用列表；Flutter 不新增胶囊。
+- **键盘避让**：手机预览底部 76px 标示键盘上沿；实际高度取设计上限与可用空间的较小值。Web 按 `visualViewport` 可见底边计算，Flutter 取 `SafeArea` 内约束与 `MediaQuery.viewInsets.bottom`，避免重复扣除；键盘上方另留 12px。不足一行时先把输入框滚到可视区顶部，仍不足则收起并保留键盘搜索动作。真机避让待验证。
+- **出现与收起**：淡入并向下移动 3px、150 ms；关闭立即生效；减少动效时取消位移、渐变与旋转，保留加载文字。
+- **匹配与去重**：建议来自本地书库书名、作者与最近提交词，按同文案去重；示例优先两条书名前缀，再排作者、历史和其他书名；防抖 200 ms（可调 150–250 ms）；搜索范围只作用于提交。
+- **历史与字数校验**：空词聚焦显示最近提交词、跨会话持久化、关闭记录与清空入口属新增提案，未启用或无历史时空框不展开；搜索词字数上限暂各自沿用（Web 截取前 100 字、Flutter 60 字），是否统一待确认（U-11、U-12）。
+- **无障碍**：combobox / listbox / option 全套语义、键盘规则与读屏播报见 §13.3–§13.5。
+- **细目**：[search-suggest/README.md](./search-suggest/README.md) · [交互稿](./search-suggest/index.html)。待确认见 U-09～U-12。
+
+## 17. 多端自适应规范（强制）
+
+本章补齐「UI 调整必须考虑不同端自适应」的系统性要求。断点仍以 §4「断点定义（决议 D6）」为唯一来源，本章**不新增断点、不新增阈值**；本章规定各端形态矩阵、安全区、文本缩放、输入方式、动态变化、浮层叠加与验收方式。状态用词沿用文首「规范状态与唯一入口」的四档定义（已实测 / 已落地 / 设计稿定稿 · 待用户确认 / 提案 · 待用户确认）；凡本章写「强制」的条目是交付门槛，不是提案。
+
+### 17.1 适用范围与原则（强制）
+
+- **适用对象**：任何 UI/交互的设计、实现与调整，含 Web 离线原型（`prototype/`）、三份设计稿（`index.html` 与 `README.md`）、Flutter 客户端（`apps/reader/`），以及本规范自身与其验收测试。
+- **双端同评**：同一改动必须同时评估 Web 原型与 Flutter 客户端；只在一端成立、或只为单一尺寸成立的方案不得交付（§14）。
+- **断点全覆盖**：不得只按「桌面 1440」或「手机 390」单一尺寸设计；手机、平板、桌面三档必须逐档检查，紧凑横屏与窄手机 `<360` 单列（§17.2）。
+- **输入方式全覆盖**：触控、鼠标、键盘与混合设备都必须可达（§17.5）。
+- **静态正确不算通过**：窗口拉宽拉窄、横竖屏切换、左右手换边、浮层同时打开、虚拟键盘弹出后仍须符合 §17.6、§17.7。
+- **口径不新造**：断点沿用 §4 的 `W` 三档（`<600`、`[600,1200)`、`≥1200`）与紧凑横屏覆盖 `W≥600 && H≤560`；内容层用 `C` 复刻容器查询阈值。不得为某一端或某一页面自设新断点。
+- **状态标签**：未在原型或真机验证的取值必须写「提案 · 待用户确认」，不得写成「已实测」（§14 其他强制条款）。
+
+### 17.2 断点与端形态矩阵
+
+| 端形态 | Web（`W`，CSS px） | Flutter（logical px） | 导航与布局形态 | 检查要点 |
+| --- | --- | --- | --- | --- |
+| 手机 | `≤599`（`W<600`） | compact（`<600`） | 72px 图标栏、取消底部标签栏与 70px 占位（已落地；参数待确认，见 U-07）；`page-wrap` 左右 20px，`<360` 为 16px | 顶栏 `72px + safe-top`；对话框与目录改底部抽屉；书架 3 列 |
+| 平板 | `600–1199` | medium（`600–1199`，D6） | 80px 图标栏；`page-wrap` 左右 30px；顶栏 112px（发现、搜书 96px） | 展至 232px 时正文实际让出 152px；无底部标签栏 |
+| 桌面 | `≥1200` | expanded（`≥1200`，D6） | 232px 图文侧栏；收至 80px 时正文使用释放的宽度 | 顶栏 `min-height:121px`（发现、搜书 96px） |
+| 超宽屏 | `≥1600` | 更宽的 expanded | **待确认（U-13）**：现状为 `.page-wrap` `max-width:1416px` 居中（§5 实测） | 确认前沿用现状；不得为超宽屏新增布局或第二套可点击区域，避免拉伸变形 |
+| 紧凑横屏 | `W≥600 && H≤560`（已实测） | 同口径（`W≥600 && H≤560`） | 侧栏顶部 16px、导航项 44px、顶栏 64px、续读卡 136px、阅读顶栏 54px、底部工具栏 ≥58px、正文上内边距 82px | 叠加在三档之上，不另开一档 |
+| 折叠屏 / 分屏 / 自由窗口 | 按当前实际宽度落入上述各档 | 同上 | **待确认（U-15）**：按当前实际宽度走三档，不做常驻双栏 | 跨断点按 §17.6 重算；任一时刻只出现一个侧栏 |
+| 竖屏 / 横屏 | 由 `W`/`H` 与紧凑横屏覆盖判断 | `MediaQuery.orientationOf` + `W`/`H`，与 Web 同口径 | 旋转不改变章节、阅读位置与筛选 | 旋转后预加载范围与揭示圆心重算（§17.6、§17.7） |
+
+- **Flutter 三档与 `ReaderFormFactor` 的对齐**：枚举为 `compact / medium / expanded` 三值（[reader_theme.dart:118](../../../apps/reader/lib/features/reader/presentation/reader_theme.dart#L118)），但 `formFactorFor` 的阈值是 600 / **1024**（[reader_theme.dart:120–124](../../../apps/reader/lib/features/reader/presentation/reader_theme.dart#L120-L124)），与 D6 的 600 / **1200** 不一致；阅读边距分档（[reader_settings.dart:242–250](../../../apps/reader/lib/features/reader/data/reader_settings.dart#L242-L250)）与阅读翻页模式（[reader_page.dart:628](../../../apps/reader/lib/features/reader/presentation/reader_page.dart#L628)）同样用 1024，而壳层与页面形态用 1200（[shelf_page.dart:426](../../../apps/reader/lib/features/reader/presentation/shelf_page.dart#L426)、[book_sources_page.dart:871](../../../apps/reader/lib/features/reader/presentation/book_sources_page.dart#L871)、[reader_page.dart:1193](../../../apps/reader/lib/features/reader/presentation/reader_page.dart#L1193)）。**统一口径：壳层与页面形态以 D6 的 600 / 1200 为准**（与 [sidebar-navigation](./sidebar-navigation/README.md):61–63 一致）；是否把 `ReaderFormFactor` 与阅读内部阈值一并统一见 U-16。
+- **窄手机 `<360` 两端已一致**：Web 书架 3 列、间距 16px、左右 16px（§4）；Flutter 书架在 compact 且 `viewportWidth < 360` 时取 16px、否则 20px（[shelf_page.dart:515](../../../apps/reader/lib/features/reader/presentation/shelf_page.dart#L515)）。改脏边距时两端必须同步改。
+- **一对一侧栏**：Web 与 Flutter 书架各自只出现一个侧栏（Flutter 壳层在书架页隐藏导航，见 [sidebar-navigation](./sidebar-navigation/README.md):63）；出现两个侧栏，或侧栏与底部标签栏并存，即不通过。
+
+### 17.3 安全区与系统 UI（强制）
+
+- **Web**：一律用 `env(safe-area-inset-*)`，不得写死像素补偿。已实测口径：手机文字阅读底栏贴底并计入安全区（§4）；图文流工具栏左右内边距取 `12px` 与安全区较大值、滚动区取 `8px` 与安全区较大值、底部留 `20px + 下安全区`（§8）。手机原 `103px + env(safe-area-inset-bottom)` 的底部留白在底栏取消后需按新稿重算（§4 已标注）。
+- **刘海与圆角屏**：全屏阅读、底部抽屉、底部操作区必须让出顶部与底部安全区；底部入口不得压在系统手势条上。
+- **Flutter**：安全区由 `MediaQuery` 统一读取一次再向下传递，子组件不重复读取（§4）；用 `SafeArea` / `MediaQuery.paddingOf` 取值，避免与 `viewInsets` 重复扣除（§16.3）。
+- **虚拟键盘避让**：搜索联想沿用 §16.3 口径——手机预览底部 76px 标示键盘上沿，实际高度取设计上限与可用空间的较小值；Web 按 `visualViewport` 可见底边计算，Flutter 取 `SafeArea` 内约束与 `MediaQuery.viewInsets.bottom`，键盘上方另留 12px；不足一行先滚动输入框到可视区顶部，仍不足则收起并保留键盘搜索动作。**新增要求**：键盘弹出时阅读页顶栏与底栏、底部操作区（分页、加架、退出确认）、侧栏收展键均不得被遮挡，被遮挡即不通过。真机避让仍待验证。
+- **无安全区等价**：`env()` / padding 为 0 时布局与有安全区时完全一致，不得用安全区做布局分支。
+
+### 17.4 文本与缩放（强制）
+
+- **两面都要过**：Web 浏览器缩放（100% / 125% / 150%）与 Flutter 系统字体放大（`MediaQuery.textScalerOf` / `textScaleFactor`）都必须保证换行、截断、不溢出。
+- **验收档**：Flutter `textScale` 1.0 / 1.3 / 2.0；Web 缩放 100% / 125% / 150%（上限是否调整见 U-14）。凡在 2.0 / 150% 发生溢出、遮挡或热区被压缩，必须改为换行、省略或可滚动，**不得靠缩小热区消除溢出**。
+- **触控下限不因缩放失效**：≥44px 通则与 §13.2 的已知例外（40px、36px）在放大后仍须保持有效热区。
+- **截断必须保留语义**：单行省略仅用于视觉（如 §8 工具栏章标题单行省略并保留完整标题），完整文字须由 `aria-label` / `Semantics` / 提示保留；可读名称不得被截断丢失。
+- **既有换行实现不得回退**：正文 `overflow-wrap:anywhere`（§8）、导入摘要长地址换行、结果详情链接长 URL 断行（§5）在放大后继续成立。
+- **禁止**：针对某一字号删除功能项；放大后图标与徽章互相覆盖。
+
+### 17.5 输入方式（强制）
+
+| 输入方式 | 要求 | 来源 |
+| --- | --- | --- |
+| 触控 | 热区 ≥44px（已知例外不扩散）；侧栏滑动阈值横移 >36px 且 >纵移 1.5 倍，正文保留滚动与系统返回手势 | §6、§13.2、§4 |
+| 鼠标 | hover 只预览不改状态（侧栏悬停不切页）；浮层离视口 ≥8px，悬停容错按 §12.1 | §7、[sidebar-navigation](./sidebar-navigation/README.md):42 |
+| 键盘 | Tab 顺序、方向键、Enter / 空格、Esc；焦点环 2px `--accent` 偏移 4px（详情目录 2px）；关闭浮层归还焦点；Esc 先于全局快捷键 | §13.1、§13.4 |
+| 混合设备 | hover 与焦点不得同时高亮两个活动项；以最近一次输入的模态为准；切到键盘后清除悬停高亮，切回鼠标后焦点环不消失 | **本章新增要求** |
+
+- 主流程必须可仅用键盘完成：侧栏打开与切换、搜索联想选择与提交、目录选择、主题切换（§13.4）。
+- 同一动作经不同输入方式触发结果一致，例如主题揭示的圆心在键盘与鼠标下相同（§12.4 第 3 条）。
+
+### 17.6 动态变化（强制）
+
+- **跨断点 resize**：使用新宽度的初始形态；保持当前图标/入口、二级分组、选中态与正文滚动位置；不得重复加架、重复提交或重置筛选（§4 Flutter 自适应验收预期；U-06）。
+- **滚动位置**：内容重排后若超过新滚动上限，以新上限为准（[sidebar-navigation](./sidebar-navigation/README.md):47）。
+- **横竖屏切换**：保留章节、阅读位置、搜索范围与筛选；图文流按新滚动区高度更新预加载范围（§8「顺序与预加载」）。
+- **左右手切换**：Web 与 Flutter 镜像后位置一致（§4「左右手镜像」）；先关闭旧浮层再换边，不改变当前视图（[sidebar-navigation](./sidebar-navigation/README.md):46）。
+- **减少动效**：Web `prefers-reduced-motion:reduce` 同时覆盖普通元素与 `::view-transition-*`，`matchMedia` 在启动前与偏好变更时检查（§12.3）；Flutter 取 `MediaQuery.disableAnimationsOf(context)`；侧栏取消位移过渡、联想取消位移/渐变/旋转、主题揭示即时切换（§12.3、§13.5）。
+- **强制**：上述任一项需要刷新页面或重进页面才生效，视为不通过。
+
+### 17.7 叠加场景（强制）
+
+- **层级**：对话框 > 侧栏与遮罩 > 搜索联想（局部层级 10，低于对话框，§16.3）；不得用更高 `z-index` 让联想压过对话框。
+- **单焦点浮层**：同一时刻只保留一个「焦点浮层」；新打开浮层必须先关闭旧浮层（侧栏「先关闭旧浮层，不改变当前视图」，[sidebar-navigation](./sidebar-navigation/README.md):46；与 §16.3「两种下拉互斥」同向）。**新增要求**：联想与书源行菜单、侧栏子菜单与筛选浮层均不得同时展开；若业务需要连开，先关前者，状态可保留。
+- **窄屏（`<600`）联想展开 + 侧栏展开**：以最近打开者为准；从侧栏打开时先收起联想并保留输入词，从输入框再聚焦时先收起侧栏；遮罩期间正文不可操作（§4）。
+- **关闭优先级**：Esc 关闭最上层且后打开的浮层，焦点归还其触发入口；输入框内 Esc 先收起联想并保留输入，先于全局快捷键（§13.4）；点遮罩只关闭侧栏，不关闭更上层对话框。
+- **揭示圆心随位置变化**：主题揭示圆心取按钮**当前**的 `getBoundingClientRect()` 视口中心（§12.4 第 3 条）；左右手换边、跨断点、旋转、键盘焦点移动后必须重新计算，不得缓存旧坐标。**新增要求**：Flutter 端在按钮布局完成后按当前 `RenderBox` 换算局部坐标，窗口变化后重算。
+- **多个浮层同时打开**：对话框、目录、导入、退出确认与侧栏、联想互斥打开；同时出现两个对话框即不通过（§7 的关闭归还触发电同样适用）。
+
+### 17.8 自适应验收清单（强制）
+
+每项都必须实际执行，不得以「看起来没问题」代替。
+
+| 编号 | 检查项 | Web 检查方式 | Flutter 检查方式 | 判定 |
+| --- | --- | --- | --- | --- |
+| A1 | 断点形态 | 360 / 599 / 600 / 1199 / 1200 / 1440 / 1600 宽度逐档检查 | compact（`<600`）/ medium（600–1199）/ expanded（≥1200）；已有用例覆盖 360/599/600/1199/1200（[sidebar-navigation](./sidebar-navigation/README.md):68） | 导航形态、内边距、顶栏高、书架列数、对话框/抽屉形态一致；无双侧栏、无旧底部标签栏残留 |
+| A2 | 紧凑横屏 | `W≥600 && H≤560`（如 800×400） | 同口径窗口 | 侧栏 16px / 导航项 44px、顶栏 64px、续读卡 136px、阅读顶栏 54px、底栏 ≥58px |
+| A3 | 安全区 | 无安全区与设备模拟（`env()` 非 0）各一次 | 真机刘海机，或注入 `MediaQuery` padding | 底栏、抽屉、图文流工具栏、底部操作区不被遮挡 |
+| A4 | 虚拟键盘 | 移动端模拟 + `visualViewport` 变化 | 真机或模拟器弹键盘 | 联想高度、阅读页与底部操作区避让、输入框可达且不被遮挡 |
+| A5 | 缩放与字体 | 100% / 125% / 150% 缩放 | textScale 1.0 / 1.3 / 2.0 | 换行、截断、无溢出；≥44px 热区仍有效 |
+| A6 | 输入方式 | 鼠标、触控模拟、键盘各走一遍主流程 | 触控与外接键盘各一遍 | 焦点环可见、焦点归还、Esc 优先级、无双高亮 |
+| A7 | 动态变化 | 拖窗口跨 599↔600、1199↔1200，旋转、左右手切换 | 同上（含 `modu_responsive_test.dart`、`reader_shell_responsive_test.dart`） | 选中态与滚动位置保持、不重复加架、无需刷新 |
+| A8 | 浮层叠加 | 窄屏展开联想后打开侧栏，再开对话框，连按 Esc | 对应场景 | 层级正确、单焦点浮层、关闭顺序与焦点归还正确 |
+| A9 | 减少动效 | 系统开启「减少动态效果」并在运行中切换 | `MediaQuery.disableAnimations` 开启与切换 | 主题揭示即时、侧栏无位移、联想无位移，偏好变更即时生效 |
+| A10 | 超宽屏 | 1600 与 1920 宽度 | 更宽的 expanded 窗口 | 沿用 `max-width:1416px` 居中，无拉伸、无第二套布局（U-13 确认后更新本项） |
+
+**交付门槛（强制）**：
+
+- 任一 A 项**未执行或未通过**，不得交付，也不得在交付说明中写「自适应已通过」（§14）。
+- 交付说明必须写出实际检查值与结论，格式示例：`自适应验证：Web 360/599/600/1199/1200/1440/1600 通过；Flutter compact/medium/expanded + textScale 1.0/1.3/2.0 通过；安全区 / 键盘避让：未验证（无真机）`。
+- 不具备条件验证的项（如无真机）必须明写「未验证」与原因，不得默认为通过，并按 §14 记入交付说明与 §15 待确认。

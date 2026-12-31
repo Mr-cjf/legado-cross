@@ -12,6 +12,7 @@ import '../../../services/app_update/app_update_scheduler.dart';
 import '../application/agent_integration_controller.dart';
 import '../data/reader_controller.dart';
 import '../data/reader_models.dart';
+import '../data/reader_settings.dart';
 import '../data/source_import_service.dart';
 import 'add_source_dialog.dart';
 import 'ai_assistant/ai_assistant_tab.dart';
@@ -24,6 +25,7 @@ import 'reader_page.dart';
 import 'reader_theme.dart';
 import 'shelf_components.dart';
 import 'shelf_page.dart';
+import 'sidebar_navigation.dart';
 
 /// 应用根组件：全局书架主题 + 书架 / 发现 / 书源 / 阅读路由。
 ///
@@ -75,6 +77,9 @@ class ReaderApp extends StatelessWidget {
 ///   由 [ReaderPage] 按保存的进度回到上次的章节与位置；用户主动返回书架后不再自动恢复；
 /// - 首页用 `IndexedStack` 保留书架 / 发现 / 书源页面实例，切回时保留筛选、
 ///   展开、焦点与滚动位置；书架页沿用其自带导航，发现与书源页由壳层提供导航；
+/// - 导航统一为可切换左右手的侧栏（手机 72px、平板 80px 图标栏、桌面 232px
+///   图文侧栏），取消窄屏底部标签栏；书架页隐藏壳层导航，桌面与平板由书架自带
+///   的侧栏承担，手机同一档位同样由书架侧栏承担，任一时刻只有一套侧栏；
 /// - 详情、搜书、书源管理与阅读均为独立路由，各级返回按原路弹栈，由阅读页
 ///   自行处理试读退出确认与进度保存，壳层不重复弹窗或抢响应；
 /// - 打开书籍（含「从头开始」重置进度）按真实书源类型分派文字或图文阅读页。
@@ -162,6 +167,15 @@ class _ReaderShellState extends State<ReaderShell> {
       _tab = tab;
       _visitedTabs.add(tab);
     });
+  }
+
+  /// 切换左右手模式：壳层与书架共享同一份设置，切换后保留当前标签与各页实例。
+  Future<void> _setSidebarHand(SidebarHand hand) async {
+    final controller = widget.controller;
+    if (controller.settings.sidebarHand == hand) return;
+    await controller.updateSettings(
+      controller.settings.copyWith(sidebarHand: hand),
+    );
   }
 
   /// 书源列表变化（编辑、开关、删除等）：通知发现页按需重读本地书源。
@@ -544,18 +558,11 @@ class _ReaderShellState extends State<ReaderShell> {
         }
 
         final palette = ModuPalette.of(context);
-        final width = MediaQuery.sizeOf(context).width;
         final onShelf = _tab == _shelfTab;
-        final showShellNavigation = !onShelf;
-        final compact = width < 600;
-        final wideSidebar = width >= 1200;
-        final sidebarWidth = showShellNavigation && !compact
-            ? (wideSidebar ? ShelfSidebar.width : ShelfSidebar.railWidth)
-            : 0.0;
-        final bottomBarHeight = showShellNavigation && compact ? 70.0 : 0.0;
+        final hand = controller.settings.sidebarHand;
 
-        // 四页始终处在同一个 IndexedStack 槽位；改变导航形态或断点时只调整
-        // 侧栏/底栏槽位的宽高，不替换 IndexedStack 的父链，保留各页实例状态。
+        // 四页始终处在同一个 IndexedStack 槽位；改变导航形态、左右手或断点时只
+        // 调整侧栏宽度与正文让位，不替换 IndexedStack 的父链，保留各页实例状态。
         final content = IndexedStack(
           index: _tab,
           children: [
@@ -581,26 +588,28 @@ class _ReaderShellState extends State<ReaderShell> {
           },
           child: Scaffold(
             backgroundColor: palette.paper,
-            body: Row(
-              children: [
-                SizedBox(
-                  width: sidebarWidth,
-                  child: sidebarWidth > 0
-                      ? _ShellSidebar(
-                          tab: _tab,
-                          wide: wideSidebar,
-                          onSelect: _selectTab,
-                        )
-                      : const SizedBox.shrink(),
+            body: ModuSidebarFrame(
+              hand: hand,
+              sidebarVisible: !onShelf,
+              sidebarBuilder: (context, slot) => _ShellSidebar(
+                tab: _tab,
+                slot: slot,
+                onSelect: (tab) {
+                  _selectTab(tab);
+                  // 手机上侧栏展开为覆盖层：选择入口后收起（设计稿点击规则）。
+                  if (slot.tier == SidebarTier.phone && slot.expanded) {
+                    slot.collapse();
+                  }
+                },
+                onOpenNavigationSettings: () => unawaited(
+                  showSidebarHandDialog(
+                    context,
+                    hand: hand,
+                    onChanged: (next) => unawaited(_setSidebarHand(next)),
+                  ),
                 ),
-                Expanded(child: content),
-              ],
-            ),
-            bottomNavigationBar: SizedBox(
-              height: bottomBarHeight,
-              child: bottomBarHeight > 0
-                  ? _ShellBottomNavigation(tab: _tab, onSelect: _selectTab)
-                  : const SizedBox.shrink(),
+              ),
+              child: content,
             ),
           ),
         );
@@ -740,169 +749,115 @@ class _ReaderRouteState extends State<_ReaderRoute> {
   }
 }
 
-/// 发现 / 书源 / AI 助手标签页的窄屏底部导航。
-class _ShellBottomNavigation extends StatelessWidget {
-  const _ShellBottomNavigation({required this.tab, required this.onSelect});
-
-  final int tab;
-  final ValueChanged<int> onSelect;
-
-  @override
-  Widget build(BuildContext context) {
-    return NavigationBar(
-      height: 70,
-      selectedIndex: tab,
-      labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
-      onDestinationSelected: onSelect,
-      destinations: const [
-        NavigationDestination(
-          icon: Icon(Icons.local_library_outlined),
-          selectedIcon: Icon(Icons.local_library),
-          label: '书架',
-        ),
-        NavigationDestination(
-          icon: Icon(Icons.explore_outlined),
-          selectedIcon: Icon(Icons.explore),
-          label: '发现',
-        ),
-        NavigationDestination(
-          icon: Icon(Icons.source_outlined),
-          selectedIcon: Icon(Icons.source),
-          label: '书源',
-        ),
-        NavigationDestination(
-          icon: Icon(Icons.smart_toy_outlined),
-          selectedIcon: Icon(Icons.smart_toy),
-          label: 'AI 助手',
-        ),
-      ],
-    );
-  }
-}
-
-/// 发现 / 书源 / AI 助手标签页的宽屏侧栏。
+/// 发现 / 书源 / AI 助手标签页的侧栏：手机 72px、平板 80px 图标栏，
+/// 桌面 232px 图文侧栏，随左右手模式镜像整套位置。
 class _ShellSidebar extends StatelessWidget {
   const _ShellSidebar({
     required this.tab,
-    required this.wide,
+    required this.slot,
     required this.onSelect,
+    required this.onOpenNavigationSettings,
   });
 
   final int tab;
-  final bool wide;
+  final SidebarSlotInfo slot;
   final ValueChanged<int> onSelect;
+  final VoidCallback onOpenNavigationSettings;
 
   @override
   Widget build(BuildContext context) {
-    final palette = ModuPalette.of(context);
-    return ColoredBox(
-      color: palette.sidebar,
+    final hand = slot.hand;
+    final expanded = slot.expanded;
+    final phone = slot.tier == SidebarTier.phone;
+    final padding = expanded
+        ? hand.expandedPadding(top: phone ? 12 : 22, bottom: phone ? 12 : 14)
+        : hand.railPadding(top: phone ? 12 : 22, bottom: phone ? 12 : 14);
+    final entries = <SidebarNavEntry>[
+      SidebarNavEntry(
+        key: const ValueKey<String>('shell-nav-shelf'),
+        icon: Icons.local_library_outlined,
+        selectedIcon: Icons.local_library,
+        label: '书架',
+        selected: tab == 0,
+        onTap: () => onSelect(0),
+      ),
+      SidebarNavEntry(
+        key: const ValueKey<String>('shell-nav-discover'),
+        icon: Icons.explore_outlined,
+        selectedIcon: Icons.explore,
+        label: '发现',
+        selected: tab == 1,
+        onTap: () => onSelect(1),
+      ),
+      SidebarNavEntry(
+        key: const ValueKey<String>('shell-nav-sources'),
+        icon: Icons.source_outlined,
+        selectedIcon: Icons.source,
+        label: '书源',
+        selected: tab == 2,
+        onTap: () => onSelect(2),
+      ),
+      SidebarNavEntry(
+        key: const ValueKey<String>('shell-nav-assistant'),
+        icon: Icons.smart_toy_outlined,
+        selectedIcon: Icons.smart_toy,
+        label: 'AI 助手',
+        selected: tab == 3,
+        onTap: () => onSelect(3),
+      ),
+    ];
+    final foldIcon = expanded != hand.isRight
+        ? Icons.keyboard_double_arrow_left_rounded
+        : Icons.keyboard_double_arrow_right_rounded;
+    final foldLabel = expanded ? '收起侧边栏' : '展开侧边栏';
+    return SidebarSurface(
+      hand: hand,
       child: SafeArea(
-        right: false,
         child: Column(
           children: [
-            const SizedBox(height: 20),
-            _ShellNavEntry(
-              icon: Icons.local_library_outlined,
-              label: '书架',
-              selected: tab == 0,
-              showLabel: wide,
-              onTap: () => onSelect(0),
-            ),
-            _ShellNavEntry(
-              icon: Icons.explore_outlined,
-              label: '发现',
-              selected: tab == 1,
-              showLabel: wide,
-              onTap: () => onSelect(1),
-            ),
-            _ShellNavEntry(
-              icon: Icons.source_outlined,
-              label: '书源',
-              selected: tab == 2,
-              showLabel: wide,
-              onTap: () => onSelect(2),
-            ),
-            _ShellNavEntry(
-              icon: Icons.smart_toy_outlined,
-              label: 'AI 助手',
-              selected: tab == 3,
-              showLabel: wide,
-              onTap: () => onSelect(3),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _ShellNavEntry extends StatelessWidget {
-  const _ShellNavEntry({
-    required this.icon,
-    required this.label,
-    required this.selected,
-    required this.showLabel,
-    required this.onTap,
-  });
-
-  final IconData icon;
-  final String label;
-  final bool selected;
-  final bool showLabel;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final palette = ModuPalette.of(context);
-    final color = selected ? palette.ink : palette.muted;
-    final Widget content;
-    if (showLabel) {
-      content = Row(
-        children: [
-          Icon(icon, size: 20, color: color),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Text(
-              label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: color,
-                fontSize: 14,
-                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+            Expanded(
+              child: SingleChildScrollView(
+                primary: false,
+                padding: padding,
+                child: SidebarNavGroup(
+                  entries: entries,
+                  expanded: expanded,
+                  hand: hand,
+                ),
               ),
             ),
-          ),
-        ],
-      );
-    } else {
-      content = Icon(icon, size: 22, color: color);
-    }
-    final tile = Material(
-      color: selected ? palette.greenSoft : Colors.transparent,
-      borderRadius: BorderRadius.circular(12),
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(12),
-        child: SizedBox(
-          height: 48,
-          child: Padding(
-            padding: EdgeInsets.symmetric(horizontal: showLabel ? 14 : 0),
-            child: Center(child: content),
-          ),
-        ),
-      ),
-    );
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
-      child: Tooltip(
-        message: label,
-        child: Semantics(
-          button: true,
-          selected: selected,
-          label: label,
-          child: tile,
+            Padding(
+              padding: EdgeInsets.fromLTRB(
+                padding.left,
+                0,
+                padding.right,
+                padding.bottom,
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  SidebarActionButton(
+                    key: const ValueKey<String>('shell-sidebar-settings'),
+                    icon: Icons.tune_rounded,
+                    label: '导航设置',
+                    expanded: expanded,
+                    hand: hand,
+                    onTap: onOpenNavigationSettings,
+                  ),
+                  const SizedBox(height: kSidebarEntryGap),
+                  SidebarActionButton(
+                    key: const ValueKey<String>('shell-sidebar-fold'),
+                    icon: foldIcon,
+                    label: foldLabel,
+                    expanded: expanded,
+                    hand: hand,
+                    filled: true,
+                    onTap: slot.toggle,
+                  ),
+                ],
+              ),
+            ),
+          ],
         ),
       ),
     );

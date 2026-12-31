@@ -241,7 +241,7 @@
         ['拆迁通知贴上巷口那天，书店里坐满了人。有人带来旧照片，有人带来年轻时在这里买的书，还有人只带来一个一直想说的故事。','许知南拿出一本空白册子，请每个人写一页。他不再着急为书店寻找下一块招牌，先把眼前这些声音认真收好。','最后一页留给了女孩。她写：一家书店走过的路，不只在街上，也在许多人的心里。窗边的灯亮着，直到巷子里最后一个人回家。']
       ]
     };
-    const defaultState = {theme:'light',filter:'all',layout:'grid',sort:'recent',lastBook:1,shelf:[1,2,3,4,5,6,7],bookState:{},sources:sourceTemplates.map(source=>structuredClone(source)),settings:{size:20,line:1.95,font:'serif',paper:'white'},bookmarks:{},agentMode:'off',assistant:{sessions:[],selectedByWorkspace:{source:null,reader:null},sourceEnterToSend:true,modelProfiles:[],activeId:null,demoKeyConfigured:false}};
+    const defaultState = {theme:'light',filter:'all',layout:'grid',sort:'recent',lastBook:1,shelf:[1,2,3,4,5,6,7],bookState:{},sources:sourceTemplates.map(source=>structuredClone(source)),settings:{size:20,line:1.95,font:'serif',paper:'white',hand:'left'},bookmarks:{},agentMode:'off',assistant:{sessions:[],selectedByWorkspace:{source:null,reader:null},sourceEnterToSend:true,modelProfiles:[],activeId:null,demoKeyConfigured:false}};
     let saved = {};
     try { saved = JSON.parse(localStorage.getItem(storageKey) || '{}') || {}; } catch (_) {}
     let state = {...defaultState,...saved,settings:{...defaultState.settings,...saved.settings}};
@@ -260,6 +260,8 @@
     if (!state.bookmarks || typeof state.bookmarks!=='object') state.bookmarks={};
     state.settings.size=Math.max(16,Math.min(30,Number(state.settings.size)||20));
     state.settings.line=Math.max(1.4,Math.min(2.4,Number(state.settings.line)||1.95));
+    // 侧边栏手别偏好：旧存储缺省或非法值一律回退左手（U-05：默认左手，仅手动切换）。
+    if (!['left','right'].includes(state.settings.hand)) state.settings.hand='left';
     let currentView='shelf', currentBook=books[0], currentChapter=11, catalogueTab='chapters', toastTimer, readerOrigin, progressTimer, suppressProgress=false, readerMoved=false;
     // Source-name filtering, global book search and shelf lookup keep independent state.
     const discovery={name:'',group:'all',expanded:new Set(['lamp']),source:'lamp',entry:'harbor',mode:'catalog',facet:'all',option:'all',page:1,catalogScroll:0};
@@ -274,6 +276,9 @@
     let sourceImportRead = Object.create(null);
     let sourceReplayScenario = null;
     const save = () => { try { localStorage.setItem(storageKey,JSON.stringify(state)); } catch (_) {} };
+    // 侧边栏手别偏好的读写：setHand 只写 state 与 localStorage；DOM 属性同步交给 02-nav.js 的 applySidebarHand()。
+    const getHand = () => state.settings.hand === 'right' ? 'right' : 'left';
+    const setHand = hand => { const next = hand === 'right' ? 'right' : 'left'; if (state.settings.hand === next) return next; state.settings.hand = next; save(); return next; };
     const inShelf = book => state.shelf.includes(Number(typeof book==='object'?book.id:book));
     const shelfBooks = () => books.filter(book=>inShelf(book));
     const sourceById = id => state.sources.find(source=>source.id===id);

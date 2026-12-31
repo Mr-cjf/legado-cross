@@ -170,7 +170,8 @@ void main() {
   testWidgets('手机空书架：显示引导，加入演示书籍后可进入阅读页', (tester) async {
     final controller = await _pumpReader(tester);
 
-    expect(find.byType(ShelfSidebar), findsNothing, reason: '手机档不显示侧栏');
+    expect(find.byType(ShelfSidebar), findsOneWidget, reason: '手机档显示 72px 图标侧栏');
+    expect(tester.getSize(find.byType(ShelfSidebar)).width, 72);
     expect(find.text('你的书架还是空的'), findsOneWidget);
     expect(find.text('加入演示书籍'), findsWidgets);
 

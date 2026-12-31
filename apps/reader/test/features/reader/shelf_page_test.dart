@@ -15,6 +15,7 @@ import 'package:legado_cross/features/reader/presentation/book_cover.dart';
 import 'package:legado_cross/features/reader/presentation/reader_theme.dart';
 import 'package:legado_cross/features/reader/presentation/shelf_components.dart';
 import 'package:legado_cross/features/reader/presentation/shelf_page.dart';
+import 'package:legado_cross/features/reader/presentation/sidebar_navigation.dart';
 import 'package:material_ui/material_ui.dart';
 
 const _firstSource = BookSource(
@@ -180,16 +181,18 @@ void main() {
     );
 
     expect(find.text('你的书架还是空的'), findsOneWidget);
-    expect(find.byType(ShelfSidebar), findsNothing);
+    // 手机档取消底部标签栏：发现与书源入口收进 72px 图标栏侧边栏。
+    expect(find.byType(NavigationBar), findsNothing);
+    expect(tester.getSize(find.byType(ShelfSidebar)).width, 72);
     expect(find.byTooltip('添加书源'), findsOneWidget);
     await _tap(tester, find.text('去搜书'));
     await _tap(tester, find.text('搜书'));
-    await _tap(tester, find.text('发现'));
-    await _tap(tester, find.text('书源'));
+    await _tap(tester, find.byKey(const ValueKey<String>('shelf-nav-discover')));
+    await _tap(tester, find.byKey(const ValueKey<String>('shelf-nav-sources')));
     expect(actions, ['search', 'search', 'discover', 'sources']);
   });
 
-  testWidgets('手机底栏提供第 4 项「AI 助手」入口并回调', (tester) async {
+  testWidgets('手机图标栏提供第 4 项「AI 助手」入口并回调', (tester) async {
     final actions = <String>[];
     await pumpShelf(
       tester,
@@ -198,10 +201,9 @@ void main() {
       onAssistant: () => actions.add('assistant'),
     );
 
-    final nav = tester.widget<NavigationBar>(find.byType(NavigationBar));
-    expect(nav.destinations, hasLength(4));
-    expect(find.text('AI 助手'), findsOneWidget);
-    await _tap(tester, find.text('AI 助手'));
+    expect(find.byType(NavigationBar), findsNothing);
+    expect(find.byType(SidebarNavTile), findsNWidgets(4));
+    await _tap(tester, find.byKey(const ValueKey<String>('shelf-nav-assistant')));
     expect(actions, ['assistant']);
   });
 
@@ -416,7 +418,7 @@ void main() {
     await _tap(tester, find.text('小说'));
 
     for (final (size, columns, sidebarWidth) in <(Size, int, double)>[
-      (const Size(320, 740), 3, 0),
+      (const Size(320, 740), 3, 72),
       (const Size(600, 540), 3, 80),
       (const Size(800, 900), 4, 80),
       (const Size(960, 900), 5, 80),
@@ -430,11 +432,7 @@ void main() {
           grid.gridDelegate as SliverGridDelegateWithFixedCrossAxisCount;
       expect(delegate.crossAxisCount, columns, reason: '$size');
       expect(find.text('小说'), findsOneWidget);
-      if (sidebarWidth == 0) {
-        expect(find.byType(ShelfSidebar), findsNothing);
-      } else {
-        expect(tester.getSize(find.byType(ShelfSidebar)).width, sidebarWidth);
-      }
+      expect(tester.getSize(find.byType(ShelfSidebar)).width, sidebarWidth);
       expect(tester.takeException(), isNull);
     }
 
@@ -610,8 +608,8 @@ void main() {
       final content = paragraph.text.toPlainText();
       expect(content, 'LEGADO-CROSS READER', reason: label);
       expect(paragraph.didExceedMaxLines, isFalse, reason: label);
-      // 232 侧栏内容宽 = 232 - 24×2 - 右边框 1，减去 logo 34 与间距 12 后副标可用 137。
-      expect(paragraph.size.width, lessThanOrEqualTo(138.0), reason: label);
+      // 232 侧栏内容宽 = 232 - 22(左) - 16(右) = 194，减去 logo 34 与间距 12 后副标可用 148。
+      expect(paragraph.size.width, lessThanOrEqualTo(148.0), reason: label);
       final lineTops = <double>{};
       var visibleCount = 0;
       for (var i = 0; i < content.length; i++) {
@@ -696,8 +694,8 @@ void main() {
     final content = paragraph.text.toPlainText();
     expect(content, 'LEGADO-CROSS READER');
     expect(paragraph.didExceedMaxLines, isFalse);
-    // 232 侧栏内容宽 = 232 - 24×2 - 右边框 1，减去 logo 34 与间距 12 后副标可用 137。
-    expect(paragraph.size.width, lessThanOrEqualTo(138.0));
+    // 232 侧栏内容宽 = 232 - 22(左) - 16(右) = 194，减去 logo 34 与间距 12 后副标可用 148。
+    expect(paragraph.size.width, lessThanOrEqualTo(148.0));
     expect(paragraph.textScaler.scale(9.5), closeTo(19.0, 0.01));
     final lineTops = <double>{};
     var visibleCount = 0;
