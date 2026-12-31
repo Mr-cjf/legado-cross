@@ -301,7 +301,8 @@ class JsHttpBridge {
       rethrow;
     } catch (_) {
       // 传输层失败（连接重置/中断等）映射为可重试的 HTTP 诊断，见
-      // [JsHttpTransportException]；安全校验拒绝仍走上面的 JsHttpBridgeException。
+      // [JsHttpTransportException]；安全校验拒绝仍走上面的
+      // JsHttpBridgeException（按其内部原因码映射对外诊断码）。
       throw const JsHttpTransportException();
     }
     _validateResponse(response);
@@ -1120,9 +1121,55 @@ Future<List<String>> _defaultResolveHost(String host) async {
 }
 
 /// 脱敏错误：只携带固定错误码，不回传 URL、凭据或底层异常文本。
-class JsHttpBridgeException implements Exception {
+///
+/// 实现 [JsAsyncHostDiagnosticError]：`code` 保留桥内部原因码（15 种固定
+/// 枚举），`diagnosticCode` 按 [diagnosticCodeFor] 映射到 [RuleDiagnosticCode]，
+/// 使 [JsAsyncHost] 按对外诊断码归类（网络/超时类可重试，安全校验拒绝为
+/// 权限拒绝，资源/请求体/响应体超限为资源超限），并另把内部原因码作为
+/// `reasonCode` 传给上层诊断与日志。
+class JsHttpBridgeException implements Exception, JsAsyncHostDiagnosticError {
   const JsHttpBridgeException(this.code);
+
+  /// 桥内部原因码（稳定枚举，15 种之一）。
   final String code;
+
+  /// 内部原因码（与 [code] 相同），供诊断去重与日志白名单显示。
+  @override
+  String get reasonCode => code;
+
+  /// 对外诊断码：按内部原因码映射到 [RuleDiagnosticCode]。
+  @override
+  String get diagnosticCode => diagnosticCodeFor(code);
+
+  /// 内部原因码 → 对外诊断码的固定映射（未知原因按 `E_JS_EXCEPTION`）。
+  ///
+  /// - destination_unverified / transport_failed / timeout → E_HTTP（可重试）
+  /// - private_network_denied / origin_denied / redirect_denied /
+  ///   header_not_allowed / sensitive_header_denied / response_not_publishable
+  ///   → E_PERMISSION_DENIED
+  /// - invalid_request → E_JS_EXCEPTION
+  /// - unsupported_bridge → E_MEMBER_UNSUPPORTED
+  /// - request_limit / request_body_too_large / response_too_large
+  ///   → E_RESOURCE_LIMIT
+  /// - cancelled → E_CANCELLED
+  static String diagnosticCodeFor(String reason) => switch (reason) {
+    'destination_unverified' ||
+    'transport_failed' ||
+    'timeout' => RuleDiagnosticCode.http,
+    'private_network_denied' ||
+    'origin_denied' ||
+    'redirect_denied' ||
+    'header_not_allowed' ||
+    'sensitive_header_denied' ||
+    'response_not_publishable' => RuleDiagnosticCode.permissionDenied,
+    'invalid_request' => RuleDiagnosticCode.jsException,
+    'unsupported_bridge' => RuleDiagnosticCode.memberUnsupported,
+    'request_limit' ||
+    'request_body_too_large' ||
+    'response_too_large' => RuleDiagnosticCode.resourceLimit,
+    'cancelled' => RuleDiagnosticCode.cancelled,
+    _ => RuleDiagnosticCode.jsException,
+  };
 
   @override
   String toString() => 'JsHttpBridgeException($code)';
@@ -1131,11 +1178,10 @@ class JsHttpBridgeException implements Exception {
 /// HTTP 传输层失败（连接重置、网络中断等）的脱敏异常。
 ///
 /// 保留 `transport_failed` 的既有诊断文案，同时实现
-/// [JsAsyncHostCodedError]，使 [JsAsyncHost] 把对外错误码归为
+/// [JsAsyncHostDiagnosticError]（对外诊断码 `E_HTTP`，内部原因码
+/// `transport_failed`），使 [JsAsyncHost] 把对外错误码归为
 /// [RuleDiagnosticCode.http]（而不是 `E_JS_EXCEPTION`）：上层
 /// `parseExploreUrlAsync` 等据此识别为网络/HTTP 错误并执行有限重试。
-/// 安全校验（同源、公网、重定向、请求头等）拒绝仍抛
-/// [JsHttpBridgeException]，归类保持 `E_JS_EXCEPTION` 不变。
 class JsHttpTransportException
     implements JsHttpBridgeException, JsAsyncHostDiagnosticError {
   const JsHttpTransportException();
@@ -1143,6 +1189,10 @@ class JsHttpTransportException
   /// 既有桥内部错误码（保持原诊断文案与存量判别不变）。
   @override
   String get code => 'transport_failed';
+
+  /// 内部原因码：与 [code] 一致。
+  @override
+  String get reasonCode => code;
 
   /// 对外诊断码：可重试的 HTTP 诊断。
   @override
@@ -1155,11 +1205,11 @@ class JsHttpTransportException
 /// HTTP 桥超时（[JsHttpBridge.timeout] 预算耗尽或传输层抛出
 /// [TimeoutException]）的脱敏异常。
 ///
-/// 保留 `timeout` 的既有诊断文案，同时实现 [JsAsyncHostCodedError]，使
+/// 保留 `timeout` 的既有诊断文案，同时实现 [JsAsyncHostDiagnosticError]
+/// （对外诊断码 `E_HTTP`，内部原因码 `timeout`），使
 /// [JsAsyncHost] 把对外错误码归为 [RuleDiagnosticCode.http]（而不是
 /// `E_JS_EXCEPTION`）：上层 `parseExploreUrlAsync` / 搜索路径据此识别为
-/// 瞬态错误并执行有限重试。安全校验（同源、公网、重定向、请求头等）拒绝
-/// 仍抛 [JsHttpBridgeException]，归类保持 `E_JS_EXCEPTION` 不变。
+/// 瞬态错误并执行有限重试。
 class JsHttpTimeoutException
     implements JsHttpBridgeException, JsAsyncHostDiagnosticError {
   const JsHttpTimeoutException();
@@ -1167,6 +1217,10 @@ class JsHttpTimeoutException
   /// 既有桥内部错误码（保持 `timeout` 的存量判别与裸异常语义）。
   @override
   String get code => 'timeout';
+
+  /// 内部原因码：与 [code] 一致。
+  @override
+  String get reasonCode => code;
 
   /// 对外诊断码：可重试的 HTTP 诊断（超时属于瞬态网络错误）。
   @override

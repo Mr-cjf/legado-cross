@@ -63,7 +63,8 @@ class DartIoSourceHttpClient implements SourceHttpClient {
     IpAffinityCache? affinityCache,
     String? affinityCacheFile,
   }) : _client = httpClient ?? HttpClient(),
-       _affinity = affinityCache ?? IpAffinityCache(filePath: affinityCacheFile),
+       _affinity =
+           affinityCache ?? IpAffinityCache(filePath: affinityCacheFile),
        _wait = wait ?? Future<void>.delayed,
        _randomInt = randomInt ?? _defaultRandomInt,
        _connector = connector ?? IpConnectionDialer.defaultConnector;
@@ -638,6 +639,14 @@ class SourceResponseLimitException implements JsHttpBridgeException {
   @override
   final String code = 'response_too_large';
 
+  /// 内部原因码：与 [code] 一致，供诊断去重与日志白名单显示。
+  @override
+  String get reasonCode => code;
+
+  /// 对外诊断码：响应体超限按资源超限归类（不可重试）。
+  @override
+  String get diagnosticCode => JsHttpBridgeException.diagnosticCodeFor(code);
+
   /// 允许的最大响应字节数。
   final int limit;
 
@@ -912,8 +921,10 @@ class ConnectionAttemptRecord {
 }
 
 /// 单次连接拨号实现：连到指定 IP（HTTPS 时同时完成 TLS 握手）。
-typedef IpConnectionTaskFactory =
-    Future<ConnectionTask<Socket>> Function(InternetAddress address, Uri uri);
+typedef IpConnectionTaskFactory = Future<ConnectionTask<Socket>> Function(
+  InternetAddress address,
+  Uri uri,
+);
 
 /// 多 IP 连接拨号器：按名单轮换拨号，失败后退避重试，受总尝试预算、
 /// 超时与取消共同约束。
@@ -1035,8 +1046,9 @@ class IpConnectionDialer {
   Future<ConnectionTask<Socket>> connect(Uri uri) async {
     final host = IpAffinityCache.normalizeHost(uri.host);
     final preferredIp = affinity?.preferredIp(host);
-    final preferred =
-        preferredIp == null ? null : InternetAddress.tryParse(preferredIp);
+    final preferred = preferredIp == null
+        ? null
+        : InternetAddress.tryParse(preferredIp);
     final plan = _buildPlan(preferred);
     Object? lastError;
     StackTrace? lastStack;

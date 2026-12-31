@@ -203,5 +203,44 @@ void main() {
       expect(detail, isNot(contains('private rule body')));
       expect(detail, isNot(contains('token=abc')));
     });
+
+    test('describeError 输出白名单化的 reason 码，未知原因归 unknown', () {
+      final known = ParserException.fromDiagnostic(
+        diagnostic: const JsDiagnostic(
+          code: RuleDiagnosticCode.permissionDenied,
+          message: '权限拒绝',
+          reasonCode: 'private_network_denied',
+        ),
+        phase: 'explore',
+        field: 'exploreUrl',
+      );
+      final knownDetail = SourceOperationLog.describeError(known);
+      expect(knownDetail, contains('code=E_PERMISSION_DENIED'));
+      expect(knownDetail, contains('reason=private_network_denied'));
+
+      final unknown = ParserException.fromDiagnostic(
+        diagnostic: const JsDiagnostic(
+          code: RuleDiagnosticCode.jsException,
+          message: '失败',
+          reasonCode: 'https://secret.example/?token=abc',
+        ),
+        phase: 'explore',
+      );
+      final unknownDetail = SourceOperationLog.describeError(unknown);
+      expect(unknownDetail, contains('reason=unknown'));
+      expect(unknownDetail, isNot(contains('secret.example')));
+      expect(unknownDetail, isNot(contains('token=abc')));
+
+      // 没有 reasonCode 时不输出 reason 字段。
+      const noReason = ParserException(
+        kind: ParserErrorKind.ruleMissing,
+        phase: 'search',
+        message: '缺少规则',
+      );
+      expect(
+        SourceOperationLog.describeError(noReason),
+        isNot(contains('reason=')),
+      );
+    });
   });
 }

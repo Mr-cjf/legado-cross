@@ -16,7 +16,8 @@
 ///   [JSValue] 的值；其他类型按脱敏失败拒绝 Promise，不调用其 `toString()`。
 /// - 超时只拒绝 JS Promise，不取消宿主 Future；超时后迟到的结果或异常直接丢弃。
 /// - 异常脱敏：拒绝值只含固定文案、绑定成员名（静态配置，非参数）与错误码，
-///   不包含宿主异常文本、堆栈、参数或 URL；`onError` 也只收到 `(错误码, 成员名)`。
+///   不包含宿主异常文本、堆栈、参数或 URL；`onError` 只收到 `(错误码, 成员名)`，
+///   可选的 `onErrorWithReason` 额外收到稳定内部原因码（仅枚举值）。
 /// - [close] 幂等：注入执行上下文时仅取消定时器、清理挂起表，不恢复 VM、
 ///   不结算 Promise 或排空微任务；由 execution.guard 停止外层等待。
 ///   未注入上下文的旧调用保持拒绝挂起 Promise 的兼容行为。
@@ -46,12 +47,17 @@ abstract interface class JsAsyncHostCodedError {
 /// 宿主桥异常在既有桥内部码之外另带「对外诊断码」的可选接口。
 ///
 /// 实现该接口的异常，[JsAsyncHost] 优先使用 [diagnosticCode] 作为 JS
-/// Promise 的拒绝错误码（取自 [RuleDiagnosticCode]），从而把网络 / 超时等
-/// 瞬态桥梁错误归类为可重试诊断码（如 `E_HTTP`），同时保留异常自身的
-/// 既有内部错误码（`code`，如 `'timeout'` / `'transport_failed'`）。
+/// Promise 的拒绝错误码（取自 [RuleDiagnosticCode]），从而把网络 / 超时 /
+/// 权限拒绝等桥梁错误归类为对应诊断码，同时保留异常自身的既有内部错误码
+/// （`code`，如 `'timeout'` / `'transport_failed'`）。
 abstract interface class JsAsyncHostDiagnosticError {
   /// 对外诊断码（取自 [RuleDiagnosticCode]）。
   String get diagnosticCode;
+
+  /// 内部原因码（稳定枚举值；不含异常文本、URL 或参数）。
+  ///
+  /// 随 `onErrorWithReason` 传给上层用于日志显示与诊断去重，不进入 JS 错误。
+  String get reasonCode;
 }
 
 /// 单个脚本执行期间把异步宿主方法绑定为 JS Promise 的适配器。
@@ -82,6 +88,7 @@ class JsAsyncHost {
     this.timeout = const Duration(seconds: 30),
     this.maxPending = 32,
     this.onError,
+    this.onErrorWithReason,
     this.execution,
   }) {
     if (timeout <= Duration.zero) {
@@ -107,6 +114,14 @@ class JsAsyncHost {
 
   /// 脱敏诊断回调：只收到 `(错误码, 成员名)`，不含异常文本与参数。
   final void Function(String code, String member)? onError;
+
+  /// 可选详细诊断回调：只收到 `(错误码, 成员名, 内部原因码)`。
+  ///
+  /// [reasonCode] 仅在宿主桥提供稳定内部原因码时非空（如 HTTP 桥的
+  /// `destination_unverified`），否则为 null；不含异常文本、URL 或参数。
+  /// 与 [onError] 各自独立调用，原两参 [onError] 保持兼容。
+  final void Function(String code, String member, String? reasonCode)?
+  onErrorWithReason;
 
   /// 可选共享预算；停止后不再恢复 VM、结算 Promise 或排空微任务。
   final JsExecutionContext? execution;
@@ -267,8 +282,14 @@ class JsAsyncHost {
       onError: (Object error, StackTrace _) {
         if (!_canContinue(call)) return;
         if (error is JsAsyncHostDiagnosticError) {
-          // 优先使用对外诊断码：瞬态网络 / 超时错误归为 E_HTTP 等可重试码。
-          _fail(call, error.diagnosticCode, _failedMessage(member));
+          // 优先使用对外诊断码（E_HTTP / E_PERMISSION_DENIED 等），并把内部
+          // 原因码带给诊断回调；JS 错误消息仍为固定文案。
+          _fail(
+            call,
+            error.diagnosticCode,
+            _failedMessage(member),
+            reasonCode: error.reasonCode,
+          );
           return;
         }
         if (error is JsAsyncHostCodedError) {
@@ -301,12 +322,17 @@ class JsAsyncHost {
     _settlePromise(call, resolveValue: value);
   }
 
-  void _fail(_PendingCall call, String code, String message) {
+  void _fail(
+    _PendingCall call,
+    String code,
+    String message, {
+    String? reasonCode,
+  }) {
     if (!_canContinue(call)) return;
     call.settled = true;
     call.timer?.cancel();
     _pending.remove(call.id);
-    _report(code, call.member);
+    _report(code, call.member, reasonCode);
     try {
       final error = _makeError(call.runtime, code, message);
       _settlePromise(call, rejectReason: error);
@@ -368,7 +394,15 @@ class JsAsyncHost {
     }
   }
 
-  void _report(String code, String member) {
+  void _report(String code, String member, [String? reasonCode]) {
+    final detailed = onErrorWithReason;
+    if (detailed != null) {
+      try {
+        detailed(code, member, reasonCode);
+      } catch (_) {
+        // 诊断回调异常不影响 Promise 结算。
+      }
+    }
     final callback = onError;
     if (callback == null) return;
     try {
