@@ -1,7 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- 启动图：米白底色 + 居中的品牌启动图（launch_image 由各密度目录提供） -->
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
-    <item android:drawable="#F8F7F3" />
+    <item>
+        <shape android:shape="rectangle">
+            <solid android:color="#F8F7F3" />
+        </shape>
+    </item>
 
     <item>
         <bitmap
