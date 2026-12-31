@@ -6,6 +6,9 @@
 #   FLUTTER                  flutter 可执行文件（默认 PATH 中的 flutter）
 #   FLUTTER_STORAGE_BASE_URL Android engine 制品源（缺失当前版本制品时自动回退官方源）
 #   FLUTTER_OHOS_SDK         Flutter-OH SDK 根目录（harmony 用）
+# 版本注入:
+#   从 apps/reader/pubspec.yaml 的 version 读取（含 +build），
+#   以 --dart-define=APP_VERSION=<version> 传给 flutter build（android/ios/windows/macos/linux）。
 set -euo pipefail
 
 PLATFORM="${1:-}"
@@ -29,6 +32,20 @@ run() {
   echo "> $*"
   "$@"
 }
+
+# 从 apps/reader/pubspec.yaml 读取 version（含 +build），供 --dart-define=APP_VERSION 注入。
+read_app_version() {
+  local version
+  version="$(awk '/^version:[[:space:]]/ {print $2; exit}' "$APP_DIR/pubspec.yaml")"
+  if [[ ! "$version" =~ ^[0-9][0-9A-Za-z.+-]*$ ]]; then
+    echo "无法从 apps/reader/pubspec.yaml 读取应用版本。" >&2
+    exit 1
+  fi
+  printf '%s' "$version"
+}
+
+APP_VERSION="$(read_app_version)"
+VERSION_DEFINE="--dart-define=APP_VERSION=$APP_VERSION"
 
 cd "$APP_DIR"
 
@@ -70,29 +87,29 @@ case "$PLATFORM" in
         fi
       fi
     fi
-    ARGS=(build apk "--$MODE")
+    ARGS=(build apk "--$MODE" "$VERSION_DEFINE")
     [[ -n "$TARGET_PLATFORM" ]] && ARGS+=(--target-platform "$TARGET_PLATFORM")
     run "$FLUTTER_BIN" "${ARGS[@]}"
     echo "产物目录: build/app/outputs/flutter-apk/"
     ;;
   ios)
     [[ "$(uname -s)" == "Darwin" ]] || { echo "iOS 构建需在 macOS 上执行（需要 Xcode）。" >&2; exit 1; }
-    run "$FLUTTER_BIN" build ios "--$MODE" --no-codesign
+    run "$FLUTTER_BIN" build ios "--$MODE" --no-codesign "$VERSION_DEFINE"
     echo "产物目录: build/ios/iphoneos/"
     ;;
   windows)
-    run "$FLUTTER_BIN" build windows "--$MODE"
+    run "$FLUTTER_BIN" build windows "--$MODE" "$VERSION_DEFINE"
     echo "产物目录: build/windows/x64/runner/"
     ;;
   macos)
     [[ "$(uname -s)" == "Darwin" ]] || { echo "macOS 构建需在 macOS 上执行（需要 Xcode）。" >&2; exit 1; }
-    run "$FLUTTER_BIN" build macos "--$MODE"
-    echo "产物目录: build/macos/Build/Products/"
+    run "$FLUTTER_BIN" build macos "--$MODE" "$VERSION_DEFINE"
+    echo "产物目录: build/macos/Build/Products/（release 为 Release/legado_cross.app，debug 为 Debug/legado_cross.app）"
     ;;
   linux)
     [[ "$(uname -s)" == "Linux" ]] || { echo "Linux 构建需在 Linux 上执行（需要 clang/cmake/ninja/libgtk-3-dev）。" >&2; exit 1; }
-    run "$FLUTTER_BIN" build linux "--$MODE"
-    echo "产物目录: build/linux/x64/runner/"
+    run "$FLUTTER_BIN" build linux "--$MODE" "$VERSION_DEFINE"
+    echo "产物目录: build/linux/x64/$MODE/bundle/"
     ;;
   harmony)
     SDK="${FLUTTER_OHOS_SDK:-}"

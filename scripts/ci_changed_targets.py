@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Select Android and Windows packaging jobs from two push commit IDs."""
+"""Select Android, Windows, Linux and macOS packaging jobs from two push commit IDs."""
 
 import argparse
 import re
 import subprocess
 
+
+TARGET_NAMES = ("android", "windows", "linux", "macos")
 
 SHARED_FILES = {
     b".gitattributes",
@@ -24,8 +26,25 @@ ANDROID_FILES = {
     b"scripts/compare_android_signers.py",
 }
 ANDROID_DIRS = (b"apps/reader/android/", b"scripts/dsh/android_node/")
-WINDOWS_FILES = {b"scripts/build.ps1", b"scripts/package_windows.py"}
+WINDOWS_FILES = {
+    b"scripts/build.ps1",
+    b"scripts/merge_checksums.py",
+    b"scripts/package_windows.py",
+}
 WINDOWS_DIRS = (b"apps/reader/windows/",)
+# 桌面发行脚本与平台工程：Linux/macOS release 作业使用 scripts/build.sh。
+LINUX_FILES = {
+    b"scripts/build.sh",
+    b"scripts/merge_checksums.py",
+    b"scripts/package_linux.py",
+}
+LINUX_DIRS = (b"apps/reader/linux/",)
+MACOS_FILES = {
+    b"scripts/build.sh",
+    b"scripts/merge_checksums.py",
+    b"scripts/package_macos.py",
+}
+MACOS_DIRS = (b"apps/reader/macos/",)
 NON_PACKAGING_DIRS = {b"docs", b"test", b"tests", b"test_driver", b"androidTest"}
 
 
@@ -70,8 +89,8 @@ def changed_paths(before: str, after: str) -> list[bytes]:
     return result.stdout.split(b"\0")
 
 
-def packaging_targets(paths: list[bytes]) -> tuple[bool, bool]:
-    android = windows = False
+def packaging_targets(paths: list[bytes]) -> dict[str, bool]:
+    targets = dict.fromkeys(TARGET_NAMES, False)
     for path in paths:
         *directories, name = path.split(b"/")
         if (
@@ -81,10 +100,12 @@ def packaging_targets(paths: list[bytes]) -> tuple[bool, bool]:
         ):
             continue
         if path in SHARED_FILES or path.startswith(SHARED_DIRS):
-            return True, True
-        android |= path in ANDROID_FILES or path.startswith(ANDROID_DIRS)
-        windows |= path in WINDOWS_FILES or path.startswith(WINDOWS_DIRS)
-    return android, windows
+            return dict.fromkeys(TARGET_NAMES, True)
+        targets["android"] |= path in ANDROID_FILES or path.startswith(ANDROID_DIRS)
+        targets["windows"] |= path in WINDOWS_FILES or path.startswith(WINDOWS_DIRS)
+        targets["linux"] |= path in LINUX_FILES or path.startswith(LINUX_DIRS)
+        targets["macos"] |= path in MACOS_FILES or path.startswith(MACOS_DIRS)
+    return targets
 
 
 def main() -> None:
@@ -93,15 +114,15 @@ def main() -> None:
     parser.add_argument("AFTER", help="full push head SHA present in the checkout")
     args = parser.parse_args()
     try:
-        android, windows = packaging_targets(changed_paths(args.BEFORE, args.AFTER))
+        targets = packaging_targets(changed_paths(args.BEFORE, args.AFTER))
     except subprocess.CalledProcessError as error:
         detail = error.stderr.decode(errors="replace").strip()
         parser.exit(1, f"Git {error.cmd[1]} failed ({error.returncode}): {detail}\n")
     except (OSError, ValueError) as error:
         parser.exit(1, f"{error}\n")
 
-    print(f"android={str(android).lower()}")
-    print(f"windows={str(windows).lower()}")
+    for name in TARGET_NAMES:
+        print(f"{name}={str(targets[name]).lower()}")
 
 
 if __name__ == "__main__":

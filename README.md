@@ -8,7 +8,7 @@
 
 当前试用版为 1.0.15+16（`preview-cb0aa73`）。Android 7.0 及以上（minSdk 24），安装这一个 APK 即可。本版使用正式发布签名，与旧测试签名版不兼容覆盖安装——先备份阅读数据，卸载旧版 `preview-db15d36`，再手动安装本版 APK，此后同证书可覆盖升级。已安装 `preview-6f1b942`（1.0.6+7）可直接覆盖升级。已安装 `preview-903a8de`（1.0.7+8）可直接覆盖升级。已安装 `preview-3362b4f`（1.0.8+9）可直接覆盖升级。已安装 `preview-394d901`（1.0.9+10）可直接覆盖升级。已安装 `preview-14d0a2d`（1.0.10+11）可直接覆盖升级。已安装 `preview-614359c`（1.0.11+12）可直接覆盖升级。已安装 `preview-8204dcb`（1.0.12+13）可直接覆盖升级。已安装 `preview-e231a17`（1.0.13+14）可直接覆盖升级。已安装 `preview-c6af740`（1.0.14+15）可直接覆盖升级。
 
-Windows x64 完整解压压缩包后打开 `legado-cross-windows-x64` 文件夹运行 `legado_cross.exe`。本版未签名，运行前需安装 VC++ 2015–2022 x64 Redistributable，详见 [windows-install.md](docs/windows-install.md)。
+Windows x64：将 `legado-cross-windows-x64.zip` 完整解压到任意可写目录后运行其中的 `legado_cross.exe`（本分支起打包脚本改为平铺结构、无顶层目录，解压即用；当前公开预发布 `preview-c6af740` 的包内顶层为 `legado-cross-windows-x64/` 目录）。本版未签名，运行前需安装 VC++ 2015–2022 x64 Redistributable，详见 [windows-install.md](docs/windows-install.md)。
 
 首次使用内嵌 dsh 需要联网。API Key 会明文保存在本机，请只在可信设备上配置。
 
@@ -16,9 +16,23 @@ Android 的验证范围限于模拟器，尚未验证 ARM64 真机与真实模�
 
 **独立项目、非官方**：本项目是受 Legado（Android 阅读 APP）使用体验启发的跨平台重写项目，与上游 Legado 项目无隶属或背书关系；当前已完成 Wave 1–5（书源引擎、阅读器、MCP/调试 WebSocket、外置 dsh Agent 接入闭环），发布验收（Wave 6）进行中；Wave 7 内嵌 dsh Agent 宿主（Windows）已实现并通过本地 stub 与真实官方 DeepSeek 模型自动验收（证据 `docs/evidence/wave-7/acceptance-real-model.md`；Android 内置 PRoot 路线未采纳）。**Android 单 APK 内嵌 dsh（模拟器专用 debug 入口已通过，正式入口 release APK 已通过模拟器 UI 验收，真实 API 模型与 ARM 真机待验收）**：生产代码走随包 digidem/nodejs-mobile v24.24.0-0（Node v24.24.0）+ 官方 npm 纯 JS `@deepseek-ai/dsh`（`sdk-minimal`），rc.3 锁清单 `apps/reader/assets/dsh/android-dsh-lock.json` 已落盘（当前权威清单与依赖表见 `docs/evidence/wave-7/android-js-dependencies.md`，含 `sdk-minimal`、`undici`，`node-addon-*` 不安装）；阶段 4（最终锁）已在 Windows 临时副本通过 Android 安装/更新代码验证（非手机设备结果，见 `docs/evidence/wave-7/android-npm-install-smoke.md` 阶段 4；早期阶段 3 作为历史保留），支持独立检查更新与回退；用户无需另装服务或配对，模型在应用内配置（可恢复默认 `DEEPSEEK_API_KEY` 凭据，不迁移/不删旧 Key），进程内可切换会话，重启后本地记录可看但上下文不可恢复、需新建会话，SDK 仅接阅读 MCP。Windows x64 受管运行时已通过两版独立更新测试（`docs/evidence/wave-7/windows-update-smoke.md`，夹具旧基线，仓库基线仍 `0.3.0rc2`）；Android 16 x86_64 模拟器（emulator-5556）已用专用 debug 入口通过真实 AppRuntime、内置 Node、官方 npm 干净安装、真实 MCP `list_sources`（本地模拟模型）、rc.3→rc.4→回退 rc.3 与退出释放 PID/端口（`docs/evidence/wave-7/android-single-app-smoke.md`）；正式入口 release APK 已在 Android 16 x86_64 干净 AVD（5558）通过 UI 验收（`docs/evidence/wave-7/android-release-ui.md`；debug 证书、仅本地验收、不可商店发布；无真人模型/密钥，真实 API 模型与 ARM 真机未在 Android 验证）；以往 Android 模拟器证据（旧版阅读/三态面板与独立 Node 探针）和旧伴侣实验不等同本路线验收。详见 `docs/roadmap.md`，运行时更新与 Android 路径见 [dsh-updates.md](docs/dsh-updates.md)、[android-dsh.md](docs/android-dsh.md)、[android-js-dependencies.md](docs/evidence/wave-7/android-js-dependencies.md)。
 
+## 应用内自更新
+
+书架「检查应用更新」提供应用内更新入口（与 dsh 运行时更新相互独立）。应用启动后、回到前台以及距上次检查满 24 小时时自动检查新版本；发现新版本只提示，不自动下载、不静默安装，同一版本只主动提示一次。下载在应用内后台进行：关闭更新对话框或继续阅读不会取消下载，书架入口显示进度，可重开更新对话框继续查看并完成安装。失败自动重试 3 次（退避 2s / 5s / 10s，界面显示第 n/3 次与倒计时，可取消，耗尽后改为手动重试）；下载支持 HTTP Range 断点续传，应用重启后自动继续未完成的下载（保留分片、不重置重试预算，预算耗尽转失败），并恢复未完成的重试与待确认操作；状态保存在 `<support>/app_updates/state.json`（Windows 为 `%APPDATA%\dev.example\legado_cross\app_updates\state.json`）。
+
+各端更新方式：
+
+- **Android**：应用内下载新版 APK，核对长度与 SHA-256，再由原生层复验包名、签名与升级版本，用户显式授权后调起系统安装确认（首次需允许本应用安装未知来源应用）。
+- **Windows**：应用内下载 `legado-cross-windows-x64.zip` 并校验后生成替换脚本 `apply_update.ps1`；退出应用后由脚本备份旧文件、替换为新版本并重启应用，失败自动回滚，结果写入 `<support>/app_updates/apply_result.json`。也可手动解压新版覆盖安装目录。
+- **macOS**：新增发行包 `legado-cross-macos-universal.zip`（`legado_cross.app`，关闭沙盒、Developer ID 签名并公证）；应用内下载校验后生成 `apply_update.sh` 替换 `.app`（替换前对新 `.app` 执行 `codesign --verify --deep --strict`，校验失败则替换终止并记录失败；系统无 `codesign` 时跳过并记录告警），失败回滚。
+- **Linux**：新增发行包 `legado-cross-linux-x64.tar.gz`（保留可执行权限）；应用内下载校验后生成 `apply_update.sh` 替换可写安装目录；安装在系统包管理目录等不可写位置时替换失败并写入失败结果、界面提示更新失败，可手动解压新版覆盖更新。
+- **iOS**：仅检查版本并打开官方发布页，不提供应用内安装。
+
+已知限制：macOS 采用直发 Release（关闭沙盒，不走 App Store），需 Developer ID 签名并完成公证；未签名或未公证的包仅用于测试，不得作为正式发行。当前公开试用预发布仍只提供 Android APK 与 Windows x64 ZIP 两份资产，macOS/Linux 发行包与四端 CI 发布随本分支（`feature/background-app-update`）发行后提供，详见 [background-app-update](docs/versions/background-app-update/README.md)。本机仅 Windows 可验证应用内更新流程，macOS/Linux/iOS 待验证，状态见 [platform-matrix.md](docs/platform-matrix.md)。
+
 ## 安装包与文档入口
 
-- **开发者本机构建产物**，`build/legado-cross-android.apk` 与 `build/legado-cross-windows-x64.zip` 是开发者在本机构建的产物路径，供开发与验证使用。Android 使用说明见 [android-dsh.md](docs/android-dsh.md)，Windows x64 安装、卸载与数据位置见 [windows-install.md](docs/windows-install.md)。
+- **开发者本机构建产物**，`build/legado-cross-android.apk`、`build/legado-cross-windows-x64.zip`、`build/legado-cross-macos-universal.zip`、`build/legado-cross-linux-x64.tar.gz` 是开发者在本机构建的产物路径，供开发与验证使用（打包脚本 `scripts/package_windows.py`、`scripts/package_macos.py`、`scripts/package_linux.py`，校验和合并 `scripts/merge_checksums.py`）。Android 使用说明见 [android-dsh.md](docs/android-dsh.md)，Windows x64 安装、卸载与数据位置见 [windows-install.md](docs/windows-install.md)，应用内自更新见 [background-app-update](docs/versions/background-app-update/README.md)。
 - **运行时更新与回退**：Android 与 Windows 的发行源、基线和更新规则见 [dsh-updates.md](docs/dsh-updates.md)。
 - **验收状态**：当前锁清单与依赖表以 `docs/evidence/wave-7/android-js-dependencies.md` 为权威。Android 单 APK 的 npm 安装/升级/回退已在 Windows 临时副本用 Android 安装/更新代码通过阶段 4（最终锁，见 `docs/evidence/wave-7/android-npm-install-smoke.md` 阶段 4；早期阶段 3 作为历史保留），非手机设备结果。Android 16 x86_64 模拟器（emulator-5556）已用专用 debug 入口通过真实 AppRuntime、内置 Node、官方 npm 干净安装、真实 MCP `list_sources`（本地模拟模型）、rc.3→rc.4→回退 rc.3 与退出释放 PID/端口（`docs/evidence/wave-7/android-single-app-smoke.md`）；正式入口 release APK 仅安装一次，在 Android 16 x86_64 干净 AVD（5558）通过首次安装、书架演示书离线阅读、内嵌 npm 准备、UI 独立更新 rc.3→rc.4→回退 rc.3、许可页、重开与模式切换（`docs/evidence/wave-7/android-release-ui.md`；重开为 force-stop 后重开，原生库映射未核验；debug 证书、仅本地验收、不可商店发布；无真人模型/密钥，真实 API 模型与 ARM 真机未在 Android 验证）；专用 debug 入口为模拟模型 + 真实 MCP `list_sources`。新版构建 v3 APK 已通过静态检查（`docs/evidence/wave-7/android-single-app-build.md` 第 12 节），仍为 debug 签名。现有 Android 设备实测证据（`docs/evidence/wave-6/android.md`、`android-current.md` 与 `docs/evidence/wave-7/android-node-smoke.md`）单列，不代表本路线正式验收。公开下载区提供的是试用版，上述验收状态与未验证部分保持不变。
 - [墨读三端书源交互样稿与开发交接](docs/design/modu-ui-handoff/README.md) 可离线预览，附页面流程、Flutter 接入位置与验收用例。
@@ -122,4 +136,4 @@ flutter run -d windows
 ## 发布前待办
 
 - 将 org 占位 `dev.example` 替换为实际组织标识（影响 Android applicationId、iOS/macOS bundle id 等）。
-- 图标已完成（「页窗」图标与「映想」显示名，见 [docs/versions/app-icon/README.md](docs/versions/app-icon/README.md) 与 [docs/design/app-icon/README.md](docs/design/app-icon/README.md)）；签名材料（不入库）与发布配置仍待补全。
+- 图标已完成（「页窗」图标与「映想」显示名，见 [docs/versions/app-icon/README.md](docs/versions/app-icon/README.md) 与 [docs/design/app-icon/README.md](docs/design/app-icon/README.md)）；签名材料（不入库）与发布配置仍待补全。macOS 正式发行还需 Developer ID 签名与公证凭据（CI secrets/vars 名单见 [AGENTS.md](AGENTS.md) §试用版发布）；凭据缺失时 CI 产物标记 `unsigned`，仅用于测试，不得作为正式发行。
