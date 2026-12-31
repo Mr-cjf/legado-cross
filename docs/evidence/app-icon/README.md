@@ -3,7 +3,7 @@
 - 日期：2026-12-31
 - 分支：`feature/设计应用图标`（worktree：`.dsh/gitworktree/feature-设计应用图标`）
 - 环境：Windows 11（10.0.26200，x64）、Flutter 3.50.1（`<USER_HOME>\sdk\flutter-3.50.1`）、Dart 3.14.0、Python 3.12.10 + Pillow 13.0.0、Visual Studio Build Tools 2026 18.5、Windows SDK 10.0.26100、JDK 17（BellSoft Liberica）、Android SDK platform android-36 + NDK 28.2.13676358、`FLUTTER_STORAGE_BASE_URL=https://mirrors.tuna.tsinghua.edu.cn/flutter`
-- 结论：**Windows 图标与显示名已构建并启动验证**（debug exe 构建成功、窗口标题「映想」、FileDescription=映想、ProductName 保留 `legado_cross`、窗口截图 `windows-window.png`）；**静态与资源校验全部通过**（`--check` 68 项、幂等、ICO/IOS/Android XML/清单文本）；**Android APK 本机未构建**（环境原因，见第 7 项）；iOS/macOS/Linux 及 Android 12+ 冷启动、各端实机为「待设备验证」。无代码/资源改动，仅文档更新与证据归档。
+- 结论：**Windows 图标与显示名已构建并启动验证**（debug exe 构建成功、窗口标题「映想」、FileDescription=映想、ProductName 保留 `legado_cross`、窗口截图 `windows-window.png`）；**静态与资源校验全部通过**（`--check` 68 项、幂等、ICO/IOS/Android XML/清单文本）；**Android debug APK 已构建验证**（纯 ASCII 副本 + 官方制品源，修复 `launch_background.xml` 颜色资源引用后 `flutter build apk --debug --no-pub` exit 0，64.3s，`app-debug.apk` 173,930,998 B，sha256 `CDBFD825AE5291C3EF56D81D5794208366E62F5177A301AA8A9292D611DBD385`，aapt2 校验 label=映想/roundIcon/五档图标与 anydpi-v26/v31 启动屏属性；见第 7 项补验）；iOS/macOS/Linux 及 Android 12+ 冷启动、各端实机为「待设备验证」。
 
 ## 逐条验收表
 
@@ -20,7 +20,7 @@
 | 6. Windows debug 构建 | `pwsh -NoProfile -Command 'Set-Location -LiteralPath apps/reader && flutter build windows --debug'` | exit 0，35.6s | 内部输出 `Building Windows application... 30.8s`；产物 `apps/reader/build/windows/x64/runner/Debug/legado_cross.exe`（1,210,880 B，mtime 2026-12-31 16:27:11） | 16:27 |
 | 6. exe 版本资源 | PowerShell `(Get-Item exe).VersionInfo` | — | `FileDescription=[映想]`、`ProductName=[legado_cross]`、`FileVersion=[1.0.2+3]`、`OriginalFilename=[legado_cross.exe]`、`InternalName=[legado_cross]`（ProductName 保留以兼容 `%APPDATA%\dev.example\legado_cross` 数据目录） | 16:27 |
 | 6. 启动与窗口标题 | `Start-Process -PassThru`，轮询 `MainWindowHandle`/`MainWindowTitle`，`PrintWindow` 抓窗口内容 | exit 0，窗口约 2.3s 出现 | `MainWindowTitle=[映想]`；窗口 1280×720（Rect 10,10–1290,730）；`docs/evidence/app-icon/windows-window.png`（1280×720，36,757 B，显示书架页、品牌行「映想 / LEGADO-CROSS READER」与标题栏页窗图标）；`Stop-Process` 结束进程后 `legado_cross` 进程数 0 | 16:28–16:30 |
-| 7. Android 构建 | `flutter build apk --debug`（多次尝试，见第 7 项说明） | exit 1（4 次） | 未构建成功：① worktree 路径含非 ASCII 被 AGP 拒绝；② subst 到 ASCII 盘后镜像缺 `flutter_embedding_debug 1.0.0-4d35714800b9266b6693a58e1225ecd7e9e45ed7`；③ 官方源下 Kotlin 增量缓存关闭失败（`Could not close incremental caches in T:\...\android_file_picker\kotlin\...`），清理缓存与 `-Dkotlin.incremental=false` 重试仍同错。判定为**环境原因，本地未验证**，不视为图标问题 | 16:30–16:38 |
+| 7. Android 构建 | ASCII 副本 `flutter build apk --debug --no-pub`（`FLUTTER_STORAGE_BASE_URL=https://storage.googleapis.com`，修复 `launch_background.xml` 后补验） | exit 0，64.3s | 已构建验证（纯 ASCII 副本 + 官方制品源）：`app-debug.apk` 173,930,998 B，sha256 `CDBFD825AE5291C3EF56D81D5794208366E62F5177A301AA8A9292D611DBD385`；aapt2 校验 label=映想、roundIcon、5 档图标与 anydpi-v26、v31 启动屏属性通过；先前 4 次失败原因见第 7 项（含真实资源缺陷与已排除的环境因素） | 16:30–16:38；修复补验后 |
 | 8. 文本残留检查 | `Select-String -Pattern '墨读'`（原名墨读，历史显示名）扫描 `apps/reader/lib`、`apps/reader/test` 与 `apps/reader`（排除 build/.dart_tool 与二进制文件） | 0 命中 | 源码/测试/平台配置均无旧显示名；历史证据 `docs/evidence/wave-6/android.md:59` 保留旧名（历史记录，不改） | 16:23 |
 | 8. 标识残留检查 | `Select-String 'legado_cross'` 关键文件 | 仅标识类残留 | `Runner.rc:95/97/98`（InternalName、OriginalFilename、ProductName=legado_cross；`Runner.rc:93` FileDescription=映想）；`linux/CMakeLists.txt:7,10`（BINARY_NAME、APPLICATION_ID=dev.example.legado_cross）；`AndroidManifest.xml`、`main.cpp`、`linux/runner/my_application.cc`、`ios/Runner/Info.plist`、`macos/Runner/Info.plist` 0 命中；ProductName=legado_cross 保留（数据目录兼容），仅 FileDescription=映想 | 16:23 |
 | 8. 显示名命中 | `Select-String '映想'` 扫描 `apps/reader` 文本文件 | 23 处 | 见下文「显示名『映想』命中位置」 | 16:23 |
@@ -79,7 +79,7 @@ No issues found! (ran in 87.1s)
 
 ![Windows 调试版启动窗口（标题「映想」，书架页）](windows-window.png)
 
-### 7. Android 构建尝试（本地未验证，环境原因）
+### 7. Android 构建与资源缺陷修复（已构建验证，纯 ASCII 副本 + 官方制品源）
 
 环境探测（`flutter doctor -v` 180s 超时未完成，改用文件系统探测）：
 
@@ -95,11 +95,18 @@ No issues found! (ran in 87.1s)
 | 4 | 删除 `build/android_file_picker` 后重试（官方源） | exit 1：同一 Kotlin 增量缓存关闭错误 | 23.6s |
 | 5 | 删除 `build/android_file_picker` + `GRADLE_OPTS=-Dkotlin.incremental=false` 重试 | exit 1：同一 Kotlin 增量缓存关闭错误 | 39.0s |
 
-结论：**Android APK 本地未验证（环境原因：worktree 路径含非 ASCII；镜像缺 3.50.1 engine 制品；subst 盘下 Kotlin 增量缓存关闭失败）**，无 APK 产物；不视为图标/显示名问题。Android 图标/自适应/启动图资源已由第 2、4 项静态校验覆盖。建议在 ASCII 路径的主 checkout 或 CI（Linux）上执行 `flutter build apk --debug`，或用 `scripts/build.ps1 -Platform android`（自动回退官方源）验证。所有 `subst` 映射已清理。
+补验（2026-12-31，修复资源缺陷后）：
+
+1. **根因（真实资源缺陷，非环境）**：纯 ASCII 副本 `C:\Users\14023\legado-cross-ascii-check` 中原样构建仍失败——`apps/reader/android/app/src/main/res/drawable/launch_background.xml` 与 `drawable-v21/launch_background.xml` 第 4 行 `<item android:drawable="#F8F7F3" />` 把颜色字面量写进引用属性，aapt2 报 `'#F8F7F3' is incompatible with attribute drawable (attr) reference`。
+2. **修复**：两个文件均改为 `<item><shape android:shape="rectangle"><solid android:color="#F8F7F3" /></shape></item>`（提交 `5449d2a`）。
+3. **构建**：`FLUTTER_STORAGE_BASE_URL=https://storage.googleapis.com` 下执行 `flutter build apk --debug --no-pub` → exit 0，64.3s，输出 `√ Built build\app\outputs\flutter-apk\app-debug.apk`；产物 `app-debug.apk` 173,930,998 B，sha256 `CDBFD825AE5291C3EF56D81D5794208366E62F5177A301AA8A9292D611DBD385`。
+4. **aapt2 校验**：`label=映想`、`roundIcon`、5 档图标（mdpi–xxxhdpi）与 `mipmap-anydpi-v26`、`values-v31`/`values-night-v31` 启动屏属性均通过。
+
+结论：**Android debug APK 已构建验证（纯 ASCII 副本 + 官方制品源）**；先前 4 次失败（worktree 路径非 ASCII、镜像缺 3.50.1 engine 制品、subst 盘 Kotlin 增量缓存关闭失败）属环境因素，已在纯 ASCII 副本 + 官方制品源排除。Android 12+ 冷启动与实机效果仍待设备验证；Android 图标/自适应/启动图资源已由第 2、4 项静态校验与本次构建覆盖。所有 `subst` 映射已清理。
 
 ### 8. 文本与标识检查
 
-- 原名「墨读」（历史显示名）：`apps/reader/lib`、`apps/reader/test` 0 命中；`apps/reader`（排除 `build/`、`.dart_tool/` 与二进制文件）0 命中。仓库内历史证据 `docs/evidence/wave-6/android.md:59` 仍有旧名（历史记录，未改）。
+- 原名「墨读」（历史显示名）：`apps/reader/lib`、`apps/reader/test` 0 命中；`apps/reader`（排除 `build/`、`.dart_tool/` 与二进制文件）0 命中。合并 origin/main 后新增用例 `shelf_page_test.dart:691`（原断言旧显示名）已同步为「映想」（提交 `78bef60`）。仓库内历史证据 `docs/evidence/wave-6/android.md:59` 仍有旧名（历史记录，未改）。
 - `legado_cross`（关键文件）：
   - `apps/reader/windows/runner/Runner.rc`：95 `InternalName=legado_cross`、97 `OriginalFilename=legado_cross.exe`、98 `ProductName=legado_cross`；93 `FileDescription=映想`。
   - `apps/reader/linux/CMakeLists.txt`：7 `set(BINARY_NAME "legado_cross")`、10 `set(APPLICATION_ID "dev.example.legado_cross")`。
@@ -122,14 +129,14 @@ No issues found! (ran in 87.1s)
 ### 10. 收尾
 
 - 无遗留 `legado_cross`、`dart`、`flutter_tester` 进程；已用 `gradlew.bat --stop` 停止 Gradle daemon（1 个）并结束残留的 Kotlin 编译 daemon（Java 进程仅余既有 Maven/DataGrip IDE 进程）；`subst T:` 已删除；`.plan-mode/plan.md` 保留。
-- 未执行 `git commit`。
+- 本节为 S5 证据记录说明（当时未执行 `git commit`）；后续提交、合并与发版流程另行执行。
 
 ## 未验证端清单与原因
 
 | 端/项 | 状态 | 原因 |
 | --- | --- | --- |
-| Android 12+ 冷启动启动屏（`windowSplashScreenIconBackgroundColor`） | 待设备验证 | 本机 APK 未构建（环境原因见第 7 项）；仅静态 XML 校验 |
-| Android 传统/圆形/自适应/单色图标实机效果 | 待设备验证 | 同上，无 APK 与设备/模拟器 |
+| Android 12+ 冷启动启动屏（`windowSplashScreenIconBackgroundColor`） | 待设备验证 | debug APK 已在纯 ASCII 副本构建（第 7 项补验）；aapt2 校验属性通过，未在设备/模拟器运行 |
+| Android 传统/圆形/自适应/单色图标实机效果 | 待设备验证 | debug APK 已构建并含五档图标与 anydpi-v26；未在设备/模拟器运行 |
 | iOS AppIcon 15 槽位与 LaunchImage 实机效果 | 待设备验证 | Windows 无 Xcode，未构建 IPA |
 | iOS 启动屏（`LaunchScreen.storyboard` 背景 `#F8F7F3`） | 待设备验证 | 同上 |
 | macOS AppIcon 7 张与 Info.plist 显示名实机效果 | 待设备验证 | Windows 无 Xcode，未构建 |
