@@ -46,7 +46,7 @@ class AppServicesConfig {
     this.maxPages = 20,
     this.debugTimeout = const Duration(seconds: 120),
     this.checkerMaxUrls = 50,
-    this.checkerSearchKeyword = '我的',
+    this.checkerSearchKeyword = '',
     this.checkerPerSourceTimeout = const Duration(seconds: 20),
     this.jsEvaluationMode = JsEvaluationMode.inProcess,
   });
@@ -66,7 +66,7 @@ class AppServicesConfig {
   /// 单次书源校验最大地址数。
   final int checkerMaxUrls;
 
-  /// 书源校验搜索关键词。
+  /// 书源校验搜索关键词（空串表示装配时从校验词表随机取词）。
   final String checkerSearchKeyword;
 
   /// 单书源校验超时。
@@ -235,6 +235,7 @@ AppServices createDefaultAppServices({
   CookieStore? cookieStore,
   HttpLogStore? httpLogStore,
   SourceWebView? webView,
+  SourceBrowserAwaitHost? browserAwaitHost,
   bool staticExternalSources = false,
 }) {
   final effectiveCookieStore = cookieStore ?? InMemoryCookieStore();
@@ -262,6 +263,15 @@ AppServices createDefaultAppServices({
   // 与同一个 CookieStore；`cache.*` 按内部 `sourceKey` 分区隔离，不跨书源串数据。
   // 注入自定义 [jsEvaluator] 时由其自行决定缓存与 Cookie 存储，这里不覆盖。
   final effectiveJsHostCache = InMemoryJsHostCache();
+  // 浏览器人机验证宿主：显式注入的宿主优先；未注入时若 webView 同时实现
+  // SourceBrowserAwaitHost（Android 的 AndroidSourceWebView 即如此）则复用。
+  // 同一实例同时下发给解析层（挑战页自动验证闭环）与默认 JS 求值器
+  // （`java.startBrowserAwait`），两条路径共用同一个宿主。
+  final SourceBrowserAwaitHost? effectiveBrowserAwaitHost =
+      browserAwaitHost ??
+      (webView is SourceBrowserAwaitHost
+          ? webView as SourceBrowserAwaitHost
+          : null);
   // 默认实例化路径：未注入时仅构造进程内可用的实例，不主动读写磁盘。
   // 持久化实例（目录 + open/flush）由宿主（如 AppRuntime）显式创建并注入，
   // 生命周期也由宿主管理。
@@ -296,6 +306,7 @@ AppServices createDefaultAppServices({
       ruleVariables: effectiveRuleVariables,
       httpClient: httpClient,
       webView: webView,
+      browserAwaitHost: effectiveBrowserAwaitHost,
       enableToast: true,
       enableJsoup: true,
     ),
@@ -307,6 +318,7 @@ AppServices createDefaultAppServices({
       ruleVariables: effectiveRuleVariables,
       httpClient: httpClient,
       webView: webView,
+      browserAwaitHost: effectiveBrowserAwaitHost,
       enableToast: true,
       enableJsoup: true,
     ),
@@ -323,6 +335,12 @@ AppServices createDefaultAppServices({
     jsEvaluator: effectiveJsEvaluator,
     webView: webView,
     maxPages: config.maxPages,
+    // 挑战页自动人机验证：显式注入的宿主优先；未注入时若 webView 同时实现
+    // SourceBrowserAwaitHost（Android 的 AndroidSourceWebView 即如此）则复用，
+    // 现装配零改动即生效。
+    browserAwaitHost: effectiveBrowserAwaitHost,
+    // 验证完成后回写的 Cookie 与 HTTP / JS 桥共用同一 CookieStore。
+    cookieStore: effectiveCookieStore,
   );
   final effectiveRepository =
       repository ??

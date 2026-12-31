@@ -57,13 +57,19 @@ add_subdirectory("runner")
 # them to the application.
 include(flutter/generated_plugins.cmake)
 
-# === webview_windows 插件与 MSVC 旧协程(/await)的兼容处理 ===
-# 上游 webview_windows 0.4.0 的 windows/CMakeLists.txt 自带 /await，MSVC 14.52
-# （VS 2022 17.14 / VS 18）起 <experimental/coroutine> 会以 error C2338 / STL1011
-# 报错。此处按微软建议仅对 webview_windows_plugin 做 PRIVATE 宏定义，不放宽
-# /W4 /WX 或压制其他警告；上游改用 C++20 <coroutine> 后整段删除。
+# === webview_windows / flutter_inappwebview_windows 插件与 MSVC 旧协程的兼容处理 ===
+# 上游 webview_windows 0.4.0 的 windows/CMakeLists.txt 自带 /await；
+# flutter_inappwebview_windows 0.6.0 依赖的 WIL 1.0.231216.1 头文件（<wil/com.h>、
+# <wil/wrl.h>）在 C++17 下会引入 <experimental/coroutine>。MSVC 14.52
+# （VS 2022 17.14 / VS 18）起这两条路径都会以 error C2338 / STL1011 报错。
+# 此处按微软建议仅对这两个插件 target 做 PRIVATE 宏定义，不放宽 /W4 /WX 或
+# 压制其他警告；上游改用 C++20 <coroutine> 后整段删除。
 if(MSVC AND TARGET webview_windows_plugin)
   target_compile_definitions(webview_windows_plugin PRIVATE
+    _SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS)
+endif()
+if(MSVC AND TARGET flutter_inappwebview_windows_plugin)
+  target_compile_definitions(flutter_inappwebview_windows_plugin PRIVATE
     _SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS)
 endif()
 

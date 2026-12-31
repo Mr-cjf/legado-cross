@@ -1,9 +1,11 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:legado_cross/core/contracts/rule_engine.dart';
 import 'package:legado_cross/core/contracts/source_http_client.dart';
+import 'package:legado_cross/core/contracts/source_web_view.dart';
 import 'package:legado_cross/core/engine/isolate_js_evaluator.dart';
 import 'package:legado_cross/core/engine/js_interpreter_evaluator.dart';
 import 'package:legado_cross/core/models/book_source.dart';
+import 'package:legado_cross/core/parser/verify_search_keywords.dart';
 import 'package:legado_cross/core/services/services.dart';
 
 import '../parser/parser_test_support.dart';
@@ -18,6 +20,67 @@ BookSource _source() => BookSource.fromJson(<String, dynamic>{
     'bookUrl': 'h3@href',
   },
 });
+
+/// 浏览器人机验证 fake 宿主（仅实现验证契约）。
+class _FakeBrowserAwaitHost implements SourceBrowserAwaitHost {
+  @override
+  bool get supportsBrowserAwait => true;
+
+  @override
+  Future<SourceBrowserAwaitResult> openBrowserAwait(
+    SourceBrowserAwaitRequest request,
+  ) async {
+    return const SourceBrowserAwaitResult();
+  }
+
+  @override
+  void cancelBrowserAwait() {}
+}
+
+/// 只实现渲染契约的 fake WebView（不实现 [SourceBrowserAwaitHost]）。
+class _FakeWebView implements SourceWebView {
+  bool closed = false;
+
+  @override
+  bool get isSupported => true;
+
+  @override
+  Future<SourceWebViewResult> render(SourceWebViewRequest request) {
+    throw UnimplementedError();
+  }
+
+  @override
+  void close() {
+    closed = true;
+  }
+}
+
+/// 同时实现渲染与验证契约的 fake WebView（模拟 AndroidSourceWebView）。
+class _FakeWebViewAndAwaitHost implements SourceWebView, SourceBrowserAwaitHost {
+  @override
+  bool get isSupported => true;
+
+  @override
+  bool get supportsBrowserAwait => true;
+
+  @override
+  Future<SourceWebViewResult> render(SourceWebViewRequest request) {
+    throw UnimplementedError();
+  }
+
+  @override
+  Future<SourceBrowserAwaitResult> openBrowserAwait(
+    SourceBrowserAwaitRequest request,
+  ) async {
+    return const SourceBrowserAwaitResult();
+  }
+
+  @override
+  void cancelBrowserAwait() {}
+
+  @override
+  void close() {}
+}
 
 void main() {
   test('createDefaultAppServices 组装全部默认服务', () async {
@@ -34,6 +97,16 @@ void main() {
     expect(services.debugger, isNotNull);
     expect(services.checker, isNotNull);
     expect(await services.repository.getAll(), isEmpty);
+  });
+
+  test('默认校验关键词为空串，装配后的 SourceChecker 从词表取词', () {
+    const config = AppServicesConfig();
+    expect(config.checkerSearchKeyword, '');
+
+    final services = createDefaultAppServices();
+    addTearDown(services.close);
+
+    expect(kVerifySearchKeywords, contains(services.checker.searchKeyword));
   });
 
   test('可传入配置、初始书源与注入的 HTTP 客户端 / 规则引擎', () async {
@@ -157,5 +230,74 @@ void main() {
     );
     expect(result.diagnostics, isEmpty);
     expect(result.values, <String>['2']);
+  });
+
+  test('显式 browserAwaitHost 优先，cookieStore 与显式宿主的透传给 parser', () {
+    final explicit = _FakeBrowserAwaitHost();
+    final webView = _FakeWebViewAndAwaitHost();
+    final services = createDefaultAppServices(
+      webView: webView,
+      browserAwaitHost: explicit,
+    );
+    addTearDown(services.close);
+
+    expect(services.parser.browserAwaitHost, same(explicit));
+    expect(services.parser.cookieStore, same(services.cookieStore));
+  });
+
+  test('未显式注入 browserAwaitHost 时从 webView 兜底复用并透传 cookieStore', () {
+    final webView = _FakeWebViewAndAwaitHost();
+    final services = createDefaultAppServices(webView: webView);
+    addTearDown(services.close);
+
+    expect(services.parser.browserAwaitHost, same(webView));
+    expect(services.parser.cookieStore, same(services.cookieStore));
+  });
+
+  test('webView 不实现 SourceBrowserAwaitHost 时 parser.browserAwaitHost 为 null', () {
+    final services = createDefaultAppServices(webView: _FakeWebView());
+    addTearDown(services.close);
+
+    expect(services.parser.browserAwaitHost, isNull);
+    expect(services.parser.cookieStore, same(services.cookieStore));
+  });
+
+  test('显式 browserAwaitHost 同时下发给默认 JS 求值器（inProcess 与 worker）', () {
+    final explicit = _FakeBrowserAwaitHost();
+    final inProcess = createDefaultAppServices(browserAwaitHost: explicit);
+    addTearDown(inProcess.close);
+    final inProcessEvaluator = inProcess.parser.jsEvaluator;
+    expect(inProcessEvaluator, isA<JsInterpreterEvaluator>());
+    expect(
+      (inProcessEvaluator! as JsInterpreterEvaluator).browserAwaitHost,
+      same(explicit),
+    );
+
+    final worker = createDefaultAppServices(
+      browserAwaitHost: explicit,
+      config: const AppServicesConfig(
+        jsEvaluationMode: JsEvaluationMode.worker,
+      ),
+    );
+    addTearDown(worker.close);
+    final workerEvaluator = worker.parser.jsEvaluator;
+    expect(workerEvaluator, isA<IsolateJsEvaluator>());
+    expect(
+      (workerEvaluator! as IsolateJsEvaluator).browserAwaitHost,
+      same(explicit),
+    );
+  });
+
+  test('未显式注入 browserAwaitHost 时 webView 兜底也下发给默认 JS 求值器', () {
+    final webView = _FakeWebViewAndAwaitHost();
+    final services = createDefaultAppServices(webView: webView);
+    addTearDown(services.close);
+
+    final evaluator = services.parser.jsEvaluator;
+    expect(evaluator, isA<JsInterpreterEvaluator>());
+    expect(
+      (evaluator! as JsInterpreterEvaluator).browserAwaitHost,
+      same(webView),
+    );
   });
 }

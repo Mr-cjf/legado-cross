@@ -36,6 +36,7 @@ class ReaderApp extends StatelessWidget {
     required this.controller,
     required this.importService,
     this.agentController,
+    this.navigatorKey,
     this.appUpdateManager,
     this.appUpdateScheduler,
   });
@@ -45,6 +46,9 @@ class ReaderApp extends StatelessWidget {
 
   /// Agent 接入控制器；为 null 时不显示「Agent 接入」入口（保持兼容）。
   final AgentIntegrationController? agentController;
+
+  /// 应用级导航键；供书源人机验证宿主在全局 Navigator 上弹出验证窗口。
+  final GlobalKey<NavigatorState>? navigatorKey;
 
   /// 阅读 App 自身更新管理器；为 null 时不显示更新入口（保持兼容）。
   final AppUpdateManager? appUpdateManager;
@@ -58,6 +62,7 @@ class ReaderApp extends StatelessWidget {
       title: '映想 · legado-cross',
       debugShowCheckedModeBanner: false,
       theme: buildShelfTheme(),
+      navigatorKey: navigatorKey,
       home: ReaderShell(
         controller: controller,
         importService: importService,

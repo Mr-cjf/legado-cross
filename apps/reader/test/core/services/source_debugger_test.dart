@@ -2,9 +2,13 @@ import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:legado_cross/core/contracts/source_http_client.dart';
+import 'package:legado_cross/core/contracts/source_web_view.dart';
+import 'package:legado_cross/core/engine/in_memory_cookie_store.dart';
+import 'package:legado_cross/core/engine/source_rate_limiter.dart';
 import 'package:legado_cross/core/impl/in_memory_book_source_repository.dart';
 import 'package:legado_cross/core/models/book_source.dart';
 import 'package:legado_cross/core/parser/parser.dart';
+import 'package:legado_cross/core/parser/verify_search_keywords.dart';
 import 'package:legado_cross/core/services/services.dart';
 
 import '../parser/parser_test_support.dart';
@@ -82,6 +86,7 @@ SourceDebugger _debuggerFor(
   SourceHttpClient client, {
   Duration timeout = const Duration(seconds: 5),
   Iterable<BookSource>? sources,
+  SourceRateLimiter? rateLimiter,
 }) {
   final repository = InMemoryBookSourceRepository(
     initialSources: sources ?? <BookSource>[_fullSource()],
@@ -89,12 +94,42 @@ SourceDebugger _debuggerFor(
   final parser = SourceParser(
     ruleEngine: FakeRuleEngine(_handler()),
     httpClient: client,
+    rateLimiter: rateLimiter,
   );
   return SourceDebugger(
     repository: repository,
     parser: parser,
     defaultTimeout: timeout,
   );
+}
+
+Future<void> _waitUntil(bool Function() condition) async {
+  for (var i = 0; i < 200 && !condition(); i++) {
+    await Future<void>.delayed(Duration.zero);
+  }
+  expect(condition(), isTrue, reason: '等待条件超时');
+}
+
+/// 浏览器人机验证 fake 宿主：记录弹窗次数并按需返回 Cookie 头。
+class _FakeAwaitHost implements SourceBrowserAwaitHost {
+  _FakeAwaitHost({this.cookieHeader});
+
+  final String? cookieHeader;
+  int openCalls = 0;
+
+  @override
+  bool get supportsBrowserAwait => true;
+
+  @override
+  Future<SourceBrowserAwaitResult> openBrowserAwait(
+    SourceBrowserAwaitRequest request,
+  ) async {
+    openCalls++;
+    return SourceBrowserAwaitResult(cookieHeader: cookieHeader);
+  }
+
+  @override
+  void cancelBrowserAwait() {}
 }
 
 /// 可手动放行的 HTTP 客户端，用于互斥与超时测试。
@@ -286,6 +321,27 @@ void main() {
       expect(debugger.isBusy, isFalse);
     });
 
+    test('风控失败（403）时调试日志包含诊断码与原因码', () async {
+      const searchUrl = 'https://example.test/search?q=abc&page=1';
+      final http = FakeSourceHttpClient(<String, Object>{
+        searchUrl: const SourceResponse(
+          url: searchUrl,
+          statusCode: 403,
+          body: '<html>forbidden</html>',
+        ),
+      });
+      final debugger = _debuggerFor(http);
+      final result = await debugger.run(
+        bookSourceUrl: testSourceUrl,
+        key: 'abc',
+      );
+
+      expect(result.state, SourceDebugger.stateError);
+      expect(result.text, contains('调试失败: HTTP 状态码 403'));
+      expect(result.text, contains('诊断码: E_RISK_CONTROL'));
+      expect(result.text, contains('原因: risk_control'));
+    });
+
     test('调试通道互斥：占用时返回“调试通道占用中，请稍后重试”', () async {
       final gated = _GatedHttpClient(FakeSourceHttpClient(_routes()));
       final debugger = _debuggerFor(gated);
@@ -339,6 +395,50 @@ void main() {
   });
 
   group('SourceDebugger.verifyCandidate', () {
+    test('透传 parser 的 browserAwaitHost 与 cookieStore：候选验证命中挑战页会弹窗', () async {
+      const searchUrl = 'https://example.test/search?q=abc&page=1';
+      final http = FakeSourceHttpClient(
+        _routes()
+          ..[searchUrl] = const SourceResponse(
+            url: searchUrl,
+            statusCode: 200,
+            body:
+                '<html><head><title>Just a moment...</title></head>'
+                '<body>checking</body></html>',
+          ),
+      );
+      final host = _FakeAwaitHost(cookieHeader: 'cf_clearance=ok');
+      final store = InMemoryCookieStore();
+      final debugger = SourceDebugger(
+        repository: InMemoryBookSourceRepository(
+          initialSources: <BookSource>[_fullSource()],
+        ),
+        parser: SourceParser(
+          ruleEngine: FakeRuleEngine(_handler()),
+          httpClient: http,
+          browserAwaitHost: host,
+          cookieStore: store,
+          challengeRetryDelay: Duration.zero,
+        ),
+        defaultTimeout: const Duration(seconds: 5),
+      );
+
+      final verification = await debugger.verifyCandidate(
+        _fullSource(),
+        searchKeyword: 'abc',
+      );
+
+      // 搜索命中挑战页：弹窗 1 次（重试仍挑战即停，不循环），Cookie 写回
+      // 传给候选 parser 的 CookieStore。
+      expect(host.openCalls, 1);
+      expect(store.getCookieHeader(searchUrl), 'cf_clearance=ok');
+      final searchStage = verification.stages.first;
+      expect(searchStage.stage, SourceDebugger.verifyStageSearch);
+      expect(searchStage.ok, isFalse);
+      expect(searchStage.message, contains('诊断码: E_RISK_CONTROL'));
+      expect(searchStage.message, contains('原因: challenge'));
+    });
+
     test('完整链成功：search → bookInfo → toc → content，只读不写库', () async {
       final http = FakeSourceHttpClient(_routes());
       final debugger = _debuggerFor(http);
@@ -426,19 +526,128 @@ void main() {
       );
     });
 
-    test('默认搜索关键词为“我的”，URL 编码后发起请求', () async {
+    test('默认搜索关键词来自词表；注入 randomInt 后可复现并记录在搜索阶段文案', () async {
+      const picked = '看';
+      final encoded = Uri.encodeQueryComponent(picked);
+      final searchUrl = 'https://example.test/search?q=$encoded&page=1';
       final routes = _routes()
-        ..['https://example.test/search?q=%E6%88%91%E7%9A%84&page=1'] =
-            '<html><body>search</body></html>';
+        ..[searchUrl] = '<html><body>search</body></html>';
       final http = FakeSourceHttpClient(routes);
       final debugger = _debuggerFor(http);
-      final verification = await debugger.verifyCandidate(_fullSource());
+      int? seenMax;
+      final verification = await debugger.verifyCandidate(
+        _fullSource(),
+        randomInt: (max) {
+          seenMax = max;
+          return kVerifySearchKeywords.indexOf(picked);
+        },
+      );
 
+      expect(seenMax, kVerifySearchKeywords.length);
+      expect(verification.verified, isTrue);
+      expect(http.requests.first.url, searchUrl);
+      final searchStage = verification.stages.firstWhere(
+        (stage) => stage.stage == SourceDebugger.verifyStageSearch,
+      );
+      expect(searchStage.ok, isTrue);
+      expect(searchStage.message, contains('搜索关键词：$picked'));
+    });
+
+    test('显式 searchKeyword 优先，不触发随机选词', () async {
+      final http = FakeSourceHttpClient(_routes());
+      final debugger = _debuggerFor(http);
+      var randomCalled = false;
+      final verification = await debugger.verifyCandidate(
+        _fullSource(),
+        searchKeyword: 'abc',
+        randomInt: (max) {
+          randomCalled = true;
+          return 0;
+        },
+      );
+
+      expect(randomCalled, isFalse);
       expect(verification.verified, isTrue);
       expect(
         http.requests.first.url,
-        'https://example.test/search?q=%E6%88%91%E7%9A%84&page=1',
+        'https://example.test/search?q=abc&page=1',
       );
+    });
+
+    test('verifyCandidate 复用 parser 限速器：按 concurrentRate 等待后放行', () async {
+      final http = FakeSourceHttpClient(_routes());
+      var now = DateTime.utc(2026, 1, 1, 12);
+      final scheduled = <Duration>[];
+      final pending = <void Function()>[];
+      var autoRelease = false;
+      final limiter = SourceRateLimiter(
+        now: () => now,
+        schedule: (duration, callback) {
+          scheduled.add(duration);
+          void release() {
+            now = now.add(duration);
+            callback();
+          }
+
+          if (autoRelease) {
+            release();
+          } else {
+            pending.add(release);
+          }
+        },
+      );
+      final debugger = _debuggerFor(http, rateLimiter: limiter);
+      final candidate = _fullSource().copyWith(concurrentRate: '1000');
+
+      final pendingVerification = debugger.verifyCandidate(
+        candidate,
+        searchKeyword: 'abc',
+      );
+      await _waitUntil(() => scheduled.isNotEmpty);
+
+      // 首次请求立即放行；第二次请求预约到 1000ms 之后，放行前不发出。
+      expect(http.requests, hasLength(1));
+      expect(scheduled.single, const Duration(milliseconds: 1000));
+      expect(pending, hasLength(1));
+
+      autoRelease = true;
+      for (final release in pending) {
+        release();
+      }
+      pending.clear();
+
+      final verification = await pendingVerification;
+      expect(verification.verified, isTrue);
+      expect(http.requests, hasLength(4));
+      expect(
+        scheduled.every((d) => d == const Duration(milliseconds: 1000)),
+        isTrue,
+      );
+    });
+
+    test('候选验证搜索阶段文案包含风控诊断码与关键词', () async {
+      const searchUrl = 'https://example.test/search?q=abc&page=1';
+      final http = FakeSourceHttpClient(
+        _routes()
+          ..[searchUrl] = const SourceResponse(
+            url: searchUrl,
+            statusCode: 429,
+            body: '<html>too many requests</html>',
+          ),
+      );
+      final debugger = _debuggerFor(http);
+
+      final verification = await debugger.verifyCandidate(
+        _fullSource(),
+        searchKeyword: 'abc',
+      );
+
+      final searchStage = verification.stages.first;
+      expect(searchStage.stage, SourceDebugger.verifyStageSearch);
+      expect(searchStage.ok, isFalse);
+      expect(searchStage.message, contains('诊断码: E_RISK_CONTROL'));
+      expect(searchStage.message, contains('原因: risk_control'));
+      expect(searchStage.message, contains('搜索关键词：abc'));
     });
 
     test('搜索无结果时回落探索分类，explore 不算必需阶段', () async {
@@ -572,8 +781,7 @@ void main() {
         },
       });
       final http = FakeSourceHttpClient(<String, Object>{
-        'https://example.test/search?q=abc&page=1':
-            Exception('network down'),
+        'https://example.test/search?q=abc&page=1': Exception('network down'),
       });
       final debugger = SourceDebugger(
         repository: InMemoryBookSourceRepository(),
@@ -607,9 +815,7 @@ void main() {
         ),
         parser: SourceParser(
           ruleEngine: FakeRuleEngine(
-            _handler(<String, Object>{
-              'h3@href': '/book/1?token=secret123',
-            }),
+            _handler(<String, Object>{'h3@href': '/book/1?token=secret123'}),
           ),
           httpClient: http,
         ),
@@ -620,9 +826,7 @@ void main() {
       );
 
       expect(verification.verified, isFalse);
-      final info = verification.stages.firstWhere(
-        (s) => s.stage == 'bookInfo',
-      );
+      final info = verification.stages.firstWhere((s) => s.stage == 'bookInfo');
       expect(info.ok, isFalse);
       expect(info.message, isNot(contains('secret123')));
       expect(info.message, contains('***'));
@@ -661,10 +865,9 @@ void main() {
         throwsA(isA<VerificationCancelledException>()),
       );
       // 只执行了搜索阶段，详情/目录/正文未发起。
-      expect(
-        inner.requests.map((request) => request.url).toList(),
-        <String>['https://example.test/search?q=abc&page=1'],
-      );
+      expect(inner.requests.map((request) => request.url).toList(), <String>[
+        'https://example.test/search?q=abc&page=1',
+      ]);
 
       // 进入前已取消：不发起任何请求。
       final untouched = FakeSourceHttpClient(_routes());

@@ -4,6 +4,7 @@ import 'http_log_sanitizer.dart';
 import '../contracts/book_source_repository.dart';
 import '../models/book_source.dart';
 import '../parser/parser.dart';
+import '../parser/verify_search_keywords.dart';
 
 /// 调试通道占用提示（对应兼容规范第 3 节）。
 const String debugChannelBusyMessage = '调试通道占用中，请稍后重试';
@@ -249,9 +250,6 @@ class SourceDebugger {
   static const String verifyStageToc = 'toc';
   static const String verifyStageContent = 'content';
 
-  /// 候选验证默认搜索关键词（与 [SourceChecker] 一致）。
-  static const String verifyDefaultKeyword = '我的';
-
   int? _activeSession;
   int _sessionCounter = 0;
 
@@ -367,7 +365,9 @@ class SourceDebugger {
   /// → 详情 → 目录 → 首章正文。
   ///
   /// 不读写任何持久化：使用临时 [SourceParser] 复用当前规则引擎、HTTP 客户端与
-  /// [SourceParser.webView] 能力；
+  /// [SourceParser.rateLimiter] / [SourceParser.webView] 能力；
+  /// [searchKeyword] 为空时从 [kVerifySearchKeywords] 随机取一个关键词
+  /// （可用 [randomInt] 固定选词结果），并在搜索阶段文案记录实际关键词；
   /// 不修改 [debug]/[DebugResult] 行为，也不占用调试通道。
   /// 阶段失败/超时/异常均记录为 `ok=false` 并继续或跳过后续阶段，不向上抛出；
   /// [isCancelled] 提供时在每个阶段进入前检查，返回 true 则中止后续阶段并抛出
@@ -377,7 +377,8 @@ class SourceDebugger {
     BookSource source, {
     Duration? timeout,
     int maxPages = 20,
-    String searchKeyword = verifyDefaultKeyword,
+    String searchKeyword = '',
+    int? Function(int max)? randomInt,
     bool Function()? isCancelled,
   }) async {
     if (maxPages <= 0) {
@@ -389,9 +390,10 @@ class SourceDebugger {
       }
     }
 
-    final keyword = searchKeyword.trim().isEmpty
-        ? verifyDefaultKeyword
-        : searchKeyword.trim();
+    final trimmedKeyword = searchKeyword.trim();
+    final keyword = trimmedKeyword.isEmpty
+        ? pickVerifyKeyword(randomInt: randomInt)
+        : trimmedKeyword;
     final effectiveTimeout = timeout ?? defaultTimeout;
     // 候选书源的调试与验证请求均由 candidateParser 经 SourceParser._buildRequest
     // 构造，书源级 enabledCookieJar 等请求配置随候选 BookSource 传入。
@@ -399,9 +401,13 @@ class SourceDebugger {
     final candidateParser = SourceParser(
       ruleEngine: parser.ruleEngine,
       httpClient: parser.httpClient,
+      rateLimiter: parser.rateLimiter,
       jsEvaluator: parser.jsEvaluator,
       webView: parser.webView,
       maxPages: maxPages,
+      browserAwaitHost: parser.browserAwaitHost,
+      cookieStore: parser.cookieStore,
+      challengeRetryDelay: parser.challengeRetryDelay,
     );
     final stages = <VerificationStage>[];
     final stopwatch = Stopwatch()..start();
@@ -423,10 +429,10 @@ class SourceDebugger {
       final valid = books.where((b) => b.bookUrl.trim().isNotEmpty).toList();
       if (valid.isEmpty) {
         stages.add(
-          const VerificationStage(
+          VerificationStage(
             stage: verifyStageSearch,
             ok: false,
-            message: '搜索结果为空或缺少有效 bookUrl',
+            message: '搜索结果为空或缺少有效 bookUrl，搜索关键词：$keyword',
           ),
         );
       } else {
@@ -435,7 +441,9 @@ class SourceDebugger {
           VerificationStage(
             stage: verifyStageSearch,
             ok: true,
-            message: '搜索到 ${valid.length} 条结果，选用《${valid.first.name}》',
+            message:
+                '搜索到 ${valid.length} 条结果，选用《${valid.first.name}》，'
+                '搜索关键词：$keyword',
           ),
         );
       }
@@ -444,7 +452,9 @@ class SourceDebugger {
         VerificationStage(
           stage: verifyStageSearch,
           ok: false,
-          message: _describeVerifyError(error, effectiveTimeout),
+          message:
+              '${_describeVerifyError(error, effectiveTimeout)}'
+              '，搜索关键词：$keyword',
         ),
       );
     }
@@ -817,12 +827,16 @@ class SourceDebugger {
     if (error is _DebugFailure) return error.message;
     if (error is FormatException) return '调试失败: ${error.message}';
     if (error is ParserException) {
+      final diagnostic = error.diagnostic;
+      final reasonCode = diagnostic?.reasonCode;
       final details = <String>[
         '阶段: ${error.phase}',
         if (error.field != null) '字段: ${error.field}',
         if (error.rule != null) '规则: ${error.rule}',
         if (error.url != null) 'URL: ${error.url}',
         if (error.statusCode != null) '状态码: ${error.statusCode}',
+        if (diagnostic != null) '诊断码: ${diagnostic.code}',
+        if (reasonCode != null && reasonCode.isNotEmpty) '原因: $reasonCode',
       ];
       return '调试失败: ${error.message}（${details.join('，')}）';
     }
@@ -869,11 +883,15 @@ String _describeVerifyError(Object error, Duration timeout) {
     return '阶段超时（${timeout.inMilliseconds}ms）';
   }
   if (error is ParserException) {
+    final diagnostic = error.diagnostic;
+    final reasonCode = diagnostic?.reasonCode;
     final details = <String>[
       '阶段: ${error.phase}',
       if (error.field != null) '字段: ${error.field}',
       if (error.url != null) 'URL: ${error.url}',
       if (error.statusCode != null) '状态码: ${error.statusCode}',
+      if (diagnostic != null) '诊断码: ${diagnostic.code}',
+      if (reasonCode != null && reasonCode.isNotEmpty) '原因: $reasonCode',
     ];
     return _sanitizeVerifyMessage('${error.message}（${details.join('，')}）');
   }

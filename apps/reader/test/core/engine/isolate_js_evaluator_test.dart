@@ -530,6 +530,70 @@ void main() {
     });
   });
 
+  group('浏览器验证统一宿主（browserAwaitHost）', () {
+    test('只注入 browserAwaitHost（无 webView）时走统一宿主', () async {
+      final host = _CountingAwaitHost();
+      final evaluator = IsolateJsEvaluator(browserAwaitHost: host);
+      addTearDown(evaluator.close);
+
+      final result = await evaluator.evaluate(
+        '(async () => {'
+        '  await java.startBrowserAwait("$_host/verify", "人机验证");'
+        '  return "ok";'
+        '})()',
+        context: const RuleContext(baseUrl: _host, sourceUrl: _host),
+      );
+
+      expect(result.values, <String>['ok']);
+      expect(host.openCalls, 1);
+      expect(host.lastUrl, '$_host/verify');
+    });
+
+    test('browserAwaitHost 优先于 webView 自带的验证能力', () async {
+      final host = _CountingAwaitHost();
+      // webView 的验证调用会超时：调用成功即证明走的是统一宿主。
+      final evaluator = IsolateJsEvaluator(
+        webView: _TimeoutWebView(),
+        browserAwaitHost: host,
+      );
+      addTearDown(evaluator.close);
+
+      final result = await evaluator.evaluate(
+        '(async () => {'
+        '  await java.startBrowserAwait("$_host/verify", "人机验证");'
+        '  return "ok";'
+        '})()',
+        context: const RuleContext(baseUrl: _host, sourceUrl: _host),
+      );
+
+      expect(result.values, <String>['ok']);
+      expect(host.openCalls, 1);
+    });
+
+    test('宿主声明平台不支持时 JS 得到 E_CAPABILITY_UNSUPPORTED 且不发起 RPC', () async {
+      final host = _CountingAwaitHost(supports: false);
+      final evaluator = IsolateJsEvaluator(browserAwaitHost: host);
+      addTearDown(evaluator.close);
+
+      final result = await evaluator.evaluate(
+        '(async () => {'
+        '  try {'
+        '    await java.startBrowserAwait("$_host/verify", "人机验证");'
+        '    return "resolved";'
+        '  } catch (e) {'
+        '    return "err:" + e.code;'
+        '  }'
+        '})()',
+        context: const RuleContext(baseUrl: _host, sourceUrl: _host),
+      );
+
+      expect(result.values, <String>[
+        'err:${RuleDiagnosticCode.capabilityUnsupported}',
+      ]);
+      expect(host.openCalls, 0);
+    });
+  });
+
   group('主侧 HTTP RPC 二次校验', () {
     test('拒绝跨源 / 私网目标与 proxy、dnsIp、dnsIps，同源公网目标放行', () async {
       final http = FakeSourceHttpClient(<String, Object>{'$_host/api': 'ok'});
@@ -697,6 +761,30 @@ class _TimeoutWebView implements SourceWebView, SourceBrowserAwaitHost {
 
   @override
   void close() {}
+}
+
+/// 只实现浏览器验证契约的 fake 宿主（不实现 [SourceWebView]）。
+class _CountingAwaitHost implements SourceBrowserAwaitHost {
+  _CountingAwaitHost({this.supports = true});
+
+  final bool supports;
+  int openCalls = 0;
+  String? lastUrl;
+
+  @override
+  bool get supportsBrowserAwait => supports;
+
+  @override
+  Future<SourceBrowserAwaitResult> openBrowserAwait(
+    SourceBrowserAwaitRequest request,
+  ) async {
+    openCalls++;
+    lastUrl = request.url;
+    return const SourceBrowserAwaitResult();
+  }
+
+  @override
+  void cancelBrowserAwait() {}
 }
 
 /// 可挂起的 HTTP 客户端：命中 [gates] 的 URL 一直等到对应 Completer 完成。

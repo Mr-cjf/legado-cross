@@ -389,6 +389,58 @@ void main() {
     });
   });
 
+  group('默认 User-Agent', () {
+    Future<Map<String, dynamic>> echoHeaders(
+      DartIoSourceHttpClient client, {
+      Map<String, String>? headers,
+    }) async {
+      addTearDown(client.close);
+      final res = await client.send(
+        SourceRequest(
+          url: '$baseUrl/echo',
+          headers: headers ?? const <String, String>{},
+        ),
+      );
+      expect(res.statusCode, 200);
+      final json = jsonDecode(res.body) as Map<String, dynamic>;
+      return json['headers'] as Map<String, dynamic>;
+    }
+
+    test('注入的 defaultUserAgent 生效', () async {
+      final headers = await echoHeaders(
+        DartIoSourceHttpClient(defaultUserAgent: 'legado-cross-test/1.0'),
+      );
+      expect(headers['user-agent'], 'legado-cross-test/1.0');
+    });
+
+    test('未注入时补默认 UA，值等于 defaultUserAgentValue', () async {
+      expect(DartIoSourceHttpClient.defaultUserAgentValue, isNotEmpty);
+      final headers = await echoHeaders(DartIoSourceHttpClient());
+      expect(
+        headers['user-agent'],
+        DartIoSourceHttpClient.defaultUserAgentValue,
+      );
+    });
+
+    test('书源显式小写 user-agent 不被默认值覆盖', () async {
+      final headers = await echoHeaders(
+        DartIoSourceHttpClient(),
+        headers: const <String, String>{'user-agent': 'src/2.0'},
+      );
+      expect(headers['user-agent'], 'src/2.0');
+    });
+
+    test('defaultUserAgent: null 时不补默认 UA', () async {
+      final headers = await echoHeaders(
+        DartIoSourceHttpClient(defaultUserAgent: null),
+      );
+      expect(
+        headers['user-agent'],
+        isNot(DartIoSourceHttpClient.defaultUserAgentValue),
+      );
+    });
+  });
+
   group('InMemoryCookieStore', () {
     test('Domain 子域匹配与默认主机匹配', () {
       final store = InMemoryCookieStore();

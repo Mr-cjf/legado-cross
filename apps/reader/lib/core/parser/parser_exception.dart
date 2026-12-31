@@ -94,6 +94,10 @@ class ParserException implements Exception {
   }
 
   /// 将结构化诊断映射到现有 [ParserErrorKind]。
+  ///
+  /// 风控码（`E_RISK_CONTROL`，只按 HTTP 状态码 403 / 429 判定）本质是
+  /// HTTP 状态失败，仍归为 [ParserErrorKind.http]，使既有「HTTP 失败」归类
+  /// 与可重试判定入口保持不变；风控语义由诊断码、原因码与日志细分承载。
   static ParserErrorKind kindFromDiagnostic(JsDiagnostic diagnostic) {
     return switch (diagnostic.outcome) {
       RuleOutcome.matched ||
@@ -102,7 +106,8 @@ class ParserException implements Exception {
       RuleOutcome.capabilityUnsupported ||
       RuleOutcome.executionError ||
       RuleOutcome.timeout =>
-        diagnostic.code == RuleDiagnosticCode.http
+        diagnostic.code == RuleDiagnosticCode.http ||
+                diagnostic.code == RuleDiagnosticCode.riskControl
             ? ParserErrorKind.http
             : ParserErrorKind.ruleEvaluation,
     };

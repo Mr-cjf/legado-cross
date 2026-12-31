@@ -133,11 +133,15 @@ int sourceWebViewUtf8Bytes(String value) => utf8.encode(value).length;
 /// 浏览器人机验证请求。
 ///
 /// [url] 是需要人机验证的页面地址，须为 http(s)；实现不自行发起网络请求。
+/// [userAgent] 与 [preloadCookieHeader] 是可选的兼容性扩展字段，缺省均为
+/// null，不传时实现保持原有行为。
 class SourceBrowserAwaitRequest {
   const SourceBrowserAwaitRequest({
     required this.url,
     required this.title,
     this.timeout = SourceWebViewLimits.defaultTimeout,
+    this.userAgent,
+    this.preloadCookieHeader,
   });
 
   /// 需要人机验证的页面地址（http(s)）。
@@ -149,6 +153,20 @@ class SourceBrowserAwaitRequest {
   /// 本次等待超时；实现将其限制在 [SourceWebViewLimits.minTimeout] 与
   /// [SourceWebViewLimits.maxTimeout] 之间。
   final Duration timeout;
+
+  /// 验证窗口使用的 User-Agent；实现应让 WebView 与触发验证的 HTTP 请求
+  /// 保持同一 UA，便于站点放行。
+  ///
+  /// 为 null 或空白时实现使用平台默认 UA。上限 512 UTF-8 字节；超限时实现
+  /// 忽略该值（按 null 处理），不抛错、不阻断验证。
+  final String? userAgent;
+
+  /// 打开验证窗口前预置的 Cookie 请求头文本（`a=b; c=d` 形态），通常来自已
+  /// 有会话，供站点在验证页直接识别同一会话。
+  ///
+  /// 为 null 或空白时实现不预置 Cookie。上限 4096 UTF-8 字节；超限时实现忽
+  /// 略该值（按 null 处理），不抛错、不阻断验证。内容不得进入日志或回传脚本。
+  final String? preloadCookieHeader;
 }
 
 /// 浏览器人机验证结果。

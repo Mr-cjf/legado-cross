@@ -4,6 +4,7 @@ import '../contracts/book_source_repository.dart';
 import '../contracts/rule_engine.dart';
 import '../models/book_source.dart';
 import '../parser/parser.dart';
+import '../parser/verify_search_keywords.dart';
 
 /// 书源可用性校验状态（四段汇总）。
 enum SourceCheckStatus {
@@ -88,11 +89,11 @@ class SourceChecker {
     required this.repository,
     required this.parser,
     this.maxUrls = 50,
-    this.searchKeyword = '我的',
+    String searchKeyword = '',
     this.perSourceTimeout = const Duration(seconds: 20),
   }) : assert(maxUrls > 0, 'maxUrls 必须大于 0'),
-       assert(searchKeyword.isNotEmpty, 'searchKeyword 不能为空'),
-       assert(perSourceTimeout > Duration.zero, 'perSourceTimeout 必须大于 0');
+       assert(perSourceTimeout > Duration.zero, 'perSourceTimeout 必须大于 0'),
+       searchKeyword = _effectiveSearchKeyword(searchKeyword);
 
   final BookSourceRepository repository;
   final SourceParser parser;
@@ -100,7 +101,10 @@ class SourceChecker {
   /// 单次校验最多处理的地址数量（兼容规范：最多 50）。
   final int maxUrls;
 
-  /// 搜索校验使用的关键词。
+  /// 搜索校验使用的关键词（构造时已取有效值）。
+  ///
+  /// 显式传入的非空关键词优先；为空时从 [kVerifySearchKeywords] 随机取一个
+  /// （见 [pickVerifyKeyword]），保证字段始终非空。
   final String searchKeyword;
 
   /// 单个书源的校验超时。
@@ -262,6 +266,12 @@ class SourceChecker {
   static bool _nonEmpty(String? value) =>
       value != null && value.trim().isNotEmpty;
 
+  /// 规范化搜索校验关键词：显式传入优先，空则从词表随机取词。
+  static String _effectiveSearchKeyword(String raw) {
+    final trimmed = raw.trim();
+    return trimmed.isEmpty ? pickVerifyKeyword() : trimmed;
+  }
+
   /// 按结构化结果判别异常态，不依赖错误文案。
   static RuleOutcome _outcomeOf(Object error) {
     if (error is TimeoutException) return RuleOutcome.timeout;
@@ -272,7 +282,15 @@ class SourceChecker {
   static String _describe(Object error) {
     if (error is ParserException) {
       final field = error.field;
-      return field == null ? error.message : '${error.message}（字段: $field）';
+      final message = field == null
+          ? error.message
+          : '${error.message}（字段: $field）';
+      final status = error.statusCode;
+      // 只在风控状态码（403 / 429）时追加标注，保持既有失败文案不变。
+      if (RuleDiagnosticCode.isRiskControlStatus(status)) {
+        return '$message（风控：$status）';
+      }
+      return message;
     }
     return error.toString();
   }

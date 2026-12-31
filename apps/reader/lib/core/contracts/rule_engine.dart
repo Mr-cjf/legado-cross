@@ -28,6 +28,22 @@ abstract final class RuleDiagnosticCode {
   /// 规则内 HTTP 请求失败。
   static const String http = 'E_HTTP';
 
+  /// 书源触发风控（HTTP 状态码 403 / 429）。
+  ///
+  /// 只按 HTTP 状态码判定（见 [isRiskControlStatus]），不解析响应正文或
+  /// 自定义响应头；只影响诊断与重试决策。
+  static const String riskControl = 'E_RISK_CONTROL';
+
+  /// 风控细分原因码（与 [riskControl] 配套，供日志原因码白名单识别）。
+  static const String riskControlReason = 'risk_control';
+
+  /// 挑战页细分原因码（与 [riskControl] 配套，供日志原因码白名单识别）。
+  ///
+  /// 由挑战页识别器（`core/parser/challenge_detector.dart`）命中后写入，
+  /// 与按 HTTP 状态码判定的 [riskControlReason] 区分，便于排查
+  /// 「站点要求人机验证」类拦截。
+  static const String riskControlChallengeReason = 'challenge';
+
   /// 加解密能力执行失败。
   static const String crypto = 'E_CRYPTO';
 
@@ -70,6 +86,7 @@ abstract final class RuleDiagnosticCode {
   static const Set<String> executionFailureCodes = <String>{
     jsException,
     http,
+    riskControl,
     crypto,
     storage,
     resourceLimit,
@@ -89,6 +106,12 @@ abstract final class RuleDiagnosticCode {
   /// 该错误码是否属于「执行失败」。
   static bool isExecutionFailure(String code) =>
       executionFailureCodes.contains(code);
+
+  /// 该 HTTP 状态码是否属于风控（仅按状态码判定：403 / 429）。
+  ///
+  /// 不解析响应正文、不读自定义响应头，避免把「正文含 403/验证」误判为风控。
+  static bool isRiskControlStatus(int? statusCode) =>
+      statusCode == 403 || statusCode == 429;
 
   /// 该错误码是否属于「超时与取消」。
   static bool isTimeoutOrCancelled(String code) =>
