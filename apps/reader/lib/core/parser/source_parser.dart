@@ -17,6 +17,7 @@ import 'browser_await_target.dart';
 import 'challenge_detector.dart';
 import 'content_block_extractor.dart';
 import 'content_blocks.dart';
+import 'html_formatter.dart';
 import 'js_static.dart';
 import 'literal_image_array_rule.dart';
 import 'login_check_js.dart';
@@ -913,6 +914,7 @@ class SourceParser {
         field: 'exploreUrl.url',
       );
     }
+    SourceOperationLog.mark('发现书单 准备请求');
     final response = await _fetch(phase: phase, url: url, source: source);
     final pageUrl = _pageUrl(response, url);
     return _parseBookList(
@@ -1646,7 +1648,7 @@ class SourceParser {
       final contentHasImgTag = <String>[
         ...extraction.values,
         ...subValues,
-      ].any((value) => value.contains('<img'));
+      ].any(_hasImageTag);
       final useImageBlocks =
           source.bookSourceType == bookSourceTypeImage ||
           (fullImageStyle && contentHasImgTag);
@@ -1732,6 +1734,18 @@ class SourceParser {
       currentUrl = nextUrl;
     }
     var rawContentText = segments.join('\n');
+    // 识别到图片块时：blocks 承载有序图文流，content 保留清理后的文本部分
+    // （纯图正文 content 可为空串）；纯文本正文 blocks 保持空列表，content
+    // 维持原有文本语义。
+    final hasImages =
+        chapterBlocks.any((block) => block.isImage) &&
+        (source.bookSourceType == bookSourceTypeImage || fullImageStyle);
+    // 文本路径：正文值若仍是 HTML（`@html` 取到的 outerHtml），先转成分段
+    // 纯文本再做 replaceRegex —— 顺序与 Legado 一致。图文块路径的文本由
+    // blocks 承载，保持原样。
+    if (!hasImages) {
+      rawContentText = _formatContentHtml(rawContentText);
+    }
     if (rule.replaceRegex != null && rule.replaceRegex!.trim().isNotEmpty) {
       rawContentText = _applyReplaceRegex(
         rawContentText,
@@ -1740,12 +1754,6 @@ class SourceParser {
         field: 'ruleContent.replaceRegex',
       );
     }
-    // 识别到图片块时：blocks 承载有序图文流，content 保留清理后的文本部分
-    // （纯图正文 content 可为空串）；纯文本正文 blocks 保持空列表，content
-    // 维持原有文本语义。
-    final hasImages =
-        chapterBlocks.any((block) => block.isImage) &&
-        (source.bookSourceType == bookSourceTypeImage || fullImageStyle);
     final List<ContentBlock> finalBlocks;
     final String contentText;
     if (hasImages) {
@@ -2547,6 +2555,7 @@ class SourceParser {
     required BookSource source,
   }) async {
     final built = await _buildRequest(phase: phase, url: url, source: source);
+    SourceOperationLog.mark('发现书单 请求构建完成');
     final request = built.request;
     final SourceResponse response;
     try {
@@ -2581,6 +2590,10 @@ class SourceParser {
       url: finalUrl,
       source: source,
     );
+    if (source.loginCheckJs != null &&
+        source.loginCheckJs!.trim().isNotEmpty) {
+      SourceOperationLog.mark('发现书单 登录检查');
+    }
     final loginCheckDiagnostic = loginCheck.diagnostic;
     if (loginCheckDiagnostic != null) {
       SourceOperationLog.mark(
@@ -2652,6 +2665,7 @@ class SourceParser {
         url: checkedUrl,
         source: source,
       );
+      SourceOperationLog.mark('发现书单 响应脚本');
       httpResponse = SourceResponse(
         url: checkedResponse.url,
         statusCode: checkedResponse.statusCode,
@@ -3074,16 +3088,24 @@ class SourceParser {
     final limiter = rateLimiter;
     if (limiter == null) return httpClient.send(request);
     var acquired = false;
+    final waitWatch = Stopwatch()..start();
+    int? waitMs;
     try {
-      return await limiter.run<SourceResponse>(
+      final response = await limiter.run<SourceResponse>(
         source.bookSourceUrl,
         source.concurrentRate,
         () {
           acquired = true;
+          waitMs = waitWatch.elapsedMilliseconds;
           return httpClient.send(request);
         },
         acquireTimeout: request.timeout,
       );
+      final waited = waitMs;
+      if (waited != null && waited > 200) {
+        SourceOperationLog.mark('发现书单 限速等待', count: waited);
+      }
+      return response;
     } on SourceRateCancelledException catch (e) {
       throw ParserException.fromDiagnostic(
         diagnostic: JsDiagnostic(
@@ -3311,6 +3333,7 @@ class SourceParser {
     final items = listResponse.values
         .where((v) => v.trim().isNotEmpty)
         .toList(growable: false);
+    SourceOperationLog.mark('发现书单 书单条目', count: items.length);
     if (items.isEmpty) {
       throw _responseException(
         listResponse,
@@ -3431,6 +3454,7 @@ class SourceParser {
         ),
       );
     }
+    SourceOperationLog.mark('发现书单 字段解析', count: books.length);
     if (books.isEmpty) {
       final skippedEntry = firstSkippedBookUrlEntry ?? firstSkippedNameEntry;
       if (skippedEntry != null) throw skippedEntry;
@@ -3575,6 +3599,22 @@ class SourceParser {
     }
     return (values: values, text: values.join('\n'), diagnostics: diagnostics);
   }
+
+  /// 文本路径的正文 HTML → 分段纯文本（Legado `HtmlFormatter.format` 的
+  /// 等价步骤）：只在文本呈现完整 HTML 标签形态时才转换（`a<b`、`x < y`
+  /// 这类纯文本比较符原样保留）；`<img>` 与其它标签一并删除。
+  static String _formatContentHtml(String text) {
+    if (!HtmlFormatter.looksLikeHtml(text)) return text;
+    return HtmlFormatter.format(text);
+  }
+
+  /// 是否含 `<img` 标签（大小写不敏感；`<image` 等标签名不同的不算）。
+  static final RegExp _imageTagPattern = RegExp(
+    r'<img\b',
+    caseSensitive: false,
+  );
+
+  static bool _hasImageTag(String value) => _imageTagPattern.hasMatch(value);
 
   String _applyReplaceRegex(
     String input,

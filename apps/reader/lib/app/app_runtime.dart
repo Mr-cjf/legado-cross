@@ -16,6 +16,7 @@ import '../core/persistence/file_book_source_repository.dart';
 import '../core/persistence/file_cookie_store.dart';
 import '../core/services/app_services.dart';
 import '../core/services/discover_catalog_cache.dart';
+import '../core/services/main_thread_stall_monitor.dart';
 import '../services/agent/source_draft_service.dart';
 import '../services/agent_host/agent_host.dart';
 import '../services/agent_host/agent_process_launcher.dart';
@@ -80,6 +81,7 @@ class AppRuntime {
     this._runtimeLocator,
     this._runtimeManifest,
     this._embeddedAgentHost,
+    this._mainThreadStallMonitor,
   );
 
   /// 数据目录名（位于应用支持目录下）。
@@ -116,6 +118,7 @@ class AppRuntime {
   final AgentRuntimeLocator? _runtimeLocator;
   final AgentRuntimeManifest? _runtimeManifest;
   final EmbeddedAgentHost _embeddedAgentHost;
+  final MainThreadStallMonitor _mainThreadStallMonitor;
   Future<void>? _closeFuture;
 
   /// 应用服务（含 [draftService]）。
@@ -168,6 +171,9 @@ class AppRuntime {
 
   /// 身份稳定的内嵌 Agent 宿主代理（由 [close] 优先关闭）。
   EmbeddedAgentHost get embeddedAgentHost => _embeddedAgentHost;
+
+  /// 主线程停顿监测（[create] 装配时已启动，随 [close] 释放）。
+  MainThreadStallMonitor get mainThreadStallMonitor => _mainThreadStallMonitor;
 
   /// 内嵌宿主的统一装配入口（Android 与桌面分支共用）：统一创建
   /// [WebAgentHost]（官方 dsh Web UI 宿主）。[sessionStore]、[layout] 与
@@ -388,6 +394,11 @@ class AppRuntime {
       );
     }
 
+    // 主线程停顿监测：装配完成即启动，随 [close] 释放。默认 500ms 心跳，
+    // 相邻心跳间隔严格大于 1000ms 判定为主线程停顿，输出 `[主线程停顿] Xms`
+    // （任意 30 秒内最多 20 条）。
+    final mainThreadStallMonitor = MainThreadStallMonitor()..start();
+
     return AppRuntime._(
       directory,
       services,
@@ -411,6 +422,7 @@ class AppRuntime {
       runtimeLocator,
       runtimeManifest,
       embeddedAgentHost,
+      mainThreadStallMonitor,
     );
   }
 
@@ -432,6 +444,11 @@ class AppRuntime {
         firstStack ??= stack;
       }
     }
+
+    // 先停掉主线程停顿监测，避免关闭过程中继续打点。
+    await attempt(() async {
+      _mainThreadStallMonitor.dispose();
+    });
 
     // 先关闭内嵌 Agent（其可能依赖本地服务/配置/会话存储），再关闭其余组件。
     await attempt(_embeddedAgentHost.close);

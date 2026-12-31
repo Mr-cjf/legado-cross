@@ -328,7 +328,9 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     if (mounted) _tocRevision.value++;
   }
 
-  Future<void> _loadInitial() async {
+  /// 加载目录并进入阅读。刷新时可用 [restoreOffset] / [restoreFraction]
+  /// 覆盖沿用位置，避免重载后回到旧偏移。
+  Future<void> _loadInitial({int? restoreOffset, double? restoreFraction}) async {
     if (_tocLoading || _leaving) return;
     final request = ++_bookRequestId;
     setState(() {
@@ -396,8 +398,8 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
       }
       await _loadChapter(
         clampedIndex,
-        restoreOffset: _pendingOffset,
-        restoreFraction: _scrollRestoreFraction,
+        restoreOffset: restoreOffset ?? _pendingOffset,
+        restoreFraction: restoreFraction ?? _scrollRestoreFraction,
       );
     } on ReaderLoadException catch (error) {
       if (!mounted || request != _bookRequestId || _leaving) return;
@@ -527,15 +529,61 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     });
   }
 
-  void _retryChapter() {
+  Future<void> _retryChapter() async {
     final index = _failedIndex ?? _chapterIndex;
-    unawaited(
-      _loadChapter(
-        index,
-        restoreOffset: _failedOffset,
-        restoreFraction: _failedFraction,
-        toEnd: _failedToEnd,
-      ),
+    await _loadChapter(
+      index,
+      restoreOffset: _failedOffset,
+      restoreFraction: _failedFraction,
+      toEnd: _failedToEnd,
+    );
+  }
+
+  // -------------------------------------------------------------------------
+  // 手动刷新（强制绕过缓存）
+  // -------------------------------------------------------------------------
+
+  /// 清掉本书的本地缓存（目录、正文、详情与内存副本），让后续加载重新联网。
+  ///
+  /// 演示书籍直接读内置章节，没有需要清理的缓存。
+  Future<void> _clearBookCache() async {
+    final book = widget.book;
+    if (!book.isNetwork) return;
+    try {
+      await widget.controller.content.clearBookCache(book.id);
+    } catch (_) {
+      // 清理失败不阻断重新加载：界面仍按加载结果呈现成功或失败。
+    }
+  }
+
+  /// 刷新时沿用的阅读位置：图文用图片进度，滚动用滚动比例，翻页用字符偏移。
+  double get _restoreFractionForRefresh =>
+      _imageMode ? _imageFraction : _scrollFraction;
+
+  /// 下拉刷新正文：强制重拉当前章（默认 [_chapterIndex]，失败重试时为失败章）。
+  Future<void> _refreshChapter({int? index}) async {
+    if (_leaving || _tocLoading || _chapterLoading) return;
+    await _clearBookCache();
+    if (!mounted || _leaving) return;
+    final toc = _toc;
+    final target = index ?? _chapterIndex;
+    await _loadChapter(
+      toc == null || toc.isEmpty
+          ? target
+          : target.clamp(0, toc.length - 1).toInt(),
+      restoreOffset: _imageMode ? null : _currentCharOffset,
+      restoreFraction: _restoreFractionForRefresh,
+    );
+  }
+
+  /// 下拉刷新目录：强制重拉目录，并重新加载当前章（保留当前阅读位置）。
+  Future<void> _refreshToc() async {
+    if (_leaving || _tocLoading) return;
+    await _clearBookCache();
+    if (!mounted || _leaving) return;
+    await _loadInitial(
+      restoreOffset: _currentCharOffset,
+      restoreFraction: _restoreFractionForRefresh,
     );
   }
 
@@ -865,20 +913,17 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     }
   }
 
-  void _refresh() {
+  /// 更多菜单「刷新」：强制重拉目录或当前章，绕过本地缓存。
+  Future<void> _refresh() async {
     if (_chapterLoading || _tocLoading) return;
     if (_tocError != null || _toc?.isNotEmpty != true) {
-      unawaited(_loadInitial());
+      await _refreshToc();
     } else if (_chapterError != null) {
-      _retryChapter();
+      await _clearBookCache();
+      if (!mounted || _leaving) return;
+      await _retryChapter();
     } else {
-      unawaited(
-        _loadChapter(
-          _chapterIndex,
-          restoreOffset: _currentCharOffset,
-          restoreFraction: _imageFraction,
-        ),
-      );
+      await _refreshChapter();
     }
   }
 
@@ -943,6 +988,11 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
       return KeyEventResult.handled;
     }
     if (!_readerFocus.hasPrimaryFocus) return KeyEventResult.ignored;
+    // F5：强制重拉目录与当前章（绕过本地缓存），桌面端没有下拉手势时使用。
+    if (key == LogicalKeyboardKey.f5) {
+      unawaited(_refreshToc());
+      return KeyEventResult.handled;
+    }
     if (key == LogicalKeyboardKey.arrowLeft ||
         key == LogicalKeyboardKey.arrowRight) {
       final direction = key == LogicalKeyboardKey.arrowRight ? 1 : -1;
@@ -1302,6 +1352,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
       bookmarks: widget.controller.bookmarksFor(widget.book.id).toSet(),
       onClose: onClose,
       onRetry: _tocErrorCanRetry ? () => unawaited(_loadInitial()) : null,
+      onRefresh: _refreshToc,
       errorFooter: SourceLogButton(log: _log, filter: '目录'),
       onSelect: (index) {
         if (_chapterLoading) return;
@@ -1336,7 +1387,16 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
               : _buildTopBar(palette, compactLandscape: compactLandscape),
         ),
         Expanded(
-          child: _buildBodyArea(mode: mode, compactLandscape: compactLandscape),
+          child: RefreshIndicator(
+            key: const ValueKey('reader-content-refresh'),
+            onRefresh: _refreshChapter,
+            color: palette.accent,
+            backgroundColor: palette.surface,
+            child: _buildBodyArea(
+              mode: mode,
+              compactLandscape: compactLandscape,
+            ),
+          ),
         ),
         _ChromeRegion(
           visible: chromeVisible,
@@ -1595,7 +1655,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
           case _ImageMenu.switchSource:
             widget.onSwitchSource?.call(widget.book);
           case _ImageMenu.refresh:
-            _refresh();
+            unawaited(_refresh());
           case _ImageMenu.download:
             widget.onDownload?.call(widget.book);
           case _ImageMenu.night:
@@ -2175,21 +2235,29 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
         builder: (context, constraints) => Stack(
           fit: StackFit.expand,
           children: [
-            ReaderImageFlow(
-              key: ValueKey(_chapterRevision),
-              chapter: chapter,
-              settings: _settings,
-              paper: _paper,
-              controller: _scrollController,
-              initialFraction: _imageFraction,
-              zoom: _zoom,
-              brightness: _imageBrightness,
-              onPositionChanged: _onImagePositionChanged,
-              onZoomChanged: _changeZoom,
-              imageLoader: _loggedImageLoader,
-              fallbackFocusNode: _readerFocus,
-              chapterUrl: toc[_chapterIndex].url,
-              offlineReplay: _isOfflineComic,
+            // 图文流同样允许内容不足一屏时下拉，用于强制刷新当前章。
+            ScrollConfiguration(
+              behavior: ScrollConfiguration.of(context).copyWith(
+                physics: const AlwaysScrollableScrollPhysics(
+                  parent: ClampingScrollPhysics(),
+                ),
+              ),
+              child: ReaderImageFlow(
+                key: ValueKey(_chapterRevision),
+                chapter: chapter,
+                settings: _settings,
+                paper: _paper,
+                controller: _scrollController,
+                initialFraction: _imageFraction,
+                zoom: _zoom,
+                brightness: _imageBrightness,
+                onPositionChanged: _onImagePositionChanged,
+                onZoomChanged: _changeZoom,
+                imageLoader: _loggedImageLoader,
+                fallbackFocusNode: _readerFocus,
+                chapterUrl: toc[_chapterIndex].url,
+                offlineReplay: _isOfflineComic,
+              ),
             ),
             if (chapter.blocks.any((block) => block.isImage) &&
                 constraints.maxHeight >= kModuMinTapTarget)
@@ -2363,36 +2431,44 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
         children: spreadChildren,
       ),
     );
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      excludeFromSemantics: true,
-      onHorizontalDragEnd: (details) {
-        final velocity = details.primaryVelocity ?? 0;
-        if (velocity.abs() >= 180) _turnPage(velocity < 0 ? 1 : -1);
-      },
-      onTapUp: (details) {
-        final x = details.localPosition.dx;
-        if (x < availWidth * 0.27) {
-          _turnPage(-1);
-        } else if (x > availWidth * 0.73) {
-          _turnPage(1);
-        } else {
-          _toggleChrome();
-        }
-      },
-      child: ClipRect(
-        child: Center(
-          child: Padding(
-            padding: EdgeInsets.symmetric(vertical: verticalPadding),
-            child: MediaQuery.disableAnimationsOf(context)
-                ? spreadContent
-                : AnimatedSwitcher(
-                    duration: const Duration(milliseconds: 210),
-                    switchInCurve: Curves.easeOutCubic,
-                    switchOutCurve: Curves.easeInCubic,
-                    transitionBuilder: _pageTransition,
-                    child: spreadContent,
-                  ),
+    // 分页内容高度等于视口，套一层始终可拖的滚动视图只为承接下拉刷新，
+    // 翻页手势（横向拖动与点击左右区）保持不变。
+    return SingleChildScrollView(
+      key: const ValueKey('reader-paged-scroll'),
+      physics: const AlwaysScrollableScrollPhysics(
+        parent: ClampingScrollPhysics(),
+      ),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        excludeFromSemantics: true,
+        onHorizontalDragEnd: (details) {
+          final velocity = details.primaryVelocity ?? 0;
+          if (velocity.abs() >= 180) _turnPage(velocity < 0 ? 1 : -1);
+        },
+        onTapUp: (details) {
+          final x = details.localPosition.dx;
+          if (x < availWidth * 0.27) {
+            _turnPage(-1);
+          } else if (x > availWidth * 0.73) {
+            _turnPage(1);
+          } else {
+            _toggleChrome();
+          }
+        },
+        child: ClipRect(
+          child: Center(
+            child: Padding(
+              padding: EdgeInsets.symmetric(vertical: verticalPadding),
+              child: MediaQuery.disableAnimationsOf(context)
+                  ? spreadContent
+                  : AnimatedSwitcher(
+                      duration: const Duration(milliseconds: 210),
+                      switchInCurve: Curves.easeOutCubic,
+                      switchOutCurve: Curves.easeInCubic,
+                      transitionBuilder: _pageTransition,
+                      child: spreadContent,
+                    ),
+            ),
           ),
         ),
       ),
@@ -2468,7 +2544,10 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
       child: MediaQuery.withNoTextScaling(
         child: SingleChildScrollView(
           controller: _scrollController,
-          physics: const ClampingScrollPhysics(),
+          // 允许内容不足一屏时也能下拉，用于强制刷新当前章。
+          physics: const AlwaysScrollableScrollPhysics(
+            parent: ClampingScrollPhysics(),
+          ),
           padding: EdgeInsets.fromLTRB(
             horizontalPadding,
             compactLandscape

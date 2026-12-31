@@ -68,6 +68,7 @@ class _CategoryBookListState extends State<CategoryBookList> {
   int? _failedPage;
   String? _errorDescription;
   bool _loading = false;
+  bool _refreshing = false;
   bool _autoAppendScheduled = false;
   _ShelfFilter _filter = _ShelfFilter.all;
 
@@ -150,6 +151,30 @@ class _CategoryBookListState extends State<CategoryBookList> {
       _restoreFooterFocus();
     } else if (_canGoNext) {
       unawaited(_load(_page + 1));
+    }
+  }
+
+  /// 下拉刷新：清空已加载内容与分页、错误状态，重新加载第 1 页。
+  ///
+  /// 与 [_load] 的追加/翻页语义区分开；刷新进行中（[_refreshing]）或已有
+  /// 加载请求在飞（[_loading]，含加载更多与上下页）时直接返回，避免并发重入。
+  Future<void> _reloadFirstPage() async {
+    if (_refreshing || _loading) return;
+    _refreshing = true;
+    try {
+      setState(() {
+        _books.clear();
+        _seen.clear();
+        _pageSizes.clear();
+        _page = 1;
+        _visibleLimit = _batchSize;
+        _lastPage = null;
+        _failedPage = null;
+        _errorDescription = null;
+      });
+      await _load(1);
+    } finally {
+      _refreshing = false;
     }
   }
 
@@ -493,52 +518,58 @@ class _CategoryBookListState extends State<CategoryBookList> {
         _hasMore(matching.length)) {
       _scheduleAutoAppend();
     }
-    return CustomScrollView(
-      controller: _scroll,
-      primary: false,
-      slivers: [
-        if (widget.header case final header?) SliverToBoxAdapter(child: header),
-        if (pageUrl != null)
-          SliverToBoxAdapter(
-            child: Padding(
-              padding: const EdgeInsets.only(bottom: 12),
-              child: Text(
-                '当前地址 · $pageUrl',
-                style: TextStyle(fontSize: 11, color: palette.muted),
+    return RefreshIndicator(
+      onRefresh: _reloadFirstPage,
+      child: CustomScrollView(
+        controller: _scroll,
+        primary: false,
+        // 书单未填满视口时也允许下拉，刷新才一直可用。
+        physics: const AlwaysScrollableScrollPhysics(),
+        slivers: [
+          if (widget.header case final header?)
+            SliverToBoxAdapter(child: header),
+          if (pageUrl != null)
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: Text(
+                  '当前地址 · $pageUrl',
+                  style: TextStyle(fontSize: 11, color: palette.muted),
+                ),
               ),
             ),
+          if (widget.isInShelf != null && _books.isNotEmpty)
+            SliverToBoxAdapter(child: _shelfFilters(palette)),
+          SliverToBoxAdapter(
+            key: const ValueKey('category-first-status'),
+            child: _status(shown, atFooter: false),
           ),
-        if (widget.isInShelf != null && _books.isNotEmpty)
-          SliverToBoxAdapter(child: _shelfFilters(palette)),
-        SliverToBoxAdapter(
-          key: const ValueKey('category-first-status'),
-          child: _status(shown, atFooter: false),
-        ),
-        SliverOpacity(
-          opacity: _loading ? .65 : 1,
-          sliver: SliverList(
-            delegate: SliverChildBuilderDelegate((context, index) {
-              final bookIndex = matching[index];
-              final book = _books[bookIndex];
-              return BookResultRow(
-                key: ValueKey(_identity(book)),
-                book: book,
-                layout: BookResultLayout.discovery,
-                workspaceWidth: widget.workspaceWidth,
-                rank: widget.ranked ? rankOffset + bookIndex + 1 : null,
-                inShelf: widget.isInShelf?.call(book) ?? false,
-                sourceName: widget.sourceName,
-                sourceCount: 1,
-                onOpen: () => widget.onOpenBook(book),
-              );
-            }, childCount: shown),
+          SliverOpacity(
+            opacity: _loading ? .65 : 1,
+            sliver: SliverList(
+              delegate: SliverChildBuilderDelegate((context, index) {
+                final bookIndex = matching[index];
+                final book = _books[bookIndex];
+                return BookResultRow(
+                  key: ValueKey(_identity(book)),
+                  book: book,
+                  layout: BookResultLayout.discovery,
+                  workspaceWidth: widget.workspaceWidth,
+                  rank: widget.ranked ? rankOffset + bookIndex + 1 : null,
+                  inShelf: widget.isInShelf?.call(book) ?? false,
+                  sourceName: widget.sourceName,
+                  sourceCount: 1,
+                  onOpen: () => widget.onOpenBook(book),
+                );
+              }, childCount: shown),
+            ),
           ),
-        ),
-        if (shown > 0 ||
-            (_books.isNotEmpty && _canGoNext) ||
-            (widget.usePager && _page > 1))
-          SliverToBoxAdapter(child: _footer(palette, shown, matching.length)),
-      ],
+          if (shown > 0 ||
+              (_books.isNotEmpty && _canGoNext) ||
+              (widget.usePager && _page > 1))
+            SliverToBoxAdapter(child: _footer(palette, shown, matching.length)),
+        ],
+      ),
     );
   }
 }

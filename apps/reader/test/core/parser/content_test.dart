@@ -289,5 +289,65 @@ void main() {
         expect(error.rule, '##[##');
       });
     });
+
+    group('正文 HTML → 分段纯文本', () {
+      test('@html 取到的 div/p 标签正文转成段落文本，replaceRegex 仍生效', () async {
+        final http = FakeSourceHttpClient(<String, Object>{
+          _chapterUrl: _chapterHtml,
+        });
+        final engine = FakeRuleEngine((request) {
+          if (request.rule == 'id.art-content@html') {
+            return one(
+              '<div id="art-content" class="content">'
+              '<div class="transcode-is-sb">'
+              '<p>第一段广告内容</p><p>第二段&amp;内容</p>'
+              '</div></div>',
+            );
+          }
+          if (request.rule == '.sub@html') return one('<p>附言</p>');
+          return const RuleResponse();
+        });
+        final parser = SourceParser(ruleEngine: engine, httpClient: http);
+
+        final result = await parser.content(
+          contentSource(
+            ruleContent: <String, dynamic>{
+              'content': 'id.art-content@html',
+              'subContent': '.sub@html',
+              'replaceRegex': '##广告##',
+            },
+          ),
+          _chapterUrl,
+        );
+
+        expect(result.content, '第一段内容\n第二段&内容\n附言');
+        expect(result.content, isNot(contains('<')));
+        expect(result.content, isNot(contains('<div')));
+        expect(result.content, isNot(contains('<p')));
+        expect(result.blocks, isEmpty);
+      });
+
+      test('纯文本正文含比较符不被当作 HTML 删除', () async {
+        final http = FakeSourceHttpClient(<String, Object>{
+          _chapterUrl: _chapterHtml,
+        });
+        final engine = FakeRuleEngine((request) {
+          if (request.rule == '#content@html') {
+            return one('若 a<b 且 c>d 成立，则结论保持原样');
+          }
+          return const RuleResponse();
+        });
+        final parser = SourceParser(ruleEngine: engine, httpClient: http);
+
+        final result = await parser.content(
+          contentSource(
+            ruleContent: <String, dynamic>{'content': '#content@html'},
+          ),
+          _chapterUrl,
+        );
+
+        expect(result.content, '若 a<b 且 c>d 成立，则结论保持原样');
+      });
+    });
   });
 }
