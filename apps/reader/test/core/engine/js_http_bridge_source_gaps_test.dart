@@ -8,8 +8,8 @@
 /// - 书源 `enabledCookieJar` 透传到每一跳：`true` 保存 `Set-Cookie` 且下一跳
 ///   可见，`false` 不保存新 Cookie 但仍附带已有 Cookie；
 /// - 3xx 由桥接层逐跳处理（最多 5 跳）：相对/绝对 Location、循环拒绝、
-///   304/无 Location 拒绝、跨协议/主机/端口/userinfo/私网拒绝、后续 DNS
-///   变私网不发下一跳、超时与请求预算不重置、响应体上限。
+///   304/无 Location 拒绝、跨协议/主机/端口/userinfo/私网拒绝、每跳不固定
+///   DNS IP、超时与请求预算不重置、响应体上限。
 library;
 
 import 'dart:io';
@@ -371,7 +371,7 @@ void main() {
   });
 
   group('3xx 逐跳重定向（桥接层）', () {
-    test('相对与绝对 Location 逐跳成功，每跳保持 IP 固定/无代理/不自动跟随', () async {
+    test('相对与绝对 Location 逐跳成功，每跳保持不固定 IP/无代理/不自动跟随', () async {
       final client = _StubHttpClient(
         routes: <String, Object>{
           'https://example.com/a': _redirect('/b'),
@@ -393,7 +393,8 @@ void main() {
       for (final request in client.requests) {
         expect(request.followRedirects, isFalse);
         expect(request.proxy, isNull);
-        expect(request.dnsIp, '93.184.216.34');
+        expect(request.dnsIp, isNull);
+        expect(request.dnsIps, isNull);
       }
     });
 
@@ -496,46 +497,54 @@ void main() {
       }
     });
 
-    test('后续 DNS 解析出现私网地址时不得发出下一跳', () async {
+    test('重定向不调用注入解析器：后续私网结果不拦截且不固定 IP', () async {
       var calls = 0;
       final client = _StubHttpClient(
         routes: <String, Object>{
           'https://example.com/a': _redirect('/b'),
-          'https://example.com/b': 'never',
+          'https://example.com/b': 'done',
         },
       );
       final bridge = _clientBridge(
         client: client,
         resolver: (_) async {
           calls++;
-          return calls == 1
-              ? <String>['93.184.216.34']
-              : <String>['93.184.216.34', '10.0.0.5'];
+          return <String>['93.184.216.34', '10.0.0.5'];
         },
       );
 
-      await expectLater(
-        _ajax(bridge, 'https://example.com/a'),
-        _bridgeError('private_network_denied'),
-      );
-      expect(calls, 2);
-      expect(client.requests, hasLength(1));
+      expect(await _ajax(bridge, 'https://example.com/a'), 'done');
+      // 桥不保存也不调用注入的解析器（不 pin、不预校验）。
+      expect(calls, 0);
+      expect(client.requests, hasLength(2));
+      expect(client.requests.map((request) => request.url).toList(), <String>[
+        'https://example.com/a',
+        'https://example.com/b',
+      ]);
+      for (final request in client.requests) {
+        expect(request.dnsIp, isNull);
+        expect(request.dnsIps, isNull);
+      }
     });
 
-    test('首跳 DNS 私网同样拒绝且不发请求', () async {
+    test('首跳不调用注入解析器：私网结果不拦截且不固定 IP', () async {
+      var calls = 0;
       final client = _StubHttpClient(
-        routes: <String, Object>{'https://example.com/a': 'never'},
+        routes: <String, Object>{'https://example.com/a': 'ok'},
       );
       final bridge = _clientBridge(
         client: client,
-        resolver: (_) async => <String>['10.0.0.5'],
+        resolver: (_) async {
+          calls++;
+          return <String>['10.0.0.5'];
+        },
       );
 
-      await expectLater(
-        _ajax(bridge, 'https://example.com/a'),
-        _bridgeError('private_network_denied'),
-      );
-      expect(client.requests, isEmpty);
+      expect(await _ajax(bridge, 'https://example.com/a'), 'ok');
+      expect(calls, 0);
+      expect(client.requests, hasLength(1));
+      expect(client.requests.single.dnsIp, isNull);
+      expect(client.requests.single.dnsIps, isNull);
     });
 
     test('超时预算跨跳不重置：后续跳剩余时间更小，超限归为 timeout', () async {
@@ -632,46 +641,64 @@ void main() {
           ),
     );
 
-    test('DNS 解析失败：destination_unverified → E_HTTP（可重试）', () async {
-      final client = _StubHttpClient();
+    test('解析器抛出异常不被调用：请求正常发出且不固定 IP', () async {
+      var calls = 0;
+      final client = _StubHttpClient(
+        routes: <String, Object>{'https://example.com/a': 'ok'},
+      );
       final bridge = _clientBridge(
         client: client,
-        resolver: (_) async => throw const SocketException('dns failed'),
+        resolver: (_) async {
+          calls++;
+          throw const SocketException('dns failed');
+        },
       );
 
-      await expectLater(
-        _ajax(bridge, 'https://example.com/a'),
-        denied('destination_unverified', RuleDiagnosticCode.http),
-      );
-      expect(client.requests, isEmpty);
+      expect(await _ajax(bridge, 'https://example.com/a'), 'ok');
+      expect(calls, 0);
+      expect(client.requests, hasLength(1));
+      expect(client.requests.single.dnsIp, isNull);
+      expect(client.requests.single.dnsIps, isNull);
     });
 
-    test('DNS 解析结果为空：destination_unverified → E_HTTP', () async {
-      final client = _StubHttpClient();
+    test('解析器返回空名单不被调用：请求正常发出且不固定 IP', () async {
+      var calls = 0;
+      final client = _StubHttpClient(
+        routes: <String, Object>{'https://example.com/a': 'ok'},
+      );
       final bridge = _clientBridge(
         client: client,
-        resolver: (_) async => <String>[],
+        resolver: (_) async {
+          calls++;
+          return <String>[];
+        },
       );
 
-      await expectLater(
-        _ajax(bridge, 'https://example.com/a'),
-        denied('destination_unverified', RuleDiagnosticCode.http),
-      );
-      expect(client.requests, isEmpty);
+      expect(await _ajax(bridge, 'https://example.com/a'), 'ok');
+      expect(calls, 0);
+      expect(client.requests, hasLength(1));
+      expect(client.requests.single.dnsIp, isNull);
+      expect(client.requests.single.dnsIps, isNull);
     });
 
-    test('DNS 混入私网地址：private_network_denied → E_PERMISSION_DENIED', () async {
-      final client = _StubHttpClient();
+    test('解析器返回私网地址不被调用：请求正常发出且不固定 IP', () async {
+      var calls = 0;
+      final client = _StubHttpClient(
+        routes: <String, Object>{'https://example.com/a': 'ok'},
+      );
       final bridge = _clientBridge(
         client: client,
-        resolver: (_) async => <String>['93.184.216.34', '10.0.0.5'],
+        resolver: (_) async {
+          calls++;
+          return <String>['93.184.216.34', '10.0.0.5'];
+        },
       );
 
-      await expectLater(
-        _ajax(bridge, 'https://example.com/a'),
-        denied('private_network_denied', RuleDiagnosticCode.permissionDenied),
-      );
-      expect(client.requests, isEmpty);
+      expect(await _ajax(bridge, 'https://example.com/a'), 'ok');
+      expect(calls, 0);
+      expect(client.requests, hasLength(1));
+      expect(client.requests.single.dnsIp, isNull);
+      expect(client.requests.single.dnsIps, isNull);
     });
 
     test('跨源目标：origin_denied → E_PERMISSION_DENIED', () async {

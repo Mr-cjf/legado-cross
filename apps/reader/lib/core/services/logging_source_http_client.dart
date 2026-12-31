@@ -1,4 +1,5 @@
 import '../contracts/source_http_client.dart';
+import '../engine/dart_io_source_http_client.dart';
 import 'http_log_store.dart';
 import 'source_operation_log.dart';
 
@@ -13,9 +14,14 @@ import 'source_operation_log.dart';
 /// 映射的固定错误类别；不读取也不呈现 Cookie、请求/响应头、正文、完整 URL
 /// 和原异常文本。日志侧任何错误都会被吞掉，不影响正常请求。
 ///
+/// 若内层客户端提供请求级诊断快照（[SourceRequestDiagnosticsProvider]），
+/// 把本次请求的固定枚举/计数（`proxySource` / `pacFallback` /
+/// `dohFallback` / `dohIps`）写入 [HttpLogEntry.metadata] 与 HTTP 事件的
+/// 详情行；只写白名单字段，不写代理主机等敏感信息。
+///
 /// 例外是记录开关关闭（`recording=false`）：此时只写一条固定的「记录关闭」
 /// 标记，方法、主机、状态码、耗时与错误分类一律不写，避免关掉记录后仍从
-/// 操作日志里泄漏 HTTP metadata。
+/// 操作日志里泄漏 HTTP metadata（诊断 metadata 同样不写）。
 class LoggingSourceHttpClient implements SourceHttpClient {
   LoggingSourceHttpClient({required this.inner, required this.logStore});
 
@@ -38,6 +44,7 @@ class LoggingSourceHttpClient implements SourceHttpClient {
         statusCode: null,
         durationMs: stopwatch.elapsedMilliseconds,
         error: error,
+        diagnostics: _takeDiagnostics(request),
       );
       rethrow;
     }
@@ -50,6 +57,7 @@ class LoggingSourceHttpClient implements SourceHttpClient {
       durationMs: stopwatch.elapsedMilliseconds,
       responseHeaders: response.headers,
       responseBody: _responseBody(response),
+      diagnostics: _takeDiagnostics(request),
     );
     return response;
   }
@@ -74,6 +82,7 @@ class LoggingSourceHttpClient implements SourceHttpClient {
     Map<String, String> responseHeaders = const <String, String>{},
     String? responseBody,
     Object? error,
+    SourceRequestDiagnostics? diagnostics,
   }) {
     // 记录关闭：只留固定标记，方法 / 主机 / 状态码 / 耗时一律不落日志。
     if (!_isRecording()) {
@@ -81,6 +90,7 @@ class LoggingSourceHttpClient implements SourceHttpClient {
       return;
     }
     final field = _requestField(request);
+    final metadata = _diagnosticsMetadata(diagnostics);
     String recordTag;
     try {
       final entry = logStore.record(
@@ -93,6 +103,7 @@ class LoggingSourceHttpClient implements SourceHttpClient {
         responseHeaders: responseHeaders,
         responseBody: responseBody,
         error: error?.toString(),
+        metadata: metadata ?? const <String, String>{},
       );
       recordTag = entry == null ? _recordClosed : '记录#${entry.id}';
     } catch (_) {
@@ -106,6 +117,7 @@ class LoggingSourceHttpClient implements SourceHttpClient {
         field: field,
         count: durationMs,
         error: error,
+        detail: metadata == null ? null : _formatMetadata(metadata),
       );
     } catch (_) {
       // 日志错误不得影响正常请求/响应流程。
@@ -117,6 +129,66 @@ class LoggingSourceHttpClient implements SourceHttpClient {
 
   /// 没有记录编号时的固定状态文本（存储关闭或存储侧失败）。
   static const String _recordClosed = '记录关闭';
+
+  /// 合法代理来源枚举。
+  static const Set<String> _proxySourceValues = <String>{
+    'explicit',
+    'system',
+    'none',
+  };
+
+  /// 合法 DoH 兜底状态枚举。
+  static const Set<String> _dohFallbackValues = <String>{
+    'none',
+    'used',
+    'success',
+    'failed',
+  };
+
+  /// 读取并消费内层客户端的请求级诊断快照；内层不提供或读取失败时返回 null。
+  SourceRequestDiagnostics? _takeDiagnostics(SourceRequest request) {
+    try {
+      final client = inner;
+      if (client is! SourceRequestDiagnosticsProvider) return null;
+      return client.takeDiagnostics(request);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 固定诊断 metadata：只输出白名单枚举与计数，未知取值退化为 `unknown`，
+  /// 避免把内层实现细节或敏感文本写进日志。
+  static Map<String, String>? _diagnosticsMetadata(
+    SourceRequestDiagnostics? diagnostics,
+  ) {
+    if (diagnostics == null) return null;
+    final proxySource = _proxySourceValues.contains(diagnostics.proxySource)
+        ? diagnostics.proxySource
+        : 'unknown';
+    final dohFallback = _dohFallbackValues.contains(diagnostics.dohFallback)
+        ? diagnostics.dohFallback
+        : 'unknown';
+    final dohIps = diagnostics.dohIps < 0 ? 0 : diagnostics.dohIps;
+    return <String, String>{
+      'proxySource': proxySource,
+      'pacFallback': diagnostics.pacFallback ? 'true' : 'false',
+      'dohFallback': dohFallback,
+      'dohIps': dohIps.toString(),
+    };
+  }
+
+  /// 把固定 metadata 拼成操作日志详情行的 `key=value` 文本。
+  static String _formatMetadata(Map<String, String> metadata) {
+    final buffer = StringBuffer();
+    for (final entry in metadata.entries) {
+      if (buffer.isNotEmpty) buffer.write(' ');
+      buffer
+        ..write(entry.key)
+        ..write('=')
+        ..write(entry.value);
+    }
+    return buffer.toString();
+  }
 
   /// 读取记录开关；读取本身失败按「关闭」处理，宁可少记也不泄漏 metadata。
   bool _isRecording() {

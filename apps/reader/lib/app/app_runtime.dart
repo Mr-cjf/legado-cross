@@ -8,6 +8,7 @@ import '../core/contracts/source_web_view.dart';
 import '../core/engine/dart_io_source_http_client.dart';
 import '../core/engine/js_disk_cache.dart';
 import '../core/engine/js_source_variable_store.dart';
+import '../core/engine/system_proxy_provider.dart';
 import '../core/impl/default_book_source_validator.dart';
 import '../core/persistence/atomic_json_store.dart';
 import '../core/persistence/file_book_source_repository.dart';
@@ -272,6 +273,7 @@ class AppRuntime {
       innerHttpClient: DartIoSourceHttpClient(
         cookieStore: cookieStore,
         affinityCacheFile: _join(directory.path, ipAffinityCacheFileName),
+        systemProxyProvider: SystemProxyProvider(),
       ),
       repository: repository,
       validator: validator,

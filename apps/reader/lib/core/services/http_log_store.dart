@@ -33,6 +33,7 @@ class HttpLogStore {
     Map<String, String> responseHeaders = const <String, String>{},
     String? responseBody,
     String? error,
+    Map<String, String> metadata = const <String, String>{},
     DateTime? time,
   }) {
     if (!recording) return null;
@@ -48,6 +49,7 @@ class HttpLogStore {
       responseHeaders: responseHeaders,
       responseBody: responseBody,
       error: error,
+      metadata: metadata,
     );
     _entries.add(entry);
     while (_entries.length > maxEntries) {

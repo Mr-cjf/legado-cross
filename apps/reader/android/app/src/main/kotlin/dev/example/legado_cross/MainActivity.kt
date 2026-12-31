@@ -10,6 +10,7 @@ class MainActivity : FlutterActivity() {
     private var appUpdateChannel: AppUpdateChannel? = null
     private var sourceWebViewChannel: SourceWebViewChannel? = null
     private var sourceLoginLinkChannel: SourceLoginLinkChannel? = null
+    private var systemProxyChannel: SystemProxyChannel? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -57,6 +58,10 @@ class MainActivity : FlutterActivity() {
         sourceLoginLinkChannel = loginLinkChannel
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "legado/source_login_link")
             .setMethodCallHandler(loginLinkChannel)
+        val proxyChannel = SystemProxyChannel(applicationContext)
+        systemProxyChannel = proxyChannel
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "legado/system_proxy")
+            .setMethodCallHandler(proxyChannel)
     }
 
     override fun onDestroy() {
@@ -66,6 +71,8 @@ class MainActivity : FlutterActivity() {
         sourceWebViewChannel = null
         sourceLoginLinkChannel?.dispose()
         sourceLoginLinkChannel = null
+        systemProxyChannel?.dispose()
+        systemProxyChannel = null
         super.onDestroy()
     }
 }

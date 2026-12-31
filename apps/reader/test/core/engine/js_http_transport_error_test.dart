@@ -3,10 +3,9 @@
 /// 覆盖：
 /// - 15 个桥内部原因码到对外诊断码（[RuleDiagnosticCode]）的固定映射，
 ///   以及 `reasonCode`（内部原因码）透传；
-/// - 传输层失败 / 超时 / DNS 未验证（destination_unverified）归为可重试的
-///   E_HTTP，而不是 E_JS_EXCEPTION；
-/// - 同源 / 私网 / 重定向 / 请求头等安全拒绝归为 E_PERMISSION_DENIED
-///   （不可重试）；非法请求仍归为 E_JS_EXCEPTION；
+/// - 传输层失败 / 超时归为可重试的 E_HTTP，而不是 E_JS_EXCEPTION；
+/// - 同源 / 重定向 / 请求头等安全拒绝归为 E_PERMISSION_DENIED（不可重试）；
+///   DNS 解析失败或私网不再拦截；非法请求仍归为 E_JS_EXCEPTION；
 /// - 桥内部错误码（timeout / transport_failed）保持不变。
 library;
 
@@ -142,33 +141,31 @@ void main() {
       expect(error.diagnostic?.reasonCode, 'transport_failed');
     });
 
-    test('DNS 解析失败（destination_unverified）映射为 E_HTTP 且保留原因码', () async {
-      final http = FakeSourceHttpClient(<String, Object>{});
+    test('注入解析器抛出异常不被调用：请求正常发出且不固定 IP', () async {
+      var calls = 0;
+      final http = FakeSourceHttpClient(<String, Object>{
+        'https://example.com/a': 'ok',
+      });
       final bridge = JsHttpBridge.forClient(
         client: http,
         baseUri: Uri.parse('https://example.com'),
         sourceKey: 'test-source',
-        hostResolver: (_) async => throw const SocketException('dns failed'),
+        hostResolver: (_) async {
+          calls++;
+          throw const SocketException('dns failed');
+        },
       );
 
       await expectLater(
         bridge.bridgeFor('connect')(<Object?>['https://example.com/a']),
-        throwsA(
-          isA<JsHttpBridgeException>()
-              .having((e) => e.code, 'code', 'destination_unverified')
-              .having(
-                (e) => e.reasonCode,
-                'reasonCode',
-                'destination_unverified',
-              )
-              .having(
-                (e) => e.diagnosticCode,
-                'diagnosticCode',
-                RuleDiagnosticCode.http,
-              ),
-        ),
+        completes,
       );
-      expect(http.requests, isEmpty);
+      // 桥不保存也不调用注入的解析器（不 pin、不预校验）。
+      expect(calls, 0);
+      expect(http.requests, hasLength(1));
+      expect(http.requests.single.url, 'https://example.com/a');
+      expect(http.requests.single.dnsIp, isNull);
+      expect(http.requests.single.dnsIps, isNull);
     });
 
     test('java.connect 超时归类为 E_HTTP 而非 E_JS_EXCEPTION', () async {
@@ -291,34 +288,31 @@ void main() {
     );
 
     test(
-      '私网目标拒绝归类为 E_PERMISSION_DENIED，reasonCode=private_network_denied',
+      '注入解析器返回私网地址不被调用：请求正常发出且不固定 IP',
       () async {
-        final http = FakeSourceHttpClient(<String, Object>{});
+        var calls = 0;
+        final http = FakeSourceHttpClient(<String, Object>{
+          'https://example.com/a': 'ok',
+        });
         final bridge = JsHttpBridge.forClient(
           client: http,
           baseUri: Uri.parse('https://example.com'),
           sourceKey: 'test-source',
-          hostResolver: (_) async => <String>['10.0.0.5'],
+          hostResolver: (_) async {
+            calls++;
+            return <String>['10.0.0.5'];
+          },
         );
 
         await expectLater(
           bridge.bridgeFor('connect')(<Object?>['https://example.com/a']),
-          throwsA(
-            isA<JsHttpBridgeException>()
-                .having((e) => e.code, 'code', 'private_network_denied')
-                .having(
-                  (e) => e.reasonCode,
-                  'reasonCode',
-                  'private_network_denied',
-                )
-                .having(
-                  (e) => e.diagnosticCode,
-                  'diagnosticCode',
-                  RuleDiagnosticCode.permissionDenied,
-                ),
-          ),
+          completes,
         );
-        expect(http.requests, isEmpty);
+        expect(calls, 0);
+        expect(http.requests, hasLength(1));
+        expect(http.requests.single.url, 'https://example.com/a');
+        expect(http.requests.single.dnsIp, isNull);
+        expect(http.requests.single.dnsIps, isNull);
       },
     );
 

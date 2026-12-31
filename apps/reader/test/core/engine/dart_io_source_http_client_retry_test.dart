@@ -8,7 +8,7 @@
 /// - 退避 100ms×2^n、封顶 1s、±20% 抖动（注入假 wait 与固定随机源）；
 /// - 名单大于预算时按注入随机源轮转起点；
 /// - 取消/截止时间后不再继续拨号；
-/// - 桥接层混入私网地址时整体拒绝，一次都不发送。
+/// - 桥接层不再固定 DNS IP：dnsIp/dnsIps 均为空，DNS 结果不拦截请求。
 library;
 
 import 'dart:async';
@@ -355,7 +355,7 @@ void main() {
     });
   });
 
-  group('客户端统计与私网拒绝', () {
+  group('客户端统计与桥接层不固定 IP', () {
     test('统计记录每次尝试的 IP/耗时/错误类别与成功轮次', () async {
       // 直接构造拨号器并注入客户端统计回调，验证统计字段完整。
       final connector = _FakeConnector(
@@ -390,29 +390,33 @@ void main() {
       expect(successAttempt, 3);
     });
 
-    test('桥接层 DNS 混入私网地址时整体拒绝且发送 0 次', () async {
+    test('桥接层不调用注入解析器：私网结果不拦截且不固定 IP', () async {
+      var calls = 0;
       final http = _RecordingHttpClient();
       final bridge = JsHttpBridge.forClient(
         client: http,
         baseUri: Uri.parse('https://example.com'),
         sourceKey: 'test-source',
-        hostResolver: (_) async => <String>['93.184.216.34', '10.0.0.5'],
+        hostResolver: (_) async {
+          calls++;
+          return <String>['93.184.216.34', '10.0.0.5'];
+        },
       );
 
-      await expectLater(
-        bridge.bridgeFor('ajax')(<Object?>['https://example.com/a']),
-        throwsA(
-          isA<JsHttpBridgeException>().having(
-            (error) => error.code,
-            'code',
-            'private_network_denied',
-          ),
-        ),
+      expect(
+        await bridge.bridgeFor('ajax')(<Object?>['https://example.com/a']),
+        'ok',
       );
-      expect(http.requests, isEmpty);
+      // 桥不保存也不调用注入的解析器（不 pin、不预校验）。
+      expect(calls, 0);
+      expect(http.requests, hasLength(1));
+      expect(http.requests.single.url, 'https://example.com/a');
+      expect(http.requests.single.dnsIp, isNull);
+      expect(http.requests.single.dnsIps, isNull);
     });
 
-    test('桥接层把全部已验证公网地址交给 dnsIps', () async {
+    test('桥接层不 pin DNS：解析器不被调用且不下发 dnsIps', () async {
+      var calls = 0;
       final http = _RecordingHttpClient(
         response: const SourceResponse(url: '', statusCode: 200, body: 'ok'),
       );
@@ -420,25 +424,26 @@ void main() {
         client: http,
         baseUri: Uri.parse('https://example.com'),
         sourceKey: 'test-source',
-        hostResolver: (_) async => <String>[
-          '93.184.216.34',
-          '93.184.216.34',
-          '2606:2800:220:1:248:1893:25c8:1946',
-          '93.184.216.35',
-        ],
+        hostResolver: (_) async {
+          calls++;
+          return <String>[
+            '93.184.216.34',
+            '93.184.216.34',
+            '2606:2800:220:1:248:1893:25c8:1946',
+            '93.184.216.35',
+          ];
+        },
       );
 
       expect(await bridge.bridgeFor('ajax')(<Object?>['https://example.com/a']), 'ok');
+      expect(calls, 0);
       final request = http.requests.single;
       expect(request.dnsIp, isNull);
-      expect(request.dnsIps, <String>[
-        '93.184.216.34',
-        '93.184.216.35',
-        '2606:2800:220:1:248:1893:25c8:1946',
-      ]);
+      expect(request.dnsIps, isNull);
     });
 
-    test('桥接层只有单个公网地址时仍沿用 dnsIp 单 IP 语义', () async {
+    test('桥接层只有单个公网地址时也不调用解析器且不写入 dnsIp', () async {
+      var calls = 0;
       final http = _RecordingHttpClient(
         response: const SourceResponse(url: '', statusCode: 200, body: 'ok'),
       );
@@ -446,11 +451,15 @@ void main() {
         client: http,
         baseUri: Uri.parse('https://example.com'),
         sourceKey: 'test-source',
-        hostResolver: (_) async => <String>['93.184.216.34'],
+        hostResolver: (_) async {
+          calls++;
+          return <String>['93.184.216.34'];
+        },
       );
 
       expect(await bridge.bridgeFor('ajax')(<Object?>['https://example.com/a']), 'ok');
-      expect(http.requests.single.dnsIp, '93.184.216.34');
+      expect(calls, 0);
+      expect(http.requests.single.dnsIp, isNull);
       expect(http.requests.single.dnsIps, isNull);
     });
   });

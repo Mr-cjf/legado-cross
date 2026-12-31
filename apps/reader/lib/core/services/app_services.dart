@@ -17,6 +17,7 @@ import '../engine/js_interpreter_evaluator.dart';
 import '../engine/js_rule_variables.dart';
 import '../engine/js_source_variable_store.dart';
 import '../engine/source_rate_limiter.dart';
+import '../engine/system_proxy_provider.dart';
 import '../impl/default_book_source_validator.dart';
 import '../impl/in_memory_book_source_repository.dart';
 import '../models/book_source.dart';
@@ -190,7 +191,10 @@ AppServices createDefaultAppServices({
       );
   final inner =
       innerHttpClient ??
-      DartIoSourceHttpClient(cookieStore: effectiveCookieStore);
+      DartIoSourceHttpClient(
+        cookieStore: effectiveCookieStore,
+        systemProxyProvider: SystemProxyProvider(),
+      );
   final httpClient = LoggingSourceHttpClient(
     inner: inner,
     logStore: effectiveLogStore,
