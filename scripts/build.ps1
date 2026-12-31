@@ -6,6 +6,8 @@
 .DESCRIPTION
   在 apps/reader 下执行各平台构建。六端：android / ios / windows / macos / linux / harmony。
   ios / macos 需在 macOS 上执行；linux 需在 Linux 上执行；harmony 需 Flutter-OH SDK + DevEco 工具链。
+  版本注入：从 apps/reader/pubspec.yaml 的 version 读取（含 +build），以
+  --dart-define=APP_VERSION=<version> 传给 flutter build（android/ios/windows/macos/linux）。
 
 .EXAMPLE
   pwsh scripts/build.ps1 -Platform android
@@ -46,6 +48,21 @@ function Invoke-Build {
         Write-Error "构建失败（退出码 $LASTEXITCODE）"
         exit $LASTEXITCODE
     }
+}
+
+# 从 apps/reader/pubspec.yaml 读取 version（含 +build），供 --dart-define=APP_VERSION 注入。
+function Get-AppVersion {
+    $pubspec = Join-Path $AppDir 'pubspec.yaml'
+    if (-not (Test-Path -LiteralPath $pubspec)) {
+        Write-Error "找不到 $pubspec。"
+        exit 1
+    }
+    $versionLine = Select-String -LiteralPath $pubspec -Pattern '^version:[ \t]+([0-9][0-9A-Za-z.+-]*)\s*$' -CaseSensitive
+    if (@($versionLine).Count -ne 1) {
+        Write-Error '无法从 apps/reader/pubspec.yaml 读取应用版本。'
+        exit 1
+    }
+    return $versionLine.Matches[0].Groups[1].Value
 }
 
 # Android 内嵌原生 Node CLI 运行器（Gradle preBuild 调用 scripts/dsh/android_node/build_android_node.py）的本地准备提示。
@@ -91,6 +108,9 @@ function Test-EngineArtifact([string]$BaseUrl, [string]$FlutterExe) {
 
 Set-Location $AppDir
 
+$AppVersion = Get-AppVersion
+$VersionDefine = "--dart-define=APP_VERSION=$AppVersion"
+
 switch ($Platform) {
     'android' {
         Show-AndroidNodeHints
@@ -103,13 +123,13 @@ switch ($Platform) {
                 $env:FLUTTER_STORAGE_BASE_URL = $OfficialStorage
             }
         }
-        $buildArgs = @('build', 'apk', "--$Mode")
+        $buildArgs = @('build', 'apk', "--$Mode", $VersionDefine)
         if ($TargetPlatform) { $buildArgs += @('--target-platform', $TargetPlatform) }
         Invoke-Build $Flutter $buildArgs
         Write-Host '产物目录: build/app/outputs/flutter-apk/'
     }
     'windows' {
-        Invoke-Build $Flutter @('build', 'windows', "--$Mode")
+        Invoke-Build $Flutter @('build', 'windows', "--$Mode", $VersionDefine)
         Write-Host '产物目录: build/windows/x64/runner/'
     }
     'ios' {
@@ -117,7 +137,7 @@ switch ($Platform) {
             Write-Error 'iOS 构建需在 macOS 上执行（需要 Xcode）。'
             exit 1
         }
-        $buildArgs = @('build', 'ios', "--$Mode", '--no-codesign')
+        $buildArgs = @('build', 'ios', "--$Mode", '--no-codesign', $VersionDefine)
         Invoke-Build $Flutter $buildArgs
         Write-Host '产物目录: build/ios/iphoneos/'
     }
@@ -126,16 +146,16 @@ switch ($Platform) {
             Write-Error 'macOS 构建需在 macOS 上执行（需要 Xcode）。'
             exit 1
         }
-        Invoke-Build $Flutter @('build', 'macos', "--$Mode")
-        Write-Host '产物目录: build/macos/Build/Products/'
+        Invoke-Build $Flutter @('build', 'macos', "--$Mode", $VersionDefine)
+        Write-Host '产物目录: build/macos/Build/Products/（release 为 Release/legado_cross.app，debug 为 Debug/legado_cross.app）'
     }
     'linux' {
         if ($IsWindows -or $PSVersionTable.PSEdition -eq 'Desktop') {
             Write-Error 'Linux 构建需在 Linux 上执行（需要 clang/cmake/ninja/libgtk-3-dev）。'
             exit 1
         }
-        Invoke-Build $Flutter @('build', 'linux', "--$Mode")
-        Write-Host '产物目录: build/linux/x64/runner/'
+        Invoke-Build $Flutter @('build', 'linux', "--$Mode", $VersionDefine)
+        Write-Host "产物目录: build/linux/x64/$Mode/bundle/"
     }
     'harmony' {
         $sdk = if ($FlutterOhosSdk) { $FlutterOhosSdk } else { $env:FLUTTER_OHOS_SDK }

@@ -1,4 +1,4 @@
-# legado-cross CI：5 个平台构建 + 代码分析与测试 + 结果汇总
+# legado-cross CI：多平台构建（Android/Windows/Linux/macOS 发行 + iOS 调试）+ 代码分析与测试 + 结果汇总
 # 触发：push 到 main / PR / 手动
 # GitHub 原生通知的固定状态文字与按钮无法通过工作流翻译；中文失败项见汇总任务名，完整中文结果表在运行页 Summary（中文汇总未在 GitHub Actions 上实测）
 name: 自动构建
@@ -10,11 +10,11 @@ on:
   workflow_dispatch:
     inputs:
       target:
-        description: main 分支要打包的平台
+        description: main 分支要打包的平台（both=android+windows，desktop=linux+macos，all=四端）
         type: choice
         required: true
         default: both
-        options: [both, android, windows]
+        options: [both, android, windows, linux, macos, desktop, all]
 
 permissions:
   contents: read
@@ -39,6 +39,8 @@ jobs:
     outputs:
       android: ${{ steps.push.outputs.android || steps.manual.outputs.android }}
       windows: ${{ steps.push.outputs.windows || steps.manual.outputs.windows }}
+      linux: ${{ steps.push.outputs.linux || steps.manual.outputs.linux }}
+      macos: ${{ steps.push.outputs.macos || steps.manual.outputs.macos }}
     steps:
       - name: 检查 main 分支
         run: |
@@ -66,9 +68,13 @@ jobs:
           TARGET: ${{ inputs.target }}
         run: |
           case "$TARGET" in
-            both) printf 'android=true\nwindows=true\n' ;;
-            android) printf 'android=true\nwindows=false\n' ;;
-            windows) printf 'android=false\nwindows=true\n' ;;
+            both) printf 'android=true\nwindows=true\nlinux=false\nmacos=false\n' ;;
+            android) printf 'android=true\nwindows=false\nlinux=false\nmacos=false\n' ;;
+            windows) printf 'android=false\nwindows=true\nlinux=false\nmacos=false\n' ;;
+            linux) printf 'android=false\nwindows=false\nlinux=true\nmacos=false\n' ;;
+            macos) printf 'android=false\nwindows=false\nlinux=false\nmacos=true\n' ;;
+            desktop) printf 'android=false\nwindows=false\nlinux=true\nmacos=true\n' ;;
+            all) printf 'android=true\nwindows=true\nlinux=true\nmacos=true\n' ;;
             *) echo '::error::无法识别手动打包平台。' >&2; exit 1 ;;
           esac >> "$GITHUB_OUTPUT"
 
@@ -360,6 +366,398 @@ jobs:
             build/windows-artifact/SHA256SUMS.txt
           if-no-files-found: error
 
+  build-linux-release:
+    name: Linux release tar.gz
+    needs: select-targets
+    if: needs.select-targets.outputs.linux == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: .
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+      - name: 安装 Linux 桌面构建依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      - name: 构建 Linux release
+        run: bash scripts/build.sh linux release
+      - name: 打包并校验 Linux 附件
+        id: package
+        run: |
+          python3 scripts/package_linux.py --release-dir apps/reader/build/linux/x64/release/bundle --output build/linux-artifact
+          for file in legado-cross-linux-x64.tar.gz SHA256SUMS.txt; do
+            if [[ ! -s "build/linux-artifact/$file" ]]; then
+              echo "::error::附件缺失或为空：build/linux-artifact/$file"
+              exit 1
+            fi
+          done
+          (cd build/linux-artifact && sha256sum --check --strict --status SHA256SUMS.txt)
+          python3 - <<'PY'
+          import sys
+          import tarfile
+
+          required = {
+              "legado_cross",
+              "lib/libflutter_linux_gtk.so",
+              "lib/libapp.so",
+              "data/icudtl.dat",
+              "data/flutter_assets/AssetManifest.bin",
+          }
+          with tarfile.open("build/linux-artifact/legado-cross-linux-x64.tar.gz", "r:gz") as archive:
+              present = {
+                  member.name
+                  for member in archive.getmembers()
+                  if member.isfile() and member.size > 0
+              }
+          missing = sorted(required - present)
+          if missing:
+              sys.exit("::error::Linux 归档缺少必需文件：" + ", ".join(missing))
+          print("Linux 归档结构校验通过。")
+          PY
+          version="$(awk '/^version:[[:space:]]/ {print $2; exit}' apps/reader/pubspec.yaml)"
+          if [[ ! "$version" =~ ^[0-9][0-9A-Za-z.+-]*$ ]]; then
+            echo '::error::无法读取用于命名附件的应用版本。'
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: 上传 Linux release 附件
+        uses: actions/upload-artifact@v4
+        with:
+          name: legado-cross-linux-${{ steps.package.outputs.version }}-${{ github.sha }}
+          path: |
+            build/linux-artifact/legado-cross-linux-x64.tar.gz
+            build/linux-artifact/SHA256SUMS.txt
+          if-no-files-found: error
+
+  build-macos-release:
+    name: macOS release ZIP
+    needs: select-targets
+    if: needs.select-targets.outputs.macos == 'true'
+    outputs:
+      unsigned: ${{ steps.sign.outputs.unsigned }}
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: .
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      - name: 构建 macOS release
+        run: bash scripts/build.sh macos release
+      - name: 签名与公证（凭据缺失时标记 unsigned）
+        id: sign
+        env:
+          # secrets 不能在 job 级 if 中直接引用：先经 env 传入，再由步骤内判断可用性。
+          MACOS_CERTIFICATE_BASE64: ${{ secrets.LEGADO_MACOS_CERTIFICATE_BASE64 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.LEGADO_MACOS_CERTIFICATE_PASSWORD }}
+          MACOS_KEYCHAIN_PASSWORD: ${{ secrets.LEGADO_MACOS_KEYCHAIN_PASSWORD }}
+          MACOS_SIGNING_IDENTITY: ${{ vars.LEGADO_MACOS_SIGNING_IDENTITY }}
+          MACOS_NOTARY_APPLE_ID: ${{ secrets.LEGADO_MACOS_NOTARY_APPLE_ID }}
+          MACOS_NOTARY_PASSWORD: ${{ secrets.LEGADO_MACOS_NOTARY_PASSWORD }}
+          MACOS_NOTARY_TEAM_ID: ${{ secrets.LEGADO_MACOS_NOTARY_TEAM_ID }}
+        run: |
+          set +x
+          app="apps/reader/build/macos/Build/Products/Release/legado_cross.app"
+          if [[ ! -d "$app" ]]; then
+            echo "::error::未找到 macOS release 产物：$app"
+            exit 1
+          fi
+          missing=()
+          for name in MACOS_CERTIFICATE_BASE64 MACOS_CERTIFICATE_PASSWORD MACOS_SIGNING_IDENTITY \
+            MACOS_NOTARY_APPLE_ID MACOS_NOTARY_PASSWORD MACOS_NOTARY_TEAM_ID; do
+            if [[ -z "${!name:-}" ]]; then
+              missing+=("$name")
+            fi
+          done
+          if (( ${#missing[@]} > 0 )); then
+            echo "::warning::缺少 macOS 签名/公证凭据（${missing[*]}）；本次产物未签名、未公证，仅用于测试，不得作为正式发行。"
+            {
+              echo '⚠️ macOS 签名/公证凭据缺失：产物标记为 unsigned，仅用于测试，不得作为正式发行。'
+              echo ''
+              echo "缺少凭据：${missing[*]}"
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo 'unsigned=true' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          umask 077
+          keychain="$(mktemp -d "$RUNNER_TEMP/macos-keychain.XXXXXX")/signing.keychain-db"
+          keychain_password="${MACOS_KEYCHAIN_PASSWORD:-$(openssl rand -hex 24)}"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          existing="$(security list-keychains -d user | sed -e 's/^[[:space:]]*"//' -e 's/"$//')"
+          security list-keychain -d user -s "$keychain" $existing
+          trap 'security delete-keychain "$keychain" 2>/dev/null || true' EXIT
+
+          certificate="$RUNNER_TEMP/legado-cross-macos-certificate.p12"
+          printf '%s' "$MACOS_CERTIFICATE_BASE64" | base64 --decode > "$certificate"
+          security import "$certificate" -k "$keychain" -P "$MACOS_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12
+          rm -f -- "$certificate"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain" >/dev/null
+          security find-identity -v -p codesigning "$keychain"
+
+          # 保留 Xcode 写入的 entitlements（Release.entitlements），启用 hardened runtime 与时间戳。
+          codesign --force --deep --options runtime --timestamp --preserve-metadata=entitlements \
+            --sign "$MACOS_SIGNING_IDENTITY" "$app"
+          codesign --verify --deep --verbose=2 "$app"
+
+          notarize_zip="$RUNNER_TEMP/legado-cross-macos-notarize.zip"
+          ditto -c -k --keepParent --sequesterRsrc "$app" "$notarize_zip"
+          xcrun notarytool submit "$notarize_zip" \
+            --apple-id "$MACOS_NOTARY_APPLE_ID" \
+            --team-id "$MACOS_NOTARY_TEAM_ID" \
+            --password "$MACOS_NOTARY_PASSWORD" \
+            --wait --timeout 30m
+          xcrun stapler staple "$app"
+          xcrun stapler validate "$app"
+          spctl --assess --type execute --verbose=2 "$app" ||
+            echo '::warning::spctl 评估未通过（不影响已公证产物，请在真实设备上复核）。'
+          echo 'unsigned=false' >> "$GITHUB_OUTPUT"
+      - name: 打包并校验 macOS 附件
+        id: package
+        run: |
+          python3 scripts/package_macos.py --release-dir apps/reader/build/macos/Build/Products/Release --output build/macos-artifact
+          for file in legado-cross-macos-universal.zip SHA256SUMS.txt; do
+            if [[ ! -s "build/macos-artifact/$file" ]]; then
+              echo "::error::附件缺失或为空：build/macos-artifact/$file"
+              exit 1
+            fi
+          done
+          (cd build/macos-artifact && shasum -a 256 --check --strict SHA256SUMS.txt)
+          python3 - <<'PY'
+          import sys
+          import zipfile
+
+          required = {
+              "legado_cross.app/Contents/Info.plist",
+              "legado_cross.app/Contents/MacOS/legado_cross",
+          }
+          with zipfile.ZipFile("build/macos-artifact/legado-cross-macos-universal.zip") as archive:
+              present = {info.filename for info in archive.infolist() if info.file_size > 0}
+          missing = sorted(required - present)
+          if missing:
+              sys.exit("::error::macOS 归档缺少必需文件：" + ", ".join(missing))
+          print("macOS 归档结构校验通过。")
+          PY
+          version="$(awk '/^version:[[:space:]]/ {print $2; exit}' apps/reader/pubspec.yaml)"
+          if [[ ! "$version" =~ ^[0-9][0-9A-Za-z.+-]*$ ]]; then
+            echo '::error::无法读取用于命名附件的应用版本。'
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: 验证重打包后的 macOS 签名与公证票据
+        if: steps.sign.outputs.unsigned != 'true'
+        run: |
+          set -euo pipefail
+          archive="build/macos-artifact/legado-cross-macos-universal.zip"
+          verify_dir="$(mktemp -d "$RUNNER_TEMP/legado-cross-macos-verify.XXXXXX")"
+          trap 'rm -rf -- "$verify_dir"' EXIT
+          ditto -x -k "$archive" "$verify_dir"
+          app="$verify_dir/legado_cross.app"
+          if [[ ! -d "$app" ]]; then
+            echo '::error::重打包的 macOS 归档中未找到 legado_cross.app。'
+            exit 1
+          fi
+          codesign --verify --deep --strict --verbose=2 "$app"
+          xcrun stapler validate "$app"
+          spctl --assess --type execute --verbose=2 "$app"
+          {
+            echo ''
+            echo '✅ 重打包后的 macOS 归档通过签名、公证票据（stapler validate）与 Gatekeeper（spctl）验证。'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: 跳过未签名 macOS 产物的重打包验证
+        if: steps.sign.outputs.unsigned == 'true'
+        run: |
+          echo '::notice::缺少 macOS 签名/公证凭据，产物为 unsigned，跳过重打包后的 spctl 与 stapler validate 验证。'
+          echo '⚠️ 未签名/未公证产物未做重打包后的 spctl 与 stapler validate 验证（凭据缺失，仅用于测试）。' >> "$GITHUB_STEP_SUMMARY"
+      - name: 上传 macOS release 附件
+        uses: actions/upload-artifact@v4
+        with:
+          name: legado-cross-macos-${{ steps.package.outputs.version }}-${{ github.sha }}${{ steps.sign.outputs.unsigned == 'true' && '-unsigned' || '' }}
+          path: |
+            build/macos-artifact/legado-cross-macos-universal.zip
+            build/macos-artifact/SHA256SUMS.txt
+          if-no-files-found: error
+
+  merge-checksums:
+    name: 合并发行校验和
+    needs:
+      - select-targets
+      - sign-android
+      - build-windows-release
+      - build-linux-release
+      - build-macos-release
+    if: >-
+      !cancelled() &&
+      needs.select-targets.result == 'success' &&
+      needs.sign-android.result != 'failure' &&
+      needs.sign-android.result != 'cancelled' &&
+      needs.build-windows-release.result != 'failure' &&
+      needs.build-windows-release.result != 'cancelled' &&
+      needs.build-linux-release.result != 'failure' &&
+      needs.build-linux-release.result != 'cancelled' &&
+      needs.build-macos-release.result != 'failure' &&
+      needs.build-macos-release.result != 'cancelled' &&
+      (needs.sign-android.result == 'success' ||
+      needs.build-windows-release.result == 'success' ||
+      needs.build-linux-release.result == 'success' ||
+      needs.build-macos-release.result == 'success')
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: .
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+      - name: 读取应用版本
+        id: meta
+        run: |
+          version="$(awk '/^version:[[:space:]]/ {print $2; exit}' apps/reader/pubspec.yaml)"
+          if [[ ! "$version" =~ ^[0-9][0-9A-Za-z.+-]*$ ]]; then
+            echo '::error::无法读取用于命名附件的应用版本。'
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: 下载 Android 正式签名附件
+        if: needs.sign-android.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          name: legado-cross-android-${{ steps.meta.outputs.version }}-${{ github.sha }}-signed
+          path: build/release-artifacts/android
+      - name: 下载 Windows release 附件
+        if: needs.build-windows-release.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          name: legado-cross-windows-${{ steps.meta.outputs.version }}-${{ github.sha }}
+          path: build/release-artifacts/windows
+      - name: 下载 Linux release 附件
+        if: needs.build-linux-release.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          name: legado-cross-linux-${{ steps.meta.outputs.version }}-${{ github.sha }}
+          path: build/release-artifacts/linux
+      - name: 下载 macOS release 附件
+        if: needs.build-macos-release.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          name: legado-cross-macos-${{ steps.meta.outputs.version }}-${{ github.sha }}${{ needs.build-macos-release.outputs.unsigned == 'true' && '-unsigned' || '' }}
+          path: build/release-artifacts/macos
+      - name: 合并并逐条校验发行校验和
+        run: |
+          set -euo pipefail
+          if [[ ! -d build/release-artifacts ]]; then
+            echo '::error::未下载到任何发行附件，无法合并发行校验和。'
+            exit 1
+          fi
+          mapfile -t sums < <(find build/release-artifacts -mindepth 2 -maxdepth 2 -name SHA256SUMS.txt | sort)
+          if (( ${#sums[@]} == 0 )); then
+            echo '::error::未找到任何平台的 SHA256SUMS.txt，无法合并发行校验和。'
+            exit 1
+          fi
+          python3 scripts/merge_checksums.py --output build/release-checksums/SHA256SUMS.txt "${sums[@]}"
+          python3 - <<'PY'
+          import hashlib
+          import sys
+          from pathlib import Path
+
+          root = Path("build/release-artifacts")
+          merged = Path("build/release-checksums/SHA256SUMS.txt")
+
+
+          def parse(path: Path) -> dict[str, str]:
+              entries: dict[str, str] = {}
+              for line in path.read_text(encoding="utf-8-sig").splitlines():
+                  if not line.strip():
+                      continue
+                  digest, asset = line.split("  ", 1)
+                  entries[asset] = digest
+              return entries
+
+
+          merged_entries = parse(merged)
+          if not merged_entries:
+              sys.exit("::error::合并后的 SHA256SUMS.txt 为空。")
+
+          platform_entries: dict[str, set[str]] = {}
+          for directory in sorted(path for path in root.iterdir() if path.is_dir()):
+              sums = directory / "SHA256SUMS.txt"
+              if not sums.is_file():
+                  sys.exit(f"::error::平台目录缺少 SHA256SUMS.txt：{directory}")
+              entries = parse(sums)
+              if not entries:
+                  sys.exit(f"::error::平台 SHA256SUMS.txt 为空：{sums}")
+              for asset, digest in entries.items():
+                  artifact = directory / asset
+                  if not artifact.is_file():
+                      sys.exit(f"::error::平台目录缺少校验和记录的产物：{artifact}")
+                  actual = hashlib.sha256(artifact.read_bytes()).hexdigest()
+                  if actual != digest:
+                      sys.exit(f"::error::产物 SHA-256 与平台 SHA256SUMS.txt 不一致：{artifact}")
+                  platform_entries.setdefault(asset, set()).add(digest)
+
+          if set(merged_entries) != set(platform_entries):
+              missing = sorted(set(platform_entries) - set(merged_entries))
+              extra = sorted(set(merged_entries) - set(platform_entries))
+              sys.exit(f"::error::合并校验和与平台产物集合不一致：缺少 {missing}，多出 {extra}")
+
+          for asset, digest in sorted(merged_entries.items()):
+              matches = [path for path in sorted(root.glob(f"*/{asset}")) if path.is_file()]
+              if len(matches) != 1:
+                  sys.exit(f"::error::合并校验和条目 {asset} 在产物目录中出现 {len(matches)} 次，应恰好 1 次。")
+              actual = hashlib.sha256(matches[0].read_bytes()).hexdigest()
+              if actual != digest:
+                  sys.exit(f"::error::合并校验和与产物不一致：{matches[0]}")
+              if digest not in platform_entries[asset]:
+                  sys.exit(f"::error::合并校验和与平台校验和不一致：{asset}")
+
+          print(f"合并校验和逐条校验通过：{len(merged_entries)} 项资产。")
+          PY
+      - name: 回显合并后的 SHA256SUMS.txt
+        run: |
+          cat build/release-checksums/SHA256SUMS.txt
+          {
+            echo ''
+            echo '### 发行资产 SHA256SUMS.txt'
+            echo ''
+            echo '```text'
+            cat build/release-checksums/SHA256SUMS.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: 上传合并后的发行校验和
+        uses: actions/upload-artifact@v4
+        with:
+          name: legado-cross-release-checksums-${{ steps.meta.outputs.version }}-${{ github.sha }}
+          path: build/release-checksums/SHA256SUMS.txt
+          if-no-files-found: error
+
   build-linux:
     name: Linux 调试版
     runs-on: ubuntu-latest
@@ -420,7 +818,7 @@ jobs:
 
   build-summary:
     name: >-
-      ${{ contains(needs.*.result, 'failure') && format('失败项汇总{0}{1}{2}{3}{4}{5}{6}{7}{8}{9}',
+      ${{ contains(needs.*.result, 'failure') && format('失败项汇总{0}{1}{2}{3}{4}{5}{6}{7}{8}{9}{10}{11}{12}',
       needs.select-targets.result == 'failure' && ' · 平台选择' || '',
       needs.analyze-test.result == 'failure' && ' · 检查与测试' || '',
       needs.build-android.result == 'failure' && ' · Android APK' || '',
@@ -430,7 +828,10 @@ jobs:
       needs.build-ios.result == 'failure' && ' · iOS' || '',
       needs.build-android-test-artifact.result == 'failure' && ' · Android 测试附件' || '',
       needs.sign-android.result == 'failure' && ' · Android 正式签名' || '',
-      needs.build-windows-release.result == 'failure' && ' · Windows release ZIP' || '')
+      needs.build-windows-release.result == 'failure' && ' · Windows release ZIP' || '',
+      needs.build-linux-release.result == 'failure' && ' · Linux release tar.gz' || '',
+      needs.build-macos-release.result == 'failure' && ' · macOS release ZIP' || '',
+      needs.merge-checksums.result == 'failure' && ' · 发行校验和' || '')
       || contains(needs.*.result, 'cancelled') && '结果汇总 · 有任务取消'
       || (needs.analyze-test.result != 'success' || needs.build-linux.result != 'success'
       || needs.build-macos.result != 'success' || needs.build-ios.result != 'success'
@@ -440,9 +841,15 @@ jobs:
       || (needs.select-targets.result == 'success' &&
       ((needs.select-targets.outputs.android != 'true' && needs.select-targets.outputs.android != 'false') ||
       (needs.select-targets.outputs.windows != 'true' && needs.select-targets.outputs.windows != 'false')))
+      || (needs.select-targets.result == 'success' &&
+      ((needs.select-targets.outputs.linux != 'true' && needs.select-targets.outputs.linux != 'false') ||
+      (needs.select-targets.outputs.macos != 'true' && needs.select-targets.outputs.macos != 'false')))
       || (needs.build-android-test-artifact.result == 'success') != (needs.select-targets.outputs.android == 'true')
       || (needs.build-windows-release.result == 'success') != (needs.select-targets.outputs.windows == 'true')
-      || (needs.sign-android.result == 'success') != (github.repository == 'Mr-cjf/legado-cross' && needs.select-targets.outputs.android == 'true'))
+      || (needs.build-linux-release.result == 'success') != (needs.select-targets.outputs.linux == 'true')
+      || (needs.build-macos-release.result == 'success') != (needs.select-targets.outputs.macos == 'true')
+      || (needs.sign-android.result == 'success') != (github.repository == 'Mr-cjf/legado-cross' && needs.select-targets.outputs.android == 'true')
+      || (needs.merge-checksums.result == 'success') != (needs.select-targets.result == 'success' && (needs.sign-android.result == 'success' || needs.build-windows-release.result == 'success' || needs.build-linux-release.result == 'success' || needs.build-macos-release.result == 'success')))
       && '结果汇总 · 部分任务未完成'
       || '结果汇总 · 全部通过' }}
     needs:
@@ -456,6 +863,9 @@ jobs:
       - build-android-test-artifact
       - sign-android
       - build-windows-release
+      - build-linux-release
+      - build-macos-release
+      - merge-checksums
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
@@ -474,11 +884,17 @@ jobs:
           R_ANDROID_TEST: ${{ needs.build-android-test-artifact.result }}
           R_ANDROID_SIGN: ${{ needs.sign-android.result }}
           R_WINDOWS_RELEASE: ${{ needs.build-windows-release.result }}
+          R_LINUX_RELEASE: ${{ needs.build-linux-release.result }}
+          R_MACOS_RELEASE: ${{ needs.build-macos-release.result }}
+          R_MERGE: ${{ needs.merge-checksums.result }}
           E_SELECT: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
           E_DEBUG: ${{ github.event_name == 'pull_request' }}
           E_ANDROID_TEST: ${{ needs.select-targets.outputs.android }}
           E_WINDOWS_RELEASE: ${{ needs.select-targets.outputs.windows }}
+          E_LINUX_RELEASE: ${{ needs.select-targets.outputs.linux }}
+          E_MACOS_RELEASE: ${{ needs.select-targets.outputs.macos }}
           E_ANDROID_SIGN: ${{ github.repository == 'Mr-cjf/legado-cross' && needs.analyze-test.result == 'success' && needs.build-android-test-artifact.result == 'success' }}
+          E_MERGE: ${{ needs.select-targets.result == 'success' && needs.sign-android.result != 'failure' && needs.sign-android.result != 'cancelled' && needs.build-windows-release.result != 'failure' && needs.build-windows-release.result != 'cancelled' && needs.build-linux-release.result != 'failure' && needs.build-linux-release.result != 'cancelled' && needs.build-macos-release.result != 'failure' && needs.build-macos-release.result != 'cancelled' && (needs.sign-android.result == 'success' || needs.build-windows-release.result == 'success' || needs.build-linux-release.result == 'success' || needs.build-macos-release.result == 'success') }}
         run: |
           failed=0
           row() {
@@ -507,8 +923,12 @@ jobs:
             row 'Android 测试附件' "$R_ANDROID_TEST" "${E_ANDROID_TEST:-false}"
             row 'Android 正式签名' "$R_ANDROID_SIGN" "$E_ANDROID_SIGN"
             row 'Windows release ZIP' "$R_WINDOWS_RELEASE" "${E_WINDOWS_RELEASE:-false}"
+            row 'Linux release tar.gz' "$R_LINUX_RELEASE" "${E_LINUX_RELEASE:-false}"
+            row 'macOS release ZIP' "$R_MACOS_RELEASE" "${E_MACOS_RELEASE:-false}"
+            row '发行校验和合并' "$R_MERGE" "$E_MERGE"
             if [[ "$R_SELECT" == success ]] &&
-               [[ ! "$E_ANDROID_TEST" =~ ^(true|false)$ || ! "$E_WINDOWS_RELEASE" =~ ^(true|false)$ ]]; then
+               [[ ! "$E_ANDROID_TEST" =~ ^(true|false)$ || ! "$E_WINDOWS_RELEASE" =~ ^(true|false)$ ||
+                  ! "$E_LINUX_RELEASE" =~ ^(true|false)$ || ! "$E_MACOS_RELEASE" =~ ^(true|false)$ ]]; then
               printf '| 平台选择输出 | ❌ 无效 |\n'
               failed=1
             fi

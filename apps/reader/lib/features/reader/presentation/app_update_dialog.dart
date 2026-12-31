@@ -2,320 +2,30 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../../services/app_update/app_update_manager.dart';
 import '../../../services/app_update/app_update_service.dart';
+import 'app_update_progress_button.dart';
 import 'reader_theme.dart';
 
-/// 阅读 App 自身更新的界面阶段。
-enum AppUpdatePhase {
-  checking,
-  upToDate,
-  available,
-  downloading,
-  readyToInstall,
-  installing,
-  permissionRequired,
-  installerOpened,
-  openingDownload,
-  downloadPageOpened,
-  failed,
-}
-
-/// 失败后「重试」要重新执行的动作。
-enum _RetryAction { check, download, install, openDownload }
-
-/// 阅读 App 更新的界面状态机：检查、下载进度、安装授权与失败重试。
+/// 弹出阅读 App 更新对话框。
 ///
-/// 只负责衔接 [AppUpdateService] 与界面状态；不会自动下载、安装或打开系统设置，
-/// 所有会改变设备状态的步骤都由用户按键触发。
-class AppUpdateController extends ChangeNotifier {
-  AppUpdateController({required this.service});
-
-  final AppUpdateService service;
-
-  AppUpdatePhase phase = AppUpdatePhase.checking;
-
-  /// 当前已安装的阅读 App 版本（读取完成前为 null）。
-  AppVersion? currentVersion;
-
-  /// 可用的新版本；没有新版本或尚未检查完成时为 null。
-  AppRelease? release;
-
-  /// 已下载字节数与总字节数。
-  int received = 0;
-  int total = 0;
-
-  /// 面向用户的中文错误说明；不包含原始异常或技术细节。
-  String? errorMessage;
-
-  /// 是否已经手动请求过打开系统授权设置页（决定显示「继续安装」）。
-  bool settingsRequested = false;
-
-  /// 是否刚由用户取消下载。
-  bool cancelledNotice = false;
-
-  /// 是否已请求「去设置」但服务尚未返回。
-  bool openingSettings = false;
-
-  _RetryAction? _retryAction;
-  int _epoch = 0;
-  bool _disposed = false;
-
-  /// 是否有一次检查正在进行。初始阶段同样是 [AppUpdatePhase.checking]，
-  /// 因此不能只用 [_isBusy] 判断能否开始检查。
-  bool _checkInFlight = false;
-
-  bool get _isBusy =>
-      phase == AppUpdatePhase.checking ||
-      phase == AppUpdatePhase.downloading ||
-      phase == AppUpdatePhase.installing ||
-      phase == AppUpdatePhase.openingDownload;
-
-  /// 界面是否应禁用会重复触发的操作按钮。
-  bool get isBusy => _isBusy || openingSettings;
-
-  bool get isDownloading => phase == AppUpdatePhase.downloading;
-
-  bool _isCurrent(int epoch) => !_disposed && epoch == _epoch;
-
-  void _notify() {
-    if (!_disposed) notifyListeners();
-  }
-
-  /// 只展示中文的 [AppUpdateException.message]；其余异常一律使用中文兜底文案，
-  /// 避免把堆栈、路径或网络地址等原始内容暴露到界面上。
-  String _messageFor(Object error, String fallback) {
-    if (error is AppUpdateException) {
-      final cleaned = error.message.replaceAll(RegExp(r'\s+'), ' ').trim();
-      if (cleaned.isNotEmpty && RegExp(r'[\u4e00-\u9fff]').hasMatch(cleaned)) {
-        return cleaned.length > 100 ? '${cleaned.substring(0, 100)}…' : cleaned;
-      }
-    }
-    return fallback;
-  }
-
-  void _fail(_RetryAction action, String message) {
-    _retryAction = action;
-    errorMessage = message;
-    phase = AppUpdatePhase.failed;
-    _notify();
-  }
-
-  /// 立即检查更新（用户点击入口或「重试」时调用一次）。
-  Future<void> check() async {
-    if (_checkInFlight) return;
-    _checkInFlight = true;
-    final epoch = ++_epoch;
-    phase = AppUpdatePhase.checking;
-    errorMessage = null;
-    _retryAction = null;
-    cancelledNotice = false;
-    settingsRequested = false;
-    openingSettings = false;
-    release = null;
-    received = 0;
-    total = 0;
-    _notify();
-    try {
-      final current = await service.currentVersion();
-      if (!_isCurrent(epoch)) return;
-      currentVersion = current;
-      _notify();
-      final found = await service.check(current);
-      if (!_isCurrent(epoch)) return;
-      if (found == null) {
-        release = null;
-        total = 0;
-        phase = AppUpdatePhase.upToDate;
-      } else {
-        release = found;
-        total = found.sizeBytes;
-        phase = AppUpdatePhase.available;
-      }
-      _notify();
-    } catch (error) {
-      if (!_isCurrent(epoch)) return;
-      _fail(_RetryAction.check, _messageFor(error, '检查更新失败，请检查网络后重试。'));
-    } finally {
-      _checkInFlight = false;
-    }
-  }
-
-  /// 当前失败步骤的重试入口。
-  Future<void> retry() async {
-    if (phase != AppUpdatePhase.failed) return;
-    switch (_retryAction ?? _RetryAction.check) {
-      case _RetryAction.check:
-        await check();
-      case _RetryAction.download:
-        await download();
-      case _RetryAction.install:
-        await install();
-      case _RetryAction.openDownload:
-        await openDownload();
-    }
-  }
-
-  /// 手动开始下载；下载完成后由服务校验，再进入可安装状态。
-  Future<void> download() async {
-    final target = release;
-    if (target == null) {
-      await check();
-      return;
-    }
-    if (_isBusy) return;
-    final epoch = ++_epoch;
-    phase = AppUpdatePhase.downloading;
-    errorMessage = null;
-    _retryAction = null;
-    cancelledNotice = false;
-    received = 0;
-    total = target.sizeBytes;
-    _notify();
-    try {
-      await service.download(
-        target,
-        onProgress: (got, all) {
-          if (!_isCurrent(epoch)) return;
-          received = got < 0 ? 0 : got;
-          total = all > 0 ? all : target.sizeBytes;
-          _notify();
-        },
-      );
-      if (!_isCurrent(epoch)) return;
-      final verifiedTotal = total > 0 ? total : target.sizeBytes;
-      total = verifiedTotal;
-      if (received > verifiedTotal) received = verifiedTotal;
-      phase = AppUpdatePhase.readyToInstall;
-      _notify();
-    } catch (error) {
-      if (!_isCurrent(epoch)) return;
-      _fail(_RetryAction.download, _messageFor(error, '下载更新失败，请检查网络后重试。'));
-    }
-  }
-
-  /// 取消正在进行的下载，回到可重新下载的状态。
-  void cancelDownload() {
-    if (phase != AppUpdatePhase.downloading) return;
-    _epoch++;
-    _requestCancel();
-    received = 0;
-    total = release?.sizeBytes ?? 0;
-    cancelledNotice = true;
-    phase = AppUpdatePhase.available;
-    _notify();
-  }
-
-  /// 对话框关闭前调用：若仍在下载则立刻通知服务停止。
-  void cancelIfDownloading() {
-    if (phase != AppUpdatePhase.downloading) return;
-    _epoch++;
-    _requestCancel();
-    received = 0;
-    total = release?.sizeBytes ?? 0;
-    phase = AppUpdatePhase.available;
-  }
-
-  void _requestCancel() {
-    try {
-      service.cancelDownload();
-    } catch (_) {
-      // 取消底层下载失败时忽略：界面回到可重试状态，旧结果会因 epoch 变化被丢弃。
-    }
-  }
-
-  /// 请求系统安装已下载并校验的更新包。
-  Future<void> install() async {
-    final target = release;
-    if (target == null || _isBusy) return;
-    final epoch = ++_epoch;
-    phase = AppUpdatePhase.installing;
-    errorMessage = null;
-    _retryAction = null;
-    _notify();
-    try {
-      final status = await service.install(target);
-      if (!_isCurrent(epoch)) return;
-      settingsRequested = false;
-      switch (status) {
-        case AppInstallStatus.permissionRequired:
-          phase = AppUpdatePhase.permissionRequired;
-        case AppInstallStatus.installerOpened:
-          phase = AppUpdatePhase.installerOpened;
-      }
-      _notify();
-    } catch (error) {
-      if (!_isCurrent(epoch)) return;
-      _fail(_RetryAction.install, _messageFor(error, '无法开始安装，请稍后重试。'));
-    }
-  }
-
-  /// 用户点击「去设置」时请求系统打开授权页；绝不自动调用。
-  Future<void> openSettings() async {
-    if (openingSettings || phase != AppUpdatePhase.permissionRequired) return;
-    final epoch = ++_epoch;
-    openingSettings = true;
-    errorMessage = null;
-    _notify();
-    String? failure;
-    try {
-      await service.openInstallSettings();
-    } catch (error) {
-      failure = _messageFor(error, '无法打开系统设置，请手动前往系统设置，为阅读开启「安装未知应用」权限。');
-    }
-    openingSettings = false;
-    if (!_isCurrent(epoch)) return;
-    settingsRequested = true;
-    if (failure != null) errorMessage = failure;
-    _notify();
-  }
-
-  /// Windows：交给系统打开官方下载页（ZIP），由用户手动下载安装。
-  Future<void> openDownload() async {
-    final target = release;
-    if (target == null || _isBusy) return;
-    final epoch = ++_epoch;
-    phase = AppUpdatePhase.openingDownload;
-    errorMessage = null;
-    _retryAction = null;
-    _notify();
-    try {
-      await service.openDownload(target);
-      if (!_isCurrent(epoch)) return;
-      phase = AppUpdatePhase.downloadPageOpened;
-      _notify();
-    } catch (error) {
-      if (!_isCurrent(epoch)) return;
-      _fail(_RetryAction.openDownload, _messageFor(error, '无法打开下载页面，请稍后重试。'));
-    }
-  }
-
-  @override
-  void dispose() {
-    if (phase == AppUpdatePhase.downloading) {
-      _epoch++;
-      _requestCancel();
-    }
-    _disposed = true;
-    super.dispose();
-  }
-}
-
-/// 弹出阅读 App 更新对话框；检查在对话框打开后立即开始。
+/// 对话框只监听应用级 [AppUpdateManager]，自身不持有更新状态；关闭对话框只关
+/// 界面，不会停止正在进行的下载、安装请求或自动重试。
 Future<void> showAppUpdateDialog(
   BuildContext context, {
-  required AppUpdateService service,
+  required AppUpdateManager manager,
 }) {
   return showDialog<void>(
     context: context,
-    builder: (_) => AppUpdateDialog(service: service),
+    builder: (_) => AppUpdateDialog(manager: manager),
   );
 }
 
 /// 阅读 App 自身的更新对话框（与 AI 助手 dsh 的更新分开）。
 class AppUpdateDialog extends StatefulWidget {
-  const AppUpdateDialog({super.key, required this.service});
+  const AppUpdateDialog({super.key, required this.manager});
 
-  final AppUpdateService service;
+  final AppUpdateManager manager;
 
   static const ValueKey<String> dialogKey = ValueKey<String>(
     'app-update-dialog',
@@ -325,6 +35,9 @@ class AppUpdateDialog extends StatefulWidget {
   );
   static const ValueKey<String> reopenDownloadButtonKey = ValueKey<String>(
     'app-update-reopen-download-button',
+  );
+  static const ValueKey<String> openReleasePageButtonKey = ValueKey<String>(
+    'app-update-open-release-page-button',
   );
   static const ValueKey<String> cancelButtonKey = ValueKey<String>(
     'app-update-cancel-button',
@@ -341,33 +54,121 @@ class AppUpdateDialog extends StatefulWidget {
   static const ValueKey<String> retryButtonKey = ValueKey<String>(
     'app-update-retry-button',
   );
+  static const ValueKey<String> retryCountdownKey = ValueKey<String>(
+    'app-update-retry-countdown',
+  );
   static const ValueKey<String> progressLabelKey = ValueKey<String>(
     'app-update-progress-label',
   );
   static const ValueKey<String> errorKey = ValueKey<String>('app-update-error');
+
+  /// 打开对话框时是否需要主动发起一次手动检查。
+  ///
+  /// 只有尚无检查结果或结果已失效的阶段才重查：[idle]、[upToDate]、
+  /// [cancelled]。[failed] 不自动重查：保留失败原因与已消耗的重试预算，
+  /// 由用户点击「重试」显式重试。发现新版本、正在下载/校验、待安装、
+  /// 安装授权、等待自动重试、已打开发布页等阶段保持现状，避免每次打开都
+  /// 清掉进度或重试预算。
+  static bool shouldCheckOnOpen(AppUpdateManagerPhase phase) {
+    return switch (phase) {
+      AppUpdateManagerPhase.idle ||
+      AppUpdateManagerPhase.upToDate ||
+      AppUpdateManagerPhase.cancelled => true,
+      AppUpdateManagerPhase.checking ||
+      AppUpdateManagerPhase.available ||
+      AppUpdateManagerPhase.downloading ||
+      AppUpdateManagerPhase.verifying ||
+      AppUpdateManagerPhase.readyToInstall ||
+      AppUpdateManagerPhase.installing ||
+      AppUpdateManagerPhase.permissionRequired ||
+      AppUpdateManagerPhase.installerOpened ||
+      AppUpdateManagerPhase.restarting ||
+      AppUpdateManagerPhase.retryWaiting ||
+      AppUpdateManagerPhase.failed ||
+      AppUpdateManagerPhase.openingReleasePage ||
+      AppUpdateManagerPhase.releasePageOpened => false,
+    };
+  }
 
   @override
   State<AppUpdateDialog> createState() => _AppUpdateDialogState();
 }
 
 class _AppUpdateDialogState extends State<AppUpdateDialog> {
-  late final AppUpdateController _controller;
+  Timer? _countdownTimer;
+
+  AppUpdateManager get _manager => widget.manager;
 
   @override
   void initState() {
     super.initState();
-    _controller = AppUpdateController(service: widget.service);
-    unawaited(_controller.check());
+    _manager.addListener(_onManagerChanged);
+    if (AppUpdateDialog.shouldCheckOnOpen(_manager.phase)) {
+      // 首帧之后再发起检查：initState 处于 build 阶段，同步 notify 会触发
+      // 上层监听者（如书架页的 ListenableBuilder）在 build 期间 markNeedsBuild。
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        unawaited(_manager.checkNow(manual: true));
+      });
+    }
+    _syncCountdown();
+  }
+
+  @override
+  void didUpdateWidget(covariant AppUpdateDialog oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.manager != widget.manager) {
+      oldWidget.manager.removeListener(_onManagerChanged);
+      widget.manager.addListener(_onManagerChanged);
+      final manager = widget.manager;
+      if (AppUpdateDialog.shouldCheckOnOpen(manager.phase)) {
+        // 与 initState 一致：首帧之后再发起检查，避免在 build 阶段同步 notify。
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || widget.manager != manager) return;
+          unawaited(manager.checkNow(manual: true));
+        });
+      }
+      _syncCountdown();
+    }
   }
 
   @override
   void dispose() {
-    _controller.dispose();
+    _countdownTimer?.cancel();
+    _countdownTimer = null;
+    _manager.removeListener(_onManagerChanged);
     super.dispose();
   }
 
+  void _onManagerChanged() {
+    _syncCountdown();
+  }
+
+  /// 仅「等待自动重试」阶段需要每秒刷新倒计时；其余阶段不保留定时器。
+  void _syncCountdown() {
+    final waiting = _manager.phase == AppUpdateManagerPhase.retryWaiting;
+    final remaining = _manager.retryRemaining;
+    final countdownDue = waiting && remaining != null && remaining > Duration.zero;
+    if (!countdownDue) {
+      _countdownTimer?.cancel();
+      _countdownTimer = null;
+      return;
+    }
+    _countdownTimer ??= Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted) return;
+      final next = _manager.retryRemaining;
+      if (_manager.phase != AppUpdateManagerPhase.retryWaiting ||
+          next == null ||
+          next <= Duration.zero) {
+        _countdownTimer?.cancel();
+        _countdownTimer = null;
+      }
+      setState(() {});
+    });
+  }
+
+  /// 关闭只关界面：不调用 cancelDownload，也不触碰 manager 的其他状态。
   void _close() {
-    _controller.cancelIfDownloading();
     Navigator.of(context).maybePop();
   }
 
@@ -399,7 +200,7 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
             ],
           ),
           child: ListenableBuilder(
-            listenable: _controller,
+            listenable: _manager,
             builder: (context, _) {
               return Column(
                 mainAxisSize: MainAxisSize.min,
@@ -409,10 +210,10 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
                   Flexible(
                     child: SingleChildScrollView(
                       padding: const EdgeInsets.fromLTRB(22, 4, 22, 20),
-                      child: _buildBody(_controller),
+                      child: _buildBody(_manager),
                     ),
                   ),
-                  _buildFooter(_controller),
+                  _buildFooter(_manager),
                 ],
               );
             },
@@ -485,9 +286,15 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
     );
   }
 
-  Widget _buildBody(AppUpdateController c) {
-    switch (c.phase) {
-      case AppUpdatePhase.checking:
+  Widget _buildBody(AppUpdateManager m) {
+    final platform = m.platform;
+    final android = platform == AppUpdatePlatform.android;
+    final desktopReplace =
+        platform.installMethod == AppUpdateInstallMethod.desktopReplace;
+
+    switch (m.phase) {
+      case AppUpdateManagerPhase.idle:
+      case AppUpdateManagerPhase.checking:
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -501,19 +308,19 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
               rows: [
                 _InfoData(
                   label: '当前版本',
-                  value: _versionLabel(c.currentVersion, fallback: '读取中…'),
+                  value: _versionLabel(m.currentVersion, fallback: '读取中…'),
                 ),
               ],
             ),
           ],
         );
 
-      case AppUpdatePhase.upToDate:
+      case AppUpdateManagerPhase.upToDate:
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            _StatusLine(
-              leading: const _PhaseIcon(
+            const _StatusLine(
+              leading: _PhaseIcon(
                 icon: Icons.check_circle_rounded,
                 color: ShelfPalette.celadon,
               ),
@@ -526,7 +333,7 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
               rows: [
                 _InfoData(
                   label: '当前版本',
-                  value: _versionLabel(c.currentVersion),
+                  value: _versionLabel(m.currentVersion),
                 ),
               ],
             ),
@@ -535,29 +342,40 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
           ],
         );
 
-      case AppUpdatePhase.available:
-        final rel = c.release;
-        final android = c.service.platform == AppUpdatePlatform.android;
+      case AppUpdateManagerPhase.available:
+      case AppUpdateManagerPhase.cancelled:
+        final rel = m.release;
+        final cancelled = m.phase == AppUpdateManagerPhase.cancelled;
+        final subtitle = switch (platform) {
+          AppUpdatePlatform.android =>
+            '下载完成后会校验安装包，再由你手动确认安装；不会自动下载或安装。',
+          AppUpdatePlatform.ios =>
+            '将打开官方发布页，用浏览器查看并下载安装包；不会自动下载或安装。',
+          AppUpdatePlatform.windows ||
+          AppUpdatePlatform.macos ||
+          AppUpdatePlatform.linux =>
+            '下载并校验完成后，再由你在应用内确认安装；安装时会退出应用、替换当前版本并自动重启。',
+        };
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             _StatusLine(
-              leading: const _PhaseIcon(
-                icon: Icons.system_update_alt_rounded,
-                color: ShelfPalette.accent,
+              leading: _PhaseIcon(
+                icon: cancelled
+                    ? Icons.cancel_rounded
+                    : Icons.system_update_alt_rounded,
+                color: cancelled ? ShelfPalette.muted : ShelfPalette.accent,
               ),
-              title: '发现新版本',
-              titleColor: ShelfPalette.accent,
-              subtitle: android
-                  ? '下载完成后会校验安装包，再由你手动确认安装；不会自动下载或安装。'
-                  : '将打开官方发布页，用浏览器下载 Windows 版 ZIP 压缩包后手动安装；不会自动下载或安装。',
+              title: cancelled ? '已取消下载' : '发现新版本',
+              titleColor: cancelled ? ShelfPalette.text : ShelfPalette.accent,
+              subtitle: cancelled ? '当前版本未受影响；需要时可重新下载更新。' : subtitle,
             ),
             const SizedBox(height: 14),
             _InfoCard(
               rows: [
                 _InfoData(
                   label: '当前版本',
-                  value: _versionLabel(c.currentVersion),
+                  value: _versionLabel(m.currentVersion),
                 ),
                 const SizedBox(height: 10),
                 _InfoData(
@@ -565,43 +383,50 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
                   value: rel == null ? '—' : _versionLabel(rel.version),
                   emphasize: true,
                 ),
-                const SizedBox(height: 10),
-                _InfoData(
-                  label: android ? '安装包大小' : '压缩包大小',
-                  value: _formatBytes(rel?.sizeBytes ?? 0),
-                ),
+                if (rel != null && !cancelled && platform.hasInAppAsset) ...[
+                  const SizedBox(height: 10),
+                  _InfoData(
+                    label: android ? '安装包大小' : '压缩包大小',
+                    value: _formatBytes(rel.sizeBytes),
+                  ),
+                ],
               ],
             ),
-            if (c.cancelledNotice) ...[
+            if (cancelled) ...[
               const SizedBox(height: 12),
               const _HintText('已取消下载，需要时可重新点击下载。'),
             ],
           ],
         );
 
-      case AppUpdatePhase.downloading:
-        return _DownloadBody(controller: c);
+      case AppUpdateManagerPhase.downloading:
+        return _DownloadBody(manager: m, verifying: false);
 
-      case AppUpdatePhase.readyToInstall:
-        final rel = c.release;
+      case AppUpdateManagerPhase.verifying:
+        return _DownloadBody(manager: m, verifying: true);
+
+      case AppUpdateManagerPhase.readyToInstall:
+        final rel = m.release;
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const _StatusLine(
-              leading: _PhaseIcon(
+            _StatusLine(
+              leading: const _PhaseIcon(
                 icon: Icons.verified_rounded,
                 color: ShelfPalette.celadon,
               ),
               title: '下载完成，已校验通过',
               titleColor: ShelfPalette.celadon,
-              subtitle: '点击「安装更新」后由系统安装界面确认；本应用不会静默安装。',
+              subtitle: desktopReplace
+                  ? '点击「安装更新」后将退出本应用，由替换脚本替换当前版本并自动重启。'
+                  : '点击「安装更新」后由系统安装界面确认；本应用不会静默安装。',
             ),
             const SizedBox(height: 14),
             _InfoCard(
               rows: [
                 _InfoData(
                   label: '当前版本',
-                  value: _versionLabel(c.currentVersion),
+                  value: _versionLabel(m.currentVersion),
                 ),
                 const SizedBox(height: 10),
                 _InfoData(
@@ -614,20 +439,22 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
           ],
         );
 
-      case AppUpdatePhase.installing:
-        return const Column(
+      case AppUpdateManagerPhase.installing:
+        return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             _StatusLine(
-              leading: _Spinner(),
+              leading: const _Spinner(),
               title: '正在请求系统安装…',
-              subtitle: '如系统弹出安装确认界面，请按提示操作。',
+              subtitle: desktopReplace
+                  ? '正在准备退出并替换当前版本，请稍候。'
+                  : '如系统弹出安装确认界面，请按提示操作。',
             ),
           ],
         );
 
-      case AppUpdatePhase.permissionRequired:
-        final rel = c.release;
+      case AppUpdateManagerPhase.permissionRequired:
+        final rel = m.release;
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -642,13 +469,13 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
             ),
             const SizedBox(height: 14),
             _HintText(
-              c.settingsRequested
+              m.settingsRequested
                   ? '请在系统设置中开启权限后回到这里，点击「继续安装」。'
                   : '本应用不会自行跳转或修改系统权限；授权后回到这里继续安装。',
             ),
-            if (c.errorMessage != null) ...[
+            if (m.errorMessage != null) ...[
               const SizedBox(height: 12),
-              _ErrorBox(message: c.errorMessage!),
+              _ErrorBox(message: m.errorMessage!),
             ],
             const SizedBox(height: 12),
             _InfoCard(
@@ -663,8 +490,8 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
           ],
         );
 
-      case AppUpdatePhase.installerOpened:
-        final rel = c.release;
+      case AppUpdateManagerPhase.installerOpened:
+        final rel = m.release;
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -692,20 +519,99 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
           ],
         );
 
-      case AppUpdatePhase.openingDownload:
-        return const Column(
+      case AppUpdateManagerPhase.restarting:
+        final rel = m.release;
+        return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             _StatusLine(
-              leading: _Spinner(),
-              title: '正在打开下载页面…',
-              subtitle: '随后会在浏览器中打开官方发布页。',
+              leading: const _Spinner(),
+              title: '正在重启应用…',
+              subtitle: desktopReplace
+                  ? '应用即将退出，由替换脚本完成更新替换并重新启动。'
+                  : '更新已安装完成，应用会自动重启以生效。',
+            ),
+            if (rel != null) ...[
+              const SizedBox(height: 14),
+              _InfoCard(
+                rows: [
+                  _InfoData(
+                    label: '新版本',
+                    value: _versionLabel(rel.version),
+                    emphasize: true,
+                  ),
+                ],
+              ),
+            ],
+          ],
+        );
+
+      case AppUpdateManagerPhase.retryWaiting:
+        final rel = m.release;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _StatusLine(
+              leading: const _PhaseIcon(
+                icon: Icons.hourglass_top_rounded,
+                color: ShelfPalette.accent,
+              ),
+              title: '操作没有完成，等待自动重试',
+              titleColor: ShelfPalette.accent,
+              subtitle: _retrySubtitle(m),
+            ),
+            const SizedBox(height: 12),
+            _ErrorBox(message: m.errorMessage ?? '更新没有完成，请稍后重试。'),
+            const SizedBox(height: 12),
+            Text(
+              _countdownText(m),
+              key: AppUpdateDialog.retryCountdownKey,
+              style: const TextStyle(
+                color: ShelfPalette.accent,
+                fontSize: 13.5,
+                fontWeight: FontWeight.w700,
+                height: 1.45,
+                fontFeatures: [FontFeature.tabularFigures()],
+              ),
+            ),
+            const SizedBox(height: 12),
+            _InfoCard(
+              rows: [
+                _InfoData(
+                  label: '当前版本',
+                  value: _versionLabel(m.currentVersion),
+                ),
+                if (rel != null) ...[
+                  const SizedBox(height: 10),
+                  _InfoData(
+                    label: '新版本',
+                    value: _versionLabel(rel.version),
+                    emphasize: true,
+                  ),
+                ],
+              ],
+            ),
+            const SizedBox(height: 12),
+            const _HintText('等待期间无需停留在此窗口，关闭后仍会自动重试；也可以点击「立即重试」。'),
+          ],
+        );
+
+      case AppUpdateManagerPhase.openingReleasePage:
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _StatusLine(
+              leading: const _Spinner(),
+              title: '正在打开发布页面…',
+              subtitle: android
+                  ? '随后会在浏览器中打开发布页。'
+                  : '随后会在浏览器中打开官方发布页。',
             ),
           ],
         );
 
-      case AppUpdatePhase.downloadPageOpened:
-        final rel = c.release;
+      case AppUpdateManagerPhase.releasePageOpened:
+        final rel = m.release;
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -714,9 +620,9 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
                 icon: Icons.open_in_new_rounded,
                 color: ShelfPalette.celadon,
               ),
-              title: '已请求打开下载页面',
+              title: '已请求打开发布页面',
               titleColor: ShelfPalette.celadon,
-              subtitle: '请在浏览器中下载 Windows 版 ZIP 压缩包，解压后按官方说明手动替换或运行。若浏览器没有打开，可点击「再次打开下载页」。',
+              subtitle: '请在浏览器中查看发布页并下载安装包。若浏览器没有打开，可点击「再次打开下载页」。',
             ),
             const SizedBox(height: 14),
             _InfoCard(
@@ -726,17 +632,13 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
                   value: rel == null ? '—' : _versionLabel(rel.version),
                   emphasize: true,
                 ),
-                if (rel != null) ...[
-                  const SizedBox(height: 10),
-                  _InfoData(label: '压缩包大小', value: _formatBytes(rel.sizeBytes)),
-                ],
               ],
             ),
           ],
         );
 
-      case AppUpdatePhase.failed:
-        final rel = c.release;
+      case AppUpdateManagerPhase.failed:
+        final rel = m.release;
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -749,13 +651,13 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
               titleColor: ShelfPalette.danger,
             ),
             const SizedBox(height: 12),
-            _ErrorBox(message: c.errorMessage ?? '更新没有完成，请稍后重试。'),
+            _ErrorBox(message: m.errorMessage ?? '更新没有完成，请稍后重试。'),
             const SizedBox(height: 12),
             _InfoCard(
               rows: [
                 _InfoData(
                   label: '当前版本',
-                  value: _versionLabel(c.currentVersion),
+                  value: _versionLabel(m.currentVersion),
                 ),
                 if (rel != null) ...[
                   const SizedBox(height: 10),
@@ -774,16 +676,21 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
     }
   }
 
-  Widget _buildFooter(AppUpdateController c) {
+  Widget _buildFooter(AppUpdateManager m) {
+    final platform = m.platform;
     final buttons = <Widget>[];
-    switch (c.phase) {
-      case AppUpdatePhase.checking:
+
+    switch (m.phase) {
+      case AppUpdateManagerPhase.idle:
+      case AppUpdateManagerPhase.checking:
         buttons.add(TextButton(onPressed: _close, child: const Text('关闭')));
 
-      case AppUpdatePhase.upToDate:
+      case AppUpdateManagerPhase.upToDate:
         buttons.add(
           OutlinedButton.icon(
-            onPressed: c.isBusy ? null : c.check,
+            onPressed: m.isBusy
+                ? null
+                : () => unawaited(m.checkNow(manual: true)),
             icon: const Icon(Icons.refresh_rounded, size: 18),
             label: const Text('重新检查'),
           ),
@@ -796,45 +703,86 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
           ),
         );
 
-      case AppUpdatePhase.available:
-        final android = c.service.platform == AppUpdatePlatform.android;
-        buttons.add(TextButton(onPressed: _close, child: const Text('暂不更新')));
-        buttons.add(
-          FilledButton.icon(
-            key: AppUpdateDialog.downloadButtonKey,
-            onPressed: c.isBusy
-                ? null
-                : (android ? c.download : c.openDownload),
-            icon: Icon(
-              android ? Icons.download_rounded : Icons.open_in_new_rounded,
-              size: 18,
+      case AppUpdateManagerPhase.available:
+      case AppUpdateManagerPhase.cancelled:
+        buttons.add(TextButton(onPressed: _close, child: const Text('取消更新')));
+        if (platform.hasInAppAsset) {
+          // Android 与桌面（desktopReplace）都走应用内下载：下载 → 校验 → 完成。
+          buttons.add(
+            AppUpdateProgressButton(
+              key: AppUpdateDialog.downloadButtonKey,
+              phase: AppUpdateProgressButtonPhase.ready,
+              onPressed: m.isBusy ? null : () => unawaited(m.download()),
             ),
-            label: Text(android ? '下载更新' : '下载 Windows 版'),
-          ),
-        );
+          );
+        } else {
+          // 仅 iOS（externalReleasePage）没有应用内资产，改为打开发布页。
+          buttons.add(
+            FilledButton.icon(
+              key: AppUpdateDialog.openReleasePageButtonKey,
+              onPressed: m.isBusy ? null : () => unawaited(m.openReleasePage()),
+              icon: const Icon(Icons.open_in_new_rounded, size: 18),
+              label: const Text('打开发布页'),
+            ),
+          );
+        }
 
-      case AppUpdatePhase.downloading:
+      case AppUpdateManagerPhase.downloading:
+        buttons.add(TextButton(onPressed: _close, child: const Text('关闭')));
         buttons.add(
           OutlinedButton.icon(
             key: AppUpdateDialog.cancelButtonKey,
-            onPressed: c.cancelDownload,
+            onPressed: () => unawaited(m.cancelDownload()),
             icon: const Icon(Icons.close_rounded, size: 18),
             label: const Text('取消下载'),
           ),
         );
+        buttons.add(
+          AppUpdateProgressButton(
+            key: AppUpdateDialog.downloadButtonKey,
+            phase: AppUpdateProgressButtonPhase.downloading,
+            progress: m.progress,
+            onPressed: null,
+          ),
+        );
 
-      case AppUpdatePhase.readyToInstall:
+      case AppUpdateManagerPhase.verifying:
+        buttons.add(TextButton(onPressed: _close, child: const Text('关闭')));
+        buttons.add(
+          OutlinedButton.icon(
+            key: AppUpdateDialog.cancelButtonKey,
+            onPressed: () => unawaited(m.cancelDownload()),
+            icon: const Icon(Icons.close_rounded, size: 18),
+            label: const Text('取消下载'),
+          ),
+        );
+        buttons.add(
+          const AppUpdateProgressButton(
+            key: AppUpdateDialog.downloadButtonKey,
+            phase: AppUpdateProgressButtonPhase.verifying,
+            onPressed: null,
+          ),
+        );
+
+      case AppUpdateManagerPhase.readyToInstall:
         buttons.add(TextButton(onPressed: _close, child: const Text('稍后安装')));
+        buttons.add(
+          const AppUpdateProgressButton(
+            key: AppUpdateDialog.downloadButtonKey,
+            phase: AppUpdateProgressButtonPhase.completed,
+            onPressed: null,
+          ),
+        );
         buttons.add(
           FilledButton.icon(
             key: AppUpdateDialog.installButtonKey,
-            onPressed: c.isBusy ? null : c.install,
+            onPressed: m.isBusy ? null : () => unawaited(m.install()),
             icon: const Icon(Icons.system_update_alt_rounded, size: 18),
             label: const Text('安装更新'),
           ),
         );
 
-      case AppUpdatePhase.installing:
+      case AppUpdateManagerPhase.installing:
         buttons.add(TextButton(onPressed: _close, child: const Text('关闭')));
         buttons.add(
           FilledButton.icon(
@@ -844,25 +792,29 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
           ),
         );
 
-      case AppUpdatePhase.permissionRequired:
+      case AppUpdateManagerPhase.permissionRequired:
         buttons.add(TextButton(onPressed: _close, child: const Text('关闭')));
-        if (!c.settingsRequested) {
+        if (!m.settingsRequested) {
           buttons.add(
             FilledButton.icon(
               key: AppUpdateDialog.openSettingsButtonKey,
-              onPressed: c.openingSettings ? null : c.openSettings,
-              icon: c.openingSettings
+              onPressed: m.openingSettings
+                  ? null
+                  : () => unawaited(m.openInstallSettings()),
+              icon: m.openingSettings
                   ? const _ButtonSpinner()
                   : const Icon(Icons.settings_rounded, size: 18),
-              label: Text(c.openingSettings ? '正在打开设置…' : '去设置'),
+              label: Text(m.openingSettings ? '正在打开设置…' : '去设置'),
             ),
           );
         } else {
           buttons.add(
             OutlinedButton.icon(
               key: AppUpdateDialog.openSettingsButtonKey,
-              onPressed: c.openingSettings ? null : c.openSettings,
-              icon: c.openingSettings
+              onPressed: m.openingSettings
+                  ? null
+                  : () => unawaited(m.openInstallSettings()),
+              icon: m.openingSettings
                   ? const _ButtonSpinner(color: ShelfPalette.text)
                   : const Icon(Icons.settings_rounded, size: 18),
               label: const Text('重新打开设置'),
@@ -871,44 +823,70 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
           buttons.add(
             FilledButton.icon(
               key: AppUpdateDialog.continueInstallButtonKey,
-              onPressed: c.isBusy ? null : c.install,
+              onPressed: m.isBusy ? null : () => unawaited(m.install()),
               icon: const Icon(Icons.system_update_alt_rounded, size: 18),
               label: const Text('继续安装'),
             ),
           );
         }
 
-      case AppUpdatePhase.installerOpened:
+      case AppUpdateManagerPhase.installerOpened:
         buttons.add(TextButton(onPressed: _close, child: const Text('关闭')));
         buttons.add(
           FilledButton.icon(
             key: AppUpdateDialog.installButtonKey,
-            onPressed: c.isBusy ? null : c.install,
+            onPressed: m.isBusy ? null : () => unawaited(m.install()),
             icon: const Icon(Icons.refresh_rounded, size: 18),
             label: const Text('重新安装'),
           ),
         );
 
-      case AppUpdatePhase.openingDownload:
+      case AppUpdateManagerPhase.restarting:
         buttons.add(TextButton(onPressed: _close, child: const Text('关闭')));
 
-      case AppUpdatePhase.downloadPageOpened:
+      case AppUpdateManagerPhase.retryWaiting:
+        buttons.add(TextButton(onPressed: _close, child: const Text('关闭')));
+        if (m.pendingOperation == AppUpdateOperation.download) {
+          buttons.add(
+            OutlinedButton.icon(
+              key: AppUpdateDialog.cancelButtonKey,
+              onPressed: () => unawaited(m.cancelDownload()),
+              icon: const Icon(Icons.close_rounded, size: 18),
+              label: const Text('取消下载'),
+            ),
+          );
+        }
+        buttons.add(
+          FilledButton.icon(
+            key: AppUpdateDialog.retryButtonKey,
+            onPressed: () => unawaited(m.retryNow()),
+            icon: const Icon(Icons.refresh_rounded, size: 18),
+            label: const Text('立即重试'),
+          ),
+        );
+
+      case AppUpdateManagerPhase.openingReleasePage:
+        buttons.add(TextButton(onPressed: _close, child: const Text('关闭')));
+
+      case AppUpdateManagerPhase.releasePageOpened:
         buttons.add(TextButton(onPressed: _close, child: const Text('关闭')));
         buttons.add(
           OutlinedButton.icon(
             key: AppUpdateDialog.reopenDownloadButtonKey,
-            onPressed: c.isBusy ? null : c.openDownload,
+            onPressed: m.isBusy
+                ? null
+                : () => unawaited(m.openReleasePage()),
             icon: const Icon(Icons.open_in_new_rounded, size: 18),
             label: const Text('再次打开下载页'),
           ),
         );
 
-      case AppUpdatePhase.failed:
+      case AppUpdateManagerPhase.failed:
         buttons.add(TextButton(onPressed: _close, child: const Text('关闭')));
         buttons.add(
           FilledButton.icon(
             key: AppUpdateDialog.retryButtonKey,
-            onPressed: c.isBusy ? null : c.retry,
+            onPressed: () => unawaited(m.retryNow()),
             icon: const Icon(Icons.refresh_rounded, size: 18),
             label: const Text('重试'),
           ),
@@ -930,6 +908,27 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
   }
 }
 
+/// 「等待自动重试」的说明：按失败的操作区分提示。
+String _retrySubtitle(AppUpdateManager m) {
+  return switch (m.pendingOperation) {
+    AppUpdateOperation.download => '下载被中断，将自动重试；已下载的数据会尽量保留。',
+    AppUpdateOperation.install => '系统安装请求没有成功，将自动重试；也可以立即重试。',
+    AppUpdateOperation.openDownload || AppUpdateOperation.openReleasePage =>
+      '打开网页没有成功，将自动重试；也可以立即重试。',
+    AppUpdateOperation.check || null => '检查更新没有成功，将自动重试；也可以立即重试。',
+  };
+}
+
+/// 倒计时文案：`重试第 n/3 次，x 秒后`；已到期显示「即将重试」。
+String _countdownText(AppUpdateManager m) {
+  final remaining = m.retryRemaining;
+  final seconds = remaining == null
+      ? 0
+      : (remaining.inMilliseconds / 1000).ceil();
+  final attempt = '重试第 ${m.retryCount}/${m.maxRetries} 次';
+  return seconds > 0 ? '$attempt，$seconds 秒后' : '$attempt，即将重试';
+}
+
 /// 版本展示：`1.3.0（build 130）`；没有 build 号时只显示版本名。
 String _versionLabel(AppVersion? version, {String fallback = '—'}) {
   if (version == null) return fallback;
@@ -948,26 +947,31 @@ String _formatBytes(int bytes) {
 }
 
 class _DownloadBody extends StatelessWidget {
-  const _DownloadBody({required this.controller});
+  const _DownloadBody({required this.manager, required this.verifying});
 
-  final AppUpdateController controller;
+  final AppUpdateManager manager;
+  final bool verifying;
 
   @override
   Widget build(BuildContext context) {
-    final total = controller.total;
-    final received = controller.received;
+    final total = manager.totalBytes;
+    final received = manager.bytesReceived;
     final unknownTotal = total <= 0;
-    final fraction = unknownTotal
+    final fraction = verifying
+        ? 1.0
+        : unknownTotal
         ? 0.0
         : (received / total).clamp(0.0, 1.0).toDouble();
     final percent = (fraction * 100).round();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const _StatusLine(
-          leading: _Spinner(),
-          title: '正在下载并校验更新…',
-          subtitle: '下载过程可随时取消；关闭此窗口也会停止下载。',
+        _StatusLine(
+          leading: const _Spinner(),
+          title: verifying ? '正在校验下载内容…' : '正在下载并校验更新…',
+          subtitle: verifying
+              ? '下载已完成，正在校验安装包；校验通过后才能安装。'
+              : '下载过程可随时取消；关闭此窗口不会停止下载。',
         ),
         const SizedBox(height: 16),
         Container(
@@ -985,16 +989,18 @@ class _DownloadBody extends StatelessWidget {
                 children: [
                   Expanded(
                     child: Text(
-                      unknownTotal ? '正在下载…' : '已下载',
+                      verifying
+                          ? '校验中'
+                          : (unknownTotal ? '正在下载…' : '已下载'),
                       style: const TextStyle(
                         color: ShelfPalette.muted,
                         fontSize: 12,
                       ),
                     ),
                   ),
-                  if (!unknownTotal)
+                  if (verifying || !unknownTotal)
                     Text(
-                      '$percent%',
+                      verifying ? '校验中' : '$percent%',
                       key: AppUpdateDialog.progressLabelKey,
                       style: const TextStyle(
                         color: ShelfPalette.accent,
@@ -1010,7 +1016,7 @@ class _DownloadBody extends StatelessWidget {
               ClipRRect(
                 borderRadius: BorderRadius.circular(999),
                 child: LinearProgressIndicator(
-                  value: unknownTotal ? null : fraction,
+                  value: verifying ? 1 : (unknownTotal ? null : fraction),
                   minHeight: 8,
                   color: ShelfPalette.accent,
                   backgroundColor: ShelfPalette.surfaceHighest,

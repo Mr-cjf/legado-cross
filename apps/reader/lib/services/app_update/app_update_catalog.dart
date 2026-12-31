@@ -214,7 +214,7 @@ final class AppUpdateCatalog {
       throw const AppUpdateException('当前版本信息无效');
     }
     final body = await _fetchReleasesBody();
-    return _selectRelease(body, current, currentTriple);
+    return _selectRelease(body, current);
   }
 
   _Triple? _parseCurrent(AppVersion current) {
@@ -279,7 +279,6 @@ final class AppUpdateCatalog {
   Future<AppRelease?> _selectRelease(
     String body,
     AppVersion current,
-    _Triple currentTriple,
   ) async {
     final Object? decoded;
     try {
@@ -311,34 +310,19 @@ final class AppUpdateCatalog {
         best = candidate;
       }
     }
-    if (!_isNewerThanCurrent(best.version, current, currentTriple)) {
+    if (!_isNewerThanCurrent(best.version, current)) {
       return null;
     }
     return _buildRelease(best);
   }
 
-  bool _isNewerThanCurrent(
-    _ReleaseVersion candidate,
-    AppVersion current,
-    _Triple currentTriple,
-  ) {
-    final candidateBuild = candidate.build;
-    final currentBuild = current.build;
-    final cmp = candidate.triple.compareTo(currentTriple);
-    if (cmp < 0) return false;
-    if (cmp == 0) {
-      // 相同三段版本：仅当双方 build 都非空且候选更高时才算更新。
-      if (candidateBuild == null || currentBuild == null) return false;
-      return candidateBuild > currentBuild;
-    }
-    // 候选三段版本更高；Android 要求 versionCode 严格递增，build 不得倒退。
-    if (platform == AppUpdatePlatform.android &&
-        candidateBuild != null &&
-        currentBuild != null &&
-        candidateBuild <= currentBuild) {
-      throw const AppUpdateException('新版本构建号未递增，无法安装更新');
-    }
-    return true;
+  bool _isNewerThanCurrent(_ReleaseVersion candidate, AppVersion current) {
+    // 复用公共版本比较契约：Android 维持 build 递增，其余平台 semver+build。
+    return isAppUpdateNewer(
+      platform: platform,
+      candidate: AppVersion(candidate.canonical, candidate.build),
+      current: current,
+    );
   }
 
   Future<AppRelease> _buildRelease(_ReleaseCandidate candidate) async {
@@ -348,12 +332,11 @@ final class AppUpdateCatalog {
     if (!isValidAppReleaseTag(tag)) {
       throw const AppUpdateException('新版本标签信息无效');
     }
-    final assetName = platform == AppUpdatePlatform.android
-        ? appUpdateAndroidAssetName
-        : appUpdateWindowsAssetName;
-    final label = platform == AppUpdatePlatform.android
-        ? 'Android 安装包'
-        : 'Windows 压缩包';
+    final assetName = platform.assetName;
+    if (assetName == null) {
+      return _buildExternalRelease(candidate);
+    }
+    final label = platform.assetLabel!;
     final matches = release.assets
         .where((asset) => asset.name == assetName)
         .toList();
@@ -389,6 +372,23 @@ final class AppUpdateCatalog {
       url: Uri.parse(appUpdateAssetUrl(tag, assetName)),
       sizeBytes: size,
       sha256: sha256,
+    );
+  }
+
+  /// iOS：发布页外链发行，仅要求发布体版本标记 + 官方预览 tag
+  /// （`preview-<7 位小写十六进制>`），不要求任何应用内资产。
+  AppRelease _buildExternalRelease(_ReleaseCandidate candidate) {
+    final release = candidate.release;
+    final tag = release.tag;
+    if (!isValidAppPreviewTag(tag)) {
+      throw const AppUpdateException('新版本标签信息无效');
+    }
+    if (!_markerPattern.hasMatch(release.body)) {
+      throw const AppUpdateException('新版本缺少版本标记');
+    }
+    return AppRelease.externalReleasePage(
+      version: AppVersion(candidate.version.canonical, candidate.version.build),
+      tag: tag,
     );
   }
 

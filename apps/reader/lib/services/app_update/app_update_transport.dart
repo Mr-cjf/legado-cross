@@ -16,7 +16,17 @@ const String appUpdateRepoOwner = 'Mr-cjf';
 const String appUpdateRepoName = 'legado-cross';
 const String appUpdateAndroidAssetName = 'legado-cross-android.apk';
 const String appUpdateWindowsAssetName = 'legado-cross-windows-x64.zip';
+const String appUpdateMacosAssetName = 'legado-cross-macos-universal.zip';
+const String appUpdateLinuxAssetName = 'legado-cross-linux-x64.tar.gz';
 const String appUpdateSumsAssetName = 'SHA256SUMS.txt';
+
+/// 全部允许下载的官方应用内资产名（iOS 无应用内资产，仅发布页外链）。
+const Set<String> appUpdateDownloadAssetNames = <String>{
+  appUpdateAndroidAssetName,
+  appUpdateWindowsAssetName,
+  appUpdateMacosAssetName,
+  appUpdateLinuxAssetName,
+};
 
 /// 资产大小合理上限（512 MiB）与校验文件上限（1 MiB）。
 const int appUpdateMaxAssetSizeBytes = 512 * 1024 * 1024;
@@ -66,6 +76,36 @@ abstract interface class AppUpdateDownloadResponse {
   Future<void> close();
 }
 
+/// 可取消的 Range 下载响应纯数据抽象；状态码原样透传（200 全量 / 206 部分
+/// 内容 / 416 范围不可满足），仅网络、超时、非法重定向与协议问题才抛
+/// [AppUpdateTransportException]，416 不是网络错误。
+abstract interface class AppUpdateRangeResponse {
+  /// HTTP 状态码；200、206 与 416 原样返回。
+  int get statusCode;
+
+  /// 原始 `Content-Range` 响应头（如 `bytes 100-199/200`、`bytes */200`）；缺省为 `null`。
+  String? get contentRange;
+
+  /// 206 响应 `Content-Range` 声明的起始偏移；非 206 或无法解析时为 `null`。
+  int? get rangeStart;
+
+  /// 206 响应 `Content-Range` 声明的结束偏移（含）；非 206 或无法解析时为 `null`。
+  int? get rangeEnd;
+
+  /// 资源总长度：206/416 取自 `Content-Range`（`*` 时为 `null`），200 取
+  /// `Content-Length`；未知时为 `null`。
+  int? get totalLength;
+
+  /// 响应 `ETag`（原样，含引号）；缺省为 `null`。
+  String? get etag;
+
+  /// 响应体字节流；416 时为空流。一次性读取，不得重复监听。
+  Stream<List<int>> get body;
+
+  /// 取消/释放底层连接；必须幂等且不抛异常。
+  Future<void> close();
+}
+
 /// 传输失败的分类：仅 [network]/[timeout] 允许触发 preview.json 回退。
 enum AppUpdateTransportErrorKind {
   network,
@@ -96,11 +136,31 @@ abstract interface class AppUpdateTransport {
 
   /// 发起下载并返回最终响应（默认实现仅允许官方资产地址及限定跳转）。
   Future<AppUpdateDownloadResponse> openDownload(Uri uri);
+
+  /// 发起可取消的流式 Range 下载请求（`Range: bytes=<start>-`，可选 `If-Range`）。
+  ///
+  /// 默认实现仅允许官方应用内资产地址及白名单重定向；200/206/416 原样返回，
+  /// 不当作网络错误。响应流由调用方消费并通过 [AppUpdateRangeResponse.close]
+  /// 释放连接。
+  Future<AppUpdateRangeResponse> openDownloadRange(
+    Uri uri, {
+    int start = 0,
+    String? ifRange,
+  });
 }
 
 final RegExp _threePart = RegExp(r'^[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}$');
 final RegExp _sha256Hex = RegExp(r'^[0-9a-f]{64}$');
 final RegExp _sha256HexUpper = RegExp(r'^[0-9a-fA-F]{64}$');
+final RegExp _previewTagPattern = RegExp(r'^preview-[0-9a-f]{7}$');
+final RegExp _contentRangeBytesPattern = RegExp(
+  r'^bytes\s+(\d{1,15})-(\d{1,15})/(\d{1,15}|\*)$',
+  caseSensitive: false,
+);
+final RegExp _contentRangeUnsatisfiedPattern = RegExp(
+  r'^bytes\s+\*/(\d{1,15})$',
+  caseSensitive: false,
+);
 
 bool _isAsciiDigit(int codeUnit) => codeUnit >= 0x30 && codeUnit <= 0x39;
 bool _isAsciiAlpha(int codeUnit) =>
@@ -128,6 +188,9 @@ bool isValidAppReleaseTag(String tag) {
   return true;
 }
 
+/// 官方预览 tag 合法性：`preview-<7 位小写十六进制>`（iOS 发布页外链要求）。
+bool isValidAppPreviewTag(String tag) => _previewTagPattern.hasMatch(tag);
+
 /// 三段版本字符串是否合法（`MAJOR.MINOR.PATCH`）。
 bool isValidAppVersionTriple(String version) => _threePart.hasMatch(version);
 
@@ -153,6 +216,29 @@ bool isOfficialAppUpdateAssetUri(Uri uri, String tag, String name) {
     return false;
   }
   return uri.toString() == appUpdateAssetUrl(tag, name);
+}
+
+/// 精确核对官方 release tag 页面地址（供 iOS 外链打开）。
+bool isAllowedAppUpdateReleasePageUri(Uri uri) {
+  if (uri.scheme != 'https' ||
+      uri.host != 'github.com' ||
+      uri.port != 443 ||
+      uri.userInfo.isNotEmpty ||
+      uri.hasQuery ||
+      uri.hasFragment) {
+    return false;
+  }
+  final segments = uri.pathSegments;
+  if (segments.length != 5 ||
+      segments[0] != appUpdateRepoOwner ||
+      segments[1] != appUpdateRepoName ||
+      segments[2] != 'releases' ||
+      segments[3] != 'tag') {
+    return false;
+  }
+  final tag = segments[4];
+  if (!isValidAppReleaseTag(tag)) return false;
+  return uri.toString() == appUpdateReleasePageUrl(tag);
 }
 
 /// 允许的元数据地址：API、preview 回退、官方 SHA256SUMS.txt release 资产。
@@ -189,7 +275,7 @@ bool isAllowedAppUpdateSumsUri(Uri uri) {
   return uri.toString() == appUpdateAssetUrl(tag, appUpdateSumsAssetName);
 }
 
-/// 允许的下载起始地址（官方 APK/ZIP release 资产）。
+/// 允许的下载起始地址（官方应用内资产：APK / Windows、macOS、Linux 压缩包）。
 bool isAllowedAppUpdateDownloadStartUri(Uri uri) {
   if (uri.scheme != 'https' ||
       uri.host != 'github.com' ||
@@ -209,9 +295,7 @@ bool isAllowedAppUpdateDownloadStartUri(Uri uri) {
   }
   final tag = segments[4];
   final name = segments[5];
-  if (name != appUpdateAndroidAssetName && name != appUpdateWindowsAssetName) {
-    return false;
-  }
+  if (!appUpdateDownloadAssetNames.contains(name)) return false;
   if (!isValidAppReleaseTag(tag)) return false;
   return uri.toString() == appUpdateAssetUrl(tag, name);
 }
@@ -228,6 +312,48 @@ bool isAllowedAppUpdateDownloadRedirectUri(Uri uri) {
 }
 
 HttpClient _defaultHttpClient() => HttpClient();
+
+final class _ContentRange {
+  const _ContentRange({this.start, this.end, this.total});
+
+  final int? start;
+  final int? end;
+  final int? total;
+}
+
+_ContentRange? _parseContentRange(String? value) {
+  if (value == null) return null;
+  final text = value.trim();
+  if (text.isEmpty) return null;
+  final unsatisfied = _contentRangeUnsatisfiedPattern.firstMatch(text);
+  if (unsatisfied != null) {
+    return _ContentRange(total: int.tryParse(unsatisfied.group(1)!));
+  }
+  final match = _contentRangeBytesPattern.firstMatch(text);
+  if (match == null) return null;
+  final start = int.tryParse(match.group(1)!);
+  final end = int.tryParse(match.group(2)!);
+  if (start == null || end == null || end < start) return null;
+  final totalText = match.group(3)!;
+  final total = totalText == '*' ? null : int.tryParse(totalText);
+  return _ContentRange(start: start, end: end, total: total);
+}
+
+/// 校验 `If-Range` 头值：仅允许非空、ASCII 可见字符、长度不超过 256 的 ETag
+/// 或 HTTP-date，禁止 CR/LF 等头注入字符。
+String? _validatedIfRange(String? ifRange) {
+  if (ifRange == null) return null;
+  final trimmed = ifRange.trim();
+  if (trimmed.isEmpty || trimmed.length > 256) {
+    throw ArgumentError.value(ifRange, 'ifRange', 'must be a non-empty ETag');
+  }
+  for (final code in trimmed.codeUnits) {
+    if (code < 0x20 || code > 0x7E) {
+      throw ArgumentError.value(ifRange, 'ifRange', 'must be ASCII visible');
+    }
+  }
+  return trimmed;
+}
 
 bool _isFixedMetadataUri(Uri uri) {
   final text = uri.toString();
@@ -398,6 +524,33 @@ final class HttpAppUpdateTransport implements AppUpdateTransport {
 
   @override
   Future<AppUpdateDownloadResponse> openDownload(Uri uri) async {
+    final opened = await _openAssetResponse(uri);
+    return _HttpDownloadResponse(opened.response, opened.client);
+  }
+
+  @override
+  Future<AppUpdateRangeResponse> openDownloadRange(
+    Uri uri, {
+    int start = 0,
+    String? ifRange,
+  }) async {
+    if (start < 0) {
+      throw ArgumentError.value(start, 'start', 'must be >= 0');
+    }
+    final validatedIfRange = _validatedIfRange(ifRange);
+    final opened = await _openAssetResponse(
+      uri,
+      range: 'bytes=$start-',
+      ifRange: validatedIfRange,
+    );
+    return _HttpRangeResponse(opened.response, opened.client);
+  }
+
+  Future<({HttpClient client, HttpClientResponse response})> _openAssetResponse(
+    Uri uri, {
+    String? range,
+    String? ifRange,
+  }) async {
     if (!isAllowedAppUpdateDownloadStartUri(uri)) {
       throw const AppUpdateTransportException(
         AppUpdateTransportErrorKind.protocol,
@@ -407,10 +560,13 @@ final class HttpAppUpdateTransport implements AppUpdateTransport {
       ..connectionTimeout = downloadHeadersTimeout
       ..autoUncompress = false;
     try {
-      return await _openDownload(
+      final response = await _openAssetResponseWithRedirects(
         client,
         uri,
+        range: range,
+        ifRange: ifRange,
       ).timeout(downloadHeadersTimeout * 2);
+      return (client: client, response: response);
     } on AppUpdateTransportException {
       client.close(force: true);
       rethrow;
@@ -437,9 +593,12 @@ final class HttpAppUpdateTransport implements AppUpdateTransport {
     }
   }
 
-  Future<AppUpdateDownloadResponse> _openDownload(
+  Future<HttpClientResponse> _openAssetResponseWithRedirects(
     HttpClient client,
-    Uri uri,
+    Uri uri, {
+    String? range,
+    String? ifRange,
+  }
   ) async {
     var current = uri;
     var redirects = 0;
@@ -452,6 +611,12 @@ final class HttpAppUpdateTransport implements AppUpdateTransport {
       request.headers.set(HttpHeaders.userAgentHeader, appUpdateUserAgent);
       request.headers.set(HttpHeaders.acceptHeader, 'application/octet-stream');
       request.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
+      if (range != null) {
+        request.headers.set(HttpHeaders.rangeHeader, range);
+      }
+      if (ifRange != null) {
+        request.headers.set('if-range', ifRange);
+      }
       final response = await request.close();
       if (response.isRedirect) {
         final location = response.headers.value(HttpHeaders.locationHeader);
@@ -473,7 +638,7 @@ final class HttpAppUpdateTransport implements AppUpdateTransport {
         redirects++;
         continue;
       }
-      return _HttpDownloadResponse(response, client);
+      return response;
     }
   }
 
@@ -500,6 +665,63 @@ final class _HttpDownloadResponse implements AppUpdateDownloadResponse {
   int? get contentLength {
     final length = _response.contentLength;
     return length >= 0 ? length : null;
+  }
+
+  @override
+  Stream<List<int>> get body => _response;
+
+  @override
+  Future<void> close() async {
+    _client.close(force: true);
+  }
+}
+
+final class _HttpRangeResponse implements AppUpdateRangeResponse {
+  _HttpRangeResponse(this._response, this._client);
+
+  final HttpClientResponse _response;
+  final HttpClient _client;
+
+  @override
+  int get statusCode => _response.statusCode;
+
+  @override
+  String? get contentRange {
+    final value = _response.headers.value(HttpHeaders.contentRangeHeader);
+    if (value == null) return null;
+    final trimmed = value.trim();
+    return trimmed.isEmpty ? null : trimmed;
+  }
+
+  @override
+  int? get rangeStart {
+    if (_response.statusCode != HttpStatus.partialContent) return null;
+    return _parseContentRange(contentRange)?.start;
+  }
+
+  @override
+  int? get rangeEnd {
+    if (_response.statusCode != HttpStatus.partialContent) return null;
+    return _parseContentRange(contentRange)?.end;
+  }
+
+  @override
+  int? get totalLength {
+    final parsed = _parseContentRange(contentRange);
+    if (parsed != null && parsed.total != null) return parsed.total;
+    if (_response.statusCode == HttpStatus.ok) {
+      final length = _response.contentLength;
+      return length >= 0 ? length : null;
+    }
+    return null;
+  }
+
+  @override
+  String? get etag {
+    final value = _response.headers.value(HttpHeaders.etagHeader);
+    if (value == null) return null;
+    final trimmed = value.trim();
+    return trimmed.isEmpty ? null : trimmed;
   }
 
   @override

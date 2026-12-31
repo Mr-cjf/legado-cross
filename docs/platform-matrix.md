@@ -33,6 +33,18 @@
 | Linux | ⬜ 待验证（图标/CMake/`.desktop` 静态核对） | 需 Linux 构建机；CMake 安装路径、hicolor、`.desktop` 与托盘资源实机待验证 |
 | HarmonyOS | 未涉及 | 无 `ohos` 工程与工具链（见下节） |
 
+## 应用更新能力现状（background-app-update，2027-01-01）
+
+| 端 | 应用内更新能力（本分支实现范围） | 本机验证状态 | 证据/备注 |
+| --- | --- | --- | --- |
+| Android | 应用内下载 APK → 校验长度与 SHA-256 → 原生复验包名、签名与版本 → 用户授权后调起系统安装器（复用 `AppUpdateChannel`） | ⚠️ 部分验证（debug APK 构建成功、单测通过；真机安装器未验证） | `docs/evidence/background-app-update/android-build.md`（ASCII 副本 debug APK 构建 exit 0、aapt2 校验通过）；无 Android 真机/模拟器运行记录 |
+| Windows | 应用内下载 ZIP → 校验 → 暂存 `<support>\app_updates\staging` → 退出后 `apply_update.ps1` 备份/替换/失败回滚/重启 | ⚠️ 部分验证（release 构建成功、单测通过、启动存活并检查到新版本；真实下载/替换/重启未验证） | `docs/evidence/background-app-update/windows-release-build.md`、`windows-release.png`；真实替换与重启链路待真机验证 |
+| macOS | 新增 `legado-cross-macos-universal.zip`（关闭沙盒、Developer ID 签名并公证）；应用内下载后 `apply_update.sh` 替换 `.app`（替换前 `codesign --verify --deep --strict`），失败回滚 | ⬜ 待验证 | 本机 Windows 无 Xcode/macOS 构建机，签名/公证与实机未验证 |
+| Linux | 新增 `legado-cross-linux-x64.tar.gz`；应用内下载后 `apply_update.sh` 替换可写安装目录，失败回滚；不可写位置写入失败结果并提示更新失败 | ⬜ 待验证 | 本机 Windows 无 Linux 构建机，实机未验证 |
+| iOS | 仅检查版本并打开官方发布页（`AppDelegate.swift` 注册 `currentVersion`/`openReleasePage`），不提供应用内安装 | ⬜ 待验证 | 本机 Windows 无 Xcode/设备，实机未验证 |
+
+> 能力描述为本分支（`feature/background-app-update`）实现范围；本地验证证据见 `docs/evidence/background-app-update/analyze-test.md`、`android-build.md`、`windows-release-build.md`，未实测项一律标「待验证」。更新行为与发行流程见 [background-app-update](versions/background-app-update/README.md)、[windows-install.md](windows-install.md)。
+
 
 ## 构建入口
 
@@ -40,7 +52,7 @@
 |---|---|
 | `scripts/build.ps1` | Windows / PowerShell 构建入口：`-Platform android\|ios\|windows\|macos\|linux\|harmony`，`-Mode debug\|release`，`-TargetPlatform`（透传 `--target-platform`），`-FlutterStorageBaseUrl`（覆盖 engine 制品源）。Android 构建会探测当前 `FLUTTER_STORAGE_BASE_URL` 是否含当前版本 engine 制品，缺失时自动回退官方源并告警。**Android 内置 Node 运行器构建**：Gradle preBuild 前调用 `scripts/dsh/android_node/build_android_node.py`（只依赖 Python 标准库），需要 Python 3.10+（`LEGADO_PYTHON` 或 PATH 中 `python`/`python3`）与 Android NDK（`ANDROID_NDK_HOME`/`ANDROID_NDK_ROOT`/`NDK_HOME`，或 SDK `ndk/` 目录，优先 28.2.13676358），首次构建需联网下载 nodejs-mobile `v24.24.0-0` 归档（约 75 MB，固定大小与 SHA-256）并缓存到 `LEGADO_NODEJS_MOBILE_CACHE` 或默认 `%LOCALAPPDATA%\legado-cross\nodejs-mobile`（非 Windows 为 `~/.cache/legado-cross/nodejs-mobile`），支持 `--download-only` 预取；`scripts/build.ps1` 对缺失/过低 Python 与缺失 NDK 环境变量给出警告提示。默认 ABI `arm64-v8a`/`x86_64`/`armeabi-v7a`，minSdk 24。已实测（加入内置 Node 运行器之前的旧版构建）：`pwsh scripts/build.ps1 -Platform android -TargetPlatform android-arm64` 成功（自动回退官方源，9.3s，产物存在）；Windows debug/release 构建成功（`docs/evidence/wave-6/windows.md` 第 1 节）。独立探针 APK 已在 Android 16 x86_64 AVD 验证内置 Node v24.24.0 可运行（`docs/evidence/wave-7/android-node-smoke.md`，非产品 APK）；含内置 Node 的产品 APK 全程及本轮正式安装包待验收 |
 | `scripts/build.sh` | macOS / Linux / Git Bash 构建入口：`scripts/build.sh <platform> [debug\|release] [target-platform]`，逻辑与 ps1 一致。已通过 `wsl bash -n` 语法检查，未实际执行构建 |
-| `.github/workflows/ci.yml` | 自动构建 CI 定义：PR 运行 Android、Windows、Linux、macOS、iOS debug 构建（iOS 不签名）及 Flutter/脚本检查；`main` push 或手动运行按改动选择 Android APK 与 Windows x64 ZIP，Android 正式签名另由 `android-signing.yml` 门禁；末尾 `build-summary` 写入中文结果表。PR run `52016474822` 已实测基础检查与五端 debug 构建通过，release 打包与正式签名尚未实测。HarmonyOS job 以注释占位（需自托管 runner 带 DevEco 工具链）。 |
+| `.github/workflows/ci.yml` | 自动构建 CI 定义：PR 运行 Android、Windows、Linux、macOS、iOS debug 构建（iOS 不签名）及 Flutter/脚本检查；`main` push 按 `scripts/ci_changed_targets.py` 选择 `android`/`windows`/`linux`/`macos`，手动 `workflow_dispatch` 的 `target` 取 `both`（`android`+`windows`，默认）/`android`/`windows`/`linux`/`macos`/`desktop`（`linux`+`macos`）/`all`（四端）；release 产物由 `build-windows-release`（artifact `legado-cross-windows-<版本>-<sha>`）、`build-linux-release`（`legado-cross-linux-<版本>-<sha>`，含 `legado-cross-linux-x64.tar.gz` 与 `SHA256SUMS.txt`）、`build-macos-release`（`legado-cross-macos-<版本>-<sha>`，缺签名/公证凭据时追加 `-unsigned`，不得正式发行）上传，Android 正式签名另由 `android-signing.yml` 门禁；末尾 `build-summary` 写入中文结果表。PR run `52016474822` 已实测基础检查与五端 debug 构建通过，四端 release 打包与 macOS 签名/公证尚未实测。HarmonyOS job 以注释占位（需自托管 runner 带 DevEco 工具链）。 |
 
 ## HarmonyOS 可行性评估（Wave 2，2026-12-23）
 
