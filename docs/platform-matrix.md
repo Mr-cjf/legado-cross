@@ -43,7 +43,7 @@
 | Linux | 新增 `legado-cross-linux-x64.tar.gz`；应用内下载后 `apply_update.sh` 替换可写安装目录，失败回滚；不可写位置写入失败结果并提示更新失败 | ⬜ 待验证 | 本机 Windows 无 Linux 构建机，实机未验证 |
 | iOS | 仅检查版本并打开官方发布页（`AppDelegate.swift` 注册 `currentVersion`/`openReleasePage`），不提供应用内安装 | ⬜ 待验证 | 本机 Windows 无 Xcode/设备，实机未验证 |
 
-> 能力描述为本分支（`feature/background-app-update`）实现范围；本地验证证据见 `docs/evidence/background-app-update/analyze-test.md`、`android-build.md`、`windows-release-build.md`，未实测项一律标「待验证」。更新行为与发行流程见 [background-app-update](versions/background-app-update/README.md)、[windows-install.md](windows-install.md)。
+> 能力描述为本分支（`feature/background-app-update`）实现范围；本地验证证据见 `docs/evidence/background-app-update/analyze-test.md`、`android-build.md`、`windows-release-build.md`，未实测项一律标「待验证」。更新行为与发行流程见 [background-app-update](versions/background-app-update/README.md)、[windows-install.md](windows-install.md)。当前公开试用预发布为 `preview-d0b1b26`（1.0.16+17，Android APK / Windows x64 ZIP 与 `SHA256SUMS.txt` 三资产）；前序 `preview-3356371`（5 资产含 macOS universal ZIP / Linux x64 tar.gz）与 `preview-b306b7d`（4 资产，macOS unsigned 未上传）的发布证据见 [release.md](evidence/background-app-update/release.md)。
 
 
 ## 构建入口
