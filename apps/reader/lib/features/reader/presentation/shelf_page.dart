@@ -651,7 +651,7 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
                 Semantics(
                   header: true,
                   child: Text(
-                    compact && search != null ? '墨读' : '我的书架',
+                    compact && search != null ? '映想' : '我的书架',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: Theme.of(context).textTheme.headlineSmall?.copyWith(

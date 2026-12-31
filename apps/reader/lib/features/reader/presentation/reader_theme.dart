@@ -30,7 +30,7 @@ const List<String> kShelfSansFallback = <String>[
 
 const List<String> kModuNumberFallback = <String>['Georgia', 'Serif'];
 
-/// 墨读阅读页的初始字号与行距，保存后的用户设置优先。
+/// 映想阅读页的初始字号与行距，保存后的用户设置优先。
 const ReaderSettings kModuReaderDefaults = ReaderSettings.moduDefaults;
 
 /// 按 [ReaderSettings] 构造正文文字样式（排版测量与渲染共用，必须完全一致）。
@@ -133,10 +133,10 @@ extension ReaderFormFactorX on ReaderFormFactor {
 }
 
 // ---------------------------------------------------------------------------
-// 墨读应用主题
+// 映想应用主题
 // ---------------------------------------------------------------------------
 
-/// 墨读应用层语义色。阅读器纸面单独取 [ReaderPaper]。
+/// 映想应用层语义色。阅读器纸面单独取 [ReaderPaper]。
 @immutable
 class ModuPalette {
   const ModuPalette._({
@@ -369,7 +369,7 @@ class _ModuActionState extends State<ModuAction> {
   }
 }
 
-/// 墨读页面使用的应用主题，交由 MaterialApp 按应用亮度切换。
+/// 映想页面使用的应用主题，交由 MaterialApp 按应用亮度切换。
 ThemeData buildModuTheme({Brightness brightness = Brightness.light}) {
   final palette = ModuPalette.forBrightness(brightness);
   final scheme = ColorScheme.fromSeed(

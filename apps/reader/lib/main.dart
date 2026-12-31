@@ -15,7 +15,7 @@ import 'features/reader/presentation/reader_theme.dart';
 import 'features/reader/presentation/shelf_components.dart';
 import 'services/agent_host/agent_host.dart' show AgentRuntimeManifest;
 
-/// 墨读 · legado-cross 本地阅读器入口。
+/// 映想 · legado-cross 本地阅读器入口。
 ///
 /// 启动流程（不阻塞首帧）：
 /// 1. [runApp] 立即挂载 [_BootstrapApp]（加载页），首帧后再异步执行
@@ -156,7 +156,7 @@ class _BootstrapAppState extends State<_BootstrapApp> {
         importService == null ||
         agentController == null) {
       return MaterialApp(
-        title: '墨读 · legado-cross',
+        title: '映想 · legado-cross',
         debugShowCheckedModeBanner: false,
         theme: buildShelfTheme(),
         home: const Scaffold(

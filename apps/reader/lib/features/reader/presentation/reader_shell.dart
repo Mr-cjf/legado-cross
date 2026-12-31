@@ -42,7 +42,7 @@ class ReaderApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: '墨读 · legado-cross',
+      title: '映想 · legado-cross',
       debugShowCheckedModeBanner: false,
       theme: buildShelfTheme(),
       home: ReaderShell(

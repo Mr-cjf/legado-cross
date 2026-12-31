@@ -27,7 +27,9 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   FlutterWindow window(project);
   Win32Window::Point origin(10, 10);
   Win32Window::Size size(1280, 720);
-  if (!window.Create(L"legado_cross", origin, size)) {
+  // Window title is the Chinese display name (Yingxiang); it is written with
+  // Unicode escapes because this target is not compiled with /utf-8.
+  if (!window.Create(L"\u6620\u60F3", origin, size)) {
     return EXIT_FAILURE;
   }
   window.SetQuitOnClose(true);
