@@ -156,7 +156,7 @@ void _expectUsableFocus(WidgetTester tester) {
 }
 
 Finder _switchFor(BookSource source, String title) =>
-    find.byKey(ValueKey((source.bookSourceUrl, title)));
+    find.byKey(ValueKey((source.sourceKey, title)));
 
 Future<void> _tap(WidgetTester tester, String label) async {
   final target = find.text(label);
@@ -333,6 +333,35 @@ void main() {
     final discoverSwitch = _switchFor(_uncapableSource, '开启发现');
     expect(tester.widget<Switch>(discoverSwitch).value, isTrue);
     expect(tester.widget<Switch>(discoverSwitch).onChanged, isNotNull);
+  });
+
+  testWidgets('动态模板停用搜书入口并保留发现和本地开关', (tester) async {
+    final source = _textSource.copyWith(
+      searchUrl: '/search?q={{java.privateSearch()}}',
+      enabledExplore: true,
+    );
+    final repository = _Repository(initialSources: [source]);
+    final searched = <BookSource>[];
+    final discovered = <BookSource>[];
+    await _pumpPage(
+      tester,
+      repository,
+      onSearchSource: searched.add,
+      onDiscoverSource: discovered.add,
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('不支持'), findsOneWidget);
+    expect(find.textContaining('privateSearch'), findsNothing);
+    expect(find.text('去搜书'), findsNothing);
+    final toggle = tester.widget<Switch>(_switchFor(source, '参与搜书'));
+    expect(toggle.value, isTrue);
+    expect(toggle.onChanged, isNull);
+    expect(searched, isEmpty);
+    await _tap(tester, '去逛逛');
+    expect(discovered.single.sourceKey, source.sourceKey);
+    final saved = (await repository.getAll()).single;
+    expect(saved.enabled, isTrue);
+    expect(saved.enabledExplore, isTrue);
   });
 
   testWidgets('刷新成功后清除上一次的操作错误横幅', (tester) async {
@@ -713,6 +742,362 @@ void main() {
     expect(find.text(_textSource.bookSourceName), findsNothing);
     expect(find.text(_imageSource.bookSourceName), findsOneWidget);
     _expectUsableFocus(tester);
+  });
+
+  testWidgets('同址异名书源按项管理：两行显示、开关、回调、置顶、编辑、导出与删除互不影响', (tester) async {
+    const base = BookSource(
+      bookSourceUrl: 'https://shared.example.test/source',
+      bookSourceName: '同址甲书局',
+      bookSourceGroup: '同步',
+      searchUrl: '/search?q={{key}}',
+      ruleSearch: BookListRule(bookList: 'tag.li'),
+    );
+    const variantRaw = BookSource(
+      bookSourceUrl: 'https://shared.example.test/source',
+      bookSourceName: '同址乙书局',
+      bookSourceGroup: '同步',
+      searchUrl: '/search?q={{key}}',
+      ruleSearch: BookListRule(bookList: 'tag.li'),
+    );
+    final variant = variantRaw.copyWith(
+      sourceKey: BookSource.allocateSourceKey(
+        variantRaw.bookSourceUrl,
+        variantRaw.bookSourceName,
+        {base.sourceKey},
+      ),
+    );
+    expect(variant.sourceKey, isNot(base.sourceKey));
+    final repository = _Repository(initialSources: [base, variant]);
+    String? clipboard;
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') {
+        clipboard = (call.arguments as Map)['text'] as String;
+      }
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+    BookSource? searched;
+    await _pumpPage(
+      tester,
+      repository,
+      onSearchSource: (source) => searched = source,
+    );
+    await tester.pumpAndSettle();
+    expect(find.text(base.bookSourceName), findsOneWidget);
+    expect(find.text(variant.bookSourceName), findsOneWidget);
+    expect(find.text('显示 2 / 2 个书源'), findsOneWidget);
+    expect(find.text(base.bookSourceUrl), findsNWidgets(2));
+    expect(find.text(variant.sourceKey), findsNothing);
+
+    final variantSearch = _switchFor(variant, '参与搜书');
+    await tester.ensureVisible(variantSearch);
+    await tester.tap(variantSearch);
+    await tester.pumpAndSettle();
+    expect(tester.widget<Switch>(variantSearch).value, isFalse);
+    expect(tester.widget<Switch>(_switchFor(base, '参与搜书')).value, isTrue);
+    expect((await repository.getByUrl(variant.sourceKey))!.enabled, isFalse);
+    expect((await repository.getByUrl(base.sourceKey))!.enabled, isTrue);
+
+    final baseRow = find.byKey(ValueKey(base.sourceKey));
+    final baseSearchLink = find.descendant(
+      of: baseRow,
+      matching: find.widgetWithText(TextButton, '去搜书'),
+    );
+    await tester.ensureVisible(baseSearchLink);
+    await tester.tap(baseSearchLink);
+    await tester.pumpAndSettle();
+    expect(searched?.sourceKey, base.sourceKey);
+    expect(searched?.bookSourceName, base.bookSourceName);
+
+    await tester.tap(
+      find.text(variant.bookSourceName),
+      kind: PointerDeviceKind.mouse,
+      buttons: kSecondaryMouseButton,
+    );
+    await tester.pumpAndSettle();
+    await _tap(tester, '编辑');
+    expect(find.text('编辑书源'), findsOneWidget);
+    final nameField = find.byKey(const ValueKey('bookSourceName'));
+    expect(
+      tester.widget<TextField>(nameField).controller!.text,
+      variant.bookSourceName,
+    );
+    await tester.enterText(nameField, '改名乙书局');
+    await tester.pumpAndSettle();
+    await _tap(tester, '保存书源');
+    expect(find.text('改名乙书局'), findsOneWidget);
+    expect(find.text(base.bookSourceName), findsOneWidget);
+    final edited = (await repository.getByUrl(variant.sourceKey))!;
+    expect(edited.bookSourceName, '改名乙书局');
+    expect(edited.sourceKey, variant.sourceKey);
+    expect(edited.bookSourceUrl, base.bookSourceUrl);
+    expect(edited.enabled, isFalse);
+    expect(
+      (await repository.getByUrl(base.sourceKey))!.bookSourceName,
+      base.bookSourceName,
+    );
+
+    await tester.tap(
+      find.text('改名乙书局'),
+      kind: PointerDeviceKind.mouse,
+      buttons: kSecondaryMouseButton,
+    );
+    await tester.pumpAndSettle();
+    await _tap(tester, '搜索');
+    expect(searched?.sourceKey, variant.sourceKey);
+    expect(searched?.bookSourceName, '改名乙书局');
+    expect((await repository.getByUrl(variant.sourceKey))!.enabled, isTrue);
+    expect((await repository.getByUrl(base.sourceKey))!.enabled, isTrue);
+
+    await tester.tap(
+      find.text('改名乙书局'),
+      kind: PointerDeviceKind.mouse,
+      buttons: kSecondaryMouseButton,
+    );
+    await tester.pumpAndSettle();
+    await _tap(tester, '置顶');
+    expect(
+      (await repository.getByUrl(variant.sourceKey))!.customOrder,
+      lessThan(0),
+    );
+    expect((await repository.getByUrl(base.sourceKey))!.customOrder, 0);
+    expect(
+      tester.getTopLeft(find.text('改名乙书局')).dy,
+      lessThan(tester.getTopLeft(find.text(base.bookSourceName)).dy),
+    );
+
+    await _tap(tester, '多选');
+    final variantRow = find.byKey(ValueKey(variant.sourceKey));
+    final variantCheckbox = find.descendant(
+      of: variantRow,
+      matching: find.byType(Checkbox),
+    );
+    await tester.ensureVisible(variantCheckbox);
+    await tester.tap(variantCheckbox);
+    await tester.pumpAndSettle();
+    await _tap(tester, '导出所选 JSON');
+    final exported = jsonDecode(clipboard!) as List<dynamic>;
+    expect(exported, hasLength(1));
+    final exportedSource = BookSource.fromJson(
+      Map<String, dynamic>.from(exported.single as Map),
+    );
+    expect(exportedSource.bookSourceName, '改名乙书局');
+    expect(exportedSource.bookSourceUrl, base.bookSourceUrl);
+
+    await _tap(tester, '结束多选');
+    final beforeDelete = await repository.getAll();
+    expect(beforeDelete, hasLength(2));
+    expect(beforeDelete.map((item) => item.sourceKey).toSet(), {
+      base.sourceKey,
+      variant.sourceKey,
+    });
+    await tester.tap(
+      find.text(base.bookSourceName),
+      kind: PointerDeviceKind.mouse,
+      buttons: kSecondaryMouseButton,
+    );
+    await tester.pumpAndSettle();
+    await _tap(tester, '删除');
+    expect(find.text('移除「${base.bookSourceName}」？'), findsOneWidget);
+    await _tap(tester, '移除');
+    expect(find.text(base.bookSourceName), findsNothing);
+    expect(find.text('改名乙书局'), findsOneWidget);
+    // 仓库 getByUrl 在 sourceKey 未命中时会按同 bookSourceUrl 回退到兄弟项，
+    // 同址异名场景须用精确的 getBySourceKey 断言删除结果（仓库回退问题另行处理）。
+    expect(await repository.getBySourceKey(base.sourceKey), isNull);
+    expect(await repository.getBySourceKey(variant.sourceKey), isNotNull);
+    final remaining = await repository.getAll();
+    expect(remaining, hasLength(1));
+    expect(remaining.single.sourceKey, variant.sourceKey);
+    expect(remaining.single.bookSourceName, '改名乙书局');
+  });
+
+  testWidgets('同址异名主项被外部删除后旧行开关不误改兄弟项且不重新保存', (tester) async {
+    const base = BookSource(
+      bookSourceUrl: 'https://shared.example.test/removed',
+      bookSourceName: '同址甲书局',
+      bookSourceGroup: '同步',
+      enabled: false,
+      searchUrl: '/search?q={{key}}',
+      ruleSearch: BookListRule(bookList: 'tag.li'),
+    );
+    final variant =
+        BookSource(
+          bookSourceUrl: 'https://shared.example.test/removed',
+          bookSourceName: '同址乙书局',
+          bookSourceGroup: '同步',
+          enabled: false,
+          searchUrl: '/search-variant?q={{key}}',
+          ruleSearch: const BookListRule(bookList: 'tag.variant'),
+        ).copyWith(
+          sourceKey: BookSource.allocateSourceKey(base.bookSourceUrl, '同址乙书局', {
+            base.sourceKey,
+          }),
+        );
+    expect(variant.sourceKey, isNot(base.sourceKey));
+    final repository = _Repository(initialSources: [base, variant]);
+    await _pumpPage(tester, repository);
+    await tester.pumpAndSettle();
+    expect(find.text(base.bookSourceName), findsOneWidget);
+    expect(find.text(variant.bookSourceName), findsOneWidget);
+    expect(find.text('显示 2 / 2 个书源'), findsOneWidget);
+
+    // 页面未刷新时直接从库删除主项 A；旧实现 getByUrl 会按同址回退命中 B。
+    expect(await repository.deleteBySourceKey(base.sourceKey), isTrue);
+    final baseSearch = _switchFor(base, '参与搜书');
+    await tester.ensureVisible(baseSearch);
+    await tester.tap(baseSearch);
+    await tester.pumpAndSettle();
+
+    expect(find.text('该书源已移除。'), findsOneWidget);
+    expect(await repository.getBySourceKey(base.sourceKey), isNull);
+    final currentVariant = (await repository.getBySourceKey(
+      variant.sourceKey,
+    ))!;
+    expect(currentVariant.enabled, isFalse);
+    expect(currentVariant.searchUrl, variant.searchUrl);
+    expect(currentVariant.ruleSearch.bookList, 'tag.variant');
+    expect(currentVariant.bookSourceName, variant.bookSourceName);
+    final remaining = await repository.getAll();
+    expect(remaining, hasLength(1));
+    expect(remaining.single.sourceKey, variant.sourceKey);
+    expect(tester.widget<Switch>(_switchFor(variant, '参与搜书')).value, isFalse);
+    expect(tester.widget<Switch>(baseSearch).value, isFalse);
+  });
+
+  testWidgets('同址异名批量导出与批量移除按精确键处理，保留兄弟书源', (tester) async {
+    const baseRaw = BookSource(
+      bookSourceUrl: 'https://shared.example.test/batch',
+      bookSourceName: '同址甲书局',
+      bookSourceGroup: '同步',
+      searchUrl: '/search?q={{key}}',
+      ruleSearch: BookListRule(bookList: 'tag.li'),
+    );
+    const variantRaw = BookSource(
+      bookSourceUrl: 'https://shared.example.test/batch',
+      bookSourceName: '同址乙书局',
+      bookSourceGroup: '同步',
+      searchUrl: '/search?q={{key}}',
+      ruleSearch: BookListRule(bookList: 'tag.li'),
+    );
+    final variant = variantRaw.copyWith(
+      sourceKey: BookSource.allocateSourceKey(
+        variantRaw.bookSourceUrl,
+        variantRaw.bookSourceName,
+        {baseRaw.sourceKey},
+      ),
+    );
+    final repository = _Repository(
+      initialSources: [baseRaw, variant, _textSource],
+    );
+    String? clipboard;
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') {
+        clipboard = (call.arguments as Map)['text'] as String;
+      }
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+    await _pumpPage(tester, repository);
+    await tester.pumpAndSettle();
+    expect(find.text('显示 3 / 3 个书源'), findsOneWidget);
+
+    await _tap(tester, '多选');
+    for (final key in [baseRaw.sourceKey, _textSource.sourceKey]) {
+      final checkbox = find.descendant(
+        of: find.byKey(ValueKey(key)),
+        matching: find.byType(Checkbox),
+      );
+      await tester.ensureVisible(checkbox);
+      await tester.tap(checkbox);
+      await tester.pumpAndSettle();
+    }
+    expect(find.text('已选 2 个'), findsOneWidget);
+
+    await _tap(tester, '导出所选 JSON');
+    final exported = jsonDecode(clipboard!) as List<dynamic>;
+    expect(exported, hasLength(2));
+    final exportedSources = exported
+        .map(
+          (item) => BookSource.fromJson(Map<String, dynamic>.from(item as Map)),
+        )
+        .toList();
+    expect(exportedSources.map((source) => source.bookSourceName).toSet(), {
+      baseRaw.bookSourceName,
+      _textSource.bookSourceName,
+    });
+    expect(
+      exportedSources.any((source) => source.bookSourceName == '同址乙书局'),
+      isFalse,
+    );
+
+    await _tap(tester, '移除所选');
+    expect(find.text('移除 2 个书源？'), findsOneWidget);
+    await _tap(tester, '移除');
+    expect(
+      repository.deletedUrls,
+      unorderedEquals([baseRaw.sourceKey, _textSource.sourceKey]),
+    );
+    final remaining = await repository.getAll();
+    expect(remaining, hasLength(1));
+    final kept = remaining.single;
+    expect(kept.sourceKey, variant.sourceKey);
+    expect(kept.bookSourceName, '同址乙书局');
+    expect(kept.bookSourceUrl, baseRaw.bookSourceUrl);
+    expect(kept.bookSourceGroup, '同步');
+    expect(find.text('同址乙书局'), findsOneWidget);
+    expect(find.text('同址甲书局'), findsNothing);
+  });
+
+  testWidgets('移除所选前过滤已失效的选择，不误删同址另一书源', (tester) async {
+    const baseRaw = BookSource(
+      bookSourceUrl: 'https://shared.example.test/stale',
+      bookSourceName: '同址甲书局',
+      searchUrl: '/search?q={{key}}',
+      ruleSearch: BookListRule(bookList: 'tag.li'),
+    );
+    final variant = baseRaw.copyWith(
+      bookSourceName: '同址乙书局',
+      sourceKey: BookSource.allocateSourceKey(baseRaw.bookSourceUrl, '同址乙书局', {
+        baseRaw.sourceKey,
+      }),
+    );
+    final repository = _Repository(
+      initialSources: [baseRaw, variant, _textSource],
+    );
+    await _pumpPage(tester, repository);
+    await tester.pumpAndSettle();
+    await _tap(tester, '多选');
+    for (final key in [baseRaw.sourceKey, _textSource.sourceKey]) {
+      final checkbox = find.descendant(
+        of: find.byKey(ValueKey(key)),
+        matching: find.byType(Checkbox),
+      );
+      await tester.ensureVisible(checkbox);
+      await tester.tap(checkbox);
+      await tester.pumpAndSettle();
+    }
+    expect(find.text('已选 2 个'), findsOneWidget);
+
+    // 页面尚未刷新时，外部按精确 sourceKey 删除了选中的 base
+    // （其 sourceKey 恰为同址 URL，旧实现批量移除会回退误删 variant）。
+    expect(await repository.deleteBySourceKey(baseRaw.sourceKey), isTrue);
+    await _tap(tester, '移除所选');
+    expect(find.text('移除 2 个书源？'), findsOneWidget);
+    await _tap(tester, '移除');
+
+    expect(repository.deletedUrls, [_textSource.sourceKey]);
+    final remaining = await repository.getAll();
+    expect(remaining, hasLength(1));
+    expect(remaining.single.sourceKey, variant.sourceKey);
+    expect(remaining.single.bookSourceName, '同址乙书局');
+    expect(find.text('同址乙书局'), findsOneWidget);
   });
 
   testWidgets('取消导入不广播且保留筛选和多选状态', (tester) async {

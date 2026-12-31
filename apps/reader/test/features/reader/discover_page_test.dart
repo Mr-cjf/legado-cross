@@ -1,8 +1,10 @@
+import 'dart:async' show Completer;
 import 'dart:ui' show SemanticsAction, Tristate;
 
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:legado_cross/core/contracts/book_source_repository.dart';
+import 'package:legado_cross/core/contracts/source_http_client.dart';
 import 'package:legado_cross/core/impl/in_memory_book_source_repository.dart';
 import 'package:legado_cross/core/models/book_source.dart';
 import 'package:legado_cross/core/parser/parser.dart';
@@ -30,6 +32,7 @@ BookSource _source(
   'enabled': enabled,
   'enabledExplore': enabledExplore,
   'searchUrl': '/search?q={{key}}',
+  'ruleSearch': {'bookList': 'rows'},
   'exploreUrl': explore,
   'ruleExplore': {
     'bookList': 'rows',
@@ -66,6 +69,7 @@ Future<void> _pumpPage(
   int discoverJumpRevision = 0,
   int sourcesRevision = 0,
   bool staticExternalSources = false,
+  ParserRetryPolicy exploreRetryPolicy = exploreParserRetryPolicy,
   void Function(SearchBook, BookSource)? onOpenBook,
   ValueChanged<BookSource>? onSearchSource,
   VoidCallback? onManageSources,
@@ -84,6 +88,7 @@ Future<void> _pumpPage(
           discoverJumpRevision: discoverJumpRevision,
           sourcesRevision: sourcesRevision,
           staticExternalSources: staticExternalSources,
+          exploreRetryPolicy: exploreRetryPolicy,
           onOpenBook: onOpenBook ?? (_, _) {},
           onSearchSource: onSearchSource,
           onManageSources: onManageSources,
@@ -193,6 +198,19 @@ class _CountingRepository extends InMemoryBookSourceRepository {
   Future<List<BookSource>> getAll() async {
     reads++;
     return super.getAll();
+  }
+}
+
+class _DelayedFirstRequestClient extends FakeSourceHttpClient {
+  _DelayedFirstRequestClient(super.routes);
+
+  final firstResponse = Completer<SourceResponse>();
+
+  @override
+  Future<SourceResponse> send(SourceRequest request) {
+    if (requests.isNotEmpty) return super.send(request);
+    requests.add(request);
+    return firstResponse.future;
   }
 }
 
@@ -1092,15 +1110,18 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('图库地址按源解析保留协议查询编码，普通文本源不显示图库地址', (tester) async {
-    const firstPage = 'https://api.comics.test/list?page=1&q=%E4%B8%AD%2Fb';
-    const secondPage = 'https://api.comics.test/list?page=2&q=%E4%B8%AD%2Fb';
+  testWidgets('图库预览和翻页请求按实际来源地址展开模板，预览省略请求选项', (tester) async {
+    const baseUrl = 'https://api.comics.test/feed';
+    const firstPage = '$baseUrl/list?page=1&q=%E4%B8%AD%2Fb';
+    const secondPage = '$baseUrl/list?page=2&q=%E4%B8%AD%2Fb';
     final querySource = _source(
       '查询图库',
-      'https://comics.test',
-      '[{"title":"分类","url":"https://api.comics.test/list?page={{page}}&q=%E4%B8%AD%2Fb"}]',
+      baseUrl,
+      r'[{"title":"分类","url":"{{source . getBookSourceUrl ( )}}/list'
+          r'?page={{page}}&q=%E4%B8%AD%2Fb'
+          r',{\"headers\":{\"X-Test\":\"preview-private\"}}"}]',
       type: 2,
-    );
+    ).copyWith(sourceKey: 'local-comics-key');
     final queryClient = FakeSourceHttpClient({
       firstPage: 'one',
       secondPage: 'two',
@@ -1114,6 +1135,7 @@ void main() {
     await tester.tap(_choice('分类'));
     await tester.pumpAndSettle();
     expect(find.text('当前地址 · $firstPage'), findsOneWidget);
+    expect(find.textContaining('preview-private'), findsNothing);
 
     await _scrollResultsToBottom(tester);
     await tester.tap(_action('下一页'));
@@ -1131,6 +1153,39 @@ void main() {
       secondPage,
       firstPage,
     ]);
+    expect(queryClient.requests.map((request) => request.headers['X-Test']), [
+      'preview-private',
+      'preview-private',
+      'preview-private',
+    ]);
+  });
+
+  testWidgets('未命名分类的未知模板只显示书单失败提示', (tester) async {
+    final source = _source(
+      '分类图库',
+      'https://comics.test',
+      '[{"url":"/list/{{java.privateCategory()}}?page={{page}}"}]',
+      type: 2,
+    );
+    final client = FakeSourceHttpClient(const {});
+    await _pumpPage(
+      tester,
+      repository: InMemoryBookSourceRepository(initialSources: [source]),
+      client: client,
+    );
+
+    expect(find.textContaining('privateCategory'), findsNothing);
+    await tester.tap(_choice('未命名分类'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('无法读取书单，请检查此书源的发现规则。'), findsOneWidget);
+    expect(find.textContaining('当前地址'), findsNothing);
+    expect(
+      find.textContaining('privateCategory', skipOffstage: false),
+      findsNothing,
+    );
+    expect(client.requests, isEmpty);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('普通文本源不显示图库地址，模板查询与编码保持不变', (tester) async {
@@ -1213,6 +1268,9 @@ void main() {
     await tester.tap(_sourceHeading('甲源'));
     await tester.pumpAndSettle();
     expect(_choice('甲类'), findsNothing);
+    // 定向进入只展开目标书源：乙源已收起，需要时再展开。
+    await tester.tap(_sourceHeading('乙源'));
+    await tester.pumpAndSettle();
     await tester.tap(_choice('乙类'));
     await tester.pumpAndSettle();
     expect(find.byType(CategoryBookList), findsOneWidget);
@@ -1298,6 +1356,69 @@ void main() {
     ]);
   });
 
+  testWidgets('看分类从甲切到乙再回甲，甲的迟到旧结果不会覆盖新书单', (tester) async {
+    const aUrl = 'https://a.test';
+    const bUrl = 'https://b.test';
+    final repository = InMemoryBookSourceRepository(
+      initialSources: [
+        _source('甲源', aUrl, '[{"title":"甲类","url":"/list"}]'),
+        _source('乙源', bUrl, '[{"title":"乙类","url":"/list"}]'),
+      ],
+    );
+    final client = _DelayedFirstRequestClient({
+      '$aUrl/list': '甲的新书',
+      '$bUrl/list': '乙的书',
+    });
+    final parser = SourceParser(
+      httpClient: client,
+      ruleEngine: FakeRuleEngine(
+        (request) => switch (request.rule) {
+          'rows' => many([request.content as String]),
+          'name' => one(request.content as String),
+          'url' => one('/book'),
+          _ => many([]),
+        },
+      ),
+    );
+
+    Future<void> jumpTo(String sourceUrl, int revision) => _pumpPage(
+      tester,
+      repository: repository,
+      client: client,
+      parser: parser,
+      initialSourceUrl: sourceUrl,
+      discoverJumpRevision: revision,
+    );
+
+    await jumpTo(aUrl, 1);
+    await tester.tap(_choice('甲类'));
+    await tester.pump();
+    expect(client.requests.single.url, '$aUrl/list');
+
+    await jumpTo(bUrl, 2);
+    await tester.tap(_choice('乙类'));
+    await tester.pumpAndSettle();
+    expect(find.text('乙的书'), findsWidgets);
+
+    await jumpTo(aUrl, 3);
+    await tester.tap(_choice('甲类'));
+    await tester.pumpAndSettle();
+    expect(find.text('甲的新书'), findsWidgets);
+    expect(client.requests.map((request) => request.url), [
+      '$aUrl/list',
+      '$bUrl/list',
+      '$aUrl/list',
+    ]);
+
+    client.firstResponse.complete(
+      const SourceResponse(url: '$aUrl/list', statusCode: 200, body: '甲的旧书'),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('甲的新书'), findsWidgets);
+    expect(find.text('甲的旧书'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('写库更新已有源后显式跳转使用最新发现配置', (tester) async {
     const aUrl = 'https://a.test';
     final oldSource = _source('甲源', aUrl, '[{"title":"旧分类","url":"/old"}]');
@@ -1363,4 +1484,351 @@ void main() {
     expect(managed, 1);
     semantics.dispose();
   });
+
+  testWidgets('定向进入同址异名书源：收起旧源、清旧结果并只展开目标源', (tester) async {
+    const url = 'https://same.test';
+    // 同网址异名：两条书源共享地址，靠 sourceKey 区分。
+    final alpha = _source(
+      '甲源',
+      url,
+      '[{"title":"甲分类","url":"/cat"}]',
+    ).copyWith(sourceKey: BookSource.variantKey(url, '甲源'));
+    final beta = _source(
+      '乙源',
+      url,
+      '[{"title":"乙分类","url":"/cat"}]',
+    ).copyWith(sourceKey: BookSource.variantKey(url, '乙源'));
+    final client = FakeSourceHttpClient({'$url/cat': 'one'});
+    final parser = _parser(client);
+    final repository = InMemoryBookSourceRepository(
+      initialSources: [alpha, beta],
+    );
+
+    await _pumpPage(
+      tester,
+      repository: repository,
+      client: client,
+      parser: parser,
+      size: const Size(821, 1050),
+      initialSourceUrl: alpha.sourceKey,
+    );
+    expect(_choice('甲分类'), findsOneWidget);
+    expect(_choice('乙分类'), findsNothing);
+
+    await tester.tap(_choice('甲分类'));
+    await tester.pumpAndSettle();
+    expect(find.byType(CategoryBookList), findsOneWidget);
+    expect(find.text('发现的书'), findsWidgets);
+
+    // 定向进入同址异名的乙源：旧结果清空、旧源收起，只展开乙源。
+    await _pumpPage(
+      tester,
+      repository: repository,
+      client: client,
+      parser: parser,
+      size: const Size(821, 1050),
+      initialSourceUrl: beta.sourceKey,
+      discoverJumpRevision: 1,
+    );
+    expect(_choice('乙分类'), findsOneWidget);
+    expect(_choice('甲分类'), findsNothing);
+    expect(find.byType(CategoryBookList), findsNothing);
+    expect(find.text('选择一个书源分类查看书单。'), findsOneWidget);
+  });
+
+  testWidgets('定向目标缺少发现入口时清掉旧结果，不继续显示上一个源', (tester) async {
+    const aUrl = 'https://a.test';
+    final a = _source('甲源', aUrl, '[{"title":"甲类","url":"/a"}]');
+    final client = FakeSourceHttpClient({'$aUrl/a': 'one'});
+    final parser = _parser(client);
+    final repository = InMemoryBookSourceRepository(initialSources: [a]);
+
+    await _pumpPage(
+      tester,
+      repository: repository,
+      client: client,
+      parser: parser,
+      size: const Size(821, 1050),
+      initialSourceUrl: aUrl,
+    );
+    await tester.tap(_choice('甲类'));
+    await tester.pumpAndSettle();
+    expect(find.byType(CategoryBookList), findsOneWidget);
+
+    // 定向到一个没有发现入口的书源：旧结果必须清掉。
+    await _pumpPage(
+      tester,
+      repository: repository,
+      client: client,
+      parser: parser,
+      size: const Size(821, 1050),
+      initialSourceUrl: 'https://missing.test',
+      discoverJumpRevision: 1,
+    );
+    expect(find.byType(CategoryBookList), findsNothing);
+    expect(find.text('选择一个书源分类查看书单。'), findsOneWidget);
+  });
+
+  testWidgets('窄屏长目录定向到屏外目标时自动滚到目标，分类入口可直接点击', (tester) async {
+    const sourceCount = 20;
+    String pad(int value) => value.toString().padLeft(2, '0');
+    final sources = [
+      for (var i = 1; i <= sourceCount; i++)
+        _source(
+          '源${pad(i)}',
+          'https://s$i.test',
+          '[{"title":"分类${pad(i)}","url":"/list"}]',
+        ),
+    ];
+    final client = FakeSourceHttpClient({});
+    final parser = _parser(client);
+    final repository = InMemoryBookSourceRepository(initialSources: sources);
+
+    // 定向到目录末项：目标书源原本在窄屏可视区之外，
+    // 页面应自行滚到目标，末项的分类入口无需人工滚动即可点击。
+    await _pumpPage(
+      tester,
+      repository: repository,
+      client: client,
+      parser: parser,
+      size: const Size(390, 844),
+      initialSourceUrl: 'https://s$sourceCount.test',
+    );
+    expect(_choice('分类${pad(sourceCount)}'), findsOneWidget);
+    expect(_choice('分类${pad(sourceCount)}').hitTestable(), findsOneWidget);
+    expect(_choice('分类${pad(sourceCount - 1)}'), findsNothing);
+
+    // 目标分类入口无需人工滚动即可点击：点下去能进入书单视图。
+    await tester.tap(_choice('分类${pad(sourceCount)}'));
+    await tester.pumpAndSettle();
+    expect(find.byType(CategoryBookList), findsOneWidget);
+
+    // 再定向回目录首项：同样应自动滚回目标位置，首项分类入口直接可点击。
+    await _pumpPage(
+      tester,
+      repository: repository,
+      client: client,
+      parser: parser,
+      size: const Size(390, 844),
+      initialSourceUrl: 'https://s1.test',
+      discoverJumpRevision: 1,
+    );
+    expect(_choice('分类${pad(1)}'), findsOneWidget);
+    expect(_choice('分类${pad(1)}').hitTestable(), findsOneWidget);
+    expect(_choice('分类${pad(sourceCount)}'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('发现分类失败逐个记录到操作日志并附带详情与堆栈', (tester) async {
+    final first = _source('破源一', 'https://bad1.test', 'not json');
+    final second = _source('破源二', 'https://bad2.test', '[{}]');
+    final client = FakeSourceHttpClient({});
+    await _pumpPage(
+      tester,
+      repository: InMemoryBookSourceRepository(initialSources: [first, second]),
+      client: client,
+    );
+    expect(find.text('发现书源读取失败'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('查看日志'));
+    await tester.pumpAndSettle();
+    final logText = tester
+        .widget<SelectableText>(find.byType(SelectableText))
+        .data!;
+    expect(logText, contains('#1 破源一'));
+    expect(logText, contains('#2 破源二'));
+    expect(logText, contains('错误:解析失败(格式错误)'));
+    expect(logText, contains('↳ 详情:'));
+    expect(logText, contains('phase=explore'));
+    expect(logText, contains('↳ 堆栈:'));
+    expect(logText, contains('成功 0 / 失败 2'));
+    expect(logText, contains('[发现分类] 全部失败'));
+  });
+
+  testWidgets('发现分类遇到非解析异常也记录且不会卡在加载中', (tester) async {
+    final source = _source(
+      '怪物源',
+      'https://boom.test',
+      '[{"title":"甲类","url":"/list"}]',
+    );
+    final client = FakeSourceHttpClient({});
+    await _pumpPage(
+      tester,
+      repository: InMemoryBookSourceRepository(initialSources: [source]),
+      client: client,
+      parser: _StateErrorParser(client),
+    );
+    expect(find.text('正在读取发现书源…'), findsNothing);
+    expect(find.text('发现书源读取失败'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('查看日志'));
+    await tester.pumpAndSettle();
+    final logText = tester
+        .widget<SelectableText>(find.byType(SelectableText))
+        .data!;
+    expect(logText, contains('[发现分类] 异常 #1 怪物源'));
+    expect(logText, contains('错误:其他'));
+    expect(logText, contains('type=StateError'));
+    expect(logText, contains('未预期异常'));
+    expect(logText, contains('↳ 堆栈:'));
+  });
+  testWidgets('发现分类首次瞬态失败后重试成功并记录重试次数', (tester) async {
+    final source = _source(
+      '抖动源',
+      'https://flaky.test',
+      '[{"title":"人文","url":"/history"}]',
+    );
+    final client = FakeSourceHttpClient({'https://flaky.test/history': 'one'});
+    final parser = _ScriptedExploreParser(
+      client,
+      onCall: (call) async {
+        if (call == 1) {
+          throw const ParserException(
+            kind: ParserErrorKind.http,
+            phase: 'explore',
+            message: '网络抖动',
+            statusCode: 503,
+          );
+        }
+        return const <ExploreCategory>[
+          ExploreCategory(title: '人文', url: '/history'),
+        ];
+      },
+    );
+    await _pumpPage(
+      tester,
+      repository: InMemoryBookSourceRepository(initialSources: [source]),
+      client: client,
+      parser: parser,
+      exploreRetryPolicy: const ParserRetryPolicy(
+        timeout: Duration(seconds: 1),
+        maxRetries: 2,
+        retryDelay: Duration.zero,
+      ),
+    );
+
+    expect(parser.calls, 2);
+    expect(_choice('人文'), findsOneWidget);
+    await tester.tap(find.byTooltip('查看日志'));
+    await tester.pumpAndSettle();
+    final logText = tester
+        .widget<SelectableText>(find.byType(SelectableText))
+        .data!;
+    expect(logText, contains('[发现分类] 重试成功 #1 抖动源'));
+    expect(logText, contains('重试1次后成功'));
+  });
+
+  testWidgets('发现分类不可重试的解析错误不重试', (tester) async {
+    final source = _source(
+      '固定源',
+      'https://stable.test',
+      '[{"title":"人文","url":"/history"}]',
+    );
+    final client = FakeSourceHttpClient({'https://stable.test/history': 'one'});
+    final parser = _ScriptedExploreParser(
+      client,
+      onCall: (call) async {
+        if (call == 1) {
+          throw const ParserException(
+            kind: ParserErrorKind.invalidFormat,
+            phase: 'explore',
+            message: '格式错误',
+          );
+        }
+        return const <ExploreCategory>[
+          ExploreCategory(title: '人文', url: '/history'),
+        ];
+      },
+    );
+    await _pumpPage(
+      tester,
+      repository: InMemoryBookSourceRepository(initialSources: [source]),
+      client: client,
+      parser: parser,
+      exploreRetryPolicy: const ParserRetryPolicy(
+        timeout: Duration(seconds: 1),
+        maxRetries: 2,
+        retryDelay: Duration.zero,
+      ),
+    );
+
+    expect(parser.calls, 1);
+    expect(find.text('发现书源读取失败'), findsOneWidget);
+    await tester.tap(find.byTooltip('查看日志'));
+    await tester.pumpAndSettle();
+    final logText = tester
+        .widget<SelectableText>(find.byType(SelectableText))
+        .data!;
+    expect(logText, contains('[发现分类] 失败 #1 固定源'));
+    expect(logText, contains('重试0次'));
+    expect(logText, contains('kind=invalidFormat'));
+  });
+
+  testWidgets('发现分类单次超时按可重试失败处理且不卡加载', (tester) async {
+    final source = _source(
+      '慢源',
+      'https://slow.test',
+      '[{"title":"人文","url":"/history"}]',
+    );
+    final client = FakeSourceHttpClient({'https://slow.test/history': 'one'});
+    final parser = _ScriptedExploreParser(
+      client,
+      onCall: (_) => Completer<List<ExploreCategory>>().future,
+    );
+    await _pumpPage(
+      tester,
+      repository: InMemoryBookSourceRepository(initialSources: [source]),
+      client: client,
+      parser: parser,
+      exploreRetryPolicy: const ParserRetryPolicy(
+        timeout: Duration(milliseconds: 50),
+        maxRetries: 1,
+        retryDelay: Duration.zero,
+      ),
+    );
+
+    expect(parser.calls, 2);
+    expect(find.text('正在读取发现书源…'), findsNothing);
+    expect(find.text('发现书源读取失败'), findsOneWidget);
+    await tester.tap(find.byTooltip('查看日志'));
+    await tester.pumpAndSettle();
+    final logText = tester
+        .widget<SelectableText>(find.byType(SelectableText))
+        .data!;
+    expect(logText, contains('[发现分类] 失败 #1 慢源'));
+    expect(logText, contains('重试1次'));
+    expect(logText, contains('kind=http'));
+    expect(logText, contains('msg=解析超时'));
+  });
+}
+
+/// 逐源解析行为可控的假解析器：记录调用次数并按次序返回预设结果。
+class _ScriptedExploreParser extends SourceParser {
+  _ScriptedExploreParser(FakeSourceHttpClient client, {required this.onCall})
+    : super(httpClient: client, ruleEngine: FakeRuleEngine((_) => many([])));
+
+  final Future<List<ExploreCategory>> Function(int call) onCall;
+  int calls = 0;
+
+  @override
+  Future<List<ExploreCategory>> parseExploreUrlAsync(
+    BookSource source, {
+    String phase = 'explore',
+  }) {
+    calls++;
+    return onCall(calls);
+  }
+}
+
+class _StateErrorParser extends SourceParser {
+  _StateErrorParser(FakeSourceHttpClient client)
+    : super(httpClient: client, ruleEngine: FakeRuleEngine((_) => many([])));
+
+  @override
+  Future<List<ExploreCategory>> parseExploreUrlAsync(
+    BookSource source, {
+    String phase = 'explore',
+  }) async {
+    throw StateError('未预期异常');
+  }
 }

@@ -16,9 +16,11 @@ import 'package:legado_cross/features/reader/presentation/book_sources_page.dart
 import 'package:legado_cross/features/reader/presentation/category_book_list.dart';
 import 'package:legado_cross/features/reader/presentation/discover_page.dart';
 import 'package:legado_cross/features/reader/presentation/image_reader_page.dart';
+import 'package:legado_cross/features/reader/presentation/ai_assistant/ai_assistant_tab.dart';
 import 'package:legado_cross/features/reader/presentation/reader_page.dart';
 import 'package:legado_cross/features/reader/presentation/reader_shell.dart';
 import 'package:legado_cross/features/reader/presentation/reader_theme.dart';
+import 'package:legado_cross/features/reader/presentation/shelf_page.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/parser/parser_test_support.dart';
@@ -691,6 +693,31 @@ void main() {
     expect(find.text('1 / 1 个发现书源'), findsOneWidget);
     expect(_sourceHeading('山川文库'), findsOneWidget);
     expect(_choice('人文'), findsOneWidget);
+  });
+
+  testWidgets('手机底栏 AI 助手 tab：进入显示未接入提示，可切回书架', (tester) async {
+    await _pumpShell(tester, sources: [_textSource]);
+    final shelfNav = tester.widget<NavigationBar>(
+      find.byType(NavigationBar),
+    );
+    expect(
+      shelfNav.destinations,
+      hasLength(4),
+      reason: '书架手机底栏应有书架/发现/书源/AI 助手 4 项',
+    );
+
+    await _tapNav(tester, 'AI 助手');
+    expect(find.byType(AiAssistantTab), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey<String>('ai-assistant-no-controller')),
+      findsOneWidget,
+      reason: '未注入 Agent 控制器时应给出提示而不是启动宿主',
+    );
+    expect(find.byType(ShelfPage), findsNothing);
+
+    await _tapNav(tester, '书架');
+    expect(find.byType(ShelfPage), findsOneWidget, reason: '点底栏书架应回到书架页');
+    expect(find.byType(AiAssistantTab), findsNothing);
   });
 
   testWidgets('在架书：阅读器→详情→选另一章返回即实际跳转，退出重开保存；同章再次指令仍回到该章，普通继续阅读不回写', (

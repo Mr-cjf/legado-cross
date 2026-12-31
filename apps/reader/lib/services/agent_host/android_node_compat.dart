@@ -22,16 +22,17 @@ const List<String> androidNodeCompatInternalModules = <String>[
 /// - 用 `node:module` 的 `registerHooks({resolve})` 仅将精确包名
 ///   `node-addon-require-builtin` 解析到本模块，其余一律交给 `nextResolve`；
 /// - `module.exports.requireBuiltin(id)` 仅允许上述 5 个固定内置模块，由
-///   `--expose-internals` 下的原生 `require` 提供，不接受任意路径或求值。
+///   `--expose-internals` 下的原生 `require` 提供，不接受任意路径或求值；
+/// - 仅为官方会话持久化入口提供 flock ESM，委托 APK 固定引导器锁定继承 fd。
 const String androidNodeCompatModuleSource =
-    r'''// legado-cross Android Node preload adapter (v1).
+    r'''// legado-cross Android Node preload adapter (v2).
 // Loaded via: node --expose-internals --require <this file> <entry>
 // Resolves only the exact bare package name "node-addon-require-builtin" to
 // this module and exposes requireBuiltin() for five fixed Node internals.
 'use strict';
 
 const { registerHooks } = require('node:module');
-const { pathToFileURL } = require('node:url');
+const { pathToFileURL, fileURLToPath } = require('node:url');
 
 const ADAPTER_PACKAGE = 'node-addon-require-builtin';
 const ALLOWED_INTERNALS = new Set([
@@ -44,17 +45,104 @@ const ALLOWED_INTERNALS = new Set([
 
 const nativeRequire = require;
 const selfUrl = pathToFileURL(__filename).href;
+const FLOCK_PACKAGE = '@deepseek-ai/node-addon-system/flock';
+const flockUrl = 'legado:android-session-flock';
+
+function isSessionPersistenceImporter(parentURL) {
+  try {
+    const url = new URL(parentURL);
+    if (url.protocol !== 'file:' || url.host || url.search || url.hash) return false;
+    const path = fileURLToPath(url);
+    return pathToFileURL(path).href === parentURL &&
+      path.endsWith('/node_modules/@deepseek-ai/dsh-session-persistence-jsonl/lib/index.js');
+  } catch (_) {
+    return false;
+  }
+}
+
+// No shell, arbitrary executable, arguments, environment forwarding or empty lock.
+async function tryLockExclusive(fd) {
+  const { fstatSync, lstatSync, realpathSync } = require('node:fs');
+  const { dirname } = require('node:path');
+  const { spawn } = require('node:child_process');
+  const failure = (code = 'ERR_LEGADO_FLOCK_FAILED') =>
+    Object.assign(new Error('Android session lock failed'), { code });
+  if (!Number.isInteger(fd) || fd < 0 || fd > 0x7fffffff) {
+    throw failure('ERR_INVALID_ARG_VALUE');
+  }
+  // Check an open regular file before handing the descriptor to another process.
+  if (!fstatSync(fd).isFile()) throw failure('ERR_INVALID_ARG_VALUE');
+  const executable = process.execPath;
+  // A desktop/debug Node may exit 1 for an unknown flag: that is NOT contention.
+  // Only the APK-installed, non-symlink native launcher implements this protocol.
+  if (process.platform !== 'android' ||
+      !/^\/data\/app\/(?:[A-Za-z0-9_+=.~\-]+\/)+lib\/(?:arm64|arm|x86_64|x86)\/liblegado_node\.so$/.test(executable) ||
+      realpathSync(executable) !== executable ||
+      !lstatSync(executable).isFile()) {
+    throw failure('ERR_LEGADO_FLOCK_RUNTIME');
+  }
+  await new Promise((resolve, reject) => {
+    let child;
+    let timer;
+    let settled = false;
+    const finish = (error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (error) reject(error); else resolve();
+    };
+    try {
+      child = spawn(executable, ['--legado-lock-fd'], {
+        stdio: ['ignore', 'ignore', 'ignore', fd],
+        shell: false,
+        env: { LD_LIBRARY_PATH: dirname(executable) },
+      });
+      child.once('error', () => finish(failure()));
+      child.once('exit', (code, signal) => {
+        if (signal || (code !== 0 && code !== 1)) finish(failure());
+        else finish(code === 1 ? failure('EAGAIN') : null);
+      });
+      timer = setTimeout(() => {
+        // Mark failure before killing so an exit race can never report success.
+        finish(failure('ERR_LEGADO_FLOCK_TIMEOUT'));
+        try { child.kill('SIGKILL'); } catch (_) { /* Already rejected. */ }
+      }, 3000);
+    } catch (_) {
+      finish(failure());
+    }
+  });
+}
+
+// The ESM wrapper has only the official async named export; implementation stays
+// in this preload rather than modifying any upstream package.
+const flockSource = 'import compat from ' + JSON.stringify(selfUrl) + ';\n' +
+  'export async function tryLockExclusive(fd) { await compat.tryLockExclusive(fd); }\n';
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
     if (specifier === ADAPTER_PACKAGE) {
       return { url: selfUrl, shortCircuit: true };
     }
+    if (specifier === FLOCK_PACKAGE && isSessionPersistenceImporter(context.parentURL)) {
+      return { url: flockUrl, shortCircuit: true };
+    }
+    if (specifier === flockUrl) {
+      throw Object.assign(new Error('Unsupported lock import'), {
+        code: 'ERR_LEGADO_FLOCK_IMPORTER',
+      });
+    }
     return nextResolve(specifier, context);
+  },
+  load(url, context, nextLoad) {
+    if (url === flockUrl) {
+      return { format: 'module', source: flockSource, shortCircuit: true };
+    }
+    return nextLoad(url, context);
   },
 });
 
 module.exports = {
+  tryLockExclusive,
   requireBuiltin(id) {
     if (typeof id !== 'string' || !ALLOWED_INTERNALS.has(id)) {
       const error = new Error('unsupported internal module: ' + String(id));

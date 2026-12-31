@@ -1,15 +1,15 @@
 import 'dart:async';
 
 import '../services/agent_host/agent_host.dart';
-import '../services/agent_host/sdk_agent_host.dart';
+import '../services/agent_host/web_agent_host.dart';
 
-/// 创建内部 [SdkAgentHost] 实例的工厂（测试可注入轻量 fake）。
+/// 创建内部 [WebAgentHost] 实例的工厂（测试可注入轻量 fake）。
 typedef AgentHostFactory = AgentHost Function();
 
 /// 身份稳定的内嵌 Agent 宿主代理。
 ///
 /// 7G 的 `AgentChatController` 构造时订阅一次 [events]，并只调用 [AgentHost]
-/// 接口；本代理内部持有当前 `SdkAgentHost` 实例，可在不更换代理对象的前提下
+/// 接口；本代理内部持有当前 `WebAgentHost` 实例，可在不更换代理对象的前提下
 /// 通过 [start] / [restartWithConfig] / [stop] 更换或重启内部实例：
 /// - 自身 [events] 为广播流，持续转发当前内部实例的事件；内部实例切换期间
 ///   订阅者无需重新订阅；
@@ -22,7 +22,7 @@ class EmbeddedAgentHost implements AgentHost {
   EmbeddedAgentHost({
     AgentHostFactory? hostFactory,
     this.closeGrace = const Duration(seconds: 5),
-  }) : _hostFactory = hostFactory ?? SdkAgentHost.new;
+  }) : _hostFactory = hostFactory ?? WebAgentHost.new;
 
   final AgentHostFactory _hostFactory;
 
@@ -149,7 +149,14 @@ class EmbeddedAgentHost implements AgentHost {
     return _inner?.state ?? AgentHostState.stopped;
   }
 
-  /// 启动宿主：若已有内部实例先停掉旧的，再创建新 [SdkAgentHost] 并启动。
+  /// 当前内部 Web 宿主的本地地址；内部实例不是 [WebAgentHost]（未启动、
+  /// 已停止或测试注入的 fake）时为 null。
+  Uri? get webUri {
+    final inner = _inner;
+    return inner is WebAgentHost ? inner.webUri : null;
+  }
+
+  /// 启动宿主：若已有内部实例先停掉旧的，再创建新 [WebAgentHost] 并启动。
   @override
   Future<HostStartInfo> start(ResolvedAgentLaunchConfig config) {
     return _serial(() async {
@@ -236,7 +243,7 @@ class EmbeddedAgentHost implements AgentHost {
     });
   }
 
-  /// 幂等关闭：不排在长 start 之后（直接并发关闭在途内部实例，SdkAgentHost.close
+  /// 幂等关闭：不排在长 start 之后（直接并发关闭在途内部实例，内部实例 close
   /// 会中止在途启动），以 [closeGrace] 为界完成事件流关闭与 `closed` 终态。
   @override
   Future<void> close() => _closeFuture ??= _close();

@@ -10,6 +10,7 @@ export 'default_rule_engine.dart';
 export 'html_xpath.dart';
 export 'in_memory_cookie_store.dart';
 export 'js_evaluator.dart';
+export 'js_interpreter_evaluator.dart';
 export 'json_path.dart';
 export 'regex_rule.dart';
 export 'rule_parser.dart';

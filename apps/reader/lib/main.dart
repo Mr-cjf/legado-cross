@@ -177,6 +177,29 @@ class _BootstrapAppState extends State<_BootstrapApp> {
   }
 }
 
+/// 正式退出编排：先同步封锁启动，再等待所有者关闭运行时；重复请求共享结果。
+/// 注入关闭函数使测试无需启动进程即可覆盖关窗期间的在途任务。
+class ReaderRuntimeShutdown {
+  ReaderRuntimeShutdown({required this.closeRuntime, this.agentController});
+
+  final Future<void> Function() closeRuntime;
+  final AgentIntegrationController? agentController;
+  Future<void>? _closeFuture;
+
+  Future<void> close() {
+    agentController?.prepareForShutdown();
+    return _closeFuture ??= _close();
+  }
+
+  Future<void> _close() async {
+    try {
+      await closeRuntime();
+    } catch (error, stack) {
+      debugPrint('关闭运行时失败: $error\n$stack');
+    }
+  }
+}
+
 /// 应用根：持有 [AppRuntime]，在系统退出请求或 dispose 时关闭运行时。
 class _ReaderRoot extends StatefulWidget {
   const _ReaderRoot({
@@ -195,10 +218,15 @@ class _ReaderRoot extends StatefulWidget {
 
 class _ReaderRootState extends State<_ReaderRoot> {
   late final AppLifecycleListener _lifecycle;
+  late final ReaderRuntimeShutdown _shutdown;
 
   @override
   void initState() {
     super.initState();
+    _shutdown = ReaderRuntimeShutdown(
+      closeRuntime: widget.runtime.close,
+      agentController: widget.agentController,
+    );
     _lifecycle = AppLifecycleListener(onExitRequested: _handleExitRequested);
     // 首帧后再初始化 Agent 接入（读取开关、必要时启动本地服务、刷新草案），
     // 不阻塞启动；初始化前控制器保持默认状态（enabled=false、草案为空）。
@@ -218,23 +246,15 @@ class _ReaderRootState extends State<_ReaderRoot> {
   }
 
   Future<AppExitResponse> _handleExitRequested() async {
-    await _closeRuntime();
+    await _shutdown.close();
     return AppExitResponse.exit;
-  }
-
-  Future<void> _closeRuntime() async {
-    try {
-      await widget.runtime.close();
-    } catch (error, stack) {
-      debugPrint('关闭运行时失败: $error\n$stack');
-    }
   }
 
   @override
   void dispose() {
     _lifecycle.dispose();
+    unawaited(_shutdown.close());
     widget.agentController?.dispose();
-    unawaited(_closeRuntime());
     super.dispose();
   }
 

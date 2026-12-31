@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:legado_cross/core/models/book_source.dart';
 import 'package:legado_cross/core/models/rules.dart';
 import 'package:legado_cross/core/parser/parse_models.dart';
+import 'package:legado_cross/core/parser/parser_exception.dart';
 import 'package:legado_cross/core/services/app_services.dart';
 import 'package:legado_cross/features/reader/data/reader_content_repository.dart';
 import 'package:legado_cross/features/reader/data/reader_controller.dart';
@@ -662,11 +663,24 @@ void main() {
     var calls = 0;
     final service = _SourceSearchService(
       createDefaultAppServices(
-        initialSources: const [_firstSource, _secondSource],
+        initialSources: [
+          _firstSource,
+          _secondSource,
+          _thirdSource.copyWith(
+            searchUrl: '/search?q={{java.privateSearch()}}',
+          ),
+        ],
       ),
       (source, keyword) async {
         calls++;
-        if (calls == 1) throw StateError('offline');
+        if (calls == 1) {
+          throw const ParserException(
+            kind: ParserErrorKind.invalidFormat,
+            phase: 'search',
+            message: 'cookie=private',
+            url: 'https://hidden.example/response',
+          );
+        }
         return const [];
       },
     );
@@ -679,13 +693,36 @@ void main() {
     );
 
     await _tapText(tester, '换源');
-    expect(find.text('部分书源查找失败，请重试换源。'), findsOneWidget);
+    expect(find.text('换源查找失败，请重试。'), findsOneWidget);
     expect(find.textContaining('已换到'), findsNothing);
     expect(service.requests, [(_second.origin, _first.name)]);
     expect(find.byType(AlertDialog), findsNothing);
+    await _tapText(tester, '查看明细');
+    final dialog = find.byType(AlertDialog);
+    expect(
+      find.descendant(
+        of: dialog,
+        matching: find.text(_secondSource.bookSourceName),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: dialog,
+        matching: find.text(_thirdSource.bookSourceName),
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('搜索页面格式无法解析。'), findsOneWidget);
+    expect(find.textContaining('不支持'), findsOneWidget);
+    expect(find.textContaining('private'), findsNothing);
+    expect(find.textContaining('hidden.example'), findsNothing);
+    await _tapText(tester, '关闭');
 
     await _tapText(tester, '换源');
     expect(find.text('暂未找到其他可用书源。'), findsOneWidget);
+    expect(find.textContaining('搜索页面格式无法解析'), findsNothing);
+    expect(find.textContaining('不支持'), findsOneWidget);
     expect(service.requests, [
       (_second.origin, _first.name),
       (_second.origin, _first.name),

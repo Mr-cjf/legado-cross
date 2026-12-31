@@ -528,7 +528,7 @@ class OfflineSample {
       updateTime: _readString(book['updateTime']),
       coverUrl: _readString(book['coverUrl']),
       wordCount: _readString(book['wordCount']),
-      origin: source.bookSourceUrl,
+      origin: source.sourceKey,
       originName: source.bookSourceName,
     );
   }

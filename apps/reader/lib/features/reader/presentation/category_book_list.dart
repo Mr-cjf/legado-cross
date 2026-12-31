@@ -27,6 +27,7 @@ class CategoryBookList extends StatefulWidget {
     this.isInShelf,
     this.onBack,
     this.returnFocusNode,
+    this.logButton,
   });
 
   final String sourceName;
@@ -37,10 +38,11 @@ class CategoryBookList extends StatefulWidget {
   final bool ranked;
   final bool hasPageTemplate;
   final bool usePager;
-  final String Function(int page)? pageUrl;
+  final String? Function(int page)? pageUrl;
   final bool Function(SearchBook book)? isInShelf;
   final VoidCallback? onBack;
   final FocusNode? returnFocusNode;
+  final Widget? logButton;
 
   @override
   State<CategoryBookList> createState() => _CategoryBookListState();
@@ -304,6 +306,22 @@ class _CategoryBookListState extends State<CategoryBookList> {
     );
   }
 
+  Widget _withLog(Widget status) {
+    final button = widget.logButton;
+    if (button == null) return status;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        status,
+        Padding(
+          padding: const EdgeInsets.only(bottom: 12),
+          child: Align(alignment: Alignment.centerLeft, child: button),
+        ),
+      ],
+    );
+  }
+
   Widget _status(int shown, {required bool atFooter}) {
     final focus = atFooter ? _summaryFocus : widget.returnFocusNode;
     if (atFooter == (shown > 0)) {
@@ -316,37 +334,43 @@ class _CategoryBookListState extends State<CategoryBookList> {
       }
       final failedPage = _failedPage;
       if (failedPage != null) {
-        return RegionStatus(
-          kind: RegionStatusKind.error,
-          message: '加载失败',
-          description: _errorDescription,
-          cacheNote: _books.isEmpty ? null : '已保留本次加载的 ${_books.length} 本书。',
-          onAction: () => unawaited(_load(failedPage)),
-          returnFocusNode: focus,
+        return _withLog(
+          RegionStatus(
+            kind: RegionStatusKind.error,
+            message: '加载失败',
+            description: _errorDescription,
+            cacheNote: _books.isEmpty ? null : '已保留本次加载的 ${_books.length} 本书。',
+            onAction: () => unawaited(_load(failedPage)),
+            returnFocusNode: focus,
+          ),
         );
       }
     }
     if (!atFooter && shown == 0 && !_loading && _failedPage == null) {
       if (_books.isNotEmpty && widget.isInShelf != null) {
-        return RegionStatus(
-          kind: RegionStatusKind.empty,
-          message: '这一格，暂时留白',
-          description: '当前筛选没有匹配的书。',
-          actionLabel: '清除书单筛选',
-          onAction: () {
-            _selectFilter(_ShelfFilter.all);
-            _allBooksFocus.requestFocus();
-          },
-          returnFocusNode: _allBooksFocus,
+        return _withLog(
+          RegionStatus(
+            kind: RegionStatusKind.empty,
+            message: '这一格，暂时留白',
+            description: '当前筛选没有匹配的书。',
+            actionLabel: '清除书单筛选',
+            onAction: () {
+              _selectFilter(_ShelfFilter.all);
+              _allBooksFocus.requestFocus();
+            },
+            returnFocusNode: _allBooksFocus,
+          ),
         );
       }
-      return RegionStatus(
-        kind: RegionStatusKind.empty,
-        message: '这一格，暂时留白',
-        description: '这个分类还没有可显示的书籍。',
-        actionLabel: widget.onBack == null ? null : '返回书源目录',
-        onAction: widget.onBack,
-        returnFocusNode: widget.returnFocusNode,
+      return _withLog(
+        RegionStatus(
+          kind: RegionStatusKind.empty,
+          message: '这一格，暂时留白',
+          description: '这个分类还没有可显示的书籍。',
+          actionLabel: widget.onBack == null ? null : '返回书源目录',
+          onAction: widget.onBack,
+          returnFocusNode: widget.returnFocusNode,
+        ),
       );
     }
     return RegionStatus(kind: RegionStatusKind.idle, returnFocusNode: focus);

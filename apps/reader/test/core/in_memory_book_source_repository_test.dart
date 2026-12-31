@@ -44,7 +44,10 @@ void main() {
       final text = jsonEncode(<Object?>[
         fullSampleJson(),
         <String, dynamic>{'bookSourceUrl': 'bad-url', 'bookSourceName': '坏源'},
-        <String, dynamic>{'bookSourceUrl': 'https://example.test/s3', 'bookSourceName': 123},
+        <String, dynamic>{
+          'bookSourceUrl': 'https://example.test/s3',
+          'bookSourceName': 123,
+        },
         minimalSampleJson(),
       ]);
       final result = await repo.importJson(text);
@@ -72,10 +75,7 @@ void main() {
     });
 
     test('非对象数组项进入 failures 并标注序号', () async {
-      final text = jsonEncode(<Object?>[
-        'not-an-object',
-        minimalSampleJson(),
-      ]);
+      final text = jsonEncode(<Object?>['not-an-object', minimalSampleJson()]);
       final result = await repo.importJson(text);
 
       expect(result.importedCount, 1);
@@ -103,11 +103,12 @@ void main() {
       expect(failure.issues.single.message, contains('第 1 项'));
     });
 
-    test('重复导入同一 url 覆盖已有书源（upsert）', () async {
+    test('同址同名再次导入更新规则字段并保持原键，不新增条目', () async {
       await repo.importJson(jsonEncode(minimalSampleJson()));
       final updated = <String, dynamic>{
         ...minimalSampleJson(),
-        'bookSourceName': '更新后的书源',
+        'searchUrl': 'https://example.test/s-updated?q={{key}}',
+        'ruleSearch': <String, dynamic>{'bookList': '.updated'},
       };
       final result = await repo.importJson(jsonEncode(updated));
 
@@ -115,7 +116,10 @@ void main() {
       expect(result.hasFailures, isFalse);
       final all = await repo.getAll();
       expect(all.length, 1);
-      expect(all.single.bookSourceName, '更新后的书源');
+      expect(all.single.bookSourceName, '最小书源');
+      expect(all.single.sourceKey, sampleSourceUrlB);
+      expect(all.single.searchUrl, 'https://example.test/s-updated?q={{key}}');
+      expect(all.single.ruleSearch.bookList, '.updated');
     });
 
     test('空数组导入无导入无失败', () async {
@@ -193,7 +197,10 @@ void main() {
       final text = await repo.exportJson(pretty: false);
 
       expect(text.contains('\n'), isFalse);
-      expect(BookSourceCodec.decodeMany(text).single.bookSourceUrl, sampleSourceUrlB);
+      expect(
+        BookSourceCodec.decodeMany(text).single.bookSourceUrl,
+        sampleSourceUrlB,
+      );
     });
 
     test('空仓库导出为空数组', () async {
@@ -249,7 +256,9 @@ void main() {
       );
       expect(ok.isValid, isTrue);
 
-      final bad = await repo.validate(BookSource(bookSourceUrl: '', bookSourceName: ''));
+      final bad = await repo.validate(
+        BookSource(bookSourceUrl: '', bookSourceName: ''),
+      );
       expect(bad.isValid, isFalse);
       expect(bad.errors.map((i) => i.field), contains('bookSourceUrl'));
     });
@@ -272,7 +281,9 @@ void main() {
       final custom = _RejectAllValidator();
       final customRepo = InMemoryBookSourceRepository(validator: custom);
 
-      final result = await customRepo.importJson(jsonEncode(minimalSampleJson()));
+      final result = await customRepo.importJson(
+        jsonEncode(minimalSampleJson()),
+      );
       expect(result.hasFailures, isTrue);
       expect(result.failures.single.issues.single.message, '自定义校验拒绝');
     });
@@ -282,18 +293,12 @@ void main() {
 class _RejectAllValidator implements BookSourceValidator {
   @override
   ValidationResult validate(BookSource source) => const ValidationResult(
-    <ValidationIssue>[
-      ValidationIssue(field: 'custom', message: '自定义校验拒绝'),
-    ],
+    <ValidationIssue>[ValidationIssue(field: 'custom', message: '自定义校验拒绝')],
   );
 
   @override
-  ValidationResult validateJson(Object? rawJson) => validate(
-    BookSource(
-      bookSourceUrl: '',
-      bookSourceName: '',
-    ),
-  );
+  ValidationResult validateJson(Object? rawJson) =>
+      validate(BookSource(bookSourceUrl: '', bookSourceName: ''));
 
   @override
   ValidationResult validateAll(Iterable<BookSource> sources) =>

@@ -94,8 +94,74 @@ class RuleParser {
 
   /// 提取 `<js>...</js>` 中的脚本；无则返回 null。
   static String? extractJsTag(String rule) {
-    final m = RegExp(r'<js>([\s\S]*?)</js>').firstMatch(rule);
-    return m?.group(1);
+    final start = rule.indexOf('<js>');
+    if (start < 0) return null;
+    final close = findJsTagEnd(rule, start + 4);
+    return close < 0 ? null : rule.substring(start + 4, close);
+  }
+
+  /// 从脚本内容起点查找字面量之外的 `</js>`。
+  static int findJsTagEnd(String rule, int bodyStart) {
+    var i = bodyStart;
+    while (i < rule.length) {
+      if (rule.startsWith('</js>', i)) return i;
+      i = skipJsLiteral(rule, i) ?? (i + 1);
+    }
+    return -1;
+  }
+
+  /// 跳过脚本中的引号字面量或 `.match(...)` 的正则字面量。
+  /// 此处只识别边界，脚本路由负责校验内容。
+  static int? skipJsLiteral(String script, int start) {
+    final delimiter = script[start];
+    final isRegex = delimiter == '/' && _isMatchRegexStart(script, start);
+    if (!isRegex && delimiter != "'" && delimiter != '"' && delimiter != '`') {
+      return null;
+    }
+
+    var inCharacterClass = false;
+    for (var i = start + 1; i < script.length; i++) {
+      final c = script[i];
+      if (isRegex && (c == '\r' || c == '\n')) return null;
+      if (c == '\\') {
+        if (isRegex &&
+            i + 1 < script.length &&
+            (script[i + 1] == '\r' || script[i + 1] == '\n')) {
+          return null;
+        }
+        i++;
+        continue;
+      }
+      if (c == delimiter && !inCharacterClass) return i + 1;
+      if (isRegex) {
+        if (c == '[') inCharacterClass = true;
+        if (c == ']') inCharacterClass = false;
+      }
+    }
+    return isRegex ? null : script.length;
+  }
+
+  static bool _isMatchRegexStart(String script, int start) {
+    if (start + 1 >= script.length ||
+        script[start + 1] == '/' ||
+        script[start + 1] == '*') {
+      return false;
+    }
+    final open = _previousNonSpace(script, start - 1);
+    if (open < 0 || script[open] != '(') return false;
+    final name = _previousNonSpace(script, open - 1) - 4;
+    if (name < 1 || !script.startsWith('match', name)) return false;
+    final dot = _previousNonSpace(script, name - 1);
+    return dot >= 0 && script[dot] == '.';
+  }
+
+  static int _previousNonSpace(String script, int i) {
+    while (i >= 0) {
+      final c = script.codeUnitAt(i);
+      if (c != 0x20 && c != 0x09 && c != 0x0a && c != 0x0d) break;
+      i--;
+    }
+    return i;
   }
 }
 

@@ -138,6 +138,28 @@ void main() {
     expect(await repository.getAll(), isEmpty);
   });
 
+  testWidgets('检查提示当前不支持动态模板，保存后保留原配置与发现开关', (tester) async {
+    const source = BookSource(
+      bookSourceUrl: 'https://example.test/dynamic',
+      bookSourceName: '动态书源',
+      searchUrl: '/search?q={{java.privateSearch()}}',
+      ruleSearch: BookListRule(bookList: 'rows'),
+      exploreUrl: '推荐::/browse',
+      enabledExplore: true,
+    );
+    final repository = InMemoryBookSourceRepository(initialSources: [source]);
+    await _pumpEditor(tester, repository, source: source);
+    await _tap(tester, '检查规则');
+    expect(find.text('格式与结构已检查'), findsOneWidget);
+    expect(find.textContaining('不支持'), findsOneWidget);
+    expect(find.textContaining('privateSearch'), findsNothing);
+    await _tap(tester, '保存书源');
+    final saved = (await repository.getAll()).single;
+    expect(saved.searchUrl, source.searchUrl);
+    expect(saved.enabled, isTrue);
+    expect(saved.enabledExplore, isTrue);
+  });
+
   testWidgets('非字段校验错误写入提示，避免无标记可查', (tester) async {
     final source = BookSource.fromJson({
       'bookSourceUrl': 'https://example.test/source',
@@ -163,7 +185,7 @@ void main() {
     expect(find.byType(BookSourceEditor), findsOneWidget);
   });
 
-  testWidgets('同址新建提示从列表编辑，修改保留旧键及未知规则字段', (tester) async {
+  testWidgets('同名同址新建提示从列表编辑，同址异名独立新建，修改保留旧键及未知规则字段', (tester) async {
     final original = BookSource.fromJson({
       'bookSourceUrl': 'https://example.test',
       'bookSourceName': '旧书局',
@@ -181,18 +203,31 @@ void main() {
     final repository = InMemoryBookSourceRepository(initialSources: [original]);
     await _pumpEditor(tester, repository);
     await _enter(tester, 'bookSourceUrl', 'https://example.test/#new');
-    await _enter(tester, 'bookSourceName', '会冲突的书局');
+    await _enter(tester, 'bookSourceName', '旧书局');
     await _tap(tester, '保存书源');
-    expect(find.text('已有同地址的书源，请从列表编辑。'), findsOneWidget);
+    expect(find.text('已有同名同地址的书源，请从列表编辑。'), findsOneWidget);
     expect((await repository.getAll()).single.bookSourceName, '旧书局');
 
-    await tester.tap(find.byTooltip('关闭'));
-    await tester.pumpAndSettle();
+    await _enter(tester, 'bookSourceName', '同址新书局');
+    await _tap(tester, '保存书源');
+    expect(find.byType(BookSourceEditor), findsNothing);
+    final two = await repository.getAll();
+    expect(two, hasLength(2));
+    final created = two.firstWhere((item) => item.bookSourceName == '同址新书局');
+    expect(created.bookSourceUrl, 'https://example.test/');
+    expect(created.sourceKey, isNot(original.sourceKey));
+    expect(
+      two.firstWhere((item) => item.bookSourceName == '旧书局').sourceKey,
+      original.sourceKey,
+    );
+
     await _pumpEditor(tester, repository, source: original);
     expect(tester.widget<TextField>(_field('bookSourceUrl')).readOnly, isTrue);
     await _enter(tester, 'bookSourceName', '新版书局');
     await _tap(tester, '保存书源');
-    final saved = (await repository.getAll()).single;
+    final saved = await repository.getByUrl(original.sourceKey);
+    expect(saved, isNotNull);
+    expect(saved!.sourceKey, original.sourceKey);
     expect(saved.bookSourceUrl, original.bookSourceUrl);
     expect(saved.bookSourceName, '新版书局');
     expect(saved.bookSourceType, 2);
@@ -203,6 +238,32 @@ void main() {
     expect(saved.ruleContent.extra['custom'], [1, 2]);
     expect(saved.extra['board'], '榜单');
     expect(saved.extra['futureSetting'], {'keep': true});
+    expect(await repository.getByUrl(created.sourceKey), isNotNull);
+  });
+
+  testWidgets('编辑改名撞另一同址书源时提示且不写入', (tester) async {
+    final original = BookSource.fromJson({
+      'bookSourceUrl': 'https://example.test/source',
+      'bookSourceName': '旧书局',
+    });
+    final variant = original.copyWith(
+      bookSourceName: '同址新书局',
+      sourceKey: BookSource.allocateSourceKey(original.bookSourceUrl, '同址新书局', {
+        original.sourceKey,
+      }),
+    );
+    final repository = InMemoryBookSourceRepository(
+      initialSources: [original, variant],
+    );
+    await _pumpEditor(tester, repository, source: original);
+    await _enter(tester, 'bookSourceName', '同址新书局');
+    await _tap(tester, '保存书源');
+    expect(find.text('已有同名同地址的书源，请从列表编辑。'), findsOneWidget);
+    expect((await repository.getAll()), hasLength(2));
+    expect(
+      (await repository.getByUrl(original.sourceKey))!.bookSourceName,
+      '旧书局',
+    );
   });
 
   testWidgets('手机底部抽屉在键盘遮挡时可滚动，跨断点保留当前草稿', (tester) async {

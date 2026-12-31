@@ -4,7 +4,6 @@ import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/models/book_source.dart';
-import '../../../services/agent_host/agent_host.dart' show AgentMode;
 import '../../../services/app_update/app_update_service.dart';
 import '../application/agent_integration_controller.dart';
 import '../data/reader_controller.dart';
@@ -14,10 +13,10 @@ import 'add_source_dialog.dart';
 import 'agent_integration_panel.dart';
 import 'app_update_dialog.dart';
 import 'book_cover.dart';
-import 'embedded_agent_gate.dart';
 import 'reader_theme.dart';
 import 'region_status.dart';
 import 'shelf_components.dart';
+import 'source_log_sheet.dart';
 
 /// 打开书籍回调；[restart] 为 true 表示从第一章开头重新阅读。
 typedef OpenBookCallback = void Function(BookshelfBook book, {bool restart});
@@ -42,6 +41,7 @@ class ShelfPage extends StatefulWidget {
     this.onOpenDiscover,
     this.onOpenSearch,
     this.onOpenSources,
+    this.onOpenAssistant,
     this.onOpenDetail,
     this.onImportSources,
     this.isActive = true,
@@ -58,6 +58,9 @@ class ShelfPage extends StatefulWidget {
   final VoidCallback? onOpenDiscover;
   final VoidCallback? onOpenSearch;
   final ShelfOpenSourcesCallback? onOpenSources;
+
+  /// 打开「AI 助手」标签页的回调；为 null 时手机底栏与桌面侧栏不显示该入口。
+  final VoidCallback? onOpenAssistant;
   final ShelfOpenDetailCallback? onOpenDetail;
 
   /// 打开「添加书源」入口的回调；由壳层注入时负责弹出添加书源对话框、
@@ -87,6 +90,9 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
   bool _showShelfSearch = false;
   bool _listLayout = false;
   bool _busy = false;
+
+  /// 书架本地操作日志：只记录书源快照读取，不发起网络请求。
+  final SourceOperationLog _log = SourceOperationLog();
 
   /// 注入的导入书源回调是否正在进行，防止连点重复弹出。
   bool _importingSources = false;
@@ -159,6 +165,7 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
     _shelfSearch.dispose();
     _shelfSearchFocus.dispose();
     _shelfSearchButtonFocus.dispose();
+    _log.dispose();
     super.dispose();
   }
 
@@ -197,15 +204,18 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
   Future<void> _refreshSources() async {
     final request = ++_sourceRequest;
     try {
-      final sources = await widget.importService.services.repository.getAll();
+      final sources = await _log.run(
+        '书源读取',
+        () => widget.importService.services.repository.getAll(),
+      );
       if (!mounted || request != _sourceRequest) return;
       setState(
         () => _sources = {
-          for (final source in sources) source.bookSourceUrl.trim(): source,
+          for (final source in sources) source.sourceKey.trim(): source,
         },
       );
     } catch (_) {
-      // 书源库暂时不可读时，先展示书架快照。
+      // 书源库暂时不可读时先展示书架快照；失败类别已由本地操作日志记录。
     }
   }
 
@@ -214,11 +224,13 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
   };
 
   String _sourceNameOf(BookshelfBook book) {
-    final name = _sources[book.sourceUrl.trim()]?.bookSourceName.trim();
+    // book.sourceUrl 为来源键 sourceKey（旧书源即 bookSourceUrl）。
+    final source = _sources[book.sourceUrl.trim()];
+    final name = source?.bookSourceName.trim();
     if (name != null && name.isNotEmpty) return name;
-    return book.sourceName.trim().isNotEmpty
-        ? book.sourceName.trim()
-        : book.sourceUrl.trim();
+    if (book.sourceName.trim().isNotEmpty) return book.sourceName.trim();
+    // 仅真实 bookSourceUrl 可辨认时展示网址；内部键缺失时展示缺源文案。
+    return sourceFallbackLabel(source?.bookSourceUrl, book.sourceUrl);
   }
 
   bool _matchesShelfQuery(BookshelfBook book, String query) =>
@@ -340,27 +352,6 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
     );
   }
 
-  /// 打开内嵌 dsh 会话页（仅内嵌模式下显示入口）。
-  Future<void> _onOpenEmbeddedAgent() async {
-    final agent = widget.agentController;
-    if (agent == null) return;
-    final chat = agent.ensureChatController();
-    await Navigator.of(context).push<void>(
-      MaterialPageRoute<void>(
-        builder: (routeContext) => Scaffold(
-          backgroundColor: ShelfPalette.bg,
-          body: SafeArea(
-            child: EmbeddedAgentGate(
-              chatController: chat,
-              integrationController: agent,
-              onBack: () => Navigator.of(routeContext).pop(),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
   Future<void> _onRemove(BookshelfBook book) async {
     if (!await confirmShelfBookRemoval(context, book) || !mounted) return;
     try {
@@ -456,6 +447,7 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
                                   onOpenSources: widget.onOpenSources == null
                                       ? null
                                       : _onOpenSources,
+                                  onOpenAssistant: widget.onOpenAssistant,
                                 ),
                               Expanded(
                                 key: const ValueKey('shelf-workspace'),
@@ -474,7 +466,8 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
                         ),
                         if (compact &&
                             (widget.onOpenDiscover != null ||
-                                widget.onOpenSources != null))
+                                widget.onOpenSources != null ||
+                                widget.onOpenAssistant != null))
                           _buildMobileNavigation(),
                       ],
                     );
@@ -537,37 +530,13 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
                       workspaceWidth,
                       short,
                     ),
-                    if ((!formFactor.isExpanded &&
-                            widget.agentController != null) ||
-                        widget.agentController?.mode == AgentMode.embedded)
+                    if (!formFactor.isExpanded &&
+                        widget.agentController != null)
                       Padding(
                         padding: const EdgeInsets.only(bottom: 12),
-                        child: Wrap(
-                          spacing: 8,
-                          runSpacing: 8,
-                          children: [
-                            if (!formFactor.isExpanded &&
-                                widget.agentController != null)
-                              AgentEntryButton(
-                                controller: widget.agentController!,
-                                onPressed: _onOpenAgent,
-                              ),
-                            if (widget.agentController?.mode ==
-                                AgentMode.embedded)
-                              OutlinedButton.icon(
-                                key: ValueKey<String>(
-                                  formFactor.isExpanded
-                                      ? 'shelf-embedded-agent-button-desktop'
-                                      : 'shelf-embedded-agent-button',
-                                ),
-                                onPressed: _onOpenEmbeddedAgent,
-                                icon: const Icon(
-                                  Icons.smart_toy_outlined,
-                                  size: 18,
-                                ),
-                                label: const Text('AI 助手'),
-                              ),
-                          ],
+                        child: AgentEntryButton(
+                          controller: widget.agentController!,
+                          onPressed: _onOpenAgent,
                         ),
                       ),
                     if (continued &&
@@ -723,6 +692,7 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
               onPressed: _busy ? null : _onAddSource,
               icon: const Icon(Icons.add_link_rounded),
             ),
+          SourceLogButton(log: _log, compact: true),
           if (!formFactor.isExpanded && _appUpdateService != null)
             AppUpdateEntryButton(
               iconOnly:
@@ -765,6 +735,14 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
             label: '书源',
           ),
           _onOpenSources,
+        ),
+      if (widget.onOpenAssistant != null)
+        (
+          const NavigationDestination(
+            icon: Icon(Icons.smart_toy_outlined),
+            label: 'AI 助手',
+          ),
+          widget.onOpenAssistant,
         ),
     ];
     return NavigationBar(

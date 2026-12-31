@@ -37,6 +37,16 @@ final class _FakeTransport implements AndroidDshMetadataTransport {
   }
 }
 
+/// 测试用注入错误：不属于网络瞬时错误分类，用于验证首错语义。
+final class _InjectedFailure implements Exception {
+  const _InjectedFailure(this.message);
+
+  final String message;
+
+  @override
+  String toString() => '_InjectedFailure($message)';
+}
+
 Map<String, String>? _stringMap(Object? value) {
   if (value is! Map) return null;
   return <String, String>{
@@ -2191,6 +2201,62 @@ void main() {
         expect(progress[i], '$i/7');
       }
     });
+  });
+
+  group('first error isolation', () {
+    test(
+      'late success after failure reports no progress and starts no new work',
+      () async {
+        final failure = _InjectedFailure('dsh metadata boom');
+        final failing = Completer<String>();
+        final slow = Completer<String>();
+        final extra = Completer<String>();
+        var extraRequested = false;
+
+        final transport = _FakeTransport((uri) {
+          final name = uri.pathSegments[0];
+          if (name == '@deepseek-ai/dsh-fail') return failing.future;
+          if (name == '@deepseek-ai/dsh-slow') return slow.future;
+          extraRequested = true;
+          return extra.future;
+        });
+        final progress = <String>[];
+        final upgrade = AndroidDshUpgrade(
+          transport: transport,
+          maxConcurrency: 2,
+          maxRetries: 0,
+          retryDelay: Duration.zero,
+        );
+
+        final resolve = upgrade.resolve(
+          packages: <dynamic>[
+            _lockEntry('@deepseek-ai/dsh-fail'),
+            _lockEntry('@deepseek-ai/dsh-slow'),
+            _lockEntry('@deepseek-ai/dsh-extra'),
+          ],
+          baselineVersion: _baseline,
+          version: _next,
+          onProgress: (completed, total) => progress.add('$completed/$total'),
+        );
+
+        // 首个失败必须原样抛出，且不能等待仍在途的 worker。
+        failing.completeError(failure);
+        await expectLater(resolve, throwsA(same(failure)));
+        expect(progress, <String>['0/3']);
+
+        // 失败后才返回的在途 worker：不得再回写进度，也不得启动新工作。
+        slow.complete(
+          jsonEncode(
+            _manifest(name: '@deepseek-ai/dsh-slow', version: _next),
+          ),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+
+        expect(progress, <String>['0/3']);
+        expect(extraRequested, isFalse);
+        expect(transport.requests, hasLength(2));
+      },
+    );
   });
 
   group('asset lock offline regression', () {

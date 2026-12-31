@@ -8,6 +8,7 @@ export 'content_blocks.dart';
 export 'js_static.dart';
 export 'parse_models.dart';
 export 'parser_exception.dart';
+export 'parser_retry.dart';
 export 'search_merger.dart';
 export 'source_dispatch.dart';
 export 'source_parser.dart';

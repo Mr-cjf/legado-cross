@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../core/legado_core.dart';
 import '../data/source_import_preview.dart';
 import 'reader_theme.dart';
+import 'source_log_sheet.dart';
 
 String bookSourceTypeLabel(int type) => switch (type) {
   0 => '文本',
@@ -100,6 +101,7 @@ class BookSourceEditor extends StatefulWidget {
 
 class _BookSourceEditorState extends State<BookSourceEditor>
     with SingleTickerProviderStateMixin {
+  final _log = SourceOperationLog();
   late final Map<String, dynamic> _original;
   late final Map<_SourceField, TextEditingController> _controllers;
   final _fieldFocus = {
@@ -149,6 +151,7 @@ class _BookSourceEditorState extends State<BookSourceEditor>
 
   @override
   void dispose() {
+    _log.dispose();
     _tabs.dispose();
     for (final controller in _controllers.values) {
       controller.dispose();
@@ -239,15 +242,12 @@ class _BookSourceEditorState extends State<BookSourceEditor>
     });
   }
 
-  Future<bool> _hasMatchingUrl(String url) async {
-    final sources = await widget.repository.getAll();
-    return sources.any((source) {
-      try {
-        return canonicalSourceUrl(source.bookSourceUrl) == url;
-      } on FormatException {
-        return source.bookSourceUrl == url;
-      }
-    });
+  bool _sameAddress(String first, String second) {
+    try {
+      return canonicalSourceUrl(first) == canonicalSourceUrl(second);
+    } on FormatException {
+      return first == second;
+    }
   }
 
   Future<void> _inspect({required bool save}) async {
@@ -260,15 +260,20 @@ class _BookSourceEditorState extends State<BookSourceEditor>
       errors.putIfAbsent(field, () => issue.message);
     }
     if (errors.isNotEmpty) {
+      _log.note(
+        '书源校验',
+        code: 'validation',
+        count: errors.length,
+        field: _fixedValidationField(errors.keys),
+      );
       _showErrors(errors);
       return;
     }
     final source = BookSource.fromJson(draft);
+    final unavailable = sourceSearchUnavailableReason(source);
     final warnings = [
       for (final issue in inspection.warnings) issue.message,
-      if ((source.searchUrl ?? '').trim().isNotEmpty &&
-          !sourceHasSearchCapability(source))
-        '搜索规则缺少书籍列表字段（bookList）。',
+      ?unavailable,
     ];
     setState(() {
       _busy = true;
@@ -276,10 +281,9 @@ class _BookSourceEditorState extends State<BookSourceEditor>
       _notice = null;
       _warnings = warnings;
     });
-    final bool duplicate;
+    final List<BookSource> existing;
     try {
-      duplicate =
-          widget.source == null && await _hasMatchingUrl(source.bookSourceUrl);
+      existing = await _log.run('书源读取', () => widget.repository.getAll());
     } catch (_) {
       if (!mounted) return;
       setState(() {
@@ -289,9 +293,29 @@ class _BookSourceEditorState extends State<BookSourceEditor>
       return;
     }
     if (!mounted) return;
-    if (duplicate) {
-      _showErrors({'bookSourceUrl': '已有同地址的书源，请从列表编辑。'});
+    final editing = widget.source;
+    final name = source.bookSourceName.trim();
+    final conflict = existing.any(
+      (item) =>
+          (editing == null || item.sourceKey != editing.sourceKey) &&
+          item.bookSourceName.trim() == name &&
+          _sameAddress(item.bookSourceUrl, source.bookSourceUrl),
+    );
+    if (conflict) {
+      _log.note('书源校验', code: 'conflict', count: 1);
+      _showErrors({'bookSourceName': '已有同名同地址的书源，请从列表编辑。'});
       return;
+    }
+    final BookSource target;
+    if (editing != null) {
+      // 编辑保留原键：改名或改组不改变书源身份。
+      target = source.copyWith(sourceKey: editing.sourceKey);
+    } else {
+      target = source.copyWith(
+        sourceKey: BookSource.allocateSourceKey(source.bookSourceUrl, name, {
+          for (final item in existing) item.sourceKey,
+        }),
+      );
     }
     if (!save) {
       setState(() {
@@ -301,7 +325,7 @@ class _BookSourceEditorState extends State<BookSourceEditor>
       return;
     }
     try {
-      await widget.repository.save(source);
+      await _log.run('书源保存', () => widget.repository.save(target));
     } on BookSourceValidationException catch (error) {
       if (!mounted) return;
       final issues = <String, String>{};
@@ -315,6 +339,12 @@ class _BookSourceEditorState extends State<BookSourceEditor>
         });
         return;
       }
+      _log.note(
+        '书源校验',
+        code: 'validation',
+        count: issues.length,
+        field: _fixedValidationField(issues.keys),
+      );
       _showErrors(issues);
       return;
     } catch (_) {
@@ -326,6 +356,16 @@ class _BookSourceEditorState extends State<BookSourceEditor>
       return;
     }
     if (mounted) Navigator.of(context).pop(source);
+  }
+
+  /// 日志只记录固定字段名，绝不写入真实字段值或源文。
+  String _fixedValidationField(Iterable<String> fields) {
+    const fixed = {'bookSourceType', 'enabled', 'enabledExplore'};
+    for (final field in fields) {
+      if (_SourceField.values.any((item) => item.key == field)) return field;
+      if (fixed.contains(field)) return field;
+    }
+    return '未知字段';
   }
 
   Widget _input(_SourceField field) => TextField(
@@ -457,6 +497,16 @@ class _BookSourceEditorState extends State<BookSourceEditor>
               ),
             ),
           ),
+        if (_errors.isNotEmpty ||
+            _notice == '保存书源失败，请重试。' ||
+            _notice == '无法读取书源列表，请重试。')
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: SourceLogButton(log: _log),
+            ),
+          ),
         Wrap(
           alignment: WrapAlignment.end,
           spacing: 8,
@@ -556,6 +606,7 @@ class _BookSourceEditorState extends State<BookSourceEditor>
                                     : () => Navigator.of(context).pop(),
                                 icon: const Icon(Icons.close_rounded),
                               ),
+                              SourceLogButton(log: _log, compact: true),
                             ],
                           ),
                         ),

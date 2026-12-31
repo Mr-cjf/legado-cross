@@ -7,6 +7,7 @@ import '../codec/book_source_codec.dart';
 import '../contracts/book_source_repository.dart';
 import '../contracts/book_source_validator.dart';
 import '../impl/default_book_source_validator.dart';
+import '../impl/source_key_policy.dart';
 import '../json_reader.dart';
 import '../models/book_source.dart';
 import 'atomic_json_store.dart';
@@ -85,7 +86,10 @@ class BookSourceCommitResult {
 /// 提交语义：每次成功写盘后 `revision` 递增 1；写盘失败时内存状态不提前提交。
 /// 读取接口返回防御性深拷贝，调用方修改返回值不会影响仓库内存态。
 class FileBookSourceRepository
-    implements BookSourceRepository, BookSourceBatchRepository {
+    implements
+        BookSourceRepository,
+        BookSourceMultiSourceRepository,
+        BookSourceBatchRepository {
   FileBookSourceRepository._(
     this._store,
     this._validator,
@@ -294,11 +298,11 @@ class FileBookSourceRepository
       if (raw is! Map) return null;
       final BookSource source;
       try {
-        source = BookSource.fromJson(Map<String, dynamic>.from(raw));
+        source = BookSource.fromInternalJson(Map<String, dynamic>.from(raw));
       } catch (_) {
         return null;
       }
-      sources[source.bookSourceUrl] = source;
+      sources[source.sourceKey] = source;
     }
     return _ParsedBookSourceEnvelope(sources, revisionRaw);
   }
@@ -330,7 +334,14 @@ class FileBookSourceRepository
 
   @override
   Future<BookSource?> getByUrl(String bookSourceUrl) async {
-    final source = _sources[bookSourceUrl];
+    final key = resolveSourceSelectorKey(_sources.values, bookSourceUrl);
+    final source = key == null ? null : _sources[key];
+    return source == null ? null : _copy(source);
+  }
+
+  @override
+  Future<BookSource?> getBySourceKey(String sourceKey) async {
+    final source = _sources[sourceKey];
     return source == null ? null : _copy(source);
   }
 
@@ -343,7 +354,11 @@ class FileBookSourceRepository
   Future<void> save(BookSource source) => _serialized(() async {
     _validateOrThrow(source);
     final next = LinkedHashMap<String, BookSource>.from(_sources);
-    next[source.bookSourceUrl] = _copy(source);
+    final targetKey = resolveSaveTargetKey(_sources, source);
+    final stored = targetKey == source.sourceKey
+        ? source
+        : source.copyWith(sourceKey: targetKey);
+    next[targetKey] = _copy(stored);
     await _commit(next);
   });
 
@@ -364,9 +379,11 @@ class FileBookSourceRepository
   /// 条件批量提交（CAS）：仅当 [expectedRevision] 等于当前 [revision] 时原子提交。
   ///
   /// - expectedRevision 不符 → 抛 [BookSourceRevisionConflictException]，不写盘、不部分应用；
-  /// - [upserts] 与 [deleteUrls] 的 URL 有交集 → 抛 [ArgumentError]，不写盘；
+  /// - upsert 以 `source.sourceKey` 为键；[deleteUrls] 项按仓库键（sourceKey；
+  ///   URL 主条目的键即 bookSourceUrl）精确匹配，不做同 url 回退；
+  /// - upsert 键与待删键有交集 → 抛 [ArgumentError]，不写盘；
   /// - 任一 upsert 校验失败 → 抛 [BookSourceValidationException]，不写盘；
-  /// - 应用顺序：先删（仅移除存在的 URL）、再 upsert（同 URL 替换/追加）；
+  /// - 应用顺序：先删（仅移除存在的条目）、再 upsert（同 sourceKey 替换/追加）；
   /// - 仅当实际有变化时写盘一次并使 revision+1；无变化 → changed=false、不写盘；
   /// - 写盘成功后才提交内存并返回新 revision；写盘失败上抛，内存与 revision 不变。
   /// - 与 [save] / [saveConditional] / [deleteByUrl] 共用同一串行锁。
@@ -403,15 +420,14 @@ class FileBookSourceRepository
     List<String> deleteUrls = const <String>[],
     bool forceWrite = false,
   }) => _serialized(() async {
+    // deleteUrls 项按仓库键（sourceKey）精确匹配，不做同 bookSourceUrl 回退。
     final deleteSet = deleteUrls.toSet();
     final overlap = <String>{
       for (final source in upserts)
-        if (deleteSet.contains(source.bookSourceUrl)) source.bookSourceUrl,
+        if (deleteSet.contains(source.sourceKey)) source.sourceKey,
     };
     if (overlap.isNotEmpty) {
-      throw ArgumentError(
-        'upserts 与 deleteUrls 的 URL 不能相交：${overlap.join('、')}',
-      );
+      throw ArgumentError('upserts 与删除目标的 sourceKey 不能相交：${overlap.join('、')}');
     }
     for (final source in upserts) {
       _validateOrThrow(source);
@@ -423,16 +439,16 @@ class FileBookSourceRepository
       );
     }
 
-    // 同批次重复 URL 后者生效（保持首次出现顺序）。
+    // 同批次重复 sourceKey 后者生效（保持首次出现顺序）。
     final upsertFinal = <String, BookSource>{};
     for (final source in upserts) {
-      upsertFinal[source.bookSourceUrl] = _copy(source);
+      upsertFinal[source.sourceKey] = _copy(source);
     }
 
     final next = LinkedHashMap<String, BookSource>.from(_sources);
     var deleted = 0;
-    for (final url in deleteUrls) {
-      if (next.remove(url) != null) deleted++;
+    for (final key in deleteSet) {
+      if (next.remove(key) != null) deleted++;
     }
     var upserted = 0;
     var changed = deleted > 0;
@@ -440,7 +456,8 @@ class FileBookSourceRepository
       final existing = next[entry.key];
       final differs =
           existing == null ||
-          jsonEncode(existing.toJson()) != jsonEncode(entry.value.toJson());
+          jsonEncode(existing.toInternalJson()) !=
+              jsonEncode(entry.value.toInternalJson());
       if (differs) {
         upserted++;
         changed = true;
@@ -476,25 +493,46 @@ class FileBookSourceRepository
   });
 
   @override
-  Future<bool> deleteByUrl(String bookSourceUrl) =>
-      _serialized(() async {
-        if (!_sources.containsKey(bookSourceUrl)) return false;
-        final next = LinkedHashMap<String, BookSource>.from(_sources)
-          ..remove(bookSourceUrl);
-        await _commit(next);
-        return true;
-      });
+  Future<bool> deleteByUrl(String bookSourceUrl) => _serialized(() async {
+    final key = resolveSourceSelectorKey(_sources.values, bookSourceUrl);
+    if (key == null) return false;
+    final next = LinkedHashMap<String, BookSource>.from(_sources)..remove(key);
+    await _commit(next);
+    return true;
+  });
+
+  @override
+  Future<bool> deleteBySourceKey(String sourceKey) => _serialized(() async {
+    if (!_sources.containsKey(sourceKey)) return false;
+    final next = LinkedHashMap<String, BookSource>.from(_sources)
+      ..remove(sourceKey);
+    await _commit(next);
+    return true;
+  });
 
   /// 条件删除（CAS）：revision 不符抛 [BookSourceConflictException]；
-  /// url 不存在时返回 false 且不写盘、不递增 revision。
+  /// 选择器（先 sourceKey 后首个同 url）不存在时返回 false 且不写盘、不递增 revision。
   Future<bool> deleteByUrlConditional(
     String bookSourceUrl, {
     required int expectedRevision,
   }) => _serialized(() async {
     _checkRevision(expectedRevision);
-    if (!_sources.containsKey(bookSourceUrl)) return false;
+    final key = resolveSourceSelectorKey(_sources.values, bookSourceUrl);
+    if (key == null) return false;
+    final next = LinkedHashMap<String, BookSource>.from(_sources)..remove(key);
+    await _commit(next);
+    return true;
+  });
+
+  /// 按 sourceKey 精确条件删除（CAS）。
+  Future<bool> deleteBySourceKeyConditional(
+    String sourceKey, {
+    required int expectedRevision,
+  }) => _serialized(() async {
+    _checkRevision(expectedRevision);
+    if (!_sources.containsKey(sourceKey)) return false;
     final next = LinkedHashMap<String, BookSource>.from(_sources)
-      ..remove(bookSourceUrl);
+      ..remove(sourceKey);
     await _commit(next);
     return true;
   });
@@ -507,7 +545,7 @@ class FileBookSourceRepository
       final next = LinkedHashMap<String, BookSource>.from(_sources);
       final imported = <BookSource>[];
       final failures = <ImportFailure>[];
-      final seenUrls = <String, int>{};
+      final seenKeys = <String, int>{};
 
       for (var i = 0; i < rawItems.length; i++) {
         final raw = rawItems[i];
@@ -529,23 +567,33 @@ class FileBookSourceRepository
         final json = Map<String, dynamic>.from(raw);
         final rawUrl = json['bookSourceUrl'];
         final urlKey = rawUrl is String && rawUrl.isNotEmpty ? rawUrl : null;
+        final rawName = json['bookSourceName'];
+        final name = rawName is String ? rawName : '';
 
-        final firstIndex = urlKey == null ? null : seenUrls[urlKey];
-        if (firstIndex != null) {
-          failures.add(
-            ImportFailure(
-              index: i,
-              bookSourceUrl: urlKey,
-              issues: <ValidationIssue>[
-                ValidationIssue(
-                  field: 'bookSourceUrl',
-                  message:
-                      'bookSourceUrl 重复（与本批次第 ${firstIndex + 1} 项相同：$urlKey）',
-                ),
-              ],
-            ),
+        String? candidateKey;
+        if (urlKey != null) {
+          candidateKey = resolveImportedSourceKey(
+            canonicalUrl: urlKey,
+            name: name,
+            existingSources: next.values,
           );
-          continue;
+          final firstIndex = seenKeys[candidateKey];
+          if (firstIndex != null) {
+            failures.add(
+              ImportFailure(
+                index: i,
+                bookSourceUrl: urlKey,
+                issues: <ValidationIssue>[
+                  ValidationIssue(
+                    field: 'bookSourceUrl',
+                    message:
+                        'bookSourceUrl 重复（与本批次第 ${firstIndex + 1} 项相同：$urlKey）',
+                  ),
+                ],
+              ),
+            );
+            continue;
+          }
         }
 
         final validation = _validator.validateJson(json);
@@ -560,11 +608,14 @@ class FileBookSourceRepository
           continue;
         }
 
-        final source = BookSource.fromJson(json);
-        next[source.bookSourceUrl] = source;
+        final parsed = BookSource.fromJson(json);
+        final source = candidateKey == null || candidateKey == parsed.sourceKey
+            ? parsed
+            : parsed.copyWith(sourceKey: candidateKey);
+        next[source.sourceKey] = source;
         // 返回给调用方的是副本，避免其修改影响仓库内部状态。
         imported.add(_copy(source));
-        if (urlKey != null) seenUrls[urlKey] = i;
+        if (candidateKey != null) seenKeys[candidateKey] = i;
       }
 
       // 只有实际导入条目时才落盘并递增 revision（全失败/空数组不写盘）。
@@ -578,15 +629,23 @@ class FileBookSourceRepository
   @override
   Future<String> exportJson({
     Iterable<String>? urls,
+    Iterable<String>? sourceKeys,
     bool pretty = true,
   }) async {
     final Iterable<BookSource> selected;
-    if (urls == null) {
+    if (sourceKeys != null) {
+      selected = <BookSource>[
+        for (final key in sourceKeys)
+          if (_sources[key] case final BookSource source) source,
+      ];
+    } else if (urls == null) {
       selected = List<BookSource>.unmodifiable(_sources.values);
     } else {
       selected = <BookSource>[
         for (final url in urls)
-          if (_sources[url] case final BookSource source) source,
+          if (resolveSourceSelectorKey(_sources.values, url)
+              case final String key)
+            _sources[key]!,
       ];
     }
     return BookSourceCodec.encodeMany(selected, pretty: pretty);
@@ -597,8 +656,9 @@ class FileBookSourceRepository
       _validator.validate(source);
 
   /// 深拷贝（尤其 [BookSource.extra] 内嵌套 Map/List），隔离调用方与仓库内存态。
-  static BookSource _copy(BookSource source) => BookSource.fromJson(
-    (jsonDecode(jsonEncode(source.toJson())) as Map).cast<String, dynamic>(),
+  static BookSource _copy(BookSource source) => BookSource.fromInternalJson(
+    (jsonDecode(jsonEncode(source.toInternalJson())) as Map)
+        .cast<String, dynamic>(),
   );
 
   void _validateOrThrow(BookSource source) {
@@ -623,7 +683,7 @@ class FileBookSourceRepository
   ) => <String, Object?>{
     'schemaVersion': schemaVersion,
     'revision': revision,
-    'sources': <Object?>[for (final s in sources.values) s.toJson()],
+    'sources': <Object?>[for (final s in sources.values) s.toInternalJson()],
   };
 
   /// 先写盘成功，再提交内存状态与 revision。

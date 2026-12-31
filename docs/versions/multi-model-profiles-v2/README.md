@@ -7,15 +7,15 @@
 | 需求名称 | 内嵌 dsh 多模型配置档案（v2 配置存储、只读 v1 迁移、按档案隔离的本地 API Key 与重启一致性） |
 | 绑定功能分支 | feature/multi-model-profiles-v2 |
 | 目标合并分支 | main |
-| 需求状态 | 已合并（已合入本地 `main`（2026-12-25，尚未推送）；`1.0.2+3` 试用版候选尚未发布；真机/真实 API 未验证） |
+| 需求状态 | 已发布试用版（`1.0.3+4` / `preview-f6e9a5c`；原 `1.0.2+3` 候选随本次发布；修复 `c5eb3c0`、`6ff7256` 已合入；真机/真实 API 模型未验证） |
 | 创建日期 | 2026-12-24 |
-| 更新日期 | 2026-12-25 |
+| 更新日期 | 2026-12-26 |
 
 ## 背景与目标
 
 内嵌 dsh 模式原先只有单套模型配置（`agent_host/config.v1.json`，单 `model` 对象）：用户要在不同 Provider / Model / Base URL / 代理 / 推理强度 / Max Tokens 之间切换时只能反复改写同一配置，且无法保留多个备用模型。本分支在保持既有单模型配置兼容的前提下，引入多模型配置档案（`config.v2.json`），提供模型列表、添加、编辑、设为当前、删除与只读兼容旧配置，并保证保存、重启与失败恢复之间的一致性。
 
-`1.0.2+3` 阶段范围：添加、编辑、设为当前、删除、只读兼容旧配置、隔离各档案的本地 API Key（Android 启动仍只注入当前档案到默认环境变量名）、防止变更接口地址时误用旧 Key、失败恢复。历史来源：实现基线原在 `feature/multi-model-profiles-v2`（`dcb4e03` 功能实现、`ca703e8` 重启一致性与高级设置折叠、`929891f` 版本号升至 `1.0.2+3`）；按档案隔离 Key、接口地址变更防误用旧 Key 与失败恢复的修复为 `c5eb3c0`、配置读取失败守护与接口地址变更统一判定修复为 `6ff7256`（原经集成分支 `integration/mm-929891f-prep` 形成候选）。这些内容已合入本地 `main`（2026-12-25 本地合并，尚未推送，随本地合并提交生效；main 侧对应吸收/修复提交 `a76368c`、`bfcae29`、`2189e0b`）。**尚未发布，不构成已发布能力；正式发布前不在任何发布说明或下载入口中宣称可用。**
+`1.0.2+3` 阶段范围：添加、编辑、设为当前、删除、只读兼容旧配置、隔离各档案的本地 API Key（Android 启动仍只注入当前档案到默认环境变量名）、防止变更接口地址时误用旧 Key、失败恢复。历史来源：实现基线原在 `feature/multi-model-profiles-v2`（`dcb4e03` 功能实现、`ca703e8` 重启一致性与高级设置折叠、`929891f` 版本号升至 `1.0.2+3`）；按档案隔离 Key、接口地址变更防误用旧 Key 与失败恢复的修复为 `c5eb3c0`、配置读取失败守护与接口地址变更统一判定修复为 `6ff7256`（原经集成分支 `integration/mm-929891f-prep` 形成候选）。这些内容已合入本地 `main`（2026-12-25 本地合并，随本地合并提交生效；main 侧对应吸收/修复提交 `a76368c`、`bfcae29`、`2189e0b`），并已推送、随 `preview-f6e9a5c` 试用版发布。**真机与真实 API 模型未验证。**
 
 ## 交付范围
 
@@ -92,7 +92,7 @@
 - 旧版已启用内嵌 dsh 的升级用户：运行时已准备，跳过重新准备，直接从「AI 助手」→「模型配置」开始。
 - 真实模型请求不是必需：只验证配置档案的添加、编辑、设为当前、删除、保存与重启提示时不需要发起模型对话；只有实际发送消息验证模型切换效果才需要联网与真实 API Key。
 - 真实限制：API Key 以明文保存在本机（未加密），请勿分享数据目录；删除模型配置不等于清除 Key；影响当前使用档案的保存/切换/删除会重启内嵌宿主，当前回合被中断且会话上下文可能丢失（本地历史仍可查看，需新建会话继续）。
-- 本阶段（`1.0.2+3`）已在本地实现并验证（修复 `c5eb3c0`、`6ff7256`），已合入本地 `main`（2026-12-25，尚未推送、尚未发布）；真机与真实 API 模型未验证，本文档不宣称版本已上线。
+- 本阶段（`1.0.2+3`）已实现并在本地验证（修复 `c5eb3c0`、`6ff7256`），已合入本地 `main` 并已推送，随 `preview-f6e9a5c` 试用版发布；真机与真实 API 模型未验证。
 
 ## 阶段成果
 
@@ -100,12 +100,12 @@
 - `ca703e8`：多模型配置重启一致性与高级设置折叠、`lastHostConfigRestarted` 保存提示条件。
 - `b96b5e6`：多模型说明与需求记录、相关文档补充。
 - `929891f`：补充试用版发布规则并将版本号升至 `1.0.2+3`。
-- 分支改动 19 个文件（10 个源码、9 个测试），原为本地分支；按 `1.0.2+3` 试用版候选在独立集成分支（`integration/mm-929891f-prep`）离线 squash 准备（27 个文件，`git diff --cached --check` 通过，`flutter pub get --offline` 成功）；随后已合入本地 `main`（2026-12-25，尚未推送）。
-- `c5eb3c0`（fix(reader): 隔离多模型档案凭据并补齐回滚快照）：按档案隔离本地 API Key、防止变更接口地址时误用旧 Key、失败恢复；以 `git diff --binary` + `git apply --index` 无损合入集成分支暂存候选（相对 `ca703e8` 差异仅预期源码与测试，无文档/无 pubspec 改动），暂存候选保留独立黑盒测试 `model_profile_key_reopen_blackbox_test.dart`、多模型文档与版本号 `1.0.2+3`，旧版公开入口（`updates/preview.json`、根 `README.md` 等）保持原样；该修复已随本地合并合入本地 `main`（2026-12-25，尚未推送）。
-- 集成验证（2026-12-24，本地验证记录，对应 main `2189e0b` 基线）：前一轮集成候选（`a76368c`）全量 `flutter test --no-pub --concurrency=2 -r expanded` 通过（通过 2051、跳过 9、失败 0）；本轮最终候选（含 `6ff7256` 增量与黑盒测试完善）复验：`flutter analyze --no-pub` 通过（exit 0，No issues found!），全量 `flutter test --no-pub --concurrency=2 -r expanded` 通过（exit 0，`+2057 ~9: All tests passed!`，即通过 2057、跳过 9、失败 0；跳过 9 个为既有条件跳过：需 `LEGADO_*` 环境变量的真实验收/联网/官方元数据 smoke、POSIX 只读语义、Windows 主机上 POSIX PATH 限制）；新增黑盒测试 `model_profile_key_reopen_blackbox_test.dart` 单独运行通过（`+1: All tests passed!`）。新旧回归均覆盖；真机、窗口真实交互与真实 API 模型未验证；尚未发布。
+- 分支改动 19 个文件（10 个源码、9 个测试），原为本地分支；按 `1.0.2+3` 试用版候选在独立集成分支（`integration/mm-929891f-prep`）离线 squash 准备（27 个文件，`git diff --cached --check` 通过，`flutter pub get --offline` 成功）；随后已合入本地 `main`（2026-12-25；后续已推送并随 `preview-f6e9a5c` 试用版发布）。
+- `c5eb3c0`（fix(reader): 隔离多模型档案凭据并补齐回滚快照）：按档案隔离本地 API Key、防止变更接口地址时误用旧 Key、失败恢复；以 `git diff --binary` + `git apply --index` 无损合入集成分支暂存候选（相对 `ca703e8` 差异仅预期源码与测试，无文档/无 pubspec 改动），暂存候选保留独立黑盒测试 `model_profile_key_reopen_blackbox_test.dart`、多模型文档与版本号 `1.0.2+3`，旧版公开入口（`updates/preview.json`、根 `README.md` 等）保持原样；该修复已随本地合并合入本地 `main`（2026-12-25；后续已推送并随 `preview-f6e9a5c` 试用版发布）。
+- 集成验证（2026-12-24，本地验证记录，对应 main `2189e0b` 基线）：前一轮集成候选（`a76368c`）全量 `flutter test --no-pub --concurrency=2 -r expanded` 通过（通过 2051、跳过 9、失败 0）；本轮最终候选（含 `6ff7256` 增量与黑盒测试完善）复验：`flutter analyze --no-pub` 通过（exit 0，No issues found!），全量 `flutter test --no-pub --concurrency=2 -r expanded` 通过（exit 0，`+2057 ~9: All tests passed!`，即通过 2057、跳过 9、失败 0；跳过 9 个为既有条件跳过：需 `LEGADO_*` 环境变量的真实验收/联网/官方元数据 smoke、POSIX 只读语义、Windows 主机上 POSIX PATH 限制）；新增黑盒测试 `model_profile_key_reopen_blackbox_test.dart` 单独运行通过（`+1: All tests passed!`）。新旧回归均覆盖；真机、窗口真实交互与真实 API 模型未验证；该次验证时尚未发布。
 - 黑盒测试夹具最小适配（产品行为不变、不弱化原断言）：保存 Key 改传档案存储标识 `credentialStorageRef`（与修复后控制器 API 一致）；重建同名档案段先断言“旧 Key 仍保留时空 Key 保存被拒”，再清除旧 Key 后重建。
 - 黑盒测试完善（`bfcae29`，仅测试与 helpers，不改产品逻辑）：保留「旧 Key 仍保留时复用旧 id 被拒」断言；新增旧 B 的占位 Key 记录仍保留时以全新唯一标识 `profile-2` 空 Key 保存同名 B（provider/model/name 与旧 B 一致）、切换当前并重建 controller/磁盘重开，验证启动 B 不取 A 或旧 B 的 Key、持久层旧 B 记录保留且新 B 无记录、切回 A 仍只用自己的 Key；保留原清除旧 Key 后重用 `profile-1` 的流程。
-- 2026-12-25：已随本地合并合入本地 `main`（未推送、未发布）；合并候选统一验证结果记录于本次合并提交说明（本文档不预写本次验证数字）。
+- 2026-12-25：已随本地合并合入本地 `main`（当时未推送、未发布）；合并候选统一验证结果记录于本次合并提交说明（本文档不预写本次验证数字）。后续已推送并随 `preview-f6e9a5c` 试用版发布。
 
 ## 验收标准
 
@@ -120,15 +120,15 @@
 
 ## 依赖与待确认事项
 
-- 密钥隔离修复 `c5eb3c0` 与读取失败守护/接口地址变更统一判定修复 `6ff7256` 已无损合入集成分支候选并已合入本地 `main`（2026-12-25，尚未推送；main 侧对应提交 `a76368c`、`bfcae29`、`2189e0b`），本文档与 `docs/agent-integration.md`、`docs/architecture.md`、`docs/roadmap.md` 中的 Key 存储/隔离/清除描述已按实际实现校准；尚未发布，发布后按发布结果更新需求状态。
-- 合并、发布与推送按用户已授权的现状执行（逐项完成可验收功能或修复即发预发布）；当前候选已在集成分支形成本地整合提交并已合入本地 `main`（2026-12-25，尚未推送、尚未发布），本地验证通过，发版按流程执行。
+- 密钥隔离修复 `c5eb3c0` 与读取失败守护/接口地址变更统一判定修复 `6ff7256` 已无损合入集成分支候选并已合入本地 `main`（main 侧对应提交 `a76368c`、`bfcae29`、`2189e0b`），本文档与 `docs/agent-integration.md`、`docs/architecture.md`、`docs/roadmap.md` 中的 Key 存储/隔离/清除描述已按实际实现校准；已推送并随 `preview-f6e9a5c` 试用版发布；真机与真实 API 模型未验证。
+- 合并、发布与推送按用户已授权的现状执行（逐项完成可验收功能或修复即发预发布）；当前候选已合入本地 `main` 并已推送，随 `preview-f6e9a5c` 试用版发布，本地验证通过。
 - Android 真机与真实模型验证仍属既有 Android 单 APK 路线待办，不在本分支范围。
 
 ## 关联文档
 
 - [Agent 接入与内嵌 dsh](../../agent-integration.md) §11（多模型配置档案见 §11.8）
 - [架构设计](../../architecture.md) §2.5
-- [路线图](../../roadmap.md) 试用版候选（尚未发布）
+- [路线图](../../roadmap.md) 试用版说明
 - [需求索引](../README.md)
 - [android-dsh.md](../../android-dsh.md)、[dsh-updates.md](../../dsh-updates.md)
 - 源码：`apps/reader/lib/services/agent_host/agent_model_config.dart`、`file_agent_host_config_store.dart`、`agent_host_layout.dart`、`apps/reader/lib/features/reader/application/agent_chat_controller.dart`、`agent_settings_gateway_impl.dart`、`apps/reader/lib/features/reader/presentation/agent_chat/model_config_dialog.dart`、`agent_chat_page.dart`、`embedded_agent_gate.dart`

@@ -6,16 +6,23 @@ import '../contracts/book_source_validator.dart';
 import '../json_reader.dart';
 import '../models/book_source.dart';
 import 'default_book_source_validator.dart';
+import 'source_key_policy.dart';
 
 /// 内存书源仓库（占位/测试实现，接口稳定，可替换为本地持久化实现）。
+///
+/// 内部以 [BookSource.sourceKey] 为键：旧数据/唯一 url 条目的键为
+/// `bookSourceUrl`，同址异名条目使用 [BookSource.allocateSourceKey] 分配的键。
 class InMemoryBookSourceRepository
-    implements BookSourceRepository, BookSourceBatchRepository {
+    implements
+        BookSourceRepository,
+        BookSourceMultiSourceRepository,
+        BookSourceBatchRepository {
   InMemoryBookSourceRepository({
     BookSourceValidator? validator,
     Iterable<BookSource> initialSources = const <BookSource>[],
   }) : _validator = validator ?? const DefaultBookSourceValidator() {
     for (final source in initialSources) {
-      _sources[source.bookSourceUrl] = source;
+      _sources[source.sourceKey] = source;
     }
   }
 
@@ -23,8 +30,14 @@ class InMemoryBookSourceRepository
   final Map<String, BookSource> _sources = <String, BookSource>{};
 
   @override
-  Future<BookSource?> getByUrl(String bookSourceUrl) async =>
-      _sources[bookSourceUrl];
+  Future<BookSource?> getByUrl(String bookSourceUrl) async {
+    final key = resolveSourceSelectorKey(_sources.values, bookSourceUrl);
+    return key == null ? null : _sources[key];
+  }
+
+  @override
+  Future<BookSource?> getBySourceKey(String sourceKey) async =>
+      _sources[sourceKey];
 
   @override
   Future<List<BookSource>> getAll() async =>
@@ -36,12 +49,22 @@ class InMemoryBookSourceRepository
     if (!result.isValid) {
       throw BookSourceValidationException(result.errors);
     }
-    _sources[source.bookSourceUrl] = source;
+    final targetKey = resolveSaveTargetKey(_sources, source);
+    _sources[targetKey] = targetKey == source.sourceKey
+        ? source
+        : source.copyWith(sourceKey: targetKey);
   }
 
   @override
-  Future<bool> deleteByUrl(String bookSourceUrl) async =>
-      _sources.remove(bookSourceUrl) != null;
+  Future<bool> deleteByUrl(String bookSourceUrl) async {
+    final key = resolveSourceSelectorKey(_sources.values, bookSourceUrl);
+    if (key == null) return false;
+    return _sources.remove(key) != null;
+  }
+
+  @override
+  Future<bool> deleteBySourceKey(String sourceKey) async =>
+      _sources.remove(sourceKey) != null;
 
   @override
   Future<ImportResult> importJson(String jsonText) async {
@@ -49,7 +72,7 @@ class InMemoryBookSourceRepository
     final rawItems = BookSourceCodec.decodeRawList(jsonText);
     final imported = <BookSource>[];
     final failures = <ImportFailure>[];
-    final seenUrls = <String, int>{};
+    final seenKeys = <String, int>{};
 
     for (var i = 0; i < rawItems.length; i++) {
       final raw = rawItems[i];
@@ -71,22 +94,33 @@ class InMemoryBookSourceRepository
       final json = Map<String, dynamic>.from(raw);
       final rawUrl = json['bookSourceUrl'];
       final urlKey = rawUrl is String && rawUrl.isNotEmpty ? rawUrl : null;
+      final rawName = json['bookSourceName'];
+      final name = rawName is String ? rawName : '';
 
-      final firstIndex = urlKey == null ? null : seenUrls[urlKey];
-      if (firstIndex != null) {
-        failures.add(
-          ImportFailure(
-            index: i,
-            bookSourceUrl: urlKey,
-            issues: <ValidationIssue>[
-              ValidationIssue(
-                field: 'bookSourceUrl',
-                message: 'bookSourceUrl 重复（与本批次第 ${firstIndex + 1} 项相同：$urlKey）',
-              ),
-            ],
-          ),
+      String? candidateKey;
+      if (urlKey != null) {
+        candidateKey = resolveImportedSourceKey(
+          canonicalUrl: urlKey,
+          name: name,
+          existingSources: _sources.values,
         );
-        continue;
+        final firstIndex = seenKeys[candidateKey];
+        if (firstIndex != null) {
+          failures.add(
+            ImportFailure(
+              index: i,
+              bookSourceUrl: urlKey,
+              issues: <ValidationIssue>[
+                ValidationIssue(
+                  field: 'bookSourceUrl',
+                  message:
+                      'bookSourceUrl 重复（与本批次第 ${firstIndex + 1} 项相同：$urlKey）',
+                ),
+              ],
+            ),
+          );
+          continue;
+        }
       }
 
       final validation = _validator.validateJson(json);
@@ -101,10 +135,13 @@ class InMemoryBookSourceRepository
         continue;
       }
 
-      final source = BookSource.fromJson(json);
-      _sources[source.bookSourceUrl] = source;
+      final parsed = BookSource.fromJson(json);
+      final source = candidateKey == null || candidateKey == parsed.sourceKey
+          ? parsed
+          : parsed.copyWith(sourceKey: candidateKey);
+      _sources[source.sourceKey] = source;
       imported.add(source);
-      if (urlKey != null) seenUrls[urlKey] = i;
+      if (candidateKey != null) seenKeys[candidateKey] = i;
     }
 
     return ImportResult(imported: imported, failures: failures);
@@ -115,13 +152,14 @@ class InMemoryBookSourceRepository
     List<BookSource> upserts = const <BookSource>[],
     List<String> deleteUrls = const <String>[],
   }) async {
-    final deleteSet = deleteUrls.toSet();
+    // deleteUrls 项按仓库键（sourceKey）精确匹配，不做同 bookSourceUrl 回退。
+    final deleteKeys = deleteUrls.toSet();
     final overlap = <String>{
       for (final source in upserts)
-        if (deleteSet.contains(source.bookSourceUrl)) source.bookSourceUrl,
+        if (deleteKeys.contains(source.sourceKey)) source.sourceKey,
     };
     if (overlap.isNotEmpty) {
-      throw ArgumentError('upserts 与 deleteUrls 的 URL 不能相交：${overlap.join('、')}');
+      throw ArgumentError('upserts 与删除目标的 sourceKey 不能相交：${overlap.join('、')}');
     }
     for (final source in upserts) {
       final result = _validator.validate(source);
@@ -132,18 +170,19 @@ class InMemoryBookSourceRepository
 
     final upsertFinal = <String, BookSource>{};
     for (final source in upserts) {
-      upsertFinal[source.bookSourceUrl] = source;
+      upsertFinal[source.sourceKey] = source;
     }
     var removed = 0;
-    for (final url in deleteUrls) {
-      if (_sources.remove(url) != null) removed++;
+    for (final key in deleteKeys) {
+      if (_sources.remove(key) != null) removed++;
     }
     var upserted = 0;
     for (final entry in upsertFinal.entries) {
       final existing = _sources[entry.key];
       final differs =
           existing == null ||
-          jsonEncode(existing.toJson()) != jsonEncode(entry.value.toJson());
+          jsonEncode(existing.toInternalJson()) !=
+              jsonEncode(entry.value.toInternalJson());
       if (differs) upserted++;
       _sources[entry.key] = entry.value;
     }
@@ -153,15 +192,23 @@ class InMemoryBookSourceRepository
   @override
   Future<String> exportJson({
     Iterable<String>? urls,
+    Iterable<String>? sourceKeys,
     bool pretty = true,
   }) async {
     final Iterable<BookSource> selected;
-    if (urls == null) {
+    if (sourceKeys != null) {
+      selected = <BookSource>[
+        for (final key in sourceKeys)
+          if (_sources[key] case final BookSource source) source,
+      ];
+    } else if (urls == null) {
       selected = _sources.values;
     } else {
       selected = <BookSource>[
         for (final url in urls)
-          if (_sources[url] case final BookSource source) source,
+          if (resolveSourceSelectorKey(_sources.values, url)
+              case final String key)
+            _sources[key]!,
       ];
     }
     return BookSourceCodec.encodeMany(selected, pretty: pretty);

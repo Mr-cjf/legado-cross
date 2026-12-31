@@ -236,7 +236,7 @@ class SourceChecker {
 
     if (hasExplore) {
       try {
-        final categories = parser.parseExploreUrl(source);
+        final categories = await parser.parseExploreUrlAsync(source);
         final category = categories.firstWhere(
           (item) => item.url.trim().isNotEmpty,
           orElse: () => categories.first,

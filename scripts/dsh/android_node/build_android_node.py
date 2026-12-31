@@ -68,10 +68,50 @@ ABI_NDK_LIBCXX_DIR = {
 LICENSE_DIR = Path(__file__).resolve().parent / "licenses"
 
 CLI_SOURCE = r"""// legado-cross Android 原生 Node CLI 主入口（MIT）。
-// 仅保留 SDK 直接 argv 与退出码，标准输入输出走继承的 stdin/stdout/stderr。
+// 正常路径：仅保留 SDK 直接 argv 与退出码，标准输入输出走继承的 stdin/stdout/stderr。
+// 特殊短入口：仅当 argv 恰为 "--legado-lock-fd"（argc == 2）时，对继承的 fd 3
+// 执行 fstat 常规文件确认与 flock(3, LOCK_EX | LOCK_NB) 非阻塞独占锁：
+// 成功返回 0，锁被占用（EAGAIN/EWOULDBLOCK）返回 1，其余错误返回 2，EINTR 重试。
+// 不接收文件名或额外参数，不执行外部命令；其余任何 argv 都交给 node::Start。
 #include <node.h>
 
+#include <cerrno>
+#include <cstring>
+#include <sys/file.h>
+#include <sys/stat.h>
+
+namespace {
+
+int AcquireInheritedLock() {
+    struct stat st;
+    if (fstat(3, &st) != 0) {
+        return 2;
+    }
+    if (!S_ISREG(st.st_mode)) {
+        return 2;
+    }
+    int rc = 0;
+    do {
+        rc = flock(3, LOCK_EX | LOCK_NB);
+    } while (rc != 0 && errno == EINTR);
+    if (rc == 0) {
+        return 0;
+    }
+    if (errno == EAGAIN || errno == EWOULDBLOCK) {
+        return 1;
+    }
+    return 2;
+}
+
+}  // namespace
+
 int main(int argc, char* argv[]) {
+    if (argc >= 2 && std::strcmp(argv[1], "--legado-lock-fd") == 0) {
+        if (argc != 2) {
+            return 2;
+        }
+        return AcquireInheritedLock();
+    }
     return node::Start(argc, argv);
 }
 """

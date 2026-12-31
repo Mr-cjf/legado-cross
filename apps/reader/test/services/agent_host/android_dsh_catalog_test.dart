@@ -1950,6 +1950,108 @@ void main() {
       expect(stopwatch.elapsedMilliseconds, lessThan(3000));
     });
 
+    test('握手期间连接被切断按既有退避重试后成功', () async {
+      var hits = 0;
+      final transport = HttpAndroidDshMetadataTransport(
+        clientFactory: () => _FakeHttpClient((uri) async {
+          hits++;
+          if (hits == 1) {
+            throw const HandshakeException(
+              'Connection terminated during handshake',
+            );
+          }
+          return _FakeHttpClientRequest(
+            uri,
+            _FakeHttpClientResponse(
+              statusCode: HttpStatus.ok,
+              contentLength: 2,
+              body: utf8.encode('{}'),
+            ),
+          );
+        }),
+      );
+      final stopwatch = Stopwatch()..start();
+      final text = await transport.fetch(
+        Uri.parse('https://registry.npmjs.org/@deepseek-ai%2Fdsh'),
+      );
+      stopwatch.stop();
+      expect(text, '{}');
+      expect(hits, 2);
+      expect(
+        stopwatch.elapsedMilliseconds,
+        greaterThanOrEqualTo(120),
+        reason: '重试必须沿用既有 150ms 退避',
+      );
+    });
+
+    test('握手被切断连续发生最多重试两次后失败；maxRetries 0 关闭重试', () async {
+      var hits = 0;
+      final transport = HttpAndroidDshMetadataTransport(
+        clientFactory: () => _FakeHttpClient((uri) async {
+          hits++;
+          throw const HandshakeException(
+            'Connection terminated during handshake',
+          );
+        }),
+      );
+      await expectLater(
+        transport.fetch(
+          Uri.parse('https://registry.npmjs.org/@deepseek-ai%2Fdsh'),
+        ),
+        _throwsCatalogError,
+      );
+      expect(hits, 3);
+
+      var noRetryHits = 0;
+      final noRetryTransport = HttpAndroidDshMetadataTransport(
+        maxRetries: 0,
+        clientFactory: () => _FakeHttpClient((uri) async {
+          noRetryHits++;
+          throw const HandshakeException(
+            'Connection terminated during handshake',
+          );
+        }),
+      );
+      await expectLater(
+        noRetryTransport.fetch(
+          Uri.parse('https://registry.npmjs.org/@deepseek-ai%2Fdsh'),
+        ),
+        _throwsCatalogError,
+      );
+      expect(noRetryHits, 1);
+    });
+
+    test('证书校验失败等 TLS 错误不重试', () async {
+      final errors = <Object>[
+        const CertificateException(
+          'Handshake error in client: CERTIFICATE_VERIFY_FAILED: '
+          'unable to get local issuer certificate',
+        ),
+        const HandshakeException(
+          'Handshake error in client: CERTIFICATE_VERIFY_FAILED: '
+          'unable to get local issuer certificate',
+        ),
+        TlsException('TLS renegotiation requested'),
+      ];
+      for (final error in errors) {
+        var hits = 0;
+        final transport = HttpAndroidDshMetadataTransport(
+          clientFactory: () => _FakeHttpClient((uri) async {
+            hits++;
+            throw error;
+          }),
+        );
+        await expectLater(
+          transport.fetch(
+            Uri.parse('https://registry.npmjs.org/@deepseek-ai%2Fdsh'),
+          ),
+          _throwsCatalogError,
+          reason: '$error',
+        );
+        expect(hits, 1, reason: '证书/TLS 错误不得重试：$error');
+      }
+    });
+
     test('连续瞬时断连最多重试两次后失败；maxRetries 0 关闭重试', () async {
       var hits = 0;
       final server = await startServer((request) async {

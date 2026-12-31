@@ -1671,6 +1671,77 @@ void main() {
       expect(h.inners.last.configs.single.runtime.version, '1.4.0');
     });
 
+    test('Android 内嵌：stage 失败后不残留旧进度，旧版本仍在且可重试', () async {
+      final backend = _FakeAndroidRuntimeBackend(
+        current: _androidCurrentRuntime,
+        release: _androidRelease(),
+        previousRuntime: _androidPreviousRuntime,
+      );
+      // 失败前的进度：先下载主包（带字节），再核对依赖到 33/56 时失败。
+      backend.stageProgressEvents = const <AgentRuntimeInstallProgress>[
+        AgentRuntimeInstallProgress(
+          phase: AgentRuntimeInstallPhase.downloading,
+          receivedBytes: 5862840,
+          totalBytes: 5862840,
+          message: '下载 dsh 主包',
+        ),
+        AgentRuntimeInstallProgress(
+          phase: AgentRuntimeInstallPhase.verifyingArtifact,
+          message: '核对依赖 33/56',
+        ),
+      ];
+      backend.stageError = AgentHostException(
+        AgentHostErrorCode.runtimeDownloadFailed,
+        'dsh metadata request failed: HandshakeException: '
+        'Connection terminated during handshake',
+      );
+      final h = await _createEmbeddedHarness(
+        withManifest: false,
+        androidBackend: backend,
+        initialStorage: const <String, String>{
+          'reader.agent.runtimeUpdate.policy': 'manual',
+        },
+      );
+      await h.controller.init();
+      await h.controller.setMode(AgentMode.embedded);
+      await h.controller.checkRuntimeUpdate();
+      expect(h.controller.runtimeUpdateAvailable, isTrue);
+
+      await h.controller.applyRuntimeUpdate();
+
+      expect(backend.stageCalls, 1);
+      expect(
+        h.controller.updateProgress,
+        isNull,
+        reason: '失败后不得残留「核对依赖 33/56」这类失败前进度',
+      );
+      expect(
+        h.controller.runtimeDownloadBytes,
+        isNull,
+        reason: '失败后不得残留失败前的下载字节',
+      );
+      expect(h.controller.updateBusy, isFalse);
+      expect(h.controller.runtimeUpdateMessage, contains('失败'));
+      expect(
+        h.controller.currentRuntimeVersion,
+        '1.5.0',
+        reason: 'stage 失败后当前仍是旧版本',
+      );
+      expect(
+        h.controller.runtimeUpdateAvailable,
+        isTrue,
+        reason: '失败后仍保留可用更新，可原地重试',
+      );
+
+      // 重试：故障排除后再次应用成功。
+      backend.stageError = null;
+      await h.controller.applyRuntimeUpdate();
+      expect(backend.stageCalls, 2);
+      expect(h.controller.currentRuntimeVersion, '2.0.0');
+      expect(h.controller.runtimeUpdateMessage, '已更新到运行时 2.0.0');
+      expect(h.controller.updateProgress, isNull);
+    });
+
     test('Android 内嵌：无可用更新时提示已是最新兼容版本', () async {
       final backend = _FakeAndroidRuntimeBackend(
         current: _androidCurrentRuntime,
@@ -2029,6 +2100,10 @@ class _FakeAndroidRuntimeBackend implements EmbeddedAndroidRuntime {
   Object? activateError;
   Object? rollbackError;
 
+  /// stage 前置进度（如「核对依赖 33/56」）；非空时先按序回调再继续。
+  List<AgentRuntimeInstallProgress> stageProgressEvents =
+      const <AgentRuntimeInstallProgress>[];
+
   /// 非空时 ensureInstalled 挂起直到 complete，用于模拟首装进行中。
   Completer<void>? ensureGate;
   void Function()? onStage;
@@ -2104,6 +2179,9 @@ class _FakeAndroidRuntimeBackend implements EmbeddedAndroidRuntime {
   }) async {
     stageCalls += 1;
     onStage?.call();
+    for (final progress in stageProgressEvents) {
+      onProgress?.call(progress);
+    }
     final failure = stageError;
     if (failure != null) throw failure;
     onProgress?.call(

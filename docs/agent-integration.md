@@ -1,7 +1,7 @@
 # 外置 Agent 接入（dsh / MCP / 调试 WebSocket）
 
 > 适用版本：legado MCP Server（回环 `127.0.0.1:1236/mcp`）、调试 WebSocket（`127.0.0.1:1235`）与 dsh（DeepSeek Harness）`0.3.0-rc.3`（外接模式）。
-> 本文 §1–§10 描述外置 dsh 回环接入；§11 描述 Wave 7 新增的**内嵌 dsh 模式**（App 直接启动官方 runtime 子进程，使用同一 MCP/调试服务）。协议细节见 `docs/compat/legado-compat-spec.md`，面板设计见 `docs/design/interaction-design.md`；运行时独立更新、回退与 Android 实验性本机伴侣见 [dsh-updates.md](dsh-updates.md)、[android-dsh.md](android-dsh.md)。
+> 本文 §1–§10 描述外置 dsh 回环接入；§11 描述 Wave 7 新增的**内嵌 dsh 模式**（App 直接启动官方 runtime 子进程，使用同一 MCP/调试服务）。协议细节见 `docs/compat/legado-compat-spec.md`，面板设计见 `docs/design/interaction-design.md`；运行时独立更新、回退与 Android 单 APK 内嵌路线见 [dsh-updates.md](dsh-updates.md)、[android-dsh.md](android-dsh.md)。
 >
 > **现行入口说明（Wave 6/7 三态面板）**：App「Agent 接入」面板现为三态选择器「关闭 / 外接 dsh / 内嵌 dsh」，没有单独的「总开关」或单独的 MCP/调试 WS 开关；选择「外接 dsh」即本文 §1–§10 所说的启用方式，本地 MCP 与调试 WS 一并启动并在面板中分别显示状态与令牌。Web 管理页 `1234` 未实现（不存在该页面）。旧单开关界面仅见 Wave 5 时点的历史截图与验收记录。
 
@@ -180,38 +180,63 @@ node scripts/agent-smoke/mcp-smoke.mjs --token '<token>' --expect-tools 15
 
 外接 dsh（§1–§10）之外，App 可直接启动并管理官方 dsh runtime 子进程（内嵌模式），用户无需安装 Node/dsh。
 
-### 11.1 首次使用与开启方式（Windows x64）
-1. 在书架点「Agent 接入」，把接入模式选为**内嵌 dsh**。若本机没有可用运行时（未设置 `LEGADO_DSH_PATH`、没有已校验的下载 runtime，且 PATH 中没有开发期 `dsh`），首次进入会从官方 PyPI 下载约 91 MB 的 wheel 并校验（wheel 大小与 SHA-256、解包文件集合及 entry/companions 校验，进度显示在横幅）；之后的进入直接复用已安装 runtime。
-2. 回到书架点「AI 助手」进入会话页。尚未保存 API Key 时，顶部横幅会提示并提供「去配置」；也可在会话页顶栏点「模型配置」打开同一对话框。
-3. 模型配置对话框分为**模型列表页**与**编辑页**两级（多模型配置档案见 §11.8；该能力尚未发布，正式发布前不在发布说明或下载入口中宣称可用）。列表页显示当前使用模型，可「添加模型」、对非当前档案「设为当前」、编辑或删除档案；编辑页填写 Provider（默认 `deepseek-official`）与 Model（默认 `deepseek-v4-flash`），Base URL、代理 URL、推理强度、Max Tokens 收在默认折叠的「高级设置」中，均可留空（Base URL 如填写须为绝对 http(s) URL，不含 userinfo/query/fragment，路径为空或 `/`；明文 http 会明文传输 API Key，建议 https）。API Key 必填，保存后不回显（已保存时显示「已保存（不显示）」，留空表示沿用）；清除需二次确认。各档案的 API Key 相互隔离，保存与清除只作用于当前档案；删除配置不清除已保存的 Key；变更接口地址后不沿用变更前地址的旧 Key。配置与 Key 仅以明文保存在本机（未加密）。
-4. 内嵌模式已启用时，**只有影响当前使用模型（active）的保存才会自动重启内嵌宿主并生效**（设为当前、编辑当前模型参数、写入或清除当前模型的 API Key），**无需重启 App**；新增档案、编辑/删除非当前档案、清除其他档案的 Key 只保存不重启。重启会中断正在进行的回合并丢失会话上下文，本地历史仍可查看，需新建会话继续（重新打开历史会话时会尝试 `session/resume`，失败按新会话打开并提示上下文丢失）。
-- **运行时更新与手机路径（Wave 7 验收后的新工作）**：当前发布基线为 `0.3.0rc2` / `0.3.0-rc.2`（不表示用户机已完成升级）。Windows x64 受管运行时支持应用内独立更新、激活与回退，保留旧版与数据；`LEGADO_DSH_PATH` 或 PATH 等未托管路径不参与更新和回退。Android 需用户自装 Termux + proot-distro Ubuntu 24.04 并配对同一台手机上的可信本机伴侣才能运行内嵌模式；App 不打包、不下载、不执行 Linux x64/arm64 runtime 二进制，不新增 Android 权限；该路线属实验性，UI 与真实组合未完整验收、真机未端到端验证，不构成官方 Android 支持，iOS 不承诺。详见 [dsh-updates.md](dsh-updates.md)、[android-dsh.md](android-dsh.md)。
-- 书源草案确认：在书架「Agent 接入」面板底部「书源草案」区查看 Agent 生成的草案——未验证的点「调试」，通过后显示「已验证」，再点「确认保存」才写入正式书源库（Agent 不能自动写入正式库）；验证已过期显示「需重新调试」；覆盖已有书源、取消/删除草案均有二次确认。草案生命周期细节见 §5。
-- App 不会自动导入 CC Switch 的配置，也不会把 App 内的模型设置或 API Key 发给外接 dsh；外接模式仍按 §1–§10 自行启动与配置。App 亦不支持账号登录或模型列表自动发现，Provider/Model 由用户手动填写。
-- 模型可选项说明（Wave 7 修复后）：`推理强度` 可选 `不设置 / off / low / high / max`，`Max Tokens` 可选（正整数且不超过 `9007199254740991`）。只有显式选择/填写的值才会在 `initialize` 顶层下发给 runtime；留空保存为 `null` 并在重启后的宿主中省略该键，由运行时/模型决定默认值（关闭遥测的离线实测见 `docs/evidence/wave-7/sdk-model-options.md`）。`off` 是显式关闭推理，与“不设置”不同。历史越界配置不会被静默改写，打开对话框会提示原因并允许重新填写保存（不支持的值会以 `invalidConfig` 报错，不启动 runtime）。
-- 旧版开关 `reader.agent.v1` 自动迁移为 `external`/`off`；外接模式保留 §1–§10 的面板与草案流程，**不带会话 UI**。
-- 存储提醒：真实模型验收 harness 使用只读内存凭据存储，**不代表正式应用的实际存储方式**。正式应用把 API Key 以明文 JSON 保存在 `<应用支持目录>/agent_store/agent_host/model-credentials.v1.json`（MCP/WS 令牌在 `agent_store/tokens.v1.json`，与 `agent_host/` 并列），请勿分享数据目录。
+> **现行入口（2026-12-28）**：主导航第 4 个 tab「AI 助手」显示官方 dsh Web UI。宿主由 `AgentIntegrationController` 经 `EmbeddedAgentHost` 串行切换 `WebAgentHost`（内部唯一 `DshWebHost`）；tab 只读 `embeddedWebUri` 与状态，不创建、停止或另起进程。旧 `SdkAgentHost` 仅用于兼容测试，生产不创建；旧自绘会话 UI 已停用、无入口。
+>
+> Windows 使用 WebView2（`webview_windows`），Android 使用系统 WebView，iOS/macOS 代码使用 `webview_flutter`，其他平台显示不支持提示。代码路径存在不等于平台实测通过；验证边界见 §11.4。§11.5、§11.6 与 §11.8 保留旧 SDK 行为及验收历史，不是当前 Web UI 操作指南。
+
+### 11.1 首次使用与开启方式
+
+1. 在「Agent 接入」面板选择**内嵌 dsh**。控制器先准备本地 MCP/调试服务，再定位或安装运行时并启动统一 Web 宿主；准备进度与失败状态在面板和 AI tab 显示。
+2. 打开主导航第 4 个 tab「AI 助手」（书架 → 发现 → 书源 → AI 助手）。就绪后自动载入官方 Web UI，在页面内管理模型与会话；未就绪或失败时可重试，重试仍交给控制器。切换 tab 不另起宿主。
+3. Agent 生成的书源草案仍在「Agent 接入」面板确认：先调试，通过后点「确认保存」才写入正式库；覆盖、取消和删除需要确认。细节见 §5。
+
+- **Windows x64**：未找到可用运行时时，从官方 PyPI 下载约 91 MB 的基线 wheel 并校验；已安装版本可复用。受管运行时支持独立检查更新、激活与回退，`LEGADO_DSH_PATH` 或 PATH 等未托管来源不参与。
+- **Android**：只需一个 APK，内置 Node 运行器，首次启用需联网准备 npm 依赖。生产走专用 Web 兼容 patch 与阅读 MCP，不另装 Termux、Ubuntu 或配对伴侣，不执行桌面 runtime 二进制。真实设备兼容、WebView 渲染与更新/回退仍需设备验收。
+- **配置与数据**：旧 Flutter 模型配置对话框已无入口；既有配置/凭据兼容规则见 §11.8，不能当作 Web UI 操作说明。App 不自动导入外部配置，也不把其本地 Key 发给外接 dsh；外接模式仍按 §1–§10 自行配置。
+- **存储提醒**：正式应用的 API Key 与 MCP/WS 令牌以明文 JSON 保存在应用私有目录（§11.2），勿分享数据目录。历史验收 harness 的只读内存凭据存储不代表正式应用的存储方式。
+
+运行时规则见 [dsh-updates.md](dsh-updates.md)；Android 路线与历史实验见 [android-dsh.md](android-dsh.md)。旧模拟器及 PRoot/伴侣证据不替代当前 Web 路线验收，不构成官方 Android 支持或 iOS 承诺。
 
 ### 11.2 数据目录
 `<应用支持目录>/agent_store/` 下：`drafts.v1.json`（书源草案）、`tokens.v1.json`（MCP/调试 WS 令牌）、`agent_host/`（内嵌宿主私有目录）。
 `<应用支持目录>/agent_store/agent_host/` 下：`config.v2.json`（多模型配置：`modelProfiles` + `activeId`，顶层 `model` 为当前档案投影；原子写备份 `config.v2.json.bak`）、`config.v1.json`（旧版单模型配置，仅当 v2 主文件与备份均缺失时迁移读取，不再写入/修改）、`model-credentials.v1.json`（API Key，明文 JSON，按 `credentialRef` 键保存）、`sessions/index.v1.json` 与 `<sessionId>.events.v1.jsonl`、`dsh_home/`（`DSH_HOME`）、`runtimes/<platform>-<arch>/<runtimeVersion>/`、`patches/legado-mcp.patch.yml`、`downloads/`、`workspace/`、`resource_cache/`。这些文件均为明文，请勿分享数据目录。
 
 ### 11.3 runtime 下载与定位
-- 内嵌 runtime **不随仓库/安装包分发**。首次进入内嵌模式时从官方 PyPI 下载 wheel `deepseek-harness-runtime-bin 0.3.0rc2`（MIT；`deepseek_harness_runtime_bin-0.3.0rc2-py3-none-win_amd64.whl`，91,234,085 B，sha256 `869fa6783aaf9034771276c6550729380be4cb2414c80a53f5443f076ee1884c`），按 `apps/reader/assets/dsh/runtime-manifest.json` 校验 wheel 大小/SHA-256、解包后 entry 与 companions（含 `-rg.exe`）SHA-256 及许可文件存在，再原子移入 `runtimes/`。安装需要联网访问 `files.pythonhosted.org`。
-- 定位顺序：① 环境变量 `LEGADO_DSH_PATH`（若设置：指向文件则使用并标记未校验；已设置但无效直接报错，不回退）；② 已校验的下载 runtime（按版本状态优先当前版本，其次上一版本或基线）；③ 开发期 PATH 中的 `dsh`（如 `0.3.0-rc.3`，未校验）。
-- Windows x64 受管运行时支持应用内独立更新、激活与回退，保留旧版与数据；未托管来源不参与更新。Android 由用户自装的实验性本机伴侣运行官方 Linux x64/arm64 wheel，App 不打包/不下载/不执行该二进制且无新增权限，真机未端到端验收、不构成官方 Android 支持，iOS 不承诺。校验来源、版本规则与限制见 [dsh-updates.md](dsh-updates.md)；手机步骤见 [android-dsh.md](android-dsh.md)。官方上游仅提供 Linux/Windows/macOS 等平台包。
-- `scripts/dsh/runtime-manifest.json` 与 `apps/reader/assets/dsh/runtime-manifest.json` 保持逐字节一致。
 
-### 11.4 进程与隔离
-- 启动参数固定为 `--profile sdk --patch <patches/legado-mcp.patch.yml>`；`DSH_HOME` 指向 `agent_host/dsh_home/`，不读写用户 `~/.dsh`；遥测关闭（`DSH_TELEMETRY_MODE=DISABLED`）。
-- 子进程环境按白名单过滤，仅注入 `DSH_HOME`、遥测开关、`DEEPSEEK_API_KEY`、可选 `DEEPSEEK_BASE_URL`、`HTTP(S)_PROXY` 等；MCP 令牌只写入临时 patch（不进入 argv、事件或日志）。
-- 内嵌模式共用本地 MCP Server（§5 的 15 工具，回环）与调试 WebSocket；草案确认保存仍由本机 UI 完成。
+- **桌面**：dsh runtime 不随安装包分发。Windows x64 基线为 `deepseek-harness-runtime-bin 0.3.0rc2`（MIT；wheel 91,234,085 B），从官方 PyPI 下载，按 `apps/reader/assets/dsh/runtime-manifest.json` 校验大小、SHA-256、入口/伴随文件和许可后安装到 `runtimes/`。该清单与 `scripts/dsh/runtime-manifest.json` 逐字节一致。
+- **定位顺序**：`LEGADO_DSH_PATH` → 已校验的受管版本 → 开发期 PATH 中的 `dsh`。显式路径无效直接报错，不回退；受管版本按当前、上一版本或基线选择。独立更新/回退只适用于受管来源。
+- **Android**：使用 `AndroidEmbeddedRuntimeBackend`，不读取桌面 manifest、`LEGADO_DSH_PATH` 或 PATH。APK 内置 Node v24.24.0，dsh JS 包从官方 npm 获取，按 `assets/dsh/android-dsh-lock.json`、SHA-512 SRI 与目录树规则校验；不下载或执行 Linux wheel。安装锁与旧包验证说明见 [android-js-dependencies.md](evidence/wave-7/android-js-dependencies.md)，不等于 Web profile 已在设备验收。
+- 旧 Termux + PRoot/伴侣仅为历史实验，不是安装步骤。更新来源与限制见 [dsh-updates.md](dsh-updates.md)。
 
-### 11.5 会话、审批、提问与停止
-- 支持会话列表/新建/打开（`session/resume`，失败不抛错而按新会话打开并提示上下文丢失）、发送消息、工具调用事件、审批（允许一次/拒绝）、提问（选项/补充/取消/提交）、`stopAndRestart`。
-- `--profile sdk` 限制：**不支持取消单个回合**；界面上的「停止并重启」会重启宿主、中断当前回合并丢失上下文（重启后持久化会话仍在，可重新打开；历史 7M 验收记录中 `openSession` 后 `contextState=active`、加载 16 条 App 本地历史事件，`resumed=true` 为旧 harness 推导字段、非独立核验，见 `docs/evidence/wave-7/acceptance-real-model.md` E4）；无协议级版本协商/能力探测（App 侧运行时版本由版本库管理，见 [dsh-updates.md](dsh-updates.md)）；会话标题取首条 prompt 前 32 字符；单类挂起交互请求上限 64。
+### 11.4 进程、隔离与验证边界
 
-### 11.6 验收 harness（两项可选，各自开关，默认跳过）
+**统一生命周期**
+
+- 桌面和 Android 共用同一工厂；生产不启动并行 SDK 宿主，旧 SDK 仅用于兼容测试。
+- 桌面参数为 `--profile web --patch <legado-mcp patch> --port 0 --no-open`。宿主从 stdout 解析带非空 token 的回环 HTTP URI，交由控制器发布给 tab；不接受远端 URL，不打印完整地址或机密。
+- Android 的 `AndroidNodeLauncher` 用 Node 执行 `--profile web`，先加载 `android-web-compat.patch.yml`，再叠加阅读 MCP patch；不转换成 `sdk-minimal`。专用兼容 patch 保留认证、网页、会话、MCP 与权限服务，禁用不适用的桌面/原生条目。Node 兼容模块通过 `--require` 加载，子进程不经过 shell。
+- Web 端口由 `0` 动态分配，所有本地服务只绑定回环；Android 显式 host 只允许 `127.0.0.1`，回环请求绕过代理。`DSH_HOME` 为 `agent_host/dsh_home/`，与用户 `~/.dsh` 隔离；遥测关闭，Android 子进程环境按白名单构造。
+- 更新、激活、回退和重启串行执行：等待旧进程退出后启动目标版本，验证就绪后才切换默认版本；URI 变化后 WebView 重连。未确认旧进程退出或切换结果时提示失败，不补起第二个宿主。退出先阻止续启，再由 `AppRuntime.close()` 关闭宿主与本地服务。
+- API Key 经子进程环境传递；MCP 令牌只写入临时 patch，不进 argv、事件或日志。内嵌模式仍共用本地 MCP（§5）与调试 WS，草案须用户确认。
+
+**已验证与未验证**
+
+- Linux ARM64 隔离环境的真实官方 `0.3.0-rc.2` 重启补验：进程峰值 **1**、退出码 **0**、关闭后残留 **0**、停止后端口重绑通过，未调用真实模型。早期启动、登录跳转与静态资源探针另见 [verify.md](evidence/dsh-web-ui/verify.md)，不是同一轮验证。
+- Android Web 兼容树仅在 Linux 环境启动验证，**不是 Android 真机、内置 Node 或系统 WebView 实测**，不能外推为设备兼容、MCP 业务、更新/回退或发布验收。
+- 当前 Web 入口的 Android 实机、真实模型、Windows WebView2 渲染与关窗流程，以及本轮构建、签名、发布产物仍未据此验证。历史 Linux 测试通过数、旧 Android 模拟器和 Windows SDK 单次模型结果各有适用范围，不代表本轮发布通过。
+
+### 11.5 历史 SDK 会话行为（仅测试/兼容记录）
+
+以下为历史 SDK 行为，不是现行 Web UI 操作步骤。`SdkAgentHost` 与 `agent_chat/**`、`embedded_agent_gate.dart` 等代码仍保留，生产入口不创建该宿主，旧页面无入口。
+
+- 旧 SDK 支持会话列表/新建/打开、prompt、工具事件、审批、提问与 `stopAndRestart`；`session/resume` 失败时按新会话打开并提示上下文丢失。
+- `--profile sdk` 不支持取消单个回合，旧「停止并重启」会中断回合；持久化聊天记录不等于上下文已恢复。旧 7M 中 `resumed=true` 是 harness 推导字段，非独立核验，见 [acceptance-real-model.md](evidence/wave-7/acceptance-real-model.md) E4/E5。
+- 旧协议无版本协商/能力探测；单类挂起交互上限 64。现行会话、审批、提问由官方 Web UI 管理，`WebAgentHost` 不提供 Flutter 侧 SDK 会话能力。
+
+### 11.6 历史 SDK 验收 harness（两项可选，默认跳过）
+
+> 本节保留历史 SDK harness 的执行方式、历史结果与勘误；不作为现行 Web 生产入口、Android 设备或发布验收。
+
 默认 `flutter test` 不运行这两项验收，仅在各自开关开启时才执行（stub 验收会联网下载 runtime 并运行本地 stub；真实模型验收会联网调用官方 API）；**不要在任何命令或文件中填写真实密钥**。
 
 **stub 验收**（`apps/reader/test/integration/embedded_agent_acceptance_test.dart`，开关 `LEGADO_ACCEPTANCE=1`）
@@ -238,17 +263,25 @@ node scripts/agent-smoke/mcp-smoke.mjs --token '<token>' --expect-tools 15
 **局限（区分）**
 - 仅针对 stub 验收：模型是本地脚本 stub，不是真实 LLM，不代表模型质量与真实多轮；审批/提问 UI 逐步点击未自动化。
 - 针对真实验收：非 GUI 人工点击自动化（验证的是 App 内嵌接线与控制器链路）；单次运行、单样本，多样本稳定性、真实网站与输出质量未系统验证；仅 Windows x64；下载依赖网络。
-- 通用：Android 内置 PRoot 因合规阻塞（`docs/evidence/wave-7/android-probe/report.md`）未采纳；Android 另提供需用户自装 Termux + proot-distro Ubuntu 的实验性本机伴侣路线（App 不打包、不下载、不执行 Linux x64/arm64 runtime，无新增权限；UI 与真实组合未完整验收、真机未端到端验证，不构成官方 Android 支持，iOS 不承诺，见 [android-dsh.md](android-dsh.md)）；iOS/macOS/Linux/HarmonyOS 应用内嵌未构建/未验证。官方上游仅提供 Linux/Windows/macOS 等平台包。
+- 通用：旧 PRoot/伴侣实验不作现行验收。Android 已转为单 APK Node + Web 路线，但设备与真实模型仍待验证；Linux ARM64 进程探针也不等于 Linux 应用 WebView 或其他平台 GUI 验收，见 §11.4。
 
 ### 11.7 相关文件
-- `apps/reader/lib/services/agent_host/`（契约/宿主/runtime/存储）、`lib/app/embedded_agent_host.dart`、`lib/app/agent_credentials.dart`、`lib/features/reader/application/agent_integration_controller.dart`、`agent_chat_controller.dart`、`lib/features/reader/presentation/agent_chat/`、`embedded_agent_gate.dart`。
-- `scripts/dsh/stub-model-server.mjs`、`scripts/dsh/runtime-manifest.json`、`apps/reader/assets/dsh/runtime-manifest.json`、`scripts/android-probe/`（Android 探测产物）。
-- 测试与证据：`docs/evidence/wave-7/acceptance-real-model.md`、`docs/evidence/wave-7/logs/real/`、`docs/evidence/wave-7/sdk-model-options.md`、`docs/evidence/wave-7/acceptance-k.md`、`docs/evidence/wave-7/logs/k/`、[embedded-shutdown.md](evidence/wave-7/embedded-shutdown.md)（关闭后端口重绑独立离线补验），以及 `runtime-probe.md`、`protocol-probe.md`、`runtime-license-inventory.md`、`distribution-review.md`、`android-probe/report.md`。
-- 验收 harness：`apps/reader/test/integration/embedded_agent_acceptance_test.dart`（stub）、`embedded_agent_real_model_test.dart`（真实模型），均默认跳过，见 §11.6。
 
-### 11.8 多模型配置档案（`1.0.2+3` 试用版候选，尚未发布）
+以下源码路径以 `apps/reader/` 为根：
 
-> 该能力原在 `feature/multi-model-profiles-v2` 实现（基线 `dcb4e03`、`ca703e8`、`b96b5e6`、`929891f`，版本 `1.0.2+3`），按 `1.0.2+3` 试用版候选准备，含各档案本地 API Key 隔离与接口地址变更防误用旧 Key（修复 `c5eb3c0`、`6ff7256` 已无损合入集成分支候选）；**已合入本地 `main`（2026-12-25，未推送），尚未发布，不承诺已发布行为**。本地验证结果见验收点与 [versions/multi-model-profiles-v2/README.md](versions/multi-model-profiles-v2/README.md)；真机与真实 API 模型未验证。本节按当前实现与文档口径描述。需求记录见 [versions/multi-model-profiles-v2/README.md](versions/multi-model-profiles-v2/README.md)。
+- 生产装配：`lib/app/app_runtime.dart`、`embedded_agent_host.dart`；接入控制：`lib/features/reader/application/agent_integration_controller.dart`、`agent_runtime_update.dart`。
+- 统一 Web 宿主：`lib/services/agent_host/web_agent_host.dart`、`dsh_web_host.dart`；页面：`lib/features/reader/presentation/ai_assistant/ai_assistant_tab.dart`、`ai_assistant_web_view.dart`、`lib/features/reader/presentation/reader_shell.dart`。
+- Android 适配：`lib/services/agent_host/android_node_launcher.dart`、`android_web_profile.dart`、`android_node_compat.dart`、`android_embedded_runtime_backend.dart`。
+- 仅测试/兼容：`lib/services/agent_host/sdk_agent_host.dart`、`lib/features/reader/application/agent_chat_controller.dart`、`lib/features/reader/presentation/agent_chat/`、`embedded_agent_gate.dart`。
+- 对应测试：`test/services/agent_host/web_agent_host_test.dart`、`dsh_web_host_test.dart`、`android_node_launcher_test.dart`；旧验收 harness 为 `test/integration/embedded_agent_acceptance_test.dart`、`embedded_agent_real_model_test.dart`（默认跳过）。
+
+历史证据保留在 `docs/evidence/wave-7/`：`acceptance-k.md`、`acceptance-real-model.md`、`logs/k/`、`logs/real/`、`sdk-model-options.md`、[embedded-shutdown.md](evidence/wave-7/embedded-shutdown.md)。早期 Web 探针见 [verify.md](evidence/dsh-web-ui/verify.md)，当前边界见 §11.4。
+
+### 11.8 历史 SDK 多模型配置档案（界面与存储兼容记录）
+
+> 以下保留 `1.0.2+3` / `1.0.3+4` 阶段的配置格式、旧界面操作和验证范围。旧对话框已无生产入口；现行模型与会话操作使用官方 Web UI，不能沿用本节步骤，也不据此承诺旧 SDK 会话恢复或 Web 配置已互通。
+
+> 该能力原在 `feature/multi-model-profiles-v2` 实现（基线 `dcb4e03`、`ca703e8`、`b96b5e6`、`929891f`，版本 `1.0.2+3`），按 `1.0.2+3` 试用版候选准备，含各档案本地 API Key 隔离与接口地址变更防误用旧 Key（修复 `c5eb3c0`、`6ff7256` 已无损合入集成分支候选）；**已合入 `main`（2026-12-25 本地合并）并已推送，随 `1.0.3+4` 试用版发布**。本地验证结果见验收点与 [versions/multi-model-profiles-v2/README.md](versions/multi-model-profiles-v2/README.md)；真机与真实 API 模型未验证。本节记录该阶段实现与兼容规则。需求记录见 [versions/multi-model-profiles-v2/README.md](versions/multi-model-profiles-v2/README.md)。
 
 **配置与 active**
 - `config.v2.json`（schemaVersion 2）保存 `modelProfiles`（至少一个、`id` 唯一、`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`，`name` 可空、展示名回退为 `model` 字符串）、`activeId`（指向当前使用档案，默认 `default`）和顶层 `model`（active 档案投影）；未知顶层字段保留。每个档案含 provider、model、credentialRef（默认 `DEEPSEEK_API_KEY`）、baseURL、proxyURL、reasoningEffort、maxTokens。
@@ -276,9 +309,9 @@ node scripts/agent-smoke/mcp-smoke.mjs --token '<token>' --expect-tools 15
 - 首次启用最短路径：书架 → 「Agent 接入」→ 选择「内嵌 dsh」→ 等待联网准备（下载/安装运行时或 npm 包）→ 关闭 → 书架「AI 助手」→ 会话页顶栏「模型配置」。旧版（如 `1.0.1+2`）已启用内嵌 dsh 时运行时已准备，跳过重新准备，直接从「AI 助手」→「模型配置」开始。
 - 真实模型请求不是必需：只验证配置档案的添加、编辑、设为当前、删除、保存与重启提示时不需要发起模型对话；只有实际发送消息验证模型切换效果才需要联网与真实 API Key。
 - 真实限制：API Key 以明文 JSON 保存在本机（未加密），请勿分享数据目录；删除配置不等于清除 Key；影响 active 的保存/切换/删除会重启内嵌宿主，当前回合可能被中断且会话上下文可能丢失（本地历史仍可查看，需新建会话继续）。
-- `1.0.2+3` 候选已实现并在本地验证（修复 `c5eb3c0`、`6ff7256`），尚未发布，真机与真实 API 模型未验证。
+- `1.0.2+3` 候选已实现并在本地验证（修复 `c5eb3c0`、`6ff7256`），已随 `1.0.3+4` 试用版发布，真机与真实 API 模型未验证。
 
 **Android 约束**
 - Android 启动仍只把当前 active 档案的 Key 注入默认环境变量名 `DEEPSEEK_API_KEY`；Android 本机内嵌只支持默认凭据 `DEEPSEEK_API_KEY`：active 的 `credentialRef` 非默认且该凭据已存 Key 时启动被拒（「当前安卓内嵌运行时只支持默认 DEEPSEEK_API_KEY，请改用默认凭据后再启动内嵌 Agent」）。对话框显示本机凭据/联网说明；active 使用非默认凭据时显示恢复横幅，「恢复默认凭据」只把 active 的 `credentialRef` 改回默认（不迁移/不删除旧 Key、不显示旧键名、不自动保存），恢复后仍需确认/填写 API Key 并保存（默认凭据已有 Key 时显示「已保存（不显示）」，留空不覆盖）。
 - Android 下把非默认凭据档案设为当前、保存仍为非默认凭据的 active、删除 active 后顺位为非默认凭据均被拒且不落盘；非 active 档案编辑不触发该限制，非 Android 模式不显示恢复入口并沿用原 `credentialRef`。现有 Android 模拟器证据（`docs/evidence/wave-7/android-single-app-smoke.md`、`android-release-ui.md`）沿用，真实 API 模型与 ARM 真机未在 Android 验证。
-- 相关测试：`apps/reader/test/services/agent_host/contract_test.dart`、`file_agent_host_config_store_test.dart`、`test/features/reader/agent_chat_controller_test.dart`、`agent_chat_dialog_test.dart`、`test/services/agent_host/agent_model_endpoint_test.dart`、`android_embedded_agent_test.dart`、`test/features/reader/model_profile_key_reopen_blackbox_test.dart`（黑盒独立测试）等；按档案隔离 Key、删除不清除 Key、接口地址变更防误用旧 Key、遗留旧 Key 拒绝复用与失败恢复已由这些测试覆盖，`flutter analyze --no-pub` 与全量 `flutter test --no-pub --concurrency=2 -r expanded` 本地通过（本轮通过 2057、跳过 9、失败 0；前一轮 2051/9/0；修复 `c5eb3c0`、`6ff7256`）。真机与真实 API 模型未验证，尚未发布。
+- 相关测试：`apps/reader/test/services/agent_host/contract_test.dart`、`file_agent_host_config_store_test.dart`、`test/features/reader/agent_chat_controller_test.dart`、`agent_chat_dialog_test.dart`、`test/services/agent_host/agent_model_endpoint_test.dart`、`android_embedded_agent_test.dart`、`test/features/reader/model_profile_key_reopen_blackbox_test.dart`（黑盒独立测试）等；按档案隔离 Key、删除不清除 Key、接口地址变更防误用旧 Key、遗留旧 Key 拒绝复用与失败恢复已由这些测试覆盖，`flutter analyze --no-pub` 与全量 `flutter test --no-pub --concurrency=2 -r expanded` 本地通过（本轮通过 2057、跳过 9、失败 0；前一轮 2051/9/0；修复 `c5eb3c0`、`6ff7256`）。真机与真实 API 模型未验证，已随 `1.0.3+4` 试用版发布。

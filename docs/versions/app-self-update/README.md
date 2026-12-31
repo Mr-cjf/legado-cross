@@ -8,7 +8,7 @@
 | 目标合并分支 | main |
 | 需求状态 | 开发中 |
 | 创建日期 | 2026-12-24 |
-| 更新日期 | 2026-12-24 |
+| 更新日期 | 2026-12-29 |
 
 ## 背景与目标
 
@@ -43,10 +43,12 @@
 - **兜底清单**：公开 API 返回 403/429（限流或拒绝访问）、连接失败或超时时，使用同仓库 `main` 分支的 `updates/preview.json` 作为兜底清单；API 的其他非 200 状态或协议/数据异常（重定向、格式错误、响应超限）不回退，直接报错。兜底清单与 API 使用同一套版本识别、资产与 SHA-256 校验规则（含独占行版本标记要求）。该文件仅包含已发布的新版，结构仿 GitHub releases 数组，元素字段为 `tag_name`、`name`、`body`、`draft`、`prerelease`、`assets[{name,state,size,digest,browser_download_url}]`。每次发布后同步更新该文件。
 - **版本递增**：每次 Android 发布需递增 `versionCode` 并同步校验与版本标记，保证可升级。
 - **旧版升级**：尚未包含更新入口的旧版本，首次需手动覆盖安装一次（之后才可使用应用内更新）。
+- **首次正式签名迁移**：公开旧版 `preview-db15d36` 使用测试/debug 签名，与正式发布证书不兼容，无法直接覆盖安装。首次正式签名版发布时，需在发布说明中提示用户先备份数据、卸载旧版 `preview-db15d36`、再手动安装正式签名 APK；发布后同步更新 `updates/preview.json` 与下载入口，并撤下 `LEGADO_ANDROID_MIGRATION_FROM`。此后正式签名版本保持同包名、同证书、更高 `versionCode`，可直接覆盖升级并保留数据。
 - **每版试用版发布检查项**：
   - 沿用 `preview-<7位提交>` 发布 tag 与发布说明中独占一行的版本标记（见上文「版本检查来源」）。
   - Android 同步递增版本名与构建号（`apps/reader/pubspec.yaml` 的 `version`），并同步校验与版本标记。
-  - Android 包保持同包名与同一签名，保证可覆盖升级，不破坏既有已发布版本与历史标记。
+  - Android 包使用正式发布证书签名，保持同包名与同一证书，保证可覆盖升级，不破坏既有已发布版本与历史标记；首次从测试签名旧版 `preview-db15d36` 迁移见上条。
+  - 发布前确认 `android-signing` 环境已配置 4 个 Secret（`LEGADO_ANDROID_KEYSTORE_BASE64`、`LEGADO_ANDROID_STORE_PASSWORD`、`LEGADO_ANDROID_KEY_ALIAS`、`LEGADO_ANDROID_KEY_PASSWORD`）与 variable `LEGADO_ANDROID_CERT_SHA256`（公开指纹按 `keytool -list -v` 的 SHA256 去掉冒号转小写填写）；配置与迁移说明见 [android-dsh.md](../../android-dsh.md)。
   - 双端包齐全：`legado-cross-android.apk`、`legado-cross-windows-x64.zip` 与 `SHA256SUMS.txt` 一致。
   - 发布后实测公开下载链接可访问，并同步更新 `updates/preview.json` 与下载入口。
 
@@ -87,3 +89,4 @@
 | 2026-12-24 | 用户补充“而且 app 没有自己更新按钮”，并选择与文件导入同版 `1.0.1+2` 合并推送 `main` 发布；先记录需求与验收计划 | 新增应用自更新需求；版本与文件导入合并为同版 | 书架入口、更新逻辑、Android 安装流程、版本发布与文档索引 | 新建本需求文档并登记索引；原文件导入文档与根 README 本轮不改；实测结论待补充 |
 | 2026-12-24 | 用户补充发布维护说明并引入 `androidx.core:core:1.13.1` | 新增发布标记、资产、`updates/preview.json` 兜底清单与版本递增要求 | 发布流程、更新检查与第三方声明 | 更新本文档发布与维护说明、验收项，并在 `THIRD_PARTY_NOTICES.md` 登记该依赖；实测结果待补充 |
 | 2026-12-24 | 用户明确“完成一个功能或者完成一个 bug 就发版，方便我快速验证或者提需求”，授权后续每项发一版 | 新增每版试用版发布检查项；不改变已发布版本、历史标记与旧版升级说明 | 发布与维护说明、AGENTS.md 试用版发布规则、下一试用版版本号 | 在本文档“发布与维护说明”补充试用版检查项，`AGENTS.md` 增加试用版发布规则，`apps/reader/pubspec.yaml` 升至 `1.0.2+3`；本次不执行发版 |
+| 2026-12-29 | Android 正式发布签名与首次迁移（android-signing-release-cert） | 补充正式签名环境配置、首次从测试签名旧版 `preview-db15d36` 迁移及发布后同步清单、撤下迁移变量 | 发布与维护说明、每版发布检查项 | 更新本文档发布与维护说明与检查项；不改变既有已发布版本、历史标记与验收标准 |

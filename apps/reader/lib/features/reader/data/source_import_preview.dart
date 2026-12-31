@@ -1,14 +1,24 @@
 /// 书源导入预览的数据模型与纯函数（不访问仓库、不写盘）。
 ///
 /// 状态与判定口径对应交接稿 fixtures（01/02/03）与 prototype `showImportReview`：
+/// 身份按（规范化地址, 去空白名称）判定，同址异名视为独立书源；
 /// - `add`：新书源（默认勾选）；
-/// - `update`：已有同址书源，且传入的 `lastUpdateTime` 较新（默认勾选）；
-/// - `existing`：已有同址书源，传入的 `lastUpdateTime` 不较新（默认不勾选）；
-/// - `conflict`：同一批次内地址重复（保留首项，后续项为冲突）；
+/// - `update`：已有同址同名书源，且传入的 `lastUpdateTime` 较新（默认勾选）；
+/// - `existing`：已有同址同名书源，传入的 `lastUpdateTime` 不较新（默认不勾选）；
+/// - `conflict`：同一批次内地址与名称均重复（保留首项，后续项为冲突）；
 /// - `invalid`：非对象条目、校验未通过或地址不可用（不可勾选）。
 library;
 
+import '../../../core/engine/js_library_scope.dart';
 import '../../../core/legado_core.dart';
+
+final RegExp _libraryFunctionTemplatePattern = RegExp(
+  r'\{\{\s*[A-Za-z_][A-Za-z0-9_]*\s*\(\s*\)\s*\}\}',
+);
+
+final RegExp _localFunctionCallPattern = RegExp(
+  r'^([A-Za-z_][A-Za-z0-9_]*)\s*\(\s*\)$',
+);
 
 /// 把书源地址规范化为稳定主键：协议/主机小写、去掉片段与根路径之外的差异，
 /// 并按原型 `new URL(...).href` 口径为根地址补尾斜杠。
@@ -37,10 +47,123 @@ String canonicalSourceUrl(String raw) {
   return withoutFragment.toString();
 }
 
-/// 是否具备关键词搜索结构：`searchUrl` 与 `ruleSearch.bookList` 均非空。
-bool sourceHasSearchCapability(BookSource source) =>
-    (source.searchUrl ?? '').trim().isNotEmpty &&
-    (source.ruleSearch.bookList ?? '').trim().isNotEmpty;
+String? _missingSearchConfiguration(BookSource source) {
+  if (source.searchUrl?.trim().isNotEmpty != true) return '未配置搜索';
+  if (source.ruleSearch.bookList?.trim().isNotEmpty != true) {
+    return '未配置搜索书籍列表规则';
+  }
+  return null;
+}
+
+/// 导入合并本地开关时使用原有的配置判定，保留暂不支持的配置及其开关。
+bool sourceHasSearchConfiguration(BookSource source) =>
+    _missingSearchConfiguration(source) == null;
+
+/// 给出关键词搜索配置的可展示原因。
+///
+/// 静态记录保留原有的配置判定，由调用方展示尚未连接的状态。
+String? sourceSearchUnavailableReason(
+  BookSource source, {
+  bool staticExternal = false,
+}) =>
+    _missingSearchConfiguration(source) ??
+    (staticExternal
+        ? null
+        : searchUrlUnsupportedReason(
+            source.searchUrl!,
+            source.bookSourceUrl,
+            localFunctionValues: _staticLocalFunctionValues(source),
+          ));
+
+/// 纯静态预检搜索地址中的 `{{name()}}` 本地函数模板：
+///
+/// 仅当 `jsLib` 先通过 [JsLibraryScope.wrap] 的 AST 预检、不含保留函数名，
+/// 且模板中出现的零参函数名全部已在库中声明时，才为这些函数返回同源占位
+/// 取值，让 [searchUrlUnsupportedReason] 继续完成主机、用户信息与尾随选项
+/// 校验；不执行任何脚本、不访问网络，真实取值与主机来源校验留到运行时。
+/// 普通模板（不含 `{{name()}}`）直接返回空映射，保持原有路径不变。
+Map<String, String> _staticLocalFunctionValues(BookSource source) {
+  final rawSearchUrl = source.searchUrl;
+  final jsLib = source.jsLib;
+  if (rawSearchUrl == null || jsLib == null) {
+    return const <String, String>{};
+  }
+  // 与 SourceParser.search 运行时使用同一共享纯函数：先去掉尾随 JSON 选项内
+  // 字符串之外的结构空白，再判断控制字符与零参函数模板，保证预检与运行时对
+  // 同一规范化值解析模板函数。
+  final searchUrl = normalizeUrlOptionWhitespace(rawSearchUrl) ?? rawSearchUrl;
+  if (_hasControlCharacter(searchUrl) ||
+      !_libraryFunctionTemplatePattern.hasMatch(searchUrl)) {
+    return const <String, String>{};
+  }
+  final wrapped = JsLibraryScope.wrap(jsLib);
+  if (!wrapped.ok || JsLibraryScope.hasReservedIdentifiers(wrapped)) {
+    return const <String, String>{};
+  }
+  final names = _templateFunctionNames(searchUrl, wrapped.identifiers.toSet());
+  if (names == null || names.isEmpty) {
+    return const <String, String>{};
+  }
+  final placeholder = _localFunctionPlaceholder(source.bookSourceUrl);
+  if (placeholder == null) {
+    return const <String, String>{};
+  }
+  return <String, String>{for (final name in names) name: placeholder};
+}
+
+List<String>? _templateFunctionNames(String template, Set<String> declared) {
+  final names = <String>[];
+  final seen = <String>{};
+  var cursor = 0;
+  while (true) {
+    final open = template.indexOf('{{', cursor);
+    if (open < 0) break;
+    final close = template.indexOf('}}', open + 2);
+    if (close < 0) break;
+    final inner = template.substring(open + 2, close).trim();
+    cursor = close + 2;
+    final match = _localFunctionCallPattern.firstMatch(inner);
+    if (match == null) continue;
+    final name = match.group(1)!;
+    if (!declared.contains(name) || !seen.add(name)) continue;
+    if (names.length >= JsLibraryScope.maxTemplateFunctionResolutions) {
+      return null;
+    }
+    names.add(name);
+  }
+  return names;
+}
+
+String? _localFunctionPlaceholder(String bookSourceUrl) {
+  final uri = Uri.tryParse(bookSourceUrl);
+  if (uri == null) return null;
+  final scheme = uri.scheme.toLowerCase();
+  if ((scheme != 'http' && scheme != 'https') ||
+      uri.host.isEmpty ||
+      uri.userInfo.isNotEmpty) {
+    return null;
+  }
+  return '$scheme://${uri.authority}/';
+}
+
+bool _hasControlCharacter(String value) {
+  for (final unit in value.codeUnits) {
+    if (unit < 0x20 || unit == 0x7f) return true;
+  }
+  return false;
+}
+
+bool sourceHasSearchCapability(
+  BookSource source, {
+  bool staticExternal = false,
+}) =>
+    sourceSearchUnavailableReason(source, staticExternal: staticExternal) ==
+    null;
+
+String sourceSearchDisplayName(BookSource source) {
+  final name = source.bookSourceName.trim();
+  return name.isEmpty || name.contains('://') ? '未命名书源' : name;
+}
 
 /// 是否有静态发现入口：`exploreUrl` 非空（仅 `ruleExplore.bookList` 不算）。
 bool sourceHasDiscoverCapability(BookSource source) =>
@@ -76,11 +199,15 @@ class SourceImportPreviewItem {
 
   final SourceImportPreviewStatus status;
 
-  /// 解析后的新书源（地址已规范化）；`invalid`/`conflict` 为 null。
+  /// 解析后的新书源（地址已规范化，并携带规划后的本地 `sourceKey`）；
+  /// `invalid`/`conflict` 为 null。
   final BookSource? source;
 
-  /// 仓库中同址的已有书源；仅 `update` / `existing` 存在。
+  /// 仓库中同址同名的已有书源；仅 `update` / `existing` 存在。
   final BookSource? existing;
+
+  /// 本条目对应的本地书源键；无有效书源时为 null。
+  String? get sourceKey => source?.sourceKey;
 
   /// `invalid` / `conflict` 的原因。
   final List<ValidationIssue> issues;
@@ -126,13 +253,15 @@ class SourceImportPreviewItem {
 
   String get enabledLabel => enabled ? '已启用' : '已停用';
 
-  bool get searchCapable =>
-      source != null && sourceHasSearchCapability(source!);
+  String? get searchUnavailableReason =>
+      source == null ? '未配置搜索' : sourceSearchUnavailableReason(source!);
+
+  bool get searchCapable => searchUnavailableReason == null;
 
   bool get discoverCapable =>
       source != null && sourceHasDiscoverCapability(source!);
 
-  /// 有效搜索开关：书源启用且具备搜索结构。
+  /// 有效搜索开关：书源启用且支持关键词搜索。
   bool get searchEnabled => source != null && enabled && searchCapable;
 
   /// 有效发现开关：`enabledExplore` 且具备静态发现入口。

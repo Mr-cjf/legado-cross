@@ -76,7 +76,7 @@ Options:
   --lockfile <path>   npm v3 package-lock.json (default: read-only probe lock if present,
                       otherwise a fresh lock is created in an isolated temp dir with
                       npm install --ignore-scripts --package-lock-only)
-  --npm-cache <path>  npm _cacache directory for cached tarballs
+  --npm-cache <path>  npm cache root or _cacache directory for cached tarballs
   --install-dir <dir> probe install dir (optional; metadata fallback only)
   --reference-dir <dir> nonative probe node_modules to cross-check (default: read-only
                       probe dir if present; explicit path must exist)
@@ -387,6 +387,9 @@ function resolveInputs(opts) {
     throw new UsageError('no npm cache found; pass --npm-cache <_cacache> (or use --allow-download via default, but cache path is still required for layout)');
   }
   if (!fs.existsSync(npmCache)) throw new Error(`npm cache directory not found: ${npmCache}`);
+  if (fs.existsSync(path.join(npmCache, '_cacache', 'content-v2'))) {
+    npmCache = path.join(npmCache, '_cacache');
+  }
   return { lock, lockfile, npmCache, createdTemp, tempDir };
 }
 
@@ -890,6 +893,12 @@ async function generateLock(opts) {
   if (C.SELECTED_PACKAGES.length !== C.EXPECTED_SELECTED_PACKAGES) {
     throw new Error(`SELECTED_PACKAGES count ${C.SELECTED_PACKAGES.length} != expected ${C.EXPECTED_SELECTED_PACKAGES}`);
   }
+  for (const name of selectedSet) {
+    const unscoped = name.slice(name.lastIndexOf('/') + 1);
+    if (unscoped.startsWith('node-addon-') || C.EXCLUDED_NATIVE_PACKAGES.includes(name)) {
+      throw new Error(`native addon/loader package ${name} is forbidden in SELECTED_PACKAGES`);
+    }
+  }
   for (const name of Object.keys(C.REQUIRED_EXTRA_PACKAGES)) {
     if (!selectedSet.has(name)) throw new Error(`required extra package ${name} missing from SELECTED_PACKAGES`);
     if (C.EXCLUDED_DECLARED[name]) throw new Error(`required extra package ${name} still listed in EXCLUDED_DECLARED`);
@@ -1029,6 +1038,9 @@ async function generateLock(opts) {
     });
   }
 
+  if (totalUnpackedBytes !== C.EXPECTED_SELECTED_UNPACKED_BYTES) {
+    throw new Error(`selected unpacked bytes ${totalUnpackedBytes} != expected ${C.EXPECTED_SELECTED_UNPACKED_BYTES}`);
+  }
   const refsResult = evaluateRefs(allRefs, selectedSet);
   if (Object.keys(refsResult.unknown).length) {
     const lines = Object.entries(refsResult.unknown).map(([spec, sources]) => `  ${spec} <- ${sources.join(', ')}`);

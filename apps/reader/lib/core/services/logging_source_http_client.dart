@@ -1,45 +1,165 @@
 import '../contracts/source_http_client.dart';
 import 'http_log_store.dart';
+import 'source_operation_log.dart';
 
 /// 带日志记录的 [SourceHttpClient] 装饰器。
 ///
 /// 包装任意内层客户端，每次 [send] 结束时（含异常）向 [logStore] 记录一条日志，
 /// 脱敏与截断由 [HttpLogStore] 完成。
+///
+/// 同时在既有 `logStore.record` 之后，向当前操作 Zone（[SourceOperationLog]）
+/// 追加一条 HTTP 事件：只包含请求方法、仅主机（不含路径 / 查询 / 片段 /
+/// 认证信息）、响应状态码、耗时毫秒、记录编号或「记录关闭」状态，以及由异常
+/// 映射的固定错误类别；不读取也不呈现 Cookie、请求/响应头、正文、完整 URL
+/// 和原异常文本。日志侧任何错误都会被吞掉，不影响正常请求。
+///
+/// 例外是记录开关关闭（`recording=false`）：此时只写一条固定的「记录关闭」
+/// 标记，方法、主机、状态码、耗时与错误分类一律不写，避免关掉记录后仍从
+/// 操作日志里泄漏 HTTP metadata。
 class LoggingSourceHttpClient implements SourceHttpClient {
   LoggingSourceHttpClient({required this.inner, required this.logStore});
 
   final SourceHttpClient inner;
   final HttpLogStore logStore;
 
+  static final RegExp _methodPattern = RegExp(r'^[A-Z]{1,10}$');
+  static final RegExp _hostSafePattern = RegExp(r'[^A-Za-z0-9.\-:\[\]]');
+
   @override
   Future<SourceResponse> send(SourceRequest request) async {
     final stopwatch = Stopwatch()..start();
+    final SourceResponse response;
     try {
-      final response = await inner.send(request);
-      stopwatch.stop();
-      logStore.record(
-        method: request.method,
-        url: request.url,
-        statusCode: response.statusCode,
-        durationMs: stopwatch.elapsedMilliseconds,
-        requestHeaders: request.headers,
-        requestBody: _requestBody(request),
-        responseHeaders: response.headers,
-        responseBody: _responseBody(response),
-      );
-      return response;
+      response = await inner.send(request);
     } catch (error) {
       stopwatch.stop();
-      logStore.record(
-        method: request.method,
-        url: request.url,
+      _record(
+        request: request,
         statusCode: null,
         durationMs: stopwatch.elapsedMilliseconds,
-        requestHeaders: request.headers,
-        requestBody: _requestBody(request),
-        error: error.toString(),
+        error: error,
       );
       rethrow;
+    }
+    // 记录动作在 try/catch 之外：日志侧任何异常都不可能被当成请求异常重抛，
+    // 也不会覆盖内层客户端已经返回的响应。
+    stopwatch.stop();
+    _record(
+      request: request,
+      statusCode: response.statusCode,
+      durationMs: stopwatch.elapsedMilliseconds,
+      responseHeaders: response.headers,
+      responseBody: _responseBody(response),
+    );
+    return response;
+  }
+
+  /// 先写既有 [HttpLogStore]，再向当前操作 Zone 记一条脱敏 HTTP 事件。
+  ///
+  /// 两段刻意解耦：存储侧异常只影响「记录编号」，当前 Zone 的 HTTP 事件仍然
+  /// 写入（编号位置显示「记录关闭」）。否则一次请求可能因为日志存储异常而在
+  /// 所属操作里完全消失，被误判成「零请求」。
+  ///
+  /// 记录开关关闭（`recording=false`）时完全不同：只写一条固定的「记录关闭」
+  /// 事件，**不写**请求方法、主机、状态码、耗时和错误分类——关掉记录后不应
+  /// 还能从操作日志里读到 HTTP metadata。这样「记录已关闭」与「未发请求」
+  /// 仍然可区分（前者有 HTTP 事件，后者是「零请求」）。
+  ///
+  /// 记录编号 / 关闭状态 / 错误分类都来自日志侧结果；任何异常都被吞掉，
+  /// 不得影响正常请求/响应流程，也不改变内层客户端抛出的原异常。
+  void _record({
+    required SourceRequest request,
+    required int? statusCode,
+    required int durationMs,
+    Map<String, String> responseHeaders = const <String, String>{},
+    String? responseBody,
+    Object? error,
+  }) {
+    // 记录关闭：只留固定标记，方法 / 主机 / 状态码 / 耗时一律不落日志。
+    if (!_isRecording()) {
+      _markClosedOnly();
+      return;
+    }
+    final field = _requestField(request);
+    String recordTag;
+    try {
+      final entry = logStore.record(
+        method: request.method,
+        url: request.url,
+        statusCode: statusCode,
+        durationMs: durationMs,
+        requestHeaders: request.headers,
+        requestBody: _requestBody(request),
+        responseHeaders: responseHeaders,
+        responseBody: responseBody,
+        error: error?.toString(),
+      );
+      recordTag = entry == null ? _recordClosed : '记录#${entry.id}';
+    } catch (_) {
+      // 存储侧异常不得连带吞掉操作日志事件。
+      recordTag = _recordClosed;
+    }
+    try {
+      SourceOperationLog.mark(
+        '$_httpStagePrefix$recordTag',
+        code: statusCode?.toString(),
+        field: field,
+        count: durationMs,
+        error: error,
+      );
+    } catch (_) {
+      // 日志错误不得影响正常请求/响应流程。
+    }
+  }
+
+  /// 操作日志 HTTP 事件的固定阶段前缀（`SourceOperationLog` 以此识别 HTTP 事件）。
+  static const String _httpStagePrefix = 'HTTP ';
+
+  /// 没有记录编号时的固定状态文本（存储关闭或存储侧失败）。
+  static const String _recordClosed = '记录关闭';
+
+  /// 读取记录开关；读取本身失败按「关闭」处理，宁可少记也不泄漏 metadata。
+  bool _isRecording() {
+    try {
+      return logStore.recording;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 只写固定的「记录关闭」事件：不含方法、主机、状态码、耗时与错误分类。
+  void _markClosedOnly() {
+    try {
+      SourceOperationLog.mark('$_httpStagePrefix$_recordClosed');
+    } catch (_) {
+      // 日志错误不得影响正常请求/响应流程。
+    }
+  }
+
+  /// HTTP 事件字段：`方法 仅主机`，不含任何路径、查询、片段、认证信息。
+  static String _requestField(SourceRequest request) {
+    try {
+      return '${_methodLabel(request.method)} ${_hostOnly(request.url)}';
+    } catch (_) {
+      return 'HTTP 未知主机';
+    }
+  }
+
+  static String _methodLabel(String method) {
+    final upper = method.toUpperCase();
+    return _methodPattern.hasMatch(upper) ? upper : 'HTTP';
+  }
+
+  /// 只取主机名（不含完整 URL 的路径 / 参数 / 用户信息）。
+  static String _hostOnly(String url) {
+    try {
+      final host = Uri.tryParse(url)?.host ?? '';
+      if (host.isEmpty) return '未知主机';
+      final cleaned = host.replaceAll(_hostSafePattern, '?');
+      if (cleaned.length > 48) return '${cleaned.substring(0, 47)}…';
+      return cleaned;
+    } catch (_) {
+      return '未知主机';
     }
   }
 

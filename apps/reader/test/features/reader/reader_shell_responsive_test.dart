@@ -13,6 +13,7 @@ import 'package:legado_cross/features/reader/presentation/book_cover.dart';
 import 'package:legado_cross/features/reader/presentation/book_search_page.dart';
 import 'package:legado_cross/features/reader/presentation/book_sources_page.dart';
 import 'package:legado_cross/features/reader/presentation/discover_page.dart';
+import 'package:legado_cross/features/reader/presentation/ai_assistant/ai_assistant_tab.dart';
 import 'package:legado_cross/features/reader/presentation/reader_shell.dart';
 import 'package:legado_cross/features/reader/presentation/reader_theme.dart';
 import 'package:legado_cross/features/reader/presentation/shelf_components.dart';
@@ -641,6 +642,45 @@ void main() {
     await _tapFinder(tester, find.byTooltip('返回'));
     expect(find.byType(BookSearchPage), findsNothing);
     _expectOnShelf(tester, viewport: const Size(1440, 900));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('AI 助手 tab：窄屏底栏 4 项可进入，跨断点保持单套导航并可返回书架', (tester) async {
+    await _pumpShell(tester, size: const Size(599, 900));
+
+    await _tapNav(tester, 'AI 助手');
+    expect(find.byType(AiAssistantTab), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey<String>('ai-assistant-no-controller')),
+      findsOneWidget,
+    );
+    expect(find.byType(ShelfPage), findsNothing);
+
+    for (final size in const <Size>[
+      Size(600, 900),
+      Size(599, 900),
+      Size(1199, 900),
+      Size(1200, 900),
+    ]) {
+      await _resize(tester, size);
+      expect(tester.takeException(), isNull, reason: '尺寸 $size 不应出现布局异常');
+      expect(find.byType(AiAssistantTab), findsOneWidget);
+      expect(find.byType(ShelfPage), findsNothing);
+      if (size.width < 600) {
+        final nav = find.byType(NavigationBar);
+        expect(nav, findsOneWidget, reason: '窄屏应只有一套壳层底栏');
+        final bar = tester.widget<NavigationBar>(nav);
+        expect(bar.destinations, hasLength(4));
+        expect(bar.selectedIndex, 3);
+      } else {
+        expect(find.byType(NavigationBar), findsNothing);
+        expect(_sidebarBoxes(tester, find.byType(AiAssistantTab)), findsOneWidget);
+        expect(find.byTooltip('AI 助手').hitTestable(), findsOneWidget);
+      }
+    }
+
+    await _tapFinder(tester, find.byTooltip('书架'));
+    _expectOnShelf(tester, viewport: const Size(1200, 900));
     expect(tester.takeException(), isNull);
   });
 }

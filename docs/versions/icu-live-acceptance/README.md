@@ -1,0 +1,235 @@
+# icu-live-acceptance：Icu 书源真实联网验收与解析 / JS 宿主能力缺口修复
+
+| 字段 | 内容 |
+| --- | --- |
+| 需求标识 | icu-live-acceptance |
+| 需求名称 | 以真实 Icu 书源做六阶段端到端联网验收，并修复验收暴露的解析与 JS 宿主能力缺口 |
+| 绑定功能分支 | dsh-52f927f3-cd6e |
+| 目标合并分支 | main |
+| 需求状态 | 已合并（PR #8 合并 `03bfb8c`）并随 `1.0.9+10` 发布 `preview-394d901`（CI run `52793976920` success）、随 `1.0.10+11` 发布 `preview-14d0a2d`（Release id `504791307`，CI run `52881793405` success）、随 `1.0.11+12` 发布 `preview-614359c`（Release id `504949615`，CI run `52904338593` success）、随 `1.0.12+13` 发布 `preview-8204dcb`（Release id `505013103`，CI run `52916314224` success）；真机验收未做 |
+| 创建日期 | 2026-12-30 |
+| 更新日期 | 2026-12-31（含 1.0.9+10 发布记录回写、真机反馈修复与 1.0.10+11 升版及发布记录回写、1.0.11+12 升版及发布记录回写、1.0.12+13 升版及发布记录回写） |
+
+## 背景与目标
+
+离线单测与夹具无法覆盖真实书源的规则写法。本轮以一份真实 Icu 书源（`bookSourceUrl` 为该站真实地址；书源 JSON 不入版本库）为对象，用纯 Dart harness 跑通 Legado 兼容引擎（`SourceParser` + `default_rule_engine` + 纯 Dart `js_interpreter` 执行器）的完整链路：发现分类 → 发现→书单 → 搜索 → 详情 → 目录 → 正文，并覆盖跨阶段传输重试。
+
+验收过程中暴露的失败全部定位到引擎能力缺口，而非书源规则本身：列表规则的 `&&` 合并语义、旧式同步 `java.connect` 写法的自动 `await`、发现阶段误用 `checkKeyWord`、`ruleBookInfo` 缺少 `book` 上下文、文字源 `imageStyle=FULL` 的图文块路径、JS 传输失败的诊断归类。第二轮整改继续补齐第一轮记录为「未实现/限制」的两处 JS 宿主缺口：`loginCheckJs` 接入响应流程与 `result.body()`/`result.url()` 信封通道，`java.connect` 等网络桥继承书源请求头（含 UA）、透传 `enabledCookieJar` 并支持逐跳安全 3xx。两轮修复均补回归用例，同步能力矩阵与验收证据，使真实书源可以端到端取到内容。
+
+## 交付范围
+
+- **规则引擎 `&&`（列表容器）**：列表容器上下文（`bookList` / `chapterList` / `init` 等）按分支出现顺序追加，各分支命中的容器条目独立成项；标量上下文保持 `first` 拼接与 `all` 按索引合并。
+- **旧式同步写法自动 `await`**：允许「前置顶层语句 + 末尾同步 IIFE」（如 `java.longToast(...); (function(){...})();`）被改写为 async/await 形态。
+- **`checkKeyWord` 仅搜索阶段生效**：`ruleExplore` 为空整条回退 `ruleSearch` 的发现路径不再执行 `checkKeyWord` 过滤。
+- **`ruleBookInfo` 的 `book` 上下文**：`SourceParser.bookInfo` 新增可选只读 `book` 快照参数并透传进本阶段规则求值；`buildJsBookBridge` 补 `coverUrl`（同样剥离 URL userinfo 凭据）。
+- **`imageStyle=FULL` 的图文块**：文字源（`bookSourceType=0`）在 `imageStyle` 显式为 `FULL` 且提取值确实含 `<img` 标签时也走图文块路径，产出 `ContentResult.blocks`。
+- **JS 传输失败归类**：传输层失败（连接重置、网络中断）抛出 `JsHttpTransportException`（实现 `JsAsyncHostCodedError`，对外错误码 `E_HTTP`），上层据此按可重试的网络/HTTP 错误处理；安全校验拒绝仍归 `E_JS_EXCEPTION`。
+- **`loginCheckJs` 接入响应流程（第二轮）**：HTTP 成功响应之后、`bodyJs` / `webView` 之前执行一次；脚本以 Legado 形态拿到 `{body, url}` 响应对象（`result.body()` / `result.url()` 由 token 级改写为属性访问），返回字符串或新响应对象经 JSON 信封回写正文 / URL / 状态码等字段，异常与能力缺失降级为原响应。
+- **`java.connect` 等网络桥补齐（第二轮）**：继承书源静态请求头（含 `User-Agent`，与公开白名单取交集，敏感头与非法值静默剔除）、透传书源 `enabledCookieJar`、逐跳安全 3xx（301/302/303/307/308，最多 5 跳，每跳重做同源与公网校验并共用超时与请求预算）。
+- **文档与证据**：同步 `docs/compat/legado-capability-matrix.md`、新增验收证据入口 `docs/evidence/icu-live-acceptance/README.md` 与本需求文档。
+
+明确排除：不改书源数据格式、不为站点或书源写特例；未实现宿主能力不静默成功；真实书源 JSON、抓取样本与 `/tmp` 下 harness 脚本不入版本库（证据保留在仓库外 handoff 目录）；本轮不做真机验收与发布（版本号与发版准备见阶段成果）。
+
+## 功能与行为
+
+### 列表容器 `&&` 合并
+
+- `_evalAnd` 先判断是否处于列表容器上下文（由 `RuleContext.cssElementAsHtml` / `xpathElementAsXml` 标记，解析层对容器字段置真）。为真时按分支顺序追加所有非空条目（对应 Legado `getElements` 语义），搜索书单两个容器的 `&&` 由 14+24 合并为 38 条。
+- 标量字段上下文（`name`、`author` 等）该标记为 false，保持原有 `first` 拼接与 `all` 按索引合并，行为不变。
+
+### 旧式同步写法自动 `await`
+
+- `adaptLegacyHostExpression` 把 `java.connect(...)` / `java.startBrowserAwait(...)` 的同步写法改写为 `await` 形态；本次放宽「同步 IIFE 必须是最后一个顶层表达式语句」的形态：`(` 只能在脚本开头或紧跟前一条顶层语句的分号之后，尾部可有可无分号，嵌套非 async 函数仍 fail-closed 不改写。
+- 修复前该形态在 `exploreUrl` 上表现为 `[object Object]` 与 `invalidFormat`；修复后前置语句 + 同步 IIFE 能正确取得 `java.connect(...).getBody()` 的结果。
+
+### `checkKeyWord` 仅搜索生效
+
+- `_parseBookList` 新增必填参数 `applyCheckKeyWord`：`search()` 传 `true`（不匹配条目被过滤，全部不匹配抛 `emptyResult`），`exploreBooks()` 传 `false`——即使 `ruleExplore.bookList` 为空整条回退 `ruleSearch`，发现阶段也不执行该过滤（与 Legado 语义一致）。搜索页 38 条中 1 条按 `checkKeyWord` 语义过滤，得到 37 条。
+
+### `ruleBookInfo` 的 `book` 上下文
+
+- `SourceParser.bookInfo(..., book:)` 接收调用方从真实解析产物构建的只读书籍快照并透传进本阶段每个 `RuleContext`，供 `{{book.name}}` / `{{book.coverUrl}}` 等规则读取；未传且 `fallbackName` 非空时退化为最小 `{name}` 投影，否则保持 null（旧行为）。
+- `buildJsBookBridge` 的只读 `book` 快照新增 `coverUrl`，与 `bookUrl` / `tocUrl` 同规则剥离 URL 内嵌 userinfo 凭据；不新增任何写回成员。
+
+### `imageStyle=FULL` 的图文块
+
+- `parseContentImageStyle` 结果显式为 `FULL` 且提取的正文值（含 `subContent`）确实包含 `<img` 时，`bookSourceType=0` 的文字源也进入图文块路径并保留图片块；图片块判定（`hasImages`）同步接受该组合。
+- 未配置 `imageStyle`、其它取值，或提取值不含图片标签时，文字源行为完全不变（仍走原有文本提取、清洗与替换路径）。
+
+### JS 传输失败归类
+
+- `JsHttpBridge` 在传输层抛出 `JsHttpTransportException`：`code` 为 `RuleDiagnosticCode.http`，`toString` 仍为既有 `JsHttpBridgeException(transport_failed)` 文案；经 `JsAsyncHost` 归类后不再是 `E_JS_EXCEPTION`，`parseExploreUrlAsync` 等上层可识别为可重试的 HTTP 解析异常。
+- 安全校验拒绝（跨源、非公网、重定向、请求头等）仍抛 `JsHttpBridgeException`，归类保持 `E_JS_EXCEPTION` 不变。
+
+### `loginCheckJs` 接入响应流程（第二轮）
+
+- `SourceParser` 在 HTTP 成功响应之后、`bodyJs` / `webView` 处理之前执行一次 `loginCheckJs`（`_applyLoginCheckJs`）：脚本全局 `result` 为 `{body, url}`，`body` 初值为响应正文、`url` 初值为最终响应地址；`result.body()` / `result.url()` 由 `login_check_js.dart` 做 token 级改写为属性访问（跳过字符串、模板字面量、注释与正则字面量）。
+- 信封通道：脚本返回字符串只替换正文（`kind: text`）；把 `result` 换成带 `body`/`url` 的新响应对象（如 `java.connect(url)` 的返回值）时回写正文与 URL，并在存在时回写 `statusCode` / `contentType` / `charset`（`kind: response`）；未修改时保持原响应（`kind: original`）。回写后的响应不再携带原始 `bodyBytes` 与 `setCookieHeaders`。
+- 降级语义：未注入 JS 引擎、脚本抛异常、无结果或信封非法一律返回原响应、不中断解析；登录流程（`loginUrl` / `loginUi`）仍未实现。
+
+### `java.connect` 继承书源请求头 / Cookie 开关 / 逐跳 3xx（第二轮）
+
+- 书源静态请求头（`RuleContext.sourceHeaders`，含 `User-Agent`）经 `java.connect` / `java.ajax` / `java.get` / `java.post` 继承，与公开白名单（`accept` / `accept-language` / `cache-control` / `content-type` / `pragma` / `user-agent`）取交集；白名单外的公开头（`Accept-Encoding` / `Referer` 等）、敏感头（`Cookie` / `Authorization` / `Proxy-*` 等）与含控制字符/超长值静默剔除、绝不外发；`get` / `post` 的显式请求头仍按白名单校验并大小写不敏感覆盖同名书源头。
+- 书源 `enabledCookieJar` 经 `RuleContext.sourceEnabledCookieJar` 透传到每一跳 `SourceRequest.enabledCookieJar`：true 时保存响应 `Set-Cookie`，false 时不保存但仍附带已有 Cookie。
+- 底层仍强制 `followRedirects:false`，3xx 由桥接层逐跳处理：仅 301/302/303/307/308 且带合法 `Location` 时跟随（最多 5 跳；303 改 GET 并丢弃请求体，301/302/303 不再重发请求体，307/308 保留方法与请求体），每跳重做同源、全 DNS 公网校验与 IP 固定并共用同一超时与请求预算；循环、304、无 `Location`、跨协议/主机/端口、userinfo 与私网跳转一律拒绝。
+
+## 阶段成果
+
+### 2026-12-30 真实联网验收（工作树基线 `cc2d657`）
+
+- 六阶段全部通过（传输重试项在重试内成功）：
+  - 发现分类 `exploreUrl`：57 条（55 链接 + 2 分组头）。
+  - 发现→书单 `exploreBooks`：分类路径下返回 3 条漫画结果。
+  - 搜索 `searchUrl` + `ruleSearch`：37 条（页面 38 条，1 条按 `checkKeyWord` 语义过滤）。
+  - 详情 `ruleBookInfo`：书名 / 封面 / 分类 / 最新章节 / 简介 / 目录链接均正确。
+  - 目录 `ruleToc`：128 章，`isComplete=true`。
+  - 正文 `ruleContent`：`blocks=25`、`imageBlocks=25`（`imageStyle=FULL`，`data-original`）。
+  - 跨阶段传输重试：TLS reset → `E_HTTP` 重试后成功（期间一次 run 曾连续 11 次 reset 失败，后续轮次成功）。
+- 离线验证：`flutter test` 全量 `+3053 ~8: All tests passed!`；`flutter analyze` `No issues found!`。
+- 能力矩阵 `docs/compat/legado-capability-matrix.md` 同步 9 行（`ruleExplore`、`ruleBookInfo`、`checkKeyWord`、`imageStyle`、`&&` 合并、JS 全局变量、`java.*` 网络请求、发现流水线、图片显示模式）。
+- 证据入口见 [docs/evidence/icu-live-acceptance/README.md](../../evidence/icu-live-acceptance/README.md)；完整证据包在仓库外 `/root/workspace/handoff/icu-acceptance/`（多轮 live 日志 run4~run7、全量测试与静态分析日志、纯 Dart harness 源码、书源快照、`changes.diff`、`REPORT.md`、`SHA256SUMS.txt`），不入版本库。
+
+### 2026-12-30 第二轮整改与最终验证（工作树基线 `a0237fa`）
+
+- 补齐两处 JS 宿主缺口：`loginCheckJs` 接入响应流程 + `result.body()`/`result.url()` 信封通道；`java.connect` 等网络桥继承书源请求头（含 UA）/ 透传 `enabledCookieJar` / 逐跳安全 3xx。新增测试 `apps/reader/test/core/parser/login_check_js_test.dart`（8 项）与 `apps/reader/test/core/engine/js_http_bridge_source_gaps_test.dart`（18 项）。
+- 离线验证：`flutter test --no-pub` 全量 `+3079 ~8: All tests passed!`（0 失败、8 跳过）；`flutter analyze --no-pub` `No issues found!`。
+- 真实联网 run8（最终轮）：五步全部成功——发现分类 57 条（第 4 次尝试成功）、搜索 37 条（第 5 次尝试成功）、详情字段正确、目录 128 章 `isComplete=true`、正文 `blocks=25` / `imageBlocks=25`（`imageStyle=FULL`）；`exploreBooks` 成功（分类路径下 3 条漫画结果）。
+- run8-try1（同轮首次运行）：`exploreUrl` 因站点风控（脚本检测到 `easy_slider_html` / `安全验证` 并调用 `java.startBrowserAwait`，纯 Dart harness 无 Android WebView 宿主）失败，诊断 `E_JS_EXCEPTION`；重试轮 run8 未触发风控并成功。
+- 能力矩阵 `docs/compat/legado-capability-matrix.md` 同步 5 行（`loginCheckJs` 由「仅模型」改为「已实现」、`enabledCookieJar` 补网络桥透传、`java.*` 网络请求行补第二轮三项能力、`java.*` 日志/UI 行补 `startBrowserAwait` 实测记录）并更新状态统计（已实现 93 / 仅模型 16，合计 165 不变）。
+- 证据包新增：`final4-all-tests.log`、`final4-analyze.log`、`live-icu-run8.log`、`live-icu-run8-explore-books.log`、`live-icu-run8-try1.log`，以及 `login_check_js.dart`、`login_check_js_test.dart`、`js_http_bridge_source_gaps_test.dart` 三份源码；`changes.diff` 与 `REPORT.md` 重建。
+
+### 提交与 PR
+
+- 分支 `dsh-52f927f3-cd6e`，基线 `origin/main` = `cc2d657`；PR #8 已合并入 `main`（merge 提交 `03bfb8c`，2026-12-30T16:30:57Z）。
+- 发版准备分支 `feat/icu-acceptance-followup`（基于 `origin/main` `03bfb8c`）：应用版本号 `1.0.8+9` → `1.0.9+10`，只改 `apps/reader/pubspec.yaml` 的 `version` 与本需求文档、需求索引状态；提交后推送并开 PR，实际结果以 PR 记录为准。
+
+### 2026-12-31 发布记录（1.0.9+10 / preview-394d901）
+
+- 预发布 [preview-394d901](https://github.com/Mr-cjf/legado-cross/releases/tag/preview-394d901)（`墨读 1.0.9 试用版`，prerelease，Release id `504265132`）已创建，代码基线 `394d9018`；构建 CI run [`52793976920`](https://github.com/Mr-cjf/legado-cross/actions/runs/52793976920) 为 `success`（`main` push，head `394d9018`）。
+- 三资产 sha256（与 Release 上传的 `SHA256SUMS.txt` 一致）：
+  - `legado-cross-android.apk`（104730396 B）：`7897f690c2048574e4b3f3ce3bd05e8d1b1f3d98ab092e70155a7a3419c72714`
+  - `legado-cross-windows-x64.zip`（16692893 B）：`8a54aab4407e1a30d1cba2853c06899e1e039422366a49c5376d2d13f8966c28`
+  - `SHA256SUMS.txt`（186 B）：`57318e807a85af3bbd0885e630e55a1aa5621462b0120720b310b8b0ac237e79`
+- 发版后回写已同步：`updates/preview.json`（仅保留 `preview-394d901` 一条与三项资产，body 与 Release 一致）、`README.md`（下载入口 / 版本说明 / 校验和链接切到 `preview-394d901`，补 `preview-3362b4f`（1.0.8+9）可直接覆盖升级）、`docs/windows-install.md`（适用范围、代码基线 `394d9018` 与 SHA256SUMS 链接）、`docs/versions/README.md` 本需求索引状态、本文档发布记录。
+- 入口：下载见 [README](../../../README.md) 顶部；校验见 [SHA256SUMS.txt](https://github.com/Mr-cjf/legado-cross/releases/download/preview-394d901/SHA256SUMS.txt)；Windows 说明见 [windows-install.md](../../windows-install.md)；证据入口见 [docs/evidence/icu-live-acceptance/README.md](../../evidence/icu-live-acceptance/README.md)。
+- 真机验收仍未做（Android 真机与真实 API 模型未验证），未勾选验收项保持未勾选。
+
+### 2026-12-31 发布记录（1.0.10+11 / preview-14d0a2d）
+
+- 预发布 [preview-14d0a2d](https://github.com/Mr-cjf/legado-cross/releases/tag/preview-14d0a2d)（`墨读 1.0.10 试用版`，prerelease，Release id `504791307`）已创建，代码基线 `14d0a2d8`；构建 CI run [`52881793405`](https://github.com/Mr-cjf/legado-cross/actions/runs/52881793405) 为 `success`（`main` push，head `14d0a2d8`）。
+- 三资产 sha256（与 Release 上传的 `SHA256SUMS.txt` 一致）：
+  - `legado-cross-android.apk`（104795932 B）：`239ec16a9ae87068a21850df6821bc24cb14ba75a6fdb85ca9b979f8f7b878d7`
+  - `legado-cross-windows-x64.zip`（16716542 B）：`305926f9c19ed1609e9a54acad82562043607f249761b576c83acab863fa3028`
+  - `SHA256SUMS.txt`（186 B）：`3c93533723a7c1d4754b8c48b84420c8037d27634b6481f1a032b8239fa4b0c9`
+- 发版后回写已同步：`updates/preview.json`（仅保留 `preview-14d0a2d` 一条与三项资产，body 与 Release 一致）、`README.md`（下载入口 / 版本说明 / 校验和链接切到 `preview-14d0a2d`，当前试用版标注 1.0.10+11，补 `preview-394d901`（1.0.9+10）可直接覆盖升级）、`docs/windows-install.md`（适用范围、代码基线 `14d0a2d8` 与 SHA256SUMS 链接）、`docs/versions/README.md` 本需求索引状态、本文档发布记录。
+- 入口：下载见 [README](../../../README.md) 顶部；校验见 [SHA256SUMS.txt](https://github.com/Mr-cjf/legado-cross/releases/download/preview-14d0a2d/SHA256SUMS.txt)；Windows 说明见 [windows-install.md](../../windows-install.md)；证据入口见 [docs/evidence/icu-live-acceptance/README.md](../../evidence/icu-live-acceptance/README.md)。
+- 真机验收仍未做（Android 真机与真实 API 模型未验证），未勾选验收项保持未勾选。
+
+### 2026-12-31 发布记录（1.0.11+12 / preview-614359c）
+
+- 预发布 [preview-614359c](https://github.com/Mr-cjf/legado-cross/releases/tag/preview-614359c)（`墨读 1.0.11 试用版`，prerelease，Release id `504949615`）已创建，代码基线 `614359ce`；构建 CI run [`52904338593`](https://github.com/Mr-cjf/legado-cross/actions/runs/52904338593) 为 `success`（`main` push，head `614359ce`）。
+- 三资产 sha256（与 Release 上传的 `SHA256SUMS.txt` 一致）：
+  - `legado-cross-android.apk`（104836892 B）：`76e563646167ff3540a82e881b710af7f021c08eb567ac751833f0adffa3f278`
+  - `legado-cross-windows-x64.zip`（16729027 B）：`6d0392311af77953b1ffd8f313fb1272738112f1a7d28b4eec7400d73b2ad5f8`
+  - `SHA256SUMS.txt`（186 B）：`f31852be51ffc921f3cff4d144fe4d72f39e1144c593535e768a3f06ef28bfa0`
+- 发版后回写已同步：`updates/preview.json`（仅保留 `preview-614359c` 一条与三项资产，body 与 Release 一致）、`README.md`（下载入口 / 版本说明 / 校验和链接切到 `preview-614359c`，当前试用版标注 1.0.11+12，补 `preview-14d0a2d`（1.0.10+11）可直接覆盖升级）、`docs/windows-install.md`（适用范围、代码基线 `614359ce` 与 SHA256SUMS 链接）、`docs/versions/README.md` 本需求索引状态、本文档发布记录。
+- 入口：下载见 [README](../../../README.md) 顶部；校验见 [SHA256SUMS.txt](https://github.com/Mr-cjf/legado-cross/releases/download/preview-614359c/SHA256SUMS.txt)；Windows 说明见 [windows-install.md](../../windows-install.md)；证据入口见 [docs/evidence/icu-live-acceptance/README.md](../../evidence/icu-live-acceptance/README.md)。
+- 真机验收仍未做（Android 真机与真实 API 模型未验证），未勾选验收项保持未勾选。
+
+### 2026-12-31 发布记录（1.0.12+13 / preview-8204dcb）
+
+- 预发布 [preview-8204dcb](https://github.com/Mr-cjf/legado-cross/releases/tag/preview-8204dcb)（`墨读 1.0.12 试用版`，prerelease，Release id `505013103`）已创建，代码基线 `8204dcbd`；构建 CI run [`52916314224`](https://github.com/Mr-cjf/legado-cross/actions/runs/52916314224) 为 `success`（`main` push，head `8204dcbd`）。
+- 三资产 sha256（与 Release 上传的 `SHA256SUMS.txt` 一致）：
+  - `legado-cross-android.apk`（104836892 B）：`e147543942118bf1bdcc5a105375f9625085daa04cb9deffc5a0e9ba7a5ac39e`
+  - `legado-cross-windows-x64.zip`（16726099 B）：`1a30abf2f988a89194412cf9c9c09034e821363194172c494c9cf366dd64906c`
+  - `SHA256SUMS.txt`（186 B）：`cf44f49ab418a6a2f067ef97fb9f84adca25e253682ed08c02dd89247d8f9eae`
+- 发版后回写已同步：`updates/preview.json`（仅保留 `preview-8204dcb` 一条与三项资产，body 与 Release 一致）、`README.md`（下载入口 / 版本说明 / 校验和链接切到 `preview-8204dcb`，当前试用版标注 1.0.12+13，补 `preview-614359c`（1.0.11+12）可直接覆盖升级）、`docs/windows-install.md`（适用范围、代码基线 `8204dcbd` 与 SHA256SUMS 链接）、`docs/versions/README.md` 本需求索引状态、本文档发布记录。
+- 入口：下载见 [README](../../../README.md) 顶部；校验见 [SHA256SUMS.txt](https://github.com/Mr-cjf/legado-cross/releases/download/preview-8204dcb/SHA256SUMS.txt)；Windows 说明见 [windows-install.md](../../windows-install.md)；证据入口见 [docs/evidence/icu-live-acceptance/README.md](../../evidence/icu-live-acceptance/README.md)。
+- 真机验收仍未做（Android 真机与真实 API 模型未验证），未勾选验收项保持未勾选。
+
+## 复核优化（第二轮）
+
+针对 Icu 验收遗留问题做的一轮复核优化，共六项，均已入仓并带测试：
+
+1. **`loginCheckJs` 的 `StrResponse` 成员契约**：`login_check_js.dart` 的 token 级改写补齐 Legado `StrResponse` 成员——`result.body()` / `result.url()` / `result.headers()` 改写为属性访问，`result.code()` / `result.code` → `result.statusCode`，`result.message()` / `result.message` 与 `result.isSuccessful()` / `result.isSuccessful` → 注入的辅助函数；全局 `result` 注入 `{body, url, statusCode, headers, message}`（`headers` 为公开白名单过滤后的响应头）。字符串 / 模板字面量 / 行块注释 / 正则字面量内的同名文本原样保留，`x.result.body()` 这类属性访问不改写，赋值形态不改写为函数调用。
+2. **失败不静默 + 非 2xx 也执行登录检查**：`SourceParser._applyLoginCheckJs` 在 HTTP 状态判定之前、`bodyJs` 之前执行一次 `loginCheckJs`（非 2xx 响应同样执行）；未注入 JS 引擎、脚本执行失败、无结果或信封非法时降级为原响应并附固定诊断码 `E_LOGIN_CHECK`（`loginCheckFailedCode`，固定文案，不含脚本、响应正文、URL 或凭据），不再静默吞掉；脚本合法执行且未修改响应（`kind: original`）不产生诊断。
+3. **验收 harness 入仓**：`apps/reader/tool/live_acceptance/`（`run.dart` + `README.md`）把真实联网六步固化为可重复命令与断言阈值（分类 ≥55 / 书单 ≥1 / 搜索 ≥30 / 详情 `name`+`coverUrl` 非空 / 目录 ≥100 / 正文 `imageBlocks>0`），每步带重试与耗时统计；`apps/reader/test/live_acceptance/live_acceptance_test.dart` 由 `LEGADO_LIVE_ACCEPTANCE=1` 门控（默认跳过，`flutter test` 不联网），书源 JSON 只由运行时 `--source` / `LEGADO_ACCEPTANCE_SOURCE` 提供，不入库。
+4. **TLS reset 观测与多地址轮换 / 退避**：`SourceRequest.dnsIps`（去重后的全部已验证公网 IP 名单，与 `dnsIp` / `proxy` 互斥）交给连接层 `IpConnectionDialer`（`dart_io_source_http_client.dart`）：逐个 IP 拨号（必须 TCP + TLS 握手成功才算成功），失败销毁连接后按 100ms×2^n（封顶 1s、±20% 抖动）退避换下一个 IP，名单大于预算时随机轮转起点，总尝试预算 `maxConnectionAttempts=10` 与请求超时 / 取消共用截止时间；每次尝试记录脱敏统计（`ConnectionAttemptRecord`：IP / 耗时 / 错误类别 / 成功轮次，`lastAttempts` / `lastSuccessAttempt`）。`js_http_bridge.dart` 解析并校验全部地址、把全部公网地址交给 `dnsIps`，任一地址非公网即整体拒绝；Host 头、TLS SNI 与证书校验始终使用原域名。新增测试 `apps/reader/test/core/engine/dart_io_source_http_client_retry_test.dart`（14 项）。
+5. **书源→引擎能力静态审计器**：`apps/reader/tool/source_audit/`（`audit.dart` + `README.md`）对书源规则文本做静态能力盘点（JS 宿主成员、模板占位、选择器语法、正文规则取值），输出文本或 JSON 报告与风险汇总，不执行脚本、不联网、不改书源；测试 `apps/reader/test/tool/source_audit_test.dart`（28 项）。
+6. **record / replay 双轨验收**：`apps/reader/tool/live_acceptance/replay.dart` 提供 `RecordingSourceHttpClient`（真实联网录制并脱敏，移除 `set-cookie` / `cookie` / `authorization` 等敏感头）与 `ReplaySourceHttpClient`（按 URL 回放，未命中抛 `ReplayMissException` 且不当作可重试网络错误），`run.dart --record` / `--replay` 用同一套断言离线可跑；测试 `apps/reader/test/live_acceptance/live_acceptance_replay_test.dart`（10 项，合成 HTML，不联网）。
+
+验证：`flutter test` 全量 3139 通过 / 9 跳过；`flutter analyze` 0 issues；harness 真实联网 6 步断言通过；replay 10 条测试通过；audit 28 条测试通过。真实书源 JSON、录制 fixture 与抓取样本仍不入库。
+
+## 真机反馈修复（1.0.10+11）
+
+`1.0.9+10` 真机验收反馈两个问题：发现页逐源失败只显示「解析失败」（看不出原因），搜索在慢源下长期卡死（loading 不退出）。本轮针对反馈做日志详细化与发现 / 搜索逐源超时重试：
+
+1. **日志与错误诊断详细化**：
+   - `SourceOperationLog` 新增 `detail` 与 `stack`（堆栈摘要）可选字段：写入前统一脱敏（URL 只保留 `scheme://host/…`、疑似凭据键值替换为 `***`、空白压缩并限长），事件行下方追加 `↳ 详情:` / `↳ 堆栈:` 续行；解析失败按 `ParserException` 细分为七类——超时 / 网络 / JS 异常 / 格式错误 / 无匹配 / 能力缺失 / 规则缺失。
+   - 发现页逐源记录失败原因（错误类别 + `detail` + 堆栈），单源异常用 catch-all 捕获不再中断整页，`loading` 在 `finally` 中复位（带代次守卫，避免页面已销毁或新一轮加载时误复位）。
+   - 搜索不再吞错：单源搜索失败写入操作日志并向调用方抛出可展示的失败信息（附重试次数），「正常无匹配」与「搜索出错」分开记录。
+2. **超时与重试**：
+   - JS 桥超时改抛 `JsHttpTimeoutException`（保留内部码 `timeout`），对外诊断码归为 `E_HTTP`（可重试），不再落到 `E_JS_EXCEPTION`。
+   - 逐源解析重试策略（`parser_retry.dart`）仅对瞬态错误（`E_HTTP` / 超时类）重试：发现页 30s 超时 + 最多 2 次重试，搜索 30s 超时 + 最多 1 次重试（重试间隔均为 500ms）。
+3. **验证**：`flutter test` 全量 3165 通过 / 9 跳过（0 失败）；`flutter analyze` 0 issues。
+
+## 发现分类缓存与 IP 亲和（1.0.11+12）
+
+本轮为发现页补上持久化分类缓存与连接层 IP 亲和，两类缓存均持久化在本地：
+
+1. **发现分类持久化缓存（`DiscoverCatalogCache`）**：以 `sourceKey + exploreUrl` 生成指纹缓存发现分类；命中缓存直接展示（不联网），未命中才联网拉取并回写；书源或 `exploreUrl` 指纹变化时失效重拉；拉取失败保留旧缓存并向用户提示；手动刷新强制重拉；书源删除后清理对应孤儿缓存。
+2. **IP 亲和缓存（`IpAffinityCache`）**：按 host 记住上次成功连接的 IP，下次拨号时优先排序；持久化存储，TTL 30 分钟、上限 32 条；连接失败清除对应记录。仅影响候选 IP 的排序，既有安全校验（地址校验、TLS SNI / Host / 证书校验等）不变。
+3. **验证**：`flutter test` 全量 3192 通过 / 9 跳过；`flutter analyze` 0 issues。
+
+## connect 拒绝原因可见化与重试分类（1.0.12+13）
+
+本轮把 JS HTTP 桥的内部拒绝原因从「一律 `E_JS_EXCEPTION`」改为可见、可分类，并按原因决定是否重试：
+
+1. **15 种内部拒绝码 → 对外诊断码 + `reasonCode`**：`JsHttpBridgeException` 实现 `JsAsyncHostDiagnosticError`，`code` 仍保留桥内部原因码（15 种固定枚举：`destination_unverified` / `transport_failed` / `timeout` / `private_network_denied` / `origin_denied` / `redirect_denied` / `header_not_allowed` / `sensitive_header_denied` / `response_not_publishable` / `invalid_request` / `unsupported_bridge` / `request_limit` / `request_body_too_large` / `response_too_large` / `cancelled`），另把内部原因码作为 `reasonCode` 传给上层诊断与日志；`JsAsyncHost` 优先用 `diagnosticCode` 作为 JS Promise 的拒绝错误码（错误消息仍为固定文案，不含 URL / 参数 / 异常原文）。
+   - `E_HTTP`（可重试）：`destination_unverified` / `transport_failed` / `timeout`。
+   - `E_PERMISSION_DENIED`（不可重试）：`private_network_denied` / `origin_denied` / `redirect_denied` / `header_not_allowed` / `sensitive_header_denied` / `response_not_publishable`。
+   - `E_RESOURCE_LIMIT`：`request_limit` / `request_body_too_large` / `response_too_large`。
+   - `E_MEMBER_UNSUPPORTED`：`unsupported_bridge`；`E_CANCELLED`：`cancelled`；`E_JS_EXCEPTION`：`invalid_request` 及未知原因。
+2. **日志 `detail` 输出 `reason=`**：`SourceOperationLog` 的错误 `detail` 行新增 `reason=<内部原因码>`（白名单外一律记为 `unknown`，避免把脚本或异常原文写进日志），与既有 `code=` 并列，便于区分「网络抖动」与「被安全校验拒绝」。
+3. **重试分类**：`isRetryableParserError` 明确 `E_PERMISSION_DENIED` 与 `E_RESOURCE_LIMIT` / `E_CANCELLED` / `E_JS_EXCEPTION` 等一样不可重试；只有 `E_HTTP`（含桥的 `destination_unverified` / `transport_failed` / `timeout`）等瞬态错误走既有的逐源超时重试。
+4. **验证**：`flutter test` 全量 3205 通过 / 9 跳过（0 失败）；`flutter analyze` 0 issues。
+
+## 验收标准
+
+- [x] 真实联网六阶段（发现分类 / 书单 / 搜索 / 详情 / 目录 / 正文）全部通过，结果为 57 分类、3 书单、37 搜索、128 章、25 图片块；证据见 [证据入口](../../evidence/icu-live-acceptance/README.md) 与仓库外 `/root/workspace/handoff/icu-acceptance/`。
+- [x] 两轮共 8 项修复各带回归用例：`js_host_await_connect_test.dart`（前置语句 + 同步 IIFE 自动 await）、`rule_engine_test.dart` 与 `search_list_container_and_merge_test.dart`（列表容器 `&&`）、`explore_rule_fallback_test.dart`（发现阶段不过滤 `checkKeyWord`）、`book_info_test.dart`（`book` 上下文与 `coverUrl`）、`content_source_blocks_test.dart`（type 0 + `FULL`）、`js_http_transport_error_test.dart`（传输失败 `E_HTTP` / 跨源仍 `E_JS_EXCEPTION` / `parseExploreUrlAsync` 归类）、`login_check_js_test.dart`（`result.body()`/`result.url()` 改写与信封解析，真实 `JsInterpreterEvaluator` 执行 4 项）、`js_http_bridge_source_gaps_test.dart`（书源请求头继承 3 项、Cookie 开关透传 3 项、逐跳 3xx 与安全校验 10 项、evaluator/parser 集成 2 项）。
+- [x] 离线全量验证：`flutter test --no-pub` 输出 `+3079 ~8: All tests passed!`（0 失败、8 跳过）；`flutter analyze --no-pub` 输出 `No issues found!`。
+- [x] 能力矩阵 `docs/compat/legado-capability-matrix.md` 与实际行为、行号一致。
+- [x] 本次提交不含真实书源 JSON、抓取样本与 `/tmp` harness 脚本；证据包在仓库外。
+- [x] 复核优化六项已入仓并带测试：`loginCheckJs` 的 `StrResponse` 成员契约、失败不静默 + 非 2xx 也执行登录检查（诊断 `E_LOGIN_CHECK`）、验收 harness 入仓、`SourceRequest.dnsIps` + `IpConnectionDialer` 多地址轮换 / 退避、书源能力静态审计器、record / replay 双轨；`flutter test` 全量 3139 通过 / 9 跳过，`flutter analyze` 0 issues。
+- [ ] 真机与发布验收（本轮未做，不纳入本分支完成判定）。
+
+## 依赖与待确认事项
+
+- 已知限制（第二轮整改后仅余站点侧因素）：
+  - 站点多 IP 多数 TLS reset：重试 10 次仍可能失败，复现需按已知限制判断（run8 发现分类第 4 次尝试、搜索第 5 次尝试才成功）。
+  - 站点偶发风控：分类页可能返回人机验证页，书源脚本会调用 `java.startBrowserAwait` 走 Android WebView 弹窗验证；纯 Dart harness 无 WebView 宿主时该调用固定返回 `E_CAPABILITY_UNSUPPORTED`，本次表现为 run8-try1 的 `E_JS_EXCEPTION`，重试轮成功。
+  - 第一轮记录的两项 JS 宿主缺口已修复：`loginCheckJs` 已接入响应流程并支持 `result.body()`/`result.url()` 信封通道；`java.connect` 已继承书源请求头（含 UA）、透传 `enabledCookieJar` 并支持逐跳安全 3xx。
+  - 登录流程（`loginUrl` / `loginUi`）仍未实现，非本轮验收范围。
+- 真机验收按授权与发布流程另行执行；本需求分支的提交、推送与 PR 合并已完成，`1.0.9+10` 已发布 `preview-394d901`、`1.0.10+11` 已发布 `preview-14d0a2d`、`1.0.11+12` 已发布 `preview-614359c`、`1.0.12+13` 已发布 `preview-8204dcb`，均已完成发版后回写（见「2026-12-31 发布记录」）。
+
+## 关联文档
+
+- [版本与功能分支规范](../README.md)
+- [需求文档模板](../_template.md)
+- [Git 工作流规范](../../standards/git-workflow.md)
+- [Legado 能力矩阵](../../compat/legado-capability-matrix.md)
+- [Icu 书源真实联网验收证据入口](../../evidence/icu-live-acceptance/README.md)
+
+## 变更记录
+
+| 日期 | 来源或原因 | 原要求与新要求的差异 | 受影响范围 | 处理结果 |
+| --- | --- | --- | --- | --- |
+| 2026-12-30 | 用户明确授权本地提交、推送分支并开 PR，要求补齐该分支绑定的主需求文档 | 原无该分支绑定的需求文档、无验收记录 → 新建唯一绑定主文档，纳入本次 6 项修复与真实联网验收事实 | 本文档、[版本与功能分支规范](../README.md) 需求索引 | 新建本文件并登记索引；未改其它 managed 文件正文；未改版本号，未发版 |
+| 2026-12-30 | 第二轮整改：补齐 Icu 验收记录为「未实现/限制」的两处 JS 宿主缺口并重新验证 | 原记录 `loginCheckJs` 未接入响应流程、`java.connect` 不继承书源请求头/Cookie 且拒绝 3xx → 改为已修复（`loginCheckJs` 接入响应流程 + `result.body()`/`result.url()` 信封通道；`java.connect` 继承白名单书源 header 含 UA / 透传 `enabledCookieJar` / 逐跳安全 3xx）；全量测试由 `+3053 ~8` 更新为 `+3079 ~8`，真实联网以 run8 为准 | 本文档、[证据入口](../../evidence/icu-live-acceptance/README.md)、[Legado 能力矩阵](../../compat/legado-capability-matrix.md)、仓库外证据包 | 更新阶段成果、验收标准与已知限制；已知限制仅留站点网络波动与偶发风控；未改版本号，未发版 |
+| 2026-12-31 | 用户授权发版，做 1.0.9+10 版本号与文档准备 | 原「本轮不做版本号变更」、版本号 `1.0.8+9`、需求状态「待验收（待 PR 评审与合并）」 → 版本号升 `1.0.9+10`；需求状态更新为已合并（PR #8 合并 `03bfb8c`）且版本号就绪待发布 | `apps/reader/pubspec.yaml`、本文档、[版本与功能分支规范](../README.md) 需求索引 | 只改 `pubspec.yaml` 的 `version` 与两份文档的状态 / 记录；未改代码与 lock；真机验收与发布仍待执行 |
+| 2026-12-31 | 用户授权发版后回写发布信息与下载入口 | 原「版本号就绪待发布、发布记录待发版后回写」 → `1.0.9+10` 已发布 `preview-394d901`（Release id `504265132`，CI run `52793976920` success），补录三资产 sha256 与已同步清单 | `updates/preview.json`、`README.md`、`docs/windows-install.md`、本文档、[版本与功能分支规范](../README.md) 需求索引 | 同步下载入口 / 校验链接 / 索引状态并补发布记录；未改代码、版本号与 workflows；真机验收仍未做 |
+| 2026-12-31 | 「1.0.9+10」真机反馈发现页「解析失败」与搜索卡死，用户授权修复并升版「1.0.10+11」 | 原版本号 `1.0.9+10`、无真机反馈修复记录 → 追加「真机反馈修复（1.0.10+11）」一节并升版 `1.0.10+11` | `apps/reader/pubspec.yaml`、本文档 | 只改 `pubspec.yaml` 的 `version` 并追加本节与变更记录；日志详细化与重试实现见代码提交；未改 lock |
+| 2026-12-31 | 用户授权发版后回写 1.0.10+11 发布信息与下载入口 | 原「1.0.10+11 升版完成、发布记录待发版后回写」 → `1.0.10+11` 已发布 `preview-14d0a2d`（Release id `504791307`，CI run `52881793405` success），补录三资产 sha256 与已同步清单 | `updates/preview.json`、`README.md`、`docs/windows-install.md`、本文档、[版本与功能分支规范](../README.md) 需求索引 | 同步下载入口 / 校验链接 / 索引状态并补发布记录；未改代码、版本号与 workflows；真机验收仍未做 |
+| 2026-12-31 | 用户授权发版后回写 1.0.11+12 发布信息与下载入口 | 原「1.0.11+12 升版完成、发布记录待发版后回写」 → `1.0.11+12` 已发布 `preview-614359c`（Release id `504949615`，CI run `52904338593` success），补录三资产 sha256 与已同步清单 | `updates/preview.json`、`README.md`、`docs/windows-install.md`、本文档、[版本与功能分支规范](../README.md) 需求索引 | 同步下载入口 / 校验链接 / 索引状态并补发布记录；未改代码、版本号与 workflows；真机验收仍未做 |
+| 2026-12-31 | 用户授权发版后回写 1.0.12+13 发布信息与下载入口 | 原「1.0.12+13 升版完成、发布记录待发版后回写」 → `1.0.12+13` 已发布 `preview-8204dcb`（Release id `505013103`，CI run `52916314224` success），补录三资产 sha256 与已同步清单 | `updates/preview.json`、`README.md`、`docs/windows-install.md`、本文档、[版本与功能分支规范](../README.md) 需求索引 | 同步下载入口 / 校验链接 / 索引状态并补发布记录；未改代码、版本号与 workflows；真机验收仍未做 |

@@ -22,6 +22,7 @@ class ReaderTocPanel extends StatefulWidget {
     this.onRetry,
     this.jumpingIndex,
     this.bookmarks = const <int>{},
+    this.errorFooter,
   });
 
   final List<ChapterInfo> toc;
@@ -42,6 +43,9 @@ class ReaderTocPanel extends StatefulWidget {
   final int? jumpingIndex;
   final Set<int> bookmarks;
 
+  /// 目录加载失败时追加在重试按钮下方的补充内容（如来源操作日志入口）。
+  final Widget? errorFooter;
+
   @override
   State<ReaderTocPanel> createState() => _ReaderTocPanelState();
 }
@@ -58,7 +62,9 @@ class _ReaderTocPanelState extends State<ReaderTocPanel> {
     super.initState();
     _controller = ScrollController();
     // 首帧后把当前章节滚动到可视区中部附近。
-    WidgetsBinding.instance.addPostFrameCallback((_) => _revealCurrent(animate: false));
+    WidgetsBinding.instance.addPostFrameCallback(
+      (_) => _revealCurrent(animate: false),
+    );
   }
 
   @override
@@ -75,8 +81,15 @@ class _ReaderTocPanelState extends State<ReaderTocPanel> {
   void _revealCurrent({required bool animate}) {
     if (!mounted || !_controller.hasClients || widget.toc.isEmpty) return;
     final position = _controller.position;
-    final target = ((widget.currentIndex - 2).clamp(0, math.max(0, widget.toc.length - 1))) * _itemExtent;
-    final clamped = target.clamp(position.minScrollExtent, position.maxScrollExtent).toDouble();
+    final target =
+        ((widget.currentIndex - 2).clamp(
+          0,
+          math.max(0, widget.toc.length - 1),
+        )) *
+        _itemExtent;
+    final clamped = target
+        .clamp(position.minScrollExtent, position.maxScrollExtent)
+        .toDouble();
     if (!_initialJumpDone && !animate) {
       _initialJumpDone = true;
       _controller.jumpTo(clamped);
@@ -84,7 +97,11 @@ class _ReaderTocPanelState extends State<ReaderTocPanel> {
     }
     if ((position.pixels - clamped).abs() > _itemExtent * 0.5) {
       if (animate && !MediaQuery.disableAnimationsOf(context)) {
-        _controller.animateTo(clamped, duration: ReaderMotion.medium, curve: ReaderMotion.enter);
+        _controller.animateTo(
+          clamped,
+          duration: ReaderMotion.medium,
+          curve: ReaderMotion.enter,
+        );
       } else {
         _controller.jumpTo(clamped);
       }
@@ -114,7 +131,10 @@ class _ReaderTocPanelState extends State<ReaderTocPanel> {
                 Container(
                   width: 4,
                   height: 18,
-                  decoration: BoxDecoration(color: palette.accent, borderRadius: BorderRadius.circular(2)),
+                  decoration: BoxDecoration(
+                    color: palette.accent,
+                    borderRadius: BorderRadius.circular(2),
+                  ),
                 ),
                 const SizedBox(width: 8),
                 Text(
@@ -135,7 +155,11 @@ class _ReaderTocPanelState extends State<ReaderTocPanel> {
                         : (widget.bookTitle ?? ''),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 12.5, color: palette.secondaryText, fontFamilyFallback: kShelfSansFallback),
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: palette.secondaryText,
+                      fontFamilyFallback: kShelfSansFallback,
+                    ),
                   ),
                 ),
                 if (widget.onClose != null)
@@ -143,7 +167,11 @@ class _ReaderTocPanelState extends State<ReaderTocPanel> {
                     tooltip: '关闭目录',
                     focusNode: _closeFocus,
                     onPressed: widget.onClose,
-                    icon: Icon(Icons.close_rounded, size: 20, color: palette.secondaryText),
+                    icon: Icon(
+                      Icons.close_rounded,
+                      size: 20,
+                      color: palette.secondaryText,
+                    ),
                     style: IconButton.styleFrom(
                       backgroundColor: palette.background,
                       minimumSize: const Size.square(kModuMinTapTarget),
@@ -179,13 +207,21 @@ class _ReaderTocPanelState extends State<ReaderTocPanel> {
           onAction: widget.onRetry,
           actionLabel: '重新加载目录',
           fallbackFocusNode: _closeFocus,
+          child: widget.errorFooter == null
+              ? null
+              : Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Center(child: widget.errorFooter),
+                ),
         ),
       );
     }
     final urlCounts = <String, int>{};
     for (final chapter in widget.toc) {
       final url = chapter.url;
-      if (url.trim().isNotEmpty) urlCounts.update(url, (count) => count + 1, ifAbsent: () => 1);
+      if (url.trim().isNotEmpty) {
+        urlCounts.update(url, (count) => count + 1, ifAbsent: () => 1);
+      }
     }
     final keys = <Key>[
       for (var index = 0; index < widget.toc.length; index++)
@@ -194,18 +230,26 @@ class _ReaderTocPanelState extends State<ReaderTocPanel> {
         else
           ValueKey<int>(index),
     ];
-    final indexes = {for (var index = 0; index < keys.length; index++) keys[index]: index};
+    final indexes = {
+      for (var index = 0; index < keys.length; index++) keys[index]: index,
+    };
     return ListView.builder(
       controller: _controller,
       itemExtent: _itemExtent,
       padding: const EdgeInsets.fromLTRB(17, 12, 17, 24),
       itemCount: widget.toc.length,
       findChildIndexCallback: (key) => indexes[key],
-      itemBuilder: (context, index) => _buildItem(context, index, palette, keys[index]),
+      itemBuilder: (context, index) =>
+          _buildItem(context, index, palette, keys[index]),
     );
   }
 
-  Widget _buildItem(BuildContext context, int index, ReaderThemePalette palette, Key key) {
+  Widget _buildItem(
+    BuildContext context,
+    int index,
+    ReaderThemePalette palette,
+    Key key,
+  ) {
     final colors = ModuPalette.of(context);
     final selected = index == widget.currentIndex;
     final jumping = index == widget.jumpingIndex;
@@ -233,7 +277,9 @@ class _ReaderTocPanelState extends State<ReaderTocPanel> {
                         fontSize: 10,
                         fontWeight: FontWeight.w700,
                         color: selected ? colors.green : palette.secondaryText,
-                        fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+                        fontFeatures: const <FontFeature>[
+                          FontFeature.tabularFigures(),
+                        ],
                       ),
                     ),
                   ),
@@ -245,17 +291,30 @@ class _ReaderTocPanelState extends State<ReaderTocPanel> {
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         fontSize: 12,
-                        fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                        fontWeight: selected
+                            ? FontWeight.w700
+                            : FontWeight.w500,
                         color: selected ? colors.green : palette.text,
                         fontFamilyFallback: kShelfSansFallback,
                       ),
                     ),
                   ),
                   if (widget.bookmarks.contains(index))
-                    Icon(Icons.bookmark_rounded, size: 16, color: colors.green, semanticLabel: '已加书签'),
+                    Icon(
+                      Icons.bookmark_rounded,
+                      size: 16,
+                      color: colors.green,
+                      semanticLabel: '已加书签',
+                    ),
                   if (jumping) ...<Widget>[
                     const SizedBox(width: 8),
-                    Text('加载中…', style: TextStyle(fontSize: 11, color: palette.secondaryText)),
+                    Text(
+                      '加载中…',
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: palette.secondaryText,
+                      ),
+                    ),
                   ],
                 ],
               ),

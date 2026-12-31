@@ -22,7 +22,7 @@
 3. 在面板顶部的「接入模式」中选择 **内嵌 dsh**（三档为「关闭 / 外接 dsh / 内嵌 dsh」）。
    - 面板说明为「外接 dsh 使用你自行启动的 dsh；内嵌 dsh 已内置在本 App 中。启用后仅在本机回环地址监听 MCP 与调试 WS，并校验访问令牌。」Android 另有提示「Android 本机内嵌无需另装应用：首次启用会联网从 npm 下载并校验运行时，之后可独立更新；本机模式仍需联网调用模型，模型配置（仅 DEEPSEEK_API_KEY）保存在 App 内。」
    - 只想阅读、不需要任何本机服务时选 **关闭**，会停止内嵌 dsh 与本机 MCP/调试服务。选 **外接 dsh** 会停止内嵌 dsh，但仍会启动本机 MCP 与调试服务，供你自己启动的 dsh 连接。
-4. 第一次启用时，App 会先准备运行时（见 §4）。安装完成后，书架会出现 **AI 助手** 入口（仅内嵌 dsh 模式下显示），点击进入对话页。首次准备完成后的面板示例见 [内嵌 dsh 已就绪（裁剪截图）](evidence/wave-7/android-release-ui/04-embedded-ready.png)。
+4. 第一次启用时，App 会先准备运行时（见 §4）。安装完成后主导航第 4 个 tab「AI 助手」提供内嵌入口（旧版书架「AI 助手」按钮已删除）。现行内嵌 dsh 以 WebView 渲染 dsh 官方 Web UI（Android 与桌面共用同一 Web 宿主，由接入控制器统一串行启停；Android 用内置 Node 执行官方 `--profile web` 并叠加 Android 兼容补丁，由系统 WebView 加载；实测证据仅 Linux 兼容树，Android 真机与系统 WebView 实际渲染未验证），下文关于旧自研对话页、模型配置对话框与「会话上下文已丢失」提示的说明属于已停用/无入口的旧自研界面。首次准备完成后的面板示例见 [内嵌 dsh 已就绪（裁剪截图）](evidence/wave-7/android-release-ui/04-embedded-ready.png)。
 
 ## 3. 在 App 内配置模型和 API Key
 
@@ -123,3 +123,30 @@
   - 兼容限制之外的 dsh 新版本或上游包结构变化是否可安装，取决于 App 是否同步适配，未验证前不承诺。
 - 已核实的事实：Android 原生 Node 运行时随 APK 构建并打包（构建脚本 `scripts/dsh/android_node/build_android_node.py`），App 侧装配 Android 内嵌运行时后端，不读取 Windows 运行时清单，也不加载 `LEGADO_DSH_PATH`、托管目录或 PATH。锁清单（主包 + 84 个依赖，含 `sdk-minimal` 与代理路径所需的 `undici@8.12.4`，计主包共 85 个包）、`dist-tags.latest` 上限、兼容筛选、锁清单 `lockHash` 校验与更新/回退状态逻辑已实现并有离线单元测试覆盖，这些测试不联网、不调用模型、不启动 Node，不能替代真机端到端验收。界面入口与更新区文案按仓库当前代码核对，界面位置、文案与可用性以你手上同一版本 App 为准。
 - 相关文档：`docs/dsh-updates.md`（更新机制、维护者说明与 Windows 步骤）、`docs/agent-integration.md`（内嵌 dsh 与外接模式）、`docs/platform-matrix.md`（平台验证状态）、`docs/evidence/wave-7/legacy-mobile-bridge.md`（已废弃的旧本机伴侣方案存档）。
+
+### GitHub Actions 签名配置与发版验收（维护者）
+
+在仓库 **Settings → Environments → android-signing** 中将部署分支限制为 `main`，并一次性保存以下 Environment Secrets。正式发布 APK 使用正式发布证书签名，不再沿用上一公开版 APK 的原签名密钥；密钥库、其 Base64 内容和口令只通过受控配置录入，勿放进聊天、Git、构建日志或附件。
+
+| Secret | 含义 |
+| --- | --- |
+| `LEGADO_ANDROID_KEYSTORE_BASE64` | 正式签名密钥库文件的单行 Base64 编码 |
+| `LEGADO_ANDROID_STORE_PASSWORD` | 密钥库口令 |
+| `LEGADO_ANDROID_KEY_ALIAS` | 密钥库内正式发布私钥条目的别名 |
+| `LEGADO_ANDROID_KEY_PASSWORD` | 该私钥条目的口令（PKCS12 密钥库可与密钥库口令使用同一口令） |
+
+同一环境还需配置以下 Environment variables：
+
+| Variable | 含义 |
+| --- | --- |
+| `LEGADO_ANDROID_CERT_SHA256` | 公开的正式签名证书 SHA-256 指纹：对正式 keystore 运行 `keytool -list -v`，取 SHA256 指纹去掉冒号转小写（64 位十六进制）。工作流在签名前校验该值格式，并拒绝旧调试指纹 `b93f6fbe5181e133e1bc8e0b7fa31be71691c69e0e440096c11b97931fb826d1`；签名后用该值作为 `--expected-signer-sha256` 校验重签 APK |
+| `LEGADO_ANDROID_MIGRATION_FROM` | 可选。工作流保留该迁移放行机制：设为 `preview-db15d36` 时仅对旧公开版放行一次「调试签名 → 正式签名」迁移检查；该变量已于 2026-12-30 撤下，当前不再配置（`updates/preview.json` 首条已是正式签名版 `preview-6f1b942`，不再命中迁移例外） |
+
+可信的签名作业绑定 `android-signing`，仅在推送到 `main` 或手动选择 `main` 时运行。四个 Secret 由 `ci.yml` 的签名作业按名显式传入被调用的签名工作流，仅注入签名步骤。后续发版沿用已保存的配置，无需逐次输入。
+
+- **测试附件**的名称以 `-test-only` 结尾，使用调试证书，只供干净安装测试。
+- **签名附件**由签名作业使用正式发布证书重签测试附件生成，通过以下验收后方可用于发布和升级。
+  1. **核验证书指纹**。对签名附件中的新 APK 运行 `apksigner verify --print-certs`，确认签名验证通过且签名证书 SHA-256 指纹等于 `LEGADO_ANDROID_CERT_SHA256`（旧公开版 `preview-db15d36` 使用测试/debug 签名，首次迁移时两者指纹不同属预期）。
+  2. **真机安装**。首次正式签名迁移版按「备份 → 卸载旧版 `preview-db15d36` → 手动安装」验证，确认新版能启动；后续正式签名新版在已装正式签名旧版的 Android 真机上测试覆盖安装，确认包名一致、新版 `versionCode` 更高、能启动且书架、书源和阅读进度保留。遇到签名冲突或指纹无法确认时，暂停升级并保留现有安装和数据。截至 2026-12-30，真机迁移安装与后续覆盖安装验收尚无记录，待补。
+- **首次迁移**：旧公开试用版 `preview-db15d36` 使用测试/debug 签名，与正式发布证书不兼容，无法直接覆盖安装更新。首次正式签名发布时，用户需先备份重要数据、卸载旧版 `preview-db15d36`、再手动安装正式签名 APK；此后正式签名版本保持同包名、同证书、更高 `versionCode`，可直接覆盖安装并保留数据。`LEGADO_ANDROID_MIGRATION_FROM` 仅在签名作业校验时对 `preview-db15d36` 放行一次并给出警告，不会改变上述用户侧步骤。
+- **发布衔接**：首次正式签名版 `1.0.6+7`（`preview-6f1b942`）已公开发布，`updates/preview.json` 与 `README.md` 下载入口已按真实资产信息更新；`LEGADO_ANDROID_MIGRATION_FROM` 已于 2026-12-30 撤下并复核（workflow 支持机制仍在，当前不再配置该变量）。`updates/preview.json` 首条切换为新证书版本后，即使再次配置迁移变量，也不会再命中旧版迁移例外。

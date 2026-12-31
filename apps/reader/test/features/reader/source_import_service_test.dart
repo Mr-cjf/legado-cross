@@ -1,7 +1,11 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:legado_cross/core/legado_core.dart';
 import 'package:legado_cross/features/reader/data/reader_models.dart';
 import 'package:legado_cross/features/reader/data/source_import_service.dart';
+
+import '../../core/parser/parser_test_support.dart';
 
 const String _validSourceJson =
     '{"bookSourceUrl":"https://example.test/source",'
@@ -78,6 +82,36 @@ void main() {
       expect(outcome.importedCount, 2);
       expect((await service.services.repository.getAll()).length, 2);
     });
+
+    test('整包导入同址异名互不覆盖，重复导入同一包不产生多份', () async {
+      const text =
+          '[{"bookSourceUrl":"https://example.test/same","bookSourceName":"同名#2",'
+          '"searchUrl":"https://example.test/s?q={{key}}"},'
+          '{"bookSourceUrl":"https://example.test/same","bookSourceName":"同名#3",'
+          '"searchUrl":"https://example.test/s?q={{key}}"}]';
+
+      final first = await service.importFromInput(text);
+      expect(first.importedCount, 2);
+      var all = await service.services.repository.getAll();
+      expect(all, hasLength(2));
+      expect(all.map((source) => source.bookSourceName).toSet(), <String>{
+        '同名#2',
+        '同名#3',
+      });
+      expect(all.map((source) => source.bookSourceUrl).toSet(), <String>{
+        'https://example.test/same',
+      });
+      expect(all.map((source) => source.sourceKey).toSet(), hasLength(2));
+
+      final second = await service.importFromInput(text);
+      expect(second.importedCount, 2);
+      all = await service.services.repository.getAll();
+      expect(all, hasLength(2));
+      expect(all.map((source) => source.bookSourceName).toSet(), <String>{
+        '同名#2',
+        '同名#3',
+      });
+    });
   });
 
   group('搜索与上架数据', () {
@@ -89,6 +123,67 @@ void main() {
         service.search(source, '  '),
         throwsA(isA<SourceSearchException>()),
       );
+    });
+
+    group('搜索条目与空结果', () {
+      const source = BookSource(
+        bookSourceUrl: 'https://example.test',
+        bookSourceName: '离线书源',
+        searchUrl: '/search?q={{key}}',
+        ruleSearch: BookListRule(
+          bookList: '.result',
+          name: '.private-title@text',
+          bookUrl: '.private-book@href',
+          checkKeyWord: '书名',
+        ),
+      );
+      const rules = <String, Object>{
+        '.result': ['item'],
+        '.private-title@text': '测试书名',
+        '.private-book@href': '/book/1',
+      };
+
+      SourceImportService offlineService(Map<String, Object> values) =>
+          SourceImportService(
+            createDefaultAppServices(
+              innerHttpClient: FakeSourceHttpClient({
+                'https://example.test/search?q=book': '离线响应',
+              }),
+              ruleEngine: FakeRuleEngine(keyedRules(values)),
+            ),
+          );
+
+      for (final (rule, message) in [
+        ('.private-title@text', '搜索结果缺少书名。'),
+        ('.private-book@href', '搜索结果缺少书目链接。'),
+      ]) {
+        test(message, () async {
+          final service = offlineService({...rules}..remove(rule));
+          await expectLater(
+            service.search(source, 'book'),
+            throwsA(
+              isA<SourceSearchException>().having(
+                (error) => error.message,
+                'message',
+                message,
+              ),
+            ),
+          );
+        });
+      }
+
+      test('列表未匹配时返回空结果', () async {
+        final service = offlineService({...rules}..remove('.result'));
+        expect(await service.search(source, 'book'), isEmpty);
+      });
+
+      test('列表条目全部被 checkKeyWord 筛除时返回空结果', () async {
+        final service = offlineService({
+          ...rules,
+          '.private-title@text': '其他结果',
+        });
+        expect(await service.search(source, 'book'), isEmpty);
+      });
     });
 
     test('buildShelfBook 生成网络书籍条目', () async {
@@ -117,13 +212,43 @@ void main() {
       expect(
         shelf.id,
         BookshelfBook.networkId(
-          source.bookSourceUrl,
+          source.sourceKey,
           'https://example.test/book/1',
         ),
       );
-      expect(shelf.sourceUrl, source.bookSourceUrl);
+      expect(shelf.sourceUrl, source.sourceKey);
       expect(shelf.bookUrl, 'https://example.test/book/1');
       expect(shelf.addedAt, now);
+    });
+
+    test('buildShelfBook 使用同址异名的独立 sourceKey 作为来源标识', () async {
+      await service.importFromInput(_validSourceJson);
+      final source = (await service.services.repository.getAll()).first;
+      final variant = source.copyWith(
+        sourceKey: BookSource.variantKey(source.bookSourceUrl, '同址异名书源'),
+      );
+      const result = SearchBook(
+        name: '山海旧事',
+        author: '无名氏',
+        bookUrl: 'https://example.test/book/1',
+      );
+
+      final shelf = service.buildShelfBook(
+        book: result,
+        source: variant,
+        keyword: '山海',
+      );
+
+      expect(variant.sourceKey, isNot(variant.bookSourceUrl));
+      expect(
+        shelf.id,
+        BookshelfBook.networkId(
+          variant.sourceKey,
+          'https://example.test/book/1',
+        ),
+      );
+      expect(shelf.sourceUrl, variant.sourceKey);
+      expect(shelf.sourceUrl, isNot(source.bookSourceUrl));
     });
 
     test('搜索结果缺少书名与作者时有兜底文案', () async {
@@ -148,7 +273,8 @@ void main() {
 
     test('静态外部源在开关开启时搜索短路，不调用解析器或 HTTP', () async {
       final (:service, :parser) = _countingService(staticExternalSources: true);
-      final source = _searchSource('https://liubai.invalid/');
+      final source = _searchSource('https://liubai.invalid/')
+          .copyWith(searchUrl: '/s?q={{java.privateSearch()}}');
 
       await expectLater(
         service.search(source, '关键词'),
@@ -179,6 +305,77 @@ void main() {
       );
       expect(legacy, hasLength(1));
       expect(disabled.parser.searchCalls, 1);
+    });
+  });
+
+  group('搜索逐源超时与有限重试', () {
+    const policy = ParserRetryPolicy(
+      timeout: Duration(milliseconds: 50),
+      maxRetries: 1,
+      retryDelay: Duration.zero,
+    );
+
+    test('首次瞬态失败后重试成功', () async {
+      final (:service, :parser) = _retryService(policy, (call) async {
+        if (call == 1) {
+          throw const ParserException(
+            kind: ParserErrorKind.http,
+            phase: 'search',
+            message: '网络异常',
+            statusCode: 503,
+          );
+        }
+        return <SearchBook>[_searchBook()];
+      });
+
+      final result = await service.search(
+        _searchSource('https://example.test/source'),
+        '关键词',
+      );
+
+      expect(result, hasLength(1));
+      expect(parser.searchCalls, 2);
+    });
+
+    test('不可重试的格式错误不重试', () async {
+      final (:service, :parser) = _retryService(policy, (_) async {
+        throw const ParserException(
+          kind: ParserErrorKind.invalidFormat,
+          phase: 'search',
+          message: '格式错误',
+        );
+      });
+
+      await expectLater(
+        service.search(_searchSource('https://example.test/source'), '关键词'),
+        throwsA(
+          isA<SourceSearchException>().having(
+            (error) => error.message,
+            'message',
+            '搜索页面格式无法解析。',
+          ),
+        ),
+      );
+      expect(parser.searchCalls, 1);
+    });
+
+    test('单次超时按可重试失败处理并在失败信息里带上重试次数', () async {
+      final (:service, :parser) = _retryService(
+        policy,
+        (_) => Completer<List<SearchBook>>().future,
+      );
+
+      await expectLater(
+        service.search(_searchSource('https://example.test/source'), '关键词'),
+        throwsA(
+          isA<SourceSearchException>().having(
+            (error) => error.message,
+            'message',
+            '搜索超时，请稍后重试。（已重试 1 次）',
+          ),
+        ),
+      );
+      expect(parser.searchCalls, 2);
     });
   });
 }
@@ -235,4 +432,59 @@ BookSource _searchSource(String url) => BookSource(
     staticExternalSources: staticExternalSources,
   );
   return (service: SourceImportService(services), parser: parser);
+}
+
+SearchBook _searchBook() => const SearchBook(
+  name: '结果',
+  author: '作者',
+  bookUrl: 'https://example.test/book/1',
+);
+
+({SourceImportService service, _ScriptedSearchParser parser}) _retryService(
+  ParserRetryPolicy policy,
+  Future<List<SearchBook>> Function(int call) onCall,
+) {
+  final base = createDefaultAppServices();
+  final parser = _ScriptedSearchParser(
+    ruleEngine: base.ruleEngine,
+    httpClient: base.httpClient,
+    onCall: onCall,
+  );
+  final services = AppServices(
+    repository: base.repository,
+    validator: base.validator,
+    ruleEngine: base.ruleEngine,
+    cookieStore: base.cookieStore,
+    httpLogStore: base.httpLogStore,
+    httpClient: base.httpClient,
+    parser: parser,
+    debugger: base.debugger,
+    checker: base.checker,
+  );
+  return (
+    service: SourceImportService(services, searchRetryPolicy: policy),
+    parser: parser,
+  );
+}
+
+/// 搜索行为可控的假解析器：记录调用次数并按次序返回预设结果。
+class _ScriptedSearchParser extends SourceParser {
+  _ScriptedSearchParser({
+    required super.ruleEngine,
+    required super.httpClient,
+    required this.onCall,
+  });
+
+  final Future<List<SearchBook>> Function(int call) onCall;
+  int searchCalls = 0;
+
+  @override
+  Future<List<SearchBook>> search(
+    BookSource source,
+    String key, {
+    int page = 1,
+  }) {
+    searchCalls++;
+    return onCall(searchCalls);
+  }
 }

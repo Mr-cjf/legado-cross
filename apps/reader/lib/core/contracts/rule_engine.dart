@@ -1,3 +1,5 @@
+import '../engine/js_execution_context.dart' show JsExecutionContext;
+
 /// 规则求值诊断错误码（字符串常量，供跨层传递与序列化）。
 ///
 /// 调用方通过 [RuleDiagnosticCode] 的分类辅助方法（或 [JsDiagnostic.isError]）
@@ -173,6 +175,8 @@ class JsDiagnostic {
     this.scriptCol,
     this.elapsedMs,
     this.jsStack,
+    this.errorType,
+    this.reasonCode,
   });
 
   /// 错误码，取值见 [RuleDiagnosticCode]。
@@ -204,6 +208,13 @@ class JsDiagnostic {
 
   /// JS 栈帧（如有）。
   final List<String>? jsStack;
+
+  /// 脱敏异常类型（如有）：仅 Error、EvalError、RangeError、ReferenceError、
+  /// SyntaxError、TypeError、URIError、TimeoutException 或 other，不含异常原文。
+  final String? errorType;
+
+  /// 可选的固定细分原因码；仅传递源码定义的枚举值，不承载脚本或异常原文。
+  final String? reasonCode;
 
   /// 是否代表错误（[RuleDiagnosticCode.noMatch] 不算错误）。
   bool get isError => RuleDiagnosticCode.isError(code);
@@ -281,13 +292,27 @@ class RuleContext {
     this.sourceKey,
     this.variables = const <String, Object?>{},
     this.headers,
+    this.sourceUrl,
+    this.sourceVariable,
+    this.sourceHeaders = const <String, String>{},
+    this.sourceEnabledCookieJar = false,
     this.charset,
+    this.xpathElementAsXml = false,
+    this.cssElementAsHtml = false,
+    this.rootElementAttributes = false,
+    this.legadoUrlExtractor = false,
+    this.book,
+    this.chapter,
+    this.jsLib,
   });
 
   /// 当前页面 URL，用于相对 URL 解析。
   final String baseUrl;
 
-  /// 所属书源主键（bookSourceUrl）。
+  /// 所属书源的内部唯一键（旧书源默认等于 `bookSourceUrl`）。
+  ///
+  /// 同址异名书源的内部键各不相同，用于 `cache.*` 分区与 `sourceKey` 全局
+  /// 隔离；真实书源 URL 见 [sourceUrl]，两者互不替代。
   final String? sourceKey;
 
   /// 书源变量（对应 JS 桥接的 source.get/put）。
@@ -296,15 +321,165 @@ class RuleContext {
   /// 当前请求头（供 JS 规则读取）。
   final Map<String, String>? headers;
 
+  /// 书源快照：书源持久字段 `bookSourceUrl`。
+  ///
+  /// 与内部 [sourceKey] 不同：同址异名条目的 [sourceKey] 可能是内部键，
+  /// 而本字段始终是书源自身记录的原始地址，供 JS 规则 `source.getKey()` /
+  /// 书源级脚本按 Legado 语义读取。
+  final String? sourceUrl;
+
+  /// 书源快照：书源持久字段 `variable`（书源级变量脚本文本）。
+  ///
+  /// 仅来自真实书源持久字段；书源未配置（或配置为空）时为 null。单次规则
+  /// 求值的临时 [variables] 不会填充到这里。
+  final String? sourceVariable;
+
+  /// 书源快照：书源 `header` 中的公开请求头配置。
+  ///
+  /// 只包含 User-Agent、Accept、Accept-Language、Content-Type 等公开配置项，
+  /// Cookie / Authorization 等敏感头不出现在快照中。默认空映射。
+  final Map<String, String> sourceHeaders;
+
+  /// 书源快照：书源持久字段 `enabledCookieJar`。
+  ///
+  /// true 时桥接层（`java.connect` / `java.ajax` / `java.get` / `java.post`）
+  /// 把响应 `Set-Cookie` 写入共享 Cookie 存储；false 时不写入但既有 Cookie
+  /// 仍随请求附带。默认 false：未显式声明时保持桥接层不写 Cookie 的既有行为。
+  final bool sourceEnabledCookieJar;
+
   /// 页面字符集（null 表示自动检测）。
   final String? charset;
+
+  /// XPath 选中元素节点时是否返回序列化 XML。
+  ///
+  /// 列表/容器字段（如 bookList、chapterList、init）为 true，供后续字段
+  /// 规则继续解析子元素；标量字段（默认 false）取元素文本，避免把标签
+  /// 当作取值。
+  final bool xpathElementAsXml;
+
+  /// CSS 默认规则（含 `@css:`）在列表/容器字段上下文（如 bookList、
+  /// chapterList、init）中，是否把命中的元素以 outerHtml 原样保留，交给
+  /// 后续条目字段规则继续解析子元素（对应 [xpathElementAsXml] 的 CSS 路径）。
+  final bool cssElementAsHtml;
+
+  /// 当前 content 是否是列表条目元素 HTML（outerHtml）：CSS 默认规则中的
+  /// 单段属性名（如 `title`、`href`）按条目根元素的同名属性取值。
+  final bool rootElementAttributes;
+
+  /// 默认 HTML 规则的末段按提取器求值，用于 Legado 目录地址标量。
+  final bool legadoUrlExtractor;
+
+  /// 当前书籍投影（供求值器向 JS 规则暴露 `book.*`）。
+  ///
+  /// 原样透传解析器产物，保留内部主键，不用 URL 替代；不包含敏感上下文。
+  final Map<String, dynamic>? book;
+
+  /// 当前章节投影（供求值器向 JS 规则暴露 `chapter.*`）。
+  ///
+  /// 原样透传解析器产物，保留内部主键，不用 URL 替代；不包含敏感上下文。
+  final Map<String, dynamic>? chapter;
+
+  /// 书源内联库脚本文本（`jsLib`），供求值器注入共享 JS 库。
+  ///
+  /// 仅在书源真实配置了 `jsLib` 时非空；不包含敏感上下文。
+  final String? jsLib;
 
   RuleContext withVariable(String key, Object? value) => RuleContext(
     baseUrl: baseUrl,
     sourceKey: sourceKey,
     variables: <String, Object?>{...variables, key: value},
     headers: headers,
+    sourceUrl: sourceUrl,
+    sourceVariable: sourceVariable,
+    sourceHeaders: sourceHeaders,
+    sourceEnabledCookieJar: sourceEnabledCookieJar,
     charset: charset,
+    xpathElementAsXml: xpathElementAsXml,
+    cssElementAsHtml: cssElementAsHtml,
+    rootElementAttributes: rootElementAttributes,
+    legadoUrlExtractor: legadoUrlExtractor,
+    book: book,
+    chapter: chapter,
+    jsLib: jsLib,
+  );
+
+  /// 派生只改变 [xpathElementAsXml] 的上下文。
+  RuleContext withXPathElementAsXml(bool value) => RuleContext(
+    baseUrl: baseUrl,
+    sourceKey: sourceKey,
+    variables: variables,
+    headers: headers,
+    sourceUrl: sourceUrl,
+    sourceVariable: sourceVariable,
+    sourceHeaders: sourceHeaders,
+    sourceEnabledCookieJar: sourceEnabledCookieJar,
+    charset: charset,
+    xpathElementAsXml: value,
+    cssElementAsHtml: cssElementAsHtml,
+    rootElementAttributes: rootElementAttributes,
+    legadoUrlExtractor: legadoUrlExtractor,
+    book: book,
+    chapter: chapter,
+    jsLib: jsLib,
+  );
+
+  /// 派生只改变 [cssElementAsHtml] 的上下文。
+  RuleContext withCssElementAsHtml(bool value) => RuleContext(
+    baseUrl: baseUrl,
+    sourceKey: sourceKey,
+    variables: variables,
+    headers: headers,
+    sourceUrl: sourceUrl,
+    sourceVariable: sourceVariable,
+    sourceHeaders: sourceHeaders,
+    sourceEnabledCookieJar: sourceEnabledCookieJar,
+    charset: charset,
+    xpathElementAsXml: xpathElementAsXml,
+    cssElementAsHtml: value,
+    rootElementAttributes: rootElementAttributes,
+    legadoUrlExtractor: legadoUrlExtractor,
+    book: book,
+    chapter: chapter,
+    jsLib: jsLib,
+  );
+
+  /// 派生只改变 [rootElementAttributes] 的上下文。
+  RuleContext withRootElementAttributes(bool value) => RuleContext(
+    baseUrl: baseUrl,
+    sourceKey: sourceKey,
+    variables: variables,
+    headers: headers,
+    sourceUrl: sourceUrl,
+    sourceVariable: sourceVariable,
+    sourceHeaders: sourceHeaders,
+    sourceEnabledCookieJar: sourceEnabledCookieJar,
+    charset: charset,
+    xpathElementAsXml: xpathElementAsXml,
+    cssElementAsHtml: cssElementAsHtml,
+    rootElementAttributes: value,
+    legadoUrlExtractor: legadoUrlExtractor,
+    book: book,
+    chapter: chapter,
+    jsLib: jsLib,
+  );
+
+  RuleContext withLegadoUrlExtractor() => RuleContext(
+    baseUrl: baseUrl,
+    sourceKey: sourceKey,
+    variables: variables,
+    headers: headers,
+    sourceUrl: sourceUrl,
+    sourceVariable: sourceVariable,
+    sourceHeaders: sourceHeaders,
+    sourceEnabledCookieJar: sourceEnabledCookieJar,
+    charset: charset,
+    xpathElementAsXml: xpathElementAsXml,
+    cssElementAsHtml: cssElementAsHtml,
+    rootElementAttributes: rootElementAttributes,
+    legadoUrlExtractor: true,
+    book: book,
+    chapter: chapter,
+    jsLib: jsLib,
   );
 }
 
@@ -325,6 +500,7 @@ class RuleRequest {
     this.context = const RuleContext(),
     this.mode = RuleResultMode.first,
     this.session,
+    this.execution,
   });
 
   /// 规则字符串（Legado 规则语法，见规范第 1 节「规则语法」）。
@@ -338,6 +514,13 @@ class RuleRequest {
 
   /// 所属求值会话（可选；Wave A2.5 接入前由调用方按需传入）。
   final RuleEvaluationSession? session;
+
+  /// 可选：本次求值借用的共享 JS 执行预算。
+  ///
+  /// 调用方在需要让同一模板的多次求值共享一份预算时传入；预算由调用方
+  /// 持有并负责 dispose，规则引擎只借用、不续期、不释放。默认 null 表示
+  /// 保持既有求值路径不变。仅引用纯 Dart 的预算值类型，不引入运行副作用。
+  final JsExecutionContext? execution;
 }
 
 /// 规则求值响应。
@@ -361,12 +544,31 @@ class RuleResponse {
   String? get first => values.isEmpty ? null : values.first;
 
   /// 五态判别结果。
-  RuleOutcome get outcome =>
-      classifyRuleOutcome(hasValues: values.isNotEmpty, diagnostics: diagnostics);
+  RuleOutcome get outcome => classifyRuleOutcome(
+    hasValues: values.isNotEmpty,
+    diagnostics: diagnostics,
+  );
 }
 
 /// 规则执行引擎契约（Wave 3B/3C 实现）。
 abstract interface class RuleEngine {
   /// 对单条规则求值。实现需支持规范第 1 节中的规则语法与组合分隔符。
   Future<RuleResponse> evaluate(RuleRequest request);
+}
+
+/// 可选能力：规则引擎支持透传共享 JS 执行预算。
+///
+/// 仅实现 [RuleEngine.evaluate] 的第三方引擎保持原有同步路径兼容；需要共享
+/// 预算的调用方先通过 [beginJsExecution] 取得预算，再交给
+/// [evaluateWithExecution] 求值，引擎须把 [RuleRequest.execution] 透传给支持
+/// 共享执行预算的 JS 求值器。不实现本接口时调用方应走旧同步路径，且库函数
+/// 异步规划等受影响路径必须固定拒绝，不能把预算丢失后继续执行。
+abstract interface class JsExecutionRuleEngine implements RuleEngine {
+  /// 创建一份共享 JS 执行预算；引擎没有支持共享预算的求值器时返回 null。
+  JsExecutionContext? beginJsExecution({
+    Duration budget = const Duration(seconds: 30),
+  });
+
+  /// 使用 [request] 求值；[request.execution] 非空时由引擎透传共享预算。
+  Future<RuleResponse> evaluateWithExecution(RuleRequest request);
 }

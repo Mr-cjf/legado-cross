@@ -13,9 +13,16 @@ const String _validSourceJson =
     '"bookSourceName":"测试书源",'
     '"searchUrl":"https://example.test/s?q={{key}}"}';
 
-String _sourceJson({required String url, required String name}) =>
+String _sourceJson({
+  required String url,
+  required String name,
+  String searchUrl = 'https://example.test/s?q={{key}}',
+  String? comment,
+}) =>
     '{"bookSourceUrl":"$url","bookSourceName":"$name",'
-    '"searchUrl":"https://example.test/s?q={{key}}"}';
+    '"searchUrl":"$searchUrl"'
+    '${comment == null ? '' : ',"bookSourceComment":"$comment"'}'
+    '}';
 
 Uint8List _bytesOf(String text) => Uint8List.fromList(utf8.encode(text));
 
@@ -221,16 +228,17 @@ void main() {
       expect(names, <String>{'书源甲', '书源乙'});
     });
 
-    test('部分失败时覆盖已有书源并返回失败摘要', () async {
+    test('部分失败时覆盖同址同名已有书源并返回失败摘要', () async {
       await services.repository.save(
         BookSource.fromJson(<String, dynamic>{
           'bookSourceUrl': 'https://example.test/a',
-          'bookSourceName': '旧名字',
-          'searchUrl': 'https://example.test/s?q={{key}}',
+          'bookSourceName': '同名书源',
+          'searchUrl': 'https://example.test/old?q={{key}}',
+          'bookSourceComment': '旧规则',
         }),
       );
       final json =
-          '[${_sourceJson(url: 'https://example.test/a', name: '新名字')},'
+          '[${_sourceJson(url: 'https://example.test/a', name: '同名书源', searchUrl: 'https://example.test/new?q={{key}}', comment: '新规则')},'
           '${_sourceJson(url: 'https://example.test/b', name: '书源乙')},'
           '{"bookSourceUrl":"https://example.test/bad","bookSourceName":""}]';
       final file = _FakePlatformFile(
@@ -255,15 +263,19 @@ void main() {
       final byUrl = <String, BookSource>{
         for (final source in all) source.bookSourceUrl: source,
       };
-      expect(byUrl['https://example.test/a']!.bookSourceName, '新名字');
+      final updated = byUrl['https://example.test/a']!;
+      expect(updated.bookSourceName, '同名书源');
+      expect(updated.sourceKey, 'https://example.test/a');
+      expect(updated.searchUrl, 'https://example.test/new?q={{key}}');
+      expect(updated.bookSourceComment, '新规则');
       expect(byUrl.containsKey('https://example.test/b'), isTrue);
       expect(byUrl.containsKey('https://example.test/bad'), isFalse);
     });
 
-    test('同批重复地址沿用现有规则：先到生效、后者计入失败', () async {
+    test('同批同址同名重复沿用现有规则：先到生效、后者计入失败', () async {
       final json =
-          '[${_sourceJson(url: 'https://example.test/dup', name: '第一次')},'
-          '${_sourceJson(url: 'https://example.test/dup', name: '第二次')}]';
+          '[${_sourceJson(url: 'https://example.test/dup', name: '同名书源', searchUrl: 'https://example.test/first?q={{key}}', comment: '第一次')},'
+          '${_sourceJson(url: 'https://example.test/dup', name: '同名书源', searchUrl: 'https://example.test/second?q={{key}}', comment: '第二次')}]';
       final file = _FakePlatformFile(
         name: 'duplicate.json',
         chunks: <Uint8List>[_bytesOf(json)],
@@ -276,9 +288,77 @@ void main() {
 
       expect(outcome!.importedCount, 1);
       expect(outcome.failedCount, 1);
+      expect(outcome.totalCount, 2);
       expect(outcome.messages.single, contains('重复'));
       final all = await services.repository.getAll();
-      expect(all.single.bookSourceName, '第一次');
+      expect(all, hasLength(1));
+      expect(all.single.bookSourceName, '同名书源');
+      expect(all.single.searchUrl, 'https://example.test/first?q={{key}}');
+      expect(all.single.bookSourceComment, '第一次');
+    });
+
+    test('同址异名书源经文件导入全部保留并可重复导入', () async {
+      final json =
+          '[${_sourceJson(url: 'https://example.test/same', name: '同址甲', comment: '甲规则')},'
+          '${_sourceJson(url: 'https://example.test/same', name: '同址乙', comment: '乙规则')}]';
+
+      final firstOutcome = await _serviceWithFile(
+        services,
+        file: _FakePlatformFile(
+          name: 'same-url.json',
+          chunks: <Uint8List>[_bytesOf(json)],
+        ),
+      ).pickAndImportFile();
+
+      expect(firstOutcome!.importedCount, 2);
+      expect(firstOutcome.failedCount, 0);
+      expect(firstOutcome.totalCount, 2);
+      expect(firstOutcome.hasFailures, isFalse);
+
+      final afterFirst = await services.repository.getAll();
+      expect(afterFirst, hasLength(2));
+      expect(
+        afterFirst.every(
+          (source) => source.bookSourceUrl == 'https://example.test/same',
+        ),
+        isTrue,
+      );
+      final firstByName = <String, BookSource>{
+        for (final source in afterFirst) source.bookSourceName: source,
+      };
+      expect(firstByName.keys.toSet(), <String>{'同址甲', '同址乙'});
+      expect(firstByName['同址甲']!.bookSourceComment, '甲规则');
+      expect(firstByName['同址乙']!.bookSourceComment, '乙规则');
+      expect(
+        firstByName.values.map((source) => source.sourceKey).toSet(),
+        hasLength(2),
+      );
+
+      final secondOutcome = await _serviceWithFile(
+        services,
+        file: _FakePlatformFile(
+          name: 'same-url.json',
+          chunks: <Uint8List>[_bytesOf(json)],
+        ),
+      ).pickAndImportFile();
+
+      expect(secondOutcome!.importedCount, 2);
+      expect(secondOutcome.failedCount, 0);
+      expect(secondOutcome.totalCount, 2);
+      expect(secondOutcome.hasFailures, isFalse);
+
+      final afterSecond = await services.repository.getAll();
+      expect(afterSecond, hasLength(2));
+      final secondByName = <String, BookSource>{
+        for (final source in afterSecond) source.bookSourceName: source,
+      };
+      expect(secondByName.keys.toSet(), <String>{'同址甲', '同址乙'});
+      expect(secondByName['同址甲']!.bookSourceComment, '甲规则');
+      expect(secondByName['同址乙']!.bookSourceComment, '乙规则');
+      expect(
+        secondByName.values.map((source) => source.sourceKey).toSet(),
+        firstByName.values.map((source) => source.sourceKey).toSet(),
+      );
     });
 
     test('手动粘贴入口保持原有行为与 2 MiB 上限，文件导入不受其影响', () async {

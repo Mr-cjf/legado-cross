@@ -1020,12 +1020,20 @@ final class AndroidDshUpgrade {
         nextIndex = index + 1;
         final target = targets[index];
         try {
-          final text = await _fetchManifestText(target, version, batchClock);
+          final text = await _fetchManifestText(
+            target,
+            version,
+            batchClock,
+            isAborted: () => aborted,
+          );
           final entry = _ManifestVerifier(
             target,
             version,
             nodeVersion,
           ).verify(text);
+          // 首个失败已把整批标记为 aborted：在途 worker 稍后返回时不得再回写
+          // 进度或结果，避免失败批次出现“晚到成功”的进度与条目。
+          if (aborted) return;
           resolved[target.index] = entry;
           completed++;
           onProgress?.call(completed, total);
@@ -1058,11 +1066,21 @@ final class AndroidDshUpgrade {
     _Target target,
     String version,
     Stopwatch batchClock,
+    {bool Function()? isAborted}
   ) async {
     final uri = _versionMetadataUri(target.name, version);
     Object? lastError;
     var attempts = 0;
     while (true) {
+      // 整批已被首个失败标记为 aborted：在途 worker 不再发起新请求（含重试），
+      // 避免首错之后仍产生额外网络工作；这不影响首错的即时抛出。
+      if (isAborted?.call() ?? false) {
+        throw AndroidDshCatalogException(
+          'dsh metadata upgrade for ${target.name}@$version aborted '
+          'after another target failed',
+          cause: lastError,
+        );
+      }
       attempts++;
       final remaining = totalTimeout - batchClock.elapsed;
       if (remaining <= Duration.zero) {

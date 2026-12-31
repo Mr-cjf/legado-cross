@@ -71,7 +71,11 @@ void main() {
     test('envelope 损坏（sources 非数组 / revision 非法 / 条目非对象）抛出损坏异常', () async {
       final broken = <Map<String, Object?>>[
         <String, Object?>{'schemaVersion': 1, 'revision': 1, 'sources': 'oops'},
-        <String, Object?>{'schemaVersion': 1, 'revision': '1', 'sources': <Object?>[]},
+        <String, Object?>{
+          'schemaVersion': 1,
+          'revision': '1',
+          'sources': <Object?>[],
+        },
         <String, Object?>{'schemaVersion': 1, 'sources': <Object?>[]},
         <String, Object?>{
           'schemaVersion': 1,
@@ -182,19 +186,22 @@ void main() {
       expect(tempDir.listSync().length, 1);
     });
 
-    test('主 v2 + 备份为非法 v1：抛 UnsupportedSchemaVersionException 且主文件原样未动', () async {
-      File(sourcesPath).writeAsStringSync(v2Main);
-      File(backupPath).writeAsStringSync(
-        '{"schemaVersion":1,"revision":1,"sources":"oops"}',
-      );
+    test(
+      '主 v2 + 备份为非法 v1：抛 UnsupportedSchemaVersionException 且主文件原样未动',
+      () async {
+        File(sourcesPath).writeAsStringSync(v2Main);
+        File(backupPath).writeAsStringSync(
+          '{"schemaVersion":1,"revision":1,"sources":"oops"}',
+        );
 
-      await expectLater(
-        FileBookSourceRepository.open(newStore()),
-        throwsA(isA<UnsupportedSchemaVersionException>()),
-      );
-      expect(File(sourcesPath).readAsStringSync(), v2Main);
-      expect(File('$sourcesPath.v2.unsupported').existsSync(), isFalse);
-    });
+        await expectLater(
+          FileBookSourceRepository.open(newStore()),
+          throwsA(isA<UnsupportedSchemaVersionException>()),
+        );
+        expect(File(sourcesPath).readAsStringSync(), v2Main);
+        expect(File('$sourcesPath.v2.unsupported').existsSync(), isFalse);
+      },
+    );
 
     test('旁路另存失败时不写任何内容并抛 UnsupportedSchemaVersionException', () async {
       await seedV1WithBackup();
@@ -245,9 +252,9 @@ void main() {
       final backupBefore = File(backupPath).readAsStringSync();
       expect(readFileMap(backupPath)['revision'], 1);
 
-      File(sourcesPath).writeAsStringSync(
-        '{"schemaVersion":1,"revision":1,"sources":"oops"}',
-      );
+      File(
+        sourcesPath,
+      ).writeAsStringSync('{"schemaVersion":1,"revision":1,"sources":"oops"}');
 
       final warnings = <String>[];
       failPublish = true;
@@ -293,10 +300,10 @@ void main() {
         after.map((s) => s.toJson()).toList(),
         before.map((s) => s.toJson()).toList(),
       );
-      expect(
-        after.map((s) => s.bookSourceUrl).toList(),
-        <String>[sampleSourceUrl, sampleSourceUrlB],
-      );
+      expect(after.map((s) => s.bookSourceUrl).toList(), <String>[
+        sampleSourceUrl,
+        sampleSourceUrlB,
+      ]);
     });
 
     test('Legado JSON 与未知字段往返（含嵌套 extra、规则扩展字段）', () async {
@@ -373,22 +380,36 @@ void main() {
       expect(dup.importedCount, 1);
       expect(dup.failureCount, 1);
       expect(dup.failures.single.index, 1);
-      expect(dup.failures.single.issues.single.message, contains('bookSourceUrl 重复'));
+      expect(
+        dup.failures.single.issues.single.message,
+        contains('bookSourceUrl 重复'),
+      );
       expect(repo.revision, 2);
 
-      final updated = <String, Object?>{
-        ...minimalSampleJson(url: sampleSourceUrl),
-        'bookSourceName': '更新后的书源',
+      final updatedRule = <String, dynamic>{
+        ...(fullSampleJson()['ruleSearch'] as Map<String, dynamic>),
+        'bookList': '.updated',
       };
-      final upsert = await repo.importJson(jsonEncode(updated));
-      expect(upsert.importedCount, 1);
+      final updated = <String, Object?>{
+        ...fullSampleJson(),
+        'searchUrl': 'https://example.test/search-updated?q={{key}}',
+        'ruleSearch': updatedRule,
+      };
+      final sameName = await repo.importJson(jsonEncode(updated));
+      expect(sameName.importedCount, 1);
       expect(repo.revision, 3);
 
       final reopened = await openRepo();
       final all = await reopened.getAll();
       expect(all.length, 1);
-      expect(all.single.bookSourceName, '更新后的书源');
+      expect(all.single.bookSourceName, '示例书源');
       expect(all.single.bookSourceUrl, sampleSourceUrl);
+      expect(all.single.sourceKey, sampleSourceUrl);
+      expect(
+        all.single.searchUrl,
+        'https://example.test/search-updated?q={{key}}',
+      );
+      expect(all.single.ruleSearch.bookList, '.updated');
     });
 
     test('语法非法 JSON 抛出 BookSourceFormatException 且不写盘', () async {
@@ -451,7 +472,10 @@ void main() {
       await repo.importJson(jsonEncode(minimalSampleJson()));
       final compact = await repo.exportJson(pretty: false);
       expect(compact.contains('\n'), isFalse);
-      expect(BookSourceCodec.decodeMany(compact).single.bookSourceUrl, sampleSourceUrlB);
+      expect(
+        BookSourceCodec.decodeMany(compact).single.bookSourceUrl,
+        sampleSourceUrlB,
+      );
     });
   });
 
@@ -515,9 +539,8 @@ void main() {
         isTrue,
       );
       expect(
-        (await repo.validate(
-          BookSource(bookSourceUrl: '', bookSourceName: ''),
-        )).isValid,
+        (await repo.validate(BookSource(bookSourceUrl: '', bookSourceName: '')))
+            .isValid,
         isFalse,
       );
     });
@@ -533,7 +556,10 @@ void main() {
 
       final reopened = await openRepo();
       expect(reopened.revision, 1);
-      expect((await reopened.getByUrl(sampleSourceUrl))!.toJson(), source.toJson());
+      expect(
+        (await reopened.getByUrl(sampleSourceUrl))!.toJson(),
+        source.toJson(),
+      );
     });
 
     test('期望 revision 过期时抛 BookSourceConflictException，内存与磁盘不变', () async {
@@ -640,10 +666,7 @@ void main() {
 
       failWrites = true;
       final next = BookSourceCodec.decode(minimalSampleJson());
-      await expectLater(
-        repo.save(next),
-        throwsA(isA<FileSystemException>()),
-      );
+      await expectLater(repo.save(next), throwsA(isA<FileSystemException>()));
       expect(repo.revision, 1);
       expect(await repo.getByUrl(sampleSourceUrlB), isNull);
       expect(File(sourcesPath).readAsStringSync(), beforeFile);
@@ -789,7 +812,10 @@ void main() {
       await expectLater(
         repo.commitBatch(
           upserts: <BookSource>[
-            BookSource.fromJson(<String, dynamic>{'bookSourceUrl': '', 'bookSourceName': ''}),
+            BookSource.fromJson(<String, dynamic>{
+              'bookSourceUrl': '',
+              'bookSourceName': '',
+            }),
           ],
         ),
         throwsA(isA<BookSourceValidationException>()),

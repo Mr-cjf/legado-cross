@@ -18,6 +18,7 @@ import 'package:legado_cross/features/reader/data/reader_storage.dart';
 import 'package:legado_cross/features/reader/data/source_import_service.dart';
 import 'package:legado_cross/features/reader/presentation/agent_chat/agent_chat_page.dart';
 import 'package:legado_cross/features/reader/presentation/agent_chat/model_config_dialog.dart';
+import 'package:legado_cross/features/reader/presentation/ai_assistant/ai_assistant_tab.dart';
 import 'package:legado_cross/features/reader/presentation/embedded_agent_gate.dart';
 import 'package:legado_cross/features/reader/presentation/reader_theme.dart';
 import 'package:legado_cross/features/reader/presentation/reader_shell.dart';
@@ -830,30 +831,39 @@ void main() {
     });
   });
 
-  group('书架内嵌会话入口', () {
-    testWidgets('embedded 模式显示「AI 助手」入口；点击进入 Gate，返回可回到书架', (tester) async {
-      final env = await _prepareEnv(tester);
+  group('AI 助手 tab 入口', () {
+    testWidgets('书架旧「AI 助手」按钮已移除；手机底栏可进入 AI 助手 tab', (tester) async {
+      final env = await _prepareEnv(tester, embedded: false);
       await _pumpShelf(tester, env);
+      expect(_key('shelf-embedded-agent-button'), findsNothing);
+      expect(_key('shelf-embedded-agent-button-desktop'), findsNothing);
 
-      final entry = _key('shelf-embedded-agent-button');
-      expect(entry, findsOneWidget);
-      expect(find.text('AI 助手'), findsOneWidget);
-
+      // 切到手机视口：书架底栏提供第 4 项「AI 助手」。
+      tester.view.physicalSize = const Size(390, 844);
+      await tester.pumpAndSettle();
+      final entry = find.descendant(
+        of: find.byType(NavigationBar),
+        matching: find.text('AI 助手'),
+      );
+      expect(entry, findsOneWidget, reason: '手机书架底栏应提供 AI 助手入口');
       await tester.tap(entry);
       await tester.pumpAndSettle();
 
-      expect(find.byType(EmbeddedAgentGate), findsOneWidget);
-      expect(find.byType(AgentChatView), findsOneWidget);
-      expect(env.agent.chatController, isNotNull);
-
-      await tester.tap(find.byTooltip('返回'));
-      await tester.pumpAndSettle();
-
+      expect(find.byType(AiAssistantTab), findsOneWidget);
+      expect(_key('ai-assistant-not-embedded'), findsOneWidget);
+      expect(find.textContaining('Agent 接入'), findsWidgets);
       expect(find.byType(EmbeddedAgentGate), findsNothing);
-      expect(_key('shelf-embedded-agent-button'), findsOneWidget);
     });
 
-    testWidgets('off / external 模式不显示内嵌会话入口', (tester) async {
+    testWidgets('embedded 模式不显示旧内嵌会话入口按钮', (tester) async {
+      final env = await _prepareEnv(tester);
+      await _pumpShelf(tester, env);
+      expect(_key('shelf-embedded-agent-button'), findsNothing);
+      expect(_key('shelf-embedded-agent-button-desktop'), findsNothing);
+      expect(find.byType(EmbeddedAgentGate), findsNothing);
+    });
+
+    testWidgets('off → external 模式切换后旧入口仍不出现', (tester) async {
       final env = await _prepareEnv(tester, embedded: false);
       await _pumpShelf(tester, env);
       expect(_key('shelf-embedded-agent-button'), findsNothing);
