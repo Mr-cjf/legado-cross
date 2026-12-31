@@ -1,0 +1,1256 @@
+/// 在独立 worker isolate 内执行 JS 规则的 [JsExecutionEvaluator] 实现（方案 C）。
+///
+/// 契约（当前实现策略）：
+/// - 公开语义与 `JsInterpreterEvaluator` 对齐：同一份构造依赖、同样的
+///   [JsExecutionEvaluator] 接口、同样的失败诊断码（`deadlineExceeded` →
+///   `E_TIMEOUT`，其余停止原因 → `E_CANCELLED`，普通 JS 异常 →
+///   `E_JS_EXCEPTION`，固定脱敏文案）。差异只在执行位置：JS 解释器、宿主桥
+///   与影子存储都在 worker isolate 内，主 isolate 只做 RPC 转发与回放。
+/// - 懒启动 worker（首次求值才 `Isolate.spawn`），`onError` / `onExit` 都被
+///   监听：worker 崩溃或退出会结算当前求值为失败并标记重建。
+/// - 串行队列：同一时刻只允许一个在途 `eval`；排队期间的等待也受本次
+///   `JsExecutionContext` 预算约束。
+/// - 每次求值：检查 execution → 计算剩余预算 → 构造 [JsEvalRequest]（上下文
+///   子集、宿主快照、能力开关）→ 发 `eval` → 处理 worker 的 `rpc` →
+///   等 `done` → 回放 `partitions` → 返回 [JsEvaluationResult]。
+/// - 取消/超时：监听 `execution.stopped`，到期先发 `cancel`，宽限
+///   [cancelGrace] 后 `Isolate.kill(immediate)`，丢弃迟到消息并标记重建；
+///   本次求值按停止原因返回对应诊断。
+/// - 宿主能力缺失时不降级为无校验实现：对应依赖为 null 时能力布尔为 false，
+///   worker 内不注入该宿主桥（与 `JsInterpreterEvaluator` 的注入表一致）。
+/// - 回放（`partitions` 由 worker 在 `done` 中回传**分区差量**
+///   [JsPartitionDelta]，主 isolate 校验后按差量应用）：
+///   - 差量只含本次求值真正改写（`set`）与删除（`delete`）的键，绝不整体
+///     覆盖分区：求值/排队期间主侧在同一分区的新写入不会被旧快照回滚，
+///     磁盘缓存也不会删除主侧新增的键；
+///   - 规则临时变量 → 逐键 `bind(sourceKey).put`，删除键按主侧当前快照移除
+///     后 [JsRuleVariables.replaceSource]；
+///   - 内存缓存 → 经 `bridgeFor` 的 `putMemory` / `deleteMemory` 逐键应用；
+///   - 磁盘缓存 → 经 `bridgeFor` 的 `put` / `delete` 应用，写入携带**剩余
+///     TTL**（[JsDiskCacheEntry.ttlMs]），已打开时等待 `flush`；
+///   - 书源变量 → 差量里出现该分区即表示本次求值写过，
+///     [JsSourceVariableStore.write] + `flush`；
+///   - 回放被拒绝（容量/类型）或落盘失败都不静默：转成脱敏诊断附在结果里
+///     （`E_RESOURCE_LIMIT` / `E_STORAGE` / `E_JS_EXCEPTION`），但不回滚
+///     worker 结果；
+///   - Cookie 写不经过回放：worker 在写入时立刻发无回复 RPC（同一端口上的
+///     消息先于 `done` 到达），由主 isolate 直接应用到真实 [CookieStore]。
+/// - 主 isolate 对 worker 的 RPC 做二次校验：非当前求值/已取消求值的 RPC
+///   一律丢弃（有 `rpcId` 的回 `rpcError`）；HTTP RPC 复验同源 + 静态公网
+///   主机并拒绝传入 `proxy` / `dnsIp` / `dnsIps`。
+/// - 已知限制（M5 前）：worker 内的影子存储读到的只是本次求值前的主 isolate
+///   快照；`java.ajax` 等在 worker 内进行期间，主 isolate 侧由 HTTP 客户端写入
+///   的 Cookie 不会回灌 worker 镜像。
+library;
+
+import 'dart:async';
+import 'dart:isolate';
+
+import 'package:flutter/foundation.dart' show visibleForTesting;
+
+import '../contracts/rule_engine.dart';
+import '../contracts/source_http_client.dart';
+import '../contracts/source_web_view.dart';
+import '../persistence/file_cookie_store.dart';
+import 'in_memory_cookie_store.dart';
+import 'in_memory_js_host_cache.dart';
+import 'isolate_js_worker.dart';
+import 'js_disk_cache.dart';
+import 'js_evaluator.dart';
+import 'js_execution_context.dart';
+import 'js_execution_evaluator.dart';
+import 'js_http_bridge.dart';
+import 'js_rule_variables.dart';
+import 'js_source_variable_store.dart';
+import 'js_worker_protocol.dart';
+
+class IsolateJsEvaluator implements JsExecutionEvaluator {
+  IsolateJsEvaluator({
+    this.cookieStore,
+    this.jsHostCache,
+    this.diskCache,
+    this.variableStore,
+    this.ruleVariables,
+    this.httpClient,
+    this.webView,
+    this.sourceFormToast,
+    this.onToast,
+    this.enableToast = false,
+    this.enableJsoup = false,
+  });
+
+  /// `cookie.*` 桥使用的 Cookie 存储（主 isolate 的真实存储）。
+  final CookieStore? cookieStore;
+
+  /// `cache.*` 内存桥使用的缓存。
+  final InMemoryJsHostCache? jsHostCache;
+
+  /// `cache.*` 磁盘桥使用的缓存。
+  final JsDiskCache? diskCache;
+
+  /// `source.setVariable` 写回使用的书源变量存储。
+  final JsSourceVariableStore? variableStore;
+
+  /// `java.get` / `java.put` 使用的规则临时变量表。
+  final JsRuleVariables? ruleVariables;
+
+  /// 异步 HTTP 宿主（`java.ajax` / `java.connect` 等）使用的书源 HTTP 客户端。
+  final SourceHttpClient? httpClient;
+
+  /// `java.webView` / `java.startBrowserAwait` 使用的 WebView 适配器。
+  final SourceWebView? webView;
+
+  /// 表单本地求值会话的受限 `java.toast` 消息回调。
+  final void Function(String message)? sourceFormToast;
+
+  /// 通用 `java.toast` / `java.longToast` 消息回调。
+  final void Function(String message, {bool? long})? onToast;
+
+  /// 未提供 [onToast] 时是否仍注入 no-op toast 桥。
+  final bool enableToast;
+
+  /// 是否注入 `org.jsoup.Jsoup` 桥。
+  final bool enableJsoup;
+
+  /// 取消后等待 worker 自行结束的宽限；超过即 `Isolate.kill(immediate)`。
+  static const Duration cancelGrace = Duration(milliseconds: 100);
+
+  final JsExecutionScope _scope = JsExecutionScope();
+  final Map<JsExecutionContext, int> _active = <JsExecutionContext, int>{};
+
+  /// 串行队列尾：同一时刻只允许一个在途求值。
+  Future<void> _serial = Future<void>.value();
+
+  Isolate? _worker;
+  ReceivePort? _messagePort;
+  ReceivePort? _errorPort;
+  ReceivePort? _exitPort;
+  SendPort? _workerPort;
+  Completer<void>? _ready;
+  int _nextEvalId = 1;
+  int _workerGeneration = 0;
+  _EvalChannel? _current;
+  bool _closed = false;
+
+  @override
+  JsExecutionContext beginExecution({
+    Duration budget = const Duration(seconds: 30),
+  }) => _scope.begin(budget: budget);
+
+  @override
+  void close() {
+    if (_closed) return;
+    _closed = true;
+    // 先封闭 scope 并停止活跃上下文，再结束 worker 与端口。
+    _scope.close();
+    for (final execution in _active.keys.toList(growable: false)) {
+      execution.cancel(JsStopReason.scopeClosed);
+    }
+    final current = _current;
+    _current = null;
+    _sendShutdown();
+    _killWorker();
+    // 在途求值的等待者由 stopped 事件结算，这里补一个终态避免串行队列悬挂。
+    current?.complete(const _EvalFailed());
+  }
+
+  @override
+  Future<JsEvaluationResult> evaluate(
+    String script, {
+    Object? content,
+    required RuleContext context,
+    bool asTemplate = false,
+  }) async {
+    JsExecutionContext? execution;
+    try {
+      execution = beginExecution();
+      return await evaluateWithExecution(
+        script,
+        content: content,
+        context: context,
+        execution: execution,
+        asTemplate: asTemplate,
+      );
+    } on JsExecutionStopped catch (error) {
+      return _failure(
+        const <String>[],
+        Stopwatch()..start(),
+        diagnosticCode: _diagnosticCodeForStopped(error),
+      );
+    } finally {
+      execution?.dispose();
+    }
+  }
+
+  @override
+  Future<JsEvaluationResult> evaluateWithExecution(
+    String script, {
+    Object? content,
+    required RuleContext context,
+    required JsExecutionContext execution,
+    bool asTemplate = false,
+  }) async {
+    final stopwatch = Stopwatch()..start();
+    try {
+      if (_closed) {
+        throw const JsExecutionStopped(JsStopReason.scopeClosed);
+      }
+      execution.checkActive();
+      _active.update(execution, (count) => count + 1, ifAbsent: () => 1);
+      try {
+        return await execution.guard(
+          () => _evaluate(
+            script,
+            content: content,
+            context: context,
+            execution: execution,
+            stopwatch: stopwatch,
+            asTemplate: asTemplate,
+          ),
+        );
+      } finally {
+        final count = _active[execution] ?? 1;
+        if (count <= 1) {
+          _active.remove(execution);
+        } else {
+          _active[execution] = count - 1;
+        }
+      }
+    } catch (error) {
+      return _failure(
+        const <String>[],
+        stopwatch,
+        diagnosticCode: _diagnosticCodeForStopped(error),
+      );
+    }
+  }
+
+  // -------------------------------------------------------------- 求值主流程
+
+  Future<JsEvaluationResult> _evaluate(
+    String script, {
+    Object? content,
+    required RuleContext context,
+    required JsExecutionContext execution,
+    required Stopwatch stopwatch,
+    bool asTemplate = false,
+  }) async {
+    execution.checkActive();
+    final request = _buildRequest(
+      script,
+      content: content,
+      context: context,
+      execution: execution,
+      asTemplate: asTemplate,
+    );
+    final outcome = await _serialized(
+      () => _runOnWorker(request, execution),
+    );
+    switch (outcome) {
+      case _EvalCompleted(:final result, :final partitions):
+        final replayDiagnostics = await _replayPartitions(
+          partitions,
+          context,
+          execution,
+        );
+        return JsEvaluationResult(
+          values: result.values,
+          logs: result.logs,
+          diagnostics: <JsDiagnostic>[
+            ...result.diagnostics,
+            ...replayDiagnostics,
+          ],
+        );
+      case _EvalStopped(:final reason):
+        return _failure(
+          const <String>[],
+          stopwatch,
+          diagnosticCode: _codeForStopReason(reason),
+        );
+      case _EvalFailed(:final code):
+        // worker 侧的固定失败码（busy / protocol / worker / seed）尽力保留到
+        // 诊断的 errorType，便于定位失败环节（仍不含脚本/URL 原文）。
+        return _failure(const <String>[], stopwatch, errorType: code);
+    }
+  }
+
+  /// 把 [action] 追加到串行队列尾；前一任务失败不阻断后续任务。
+  Future<T> _serialized<T>(Future<T> Function() action) {
+    final result = _serial.then((_) => action());
+    _serial = result.then<void>((_) {}, onError: (Object _, StackTrace _) {});
+    return result;
+  }
+
+  JsEvalRequest _buildRequest(
+    String script, {
+    Object? content,
+    required RuleContext context,
+    required JsExecutionContext execution,
+    bool asTemplate = false,
+  }) {
+    // 分区键统一 trim：seed（请求快照）与回放、worker 影子都使用同一个
+    // trim 后的键，避免同一书源因空白差异落成两个分区。
+    final sourceKey = context.sourceKey?.trim() ?? '';
+    final remainingMs = execution.remaining.inMilliseconds;
+    final contentIsString = content is String;
+    return JsEvalRequest(
+      evalId: 'js-eval-${_nextEvalId++}',
+      script: script,
+      asTemplate: asTemplate,
+      // 规则内容：字符串走 contentText，其余类型（含 null）走 contentData。
+      contentText: contentIsString ? content : null,
+      contentData: contentIsString ? null : content,
+      context: JsWorkerContext(
+        baseUrl: context.baseUrl,
+        sourceKey: sourceKey.isEmpty ? null : sourceKey,
+        sourceUrl: context.sourceUrl,
+        sourceVariable: context.sourceVariable,
+        sourceHeaders: context.sourceHeaders,
+        sourceEnabledCookieJar: context.sourceEnabledCookieJar,
+        book: _normalizedDataMap(context.book),
+        chapter: _normalizedDataMap(context.chapter),
+      ),
+      // 剩余预算不足 1ms 时给最小正值：让 worker 侧的 execution 立即到期，
+      // 由主 isolate 的 execution 判定真正的超时/取消。
+      budgetMs: remainingMs <= 0 ? 1 : remainingMs,
+      options: JsWorkerOptions(
+        enableToast: enableToast,
+        enableJsoup: enableJsoup,
+      ),
+      snapshots: JsWorkerSnapshots(
+        ruleVariables: ruleVariables?.snapshotFor(sourceKey),
+        hostCache: jsHostCache?.snapshotFor(sourceKey),
+        cookies: _cookieSnapshot(),
+      ),
+      capabilities: _capabilities(),
+    );
+  }
+
+  JsHostCapabilities _capabilities() => JsHostCapabilities(
+    cookieStore: cookieStore != null,
+    hostCache: jsHostCache != null,
+    diskCache: diskCache != null,
+    ruleVariables: ruleVariables != null,
+    variableStore: variableStore != null,
+    httpClient: httpClient != null,
+    webView: webView != null,
+    sourceFormToast: sourceFormToast != null,
+  );
+
+  JsWorkerConfig _config() => JsWorkerConfig(
+    options: JsWorkerOptions(enableToast: enableToast, enableJsoup: enableJsoup),
+    capabilities: _capabilities(),
+    toast: onToast != null || enableToast,
+    formToast: sourceFormToast != null,
+    browserAwait: webView is SourceBrowserAwaitHost,
+    variableMaxLength: variableStore?.maxVariableLength,
+    variableMaxSources: variableStore?.maxSources,
+  );
+
+  /// Cookie 快照：支持快照的存储（`FileCookieStore` / `InMemoryCookieStore`）
+  /// 都把当前记录播进 worker 镜像；其它实现返回 null，worker 侧按空镜像
+  /// 启动（读不到旧 Cookie，写入仍经 RPC 落到真实存储）。
+  List<StoredCookie>? _cookieSnapshot() {
+    final store = cookieStore;
+    if (store is PersistableCookieStore) return store.snapshot();
+    if (store is InMemoryCookieStore) return store.snapshot();
+    return null;
+  }
+
+  Map<String, Object?>? _normalizedDataMap(Map<String, dynamic>? value) {
+    if (value == null) return null;
+    final normalized = normalizeJsWorkerData(value);
+    if (normalized is! Map) return null;
+    return jsWorkerMessageMap(normalized);
+  }
+
+  /// 主 isolate 当前源分区的磁盘缓存快照（播种 worker 影子用）。
+  ///
+  /// 每条带**剩余 TTL 毫秒**（null 表示不过期），避免 worker 影子把带过期的
+  /// 条目当成永不过期。
+  Map<String, Object?> _diskSeedFor(String? sourceKey) {
+    final disk = diskCache;
+    if (disk == null) return const <String, Object?>{};
+    final entries = <String, JsDiskCacheEntry>{};
+    disk.ttlSnapshotFor(sourceKey).forEach((key, entry) {
+      entries[key] = JsDiskCacheEntry(
+        value: entry.value,
+        ttlMs: entry.remainingTtlMs,
+      );
+    });
+    return encodeJsDiskCacheEntries(entries);
+  }
+
+  /// 主 isolate 已存在的书源变量覆盖值；无覆盖时返回 null（worker 侧不播种，
+  /// 回放据此区分「清除覆盖」与「未写入」）。
+  String? _sourceVariableSeed(String? sourceKey, String? initialVariable) {
+    final store = variableStore;
+    // 分区键统一 trim：worker 侧与回放路径都用 trim 后的键，避免同一书源
+    // 因空白差异落成两个分区。
+    final key = sourceKey?.trim() ?? '';
+    if (store == null || key.isEmpty) return null;
+    if (!store.hasOverride(key)) return null;
+    return store.variableFor(
+      key,
+      initialSourceVariable: initialVariable,
+    );
+  }
+
+  // ------------------------------------------------------------- worker 生命周期
+
+  Future<_EvalOutcome> _runOnWorker(
+    JsEvalRequest request,
+    JsExecutionContext execution,
+  ) async {
+    execution.checkActive();
+    await _ensureWorker(execution);
+    execution.checkActive();
+    final channel = _EvalChannel(
+      evalId: request.evalId,
+      execution: execution,
+      generation: _workerGeneration,
+      sourceUrl: request.context.sourceUrl,
+    );
+    _current = channel;
+    unawaited(execution.stopped.then((reason) => _abortActive(channel, reason)));
+    final port = _workerPort;
+    if (port == null) {
+      if (identical(_current, channel)) _current = null;
+      return const _EvalFailed();
+    }
+    try {
+      port.send(<String, Object?>{
+        'type': jsWorkerMsgEval,
+        'evalId': request.evalId,
+        'request': request.encode(),
+        'diskCache': _diskSeedFor(request.context.sourceKey),
+        'sourceVariable': _sourceVariableSeed(
+          request.context.sourceKey,
+          request.context.sourceVariable,
+        ),
+      });
+    } catch (_) {
+      if (identical(_current, channel)) _current = null;
+      return const _EvalFailed();
+    }
+    final outcome = await channel.done;
+    if (identical(_current, channel)) _current = null;
+    return outcome;
+  }
+
+  Future<void> _ensureWorker(JsExecutionContext execution) async {
+    if (_worker != null && _workerPort != null) return;
+    // 残留的旧 worker 或端口先清掉，避免新 worker 与旧端口并存。
+    _killWorker();
+    // 每次重建 worker 换一代代号：旧 worker 迟到的 onError / onExit 不得
+    // 误杀新 worker 或新求值。
+    final generation = ++_workerGeneration;
+    final messagePort = ReceivePort('legado_js_evaluator');
+    final errorPort = ReceivePort('legado_js_evaluator_error');
+    final exitPort = ReceivePort('legado_js_evaluator_exit');
+    final ready = Completer<void>();
+    _messagePort = messagePort;
+    _workerPort = null; // 等 worker 在 `ready` 中回传它自己的接收端口
+    _errorPort = errorPort;
+    _exitPort = exitPort;
+    _ready = ready;
+    messagePort.listen((Object? raw) => _onWorkerMessage(messagePort, raw));
+    errorPort.listen(
+      (Object? raw) => _onWorkerError(errorPort, generation, raw),
+    );
+    exitPort.listen((Object? raw) => _onWorkerExit(exitPort, generation, raw));
+    try {
+      _worker = await Isolate.spawn<List<Object?>>(
+        jsWorkerEntryPoint,
+        <Object?>[messagePort.sendPort, _config().encode()],
+        debugName: 'legado_js_worker',
+        onError: errorPort.sendPort,
+        onExit: exitPort.sendPort,
+        errorsAreFatal: false,
+      );
+    } catch (_) {
+      _killWorker();
+      rethrow;
+    }
+    // 等 `ready`（其中带 worker 接收端口）；execution 到期时立即醒来，避免
+    // worker 未就绪时取消/超时永远挂住。
+    await Future.any<void>(<Future<void>>[
+      ready.future,
+      execution.stopped.then<void>((_) {}),
+    ]);
+    if (_workerPort == null) _killWorker();
+    execution.checkActive();
+    if (_workerPort == null) {
+      throw StateError('js worker unavailable');
+    }
+  }
+
+  void _sendShutdown() {
+    final port = _workerPort;
+    if (port == null) return;
+    try {
+      port.send(<String, Object?>{'type': jsWorkerMsgShutdown});
+    } catch (_) {
+      // 端口已失效：忽略，后续直接 kill。
+    }
+  }
+
+  void _sendCancel(String evalId) {
+    final port = _workerPort;
+    if (port == null) return;
+    try {
+      port.send(<String, Object?>{'type': jsWorkerMsgCancel, 'evalId': evalId});
+    } catch (_) {
+      // 同上：worker 已不可用时无需通知。
+    }
+  }
+
+  /// 结束 worker 并关闭全部端口；幂等。调用方负责结算在途求值。
+  void _killWorker() {
+    final isolate = _worker;
+    _worker = null;
+    // 先唤醒等待 `ready` 的调用方，避免半成品 worker 让求值挂死。
+    final ready = _ready;
+    if (ready != null && !ready.isCompleted) ready.complete();
+    if (isolate != null) {
+      try {
+        isolate.kill(priority: Isolate.immediate);
+      } catch (_) {
+        // 已退出的 isolate 再 kill 会抛：忽略。
+      }
+    }
+    _closePorts();
+  }
+
+  void _closePorts() {
+    _messagePort?.close();
+    _messagePort = null;
+    _errorPort?.close();
+    _errorPort = null;
+    _exitPort?.close();
+    _exitPort = null;
+    _workerPort = null;
+    _ready = null;
+  }
+
+  /// 取消/超时：先发 `cancel`，宽限 [cancelGrace] 后杀 worker 并结算失败。
+  void _abortActive(_EvalChannel channel, JsStopReason reason) {
+    if (channel.finished || channel.abortScheduled) return;
+    if (!identical(_current, channel)) return;
+    channel.abortScheduled = true;
+    _sendCancel(channel.evalId);
+    channel.abortTimer = Timer(cancelGrace, () {
+      if (channel.finished) return;
+      _killWorker();
+      channel.complete(_EvalStopped(reason));
+    });
+  }
+
+  // ------------------------------------------------------------ worker 消息处理
+
+  void _onWorkerMessage(ReceivePort source, Object? raw) {
+    if (!identical(source, _messagePort)) return;
+    if (raw is! Map) return;
+    final message = jsWorkerMessageMap(raw);
+    switch (message['type']) {
+      case jsWorkerMsgReady:
+        final port = message['port'];
+        if (port is SendPort) _workerPort = port;
+        final ready = _ready;
+        if (ready != null && !ready.isCompleted) ready.complete();
+      case jsWorkerMsgRpc:
+        _handleWorkerRpc(message);
+      case jsWorkerMsgDone:
+        _handleWorkerDone(message);
+      default:
+        break;
+    }
+  }
+
+  void _handleWorkerDone(Map<String, Object?> message) {
+    final current = _current;
+    if (current == null) return;
+    if (message['evalId'] != current.evalId) return; // 迟到/未知求值：丢弃
+    if (message['ok'] != true) {
+      // 只透传已知固定失败码（busy / protocol / worker / seed）：未知或畸形
+      // 一律归为 `worker`，绝不把任意文本写进诊断。
+      current.complete(_EvalFailed(_workerFailureCode(message['error'])));
+      return;
+    }
+    final resultRaw = message['result'];
+    if (resultRaw is! Map) {
+      // `ok` 却缺合法结果体：按协议失败记录固定码，便于定位而非并入 worker 码。
+      current.complete(const _EvalFailed('protocol'));
+      return;
+    }
+    try {
+      final result = JsEvalResult.fromMap(jsWorkerMessageMap(resultRaw));
+      final partitionsRaw = message['partitions'];
+      final partitions = partitionsRaw is Map
+          ? jsWorkerMessageMap(partitionsRaw)
+          : const <String, Object?>{};
+      current.complete(_EvalCompleted(result, partitions));
+    } on JsWorkerProtocolException {
+      current.complete(const _EvalFailed('protocol'));
+    }
+  }
+
+  /// worker 回传的固定失败码白名单（不含脚本 / URL 原文）。
+  static const Set<String> _workerFailureCodes = <String>{
+    'busy',
+    'protocol',
+    'worker',
+    'seed',
+  };
+
+  /// 规范化 worker 的失败码：不在白名单内的一律归为 `worker`。
+  static String _workerFailureCode(Object? raw) =>
+      raw is String && _workerFailureCodes.contains(raw) ? raw : 'worker';
+
+  void _onWorkerError(ReceivePort source, int generation, Object? raw) {
+    if (!identical(source, _errorPort)) return;
+    // 旧一代 worker 的迟到错误：不得误杀当前 worker 与当前求值。
+    if (generation != _workerGeneration) return;
+    // worker 内未捕获错误：结算属于本代 worker 的当前求值为失败并重建。
+    final current = _current;
+    _killWorker();
+    if (current != null && current.generation == generation) {
+      current.complete(const _EvalFailed('worker'));
+    }
+  }
+
+  void _onWorkerExit(ReceivePort source, int generation, Object? raw) {
+    if (!identical(source, _exitPort)) return;
+    if (generation != _workerGeneration) return;
+    final current = _current;
+    _killWorker();
+    if (current != null && current.generation == generation) {
+      current.complete(const _EvalFailed('worker'));
+    }
+  }
+
+  // ---------------------------------------------------------------- RPC 转发
+
+  void _handleWorkerRpc(Map<String, Object?> message) {
+    final method = message['method'];
+    final payloadRaw = message['payload'];
+    final payload = payloadRaw is Map
+        ? jsWorkerMessageMap(payloadRaw)
+        : const <String, Object?>{};
+    final rpcIdRaw = message['rpcId'];
+    final rpcId = rpcIdRaw is int ? rpcIdRaw : null;
+    final evalId = message['evalId'];
+    // 只服务当前仍在进行的求值：非当前求值、已取消或已结算求值的 RPC 一律
+    // 丢弃（有 rpcId 的回 rpcError，让 worker 侧的等待立即失败而不是挂住）。
+    if (!_isActiveEval(evalId)) {
+      if (rpcId != null) {
+        _sendRpcError(rpcId, const <String, Object?>{'kind': 'stale'});
+      }
+      return;
+    }
+    switch (method) {
+      case jsWorkerRpcHttp:
+        _replyAsync(
+          rpcId,
+          _handleHttpRpc(payload, _current?.sourceUrl),
+          evalId,
+        );
+      case jsWorkerRpcWebView:
+        _replyAsync(rpcId, _handleWebViewRpc(payload), evalId);
+      case jsWorkerRpcBrowserAwait:
+        _replyAsync(rpcId, _handleBrowserAwaitRpc(payload), evalId);
+      case jsWorkerRpcCookieWrite:
+        _applyCookieWrite(payload, evalId);
+      case jsWorkerRpcCookieClear:
+        _applyCookieClear(payload, evalId);
+      case jsWorkerRpcToast:
+        _applyToast(payload, evalId);
+      default:
+        if (rpcId != null) _sendRpcError(rpcId, const <String, Object?>{});
+    }
+  }
+
+  /// 是否仍是与 [evalId] 匹配、且尚未结算/停止的当前求值。
+  bool _isActiveEval(Object? evalId) {
+    if (_closed) return false;
+    final current = _current;
+    if (current == null || current.finished) return false;
+    if (evalId is! String || evalId != current.evalId) return false;
+    return current.execution.isActive;
+  }
+
+  /// 异步 RPC：完成后回复；失败只回脱敏描述（类别 + 可选固定错误码）。
+  void _replyAsync(int? rpcId, Future<Object?> work, Object? evalId) {
+    work.then(
+      (value) {
+        if (rpcId == null) return;
+        // 求值已结束/已取消：迟到结果不再回传。
+        if (!_isActiveEval(evalId)) return;
+        final port = _workerPort;
+        if (port == null) return;
+        try {
+          port.send(<String, Object?>{
+            'type': jsWorkerMsgRpcResult,
+            'rpcId': rpcId,
+            'value': value,
+          });
+        } catch (_) {
+          // worker 已结束：丢弃结果。
+        }
+      },
+      onError: (Object error, StackTrace stack) {
+        if (rpcId == null) return;
+        if (!_isActiveEval(evalId)) return;
+        _sendRpcError(rpcId, _rpcErrorDescriptor(error));
+      },
+    );
+  }
+
+  void _sendRpcError(int rpcId, Map<String, Object?> descriptor) {
+    final port = _workerPort;
+    if (port == null) return;
+    try {
+      port.send(<String, Object?>{
+        'type': jsWorkerMsgRpcError,
+        'rpcId': rpcId,
+        ...descriptor,
+      });
+    } catch (_) {
+      // worker 已结束：丢弃失败通知。
+    }
+  }
+
+  /// 失败描述只含类别与固定错误码，不含 URL、Cookie 或异常原文。
+  static Map<String, Object?> _rpcErrorDescriptor(Object error) {
+    if (error is TimeoutException) return const <String, Object?>{'kind': 'timeout'};
+    if (error is SourceWebViewException) {
+      return <String, Object?>{'kind': 'webview', 'code': error.code};
+    }
+    return const <String, Object?>{'kind': 'other'};
+  }
+
+  /// 仅供测试：直接驱动 [_handleHttpRpc] 的主侧二次校验。
+  ///
+  /// 生产路径由 [_handleWorkerRpc] 在 `_isActiveEval` 判定通过后调用；畸形
+  /// payload（`proxy` / `dnsIp` / `dnsIps`、跨源或私网目标）在该路径上正常
+  /// 不可达，测试用它精确覆盖这些校验分支。
+  @visibleForTesting
+  Future<Object?> debugHandleHttpRpc(
+    Map<String, Object?> payload, {
+    required String? originSourceUrl,
+  }) => _handleHttpRpc(payload, originSourceUrl);
+
+  /// 主侧 HTTP RPC 二次校验并发起请求。
+  ///
+  /// 除 worker 侧 `JsHttpBridge` 的校验外，主 isolate 再复验一次：目标必须与
+  /// 本次求值的书源同源且通过静态公网主机校验；同时拒绝 RPC 传入的
+  /// `proxy` / `dnsIp` / `dnsIps`（禁止绕过出口约束或指定解析目的地）。
+  Future<Object?> _handleHttpRpc(
+    Map<String, Object?> payload,
+    String? originSourceUrl,
+  ) async {
+    final client = httpClient;
+    if (client == null) throw StateError('http unavailable');
+    final request = decodeSourceRequest(payload);
+    if (request.proxy != null ||
+        request.dnsIp != null ||
+        request.dnsIps != null) {
+      throw const _RpcRejectedException();
+    }
+    _validateRpcHttpTarget(request.url, originSourceUrl);
+    final response = await client.send(request);
+    return encodeSourceResponse(response);
+  }
+
+  /// 复验 HTTP RPC 的目标 URL：与 worker 侧用同一套 [JsHttpBridge] 规则
+  /// （同源 + 静态公网主机），基准取本次求值书源的 `sourceUrl`。
+  void _validateRpcHttpTarget(String url, String? originSourceUrl) {
+    final client = httpClient;
+    if (client == null) throw const _RpcRejectedException();
+    final raw = (originSourceUrl ?? '').trim();
+    if (raw.isEmpty) throw const _RpcRejectedException();
+    final baseUri = Uri.tryParse(raw);
+    if (baseUri == null) throw const _RpcRejectedException();
+    final JsHttpBridge bridge;
+    try {
+      bridge = JsHttpBridge.forClient(
+        client: client,
+        baseUri: baseUri,
+        sourceKey: '',
+      );
+    } on JsHttpBridgeException {
+      throw const _RpcRejectedException();
+    } catch (_) {
+      throw const _RpcRejectedException();
+    }
+    try {
+      bridge.resolve(url);
+    } on JsHttpBridgeException {
+      throw const _RpcRejectedException();
+    } finally {
+      bridge.close();
+    }
+  }
+
+  Future<Object?> _handleWebViewRpc(Map<String, Object?> payload) async {
+    final adapter = webView;
+    if (adapter == null) {
+      throw const SourceWebViewException(
+        SourceWebViewErrorCode.capabilityUnavailable,
+        'worker rpc',
+      );
+    }
+    final timeoutMs = payload['timeoutMs'];
+    final result = await adapter.render(
+      SourceWebViewRequest(
+        html: payload['html'] is String ? payload['html']! as String : '',
+        baseUrl: payload['baseUrl'] is String
+            ? payload['baseUrl']! as String
+            : '',
+        script: payload['script'] is String ? payload['script']! as String : null,
+        timeout: Duration(
+          milliseconds: timeoutMs is int
+              ? timeoutMs
+              : SourceWebViewLimits.defaultTimeout.inMilliseconds,
+        ),
+      ),
+    );
+    return <String, Object?>{'html': result.html, 'result': result.result};
+  }
+
+  Future<Object?> _handleBrowserAwaitRpc(Map<String, Object?> payload) async {
+    final adapter = webView;
+    final SourceBrowserAwaitHost? host = adapter is SourceBrowserAwaitHost
+        ? adapter as SourceBrowserAwaitHost
+        : null;
+    if (host == null) {
+      throw const SourceWebViewException(
+        SourceWebViewErrorCode.browserUnavailable,
+        'worker rpc',
+      );
+    }
+    final timeoutMs = payload['timeoutMs'];
+    final result = await host.openBrowserAwait(
+      SourceBrowserAwaitRequest(
+        url: payload['url'] is String ? payload['url']! as String : '',
+        title: payload['title'] is String ? payload['title']! as String : '',
+        timeout: Duration(
+          milliseconds: timeoutMs is int
+              ? timeoutMs
+              : SourceWebViewLimits.defaultTimeout.inMilliseconds,
+        ),
+      ),
+    );
+    return <String, Object?>{'cookieHeader': result.cookieHeader};
+  }
+
+  /// Cookie 写（同步应用：同一端口上先于 `done` 到达，且不改写 worker 结果）。
+  void _applyCookieWrite(Map<String, Object?> payload, Object? evalId) {
+    // 非当前求值/已取消求值发来的写入一律丢弃。
+    if (!_isActiveEval(evalId)) return;
+    final store = cookieStore;
+    if (store == null) return;
+    final url = payload['url'];
+    final headers = payload['headers'];
+    if (url is! String || headers is! List) return;
+    final lines = <String>[];
+    for (final item in headers) {
+      if (item is String) lines.add(item);
+    }
+    if (lines.isEmpty) return;
+    try {
+      store.saveFromResponse(url, lines);
+    } catch (_) {
+      // 宿主存储异常不改写求值结果。
+    }
+  }
+
+  void _applyCookieClear(Map<String, Object?> payload, Object? evalId) {
+    if (!_isActiveEval(evalId)) return;
+    final store = cookieStore;
+    if (store == null) return;
+    final url = payload['url'];
+    if (url is! String) return;
+    try {
+      store.clear(url);
+    } catch (_) {
+      // 同上。
+    }
+  }
+
+  void _applyToast(Map<String, Object?> payload, Object? evalId) {
+    if (!_isActiveEval(evalId)) return;
+    final message = payload['message'];
+    if (message is! String) return;
+    final long = payload['long'] == true;
+    if (payload['form'] == true) {
+      final callback = sourceFormToast;
+      if (callback == null) return;
+      try {
+        callback(message);
+      } catch (_) {
+        // 回调异常不改变求值结果。
+      }
+      return;
+    }
+    final callback = onToast;
+    if (callback == null) return;
+    try {
+      callback(message, long: long);
+    } catch (_) {
+      // 同上。
+    }
+  }
+
+  // ------------------------------------------------------------------ 回放
+
+  /// 按分区差量回放 worker 侧的宿主写入：只应用本次求值真正改写/删除的键。
+  ///
+  /// 返回回放被拒绝或落盘失败产生的脱敏诊断（`E_RESOURCE_LIMIT` /
+  /// `E_STORAGE` / `E_JS_EXCEPTION`），不静默丢弃；回放失败不回滚 worker
+  /// 结果，也不覆盖主 isolate 在同一分区的其它键。
+  Future<List<JsDiagnostic>> _replayPartitions(
+    Map<String, Object?> partitions,
+    RuleContext context,
+    JsExecutionContext execution,
+  ) async {
+    final sourceKey = context.sourceKey?.trim() ?? '';
+    if (sourceKey.isEmpty) return const <JsDiagnostic>[];
+    final diagnostics = <JsDiagnostic>[];
+    final ruleVars = ruleVariables;
+    final ruleDelta = partitions['ruleVariables'];
+    if (ruleVars != null && ruleDelta is Map) {
+      _replayRuleVariables(ruleVars, sourceKey, ruleDelta, diagnostics);
+    }
+    final cache = jsHostCache;
+    final cacheDelta = partitions['hostCache'];
+    if (cache != null && cacheDelta is Map) {
+      _replayHostCache(cache, sourceKey, cacheDelta, diagnostics);
+    }
+    final disk = diskCache;
+    final diskDelta = partitions['diskCache'];
+    if (disk != null && diskDelta is Map) {
+      await _replayDiskCache(
+        disk,
+        sourceKey,
+        diskDelta,
+        execution,
+        diagnostics,
+      );
+    }
+    final variables = variableStore;
+    final variableDelta = partitions['sourceVariable'];
+    if (variables != null && variableDelta is Map) {
+      await _replaySourceVariable(
+        variables,
+        sourceKey,
+        jsWorkerMessageMap(variableDelta),
+        execution,
+        diagnostics,
+      );
+    }
+    return diagnostics;
+  }
+
+  /// 解析分区差量；形状非法时记一条脱敏诊断并返回 null。
+  static JsPartitionDelta? _decodeDelta(
+    Map raw,
+    List<JsDiagnostic> diagnostics,
+  ) {
+    try {
+      return JsPartitionDelta.fromMap(jsWorkerMessageMap(raw));
+    } on JsWorkerProtocolException {
+      diagnostics.add(_replayDiagnostic(RuleDiagnosticCode.jsException));
+      return null;
+    }
+  }
+
+  /// 规则临时变量回放：逐键写入，删除键按主侧当前快照移除后整体替换。
+  void _replayRuleVariables(
+    JsRuleVariables store,
+    String sourceKey,
+    Map raw,
+    List<JsDiagnostic> diagnostics,
+  ) {
+    final delta = _decodeDelta(raw, diagnostics);
+    if (delta == null) return;
+    final view = store.bind(sourceKey);
+    delta.set.forEach((key, value) {
+      if (value is! String) {
+        diagnostics.add(_replayDiagnostic(RuleDiagnosticCode.jsException));
+        return;
+      }
+      switch (view.put(key, value)) {
+        case JsRuleVariableWriteResult.written:
+          break;
+        case JsRuleVariableWriteResult.resourceLimit:
+          diagnostics.add(_replayDiagnostic(RuleDiagnosticCode.resourceLimit));
+        case JsRuleVariableWriteResult.closed:
+          diagnostics.add(_replayDiagnostic(RuleDiagnosticCode.cancelled));
+        case JsRuleVariableWriteResult.invalidKey:
+        case JsRuleVariableWriteResult.invalidValue:
+          diagnostics.add(_replayDiagnostic(RuleDiagnosticCode.jsException));
+      }
+    });
+    if (delta.deleted.isEmpty) return;
+    // 删除只针对被删键：以主侧当前快照为基础移除，其它键（含求值期间主侧
+    // 新增/更新的键）保持原样。
+    final current = Map<String, String>.from(store.snapshotFor(sourceKey));
+    var removed = false;
+    for (final key in delta.deleted) {
+      if (current.remove(key) != null) removed = true;
+    }
+    if (!removed) return;
+    if (!store.replaceSource(sourceKey, current)) {
+      diagnostics.add(_replayDiagnostic(RuleDiagnosticCode.resourceLimit));
+    }
+  }
+
+  /// 内存缓存回放：经 `bridgeFor` 的 `putMemory` / `deleteMemory` 逐键应用。
+  void _replayHostCache(
+    InMemoryJsHostCache cache,
+    String sourceKey,
+    Map raw,
+    List<JsDiagnostic> diagnostics,
+  ) {
+    final delta = _decodeDelta(raw, diagnostics);
+    if (delta == null) return;
+    final codes = <String>[];
+    final Map<String, dynamic> bridge = cache.bridgeFor(
+      sourceKey,
+      onError: (code, member) => codes.add(code),
+    );
+    final dynamic putKey = bridge['putMemory'];
+    final dynamic deleteKey = bridge['deleteMemory'];
+    delta.set.forEach((key, value) {
+      if (value == null) {
+        diagnostics.add(_replayDiagnostic(RuleDiagnosticCode.jsException));
+        return;
+      }
+      putKey(key, value);
+    });
+    for (final key in delta.deleted) {
+      deleteKey(key);
+    }
+    for (final code in codes.toSet()) {
+      diagnostics.add(_replayDiagnostic(code));
+    }
+  }
+
+  /// 磁盘缓存回放：按差量写入/删除，写入携带剩余 TTL（避免 60s 过期变
+  /// 永不过期），已打开时等待 `flush`；失败（含 `E_STORAGE` /
+  /// `E_RESOURCE_LIMIT`）都转成脱敏诊断。
+  Future<void> _replayDiskCache(
+    JsDiskCache disk,
+    String sourceKey,
+    Map raw,
+    JsExecutionContext execution,
+    List<JsDiagnostic> diagnostics,
+  ) async {
+    final delta = _decodeDelta(raw, diagnostics);
+    if (delta == null) return;
+    final codes = <String>[];
+    final Map<String, dynamic> bridge = disk.bridgeFor(
+      sourceKey,
+      onError: (code, member) => codes.add(code),
+    );
+    final dynamic putKey = bridge['put'];
+    final dynamic deleteKey = bridge['delete'];
+    var changed = false;
+    delta.set.forEach((key, rawEntry) {
+      final JsDiskCacheEntry entry;
+      try {
+        entry = JsDiskCacheEntry.fromMap(jsWorkerMessageMap(rawEntry));
+      } on JsWorkerProtocolException {
+        diagnostics.add(_replayDiagnostic(RuleDiagnosticCode.jsException));
+        return;
+      }
+      final ttlMs = entry.ttlMs;
+      // 已过期条目不再回写（主侧写入即等于写入一个过期值）。
+      if (ttlMs != null && ttlMs <= 0) return;
+      putKey(key, entry.value, ttlMs == null ? null : ttlMs / 1000);
+      changed = true;
+    });
+    for (final key in delta.deleted) {
+      deleteKey(key);
+      changed = true;
+    }
+    for (final code in codes.toSet()) {
+      diagnostics.add(_replayDiagnostic(code));
+    }
+    if (!changed || !disk.isOpened) return;
+    try {
+      await execution.guard(disk.flush);
+    } catch (error) {
+      // 求值已停止：不再追加诊断；其余落盘失败保留为 E_STORAGE 诊断。
+      if (error is JsExecutionStopped) return;
+      diagnostics.add(_replayDiagnostic(RuleDiagnosticCode.storage));
+    }
+  }
+
+  /// 书源变量回放：差量里出现该分区即表示本次求值写过（值为 null 表示清除
+  /// 覆盖）；与主侧当前状态比对后写回并等待落盘。
+  Future<void> _replaySourceVariable(
+    JsSourceVariableStore store,
+    String sourceKey,
+    Map<String, Object?> payload,
+    JsExecutionContext execution,
+    List<JsDiagnostic> diagnostics,
+  ) async {
+    final rawValue = payload['value'];
+    if (rawValue != null && rawValue is! String) {
+      diagnostics.add(_replayDiagnostic(RuleDiagnosticCode.jsException));
+      return;
+    }
+    final target = rawValue as String?;
+    final hasOverride = store.hasOverride(sourceKey);
+    final current = hasOverride ? store.variableFor(sourceKey) : null;
+    if (hasOverride == (target != null) && current == target) return;
+    final result = store.write(sourceKey, target);
+    switch (result) {
+      case JsSourceVariableWriteResult.written:
+        break;
+      case JsSourceVariableWriteResult.tooLong:
+      case JsSourceVariableWriteResult.tooManySources:
+        diagnostics.add(_replayDiagnostic(RuleDiagnosticCode.resourceLimit));
+        return;
+      case JsSourceVariableWriteResult.invalidSourceKey:
+        diagnostics.add(_replayDiagnostic(RuleDiagnosticCode.jsException));
+        return;
+    }
+    try {
+      await execution.guard(store.flush);
+    } catch (error) {
+      if (error is JsExecutionStopped) return;
+      diagnostics.add(_replayDiagnostic(RuleDiagnosticCode.storage));
+    }
+  }
+
+  /// 回放失败诊断：固定脱敏文案，只携带错误码与成员名，不含键名/值/路径。
+  static JsDiagnostic _replayDiagnostic(String code) => JsDiagnostic(
+    code: code,
+    message: switch (code) {
+      RuleDiagnosticCode.resourceLimit => '[js] 宿主写回被拒绝: 资源超限（详情已脱敏）',
+      RuleDiagnosticCode.storage => '[js] 宿主写回落盘失败: 存储错误（详情已脱敏）',
+      RuleDiagnosticCode.cancelled => '[js] 宿主写回已取消（详情已脱敏）',
+      _ => '[js] 宿主写回被拒绝: 参数非法（详情已脱敏）',
+    },
+    capability: 'js',
+    member: 'replay',
+  );
+
+  // ------------------------------------------------------------------ 失败结果
+
+  static String _diagnosticCodeForStopped(Object error) {
+    if (error is! JsExecutionStopped) return RuleDiagnosticCode.jsException;
+    return _codeForStopReason(error.reason);
+  }
+
+  static String _codeForStopReason(JsStopReason reason) =>
+      reason == JsStopReason.deadlineExceeded
+      ? RuleDiagnosticCode.timeout
+      : RuleDiagnosticCode.cancelled;
+
+  /// 与 `JsInterpreterEvaluator` 同形的失败结果：固定脱敏文案 + 诊断码。
+  static JsEvaluationResult _failure(
+    List<String> logs,
+    Stopwatch stopwatch, {
+    String? errorType,
+    String diagnosticCode = RuleDiagnosticCode.jsException,
+  }) {
+    final message = switch (diagnosticCode) {
+      RuleDiagnosticCode.timeout => '[js] JS 执行超时: 执行预算已耗尽',
+      RuleDiagnosticCode.cancelled => '[js] JS 执行已取消或中止',
+      _ => '[js] JS 执行失败: 异常详情已脱敏',
+    };
+    return JsEvaluationResult(
+      logs: <String>[...logs, message],
+      diagnostics: <JsDiagnostic>[
+        JsDiagnostic(
+          code: diagnosticCode,
+          message: message,
+          capability: 'js',
+          elapsedMs: stopwatch.elapsedMilliseconds,
+          errorType: errorType,
+        ),
+      ],
+    );
+  }
+}
+
+// ------------------------------------------------------------------ 内部类型
+
+/// 一次在途求值的结算通道。
+class _EvalChannel {
+  _EvalChannel({
+    required this.evalId,
+    required this.execution,
+    required this.generation,
+    required this.sourceUrl,
+  });
+
+  final String evalId;
+  final JsExecutionContext execution;
+
+  /// 本次求值所在 worker 的代号（用于识别迟到/串号的 onError / onExit）。
+  final int generation;
+
+  /// 本次求值的书源 URL（HTTP RPC 同源校验基准，与 worker 侧一致）。
+  final String? sourceUrl;
+  final Completer<_EvalOutcome> _done = Completer<_EvalOutcome>();
+
+  /// 取消宽限定时器；求值完成时取消它。
+  Timer? abortTimer;
+
+  /// 是否已经安排过取消流程（同一求值只安排一次）。
+  bool abortScheduled = false;
+
+  bool get finished => _done.isCompleted;
+
+  Future<_EvalOutcome> get done => _done.future;
+
+  void complete(_EvalOutcome outcome) {
+    if (_done.isCompleted) return;
+    abortTimer?.cancel();
+    abortTimer = null;
+    _done.complete(outcome);
+  }
+}
+
+/// worker 求值的结果三态。
+sealed class _EvalOutcome {
+  const _EvalOutcome();
+}
+
+/// 正常结束（含 worker 侧产生的失败诊断）。
+final class _EvalCompleted extends _EvalOutcome {
+  const _EvalCompleted(this.result, this.partitions);
+
+  final JsEvalResult result;
+  final Map<String, Object?> partitions;
+}
+
+/// 被 execution 停止（取消/超时/scope 关闭/已释放）。
+final class _EvalStopped extends _EvalOutcome {
+  const _EvalStopped(this.reason);
+
+  final JsStopReason reason;
+}
+
+/// worker 崩溃、退出、协议解码失败或未就绪。
+final class _EvalFailed extends _EvalOutcome {
+  const _EvalFailed([this.code]);
+
+  /// 固定失败码（`busy` / `protocol` / `worker` / `seed`）：由 worker 回传，
+  /// 或由主侧判定的 `done` 结果体畸形 / 解码失败（`protocol`）；
+  /// 本地判定的失败（未就绪、端口失效等）为 null。
+  final String? code;
+}
+
+/// 主 isolate 二次校验拒绝的 RPC（未发往真实宿主）。
+class _RpcRejectedException implements Exception {
+  const _RpcRejectedException();
+
+  @override
+  String toString() => 'RpcRejectedException';
+}

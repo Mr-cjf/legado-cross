@@ -4,6 +4,7 @@
 /// 约束：
 /// - 只处理已经提取到的正文值（不扫描整页 DOM，不抓全页资源）；
 /// - HTML 片段用 `package:html` 解析（不以正则替代 HTML 解析器）；
+/// - 片段解析结果按内容走 [HtmlDocumentCache.parseFragment] 的 LRU 缓存；
 /// - 不执行 JS、不发起网络请求、不引入新依赖；
 /// - 图片块的 `referer` 只来自书源 `header` 的 `Referer`/`Referrer` 键或
 ///   章节页 origin，不复制 Cookie / Authorization 等敏感请求头。
@@ -12,8 +13,8 @@ library;
 import 'dart:convert';
 
 import 'package:html/dom.dart' as dom;
-import 'package:html/parser.dart' as html_parser;
 
+import '../engine/html_document_cache.dart';
 import 'content_blocks.dart';
 import 'literal_image_array_rule.dart';
 import 'url_utils.dart';
@@ -210,7 +211,8 @@ List<ContentBlock> buildPageContentBlocks({
     if (value.contains('<')) {
       dom.DocumentFragment? fragment;
       try {
-        fragment = html_parser.parseFragment(value);
+        // 仅按默认 container 解析：正文片段不依赖 table 等自定义容器上下文。
+        fragment = HtmlDocumentCache.parseFragment(value);
       } catch (_) {
         fragment = null;
       }

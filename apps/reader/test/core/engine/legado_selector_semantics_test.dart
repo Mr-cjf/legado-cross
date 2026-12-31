@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:legado_cross/core/contracts/rule_engine.dart';
 import 'package:legado_cross/core/engine/css_rule.dart';
 import 'package:legado_cross/core/engine/default_rule_engine.dart';
+import 'package:legado_cross/core/engine/html_document_cache.dart';
 import 'package:legado_cross/core/engine/html_xpath.dart';
 
 const String _attrHtml = '''
@@ -84,8 +85,7 @@ void main() {
   }
 
   group('阶段1：带冒号的命名空间属性名（Legado 默认路径）', () {
-    test('a@xlink:href / a@epub:type / a@xml:lang 提取属性值且无 css-pseudo 诊断',
-        () {
+    test('a@xlink:href / a@epub:type / a@xml:lang 提取属性值且无 css-pseudo 诊断', () {
       expect(_legado(_attrHtml, 'a@xlink:href'), <String>['/x']);
       expect(_legado(_attrHtml, 'a@epub:type'), <String>['note']);
       expect(_legado(_attrHtml, 'a@xml:lang'), <String>['en']);
@@ -132,10 +132,7 @@ void main() {
     });
 
     test('[-1:0] 完整反转', () {
-      expect(
-        _li('li[-1:0]@text'),
-        <String>['5', '4', '3', '2', '1', '0'],
-      );
+      expect(_li('li[-1:0]@text'), <String>['5', '4', '3', '2', '1', '0']);
     });
 
     test('[0:3:2] 步长', () {
@@ -178,10 +175,14 @@ void main() {
     });
 
     test('规则最前面加 - 前缀使结果列表反序', () {
-      expect(
-        _legado(_listHtml, '-tag.li@text'),
-        <String>['5', '4', '3', '2', '1', '0'],
-      );
+      expect(_legado(_listHtml, '-tag.li@text'), <String>[
+        '5',
+        '4',
+        '3',
+        '2',
+        '1',
+        '0',
+      ]);
       expect(_legado(_listHtml, '-tag.li@text', all: false), <String>['5']);
     });
 
@@ -224,10 +225,13 @@ void main() {
     });
 
     test('@ 顶层分段', () {
-      expect(
-        _legado(_anchorHtml, 'class.links@tag.a@text'),
-        <String>['一', '二', '三', '四', '五'],
-      );
+      expect(_legado(_anchorHtml, 'class.links@tag.a@text'), <String>[
+        '一',
+        '二',
+        '三',
+        '四',
+        '五',
+      ]);
     });
   });
 
@@ -288,6 +292,116 @@ void main() {
       expect(values, isEmpty);
       expect(diagnostics, isEmpty);
       expect(logs.any((line) => line.contains('语法错误')), isTrue);
+    });
+  });
+
+  group('XPath 解析 / 转换缓存', () {
+    test('同一 HTML 两次 parseHtmlAsXml 命中转换缓存并返回同一实例', () {
+      const html =
+          '<html><body><div class="cache-probe">缓存命中</div></body></html>';
+      final docBefore = HtmlDocumentCache.debugParseCount;
+      final convertBefore = HtmlXPath.debugXmlConvertCount;
+
+      final first = HtmlXPath.parseHtmlAsXml(html);
+      expect(HtmlDocumentCache.debugParseCount, docBefore + 1);
+      expect(HtmlXPath.debugXmlConvertCount, convertBefore + 1);
+      final xml = first.toXmlString();
+      expect(xml, contains('class="cache-probe"'));
+      expect(xml, contains('缓存命中'));
+
+      final second = HtmlXPath.parseHtmlAsXml(html);
+      expect(identical(second, first), isTrue);
+      expect(HtmlDocumentCache.debugParseCount, docBefore + 1);
+      expect(HtmlXPath.debugXmlConvertCount, convertBefore + 1);
+    });
+
+    test('同一合法 XML 两次求值命中解析缓存，结果一致', () {
+      const xml =
+          '<?xml version="1.0"?><rss><channel>'
+          '<item><title>缓存甲</title></item>'
+          '<item><title>缓存乙</title></item>'
+          '</channel></rss>';
+      final docBefore = HtmlDocumentCache.debugParseCount;
+      final parseBefore = HtmlXPath.debugXmlParseCount;
+
+      final first = HtmlXPath.evaluate(
+        xml,
+        '//item/title/text()',
+        all: true,
+        logs: <String>[],
+      );
+      expect(first, <String>['缓存甲', '缓存乙']);
+      expect(HtmlXPath.debugXmlParseCount, parseBefore + 1);
+      expect(HtmlDocumentCache.debugParseCount, docBefore);
+
+      final second = HtmlXPath.evaluate(
+        xml,
+        '//item/title/text()',
+        all: true,
+        logs: <String>[],
+      );
+      expect(second, <String>['缓存甲', '缓存乙']);
+      expect(HtmlXPath.debugXmlParseCount, parseBefore + 1);
+      expect(HtmlDocumentCache.debugParseCount, docBefore);
+    });
+
+    test('同一 HTML 两次求值复用同一次转换（回退路径不重复转换）', () {
+      const html =
+          '<html><body><ul class="xpath-cache">'
+          '<li>甲<br></li><li>乙</li></ul></body></html>';
+      final docBefore = HtmlDocumentCache.debugParseCount;
+      final convertBefore = HtmlXPath.debugXmlConvertCount;
+
+      final first = HtmlXPath.evaluate(
+        html,
+        '//li/text()',
+        all: true,
+        logs: <String>[],
+      );
+      expect(first, <String>['甲', '乙']);
+      expect(HtmlDocumentCache.debugParseCount, docBefore + 1);
+      expect(HtmlXPath.debugXmlConvertCount, convertBefore + 1);
+
+      final second = HtmlXPath.evaluate(
+        html,
+        '//li/text()',
+        all: true,
+        logs: <String>[],
+      );
+      expect(second, <String>['甲', '乙']);
+      expect(HtmlDocumentCache.debugParseCount, docBefore + 1);
+      expect(HtmlXPath.debugXmlConvertCount, convertBefore + 1);
+    });
+
+    test('转换缓存超出条目上限驱逐最旧条目，命中刷新最近使用顺序', () {
+      final capacity = HtmlDocumentCache.maxEntries;
+      expect(capacity, greaterThanOrEqualTo(2));
+      final contents = <String>[
+        for (var i = 0; i < capacity; i++)
+          '<html><body><div class="evict-$i">$i</div></body></html>',
+      ];
+      final convertBefore = HtmlXPath.debugXmlConvertCount;
+      final first = HtmlXPath.parseHtmlAsXml(contents[0]);
+      final second = HtmlXPath.parseHtmlAsXml(contents[1]);
+      for (var i = 2; i < capacity; i++) {
+        HtmlXPath.parseHtmlAsXml(contents[i]);
+      }
+      expect(HtmlXPath.debugXmlConvertCount, convertBefore + capacity);
+
+      // 命中条目 0（原本最旧）：刷新为最近使用，不重新转换。
+      expect(identical(HtmlXPath.parseHtmlAsXml(contents[0]), first), isTrue);
+      expect(HtmlXPath.debugXmlConvertCount, convertBefore + capacity);
+
+      // 新条目入缓存：被驱逐的是条目 1，而不是刚命中的条目 0。
+      HtmlXPath.parseHtmlAsXml('<html><body><div>新条目</div></body></html>');
+      expect(HtmlXPath.debugXmlConvertCount, convertBefore + capacity + 1);
+
+      expect(identical(HtmlXPath.parseHtmlAsXml(contents[0]), first), isTrue);
+      expect(HtmlXPath.debugXmlConvertCount, convertBefore + capacity + 1);
+
+      final secondAgain = HtmlXPath.parseHtmlAsXml(contents[1]);
+      expect(identical(secondAgain, second), isFalse);
+      expect(HtmlXPath.debugXmlConvertCount, convertBefore + capacity + 2);
     });
   });
 }

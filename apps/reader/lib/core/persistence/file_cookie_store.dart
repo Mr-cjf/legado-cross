@@ -10,6 +10,11 @@ import 'atomic_json_store.dart';
 abstract interface class PersistableCookieStore implements CookieStore {
   /// 等待内存中的变更全部持久化；写盘失败时抛出（sticky 语义由实现决定）。
   Future<void> flush();
+
+  /// 当前全部 Cookie 记录的只读快照（含会话 Cookie；worker 快照用）。
+  ///
+  /// 返回值是调用时刻的副本，不随后续写入变化，也不暴露内部可变容器。
+  List<StoredCookie> snapshot();
 }
 
 /// 文件化 Cookie 存储：保留 [CookieStore] 同步调用方式，异步排队持久化。
@@ -215,6 +220,10 @@ class FileCookieStore implements PersistableCookieStore {
 
   /// 当前保存的 Cookie 数量（测试/调试用）。
   int get length => _delegate.length;
+
+  /// 当前全部 Cookie 记录的只读快照（含会话 Cookie；委托底层内存存储）。
+  @override
+  List<StoredCookie> snapshot() => _delegate.snapshot();
 
   @override
   String? getCookieHeader(String url) => _delegate.getCookieHeader(url);
