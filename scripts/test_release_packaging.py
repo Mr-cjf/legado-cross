@@ -345,6 +345,53 @@ class RestoreMtimeTest(unittest.TestCase):
             int((self.repo / "file.txt").stat().st_mtime), 946684800
         )
 
+    def test_非_utf8_控制台下所有打印路径不崩溃(self):
+        # 模拟 GitHub Windows runner 的 cp1252 控制台；显式关掉 UTF-8 模式以让 PYTHONIOENCODING 生效。
+        env = {**self.env, "PYTHONIOENCODING": "cp1252", "PYTHONUTF8": "0"}
+
+        def run_cp1252(*args: str):
+            return subprocess.run(
+                [sys.executable, str(RESTORE_MTIME_SCRIPT), *args],
+                cwd=self.repo,
+                env=env,
+                capture_output=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+            )
+
+        self.git("init", "-q")
+        (self.repo / "file.txt").write_text("x\n", encoding="utf-8")
+        self.git("add", "--", "file.txt")
+        sha = self.commit("first")
+
+        # 无 marker（首次冷启动）：中文提示不应触发 UnicodeEncodeError。
+        result = run_cp1252("--intermediates", str(self.intermediates))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("UnicodeEncodeError", result.stderr)
+        self.assertIn("无上次构建记录", result.stdout)
+
+        # 有 marker 且同一提交重跑：回拨未变更文件并打印中文统计。
+        self.intermediates.mkdir(parents=True)
+        marker = self.intermediates / ".last-build-sha"
+        marker.write_text(f"{sha}\n", encoding="utf-8")
+        result = run_cp1252("--intermediates", str(self.intermediates))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("本次变更文件数 0", result.stdout)
+        self.assertEqual(int((self.repo / "file.txt").stat().st_mtime), 946684800)
+
+        # --mark：中文输出并写回 HEAD。
+        result = run_cp1252("--intermediates", str(self.intermediates), "--mark")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("已记录上次构建 sha", result.stdout)
+        self.assertEqual(marker.read_text(encoding="utf-8").strip(), sha)
+
+        # 无效 marker：::warning 中文告警仍不崩溃。
+        marker.write_text("not-a-sha\n", encoding="utf-8")
+        result = run_cp1252("--intermediates", str(self.intermediates))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("::warning::上次构建记录无效", result.stdout)
+
 
 class ValidateRunTest(unittest.TestCase):
     def make_run(self, **overrides) -> dict:

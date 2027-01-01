@@ -402,8 +402,11 @@ jobs:
             windows-release-build-
       # 将上次构建后未变更的跟踪文件 mtime 回拨到 2000-01-01（早于缓存中的编译产物），
       # 本次变更的文件保持 checkout 的当前 mtime，确保增量重编且复用其余目标。
+      # GitHub Windows runner 的 stdout 为 cp1252：两处 Python 步骤都设 PYTHONUTF8=1，脚本自身也会重配置标准流为 UTF-8。
       # 回退方法：删除本步骤与「记录本次 Windows 构建快照」步骤，并删除上方缓存步骤、将 checkout 的 fetch-depth 改回 1。
       - name: 恢复未变更源文件的修改时间
+        env:
+          PYTHONUTF8: '1'
         run: python scripts/ci_restore_mtime.py --intermediates apps/reader/build/windows/x64
       - name: 构建 Windows release
         run: |
@@ -411,6 +414,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: 记录本次 Windows 构建快照
         if: success()
+        env:
+          PYTHONUTF8: '1'
         run: python scripts/ci_restore_mtime.py --intermediates apps/reader/build/windows/x64 --mark
       - name: 打包并校验 Windows 附件
         id: package

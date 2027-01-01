@@ -767,6 +767,9 @@ class SigningWorkflowContractTest(unittest.TestCase):
             "python scripts/ci_restore_mtime.py --intermediates apps/reader/build/windows/x64 --mark",
             windows,
         )
+        for step_name in ("恢复未变更源文件的修改时间", "记录本次 Windows 构建快照"):
+            step = windows.split(f"- name: {step_name}", 1)[1].split("- name:", 1)[0]
+            self.assertIn("PYTHONUTF8: '1'", step, step_name)
         self.assertLess(
             windows.index("- name: 缓存 Windows 增量构建产物"),
             windows.index("- name: 恢复未变更源文件的修改时间"),

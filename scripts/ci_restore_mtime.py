@@ -112,7 +112,20 @@ def restore(intermediates: Path) -> int:
     return 0
 
 
+def configure_stdio() -> None:
+    """在 cp1252 等非 UTF-8 控制台下打印中文不抛 UnicodeEncodeError：重配置标准流为 UTF-8。"""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
+        try:
+            reconfigure(encoding="utf-8", errors="replace")
+        except (LookupError, ValueError, OSError):
+            pass
+
+
 def main(argv: list[str] | None = None) -> int:
+    configure_stdio()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--intermediates", type=Path, required=True, help="增量构建产物目录（缓存恢复根目录）"
