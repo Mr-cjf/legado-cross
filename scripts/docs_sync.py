@@ -9,12 +9,13 @@
 版本（X.Y.Z+B → tag vX.Y.Z）→ Release 不存在（无新正式版）则跳过 → 从 Release API
 读取 8 个资产大小与 SHA-256 → 更新 README.md、docs/windows-install.md、
 docs/versions/app-self-update/README.md、docs/versions/icu-live-acceptance/README.md、
-docs/versions/README.md，并生成/更新 App 更新检查静态清单 updates/releases.json →
+docs/versions/README.md，并生成/更新 App 更新检查的两份清单：静态主源
+updates/releases.json 与回退清单 updates/preview.json（同为最新正式版条目）→
 git commit → 推分支 docs/release-<版本>-auto → gh pr create --base main →
 自动合并（--auto；仓库未启用 auto-merge 时轮询 gh pr checks 通过后 --merge）。
 
-幂等：文档已同步该版本且更新清单内容未变化则不做任何改动（文档已同步但清单缺失或
-过期时只补清单）；不改 updates/preview.json 与 AGENTS.md。
+幂等：文档已同步该版本且两份更新清单内容未变化则不做任何改动（文档已同步但清单
+缺失或过期时只补清单）；不改 AGENTS.md。
 任何失败只打印警告并返回退出码 0（不阻塞已创建的 Release）。
 """
 
@@ -42,6 +43,10 @@ ICU_DOC = "docs/versions/icu-live-acceptance/README.md"
 VERSIONS_INDEX = "docs/versions/README.md"
 DOC_FILES = (README, WINDOWS_DOC, SELF_UPDATE_DOC, ICU_DOC, VERSIONS_INDEX)
 RELEASES_MANIFEST = "updates/releases.json"
+PREVIEW_MANIFEST = "updates/preview.json"
+MANIFEST_FILES = (RELEASES_MANIFEST, PREVIEW_MANIFEST)
+# 回退清单沿用历史条目字段（GitHub Releases 数组的公开子集），数据与静态主源同源。
+PREVIEW_ENTRY_FIELDS = ("tag_name", "name", "body", "draft", "prerelease", "assets")
 
 ASSET_ORDER = (
     "legado-cross-android.apk",
@@ -421,9 +426,37 @@ def _manifest_entry_semver(entry: object) -> tuple[int, int, int] | None:
     return None
 
 
-def read_release_manifest(root: Path) -> str:
-    path = root / RELEASES_MANIFEST
+def read_manifest(root: Path, relative: str) -> str:
+    path = root / relative
     return path.read_text(encoding="utf-8") if path.is_file() else ""
+
+
+def _manifest_has_higher(existing: str, semver: str) -> bool:
+    """现有清单是否已含更高版本条目（补发旧版本时不降级覆盖）。"""
+    if not existing:
+        return False
+    try:
+        decoded = json.loads(existing)
+    except json.JSONDecodeError:
+        return False
+    if not isinstance(decoded, list):
+        return False
+    highest: tuple[int, int, int] | None = None
+    for item in decoded:
+        entry_semver = _manifest_entry_semver(item)
+        if entry_semver is not None and (highest is None or entry_semver > highest):
+            highest = entry_semver
+    return highest is not None and highest > _semver_tuple(semver)
+
+
+def build_preview_entry(entry: dict) -> dict:
+    """把静态清单条目裁剪为回退清单 `updates/preview.json` 的条目。
+
+    回退清单沿用历史字段集合（`tag_name` / `name` / `body` / `draft` /
+    `prerelease` / `assets`），数据与 `updates/releases.json` 的最新正式版条目同源；
+    App 端对两者走同一套版本识别、资产与 SHA-256 校验规则。
+    """
+    return {key: entry[key] for key in PREVIEW_ENTRY_FIELDS if key in entry}
 
 
 def render_releases_manifest(ctx: Ctx, existing: str) -> str:
@@ -435,38 +468,60 @@ def render_releases_manifest(ctx: Ctx, existing: str) -> str:
     entry = ctx.release_entry
     if not entry:
         raise SyncError("缺少 Release 条目数据，无法生成更新清单。")
-    if existing:
-        try:
-            decoded = json.loads(existing)
-        except json.JSONDecodeError:
-            decoded = None
-        if isinstance(decoded, list):
-            highest: tuple[int, int, int] | None = None
-            for item in decoded:
-                semver = _manifest_entry_semver(item)
-                if semver is not None and (highest is None or semver > highest):
-                    highest = semver
-            if highest is not None and highest > _semver_tuple(ctx.semver):
-                return existing
+    if _manifest_has_higher(existing, ctx.semver):
+        return existing
     return json.dumps([entry], ensure_ascii=False, indent=2) + "\n"
 
 
-def sync_release_manifest(
+def render_preview_manifest(ctx: Ctx, existing: str) -> str:
+    """生成 `updates/preview.json` 文本：与静态主源同一份最新正式版条目。
+
+    幂等与不降级覆盖规则同 `render_releases_manifest`，条目字段裁剪为回退清单的
+    历史字段集合。
+    """
+    entry = ctx.release_entry
+    if not entry:
+        raise SyncError("缺少 Release 条目数据，无法生成更新清单。")
+    if _manifest_has_higher(existing, ctx.semver):
+        return existing
+    return json.dumps([build_preview_entry(entry)], ensure_ascii=False, indent=2) + "\n"
+
+
+MANIFEST_RENDERERS = {
+    RELEASES_MANIFEST: render_releases_manifest,
+    PREVIEW_MANIFEST: render_preview_manifest,
+}
+
+
+def render_manifest(relative: str, ctx: Ctx, existing: str) -> str:
+    """按清单路径渲染对应文本；未知路径视为错误。"""
+    renderer = MANIFEST_RENDERERS.get(relative)
+    if renderer is None:
+        raise SyncError(f"未知更新清单：{relative}")
+    return renderer(ctx, existing)
+
+
+def sync_update_manifests(
     root: Path,
     ctx: Ctx,
     changed: list[str],
     diffs: dict[str, tuple[str, str]],
 ) -> None:
-    """内容变化时才写 `updates/releases.json`（幂等，避免无意义提交）。"""
-    path = root / RELEASES_MANIFEST
-    before = read_release_manifest(root)
-    after = render_releases_manifest(ctx, before)
-    if after == before:
-        return
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(after, encoding="utf-8")
-    changed.append(RELEASES_MANIFEST)
-    diffs[RELEASES_MANIFEST] = (before, after)
+    """内容变化时才写 `updates/releases.json` 与 `updates/preview.json`（幂等）。
+
+    两份清单共用同一份最新正式版条目：静态主源供新版 App 直接读取（不消耗 GitHub
+    API 额度），回退清单供旧版 App 在 API 403/429/超时/连接失败时兜底。
+    """
+    for relative in MANIFEST_FILES:
+        path = root / relative
+        before = read_manifest(root, relative)
+        after = render_manifest(relative, ctx, before)
+        if after == before:
+            continue
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(after, encoding="utf-8")
+        changed.append(relative)
+        diffs[relative] = (before, after)
 
 
 def build_context(
@@ -558,8 +613,12 @@ def build_context(
         docs_already_synced=docs_already_synced,
     )
     if docs_already_synced:
-        existing = read_release_manifest(root)
-        if render_releases_manifest(ctx, existing) == existing:
+        manifests_synced = all(
+            render_manifest(relative, ctx, read_manifest(root, relative))
+            == read_manifest(root, relative)
+            for relative in MANIFEST_FILES
+        )
+        if manifests_synced:
             raise SkipSync(
                 f"README.md 当前正式版已是 {prev_semver}（不低于 {semver}），"
                 "文档与更新清单均已同步，跳过。"
@@ -793,7 +852,7 @@ def icu_record_block(ctx: Ctx) -> str:
         "`docs/versions/app-self-update/README.md`（正式版检查更新边界）、"
         "`docs/versions/icu-live-acceptance/README.md`（发布记录与需求状态）、"
         "`docs/versions/README.md` 本需求索引状态；"
-        "`updates/preview.json` 不因正式版而改。"
+        "`updates/releases.json` 与 `updates/preview.json` 同步为同一份最新正式版条目。"
     )
     lines.append(
         "- 入口：下载见 [README](../../../README.md) 顶部；校验见 "
@@ -886,7 +945,7 @@ def apply_icu(text: str, ctx: Ctx, warnings: list[str]) -> str:
         f"原「`{ctx.prev_semver}` 正式版已发布 `{ctx.prev_tag}`」 → "
         f"`{ctx.semver}` 正式版已发布 `{ctx.tag}`（Release id `{ctx.release_id}`，"
         f"CI run `{ctx.run_id}` success，代码基线 `{ctx.baseline_sha}`），"
-        "补录四资产与带版本号副本 sha256 与已同步清单；`updates/preview.json` 不因正式版而改 | "
+        "补录四资产与带版本号副本 sha256 与已同步清单（`updates/releases.json` 与 `updates/preview.json` 同为最新正式版条目） | "
         "`README.md`、`docs/windows-install.md`、`docs/versions/app-self-update/README.md`、"
         "本文档、[版本与功能分支规范](../README.md) 需求索引 | "
         "由 `scripts/docs_sync.py` 自动同步下载入口 / 校验链接 / 索引状态并补发布记录；"
@@ -912,7 +971,7 @@ def apply_versions_index(text: str, ctx: Ctx, warnings: list[str]) -> str:
         f"`legado-cross-linux-x64-{ctx.semver}.tar.gz`、`SHA256SUMS-{ctx.semver}.txt`，"
         "旧名保留供 App 内更新）；`README.md`、`docs/windows-install.md`、"
         "`docs/versions/app-self-update/README.md`、`docs/versions/icu-live-acceptance/README.md`、"
-        "`docs/versions/README.md` 已同步，`updates/preview.json` 不因正式版而改）"
+        "`docs/versions/README.md` 已同步，`updates/releases.json` 与 `updates/preview.json` 同步为最新正式版条目）"
     )
 
     def is_icu_row(line: str) -> bool:
@@ -957,7 +1016,7 @@ def sync_docs(root: Path, ctx: Ctx) -> tuple[list[str], dict[str, tuple[str, str
                 path.write_text(after, encoding="utf-8")
                 changed.append(relative)
                 diffs[relative] = (before, after)
-    sync_release_manifest(root, ctx, changed, diffs)
+    sync_update_manifests(root, ctx, changed, diffs)
     return changed, diffs, warnings
 
 
@@ -1034,8 +1093,9 @@ def render_pr_body(ctx: Ctx, changed: list[str]) -> str:
         "改动文件：\n"
         f"{rows}\n\n"
         "由 `.github/workflows/release-auto.yml` 的 docs-sync 任务调用 `scripts/docs_sync.py` 自动生成；"
-        "不改 `updates/preview.json` 与 `AGENTS.md`；`updates/releases.json` 是 App 更新检查的"
-        "静态清单（不消耗 GitHub API 额度），随本 PR 自动维护。\n"
+        "不改 `AGENTS.md`；`updates/releases.json` 是 App 更新检查的静态清单主源"
+        "（不消耗 GitHub API 额度），`updates/preview.json` 是 API 403/429/超时/连接失败时的"
+        "回退清单；两份清单同为最新正式版条目，随本 PR 自动维护。\n"
     )
 
 
