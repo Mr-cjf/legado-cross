@@ -50,6 +50,54 @@ void main() {
       });
     });
 
+    group('format：先单次解实体再剥标签', () {
+      test('&lt;br /&gt; 解码成真实标签后按分段处理，不残留字面 <br />', () {
+        expect(HtmlFormatter.format('&lt;br /&gt;'), '');
+        expect(HtmlFormatter.format('甲&lt;br /&gt;乙'), '甲\n乙');
+        expect(HtmlFormatter.format('甲&lt;br&gt;乙'), '甲\n乙');
+      });
+
+      test('a &lt; b 保留小于号（解码出的比较符不被当标签删除）', () {
+        expect(HtmlFormatter.format('a &lt; b'), 'a < b');
+        expect(
+          HtmlFormatter.format('a &lt; b &amp;&amp; c &gt; d'),
+          'a < b && c > d',
+        );
+      });
+
+      test(
+        '&lt;script&gt;alert(1)&lt;/script&gt; 行为记录：标签剥离，脚本内容按职责边界保留',
+        () {
+          // 本模块只剥离标签、不清除 script/style 节点内容（见上方职责边界）；
+          // 实体解码后 `<script>` 成为真实标签被删除，文本 `alert(1)` 保留。
+          expect(
+            HtmlFormatter.format('&lt;script&gt;alert(1)&lt;/script&gt;'),
+            'alert(1)',
+          );
+        },
+      );
+
+      test('双重编码仍只解一层，&amp;lt; 契约不变', () {
+        expect(HtmlFormatter.format('&amp;lt;'), '&lt;');
+        expect(HtmlFormatter.format('&amp;lt;br /&amp;gt;'), '&lt;br /&gt;');
+        expect(HtmlFormatter.format('&amp;nbsp;'), '&nbsp;');
+      });
+
+      test(
+        '与 Legado 顺序差异记录：&lt;b&gt; 先解实体再剥标签，不字面保留 <b>',
+        () {
+          // Legado 是「先剥标签 → 再 unescapeHtml4」，`&lt;b&gt;` 会以字面
+          // `<b>` 文本残留；本模块顺序相反（先解实体再剥标签），因此转义出的
+          // 标签按真实标签删除。这是有意的差异，见文件头「与 Legado 的差异」。
+          expect(HtmlFormatter.format('&lt;b&gt;粗体&lt;/b&gt;'), '粗体');
+          expect(HtmlFormatter.format('&lt;b&gt;'), '');
+          expect(HtmlFormatter.format('甲&lt;b&gt;乙&lt;/b&gt;丙'), '甲乙丙');
+          // 双重转义只解一层：`&amp;lt;b&amp;gt;` 得到字面 `&lt;b&gt;`，不再剥。
+          expect(HtmlFormatter.format('&amp;lt;b&amp;gt;'), '&lt;b&gt;');
+        },
+      );
+    });
+
     group('format：注释与 script/style', () {
       test('删除 HTML 注释（含多行注释）', () {
         expect(HtmlFormatter.format('前<!-- 注释 -->后'), '前后');

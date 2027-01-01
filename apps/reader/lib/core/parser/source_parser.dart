@@ -26,6 +26,7 @@ import 'offline_sample.dart';
 import 'parse_models.dart';
 import 'parser_exception.dart';
 import 'source_dispatch.dart';
+import 'unicode_escapes.dart';
 import 'url_utils.dart';
 
 /// 书源解析层：以 [RuleEngine] 与 [SourceHttpClient] 契约为依赖，
@@ -2467,7 +2468,10 @@ class SourceParser {
         result.add(block);
         continue;
       }
-      var text = block.text;
+      // 字面 `\uXXXX` 转义先解码，再执行 replaceRegex（与文本路径的
+      // decode → format → replaceRegex 顺序一致）；块文本可能已解码过，
+      // 这里的解码幂等。
+      var text = decodeUnicodeEscapes(block.text);
       if (pattern.isNotEmpty) {
         text = await _applyReplaceRegex(
           text,
@@ -4082,9 +4086,14 @@ class SourceParser {
   /// 文本路径的正文 HTML → 分段纯文本（Legado `HtmlFormatter.format` 的
   /// 等价步骤）：只在文本呈现完整 HTML 标签形态时才转换（`a<b`、`x < y`
   /// 这类纯文本比较符原样保留）；`<img>` 与其它标签一并删除。
+  ///
+  /// 转换前先解码正文里的字面 Unicode 转义（[decodeUnicodeEscapes]）：
+  /// `\u003cbr\u003e` 这类编码后的标签解码成真实标签后，才能被同一套
+  /// HTML 清洗处理；解码后仍是纯文本（含比较符）时原样返回。
   static String _formatContentHtml(String text) {
-    if (!HtmlFormatter.looksLikeHtml(text)) return text;
-    return HtmlFormatter.format(text);
+    final decoded = decodeUnicodeEscapes(text);
+    if (!HtmlFormatter.looksLikeHtml(decoded)) return decoded;
+    return HtmlFormatter.format(decoded);
   }
 
   /// 是否含 `<img` 标签（大小写不敏感；`<image` 等标签名不同的不算）。

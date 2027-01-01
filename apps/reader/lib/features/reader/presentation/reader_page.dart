@@ -588,6 +588,9 @@ class _ReaderPageState extends State<ReaderPage>
         _failedToEnd = false;
       });
       unawaited(_persistProgress(immediate: true));
+      // 读当前章成功后后台预加载后续章节：unawaited 不阻塞界面，预取章数
+      // 读取设置（0 为关闭），失败由仓库静默跳过。
+      unawaited(widget.controller.prefetchAfter(widget.book, index));
     } on ReaderLoadException catch (error) {
       if (!mounted || requestId != _chapterRequestId || _leaving) return;
       _handleChapterFailure(
@@ -1932,82 +1935,115 @@ class _ReaderPageState extends State<ReaderPage>
         padding: const EdgeInsets.symmetric(horizontal: 8),
         child: SizedBox(
           height: compactLandscape ? 54 : 75,
-          child: Row(
-            children: [
-              _ChromeButton(
-                icon: Icons.arrow_back_rounded,
-                tooltip: backLabel,
-                palette: palette,
-                onTap: () => _handleBack(trigger: _backFocus),
-                focusNode: _backFocus,
-                size: 48,
-              ),
-              Expanded(
-                child: Tooltip(
-                  message: widget.book.title,
-                  excludeFromSemantics: true,
-                  child: Text(
-                    widget.book.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      fontSize: 13,
-                      color: palette.text,
-                      fontFamilyFallback: kReaderSerifFallback,
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              // 顶栏按钮多时按可用宽度收缩触控区（下限 32），为书名保留至少
+              // 48 逻辑像素：窄屏加下载入口后也不把标题挤没或让整行溢出。
+              const double backSize = 48;
+              const double logWidth = 40;
+              const double titleMinWidth = 48;
+              final actionCount =
+                  (_isTrial ? 1 : 0) +
+                  (widget.onSwitchSource != null ? 1 : 0) +
+                  (widget.onDownload != null ? 1 : 0) +
+                  2 + // 夜间主题 + 本章书签
+                  (widget.onOpenDetails != null ? 1 : 0);
+              final fit =
+                  (constraints.maxWidth - backSize - logWidth - titleMinWidth) /
+                  actionCount;
+              final actionSize = fit.clamp(32.0, kModuMinTapTarget).toDouble();
+              return Row(
+                children: [
+                  _ChromeButton(
+                    icon: Icons.arrow_back_rounded,
+                    tooltip: backLabel,
+                    palette: palette,
+                    onTap: () => _handleBack(trigger: _backFocus),
+                    focusNode: _backFocus,
+                    size: backSize,
+                  ),
+                  Expanded(
+                    child: Tooltip(
+                      message: widget.book.title,
+                      excludeFromSemantics: true,
+                      child: Text(
+                        widget.book.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontSize: 13,
+                          color: palette.text,
+                          fontFamilyFallback: kReaderSerifFallback,
+                        ),
+                      ),
                     ),
                   ),
-                ),
-              ),
-              if (_isTrial)
-                _ChromeButton(
-                  icon: Icons.add_rounded,
-                  tooltip: '加入书架',
-                  palette: palette,
-                  onTap: _shelfCommitPending || !_canAddTrial
-                      ? null
-                      : () => unawaited(_addTrial()),
-                ),
-              if (widget.onSwitchSource != null)
-                _ChromeButton(
-                  icon: Icons.swap_horiz_rounded,
-                  tooltip: '换源',
-                  palette: palette,
-                  onTap: () => widget.onSwitchSource?.call(widget.book),
-                ),
-              _ChromeButton(
-                key: _nightButtonKey,
-                icon: _brightness == Brightness.dark
-                    ? Icons.light_mode_outlined
-                    : Icons.dark_mode_outlined,
-                tooltip: '切换阅读夜间主题',
-                palette: palette,
-                onTap: _toggleNight,
-              ),
-              _ChromeButton(
-                icon: bookmarked
-                    ? Icons.bookmark_rounded
-                    : Icons.bookmark_border_rounded,
-                tooltip: bookmarked ? '移除本章书签' : '添加本章书签',
-                palette: palette,
-                active: bookmarked,
-                onTap: canBookmark && !_bookmarkPending
-                    ? () => unawaited(_toggleBookmark())
-                    : null,
-              ),
-              if (widget.onOpenDetails != null)
-                _ChromeButton(
-                  icon: Icons.more_horiz_rounded,
-                  tooltip: '查看书籍详情',
-                  palette: palette,
-                  onTap: () => widget.onOpenDetails?.call(widget.book),
-                ),
-              // 40 宽只为窄屏留出标题空间：顶栏按钮多时不让标题被挤没或整行溢出。
-              SizedBox(
-                width: 40,
-                child: SourceLogButton(log: _log, compact: true),
-              ),
-            ],
+                  if (_isTrial)
+                    _ChromeButton(
+                      icon: Icons.add_rounded,
+                      tooltip: '加入书架',
+                      palette: palette,
+                      size: actionSize,
+                      onTap: _shelfCommitPending || !_canAddTrial
+                          ? null
+                          : () => unawaited(_addTrial()),
+                    ),
+                  if (widget.onSwitchSource != null)
+                    _ChromeButton(
+                      icon: Icons.swap_horiz_rounded,
+                      tooltip: '换源',
+                      palette: palette,
+                      size: actionSize,
+                      onTap: () => widget.onSwitchSource?.call(widget.book),
+                    ),
+                  if (widget.onDownload != null)
+                    _ChromeButton(
+                      key: const ValueKey<String>('reader-download-button'),
+                      icon: Icons.download_rounded,
+                      tooltip: '下载整本',
+                      palette: palette,
+                      size: actionSize,
+                      onTap: () => widget.onDownload?.call(widget.book),
+                    ),
+                  _ChromeButton(
+                    key: _nightButtonKey,
+                    icon: _brightness == Brightness.dark
+                        ? Icons.light_mode_outlined
+                        : Icons.dark_mode_outlined,
+                    tooltip: '切换阅读夜间主题',
+                    palette: palette,
+                    size: actionSize,
+                    onTap: _toggleNight,
+                  ),
+                  _ChromeButton(
+                    icon: bookmarked
+                        ? Icons.bookmark_rounded
+                        : Icons.bookmark_border_rounded,
+                    tooltip: bookmarked ? '移除本章书签' : '添加本章书签',
+                    palette: palette,
+                    active: bookmarked,
+                    size: actionSize,
+                    onTap: canBookmark && !_bookmarkPending
+                        ? () => unawaited(_toggleBookmark())
+                        : null,
+                  ),
+                  if (widget.onOpenDetails != null)
+                    _ChromeButton(
+                      icon: Icons.more_horiz_rounded,
+                      tooltip: '查看书籍详情',
+                      palette: palette,
+                      size: actionSize,
+                      onTap: () => widget.onOpenDetails?.call(widget.book),
+                    ),
+                  // 40 宽只为窄屏留出标题空间：顶栏按钮多时不让标题被挤没或整行溢出。
+                  SizedBox(
+                    width: logWidth,
+                    child: SourceLogButton(log: _log, compact: true),
+                  ),
+                ],
+              );
+            },
           ),
         ),
       ),

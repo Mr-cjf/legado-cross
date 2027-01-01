@@ -295,6 +295,10 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
       config: SettingsRouteConfig(
         settings: controller.settings,
         onSettingsChanged: (next) => unawaited(controller.updateSettings(next)),
+        // 设置页路由不随书架重建：直接监听控制器并读取最新设置，保证预加载
+        // 章数、夜间模式等改完即在页内显示新值（与壳层入口保持一致）。
+        settingsListenable: controller,
+        settingsReader: () => controller.settings,
         agentController: widget.agentController,
         appUpdateManager: widget.appUpdateManager,
       ),

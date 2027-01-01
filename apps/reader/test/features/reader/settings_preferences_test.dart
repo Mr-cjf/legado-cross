@@ -225,6 +225,142 @@ void main() {
       expect(find.text('未开启'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
+
+    testWidgets('预加载章数行显示当前值，+/- 步进后立即写回设置', (tester) async {
+      final changes = await _pumpSection(
+        tester,
+        ReaderSettings.moduDefaults,
+        (settings, onChanged) =>
+            SettingsAppearanceSection(settings: settings, onChanged: onChanged),
+      );
+
+      expect(
+        find.byKey(SettingsAppearanceSection.preloadRowKey),
+        findsOneWidget,
+      );
+      expect(find.text('预加载章数'), findsOneWidget);
+      expect(
+        find.byKey(SettingsAppearanceSection.preloadHintKey),
+        findsOneWidget,
+      );
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(SettingsAppearanceSection.preloadValueKey),
+            )
+            .data,
+        '1 章',
+      );
+
+      await tester.tap(find.byKey(SettingsAppearanceSection.preloadIncreaseKey));
+      await tester.pumpAndSettle();
+      expect(changes, hasLength(1));
+      expect(changes.single.preloadChapterCount, 2);
+      expect(changes.single.fontSize, ReaderSettings.moduDefaults.fontSize);
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(SettingsAppearanceSection.preloadValueKey),
+            )
+            .data,
+        '2 章',
+      );
+
+      await tester.tap(find.byKey(SettingsAppearanceSection.preloadDecreaseKey));
+      await tester.pumpAndSettle();
+      expect(changes, hasLength(2));
+      expect(changes.last.preloadChapterCount, 1);
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(SettingsAppearanceSection.preloadValueKey),
+            )
+            .data,
+        '1 章',
+      );
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('预加载章数 0 显示关闭，下界按钮禁用；到 24 上界按钮禁用', (tester) async {
+      final changes = await _pumpSection(
+        tester,
+        ReaderSettings.moduDefaults.copyWith(preloadChapterCount: 0),
+        (settings, onChanged) =>
+            SettingsAppearanceSection(settings: settings, onChanged: onChanged),
+      );
+
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(SettingsAppearanceSection.preloadValueKey),
+            )
+            .data,
+        '关闭',
+      );
+      expect(
+        tester
+            .widget<IconButton>(
+              find.descendant(
+                of: find.byKey(SettingsAppearanceSection.preloadDecreaseKey),
+                matching: find.byType(IconButton),
+              ),
+            )
+            .onPressed,
+        isNull,
+        reason: '0 章（关闭）已到区间下界',
+      );
+      await tester.tap(find.byKey(SettingsAppearanceSection.preloadDecreaseKey));
+      await tester.pumpAndSettle();
+      expect(changes, isEmpty, reason: '到达下界后不再触发写回');
+
+      await tester.tap(find.byKey(SettingsAppearanceSection.preloadIncreaseKey));
+      await tester.pumpAndSettle();
+      expect(changes, hasLength(1));
+      expect(changes.last.preloadChapterCount, 1);
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(SettingsAppearanceSection.preloadValueKey),
+            )
+            .data,
+        '1 章',
+      );
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('预加载章数到 24 上界时上界按钮禁用', (tester) async {
+      final changes = await _pumpSection(
+        tester,
+        ReaderSettings.moduDefaults.copyWith(preloadChapterCount: 24),
+        (settings, onChanged) =>
+            SettingsAppearanceSection(settings: settings, onChanged: onChanged),
+      );
+
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(SettingsAppearanceSection.preloadValueKey),
+            )
+            .data,
+        '24 章',
+      );
+      expect(
+        tester
+            .widget<IconButton>(
+              find.descendant(
+                of: find.byKey(SettingsAppearanceSection.preloadIncreaseKey),
+                matching: find.byType(IconButton),
+              ),
+            )
+            .onPressed,
+        isNull,
+        reason: '24 章已到区间上界',
+      );
+      await tester.tap(find.byKey(SettingsAppearanceSection.preloadIncreaseKey));
+      await tester.pumpAndSettle();
+      expect(changes, isEmpty);
+      expect(tester.takeException(), isNull);
+    });
   });
 
   group('导航分组', () {

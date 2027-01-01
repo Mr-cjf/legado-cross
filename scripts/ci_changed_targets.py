@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
-"""Select Android, Windows, Linux and macOS packaging jobs from two push commit IDs."""
+"""Select Android, Windows, Linux, macOS and iOS packaging jobs from two push commit IDs."""
 
 import argparse
 import re
 import subprocess
 
 
-TARGET_NAMES = ("android", "windows", "linux", "macos")
+TARGET_NAMES = ("android", "windows", "linux", "macos", "ios")
 
+# 共有代码与工程配置：命中即五端全选。
+# scripts/build.sh 包含 android/ios/windows/macos/linux 五个平台的构建入口（另有 harmony 未建 CI job），
+# 因此归入五端全选集合。
 SHARED_FILES = {
     b".gitattributes",
     b".gitmodules",
@@ -16,35 +19,38 @@ SHARED_FILES = {
     b"apps/reader/l10n.yaml",
     b"apps/reader/pubspec.lock",
     b"apps/reader/pubspec.yaml",
+    b"scripts/build.sh",
     b"scripts/ci_changed_targets.py",
 }
 SHARED_DIRS = (b"apps/reader/assets/", b"apps/reader/lib/", b"packages/")
 ANDROID_FILES = {
     b".github/workflows/android-signing.yml",
-    b"scripts/build.sh",
     b"scripts/check_android_artifact.py",
     b"scripts/compare_android_signers.py",
 }
 ANDROID_DIRS = (b"apps/reader/android/", b"scripts/dsh/android_node/")
 WINDOWS_FILES = {
     b"scripts/build.ps1",
-    b"scripts/merge_checksums.py",
     b"scripts/package_windows.py",
 }
 WINDOWS_DIRS = (b"apps/reader/windows/",)
-# 桌面发行脚本与平台工程：Linux/macOS release 作业使用 scripts/build.sh。
 LINUX_FILES = {
-    b"scripts/build.sh",
-    b"scripts/merge_checksums.py",
     b"scripts/package_linux.py",
 }
 LINUX_DIRS = (b"apps/reader/linux/",)
 MACOS_FILES = {
-    b"scripts/build.sh",
-    b"scripts/merge_checksums.py",
     b"scripts/package_macos.py",
 }
 MACOS_DIRS = (b"apps/reader/macos/",)
+IOS_FILES = {
+    b"scripts/package_ios.py",
+}
+IOS_DIRS = (b"apps/reader/ios/",)
+# scripts/merge_checksums.py 只用于合并桌面三端发行校验和附件，不进入单一安装包本体，
+# 因此仍只映射 windows/linux/macos 三个桌面端。
+MULTI_TARGET_FILES = {
+    b"scripts/merge_checksums.py": ("windows", "linux", "macos"),
+}
 NON_PACKAGING_DIRS = {b"docs", b"test", b"tests", b"test_driver", b"androidTest"}
 
 
@@ -101,10 +107,14 @@ def packaging_targets(paths: list[bytes]) -> dict[str, bool]:
             continue
         if path in SHARED_FILES or path.startswith(SHARED_DIRS):
             return dict.fromkeys(TARGET_NAMES, True)
+        for target in MULTI_TARGET_FILES.get(path, ()):
+            targets[target] = True
         targets["android"] |= path in ANDROID_FILES or path.startswith(ANDROID_DIRS)
         targets["windows"] |= path in WINDOWS_FILES or path.startswith(WINDOWS_DIRS)
         targets["linux"] |= path in LINUX_FILES or path.startswith(LINUX_DIRS)
         targets["macos"] |= path in MACOS_FILES or path.startswith(MACOS_DIRS)
+        targets["ios"] |= path in IOS_FILES or path.startswith(IOS_DIRS)
+    # 未列出的路径保持原有兜底逻辑：不触发任何平台（默认 none）。
     return targets
 
 

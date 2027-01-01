@@ -37,6 +37,8 @@ class SettingsRouteConfig {
   const SettingsRouteConfig({
     required this.settings,
     required this.onSettingsChanged,
+    this.settingsListenable,
+    this.settingsReader,
     this.agentController,
     this.appUpdateManager,
     this.appName = '墨读',
@@ -56,6 +58,19 @@ class SettingsRouteConfig {
 
   /// 设置变更回调：调用方负责持久化并重建注入的 [settings]。
   final ValueChanged<ReaderSettings> onSettingsChanged;
+
+  /// 可选：设置来源的变更通知（如壳层持有的 `ReaderController`）。
+  ///
+  /// 注入后「外观与阅读」「导航」分组会监听并读取 [settingsReader] 的最新值
+  /// 重建，避免设置页一直显示打开路由时的 [settings] 快照；未注入时退回
+  /// 静态快照（既有组装与测试不变）。
+  final Listenable? settingsListenable;
+
+  /// 可选：读取最新设置的闭包，与 [settingsListenable] 配套；缺省用 [settings]。
+  final ReaderSettings Function()? settingsReader;
+
+  /// 当前生效的设置：注入了 [settingsReader] 时读取最新值，否则用快照。
+  ReaderSettings get currentSettings => settingsReader?.call() ?? settings;
 
   /// 现有 Agent 接入控制器；为 null 时 Agent 分组显示未接入说明。
   final AgentIntegrationController? agentController;
@@ -96,16 +111,26 @@ class SettingsRouteConfig {
 
 /// 按分组组装六组内容；未注入控制器的分组显示就地说明（不新建面板/实例）。
 SettingsGroupContentBuilder buildSettingsGroupContent(SettingsRouteConfig config) {
+  final builder = _buildGroupContent(config);
+  final listenable = config.settingsListenable;
+  if (listenable == null) return builder;
+  return (context, group) => ListenableBuilder(
+    listenable: listenable,
+    builder: (context, _) => builder(context, group),
+  );
+}
+
+SettingsGroupContentBuilder _buildGroupContent(SettingsRouteConfig config) {
   return (context, group) {
     switch (group) {
       case SettingsGroupId.appearance:
         return SettingsAppearanceSection(
-          settings: config.settings,
+          settings: config.currentSettings,
           onChanged: config.onSettingsChanged,
         );
       case SettingsGroupId.navigation:
         return SettingsNavigationSection(
-          settings: config.settings,
+          settings: config.currentSettings,
           onChanged: config.onSettingsChanged,
         );
       case SettingsGroupId.agent:
@@ -156,11 +181,12 @@ SettingsGroupSummaryBuilder buildSettingsGroupSummary(
     final version = config.version;
     switch (group) {
       case SettingsGroupId.appearance:
-        final night = isReaderNightModeEnabled(config.settings);
-        final fontSize = config.settings.fontSize.round();
+        final settings = config.currentSettings;
+        final night = isReaderNightModeEnabled(settings);
+        final fontSize = settings.fontSize.round();
         return '夜间模式${night ? '已开启' : '未开启'} · 阅读样式 $fontSize px';
       case SettingsGroupId.navigation:
-        final hand = config.settings.sidebarHand == SidebarHand.right
+        final hand = config.currentSettings.sidebarHand == SidebarHand.right
             ? '右手'
             : '左手';
         return '侧边栏位置：$hand · 悬浮抽屉操作说明';

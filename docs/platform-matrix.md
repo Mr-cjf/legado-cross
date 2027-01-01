@@ -61,6 +61,21 @@
 
 > 实现分布：共享类型/读取器契约 `apps/reader/lib/core/engine/system_proxy/system_proxy_types.dart`、`system_proxy_reader.dart`；三端读取器同目录 `windows_system_proxy_reader.dart`、`macos_system_proxy_reader.dart`、`linux_system_proxy_reader.dart`；`SystemProxyProvider`（`apps/reader/lib/core/engine/system_proxy_provider.dart:30-46,50`）带 30 秒 TTL、单次读取 `readTimeout` 为 8 秒（`:15`）、并发读取合并（`_inFlight`）、异常降级不抛 UI 且失败降级结果不缓存（`:89,99`），装配根经 `createSystemProxyReader(capabilities)`（`system_proxy_provider.dart:134`，注入点 `apps/reader/lib/app/app_runtime.dart:317-318`、`apps/reader/lib/core/services/app_services.dart:253-258`；后者默认装配 `SystemProxyProvider()` 的 `Noop` 读取器，不读环境变量/不起进程，真实读取由 `AppRuntime.create` 按能力矩阵显式注入）。消费侧 `apps/reader/lib/core/engine/dart_io_source_http_client.dart:610-667` 按能力位与读取三态写诊断：能力可用但未配置记 `platform_capability_unconfigured`（`proxyStatus=unconfigured`）；`SourceRequestDiagnostics` 增 `proxyStatus`（`configured`/`unconfigured`/`unavailable`/`planned`，白名单 `logging_source_http_client.dart:166-171`），HTTP 日志 metadata 尾部追加 `proxyStatus`（`logging_source_http_client.dart:204-207`，既有字段顺序不变）。诊断码集中在 `apps/reader/lib/core/contracts/platform_diagnostic.dart:16-29`：`platform_capability_unavailable` / `platform_capability_planned` / `platform_capability_unconfigured` / `proxy_pac_unsupported`；PAC 非空时消费侧仍按既有约定 DIRECT 并记既有 `pac_unsupported_fallback_direct`（`pacFallback=true`）。定向单测：`apps/reader/test/core/engine/system_proxy/`（三端读取器、共享 reader 契约与 provider）、`apps/reader/test/core/engine/system_proxy_test.dart`、`apps/reader/test/core/engine/dart_io_source_http_client_proxy_status_test.dart`、`apps/reader/test/core/services/logging_source_http_client_diagnostics_test.dart`、`apps/reader/test/core/platform/`；全量验收结果以 PR 记录为准。
 
+## 整本下载与章节预加载验收（reader-unicode-preload-download，2027-01-01）
+
+> 需求文档：[reader-unicode-preload-download](versions/reader-unicode-preload-download/README.md)；视觉口径：[视觉规范 §16.5](design/modu-ui-handoff/visual-spec.md)。本需求只改 Flutter 单工程 `apps/reader`（共用 Dart 代码）＋ Android 原生壳；**没有任何一端的构建或真机验收证据**，下表「验证状态」仅为本地静态分析与离线测试事实（本机 Linux 容器：`flutter analyze --no-pub` 0 issue（exit 0）、全量 `flutter test --no-pub --concurrency=4` 4252 通过 / 0 失败 / 14 跳过，Flutter 3.50.4 / Dart 3.14.4）。
+
+| 端 | 本次改动范围 | 验证状态 | 证据/备注 |
+| --- | --- | --- | --- |
+| Linux（本机测试环境） | 共用 Dart 侧：`unicode_escapes.dart`、`html_formatter.dart`、`source_parser.dart`、`content_block_extractor.dart`、`reader_content_repository.dart`、`reader_controller.dart`、`reader_settings.dart`、`services/reader_download/`、`reader_download_sheet.dart` 与各入口 | ⚠️ 部分验证（**仅本机（Linux 容器）分析与测试实跑**：`flutter analyze --no-pub` 0 issue（exit 0）、全量 `flutter test --no-pub --concurrency=4` `05:58 +4252 ~14: All tests passed!`（4252 通过 / 0 失败 / 14 跳过）、定向测试 `+265 All tests passed!`（Flutter 3.50.4 / Dart 3.14.4，`PATH=/tmp/flutter-run/bin`）；**未做过 Linux 端构建与运行**） | 测试命令与结果见需求文档「验收记录」（日志 `/tmp/legado-verify/analyze-r2.log`、`/tmp/legado-verify/full-r2.log`）；Linux 构建（`scripts/build.sh linux`）与实机运行**未执行** |
+| Android | 共用 Dart 侧 ＋ 原生壳：`ReaderDownloadService.kt`（前台服务与通知渠道 `reader_download`）、`ReaderDownloadChannel.kt`（通道 `legado/reader_download`）、`MainActivity.kt` 通道注册与销毁 `stopAll`、`AndroidManifest.xml` 三项权限（`FOREGROUND_SERVICE` / `FOREGROUND_SERVICE_DATA_SYNC` / `POST_NOTIFICATIONS`）与 `.ReaderDownloadService` 组件、`res/drawable/ic_reader_download.xml` | ⚠️ 部分验证（Dart 侧实现与 widget/单元测试在本机通过；**原生壳已实现但未编译、未实机——本端验收标待验证**） | **无 Android 构建产物与设备证据**；前台服务 `dataSync` 类型在 Android 14+ 的限制、通知权限拒绝、切后台保活、通知点击回应用均未验证；Dart 桥对通道不可用/报错静默容错，缺原生侧不影响下载调度 |
+| iOS | 共用 Dart 侧（应用内调度，`ReaderDownloadBridge.isSupported` 为假、平台桥空操作） | ⬜ 待验证 | 本机无 Xcode/设备，未构建、未实机 |
+| Windows | 同上 | ⬜ 待验证 | 未构建、未实机 |
+| macOS | 同上 | ⬜ 待验证 | 本机无 macOS 工具链，未构建、未实机 |
+| HarmonyOS | 同上 | ⬜ 待验证（本轮未涉及本需求；见下节「HarmonyOS 更新（2027-01-01）」：`apps/reader/ohos/` 工程骨架已随 main 合入（34 文件），本机仍无 Flutter-OH/CLT/DevEco 与真机，无法构建/运行 HAP，条件可行、HAP 待验证） | 无 DevEco/OpenHarmony 工具链（见上「HarmonyOS 可行性评估」），未涉及 |
+
+> 已知限制与未完成点：`@js:` 正文后处理截断不在本期；在飞章节请求无法中止（暂停/取消停在下一章之前）；六端真机、真实书源站点联网均未做（全量 `flutter test --no-pub --concurrency=4` 已于 2027-01-01 在本机 Linux 容器实跑通过：4252 通过 / 0 失败 / 14 跳过）；Android 前台服务壳未编译、未实机。预加载章数上限 24 与 `-`/`+` 步进、下载面板状态文案与进度条规格、下载入口图标与摆放顺序为「已落地 · 参数待确认」（U-38）。
+
 ## 构建入口
 
 | 入口 | 说明 |

@@ -14,7 +14,7 @@ except ImportError:
 
 
 SCRIPT = Path(__file__).resolve().with_name("ci_changed_targets.py")
-TARGET_NAMES = ("android", "windows", "linux", "macos")
+TARGET_NAMES = ("android", "windows", "linux", "macos", "ios")
 
 
 class ChangedTargetsTest(unittest.TestCase):
@@ -73,7 +73,9 @@ class ChangedTargetsTest(unittest.TestCase):
         )
 
     def test_path_rules(self):
-        all_targets = {"android": True, "windows": True, "linux": True, "macos": True}
+        all_targets = {
+            "android": True, "windows": True, "linux": True, "macos": True, "ios": True,
+        }
         cases = {
             "all": (all_targets, [
                 ".gitattributes", ".gitmodules", ".github/workflows/ci.yml",
@@ -84,7 +86,9 @@ class ChangedTargetsTest(unittest.TestCase):
                 "packages/shared/lib/shared.dart", "scripts/ci_changed_targets.py",
             ]),
             "android": ({"android": True}, [
-                ".github/workflows/android-signing.yml", "apps/reader/android/build.gradle.kts",
+                ".github/workflows/android-signing.yml",
+                "apps/reader/android/app/build.gradle.kts",
+                "apps/reader/android/build.gradle.kts",
                 "scripts/check_android_artifact.py",
                 "scripts/compare_android_signers.py", "scripts/dsh/android_node/build_android_node.py",
                 "scripts/dsh/android_node/check_apk.py", "scripts/dsh/android_node/licenses/NOTICE.txt",
@@ -101,9 +105,14 @@ class ChangedTargetsTest(unittest.TestCase):
                 "apps/reader/macos/Runner/Configs/AppInfo.xcconfig",
                 "scripts/package_macos.py",
             ]),
-            # scripts/build.sh 同时是 Android 与 Linux/macOS 发行构建入口。
-            "build.sh": ({"android": True, "linux": True, "macos": True}, ["scripts/build.sh"]),
-            # 合并校验和脚本用于 Windows/Linux/macOS 三个桌面发行附件。
+            "ios": ({"ios": True}, [
+                "apps/reader/ios/Runner/Info.plist",
+                "apps/reader/ios/Runner.xcodeproj/project.pbxproj",
+                "scripts/package_ios.py",
+            ]),
+            # scripts/build.sh 包含 android/ios/windows/macos/linux 五个平台的构建入口。
+            "build.sh": (all_targets, ["scripts/build.sh"]),
+            # 合并校验和脚本不进入单一安装包本体，仍只映射桌面三端 Windows/Linux/macOS。
             "merge_checksums.py": (
                 {"windows": True, "linux": True, "macos": True},
                 ["scripts/merge_checksums.py"],
@@ -173,7 +182,7 @@ class ChangedTargetsTest(unittest.TestCase):
         self.assert_targets(macos, self.commit(), {})
         self.write("apps/reader/lib/features/reader/fixture.dart")
         self.assert_targets(macos, self.commit(), {
-            "android": True, "windows": True, "linux": True, "macos": True,
+            "android": True, "windows": True, "linux": True, "macos": True, "ios": True,
         })
 
     def test_paths_with_non_ascii_characters_and_spaces(self):
@@ -194,7 +203,7 @@ class ChangedTargetsTest(unittest.TestCase):
             "docs/synthetic\napps/reader/windows/runner.cpp".encode("utf-8"),
         ])
         self.assertEqual(targets, {
-            "android": True, "windows": False, "linux": False, "macos": False,
+            "android": True, "windows": False, "linux": False, "macos": False, "ios": False,
         })
 
     def test_first_push_uses_empty_tree_and_ignores_working_copy(self):

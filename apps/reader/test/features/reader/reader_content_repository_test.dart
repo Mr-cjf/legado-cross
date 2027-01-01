@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -516,6 +517,108 @@ void main() {
       await repo.clearBookCache(legacyBook.id);
 
       expect(storage.snapshot, isEmpty);
+    });
+  });
+
+  group('旧缓存里的字面 Unicode 转义读取侧兜底', () {
+    test('缓存 content 含字面 \\uXXXX 时读回解码，段落随之正常', () async {
+      final storage = InMemoryReaderStorage();
+      final rawCache = jsonEncode(<String, dynamic>{
+        'schemaVersion': ReaderContentRepository.chapterCacheSchemaVersion,
+        'title': '第一章 起风',
+        'content':
+            r'\u7b2c\u4e00\u6bb5\u3002\u003cbr /\u003e\u7b2c\u4e8c\u6bb5\u3002',
+        'cachedAt': 1700000000000,
+      });
+      await storage.writeString(
+        ReaderContentRepository.chapterKey(networkBook.id, 0),
+        rawCache,
+      );
+      final repo = ReaderContentRepository(storage: storage);
+
+      final chapter = await repo.loadChapter(networkBook, 0);
+
+      expect(chapter.fromCache, isTrue);
+      expect(chapter.content, '第一段。\n第二段。');
+      expect(chapter.content, isNot(contains(r'\u')));
+      expect(chapter.content, isNot(contains('<br')));
+      expect(chapter.paragraphs, <String>['第一段。', '第二段。']);
+
+      // 幂等：新实例再次读取同一缓存，结果一致；缓存文件本身不被改写。
+      final again = await ReaderContentRepository(
+        storage: storage,
+      ).loadChapter(networkBook, 0);
+      expect(again.content, chapter.content);
+      expect(
+        await storage.readString(
+          ReaderContentRepository.chapterKey(networkBook.id, 0),
+        ),
+        rawCache,
+        reason: '兜底只发生在读取侧，缓存文件本身不被改写',
+      );
+    });
+
+    test('缓存 blocks 文本块含字面 \\uXXXX 时读回解码，图片块原样保留', () async {
+      final storage = InMemoryReaderStorage();
+      await storage.writeString(
+        ReaderContentRepository.chapterKey(networkBook.id, 0),
+        jsonEncode(<String, dynamic>{
+          'schemaVersion': ReaderContentRepository.chapterCacheSchemaVersion,
+          'title': '第一章 起风',
+          'content': '',
+          'blocks': <Map<String, dynamic>>[
+            <String, dynamic>{
+              'type': ContentBlock.typeText,
+              'text': r'\u56fe\u4e0a\u6587\u5b57\u3002',
+            },
+            <String, dynamic>{
+              'type': ContentBlock.typeImage,
+              'src': 'https://src.test/1.jpg',
+              'source': ContentBlockSources.domHtml,
+              'referer': 'https://src.test/',
+            },
+            <String, dynamic>{
+              'type': ContentBlock.typeText,
+              'text': r'\u56fe\u4e0b\u6587\u5b57\u3002',
+            },
+          ],
+          'cachedAt': 1700000000000,
+        }),
+      );
+      final repo = ReaderContentRepository(storage: storage);
+
+      final chapter = await repo.loadChapter(networkBook, 0);
+
+      expect(chapter.fromCache, isTrue);
+      expect(chapter.hasBlocks, isTrue);
+      expect(chapter.blocks.map((block) => block.type).toList(), <String>[
+        ContentBlock.typeText,
+        ContentBlock.typeImage,
+        ContentBlock.typeText,
+      ]);
+      expect(chapter.blocks[0].text, '图上文字。');
+      expect(chapter.blocks[1].src, 'https://src.test/1.jpg');
+      expect(chapter.blocks[1].source, ContentBlockSources.domHtml);
+      expect(chapter.blocks[1].referer, 'https://src.test/');
+      expect(chapter.blocks[2].text, '图下文字。');
+    });
+
+    test('正常纯文本缓存（无字面转义）读取结果不变', () async {
+      final storage = InMemoryReaderStorage();
+      const plain = '没有转义的缓存正文。\n第二段。';
+      await storage.writeString(
+        ReaderContentRepository.chapterKey(networkBook.id, 0),
+        jsonEncode(<String, dynamic>{
+          'schemaVersion': ReaderContentRepository.chapterCacheSchemaVersion,
+          'title': '第一章 起风',
+          'content': plain,
+          'cachedAt': 1700000000000,
+        }),
+      );
+      final chapter = await ReaderContentRepository(
+        storage: storage,
+      ).loadChapter(networkBook, 0);
+      expect(chapter.content, plain);
     });
   });
 
@@ -1406,6 +1509,340 @@ void main() {
       expect(built.parser.bookInfoCalls, 0);
     });
   });
+
+  group('后台预加载 prefetchAfter', () {
+    final prefetchBook = _networkBookFor(
+      _textSource,
+      'https://text.test/book/1',
+    );
+    final prefetchRef = ContentBookRef.fromShelfBook(prefetchBook);
+
+    ({AppServices services, _FakeParser parser}) buildText({
+      required Future<ContentResult> Function(String chapterUrl) onContent,
+    }) {
+      return _buildServices(
+        source: _textSource,
+        toc: TocResult(
+          chapters: <Chapter>[
+            for (var index = 0; index < 4; index++)
+              Chapter(
+                index: index,
+                title: '第 ${index + 1} 章',
+                url: 'https://text.test/c/$index',
+              ),
+          ],
+        ),
+        onContent: onContent,
+      );
+    }
+
+    test('count <= 0 或当前章序号为负时直接返回，不发起任何抓取', () async {
+      final built = buildText(
+        onContent: (url) async => ContentResult(title: '章', content: '正文:$url'),
+      );
+      addTearDown(built.services.close);
+      final repo = ReaderContentRepository(
+        storage: InMemoryReaderStorage(),
+        services: built.services,
+      );
+
+      await repo.prefetchAfter(prefetchRef, 0, count: 0);
+      await repo.prefetchAfter(prefetchRef, 0, count: -3);
+      await repo.prefetchAfter(prefetchRef, -1, count: 3);
+
+      expect(built.parser.contentCalls, 0);
+      expect(built.parser.tocCalls, 0);
+      expect(await repo.cachedChapterIndexes(prefetchRef.id), isEmpty);
+    });
+
+    test('演示书籍（正文内置）不预取', () async {
+      final repo = ReaderContentRepository(storage: InMemoryReaderStorage());
+
+      await repo.prefetchAfter(
+        ContentBookRef.fromShelfBook(demoBook),
+        0,
+        count: 3,
+      );
+
+      expect(await repo.cachedChapterIndexes(demoBook.id), isEmpty);
+    });
+
+    test('按 count 预取后续章节写入章节缓存，新实例可离线回读', () async {
+      final built = buildText(
+        onContent: (url) async => ContentResult(title: '章', content: '正文:$url'),
+      );
+      addTearDown(built.services.close);
+      final storage = InMemoryReaderStorage();
+      final repo = ReaderContentRepository(
+        storage: storage,
+        services: built.services,
+      );
+
+      await repo.prefetchAfter(prefetchRef, 0, count: 2);
+
+      expect(built.parser.contentCalls, 2);
+      expect(await repo.cachedChapterIndexes(prefetchRef.id), <int>{1, 2});
+      expect(
+        await repo.cachedChapterIndexes(prefetchRef.id),
+        isNot(contains(0)),
+        reason: '只预取当前章之后的章节，不重复抓取当前章',
+      );
+
+      // 缓存键与读回路径与前台加载一致：新实例无服务也能离线读。
+      final offline = ReaderContentRepository(storage: storage);
+      final chapter = await offline.loadChapterFor(prefetchRef, 2);
+      expect(chapter.fromCache, isTrue);
+      expect(chapter.title, '第 3 章');
+      expect(chapter.content, '正文:https://text.test/c/2');
+    });
+
+    test('已缓存章节直接跳过，不重复抓取', () async {
+      final storage = InMemoryReaderStorage();
+      await storage.writeString(
+        ReaderContentRepository.chapterKey(prefetchRef.id, 1),
+        jsonEncode(<String, dynamic>{
+          'schemaVersion': ReaderContentRepository.chapterCacheSchemaVersion,
+          'title': '第 2 章',
+          'content': '已缓存正文',
+          'cachedAt': 1700000000000,
+        }),
+      );
+      await storage.writeString(
+        ReaderContentRepository.cacheIndexKey(prefetchRef.id),
+        jsonEncode(<String, dynamic>{
+          'chapters': <int>[1],
+        }),
+      );
+      final fetched = <String>[];
+      final built = buildText(
+        onContent: (url) async {
+          fetched.add(url);
+          return ContentResult(title: '章', content: '正文:$url');
+        },
+      );
+      addTearDown(built.services.close);
+      final repo = ReaderContentRepository(
+        storage: storage,
+        services: built.services,
+      );
+
+      await repo.prefetchAfter(prefetchRef, 0, count: 3);
+
+      expect(fetched, <String>[
+        'https://text.test/c/2',
+        'https://text.test/c/3',
+      ]);
+      expect(await repo.cachedChapterIndexes(prefetchRef.id), <int>{1, 2, 3});
+    });
+
+    test('并发重复请求同一批章节只抓取一次；已缓存后不再抓取', () async {
+      final gate = Completer<void>();
+      final fetched = <String>[];
+      final built = buildText(
+        onContent: (url) async {
+          fetched.add(url);
+          await gate.future;
+          return ContentResult(title: '章', content: '正文:$url');
+        },
+      );
+      addTearDown(built.services.close);
+      final repo = ReaderContentRepository(
+        storage: InMemoryReaderStorage(),
+        services: built.services,
+      );
+
+      final first = repo.prefetchAfter(prefetchRef, 0, count: 2);
+      final second = repo.prefetchAfter(prefetchRef, 0, count: 2);
+      await Future<void>.delayed(Duration.zero);
+      gate.complete();
+      await Future.wait(<Future<void>>[first, second]);
+
+      expect(fetched, hasLength(2));
+      expect(fetched.toSet(), hasLength(2));
+      expect(await repo.cachedChapterIndexes(prefetchRef.id), <int>{1, 2});
+
+      await repo.prefetchAfter(prefetchRef, 0, count: 2);
+      expect(fetched, hasLength(2), reason: '已缓存章节不再发起抓取');
+    });
+
+    test('同一本书的预取任务按 bookId 串行，不会并发抓取', () async {
+      var active = 0;
+      var maxActive = 0;
+      final built = buildText(
+        onContent: (url) async {
+          active += 1;
+          if (active > maxActive) maxActive = active;
+          await Future<void>.delayed(Duration.zero);
+          active -= 1;
+          return ContentResult(title: '章', content: '正文:$url');
+        },
+      );
+      addTearDown(built.services.close);
+      final repo = ReaderContentRepository(
+        storage: InMemoryReaderStorage(),
+        services: built.services,
+      );
+
+      await Future.wait(<Future<void>>[
+        repo.prefetchAfter(prefetchRef, 0, count: 1),
+        repo.prefetchAfter(prefetchRef, 1, count: 1),
+        repo.prefetchAfter(prefetchRef, 2, count: 1),
+      ]);
+
+      expect(maxActive, 1);
+      expect(built.parser.contentCalls, 3);
+      expect(await repo.cachedChapterIndexes(prefetchRef.id), <int>{1, 2, 3});
+    });
+
+    test('单章失败静默跳过并继续后续章节，不向外抛出', () async {
+      final fetched = <String>[];
+      final built = buildText(
+        onContent: (url) async {
+          fetched.add(url);
+          if (url.endsWith('/c/2')) {
+            throw StateError('抓取失败');
+          }
+          return ContentResult(title: '章', content: '正文:$url');
+        },
+      );
+      addTearDown(built.services.close);
+      final repo = ReaderContentRepository(
+        storage: InMemoryReaderStorage(),
+        services: built.services,
+      );
+
+      await repo.prefetchAfter(prefetchRef, 0, count: 3);
+
+      expect(fetched, hasLength(3), reason: '失败章节之后的章节仍继续预取');
+      expect(await repo.cachedChapterIndexes(prefetchRef.id), <int>{1, 3});
+    });
+
+    test('整本下载运行中跳过预取（S3 互斥预留）', () async {
+      final built = buildText(
+        onContent: (url) async => ContentResult(title: '章', content: '正文:$url'),
+      );
+      addTearDown(built.services.close);
+      final repo = ReaderContentRepository(
+        storage: InMemoryReaderStorage(),
+        services: built.services,
+      );
+      repo.isDownloadingBook = (bookId) => bookId == prefetchRef.id;
+
+      await repo.prefetchAfter(prefetchRef, 0, count: 2);
+
+      expect(built.parser.contentCalls, 0);
+      expect(await repo.cachedChapterIndexes(prefetchRef.id), isEmpty);
+    });
+
+    test('下载任务中途接管后立即让出剩余章节', () async {
+      var downloading = false;
+      final fetched = <String>[];
+      final built = buildText(
+        onContent: (url) async {
+          fetched.add(url);
+          // 第一章抓取期间下载任务启动。
+          downloading = true;
+          return ContentResult(title: '章', content: '正文:$url');
+        },
+      );
+      addTearDown(built.services.close);
+      final repo = ReaderContentRepository(
+        storage: InMemoryReaderStorage(),
+        services: built.services,
+      );
+      repo.isDownloadingBook = (bookId) => downloading;
+
+      await repo.prefetchAfter(prefetchRef, 0, count: 3);
+
+      expect(fetched, hasLength(1));
+      expect(await repo.cachedChapterIndexes(prefetchRef.id), <int>{1});
+    });
+
+    test('预取与前台加载同一章共享在途抓取，只发一次请求', () async {
+      final gate = Completer<void>();
+      final fetched = <String>[];
+      final built = buildText(
+        onContent: (url) async {
+          fetched.add(url);
+          await gate.future;
+          return ContentResult(title: '章', content: '正文:$url');
+        },
+      );
+      addTearDown(built.services.close);
+      final repo = ReaderContentRepository(
+        storage: InMemoryReaderStorage(),
+        services: built.services,
+      );
+
+      final front = repo.loadChapterFor(prefetchRef, 1);
+      final prefetch = repo.prefetchAfter(prefetchRef, 0, count: 1);
+      await Future<void>.delayed(Duration.zero);
+      gate.complete();
+      final chapter = await front;
+      await prefetch;
+
+      expect(fetched, <String>['https://text.test/c/1']);
+      expect(chapter.content, '正文:https://text.test/c/1');
+      expect(await repo.cachedChapterIndexes(prefetchRef.id), contains(1));
+    });
+
+    test('索引读取期间清理缓存：过期章节不会被重新登记进索引', () async {
+      // 构造竞态窗口：正文抓取成功、`stillFresh()` 已通过，但登记索引前的
+      // `cachedChapterIndexes` 读盘被挂起；此时清理缓存推进版本号。
+      final storage = _GatedIndexStorage();
+      final contentGate = Completer<void>();
+      final built = buildText(
+        onContent: (url) async {
+          await contentGate.future;
+          return ContentResult(title: '章', content: '正文:$url');
+        },
+      );
+      addTearDown(built.services.close);
+      final repo = ReaderContentRepository(
+        storage: storage,
+        services: built.services,
+      );
+
+      final loading = repo.loadChapterFor(prefetchRef, 1);
+      contentGate.complete();
+      for (var i = 0; i < 200 && storage.indexReads < 1; i++) {
+        await Future<void>.delayed(Duration.zero);
+      }
+      expect(storage.indexReads, 1, reason: '登记索引前的首次索引读取已挂起');
+
+      await repo.clearBookCache(prefetchRef.id);
+      storage.indexGate.complete();
+      await loading;
+
+      expect(
+        await repo.cachedChapterIndexes(prefetchRef.id),
+        isEmpty,
+        reason: '清理后过期章节不得复活进内存索引',
+      );
+      expect(
+        storage.snapshot.containsKey(
+          ReaderContentRepository.cacheIndexKey(prefetchRef.id),
+        ),
+        isFalse,
+        reason: '清理后不再写回过期索引',
+      );
+    });
+  });
+}
+
+/// 首次读取缓存索引键时挂起的存储：用于构造「索引读取期间清理缓存」的竞态。
+class _GatedIndexStorage extends InMemoryReaderStorage {
+  final Completer<void> indexGate = Completer<void>();
+  int indexReads = 0;
+
+  @override
+  Future<String?> readString(String key) async {
+    if (key.startsWith('reader.cacheindex.')) {
+      indexReads += 1;
+      if (indexReads == 1) await indexGate.future;
+    }
+    return super.readString(key);
+  }
 }
 
 final DateTime _fixedNow = DateTime.fromMillisecondsSinceEpoch(1700000000000);
