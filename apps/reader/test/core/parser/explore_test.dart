@@ -336,5 +336,75 @@ void main() {
         ),
       );
     });
+
+    test('exploreUrl 支持 JS 字面量写法（单引号字符串 + 无引号键 + 尾逗号）', () {
+      final parser = SourceParser(
+        ruleEngine: FakeRuleEngine(keyedRules(<String, Object>{})),
+        httpClient: FakeSourceHttpClient(<String, Object>{}),
+      );
+      // 真实书源形态（#464 晋江文学 / #437 友爱）：JS 对象字面量直接当
+      // exploreUrl 写，单引号串、无引号键、尾逗号混用。
+      final source = _sourceWithExploreUrl(
+        "[{title:'-------- 分类 --------',url:'',"
+        'style:{layout_flexBasisPercent:1,}},'
+        "{'title':'分类·全部','url':'https://api.uaa.com/list?page={{page}}',"
+        "'style':{'layout_flexGrow':1},},]",
+      );
+
+      final categories = parser.parseExploreUrl(source);
+
+      expect(categories, hasLength(2));
+      expect(categories[0].title, '-------- 分类 --------');
+      expect(categories[0].style, <String, dynamic>{
+        'layout_flexBasisPercent': 1,
+      });
+      expect(categories[1].title, '分类·全部');
+      // 字符串内的 `https://` 不会被当作注释删掉。
+      expect(categories[1].url, 'https://api.uaa.com/list?page={{page}}');
+      expect(categories[1].pageUrl(3), 'https://api.uaa.com/list?page=3');
+      expect(categories[1].style, <String, dynamic>{'layout_flexGrow': 1});
+    });
+
+    test('旧式 exploreUrl 支持无前导斜杠的相对地址（#465 汉化吧 / #419 黑岩）', () {
+      final parser = SourceParser(
+        ruleEngine: FakeRuleEngine(keyedRules(<String, Object>{})),
+        httpClient: FakeSourceHttpClient(<String, Object>{}),
+      );
+      final source = _sourceWithExploreUrl(
+        '全部::list/0/-{{page}}\n'
+        '全部小说::web/all/-1/-1/-1/-1/0/{{page}}/100',
+      );
+
+      final categories = parser.parseExploreUrl(source);
+
+      expect(categories.map((c) => c.title), <String>['全部', '全部小说']);
+      expect(categories[0].url, 'list/0/-{{page}}');
+      expect(categories[0].pageUrl(2), 'list/0/-2');
+      expect(categories[1].url, 'web/all/-1/-1/-1/-1/0/{{page}}/100');
+      expect(categories[1].pageUrl(3), 'web/all/-1/-1/-1/-1/0/3/100');
+      expect(categories.every((c) => c.type == ExploreEntryType.link), isTrue);
+    });
+
+    test('旧式 exploreUrl 仍拒绝其它协议与纯文本地址', () {
+      final parser = SourceParser(
+        ruleEngine: FakeRuleEngine(keyedRules(<String, Object>{})),
+        httpClient: FakeSourceHttpClient(<String, Object>{}),
+      );
+      final source = _sourceWithExploreUrl(
+        '数据::data:text/html;base64,PHNjcmlwdD4=\n'
+        '文件::file:///etc/passwd\n'
+        '远程::ftp://example.com/list\n'
+        '说明::请先登录后查看',
+      );
+
+      expect(
+        () => parser.parseExploreUrl(source),
+        throwsA(
+          isA<ParserException>()
+              .having((e) => e.kind, 'kind', ParserErrorKind.invalidFormat)
+              .having((e) => e.field, 'field', 'exploreUrl'),
+        ),
+      );
+    });
   });
 }

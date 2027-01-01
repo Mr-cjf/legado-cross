@@ -2,15 +2,18 @@
 ///
 /// 只使用 `js_interpreter` 的 [JSParser] 与 AST 做静态预检，不执行任何
 /// 脚本内容，也不加载外部脚本：
-/// - 输入必须是内联源码，脚本 URL（`scheme://...`、协议相对 URL、`data:`）
-///   直接拒绝；
+/// - 输入必须是内联源码，外部脚本 URL（`scheme://...`、协议相对 `//host`、
+///   `data:` 或 JSON 映射 `{"名称":"https://.../jsLib.js"}`）直接拒绝，并给
+///   出「外部 jsLib URL 不支持」专用诊断原因（不回显 URL 原文）；
 /// - 输入非空、长度不超过 [JsLibraryScope.maxLibraryLength]、顶层函数声明
 ///   个数不超过 [JsLibraryScope.maxFunctions]、顶层字符串常量绑定个数与长度
 ///   不超过 [JsLibraryScope.maxStringBindings] 等上限；
 /// - 顶层每个语句必须是有名的同步 `FunctionDeclaration`，或单标识符
-///   `let`/`const` 纯字符串字面量常量绑定（拒绝异步/生成器函数、类、
-///   `var`、多声明、解构、调用/属性读取/对象/模板插值初始化、保留名、
+///   `let`/`const`/`var` 纯字符串字面量常量绑定（拒绝异步/生成器函数、类、
+///   多声明、解构、调用/属性读取/对象/模板插值初始化、宿主对象与危险属性名、
 ///   重名与函数名冲突）；
+/// - 内建对象名（`Map`/`Object`/`Date`/`JSON` 等）允许库定义同名函数，由库
+///   作用域局部遮蔽内建，不再按保留名拒绝；
 /// - 同名函数声明不报错，源码顺序原样保留，维持「后声明覆盖先声明」语义；
 /// - 词法或语法错误统一按语法错误拒绝。
 ///
@@ -48,7 +51,8 @@ enum JsLibraryScopeError {
   /// 输入为空，或没有任何顶层函数声明（只含注释/空白）。
   empty,
 
-  /// 输入是脚本 URL，不是内联函数声明集合。
+  /// 输入是外部脚本 URL（`scheme://...`、协议相对 `//host`、`data:`，或
+  /// JSON 映射 `{"名称":"https://.../jsLib.js"}`），不是内联函数声明集合。
   scriptUrl,
 
   /// 超出长度或顶层函数个数上限。
@@ -121,7 +125,7 @@ class JsLibraryScope {
   /// 顶层函数声明的最大个数。
   static const int maxFunctions = 128;
 
-  /// 顶层允许的单标识符字符串常量绑定（`let`/`const`）最大个数。
+  /// 顶层允许的单标识符字符串常量绑定（`let`/`const`/`var`）最大个数。
   static const int maxStringBindings = 8;
 
   /// 单个顶层字符串常量绑定的值最大长度（字符）。
@@ -156,6 +160,9 @@ class JsLibraryScope {
   };
 
   /// 不允许被库函数声明覆盖的宿主对象与危险属性名。
+  ///
+  /// 只保留真正会破坏求值器或原型链的名字；内建对象名（`Object`/`Array`/
+  /// `Map`/`Date`/`JSON`/`Math` 等）不再禁止，库函数局部遮蔽内建即可。
   static const Set<String> _reservedFunctionNames = <String>{
     // 求值器注入的宿主对象/全局变量。
     'result',
@@ -174,49 +181,13 @@ class JsLibraryScope {
     'global',
     'globalThis',
     'self',
-    // 危险/原型属性与保留名。
+    // 危险/原型属性与求值器保留名。
     'eval',
     'arguments',
     'Function',
     '__proto__',
     'prototype',
     'constructor',
-    'toString',
-    'valueOf',
-    'hasOwnProperty',
-    'isPrototypeOf',
-    'propertyIsEnumerable',
-    'toLocaleString',
-    '__defineGetter__',
-    '__defineSetter__',
-    '__lookupGetter__',
-    '__lookupSetter__',
-    // JS 内建对象名。
-    'Object',
-    'Array',
-    'String',
-    'Number',
-    'Boolean',
-    'Symbol',
-    'BigInt',
-    'Math',
-    'JSON',
-    'Date',
-    'RegExp',
-    'Error',
-    'Promise',
-    'Proxy',
-    'Reflect',
-    'Map',
-    'Set',
-    'WeakMap',
-    'WeakSet',
-    'ArrayBuffer',
-    'DataView',
-    'Intl',
-    'undefined',
-    'NaN',
-    'Infinity',
   };
 
   /// 模板中的库函数零参调用：`{{name()}}`（与动态 URL 模板同一形态）。
@@ -224,10 +195,59 @@ class JsLibraryScope {
     r'^([A-Za-z_][A-Za-z0-9_]*)\s*\(\s*\)$',
   );
 
-  /// 整段输入是单个脚本 URL 的形态（不含空白）。
-  static final RegExp _scriptUrlPattern = RegExp(
+  /// 单个外部脚本 URL 的形态（不含空白）：`scheme://...`、`data:`、`//host`。
+  static final RegExp _externalUrlPattern = RegExp(
     r'^(?:[A-Za-z][A-Za-z0-9+.-]*://\S+|data:\S+|//[A-Za-z0-9.-]+\.[A-Za-z]{2,}\S*)$',
   );
+
+  /// 输入是否为外部脚本 URL，返回形态描述（不回显 URL 原文）；否则返回 null。
+  ///
+  /// 覆盖整段的 `scheme://...`、`data:`、`//host`，以及 JSON 映射
+  /// `{"名称":"https://.../jsLib.js"}`（值中出现外部 URL）——后者本就不支持。
+  static String? _externalScriptUrlForm(String trimmed) {
+    if (_externalUrlPattern.hasMatch(trimmed)) {
+      return _externalUrlFormOf(trimmed);
+    }
+    if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) return null;
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(trimmed);
+    } catch (_) {
+      return null;
+    }
+    final forms = <String>{};
+    void collect(Object? node) {
+      if (node is String) {
+        final value = node.trim();
+        if (_externalUrlPattern.hasMatch(value)) {
+          forms.add(_externalUrlFormOf(value));
+        }
+        return;
+      }
+      if (node is Map) {
+        for (final value in node.values) {
+          collect(value);
+        }
+        return;
+      }
+      if (node is List) {
+        for (final value in node) {
+          collect(value);
+        }
+      }
+    }
+
+    collect(decoded);
+    if (forms.isEmpty) return null;
+    return 'JSON 映射 URL';
+  }
+
+  /// 单个外部 URL 的形态描述。
+  static String _externalUrlFormOf(String url) {
+    if (url.startsWith('//')) return '协议相对 URL';
+    if (url.toLowerCase().startsWith('data:')) return 'data: URL';
+    return '脚本 URL';
+  }
 
   /// 预检 [source] 并在通过后生成局部作用域包装代码与可解析标识符。
   ///
@@ -247,10 +267,11 @@ class JsLibraryScope {
         'JS 库超出长度上限（$maxLibraryLength）',
       );
     }
-    if (_scriptUrlPattern.hasMatch(trimmed)) {
-      return const JsLibraryScopeResult.rejected(
+    final externalForm = _externalScriptUrlForm(trimmed);
+    if (externalForm != null) {
+      return JsLibraryScopeResult.rejected(
         JsLibraryScopeError.scriptUrl,
-        'JS 库必须是内联函数声明集合，不接受脚本 URL',
+        '外部 jsLib URL 不支持：$externalForm（仅支持内联函数声明集合）',
       );
     }
 
@@ -464,10 +485,10 @@ class JsLibraryScope {
     );
 
     final kind = statement.kind;
-    if (kind != 'let' && kind != 'const') {
+    if (kind != 'var' && kind != 'let' && kind != 'const') {
       return reject(
         JsLibraryScopeError.unsupportedDeclaration,
-        'JS 库顶层第 ${index + 1} 项只允许 let/const 单标识符字符串常量绑定',
+        'JS 库顶层第 ${index + 1} 项只允许 let/const/var 单标识符字符串常量绑定',
       );
     }
     final declarations = statement.declarations;
@@ -495,7 +516,7 @@ class JsLibraryScope {
     if (_reservedFunctionNames.contains(name)) {
       return reject(
         JsLibraryScopeError.unsupportedDeclaration,
-        'JS 库顶层字符串常量绑定名与宿主对象/危险属性/内建对象同名',
+        'JS 库顶层字符串常量绑定名与宿主对象/危险属性同名',
       );
     }
     final init = declarator.init;
@@ -531,10 +552,18 @@ class JsLibraryScope {
   }
 
   /// 提供与 [resolveTemplateValues] 一致的保留名预检：
-  /// 只要预检结果中声明了宿主对象/危险属性/内建对象名，即视为库整体不合法，
+  /// 只要预检结果中声明了宿主对象/危险属性名，即视为库整体不合法，
   /// 供纯静态调用方在不执行脚本的前提下复用同一判定。
+  ///
+  /// 内建对象名（`Object`/`Map`/`Date` 等）不在保留集内，允许库定义同名函数
+  /// 局部遮蔽内建。
   static bool hasReservedIdentifiers(JsLibraryScopeResult result) =>
       result.identifiers.any(_reservedFunctionNames.contains);
+
+  /// 拒绝是否来自「外部脚本 URL」（`scheme://`、`//host`、`data:` 或 JSON
+  /// 映射）；调用方据此给出专用提示，专用文案见 [JsLibraryScopeResult.message]。
+  static bool isExternalScriptUrl(JsLibraryScopeResult result) =>
+      result.error == JsLibraryScopeError.scriptUrl;
 
   /// 同一模板的全部库入口共享一个预算；借用的 [execution] 不续期、不释放，
   /// 由调用方（持有者）负责 dispose。支持两种求值来源：

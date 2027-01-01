@@ -85,8 +85,11 @@
 /// 不实现定时器与任意原生 Java 访问；WebView 只在显式注入 [webView] 时按
 /// 上述受限桥开放；`cache.*` 磁盘缓存与
 /// `source.setVariable` 写回仅在显式注入对应
-/// 存储时接线，未注入时保持纯内存/只读行为。脚本触发未实现的宿主能力时以
-/// `E_JS_EXCEPTION` 诊断返回，宿主桥拒绝的调用以对应错误码进入诊断。
+/// 存储时接线，未注入时保持纯内存/只读行为。脚本调用未知 `java.<成员>()`
+/// 时归类为 `E_CAPABILITY_UNSUPPORTED`（诊断带成员名，不回显异常原文）；
+/// 其余普通执行失败为 `E_JS_EXCEPTION`；本次求值已有宿主诊断时保留宿主
+/// 诊断码，不被 `E_JS_EXCEPTION` 覆盖；宿主桥拒绝的调用以对应错误码进入
+/// 诊断。
 /// `java.toast` 仅在表单本地会话显式注入 [sourceFormToast] 时追加，默认
 /// 规则执行路径保持不注入；通用 `toast` / `longToast` 需要显式提供
 /// [onToast] 或 [enableToast]。
@@ -326,6 +329,12 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
       }
     } catch (error) {
       final metadata = _safeErrorMetadata(error);
+      final stoppedCode = _diagnosticCodeForStopped(error);
+      // 非 execution 停止的意外失败：已有宿主诊断时同样保留宿主归类码，
+      // 不让 E_JS_EXCEPTION 覆盖；停止原因始终优先（超时 / 取消）。
+      final hostCode = error is JsExecutionStopped
+          ? null
+          : _primaryHostDiagnosticCode(hostDiagnostics);
       return _failure(
         const <String>[],
         stopwatch,
@@ -333,7 +342,7 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
         errorType: metadata.errorType,
         scriptLine: metadata.scriptLine,
         scriptCol: metadata.scriptCol,
-        diagnosticCode: _diagnosticCodeForStopped(error),
+        diagnosticCode: hostCode ?? stoppedCode,
       );
     }
   }
@@ -584,6 +593,9 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
 
     dynamic value;
     Object? scriptError;
+    // 实际交给解释器的源码：库源码、规则脚本，或顶层 return 重试时的
+    // `(async function(){...})()` 包裹代码；用于按报错位置回溯未知 java 成员。
+    var executedCode = code;
     void cleanup() {
       httpBridge?.close();
       webViewBridge?.close();
@@ -601,10 +613,12 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
           // 库源码只含预检通过的顶层声明：单独求值一次即把函数装入全局
           // 作用域（库函数声明随顶层脚本执行进入全局绑定）。不把库原文并入
           // 规则脚本，避免改变规则脚本的报错行号与单条脚本长度口径。
+          executedCode = libraryCode;
           await execution.guard(
             () => interpreter.evalAsyncToDart(libraryCode),
           );
         }
+        executedCode = code;
         value = await execution.guard(() => interpreter.evalAsyncToDart(code));
       } on JSSyntaxError catch (error) {
         if (!asTemplate && _isTopLevelReturn(error)) {
@@ -615,9 +629,10 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
           // 不把未完成的 Promise 当作求值结果。重试只在顶层 return 解析
           // 错误时发生，运行时异常不重放脚本。
           try {
+            executedCode = '(async function(){\n$code\n})()';
             value = await execution.guard(
               () => interpreter.evalAsyncToDart(
-                '(async function(){\n$code\n})()',
+                executedCode,
               ),
             );
           } catch (retryError) {
@@ -659,14 +674,59 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
 
     if (scriptError != null) {
       final metadata = _safeErrorMetadata(scriptError);
+      final hostList = hostDiagnosticList();
+      final stoppedCode = _diagnosticCodeForStopped(scriptError);
+      if (scriptError is JsExecutionStopped) {
+        return _failure(
+          logs,
+          stopwatch,
+          hostList,
+          errorType: metadata.errorType,
+          scriptLine: metadata.scriptLine,
+          scriptCol: metadata.scriptCol,
+          diagnosticCode: stoppedCode,
+        );
+      }
+      // 本次求值已有宿主诊断时，按宿主诊断归类并原样保留，不让
+      // E_JS_EXCEPTION 覆盖宿主码（如 E_CAPABILITY_UNSUPPORTED /
+      // E_RESOURCE_LIMIT）。宿主诊断列表已按发生顺序排列在前。
+      final hostCode = _primaryHostDiagnosticCode(hostList);
+      if (hostCode != null) {
+        return _failure(
+          logs,
+          stopwatch,
+          hostList,
+          errorType: metadata.errorType,
+          scriptLine: metadata.scriptLine,
+          scriptCol: metadata.scriptCol,
+          diagnosticCode: hostCode,
+        );
+      }
+      // 无宿主诊断且错误来自未知 `java.<成员>()` 调用：归类为能力不支持并
+      // 带成员名（仅 ASCII 标识符，不回显异常原文）。
+      final unknownMember = _unknownJavaMember(scriptError, executedCode);
+      if (unknownMember != null) {
+        return _failure(
+          logs,
+          stopwatch,
+          hostList,
+          errorType: metadata.errorType,
+          scriptLine: metadata.scriptLine,
+          scriptCol: metadata.scriptCol,
+          diagnosticCode: RuleDiagnosticCode.capabilityUnsupported,
+          message:
+              '[js] 宿主成员 java.$unknownMember 不存在或未注入，能力不支持',
+          member: unknownMember,
+        );
+      }
       return _failure(
         logs,
         stopwatch,
-        hostDiagnosticList(),
+        hostList,
         errorType: metadata.errorType,
         scriptLine: metadata.scriptLine,
         scriptCol: metadata.scriptCol,
-        diagnosticCode: _diagnosticCodeForStopped(scriptError),
+        diagnosticCode: stoppedCode,
       );
     }
 
@@ -705,6 +765,8 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
   /// （[JsLibraryScope.hasReservedIdentifiers]）。不通过时不注入，返回固定
   /// 脱敏文案的诊断（不回显库源码），由调用方追加到本次求值诊断；规则脚本
   /// 本身仍继续求值，不因库不合法而丢失原有脚本能力。
+  /// 外部脚本 URL（[JsLibraryScope.isExternalScriptUrl]）透出「外部 jsLib
+  /// URL 不支持」专用文案（不回显 URL 原文），其余预检失败保持通用文案。
   static ({String? code, JsDiagnostic? diagnostic}) _prepareJsLibrary(
     String? raw,
   ) {
@@ -715,9 +777,14 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
     if (!wrapped.ok) {
       return (
         code: null,
-        diagnostic: const JsDiagnostic(
+        diagnostic: JsDiagnostic(
           code: RuleDiagnosticCode.capabilityUnsupported,
-          message: '[js] 书源 jsLib 未通过静态预检，未注入全局函数库',
+          // 外部脚本 URL（scheme://、//host、data: 或 JSON 映射）不属于内联
+          // 函数声明集合，透出专用原因（不回显 URL 原文）；其余预检失败保持
+          // 通用文案。
+          message: JsLibraryScope.isExternalScriptUrl(wrapped)
+              ? '[js] 书源 jsLib ${wrapped.message}，未注入全局函数库'
+              : '[js] 书源 jsLib 未通过静态预检，未注入全局函数库',
           capability: 'js',
         ),
       );
@@ -916,6 +983,105 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
     return number.toInt();
   }
 
+  /// 从本次求值已收集的宿主诊断中取失败归类码；无宿主诊断返回 null。
+  ///
+  /// 与 [classifyRuleOutcome] 的优先级一致：能力不支持类优先于普通执行
+  /// 失败类，其余取最后一条宿主诊断的码；截断说明（E_RESOURCE_LIMIT）不
+  /// 覆盖此前已有的能力诊断。
+  static String? _primaryHostDiagnosticCode(List<JsDiagnostic> diagnostics) {
+    if (diagnostics.isEmpty) return null;
+    for (final diagnostic in diagnostics) {
+      if (RuleDiagnosticCode.isUnsupported(diagnostic.code)) {
+        return diagnostic.code;
+      }
+    }
+    return diagnostics.last.code;
+  }
+
+  /// 从未知 `java.<成员>()` 调用的 TypeError 位置反推成员名；无法确认时返回
+  /// null。
+  ///
+  /// js_interpreter 对「调用 undefined」抛出固定消息 `undefined is not a
+  /// function`，错误位置指向调用括号。这里只在错误为 [JSException]、错误
+  /// 对象自有数据字段可安全读取、消息精确匹配且执行源码该位置恰为
+  /// `java.<标识符>(` 调用的 `(` 时返回 ASCII 标识符成员名；不读 getter、
+  /// 不转换对象，也不回显异常原文或源码片段。`x.java.foo()` 或局部变量
+  /// 同名等无法确认的情形返回 null，保持 E_JS_EXCEPTION。
+  static String? _unknownJavaMember(Object error, String? executedCode) {
+    if (executedCode == null || error is! JSException) return null;
+    final value = error.value;
+    if (value is! JSObject) return null;
+    final nameData = _ownErrorData(value, 'name');
+    if (nameData is! JSString || nameData.value != 'TypeError') return null;
+    final messageData = _ownErrorData(value, 'message');
+    if (messageData is! JSString ||
+        messageData.value != 'undefined is not a function') {
+      return null;
+    }
+    final line = _safeErrorPosition(
+      _ownErrorData(value, 'lineNumber'),
+      minimum: 1,
+    );
+    final column = _safeErrorPosition(
+      _ownErrorData(value, 'columnNumber'),
+      minimum: 0,
+    );
+    if (line == null || column == null) return null;
+    final target = _sourceOffsetAt(executedCode, line, column);
+    if (target == null || executedCode.codeUnitAt(target) != 0x28) {
+      return null;
+    }
+    final pattern = RegExp(
+      r'java[ \t\r\n]*\.[ \t\r\n]*([A-Za-z_$][A-Za-z0-9_$]*)[ \t\r\n]*\(',
+    );
+    for (final match in pattern.allMatches(executedCode)) {
+      if (match.end - 1 != target) continue;
+      // 接收者必须是独立的 `java` 标识符：跳过前导空白后，前一字符不能是
+      // 标识符字符或 `.`（排除 `x.java.nope()`、`myjava.nope()`）。
+      var before = match.start - 1;
+      while (before >= 0 && _isJsWhitespace(executedCode.codeUnitAt(before))) {
+        before--;
+      }
+      if (before >= 0 && _isJsIdentifierPart(executedCode.codeUnitAt(before))) {
+        continue;
+      }
+      return match.group(1);
+    }
+    return null;
+  }
+
+  /// 1 起行号与列号转换为 [code] 的字符偏移；越界或行不存在返回 null。
+  static int? _sourceOffsetAt(String code, int line, int column) {
+    if (line < 1 || column < 1) return null;
+    var offset = 0;
+    var currentLine = 1;
+    while (currentLine < line) {
+      final newline = code.indexOf('\n', offset);
+      if (newline < 0) return null;
+      offset = newline + 1;
+      currentLine++;
+    }
+    final index = offset + column - 1;
+    if (index < 0 || index >= code.length) return null;
+    return index;
+  }
+
+  static bool _isJsIdentifierPart(int codeUnit) {
+    return (codeUnit >= 0x41 && codeUnit <= 0x5a) ||
+        (codeUnit >= 0x61 && codeUnit <= 0x7a) ||
+        (codeUnit >= 0x30 && codeUnit <= 0x39) ||
+        codeUnit == 0x5f ||
+        codeUnit == 0x24 ||
+        codeUnit == 0x2e;
+  }
+
+  static bool _isJsWhitespace(int codeUnit) {
+    return codeUnit == 0x20 ||
+        codeUnit == 0x09 ||
+        codeUnit == 0x0a ||
+        codeUnit == 0x0d;
+  }
+
   static JsEvaluationResult _failure(
     List<String> logs,
     Stopwatch stopwatch,
@@ -924,23 +1090,33 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
     int? scriptLine,
     int? scriptCol,
     String diagnosticCode = RuleDiagnosticCode.jsException,
+    String? message,
+    String? member,
   }) {
     // 只回显固定脱敏文案：原始异常消息可能携带脚本片段、URL 或宿主细节，
-    // 分类与诊断码承担定位职责。execution 停止改用超时类固定文案与诊断码，
-    // 普通 JS 异常仍归类 E_JS_EXCEPTION（不可重试）。
-    final message = switch (diagnosticCode) {
-      RuleDiagnosticCode.timeout => '[js] JS 执行超时: 执行预算已耗尽',
-      RuleDiagnosticCode.cancelled => '[js] JS 执行已取消或中止',
-      _ => '[js] JS 执行失败: 异常详情已脱敏',
-    };
+    // 分类与诊断码承担定位职责。execution 停止改用超时类固定文案与诊断码；
+    // 已有宿主诊断时按宿主码归类；未知 java 成员传 capabilityUnsupported 与
+    // 含成员名的固定文案；其余普通 JS 异常仍归类 E_JS_EXCEPTION（不可重试）。
+    final resolvedMessage =
+        message ??
+        switch (diagnosticCode) {
+          RuleDiagnosticCode.timeout => '[js] JS 执行超时: 执行预算已耗尽',
+          RuleDiagnosticCode.cancelled => '[js] JS 执行已取消或中止',
+          RuleDiagnosticCode.capabilityUnsupported =>
+            '[js] JS 执行失败：宿主已有不支持能力诊断，异常详情已脱敏',
+          RuleDiagnosticCode.resourceLimit =>
+            '[js] JS 执行失败：宿主已有资源超限诊断，异常详情已脱敏',
+          _ => '[js] JS 执行失败: 异常详情已脱敏',
+        };
     return JsEvaluationResult(
-      logs: <String>[...logs, message],
+      logs: <String>[...logs, resolvedMessage],
       diagnostics: <JsDiagnostic>[
         ...hostDiagnostics,
         JsDiagnostic(
           code: diagnosticCode,
-          message: message,
+          message: resolvedMessage,
           capability: 'js',
+          member: member,
           elapsedMs: stopwatch.elapsedMilliseconds,
           errorType: errorType,
           scriptLine: scriptLine,

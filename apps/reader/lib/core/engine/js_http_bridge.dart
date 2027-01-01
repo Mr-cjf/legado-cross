@@ -1,6 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io' show InternetAddress;
+import 'dart:io'
+    show
+        HandshakeException,
+        HttpException,
+        InternetAddress,
+        SocketException,
+        TlsException;
 
 import 'package:js_interpreter/js_interpreter.dart';
 
@@ -306,11 +312,13 @@ class JsHttpBridge {
       throw const JsHttpTimeoutException();
     } on JsHttpBridgeException {
       rethrow;
-    } catch (_) {
-      // 传输层失败（连接重置/中断等）映射为可重试的 HTTP 诊断，见
-      // [JsHttpTransportException]；安全校验拒绝仍走上面的
-      // JsHttpBridgeException（按其内部原因码映射对外诊断码）。
-      throw const JsHttpTransportException();
+    } catch (error) {
+      // 传输层失败（DNS / TLS / 连接 / 断开 / 连接超时等）映射为可重试的
+      // HTTP 诊断，并按异常类别细分原因码（见 [_classifyTransportFailure]
+      // 与 [JsHttpTransportException]）；安全校验拒绝仍走上面的
+      // JsHttpBridgeException（按其内部原因码映射对外诊断码）。异常原文
+      // （可能含 URL、IP、证书主体）不进入原因码与文案。
+      throw JsHttpTransportException(_classifyTransportFailure(error));
     }
     _validateResponse(response);
     return response;
@@ -782,6 +790,59 @@ class JsHttpBridge {
   static String _truncate(String body) =>
       body.length > maxOutputChars ? body.substring(0, maxOutputChars) : body;
 
+  /// 传输层异常 → 细分原因码（`dns` / `tls` / `connect` / `closed` /
+  /// `timeout` / `unknown`）。
+  ///
+  /// 只按异常类型与系统/运行时给出的固定英文短语判定（如 `failed host
+  /// lookup`、`connection refused`、`connection reset`），异常原文既不外传
+  /// 也不进入原因码；无法判定时归为 `unknown`。对外诊断码仍是
+  /// [RuleDiagnosticCode.http]（见 [JsHttpTransportException]），可重试语义
+  /// 不变。
+  static String _classifyTransportFailure(Object error) {
+    if (error is TimeoutException) return 'timeout';
+    if (error is HandshakeException) return 'tls';
+    if (error is TlsException) return 'tls';
+    if (error is SocketException) return _classifySocketFailure(error);
+    if (error is HttpException) {
+      final message = error.message.toLowerCase();
+      if (message.contains('timed out')) return 'timeout';
+      if (_looksLikeConnectionClosed(message)) return 'closed';
+      return 'unknown';
+    }
+    return 'unknown';
+  }
+
+  /// Socket 层异常细分：DNS 解析失败 / 连接超时 / 连接被重置或断开 /
+  /// 其它连接失败（拒绝、不可达等，统一归为 `connect`）。
+  static String _classifySocketFailure(SocketException error) {
+    final message = error.message.toLowerCase();
+    final osMessage = error.osError?.message.toLowerCase() ?? '';
+    final detail = '$message $osMessage';
+    if (detail.contains('failed host lookup') ||
+        detail.contains('host lookup') ||
+        detail.contains('name or service not known') ||
+        detail.contains('nodename nor servname') ||
+        detail.contains('no address associated') ||
+        detail.contains('name resolution') ||
+        detail.contains('getaddrinfo')) {
+      return 'dns';
+    }
+    if (detail.contains('timed out') || detail.contains('timeout')) {
+      return 'timeout';
+    }
+    if (_looksLikeConnectionClosed(detail)) return 'closed';
+    return 'connect';
+  }
+
+  /// 连接被对端重置/关闭的固定短语判定（只做子串匹配，不解析原文）。
+  static bool _looksLikeConnectionClosed(String lower) =>
+      lower.contains('reset') ||
+      lower.contains('closed') ||
+      lower.contains('broken pipe') ||
+      lower.contains('end of file') ||
+      lower.contains('connection aborted') ||
+      lower.contains('connection terminated');
+
   static void _validateBaseUri(Uri baseUri, {required bool requirePublicHost}) {
     if (!_isHttpScheme(baseUri.scheme) ||
         baseUri.host.isEmpty ||
@@ -1185,7 +1246,7 @@ class _ClientSender {
 
 /// 脱敏错误：只携带固定错误码，不回传 URL、凭据或底层异常文本。
 ///
-/// 实现 [JsAsyncHostDiagnosticError]：`code` 保留桥内部原因码（15 种固定
+/// 实现 [JsAsyncHostDiagnosticError]：`code` 保留桥内部原因码（20 种固定
 /// 枚举），`diagnosticCode` 按 [diagnosticCodeFor] 映射到 [RuleDiagnosticCode]，
 /// 使 [JsAsyncHost] 按对外诊断码归类（网络/超时类可重试，安全校验拒绝为
 /// 权限拒绝，资源/请求体/响应体超限为资源超限），并另把内部原因码作为
@@ -1193,7 +1254,7 @@ class _ClientSender {
 class JsHttpBridgeException implements Exception, JsAsyncHostDiagnosticError {
   const JsHttpBridgeException(this.code);
 
-  /// 桥内部原因码（稳定枚举，15 种之一）。
+  /// 桥内部原因码（稳定枚举，20 种之一）。
   final String code;
 
   /// 内部原因码（与 [code] 相同），供诊断去重与日志白名单显示。
@@ -1206,7 +1267,9 @@ class JsHttpBridgeException implements Exception, JsAsyncHostDiagnosticError {
 
   /// 内部原因码 → 对外诊断码的固定映射（未知原因按 `E_JS_EXCEPTION`）。
   ///
-  /// - destination_unverified / transport_failed / timeout → E_HTTP（可重试）
+  /// - destination_unverified / transport_failed / timeout / dns / tls /
+  ///   connect / closed / unknown → E_HTTP（可重试；后五个是传输层失败的
+  ///   细分原因码，见 [JsHttpTransportException]）
   /// - private_network_denied / origin_denied / redirect_denied /
   ///   header_not_allowed / sensitive_header_denied / response_not_publishable
   ///   → E_PERMISSION_DENIED
@@ -1218,7 +1281,12 @@ class JsHttpBridgeException implements Exception, JsAsyncHostDiagnosticError {
   static String diagnosticCodeFor(String reason) => switch (reason) {
     'destination_unverified' ||
     'transport_failed' ||
-    'timeout' => RuleDiagnosticCode.http,
+    'timeout' ||
+    'dns' ||
+    'tls' ||
+    'connect' ||
+    'closed' ||
+    'unknown' => RuleDiagnosticCode.http,
     'private_network_denied' ||
     'origin_denied' ||
     'redirect_denied' ||
@@ -1238,24 +1306,28 @@ class JsHttpBridgeException implements Exception, JsAsyncHostDiagnosticError {
   String toString() => 'JsHttpBridgeException($code)';
 }
 
-/// HTTP 传输层失败（连接重置、网络中断等）的脱敏异常。
+/// HTTP 传输层失败（DNS 解析失败、TLS 握手/证书、连接拒绝、连接重置、
+/// 连接超时等）的脱敏异常。
 ///
-/// 保留 `transport_failed` 的既有诊断文案，同时实现
+/// [code] 保留 `transport_failed` 的既有诊断文案与存量判别，同时实现
 /// [JsAsyncHostDiagnosticError]（对外诊断码 `E_HTTP`，内部原因码
-/// `transport_failed`），使 [JsAsyncHost] 把对外错误码归为
+/// 为细分后的传输原因 `dns` / `tls` / `connect` / `closed` / `timeout` /
+/// `unknown`，缺省仍为 `transport_failed`），使 [JsAsyncHost] 把对外错误码归为
 /// [RuleDiagnosticCode.http]（而不是 `E_JS_EXCEPTION`）：上层
 /// `parseExploreUrlAsync` 等据此识别为网络/HTTP 错误并执行有限重试。
 class JsHttpTransportException
     implements JsHttpBridgeException, JsAsyncHostDiagnosticError {
-  const JsHttpTransportException();
+  const JsHttpTransportException([this.reasonCode = 'transport_failed']);
 
   /// 既有桥内部错误码（保持原诊断文案与存量判别不变）。
   @override
   String get code => 'transport_failed';
 
-  /// 内部原因码：与 [code] 一致。
+  /// 细分原因码：`dns` / `tls` / `connect` / `closed` / `timeout` /
+  /// `unknown`；未细分时保留 `transport_failed`。只含固定枚举值，不含异常
+  /// 原文、URL 或参数。
   @override
-  String get reasonCode => code;
+  final String reasonCode;
 
   /// 对外诊断码：可重试的 HTTP 诊断。
   @override
