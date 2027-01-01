@@ -327,6 +327,10 @@ class RuleContext {
     this.legadoUrlExtractor = false,
     this.book,
     this.chapter,
+    this.title,
+    this.src,
+    this.nextChapterUrl,
+    this.chapters = const <Map<String, dynamic>>[],
     this.jsLib,
   });
 
@@ -410,6 +414,29 @@ class RuleContext {
   /// 原样透传解析器产物，保留内部主键，不用 URL 替代；不包含敏感上下文。
   final Map<String, dynamic>? chapter;
 
+  /// Legado 全局 `title`：当前正文 / 目录标题。
+  ///
+  /// 默认 null，求值器注入空串；只取真实解析结果或只读快照里的标题，
+  /// 不按 URL 或其它字段伪造。
+  final String? title;
+
+  /// Legado 全局 `src`：当前规则的上一步结果（规则输入内容）。
+  ///
+  /// 默认 null，求值器注入空串；解析器在已知上一步内容时传入。
+  final String? src;
+
+  /// Legado 全局 `nextChapterUrl`：正文下一页地址。
+  ///
+  /// 默认 null，求值器注入空串；由正文分页 `nextContentUrl` 的解析结果提供。
+  final String? nextChapterUrl;
+
+  /// Legado 全局 `chapters`：当前目录的章节只读投影。
+  ///
+  /// 默认空列表；每项只含公开的 `index` / `title` / `url`，由解析器经
+  /// `buildJsChaptersBridge` 做规模上限与 URL 凭据剥离后传入。求值器按 JS
+  /// 数组注入，脚本写入不回写宿主。
+  final List<Map<String, dynamic>> chapters;
+
   /// 书源内联库脚本文本（`jsLib`），供求值器注入共享 JS 库。
   ///
   /// 仅在书源真实配置了 `jsLib` 时非空；不包含敏感上下文。
@@ -432,6 +459,10 @@ class RuleContext {
     legadoUrlExtractor: legadoUrlExtractor,
     book: book,
     chapter: chapter,
+    title: title,
+    src: src,
+    nextChapterUrl: nextChapterUrl,
+    chapters: chapters,
     jsLib: jsLib,
   );
 
@@ -453,6 +484,10 @@ class RuleContext {
     legadoUrlExtractor: legadoUrlExtractor,
     book: book,
     chapter: chapter,
+    title: title,
+    src: src,
+    nextChapterUrl: nextChapterUrl,
+    chapters: chapters,
     jsLib: jsLib,
   );
 
@@ -474,6 +509,10 @@ class RuleContext {
     legadoUrlExtractor: legadoUrlExtractor,
     book: book,
     chapter: chapter,
+    title: title,
+    src: src,
+    nextChapterUrl: nextChapterUrl,
+    chapters: chapters,
     jsLib: jsLib,
   );
 
@@ -495,6 +534,10 @@ class RuleContext {
     legadoUrlExtractor: legadoUrlExtractor,
     book: book,
     chapter: chapter,
+    title: title,
+    src: src,
+    nextChapterUrl: nextChapterUrl,
+    chapters: chapters,
     jsLib: jsLib,
   );
 
@@ -515,6 +558,43 @@ class RuleContext {
     legadoUrlExtractor: true,
     book: book,
     chapter: chapter,
+    title: title,
+    src: src,
+    nextChapterUrl: nextChapterUrl,
+    chapters: chapters,
+    jsLib: jsLib,
+  );
+
+  /// 派生更新 Legado 宿主全局字段的上下文（未传入的字段保持当前值）。
+  ///
+  /// 供解析器在得到当前页标题或下一页地址后更新上下文，避免重复构造书源
+  /// 快照；传入非 null 值才会覆盖。
+  RuleContext withHostGlobals({
+    String? title,
+    String? src,
+    String? nextChapterUrl,
+    List<Map<String, dynamic>>? chapters,
+  }) => RuleContext(
+    baseUrl: baseUrl,
+    sourceKey: sourceKey,
+    variables: variables,
+    headers: headers,
+    sourceUrl: sourceUrl,
+    sourceVariable: sourceVariable,
+    sourceHeaders: sourceHeaders,
+    sourceEnabledCookieJar: sourceEnabledCookieJar,
+    sourceLoginUrl: sourceLoginUrl,
+    charset: charset,
+    xpathElementAsXml: xpathElementAsXml,
+    cssElementAsHtml: cssElementAsHtml,
+    rootElementAttributes: rootElementAttributes,
+    legadoUrlExtractor: legadoUrlExtractor,
+    book: book,
+    chapter: chapter,
+    title: title ?? this.title,
+    src: src ?? this.src,
+    nextChapterUrl: nextChapterUrl ?? this.nextChapterUrl,
+    chapters: chapters ?? this.chapters,
     jsLib: jsLib,
   );
 }

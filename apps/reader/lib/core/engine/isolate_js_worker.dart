@@ -704,6 +704,10 @@ class _JsWorker {
     book: source.book,
     chapter: source.chapter,
     variables: source.variables,
+    title: source.title,
+    src: source.src,
+    nextChapterUrl: source.nextChapterUrl,
+    chapters: source.chapters,
   );
 
   /// 用请求快照播种影子存储：每次求值前对齐，避免跨求值残留与主 isolate 不一致。

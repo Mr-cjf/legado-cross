@@ -10,6 +10,7 @@ import '../engine/source_rate_limiter.dart';
 import '../engine/js_execution_context.dart';
 import '../engine/js_evaluator.dart';
 import '../engine/js_library_scope.dart';
+import '../engine/js_reading_context.dart';
 import '../engine/js_source_response.dart';
 import '../engine/regex_rule.dart';
 import '../models/book_source.dart';
@@ -1726,6 +1727,12 @@ class SourceParser {
         pageUrl: pageUrl,
         book: book,
         chapter: chapter,
+        // 目录阶段标题取书籍只读快照的真实书名（未提供时保持 null）。
+        title: _snapshotText(book?['name']),
+        // 目录页规则输入内容即本页 HTML。
+        src: response.body,
+        // 目录全局 `chapters` 投影当前已解析章节（只公开 index/title/url）。
+        chapters: buildJsChaptersBridge(chapters),
       );
       final List<String> items;
       try {
@@ -1808,7 +1815,10 @@ class SourceParser {
         field: 'ruleToc.nextTocUrl',
         rule: rule.nextTocUrl,
         content: response.body,
-        context: context,
+        // 下一页目录规则可读取本页已解析的全部章节（含本页新增条目）。
+        context: context.withHostGlobals(
+          chapters: buildJsChaptersBridge(chapters),
+        ),
         mode: RuleResultMode.all,
         throwOnFailure: true,
       );
@@ -1956,6 +1966,9 @@ class SourceParser {
     final pages = <String>[];
     final segments = <String>[];
     var title = '';
+    // 目录快照里的章节标题作为 `title` 全局初值；正文首次解析出非空标题后
+    // 覆盖，不按 URL 或章节序号伪造。
+    var hostTitle = _snapshotText(chapter?['title']);
     var currentUrl = chapterUrl;
     var pageCount = 0;
     while (true) {
@@ -1976,12 +1989,6 @@ class SourceParser {
         rule: rule.content,
       );
       pages.add(pageUrl);
-      final context = _sourceContext(
-        source: source,
-        pageUrl: pageUrl,
-        book: book,
-        chapter: chapter,
-      );
       // 页面级字段（title / nextContentUrl）使用渲染后的页面 HTML；正文类
       // 规则（content / subContent）使用脚本返回值优先的内容体。
       var pageHtml = response.body;
@@ -2002,6 +2009,16 @@ class SourceParser {
         }
       }
       diagnostics.addAll(pageWebViewDiagnostics);
+      // 当前页上下文：`src` 取本页实际规则内容（渲染后的页面 HTML），
+      // `title` 取章节快照标题；首次解析出的正文标题非空时再覆盖。
+      var context = _sourceContext(
+        source: source,
+        pageUrl: pageUrl,
+        book: book,
+        chapter: chapter,
+        title: hostTitle,
+        src: pageHtml,
+      );
       if (pageCount == 0) {
         title = await _scalar(
           rule.title,
@@ -2010,6 +2027,31 @@ class SourceParser {
           pageHtml,
           context,
         );
+        if (title.isNotEmpty) {
+          hostTitle = title;
+          context = context.withHostGlobals(title: hostTitle);
+        }
+      }
+      // 正文下一页地址：先按本页 HTML 解析 `nextContentUrl`，再把解析结果
+      // 作为本页 `nextChapterUrl` 全局注入，供本页内容 / 子内容 / 替换规则
+      // 读取；分页终止与页数上限语义保持原样。
+      String? nextUrl;
+      if (pageCount + 1 < maxPages) {
+        final nextResponse = await _evalOptional(
+          phase: phase,
+          field: 'ruleContent.nextContentUrl',
+          rule: rule.nextContentUrl,
+          content: pageHtml,
+          context: context,
+          mode: RuleResultMode.first,
+        );
+        final nextRaw = (nextResponse.first ?? '').trim();
+        if (nextRaw.isNotEmpty) {
+          nextUrl = resolveUrl(pageUrl, nextRaw);
+        }
+      }
+      if (nextUrl != null) {
+        context = context.withHostGlobals(nextChapterUrl: nextUrl);
       }
       // webJs 脚本返回值即该页正文（与官方「网页渲染脚本返回正文」语义一致）：
       // 此时不再用 content 规则二次解析；无返回值时按渲染后的页面 HTML 走原规则。
@@ -2176,17 +2218,7 @@ class SourceParser {
       chapterBlocks.addAll(pageBlocks);
       pageCount++;
       if (pageCount >= maxPages) break;
-      final nextResponse = await _evalOptional(
-        phase: phase,
-        field: 'ruleContent.nextContentUrl',
-        rule: rule.nextContentUrl,
-        content: pageHtml,
-        context: context,
-        mode: RuleResultMode.first,
-      );
-      final nextRaw = (nextResponse.first ?? '').trim();
-      if (nextRaw.isEmpty) break;
-      final nextUrl = resolveUrl(pageUrl, nextRaw);
+      if (nextUrl == null) break;
       if (visited.contains(nextUrl)) break;
       currentUrl = nextUrl;
     }
@@ -2212,6 +2244,9 @@ class SourceParser {
       pageUrl: orderedPages,
       book: book,
       chapter: chapter,
+      title: hostTitle,
+      // 替换规则的上一步结果即整章原始正文文本。
+      src: rawContentText,
     );
     if (rule.replaceRegex != null && rule.replaceRegex!.trim().isNotEmpty) {
       rawContentText = await _applyReplaceRegex(
@@ -3778,6 +3813,10 @@ class SourceParser {
     Map<String, dynamic>? book,
     Map<String, dynamic>? chapter,
     Map<String, Object?> variables = const <String, Object?>{},
+    String? title,
+    String? src,
+    String? nextChapterUrl,
+    List<Map<String, dynamic>> chapters = const <Map<String, dynamic>>[],
   }) => RuleContext(
     baseUrl: pageUrl,
     sourceKey: source.sourceKey,
@@ -3794,9 +3833,22 @@ class SourceParser {
     // 不按 URL 推导伪造。
     book: book,
     chapter: chapter,
+    // Legado 正文 / 目录隐式全局：只在当前阶段有真实数据时传值，缺失保持
+    // null / 空列表（求值器注入空串 / 空数组），不按 URL 或字段名伪造。
+    title: title,
+    src: src,
+    nextChapterUrl: nextChapterUrl,
+    chapters: chapters,
     // 当前书源内联库脚本 `jsLib`；未配置或空白时为 null。
     jsLib: _sourceJsLibSnapshot(source),
   );
+
+  /// 从只读快照取非空字符串字段（如 `book.name` / `chapter.title`）。
+  static String? _snapshotText(Object? raw) {
+    if (raw is! String) return null;
+    final trimmed = raw.trim();
+    return trimmed.isEmpty ? null : trimmed;
+  }
 
   Future<List<SearchBook>> _parseBookList({
     required BookSource source,

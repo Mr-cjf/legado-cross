@@ -33,6 +33,10 @@
 | `sourceKey` | 内部书源键，缺省空串 | `:558` |
 | `key` | 搜索关键词（取 `RuleContext.variables['key']`，缺省空串） | `:563` |
 | `page` | 页码（取 `RuleContext.variables['page']`，缺省 `1`） | `:564-566` |
+| `title` | 当前正文 / 目录标题（`RuleContext.title`，上下文未提供时注入空串）——**2027-01-02 补录（分支 `fix/host-p0-globals`）** | `:577`；`core/parser/source_parser.dart:1731,1971,2019-2032,2247` |
+| `src` | 当前规则的上一步结果（`RuleContext.src`，上下文未提供时注入空串）——同上补录 | `:578`；`core/parser/source_parser.dart:1733,2020,2249` |
+| `nextChapterUrl` | 正文下一页地址（`RuleContext.nextChapterUrl`，上下文未提供时注入空串）——同上补录 | `:579`；`core/parser/source_parser.dart:2054` |
+| `chapters` | 目录章节只读投影 JS 数组（`RuleContext.chapters`，每项仅 `index`/`title`/`url`，URL userinfo 剥离，最多 `maxJsChapters`=1000 条；缺省空数组；脚本写入不回写宿主）——同上补录 | `:580,2261-2274`；`js_reading_context.dart:34,107-128`；`core/parser/source_parser.dart:1735,1819-1821` |
 | `book` / `chapter` | 只读快照（上下文提供时；缺省清除为 `undefined`） | `:570-571`；`js_reading_context.dart:73-79,97-103` |
 | `java` | 宿主桥对象 | `:657` |
 | `org` | 仅 `enableJsoup` 时注入 `org.jsoup.Jsoup.parse` | `:661`；`js_jsoup_bridge.dart:93` |
@@ -45,7 +49,7 @@
 | `cookie` | 三方法（需注入 `CookieStore`） | `:712`；`_cookieBridge` `:1867-1928` |
 | `getCookie` | 顶层函数（需注入 `CookieStore`）；第二参（tag/key）忽略 | `:717-720`；`_globalGetCookieBridge` `:1938-1948` |
 
-说明：以上是全部全局注入，没有 `src`、`title`、`nextChapterUrl`、`chapters`、`rssArticle`、`fromBookInfo`、`paraIndex`、`paraData` 等 Legado 全局。脚本引用缺失全局会抛 `ReferenceError`，归类为 `E_JS_EXCEPTION`（`:114-118`）。
+说明：以上是全部全局注入。`src`、`title`、`nextChapterUrl`、`chapters` 由 2027-01-02 补录（分支 `fix/host-p0-globals`）按上表注入；仍没有 `rssArticle`、`fromBookInfo`、`paraIndex`、`paraData` 等 Legado 全局。脚本引用缺失全局会抛 `ReferenceError`，归类为 `E_JS_EXCEPTION`（`:114-118`）。
 
 ### 2.2 `java.*` 同步桥（`js_sync_java_bridge.dart:733-745`）
 
@@ -136,10 +140,10 @@
 | `book.variable`、`putVariable`、`setUseReplaceRule`、`readConfig`、`variableMap` | 书籍变量与配置读写（legado-ios `book` 成员） | legado-ios `book` 成员 | `book` 仅 `name`/`bookUrl`/`tocUrl`/`coverUrl`/`getVariable`（`js_reading_context.dart:73-79`；`:14-17` 明确不提供 `putVariable`/`setVariable`、不接变量存储） | `js_reading_context.dart` + 书籍变量存储接线；`js_interpreter_evaluator.dart:570` 注入处补变量传值 |
 | `cookie.setWebCookie(url, cookie)`、`cookie.replaceCookie(url, cookie)`、`cookie.getKey()` | WebView Cookie 写入、同名 Cookie 覆盖、按 key 查询 | legado-ios `cookie` 成员（getCookie/getKey/setCookie/replaceCookie/setWebCookie/removeCookie）；Readori 隐式 `cookieHeader`/`cookieString` | `cookie` 仅三方法（`js_interpreter_evaluator.dart:1924-1928`）；`setCookie` 只追加单条 Set-Cookie 行（`:1906-1914`）；`removeCookie` 按 URL clear（`:1916-1922`）；`getCookie` 第二参 tag/key 忽略（`:1931-1948`） | `_cookieBridge`（`:1867-1929`）扩展；replaceCookie 需 `CookieStore` 覆盖同名条目能力（接口见 `core/contracts/source_http_client.dart`）；setWebCookie 走 WebView 宿主 Cookie 通道（`app/inappwebview_source_browser_await_host.dart`）；getKey 需 tag 索引 |
 | `java.getCookieHeader(url)`、`java.setCookie(url, value)` | legado-ios `java` 桥的 Cookie 读写成员 | legado-ios `java` 桥 | `java` 同步表与文档桥均无（`js_sync_java_bridge.dart:733-745`、`js_document_bridge.dart:150-155`）；只有独立全局 `getCookie`（`js_interpreter_evaluator.dart:717-720`）与 `cookie.*` | `js_interpreter_evaluator.dart` 的 `javaBridge` 合并（`:572-578`），复用 `_cookieBridge` 实现 |
-| 全局 `src` | `AnalyzeRule` 全局：当前规则的上一步结果 | Readori 隐式 `src`/`input` | 未注入（全局表 `js_interpreter_evaluator.dart:556-571,698-720`） | `js_interpreter_evaluator.dart` 注入 + `RuleContext` 字段 + `source_parser.dart` 传上一步结果 |
-| 全局 `title` | `AnalyzeRule` 全局：正文 / 章节标题 | Readori 隐式 `title` | 未注入（同上） | 同上（正文 / 目录阶段传标题） |
-| 全局 `nextChapterUrl` | `AnalyzeRule` 全局：正文下一页地址 | Readori `nextChapterUrl` 未列出 | 未注入；正文分页仅存在于 parser 内部 `nextContentUrl` 处理 | `js_interpreter_evaluator.dart` 注入 + `RuleContext` 字段 + `source_parser.dart` 正文分页传值 |
-| 全局 `chapters` | `AnalyzeRule` 全局：目录章节列表 | — | 未注入（全局表 `:556-571`） | 同上（目录阶段投影章节列表；需规模上限与脱敏） |
+| 全局 `src` | `AnalyzeRule` 全局：当前规则的上一步结果 | Readori 隐式 `src`/`input` | 已实现（2027-01-02 补录，分支 `fix/host-p0-globals`）：求值器每次求值显式注入（上下文缺失为空串）；解析器在目录阶段传本页 HTML、正文阶段传渲染后的页面 HTML、`replaceRegex` 阶段传整章原始正文（`js_interpreter_evaluator.dart:578`；`core/parser/source_parser.dart:1733,2020,2249`） | 已按此落点实现（见 §2.1） |
+| 全局 `title` | `AnalyzeRule` 全局：正文 / 章节标题 | Readori 隐式 `title` | 已实现（同上）：求值器注入（缺失空串）；目录阶段取 `book.name` 只读快照，正文阶段取章节快照标题，并在首次解析出非空正文标题后覆盖（`js_interpreter_evaluator.dart:577`；`core/parser/source_parser.dart:1731,1971,2019-2032,2247`） | 已按此落点实现（见 §2.1） |
+| 全局 `nextChapterUrl` | `AnalyzeRule` 全局：正文下一页地址 | Readori `nextChapterUrl` 未列出 | 已实现（同上）：求值器注入（缺失空串）；正文阶段先解析 `nextContentUrl`，再把结果注入本页内容 / 子内容 / 替换规则上下文（分页终止与页数上限语义不变；`js_interpreter_evaluator.dart:579`；`core/parser/source_parser.dart:2040-2054`） | 已按此落点实现（见 §2.1） |
+| 全局 `chapters` | `AnalyzeRule` 全局：目录章节列表 | — | 已实现（同上）：目录阶段用 `buildJsChaptersBridge` 投影已解析章节（仅 `index`/`title`/`url`，URL userinfo 剥离，最多 1000 条），注入只读 JS 数组，`nextTocUrl` 规则可读本页已解析章节；每次求值新建数组副本，脚本写入不回写宿主（`js_interpreter_evaluator.dart:580,2261-2274`；`js_reading_context.dart:34,107-128`；`core/parser/source_parser.dart:1735,1819-1821`） | 已按此落点实现（见 §2.1） |
 | `java.getSource()`、`java.getTag()` | 返回当前书源对象与书源 tag | — | 无（`js_sync_java_bridge.dart:733-745`、`js_interpreter_evaluator.dart:572-656` 均无；`services/mcp/mcp_tools.dart:789` 是 MCP 本地方法） | `js_interpreter_evaluator.dart` `java` 桥新增只读源投影（复用 `js_source_bridge.dart:161-176` 的公开快照口径） |
 | `java.ajaxAll(urlList[], skipRateLimit=false)`、`java.ajaxTestAll(urlList, timeout, skipRateLimit)` | 批量请求返回数组、批量测速 | — | 无（`js_http_bridge.dart:404-422` 只 4 方法；`ajax` 单 URL `:437-459`；单次求值请求上限 `:147,259,303`） | `js_http_bridge.dart` 新成员（并发受限、共用请求预算与校验），`js_interpreter_evaluator.dart:596-604` 注册 |
 | `java.head(url, headers?, timeout?)` | HEAD 请求返回响应对象 | — | 无（`js_http_bridge.dart:404-422` 无 `head` case） | `js_http_bridge.dart` 新增 case，返回与 `get`/`post` 同形态的只读响应对象（`js_source_response.dart:152-173`） |
@@ -192,7 +196,7 @@
 ## 4. 结论与后续
 
 1. **现状定位**：当前 JS 宿主覆盖三类能力——① 同步字符串 / 编码 / 摘要工具（`js_sync_java_bridge.dart:733-745`）；② 本地 HTML CSS 文档桥（`js_document_bridge.dart:150-155`）；③ 受限网络、Cookie、缓存、书源 / 书籍 / 章节只读快照（`js_http_bridge.dart:404-422`、`js_interpreter_evaluator.dart:556-720`）。这覆盖了搜索 / 发现 / 详情 / 目录 / 正文的常见纯字符串处理，但**书源脚本用到的源交互、上下文变量与加解密族缺口集中**。
-2. **P0 影响**：缺失成员多以两种方式出现——全局或成员不存在（`E_JS_EXCEPTION`），或签名不支持（`E_CAPABILITY_UNSUPPORTED`）。前者直接中断整条 JS 规则，是书源解析失败的主要来源（全局 `src` / `title` / `nextChapterUrl` / `chapters`，`java.getSource` / `getTag`，`source` 登录头 / 登录信息，`cookie` 覆盖写入）。建议第一批先补「文档桥多参与 `getStringList` + 全局隐式变量 + `java` 工具（`toNumChapter` / `htmlFormat` / `md5Encode16` / `digestBase64Str` / `HMac*`）」，第二批补「`source` 登录头 / 登录信息、`book.variable`、`cookie` 覆盖写入」，第三批补「`ajaxAll` / `head`、`timeFormatUTC` / `androidId` / `getWebViewUA` / `getVerificationCode`、`createSymmetricCrypto`」。
+2. **P0 影响**：缺失成员多以两种方式出现——全局或成员不存在（`E_JS_EXCEPTION`），或签名不支持（`E_CAPABILITY_UNSUPPORTED`）。前者直接中断整条 JS 规则，是书源解析失败的主要来源（全局 `src` / `title` / `nextChapterUrl` / `chapters` 已于 2027-01-02 补齐，见 §2.1 / §3.1；`java.getSource` / `getTag`，`source` 登录头 / 登录信息，`cookie` 覆盖写入）。建议第一批先补「文档桥多参与 `getStringList` + 全局隐式变量 + `java` 工具（`toNumChapter` / `htmlFormat` / `md5Encode16` / `digestBase64Str` / `HMac*`）」，第二批补「`source` 登录头 / 登录信息、`book.variable`、`cookie` 覆盖写入」，第三批补「`ajaxAll` / `head`、`timeFormatUTC` / `androidId` / `getWebViewUA` / `getVerificationCode`、`createSymmetricCrypto`」。
 3. **实现口径**：P0/P1 新增成员沿用现有桥的脱敏诊断（只报 `(错误码, 固定成员名)`）、限额（原子拒绝、不截断）与同源 / 公网校验；涉及文件、压缩、WebView、UI、TTS、验证码的成员须挂平台能力位，无能力时给 `E_CAPABILITY_UNSUPPORTED`，不降级为无校验实现。
 4. **验证**：本轮只做静态盘点，**未运行** `flutter test` / `flutter analyze`，也未做真机 / 联网验收；每条补齐都应有定向单测（`js_sync_java_bridge_test.dart`、`js_document_bridge*`、`js_source_bridge_test.dart`、`js_reading_context` 相关与 `js_http_bridge_source_gaps_test.dart`）+ 真实书源回归，再回填本清单与 `legado-capability-matrix.md`。
 5. **与能力矩阵的关系**：本清单只列宿主 API 缺口，不改写 `docs/compat/legado-capability-matrix.md` 的状态统计；矩阵中 `java.*` 行按功能类别合并，逐成员明细与行号以本文件为准。矩阵侧的入口见 [Legado 规则能力覆盖矩阵](./legado-capability-matrix.md)。
