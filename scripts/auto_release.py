@@ -526,6 +526,37 @@ def collect_changes(repo: str, head_sha: str, semver: str) -> list[str]:
         return []
 
 
+def macos_install_hint_lines() -> list[str]:
+    """未签名 macOS 包的安装提示段落（render_notes 与已存在 Release 说明补全共用）。"""
+    return [
+        "**macOS 安装包（未签名）**：`legado-cross-macos-universal.zip` 解压后为 "
+        "`legado_cross.app`，因未配置 Apple 开发者证书未做签名公证。首次打开请右键点击 "
+        "App 选择「打开」；若提示无法验证开发者或已损坏，在终端执行 "
+        "`xattr -cr /Applications/legado_cross.app`（或指向解压后 app 的实际路径）后重试。",
+        "",
+    ]
+
+
+def ios_install_hint_lines() -> list[str]:
+    """未签名 iOS IPA 的安装提示段落（render_notes 与已存在 Release 说明补全共用）。"""
+    return [
+        "**iOS 安装包（未签名 IPA，需重签安装）**：`legado-cross-ios.ipa` 为未签名构建，"
+        "iPhone 无法直接安装。请下载后用 AltStore、Sideloadly 或爱思助手等自签工具，"
+        "使用你自己的 Apple ID（免费 Apple ID 即可，无需付费开发者账号）给 IPA 签名后安装；"
+        "免费 Apple ID 签名有效期为 7 天，到期重签即可。",
+        "",
+    ]
+
+
+def install_hint_lines(*, unsigned_macos: bool = False, unsigned_ios: bool = False) -> list[str]:
+    lines: list[str] = []
+    if unsigned_macos:
+        lines.extend(macos_install_hint_lines())
+    if unsigned_ios:
+        lines.extend(ios_install_hint_lines())
+    return lines
+
+
 def render_notes(
     *,
     semver: str,
@@ -601,26 +632,12 @@ def render_notes(
     )
     if (has_macos and unsigned_macos) or (has_ios and unsigned_ios):
         lines.extend(["## 安装提示", ""])
-        if has_macos and unsigned_macos:
-            lines.extend(
-                [
-                    "**macOS 安装包（未签名）**：`legado-cross-macos-universal.zip` 解压后为 "
-                    "`legado_cross.app`，因未配置 Apple 开发者证书未做签名公证。首次打开请右键点击 "
-                    "App 选择「打开」；若提示无法验证开发者或已损坏，在终端执行 "
-                    "`xattr -cr /Applications/legado_cross.app`（或指向解压后 app 的实际路径）后重试。",
-                    "",
-                ]
+        lines.extend(
+            install_hint_lines(
+                unsigned_macos=has_macos and unsigned_macos,
+                unsigned_ios=has_ios and unsigned_ios,
             )
-        if has_ios and unsigned_ios:
-            lines.extend(
-                [
-                    "**iOS 安装包（未签名 IPA，需重签安装）**：`legado-cross-ios.ipa` 为未签名构建，"
-                    "iPhone 无法直接安装。请下载后用 AltStore、Sideloadly 或爱思助手等自签工具，"
-                    "使用你自己的 Apple ID（免费 Apple ID 即可，无需付费开发者账号）给 IPA 签名后安装；"
-                    "免费 Apple ID 签名有效期为 7 天，到期重签即可。",
-                    "",
-                ]
-            )
+        )
     lines.extend(
         [
             "## 验证说明",
@@ -651,6 +668,209 @@ def render_notes(
     lines.append("- 自动发布不修改 `updates/preview.json`；正式版下载入口与说明见仓库文档。")
     lines.append("")
     return "\n".join(lines)
+
+
+def fetch_existing_release(repo: str, tag: str) -> dict:
+    """读取已存在 Release 的 JSON（含 id、assets、body）。"""
+    payload = gh_json("api", f"repos/{repo}/releases/tags/{tag}")
+    if not isinstance(payload, dict):
+        raise ReleaseError(f"读取已存在 Release {tag} 失败：gh api 返回的不是 JSON 对象")
+    return payload
+
+
+def release_asset_names(release_payload: dict) -> set[str]:
+    assets = release_payload.get("assets") or []
+    if not isinstance(assets, list):
+        raise ReleaseError("已存在 Release 的 assets 字段格式异常，无法判断缺失资产")
+    return {
+        str(asset.get("name"))
+        for asset in assets
+        if isinstance(asset, dict) and asset.get("name")
+    }
+
+
+def pending_extra_platforms(
+    artifacts: list[dict], existing_names: set[str], version_full: str, semver: str
+) -> list[Platform]:
+    """列出本次构建产出、但已存在 Release 上缺失资产的 macOS/iOS 平台。"""
+    names = [str(artifact.get("name") or "") for artifact in artifacts]
+    pending: list[Platform] = []
+    for platform in EXTRA_PLATFORMS:
+        produced = any(
+            name.startswith(platform.artifact_prefix) and f"-{version_full}-" in name
+            for name in names
+        )
+        if not produced:
+            continue
+        expected = (platform.asset, platform.copy_name.format(version=semver))
+        if any(name not in existing_names for name in expected):
+            pending.append(platform)
+    return pending
+
+
+def read_remote_checksums(repo: str, tag: str, workdir: Path) -> dict[str, str]:
+    """读取已存在 Release 上的 SHA256SUMS.txt；没有该文件时返回空字典。"""
+    directory = workdir / "existing-checksums"
+    directory.mkdir(parents=True, exist_ok=True)
+    result = run_command(
+        [
+            "gh",
+            "release",
+            "download",
+            tag,
+            "--repo",
+            repo,
+            "-p",
+            CHECKSUM_NAME,
+            "--dir",
+            str(directory),
+            "--clobber",
+        ],
+        check=False,
+    )
+    path = directory / CHECKSUM_NAME
+    if result.returncode != 0 or not path.is_file():
+        print(f"::notice::已存在 Release {tag} 上没有 {CHECKSUM_NAME}，按空校验清单合并。")
+        return {}
+    return parse_checksums(path.read_text(encoding="utf-8-sig"), CHECKSUM_NAME)
+
+
+def update_backfill_notes(
+    *,
+    repo: str,
+    tag: str,
+    existing_release: dict,
+    unsigned_macos: bool,
+    unsigned_ios: bool,
+    workdir: Path,
+) -> None:
+    """把未签名 macOS/iOS 安装提示追加到已存在 Release 说明末尾（不覆盖原正文）。"""
+    body = str(existing_release.get("body") or "")
+    hint_lines: list[str] = []
+    if unsigned_macos and "xattr -cr" not in body:
+        hint_lines.extend(macos_install_hint_lines())
+    if unsigned_ios and "AltStore" not in body:
+        hint_lines.extend(ios_install_hint_lines())
+    if not hint_lines:
+        return
+    section = ([] if "## 安装提示" in body else ["## 安装提示", ""]) + hint_lines
+    notes_text = body.rstrip("\n") + "\n\n" + "\n".join(section).rstrip("\n") + "\n"
+    notes_file = workdir / "release-notes-backfill.md"
+    notes_file.write_text(notes_text, encoding="utf-8")
+    result = run_command(
+        ["gh", "release", "edit", tag, "--repo", repo, "--notes-file", str(notes_file)],
+        check=False,
+    )
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip()
+        print(
+            f"::warning::更新 {tag} 的 Release 说明失败（退出码 {result.returncode}）：{detail}",
+            file=sys.stderr,
+        )
+
+
+def backfill_release(
+    *,
+    repo: str,
+    tag: str,
+    semver: str,
+    version_full: str,
+    groups: dict[str, list[Path]],
+    selected: dict[str, Path],
+    missing: list[str],
+    existing_release: dict,
+    root: Path,
+) -> tuple[str, int, str]:
+    """Release 已存在时补齐缺失的 macOS/iOS 资产、合并校验和并追加安装提示。"""
+    existing_names = release_asset_names(existing_release)
+    to_add = [
+        platform
+        for platform in EXTRA_PLATFORMS
+        if platform.key in selected and platform.asset not in existing_names
+    ]
+    if not to_add:
+        raise SkipRelease(
+            f"Release {tag} 已存在且所需平台资产已齐全（版本 {version_full} 未变化）。"
+        )
+    if missing:
+        raise SkipRelease(
+            "核心三端（Android/Windows/Linux）产物不齐全，跳过发布：" + "；".join(missing)
+        )
+
+    digests = {
+        platform.key: verify_platform_artifact(platform, selected[platform.key])
+        for platform in ALL_PLATFORMS
+        if platform.key in selected
+    }
+    verification = verify_merged_checksum(groups, digests, version_full)
+
+    staging = root / "release-assets-backfill"
+    staging.mkdir(parents=True, exist_ok=True)
+    added_files: list[Path] = []
+    new_entries: dict[str, str] = {}
+    unsigned_by_key: dict[str, bool] = {}
+    for platform in to_add:
+        source = selected[platform.key] / platform.asset
+        unsigned_by_key[platform.key] = "-unsigned" in selected[platform.key].name
+        for name in (platform.asset, platform.copy_name.format(version=semver)):
+            if name in existing_names:
+                continue
+            destination = staging / name
+            shutil.copyfile(source, destination)
+            if sha256_file(destination) != digests[platform.key]:
+                raise ReleaseError(f"复制后的产物 SHA-256 发生变化：{destination}")
+            added_files.append(destination)
+            new_entries[name] = digests[platform.key]
+    if not added_files:
+        raise SkipRelease(
+            f"Release {tag} 已存在且所需平台资产已齐全（版本 {version_full} 未变化）。"
+        )
+
+    entries = read_remote_checksums(repo, tag, root)
+    for name, digest in new_entries.items():
+        previous = entries.get(name)
+        if previous is not None and previous != digest:
+            raise ReleaseError(
+                f"已存在 Release {tag} 的 {name} 校验和（{previous}）与本地产物（{digest}）"
+                "不一致，拒绝覆盖。"
+            )
+        entries[name] = digest
+    sums = staging / CHECKSUM_NAME
+    sums.write_text(render_checksums(entries), encoding="utf-8")
+
+    upload_command = ["gh", "release", "upload", tag, "--repo", repo] + [
+        str(path) for path in added_files
+    ]
+    result = run_command(upload_command, check=False)
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip()
+        raise ReleaseError(
+            f"补传 macOS/iOS 资产到 {tag} 失败（退出码 {result.returncode}）：{detail}"
+        )
+
+    sums_command = ["gh", "release", "upload", tag, "--repo", repo]
+    if CHECKSUM_NAME in existing_names:
+        sums_command.append("--clobber")
+    sums_command.append(str(sums))
+    result = run_command(sums_command, check=False)
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip()
+        raise ReleaseError(
+            f"更新 {tag} 的 {CHECKSUM_NAME} 失败（退出码 {result.returncode}）：{detail}"
+        )
+
+    update_backfill_notes(
+        repo=repo,
+        tag=tag,
+        existing_release=existing_release,
+        unsigned_macos=unsigned_by_key.get("macos", False),
+        unsigned_ios=unsigned_by_key.get("ios", False),
+        workdir=root,
+    )
+
+    total_assets = len(existing_names | {path.name for path in added_files} | {CHECKSUM_NAME})
+    print(f"自动补全完成：{tag}（补充 {len(added_files)} 个 macOS/iOS 资产文件）")
+    return tag, total_assets, verification
 
 
 def create_release(
@@ -705,14 +925,29 @@ def release(repo: str, run_id: str, *, require_latest_main: bool = False) -> tup
     semver, version_full = parse_version(pubspec)
     tag = f"v{semver}"
 
+    existing_release: dict | None = None
     if release_exists(repo, tag):
-        raise SkipRelease(f"Release {tag} 已存在（版本 {version_full} 未变化）。")
-    if tag_exists(repo, tag):
+        # Release 已存在：本次只补齐缺失的 macOS/iOS 资产，不重建 Release。
+        existing_release = fetch_existing_release(repo, tag)
+    elif tag_exists(repo, tag):
         raise SkipRelease(f"tag {tag} 已存在但对应 Release 不存在，跳过（需人工处理）。")
 
     artifacts = list_artifacts(repo, run_id)
     if not artifacts:
         raise SkipRelease("该运行没有 Actions 产物（可能未选择打包平台或只运行了检查）。")
+
+    if existing_release is not None:
+        pending = pending_extra_platforms(
+            artifacts, release_asset_names(existing_release), version_full, semver
+        )
+        if not pending:
+            raise SkipRelease(
+                f"Release {tag} 已存在且所需平台资产已齐全（版本 {version_full} 未变化）。"
+            )
+        print(
+            f"::notice::Release {tag} 已存在，本次只补齐缺失资产："
+            + "、".join(platform.key for platform in pending)
+        )
 
     with tempfile.TemporaryDirectory(prefix="legado-auto-release-") as work:
         root = Path(work)
@@ -723,6 +958,18 @@ def release(repo: str, run_id: str, *, require_latest_main: bool = False) -> tup
         selected, missing = select_release_artifacts(groups, version_full)
         for note in describe_skipped_platforms(groups, selected):
             print(f"::notice::{note}")
+        if existing_release is not None:
+            return backfill_release(
+                repo=repo,
+                tag=tag,
+                semver=semver,
+                version_full=version_full,
+                groups=groups,
+                selected=selected,
+                missing=missing,
+                existing_release=existing_release,
+                root=root,
+            )
         if missing:
             raise SkipRelease("核心三端（Android/Windows/Linux）产物不齐全，跳过发布：" + "；".join(missing))
         for platform in EXTRA_PLATFORMS:
