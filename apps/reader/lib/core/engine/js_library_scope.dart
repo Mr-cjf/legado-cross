@@ -173,12 +173,16 @@ class JsLibraryScope {
   /// 只保留真正会破坏求值器或原型链的名字；内建对象名（`Object`/`Array`/
   /// `Map`/`Date`/`JSON`/`Math` 等）不再禁止，库函数局部遮蔽内建即可。
   static const Set<String> _reservedFunctionNames = <String>{
-    // 求值器注入的宿主对象/全局变量。
+    // 求值器注入的宿主对象/全局变量（含搜索 / 发现全局 `key` / `page` 与
+    // Legado 环境对象 `Env`）。
     'result',
     'baseUrl',
     'sourceKey',
+    'key',
+    'page',
     'book',
     'chapter',
+    'Env',
     'java',
     'Packages',
     'cache',

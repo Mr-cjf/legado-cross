@@ -322,6 +322,9 @@ class IsolateJsEvaluator implements JsExecutionEvaluator {
         sourceEnabledCookieJar: context.sourceEnabledCookieJar,
         book: _normalizedDataMap(context.book),
         chapter: _normalizedDataMap(context.chapter),
+        // 搜索关键词 / 页码等规则变量（`key` / `page`）随请求传到 worker，
+        // worker 内求值器从 `RuleContext.variables` 同名键注入 JS 全局。
+        variables: context.variables,
       ),
       // 剩余预算不足 1ms 时给最小正值：让 worker 侧的 execution 立即到期，
       // 由主 isolate 的 execution 判定真正的超时/取消。
