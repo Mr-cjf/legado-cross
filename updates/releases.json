@@ -1,68 +1,68 @@
 [
   {
-    "tag_name": "v1.0.25",
-    "name": "映想 1.0.25",
-    "html_url": "https://github.com/Mr-cjf/legado-cross/releases/tag/v1.0.25",
-    "published_at": "2027-01-01T10:45:38Z",
-    "body": "<!-- legado-cross-version: 1.0.25+26 -->\n\n# 映想 1.0.25\n\n本版由 `.github/workflows/release-auto.yml` 在 main 分支「自动构建」成功后自动创建（Latest Release）。\n\n## 本版更新\n\n- fix: 更新更新回退清单 preview.json 为最新正式版 v1.0.23，修复检查更新误报已最新\n- ci: 收敛 flutter test 分片并发为 2，避免计时敏感测试抖动\n- fix: 更新更新回退清单 preview.json 为最新正式版，修复检查更新误报已最新（PR #57）\n- ci: 收敛 flutter test 分片并发为 2，避免计时敏感测试抖动（PR #60）\n- feat: App 更新检查改用静态清单主源并修复全部失败误报已最新\n- feat: App 更新检查改用静态清单主源，全部失败不误报已最新，发布流程维护 updates/releases.json（PR #61）\n- chore: 将版本号升至 1.0.25+26\n- docs: 同步 1.0.24 正式版发布信息、下载入口与更新清单\n- docs: 同步 1.0.24 正式版发布信息、下载入口与更新清单（PR #63）\n- chore: 将版本号升至 1.0.25+26（PR #62）\n\n## 下载资产\n\n| 资产 | 说明 |\n| --- | --- |\n| `legado-cross-android.apk` | Android（正式签名） |\n| `legado-cross-windows-x64.zip` | Windows x64（解压即用） |\n| `legado-cross-linux-x64.tar.gz` | Linux x64 |\n| `SHA256SUMS.txt` | 上述三端旧名资产的 SHA-256 |\n| `SHA256SUMS-1.0.25.txt` | 带版本号副本的 SHA-256 |\n\n带版本号副本（与旧名逐字节相同）：`legado-cross-android-1.0.25.apk`、`legado-cross-windows-x64-1.0.25.zip`、`legado-cross-linux-x64-1.0.25.tar.gz`。下载后可用 `sha256sum -c SHA256SUMS.txt` 校验。\n\n## 验证说明\n\n- 构建来源：自动构建运行 `53126681760`（https://github.com/Mr-cjf/legado-cross/actions/runs/53126681760），提交 `fef14c24828266d6886fdccffe4f0edca7c32b9a`。\n- Android 资产来自 `android-signing` 环境的正式签名附件，不使用调试签名测试附件。\n- 校验：三端产物已用实际 SHA-256 核对自带 `SHA256SUMS.txt`；合并校验和 artifact 与三端产物逐条一致。\n- 校验不一致时工作流直接失败，不会创建 Release。\n\n## 已知限制\n\n- iOS 端 App 内更新检查只认 `preview-<7位提交>` tag，本正式版不作为 iOS 更新入口。\n- macOS 产物不随正式版自动发布（未签名/未公证产物不得作为正式发行，历史正式版只发布三端）。\n- 自动发布不修改 `updates/preview.json`；正式版下载入口与说明见仓库文档。\n",
+    "tag_name": "v1.0.26",
+    "name": "映想 1.0.26",
+    "html_url": "https://github.com/Mr-cjf/legado-cross/releases/tag/v1.0.26",
+    "published_at": "2027-01-01T11:36:24Z",
+    "body": "<!-- legado-cross-version: 1.0.26+27 -->\n\n# 映想 1.0.26\n\n本版由 `.github/workflows/release-auto.yml` 在 main 分支「自动构建」成功后自动创建（Latest Release）。\n\n## 本版更新\n\n- docs: 同步 1.0.24 正式版发布信息与下载入口\n- docs: 同步 1.0.24 正式版发布信息与下载入口（PR #64）\n- fix: 更新回退清单 preview.json 为 v1.0.24，并让 docs_sync 自动同步\n- docs: 同步 1.0.25 正式版发布信息、下载入口与更新清单\n- docs: 同步 1.0.25 正式版发布信息、下载入口与更新清单（PR #66）\n- fix: 更新回退清单 preview.json 为 v1.0.24，并让 docs_sync 自动同步（PR #65）\n- docs: 新增多端功能对比与缺口清单\n- docs: 新增多端功能对比与缺口清单（PR #67）\n- feat: 漫画阅读体验优化（布局、自动下一章、图片缓存、下载、侧栏收窄）\n- Merge remote-tracking branch 'origin/main' into dsh-7df910de-671d\n- chore: 将版本号升至 1.0.26+27\n\n## 下载资产\n\n| 资产 | 说明 |\n| --- | --- |\n| `legado-cross-android.apk` | Android（正式签名） |\n| `legado-cross-windows-x64.zip` | Windows x64（解压即用） |\n| `legado-cross-linux-x64.tar.gz` | Linux x64 |\n| `SHA256SUMS.txt` | 上述三端旧名资产的 SHA-256 |\n| `SHA256SUMS-1.0.26.txt` | 带版本号副本的 SHA-256 |\n\n带版本号副本（与旧名逐字节相同）：`legado-cross-android-1.0.26.apk`、`legado-cross-windows-x64-1.0.26.zip`、`legado-cross-linux-x64-1.0.26.tar.gz`。下载后可用 `sha256sum -c SHA256SUMS.txt` 校验。\n\n## 验证说明\n\n- 构建来源：自动构建运行 `53132144864`（https://github.com/Mr-cjf/legado-cross/actions/runs/53132144864），提交 `d301333941db8d53ebbe7af2bd61521ba8fd32d1`。\n- Android 资产来自 `android-signing` 环境的正式签名附件，不使用调试签名测试附件。\n- 校验：三端产物已用实际 SHA-256 核对自带 `SHA256SUMS.txt`；合并校验和 artifact 与三端产物逐条一致。\n- 校验不一致时工作流直接失败，不会创建 Release。\n\n## 已知限制\n\n- iOS 端 App 内更新检查只认 `preview-<7位提交>` tag，本正式版不作为 iOS 更新入口。\n- macOS 产物不随正式版自动发布（未签名/未公证产物不得作为正式发行，历史正式版只发布三端）。\n- 自动发布不修改 `updates/preview.json`；正式版下载入口与说明见仓库文档。\n",
     "prerelease": false,
     "draft": false,
     "assets": [
       {
-        "name": "SHA256SUMS-1.0.25.txt",
+        "name": "SHA256SUMS-1.0.26.txt",
         "size": 303,
         "state": "uploaded",
-        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/v1.0.25/SHA256SUMS-1.0.25.txt",
-        "digest": "sha256:8ad769fb6a9241ec2d280345dfb7918f7ede03c2520521eb23f02a4b6cd87df9"
+        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/v1.0.26/SHA256SUMS-1.0.26.txt",
+        "digest": "sha256:74f93bcd3efcaa953c0591609bf9814b486a131bf47e05b1fbfda70e964c208c"
       },
       {
         "name": "SHA256SUMS.txt",
         "size": 282,
         "state": "uploaded",
-        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/v1.0.25/SHA256SUMS.txt",
-        "digest": "sha256:77081c97d789c2515f4e91887f08ad0691f77f9837d5e852663442b0b033cd91"
+        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/v1.0.26/SHA256SUMS.txt",
+        "digest": "sha256:dbe83a4ff26ba892f90f157bed4b36ab23c1c9a351259a04d3529e24c2bdfa9b"
       },
       {
-        "name": "legado-cross-android-1.0.25.apk",
-        "size": 106699492,
+        "name": "legado-cross-android-1.0.26.apk",
+        "size": 106760932,
         "state": "uploaded",
-        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/v1.0.25/legado-cross-android-1.0.25.apk",
-        "digest": "sha256:06f88d816edc178b47f27695d8384bbf8f10c33cafcb0116f4b96973aa3b72c1"
+        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/v1.0.26/legado-cross-android-1.0.26.apk",
+        "digest": "sha256:e8862b268eb2543c576cf90da393243072b8b72af9182bef6364b954032a5e6f"
       },
       {
         "name": "legado-cross-android.apk",
-        "size": 106699492,
+        "size": 106760932,
         "state": "uploaded",
-        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/v1.0.25/legado-cross-android.apk",
-        "digest": "sha256:06f88d816edc178b47f27695d8384bbf8f10c33cafcb0116f4b96973aa3b72c1"
+        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/v1.0.26/legado-cross-android.apk",
+        "digest": "sha256:e8862b268eb2543c576cf90da393243072b8b72af9182bef6364b954032a5e6f"
       },
       {
-        "name": "legado-cross-linux-x64-1.0.25.tar.gz",
-        "size": 14485403,
+        "name": "legado-cross-linux-x64-1.0.26.tar.gz",
+        "size": 14506367,
         "state": "uploaded",
-        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/v1.0.25/legado-cross-linux-x64-1.0.25.tar.gz",
-        "digest": "sha256:9bebf22ec58df7c3dc3c04a9318a1a9eeff38abb7e7cb9822b4dcf2cba7d53c6"
+        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/v1.0.26/legado-cross-linux-x64-1.0.26.tar.gz",
+        "digest": "sha256:6679a4d8fc5d47e14ea3356e868f76069dae8ec1bb462b77cfe55731af1296a5"
       },
       {
         "name": "legado-cross-linux-x64.tar.gz",
-        "size": 14485403,
+        "size": 14506367,
         "state": "uploaded",
-        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/v1.0.25/legado-cross-linux-x64.tar.gz",
-        "digest": "sha256:9bebf22ec58df7c3dc3c04a9318a1a9eeff38abb7e7cb9822b4dcf2cba7d53c6"
+        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/v1.0.26/legado-cross-linux-x64.tar.gz",
+        "digest": "sha256:6679a4d8fc5d47e14ea3356e868f76069dae8ec1bb462b77cfe55731af1296a5"
       },
       {
-        "name": "legado-cross-windows-x64-1.0.25.zip",
-        "size": 17472729,
+        "name": "legado-cross-windows-x64-1.0.26.zip",
+        "size": 17498475,
         "state": "uploaded",
-        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/v1.0.25/legado-cross-windows-x64-1.0.25.zip",
-        "digest": "sha256:271efd08b770390027f645ba5e74ac7f6487ec717fc88ebd42271c3d4e0bfc90"
+        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/v1.0.26/legado-cross-windows-x64-1.0.26.zip",
+        "digest": "sha256:e57bf1b8e2b12145a32ec3d8fb4e9d4bcf369202000d3aeab4b9ec9e775d4064"
       },
       {
         "name": "legado-cross-windows-x64.zip",
-        "size": 17472729,
+        "size": 17498475,
         "state": "uploaded",
-        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/v1.0.25/legado-cross-windows-x64.zip",
-        "digest": "sha256:271efd08b770390027f645ba5e74ac7f6487ec717fc88ebd42271c3d4e0bfc90"
+        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/v1.0.26/legado-cross-windows-x64.zip",
+        "digest": "sha256:e57bf1b8e2b12145a32ec3d8fb4e9d4bcf369202000d3aeab4b9ec9e775d4064"
       }
     ]
   }
