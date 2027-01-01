@@ -6,15 +6,15 @@
     python3 scripts/docs_sync.py --repo Mr-cjf/legado-cross --run-id <自动构建运行 ID>
 
 流程：校验该运行是成功的 main push 构建 → 读取该提交 apps/reader/pubspec.yaml
-版本（X.Y.Z+B → tag vX.Y.Z）→ Release 不存在（无新正式版）或文档已同步该版本
-（README 当前正式版已是该版本）则跳过 → 从 Release API 读取 8 个资产大小与
-SHA-256 → 更新 README.md、docs/windows-install.md、
+版本（X.Y.Z+B → tag vX.Y.Z）→ Release 不存在（无新正式版）则跳过 → 从 Release API
+读取 8 个资产大小与 SHA-256 → 更新 README.md、docs/windows-install.md、
 docs/versions/app-self-update/README.md、docs/versions/icu-live-acceptance/README.md、
-docs/versions/README.md → git commit → 推分支 docs/release-<版本>-auto →
-gh pr create --base main → 自动合并（--auto；仓库未启用 auto-merge 时轮询
-gh pr checks 通过后 --merge）。
+docs/versions/README.md，并生成/更新 App 更新检查静态清单 updates/releases.json →
+git commit → 推分支 docs/release-<版本>-auto → gh pr create --base main →
+自动合并（--auto；仓库未启用 auto-merge 时轮询 gh pr checks 通过后 --merge）。
 
-幂等：文档已同步该版本则不做任何改动；不改 updates/preview.json 与 AGENTS.md。
+幂等：文档已同步该版本且更新清单内容未变化则不做任何改动（文档已同步但清单缺失或
+过期时只补清单）；不改 updates/preview.json 与 AGENTS.md。
 任何失败只打印警告并返回退出码 0（不阻塞已创建的 Release）。
 """
 
@@ -41,6 +41,7 @@ SELF_UPDATE_DOC = "docs/versions/app-self-update/README.md"
 ICU_DOC = "docs/versions/icu-live-acceptance/README.md"
 VERSIONS_INDEX = "docs/versions/README.md"
 DOC_FILES = (README, WINDOWS_DOC, SELF_UPDATE_DOC, ICU_DOC, VERSIONS_INDEX)
+RELEASES_MANIFEST = "updates/releases.json"
 
 ASSET_ORDER = (
     "legado-cross-android.apk",
@@ -65,6 +66,10 @@ VERSION_LINE = re.compile(
 CURRENT_RELEASE_LINE = re.compile(r"^当前正式版为 ([0-9]+\.[0-9]+\.[0-9]+)（`(v[^`]+)`）")
 ICU_RECORD_HEADING = re.compile(r"^### .*发布记录（[0-9]+\.[0-9]+\.[0-9]+ 正式版 / v[0-9.]+）")
 VERSION_NUMBER = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
+MANIFEST_TAG_SEMVER = re.compile(r"^v([0-9]+)\.([0-9]+)\.([0-9]+)$")
+MANIFEST_BODY_MARKER = re.compile(
+    r"<!--\s*legado-cross-version:\s*([0-9]+)\.([0-9]+)\.([0-9]+)(?:\+[0-9]+)?\s*-->"
+)
 
 
 class SyncError(RuntimeError):
@@ -102,6 +107,8 @@ class Ctx:
     assets: dict[str, Asset] = field(default_factory=dict)
     job_summary: str = ""
     has_macos: bool = False
+    release_entry: dict = field(default_factory=dict)
+    docs_already_synced: bool = False
 
     @property
     def release_base(self) -> str:
@@ -343,6 +350,125 @@ def extract_summary(body: str) -> str:
     return "内容见 Release 说明"
 
 
+def _semver_tuple(text: str) -> tuple[int, int, int]:
+    parts = text.split(".")
+    if len(parts) != 3 or not all(part.isdigit() for part in parts):
+        raise SyncError(f"无法解析版本号：{text!r}")
+    return int(parts[0]), int(parts[1]), int(parts[2])
+
+
+def build_release_entry(
+    repo: str,
+    tag: str,
+    payload: dict,
+    assets: dict[str, Asset],
+) -> dict:
+    """把 Release API 数据裁剪为 `updates/releases.json` 条目（App 更新检查用）。
+
+    结构 = GitHub Releases API 数组条目的裁剪版：
+    `{tag_name,name,html_url,published_at,body,prerelease,draft,assets:[{name,size,
+    state,browser_download_url,digest}]}`。资产 `digest` 优先取 Release API 的
+    `digest`，缺失时用已补齐的 SHA-256（`sha256:<hex>`）回填，App 端无需再下载
+    SHA256SUMS.txt。资产按名称排序，保证同一 Release 生成内容稳定（幂等）。
+    """
+    base = f"https://github.com/{repo}/releases/download/{tag}"
+    manifest_assets: list[dict] = []
+    for item in payload.get("assets") or []:
+        name = str(item.get("name") or "")
+        if not name:
+            continue
+        digest = str(item.get("digest") or "")
+        asset = assets.get(name)
+        if not digest and asset is not None and asset.sha256:
+            digest = f"sha256:{asset.sha256}"
+        manifest_assets.append(
+            {
+                "name": name,
+                "size": int(item.get("size") or 0),
+                "state": str(item.get("state") or "uploaded"),
+                "browser_download_url": str(item.get("browser_download_url") or f"{base}/{name}"),
+                "digest": digest,
+            }
+        )
+    manifest_assets.sort(key=lambda entry: entry["name"])
+    return {
+        "tag_name": tag,
+        "name": str(payload.get("name") or tag),
+        "html_url": str(
+            payload.get("html_url") or f"https://github.com/{repo}/releases/tag/{tag}"
+        ),
+        "published_at": str(payload.get("published_at") or ""),
+        "body": str(payload.get("body") or ""),
+        "prerelease": bool(payload.get("prerelease")),
+        "draft": bool(payload.get("draft")),
+        "assets": manifest_assets,
+    }
+
+
+def _manifest_entry_semver(entry: object) -> tuple[int, int, int] | None:
+    if not isinstance(entry, dict):
+        return None
+    tag = entry.get("tag_name")
+    if isinstance(tag, str):
+        match = MANIFEST_TAG_SEMVER.match(tag)
+        if match:
+            return int(match.group(1)), int(match.group(2)), int(match.group(3))
+    body = entry.get("body")
+    if isinstance(body, str):
+        match = MANIFEST_BODY_MARKER.search(body)
+        if match:
+            return int(match.group(1)), int(match.group(2)), int(match.group(3))
+    return None
+
+
+def read_release_manifest(root: Path) -> str:
+    path = root / RELEASES_MANIFEST
+    return path.read_text(encoding="utf-8") if path.is_file() else ""
+
+
+def render_releases_manifest(ctx: Ctx, existing: str) -> str:
+    """生成 `updates/releases.json` 文本（只含最新正式版条目）。
+
+    幂等：内容与现有文本一致时返回原文，调用方据此跳过写入。若现有清单已有更高
+    版本的正式版条目（补发旧版本场景），保持原文不降级覆盖。
+    """
+    entry = ctx.release_entry
+    if not entry:
+        raise SyncError("缺少 Release 条目数据，无法生成更新清单。")
+    if existing:
+        try:
+            decoded = json.loads(existing)
+        except json.JSONDecodeError:
+            decoded = None
+        if isinstance(decoded, list):
+            highest: tuple[int, int, int] | None = None
+            for item in decoded:
+                semver = _manifest_entry_semver(item)
+                if semver is not None and (highest is None or semver > highest):
+                    highest = semver
+            if highest is not None and highest > _semver_tuple(ctx.semver):
+                return existing
+    return json.dumps([entry], ensure_ascii=False, indent=2) + "\n"
+
+
+def sync_release_manifest(
+    root: Path,
+    ctx: Ctx,
+    changed: list[str],
+    diffs: dict[str, tuple[str, str]],
+) -> None:
+    """内容变化时才写 `updates/releases.json`（幂等，避免无意义提交）。"""
+    path = root / RELEASES_MANIFEST
+    before = read_release_manifest(root)
+    after = render_releases_manifest(ctx, before)
+    if after == before:
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(after, encoding="utf-8")
+    changed.append(RELEASES_MANIFEST)
+    diffs[RELEASES_MANIFEST] = (before, after)
+
+
 def build_context(
     repo: str,
     run_id: str,
@@ -406,10 +532,7 @@ def build_context(
     if current is None:
         raise SyncError("无法从 README.md 解析「当前正式版为 X.Y.Z（`vX.Y.Z`）」行。")
     prev_semver, prev_tag = current
-    if tuple(int(x) for x in prev_semver.split(".")) >= tuple(int(x) for x in semver.split(".")):
-        raise SkipSync(
-            f"README.md 当前正式版已是 {prev_semver}（不低于 {semver}），文档已同步或更新，跳过。"
-        )
+    docs_already_synced = _semver_tuple(prev_semver) >= _semver_tuple(semver)
 
     resolved_summary = summary.strip() if summary else extract_summary(body)
     ctx = Ctx(
@@ -431,7 +554,16 @@ def build_context(
         assets=assets,
         job_summary=job_summary,
         has_macos=MACOS_ASSET in assets,
+        release_entry=build_release_entry(repo, tag, payload, assets),
+        docs_already_synced=docs_already_synced,
     )
+    if docs_already_synced:
+        existing = read_release_manifest(root)
+        if render_releases_manifest(ctx, existing) == existing:
+            raise SkipSync(
+                f"README.md 当前正式版已是 {prev_semver}（不低于 {semver}），"
+                "文档与更新清单均已同步，跳过。"
+            )
     meta = {
         "repo": repo,
         "run_id": run_id,
@@ -809,21 +941,23 @@ APPLIERS = {
 
 
 def sync_docs(root: Path, ctx: Ctx) -> tuple[list[str], dict[str, tuple[str, str]], list[str]]:
-    """改写 5 个文档；返回 (改动文件列表, {文件: (旧文本, 新文本)}, 警告)。"""
+    """改写 5 个文档并维护更新清单；返回 (改动文件列表, {文件: (旧文本, 新文本)}, 警告)。"""
     warnings: list[str] = []
     changed: list[str] = []
     diffs: dict[str, tuple[str, str]] = {}
-    for relative in DOC_FILES:
-        path = root / relative
-        if not path.is_file():
-            warnings.append(f"找不到 {relative}，跳过。")
-            continue
-        before = path.read_text(encoding="utf-8")
-        after = APPLIERS[relative](before, ctx, warnings)
-        if after != before:
-            path.write_text(after, encoding="utf-8")
-            changed.append(relative)
-            diffs[relative] = (before, after)
+    if not ctx.docs_already_synced:
+        for relative in DOC_FILES:
+            path = root / relative
+            if not path.is_file():
+                warnings.append(f"找不到 {relative}，跳过。")
+                continue
+            before = path.read_text(encoding="utf-8")
+            after = APPLIERS[relative](before, ctx, warnings)
+            if after != before:
+                path.write_text(after, encoding="utf-8")
+                changed.append(relative)
+                diffs[relative] = (before, after)
+    sync_release_manifest(root, ctx, changed, diffs)
     return changed, diffs, warnings
 
 
@@ -874,7 +1008,7 @@ def publish(ctx: Ctx, root: Path, changed: list[str], args) -> str:
     status = git("status", "--porcelain", cwd=root).stdout.strip()
     if not status:
         raise SkipSync("没有可提交的文档改动（可能已同步）。")
-    message = f"docs: 同步 {ctx.semver} 正式版发布信息与下载入口"
+    message = f"docs: 同步 {ctx.semver} 正式版发布信息、下载入口与更新清单"
     commit = git("commit", "-m", message, cwd=root, check=False)
     if commit.returncode != 0:
         raise SyncError(f"提交失败：{(commit.stderr or commit.stdout).strip()}")
@@ -900,7 +1034,8 @@ def render_pr_body(ctx: Ctx, changed: list[str]) -> str:
         "改动文件：\n"
         f"{rows}\n\n"
         "由 `.github/workflows/release-auto.yml` 的 docs-sync 任务调用 `scripts/docs_sync.py` 自动生成；"
-        "不改 `updates/preview.json` 与 `AGENTS.md`。\n"
+        "不改 `updates/preview.json` 与 `AGENTS.md`；`updates/releases.json` 是 App 更新检查的"
+        "静态清单（不消耗 GitHub API 额度），随本 PR 自动维护。\n"
     )
 
 
@@ -931,7 +1066,7 @@ def create_or_get_pr(ctx: Ctx, branch: str, args, root: Path, changed: list[str]
             print(f"已有打开的 PR #{number}，直接复用它。")
             return number
 
-    title = f"docs: 同步 {ctx.semver} 正式版发布信息与下载入口"
+    title = f"docs: 同步 {ctx.semver} 正式版发布信息、下载入口与更新清单"
     body = render_pr_body(ctx, changed)
     create = run_command(
         [
@@ -1062,10 +1197,10 @@ def sync(args) -> tuple[str, list[str], dict[str, tuple[str, str]], list[str], C
         print("\n=== 元数据（供排查） ===")
         print(json.dumps(meta, ensure_ascii=False, indent=2)[:4000])
         if not changed:
-            return "dry-run：文档无需改动（已同步）", changed, diffs, warnings, ctx
+            return "dry-run：文档与更新清单无需改动（已同步）", changed, diffs, warnings, ctx
         return f"dry-run：将改动 {len(changed)} 个文件（未提交、未推送）", changed, diffs, warnings, ctx
     if not changed:
-        return "文档无需改动（已同步）", changed, diffs, warnings, ctx
+        return "文档与更新清单无需改动（已同步）", changed, diffs, warnings, ctx
     result = publish(ctx, root, changed, args)
     return result, changed, diffs, warnings, ctx
 
