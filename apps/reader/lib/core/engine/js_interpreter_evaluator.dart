@@ -3,6 +3,10 @@
 /// 只提供 Legado JS 规则的最小执行能力：
 /// - 全局 `result`（当前规则内容）、`baseUrl`、`sourceKey`；上下文提供时另有
 ///   `book`、`chapter`；
+/// - Legado 正文 / 目录隐式全局 `title`（当前标题）、`src`（规则上一步结果）、
+///   `nextChapterUrl`（正文下一页地址）与 `chapters`（目录章节只读投影数组，
+///   仅 `index` / `title` / `url`，按 `maxJsChapters` 截断）：每次求值都显式
+///   注入，上下文缺失时分别为空串 / 空数组，避免脚本引用时抛 ReferenceError；
 /// - Legado 搜索 / 发现脚本全局 `key`（搜索关键词，取 [RuleContext.variables]
 ///   同名键，缺省空串）与 `page`（页码，同名键，缺省 `"1"`）：每次求值都重新
 ///   注入，脚本读写不再抛 ReferenceError，脚本写入的 `key` / `page` 不跨求值
@@ -124,7 +128,7 @@
 /// enableJsoup, cookie 桥)` 缓存复用（见 [JsInterpreterCache]：容量有界、
 /// 空闲过期；同键条目在途时本次回退新建临时解释器，绝不并发共用同一 VM）。
 /// 每次求值仍重建 `result` / `baseUrl` / `sourceKey` / `key` / `page` / `Env` /
-/// `book` / `chapter`
+/// `book` / `chapter` / `title` / `src` / `nextChapterUrl` / `chapters`
 /// （命中时 `book` / `chapter` 显式设置或清成 `undefined`，不沿用上一次
 /// 求值的值）、全部宿主桥、超时预算、诊断收集与 cleanup；求值后清理本次
 /// 脚本声明的全局名，恢复「每次求值都看到干净全局作用域」的语义（`let` /
@@ -154,6 +158,7 @@ import 'js_host_await.dart';
 import 'js_http_bridge.dart';
 import 'js_jsoup_bridge.dart';
 import 'js_library_scope.dart';
+import 'js_reading_context.dart';
 import 'js_rule_variables.dart';
 import 'js_sleep_bridge.dart';
 import 'js_source_bridge.dart';
@@ -565,6 +570,14 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
       'page',
       _jsVariableText(context.variables['page'], fallback: '1'),
     );
+    // Legado 正文 / 目录隐式全局：`title`（当前标题）、`src`（当前规则上一步
+    // 结果）、`nextChapterUrl`（正文下一页地址）与 `chapters`（目录章节只读
+    // 投影）。每次求值都显式覆盖：缓存命中的解释器不会沿用上一次的值，上下文
+    // 缺失时分别注入空串 / 空数组，脚本引用这些全局不再抛 ReferenceError。
+    interpreter.setGlobal('title', context.title ?? '');
+    interpreter.setGlobal('src', context.src ?? '');
+    interpreter.setGlobal('nextChapterUrl', context.nextChapterUrl ?? '');
+    interpreter.setGlobal('chapters', _buildJsChaptersGlobal(context));
     // `book` / `chapter` 显式设置或清除：缓存命中的解释器可能带着上一次求值
     // 的值，不能沿用「非空才设置」，否则缺省上下文的求值会读到旧书 / 旧章节。
     _setOptionalGlobal(interpreter, 'book', context.book);
@@ -972,6 +985,10 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
     'sourceKey',
     'key',
     'page',
+    'title',
+    'src',
+    'nextChapterUrl',
+    'chapters',
     'Env',
     'book',
     'chapter',
@@ -2234,6 +2251,22 @@ Map<String, dynamic> _buildJsEnvGlobal(RuleContext context) {
     'baseUrl': context.baseUrl,
     'sourceKey': context.sourceKey ?? '',
   };
+}
+
+/// 构造 Legado 目录全局 `chapters`：按 [maxJsChapters] 截断并复制为 JS 数组
+/// 可消费的只读快照副本。
+///
+/// 每项复制上下文中已投影的字段（解析器侧只公开 `index` / `title` / `url`）；
+/// 新数组与新对象写入不回写宿主上下文，也不跨求值残留。
+List<Map<String, dynamic>> _buildJsChaptersGlobal(RuleContext context) {
+  final result = <Map<String, dynamic>>[];
+  for (final chapter in context.chapters) {
+    if (result.length >= maxJsChapters) break;
+    result.add(<String, dynamic>{
+      for (final entry in chapter.entries) entry.key: entry.value,
+    });
+  }
+  return result;
 }
 
 /// 取 [RuleContext.variables] 同名键的 JS 全局文本值。

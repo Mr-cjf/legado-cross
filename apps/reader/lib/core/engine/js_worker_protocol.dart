@@ -606,6 +606,10 @@ class JsWorkerContext {
     this.book,
     this.chapter,
     this.variables = const <String, Object?>{},
+    this.title,
+    this.src,
+    this.nextChapterUrl,
+    this.chapters = const <Map<String, Object?>>[],
   });
 
   /// 当前页面 URL（相对 URL 解析基准）。
@@ -644,6 +648,18 @@ class JsWorkerContext {
   /// 由 worker 内求值器注入同名 JS 全局；不包含书源持久字段 `variable`。
   final Map<String, Object?> variables;
 
+  /// Legado 全局 `title` 的可发送快照；null 表示未提供。
+  final String? title;
+
+  /// Legado 全局 `src` 的可发送快照；null 表示未提供。
+  final String? src;
+
+  /// Legado 全局 `nextChapterUrl` 的可发送快照；null 表示未提供。
+  final String? nextChapterUrl;
+
+  /// Legado 全局 `chapters` 的只读投影数组（仅公开字段，默认空列表）。
+  final List<Map<String, Object?>> chapters;
+
   /// 编码为可发送的 Map；null 字段省略。
   Map<String, Object?> encode() {
     final map = <String, Object?>{
@@ -671,6 +687,18 @@ class JsWorkerContext {
     if (variablesValue.isNotEmpty) {
       map['variables'] = normalizeJsWorkerData(variablesValue);
     }
+    final titleValue = title;
+    if (titleValue != null) map['title'] = titleValue;
+    final srcValue = src;
+    if (srcValue != null) map['src'] = srcValue;
+    final nextChapterUrlValue = nextChapterUrl;
+    if (nextChapterUrlValue != null) {
+      map['nextChapterUrl'] = nextChapterUrlValue;
+    }
+    final chaptersValue = chapters;
+    if (chaptersValue.isNotEmpty) {
+      map['chapters'] = normalizeJsWorkerData(chaptersValue);
+    }
     return map;
   }
 
@@ -693,6 +721,12 @@ class JsWorkerContext {
       variables:
           _optionalDataMap(map, 'variables', context) ??
           const <String, Object?>{},
+      title: _optionalString(map, 'title', context),
+      src: _optionalString(map, 'src', context),
+      nextChapterUrl: _optionalString(map, 'nextChapterUrl', context),
+      chapters:
+          _optionalDataList(map, 'chapters', context) ??
+          const <Map<String, Object?>>[],
     );
   }
 }
@@ -1135,6 +1169,27 @@ Map<String, Object?>? _optionalDataMap(
   final normalized = normalizeJsWorkerData(raw);
   if (normalized is! Map) _fail(context, field, 'Map<String, Object?>');
   return _toObjectMap(normalized, context, field);
+}
+
+/// 读取归一化后的 List<Map> 数据字段（如 `chapters`）。
+List<Map<String, Object?>>? _optionalDataList(
+  Map<String, Object?> map,
+  String field,
+  String context,
+) {
+  final raw = map[field];
+  if (raw == null) return null;
+  if (raw is! List) _fail(context, field, 'List<Map<String, Object?>>');
+  final normalized = normalizeJsWorkerData(raw);
+  if (normalized is! List) {
+    _fail(context, field, 'List<Map<String, Object?>>');
+  }
+  final result = <Map<String, Object?>>[];
+  for (final item in normalized) {
+    if (item is! Map) _fail(context, field, 'List<Map<String, Object?>>');
+    result.add(_toObjectMap(item, context, field));
+  }
+  return result;
 }
 
 Map<String, Object?> _toObjectMap(Map raw, String context, String field) {

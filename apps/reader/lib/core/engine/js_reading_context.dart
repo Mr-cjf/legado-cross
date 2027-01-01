@@ -30,6 +30,9 @@ const int _slash = 0x2F;
 const int _question = 0x3F;
 const int _hash = 0x23;
 
+/// 目录全局 `chapters` 投影的最大章节条数（超出截断）。
+const int maxJsChapters = 1000;
+
 /// 剥离 URL authority 段中的 userinfo（凭据）部分，其余内容原样保留。
 String _stripUrlCredentials(String raw) {
   final int authorityStart;
@@ -101,4 +104,25 @@ Map<String, dynamic> buildJsChapterBridge({
     'tag': tag,
     'getVariable': getVariable,
   };
+}
+
+/// 构造目录全局 `chapters` 的只读投影。
+///
+/// 仅投影公开的 `index` / `title` / `url`：URL authority 段的 userinfo 凭据
+/// 按与 `book` / `chapter` 相同的规则剥离；最多 [maxChapters] 条，超出截断。
+/// 不暴露章节其它字段或任何书源凭据，也不保留可写入的集合引用。
+List<Map<String, dynamic>> buildJsChaptersBridge(
+  Iterable<Chapter> chapters, {
+  int maxChapters = maxJsChapters,
+}) {
+  final result = <Map<String, dynamic>>[];
+  for (final chapter in chapters) {
+    if (result.length >= maxChapters) break;
+    result.add(<String, dynamic>{
+      'index': chapter.index,
+      'title': chapter.title,
+      'url': _stripUrlCredentials(chapter.url),
+    });
+  }
+  return List<Map<String, dynamic>>.unmodifiable(result);
 }
