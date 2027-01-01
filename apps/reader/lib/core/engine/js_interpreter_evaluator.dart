@@ -3,6 +3,14 @@
 /// 只提供 Legado JS 规则的最小执行能力：
 /// - 全局 `result`（当前规则内容）、`baseUrl`、`sourceKey`；上下文提供时另有
 ///   `book`、`chapter`；
+/// - Legado 搜索 / 发现脚本全局 `key`（搜索关键词，取 [RuleContext.variables]
+///   同名键，缺省空串）与 `page`（页码，同名键，缺省 `"1"`）：每次求值都重新
+///   注入，脚本读写不再抛 ReferenceError，脚本写入的 `key` / `page` 不跨求值
+///   残留；
+/// - Legado 环境对象全局 `Env`：每次求值注入一个新的可读写 JS 对象（属性写入
+///   只作用于本次求值内的对象，不回写宿主、不跨求值残留），并附带当前书源
+///   环境只读快照字段 `bookSourceUrl` / `baseUrl` / `sourceKey`，避免脚本引用
+///   `Env` 时抛 ReferenceError；
 /// - Legado 临时对象全局 `$$$`：每次求值注入一个新的空 JS 对象（可自由读写
 ///   属性），脚本 `$$$.url = ...` 不再因全局缺失抛 ReferenceError；写入只在
 ///   本次求值内可见，不跨求值保留；
@@ -110,7 +118,8 @@
 /// 解释器复用：`JSInterpreter` 实例按 `(sourceKey, jsLib, enableToast,
 /// enableJsoup, cookie 桥)` 缓存复用（见 [JsInterpreterCache]：容量有界、
 /// 空闲过期；同键条目在途时本次回退新建临时解释器，绝不并发共用同一 VM）。
-/// 每次求值仍重建 `result` / `baseUrl` / `sourceKey` / `book` / `chapter`
+/// 每次求值仍重建 `result` / `baseUrl` / `sourceKey` / `key` / `page` / `Env` /
+/// `book` / `chapter`
 /// （命中时 `book` / `chapter` 显式设置或清成 `undefined`，不沿用上一次
 /// 求值的值）、全部宿主桥、超时预算、诊断收集与 cleanup；求值后清理本次
 /// 脚本声明的全局名，恢复「每次求值都看到干净全局作用域」的语义（`let` /
@@ -542,6 +551,15 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
     interpreter.setGlobal('result', contentText);
     interpreter.setGlobal('baseUrl', context.baseUrl);
     interpreter.setGlobal('sourceKey', context.sourceKey ?? '');
+    // Legado 搜索 / 发现脚本全局 `key`（搜索关键词）与 `page`（页码）：真实值
+    // 取自 [RuleContext.variables] 的同名键，缺省注入空串与 "1"。每次求值都显式
+    // 设置：缓存命中的解释器不会沿用上一次求值的值（脚本写过的 `key` / `page`
+    // 也在这里被重新覆盖），脚本引用不再抛 ReferenceError。
+    interpreter.setGlobal('key', _jsVariableText(context.variables['key']));
+    interpreter.setGlobal(
+      'page',
+      _jsVariableText(context.variables['page'], fallback: '1'),
+    );
     // `book` / `chapter` 显式设置或清除：缓存命中的解释器可能带着上一次求值
     // 的值，不能沿用「非空才设置」，否则缺省上下文的求值会读到旧书 / 旧章节。
     _setOptionalGlobal(interpreter, 'book', context.book);
@@ -674,6 +692,10 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
     // ReferenceError。`infoMap.save()` 是 no-op：不写任何持久存储。
     interpreter.setGlobal('infoMap', _buildJsInfoMapGlobal());
     interpreter.setGlobal(r'$$$', <String, dynamic>{});
+    // Legado 环境对象全局 `Env`：每次求值一个新的可读写 JS 对象，只读字段
+    // 来自当前书源上下文（见 [_buildJsEnvGlobal]），避免脚本引用 `Env` 时抛
+    // ReferenceError；属性写入不回写宿主、不跨求值残留。
+    interpreter.setGlobal('Env', _buildJsEnvGlobal(context));
     final store = cookieStore;
     if (store != null) {
       interpreter.setGlobal(
@@ -932,6 +954,9 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
     'result',
     'baseUrl',
     'sourceKey',
+    'key',
+    'page',
+    'Env',
     'book',
     'chapter',
     'java',
@@ -2160,6 +2185,34 @@ Map<String, dynamic> _buildJsInfoMapGlobal() {
     dynamic h,
   ]) => null;
   return <String, dynamic>{'save': save};
+}
+
+/// 构造 Legado 环境对象全局 `Env`：每次求值一个全新的可读写 JS 对象，属性写入
+/// 只作用于本次求值内的那个对象（不回写宿主、不跨求值残留）。
+///
+/// 只读字段取自当前规则上下文：`bookSourceUrl`（真实书源地址，缺失回退内部
+/// `sourceKey`）、`baseUrl`（当前页面地址）与 `sourceKey`（内部书源键）。
+Map<String, dynamic> _buildJsEnvGlobal(RuleContext context) {
+  return <String, dynamic>{
+    'bookSourceUrl': context.sourceUrl ?? context.sourceKey ?? '',
+    'baseUrl': context.baseUrl,
+    'sourceKey': context.sourceKey ?? '',
+  };
+}
+
+/// 取 [RuleContext.variables] 同名键的 JS 全局文本值。
+///
+/// 与规则引擎 `@get:` / `{{}}` 模板的变量取值口径一致：字符串原样，数字/布尔
+/// 用 `toString()`，其余按 JSON 编码；null 或无法编码时返回 [fallback]。
+String _jsVariableText(Object? value, {String fallback = ''}) {
+  if (value == null) return fallback;
+  if (value is String) return value;
+  if (value is num || value is bool) return value.toString();
+  try {
+    return jsonEncode(value);
+  } catch (_) {
+    return fallback;
+  }
 }
 
 /// 构造通用 `java.toast(message)` / `java.longToast(message)` 桥。
