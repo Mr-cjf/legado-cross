@@ -1,12 +1,11 @@
 /// 书源导入预览的数据模型与纯函数（不访问仓库、不写盘）。
 ///
-/// 状态与判定口径对应交接稿 fixtures（01/02/03）与 prototype `showImportReview`：
-/// 身份按（规范化地址, 去空白名称）判定，同址异名视为独立书源；
+/// 身份按（导入原文地址去空白, 去空白名称）判定：地址写法不同（大小写、片段、
+/// 结尾斜杠等）或名称不同都视为独立书源，同批重复条目按同站变体全部保留；
 /// - `add`：新书源（默认勾选）；
-/// - `update`：已有同址同名书源，且传入的 `lastUpdateTime` 较新（默认勾选）；
-/// - `existing`：已有同址同名书源，传入的 `lastUpdateTime` 不较新（默认不勾选）；
-/// - `conflict`：同一批次内地址与名称均重复（保留首项，后续项为冲突）；
-/// - `invalid`：非对象条目、校验未通过或地址不可用（不可勾选）。
+/// - `update`：已有同（原始地址, 名称）书源，且传入的 `lastUpdateTime` 较新（默认勾选）；
+/// - `existing`：已有同（原始地址, 名称）书源，传入的 `lastUpdateTime` 不较新（默认不勾选）；
+/// - `invalid`：非对象条目或校验未通过（不可勾选）。
 library;
 
 import '../../../core/engine/js_library_scope.dart';
@@ -23,23 +22,16 @@ final RegExp _localFunctionCallPattern = RegExp(
 /// 把书源地址规范化为稳定主键：协议/主机小写、去掉片段与根路径之外的差异，
 /// 并按原型 `new URL(...).href` 口径为根地址补尾斜杠。
 ///
-/// 不合法时抛出 [FormatException]，消息为面向用户的中文说明。
+/// 不合法（非 http/https、缺主机、含用户名密码等）时不抛异常，回退返回
+/// 去首尾空白后的原文，交由校验器给出 warning 提示。
 String canonicalSourceUrl(String raw) {
   final trimmed = raw.trim();
   final uri = Uri.tryParse(trimmed);
-  if (uri == null) {
-    throw const FormatException('书源地址需要以 http:// 或 https:// 开头。');
-  }
+  if (uri == null) return trimmed;
   final scheme = uri.scheme.toLowerCase();
-  if (scheme != 'http' && scheme != 'https') {
-    throw const FormatException('书源地址需要以 http:// 或 https:// 开头。');
-  }
-  if (uri.userInfo.isNotEmpty) {
-    throw const FormatException('书源地址不能包含用户名或密码。');
-  }
-  if (uri.host.isEmpty) {
-    throw const FormatException('书源地址需要以 http:// 或 https:// 开头。');
-  }
+  if (scheme != 'http' && scheme != 'https') return trimmed;
+  if (uri.userInfo.isNotEmpty) return trimmed;
+  if (uri.host.isEmpty) return trimmed;
   final withoutFragment = uri.removeFragment();
   if (withoutFragment.path.isEmpty) {
     return withoutFragment.replace(path: '/').toString();
@@ -174,7 +166,6 @@ enum SourceImportPreviewStatus {
   add('新增'),
   update('可更新'),
   existing('已存在'),
-  conflict('冲突'),
   invalid('无效');
 
   const SourceImportPreviewStatus(this.label);
@@ -200,16 +191,16 @@ class SourceImportPreviewItem {
   final SourceImportPreviewStatus status;
 
   /// 解析后的新书源（地址已规范化，并携带规划后的本地 `sourceKey`）；
-  /// `invalid`/`conflict` 为 null。
+  /// 原始地址原文保留在 `rawBookSourceUrl`；`invalid` 为 null。
   final BookSource? source;
 
-  /// 仓库中同址同名的已有书源；仅 `update` / `existing` 存在。
+  /// 仓库中同（原始地址, 名称）的已有书源；仅 `update` / `existing` 存在。
   final BookSource? existing;
 
   /// 本条目对应的本地书源键；无有效书源时为 null。
   String? get sourceKey => source?.sourceKey;
 
-  /// `invalid` / `conflict` 的原因。
+  /// `invalid` 的原因。
   final List<ValidationIssue> issues;
 
   /// 原始输入中的地址（用于失败定位与展示）。
@@ -221,7 +212,7 @@ class SourceImportPreviewItem {
       status == SourceImportPreviewStatus.update ||
       status == SourceImportPreviewStatus.existing;
 
-  /// 是否合法（非无效/冲突）。
+  /// 是否合法（非无效）。
   bool get isValid => isSelectable;
 
   /// 默认是否勾选：新增与可更新默认勾选，已存在默认不勾选。
@@ -294,7 +285,8 @@ class SourceImportPreview {
 
   int get existingCount => countOf(SourceImportPreviewStatus.existing);
 
-  int get conflictCount => countOf(SourceImportPreviewStatus.conflict);
+  /// 历史兼容：冲突状态已取消（同批重复条目按同站变体全部可导入），恒为 0。
+  int get conflictCount => 0;
 
   int get invalidCount => countOf(SourceImportPreviewStatus.invalid);
 
@@ -312,7 +304,7 @@ class SourceImportPreview {
           if (item.defaultSelected) item,
       ];
 
-  /// 无效与冲突条目（确认落盘后仍计入失败摘要）。
+  /// 无效条目（确认落盘后仍计入失败摘要）。
   List<ImportFailure> get failures => <ImportFailure>[
     for (final item in items)
       if (item.failure case final ImportFailure failure) failure,

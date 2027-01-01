@@ -108,6 +108,36 @@ void main() {
       );
     });
 
+    test('空/纯空白/含控制字符的 canonical 也生成非空安全键', () {
+      final controlChars = RegExp(r'[\x00-\x1F\x7F]');
+      for (final canonical in <String>[
+        '',
+        '   ',
+        'https://exa\nmple.test/',
+        'https://example.test/\u0000a',
+      ]) {
+        final key = BookSource.allocateSourceKey(canonical, '甲', <String>[]);
+        expect(key, isNotEmpty, reason: 'canonical=${canonical.codeUnits}');
+        expect(key, startsWith('legado-local-variant:'));
+        expect(controlChars.hasMatch(key), isFalse);
+        expect(
+          key.length,
+          lessThanOrEqualTo(BookSource.maxSourceKeyLength),
+        );
+        expect(BookSource.allocateSourceKey(canonical, '甲', <String>[]), key);
+
+        final collision = BookSource.allocateSourceKey(canonical, '乙', <String>[
+          key,
+        ]);
+        expect(collision, isNot(key));
+        expect(controlChars.hasMatch(collision), isFalse);
+        expect(
+          collision.length,
+          lessThanOrEqualTo(BookSource.maxSourceKeyLength),
+        );
+      }
+    });
+
     test('超长规范化地址生成的键与原 bookSourceUrl 不一致时内部往返仍保留', () {
       final longCanonical = 'https://example.test/${'b' * 3000}';
       final key = BookSource.allocateSourceKey(longCanonical, '甲', <String>[]);
@@ -179,6 +209,52 @@ void main() {
       final legacy = BookSource.fromInternalJson(fullSampleJson());
       expect(legacy.sourceKey, sampleSourceUrl);
       expect(legacy.toInternalJson().containsKey('_sourceKey'), isFalse);
+    });
+
+    test('原始 URL 内部字段往返保留、导出不含且旧数据兼容为 null', () {
+      const rawUrl = ' HTTPS://Example.TEST/Source#frag ';
+      final source = BookSourceCodec.decode(
+        sameUrlJson('甲'),
+      ).copyWith(rawBookSourceUrl: rawUrl);
+      expect(source.rawBookSourceUrl, rawUrl);
+
+      final internal = source.toInternalJson();
+      expect(internal['_rawBookSourceUrl'], rawUrl);
+      final restored = BookSource.fromInternalJson(
+        jsonDecode(jsonEncode(internal)) as Map<String, dynamic>,
+      );
+      expect(restored.rawBookSourceUrl, rawUrl);
+      expect(restored.bookSourceName, '甲');
+      expect(restored.sourceKey, source.sourceKey);
+
+      // 外部导出不含该内部字段。
+      final external = source.toJson();
+      expect(external.containsKey('_rawBookSourceUrl'), isFalse);
+      expect(jsonEncode(external).contains(rawUrl), isFalse);
+
+      // 外部输入伪造该内部字段时被剥离，不进入 extra。
+      final forged = BookSource.fromJson(<String, dynamic>{
+        ...fullSampleJson(),
+        '_rawBookSourceUrl': rawUrl,
+      });
+      expect(forged.rawBookSourceUrl, isNull);
+      expect(forged.extra.containsKey('_rawBookSourceUrl'), isFalse);
+      expect(forged.toJson().containsKey('_rawBookSourceUrl'), isFalse);
+
+      // copyWith 不传时保留。
+      expect(source.copyWith(enabled: false).rawBookSourceUrl, rawUrl);
+
+      // 旧数据（无该字段）兼容为 null，且不写出该字段。
+      final legacy = BookSource.fromInternalJson(fullSampleJson());
+      expect(legacy.rawBookSourceUrl, isNull);
+      expect(legacy.toInternalJson().containsKey('_rawBookSourceUrl'), isFalse);
+
+      // 非法类型的内部字段被忽略。
+      final badType = BookSource.fromInternalJson(<String, dynamic>{
+        ...fullSampleJson(),
+        '_rawBookSourceUrl': 123,
+      });
+      expect(badType.rawBookSourceUrl, isNull);
     });
 
     test('内部字段非法（空/控制字符/超长）时安全回退为 bookSourceUrl', () {

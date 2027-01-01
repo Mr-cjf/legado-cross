@@ -73,6 +73,11 @@ class InMemoryBookSourceRepository
     final imported = <BookSource>[];
     final failures = <ImportFailure>[];
     final seenKeys = <String, int>{};
+    // 空/空白地址条目没有可判重的地址（不进 seenKeys），但仍需非空且唯一的
+    // sourceKey；单独维护已占用键集合，走与导入预览一致的 digest 键分配。
+    final occupiedKeys = <String>{
+      for (final source in _sources.values) source.sourceKey,
+    };
 
     for (var i = 0; i < rawItems.length; i++) {
       final raw = rawItems[i];
@@ -136,10 +141,15 @@ class InMemoryBookSourceRepository
       }
 
       final parsed = BookSource.fromJson(json);
-      final source = candidateKey == null || candidateKey == parsed.sourceKey
+      final sourceKey = candidateKey ??
+          // 空/空白 bookSourceUrl 时 sourceKey 会退化为 ''（多条互相覆盖），
+          // 用 digest 键机制分配非空且唯一的本地键（与导入预览一致）。
+          BookSource.allocateSourceKeyInto('', name, occupiedKeys);
+      final source = sourceKey == parsed.sourceKey
           ? parsed
-          : parsed.copyWith(sourceKey: candidateKey);
+          : parsed.copyWith(sourceKey: sourceKey);
       _sources[source.sourceKey] = source;
+      occupiedKeys.add(source.sourceKey);
       imported.add(source);
       if (candidateKey != null) seenKeys[candidateKey] = i;
     }

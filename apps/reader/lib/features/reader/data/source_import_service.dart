@@ -3,6 +3,7 @@
 library;
 
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -523,7 +524,7 @@ class SourceImportService {
     return _previewJsonText(jsonText, maxBytes: maxFileImportBytes);
   }
 
-  /// 解析书源 JSON 文本并生成导入预览（新增/可更新/已存在/冲突/无效）；
+  /// 解析书源 JSON 文本并生成导入预览（新增/可更新/已存在/无效）；
   /// 不写入仓库。
   Future<SourceImportPreview> previewJsonText(String jsonText) =>
       _previewJsonText(jsonText, maxBytes: maxImportBytes);
@@ -574,23 +575,14 @@ class SourceImportService {
         detail: error.toString(),
       );
     }
-    // 身份按（规范化地址, 去空白名称）匹配；占用键同时包含既有 sourceKey
-    // 与本次预览已规划的新键，避免同址异名分配到同一个本地键。
-    final existingByPair = <String, BookSource>{};
-    final occupiedKeys = <String>{};
-    for (final source in existingSources) {
-      occupiedKeys.add(source.sourceKey);
-      existingByPair.putIfAbsent(
-        _sourcePairKey(
-          _canonicalOrTrimmed(source.bookSourceUrl),
-          source.bookSourceName.trim(),
-        ),
-        () => source,
-      );
-    }
+    // 身份按（原始地址去空白, 去空白名称）匹配；同一身份可能对应多条历史记录
+    // （同批重复条目各自落盘），按输入顺序逐条配对。没有原始地址的旧版本记录
+    // 另按（规范化地址, 去空白名称）建立一次性认领队列，升级后再次导入原文
+    // 写法不同的同一条目时认领旧记录，避免重复新增。占用键同时包含既有
+    // sourceKey 与本次预览已规划的新键，避免同址异名分配到同一个本地键。
+    final existingIndex = _ExistingSourceIndex(existingSources);
 
     final validator = services.validator;
-    final seenPairs = <String, int>{};
     final items = <SourceImportPreviewItem>[];
     for (var i = 0; i < rawItems.length; i++) {
       final raw = rawItems[i];
@@ -659,57 +651,30 @@ class SourceImportService {
         continue;
       }
 
-      final String canonical;
-      try {
-        canonical = canonicalSourceUrl(rawUrlValue);
-      } on FormatException catch (error) {
-        items.add(
-          SourceImportPreviewItem(
-            index: i,
-            status: SourceImportPreviewStatus.invalid,
-            rawUrl: rawUrl,
-            issues: <ValidationIssue>[
-              ValidationIssue(field: 'bookSourceUrl', message: error.message),
-            ],
-          ),
-        );
-        continue;
-      }
+      // 非法地址不再中断预览：canonicalSourceUrl 回退为去空白原文，由校验器
+      // 给出 warning；导入原文另行保留在 rawBookSourceUrl，用于判重与再导入。
+      final canonical = canonicalSourceUrl(rawUrlValue);
 
       final BookSource parsed;
       if (parsedForValidation == null) {
         parsed = BookSource.fromJson(<String, dynamic>{
           ...json,
           'bookSourceUrl': canonical,
-        });
+        }).copyWith(rawBookSourceUrl: rawUrlValue);
       } else if (parsedForValidation.bookSourceUrl == canonical) {
-        parsed = parsedForValidation;
+        parsed = parsedForValidation.copyWith(rawBookSourceUrl: rawUrlValue);
       } else {
         // 与重新 fromJson 等价：只把地址换成规范化值，其余字段与原解析一致。
-        parsed = parsedForValidation.copyWith(bookSourceUrl: canonical);
+        parsed = parsedForValidation.copyWith(
+          bookSourceUrl: canonical,
+          rawBookSourceUrl: rawUrlValue,
+        );
       }
       final name = parsed.bookSourceName.trim();
-      final pairKey = _sourcePairKey(canonical, name);
-      final firstIndex = seenPairs[pairKey];
-      if (firstIndex != null) {
-        items.add(
-          SourceImportPreviewItem(
-            index: i,
-            status: SourceImportPreviewStatus.conflict,
-            rawUrl: canonical,
-            issues: <ValidationIssue>[
-              ValidationIssue(
-                field: 'bookSourceUrl',
-                message: '同地址同名书源重复（与本批次第 ${firstIndex + 1} 项相同：$canonical）',
-              ),
-            ],
-          ),
-        );
-        continue;
-      }
-      seenPairs[pairKey] = i;
-
-      final existing = existingByPair[pairKey];
+      // 判重身份用导入原文（去空白）+ 去空白名称；同批重复条目按同站变体全部
+      // 保留，由 allocateSourceKeyInto 分配 `~2`、`~3`… 变体键。原文未命中时
+      // 按规范化地址认领无原文的旧记录（每组只认领一条）。
+      final existing = existingIndex.claim(rawUrlValue.trim(), name);
       final SourceImportPreviewStatus status;
       final BookSource previewSource;
       if (existing == null) {
@@ -718,7 +683,7 @@ class SourceImportService {
         final key = BookSource.allocateSourceKeyInto(
           canonical,
           name,
-          occupiedKeys,
+          existingIndex.occupiedKeys,
         );
         previewSource = _sourceWithKey(parsed, key);
       } else {
@@ -743,7 +708,7 @@ class SourceImportService {
   /// 按预览勾选结果一次性原子写入仓库（确认前不写盘）。
   ///
   /// - [selectedIndexes] 为勾选条目的 [SourceImportPreviewItem.index]；
-  ///   选中无效/冲突或未知条目抛 [ArgumentError]；未勾选任何条目抛
+  ///   选中无效或未知条目抛 [ArgumentError]；未勾选任何条目抛
   ///   [SourceImportException]；
   /// - [preserveLocal] 为 true 时，对已有书源保留本地名称、分组、搜索/发现开关，
   ///   `lastUpdateTime` 取较新值；
@@ -766,7 +731,7 @@ class SourceImportService {
     for (final item in preview.items) {
       if (!selected.contains(item.index)) continue;
       if (!item.isSelectable || item.source == null) {
-        throw ArgumentError('不能保存无效或冲突的书源：第 ${item.index + 1} 项');
+        throw ArgumentError('不能保存无效的书源：第 ${item.index + 1} 项');
       }
       selectedItems.add(item);
     }
@@ -783,7 +748,7 @@ class SourceImportService {
     }
     final batchRepository = current as BookSourceBatchRepository;
 
-    // 提交时按仓库当前状态重新核对（地址, 名称）身份与键占用：
+    // 提交时按仓库当前状态重新核对（原始地址, 名称）身份与键占用：
     // 过期预览不得覆盖并发出现的异名书源，也不会重复写入同名书源。
     final List<BookSource> currentSources;
     try {
@@ -794,27 +759,19 @@ class SourceImportService {
         detail: error.toString(),
       );
     }
-    final currentByPair = <String, BookSource>{};
-    final occupiedKeys = <String>{};
-    for (final source in currentSources) {
-      occupiedKeys.add(source.sourceKey);
-      currentByPair.putIfAbsent(
-        _sourcePairKey(
-          _canonicalOrTrimmed(source.bookSourceUrl),
-          source.bookSourceName.trim(),
-        ),
-        () => source,
-      );
-    }
+    // 与预览同一口径：带原文记录按原文匹配，无原文旧记录按规范化地址认领
+    // （每次确认重建，不持久化认领状态）。
+    final currentIndex = _ExistingSourceIndex(currentSources);
 
     final upserts = <BookSource>[];
     final itemResults = <SourceImportOutcomeItem>[];
     var plannedAddCount = 0;
     for (final item in selectedItems) {
       final incoming = item.source!;
-      final canonical = _canonicalOrTrimmed(incoming.bookSourceUrl);
+      // 预览产物已把地址规范化为 bookSourceUrl，导入原文保留在 rawBookSourceUrl。
+      final canonical = incoming.bookSourceUrl;
       final name = incoming.bookSourceName.trim();
-      final currentExisting = currentByPair[_sourcePairKey(canonical, name)];
+      final currentExisting = currentIndex.claim(_rawUrlOf(incoming), name);
       if (currentExisting != null) {
         final commitSource = _sourceForCommit(
           item,
@@ -839,7 +796,7 @@ class SourceImportService {
         final key = BookSource.allocateSourceKeyInto(
           canonical,
           name,
-          occupiedKeys,
+          currentIndex.occupiedKeys,
         );
         final source = _sourceWithKey(incoming, key);
         upserts.add(source);
@@ -929,7 +886,23 @@ class SourceImportService {
           sourceHasDiscoverCapability(existing) &&
           sourceHasDiscoverCapability(incoming);
     }
-    return _sourceWithKey(BookSource.fromJson(json), existing.sourceKey);
+    // 重建会丢掉内部原始地址字段，更新时补回导入原文以便再次导入仍按原文判重。
+    // 若导入的是规范化/导出形式（原文与规范化地址相同），且旧记录已保存过
+    // 原文，则保留旧记录原文，避免被规范化形式覆盖后再次导入原文时失配。
+    final incomingRaw = incoming.rawBookSourceUrl;
+    final keepExistingRaw =
+        incomingRaw != null &&
+        incomingRaw == incoming.bookSourceUrl &&
+        existing.rawBookSourceUrl != null;
+    final rawForCommit = keepExistingRaw
+        ? existing.rawBookSourceUrl
+        : incomingRaw;
+    return _sourceWithKey(
+      BookSource.fromJson(json).copyWith(
+        rawBookSourceUrl: rawForCommit,
+      ),
+      existing.sourceKey,
+    );
   }
 
   /// 返回携带指定本地键的书源；键与默认值相同时保留原对象。
@@ -938,18 +911,13 @@ class SourceImportService {
     return source.copyWith(sourceKey: key);
   }
 
-  /// 与既有记录相等的规范地址（无法规范化时退回去空白原文）。
-  static String _canonicalOrTrimmed(String raw) {
-    try {
-      return canonicalSourceUrl(raw);
-    } on FormatException {
-      return raw.trim();
-    }
-  }
+  /// 判重用的原始地址：导入原文优先，旧记录退回去空白后的 bookSourceUrl。
+  static String _rawUrlOf(BookSource source) =>
+      (source.rawBookSourceUrl ?? source.bookSourceUrl).trim();
 
-  /// 导入身份：规范化地址 + 去空白名称。
-  static String _sourcePairKey(String canonicalUrl, String name) =>
-      '$canonicalUrl\u0000$name';
+  /// 导入身份：原始地址（去空白）+ 去空白名称。
+  static String _sourcePairKey(String rawUrl, String name) =>
+      '$rawUrl\u0000$name';
 
   /// 不把校验信息里的字段原始值展示给用户。
   static ValidationIssue _sanitizePreviewIssue(ValidationIssue issue) {
@@ -1152,4 +1120,60 @@ class SourceImportService {
     return input.startsWith('http://') || input.startsWith('https://');
   }
 
+}
+
+/// 判重索引：带导入原文的记录按（原文去空白, 去空白名称）直接匹配；没有
+/// 导入原文的旧版本记录按（规范化地址, 去空白名称）建立一次性认领队列，
+/// 让升级后再次导入原文写法不同的同一条目认领旧记录，且每条旧记录只被
+/// 认领一次。带原文的记录不建认领队列，避免新库被误认领。
+class _ExistingSourceIndex {
+  _ExistingSourceIndex(Iterable<BookSource> sources) {
+    for (final source in sources) {
+      occupiedKeys.add(source.sourceKey);
+      final name = source.bookSourceName.trim();
+      final rawBookSourceUrl = source.rawBookSourceUrl;
+      if (rawBookSourceUrl == null) {
+        _legacyClaimQueues
+            .putIfAbsent(
+              SourceImportService._sourcePairKey(
+                canonicalSourceUrl(source.bookSourceUrl),
+                name,
+              ),
+              Queue<BookSource>.new,
+            )
+            .add(source);
+      } else {
+        _pairQueues
+            .putIfAbsent(
+              SourceImportService._sourcePairKey(
+                rawBookSourceUrl.trim(),
+                name,
+              ),
+              Queue<BookSource>.new,
+            )
+            .add(source);
+      }
+    }
+  }
+
+  final Map<String, Queue<BookSource>> _pairQueues =
+      <String, Queue<BookSource>>{};
+  final Map<String, Queue<BookSource>> _legacyClaimQueues =
+      <String, Queue<BookSource>>{};
+
+  /// 仓库现有键与本次已规划键的占用集合（随新增分配实时更新）。
+  final Set<String> occupiedKeys = <String>{};
+
+  /// 认领与（原始地址去空白, 去空白名称）对应的已有记录：先按原文直接匹配，
+  /// 未命中再按规范化地址认领无原文的旧记录；命中即出队（一组只认领一条）。
+  BookSource? claim(String rawUrl, String name) {
+    final direct = _pairQueues[SourceImportService._sourcePairKey(rawUrl, name)];
+    if (direct != null && direct.isNotEmpty) return direct.removeFirst();
+    final legacy = _legacyClaimQueues[SourceImportService._sourcePairKey(
+      canonicalSourceUrl(rawUrl),
+      name,
+    )];
+    if (legacy != null && legacy.isNotEmpty) return legacy.removeFirst();
+    return null;
+  }
 }

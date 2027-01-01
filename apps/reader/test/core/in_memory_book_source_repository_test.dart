@@ -43,7 +43,13 @@ void main() {
     test('数组中的非法项进入 failures，不中断其他项导入', () async {
       final text = jsonEncode(<Object?>[
         fullSampleJson(),
-        <String, dynamic>{'bookSourceUrl': 'bad-url', 'bookSourceName': '坏源'},
+        // 地址格式非法与空名称现在只是 warning（对齐 Legado 导入口径），
+        // 这里改用仍会判 error 的取值越界字段。
+        <String, dynamic>{
+          'bookSourceUrl': 'https://example.test/s-bad-type',
+          'bookSourceName': '坏源',
+          'bookSourceType': 9,
+        },
         <String, dynamic>{
           'bookSourceUrl': 'https://example.test/s3',
           'bookSourceName': 123,
@@ -56,12 +62,15 @@ void main() {
       expect(result.failureCount, 2);
       expect(result.hasFailures, isTrue);
 
-      final badUrl = result.failures[0];
-      expect(badUrl.index, 1);
-      expect(badUrl.bookSourceUrl, 'bad-url');
-      expect(badUrl.issues.any((i) => i.field == 'bookSourceUrl'), isTrue);
-      expect(badUrl.summary, contains('第 2 项（bad-url）'));
-      expect(badUrl.summary, contains('bookSourceUrl'));
+      final badType = result.failures[0];
+      expect(badType.index, 1);
+      expect(badType.bookSourceUrl, 'https://example.test/s-bad-type');
+      expect(badType.issues.any((i) => i.field == 'bookSourceType'), isTrue);
+      expect(
+        badType.summary,
+        contains('第 2 项（https://example.test/s-bad-type）'),
+      );
+      expect(badType.summary, contains('bookSourceType'));
 
       final badName = result.failures[1];
       expect(badName.index, 2);
@@ -70,7 +79,7 @@ void main() {
 
       expect(await repo.getByUrl(sampleSourceUrl), isNotNull);
       expect(await repo.getByUrl(sampleSourceUrlB), isNotNull);
-      expect(await repo.getByUrl('bad-url'), isNull);
+      expect(await repo.getByUrl('https://example.test/s-bad-type'), isNull);
       expect(await repo.getByUrl('https://example.test/s3'), isNull);
     });
 
@@ -153,11 +162,56 @@ void main() {
       final result = await repo.importJson(
         jsonEncode(<String, dynamic>{
           'bookSourceUrl': sampleSourceUrl,
-          'bookSourceName': '',
+          'bookSourceName': '示例书源',
+          'bookSourceType': 9,
         }),
       );
       expect(result.hasFailures, isTrue);
       expect(await repo.getAll(), isEmpty);
+    });
+
+    test('空 bookSourceUrl 条目都入库且 sourceKey 非空且互不相同', () async {
+      final text = jsonEncode(<Object?>[
+        <String, dynamic>{'bookSourceUrl': '', 'bookSourceName': '空址甲'},
+        <String, dynamic>{'bookSourceUrl': '', 'bookSourceName': '空址乙'},
+        <String, dynamic>{'bookSourceUrl': '', 'bookSourceName': '空址甲'},
+        <String, dynamic>{'bookSourceUrl': '', 'bookSourceName': ''},
+      ]);
+      final result = await repo.importJson(text);
+
+      expect(result.hasFailures, isFalse);
+      expect(result.importedCount, 4);
+      final keys = result.imported.map((s) => s.sourceKey).toList();
+      expect(keys.where((key) => key.isEmpty), isEmpty);
+      expect(keys.toSet(), hasLength(4));
+
+      final all = await repo.getAll();
+      expect(all, hasLength(4));
+      expect(all.map((s) => s.sourceKey).toSet(), keys.toSet());
+      // 同名空地址条目各自保留，互不覆盖。
+      expect(all.where((s) => s.bookSourceName == '空址甲'), hasLength(2));
+    });
+
+    test('空 bookSourceUrl 条目不影响正常 URL 的原行为与判重', () async {
+      final text = jsonEncode(<Object?>[
+        fullSampleJson(),
+        <String, dynamic>{'bookSourceUrl': '', 'bookSourceName': '空址'},
+        fullSampleJson(),
+      ]);
+      final result = await repo.importJson(text);
+
+      expect(result.importedCount, 2);
+      expect(result.failureCount, 1);
+      expect(result.failures.single.index, 2);
+      expect(
+        result.failures.single.issues.single.message,
+        contains('bookSourceUrl 重复'),
+      );
+      final keys = result.imported.map((s) => s.sourceKey).toList();
+      expect(keys[0], sampleSourceUrl);
+      expect(keys[1], isNotEmpty);
+      expect(keys[1], isNot(sampleSourceUrl));
+      expect((await repo.getAll()).map((s) => s.sourceKey).toList(), keys);
     });
   });
 
@@ -219,7 +273,13 @@ void main() {
     });
 
     test('save 非法书源抛出 BookSourceValidationException，message 含字段与原因', () async {
-      final source = BookSource(bookSourceUrl: 'bad-url', bookSourceName: '');
+      // 地址格式非法与空名称只是 warning，改用仍会判 error 的取值越界字段。
+      final source = BookSource(
+        bookSourceUrl: 'https://example.test/save-bad',
+        bookSourceName: '坏源',
+        bookSourceType: 9,
+        respondTime: -1,
+      );
 
       await expectLater(
         () => repo.save(source),
@@ -228,9 +288,10 @@ void main() {
             (e) => e.message,
             'message',
             allOf(
-              contains('bookSourceUrl'),
-              contains('bookSourceName'),
-              contains('必填字段'),
+              contains('bookSourceType'),
+              contains('respondTime'),
+              contains('取值必须在 0'),
+              contains('不能为负数'),
             ),
           ),
         ),
@@ -256,11 +317,21 @@ void main() {
       );
       expect(ok.isValid, isTrue);
 
-      final bad = await repo.validate(
+      // 空地址与空名称只是 warning：结果仍然合法，但会给出对应字段提示。
+      final warningOnly = await repo.validate(
         BookSource(bookSourceUrl: '', bookSourceName: ''),
       );
+      expect(warningOnly.isValid, isTrue);
+      expect(
+        warningOnly.warnings.map((issue) => issue.field),
+        containsAll(<String>['bookSourceUrl', 'bookSourceName']),
+      );
+
+      final bad = await repo.validate(
+        BookSource(bookSourceUrl: '', bookSourceName: '', bookSourceType: 9),
+      );
       expect(bad.isValid, isFalse);
-      expect(bad.errors.map((i) => i.field), contains('bookSourceUrl'));
+      expect(bad.errors.map((i) => i.field), contains('bookSourceType'));
     });
 
     test('initialSources 预置书源，getAll 保持顺序', () async {

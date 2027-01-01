@@ -240,7 +240,7 @@ void main() {
       final json =
           '[${_sourceJson(url: 'https://example.test/a', name: '同名书源', searchUrl: 'https://example.test/new?q={{key}}', comment: '新规则')},'
           '${_sourceJson(url: 'https://example.test/b', name: '书源乙')},'
-          '{"bookSourceUrl":"https://example.test/bad","bookSourceName":""}]';
+          '{"bookSourceUrl":"https://example.test/bad","bookSourceName":"坏书源","bookSourceType":9}]';
       final file = _FakePlatformFile(
         name: 'mixed.json',
         chunks: <Uint8List>[_bytesOf(json)],
@@ -623,22 +623,24 @@ void main() {
       expect(await services.repository.getAll(), isEmpty);
     });
 
-    test('合法 JSON 但不是书源时提示校验失败', () async {
+    test('合法 JSON 对象缺少书源字段时按 Legado 全量口径原样导入', () async {
       final file = _FakePlatformFile(
         name: 'not_source.json',
         chunks: <Uint8List>[_bytesOf('{"hello":"world"}')],
       );
 
-      await expectLater(
-        _serviceWithFile(services, file: file).pickAndImportFile(),
-        throwsA(
-          isA<SourceImportException>()
-              .having((error) => error.canRetry, 'canRetry', isFalse)
-              .having((error) => error.detail, 'detail', isNull)
-              .having((error) => error.message, 'message', contains('校验')),
-        ),
-      );
-      expect(await services.repository.getAll(), isEmpty);
+      final outcome = await _serviceWithFile(
+        services,
+        file: file,
+      ).pickAndImportFile();
+
+      expect(outcome!.importedCount, 1);
+      expect(outcome.failedCount, 0);
+      expect(outcome.hasFailures, isFalse);
+      final all = await services.repository.getAll();
+      expect(all, hasLength(1));
+      expect(all.single.bookSourceUrl, '');
+      expect(all.single.bookSourceName, '');
     });
 
     test('校验错误不展示底层原始字段值', () async {
@@ -646,7 +648,10 @@ void main() {
       final file = _FakePlatformFile(
         name: 'raw_error.json',
         chunks: <Uint8List>[
-          _bytesOf('{"bookSourceUrl":"$secret","bookSourceName":"书源"}'),
+          _bytesOf(
+            '{"bookSourceUrl":"https://example.test/raw",'
+            '"bookSourceName":"书源","concurrentRate":"$secret"}',
+          ),
         ],
       );
 

@@ -562,6 +562,11 @@ class FileBookSourceRepository
       // 索引只建一次：每条只做常数次哈希查找与登记，整体线性（旧实现在循环内
       // 逐条重建索引，是 O(N²)）。
       final keyIndex = ImportedSourceKeyIndex(next.values);
+      // 空/空白地址条目没有可判重的地址（不进 seenPairs），但仍需非空且唯一的
+      // sourceKey；单独维护已占用键集合，走与导入预览一致的 digest 键分配。
+      final occupiedKeys = <String>{
+        for (final source in next.values) source.sourceKey,
+      };
 
       for (var i = 0; i < rawItems.length; i++) {
         final raw = rawItems[i];
@@ -622,13 +627,22 @@ class FileBookSourceRepository
           continue;
         }
 
-        String? candidateKey;
+        final String candidateKey;
         if (urlKey != null) {
           candidateKey = keyIndex.resolve(canonicalUrl: urlKey, name: name);
+          occupiedKeys.add(candidateKey);
+        } else {
+          // 空/空白 bookSourceUrl 时 sourceKey 会退化为 ''（多条互相覆盖），
+          // 用 digest 键机制分配非空且唯一的本地键（与导入预览一致）。
+          candidateKey = BookSource.allocateSourceKeyInto(
+            '',
+            name,
+            occupiedKeys,
+          );
         }
 
         final parsed = BookSource.fromJson(json);
-        final source = candidateKey == null || candidateKey == parsed.sourceKey
+        final source = candidateKey == parsed.sourceKey
             ? parsed
             : parsed.copyWith(sourceKey: candidateKey);
         next[source.sourceKey] = source;

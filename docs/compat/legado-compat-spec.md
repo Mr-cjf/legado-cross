@@ -12,7 +12,7 @@
 
 **顶层字段**：`bookSourceUrl`（主键）、`bookSourceName`、`bookSourceGroup`、`bookSourceType`（0 文本 / 1 音频 / 2 图片 / 3 文件 / 4 视频）、`bookUrlPattern`、`customOrder`、`enabled`、`enabledExplore`、`jsLib`、`enabledCookieJar`、`concurrentRate`、`header`、`loginUrl`、`loginUi`、`loginCheckJs`、`coverDecodeJs`、`bookSourceComment`、`variableComment`、`lastUpdateTime`、`respondTime`（默认 180000）、`weight`、`exploreUrl`、`exploreScreen`、`ruleExplore`、`searchUrl`、`ruleSearch`、`ruleBookInfo`、`ruleToc`、`ruleContent`、`ruleReview`、`mainJs`（纯 JS 单文件书源）、`eventListener`、`customButton`。
 
-> 本机唯一性说明（2026-12-26，`fix/reader-same-url-sources`，开发中，待复验；非上游协议字段）：本机书源库不再仅按 URL 判重/更新，改为「规范 URL」与「去除两端空格后的名称」都相同才判重复/更新；同址异名书源以内部 `sourceKey` 区分并可同时保留。旧数据与真实 URL 不变，有效 http(s) 地址校验不放宽，导出外部格式不新增该字段。
+> 本机唯一性/校验说明（2026-12-26 初版 `fix/reader-same-url-sources` 为历史口径；2027-01-01 判重/校验口径变更后以下段为准；非上游协议字段）：本机导入判重/更新身份为「导入原始 URL（trim）+ 书源名称（trim）」，不再以 `canonicalSourceUrl` 判重；同批同身份重复按同站变体新增（取消不可选的「冲突」状态，`conflictCount` 恒为 0），已在库同身份按 `lastUpdateTime` 走 update/existing。`BookSource` 新增内部字段 `rawBookSourceUrl`（存储键 `_rawBookSourceUrl`，`toInternalJson` 保留、导出外部 JSON 不带、旧数据 null）；同址异名仍以内部 `sourceKey` 区分并可同时保留，旧数据与真实 URL 不变。校验放宽：`bookSourceUrl` 为空/格式非法、`bookSourceName` 为空为 warning（不阻断导入）；其它字段类型/范围校验保持 error；`canonicalSourceUrl` 对非法 URL 回退 trim 原文（不抛异常）；空/控制字符 canonical 的 `sourceKey` 使用摘要生成键。2026-12-26 原口径（「规范 URL」与「去除两端空格后的名称」都相同才判重、有效 http(s) 地址校验不放宽）作为历史记录保留，已被本次对齐 Legado 全量导入的变更替代（Legado 以书源 URL 为主键、不做 URL 格式校验；真实 36 MB / 9,467 条附件空库 add=9467 / conflict=0 / invalid=0，详见 [book-source-large-import](../versions/book-source-large-import/README.md)）。
 
 **规则对象字段**：
 - `SearchRule`/`ExploreRule`（`BookListRule`）：`checkKeyWord`（仅搜索）、`bookList`、`name`、`author`、`intro`、`kind`、`lastChapter`、`updateTime`、`bookUrl`、`coverUrl`、`wordCount`

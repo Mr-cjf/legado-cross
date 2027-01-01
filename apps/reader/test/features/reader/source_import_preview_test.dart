@@ -185,31 +185,22 @@ void main() {
       );
     });
 
-    test('非 http/https、缺主机与带用户名密码被拒绝', () {
+    test('非法地址不抛异常，回退返回去空白后的原文', () {
       expect(
-        () => canonicalSourceUrl('ftp://example.test/'),
-        throwsA(
-          isA<FormatException>().having(
-            (e) => e.message,
-            'message',
-            contains('http:// 或 https://'),
-          ),
-        ),
+        canonicalSourceUrl('ftp://example.test/'),
+        'ftp://example.test/',
       );
       expect(
-        () => canonicalSourceUrl('example.test/source'),
-        throwsA(isA<FormatException>()),
+        canonicalSourceUrl('example.test/source'),
+        'example.test/source',
       );
       expect(
-        () => canonicalSourceUrl('https://user:pass@example.test/'),
-        throwsA(
-          isA<FormatException>().having(
-            (e) => e.message,
-            'message',
-            contains('用户名或密码'),
-          ),
-        ),
+        canonicalSourceUrl('  https://user:pass@example.test/  '),
+        'https://user:pass@example.test/',
       );
+      expect(canonicalSourceUrl('https://'), 'https://');
+      expect(canonicalSourceUrl('   '), '');
+      expect(canonicalSourceUrl(''), '');
     });
   });
 
@@ -296,7 +287,7 @@ void main() {
       expect(existing.defaultSelectedItems, isEmpty);
     });
 
-    test('fixture 03：能力判定与空名称态（按 Flutter 校验为无效）', () async {
+    test('fixture 03：能力判定与空名称态（空名称按 Legado 口径仍为新增）', () async {
       final service = SourceImportService(services);
       final preview = await service.previewJsonText(
         _fixture('03-mixed-batch.json'),
@@ -328,27 +319,26 @@ void main() {
       expect(missingRule.enabledLabel, '已启用');
 
       final missingName = preview.items[3];
-      expect(missingName.status, SourceImportPreviewStatus.invalid);
-      expect(missingName.statusLabel, '无效');
-      expect(missingName.isSelectable, isFalse);
-      expect(missingName.defaultSelected, isFalse);
-      expect(missingName.source, isNull);
+      expect(missingName.status, SourceImportPreviewStatus.add);
+      expect(missingName.statusLabel, '新增');
+      expect(missingName.isSelectable, isTrue);
+      expect(missingName.defaultSelected, isTrue);
+      expect(missingName.source, isNotNull);
       expect(missingName.rawUrl, 'https://missing-name.invalid');
-      expect(missingName.displayUrl, 'https://missing-name.invalid');
+      expect(missingName.displayUrl, 'https://missing-name.invalid/');
       expect(missingName.displayName, 'missing-name.invalid');
-      expect(missingName.issues, isNotEmpty);
-      expect(missingName.failure, isNotNull);
-      expect(missingName.failure!.index, 3);
+      expect(missingName.issues, isEmpty);
+      expect(missingName.failure, isNull);
 
-      expect(preview.addCount, 3);
-      expect(preview.invalidCount, 1);
-      expect(preview.selectableCount, 3);
-      expect(preview.defaultSelectedItems, hasLength(3));
-      expect(preview.failures, hasLength(1));
+      expect(preview.addCount, 4);
+      expect(preview.invalidCount, 0);
+      expect(preview.selectableCount, 4);
+      expect(preview.defaultSelectedItems, hasLength(4));
+      expect(preview.failures, isEmpty);
       expect(await services.repository.getAll(), isEmpty);
     });
 
-    test('混合状态与输入顺序：新增/已存在/可更新/冲突/无效', () async {
+    test('混合状态与输入顺序：按原始地址+名称判重，无冲突状态', () async {
       await services.repository.save(
         BookSource.fromJson(<String, dynamic>{
           ..._source(
@@ -360,12 +350,14 @@ void main() {
           'searchUrl': 'https://example.test/s?q={{key}}',
         }),
       );
+      // 带导入原文的记录按原文判重：原文写法不同（大小写、片段）视为独立书源。
+      // （无原文旧记录按规范化地址认领的行为由后续专用用例覆盖。）
       await services.repository.save(
         BookSource.fromJson(<String, dynamic>{
           ..._source(url: 'https://example.test/up', name: '本地更新'),
           'lastUpdateTime': 100,
           'searchUrl': 'https://example.test/s?q={{key}}',
-        }),
+        }).copyWith(rawBookSourceUrl: 'https://example.test/up'),
       );
 
       final json = _arrayJson(<Object?>[
@@ -390,7 +382,7 @@ void main() {
           lastUpdateTime: 200,
         ),
         _source(
-          url: 'HTTPS://EXAMPLE.TEST/dup#x',
+          url: 'https://example.test/dup',
           name: '重复一',
           lastUpdateTime: 200,
         ),
@@ -401,6 +393,11 @@ void main() {
           name: '带凭据',
           searchUrl: 'https://example.test/s?q={{key}}',
         ),
+        _source(
+          url: 'https://example.test/type',
+          name: '坏类型',
+          bookSourceType: 9,
+        ),
       ]);
 
       final preview = await SourceImportService(services).previewJsonText(json);
@@ -410,51 +407,78 @@ void main() {
         <SourceImportPreviewStatus>[
           SourceImportPreviewStatus.add,
           SourceImportPreviewStatus.existing,
-          SourceImportPreviewStatus.update,
           SourceImportPreviewStatus.add,
-          SourceImportPreviewStatus.conflict,
+          SourceImportPreviewStatus.add,
+          SourceImportPreviewStatus.add,
+          SourceImportPreviewStatus.add,
           SourceImportPreviewStatus.invalid,
-          SourceImportPreviewStatus.invalid,
+          SourceImportPreviewStatus.add,
           SourceImportPreviewStatus.invalid,
         ],
       );
-      expect(preview.items.map((item) => item.index).toList(), <int>[
-        0,
-        1,
-        2,
-        3,
-        4,
-        5,
-        6,
-        7,
-      ]);
-      expect(preview.addCount, 2);
-      expect(preview.updateCount, 1);
+      expect(
+        preview.items.map((item) => item.index).toList(),
+        <int>[0, 1, 2, 3, 4, 5, 6, 7, 8],
+      );
+      expect(preview.addCount, 6);
+      expect(preview.updateCount, 0);
       expect(preview.existingCount, 1);
-      expect(preview.conflictCount, 1);
-      expect(preview.invalidCount, 3);
-      expect(preview.selectableCount, 4);
+      expect(preview.conflictCount, 0);
+      expect(preview.invalidCount, 2);
+      expect(preview.selectableCount, 7);
 
-      // 已存在 / 可更新附带仓库已有书源；已存在默认不勾选。
+      // 已存在附带仓库已有书源，默认不勾选。
       expect(preview.items[1].existing!.bookSourceName, '本地旧');
       expect(preview.items[1].defaultSelected, isFalse);
+
+      // 原始地址写法不同（大小写、片段）即视为独立书源：同规范地址已有记录
+      // 仍作为新增变体，分配独立本地键并保留导入原文。
+      final rawDifferent = preview.items[2];
+      expect(rawDifferent.status, SourceImportPreviewStatus.add);
+      expect(rawDifferent.existing, isNull);
+      expect(rawDifferent.defaultSelected, isTrue);
+      expect(rawDifferent.source!.bookSourceUrl, 'https://example.test/up');
       expect(
-        preview.items[2].existing!.bookSourceUrl,
-        'https://example.test/up',
+        rawDifferent.source!.rawBookSourceUrl,
+        'https://EXAMPLE.test/up#frag',
       );
-      expect(preview.items[2].defaultSelected, isTrue);
-      expect(preview.items[2].source!.bookSourceUrl, 'https://example.test/up');
+      expect(rawDifferent.source!.sourceKey, isNot('https://example.test/up'));
 
-      // 冲突条目：保留首项，后续项为冲突且不可勾选。
-      expect(preview.items[4].isSelectable, isFalse);
-      expect(preview.items[4].rawUrl, 'https://example.test/dup');
-      expect(preview.items[4].issues.single.message, contains('重复'));
-      expect(preview.items[4].issues.single.message, contains('第 4 项'));
+      // 批内同原文同名的重复条目全部可导入：首个占主键，后续为同站变体键。
+      final dupFirst = preview.items[3];
+      final dupLater = preview.items[4];
+      expect(dupFirst.source!.sourceKey, 'https://example.test/dup');
+      expect(dupLater.isSelectable, isTrue);
+      expect(dupLater.defaultSelected, isTrue);
+      expect(dupLater.issues, isEmpty);
+      expect(dupLater.source!.sourceKey, isNot(dupFirst.source!.sourceKey));
+      expect(dupLater.source!.rawBookSourceUrl, 'https://example.test/dup');
 
-      // 带用户名密码的地址被拒绝，且不回显凭据。
-      expect(preview.items[7].status, SourceImportPreviewStatus.invalid);
-      expect(preview.items[7].issues.single.message, isNot(contains('pass')));
-      expect(preview.failures, hasLength(4));
+      // 空名称只给 warning，仍按原样新增。
+      final emptyName = preview.items[5];
+      expect(emptyName.isSelectable, isTrue);
+      expect(emptyName.source!.bookSourceName, '');
+      expect(emptyName.displayName, 'example.test');
+      expect(emptyName.issues, isEmpty);
+
+      // 带用户名密码的地址不再拒绝，原文保留（仅校验告警）。
+      final credentials = preview.items[7];
+      expect(credentials.isSelectable, isTrue);
+      expect(
+        credentials.source!.bookSourceUrl,
+        'https://user:pass@example.test/sec',
+      );
+      expect(
+        credentials.source!.rawBookSourceUrl,
+        'https://user:pass@example.test/sec',
+      );
+
+      // 字段取值错误仍是无效条目，不进入可勾选集合。
+      final badType = preview.items[8];
+      expect(badType.status, SourceImportPreviewStatus.invalid);
+      expect(badType.source, isNull);
+      expect(badType.issues.single.field, 'bookSourceType');
+      expect(preview.failures, hasLength(2));
 
       // 预览全程不写盘：仓库仍只有预置的两条。
       expect(await services.repository.getAll(), hasLength(2));
@@ -516,15 +540,13 @@ void main() {
       expect(notSource.items.single.isSelectable, isFalse);
       expect(notSource.selectableCount, 0);
 
-      // 校验错误不泄露字段原始值。
+      // 非法地址只给 warning：不再作为无效项，也不把原文放进预览问题。
       final secret = await service.previewJsonText(
         '{"bookSourceUrl":"raw-secret-token-123","bookSourceName":"书源"}',
       );
-      expect(secret.items.single.status, SourceImportPreviewStatus.invalid);
-      expect(
-        secret.items.single.issues.map((issue) => issue.formatted).join('；'),
-        isNot(contains('raw-secret-token-123')),
-      );
+      expect(secret.items.single.status, SourceImportPreviewStatus.add);
+      expect(secret.items.single.issues, isEmpty);
+      expect(secret.items.single.source!.bookSourceUrl, 'raw-secret-token-123');
 
       // 体积上限。
       final limited = SourceImportService(services, maxImportBytes: 10);
@@ -659,7 +681,7 @@ void main() {
       );
     });
 
-    test('同址异名同批新增分别规划独立 sourceKey；批内同名仍冲突', () async {
+    test('同址异名与同批重复条目分别规划独立 sourceKey', () async {
       final preview = await SourceImportService(services).previewJsonText(
         _arrayJson(<Object?>[
           _source(
@@ -691,23 +713,28 @@ void main() {
           SourceImportPreviewStatus.add,
           SourceImportPreviewStatus.add,
           SourceImportPreviewStatus.add,
-          SourceImportPreviewStatus.conflict,
+          SourceImportPreviewStatus.add,
         ],
       );
-      expect(preview.addCount, 3);
-      expect(preview.conflictCount, 1);
+      expect(preview.addCount, 4);
+      expect(preview.conflictCount, 0);
       final keys = preview.items
-          .take(3)
           .map((item) => item.source!.sourceKey)
           .toList();
-      expect(keys.toSet(), hasLength(3));
+      expect(keys.toSet(), hasLength(4));
       expect(keys.first, 'https://example.test/multi/');
       expect(keys[1], isNot(keys.first));
       expect(keys[2], isNot(keys.first));
       expect(keys[2], isNot(keys[1]));
+      expect(keys[3], isNot(keys.first));
+      expect(keys[3], isNot(keys[1]));
+      expect(keys[3], isNot(keys[2]));
+      expect(preview.items[3].isSelectable, isTrue);
+      expect(preview.items[3].defaultSelected, isTrue);
+      expect(preview.items[3].issues, isEmpty);
       expect(
-        preview.items[3].issues.single.message,
-        allOf(contains('重复'), contains('第 1 项')),
+        preview.items[3].source!.rawBookSourceUrl,
+        'https://EXAMPLE.TEST/multi/#same',
       );
       expect(await services.repository.getAll(), isEmpty);
     });
@@ -737,6 +764,93 @@ void main() {
       expect(source.sourceKey, isNot('https://legacy.example.test'));
       expect(await services.repository.getAll(), hasLength(1));
     });
+
+    test('旧记录无导入原文时按规范化地址认领：升级后再次导入同一条目不重复', () async {
+      // 旧版本落盘的记录：bookSourceUrl 已是规范化形式，没有 rawBookSourceUrl。
+      await services.repository.save(
+        BookSource.fromJson(<String, dynamic>{
+          ..._source(
+            url: 'https://x.test/',
+            name: '旧书源',
+            lastUpdateTime: 100,
+          ),
+        }),
+      );
+      final service = SourceImportService(services);
+
+      // incoming 原文不带结尾斜杠，raw 直接匹配未命中，由规范化地址认领旧记录。
+      final existing = await service.previewJsonText(
+        jsonEncode(
+          _source(url: 'https://x.test', name: '旧书源', lastUpdateTime: 50),
+        ),
+      );
+      expect(existing.items.single.status, SourceImportPreviewStatus.existing);
+      expect(existing.items.single.existing!.sourceKey, 'https://x.test/');
+      expect(existing.items.single.sourceKey, 'https://x.test/');
+      expect(existing.addCount, 0);
+      expect(existing.existingCount, 1);
+
+      // 传入较新 lastUpdateTime 时认领为可更新，仍不新增。
+      final update = await service.previewJsonText(
+        jsonEncode(
+          _source(url: 'https://x.test', name: '旧书源', lastUpdateTime: 200),
+        ),
+      );
+      expect(update.items.single.status, SourceImportPreviewStatus.update);
+      expect(update.items.single.existing!.sourceKey, 'https://x.test/');
+      expect(update.items.single.sourceKey, 'https://x.test/');
+      expect(update.addCount, 0);
+      expect(update.updateCount, 1);
+      expect(await services.repository.getAll(), hasLength(1));
+
+      // 同 canonical + name 两条 incoming：第一条认领旧记录，第二条按变体新增。
+      final pair = await service.previewJsonText(
+        _arrayJson(<Object?>[
+          _source(url: 'https://x.test', name: '旧书源', lastUpdateTime: 200),
+          _source(url: 'https://x.test/', name: '旧书源', lastUpdateTime: 200),
+        ]),
+      );
+      expect(
+        pair.items.map((item) => item.status).toList(),
+        <SourceImportPreviewStatus>[
+          SourceImportPreviewStatus.update,
+          SourceImportPreviewStatus.add,
+        ],
+      );
+      expect(pair.items[0].existing!.sourceKey, 'https://x.test/');
+      expect(pair.items[0].sourceKey, 'https://x.test/');
+      expect(pair.items[1].existing, isNull);
+      expect(pair.items[1].source!.rawBookSourceUrl, 'https://x.test/');
+      expect(pair.items[1].sourceKey, isNot('https://x.test/'));
+      expect(pair.addCount, 1);
+      expect(pair.updateCount, 1);
+      expect(await services.repository.getAll(), hasLength(1));
+    });
+
+    test('旧记录认领键包含名称：同规范化地址异名仍新增，不误认领', () async {
+      await services.repository.save(
+        BookSource.fromJson(<String, dynamic>{
+          ..._source(
+            url: 'https://x.test/',
+            name: '旧书源',
+            lastUpdateTime: 100,
+          ),
+        }),
+      );
+      final preview = await SourceImportService(services).previewJsonText(
+        jsonEncode(
+          _source(
+            url: 'https://x.test',
+            name: '异名书源',
+            lastUpdateTime: 200,
+          ),
+        ),
+      );
+      expect(preview.items.single.status, SourceImportPreviewStatus.add);
+      expect(preview.items.single.existing, isNull);
+      expect(preview.addCount, 1);
+      expect(await services.repository.getAll(), hasLength(1));
+    });
   });
 
   group('确认落盘', () {
@@ -749,8 +863,12 @@ void main() {
     test('未勾选任何条目 / 勾选无效项 / 未知序号均不写盘', () async {
       final service = SourceImportService(services);
       final preview = await service.previewJsonText(
-        _fixture('03-mixed-batch.json'),
+        _arrayJson(<Object?>[
+          _source(url: 'https://example.test/ok', name: '可导入'),
+          42,
+        ]),
       );
+      expect(preview.items[1].status, SourceImportPreviewStatus.invalid);
 
       await expectLater(
         service.confirmPreview(preview, selectedIndexes: const <int>[]),
@@ -761,7 +879,7 @@ void main() {
         ),
       );
       await expectLater(
-        service.confirmPreview(preview, selectedIndexes: <int>[3]),
+        service.confirmPreview(preview, selectedIndexes: <int>[1]),
         throwsA(isA<ArgumentError>()),
       );
       await expectLater(
@@ -806,7 +924,42 @@ void main() {
     test('只写入勾选条目，未勾选合法项不落盘；无效项进入失败摘要', () async {
       final service = SourceImportService(services);
       final preview = await service.previewJsonText(
-        _fixture('03-mixed-batch.json'),
+        _arrayJson(<Object?>[
+          _source(
+            url: 'https://search-only.invalid',
+            name: '仅搜索测试源',
+            lastUpdateTime: 1735000001000,
+            searchUrl: 'https://search-only.invalid/s?q={{key}}',
+            ruleSearchBookList: 'class.book-list@tag.li',
+          ),
+          _source(
+            url: 'https://explore-only.invalid',
+            name: '仅发现测试源',
+            lastUpdateTime: 1735000002000,
+            exploreUrl: '[{"title":"全部","url":"/all"}]',
+          ),
+          _source(
+            url: 'https://missing-rule.invalid',
+            name: '有地址缺规则测试源',
+            lastUpdateTime: 1735000003000,
+            searchUrl: 'https://missing-rule.invalid/s?q={{key}}',
+          ),
+          _source(
+            url: 'https://bad-type.invalid',
+            name: '字段取值错误测试源',
+            lastUpdateTime: 1735000004000,
+            bookSourceType: 9,
+          ),
+        ]),
+      );
+      expect(
+        preview.items.map((item) => item.status).toList(),
+        <SourceImportPreviewStatus>[
+          SourceImportPreviewStatus.add,
+          SourceImportPreviewStatus.add,
+          SourceImportPreviewStatus.add,
+          SourceImportPreviewStatus.invalid,
+        ],
       );
 
       final outcome = await service.confirmPreview(
@@ -834,7 +987,7 @@ void main() {
       ]);
     });
 
-    test('变更勾选后只写入新勾选集合，未勾选与失败分别计数', () async {
+    test('变更勾选后只写入新勾选集合，未勾选项分别计数', () async {
       final service = SourceImportService(services);
       final fixture = _fixture('03-mixed-batch.json');
 
@@ -846,10 +999,10 @@ void main() {
       expect(first.importedCount, 1);
       expect(first.addedCount, 1);
       expect(first.updatedCount, 0);
-      expect(first.skippedCount, 2);
-      expect(first.failedCount, 1);
+      expect(first.skippedCount, 3);
+      expect(first.failedCount, 0);
       expect(first.totalCount, 4);
-      expect(first.summary, '成功新增 1 个，失败 1 个，跳过 2 个。');
+      expect(first.summary, '成功新增 1 个，跳过 3 个。');
       expect(
         (await services.repository.getAll())
             .map((s) => s.bookSourceUrl)
@@ -858,6 +1011,7 @@ void main() {
       );
 
       final secondPreview = await service.previewJsonText(fixture);
+      expect(secondPreview.items[0].status, SourceImportPreviewStatus.existing);
       final second = await service.confirmPreview(
         secondPreview,
         selectedIndexes: <int>[1],
@@ -865,10 +1019,10 @@ void main() {
       expect(second.importedCount, 1);
       expect(second.addedCount, 1);
       expect(second.updatedCount, 0);
-      expect(second.skippedCount, 2);
-      expect(second.failedCount, 1);
+      expect(second.skippedCount, 3);
+      expect(second.failedCount, 0);
       expect(second.totalCount, 4);
-      expect(second.summary, '成功新增 1 个，失败 1 个，跳过 2 个。');
+      expect(second.summary, '成功新增 1 个，跳过 3 个。');
       expect(
         (await services.repository.getAll())
             .map((s) => s.bookSourceUrl)
@@ -923,6 +1077,75 @@ void main() {
       expect(all, hasLength(1));
       expect(all.single.bookSourceUrl, 'https://liubai.invalid/');
       expect(all.single.lastUpdateTime, 1700000000000);
+    });
+
+    test('同原文同名批内重复条目落盘后再次导入逐条配对为已存在', () async {
+      final service = SourceImportService(services);
+      final package = _arrayJson(<Object?>[
+        _source(
+          url: 'https://example.test/dup',
+          name: '重复源',
+          lastUpdateTime: 100,
+          ruleSearchBookList: 'class.first',
+        ),
+        _source(
+          url: 'https://example.test/dup',
+          name: '重复源',
+          lastUpdateTime: 300,
+          ruleSearchBookList: 'class.second',
+        ),
+      ]);
+      final preview = await service.previewJsonText(package);
+      expect(
+        preview.items.map((item) => item.status).toList(),
+        <SourceImportPreviewStatus>[
+          SourceImportPreviewStatus.add,
+          SourceImportPreviewStatus.add,
+        ],
+      );
+      final firstKey = preview.items[0].source!.sourceKey;
+      final secondKey = preview.items[1].source!.sourceKey;
+      expect(firstKey, 'https://example.test/dup');
+      expect(secondKey, isNot(firstKey));
+
+      final outcome = await service.confirmPreview(
+        preview,
+        selectedIndexes: <int>[0, 1],
+      );
+      expect(outcome.addedCount, 2);
+      expect(outcome.skippedCount, 0);
+      expect(await services.repository.getAll(), hasLength(2));
+
+      // 再次导入同一批：两条各自命中自己的记录，即使第 2 条更新时间较新也不
+      // 触发更新，默认勾选为空。
+      final again = await service.previewJsonText(package);
+      expect(
+        again.items.map((item) => item.status).toList(),
+        <SourceImportPreviewStatus>[
+          SourceImportPreviewStatus.existing,
+          SourceImportPreviewStatus.existing,
+        ],
+      );
+      expect(again.items[0].sourceKey, firstKey);
+      expect(again.items[1].sourceKey, secondKey);
+      expect(again.defaultSelectedItems, isEmpty);
+
+      final skipped = await service.confirmPreview(
+        again,
+        selectedIndexes: <int>[0, 1],
+      );
+      expect(skipped.importedCount, 0);
+      expect(skipped.skippedCount, 2);
+      expect(skipped.failedCount, 0);
+      expect(skipped.summary, '跳过 2 个。');
+      final all = await services.repository.getAll();
+      expect(all, hasLength(2));
+      final byKey = <String, BookSource>{
+        for (final source in all) source.sourceKey: source,
+      };
+      expect(byKey[firstKey]!.ruleSearch.bookList, 'class.first');
+      expect(byKey[secondKey]!.ruleSearch.bookList, 'class.second');
+      expect(byKey[secondKey]!.lastUpdateTime, 300);
     });
 
     test('保留本地名称/分组/开关：verify 开关取交集、时间取较新', () async {
@@ -983,7 +1206,7 @@ void main() {
       expect(saved.bookSourceUrl, 'https://liubai.invalid/');
     });
 
-    test('既有非规范 URL（缺尾斜杠）更新时原地覆盖，不产生重复书源', () async {
+    test('旧记录无内部原文时按书源地址判重，同原文更新原地覆盖并保留原文', () async {
       Future<AppServices> seeded() async {
         final seededServices = createDefaultAppServices();
         await seededServices.repository.save(
@@ -1005,7 +1228,7 @@ void main() {
 
       final incoming = jsonEncode(<String, dynamic>{
         ..._source(
-          url: 'https://LEGACY.EXAMPLE.TEST/',
+          url: 'https://legacy.example.test',
           name: '本地名',
           group: '导入组',
           enabled: true,
@@ -1049,6 +1272,18 @@ void main() {
       expect(plainAll.single.bookSourceName, '本地名');
       expect(plainAll.single.bookSourceGroup, '导入组');
       expect(plainAll.single.lastUpdateTime, 200);
+      expect(plainAll.single.rawBookSourceUrl, 'https://legacy.example.test');
+
+      // 更新后再次导入同一原文：仍按原文判重为已存在（原文在更新时保留）。
+      final againPreview = await plainService.previewJsonText(incoming);
+      expect(
+        againPreview.items.single.status,
+        SourceImportPreviewStatus.existing,
+      );
+      expect(
+        againPreview.items.single.existing!.sourceKey,
+        'https://legacy.example.test',
+      );
 
       // 保留本地：名称/分组保留旧值，URL 仍沿用仓库旧值。
       final kept = await seeded();
@@ -1068,7 +1303,7 @@ void main() {
       expect(keptAll.single.lastUpdateTime, 200);
     });
 
-    test('既有非规范 URL（大写主机名与 fragment）更新时原地覆盖，不产生重复书源', () async {
+    test('旧记录保留非规范 URL（大写主机名与 fragment）时，同原文更新原地覆盖', () async {
       Future<AppServices> seeded() async {
         final seededServices = createDefaultAppServices();
         await seededServices.repository.save(
@@ -1090,7 +1325,7 @@ void main() {
 
       final incoming = jsonEncode(<String, dynamic>{
         ..._source(
-          url: 'https://example.test/Upper',
+          url: 'HTTPS://Example.TEST/Upper#frag',
           name: '本地大写源',
           group: '导入组',
           enabled: true,
@@ -1123,6 +1358,10 @@ void main() {
       expect(plainAll.single.sourceKey, 'HTTPS://Example.TEST/Upper#frag');
       expect(plainAll.single.bookSourceName, '本地大写源');
       expect(plainAll.single.lastUpdateTime, 200);
+      expect(
+        plainAll.single.rawBookSourceUrl,
+        'HTTPS://Example.TEST/Upper#frag',
+      );
 
       // 保留本地。
       final kept = await seeded();
@@ -1361,7 +1600,7 @@ void main() {
       final updatePreview = await service.previewJsonText(
         jsonEncode(<String, dynamic>{
           ..._source(
-            url: 'https://LEGACY.example.test/#frag',
+            url: 'https://LEGACY.EXAMPLE.TEST/',
             name: '新书店',
             group: '改后组',
             lastUpdateTime: 300,
@@ -1394,12 +1633,16 @@ void main() {
       expect(newAfterUpdate.sourceKey, canonical);
       expect(newAfterUpdate.bookSourceGroup, '改后组');
       expect(newAfterUpdate.lastUpdateTime, 300);
+      expect(
+        newAfterUpdate.rawBookSourceUrl,
+        'https://LEGACY.EXAMPLE.TEST/',
+      );
 
-      // 再只更新旧记录：沿用它原有的非规范 URL 与键，新记录不受影响。
+      // 再只更新旧记录：沿用它原有的 URL 与键，新记录不受影响。
       final oldUpdatePreview = await service.previewJsonText(
         jsonEncode(<String, dynamic>{
           ..._source(
-            url: 'https://legacy.example.test/#other',
+            url: 'https://legacy.example.test',
             name: '旧书店',
             group: '旧新组',
             lastUpdateTime: 250,
@@ -1581,6 +1824,52 @@ void main() {
 
       // 未使用的 preview 也不应影响任何仓库状态。
       expect(preview.items.single.status, SourceImportPreviewStatus.add);
+    });
+
+    test('旧记录认领确认：更新旧记录并补写导入原文，再次导入为已存在', () async {
+      await services.repository.save(
+        BookSource.fromJson(<String, dynamic>{
+          ..._source(
+            url: 'https://x.test/',
+            name: '旧书源',
+            group: '旧组',
+            lastUpdateTime: 100,
+          ),
+        }),
+      );
+      final service = SourceImportService(services);
+      final incoming = jsonEncode(
+        _source(
+          url: 'https://x.test',
+          name: '旧书源',
+          group: '新组',
+          lastUpdateTime: 200,
+        ),
+      );
+      final preview = await service.previewJsonText(incoming);
+      expect(preview.items.single.status, SourceImportPreviewStatus.update);
+      expect(preview.items.single.source!.sourceKey, 'https://x.test/');
+
+      final outcome = await service.confirmPreview(
+        preview,
+        selectedIndexes: <int>[0],
+      );
+      expect(outcome.addedCount, 0);
+      expect(outcome.updatedCount, 1);
+      final all = await services.repository.getAll();
+      expect(all, hasLength(1));
+      expect(all.single.sourceKey, 'https://x.test/');
+      expect(all.single.bookSourceUrl, 'https://x.test/');
+      expect(all.single.rawBookSourceUrl, 'https://x.test');
+      expect(all.single.bookSourceGroup, '新组');
+      expect(all.single.lastUpdateTime, 200);
+
+      // 再次导入同一原文：直接按原文匹配为已存在，不重复新增。
+      final again = await service.previewJsonText(incoming);
+      expect(again.items.single.status, SourceImportPreviewStatus.existing);
+      expect(again.items.single.sourceKey, 'https://x.test/');
+      expect(again.addCount, 0);
+      expect(await services.repository.getAll(), hasLength(1));
     });
   });
 }

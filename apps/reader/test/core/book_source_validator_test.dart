@@ -21,7 +21,7 @@ void main() {
       expect(result.issues, isEmpty);
     });
 
-    test('缺 bookSourceUrl / 空 url / 格式非法均报错并指明字段', () {
+    test('缺 bookSourceUrl / 空 url / 格式非法仅给 warning，不阻止导入', () {
       final cases = <String, String>{
         '': '必填字段，不能为空',
         '   ': '必填字段，不能为空',
@@ -33,26 +33,29 @@ void main() {
       cases.forEach((url, expectedMessage) {
         final source = BookSource(bookSourceUrl: url, bookSourceName: 'x');
         final result = _validator.validate(source);
-        expect(result.isValid, isFalse, reason: 'url="$url"');
-        final issue = result.errors.singleWhere(
+        expect(result.isValid, isTrue, reason: 'url="$url"');
+        expect(result.errors, isEmpty, reason: 'url="$url"');
+        final issue = result.warnings.singleWhere(
           (i) => i.field == 'bookSourceUrl',
           orElse: () => throw StateError('url="$url" 未报 bookSourceUrl'),
         );
         expect(issue.message, contains(expectedMessage), reason: 'url="$url"');
+        expect(issue.severity, ValidationSeverity.warning, reason: 'url="$url"');
         expect(issue.formatted, startsWith('bookSourceUrl: '));
       });
     });
 
-    test('空 bookSourceName 报错', () {
+    test('空 bookSourceName 仅给 warning，不阻止导入', () {
       for (final name in <String>['', '   ']) {
         final source = BookSource(
           bookSourceUrl: sampleSourceUrl,
           bookSourceName: name,
         );
         final result = _validator.validate(source);
-        expect(result.isValid, isFalse);
+        expect(result.isValid, isTrue);
+        expect(result.errors, isEmpty);
         expect(
-          result.errors.any(
+          result.warnings.any(
             (i) => i.field == 'bookSourceName' && i.message.contains('必填'),
           ),
           isTrue,
@@ -282,13 +285,17 @@ void main() {
       expect(result.errors.single.message, contains('数组'));
     });
 
-    test('类型错误与值错误同时上报', () {
+    test('类型错误（error）与地址格式警告（warning）同时上报', () {
       final result = _validator.validateJson(<String, dynamic>{
         'bookSourceUrl': 'bad-url',
         'bookSourceName': 123,
       });
-      final fields = result.errors.map((i) => i.field).toSet();
-      expect(fields, containsAll(<String>['bookSourceUrl', 'bookSourceName']));
+      expect(result.isValid, isFalse);
+      final errorFields = result.errors.map((i) => i.field).toSet();
+      expect(errorFields, contains('bookSourceName'));
+      expect(errorFields, isNot(contains('bookSourceUrl')));
+      final warningFields = result.warnings.map((i) => i.field).toSet();
+      expect(warningFields, contains('bookSourceUrl'));
     });
   });
 
@@ -342,14 +349,15 @@ void main() {
       expect(result.issues, isEmpty);
     });
 
-    test('单条书源错误带序号前缀', () {
+    test('单条书源 warning 带序号前缀', () {
       final bad = <String, dynamic>{
         'bookSourceUrl': 'bad-url',
         'bookSourceName': '示例',
       };
       final result = _validator.validateBatchJson(<Object?>[bad]);
-      expect(result.isValid, isFalse);
-      expect(result.errors.any((i) => i.field == '[0].bookSourceUrl'), isTrue);
+      expect(result.isValid, isTrue);
+      expect(result.errors, isEmpty);
+      expect(result.warnings.any((i) => i.field == '[0].bookSourceUrl'), isTrue);
     });
   });
 }

@@ -3,10 +3,10 @@
 | 字段 | 内容 |
 | --- | --- |
 | 需求标识 | book-source-large-import |
-| 需求名称 | 支持导入 36 MB / 9,467 条 Legado 大书源：导入上限提升、UTF-8 字节口径、导入与日常读写性能优化 |
+| 需求名称 | 支持导入 36 MB / 9,467 条 Legado 大书源：导入上限提升、UTF-8 字节口径、导入与日常读写性能优化；2027-01-01 判重/校验口径对齐 Legado 全量导入（原始 URL + 名称判重、URL 格式/空名称改 warning） |
 | 绑定功能分支 | `dsh-20ac0cd4-6015` |
 | 目标合并分支 | main |
-| 需求状态 | 已发布（v1.0.21 / 1.0.21+22，PR #44 合并 `a0239cd`，2027-01-01；`flutter analyze --no-pub` 0 issue、全量 `flutter test --no-pub` +3890 通过 / ~14 跳过；真实 36 MB 附件端到端测试通过；Android 真机实测完成：预览 8589 ms、确认 1833 ms，新增 8597 / 已存在 41 / 冲突 745 / 无效 84；Windows 真机大书源导入实测未做） |
+| 需求状态 | 已发布（v1.0.21 / 1.0.21+22，PR #44 合并 `a0239cd`，2027-01-01；`flutter analyze --no-pub` 0 issue、全量 `flutter test --no-pub` +3890 通过 / ~14 跳过；真实 36 MB 附件端到端测试通过；Android 真机实测完成：预览 8589 ms、确认 1833 ms，新增 8597 / 已存在 41 / 冲突 745 / 无效 84；Windows 真机大书源导入实测未做）；2027-01-01 判重/校验口径对齐 Legado 全量导入的变更待验收（版本号 `1.0.24+25`；真实 36 MB / 9,467 条附件空库测试 add=9467 / conflict=0 / invalid=0、落盘/重开 9,467、再次导入全部 existing；全量检查计数与 PR/合并、真机验收待按最新代码补记） |
 | 创建日期 | 2027-01-01 |
 | 更新日期 | 2027-01-01（含 PR #44 合并、v1.0.21 正式版发布与 Android 真机实测记录回写） |
 
@@ -29,8 +29,20 @@
 - 界面：大文件识别加载态与不确定进度条；书源管理页筛选缓存、输入防抖与「清除筛选」；添加书源单源下拉截断与可搜索分页弹窗。
 - 新增规模测试 `apps/reader/test/core/persistence/book_source_scale_test.dart` 及对应单测。
 - 同步根 [README.md](../../../README.md)、[source-file-import](../source-file-import/README.md)、[flutter-map.md](../../design/modu-ui-handoff/flutter-map.md) 与[版本需求索引](../README.md)。
+- 2027-01-01 追加：对齐 Legado 全量导入，判重身份改为「原始 URL（trim）+ 书源名称（trim）」，`bookSourceUrl` 为空/格式非法与 `bookSourceName` 为空改为 warning；`BookSource` 新增内部字段 `rawBookSourceUrl`（不导出）。
 
-明确排除：不改书源 JSON 格式、判重与更新规则（规范 URL 与去空白名称都相同才判重复）、校验规则与规则引擎；不改变粘贴 JSON 的 2 MiB 限制；未做 isolate 后台化（解析仍在主 isolate 执行）；不涉及下载直链、版本号、发布声明与真机验收。
+明确排除（2027-01-01 调整）：不改书源 JSON 格式与规则引擎；不改变粘贴 JSON 的 2 MiB 限制；未做 isolate 后台化（解析仍在主 isolate 执行）；不涉及下载直链、版本号、发布声明与真机验收。原排除项「判重与更新规则（规范 URL 与去空白名称都相同才判重复）、校验规则」已由 2027-01-01 全量导入口径变更替代（见下节与变更记录）。
+
+## 判重/校验口径变更（对齐 Legado 全量导入，2027-01-01）
+
+当前有效口径（与本文既有判重/校验描述冲突处以本节及变更记录为准）：
+
+- **背景**：真实 36 MB / 9,467 条附件中，745 条与同批次更早条目规范化 URL 相同（多数只差 `#片段` 或结尾 `/`）、82 条 URL 非有效 http(s)、1 条 URL 与名称均为空；旧口径产生 add=8638、conflict=745、invalid=84，无法全量导入。Legado 以书源 URL 为主键、不做 URL 格式校验，可以直接导入全部 9,467 条；本机据此对齐。
+- **原始 URL 内部字段**：`BookSource` 新增内部字段 `rawBookSourceUrl`（存储键 `_rawBookSourceUrl`；`toInternalJson` 保留、导出 Legado JSON 不带、旧数据 null）；判重时取 `source.rawBookSourceUrl ?? source.bookSourceUrl` 后 trim。
+- **判重身份**：由「规范 URL + 去空白名称」改为「导入原始 URL（trim）+ 书源名称（trim）」，不再使用 `canonicalSourceUrl` 判重；同批内同身份重复按同站变体新增（不再产生不可选的「冲突」状态，`conflictCount` 恒为 0），由 `allocateSourceKey` 分配 `~2`、`~3`… 变体键；已在库同身份条目按 `lastUpdateTime` 走 update/existing。
+- **校验放宽**：`bookSourceUrl` 为空或格式非法、`bookSourceName` 为空由 error 改为 warning（不阻断导入）；其它字段类型/范围校验保持 error。`canonicalSourceUrl` 对非法 URL 不再抛异常，回退返回 trim 后的原文；空或含控制字符的 canonical 地址在分配 `sourceKey` 时改用摘要生成键。
+- **不变项**：书源 JSON 格式与规则引擎不变；旧数据与真实 URL 不变；导出外部格式不新增内部字段。
+- **实测结果（真实 36 MB / 9,467 条附件，空库）**：预览 add=9467 / conflict=0 / invalid=0；确认落盘 9,467 条；重新打开读回 9,467 条；再次导入 9,467 条全部 existing，不新增、revision 不变。耗时：预览 1962 ms、确认 1985 ms、重开 1434 ms、`getAll()` 0 ms。
 
 ## 功能与行为（改动摘要）
 
@@ -77,9 +89,10 @@
   - 再次预览同一文件 9,467 条：1460 ms
   - 再次确认 3 条已存在书源：78 ms
 - 上述数字仅为本容器单次测量，不代表 CI、其他机器或真机；正式验收以实际运行输出为准。
-- 全量 `flutter analyze --no-pub` 0 issue；全量 `flutter test --no-pub` +3890 通过 / ~14 跳过；真实 36 MB 附件端到端测试通过：预览 3.7 s、确认 2.4 s、重开 1.7 s、`getAll()` 1 ms，add=8638、conflict=745、invalid=84，重开后读回 8638 条，再次导入全部「已存在」。
+- 全量 `flutter analyze --no-pub` 0 issue；全量 `flutter test --no-pub` +3890 通过 / ~14 跳过；真实 36 MB 附件端到端测试通过：预览 3.7 s、确认 2.4 s、重开 1.7 s、`getAll()` 1 ms，add=8638、conflict=745、invalid=84，重开后读回 8638 条，再次导入全部「已存在」（2027-01-01 判重/校验口径变更前记录，历史保留）。
 - **PR 与发布**：PR #44 已合并 main（合并提交 `a0239cd`，2027-01-01T06:04:36Z；修复提交 `752e07f`）；随 1.0.21 正式版发布 `v1.0.21`（Latest Release，Release id `506237318`，target `ee24863`，版本号 `1.0.21+22`（提交 `9268875`）；构建 CI run `53105013390` success，14 job：12 success / 2 skipped）。本版提供 Android APK、Windows x64 ZIP、Linux x64 tar.gz 与 `SHA256SUMS.txt` 四资产及带版本号副本，未上传 macOS 发行包（unsigned 未上传）。
 - **Android 真机实测**（2027-01-01）：导入预览 8589 ms、确认 1833 ms，均可完成；结果为新增 8597 / 已存在 41 / 冲突 745 / 无效 84（合计 9,467 条）。Windows 真机大书源导入实测未做。
+- 2027-01-01 判重/校验口径变更（对齐 Legado 全量导入）后，真实 36 MB / 9,467 条附件端到端测试通过（空库）：预览 add=9467 / conflict=0 / invalid=0（1962 ms）；确认落盘 9,467 条（1985 ms）；重新打开读回 9,467 条（1434 ms）；`getAll()` 0 ms；再次导入 9,467 条全部 existing，不新增、revision 不变。全量检查计数与真机验收待按最新代码实际运行后补记。
 
 ## 验收命令
 
@@ -102,7 +115,7 @@ flutter test --no-pub
 - `book_source_scale_test.dart`：通过，打印上述 7 条 `PERF`；重新 open 后条数 == 9,467，再次导入 0 add、全部「已存在」，命令式确认全部 skipped。
 - 导入与弹窗测试：全部通过，覆盖「默认上限为 64 MiB，超过原 2 MiB 的文件可以正常导入」「下载带 64 MiB 响应上限与 300 秒超时，URL 导入按文件上限判定体积」「响应体超限与下载超时的独立提示」「文本体积按 UTF-8 字节数判定」「sourceKey 线性分配」「大量书源选择器」「筛选防抖与清除筛选」等新增用例。
 - 仓库与原子存储测试：全部通过，覆盖读共享/写隔离、`_jsonContentEquals` 内容判定、备份轮转指纹快速路径与回退场景。
-- 全量 `flutter test --no-pub`：通过（+3890 通过 / ~14 跳过）。
+- 全量 `flutter test --no-pub`：通过（+3890 通过 / ~14 跳过；该计数为 2027-01-01 判重/校验口径变更前记录，最新全量结果待实际运行更新）。
 
 ## 已知限制与后续
 
@@ -127,3 +140,4 @@ flutter test --no-pub
 | --- | --- | --- | --- | --- |
 | 2027-01-01 | 用户要求支持导入 36 MB 大书源（真实附件 36,002,139 字节 / 9,467 条） | 新增本需求：文件导入上限 16 MiB → 64 MiB；地址下载按 64 MiB 限额、超时 300 秒；粘贴 JSON 保持 2 MiB；体积判定统一按 UTF-8 字节数；导入/仓库读写/UI 性能优化；新增规模测试 | 导入服务与限额工具、书源模型与键分配、校验器、文件仓库、原子存储、添加书源与书源管理页、测试、根 README、source-file-import 与 flutter-map 文档、版本索引 | 代码、测试与文档已完成并本地提交；全量检查与真实 36 MB 附件端到端测试通过；PR/合并与真机验收待补 |
 | 2027-01-01 | 用户授权合并与发布后回写需求状态及 Android 真机实测记录 | 原「待验收（…PR/合并与真机验收待实际结果）」→ 已发布（v1.0.21 / 1.0.21+22，PR #44 合并 `a0239cd`，2027-01-01）；补录 v1.0.21 正式版发布（target `ee24863`）与 Android 真机实测（预览 8589 ms、确认 1833 ms；新增 8597 / 已存在 41 / 冲突 745 / 无效 84） | 本文档、[版本与功能分支规范](../README.md) 需求索引 | 同步需求状态、阶段成果与已知限制；未改代码与版本号；Windows 真机大书源导入实测未做 |
+| 2027-01-01 | 对齐 Legado 全量导入（真实 36 MB / 9,467 条附件按旧口径为 add=8638 / conflict=745 / invalid=84，无法全部导入；Legado 以书源 URL 为主键、不做 URL 格式校验） | 判重身份改为「原始 URL（trim）+ 书源名称（trim）」，不再使用 `canonicalSourceUrl` 判重；新增内部字段 `rawBookSourceUrl`（存储键 `_rawBookSourceUrl`，`toInternalJson` 保留、导出 JSON 不带、旧数据 null）；同批同身份重复按同站变体新增（取消冲突状态，`conflictCount` 恒 0），已在库同身份按 `lastUpdateTime` 走 update/existing；`bookSourceUrl` 为空/格式非法、`bookSourceName` 为空改为 warning，其它字段类型/范围校验保持 error；`canonicalSourceUrl` 对非法 URL 回退 trim 原文（不抛异常），空/控制字符 canonical 的 `sourceKey` 改用摘要生成键 | 书源模型与内部存储、校验器、导入预览与确认、相关测试、本文档及关联文档 | 真实 36 MB / 9,467 条附件空库结果：add=9467 / conflict=0 / invalid=0，确认落盘 9,467，重新打开读回 9,467，再次导入 9,467 条全部 existing、不新增、revision 不变（预览 1962 ms、确认 1985 ms、重开 1434 ms、`getAll()` 0 ms）；旧口径 8638/745/84 结果保留为历史；全量检查计数与真机验收待按最新代码补记 |

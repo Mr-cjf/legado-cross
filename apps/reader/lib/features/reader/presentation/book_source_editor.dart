@@ -255,9 +255,16 @@ class _BookSourceEditorState extends State<BookSourceEditor>
     final errors = <String, String>{};
     final draft = _draft(errors);
     final inspection = widget.validator.validateJson(draft);
-    for (final issue in inspection.errors) {
+    // 手动编辑仍要求源 URL 与源名称：全量导入把两者降为 warning 以便按 Legado
+    // 口径落盘，但编辑器表单没有必填项会保存出无法定位的空书源，这里仍按
+    // 错误标记到对应字段并阻止保存。
+    const requiredFields = <String>{'bookSourceUrl', 'bookSourceName'};
+    for (final issue in inspection.issues) {
       final field = issue.field.split('.').first;
-      errors.putIfAbsent(field, () => issue.message);
+      if (issue.severity == ValidationSeverity.error ||
+          requiredFields.contains(field)) {
+        errors.putIfAbsent(field, () => issue.message);
+      }
     }
     if (errors.isNotEmpty) {
       _log.note(
