@@ -6,6 +6,13 @@
 /// - `getKey()` 与 `bookSourceUrl` 返回**真实书源 URL**（`BookSource` 的
 ///   `bookSourceUrl` 持久字段），不是内部 `sourceKey`；页面 `baseUrl` 与内部
 ///   `sourceKey` 各自独立字段，互不替代。
+/// - `key` 是 Legado `BookSource.getKey()` 的 JS 属性别名（Rhino 会把
+///   `source.key` 解析到 `getKey()`）：取值与 `getKey()` 完全相同，即真实
+///   书源 URL（书源脚本常用 `var su = source.key` 拼地址）。`sourceKey`
+///   字段仍是内部键，两者缺省时取值相同、同址异名时不同。
+/// - `loginUrl` 是书源持久字段 `loginUrl` 的原样快照（登录脚本/登录地址）；
+///   书源未配置时为 null（键仍存在，脚本读取不抛 ReferenceError）。
+/// - `enabledCookieJar` 是书源持久字段 `enabledCookieJar` 的布尔快照。
 /// - `getVariable()` 与 `variable` 返回**真实可空书源变量**（书源 `variable`
 ///   持久字段）：书源未配置时为 null；空串保持空串，不做 trim，也不填充默认值。
 /// - `header` 是过滤后的书源公开请求头 JSON 文本（对齐 Legado `BookSource.header`
@@ -91,6 +98,8 @@ Map<String, String> _sanitizeHeaders(Map<String, String> headers) {
 /// 构造只读 `source` 快照桥。
 ///
 /// - [bookSourceUrl]：真实书源 URL，`getKey()` / `bookSourceUrl` 原样返回。
+/// - [loginUrl]：书源 `loginUrl` 快照，`loginUrl` 原样返回（可为 null）。
+/// - [enabledCookieJar]：书源 `enabledCookieJar` 布尔快照。
 /// - [variable]：真实可空书源变量，`getVariable()` / `variable` 原样返回。
 /// - [baseUrl]：当前页面 URL（默认空串），与书源 URL 相互独立。
 /// - [sourceKey]：内部书源主键；为 null 或空串时回退 [bookSourceUrl]。
@@ -101,8 +110,10 @@ Map<String, String> _sanitizeHeaders(Map<String, String> headers) {
 Map<String, dynamic> buildJsSourceBridge({
   required String bookSourceUrl,
   String? variable,
+  String? loginUrl,
   String baseUrl = '',
   String? sourceKey,
+  bool enabledCookieJar = false,
   Map<String, String> headers = const <String, String>{},
   JsSourceVariableStore? variableStore,
   void Function(String code, String member)? onHostError,
@@ -149,7 +160,11 @@ Map<String, dynamic> buildJsSourceBridge({
 
   final bridge = <String, dynamic>{
     'getKey': getKey,
+    // Legado `BookSource.getKey()` 的 Rhino 属性别名；与 `getKey()` 同值。
+    'key': bookSourceUrl,
     'bookSourceUrl': bookSourceUrl,
+    'loginUrl': loginUrl,
+    'enabledCookieJar': enabledCookieJar,
     'getVariable': getVariable,
     'variable': currentVariable,
     'baseUrl': baseUrl,

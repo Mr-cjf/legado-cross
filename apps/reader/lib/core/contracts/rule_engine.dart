@@ -319,6 +319,7 @@ class RuleContext {
     this.sourceVariable,
     this.sourceHeaders = const <String, String>{},
     this.sourceEnabledCookieJar = false,
+    this.sourceLoginUrl,
     this.charset,
     this.xpathElementAsXml = false,
     this.cssElementAsHtml = false,
@@ -370,6 +371,13 @@ class RuleContext {
   /// 仍随请求附带。默认 false：未显式声明时保持桥接层不写 Cookie 的既有行为。
   final bool sourceEnabledCookieJar;
 
+  /// 书源快照：书源持久字段 `loginUrl`（登录地址 / 登录脚本文本）。
+  ///
+  /// 仅来自真实书源持久字段；书源未配置时为 null。供 JS 规则按 Legado
+  /// 语义读取 `source.loginUrl`（部分书源会 `eval(String(source.loginUrl))`
+  /// 执行登录脚本，或用它拼登录地址）。
+  final String? sourceLoginUrl;
+
   /// 页面字符集（null 表示自动检测）。
   final String? charset;
 
@@ -416,6 +424,7 @@ class RuleContext {
     sourceVariable: sourceVariable,
     sourceHeaders: sourceHeaders,
     sourceEnabledCookieJar: sourceEnabledCookieJar,
+    sourceLoginUrl: sourceLoginUrl,
     charset: charset,
     xpathElementAsXml: xpathElementAsXml,
     cssElementAsHtml: cssElementAsHtml,
@@ -436,6 +445,7 @@ class RuleContext {
     sourceVariable: sourceVariable,
     sourceHeaders: sourceHeaders,
     sourceEnabledCookieJar: sourceEnabledCookieJar,
+    sourceLoginUrl: sourceLoginUrl,
     charset: charset,
     xpathElementAsXml: value,
     cssElementAsHtml: cssElementAsHtml,
@@ -456,6 +466,7 @@ class RuleContext {
     sourceVariable: sourceVariable,
     sourceHeaders: sourceHeaders,
     sourceEnabledCookieJar: sourceEnabledCookieJar,
+    sourceLoginUrl: sourceLoginUrl,
     charset: charset,
     xpathElementAsXml: xpathElementAsXml,
     cssElementAsHtml: value,
@@ -476,6 +487,7 @@ class RuleContext {
     sourceVariable: sourceVariable,
     sourceHeaders: sourceHeaders,
     sourceEnabledCookieJar: sourceEnabledCookieJar,
+    sourceLoginUrl: sourceLoginUrl,
     charset: charset,
     xpathElementAsXml: xpathElementAsXml,
     cssElementAsHtml: cssElementAsHtml,
@@ -495,6 +507,7 @@ class RuleContext {
     sourceVariable: sourceVariable,
     sourceHeaders: sourceHeaders,
     sourceEnabledCookieJar: sourceEnabledCookieJar,
+    sourceLoginUrl: sourceLoginUrl,
     charset: charset,
     xpathElementAsXml: xpathElementAsXml,
     cssElementAsHtml: cssElementAsHtml,

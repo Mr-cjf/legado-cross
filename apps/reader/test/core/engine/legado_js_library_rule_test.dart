@@ -216,8 +216,8 @@ void main() {
       expect(res.diagnostics, isEmpty);
     });
 
-    test('jsLib 预检失败（顶层非函数声明）时不注入，脚本仍求值并给出脱敏诊断', () async {
-      const invalidLib = 'function towan(e) { return e; }\nvar leaked = 1;';
+    test('jsLib 预检失败（顶层调用语句）时不注入，脚本仍求值并给出脱敏诊断', () async {
+      const invalidLib = 'function towan(e) { return e; }\nleaked();';
       final res = await run(
         '@js:typeof towan + ":" + result',
         content: 'ok',
@@ -228,6 +228,17 @@ void main() {
       expect(diagnostic.code, RuleDiagnosticCode.capabilityUnsupported);
       expect(diagnostic.message, '[js] 书源 jsLib 未通过静态预检，未注入全局函数库');
       expect(diagnostic.message.contains('leaked'), isFalse);
+    });
+
+    test('顶层数字字面量绑定（var leaked = 1;）不再触发预检失败，jsLib 照常注入', () async {
+      const literalLib = 'function towan(e) { return e; }\nvar leaked = 1;';
+      final res = await run(
+        '@js:typeof towan + ":" + result',
+        content: 'ok',
+        context: const RuleContext(jsLib: literalLib),
+      );
+      expect(res.values, <String>['function:ok']);
+      expect(res.diagnostics, isEmpty);
     });
 
     test('jsLib 声明保留名时不注入，脚本仍求值并给出脱敏诊断', () async {

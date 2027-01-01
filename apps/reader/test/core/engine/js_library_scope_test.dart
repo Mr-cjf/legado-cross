@@ -141,6 +141,94 @@ function Intl(e) {}
     });
   });
 
+  group('顶层静态字面量（数组/对象）与赋值语句', () {
+    test('顶层数组字面量（嵌套对象）通过', () {
+      const source = '''
+var WND_DEFAULT = 'https://www.wnadult.shop';
+var WND_UA = 'Mozilla/5.0';
+var WND_CATES = [
+  { name: '全部', id: 0, subs: [] },
+  { name: '同人誌', id: 5, subs: [{ name: '日語', id: 12 }] }
+];
+function wnd_cateLabel(id) {
+  return WND_CATES[0].name + id;
+}
+''';
+      final result = JsLibraryScope.wrap(source);
+      expect(result.ok, isTrue, reason: result.message);
+      expect(result.identifiers, <String>['wnd_cateLabel']);
+      expect(result.scopedCode, contains('var WND_CATES ='));
+    });
+
+    test('顶层对象字面量通过', () {
+      const source = '''
+var config = { a: 1, b: 'x', c: [true, null] };
+function f() { return config; }
+''';
+      final result = JsLibraryScope.wrap(source);
+      expect(result.ok, isTrue, reason: result.message);
+      expect(result.identifiers, <String>['f']);
+    });
+
+    test('顶层无声明字面量赋值语句通过（含数字键对象与无插值模板）', () {
+      const source = r'''
+function getUrl(_) { return api[0]; }
+var api = ["https://www.wn02.uk/", "https://www.wn01.uk/"];
+flfl = {
+  1: ["同人/汉化", 1],
+  12: ["同人/日语", 2]
+};
+tg = 'Y29uc3Q=';
+s_c_ua = `'Microsoft Edge';v='131'`;
+cfg = { a: 1 };
+''';
+      final result = JsLibraryScope.wrap(source);
+      expect(result.ok, isTrue, reason: result.message);
+      expect(result.identifiers, <String>['getUrl']);
+    });
+
+    test('顶层孤立分号（空语句）被忽略', () {
+      const source = '''
+function f() { return 1; };
+;
+var a = [1];
+''';
+      final result = JsLibraryScope.wrap(source);
+      expect(result.ok, isTrue, reason: result.message);
+      expect(result.identifiers, <String>['f']);
+    });
+
+    test('非法字面量与赋值形态仍被拒绝', () {
+      for (final source in <String>[
+        "var f = eval('1');",
+        'var f = compute();',
+        'var a = [compute()];',
+        'var o = {a: getX()};',
+        'var o = {a: this.x};',
+        'var o = {a: function () { return 1; }};',
+        'var o = {[k]: 1};',
+        'var o = {...x};',
+        'var a = [...x];',
+        'var a = /x/;',
+        'var f = 1, g = 2;',
+        r'var x = `a${1}`;',
+        'obj.prop = 1;',
+        'foo();',
+        'tg += 1;',
+        'tg = [x];',
+        "java = 'x';",
+      ]) {
+        final result = JsLibraryScope.wrap(source);
+        expect(result.ok, isFalse, reason: source);
+        expect(
+          result.error,
+          JsLibraryScopeError.unsupportedDeclaration,
+          reason: source,
+        );
+      }
+    });
+  });
+
   group('外部 jsLib URL 专用诊断', () {
     test('JSON 映射 URL 报专用原因，不再报「未通过静态预检」', () {
       final result = JsLibraryScope.wrap(
@@ -267,6 +355,19 @@ function Map(e) {
         res.diagnostics.map((d) => d.message),
         contains('[js] 书源 jsLib 声明了保留名，未注入全局函数库'),
       );
+    });
+
+    test('顶层数组字面量绑定与字面量赋值的 jsLib 被注入并可调用', () async {
+      const lib = '''
+var C = [{name: '全部', id: 0}];
+tg = 'ok';
+function label() {
+  return C[0].name + tg;
+}
+''';
+      final res = await run('@js:\nlabel()', lib);
+      expect(res.diagnostics, isEmpty);
+      expect(res.values, <String>['全部ok']);
     });
   });
 }
