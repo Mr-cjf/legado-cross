@@ -238,6 +238,73 @@ void main() {
       expect(result.diagnostics, isEmpty);
       expect(result.values, <String>['/book/1||连载|false']);
     });
+
+    test(
+      'Elements 新增 first/last/eachText/eachAttr/outerHtml/selectFirst/hasAttr',
+      () async {
+        const evaluator = JsInterpreterEvaluator(enableJsoup: true);
+
+        final result = await evaluator.evaluate(
+          'var doc = org.jsoup.Jsoup.parse(result);'
+          'var links = doc.select("a");'
+          'var empty = doc.select(".missing");'
+          'return ['
+          '  links.first().attr("href"),'
+          '  links.last().attr("href"),'
+          '  links.eachText().join(","),'
+          '  links.eachAttr("href").join(","),'
+          '  links.eachAttr("title").join(","),'
+          '  String(links.outerHtml() === links.html()),'
+          '  links.selectFirst("span").text(),'
+          '  String(links.hasAttr("href")),'
+          '  String(links.hasAttr("data-missing")),'
+          '  String(empty.first() === null),'
+          '  String(empty.last() === null),'
+          '  String(empty.selectFirst("a") === null),'
+          '  String(empty.eachText().length),'
+          '  String(empty.eachAttr("href").length)'
+          '].join("|");',
+          content: _html,
+          context: _context,
+        );
+
+        expect(result.diagnostics, isEmpty);
+        expect(result.values, <String>[
+          '/book/1|/book/3|正文一连载,正文二,正文三|'
+              '/book/1,/book/2,/book/3|,,|true|连载|true|false|'
+              'true|true|true|0|0',
+        ]);
+      },
+    );
+
+    test('Element 新增 ownText/outerHtml/hasAttr/tagName/id/children', () async {
+      const evaluator = JsInterpreterEvaluator(enableJsoup: true);
+
+      final result = await evaluator.evaluate(
+        'var doc = org.jsoup.Jsoup.parse(result);'
+        'var box = doc.selectFirst(".box");'
+        'return ['
+        '  box.tagName(),'
+        '  box.id(),'
+        '  String(box.hasAttr("id")),'
+        '  String(box.hasAttr("data-missing")),'
+        '  box.ownText(),'
+        '  String(box.outerHtml() === box.html()),'
+        '  String(box.children().size()),'
+        '  box.children().first().text(),'
+        '  box.children().last().attr("href"),'
+        '  box.children().eachAttr("href").join(",")'
+        '].join("|");',
+        content: '<div class="box" id="main">头部<b>粗体</b>'
+            '尾部<a href="/x">链接</a></div>',
+        context: _context,
+      );
+
+      expect(result.diagnostics, isEmpty);
+      expect(result.values, <String>[
+        'div|main|true|false|头部尾部|true|2|粗体|/x|,/x',
+      ]);
+    });
   });
 
   group('上限与容错', () {
