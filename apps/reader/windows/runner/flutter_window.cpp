@@ -470,6 +470,8 @@ bool ReadBoolArgument(const flutter::EncodableValue* arguments, const char* name
   if (const auto* flag = std::get_if<bool>(value)) {
     return *flag;
   }
+  // Windows SDK headers (rpcndr.h) define |small| as a macro for char, so the
+  // integer locals must not use that name.
   if (const auto* int32_value = std::get_if<int32_t>(value)) {
     return *int32_value != 0;
   }
@@ -655,11 +657,15 @@ class AppUpdateNotifier {
       if (SUCCEEDED(manager_statics_.As(&statics2))) {
         ComPtr<IToastNotificationHistory> history;
         if (SUCCEEDED(statics2->get_History(history.GetAddressOf()))) {
+          HStringValue group;
           HStringValue tag;
-          if (SUCCEEDED(tag.Set(kUpdateNotificationTag))) {
-            // Remove(tag) clears the toast from both the screen and Action
-            // Center; every update toast shares this one tag.
-            history->Remove(tag.Get());
+          HStringValue app_id;
+          if (SUCCEEDED(group.Set(kUpdateNotificationGroup)) &&
+              SUCCEEDED(tag.Set(kUpdateNotificationTag)) &&
+              SUCCEEDED(app_id.Set(kUpdateAppUserModelId))) {
+            // Remove(tag, group, applicationId) clears the toast from both the
+            // screen and Action Center.
+            history->Remove(tag.Get(), group.Get(), app_id.Get());
           }
         }
       }
@@ -688,6 +694,8 @@ class AppUpdateNotifier {
       return false;
     }
     ComPtr<IToastNotifier> notifier;
+    // The overload taking an application id is projected as
+    // CreateToastNotifierWithId in the ABI header.
     if (FAILED(statics->CreateToastNotifierWithId(
             app_id.Get(), notifier.GetAddressOf()))) {
       return false;
@@ -956,6 +964,8 @@ void FlutterWindow::HandleAppUpdateNotificationCall(
 
 void FlutterWindow::SendUpdateCancelRequested() {
   if (app_update_notification_channel_) {
+    // InvokeMethod takes the arguments as a unique_ptr; a default constructed
+    // EncodableValue encodes as null, matching invokeMethod('cancelRequested').
     app_update_notification_channel_->InvokeMethod(
         "cancelRequested", std::make_unique<flutter::EncodableValue>());
   }
