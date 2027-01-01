@@ -398,5 +398,58 @@ void main() {
       );
       expect(errors, isEmpty);
     });
+
+    test('t2s/s2t 基于 OpenCC 数据转换繁简', () {
+      expect(java['t2s']('繁體字'), '繁体字');
+      expect(java['t2s']('漢字'), '汉字');
+      expect(java['t2s']('一目瞭然'), '一目了然');
+      expect(java['s2t']('汉字'), '漢字');
+      expect(java['s2t']('一分钟'), '一分鐘');
+      // 非 String 实参按 toString() 转换（贴近 Rhino 对 Java String 的宽松转换）。
+      expect(java['t2s'](123), '123');
+      expect(java['t2s'](true), 'true');
+      // 多余实参 → E_CAPABILITY_UNSUPPORTED；null 与缺参 → E_JS_EXCEPTION。
+      expect(java['t2s']('a', 'b'), isNull);
+      expect(java['s2t']('a', 'b'), isNull);
+      expect(java['t2s'](null), isNull);
+      expect(java['s2t'](), isNull);
+      expect(errors, <String>[
+        '${RuleDiagnosticCode.capabilityUnsupported}:t2s',
+        '${RuleDiagnosticCode.capabilityUnsupported}:s2t',
+        '${RuleDiagnosticCode.jsException}:t2s',
+        '${RuleDiagnosticCode.jsException}:s2t',
+      ]);
+    });
+
+    test('t2s/s2t 受输入/输出长度上限约束', () {
+      final limits = <String>[];
+      final limited = buildJsSyncJavaBridge(
+        onError: (code, member) => limits.add('$code:$member'),
+        maxInputLength: 8,
+        maxOutputLength: 4,
+      );
+      // 输入超限：10 字符。
+      expect(limited['t2s']('1234567890'), isNull);
+      expect(limited['s2t']('1234567890'), isNull);
+      // 输出超限：输入 8 字符合法，转换结果 8 字符 > 4。
+      expect(limited['t2s']('12345678'), isNull);
+      expect(limited['s2t']('12345678'), isNull);
+      expect(limits, <String>[
+        '${RuleDiagnosticCode.resourceLimit}:t2s',
+        '${RuleDiagnosticCode.resourceLimit}:s2t',
+        '${RuleDiagnosticCode.resourceLimit}:t2s',
+        '${RuleDiagnosticCode.resourceLimit}:s2t',
+      ]);
+    });
+
+    test('JS 往返：java.t2s / java.s2t 可用且不再报未知成员', () {
+      final interpreter = JSInterpreter();
+      interpreter.setGlobal('java', java);
+
+      expect(interpreter.evalToDart('java.t2s("繁體字")'), '繁体字');
+      expect(interpreter.evalToDart('java.t2s("一目瞭然")'), '一目了然');
+      expect(interpreter.evalToDart('java.s2t("汉字")'), '漢字');
+      expect(errors, isEmpty);
+    });
   });
 }
