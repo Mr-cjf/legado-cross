@@ -66,7 +66,7 @@
     - `flutter analyze --no-pub`：`No issues found! (ran in 120.0s)`，exit 0（耗时 128.1s）。
     - `flutter test --no-pub`：exit 1，`+2967 ~10 -3`（通过 2967、跳过 10、失败 3），耗时 358.9s。
     - 3 项失败均为既有 Windows/Node 环境基线问题，本次改动未触碰任何 `apps/reader` 文件（`git diff --name-only origin/main -- apps/reader` 为空）：`test/services/agent_host/dsh_web_host_test.dart:276` 与 `:377`（Windows 路径分隔符期望 `C:\...` vs 实际 `C:/...`）、`test/services/agent_host/android_web_flock_test.dart:15`（本机 Node v26.15.1 下 `resolved.url` 为 undefined，该用例按 Node 24 验证）。
-    - 完整日志：`C:/Users/14023/AppData/Local/Temp/opencode/flutter_verify_wave33.log`；Linux CI 的 `analyze-test` 将复核。
+    - 完整日志：`C:/Users/14023/AppData/Local/Temp/opencode/flutter_verify_wave33.log`；Linux CI 的 `analyze-test` 将复核（**历史记录/已变更**：`analyze-test` 已从 CI 删除，测试改为本地手动运行）。
 - 阶段 3（2026-12-29 至 2026-12-30，真实环境验收，部分完成）：
   - 已完成：维护者在 GitHub `Settings → Environments → android-signing` 配置 4 个 Environment Secrets 与 variable `LEGADO_ANDROID_CERT_SHA256=b0579983c42ab2769e3e429172eb0fb58d12ea48446196b7f39117740056c3ec`；Environment 当前仅保留这 1 个 variable，`LEGADO_ANDROID_MIGRATION_FROM` 已于 2026-12-30 删除并复核。
   - 已完成：PR #6 已合并（merge commit `46596df741b487629ef8987ce6a554f7ec71350c`，父 `dca3f13b`、`ffef7798`，MERGED 2026-12-29T08:18:44Z）。main push run `52480352742` success：sign job 全步骤 success，日志 `APK signer certificate SHA-256: b0579983c42ab2769e3e429172eb0fb58d12ea48446196b7f39117740056c3ec`，迁移告警「首次正式签名迁移：旧试用版无法直接覆盖更新。」触发，signed 附件上传成功。

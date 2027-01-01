@@ -17,6 +17,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 SIGNING = REPO / ".github" / "workflows" / "android-signing.yml"
 CI = REPO / ".github" / "workflows" / "ci.yml"
+RELEASE_AUTO = REPO / ".github" / "workflows" / "release-auto.yml"
 SECRET_NAMES = (
     "LEGADO_ANDROID_KEYSTORE_BASE64",
     "LEGADO_ANDROID_STORE_PASSWORD",
@@ -312,19 +313,20 @@ class SigningWorkflowContractTest(unittest.TestCase):
 
     def test_only_main_and_non_pr_callers(self):
         self.assertIn("github.ref == 'refs/heads/main'", self.ci_text)
-        selector = self.ci_text.split("select-targets:", 1)[1].split("analyze-test:", 1)[0]
+        selector = self.ci_text.split("select-targets:", 1)[1].split("build-android-test-artifact:", 1)[0]
         self.assertIn("if: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}", selector)
         self.assertNotIn("github.ref == 'refs/heads/main' && (github.event_name", selector)
         self.assertIn("uses: ./.github/workflows/android-signing.yml", self.ci_text)
-        caller = self.ci_text.split("sign-android:", 1)[1].split("build-windows:", 1)[0]
+        caller = self.ci_text.split("sign-android:", 1)[1].split("build-windows-release:", 1)[0]
         self.assertNotIn("pull_request", caller)
-        self.assertIn("needs.analyze-test.result == 'success'", caller)
+        self.assertNotIn("analyze-test", caller)
+        self.assertNotIn("test-shards", caller)
         self.assertIn("needs.build-android-test-artifact.result == 'success'", caller)
 
     # ---- 动态指纹与 Secret 声明（替换旧调试指纹硬断言） ----
 
     def test_ci_maps_all_signing_secrets(self):
-        caller = self.ci_text.split("sign-android:", 1)[1].split("build-windows:", 1)[0]
+        caller = self.ci_text.split("sign-android:", 1)[1].split("build-windows-release:", 1)[0]
         for name in SECRET_NAMES:
             self.assertIn(f"{name}: ${{{{ secrets.{name} }}}}", caller)
 
@@ -510,7 +512,7 @@ class SigningWorkflowContractTest(unittest.TestCase):
         self.assertIn("::error::apksigner 重签 APK 失败。", failing.result.stdout + failing.result.stderr)
         self.assertNotIn("signed=true", failing.output)
 
-    # ---- CI 构建加速契约：PR 专用 debug、四路测试分片与预装 Python 版本 ----
+    # ---- CI 构建加速契约：构建摘要 needs/占位符与预装 Python 版本 ----
 
     def _job_blocks(self):
         """按两空格缩进的顶层 job 键切分 ci.yml 的 jobs 段。"""
@@ -522,57 +524,26 @@ class SigningWorkflowContractTest(unittest.TestCase):
             blocks[match.group(1)] = jobs[match.start():end]
         return blocks
 
-    def test_pr_only_debug_jobs_and_summary_consistency(self):
+    def test_build_summary_needs_and_failure_placeholders(self):
         blocks = self._job_blocks()
-        debug_jobs = {
-            "build-android": "android",
-            "build-windows": "windows",
-            "build-linux": "linux",
-            "build-macos": "macos",
-            "build-ios": "ios",
-        }
-        for name, platform in debug_jobs.items():
-            self.assertIn(name, blocks, f"ci.yml 缺少 job：{name}")
-            block = blocks[name]
-            self.assertIn("needs: pr-targets", block, name)
-            self.assertIn(
-                "if: github.event_name == 'pull_request' && "
-                f"needs.pr-targets.outputs.{platform} == 'true'",
-                block,
-                name,
-            )
-        for row in (
-            "row 'Android APK 调试版' \"$R_ANDROID\" \"$E_DEBUG_ANDROID\"",
-            "row 'Windows 调试版' \"$R_WINDOWS\" \"$E_DEBUG_WINDOWS\"",
-            "row 'Linux' \"$R_LINUX\" \"$E_DEBUG_LINUX\"",
-            "row 'macOS' \"$R_MACOS\" \"$E_DEBUG_MACOS\"",
-            "row 'iOS' \"$R_IOS\" \"$E_DEBUG_IOS\"",
-        ):
-            self.assertIn(row, self.ci_text)
-        summary = blocks["build-summary"]
-        for name, platform in debug_jobs.items():
-            expected = (
-                f"(needs.{name}.result == 'success') != "
-                "(github.event_name == 'pull_request' && "
-                f"needs.pr-targets.outputs.{platform} == 'true')"
-            )
-            self.assertIn(expected, summary)
-            self.assertIn(f"E_DEBUG_{platform.upper()}:", summary)
-
-    def test_flutter_test_shards_parallel_and_summarized(self):
-        blocks = self._job_blocks()
-        self.assertIn("test-shards", blocks)
-        shards = blocks["test-shards"]
-        self.assertIn("--total-shards=4", shards)
-        self.assertIn("--shard-index=${{ matrix.shard }}", shards)
-        self.assertIn("--concurrency=2", shards)
-        self.assertNotIn("- run: flutter test", blocks["analyze-test"])
-        self.assertLess(self.ci_text.index("  test-shards:"), self.ci_text.index("  build-summary:"))
+        for removed in ("test-shards", "analyze-test", "pr-targets"):
+            self.assertNotIn(removed, blocks)
         summary = blocks["build-summary"]
         needs = summary.split("needs:", 1)[1].split("if:", 1)[0]
-        self.assertIn("- test-shards", needs)
-        self.assertIn("row 'Flutter 单元测试（4 分片）' \"$R_TEST_SHARDS\" true", summary)
-        self.assertIn("needs.analyze-test.result != 'success' || needs.test-shards.result != 'success'", summary)
+        expected_needs = (
+            "select-targets",
+            "build-android-test-artifact",
+            "sign-android",
+            "build-windows-release",
+            "build-linux-release",
+            "build-macos-release",
+            "build-ios-release",
+            "merge-checksums",
+        )
+        self.assertEqual(
+            re.findall(r"(?m)^      - ([a-z0-9-]+)$", needs),
+            list(expected_needs),
+        )
         template = re.search(r"format\('失败项汇总([^']*)'", summary)
         self.assertIsNotNone(template)
         placeholders = re.findall(r"\{\d+\}", template.group(1))
@@ -580,9 +551,10 @@ class SigningWorkflowContractTest(unittest.TestCase):
             r"needs\.[a-z0-9-]+\.result == 'failure' && '[^']*' \|\| ''",
             summary,
         )
-        self.assertEqual(len(placeholders), 16)
+        self.assertEqual(len(placeholders), 8)
         self.assertEqual(len(placeholders), len(arguments))
-        self.assertIn("needs.test-shards.result == 'failure'", summary)
+        for removed in ("test-shards", "analyze-test", "pr-targets", "E_DEBUG_"):
+            self.assertNotIn(removed, summary)
 
     def test_ci_python_version_uses_preinstalled_312(self):
         self.assertNotIn("python-version: '3.10'", self.ci_text)
@@ -608,16 +580,25 @@ class SigningWorkflowContractTest(unittest.TestCase):
             blocks["build-windows-release"],
         )
 
-    def test_sign_android_gated_by_test_shards(self):
-        caller = self.ci_text.split("sign-android:", 1)[1].split("build-windows:", 1)[0]
-        self.assertIn("needs: [analyze-test, test-shards, build-android-test-artifact]", caller)
-        self.assertIn("needs.test-shards.result == 'success'", caller)
+    def test_sign_android_gated_by_android_test_artifact(self):
+        caller = self.ci_text.split("sign-android:", 1)[1].split("build-windows-release:", 1)[0]
+        self.assertIn("needs: [build-android-test-artifact]", caller)
+        self.assertIn("needs.build-android-test-artifact.result == 'success'", caller)
+        self.assertNotIn("analyze-test", caller)
+        self.assertNotIn("test-shards", caller)
         self.assertNotIn("pull_request", caller)
         summary = self._job_blocks()["build-summary"]
         android_sign_env = summary.split("E_ANDROID_SIGN:", 1)[1].splitlines()[0]
-        self.assertIn("needs.test-shards.result == 'success'", android_sign_env)
-        self.assertIn("needs.analyze-test.result == 'success'", android_sign_env)
         self.assertIn("needs.build-android-test-artifact.result == 'success'", android_sign_env)
+        self.assertIn("github.repository == 'Mr-cjf/legado-cross'", android_sign_env)
+        self.assertNotIn("needs.analyze-test", android_sign_env)
+        self.assertNotIn("needs.test-shards", android_sign_env)
+        self.assertIn(
+            "(needs.sign-android.result == 'success') != (github.repository == 'Mr-cjf/legado-cross' "
+            "&& needs.select-targets.outputs.android == 'true' "
+            "&& needs.build-android-test-artifact.result == 'success')",
+            summary,
+        )
 
     def test_cache_keys_and_macos_intermediates(self):
         blocks = self._job_blocks()
@@ -628,30 +609,63 @@ class SigningWorkflowContractTest(unittest.TestCase):
         self.assertNotIn("Intermediates.noindex", release)
         self.assertNotIn("ci_restore_mtime", release)
         self.assertFalse((REPO / "scripts" / "ci_restore_mtime.py").exists())
-        for name in ("build-macos-release", "build-macos", "build-ios"):
-            block = blocks[name]
-            self.assertNotIn("缓存 Swift Package Manager 依赖", block, name)
-            self.assertNotIn("org.swift.swiftpm", block, name)
+        self.assertNotIn("缓存 Swift Package Manager 依赖", release)
+        self.assertNotIn("org.swift.swiftpm", release)
 
-    def test_ios_release_and_pr_targets_contract(self):
+    def test_macos_release_is_unsigned_only_and_notarized_in_release_auto(self):
+        """macOS 签名/公证已迁到 release-auto.yml：自动构建只出 unsigned 产物。"""
+        blocks = self._job_blocks()
+        release = blocks["build-macos-release"]
+        for keyword in (
+            "codesign",
+            "notarytool",
+            "stapler",
+            "spctl",
+            "签名与公证",
+            "id: sign",
+            "outputs:",
+        ):
+            self.assertNotIn(keyword, release)
+        self.assertIn(
+            "name: legado-cross-macos-${{ steps.package.outputs.version }}-"
+            "${{ github.sha }}-unsigned",
+            release,
+        )
+        self.assertIn("python3 scripts/package_macos.py --release-dir", release)
+        self.assertNotIn("needs.build-macos-release.outputs.unsigned", self.ci_text)
+        merge = blocks["merge-checksums"]
+        self.assertIn(
+            "name: legado-cross-macos-${{ steps.meta.outputs.version }}-"
+            "${{ github.sha }}-unsigned",
+            merge,
+        )
+        release_auto = RELEASE_AUTO.read_text(encoding="utf-8")
+        self.assertIn("notarize-macos:", release_auto)
+        self.assertIn("needs: [notarize-macos]", release_auto)
+        self.assertIn("--extra-run-id", release_auto)
+        for keyword in (
+            "codesign --force --deep --options runtime --timestamp",
+            "xcrun notarytool submit",
+            "--wait --timeout 30m",
+            "xcrun stapler staple",
+            "xcrun stapler validate",
+            "spctl --assess --type execute",
+            "codesign --verify --deep --strict",
+        ):
+            self.assertIn(keyword, release_auto)
+
+    def test_ios_release_contract(self):
         blocks = self._job_blocks()
         self.assertIn("build-ios-release", blocks)
-        self.assertIn("pr-targets", blocks)
-        self.assertLess(
-            self.ci_text.index("  build-windows:\n"),
-            self.ci_text.index("  build-ios-release:\n"),
-        )
+        self.assertNotIn("pr-targets", blocks)
         self.assertLess(
             self.ci_text.index("  build-macos-release:\n"),
-            self.ci_text.index("  pr-targets:\n"),
+            self.ci_text.index("  build-ios-release:\n"),
         )
         self.assertLess(
             self.ci_text.index("  build-ios-release:\n"),
             self.ci_text.index("  merge-checksums:\n"),
         )
-        pr_targets = blocks["pr-targets"]
-        for name in ("android", "windows", "linux", "macos", "ios"):
-            self.assertIn(f"{name}: ${{{{ steps.select.outputs.{name} }}}}", pr_targets)
         release = blocks["build-ios-release"]
         self.assertIn(
             "python3 scripts/package_ios.py --app-dir apps/reader/build/ios/iphoneos/Runner.app --output build/ios-artifact --unsigned",
@@ -662,7 +676,7 @@ class SigningWorkflowContractTest(unittest.TestCase):
             release,
         )
         self.assertNotIn("python-version: '3.10'", release)
-        selector = self.ci_text.split("select-targets:", 1)[1].split("analyze-test:", 1)[0]
+        selector = self.ci_text.split("select-targets:", 1)[1].split("build-android-test-artifact:", 1)[0]
         self.assertIn("ios: ${{ steps.push.outputs.ios || steps.manual.outputs.ios }}", selector)
         self.assertIn("ios=true", selector)
         summary = blocks["build-summary"]
@@ -677,7 +691,7 @@ class SigningWorkflowContractTest(unittest.TestCase):
     # ---- 按平台路径选端与单平台发版契约 ----
 
     def test_platform_selective_release_contract(self):
-        selector = self.ci_text.split("select-targets:", 1)[1].split("analyze-test:", 1)[0]
+        selector = self.ci_text.split("select-targets:", 1)[1].split("build-android-test-artifact:", 1)[0]
         # push 选端直接消费脚本输出，不再内联覆写强制五端全选。
         self.assertIn(
             'python3 scripts/ci_changed_targets.py "$BEFORE" "$AFTER" >> "$GITHUB_OUTPUT"',

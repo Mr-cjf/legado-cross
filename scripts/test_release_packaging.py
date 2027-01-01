@@ -503,6 +503,162 @@ class ReleaseFlowTest(unittest.TestCase):
         self.assertIn("**iOS 安装包（未签名 IPA，需重签安装）**", captured["notes"])
 
 
+class ExtraRunSignedMacosTest(unittest.TestCase):
+    """--extra-run-id 用「自动发布」运行的已公证 macOS 附件覆盖「自动构建」运行的分组。"""
+
+    RUN_ID = "12345"
+    EXTRA_RUN_ID = "67890"
+    UNSIGNED_MACOS_DIR = f"legado-cross-macos-{VERSION_FULL}-{HEAD_SHA}-unsigned"
+    SIGNED_MACOS_DIR = f"legado-cross-macos-{VERSION_FULL}-{HEAD_SHA}"
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        self.base = root / "base"
+        self.base.mkdir()
+        self.extra = root / "extra"
+        self.extra.mkdir()
+        self.core = build_core_artifacts(self.base)
+        self.unsigned_digest = write_artifact(
+            self.base,
+            self.UNSIGNED_MACOS_DIR,
+            "legado-cross-macos-universal.zip",
+            b"unsigned-macos-zip-bytes",
+        )
+        build_merged_checksums(self.base, {**self.core, "macos": self.unsigned_digest})
+        self.signed_digest = write_artifact(
+            self.extra,
+            self.SIGNED_MACOS_DIR,
+            "legado-cross-macos-universal.zip",
+            b"notarized-macos-zip-bytes",
+        )
+        build_merged_checksums(self.extra, {**self.core, "macos": self.signed_digest})
+
+    def run_release(self, extra_run_id):
+        sources = {self.RUN_ID: self.base, self.EXTRA_RUN_ID: self.extra}
+        captured: dict = {"downloads": []}
+
+        def fake_download(repo, run_id, destination):
+            captured["downloads"].append(run_id)
+            for child in sources[run_id].iterdir():
+                shutil.copytree(child, destination / child.name)
+
+        def fake_create_release(
+            repo, tag, semver, head_sha, notes_file, assets, *, mark_latest=True
+        ):
+            captured["assets"] = {
+                path.name: hashlib.sha256(path.read_bytes()).hexdigest()
+                for path in assets
+            }
+            captured["notes"] = notes_file.read_text(encoding="utf-8")
+            return "release created"
+
+        run = {
+            "workflowName": auto_release.WORKFLOW_NAME,
+            "conclusion": "success",
+            "event": "push",
+            "headBranch": "main",
+            "headSha": HEAD_SHA,
+            "url": f"https://github.com/{REPO}/actions/runs/{self.RUN_ID}",
+        }
+        with mock.patch.object(
+            auto_release, "fetch_run_info", return_value=run
+        ), mock.patch.object(
+            auto_release, "fetch_pubspec", return_value="version: 1.0.1+2\n"
+        ), mock.patch.object(
+            auto_release, "release_exists", return_value=False
+        ), mock.patch.object(
+            auto_release, "tag_exists", return_value=False
+        ), mock.patch.object(
+            auto_release, "list_artifacts", return_value=[{"name": "artifact"}]
+        ), mock.patch.object(
+            auto_release, "download_artifacts", side_effect=fake_download
+        ), mock.patch.object(
+            auto_release, "collect_changes", return_value=["修复若干问题"]
+        ), mock.patch.object(
+            auto_release,
+            "run_command",
+            return_value=subprocess.CompletedProcess(
+                ["gh"], 0, stdout="v1.0.0\n", stderr=""
+            ),
+        ), mock.patch.object(
+            auto_release, "create_release", side_effect=fake_create_release
+        ):
+            result = auto_release.release(
+                REPO, self.RUN_ID, extra_run_id=extra_run_id
+            )
+        return result, captured
+
+    def test_额外运行的已公证_macOS_覆盖未签名产物(self):
+        (tag, count, verification), captured = self.run_release(self.EXTRA_RUN_ID)
+
+        self.assertEqual(tag, "v1.0.1")
+        self.assertEqual(count, 10)
+        self.assertEqual(captured["downloads"], [self.RUN_ID, self.EXTRA_RUN_ID])
+        self.assertNotEqual(self.signed_digest, self.unsigned_digest)
+        self.assertEqual(
+            captured["assets"]["legado-cross-macos-universal.zip"], self.signed_digest
+        )
+        self.assertEqual(
+            captured["assets"]["legado-cross-macos-universal-1.0.1.zip"],
+            self.signed_digest,
+        )
+        self.assertIn("Developer ID 签名并公证", captured["notes"])
+        self.assertNotIn("**macOS 安装包（未签名）**", captured["notes"])
+        self.assertIn("四端", verification)
+
+    def test_不传额外运行时沿用未签名_macOS_产物(self):
+        (tag, count, verification), captured = self.run_release(None)
+
+        self.assertEqual(tag, "v1.0.1")
+        self.assertEqual(count, 10)
+        self.assertEqual(captured["downloads"], [self.RUN_ID])
+        self.assertEqual(
+            captured["assets"]["legado-cross-macos-universal.zip"],
+            self.unsigned_digest,
+        )
+        self.assertIn("**macOS 安装包（未签名）**", captured["notes"])
+        self.assertIn("四端", verification)
+
+    def test_额外运行的合并校验和与已公证产物不一致时报错(self):
+        # 合并校验和仍记录未签名产物的摘要：verify_merged_checksum 必须报错且不发布。
+        build_merged_checksums(
+            self.extra, {**self.core, "macos": self.unsigned_digest}
+        )
+        with self.assertRaises(auto_release.ReleaseError) as caught:
+            self.run_release(self.EXTRA_RUN_ID)
+        self.assertIn("合并校验和与 macos 产物不一致", str(caught.exception))
+
+    def test_合并分组只覆盖_macos_与合并校验和(self):
+        base_groups = {
+            "android": [Path("android-signed")],
+            "windows": [],
+            "linux": [],
+            "macos": [Path("unsigned")],
+            "ios": [],
+            "checksums": [Path("base-checksums")],
+        }
+        extra_groups = {
+            "android": [],
+            "windows": [],
+            "linux": [],
+            "macos": [Path("signed")],
+            "ios": [],
+            "checksums": [Path("extra-checksums")],
+        }
+        merged = auto_release.merge_artifact_groups(base_groups, extra_groups)
+        self.assertEqual(merged["macos"], [Path("signed")])
+        self.assertEqual(merged["checksums"], [Path("extra-checksums")])
+        self.assertEqual(merged["android"], [Path("android-signed")])
+        # 额外运行没有对应分组时保留原分组，避免丢失「自动构建」的产物。
+        kept = auto_release.merge_artifact_groups(
+            base_groups, {"macos": [], "checksums": []}
+        )
+        self.assertEqual(kept["macos"], [Path("unsigned")])
+        self.assertEqual(kept["checksums"], [Path("base-checksums")])
+
+
 def make_ctx(**overrides) -> docs_sync.Ctx:
     defaults = dict(
         repo=REPO,

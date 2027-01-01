@@ -69,7 +69,7 @@ legado-cross/
 ├─ .agents/
 │  └─ skills/git-commit/ # git-commit 协作技能与脚本
 ├─ .github/
-│  └─ workflows/         # CI 构建矩阵与检查
+│  └─ workflows/         # CI 构建矩阵与自动发布工作流
 ├─ apps/
 │  └─ reader/            # Flutter 客户端工程（书源引擎、阅读器、MCP/调试 WS、Agent 接入）
 ├─ docs/
@@ -142,4 +142,4 @@ flutter run -d windows
 ## 发布前待办
 
 - 将 org 占位 `dev.example` 替换为实际组织标识（影响 Android applicationId、iOS/macOS bundle id 等）。
-- 图标已完成（「页窗」图标与「映想」显示名，见 [docs/versions/app-icon/README.md](docs/versions/app-icon/README.md) 与 [docs/design/app-icon/README.md](docs/design/app-icon/README.md)）；签名材料（不入库）与发布配置仍待补全。macOS 正式发行还需 Developer ID 签名与公证凭据（CI secrets/vars 名单见 [AGENTS.md](AGENTS.md) §试用版发布）；凭据缺失时 CI 产物标记 `unsigned`，仅用于测试，不得作为正式发行。
+- 图标已完成（「页窗」图标与「映想」显示名，见 [docs/versions/app-icon/README.md](docs/versions/app-icon/README.md) 与 [docs/design/app-icon/README.md](docs/design/app-icon/README.md)）；签名材料（不入库）与发布配置仍待补全。macOS 正式发行还需 Developer ID 签名与公证凭据（CI secrets/vars 名单见 [AGENTS.md](AGENTS.md) §试用版发布）；`ci.yml` 只产出未签名包（artifact 名带 `-unsigned`），签名/公证由 `release-auto` 的 `notarize-macos` 完成；凭据缺失时该 job 告警并跳过公证，产物保持 `unsigned`、仅用于测试，不得作为正式发行。

@@ -1,12 +1,11 @@
-# legado-cross CI：多平台构建（Android/Windows/Linux/macOS/iOS 发行 + iOS 调试）+ 代码分析与测试 + 结果汇总
-# 触发：push 到 main / PR / 手动
+# legado-cross CI：多平台构建（Android/Windows/Linux/macOS/iOS 发行）+ 结果汇总
+# 触发：push 到 main / 手动
 # GitHub 原生通知的固定状态文字与按钮无法通过工作流翻译；中文失败项见汇总任务名，完整中文结果表在运行页 Summary（中文汇总未在 GitHub Actions 上实测）
 name: 自动构建
 
 on:
   push:
     branches: [main]
-  pull_request:
   workflow_dispatch:
     inputs:
       target:
@@ -21,7 +20,7 @@ permissions:
 
 concurrency:
   group: ci-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: false
 
 defaults:
   run:
@@ -86,107 +85,6 @@ jobs:
             *) echo '::error::无法识别手动打包平台。' >&2; exit 1 ;;
           esac >> "$GITHUB_OUTPUT"
 
-  analyze-test:
-    name: 静态检查与离线测试
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
-        with:
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          channel: stable
-          cache: true
-      - run: flutter pub get
-      - run: flutter analyze
-      # 仅运行手机伴侣离线测试（无第三方依赖：Python 3.10+ 标准库 + 系统 openssl）
-      - name: 手机伴侣离线测试预检（Python 3.10+ / openssl）
-        working-directory: ${{ github.workspace }}
-        run: |
-          python3 -c 'import sys; v = sys.version_info; print("python", sys.version.split()[0]); sys.exit(0 if v >= (3, 10) else 1)' || {
-            echo "需要 Python 3.10+（当前: $(python3 --version 2>&1)）" >&2
-            exit 1
-          }
-          command -v openssl || {
-            echo "缺少系统 openssl CLI" >&2
-            exit 1
-          }
-          openssl version
-      - name: 手机伴侣离线测试
-        working-directory: ${{ github.workspace }}
-        run: python3 -m unittest discover -s scripts/dsh -p 'test_mobile*.py' -v
-      # 脚本契约离线测试（仅标准库，不联网、不读取真实签名材料）
-      - name: 脚本契约离线测试
-        working-directory: ${{ github.workspace }}
-        run: python3 -m unittest discover -s scripts -p 'test_*.py' -v
-
-  build-android:
-    name: Android APK 调试版
-    needs: pr-targets
-    if: github.event_name == 'pull_request' && needs.pr-targets.outputs.android == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    env:
-      # Gradle buildEmbeddedNode 任务调用的 Python：需要 Python 3.10+（仅标准库，无第三方依赖）
-      LEGADO_PYTHON: python
-      # 内嵌 Node CLI 的 nodejs-mobile 发行包缓存目录（可复用；由 actions/cache 缓存）
-      LEGADO_NODEJS_MOBILE_CACHE: ${{ github.workspace }}/.cache/legado-nodejs-mobile
-      # 托管 runner 预装的 Android SDK 路径：写入 YAML env 才能被 ${{ env.* }} 表达式读取
-      ANDROID_HOME: /usr/local/lib/android/sdk
-      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-      - uses: gradle/actions/setup-gradle@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - name: 缓存 Android NDK 与 CMake
-        uses: actions/cache@v4
-        with:
-          path: |
-            ${{ env.ANDROID_HOME }}/ndk/28.2.13676358
-            ${{ env.ANDROID_HOME }}/cmake/3.22.1
-          key: ndk-cmake-android-28.2.13676358-3.22.1-${{ runner.os }}-${{ runner.arch }}-v1
-      - name: 校验 Python 3.10+
-        run: |
-          python -c 'import sys; v = sys.version_info; print("python", sys.version.split()[0]); sys.exit(0 if v >= (3, 10) else 1)'
-      - name: 按需安装 Android NDK 与 CMake
-        run: |
-          set -euo pipefail
-          sdk_root="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?runner 未配置 Android SDK}}"
-          sdkmanager="$sdk_root/cmdline-tools/latest/bin/sdkmanager"
-          pkgs=()
-          [ -f "$sdk_root/ndk/28.2.13676358/source.properties" ] || pkgs+=("ndk;28.2.13676358")
-          [ -d "$sdk_root/cmake/3.22.1" ] || pkgs+=("cmake;3.22.1")
-          if [ "${#pkgs[@]}" -gt 0 ]; then
-            { yes || true; } | "$sdkmanager" --licenses > /dev/null
-            "$sdkmanager" "${pkgs[@]}"
-          else
-            echo "Android NDK/CMake 均已就绪，跳过 sdkmanager 下载"
-          fi
-      - name: 缓存 nodejs-mobile 发行包
-        uses: actions/cache@v4
-        with:
-          path: ${{ env.LEGADO_NODEJS_MOBILE_CACHE }}
-          # 键只关联平台与固定发行包 URL 的 SHA-256（与 build_android_node.py 中 ZIP_SHA256 一致），不含用户数据
-          key: nodejs-mobile-${{ runner.os }}-${{ runner.arch }}-8d563b4b51c3308a5ae97553294c890725b0bd71d7a2d24a2ba77d74115dbbc7
-      - uses: subosito/flutter-action@v2
-        with:
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          channel: stable
-          cache: true
-      - run: flutter pub get
-      - run: flutter build apk --debug
-      - uses: actions/upload-artifact@v4
-        with:
-          name: android-apk-debug
-          path: apps/reader/build/app/outputs/flutter-apk/app-debug.apk
-          retention-days: 7
-
   build-android-test-artifact:
     name: Android release 模式 APK（仅测试）
     needs: select-targets
@@ -214,7 +112,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v6
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -321,13 +219,11 @@ jobs:
 
   sign-android:
     name: Android APK 正式签名
-    needs: [analyze-test, test-shards, build-android-test-artifact]
+    needs: [build-android-test-artifact]
     if: >-
       github.repository == 'Mr-cjf/legado-cross' &&
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
-      needs.analyze-test.result == 'success' &&
-      needs.test-shards.result == 'success' &&
       needs.build-android-test-artifact.result == 'success'
     uses: ./.github/workflows/android-signing.yml
     with:
@@ -338,27 +234,6 @@ jobs:
       LEGADO_ANDROID_STORE_PASSWORD: ${{ secrets.LEGADO_ANDROID_STORE_PASSWORD }}
       LEGADO_ANDROID_KEY_ALIAS: ${{ secrets.LEGADO_ANDROID_KEY_ALIAS }}
       LEGADO_ANDROID_KEY_PASSWORD: ${{ secrets.LEGADO_ANDROID_KEY_PASSWORD }}
-
-  build-windows:
-    name: Windows 调试版
-    needs: pr-targets
-    if: github.event_name == 'pull_request' && needs.pr-targets.outputs.windows == 'true'
-    runs-on: windows-latest
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
-        with:
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          channel: stable
-          cache: true
-      - run: flutter pub get
-      - run: flutter build windows --debug
-      - uses: actions/upload-artifact@v4
-        with:
-          name: windows-debug
-          path: apps/reader/build/windows/x64/runner/Debug/
-          retention-days: 7
 
   build-windows-release:
     name: Windows release ZIP
@@ -512,8 +387,6 @@ jobs:
     name: macOS release ZIP
     needs: select-targets
     if: needs.select-targets.outputs.macos == 'true'
-    outputs:
-      unsigned: ${{ steps.sign.outputs.unsigned }}
     runs-on: macos-latest
     timeout-minutes: 40
     defaults:
@@ -535,76 +408,6 @@ jobs:
           cache: true
       - name: 构建 macOS release
         run: bash scripts/build.sh macos release
-      - name: 签名与公证（凭据缺失时标记 unsigned）
-        id: sign
-        env:
-          # secrets 不能在 job 级 if 中直接引用：先经 env 传入，再由步骤内判断可用性。
-          MACOS_CERTIFICATE_BASE64: ${{ secrets.LEGADO_MACOS_CERTIFICATE_BASE64 }}
-          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.LEGADO_MACOS_CERTIFICATE_PASSWORD }}
-          MACOS_KEYCHAIN_PASSWORD: ${{ secrets.LEGADO_MACOS_KEYCHAIN_PASSWORD }}
-          MACOS_SIGNING_IDENTITY: ${{ vars.LEGADO_MACOS_SIGNING_IDENTITY }}
-          MACOS_NOTARY_APPLE_ID: ${{ secrets.LEGADO_MACOS_NOTARY_APPLE_ID }}
-          MACOS_NOTARY_PASSWORD: ${{ secrets.LEGADO_MACOS_NOTARY_PASSWORD }}
-          MACOS_NOTARY_TEAM_ID: ${{ secrets.LEGADO_MACOS_NOTARY_TEAM_ID }}
-        run: |
-          set +x
-          app="apps/reader/build/macos/Build/Products/Release/legado_cross.app"
-          if [[ ! -d "$app" ]]; then
-            echo "::error::未找到 macOS release 产物：$app"
-            exit 1
-          fi
-          missing=()
-          for name in MACOS_CERTIFICATE_BASE64 MACOS_CERTIFICATE_PASSWORD MACOS_SIGNING_IDENTITY \
-            MACOS_NOTARY_APPLE_ID MACOS_NOTARY_PASSWORD MACOS_NOTARY_TEAM_ID; do
-            if [[ -z "${!name:-}" ]]; then
-              missing+=("$name")
-            fi
-          done
-          if (( ${#missing[@]} > 0 )); then
-            echo "::warning::缺少 macOS 签名/公证凭据（${missing[*]}）；本次产物未签名、未公证，仅用于测试，不得作为正式发行。"
-            {
-              echo '⚠️ macOS 签名/公证凭据缺失：产物标记为 unsigned，仅用于测试，不得作为正式发行。'
-              echo ''
-              echo "缺少凭据：${missing[*]}"
-            } >> "$GITHUB_STEP_SUMMARY"
-            echo 'unsigned=true' >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          umask 077
-          keychain="$(mktemp -d "$RUNNER_TEMP/macos-keychain.XXXXXX")/signing.keychain-db"
-          keychain_password="${MACOS_KEYCHAIN_PASSWORD:-$(openssl rand -hex 24)}"
-          security create-keychain -p "$keychain_password" "$keychain"
-          security set-keychain-settings -lut 21600 "$keychain"
-          security unlock-keychain -p "$keychain_password" "$keychain"
-          existing="$(security list-keychains -d user | sed -e 's/^[[:space:]]*"//' -e 's/"$//')"
-          security list-keychain -d user -s "$keychain" $existing
-          trap 'security delete-keychain "$keychain" 2>/dev/null || true' EXIT
-
-          certificate="$RUNNER_TEMP/legado-cross-macos-certificate.p12"
-          printf '%s' "$MACOS_CERTIFICATE_BASE64" | base64 --decode > "$certificate"
-          security import "$certificate" -k "$keychain" -P "$MACOS_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12
-          rm -f -- "$certificate"
-          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain" >/dev/null
-          security find-identity -v -p codesigning "$keychain"
-
-          # 保留 Xcode 写入的 entitlements（Release.entitlements），启用 hardened runtime 与时间戳。
-          codesign --force --deep --options runtime --timestamp --preserve-metadata=entitlements \
-            --sign "$MACOS_SIGNING_IDENTITY" "$app"
-          codesign --verify --deep --verbose=2 "$app"
-
-          notarize_zip="$RUNNER_TEMP/legado-cross-macos-notarize.zip"
-          ditto -c -k --keepParent --sequesterRsrc "$app" "$notarize_zip"
-          xcrun notarytool submit "$notarize_zip" \
-            --apple-id "$MACOS_NOTARY_APPLE_ID" \
-            --team-id "$MACOS_NOTARY_TEAM_ID" \
-            --password "$MACOS_NOTARY_PASSWORD" \
-            --wait --timeout 30m
-          xcrun stapler staple "$app"
-          xcrun stapler validate "$app"
-          spctl --assess --type execute --verbose=2 "$app" ||
-            echo '::warning::spctl 评估未通过（不影响已公证产物，请在真实设备上复核）。'
-          echo 'unsigned=false' >> "$GITHUB_OUTPUT"
       - name: 打包并校验 macOS 附件
         id: package
         run: |
@@ -637,122 +440,14 @@ jobs:
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
-      - name: 验证重打包后的 macOS 签名与公证票据
-        if: steps.sign.outputs.unsigned != 'true'
-        run: |
-          set -euo pipefail
-          archive="build/macos-artifact/legado-cross-macos-universal.zip"
-          verify_dir="$(mktemp -d "$RUNNER_TEMP/legado-cross-macos-verify.XXXXXX")"
-          trap 'rm -rf -- "$verify_dir"' EXIT
-          ditto -x -k "$archive" "$verify_dir"
-          app="$verify_dir/legado_cross.app"
-          if [[ ! -d "$app" ]]; then
-            echo '::error::重打包的 macOS 归档中未找到 legado_cross.app。'
-            exit 1
-          fi
-          codesign --verify --deep --strict --verbose=2 "$app"
-          xcrun stapler validate "$app"
-          spctl --assess --type execute --verbose=2 "$app"
-          {
-            echo ''
-            echo '✅ 重打包后的 macOS 归档通过签名、公证票据（stapler validate）与 Gatekeeper（spctl）验证。'
-          } >> "$GITHUB_STEP_SUMMARY"
-      - name: 跳过未签名 macOS 产物的重打包验证
-        if: steps.sign.outputs.unsigned == 'true'
-        run: |
-          echo '::notice::缺少 macOS 签名/公证凭据，产物为 unsigned，跳过重打包后的 spctl 与 stapler validate 验证。'
-          echo '⚠️ 未签名/未公证产物未做重打包后的 spctl 与 stapler validate 验证（凭据缺失，仅用于测试）。' >> "$GITHUB_STEP_SUMMARY"
       - name: 上传 macOS release 附件
         uses: actions/upload-artifact@v4
         with:
-          name: legado-cross-macos-${{ steps.package.outputs.version }}-${{ github.sha }}${{ steps.sign.outputs.unsigned == 'true' && '-unsigned' || '' }}
+          name: legado-cross-macos-${{ steps.package.outputs.version }}-${{ github.sha }}-unsigned
           path: |
             build/macos-artifact/legado-cross-macos-universal.zip
             build/macos-artifact/SHA256SUMS.txt
           if-no-files-found: error
-
-  pr-targets:
-    name: 选择 PR 调试构建平台
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      android: ${{ steps.select.outputs.android }}
-      windows: ${{ steps.select.outputs.windows }}
-      linux: ${{ steps.select.outputs.linux }}
-      macos: ${{ steps.select.outputs.macos }}
-      ios: ${{ steps.select.outputs.ios }}
-    defaults:
-      run:
-        working-directory: .
-        shell: bash
-    steps:
-      - name: 按 PR 改动路径选择调试平台
-        id: select
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          files="$RUNNER_TEMP/pr-changed-files.txt"
-          gh api --paginate "repos/$REPO/pulls/$PR_NUMBER/files?per_page=100" --jq '.[].filename' > "$files"
-          PR_FILES="$files" python3 - <<'PY' >> "$GITHUB_OUTPUT"
-          import os
-          from pathlib import Path
-
-          PLATFORM_PREFIXES = {
-              "android": "apps/reader/android/",
-              "windows": "apps/reader/windows/",
-              "linux": "apps/reader/linux/",
-              "macos": "apps/reader/macos/",
-              "ios": "apps/reader/ios/",
-          }
-          SHARED_PREFIXES = (
-              "apps/reader/lib/",
-              "apps/reader/pubspec",
-              "apps/reader/assets/",
-              "apps/reader/macos/Flutter/",
-              "packages/",
-              "scripts/",
-              ".github/",
-          )
-          DOC_DATA_SUFFIXES = (".py", ".json", ".yaml", ".yml")
-
-
-          def is_document(path):
-              # 根目录 Markdown 与 docs/ 下的说明文件算纯文档；docs 下脚本/数据与 updates/*.json 不算。
-              if "/" not in path:
-                  return path.endswith(".md")
-              return path.startswith("docs/") and not path.endswith(DOC_DATA_SUFFIXES)
-
-
-          paths = [
-              line.strip()
-              for line in Path(os.environ["PR_FILES"]).read_text(encoding="utf-8").splitlines()
-              if line.strip()
-          ]
-          selected = {name: False for name in PLATFORM_PREFIXES}
-          if paths and not all(is_document(path) for path in paths):
-              # 纯文档文件不触发构建；其余文件按共享配置、平台目录、残余文件依次归类。
-              code_paths = [path for path in paths if not is_document(path)]
-              unmatched = []
-              for path in code_paths:
-                  if path.startswith(SHARED_PREFIXES):
-                      unmatched.append(path)
-                      continue
-                  for name, prefix in PLATFORM_PREFIXES.items():
-                      if path.startswith(prefix):
-                          selected[name] = True
-                          break
-                  else:
-                      unmatched.append(path)
-              if unmatched:
-                  # 共享/构建配置或无法归类的残余文件：五端全选，确保不漏检。
-                  selected = {name: True for name in selected}
-          for name in ("android", "windows", "linux", "macos", "ios"):
-              print(f"{name}={str(selected[name]).lower()}")
-          PY
 
   build-ios-release:
     name: iOS 安装包（IPA）
@@ -965,7 +660,7 @@ jobs:
         if: needs.build-macos-release.result == 'success'
         uses: actions/download-artifact@v4
         with:
-          name: legado-cross-macos-${{ steps.meta.outputs.version }}-${{ github.sha }}${{ needs.build-macos-release.outputs.unsigned == 'true' && '-unsigned' || '' }}
+          name: legado-cross-macos-${{ steps.meta.outputs.version }}-${{ github.sha }}-unsigned
           path: build/release-artifacts/macos
       - name: 下载 iOS 安装包附件
         if: needs.build-ios-release.result == 'success'
@@ -1061,130 +756,19 @@ jobs:
           path: build/release-checksums/SHA256SUMS.txt
           if-no-files-found: error
 
-  build-linux:
-    name: Linux 调试版
-    needs: pr-targets
-    if: github.event_name == 'pull_request' && needs.pr-targets.outputs.linux == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-      - name: 安装 Linux 桌面构建依赖
-        run: |
-          missing=()
-          for pkg in clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev; do
-            dpkg -s "$pkg" >/dev/null 2>&1 || missing+=("$pkg")
-          done
-          if [ "${#missing[@]}" -gt 0 ]; then
-            sudo apt-get update
-            sudo apt-get install -y "${missing[@]}"
-          else
-            echo "Linux 桌面构建依赖均已预装，跳过 apt-get"
-          fi
-      - uses: subosito/flutter-action@v2
-        with:
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          channel: stable
-          cache: true
-      - run: flutter pub get
-      - run: flutter build linux --debug
-      - uses: actions/upload-artifact@v4
-        if: github.event_name == 'pull_request'
-        with:
-          name: linux-debug
-          path: apps/reader/build/linux/x64/debug/bundle/
-          retention-days: 7
-
-  build-macos:
-    name: macOS 调试版
-    needs: pr-targets
-    if: github.event_name == 'pull_request' && needs.pr-targets.outputs.macos == 'true'
-    runs-on: macos-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
-        with:
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          channel: stable
-          cache: true
-      - run: flutter pub get
-      - run: flutter build macos --debug
-      - uses: actions/upload-artifact@v4
-        if: github.event_name == 'pull_request'
-        with:
-          name: macos-debug
-          path: apps/reader/build/macos/Build/Products/Debug/
-          retention-days: 7
-
-  build-ios:
-    name: iOS 调试版（不签名）
-    needs: pr-targets
-    if: github.event_name == 'pull_request' && needs.pr-targets.outputs.ios == 'true'
-    runs-on: macos-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
-        with:
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          channel: stable
-          cache: true
-      - run: flutter pub get
-      - run: flutter build ios --debug --no-codesign
-      - uses: actions/upload-artifact@v4
-        if: github.event_name == 'pull_request'
-        with:
-          name: ios-debug
-          path: apps/reader/build/ios/iphoneos/Runner.app
-          retention-days: 7
-
-  test-shards:
-    name: 单元测试分片 ${{ matrix.shard }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [0, 1, 2, 3]
-    steps:
-      - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
-        with:
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          channel: stable
-          cache: true
-      - run: flutter pub get
-      - run: flutter test --total-shards=4 --shard-index=${{ matrix.shard }} --concurrency=2
-
   build-summary:
     name: >-
-      ${{ contains(needs.*.result, 'failure') && format('失败项汇总{0}{1}{2}{3}{4}{5}{6}{7}{8}{9}{10}{11}{12}{13}{14}{15}',
+      ${{ contains(needs.*.result, 'failure') && format('失败项汇总{0}{1}{2}{3}{4}{5}{6}{7}',
       needs.select-targets.result == 'failure' && ' · 平台选择' || '',
-      needs.analyze-test.result == 'failure' && ' · 静态与离线测试' || '',
-      needs.build-android.result == 'failure' && ' · Android APK' || '',
-      needs.build-windows.result == 'failure' && ' · Windows' || '',
-      needs.build-linux.result == 'failure' && ' · Linux' || '',
-      needs.build-macos.result == 'failure' && ' · macOS' || '',
-      needs.build-ios.result == 'failure' && ' · iOS' || '',
       needs.build-android-test-artifact.result == 'failure' && ' · Android 测试附件' || '',
       needs.sign-android.result == 'failure' && ' · Android 正式签名' || '',
       needs.build-windows-release.result == 'failure' && ' · Windows release ZIP' || '',
       needs.build-linux-release.result == 'failure' && ' · Linux release tar.gz' || '',
       needs.build-macos-release.result == 'failure' && ' · macOS release ZIP' || '',
-      needs.merge-checksums.result == 'failure' && ' · 发行校验和' || '',
-      needs.test-shards.result == 'failure' && ' · 单元测试分片' || '',
       needs.build-ios-release.result == 'failure' && ' · iOS 安装包' || '',
-      needs.pr-targets.result == 'failure' && ' · PR 平台选择' || '')
+      needs.merge-checksums.result == 'failure' && ' · 发行校验和' || '')
       || contains(needs.*.result, 'cancelled') && '结果汇总 · 有任务取消'
-      || (needs.analyze-test.result != 'success' || needs.test-shards.result != 'success'
-      || (needs.pr-targets.result == 'success') != (github.event_name == 'pull_request')
-      || (needs.build-linux.result == 'success') != (github.event_name == 'pull_request' && needs.pr-targets.outputs.linux == 'true')
-      || (needs.build-macos.result == 'success') != (github.event_name == 'pull_request' && needs.pr-targets.outputs.macos == 'true')
-      || (needs.build-ios.result == 'success') != (github.event_name == 'pull_request' && needs.pr-targets.outputs.ios == 'true')
       || (needs.select-targets.result == 'success') != (github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch'))
-      || (needs.build-android.result == 'success') != (github.event_name == 'pull_request' && needs.pr-targets.outputs.android == 'true')
-      || (needs.build-windows.result == 'success') != (github.event_name == 'pull_request' && needs.pr-targets.outputs.windows == 'true')
       || (needs.select-targets.result == 'success' &&
       ((needs.select-targets.outputs.android != 'true' && needs.select-targets.outputs.android != 'false') ||
       (needs.select-targets.outputs.windows != 'true' && needs.select-targets.outputs.windows != 'false')))
@@ -1197,19 +781,12 @@ jobs:
       || (needs.build-linux-release.result == 'success') != (needs.select-targets.outputs.linux == 'true')
       || (needs.build-macos-release.result == 'success') != (needs.select-targets.outputs.macos == 'true')
       || (needs.build-ios-release.result == 'success') != (needs.select-targets.outputs.ios == 'true')
-      || (needs.sign-android.result == 'success') != (github.repository == 'Mr-cjf/legado-cross' && needs.select-targets.outputs.android == 'true' && needs.analyze-test.result == 'success' && needs.test-shards.result == 'success')
-      || (needs.merge-checksums.result == 'success') != (needs.select-targets.result == 'success' && (needs.sign-android.result == 'success' || needs.build-windows-release.result == 'success' || needs.build-linux-release.result == 'success' || needs.build-macos-release.result == 'success' || needs.build-ios-release.result == 'success')))
+      || (needs.sign-android.result == 'success') != (github.repository == 'Mr-cjf/legado-cross' && needs.select-targets.outputs.android == 'true' && needs.build-android-test-artifact.result == 'success')
+      || (needs.merge-checksums.result == 'success') != (needs.select-targets.result == 'success' && (needs.sign-android.result == 'success' || needs.build-windows-release.result == 'success' || needs.build-linux-release.result == 'success' || needs.build-macos-release.result == 'success' || needs.build-ios-release.result == 'success'))
       && '结果汇总 · 部分任务未完成'
       || '结果汇总 · 全部通过' }}
     needs:
       - select-targets
-      - pr-targets
-      - analyze-test
-      - build-android
-      - build-windows
-      - build-linux
-      - build-macos
-      - build-ios
       - build-android-test-artifact
       - sign-android
       - build-windows-release
@@ -1217,7 +794,6 @@ jobs:
       - build-macos-release
       - build-ios-release
       - merge-checksums
-      - test-shards
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
@@ -1227,14 +803,6 @@ jobs:
         working-directory: ${{ github.workspace }}
         env:
           R_SELECT: ${{ needs.select-targets.result }}
-          R_PR_TARGETS: ${{ needs.pr-targets.result }}
-          R_CHECK: ${{ needs.analyze-test.result }}
-          R_TEST_SHARDS: ${{ needs.test-shards.result }}
-          R_ANDROID: ${{ needs.build-android.result }}
-          R_WINDOWS: ${{ needs.build-windows.result }}
-          R_LINUX: ${{ needs.build-linux.result }}
-          R_MACOS: ${{ needs.build-macos.result }}
-          R_IOS: ${{ needs.build-ios.result }}
           R_ANDROID_TEST: ${{ needs.build-android-test-artifact.result }}
           R_ANDROID_SIGN: ${{ needs.sign-android.result }}
           R_WINDOWS_RELEASE: ${{ needs.build-windows-release.result }}
@@ -1243,18 +811,12 @@ jobs:
           R_IOS_RELEASE: ${{ needs.build-ios-release.result }}
           R_MERGE: ${{ needs.merge-checksums.result }}
           E_SELECT: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
-          E_PR_TARGETS: ${{ github.event_name == 'pull_request' }}
-          E_DEBUG_ANDROID: ${{ github.event_name == 'pull_request' && needs.pr-targets.outputs.android == 'true' }}
-          E_DEBUG_WINDOWS: ${{ github.event_name == 'pull_request' && needs.pr-targets.outputs.windows == 'true' }}
-          E_DEBUG_LINUX: ${{ github.event_name == 'pull_request' && needs.pr-targets.outputs.linux == 'true' }}
-          E_DEBUG_MACOS: ${{ github.event_name == 'pull_request' && needs.pr-targets.outputs.macos == 'true' }}
-          E_DEBUG_IOS: ${{ github.event_name == 'pull_request' && needs.pr-targets.outputs.ios == 'true' }}
           E_ANDROID_TEST: ${{ needs.select-targets.outputs.android }}
           E_WINDOWS_RELEASE: ${{ needs.select-targets.outputs.windows }}
           E_LINUX_RELEASE: ${{ needs.select-targets.outputs.linux }}
           E_MACOS_RELEASE: ${{ needs.select-targets.outputs.macos }}
           E_IOS_RELEASE: ${{ needs.select-targets.outputs.ios }}
-          E_ANDROID_SIGN: ${{ github.repository == 'Mr-cjf/legado-cross' && needs.analyze-test.result == 'success' && needs.test-shards.result == 'success' && needs.build-android-test-artifact.result == 'success' }}
+          E_ANDROID_SIGN: ${{ github.repository == 'Mr-cjf/legado-cross' && needs.build-android-test-artifact.result == 'success' }}
           E_MERGE: ${{ needs.select-targets.result == 'success' && needs.sign-android.result != 'failure' && needs.sign-android.result != 'cancelled' && needs.build-windows-release.result != 'failure' && needs.build-windows-release.result != 'cancelled' && needs.build-linux-release.result != 'failure' && needs.build-linux-release.result != 'cancelled' && needs.build-macos-release.result != 'failure' && needs.build-macos-release.result != 'cancelled' && needs.build-ios-release.result != 'failure' && needs.build-ios-release.result != 'cancelled' && (needs.sign-android.result == 'success' || needs.build-windows-release.result == 'success' || needs.build-linux-release.result == 'success' || needs.build-macos-release.result == 'success' || needs.build-ios-release.result == 'success') }}
         run: |
           failed=0
@@ -1275,14 +837,6 @@ jobs:
             printf '| 任务 | 结果 |\n'
             printf '| --- | --- |\n'
             row '平台选择' "$R_SELECT" "$E_SELECT"
-            row 'PR 调试平台选择' "$R_PR_TARGETS" "$E_PR_TARGETS"
-            row '静态检查与离线测试' "$R_CHECK" true
-            row 'Flutter 单元测试（4 分片）' "$R_TEST_SHARDS" true
-            row 'Android APK 调试版' "$R_ANDROID" "$E_DEBUG_ANDROID"
-            row 'Windows 调试版' "$R_WINDOWS" "$E_DEBUG_WINDOWS"
-            row 'Linux' "$R_LINUX" "$E_DEBUG_LINUX"
-            row 'macOS' "$R_MACOS" "$E_DEBUG_MACOS"
-            row 'iOS' "$R_IOS" "$E_DEBUG_IOS"
             row 'Android 测试附件' "$R_ANDROID_TEST" "${E_ANDROID_TEST:-false}"
             row 'Android 正式签名' "$R_ANDROID_SIGN" "$E_ANDROID_SIGN"
             row 'Windows release ZIP' "$R_WINDOWS_RELEASE" "${E_WINDOWS_RELEASE:-false}"

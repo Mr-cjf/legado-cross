@@ -11,6 +11,11 @@
 与合并校验和 → 生成带版本号副本与合并校验和 → 生成本版说明 → gh release create。
 任何校验失败都报错退出且不创建 Release；不修改仓库任何文件，不改 updates/preview.json。
 脚本把 created=true/false（成功时附 version）写入 $GITHUB_OUTPUT，供 docs-sync job 判断是否同步文档。
+
+可选的 `--extra-run-id` 指向「自动发布」自身运行：macOS 签名/公证已从「自动构建」迁到
+release-auto.yml 的 notarize-macos job，该运行的产物里有已公证的 macOS 附件与更新后的
+合并校验和。给出该参数时，额外运行的 macOS 与合并校验和分组会覆盖「自动构建」运行中的
+同名分组；不给出时行为与之前完全一致。
 """
 
 from __future__ import annotations
@@ -273,6 +278,24 @@ def scan_artifact_dirs(download_root: Path) -> dict[str, list[Path]]:
         elif CHECKSUM_NAME in files and directory.name.startswith(CHECKSUM_ARTIFACT_PREFIX):
             groups["checksums"].append(directory)
     return groups
+
+
+EXTRA_OVERRIDE_KEYS = ("macos", "checksums")
+
+
+def merge_artifact_groups(
+    groups: dict[str, list[Path]], extra_groups: dict[str, list[Path]]
+) -> dict[str, list[Path]]:
+    """用额外运行（release-auto）的分组覆盖同名分组：macOS 产物与合并校验和。
+
+    额外运行只产出已公证的 macOS 附件与重新生成的合并校验和，其它平台仍来自「自动构建」
+    运行；额外运行没有对应分组时保留原分组，避免丢失产物。
+    """
+    merged = {key: list(value) for key, value in groups.items()}
+    for key in EXTRA_OVERRIDE_KEYS:
+        if extra_groups.get(key):
+            merged[key] = list(extra_groups[key])
+    return merged
 
 
 def select_release_artifacts(
@@ -939,10 +962,19 @@ def create_release(
     return (result.stdout or result.stderr).strip()
 
 
-def release(repo: str, run_id: str, *, require_latest_main: bool = False) -> tuple[str, int, str]:
+def release(
+    repo: str,
+    run_id: str,
+    *,
+    require_latest_main: bool = False,
+    extra_run_id: str | None = None,
+) -> tuple[str, int, str]:
     run_id = str(run_id).strip()
     if RUN_ID_PATTERN.fullmatch(run_id) is None:
         raise ReleaseError(f"--run-id 必须为正整数：{run_id!r}")
+    extra_run_id = str(extra_run_id).strip() if extra_run_id else None
+    if extra_run_id is not None and RUN_ID_PATTERN.fullmatch(extra_run_id) is None:
+        raise ReleaseError(f"--extra-run-id 必须为正整数：{extra_run_id!r}")
     run = fetch_run_info(repo, run_id)
     head_sha = validate_run(run_id, run)
     if require_latest_main:
@@ -975,6 +1007,11 @@ def release(repo: str, run_id: str, *, require_latest_main: bool = False) -> tup
         download_root.mkdir()
         download_artifacts(repo, run_id, download_root)
         groups = scan_artifact_dirs(download_root)
+        if extra_run_id is not None:
+            extra_root = root / "extra-artifacts"
+            extra_root.mkdir()
+            download_artifacts(repo, extra_run_id, extra_root)
+            groups = merge_artifact_groups(groups, scan_artifact_dirs(extra_root))
         selected, missing = select_release_artifacts(groups, version_full)
         for note in describe_skipped_platforms(groups, selected):
             print(f"::notice::{note}")
@@ -1087,9 +1124,19 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--repo", required=True, help="owner/repo，如 Mr-cjf/legado-cross")
     parser.add_argument("--run-id", required=True, help="「自动构建」成功运行的 ID")
     parser.add_argument("--require-latest-main", action="store_true", help="仅允许发布当前 main 最新提交对应的构建（自动发布触发时使用）")
+    parser.add_argument(
+        "--extra-run-id",
+        default=None,
+        help="额外运行（自动发布自身）的 ID：其已公证 macOS 附件与合并校验和覆盖「自动构建」运行的对应分组",
+    )
     args = parser.parse_args(argv)
     try:
-        tag, count, verification = release(args.repo, args.run_id, require_latest_main=args.require_latest_main)
+        tag, count, verification = release(
+            args.repo,
+            args.run_id,
+            require_latest_main=args.require_latest_main,
+            extra_run_id=args.extra_run_id,
+        )
     except SkipRelease as skip:
         print(f"自动发布跳过：{skip}")
         write_github_output(created="false")

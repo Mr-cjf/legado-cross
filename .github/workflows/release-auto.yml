@@ -1,6 +1,11 @@
 # legado-cross 自动发布：在「自动构建」成功后自动创建 GitHub 正式版 Release，
 # 并在创建后自动同步仓库文档、建 PR 自动合并（全流程自动化：构建 → Release → 文档）。
 #
+# macOS 签名/公证已从「自动构建」迁到这里：notarize-macos 下载自动构建产出的未签名
+# macOS 附件，完成 Developer ID 签名、公证、装订票据与重打包，再把已公证产物与更新后的
+# 合并校验和作为本次运行的 artifact 交给 release job（--extra-run-id）。凭据缺失时跳过
+# 公证，仍按原样发布未签名 macOS 产物。
+#
 # 权限只用仓库自带的 GITHUB_TOKEN：
 #   actions: read   读取「自动构建」运行与产物
 #   contents: write 创建 Release / 推送文档分支
@@ -29,9 +34,334 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  notarize-macos:
+    name: 签名与公证 macOS 产物
+    timeout-minutes: 40
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_branch == 'main')
+    runs-on: macos-latest
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      signed: ${{ steps.result.outputs.signed }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: 解析运行 ID
+        id: resolve
+        env:
+          EVENT_RUN_ID: ${{ github.event.workflow_run.id }}
+          INPUT_RUN_ID: ${{ inputs.run_id }}
+        run: |
+          set -euo pipefail
+          run_id="${INPUT_RUN_ID:-$EVENT_RUN_ID}"
+          if ! [[ "$run_id" =~ ^[1-9][0-9]*$ ]]; then
+            echo '::error::无法确定「自动构建」运行 ID。'
+            exit 1
+          fi
+          echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
+      - name: 检查 macOS 签名/公证凭据
+        id: creds
+        env:
+          # secrets 不能在 job 级 if 中直接引用：先经 env 传入，再由步骤内判断可用性。
+          MACOS_CERTIFICATE_BASE64: ${{ secrets.LEGADO_MACOS_CERTIFICATE_BASE64 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.LEGADO_MACOS_CERTIFICATE_PASSWORD }}
+          MACOS_KEYCHAIN_PASSWORD: ${{ secrets.LEGADO_MACOS_KEYCHAIN_PASSWORD }}
+          MACOS_SIGNING_IDENTITY: ${{ vars.LEGADO_MACOS_SIGNING_IDENTITY }}
+          MACOS_NOTARY_APPLE_ID: ${{ secrets.LEGADO_MACOS_NOTARY_APPLE_ID }}
+          MACOS_NOTARY_PASSWORD: ${{ secrets.LEGADO_MACOS_NOTARY_PASSWORD }}
+          MACOS_NOTARY_TEAM_ID: ${{ secrets.LEGADO_MACOS_NOTARY_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          missing=()
+          for name in MACOS_CERTIFICATE_BASE64 MACOS_CERTIFICATE_PASSWORD MACOS_SIGNING_IDENTITY \
+            MACOS_NOTARY_APPLE_ID MACOS_NOTARY_PASSWORD MACOS_NOTARY_TEAM_ID; do
+            if [[ -z "${!name:-}" ]]; then
+              missing+=("$name")
+            fi
+          done
+          if (( ${#missing[@]} > 0 )); then
+            echo "::warning::缺少 macOS 签名/公证凭据（${missing[*]}）；跳过公证，本次发布沿用未签名 macOS 产物（仅用于测试，不得作为正式发行）。"
+            {
+              echo ''
+              echo '⚠️ 缺少 macOS 签名/公证凭据，跳过公证：本次发布沿用未签名 macOS 产物（仅用于测试，不得作为正式发行）。'
+              echo ''
+              echo "缺少凭据：${missing[*]}"
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo 'present=false' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo 'present=true' >> "$GITHUB_OUTPUT"
+      - name: 下载未签名 macOS 产物
+        id: prepare
+        if: steps.creds.outputs.present == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ steps.resolve.outputs.run_id }}
+        run: |
+          set -euo pipefail
+          work="build/macos-notarize"
+          rm -rf "$work"
+          mkdir -p "$work/download" "$work/unpacked"
+          head_sha="$(gh api "repos/$REPO/actions/runs/$RUN_ID" --jq '.head_sha')"
+          if [[ ! "$head_sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::无法读取「自动构建」运行 $RUN_ID 的提交：$head_sha"
+            exit 1
+          fi
+          artifact="$(gh api "repos/$REPO/actions/runs/$RUN_ID/artifacts?per_page=100" \
+            --jq '[.artifacts[] | select(.name | startswith("legado-cross-macos-")) | select(.name | endswith("-unsigned"))] | .[0].name // ""')"
+          if [[ -z "$artifact" ]]; then
+            echo "::notice::「自动构建」运行 $RUN_ID 没有未签名 macOS 产物，跳过公证。"
+            echo 'found=false' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          version="${artifact#legado-cross-macos-}"
+          version="${version%-unsigned}"
+          version="${version%-$head_sha}"
+          if [[ ! "$version" =~ ^[0-9][0-9A-Za-z.+-]*$ ]]; then
+            echo "::error::无法从未签名 macOS 产物名解析应用版本：$artifact"
+            exit 1
+          fi
+          gh run download "$RUN_ID" --repo "$REPO" --name "$artifact" --dir "$work/download"
+          archive="$(python3 - <<'PY'
+          from pathlib import Path
+
+          root = Path("build/macos-notarize/download")
+          archive = next(
+              (path for path in sorted(root.rglob("legado-cross-macos-universal.zip")) if path.is_file()),
+              None,
+          )
+          print(archive or "")
+          PY
+          )"
+          if [[ -z "$archive" ]]; then
+            echo "::error::未在产物 $artifact 中找到 legado-cross-macos-universal.zip。"
+            exit 1
+          fi
+          ditto -x -k "$archive" "$work/unpacked"
+          app="$(python3 - <<'PY'
+          from pathlib import Path
+
+          root = Path("build/macos-notarize/unpacked")
+          app = next((path for path in sorted(root.rglob("*.app")) if path.is_dir()), None)
+          print(app or "")
+          PY
+          )"
+          if [[ -z "$app" || ! -d "$app" ]]; then
+            echo '::error::未签名 macOS 产物中未找到 .app 包。'
+            exit 1
+          fi
+          echo 'found=true' >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "head_sha=$head_sha" >> "$GITHUB_OUTPUT"
+          echo "app=$app" >> "$GITHUB_OUTPUT"
+      - name: 签名、公证并重打包 macOS 产物
+        id: notarize
+        if: steps.prepare.outputs.found == 'true'
+        env:
+          MACOS_CERTIFICATE_BASE64: ${{ secrets.LEGADO_MACOS_CERTIFICATE_BASE64 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.LEGADO_MACOS_CERTIFICATE_PASSWORD }}
+          MACOS_KEYCHAIN_PASSWORD: ${{ secrets.LEGADO_MACOS_KEYCHAIN_PASSWORD }}
+          MACOS_SIGNING_IDENTITY: ${{ vars.LEGADO_MACOS_SIGNING_IDENTITY }}
+          MACOS_NOTARY_APPLE_ID: ${{ secrets.LEGADO_MACOS_NOTARY_APPLE_ID }}
+          MACOS_NOTARY_PASSWORD: ${{ secrets.LEGADO_MACOS_NOTARY_PASSWORD }}
+          MACOS_NOTARY_TEAM_ID: ${{ secrets.LEGADO_MACOS_NOTARY_TEAM_ID }}
+          APP: ${{ steps.prepare.outputs.app }}
+        run: |
+          set +x
+          set -euo pipefail
+          unpack="build/macos-notarize/unpacked"
+          app="$APP"
+          if [[ -z "$app" || ! -d "$app" ]]; then
+            echo '::error::未在未签名 macOS 产物中找到 .app 包。'
+            exit 1
+          fi
+
+          umask 077
+          keychain="$(mktemp -d "$RUNNER_TEMP/macos-keychain.XXXXXX")/signing.keychain-db"
+          keychain_password="${MACOS_KEYCHAIN_PASSWORD:-$(openssl rand -hex 24)}"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          existing="$(security list-keychains -d user | sed -e 's/^[[:space:]]*"//' -e 's/"$//')"
+          security list-keychain -d user -s "$keychain" $existing
+          trap 'security delete-keychain "$keychain" 2>/dev/null || true' EXIT
+
+          certificate="$RUNNER_TEMP/legado-cross-macos-certificate.p12"
+          printf '%s' "$MACOS_CERTIFICATE_BASE64" | base64 --decode > "$certificate"
+          security import "$certificate" -k "$keychain" -P "$MACOS_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12
+          rm -f -- "$certificate"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain" >/dev/null
+          security find-identity -v -p codesigning "$keychain"
+
+          # 保留 Xcode 写入的 entitlements（Release.entitlements），启用 hardened runtime 与时间戳。
+          codesign --force --deep --options runtime --timestamp --preserve-metadata=entitlements \
+            --sign "$MACOS_SIGNING_IDENTITY" "$app"
+          codesign --verify --deep --verbose=2 "$app"
+
+          notarize_zip="$RUNNER_TEMP/legado-cross-macos-notarize.zip"
+          ditto -c -k --keepParent --sequesterRsrc "$app" "$notarize_zip"
+          xcrun notarytool submit "$notarize_zip" \
+            --apple-id "$MACOS_NOTARY_APPLE_ID" \
+            --team-id "$MACOS_NOTARY_TEAM_ID" \
+            --password "$MACOS_NOTARY_PASSWORD" \
+            --wait --timeout 30m
+          xcrun stapler staple "$app"
+          xcrun stapler validate "$app"
+          spctl --assess --type execute --verbose=2 "$app" ||
+            echo '::warning::spctl 评估未通过（不影响已公证产物，请在真实设备上复核）。'
+
+          # 重打包为发行附件，并校验附件完整性、校验和与归档结构。
+          output="build/macos-artifact"
+          rm -rf "$output"
+          python3 scripts/package_macos.py --release-dir "$unpack" --output "$output"
+          for file in legado-cross-macos-universal.zip SHA256SUMS.txt; do
+            if [[ ! -s "$output/$file" ]]; then
+              echo "::error::附件缺失或为空：$output/$file"
+              exit 1
+            fi
+          done
+          (cd "$output" && shasum -a 256 --check --strict SHA256SUMS.txt)
+          python3 - "$output/legado-cross-macos-universal.zip" <<'PY'
+          import sys
+          import zipfile
+
+          required = {
+              "legado_cross.app/Contents/Info.plist",
+              "legado_cross.app/Contents/MacOS/legado_cross",
+          }
+          with zipfile.ZipFile(sys.argv[1]) as archive:
+              present = {info.filename for info in archive.infolist() if info.file_size > 0}
+          missing = sorted(required - present)
+          if missing:
+              sys.exit("::error::macOS 归档缺少必需文件：" + ", ".join(missing))
+          print("macOS 归档结构校验通过。")
+          PY
+
+          # 重打包后的归档再验证一次签名、公证票据与 Gatekeeper。
+          verify_dir="$(mktemp -d "$RUNNER_TEMP/legado-cross-macos-verify.XXXXXX")"
+          trap 'security delete-keychain "$keychain" 2>/dev/null || true; rm -rf -- "$verify_dir"' EXIT
+          ditto -x -k "$output/legado-cross-macos-universal.zip" "$verify_dir"
+          verify_app="$verify_dir/legado_cross.app"
+          if [[ ! -d "$verify_app" ]]; then
+            echo '::error::重打包的 macOS 归档中未找到 legado_cross.app。'
+            exit 1
+          fi
+          codesign --verify --deep --strict --verbose=2 "$verify_app"
+          xcrun stapler validate "$verify_app"
+          spctl --assess --type execute --verbose=2 "$verify_app"
+          {
+            echo ''
+            echo '✅ macOS 产物已通过 Developer ID 签名、公证、公证票据（stapler validate）与 Gatekeeper（spctl）验证。'
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo 'signed=true' >> "$GITHUB_OUTPUT"
+      - name: 上传已公证的 macOS 附件
+        if: steps.notarize.outputs.signed == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: legado-cross-macos-${{ steps.prepare.outputs.version }}-${{ steps.prepare.outputs.head_sha }}
+          path: |
+            build/macos-artifact/legado-cross-macos-universal.zip
+            build/macos-artifact/SHA256SUMS.txt
+          if-no-files-found: error
+      - name: 重新生成合并校验和附件
+        id: checksums
+        if: steps.notarize.outputs.signed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ steps.resolve.outputs.run_id }}
+          VERSION: ${{ steps.prepare.outputs.version }}
+          HEAD_SHA: ${{ steps.prepare.outputs.head_sha }}
+        run: |
+          set -euo pipefail
+          source_dir="build/macos-notarize/checksums"
+          rm -rf "$source_dir" build/release-checksums
+          mkdir -p "$source_dir" build/release-checksums
+          if ! gh run download "$RUN_ID" --repo "$REPO" \
+            --name "legado-cross-release-checksums-$VERSION-$HEAD_SHA" --dir "$source_dir"; then
+            echo '::notice::「自动构建」没有合并校验和 artifact，跳过重新生成。'
+            echo 'generated=false' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          python3 - <<'PY'
+          import sys
+          from pathlib import Path
+
+          asset = "legado-cross-macos-universal.zip"
+          merged_path = next(
+              (
+                  path
+                  for path in sorted(Path("build/macos-notarize/checksums").rglob("SHA256SUMS.txt"))
+                  if path.is_file()
+              ),
+              None,
+          )
+          if merged_path is None:
+              sys.exit("::error::下载的合并校验和 artifact 中没有 SHA256SUMS.txt。")
+          macos_sums = Path("build/macos-artifact/SHA256SUMS.txt")
+
+
+          def parse(path):
+              entries = {}
+              for line in path.read_text(encoding="utf-8-sig").splitlines():
+                  if not line.strip():
+                      continue
+                  digest, name = line.split("  ", 1)
+                  entries[name] = digest
+              return entries
+
+
+          entries = parse(merged_path)
+          if not entries:
+              sys.exit("::error::合并校验和 SHA256SUMS.txt 为空。")
+          new_entries = parse(macos_sums)
+          if asset not in new_entries:
+              sys.exit(f"::error::已公证 macOS 附件的 SHA256SUMS.txt 缺少 {asset}。")
+          if asset not in entries:
+              print(f"::notice::合并校验和原本没有 {asset} 条目，已按已公证产物补入。")
+          entries[asset] = new_entries[asset]
+          output = Path("build/release-checksums/SHA256SUMS.txt")
+          output.write_text(
+              "".join(f"{entries[name]}  {name}\n" for name in sorted(entries)),
+              encoding="utf-8",
+          )
+          print(f"已更新合并校验和中的 {asset} 摘要：{new_entries[asset]}")
+          PY
+          echo 'generated=true' >> "$GITHUB_OUTPUT"
+      - name: 上传重新生成的合并校验和
+        if: steps.notarize.outputs.signed == 'true' && steps.checksums.outputs.generated == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: legado-cross-release-checksums-${{ steps.prepare.outputs.version }}-${{ steps.prepare.outputs.head_sha }}
+          path: build/release-checksums/SHA256SUMS.txt
+          if-no-files-found: error
+      - name: 汇总公证结果
+        id: result
+        if: always()
+        env:
+          NOTARIZED: ${{ steps.notarize.outputs.signed }}
+        run: |
+          set -euo pipefail
+          if [[ "${NOTARIZED:-}" == 'true' ]]; then
+            echo 'signed=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'signed=false' >> "$GITHUB_OUTPUT"
+          fi
+
   release:
     name: 创建正式版 Release
     timeout-minutes: 15
+    needs: [notarize-macos]
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (github.event.workflow_run.conclusion == 'success' &&
@@ -63,11 +393,18 @@ jobs:
         id: auto_release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EXTRA_RUN_ID: ${{ needs.notarize-macos.outputs.signed == 'true' && github.run_id || '' }}
         run: |
+          set -euo pipefail
+          extra_args=()
+          if [[ -n "${EXTRA_RUN_ID:-}" ]]; then
+            extra_args+=(--extra-run-id "$EXTRA_RUN_ID")
+          fi
           python3 scripts/auto_release.py \
             --repo "${{ github.repository }}" \
             --run-id "${{ steps.resolve.outputs.run_id }}" \
-            ${{ github.event_name == 'workflow_run' && '--require-latest-main' || '' }}
+            ${{ github.event_name == 'workflow_run' && '--require-latest-main' || '' }} \
+            ${extra_args[@]+"${extra_args[@]}"}
 
   docs-sync:
     name: 同步发布文档并自动合并 PR

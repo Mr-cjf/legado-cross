@@ -10,6 +10,8 @@
 | 创建日期 | 2027-01-01 |
 | 更新日期 | 2027-01-01 |
 
+> **历史记录（已变更）**：本文档提到的 PR 调试构建与 `pr-targets` 已从 `ci.yml` 删除（`on` 移除 `pull_request`），相关选端逻辑不再适用；仅作历史记录，现行行为见 `AGENTS.md` 与 [ci-build-speedup 需求文档](../ci-build-speedup/README.md)「后续变更」。
+
 ## 背景与目标
 
 现状（前序 `ci-build-speedup` 引入的临时策略）：`select-targets` 只要原规则命中任一平台，就把 `android`/`windows`/`linux`/`macos`/`ios` 五个开关全部置为 `true`，因此只改一个平台的文件也会触发五端全量构建，正式版自动发布也随之产出五端资产。

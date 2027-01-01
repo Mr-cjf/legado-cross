@@ -10,6 +10,8 @@
 | 创建日期 | 2027-01-01 |
 | 更新日期 | 2027-01-01|
 
+> **历史记录（已变更）**：本文档中的 `pr-targets` 与 5 个 PR debug 构建（`build-android`/`build-windows`/`build-linux`/`build-macos`/`build-ios`）已从 `ci.yml` 删除（`on` 移除 `pull_request`），macOS 签名/公证也已迁至 `release-auto.yml` 的 `notarize-macos`；下列设计仅作当时需求与实现的历史记录，现行行为见 `AGENTS.md` 与 [ci-build-speedup 需求文档](../ci-build-speedup/README.md)「后续变更」。
+
 ## 背景与目标
 
 仓库已具备 Android / Windows / Linux 三端的自动发布，但仍有以下问题：

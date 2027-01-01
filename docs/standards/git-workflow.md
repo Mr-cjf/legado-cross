@@ -23,7 +23,7 @@
 - [ ] 提交信息格式：`<type>: <描述>`（feat/fix/refactor/docs/test/chore/ci/perf）
 - [ ] PR 前用 `git diff origin/main...HEAD` 审查全量差异（不只是最后一次提交）
 - [ ] 同一功能的代码变更必须在同一 PR 中（禁止拆分为多个 PR 规避审查）
-- [ ] PR 合并前项目配置的 CI 验证通过（`pwsh -NoProfile -Command 'Set-Location -LiteralPath apps/reader && flutter analyze --no-pub && flutter test --no-pub'` 不允许跳过）
+- [ ] PR 不再触发自动 CI；合并前需本地手动跑项目配置的验证命令并通过（`pwsh -NoProfile -Command 'Set-Location -LiteralPath apps/reader && flutter analyze --no-pub && flutter test --no-pub'` 不允许跳过），push `main` 后才触发自动构建
 - [ ] 禁止 force push 到保护分支 `main`
 - [ ] 功能分支只从默认分支 `main`（或其专用依赖分支的被依赖功能分支）同步
 - [ ] 合并完成后已切回自己的功能分支；提交 / push 前确认当前分支不是保护分支
@@ -58,17 +58,17 @@
    # 审查自对比基线分叉以来的所有变更
    git diff origin/main...HEAD
 
-   # 确认项目配置的验证命令通过
+   # 确认项目配置的验证命令通过（PR 不触发自动 CI，需本地手动执行）
    pwsh -NoProfile -Command 'Set-Location -LiteralPath apps/reader && flutter analyze --no-pub && flutter test --no-pub'
    ```
 
 2. **PR 描述**：说明变更原因（Why）而非罗列变更内容（What）
 
 3. **合并前**：
-   - [ ] CI 与验证命令全部通过（不允许跳过）
+   - [ ] 本地手动跑验证命令全部通过（PR 不触发自动 CI，不允许跳过）
    - [ ] 至少一人 Code Review 通过
    - [ ] 无 unresolved 的 CR 意见
-   - [ ] 已检查 CI 状态、Review 结论、未解决冲突和验证结果
+   - [ ] 已检查 Review 结论、未解决冲突和验证结果（自动构建在 push `main` 后才运行）
 
 ---
 
@@ -120,4 +120,4 @@
 - [ ] 提交信息是否符合 `<type>: <描述>` 格式？
 - [ ] PR 是否包含完整的功能变更（非碎片化）？
 - [ ] 是否查看了 `git diff origin/main...HEAD` 全量差异？
-- [ ] CI 与验证命令是否全部通过？
+- [ ] 本地验证命令是否全部通过（PR 不触发自动 CI）？

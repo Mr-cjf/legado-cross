@@ -6,7 +6,7 @@
 | 需求名称 | 自动化构建加速优化 |
 | 绑定功能分支 | `dsh-808f8e13-b08b` |
 | 目标合并分支 | main |
-| 需求状态 | 开发中 |
+| 需求状态 | 开发中（部分范围已被后续变更替代，见「后续变更」） |
 | 创建日期 | 2027-01-01 |
 | 更新日期 | 2027-01-01 |
 
@@ -19,6 +19,21 @@
 - PR run `53109406260`：端到端 **475s**，`Windows 调试版` 465s（构建 352s）、`analyze-test` 366s（`flutter test` 285s）、`build-android` 356s（`assembleDebug` 286s）。
 
 本分支完成后：PR 与 push 各跑该跑的任务（push 不再运行 debug job），Flutter 单元测试 4 路并行，Python 改用 runner 预装 3.12，Gradle/NDK/CMake/SPM 有缓存，Android SDK/NDK 与 Linux apt 按需安装，Windows 并行编译，各 job 有超时约束，PR 新提交自动取消旧 run。
+
+## 后续变更（2027-01-01）：测试移出 CI、PR 调试构建删除、macOS 公证迁至 release-auto
+
+本需求之后又有一次范围调整（下方原文保留为历史记录，不回改）：
+
+- **测试移出 CI**：`analyze-test`、`test-shards` 已从 `ci.yml` 删除，CI 不再运行 `flutter analyze`、`flutter test` 与 Python 离线测试；测试仍在仓库中，需本地手动运行（`flutter analyze`、`flutter test`、`python3 -m unittest discover -s scripts -p 'test_*.py'`、`python3 -m unittest discover -s scripts/dsh -p 'test_mobile*.py'`）。
+- **PR 调试构建删除**：`on` 中移除 `pull_request`，5 个 PR debug job 与 `pr-targets` 已删除；`ci.yml` 只在 push `main` 与手动 `workflow_dispatch` 触发发行构建，`concurrency` 改为 `cancel-in-progress: false`；`build-summary` 的 `needs` 缩为 8 项（`select-targets`、`build-android-test-artifact`、`sign-android`、`build-windows-release`、`build-linux-release`、`build-macos-release`、`build-ios-release`、`merge-checksums`）。
+- **macOS 公证迁至 `release-auto`**：`ci.yml` 的 `build-macos-release` 不再做签名/公证，只产出 unsigned 包（artifact 名带 `-unsigned`）；`release-auto.yml` 新增 `notarize-macos` job 做 `codesign` + `notarytool` + `stapling` + 重打包，并把已公证产物与更新后的合并校验和交给 `release` job，`release` job 通过 `auto_release.py --extra-run-id` 使用已公证产物。
+
+据此，本文档下列条目已被替代（原文保留为历史记录）：
+
+- 「交付范围」第 1 项（PR/push 职责收敛、5 个 debug job）、第 2 项（`test-shards` 4 分片）、第 6 项中的 `concurrency` PR 取消分支、第 8 项（`sign-android` 由 `test-shards` 门控）与「明确排除」中的「测试覆盖不减少」。
+- 「功能与行为」中 PR 触发、`test-shards` 四路并行、`analyze-test` 与 `sign-android` 门禁的描述。
+- 「阶段成果」阶段 2/3 中「PR 触发真实 CI 验证」「合并后 main 全量 push 验证」的验证路径。
+- 「验收标准」中 PR CI（4 个 `test-shards` 分片）、push 上 `build-linux`/`build-macos`/`build-ios` 为 `skipped`、`test-shards` 失败门控 `sign-android` 三项（对应 job 与触发方式已删除）。
 
 ## 交付范围
 
@@ -38,10 +53,12 @@
 - 四端发行资产名与结构不变（`legado-cross-android.apk`、`legado-cross-windows-x64.zip`、`legado-cross-linux-x64.tar.gz`、`legado-cross-macos-universal.zip`、`SHA256SUMS.txt`），ABI、包格式与校验流程不变。
 - 正式签名边界不变：`sign-android` 仍仅 `refs/heads/main` 且非 PR 触发，仍由 `android-signing.yml` 门禁，4 个签名 secret 映射不变。
 - 不自动发版：`ci.yml` 仍只产出 artifact，不含 `gh release` 步骤。
-- 测试覆盖不减少：Flutter 单元测试仍全量执行（改为 4 分片并行），`flutter analyze`、手机伴侣与脚本契约两组 Python 离线测试全部保留。
+- 测试覆盖不减少：Flutter 单元测试仍全量执行（改为 4 分片并行），`flutter analyze`、手机伴侣与脚本契约两组 Python 离线测试全部保留（**已过时**：后续变更已把测试移出 CI，改为本地手动运行）。
 - 不改 `scripts/ci_changed_targets.py` 的平台分类逻辑。
 
 ## 功能与行为
+
+> 本节为历史记录：其中 PR 触发、`test-shards`、`analyze-test` 与 `sign-android` 门禁相关条目已被「后续变更」替代。
 
 - **PR 触发**：`analyze-test`、`test-shards`（4 个分片）与 5 个 debug job（Android/Windows/Linux/macOS/iOS）并跑；汇总表新增「Flutter 单元测试（4 分片）」行。
 - **push `main` / 手动 `workflow_dispatch`**：`select-targets` 按改动选择平台，仅运行选中的 release 构建、Android release 测试 APK、正式签名与 `merge-checksums`；debug job 为 `skipped`，汇总表按 `$E_DEBUG=false` 判定为「⏭️ 已按条件跳过」；`flutter test` 仍通过 `test-shards` 执行，覆盖不因场景减少。
@@ -52,17 +69,17 @@
 ## 阶段成果
 
 - 阶段 1（已完成，本地）：`ci.yml` 全部改动 + 3 个新契约测试方法 + 本需求文档 + `docs/versions/README.md` 索引行 + `AGENTS.md` CI 描述更新；本地 YAML/结构自检与新增测试通过。
-- 阶段 2（进行中）：已与并行任务汇合（Windows `/MP`、Android Gradle/NDK 改动已含在本次提交），补加 `test_windows_parallel_compile_flags`、`test_sign_android_gated_by_test_shards`、`test_cache_keys_and_ios_spm_cache`；按审查修复正式签名门禁与 P2 项；本地全量测试通过，本次提交推送并创建 PR 触发真实 CI 验证与耗时采集。
-- 阶段 3（待执行）：PR 通过与只读审查后合并 `main`，跑全量 push 验证四端发行与关键路径耗时，回填实测数据并更新本需求状态。
+- 阶段 2（进行中）：已与并行任务汇合（Windows `/MP`、Android Gradle/NDK 改动已含在本次提交），补加 `test_windows_parallel_compile_flags`、`test_sign_android_gated_by_test_shards`、`test_cache_keys_and_ios_spm_cache`；按审查修复正式签名门禁与 P2 项；本地全量测试通过，本次提交推送并创建 PR 触发真实 CI 验证与耗时采集。（**已过时**：PR 触发 CI 已删除，见「后续变更」。）
+- 阶段 3（待执行）：PR 通过与只读审查后合并 `main`，跑全量 push 验证四端发行与关键路径耗时，回填实测数据并更新本需求状态。（**已被替代**：验证路径改为 push `main` 的发行构建，见「后续变更」。）
 
 ## 验收标准
 
 - [x] `ci.yml` 通过 YAML 解析；`build-summary` 的 `format('失败项汇总…')` 模板 14 个占位符与 14 个失败项参数一致（本地静态自检通过）。
 - [x] 原有 `test_only_main_and_non_pr_callers`、`test_ci_maps_all_signing_secrets` 条件与 6 个新增契约测试方法全部通过（本地 `python3 -m unittest` 定向运行）。
-- [ ] PR CI：4 个 `test-shards` 分片与 `build-summary` 均 `success`，汇总名称含「全部通过」；`analyze-test` + `test-shards` 并行完成时间目标 < 160s（基线 366s），`Windows 调试版` 目标 < 280s（基线 465s）。
-- [ ] 合并后 `main` 全量 push：`build-linux`/`build-macos`/`build-ios` 均为 `skipped`，`build-android-test-artifact`、`sign-android`、`build-windows-release`、`build-linux-release`、`build-macos-release`、`merge-checksums` 全部 `success`，端到端目标 < 450s（基线 655s / 631s）。
+- [ ] PR CI：4 个 `test-shards` 分片与 `build-summary` 均 `success`，汇总名称含「全部通过」；`analyze-test` + `test-shards` 并行完成时间目标 < 160s（基线 366s），`Windows 调试版` 目标 < 280s（基线 465s）。（**已过时**：PR 触发与 `test-shards` 已删除，见「后续变更」。）
+- [ ] 合并后 `main` 全量 push：`build-linux`/`build-macos`/`build-ios` 均为 `skipped`，`build-android-test-artifact`、`sign-android`、`build-windows-release`、`build-linux-release`、`build-macos-release`、`merge-checksums` 全部 `success`，端到端目标 < 450s（基线 655s / 631s）。（**部分已过时**：debug job 已删除，「`skipped`」判定不再适用；其余 release 产物验收仍适用。）
 - [ ] 四端发行附件与 `SHA256SUMS.txt` 全部生成且逐条校验一致。
-- [ ] `test-shards` 任一分片失败时，`sign-android` 必须为 skipped，绝不产出正式签名附件（契约测试 `test_sign_android_gated_by_test_shards` 已本地通过，真实 main 失败路径待 CI 验收）。
+- [ ] `test-shards` 任一分片失败时，`sign-android` 必须为 skipped，绝不产出正式签名附件（契约测试 `test_sign_android_gated_by_test_shards` 已本地通过，真实 main 失败路径待 CI 验收）。（**已过时**：`test-shards` 已删除，该门禁随之取消，见「后续变更」。）
 - [x] `python3 -m unittest discover -s scripts -p 'test_*.py'` 与 `python3 -m unittest discover -s scripts/dsh -p 'test_mobile*.py'` 通过（本地：`scripts` 111 项 OK；`scripts/dsh` 84 项 OK、1 跳过）。
 
 ## 依赖与待确认事项
@@ -87,3 +104,4 @@
 | --- | --- | --- | --- | --- |
 | 2027-01-01 | 用户提出缩短自动化构建耗时（PR 与 push main 两条路径） | 初版需求，无前后差异 | `.github/workflows/ci.yml`、`scripts/test_android_signing_workflow.py`、`AGENTS.md`、`docs/versions/README.md`、`apps/reader/windows/CMakeLists.txt`、`apps/reader/android/gradle.properties`、`apps/reader/android/app/build.gradle.kts` | 建立本文档与索引行；`ci.yml`、契约测试与 `AGENTS.md` 改动完成，PR 与 main 实测待执行 |
 | 2027-01-01 | 审查发现正式签名只门控 `analyze-test` 与测试附件，未门控 `test-shards` | 验收标准新增「`test-shards` 任一分片失败时，`sign-android` 必须为 skipped，绝不产出正式签名附件」；补充 `select-targets` 超时、SPM 缓存 key 简化与 `build-ios` SPM 缓存、`analyze-test` 文案 | `.github/workflows/ci.yml`、`scripts/test_android_signing_workflow.py`、本需求文档、`docs/versions/README.md` 索引行 | `sign-android` 的 `needs`/`if` 与 `build-summary` 门禁加入 `test-shards`，新增两个契约测试方法，本地全量测试通过 |
+| 2027-01-01 | 后续范围调整：测试移出 CI、PR 调试构建删除、macOS 签名/公证迁至 `release-auto` | 新增「后续变更」节；`analyze-test`/`test-shards`/`pr-targets`/5 个 PR debug job 从 `ci.yml` 删除，`build-macos-release` 只产出 unsigned 包，`release-auto.yml` 新增 `notarize-macos`；本文档中与新行为冲突的验收与阶段条目标注为已过时/被替代（不改写原文） | `.github/workflows/ci.yml`、`.github/workflows/release-auto.yml`、`AGENTS.md`、`docs/versions/README.md` 索引行、`docs/design/platform-adaptation-layer.md`、`docs/platform-matrix.md`、本需求文档 | 文档同步到新行为；历史条目加注保留 |
