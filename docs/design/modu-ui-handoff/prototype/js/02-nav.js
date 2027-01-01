@@ -32,7 +32,7 @@
     const sidebarIsOverlay = () => !sidebarDesktop.matches;
     const sidebarInward = () => (sidebarHand === 'right' ? -1 : 1); // 左手向右(+)、右手向左(-)为向内
     const sidebarVisible = node => !!node && node.isConnected && node.getClientRects().length > 0;
-    const sidebarDrawerWidth = () => { const drawer = sidebarDrawer(); return drawer?.getBoundingClientRect().width || Math.min(window.innerWidth * .84, 320); };
+    const sidebarDrawerWidth = () => { const drawer = sidebarDrawer(); return drawer?.getBoundingClientRect().width || Math.min(window.innerWidth * .78, 288); };
     const sidebarSideEntry = () => [$('#handle'), $('.sidebar-handle'), $('#menu')].find(sidebarVisible) || null;
     const sidebarToggleButton = () => (sidebarIsOverlay() ? sidebarSideEntry() : $('#sidebar-toggle')) || sidebarSideEntry() || $('#sidebar-toggle');
     let sidebarHand = getHand();

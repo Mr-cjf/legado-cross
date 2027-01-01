@@ -417,10 +417,26 @@ class SourceParser {
         }
         return categories;
       } on ParserException catch (parseError) {
+        // 脚本正常执行但返回空分类数组（#588 戊戟武侠 `@js` 返回 `[]`）：不能
+        // 报成「exploreUrl 未配置任何分类」，改报脚本返回空分类列表；错误码
+        // 仍为 E_NO_MATCH（保留 noMatch 诊断）。
+        final scriptReturnedEmpty =
+            parseError.diagnostic?.code == RuleDiagnosticCode.noMatch &&
+            _isExploreEmptyArrayJson(evaluated);
         // 脚本返回内容不是合法分类数据：仍尝试静态提取（G/B/W 兼容）。
         try {
           return parseExploreCategories(raw, phase: phase);
         } on ParserException {
+          if (scriptReturnedEmpty && jsError == null) {
+            throw _diagnosticException(
+              diagnostics: const <JsDiagnostic>[],
+              hasValues: false,
+              phase: phase,
+              field: 'exploreUrl',
+              noMatchMessage: '@js 脚本返回空分类列表：脚本正常执行但未输出任何分类',
+              rule: raw,
+            );
+          }
           throw jsError ?? parseError;
         }
       }
@@ -449,6 +465,28 @@ class SourceParser {
       return code.trim();
     }
     return text.trim();
+  }
+
+  /// 动态 exploreUrl 返回值是否是空分类数组（如 `[]` / 带尾逗号或裸换行的
+  /// 空数组），用于把「脚本返回空」与「exploreUrl 未配置任何分类」区分开。
+  static bool _isExploreEmptyArrayJson(String text) {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) return false;
+    Object? decoded;
+    try {
+      decoded = jsonDecode(trimmed);
+    } catch (_) {
+      try {
+        decoded = jsonDecode(_sanitizeExploreJson(trimmed));
+      } catch (_) {
+        try {
+          decoded = jsonDecode(_relaxExploreJsLiteral(trimmed));
+        } catch (_) {
+          return false;
+        }
+      }
+    }
+    return decoded is List && decoded.isEmpty;
   }
 
   /// 解析原始 exploreUrl：JSON 数组、旧式「标题::地址」逐行列表，或 JS 动态
@@ -510,6 +548,20 @@ class SourceParser {
           decodeSucceeded = true;
         } catch (_) {
           // 保留原文的首次错误文案，报错信息不因重试而改变。
+        }
+      }
+      // 单引号字符串 / 无引号对象键等 JS 字面量写法（#464 晋江文学、#437
+      // 友爱）：严格 JSON 与轻量清洗都失败后，再做一次「JS 字面量 → JSON」
+      // 转换重试；转换结果仍交给 jsonDecode 判定。
+      if (!decodeSucceeded) {
+        final relaxed = _relaxExploreJsLiteral(raw);
+        if (relaxed != raw) {
+          try {
+            decoded = jsonDecode(relaxed);
+            decodeSucceeded = true;
+          } catch (_) {
+            // 保留原文的首次错误文案，报错信息不因重试而改变。
+          }
         }
       }
     }
@@ -678,6 +730,195 @@ class SourceParser {
       codeUnit == 0x0A ||
       codeUnit == 0x0D;
 
+  /// 把真实书源里常见的 JS 对象字面量写法转成合法 JSON，供严格
+  /// `jsonDecode` 与 [_sanitizeExploreJson] 都失败后重试：
+  /// - 单引号字符串转双引号（内部裸 `"` 转义、`\'` 还原为 `'`）；
+  /// - 对象无引号键补双引号（标识符后紧跟 `:`）；
+  /// - `:` 后值位置未加引号的裸字符串（如 `title: ༺ˇ»`ʚ女生ɞ´«ˇ༻"`，
+  ///   #86 番茄小说）补双引号并转义内部 `"` / `\`；
+  /// - 数组 / 对象尾逗号丢弃；
+  /// - 字符串内裸换行按折行续写删掉、裸制表符转 `\t`。
+  ///
+  /// 双引号字符串与其它字符原样保留，字符串内的 `http://` 等 `//` 不会被
+  /// 当作注释。结果不做语法校验，仍由 `jsonDecode` 判定：非法输入保持原文
+  /// 报错文案不变。
+  static String _relaxExploreJsLiteral(String input) {
+    final buffer = StringBuffer();
+    var i = 0;
+    final length = input.length;
+    var expectingValue = false;
+    while (i < length) {
+      final char = input[i];
+      if (expectingValue) {
+        if (_isJsonWhitespace(input.codeUnitAt(i))) {
+          buffer.write(char);
+          i++;
+          continue;
+        }
+        expectingValue = false;
+        if (_isBareExploreJsValueStart(input, i)) {
+          final start = i;
+          while (i < length) {
+            final c = input[i];
+            if (c == ',' || c == '}' || c == ']' || c == '\n' || c == '\r') {
+              break;
+            }
+            i++;
+          }
+          final rawValue = input.substring(start, i).trim();
+          buffer.write('"');
+          for (var j = 0; j < rawValue.length; j++) {
+            final c = rawValue[j];
+            if (c == '"' || c == '\\') buffer.write('\\');
+            buffer.write(c);
+          }
+          buffer.write('"');
+          continue;
+        }
+      }
+      if (char == '"' || char == "'") {
+        final quote = char;
+        buffer.write('"');
+        i++;
+        var escaped = false;
+        while (i < length) {
+          final c = input[i];
+          if (escaped) {
+            if (c == '\n' || c == '\r') {
+              // JS 行续接：丢掉反斜杠与换行。
+              escaped = false;
+              i++;
+              continue;
+            }
+            if (c == "'") {
+              buffer.write("'");
+            } else if (c == '"') {
+              buffer.write(r'\"');
+            } else {
+              buffer.write('\\');
+              buffer.write(c);
+            }
+            escaped = false;
+            i++;
+            continue;
+          }
+          if (c == '\\') {
+            escaped = true;
+            i++;
+            continue;
+          }
+          if (c == quote) {
+            buffer.write('"');
+            i++;
+            break;
+          }
+          if (c == '\n' || c == '\r') {
+            i++; // 折行续写：删掉字符串内的裸换行
+            continue;
+          }
+          if (c == '\t') {
+            buffer.write(r'\t');
+            i++;
+            continue;
+          }
+          if (c == '"') {
+            // 单引号串内的裸双引号在 JSON 中必须转义。
+            buffer.write(r'\"');
+            i++;
+            continue;
+          }
+          buffer.write(c);
+          i++;
+        }
+        continue;
+      }
+      if (_isJsIdentifierStart(input.codeUnitAt(i))) {
+        final start = i;
+        i++;
+        while (i < length && _isJsIdentifierPart(input.codeUnitAt(i))) {
+          i++;
+        }
+        final identifier = input.substring(start, i);
+        var lookahead = i;
+        while (lookahead < length &&
+            _isJsonWhitespace(input.codeUnitAt(lookahead))) {
+          lookahead++;
+        }
+        if (lookahead < length && input[lookahead] == ':') {
+          buffer.write('"');
+          buffer.write(identifier);
+          buffer.write('"');
+        } else if (identifier == 'undefined') {
+          buffer.write('null');
+        } else {
+          buffer.write(identifier);
+        }
+        continue;
+      }
+      if (char == ':') {
+        expectingValue = true;
+      }
+      if (char == ',') {
+        var next = i + 1;
+        while (next < length && _isJsonWhitespace(input.codeUnitAt(next))) {
+          next++;
+        }
+        if (next < length && (input[next] == ']' || input[next] == '}')) {
+          i++;
+          continue; // 丢弃尾部多余逗号
+        }
+      }
+      buffer.write(char);
+      i++;
+    }
+    return buffer.toString();
+  }
+
+  static bool _isJsIdentifierStart(int codeUnit) =>
+      (codeUnit >= 0x41 && codeUnit <= 0x5A) ||
+      (codeUnit >= 0x61 && codeUnit <= 0x7A) ||
+      codeUnit == 0x5F ||
+      codeUnit == 0x24;
+
+  static bool _isJsIdentifierPart(int codeUnit) =>
+      _isJsIdentifierStart(codeUnit) || (codeUnit >= 0x30 && codeUnit <= 0x39);
+
+  /// `:` 后值位置的第一个非空白字符是否应按「未加引号的裸字符串」处理。
+  /// 只对明显不是 JSON 值的起始字符生效：字符串 / 对象 / 数组 / 数字 /
+  /// `true` / `false` / `null` / `undefined` 交回原有逻辑处理。
+  static bool _isBareExploreJsValueStart(String input, int index) {
+    final char = input[index];
+    if (char == '"' ||
+        char == "'" ||
+        char == '{' ||
+        char == '[' ||
+        char == '-' ||
+        char == '+' ||
+        char == '.' ||
+        char == ',' ||
+        char == '}' ||
+        char == ']' ||
+        char == ':') {
+      return false;
+    }
+    final unit = input.codeUnitAt(index);
+    if (unit >= 0x30 && unit <= 0x39) return false;
+    if (_isJsIdentifierStart(unit)) {
+      var end = index + 1;
+      while (end < input.length && _isJsIdentifierPart(input.codeUnitAt(end))) {
+        end++;
+      }
+      final identifier = input.substring(index, end);
+      if (identifier == 'true' ||
+          identifier == 'false' ||
+          identifier == 'null' ||
+          identifier == 'undefined') {
+        return false;
+      }
+    }
+    return true;
+  }
+
   List<ExploreCategory> _ensureExploreCategories(
     List<ExploreCategory> categories, {
     required String raw,
@@ -715,7 +956,8 @@ class SourceParser {
   ///   且该 `::` 不在查询串/片段内，该选项不进入地址；查询串/片段中的 `::`
   ///   原样保留；
   /// - 地址必须是 http/https（无 userinfo）、协议相对（无 userinfo）、以
-  ///   `/` `./` `../` `?` 开头的相对地址、以 `{{...}}` 开头的白名单模板
+  ///   `/` `./` `../` `?` 开头或无前导斜杠的相对路径（如
+  ///   `list/0/-{{page}}`，不含协议冒号）、以 `{{...}}` 开头的白名单模板
   ///   （不得含显式非 http(s) 协议或 userinfo），或已支持脚本语法的动态脚本
   ///   地址；其他协议（ftp:/file:/data: 等，即使含模板）、任意纯文本与含
   ///   控制字符的行一律丢弃；
@@ -745,6 +987,7 @@ class SourceParser {
             candidate = candidate.substring(0, lastSep).trim();
           }
         }
+        candidate = _stripLegacyExploreOptionObject(candidate);
       }
       if (!_isLegacyExploreUrl(candidate)) continue;
       categories.add(
@@ -758,6 +1001,43 @@ class SourceParser {
     return categories.isEmpty ? null : categories;
   }
 
+  /// 剥离旧式地址尾部的 `,{...}` 选项对象（如 #81 轻小说机翻机器人
+  /// `novel-list?page={{page-1}}&query=魔法$,{'webView': true}`）。
+  /// 只认紧跟在 `,` 后的 `{`，且从 `{` 到行尾必须能解析成对象；
+  /// 含逗号的普通 query 地址不会被误剥。
+  static String _stripLegacyExploreOptionObject(String candidate) {
+    var searchEnd = candidate.length;
+    while (searchEnd > 0) {
+      final comma = candidate.lastIndexOf(',', searchEnd - 1);
+      if (comma <= 0) break;
+      if (comma + 1 < candidate.length &&
+          candidate.codeUnitAt(comma + 1) == 0x7B) {
+        final tail = candidate.substring(comma + 1).trim();
+        if (_isExploreOptionObject(tail)) {
+          return candidate.substring(0, comma).trim();
+        }
+      }
+      searchEnd = comma;
+    }
+    return candidate;
+  }
+
+  /// 旧式选项后缀是否是对象：宽松 JSON / JS 字面量均可解析。
+  static bool _isExploreOptionObject(String text) {
+    if (!text.startsWith('{') || !text.endsWith('}')) return false;
+    Object? decoded;
+    try {
+      decoded = jsonDecode(text);
+    } catch (_) {
+      try {
+        decoded = jsonDecode(_relaxExploreJsLiteral(text));
+      } catch (_) {
+        return false;
+      }
+    }
+    return decoded is Map;
+  }
+
   /// `::` 之前是否已进入查询串或片段（`?` / `#`）；用于保留其中的双冒号。
   static bool _hasQueryOrFragmentBefore(String value, int index) {
     final prefix = value.substring(0, index);
@@ -767,6 +1047,14 @@ class SourceParser {
   /// 地址文本中的显式协议前缀（如 `http:` / `file:`）。
   static final RegExp _legacyExploreSchemePattern = RegExp(
     r'^([A-Za-z][A-Za-z0-9+.-]*):',
+  );
+
+  /// 无前导斜杠相对地址的字符白名单（#465 汉化吧 `list/0/-{{page}}`、#419
+  /// 黑岩 `web/all/-1/-1/-1/-1/0/{{page}}/100`）：只放行 ASCII 路径 / 查询
+  /// 字符与 `{{...}}` 模板字符，不含协议冒号、空白与引号等，避免把任意文本
+  /// 或 `javascript:` / `data:` 之类协议误当地址。
+  static final RegExp _legacyExploreRelativePattern = RegExp(
+    r'^[A-Za-z0-9._~%{}+/?=&#@!$,;()\[\]-]+$',
   );
 
   /// 旧式列表中的地址形态校验：只接受可抓取的 URL 形态或已支持语法的脚本地址。
@@ -797,6 +1085,13 @@ class SourceParser {
         url.startsWith('?')) {
       return true;
     }
+    // 无前导斜杠的相对路径（如 `list/0/-{{page}}`）：相对 bookSourceUrl
+    // 解析由调用方（`_exploreBooks` 的 resolveUrl）完成，这里只做形态校验。
+    if (_legacyExploreRelativePattern.hasMatch(url)) return true;
+    // 查询串 / 片段里带非 ASCII（如 `novel-list?page={{page-1}}&query=魔法$`）：
+    // 路径段仍按 ASCII 白名单校验，查询串只拒绝空白 / 控制字符 / 引号等
+    // 危险字符，避免把 `说明::请先登录后查看` 这类纯文本当地址。
+    if (_isLegacyExploreRelativeQueryUrl(url)) return true;
     // 带模板地址也不放宽协议与 userinfo 规则：只接受以模板开头、无显式协议
     // 且 authority 不含 userinfo 的地址。
     if (url.startsWith('{{') && url.contains('}}') && !url.contains('://')) {
@@ -824,6 +1119,40 @@ class SourceParser {
       return url.substring(jsProtocolPrefix.length).trim().isNotEmpty;
     }
     return false;
+  }
+
+  /// 无前导斜杠的相对地址且查询串 / 片段含非 ASCII（真实源把中文关键词
+  /// 直接写进 URL）：路径段仍须匹配 [_legacyExploreRelativePattern]，查询串
+  /// / 片段只禁止空白、控制字符与引号 / 反引号 / 尖括号 / 反斜杠。
+  static bool _isLegacyExploreRelativeQueryUrl(String url) {
+    var queryIndex = -1;
+    for (var i = 0; i < url.length; i++) {
+      final unit = url.codeUnitAt(i);
+      if (unit == 0x3F || unit == 0x23) {
+        queryIndex = i;
+        break;
+      }
+    }
+    if (queryIndex <= 0) return false;
+    if (!_legacyExploreRelativePattern.hasMatch(url.substring(0, queryIndex))) {
+      return false;
+    }
+    for (var i = queryIndex; i < url.length; i++) {
+      final unit = url.codeUnitAt(i);
+      if (unit <= 0x20 ||
+          unit == 0x7F ||
+          unit == 0x22 ||
+          unit == 0x27 ||
+          unit == 0x60 ||
+          unit == 0x3C ||
+          unit == 0x3E ||
+          unit == 0x5C ||
+          unit == 0x3000 ||
+          unit == 0xA0) {
+        return false;
+      }
+    }
+    return true;
   }
 
   /// 校验 `//` 之后的 authority 段：主机非空且不含 userinfo（含空 userinfo `@`）。
@@ -3394,6 +3723,16 @@ class SourceParser {
     return null;
   }
 
+  /// 书源快照：书源持久字段 `loginUrl`（登录地址 / 登录脚本文本）。
+  ///
+  /// 只读取书源自身持久字段的原文，不 trim、不补默认值，也不使用其他字段
+  /// 替代；未配置或纯空白时为 null。
+  String? _sourceLoginUrlSnapshot(BookSource source) {
+    final raw = source.loginUrl;
+    if (raw != null && raw.trim().isNotEmpty) return raw;
+    return null;
+  }
+
   /// 书源快照：`header` 中的公开请求头配置（见 [_publicSourceHeaderNames]）。
   ///
   /// `@js:` / `<js>` 形式的 header 需要求值，且已在请求阶段解析，这里不重复
@@ -3439,6 +3778,8 @@ class SourceParser {
     sourceHeaders: _sourceHeaderSnapshot(source.header),
     // 书源级 Cookie 开关：桥接层据此决定是否保存响应 Set-Cookie。
     sourceEnabledCookieJar: source.enabledCookieJar,
+    // 书源登录地址 / 登录脚本文本：JS 规则按 Legado 语义读取 source.loginUrl。
+    sourceLoginUrl: _sourceLoginUrlSnapshot(source),
     // 只读书籍 / 章节快照：由调用方从真实解析产物传入，缺省为 null，
     // 不按 URL 推导伪造。
     book: book,

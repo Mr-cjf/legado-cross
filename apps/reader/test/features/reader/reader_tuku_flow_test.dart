@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:legado_cross/core/legado_core.dart';
@@ -397,8 +398,17 @@ void main() {
           )
           .controller!;
       expect(imageScroll.hasClients, isTrue);
+      // 滚到底会自动进入下一章：这里停在阈值（max(80, 视口/3)）之外逐屏下移，
+      // 让懒加载队列加载完全部离线示意图而仍留在第一话。
       for (var i = 0; i < 8; i++) {
-        imageScroll.jumpTo(imageScroll.position.maxScrollExtent);
+        final position = imageScroll.position;
+        final limit =
+            position.maxScrollExtent -
+            math.max(80.0, position.viewportDimension / 3) -
+            8;
+        imageScroll.jumpTo(
+          math.min(position.pixels + position.viewportDimension, limit),
+        );
         await tester.pumpAndSettle();
       }
       final indices =

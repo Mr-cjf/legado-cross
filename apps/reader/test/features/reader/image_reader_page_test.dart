@@ -10,8 +10,10 @@ import 'package:legado_cross/core/models/book_source.dart';
 import 'package:legado_cross/core/parser/content_blocks.dart';
 import 'package:legado_cross/core/parser/source_dispatch.dart'
     show bookSourceTypeImage;
+import 'package:legado_cross/features/reader/data/book_download_manager.dart';
 import 'package:legado_cross/features/reader/data/reader_content_repository.dart';
 import 'package:legado_cross/features/reader/data/reader_controller.dart';
+import 'package:legado_cross/features/reader/data/reader_image_cache.dart';
 import 'package:legado_cross/features/reader/data/reader_models.dart';
 import 'package:legado_cross/features/reader/data/reader_settings.dart';
 import 'package:legado_cross/features/reader/data/reader_storage.dart';
@@ -40,6 +42,11 @@ const _book = BookshelfBook(
 const _toc = [
   ChapterInfo(title: '海边', url: 'https://pictures.example/book/first'),
   ChapterInfo(title: '归航', url: 'https://pictures.example/book/second'),
+];
+
+/// 单章目录：图文滚到底会自动进入下一章，不验证翻章的用例用单章目录隔离该行为。
+const _singleChapterToc = [
+  ChapterInfo(title: '海边', url: 'https://pictures.example/book/first'),
 ];
 
 const _firstImage = ContentBlock(
@@ -143,6 +150,130 @@ class _CountingHttpOverrides extends HttpOverrides {
     clients++;
     throw StateError('离线回放不应创建网络客户端');
   }
+}
+
+/// 3×4 RGBA PNG，供磁盘缓存测试真实解码。
+final List<int> _testPng = base64Decode(
+  'iVBORw0KGgoAAAANSUhEUgAAAAMAAAAECAYAAABLLYUHAAAAFUlEQVR4nGNUD3D5zwAFTAxIADcHAFU9AcJzP6XvAAAAAElFTkSuQmCC',
+);
+
+/// 记录图片请求的假网络层：返回固定 PNG 字节并捕获 Referer。
+class _StubImageHttpOverrides extends HttpOverrides {
+  _StubImageHttpOverrides(this.bytes);
+
+  final List<int> bytes;
+  final List<Uri> requested = <Uri>[];
+  final List<String?> referers = <String?>[];
+  int clients = 0;
+
+  @override
+  HttpClient createHttpClient(SecurityContext? context) {
+    clients++;
+    return _StubHttpClient(this);
+  }
+}
+
+class _StubHttpClient implements HttpClient {
+  _StubHttpClient(this._overrides);
+
+  final _StubImageHttpOverrides _overrides;
+
+  @override
+  bool autoUncompress = true;
+
+  @override
+  Future<HttpClientRequest> getUrl(Uri url) async {
+    _overrides.requested.add(url);
+    return _StubHttpClientRequest(_overrides, url);
+  }
+
+  @override
+  void close({bool force = false}) {}
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _StubHttpClientRequest implements HttpClientRequest {
+  _StubHttpClientRequest(this._overrides, this.uri);
+
+  final _StubImageHttpOverrides _overrides;
+
+  @override
+  final Uri uri;
+
+  final _StubHttpHeaders _headers = _StubHttpHeaders();
+
+  @override
+  HttpHeaders get headers => _headers;
+
+  @override
+  Future<HttpClientResponse> close() async {
+    _overrides.referers.add(
+      _headers.values[HttpHeaders.refererHeader] as String?,
+    );
+    return _StubHttpClientResponse(_overrides.bytes);
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _StubHttpHeaders implements HttpHeaders {
+  final Map<String, Object> values = <String, Object>{};
+
+  @override
+  void set(String name, Object value, {bool preserveHeaderCase = false}) {
+    values[name.toLowerCase()] = value;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _StubHttpClientResponse extends Stream<List<int>>
+    implements HttpClientResponse {
+  _StubHttpClientResponse(this.bytes);
+
+  final List<int> bytes;
+
+  @override
+  int get statusCode => 200;
+
+  @override
+  StreamSubscription<List<int>> listen(
+    void Function(List<int> event)? onData, {
+    Function? onError,
+    void Function()? onDone,
+    bool? cancelOnError,
+  }) =>
+      Stream<List<int>>.fromIterable(
+        bytes.isEmpty ? const <List<int>>[] : <List<int>>[bytes],
+      ).listen(
+        onData,
+        onError: onError,
+        onDone: onDone,
+        cancelOnError: cancelOnError,
+      );
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// 等待真实文件 I/O 与图片解码完成（widget 测试默认在 fake async 下运行）。
+Future<void> _pumpUntil(
+  WidgetTester tester,
+  bool Function() done, {
+  int attempts = 50,
+}) async {
+  for (var i = 0; i < attempts; i++) {
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 20)),
+    );
+    await tester.pump();
+    if (done()) return;
+  }
+  await tester.pumpAndSettle();
 }
 
 class _FixtureRepository extends ReaderContentRepository {
@@ -249,8 +380,34 @@ Future<void> _pumpReader(
 
 Finder _block(int index) => find.byKey(ValueKey('reader-block-$index'));
 
-Finder get _selector =>
-    find.byKey(const ValueKey('reader-image-chapter-selector'));
+/// 顶栏标题文本：标题同时是目录入口，章节信息不再有第二处展示。
+String _headerTitle(WidgetTester tester) {
+  return tester
+      .widget<Text>(
+        find.descendant(
+          of: find.byKey(const ValueKey('reader-image-title-toc')),
+          matching: find.byType(Text),
+        ),
+      )
+      .data!;
+}
+
+/// 顶栏标题即目录入口（点击打开目录面板）。
+Finder get _titleToc => find.byKey(const ValueKey('reader-image-title-toc'));
+
+/// 顶栏 / 底栏的显隐过渡：隐藏时 chrome 必须不可交互。
+bool _ignoringIn(WidgetTester tester, Key key) {
+  return tester
+      .widget<IgnorePointer>(
+        find
+            .descendant(
+              of: find.byKey(key),
+              matching: find.byType(IgnorePointer),
+            )
+            .first,
+      )
+      .ignoring;
+}
 
 ScrollController _imageScroll(WidgetTester tester) => tester
     .widget<SingleChildScrollView>(
@@ -258,10 +415,26 @@ ScrollController _imageScroll(WidgetTester tester) => tester
     )
     .controller!;
 
+/// 可滚动的长图文章节：文字块撑开高度，不引入图片加载干扰滚动测试。
+ChapterText _longImageChapter(String title) => ChapterText(
+  title: title,
+  content: '',
+  fromCache: true,
+  blocks: [
+    for (var i = 0; i < 40; i++)
+      ContentBlock(
+        type: ContentBlock.typeText,
+        text: '$title 第 $i 段文字，用于撑开可滚动高度。',
+      ),
+  ],
+);
+
 void main() {
   testWidgets('图文流按块顺序排版、串行加载，单图失败后可重试', (tester) async {
     final semantics = tester.ensureSemantics();
-    final controller = _controller(_FixtureRepository());
+    final controller = _controller(
+      _FixtureRepository(toc: _singleChapterToc),
+    );
     final requested = <ContentBlock>[];
     final attempts = <_PendingImage>[];
     await _pumpReader(
@@ -358,10 +531,41 @@ void main() {
     await tester.tap(find.byTooltip('适合窗口'));
     await tester.pumpAndSettle();
 
+    // 亮度竖条不再常驻画面左侧；「画面」面板集中旋转、缩放与亮度。
+    expect(
+      find.byKey(const ValueKey('reader-image-brightness')),
+      findsNothing,
+      reason: '亮度条不应再常驻遮挡画面',
+    );
+    await tester.tap(find.byTooltip('画面'));
+    await tester.pumpAndSettle();
     final slider = tester.widget<Slider>(
       find.byKey(const ValueKey('reader-image-brightness')),
     );
     expect((slider.min, slider.max), (0.4, 1.0));
+    for (final turns in const <int>[0, 1, 2, 3]) {
+      expect(
+        find.byKey(ValueKey('reader-image-panel-angle-$turns')),
+        findsOneWidget,
+        reason: '画面面板应提供旋转四档',
+      );
+    }
+    expect(
+      find.byKey(const ValueKey('reader-image-panel-angle-reset')),
+      findsOneWidget,
+      reason: '画面面板应提供旋转重置',
+    );
+    expect(
+      find.byKey(const ValueKey('reader-image-panel-zoom-label')),
+      findsOneWidget,
+      reason: '画面面板应提供缩放百分比',
+    );
+    await tester.tap(find.byTooltip('关闭画面面板'));
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('reader-image-brightness')),
+      findsNothing,
+    );
     final seek = find.byKey(const ValueKey('reader-image-progress'));
     expect(tester.getSize(seek).height, greaterThanOrEqualTo(44));
     await tester.tapAt(tester.getCenter(seek));
@@ -376,7 +580,8 @@ void main() {
     _imageScroll(tester).jumpTo(0);
     await tester.pumpAndSettle();
 
-    expect(tester.getSize(_selector).height, greaterThanOrEqualTo(44));
+    expect(tester.getSize(_titleToc).height, greaterThanOrEqualTo(44));
+    expect(_headerTitle(tester), _toc[0].title, reason: '顶栏标题即当前章节');
     final readerFocus = tester
         .widget<Focus>(
           find.byWidgetPredicate(
@@ -423,15 +628,8 @@ void main() {
     await tester.tap(find.byTooltip('本卷书签'));
     await tester.pumpAndSettle();
     expect(controller.bookmarksFor(_book.id), [0]);
-    expect(
-      tester
-          .widget<TextButton>(find.widgetWithText(TextButton, '朗读'))
-          .onPressed,
-      isNull,
-    );
-    final openToc = find.widgetWithText(TextButton, '目录').last;
-    final tocTrigger = tester.widget<TextButton>(openToc).focusNode!;
-    await tester.tap(openToc);
+    // 目录入口合并到顶栏标题点击：顶栏不再单独放「目录」按钮与章节下拉。
+    await tester.tap(_titleToc);
     await tester.pumpAndSettle();
     final toc = find.byType(ReaderTocPanel);
     expect(tester.getSize(toc).height, closeTo(844 * 0.82, 1));
@@ -440,10 +638,26 @@ void main() {
     await tester.tap(find.descendant(of: toc, matching: find.text('归航')));
     await tester.pumpAndSettle();
     expect(toc, findsNothing);
-    expect(tocTrigger.hasPrimaryFocus, isTrue);
+    final readerFocus = tester
+        .widget<Focus>(
+          find.byWidgetPredicate(
+            (widget) =>
+                widget is Focus && widget.focusNode?.debugLabel == '阅读正文',
+          ),
+        )
+        .focusNode!;
+    expect(
+      readerFocus.hasPrimaryFocus,
+      isTrue,
+      reason: '目录关闭后焦点应回到阅读正文',
+    );
     expect(find.textContaining(_nextChapter.content), findsOneWidget);
+    expect(_headerTitle(tester), _toc[1].title, reason: '顶栏标题跟随当前章节');
 
-    await tester.tap(find.text('设置'));
+    // 「设置」入口移到更多菜单的「界面与设置」。
+    await tester.tap(find.byTooltip('更多'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('界面与设置'));
     await tester.pumpAndSettle();
     final style = find.byType(ReaderStylePanel);
     expect(tester.widget<ReaderStylePanel>(style).showPageMode, isFalse);
@@ -458,7 +672,9 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('夜读'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('界面'));
+    await tester.tap(find.byTooltip('更多'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('界面与设置'));
     await tester.pumpAndSettle();
     expect(find.text('暗色模式纸张'), findsOneWidget);
     await tester.tap(find.text('青瓷'));
@@ -719,8 +935,7 @@ void main() {
       initialChapterIndex: initialChapterIndex,
       imageLoader: (_) => _PendingImage()..complete(),
     );
-    int selectedChapter() =>
-        tester.widget<DropdownButton<int>>(_selector).value!;
+    int selectedChapter() => _headerTitle(tester) == _toc[0].title ? 0 : 1;
 
     await _pumpReader(tester, build(0));
     await tester.pumpAndSettle();
@@ -1144,7 +1359,7 @@ void main() {
 
     await _pumpReader(tester, build(0, 0));
     await tester.pumpAndSettle();
-    expect(tester.widget<DropdownButton<int>>(_selector).value, 0);
+    expect(_headerTitle(tester), _toc[0].title);
     final scroll = _imageScroll(tester);
     final scrolled = scroll.position.maxScrollExtent * 0.7;
     expect(scrolled, greaterThan(0));
@@ -1156,7 +1371,7 @@ void main() {
     await _pumpReader(tester, build(0, 0));
     await tester.pumpAndSettle();
     expect(requested.length, loadsAfterOpen);
-    expect(tester.widget<DropdownButton<int>>(_selector).value, 0);
+    expect(_headerTitle(tester), _toc[0].title);
     expect(_imageScroll(tester).position.pixels, closeTo(scrolled, 1));
 
     // 同章重复指令（编号递增）：即使章节相同也重新加载并回到章首。
@@ -1164,7 +1379,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(requested.length, loadsAfterOpen + 1);
     expect(requested.last, 0);
-    expect(tester.widget<DropdownButton<int>>(_selector).value, 0);
+    expect(_headerTitle(tester), _toc[0].title);
     expect(_imageScroll(tester).position.pixels, closeTo(0, 1));
     expect(find.textContaining('旅行从这里开始。'), findsOneWidget);
 
@@ -1172,13 +1387,13 @@ void main() {
     await _pumpReader(tester, build(1, 2));
     await tester.pumpAndSettle();
     expect(requested.last, 1);
-    expect(tester.widget<DropdownButton<int>>(_selector).value, 1);
+    expect(_headerTitle(tester), _toc[1].title);
 
     // 回到首章。
     await _pumpReader(tester, build(0, 3));
     await tester.pumpAndSettle();
     expect(requested.last, 0);
-    expect(tester.widget<DropdownButton<int>>(_selector).value, 0);
+    expect(_headerTitle(tester), _toc[0].title);
     expect(find.textContaining('旅行从这里开始。'), findsOneWidget);
     expect(_imageScroll(tester).position.pixels, closeTo(0, 1));
   });
@@ -1205,25 +1420,26 @@ void main() {
 
     await _pumpReader(tester, build(_book, 0, 0));
     await tester.pumpAndSettle();
-    expect(tester.widget<DropdownButton<int>>(_selector).value, 0);
+    expect(_headerTitle(tester), _toc[0].title);
 
     // 同书换源同时带来递增的章节指令：不得套用过期的 initialChapterIndex，仍停在第 0 章。
     await _pumpReader(tester, build(switched, 1, 1));
     await tester.pumpAndSettle();
-    expect(tester.widget<DropdownButton<int>>(_selector).value, 0);
+    expect(_headerTitle(tester), _toc[0].title);
     expect(find.textContaining('旅行从这里开始。'), findsOneWidget);
     expect(find.text('本章暂无图文内容'), findsNothing);
 
     // 之后的普通重建仍保持第 0 章。
     await _pumpReader(tester, build(switched, 1, 1));
     await tester.pumpAndSettle();
-    expect(tester.widget<DropdownButton<int>>(_selector).value, 0);
+    expect(_headerTitle(tester), _toc[0].title);
   });
 
   testWidgets('图文页头常驻单行工具栏，手机宽度下标题单行省略，更多菜单保留全部操作与元信息', (tester) async {
     final requested = <int>[];
     final controller = _controller(
       _FixtureRepository(
+        toc: _singleChapterToc,
         onChapter: (index) async {
           requested.add(index);
           return [_mixedChapter, _nextChapter][index];
@@ -1258,24 +1474,36 @@ void main() {
     expect(toolbarRect.right, lessThanOrEqualTo(390));
 
     final backRect = tester.getRect(find.widgetWithText(TextButton, '返回'));
-    final tocRect = tester.getRect(find.widgetWithText(TextButton, '目录').first);
-    final selectorRect = tester.getRect(_selector);
+    final titleRect = tester.getRect(_titleToc);
     final moreRect = tester.getRect(find.byTooltip('更多'));
-    for (final rect in [backRect, tocRect, selectorRect, moreRect]) {
+    for (final rect in [backRect, titleRect, moreRect]) {
       // 44 逻辑像素触区；Row 分配宽度存在浮点取整（如 43.99999999999999）。
       expect(rect.height, greaterThanOrEqualTo(43.9));
       expect(
         rect.center.dy,
-        closeTo(selectorRect.center.dy, 1.0),
-        reason: '返回/目录/选择器/更多应处于同一行',
+        closeTo(titleRect.center.dy, 1.0),
+        reason: '返回 / 标题 / 更多应处于同一行',
       );
       expect(rect.left, greaterThanOrEqualTo(toolbarRect.left));
       expect(rect.right, lessThanOrEqualTo(toolbarRect.right));
     }
     expect(backRect.width, greaterThanOrEqualTo(43.9));
-    expect(tocRect.width, greaterThanOrEqualTo(43.9));
     expect(moreRect.width, greaterThanOrEqualTo(43.9));
-    expect(moreRect.left, greaterThanOrEqualTo(selectorRect.right));
+    expect(moreRect.left, greaterThanOrEqualTo(titleRect.right));
+
+    // 顶栏去重：不再有章节下拉与单独的「目录」按钮，标题独占中间并即目录入口。
+    expect(
+      find.byKey(const ValueKey('reader-image-chapter-selector')),
+      findsNothing,
+      reason: '顶栏不应再有章节下拉',
+    );
+    expect(find.byType(DropdownButton<int>), findsNothing);
+    expect(find.widgetWithText(TextButton, '目录'), findsNothing);
+    expect(
+      find.descendant(of: toolbar, matching: find.byType(TextButton)),
+      findsOneWidget,
+      reason: '顶栏只保留「返回」一个文字按钮',
+    );
 
     final titleTooltip = find.byWidgetPredicate(
       (widget) => widget is Tooltip && widget.message == '海边',
@@ -1352,7 +1580,9 @@ void main() {
   });
 
   testWidgets('844x390 紧凑横屏图文工具栏保持单行与可用高度，末图无遮挡且更多操作可操作', (tester) async {
-    final controller = _controller(_FixtureRepository());
+    final controller = _controller(
+      _FixtureRepository(toc: _singleChapterToc),
+    );
     final switched = <BookshelfBook>[];
     final downloads = <BookshelfBook>[];
     await _pumpReader(
@@ -1374,20 +1604,19 @@ void main() {
     );
     expect(toolbarRect.height, lessThanOrEqualTo(64));
     expect(toolbarRect.right, lessThanOrEqualTo(844));
-    final selectorRect = tester.getRect(_selector);
-    expect(selectorRect.height, greaterThanOrEqualTo(44));
-    expect(selectorRect.right, lessThanOrEqualTo(toolbarRect.right));
+    final titleRect = tester.getRect(_titleToc);
+    expect(titleRect.height, greaterThanOrEqualTo(44));
+    expect(titleRect.right, lessThanOrEqualTo(toolbarRect.right));
     for (final finder in [
       find.widgetWithText(TextButton, '返回'),
-      find.widgetWithText(TextButton, '目录').first,
-      _selector,
+      _titleToc,
       find.byTooltip('更多'),
     ]) {
       final rect = tester.getRect(finder);
       expect(rect.height, greaterThanOrEqualTo(44));
       expect(
         rect.center.dy,
-        closeTo(selectorRect.center.dy, 1.0),
+        closeTo(titleRect.center.dy, 1.0),
         reason: '紧凑横屏页头控件应同行',
       );
     }
@@ -1423,7 +1652,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('320 宽长章标题下图文单行工具栏不溢出，右侧选择与更多仍保持 44 触区', (tester) async {
+  testWidgets('320 宽长章标题下图文单行工具栏不溢出，标题与更多仍保持 44 触区', (tester) async {
     const longTitle = '第1话 在很长很长的章节标题里依然保持单行省略并且不挤掉右侧章节选择与更多按钮';
     final controller = _controller(
       _FixtureRepository(
@@ -1464,12 +1693,11 @@ void main() {
     expect(titleText.overflow, TextOverflow.ellipsis);
     expect(
       tester.getRect(titleTooltip).right,
-      lessThanOrEqualTo(tester.getRect(_selector).left),
+      lessThanOrEqualTo(tester.getRect(find.byTooltip('更多')).left),
     );
     for (final finder in [
       find.widgetWithText(TextButton, '返回'),
-      find.widgetWithText(TextButton, '目录').first,
-      _selector,
+      _titleToc,
       find.byTooltip('更多'),
     ]) {
       final rect = tester.getRect(finder);
@@ -1478,6 +1706,228 @@ void main() {
       expect(rect.left, greaterThanOrEqualTo(toolbarRect.left));
       expect(rect.right, lessThanOrEqualTo(toolbarRect.right));
     }
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('图文底栏固定两行：主工具行 + 进度行，dock 行已移除', (tester) async {
+    final controller = _controller(_FixtureRepository());
+    await _pumpReader(
+      tester,
+      ReaderPage(
+        book: _book,
+        controller: controller,
+        imageLoader: (_) => _PendingImage()..complete(),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+
+    // 行 1：主工具（旋转控件 + 缩小 / 放大 / 适应窗口 / 书签 / 画面入口）。
+    final zoomOut = find.byTooltip('缩小');
+    final zoomIn = find.byTooltip('放大');
+    final fit = find.byTooltip('适合窗口');
+    final bookmark = find.byTooltip('本卷书签');
+    final adjust = find.byTooltip('画面');
+    final toolRowY = tester.getRect(zoomIn).center.dy;
+    for (final finder in [zoomOut, zoomIn, fit, bookmark, adjust]) {
+      final rect = tester.getRect(finder);
+      expect(rect.width, greaterThanOrEqualTo(43.9));
+      expect(rect.height, greaterThanOrEqualTo(43.9));
+      expect(
+        rect.center.dy,
+        closeTo(toolRowY, 1.5),
+        reason: '旋转 / 缩放 / 书签 / 画面应同处主工具行',
+      );
+      expect(rect.right, lessThanOrEqualTo(390));
+    }
+    expect(
+      find.byKey(const ValueKey('image-rotation-main')),
+      findsOneWidget,
+      reason: '主工具行保留旋转控件',
+    );
+
+    // 行 2：进度行（上一章 + 进度条 / 页码 + 下一章），去掉重复的章节标题。
+    final slider = find.byKey(const ValueKey('reader-image-progress'));
+    final label = find.byKey(const ValueKey('reader-image-progress-label'));
+    final prev = find.widgetWithText(TextButton, '上一章');
+    final next = find.widgetWithText(TextButton, '下一章');
+    final labelRect = tester.getRect(label);
+    expect(
+      labelRect.top,
+      greaterThanOrEqualTo(tester.getRect(zoomIn).bottom - 0.5),
+      reason: '进度行应在主工具行之下',
+    );
+    expect(
+      tester.getRect(slider).center.dy,
+      closeTo(labelRect.center.dy, 2.0),
+      reason: '进度条与页码同处进度行',
+    );
+    expect(
+      tester.getRect(prev).center.dy,
+      closeTo(labelRect.center.dy, 2.0),
+      reason: '上一章在进度行',
+    );
+    expect(
+      tester.getRect(next).center.dy,
+      closeTo(labelRect.center.dy, 2.0),
+      reason: '下一章在进度行',
+    );
+    final labelText = tester.widget<Text>(label).data!;
+    expect(
+      labelText,
+      matches(RegExp(r'^\d+/\d+ \d+\.\d+%$')),
+      reason: '页码只留「3/12 25.0%」这类进度，不重复章节标题',
+    );
+    expect(labelText, isNot(contains(_toc[0].title)));
+
+    // dock 行已移除：目录 / 朗读 / 界面 / 设置不再出现在底栏。
+    expect(find.widgetWithText(TextButton, '朗读'), findsNothing);
+    expect(find.widgetWithText(TextButton, '界面'), findsNothing);
+    expect(find.widgetWithText(TextButton, '设置'), findsNothing);
+    expect(find.widgetWithText(TextButton, '目录'), findsNothing);
+    final dockRect = tester.getRect(
+      find.byKey(const ValueKey('reader-bottom-dock')),
+    );
+    expect(
+      dockRect.height,
+      lessThan(130),
+      reason: '底栏只占主工具行 + 进度行两行',
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('图文沉浸：点画面中央隐藏顶栏与底栏并让出整屏，再点恢复', (tester) async {
+    final controller = _controller(_FixtureRepository());
+    await _pumpReader(
+      tester,
+      ReaderPage(
+        book: _book,
+        controller: controller,
+        imageLoader: (_) => _PendingImage()..complete(),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+
+    const topKey = ValueKey('reader-top-chrome');
+    const bottomKey = ValueKey('reader-bottom-dock');
+    final scroll = find.byKey(const ValueKey('reader-image-scroll'));
+    final shown = tester.getRect(scroll);
+    expect(
+      shown.top,
+      greaterThanOrEqualTo(
+        tester.getRect(find.byKey(const ValueKey('reader-image-toolbar'))).bottom,
+      ),
+      reason: '默认显示 chrome：阅读区让出顶栏',
+    );
+    expect(_ignoringIn(tester, topKey), isFalse);
+    expect(_ignoringIn(tester, bottomKey), isFalse);
+
+    // 点画面中央：chrome 隐藏，顶/底栏不再占位，图片区铺满整屏。
+    await tester.tapAt(shown.center);
+    await tester.pumpAndSettle();
+    final hidden = tester.getRect(scroll);
+    expect(
+      hidden.height,
+      greaterThan(shown.height),
+      reason: '隐藏 chrome 后阅读区扩大',
+    );
+    expect(hidden.top, closeTo(0, 1), reason: '隐藏后图片区从屏幕顶端铺开');
+    expect(hidden.bottom, closeTo(844, 1), reason: '隐藏后图片区铺到屏幕底端');
+    expect(_ignoringIn(tester, topKey), isTrue, reason: '隐藏后顶栏不可交互');
+    expect(_ignoringIn(tester, bottomKey), isTrue, reason: '隐藏后底栏不可交互');
+
+    // 再点中央恢复：顶栏与底栏重新占位，阅读位置不丢。
+    await tester.tapAt(tester.getCenter(scroll));
+    await tester.pumpAndSettle();
+    final restored = tester.getRect(scroll);
+    expect(restored.height, closeTo(shown.height, 1));
+    expect(_ignoringIn(tester, topKey), isFalse);
+    expect(_ignoringIn(tester, bottomKey), isFalse);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('画面面板可从更多菜单打开并包含亮度、缩放与旋转', (tester) async {
+    final controller = _controller(_FixtureRepository());
+    await _pumpReader(
+      tester,
+      ReaderPage(
+        book: _book,
+        controller: controller,
+        imageLoader: (_) => _PendingImage()..complete(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('更多'));
+    await tester.pumpAndSettle();
+    expect(find.text('画面'), findsOneWidget, reason: '更多菜单应保留画面入口');
+    expect(find.text('界面与设置'), findsOneWidget, reason: '界面 / 设置入口移到更多菜单');
+    await tester.tap(find.text('画面'));
+    await tester.pumpAndSettle();
+
+    final panel = find.byKey(const ValueKey('reader-image-adjust-panel'));
+    expect(panel, findsOneWidget);
+    // 亮度：Slider 保留原 key，范围与常驻竖条一致。
+    final slider = tester.widget<Slider>(
+      find.byKey(const ValueKey('reader-image-brightness')),
+    );
+    expect((slider.min, slider.max), (0.4, 1.0));
+    // 缩放：− / + / 百分比 / 复位。
+    final zoomOut = find.byKey(const ValueKey('reader-image-panel-zoom-out'));
+    final zoomIn = find.byKey(const ValueKey('reader-image-panel-zoom-in'));
+    final zoomReset = find.byKey(
+      const ValueKey('reader-image-panel-zoom-reset'),
+    );
+    final zoomLabel = find.byKey(
+      const ValueKey('reader-image-panel-zoom-label'),
+    );
+    for (final finder in [zoomOut, zoomIn, zoomReset]) {
+      expect(tester.getSize(finder).height, greaterThanOrEqualTo(43.9));
+    }
+    expect(tester.widget<Text>(zoomLabel).data, '100%');
+    await tester.tap(zoomIn);
+    await tester.pumpAndSettle();
+    expect(tester.widget<Text>(zoomLabel).data, '125%');
+    await tester.tap(zoomReset);
+    await tester.pumpAndSettle();
+    expect(tester.widget<Text>(zoomLabel).data, '100%');
+
+    // 旋转：四档 + 重置。
+    for (final turns in const <int>[0, 1, 2, 3]) {
+      expect(
+        find.byKey(ValueKey('reader-image-panel-angle-$turns')),
+        findsOneWidget,
+      );
+    }
+    final reset = find.byKey(const ValueKey('reader-image-panel-angle-reset'));
+    expect(reset, findsOneWidget);
+    final angleOne = find.byKey(const ValueKey('reader-image-panel-angle-1'));
+    expect(
+      tester.widget<TextButton>(angleOne).onPressed,
+      isNotNull,
+      reason: '图片就绪后旋转档位可点',
+    );
+    await tester.tap(angleOne);
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<TextButton>(angleOne).onPressed,
+      isNull,
+      reason: '切到 90° 后该档成为当前档',
+    );
+    await tester.tap(reset);
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<TextButton>(
+        find.byKey(const ValueKey('reader-image-panel-angle-0')),
+      ).onPressed,
+      isNull,
+      reason: '重置回到 0°',
+    );
+
+    await tester.tap(find.byTooltip('关闭画面面板'));
+    await tester.pumpAndSettle();
+    expect(panel, findsNothing);
     expect(tester.takeException(), isNull);
   });
 
@@ -1662,4 +2112,537 @@ void main() {
       reason: '90° 宽高互换',
     );
   });
+
+  testWidgets('磁盘缓存命中时直接读本地文件，不创建网络客户端', (tester) async {
+    final temp = Directory.systemTemp.createTempSync('legado_reader_cache_');
+    addTearDown(() {
+      if (temp.existsSync()) temp.deleteSync(recursive: true);
+    });
+    final cache = ReaderImageCache(
+      rootDir: Directory('${temp.path}${Platform.pathSeparator}cache'),
+    );
+    const src = 'https://pics.example/cached.png';
+    final uri = Uri.parse(src);
+    await tester.runAsync(() => cache.put(uri, _testPng));
+    final overrides = _CountingHttpOverrides();
+    final previousOverrides = HttpOverrides.current;
+    HttpOverrides.global = overrides;
+    addTearDown(() => HttpOverrides.global = previousOverrides);
+    final scroll = ScrollController();
+    addTearDown(scroll.dispose);
+    await _pumpReader(
+      tester,
+      Scaffold(
+        body: ReaderImageFlow(
+          chapter: const ChapterText(
+            title: '缓存',
+            content: '',
+            fromCache: true,
+            blocks: [
+              ContentBlock(type: ContentBlock.typeImage, src: src, alt: '缓存图'),
+            ],
+          ),
+          settings: ReaderSettings.moduDefaults,
+          paper: ReaderPaper.white,
+          controller: scroll,
+          initialFraction: 0,
+          zoom: 1,
+          brightness: 1,
+          imageCache: cache,
+          onPositionChanged: (_) {},
+          onZoomChanged: (_) {},
+        ),
+      ),
+    );
+    await _pumpUntil(tester, () => find.byType(RawImage).evaluate().isNotEmpty);
+    expect(find.byType(RawImage), findsOneWidget);
+    expect(overrides.clients, 0, reason: '缓存命中不得创建网络客户端');
+  });
+
+  testWidgets('缓存未命中时下载并写盘，下次进入直接命中缓存', (tester) async {
+    final temp = Directory.systemTemp.createTempSync('legado_reader_cache_');
+    addTearDown(() {
+      if (temp.existsSync()) temp.deleteSync(recursive: true);
+    });
+    final root = Directory('${temp.path}${Platform.pathSeparator}cache');
+    final cache = ReaderImageCache(rootDir: root);
+    const src = 'https://pics.example/miss.png';
+    final uri = Uri.parse(src);
+    const chapter = ChapterText(
+      title: '下载',
+      content: '',
+      fromCache: true,
+      blocks: [
+        ContentBlock(
+          type: ContentBlock.typeImage,
+          src: src,
+          referer: 'https://pics.example/',
+          alt: '下载图',
+        ),
+      ],
+    );
+    final overrides = _StubImageHttpOverrides(_testPng);
+    final previousOverrides = HttpOverrides.current;
+    HttpOverrides.global = overrides;
+    addTearDown(() => HttpOverrides.global = previousOverrides);
+
+    Future<void> pumpFlow(ReaderImageCache cache) async {
+      final scroll = ScrollController();
+      addTearDown(scroll.dispose);
+      await _pumpReader(
+        tester,
+        Scaffold(
+          body: ReaderImageFlow(
+            chapter: chapter,
+            settings: ReaderSettings.moduDefaults,
+            paper: ReaderPaper.white,
+            controller: scroll,
+            initialFraction: 0,
+            zoom: 1,
+            brightness: 1,
+            imageCache: cache,
+            onPositionChanged: (_) {},
+            onZoomChanged: (_) {},
+          ),
+        ),
+      );
+    }
+
+    await pumpFlow(cache);
+    await _pumpUntil(tester, () => find.byType(RawImage).evaluate().isNotEmpty);
+    expect(find.byType(RawImage), findsOneWidget);
+    expect(overrides.clients, 1, reason: '未命中时创建一次网络客户端');
+    expect(overrides.requested, [uri]);
+    expect(overrides.referers, ['https://pics.example/']);
+    final stored = await tester.runAsync(() => cache.lookup(uri));
+    expect(stored, isNotNull, reason: '下载后应写入磁盘缓存');
+    expect(
+      await tester.runAsync(() => stored!.readAsBytes()),
+      _testPng,
+      reason: '缓存文件内容应与下载字节一致',
+    );
+
+    // 重新进入：新缓存实例 + 清空内存图片缓存，必须直接命中磁盘。
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+    PaintingBinding.instance.imageCache.clear();
+    PaintingBinding.instance.imageCache.clearLiveImages();
+    final counting = _CountingHttpOverrides();
+    HttpOverrides.global = counting;
+    addTearDown(() => HttpOverrides.global = previousOverrides);
+    await pumpFlow(ReaderImageCache(rootDir: root));
+    await _pumpUntil(tester, () => find.byType(RawImage).evaluate().isNotEmpty);
+    expect(find.byType(RawImage), findsOneWidget);
+    expect(counting.clients, 0, reason: '第二次进入应命中磁盘缓存');
+  });
+
+  testWidgets('滚动接近底部触发一次 onReachedEnd，滚离底部后可再次触发', (tester) async {
+    final scroll = ScrollController();
+    addTearDown(scroll.dispose);
+    var reached = 0;
+    final chapter = ChapterText(
+      title: '长章',
+      content: '',
+      fromCache: true,
+      blocks: [
+        for (var i = 0; i < 40; i++)
+          ContentBlock(
+            type: ContentBlock.typeText,
+            text: '第 $i 段文字，用于撑开可滚动高度。',
+          ),
+      ],
+    );
+    await _pumpReader(
+      tester,
+      Scaffold(
+        body: ReaderImageFlow(
+          chapter: chapter,
+          settings: ReaderSettings.moduDefaults,
+          paper: ReaderPaper.white,
+          controller: scroll,
+          initialFraction: 0,
+          zoom: 1,
+          brightness: 1,
+          onReachedEnd: () => reached++,
+          onPositionChanged: (_) {},
+          onZoomChanged: (_) {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(scroll.position.maxScrollExtent, greaterThan(200));
+
+    scroll.jumpTo(scroll.position.maxScrollExtent - 40);
+    await tester.pumpAndSettle();
+    expect(reached, 1, reason: '距底部 40 像素（<=80）时触发一次');
+
+    scroll.jumpTo(scroll.position.maxScrollExtent);
+    await tester.pumpAndSettle();
+    expect(reached, 1, reason: '仍在底部时不重复触发');
+
+    scroll.jumpTo(0);
+    await tester.pumpAndSettle();
+    scroll.jumpTo(scroll.position.maxScrollExtent);
+    await tester.pumpAndSettle();
+    expect(reached, 2, reason: '滚离底部后再次到达底部重新触发');
+  });
+
+  testWidgets('ImageReaderPage 透传磁盘缓存与滚到底回调', (tester) async {
+    final temp = Directory.systemTemp.createTempSync('legado_reader_cache_');
+    addTearDown(() {
+      if (temp.existsSync()) temp.deleteSync(recursive: true);
+    });
+    final cache = ReaderImageCache(
+      rootDir: Directory('${temp.path}${Platform.pathSeparator}cache'),
+    );
+    const src = 'https://pics.example/page.png';
+    await tester.runAsync(() => cache.put(Uri.parse(src), _testPng));
+    final overrides = _CountingHttpOverrides();
+    final previousOverrides = HttpOverrides.current;
+    HttpOverrides.global = overrides;
+    addTearDown(() => HttpOverrides.global = previousOverrides);
+    var reached = 0;
+    final controller = _controller(
+      _FixtureRepository(
+        onToc: () async => const [
+          ChapterInfo(title: '长章', url: 'https://pictures.example/book/long'),
+        ],
+        onChapter: (_) async => ChapterText(
+          title: '长章',
+          content: '',
+          fromCache: true,
+          blocks: [
+            const ContentBlock(
+              type: ContentBlock.typeImage,
+              src: src,
+              alt: '缓存图',
+            ),
+            for (var i = 0; i < 40; i++)
+              ContentBlock(
+                type: ContentBlock.typeText,
+                text: '第 $i 段文字，用于撑开可滚动高度。',
+              ),
+          ],
+        ),
+      ),
+    );
+    await _pumpReader(
+      tester,
+      ImageReaderPage(
+        book: _book,
+        controller: controller,
+        imageCache: cache,
+        onReachedEnd: () => reached++,
+      ),
+    );
+    await _pumpUntil(tester, () => find.byType(RawImage).evaluate().isNotEmpty);
+    expect(find.byType(RawImage), findsOneWidget);
+    expect(overrides.clients, 0, reason: 'ImageReaderPage 透传的磁盘缓存应命中');
+    final scroll = _imageScroll(tester);
+    scroll.jumpTo(scroll.position.maxScrollExtent);
+    await tester.pumpAndSettle();
+    expect(reached, 1, reason: 'ImageReaderPage 透传的 onReachedEnd 应触发');
+  });
+
+  testWidgets('大屏下列宽封顶 720，图块底色与纸张背景一致', (tester) async {
+    final scroll = ScrollController();
+    addTearDown(scroll.dispose);
+    await _pumpReader(
+      tester,
+      Scaffold(
+        body: ReaderImageFlow(
+          chapter: const ChapterText(
+            title: '列宽',
+            content: '',
+            fromCache: true,
+            blocks: [
+              ContentBlock(
+                type: ContentBlock.typeImage,
+                src: 'one.png',
+                alt: '一图',
+              ),
+            ],
+          ),
+          settings: ReaderSettings.moduDefaults,
+          paper: ReaderPaper.white,
+          controller: scroll,
+          initialFraction: 0,
+          zoom: 1,
+          brightness: 1,
+          imageLoader: (_) => _PendingImage()..complete(),
+          onPositionChanged: (_) {},
+          onZoomChanged: (_) {},
+        ),
+      ),
+      size: const Size(1000, 900),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.getSize(_block(0)).width, 720);
+    final tile = tester.widget<ColoredBox>(_block(0));
+    expect(tile.color, ReaderPaper.white.background);
+  });
+
+  testWidgets('图文滚到底自动进入下一章并回到顶部，末章不再触发', (tester) async {
+    final loads = <int>[];
+    final controller = _controller(
+      _FixtureRepository(
+        toc: const [
+          ChapterInfo(title: '长章一', url: 'https://pictures.example/book/first'),
+          ChapterInfo(
+            title: '长章二',
+            url: 'https://pictures.example/book/second',
+          ),
+        ],
+        onChapter: (index) async {
+          loads.add(index);
+          return _longImageChapter('长章${index + 1}');
+        },
+      ),
+    );
+    await _pumpReader(tester, ReaderPage(book: _book, controller: controller));
+    await tester.pumpAndSettle();
+    final scroll = _imageScroll(tester);
+    expect(scroll.position.maxScrollExtent, greaterThan(200));
+    expect(loads, [0], reason: '进入时只加载第一章');
+
+    scroll.jumpTo(scroll.position.maxScrollExtent);
+    await tester.pumpAndSettle();
+    expect(loads, [0, 1], reason: '滚到底自动加载下一章');
+    expect(find.text('正在加载下一章…'), findsOneWidget);
+    expect(_headerTitle(tester), '长章二');
+    expect(scroll.position.pixels, 0, reason: '切章后回到顶部');
+    expect(scroll.position.maxScrollExtent, greaterThan(200));
+
+    scroll.jumpTo(scroll.position.maxScrollExtent);
+    await tester.pumpAndSettle();
+    expect(loads, [0, 1], reason: '最后一章滚到底不再触发自动翻章');
+    expect(_headerTitle(tester), '长章二');
+  });
+
+  testWidgets('图文下一章加载期间不重复触发自动翻章', (tester) async {
+    final loads = <int>[];
+    final pendingNext = Completer<ChapterText>();
+    final controller = _controller(
+      _FixtureRepository(
+        toc: const [
+          ChapterInfo(title: '长章一', url: 'https://pictures.example/book/first'),
+          ChapterInfo(
+            title: '长章二',
+            url: 'https://pictures.example/book/second',
+          ),
+        ],
+        onChapter: (index) {
+          loads.add(index);
+          if (index == 0) return Future.value(_longImageChapter('长章一'));
+          return pendingNext.future;
+        },
+      ),
+    );
+    await _pumpReader(tester, ReaderPage(book: _book, controller: controller));
+    await tester.pumpAndSettle();
+    final scroll = _imageScroll(tester);
+    scroll.jumpTo(scroll.position.maxScrollExtent);
+    await tester.pump();
+    await tester.pump();
+    expect(loads, [0, 1], reason: '到底后只请求一次下一章');
+    expect(find.text('加载数据中...'), findsOneWidget, reason: '切章期间显示加载占位');
+
+    // 加载挂起期间继续推进帧，仍不得产生第二次请求。
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.byType(ReaderImageFlow), findsNothing, reason: '加载期间旧图文流已卸载');
+    expect(loads, [0, 1], reason: '加载中不重复触发自动翻章');
+
+    pendingNext.complete(_longImageChapter('长章二'));
+    await tester.pumpAndSettle();
+    expect(_headerTitle(tester), '长章二');
+    expect(loads, [0, 1]);
+  });
+
+  testWidgets('更多菜单「下载」下载当前章，完成后提示并显示已下载态', (tester) async {
+    final gate = Completer<List<int>?>();
+    final cache = _MemoryImageCache();
+    const chapter = ChapterText(
+      title: '海边',
+      content: '',
+      fromCache: true,
+      blocks: [
+        ContentBlock(
+          type: ContentBlock.typeImage,
+          src: 'https://pics.example/download.png',
+          referer: 'https://pics.example/',
+          alt: '下载图',
+        ),
+      ],
+    );
+    final controller = _controller(
+      _FixtureRepository(
+        toc: const [
+          ChapterInfo(title: '海边', url: 'https://pictures.example/book/first'),
+        ],
+        onChapter: (_) async => chapter,
+      ),
+    );
+    final content = controller.content;
+    final manager = BookDownloadManager(
+      loader: content.loadChapter,
+      tocLoader: content.loadToc,
+      imageFetcher: (url, {referer}) => gate.future,
+      imageCache: cache,
+    );
+    addTearDown(manager.dispose);
+    await _pumpReader(
+      tester,
+      ReaderPage(
+        book: _book,
+        controller: controller,
+        imageLoader: (_) => _PendingImage()..complete(),
+        imageCache: cache,
+        downloadManager: manager,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 菜单「下载」在缺少 onDownload 回调时也可点击并触发内置下载。
+    await tester.tap(find.byTooltip('更多'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('下载'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.text('正在下载本章…'), findsOneWidget, reason: '下载开始应提示进度');
+    expect(manager.isChapterDownloaded(_book.id, 0), isFalse);
+
+    gate.complete(_testPng);
+    await tester.pumpAndSettle();
+    expect(
+      manager.isChapterDownloaded(_book.id, 0),
+      isTrue,
+      reason: '下载完成应标记本章已下载',
+    );
+    expect(
+      cache.stored.keys,
+      contains('https://pics.example/download.png'),
+      reason: '下载到的图片应写入图片磁盘缓存',
+    );
+    expect(find.text('本章已下载'), findsOneWidget, reason: '下载完成应提示本章已下载');
+
+    // 已下载后菜单文案变为「已下载」，点击只提示不再重复下载。
+    await tester.tap(find.byTooltip('更多'));
+    await tester.pumpAndSettle();
+    expect(find.text('已下载'), findsOneWidget);
+    expect(find.text('下载'), findsNothing);
+    await tester.tap(find.text('已下载'));
+    await tester.pumpAndSettle();
+    expect(find.text('本章已下载'), findsOneWidget);
+  });
+
+  testWidgets('更多菜单「下载整本」按目录下载全部章节', (tester) async {
+    final cache = _MemoryImageCache();
+    final controller = _controller(
+      _FixtureRepository(
+        toc: const [
+          ChapterInfo(title: '海边', url: 'https://pictures.example/book/first'),
+          ChapterInfo(title: '归航', url: 'https://pictures.example/book/second'),
+        ],
+        onChapter: (index) async => index == 0 ? _mixedChapter : _nextChapter,
+      ),
+    );
+    final content = controller.content;
+    final manager = BookDownloadManager(
+      loader: content.loadChapter,
+      tocLoader: content.loadToc,
+      imageFetcher: (url, {referer}) async => _testPng,
+      imageCache: cache,
+    );
+    addTearDown(manager.dispose);
+    await _pumpReader(
+      tester,
+      ReaderPage(
+        book: _book,
+        controller: controller,
+        imageLoader: (_) => _PendingImage()..complete(),
+        downloadManager: manager,
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('更多'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('下载整本'));
+    await tester.pumpAndSettle();
+    expect(manager.isChapterDownloaded(_book.id, 0), isTrue);
+    expect(
+      manager.isChapterDownloaded(_book.id, 1),
+      isTrue,
+      reason: '下载整本应下载目录中的全部章节',
+    );
+  });
+
+  testWidgets('ReaderPage 与 ImageReaderPage 都把磁盘缓存透传给图文流', (tester) async {
+    final cache = _MemoryImageCache();
+    final controller = _controller(_FixtureRepository());
+    await _pumpReader(
+      tester,
+      ReaderPage(
+        book: _book,
+        controller: controller,
+        imageLoader: (_) => _PendingImage()..complete(),
+        imageCache: cache,
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<ReaderImageFlow>(find.byType(ReaderImageFlow)).imageCache,
+      same(cache),
+      reason: 'ReaderPage 应把注入的磁盘缓存传给图文流',
+    );
+
+    final defaultController = _controller(_FixtureRepository());
+    await _pumpReader(
+      tester,
+      ReaderPage(
+        book: _book,
+        controller: defaultController,
+        imageLoader: (_) => _PendingImage()..complete(),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<ReaderImageFlow>(find.byType(ReaderImageFlow)).imageCache,
+      isNotNull,
+      reason: '未注入时阅读页应自建磁盘缓存并透传给图文流',
+    );
+
+    final pageController = _controller(_FixtureRepository());
+    await _pumpReader(
+      tester,
+      ImageReaderPage(
+        book: _book,
+        controller: pageController,
+        imageLoader: (_) => _PendingImage()..complete(),
+        imageCache: cache,
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<ReaderImageFlow>(find.byType(ReaderImageFlow)).imageCache,
+      same(cache),
+      reason: 'ImageReaderPage 的磁盘缓存应经阅读页透传到图文流',
+    );
+  });
+}
+
+/// 内存图片缓存：不触碰磁盘，供下载流程测试在 fake async 下即时完成。
+class _MemoryImageCache extends ReaderImageCache {
+  final Map<String, List<int>> stored = <String, List<int>>{};
+
+  @override
+  Future<File> put(Uri url, List<int> bytes) async {
+    stored[url.toString()] = List<int>.of(bytes);
+    return File('memory-cache${url.path}');
+  }
+
+  @override
+  Future<File?> lookup(Uri url) async => stored.containsKey(url.toString())
+      ? File('memory-cache${url.path}')
+      : null;
 }

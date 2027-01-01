@@ -12,6 +12,7 @@ class MainActivity : FlutterActivity() {
     private var sourceLoginLinkChannel: SourceLoginLinkChannel? = null
     private var systemProxyChannel: SystemProxyChannel? = null
     private var readerDownloadChannel: ReaderDownloadChannel? = null
+    private var appUpdateNotificationChannel: AppUpdateNotificationChannel? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -68,6 +69,14 @@ class MainActivity : FlutterActivity() {
         readerDownloadChannel = downloadChannel
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "legado/reader_download")
             .setMethodCallHandler(downloadChannel)
+        val updateNotificationChannel = AppUpdateNotificationChannel(this)
+        appUpdateNotificationChannel = updateNotificationChannel
+        val updateNotificationMessenger = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "legado/app_update_notification",
+        )
+        updateNotificationMessenger.setMethodCallHandler(updateNotificationChannel)
+        updateNotificationChannel.attachMethodChannel(updateNotificationMessenger)
     }
 
     override fun onDestroy() {
@@ -83,6 +92,8 @@ class MainActivity : FlutterActivity() {
         readerDownloadChannel = null
         // Activity 销毁会随 Flutter 引擎结束 Dart 侧下载：清理前台保活通知，避免残留。
         ReaderDownloadService.stopAll()
+        appUpdateNotificationChannel?.dispose()
+        appUpdateNotificationChannel = null
         super.onDestroy()
     }
 }

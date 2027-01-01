@@ -55,6 +55,22 @@ double _fillRatio(WidgetTester tester) {
   return fill.width / button.width;
 }
 
+Finder _buttonMaterial() {
+  return find.descendant(
+    of: find.byType(FilledButton),
+    matching: find.byType(Material),
+  );
+}
+
+/// 相对亮度对比度（WCAG 2.1），用于确认填充与文字的分色。
+double _contrast(Color a, Color b) {
+  final la = a.computeLuminance();
+  final lb = b.computeLuminance();
+  final hi = la > lb ? la : lb;
+  final lo = la > lb ? lb : la;
+  return (hi + 0.05) / (lo + 0.05);
+}
+
 void main() {
   testWidgets('点击后下载、校验和完成保持同宽，进度从左向右填充', (tester) async {
     var presses = 0;
@@ -196,6 +212,91 @@ void main() {
       expect(_fillRatio(tester), closeTo(progress, 0.001));
     }
     expect(find.byIcon(Icons.check_rounded), findsOneWidget);
+  });
+
+  testWidgets('各阶段都用 8px 圆角与 44px 高度，填充层按圆角裁剪', (tester) async {
+    for (final (phase, progress) in [
+      (AppUpdateProgressButtonPhase.ready, 0.0),
+      (AppUpdateProgressButtonPhase.downloading, 0.24),
+      (AppUpdateProgressButtonPhase.downloading, 0.5),
+      (AppUpdateProgressButtonPhase.downloading, 0.99),
+      (AppUpdateProgressButtonPhase.verifying, 1.0),
+      (AppUpdateProgressButtonPhase.completed, 1.0),
+    ]) {
+      await _pumpButton(tester, phase: phase, progress: progress);
+      await tester.pumpAndSettle();
+
+      final material = _buttonMaterial();
+      final shape =
+          tester.widget<Material>(material).shape! as RoundedRectangleBorder;
+      expect(
+        shape.borderRadius,
+        BorderRadius.circular(8),
+        reason: 'phase=${phase.name}',
+      );
+      // 可见按钮 44px 高，含热区不小于 44px。
+      expect(tester.getSize(material).height, 44);
+      expect(
+        tester.getSize(find.byKey(_downloadKey)).height,
+        greaterThanOrEqualTo(44),
+      );
+      // FilledButton 默认 Clip.none，不裁剪会露出直角色块。
+      expect(
+        tester.widget<Material>(material).clipBehavior,
+        Clip.antiAlias,
+        reason: 'phase=${phase.name}',
+      );
+
+      final fill = find.byKey(AppUpdateProgressButton.fillKey);
+      if (phase == AppUpdateProgressButtonPhase.ready) {
+        expect(fill, findsNothing);
+        continue;
+      }
+      final clip = tester.widget<ClipRRect>(
+        find.byKey(AppUpdateProgressButton.clipKey),
+      );
+      expect(clip.borderRadius, BorderRadius.circular(8));
+      expect(
+        find.descendant(
+          of: find.byKey(AppUpdateProgressButton.clipKey),
+          matching: fill,
+        ),
+        findsOneWidget,
+      );
+      expect(
+        tester.widget<ColoredBox>(fill).color,
+        phase == AppUpdateProgressButtonPhase.completed
+            ? ShelfPalette.celadon
+            : ShelfPalette.accent,
+      );
+    }
+  });
+
+  testWidgets('填充侧与未填充侧的文字分色都达到 AA 对比度', (tester) async {
+    await _pumpButton(
+      tester,
+      phase: AppUpdateProgressButtonPhase.downloading,
+      progress: 0.5,
+    );
+    await tester.pumpAndSettle();
+
+    // 下载中由 ShaderMask 按填充分界线切换两侧前景色。
+    expect(
+      tester.widget<ShaderMask>(find.byType(ShaderMask)).blendMode,
+      BlendMode.srcIn,
+    );
+    expect(
+      _contrast(ShelfPalette.onAccent, ShelfPalette.accent),
+      greaterThanOrEqualTo(4.5),
+    );
+    expect(
+      _contrast(ShelfPalette.text, ShelfPalette.surfaceHighest),
+      greaterThanOrEqualTo(4.5),
+    );
+    expect(
+      _contrast(ShelfPalette.onAccent, ShelfPalette.celadon),
+      greaterThanOrEqualTo(4.5),
+    );
   });
 
   testWidgets('取消后立刻重新开始，不沿用上一次下载的进度', (tester) async {

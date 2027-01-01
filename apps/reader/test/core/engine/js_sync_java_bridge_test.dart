@@ -170,5 +170,286 @@ void main() {
       );
       expect(errors, isEmpty);
     });
+
+    test('digestHex 支持常见摘要算法并返回小写十六进制', () {
+      expect(
+        java['digestHex']('md5', 'abc'),
+        '900150983cd24fb0d6963f7d28e17f72',
+      );
+      expect(
+        java['digestHex'](' SHA-1 ', 'abc'),
+        'a9993e364706816aba3e25717850c26c9cd0d89d',
+      );
+      expect(
+        java['digestHex']('sha256', 'abc'),
+        'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
+      );
+      expect(
+        java['digestHex']('SHA_512', 'abc'),
+        'ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a'
+        '2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f',
+      );
+      // 中文输入按 UTF-8 字节计算。
+      expect(
+        java['digestHex']('md5', '中文'),
+        'a7bac2239fcdcb3a067903d8077c4a07',
+      );
+      expect(errors, isEmpty);
+
+      // 未知算法 / 多余实参 → 能力不支持；缺参 / 非 String → JS 异常。
+      expect(java['digestHex']('crc32', 'abc'), isNull);
+      expect(java['digestHex']('md5', 'abc', 'extra'), isNull);
+      expect(java['digestHex']('md5'), isNull);
+      expect(java['digestHex'](1, 'abc'), isNull);
+      expect(errors, <String>[
+        '${RuleDiagnosticCode.capabilityUnsupported}:digestHex',
+        '${RuleDiagnosticCode.capabilityUnsupported}:digestHex',
+        '${RuleDiagnosticCode.jsException}:digestHex',
+        '${RuleDiagnosticCode.jsException}:digestHex',
+      ]);
+    });
+
+    test('randomUUID 返回小写 UUID v4 并拒绝实参', () {
+      final uuidPattern = RegExp(
+        r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
+      );
+      final first = java['randomUUID']() as String;
+      final second = java['randomUUID']() as String;
+      expect(uuidPattern.hasMatch(first), isTrue, reason: first);
+      expect(uuidPattern.hasMatch(second), isTrue, reason: second);
+      expect(first, isNot(second));
+      expect(errors, isEmpty);
+
+      expect(java['randomUUID'](1), isNull);
+      expect(errors, <String>[
+        '${RuleDiagnosticCode.capabilityUnsupported}:randomUUID',
+      ]);
+      errors.clear();
+
+      final limited = buildJsSyncJavaBridge(
+        onError: (code, member) => errors.add('$code:$member'),
+        maxOutputLength: 35,
+      );
+      expect(limited['randomUUID'](), isNull);
+      expect(errors, <String>[
+        '${RuleDiagnosticCode.resourceLimit}:randomUUID',
+      ]);
+    });
+
+    test('aesBase64DecodeToString 支持 ECB/CBC 与 PKCS7/NoPadding', () {
+      const key = '0123456789abcdef';
+      const iv = 'fedcba9876543210';
+      const key256 = '0123456789abcdef0123456789abcdef';
+      // 各向量由 openssl enc 生成：明文 hello world / 中文测试 / 固定块。
+      expect(
+        java['aesBase64DecodeToString'](
+          'gWm+1O9JqIdFWcWyANqt5w==',
+          key,
+        ),
+        'hello world',
+      );
+      expect(
+        java['aesBase64DecodeToString'](
+          'EjCqBOVHpEbXXDjOe20Q1g==',
+          key,
+          'AES/CBC/PKCS5Padding',
+          iv,
+        ),
+        'hello world',
+      );
+      // 第三参不含 `/` 时按 IV 处理（等价 CBC + PKCS7）。
+      expect(
+        java['aesBase64DecodeToString'](
+          'EjCqBOVHpEbXXDjOe20Q1g==',
+          key,
+          iv,
+        ),
+        'hello world',
+      );
+      // AES-256-CBC，UTF-8 中文。
+      expect(
+        java['aesBase64DecodeToString']('epy6QSuyWIF4t0pKI/WuSg==', key256, iv),
+        '中文测试',
+      );
+      // NoPadding 原样输出明文块。
+      expect(
+        java['aesBase64DecodeToString'](
+          'cnJ+iB7c/QEApxhoeQm1ZQ==',
+          key,
+          'AES/ECB/NoPadding',
+        ),
+        '0123456789abcdef',
+      );
+      expect(
+        java['aesBase64DecodeToString'](
+          'GcFDIPTwdA5hZNV6BZui8w==',
+          key,
+          'AES/CBC/NoPadding',
+          iv,
+        ),
+        'hello world12345',
+      );
+      expect(errors, isEmpty);
+    });
+
+    test('aesBase64DecodeToString 非法输入与不支持变换被拒绝', () {
+      const key = '0123456789abcdef';
+      const iv = 'fedcba9876543210';
+      // 密文非 16 字节整块。
+      expect(
+        java['aesBase64DecodeToString']('YWJj', key),
+        isNull,
+      );
+      // Base64 畸形。
+      expect(java['aesBase64DecodeToString']('A', key), isNull);
+      // key 长度不是 16/24/32 字节。
+      expect(
+        java['aesBase64DecodeToString']('gWm+1O9JqIdFWcWyANqt5w==', 'short'),
+        isNull,
+      );
+      // CBC 缺 IV。
+      expect(
+        java['aesBase64DecodeToString'](
+          'EjCqBOVHpEbXXDjOe20Q1g==',
+          key,
+          'AES/CBC/PKCS5Padding',
+        ),
+        isNull,
+      );
+      // IV 非 16 字节。
+      expect(
+        java['aesBase64DecodeToString'](
+          'EjCqBOVHpEbXXDjOe20Q1g==',
+          key,
+          'AES/CBC/PKCS5Padding',
+          'badiv',
+        ),
+        isNull,
+      );
+      // ECB 不接受 IV。
+      expect(
+        java['aesBase64DecodeToString'](
+          'gWm+1O9JqIdFWcWyANqt5w==',
+          key,
+          'AES/ECB/PKCS5Padding',
+          iv,
+        ),
+        isNull,
+      );
+      // PKCS#7 填充非法（NoPadding 密文按 PKCS7 解）。
+      expect(
+        java['aesBase64DecodeToString']('cnJ+iB7c/QEApxhoeQm1ZQ==', key),
+        isNull,
+      );
+      // 不支持的变换与多余实参 → 能力不支持。
+      expect(
+        java['aesBase64DecodeToString'](
+          'gWm+1O9JqIdFWcWyANqt5w==',
+          key,
+          'AES/GCM/PKCS5Padding',
+        ),
+        isNull,
+      );
+      expect(
+        java['aesBase64DecodeToString'](
+          'gWm+1O9JqIdFWcWyANqt5w==',
+          key,
+          'AES/CBC/PKCS5Padding',
+          iv,
+          'extra',
+        ),
+        isNull,
+      );
+      expect(errors, <String>[
+        '${RuleDiagnosticCode.jsException}:aesBase64DecodeToString',
+        '${RuleDiagnosticCode.jsException}:aesBase64DecodeToString',
+        '${RuleDiagnosticCode.jsException}:aesBase64DecodeToString',
+        '${RuleDiagnosticCode.jsException}:aesBase64DecodeToString',
+        '${RuleDiagnosticCode.jsException}:aesBase64DecodeToString',
+        '${RuleDiagnosticCode.jsException}:aesBase64DecodeToString',
+        '${RuleDiagnosticCode.jsException}:aesBase64DecodeToString',
+        '${RuleDiagnosticCode.capabilityUnsupported}:aesBase64DecodeToString',
+        '${RuleDiagnosticCode.capabilityUnsupported}:aesBase64DecodeToString',
+      ]);
+    });
+
+    test('JS 往返：digestHex/randomUUID/aesBase64DecodeToString 可用', () {
+      final interpreter = JSInterpreter();
+      interpreter.setGlobal('java', java);
+
+      expect(
+        interpreter.evalToDart('java.digestHex("md5", "abc")'),
+        '900150983cd24fb0d6963f7d28e17f72',
+      );
+      expect(
+        interpreter.evalToDart(
+          'java.aesBase64DecodeToString("gWm+1O9JqIdFWcWyANqt5w==", '
+          '"0123456789abcdef")',
+        ),
+        'hello world',
+      );
+      final uuid = interpreter.evalToDart('java.randomUUID()') as String;
+      expect(
+        RegExp(
+          r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
+        ).hasMatch(uuid),
+        isTrue,
+        reason: uuid,
+      );
+      expect(errors, isEmpty);
+    });
+
+    test('t2s/s2t 基于 OpenCC 数据转换繁简', () {
+      expect(java['t2s']('繁體字'), '繁体字');
+      expect(java['t2s']('漢字'), '汉字');
+      expect(java['t2s']('一目瞭然'), '一目了然');
+      expect(java['s2t']('汉字'), '漢字');
+      expect(java['s2t']('一分钟'), '一分鐘');
+      // 非 String 实参按 toString() 转换（贴近 Rhino 对 Java String 的宽松转换）。
+      expect(java['t2s'](123), '123');
+      expect(java['t2s'](true), 'true');
+      // 多余实参 → E_CAPABILITY_UNSUPPORTED；null 与缺参 → E_JS_EXCEPTION。
+      expect(java['t2s']('a', 'b'), isNull);
+      expect(java['s2t']('a', 'b'), isNull);
+      expect(java['t2s'](null), isNull);
+      expect(java['s2t'](), isNull);
+      expect(errors, <String>[
+        '${RuleDiagnosticCode.capabilityUnsupported}:t2s',
+        '${RuleDiagnosticCode.capabilityUnsupported}:s2t',
+        '${RuleDiagnosticCode.jsException}:t2s',
+        '${RuleDiagnosticCode.jsException}:s2t',
+      ]);
+    });
+
+    test('t2s/s2t 受输入/输出长度上限约束', () {
+      final limits = <String>[];
+      final limited = buildJsSyncJavaBridge(
+        onError: (code, member) => limits.add('$code:$member'),
+        maxInputLength: 8,
+        maxOutputLength: 4,
+      );
+      // 输入超限：10 字符。
+      expect(limited['t2s']('1234567890'), isNull);
+      expect(limited['s2t']('1234567890'), isNull);
+      // 输出超限：输入 8 字符合法，转换结果 8 字符 > 4。
+      expect(limited['t2s']('12345678'), isNull);
+      expect(limited['s2t']('12345678'), isNull);
+      expect(limits, <String>[
+        '${RuleDiagnosticCode.resourceLimit}:t2s',
+        '${RuleDiagnosticCode.resourceLimit}:s2t',
+        '${RuleDiagnosticCode.resourceLimit}:t2s',
+        '${RuleDiagnosticCode.resourceLimit}:s2t',
+      ]);
+    });
+
+    test('JS 往返：java.t2s / java.s2t 可用且不再报未知成员', () {
+      final interpreter = JSInterpreter();
+      interpreter.setGlobal('java', java);
+
+      expect(interpreter.evalToDart('java.t2s("繁體字")'), '繁体字');
+      expect(interpreter.evalToDart('java.t2s("一目瞭然")'), '一目了然');
+      expect(interpreter.evalToDart('java.s2t("汉字")'), '漢字');
+      expect(errors, isEmpty);
+    });
   });
 }

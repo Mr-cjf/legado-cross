@@ -21,6 +21,17 @@
 
 分支角色、目标分支、保护名单、PR 对比基线、验证命令和发布命令必须由目标项目配置声明（见 `.project-standards.yml`）；没有声明时停在预览或要求确认，不得根据分支名称或目录名猜测。默认分支 `main` 是功能分支拉出与同步的基线；保护分支名单 `main` 中的分支受保护，命中时停止写操作，除非项目规范和用户授权都明确允许。验证命令 `pwsh -NoProfile -Command 'Set-Location -LiteralPath apps/reader && flutter analyze --no-pub && flutter test --no-pub'` 只记录在配置中，不在初始化或模板替换阶段执行，执行时按用户授权与项目规范。项目配置文件只允许非敏感的项目元数据和命令。
 
+## UI 交互变更：设计稿先行（强制）
+
+涉及 **UI 交互**（界面布局、组件、交互、动效、响应式、样式等；Web 原型 `docs/design/modu-ui-handoff/prototype/` 与 Flutter 客户端 `apps/reader/` 均算）的任何变更，必须按下列顺序执行，不得跳步：
+
+1. **设计稿先行**：先在 `docs/design/modu-ui-handoff/<feature>/` 产出 UI 设计稿——`index.html`（可交互稿）+ `README.md`（设计依据、多端自适应、亮/暗主题、无障碍、待确认项），提交用户审阅。此时只允许写设计稿目录。
+2. **用户确认**：只有用户明确确认「UI 稿没有问题」后，才能进入实现。
+3. **实现**：确认后改 Web 原型 / Flutter 客户端 / 回写规范。
+4. **禁止项**：用户确认前不得修改业务代码或原型（`apps/reader/`、`docs/design/modu-ui-handoff/prototype/` 均算），不得以「先实现、待确认」推进。
+5. **不适用**：纯非 UI 改动（仅业务逻辑、数据、构建、文档等）不受本节约束。
+6. **违反即返工**：未按本节流程的交付视为未完成，按返工处理，不进入验收。细则见 [UI 规范](docs/design/modu-ui-handoff/visual-spec.md) §14「UI 交互变更流程（强制）」。
+
 ## 执行工作流
 
 主代理负责组织、审核、跟踪和最终交付。问答直接回答，文档等简单改动采用简短计划与自检；复杂或跨模块任务按以下五步推进。
@@ -86,7 +97,7 @@ flutter run -d windows
 - `apps/reader/`：Flutter 客户端工程（UI、平台壳、本地服务接入）。
 - `docs/`：架构、许可、平台矩阵、路线图等设计文档；`docs/standards/` 协作规范；`docs/versions/` 版本与功能分支需求文档；`docs/evidence/` 验收证据。
 - `scripts/`：六端构建入口（`build.ps1` Windows/PowerShell、`build.sh` macOS/Linux/Git Bash）。
-- `.github/workflows/`：CI 定义（`ci.yml`：push `main` 与手动触发发行构建、Android 正式签名复用 `android-signing.yml`；`pull_request` 触发五端 debug 构建与 `test-shards` 四路并行 Flutter 单元测试）。
+- `.github/workflows/`：CI 定义（`ci.yml`：push `main` 与手动触发发行构建（非文档改动全量五端发行，含 iOS 安装包；纯文档不打包）、Android 正式签名复用 `android-signing.yml`；`pull_request` 由 `pr-targets` 按改动路径选择五端 debug 构建，并由 `test-shards` 四路并行 Flutter 单元测试）。
 - `docs/standards/`、`docs/versions/`、`.agents/skills/git-commit/`、`CONTRIBUTING.md`、`.project-standards.yml`、工具入口 `CLAUDE.md`/`GEMINI.md`/`CODEX.md`/`OPENCODE.md`：引入自 `project-standards-template` 的协作规范、需求规范、提交技能与配置（详见 `THIRD_PARTY_NOTICES.md`）。带上游托管标记（`managed-by` 为 `project-standards-template`）的文件按上游版本维护；根 `AGENTS.md`、`README.md`、`.gitignore` 为项目融合改写、不带该标记。
 - 根目录：`LICENSE`、`README.md`、`THIRD_PARTY_NOTICES.md`、`AGENTS.md`、`CONTRIBUTING.md`、`.project-standards.yml`、`.gitignore`、`.editorconfig`、`.gitattributes`。
 - 后续引擎代码建议放在 `packages/`（纯 Dart），与 UI 解耦；新增顶层目录需同步更新 README 与本文件。
@@ -109,26 +120,33 @@ pwsh scripts/build.ps1 -Platform windows   # Windows debug
 
 ## 试用版发布
 - 一个独立可验收的功能或 Bug 修复通过相关验证后，就单独发一个 GitHub 试用版（pre-release），不攒多项一起发；发版仍按现有流程与授权人工执行，不自动发版（`ci.yml` 只产出 CI artifact，不含 `gh release` 步骤）。
-- 发布前按 [app-self-update 发布与维护说明](docs/versions/app-self-update/README.md) 与 [background-app-update](docs/versions/background-app-update/README.md) 的检查项执行：`preview-<7位提交>` 与独占行版本标记、Android 版本与构建号递增、同包名与签名、四端发行产物与校验、公开链接实测、同步 `updates/preview.json` 和下载入口。
-- **四端发行产物**（Release 资产名固定，均由 CI 各 release job 产出 artifact 并各自附带 `SHA256SUMS.txt`；多端发布时用 `python3 scripts/merge_checksums.py --output SHA256SUMS.txt INPUT...` 合并为单一 `SHA256SUMS.txt`）：
+- 发布前按 [app-self-update 发布与维护说明](docs/versions/app-self-update/README.md) 与 [background-app-update](docs/versions/background-app-update/README.md) 的检查项执行：`preview-<7位提交>` 与独占行版本标记、Android 版本与构建号递增、同包名与签名、五端发行产物与校验、公开链接实测、同步 `updates/preview.json` 和下载入口。
+- **五端发行产物**（Android/Windows/Linux/macOS/iOS；Release 资产名固定，均由 CI 各 release job 产出 artifact 并各自附带 `SHA256SUMS.txt`；多端发布时用 `python3 scripts/merge_checksums.py --output SHA256SUMS.txt INPUT...` 合并为单一 `SHA256SUMS.txt`）：
   - `legado-cross-android.apk`（Android，正式签名由 `android-signing.yml` 门禁）；
   - `legado-cross-windows-x64.zip`（Windows x64，平铺结构、无顶层目录、解压即用；打包脚本 `scripts/package_windows.py`）；
-  - `legado-cross-macos-universal.zip`（macOS，顶层为 `legado_cross.app/`；打包脚本 `scripts/package_macos.py`）；
+  - `legado-cross-macos-universal.zip`（macOS，顶层为 `legado_cross.app/`；打包脚本 `scripts/package_macos.py`；未签名时 artifact 追加 `-unsigned`，可随自动发布分发供用户自行放行）；
   - `legado-cross-linux-x64.tar.gz`（Linux x64，无顶层目录、保留可执行权限；打包脚本 `scripts/package_linux.py`）；
+  - `legado-cross-ios.ipa`（iOS，未签名 IPA 需自行用 AltStore/Sideloadly 等重签安装；打包脚本 `scripts/package_ios.py`；未签名时 artifact 追加 `-unsigned`）；
   - `SHA256SUMS.txt`（覆盖全部已发布资产）。
-- **CI 触发与产物**（`.github/workflows/ci.yml`，仅 `refs/heads/main` 允许打包）：
-  - push 到 `main`：由 `python3 scripts/ci_changed_targets.py "$BEFORE" "$AFTER"` 按改动选择 `android`/`windows`/`linux`/`macos` 四端（共享文件或 `apps/reader/lib/`、`packages/` 等变更时四端全选；文档与测试文件不触发打包）。
-  - 调试构建（`build-android`、`build-windows`、`build-linux`、`build-macos`、`build-ios`）仅在 `pull_request` 触发并上传调试附件（保留 7 天）；push 到 `main` 与手动打包不运行 debug job，debug job 在汇总表中按「已按条件跳过」判定。
-  - `analyze-test` 运行 `flutter pub get`、`flutter analyze` 与两组 Python 离线测试；Flutter 单元测试由 `test-shards` 按 `--total-shards=4` 四路并行执行（`--concurrency=4`），覆盖不减少。
-  - 手动 `workflow_dispatch`：`target` 取 `both`（`android`+`windows`，默认）、`android`、`windows`、`linux`、`macos`、`desktop`（`linux`+`macos`）、`all`（四端）。
+- **CI 触发与产物**（`.github/workflows/ci.yml`，仅 `refs/heads/main` 允许发行打包）：
+  - push 到 `main`：由 `python3 scripts/ci_changed_targets.py "$BEFORE" "$AFTER"` 判断本次推送是否属于打包范围；只要原规则命中任一平台即全量选择五端（`android`/`windows`/`linux`/`macos`/`ios`，其中 iOS 产出安装包 IPA），随后由自动发布创建 Release；纯文档、测试等原规则不打包的改动则五端全部跳过（不打包、不发版）。
+  - 自动发版已包含 macOS 与 iOS：macOS 缺凭据时为未签名 ZIP、iOS 缺凭据时为未签名 IPA，均可随 Release 发布供用户自行放行/重签；Android/Windows/Linux 资产规则不变。
+  - PR 调试构建（`build-android`、`build-windows`、`build-linux`、`build-macos`、`build-ios`）仅在 `pull_request` 触发，先由 `pr-targets` 用 `gh api` 读取 PR 改动路径（不检出代码）选择平台：纯文档 PR 跳过全部 debug，共享/构建配置变更五端全选，平台目录只选对应平台，无法归类的残余文件保守五端全选；`build-macos`/`build-ios` 不再缓存无效的 Swift Package Manager 目录。
+  - `analyze-test` 运行 `flutter pub get`、`flutter analyze` 与两组 Python 离线测试；Flutter 单元测试由 `test-shards` 按 `--total-shards=4` 四路并行执行（`--concurrency=2`），覆盖不减少。
+  - 手动 `workflow_dispatch`：`target` 取 `both`（`android`+`windows`，默认）、`android`、`windows`、`linux`、`macos`、`ios`（iOS 安装包）、`desktop`（`linux`+`macos`）、`all`（全部五端，含 iOS）。
   - `build-windows-release`：`pwsh -NoProfile -File scripts/build.ps1 -Platform windows -Mode release` 后 `python scripts/package_windows.py --release-dir apps/reader/build/windows/x64/runner/Release --output build/windows-artifact`，artifact `legado-cross-windows-<版本>-<sha>`。
   - `build-linux-release`：`bash scripts/build.sh linux release` 后 `python3 scripts/package_linux.py --release-dir apps/reader/build/linux/x64/release/bundle --output build/linux-artifact`，artifact `legado-cross-linux-<版本>-<sha>`。
-  - `build-macos-release`：`bash scripts/build.sh macos release`（产物 `apps/reader/build/macos/Build/Products/Release/legado_cross.app`），签名/公证后 `python3 scripts/package_macos.py --release-dir apps/reader/build/macos/Build/Products/Release --output build/macos-artifact`，artifact `legado-cross-macos-<版本>-<sha>`；缺凭据时 artifact 名追加 `-unsigned`。
-  - `build-summary` 汇总平台选择、静态检查与 Python 离线测试、`test-shards` 四路并行 Flutter 单元测试及各端 release 产物结果。
+  - `build-macos-release`：`bash scripts/build.sh macos release`（产物 `apps/reader/build/macos/Build/Products/Release/legado_cross.app`），实测缓存 Xcode `Intermediates.noindex` 增量编译未带来提速，已移除该缓存步骤（保留删除无效 SPM 缓存的优化）；签名/公证后 `python3 scripts/package_macos.py --release-dir apps/reader/build/macos/Build/Products/Release --output build/macos-artifact`，artifact `legado-cross-macos-<版本>-<sha>`；缺凭据时 artifact 名追加 `-unsigned`。
+  - `build-ios-release`：无 Apple 证书凭据时 `flutter build ios --release --no-codesign` 后 `python3 scripts/package_ios.py --app-dir apps/reader/build/ios/iphoneos/Runner.app --output build/ios-artifact --unsigned`；提供 `LEGADO_IOS_CERTIFICATE_BASE64`/`LEGADO_IOS_CERTIFICATE_PASSWORD`/`LEGADO_IOS_PROVISIONING_PROFILE_BASE64` 时构建签名 IPA（`vars.LEGADO_IOS_TEAM_ID`、`vars.LEGADO_IOS_EXPORT_METHOD` 可选）；artifact `legado-cross-ios-<版本>-<sha>`，未签名时追加 `-unsigned`。
+  - `build-summary` 汇总平台选择、PR 调试平台选择、静态检查与 Python 离线测试、`test-shards` 四路并行 Flutter 单元测试及各端 release 产物（含 iOS 安装包）结果。
 - **macOS 签名/公证凭据**（GitHub Actions secrets/vars，不入库；CI 依次执行 `codesign`、`xcrun notarytool submit --wait --timeout 30m`、`xcrun stapler staple` 与 `spctl --assess`）：
   - secrets：`LEGADO_MACOS_CERTIFICATE_BASE64`、`LEGADO_MACOS_CERTIFICATE_PASSWORD`、`LEGADO_MACOS_KEYCHAIN_PASSWORD`、`LEGADO_MACOS_NOTARY_APPLE_ID`、`LEGADO_MACOS_NOTARY_PASSWORD`、`LEGADO_MACOS_NOTARY_TEAM_ID`；
   - vars：`LEGADO_MACOS_SIGNING_IDENTITY`；
   - 任一凭据缺失时 CI 给出警告、产物标记 `unsigned`，该产物仅用于测试，**不得作为正式发行**；正式 macOS 发行必须等签名与公证凭据齐全且 `spctl` 校验通过。
+- **iOS 签名凭据（可选）**（GitHub Actions secrets/vars，不入库；当前用户无 Apple 开发者账号，默认走未签名路径）：
+  - secrets：`LEGADO_IOS_CERTIFICATE_BASE64`、`LEGADO_IOS_CERTIFICATE_PASSWORD`、`LEGADO_IOS_PROVISIONING_PROFILE_BASE64`；
+  - vars：`LEGADO_IOS_TEAM_ID`、`LEGADO_IOS_EXPORT_METHOD`（默认 `app-store`）；
+  - 三者缺失时 `build-ios-release` 构建未签名 IPA 并给出警告，产物仅用于自行重签（见 [ci-agile-release 需求文档](docs/versions/ci-agile-release/README.md)）。
 - **人工发布顺序**（不预填虚构资产，不自动发版）：
   1. 在 `main` 触发 CI（push 或 `workflow_dispatch` 选择目标平台），等待各 release job 与 `build-summary` 完成；
   2. 下载对应 artifact，核对产物名、`SHA256SUMS.txt` 与校验和（多端用 `scripts/merge_checksums.py` 合并）；
@@ -141,21 +159,21 @@ pwsh scripts/build.ps1 -Platform windows   # Windows debug
 ## 正式版发布
 - 通过全部验证的版本可发 GitHub 正式版（Latest Release）：tag 用 `v<版本>`（如 `v1.0.19`），标题用 `<应用名> <版本>`（如「映想 1.0.19」），**不带 `--prerelease`**；可由下方「自动发布（release-auto workflow）」在「自动构建」成功后自动创建，也可人工执行 `gh release create v<版本> --latest …` 补发或回退。
 - release body 首行仍写独占一行的版本标记 `<!-- legado-cross-version: X.Y.Z+build -->`（如 `<!-- legado-cross-version: 1.0.19+20 -->`，构建号按实际填写）：App 内更新检查按该标记解析版本号；标记带前缀但格式非法（行内混排、跨行、版本非法）时报「更新信息格式错误」（`app_update_catalog.dart:174-179`）。
-- **`updates/preview.json` 随每次发布同步为最新已发布版本**（2027-01-01 调整，原「正式版不改 `updates/preview.json`」规则废止）：该文件是公开 API 403/429、超时或连接失败时的回退清单，首条记录必须是当前最新的已发布正式版（`v<版本>`）或试用版（`preview-<7 位提交>`）条目，`draft=false`、`prerelease` 按实际取值（正式版 `false`、试用版 `true`），并带齐该版本的全部已上传资产（至少 `legado-cross-android.apk`，`state=uploaded`、官方下载地址/大小/SHA-256 有效）；正式版发布后同样要把它更新为最新正式版条目，否则限流回退时最高候选低于当前版本、误报「已是最新版本」。`scripts/compare_android_signers.py` 校验首条 `draft=false`、tag 为 `v<版本>` 或 `preview-<7 位提交>`、APK 唯一且已上传、地址/大小/SHA-256 有效，并以该条目的旧 APK 作为签名基线；正式版的条目、下载入口与校验记录同时写在 `README.md` 与对应文档里。自动发布流程（release-auto / docs-sync）目前不更新 `updates/preview.json`，发布后需手动同步（遗留：后续可接入自动发布）。
-- 资产命名不变：`legado-cross-android.apk`、`legado-cross-windows-x64.zip`、`SHA256SUMS.txt`（与试用版同名，下载链接按 `releases/download/v<版本>/<资产名>` 区分）。可另提供带版本号副本（`legado-cross-android-<版本>.apk`、`legado-cross-windows-x64-<版本>.zip`、`legado-cross-linux-x64-<版本>.tar.gz`、`SHA256SUMS-<版本>.txt`）；旧名保留，App 内更新仍按旧名取资产。
+- **`updates/preview.json` 随每次发布同步为最新已发布版本**（2027-01-01 调整，原「正式版不改 `updates/preview.json`」规则废止）：该文件是公开 API 403/429、超时或连接失败时的回退清单，首条记录必须是当前最新的已发布正式版（`v<版本>`）或试用版（`preview-<7 位提交>`）条目，`draft=false`、`prerelease` 按实际取值（正式版 `false`、试用版 `true`），并带齐该版本的全部已上传资产（至少 `legado-cross-android.apk`，`state=uploaded`、官方下载地址/大小/SHA-256 有效）；正式版发布后同样要把它更新为最新正式版条目，否则限流回退时最高候选低于当前版本、误报「已是最新版本」。`scripts/compare_android_signers.py` 校验首条 `draft=false`、tag 为 `v<版本>` 或 `preview-<7 位提交>`、APK 唯一且已上传、地址/大小/SHA-256 有效，并以该条目的旧 APK 作为签名基线；正式版的条目、下载入口与校验记录同时写在 `README.md` 与对应文档里。自动发布流程（release-auto / docs-sync）会把 `updates/releases.json` 与 `updates/preview.json` 同步为最新正式版条目，见「自动发布」。
+- 资产命名不变：`legado-cross-android.apk`、`legado-cross-windows-x64.zip`、`SHA256SUMS.txt`（与试用版同名，下载链接按 `releases/download/v<版本>/<资产名>` 区分）。可另提供带版本号副本（`legado-cross-android-<版本>.apk`、`legado-cross-windows-x64-<版本>.zip`、`legado-cross-linux-x64-<版本>.tar.gz`，以及存在对应产物时的 `legado-cross-macos-universal-<版本>.zip`、`legado-cross-ios-<版本>.ipa`，另加 `SHA256SUMS-<版本>.txt`）；旧名保留，App 内更新仍按旧名取资产。
 - 检查更新行为：版本检查只在非 draft 发布中按解析出的版本号取最大者（`app_update_catalog.dart:299-312`），正式版版本号高于既有试用版时会被优先选中；Android/Windows/macOS/Linux 接受 `v1.0.19` 这类 semver tag（`app_update_transport.dart:174`），但各自仍要求该 release 内含唯一、状态为已上传的对应平台资产（`app_update_catalog.dart:344`、`401-403`），缺资产时报「新版本缺少 …」。
 - 已知限制：**iOS 端 App 内更新检查只认 `preview-[0-9a-f]{7}` tag**（`app_update_transport.dart:155,192`），`v1.0.19` 在 iOS 上不会被视为可更新版本——iOS 选中该候选后因 tag 不合规报「新版本标签信息无效」（`app_update_catalog.dart:383-384`），发布正式版时不要把它当作 iOS 端更新入口。
-- 发布后同步文档与回退清单：`updates/preview.json`（最新正式版条目，见上条）、`README.md`、`docs/windows-install.md`、`docs/versions/icu-live-acceptance/README.md`、`docs/versions/README.md`；检查更新行为的变化回写 [app-self-update 发布与维护说明](docs/versions/app-self-update/README.md)。自动发布创建的正式版由下方 docs-sync 任务自动完成除 `updates/preview.json` 之外的文档同步（见「自动发布」）。
+- 发布后同步文档与回退清单：`updates/preview.json`（最新正式版条目，见上条）、`README.md`、`docs/windows-install.md`、`docs/versions/icu-live-acceptance/README.md`、`docs/versions/README.md`；检查更新行为的变化回写 [app-self-update 发布与维护说明](docs/versions/app-self-update/README.md)。自动发布创建的正式版由下方 docs-sync 任务自动完成文档与更新清单（`updates/releases.json`、`updates/preview.json`）同步（见「自动发布」）。
 
 ### 自动发布（release-auto workflow）
 
-- **触发**：`.github/workflows/release-auto.yml` 通过 `workflow_run` 监听「自动构建」完成事件；只有 `conclusion == 'success'`、`event == 'push'`、`head_branch == 'main'` 才进入 `release` job。`scripts/auto_release.py` 读取该次构建提交的 `apps/reader/pubspec.yaml` 版本（`X.Y.Z+B` → tag `vX.Y.Z`），下载该运行的 Actions 产物、校验后创建 GitHub Release（`--latest`、标题「映想 X.Y.Z」、正文首行独占 `<!-- legado-cross-version: X.Y.Z+B -->`、`--target` 指向该提交），并输出 `created=true` 与 `version` 供 docs-sync job 判断。
-- **文档同步（docs-sync job）**：`release` job 成功创建 Release（`created=true`）后运行 `scripts/docs_sync.py`：读取 Release 的 8 个资产大小与 SHA-256，更新 `README.md`、`docs/windows-install.md`、`docs/versions/app-self-update/README.md`、`docs/versions/icu-live-acceptance/README.md`、`docs/versions/README.md`，推分支 `docs/release-<版本>-auto` 并开 PR（`--base main`）；仓库启用 auto-merge 时 `gh pr merge --auto`，否则轮询 `gh pr checks` 通过后直接 `--merge`。文档已同步当前版本（README 当前正式版已是该版本）则跳过；同步失败只打印警告、退出码 0，不阻塞已创建的 Release；不改 `updates/preview.json` 与 `AGENTS.md`（回退清单需另行同步为最新正式版条目，见「正式版发布」）。
-- **跳过规则**：`vX.Y.Z` 的 Release 或 tag 已存在（版本号未变化）→ 跳过；本次构建没有三端完整产物（只跑检查或未选打包平台）→ 跳过；Android 只有调试签名测试附件或缺少任一三端产物 → 跳过；任一产物与自带 `SHA256SUMS.txt` 或合并校验和不一致 → 失败退出且不创建 Release。macOS 的 unsigned 产物不随正式版自动发布（历史正式版只发布三端）。
-- **发布资产**（8 个）：固定旧名 `legado-cross-android.apk`、`legado-cross-windows-x64.zip`、`legado-cross-linux-x64.tar.gz`，带版本号副本 `legado-cross-android-<版本>.apk`、`legado-cross-windows-x64-<版本>.zip`、`legado-cross-linux-x64-<版本>.tar.gz`，`SHA256SUMS.txt`（旧名 3 行）与 `SHA256SUMS-<版本>.txt`（副本 3 行）；旧名不变，App 内更新仍按旧名取资产。`updates/preview.json` 需同步为本次正式版条目（自动发布当前不更新它，见「正式版发布」）。
-- **手动补发 / 重试**：Actions 页运行「自动发布」→ `workflow_dispatch` → 填「自动构建」的运行 ID；脚本会重新校验该运行是成功的 main push 构建，再走同一套校验与发布逻辑（已发布则跳过）。也可对失败的「自动发布」运行点 Re-run。
+- **触发**：`.github/workflows/release-auto.yml` 通过 `workflow_run` 监听「自动构建」完成事件；只有 `conclusion == 'success'`、`event == 'push'`、`head_branch == 'main'` 的构建，或在 `main` 上手动 `workflow_dispatch`（填运行 ID）时才进入 `release` job。`scripts/auto_release.py` 读取该次构建提交的 `apps/reader/pubspec.yaml` 版本（`X.Y.Z+B` → tag `vX.Y.Z`），下载该运行的 Actions 产物、校验后创建 GitHub Release（`--latest`、标题「映想 X.Y.Z」、正文首行独占 `<!-- legado-cross-version: X.Y.Z+B -->`、`--target` 指向该提交），并输出 `created=true` 与 `version` 供 docs-sync job 判断。
+- **文档同步（docs-sync job）**：`release` job 成功创建 Release（`created=true`）后运行 `scripts/docs_sync.py`：读取 Release 全部资产（旧名与带版本号副本；核心三端 8 个，含 macOS/iOS 时最多 12 个）的大小与 SHA-256，更新 `README.md`、`docs/windows-install.md`、`docs/versions/app-self-update/README.md`、`docs/versions/icu-live-acceptance/README.md`、`docs/versions/README.md`，推分支 `docs/release-<版本>-auto` 并开 PR（`--base main`）；仓库启用 auto-merge 时 `gh pr merge --auto`，否则轮询 `gh pr checks` 通过后直接 `--merge`。文档已同步当前版本（README 当前正式版已是该版本）则跳过；同步失败只打印警告、退出码 0，不阻塞已创建的 Release；并把 `updates/releases.json` 与 `updates/preview.json` 同步为最新正式版条目；不改 `AGENTS.md`。
+- **跳过规则**：`vX.Y.Z` 的 Release 或 tag 已存在（版本号未变化）→ 跳过；本次构建缺少核心三端（Android/Windows/Linux）完整产物（只跑检查或未选打包平台）→ 跳过；Android 只有调试签名测试附件或缺少任一核心三端产物 → 跳过；任一产物与自带 `SHA256SUMS.txt` 或合并校验和不一致 → 失败退出且不创建 Release。macOS 与 iOS 产物为可选：本次构建产出了（含未签名 ZIP/IPA）就随本版发布，未产出仅提示、不阻断发布。
+- **发布资产**（按实际发布平台动态：核心三端 8 个，含 macOS/iOS 时每端 +2，共 10～12 个）：固定旧名 `legado-cross-android.apk`、`legado-cross-windows-x64.zip`、`legado-cross-linux-x64.tar.gz`（有对应产物时再加 `legado-cross-macos-universal.zip`、`legado-cross-ios.ipa`），带版本号副本 `legado-cross-android-<版本>.apk`、`legado-cross-windows-x64-<版本>.zip`、`legado-cross-linux-x64-<版本>.tar.gz`（以及 `legado-cross-macos-universal-<版本>.zip`、`legado-cross-ios-<版本>.ipa`），`SHA256SUMS.txt`（本次实际发布的旧名资产）与 `SHA256SUMS-<版本>.txt`（对应副本）；旧名不变，App 内更新仍按旧名取资产。未签名的 macOS ZIP 与未签名 iOS IPA 也会随 Release 发布，并在发布说明附安装提示（macOS 手动允许、iOS 需自签安装）。`updates/preview.json` 已由 docs-sync 自动同步为本次正式版条目。
+- **手动补发 / 重试**：Actions 页运行「自动发布」→ `workflow_dispatch` → 填「自动构建」的运行 ID；脚本会重新校验该运行是成功的 main 分支 push 或手动 `workflow_dispatch` 构建，再走同一套校验与发布逻辑（已发布则跳过）。也可对失败的「自动发布」运行点 Re-run。
 - **禁用 / 回退到人工**：删除 `.github/workflows/release-auto.yml`、把 `release` job 的 `if` 设为 `false`，或执行 `gh workflow disable "自动发布"`，即回到「正式版发布」的人工顺序；已发布的 Release 不受影响。
-- **权限**：该工作流声明 `permissions: { actions: read, contents: write, pull-requests: write }`，只使用仓库自带的 `GITHUB_TOKEN`（`secrets.GITHUB_TOKEN`）读取本仓库运行产物、创建 Release、推送文档分支并创建/合并文档 PR；不读取其它 secret；除 docs-sync 自动提交的文档 PR 外不修改仓库文件，不改 `updates/preview.json`。
+- **权限**：该工作流声明 `permissions: { actions: read, contents: write, pull-requests: write }`，只使用仓库自带的 `GITHUB_TOKEN`（`secrets.GITHUB_TOKEN`）读取本仓库运行产物、创建 Release、推送文档分支并创建/合并文档 PR；不读取其它 secret；除 docs-sync 自动提交的文档与更新清单 PR 外不修改仓库文件；`updates/releases.json` 与 `updates/preview.json` 由 docs-sync 同步为最新正式版条目。
 
 ## 许可与合规红线
 - 自有代码 MIT。
@@ -178,7 +196,7 @@ pwsh scripts/build.ps1 -Platform windows   # Windows debug
 
 **预览入口**（相对仓库根）：[三端预览器](docs/design/modu-ui-handoff/index.html) · [离线交互原型](docs/design/modu-ui-handoff/prototype/discovery.html) · [圆形主题揭示](docs/design/modu-ui-handoff/circular-theme-reveal/index.html) · [左右手侧边栏](docs/design/modu-ui-handoff/sidebar-navigation/index.html) · [搜索框下联想](docs/design/modu-ui-handoff/search-suggest/index.html) · [悬浮导航抽屉](docs/design/modu-ui-handoff/sidebar-overlay/index.html) · [漫画图片旋转](docs/design/modu-ui-handoff/comic-image-rotate/index.html) · [统一设置与 Agent 安装](docs/design/modu-ui-handoff/settings-module/index.html)。
 
-改动交互或 UI 时须同步更新对应设计稿与 [UI 规范](docs/design/modu-ui-handoff/visual-spec.md)，不得只改代码不改稿。
+改动交互或 UI 时须先完成「UI 交互变更：设计稿先行（强制）」流程（设计稿 → 用户确认 → 实现），确认后同样须同步更新对应设计稿与 [UI 规范](docs/design/modu-ui-handoff/visual-spec.md)，不得只改代码不改稿。
 
 原型**不是单文件**，按职责拆成多文件，便于多个子代理并行修改：
 

@@ -170,16 +170,16 @@ void main() {
   testWidgets('手机空书架：显示引导，加入演示书籍后可进入阅读页', (tester) async {
     final controller = await _pumpReader(tester);
 
-    // 手机档导航在悬浮抽屉里：抽屉宽 min(84vw, 320)，默认收起在屏外，正文满宽。
+    // 手机档导航在悬浮抽屉里：抽屉宽 min(78vw, 288)，默认收起在屏外，正文满宽。
     expect(find.byType(ShelfSidebar), findsOneWidget, reason: '手机档导航在悬浮抽屉里');
     expect(
       tester.getSize(find.byType(ShelfSidebar)).width,
-      320,
-      reason: '抽屉宽取 min(84vw, 320)：390 宽视口下封顶 320',
+      288,
+      reason: '抽屉宽取 min(78vw, 288)：390 宽视口下封顶 288',
     );
     expect(
       tester.getRect(find.byType(ShelfSidebar)).left,
-      -320,
+      -288,
       reason: '抽屉默认收起，整体在屏幕左侧之外',
     );
     expect(

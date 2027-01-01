@@ -2,15 +2,23 @@
 ///
 /// 只使用 `js_interpreter` 的 [JSParser] 与 AST 做静态预检，不执行任何
 /// 脚本内容，也不加载外部脚本：
-/// - 输入必须是内联源码，脚本 URL（`scheme://...`、协议相对 URL、`data:`）
-///   直接拒绝；
+/// - 输入必须是内联源码，外部脚本 URL（`scheme://...`、协议相对 `//host`、
+///   `data:` 或 JSON 映射 `{"名称":"https://.../jsLib.js"}`）直接拒绝，并给
+///   出「外部 jsLib URL 不支持」专用诊断原因（不回显 URL 原文）；求值器可
+///   先用 [JsLibraryScope.externalJsLibUrls] 取出 JSON 映射中的 http(s) URL
+///   拉取并内联，再交给本模块预检；
 /// - 输入非空、长度不超过 [JsLibraryScope.maxLibraryLength]、顶层函数声明
-///   个数不超过 [JsLibraryScope.maxFunctions]、顶层字符串常量绑定个数与长度
-///   不超过 [JsLibraryScope.maxStringBindings] 等上限；
+///   个数不超过 [JsLibraryScope.maxFunctions]、顶层字面量绑定个数与其中字符串
+///   总长度不超过 [JsLibraryScope.maxStringBindings] 等上限；
 /// - 顶层每个语句必须是有名的同步 `FunctionDeclaration`，或单标识符
-///   `let`/`const` 纯字符串字面量常量绑定（拒绝异步/生成器函数、类、
-///   `var`、多声明、解构、调用/属性读取/对象/模板插值初始化、保留名、
-///   重名与函数名冲突）；
+///   `let`/`const`/`var` 静态字面量绑定，或单标识符 `ident = <字面量>;`
+///   顶层赋值语句。静态字面量允许字符串（含无插值模板）/数字/布尔/null/
+///   undefined 基本字面量与仅由它们递归组成的数组/对象字面量（拒绝异步/生成器
+///   函数、类、多声明、解构、调用/属性读取/模板插值/函数表达式初始化、展开或
+///   计算属性、宿主对象与危险属性名、重名与函数名冲突）；
+/// - 顶层孤立分号（空语句）无害，直接忽略；
+/// - 内建对象名（`Map`/`Object`/`Date`/`JSON` 等）允许库定义同名函数，由库
+///   作用域局部遮蔽内建，不再按保留名拒绝；
 /// - 同名函数声明不报错，源码顺序原样保留，维持「后声明覆盖先声明」语义；
 /// - 词法或语法错误统一按语法错误拒绝。
 ///
@@ -21,9 +29,9 @@
 ///   顺序），均可再次解析为合法 JS 标识符，可作为零参数调用表达式的被调用
 ///   标识符使用。
 ///
-/// 字符串常量绑定只保留在 IIFE 局部作用域内供函数体闭包引用，不进入返回值
-/// 映射，也不进入 [JsLibraryScopeResult.identifiers]，因此不能被模板当作
-/// 可调用函数导出。
+/// 顶层字面量绑定与顶层字面量赋值只保留在 IIFE 局部作用域内供函数体闭包引用，
+/// 不进入返回值映射，也不进入 [JsLibraryScopeResult.identifiers]，因此不能被
+/// 模板当作可调用函数导出。
 ///
 /// 函数体在本模块中不会被执行：这里只做 AST 预检与字符串拼接；生成的包装
 /// 代码也只引用函数名，不调用函数，因此函数体不会随包装求值被原生执行。
@@ -48,7 +56,8 @@ enum JsLibraryScopeError {
   /// 输入为空，或没有任何顶层函数声明（只含注释/空白）。
   empty,
 
-  /// 输入是脚本 URL，不是内联函数声明集合。
+  /// 输入是外部脚本 URL（`scheme://...`、协议相对 `//host`、`data:`，或
+  /// JSON 映射 `{"名称":"https://.../jsLib.js"}`），不是内联函数声明集合。
   scriptUrl,
 
   /// 超出长度或顶层函数个数上限。
@@ -121,13 +130,13 @@ class JsLibraryScope {
   /// 顶层函数声明的最大个数。
   static const int maxFunctions = 128;
 
-  /// 顶层允许的单标识符字符串常量绑定（`let`/`const`）最大个数。
+  /// 顶层允许的单标识符字面量绑定（`let`/`const`/`var`）最大个数。
   static const int maxStringBindings = 8;
 
-  /// 单个顶层字符串常量绑定的值最大长度（字符）。
+  /// 单个顶层字面量绑定中单个字符串值的最大长度（字符）。
   static const int maxBindingValueLength = 512;
 
-  /// 全部顶层字符串常量绑定的值总长度上限（字符）。
+  /// 全部顶层字面量绑定中字符串值的总长度上限（字符）。
   static const int maxBindingTotalLength = 2048;
 
   /// 单次模板解析最多求值的库函数个数。
@@ -156,6 +165,9 @@ class JsLibraryScope {
   };
 
   /// 不允许被库函数声明覆盖的宿主对象与危险属性名。
+  ///
+  /// 只保留真正会破坏求值器或原型链的名字；内建对象名（`Object`/`Array`/
+  /// `Map`/`Date`/`JSON`/`Math` 等）不再禁止，库函数局部遮蔽内建即可。
   static const Set<String> _reservedFunctionNames = <String>{
     // 求值器注入的宿主对象/全局变量。
     'result',
@@ -174,49 +186,13 @@ class JsLibraryScope {
     'global',
     'globalThis',
     'self',
-    // 危险/原型属性与保留名。
+    // 危险/原型属性与求值器保留名。
     'eval',
     'arguments',
     'Function',
     '__proto__',
     'prototype',
     'constructor',
-    'toString',
-    'valueOf',
-    'hasOwnProperty',
-    'isPrototypeOf',
-    'propertyIsEnumerable',
-    'toLocaleString',
-    '__defineGetter__',
-    '__defineSetter__',
-    '__lookupGetter__',
-    '__lookupSetter__',
-    // JS 内建对象名。
-    'Object',
-    'Array',
-    'String',
-    'Number',
-    'Boolean',
-    'Symbol',
-    'BigInt',
-    'Math',
-    'JSON',
-    'Date',
-    'RegExp',
-    'Error',
-    'Promise',
-    'Proxy',
-    'Reflect',
-    'Map',
-    'Set',
-    'WeakMap',
-    'WeakSet',
-    'ArrayBuffer',
-    'DataView',
-    'Intl',
-    'undefined',
-    'NaN',
-    'Infinity',
   };
 
   /// 模板中的库函数零参调用：`{{name()}}`（与动态 URL 模板同一形态）。
@@ -224,10 +200,117 @@ class JsLibraryScope {
     r'^([A-Za-z_][A-Za-z0-9_]*)\s*\(\s*\)$',
   );
 
-  /// 整段输入是单个脚本 URL 的形态（不含空白）。
-  static final RegExp _scriptUrlPattern = RegExp(
+  /// 单个外部脚本 URL 的形态（不含空白）：`scheme://...`、`data:`、`//host`。
+  static final RegExp _externalUrlPattern = RegExp(
     r'^(?:[A-Za-z][A-Za-z0-9+.-]*://\S+|data:\S+|//[A-Za-z0-9.-]+\.[A-Za-z]{2,}\S*)$',
   );
+
+  /// 输入是否为外部脚本 URL，返回形态描述（不回显 URL 原文）；否则返回 null。
+  ///
+  /// 覆盖整段的 `scheme://...`、`data:`、`//host`，以及 JSON 映射
+  /// `{"名称":"https://.../jsLib.js"}`（值中出现外部 URL）——后者本就不支持。
+  static String? _externalScriptUrlForm(String trimmed) {
+    if (_externalUrlPattern.hasMatch(trimmed)) {
+      return _externalUrlFormOf(trimmed);
+    }
+    if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) return null;
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(trimmed);
+    } catch (_) {
+      return null;
+    }
+    final forms = <String>{};
+    void collect(Object? node) {
+      if (node is String) {
+        final value = node.trim();
+        if (_externalUrlPattern.hasMatch(value)) {
+          forms.add(_externalUrlFormOf(value));
+        }
+        return;
+      }
+      if (node is Map) {
+        for (final value in node.values) {
+          collect(value);
+        }
+        return;
+      }
+      if (node is List) {
+        for (final value in node) {
+          collect(value);
+        }
+      }
+    }
+
+    collect(decoded);
+    if (forms.isEmpty) return null;
+    return 'JSON 映射 URL';
+  }
+
+  /// 解析 JSON 映射形态的外部 jsLib URL：`{"名称":"https://.../jsLib.js"}` 与
+  /// 数组元素中的外部 URL 值。
+  ///
+  /// 返回 null 表示输入不是外部 URL 的 JSON 映射（内联源码、整段纯 URL、
+  /// `data:`、协议相对 URL，或 JSON 映射中不含外部 URL）；否则返回按出现
+  /// 顺序去重的 http(s) URL 列表与是否出现非 http(s) 的外部 URL 形态
+  /// （`file:`、`data:`、协议相对 URL 等）：出现时调用方必须整体拒绝、不得
+  /// 拉取。不回显 URL 原文。
+  static ({List<String> urls, bool unsupported})? externalJsLibUrls(
+    String source,
+  ) {
+    final trimmed = source.trim();
+    if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) return null;
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(trimmed);
+    } catch (_) {
+      return null;
+    }
+    final urls = <String>[];
+    final seen = <String>{};
+    var unsupported = false;
+    void collect(Object? node) {
+      if (node is String) {
+        final value = node.trim();
+        if (!_externalUrlPattern.hasMatch(value)) return;
+        if (_isHttpUrl(value)) {
+          if (seen.add(value)) urls.add(value);
+        } else {
+          unsupported = true;
+        }
+        return;
+      }
+      if (node is Map) {
+        for (final value in node.values) {
+          collect(value);
+        }
+        return;
+      }
+      if (node is List) {
+        for (final value in node) {
+          collect(value);
+        }
+      }
+    }
+
+    collect(decoded);
+    if (!unsupported && urls.isEmpty) return null;
+    return (urls: List<String>.unmodifiable(urls), unsupported: unsupported);
+  }
+
+  /// 是否 http(s) 脚本地址（只做前缀判断；主机、端口与私网等目标校验由
+  /// 调用方的受限 HTTP 桥完成）。
+  static bool _isHttpUrl(String url) {
+    final lower = url.toLowerCase();
+    return lower.startsWith('http://') || lower.startsWith('https://');
+  }
+
+  /// 单个外部 URL 的形态描述。
+  static String _externalUrlFormOf(String url) {
+    if (url.startsWith('//')) return '协议相对 URL';
+    if (url.toLowerCase().startsWith('data:')) return 'data: URL';
+    return '脚本 URL';
+  }
 
   /// 预检 [source] 并在通过后生成局部作用域包装代码与可解析标识符。
   ///
@@ -247,10 +330,11 @@ class JsLibraryScope {
         'JS 库超出长度上限（$maxLibraryLength）',
       );
     }
-    if (_scriptUrlPattern.hasMatch(trimmed)) {
-      return const JsLibraryScopeResult.rejected(
+    final externalForm = _externalScriptUrlForm(trimmed);
+    if (externalForm != null) {
+      return JsLibraryScopeResult.rejected(
         JsLibraryScopeError.scriptUrl,
-        'JS 库必须是内联函数声明集合，不接受脚本 URL',
+        '外部 jsLib URL 不支持：$externalForm（仅支持内联函数声明集合）',
       );
     }
 
@@ -278,8 +362,12 @@ class JsLibraryScope {
     var bindingTotalLength = 0;
     for (var index = 0; index < program.body.length; index++) {
       final statement = program.body[index];
+      if (statement is EmptyStatement) {
+        // 顶层孤立分号（如 `function f() {};` 之后的多余分号）无害。
+        continue;
+      }
       if (statement is VariableDeclaration) {
-        final checked = _checkStringBinding(
+        final checked = _checkLiteralBinding(
           statement,
           index,
           seen,
@@ -293,16 +381,21 @@ class JsLibraryScope {
         if (bindingCount > maxStringBindings) {
           return JsLibraryScopeResult.rejected(
             JsLibraryScopeError.tooLarge,
-            'JS 库顶层字符串常量绑定个数超出上限（$maxStringBindings）',
+            'JS 库顶层字面量绑定个数超出上限（$maxStringBindings）',
           );
         }
         bindingTotalLength += checked.length;
         if (bindingTotalLength > maxBindingTotalLength) {
           return JsLibraryScopeResult.rejected(
             JsLibraryScopeError.tooLarge,
-            'JS 库顶层字符串常量绑定总长度超出上限（$maxBindingTotalLength）',
+            'JS 库顶层字面量绑定总长度超出上限（$maxBindingTotalLength）',
           );
         }
+        continue;
+      }
+      if (statement is ExpressionStatement) {
+        final error = _checkTopAssignment(statement, index, seen);
+        if (error != null) return error;
         continue;
       }
       if (statement is! FunctionDeclaration ||
@@ -310,7 +403,8 @@ class JsLibraryScope {
           statement.isGenerator) {
         return JsLibraryScopeResult.rejected(
           JsLibraryScopeError.unsupportedDeclaration,
-          'JS 库顶层第 ${index + 1} 项不是允许的有名同步函数声明',
+          'JS 库顶层第 ${index + 1} 项不是允许的有名同步函数声明、'
+          '字面量绑定或字面量赋值',
         );
       }
       final name = statement.id.name;
@@ -323,7 +417,7 @@ class JsLibraryScope {
       if (bindingNames.contains(name)) {
         return JsLibraryScopeResult.rejected(
           JsLibraryScopeError.unsupportedDeclaration,
-          'JS 库顶层函数名与字符串常量绑定名冲突',
+          'JS 库顶层函数名与字面量绑定名冲突',
         );
       }
       functionCount++;
@@ -365,7 +459,7 @@ class JsLibraryScope {
       message:
           '已包装 $functionCount 个顶层函数声明'
           '（${identifiers.length} 个可解析标识符，'
-          '$bindingCount 个字符串常量绑定）',
+          '$bindingCount 个顶层字面量绑定）',
     );
   }
 
@@ -443,12 +537,64 @@ class JsLibraryScope {
     );
   }
 
-  /// 校验单个顶层字符串常量绑定。
+  /// 校验顶层字面量赋值语句 `ident = <字面量>;`（无声明）。
   ///
-  /// 通过时返回绑定名与其值长度；失败时返回 [JsLibraryScopeResult]（同时不写入
-  /// [bindingNames]，只有全部检查通过后才登记）。
+  /// 只允许单标识符目标与静态字面量右值：`x.y = ...`、复合赋值、函数调用与
+  /// 非字面量右值仍被拒绝。赋值不登记为字面量绑定，不占用绑定个数、单值或
+  /// 总长度上限，仅受整库长度 [maxLibraryLength] 约束；右值中的字符串仍做
+  /// 控制字符检查。
+  static JsLibraryScopeResult? _checkTopAssignment(
+    ExpressionStatement statement,
+    int index,
+    Set<String> functionNames,
+  ) {
+    final expression = statement.expression;
+    if (expression is! AssignmentExpression || expression.operator != '=') {
+      return JsLibraryScopeResult.rejected(
+        JsLibraryScopeError.unsupportedDeclaration,
+        'JS 库顶层第 ${index + 1} 项不是允许的有名同步函数声明、'
+        '字面量绑定或字面量赋值',
+      );
+    }
+    final target = expression.left;
+    if (target is! IdentifierExpression) {
+      return const JsLibraryScopeResult.rejected(
+        JsLibraryScopeError.unsupportedDeclaration,
+        'JS 库顶层赋值语句只允许单标识符目标',
+      );
+    }
+    final name = target.name;
+    if (name.isEmpty || !_isResolvableIdentifier(name)) {
+      return const JsLibraryScopeResult.rejected(
+        JsLibraryScopeError.unsupportedDeclaration,
+        'JS 库顶层赋值目标不是可解析标识符',
+      );
+    }
+    if (_reservedFunctionNames.contains(name)) {
+      return const JsLibraryScopeResult.rejected(
+        JsLibraryScopeError.unsupportedDeclaration,
+        'JS 库顶层赋值目标与宿主对象/危险属性同名',
+      );
+    }
+    if (functionNames.contains(name)) {
+      return const JsLibraryScopeResult.rejected(
+        JsLibraryScopeError.unsupportedDeclaration,
+        'JS 库顶层赋值目标与已声明函数名重复',
+      );
+    }
+    final checked = _checkLiteralValue(expression.right, enforceLength: false);
+    if (checked.error != null) {
+      return JsLibraryScopeResult.rejected(checked.error!, checked.message!);
+    }
+    return null;
+  }
+
+  /// 校验单个顶层字面量绑定（`let`/`const`/`var` 单标识符）。
+  ///
+  /// 通过时返回绑定名与其字符串值总长度；失败时返回 [JsLibraryScopeResult]（同时
+  /// 不写入 [bindingNames]，只有全部检查通过后才登记）。
   static ({String? name, int length, JsLibraryScopeResult? error})
-  _checkStringBinding(
+  _checkLiteralBinding(
     VariableDeclaration statement,
     int index,
     Set<String> functionNames,
@@ -464,17 +610,17 @@ class JsLibraryScope {
     );
 
     final kind = statement.kind;
-    if (kind != 'let' && kind != 'const') {
+    if (kind != 'var' && kind != 'let' && kind != 'const') {
       return reject(
         JsLibraryScopeError.unsupportedDeclaration,
-        'JS 库顶层第 ${index + 1} 项只允许 let/const 单标识符字符串常量绑定',
+        'JS 库顶层第 ${index + 1} 项只允许 let/const/var 单标识符字面量绑定',
       );
     }
     final declarations = statement.declarations;
     if (declarations.length != 1) {
       return reject(
         JsLibraryScopeError.unsupportedDeclaration,
-        'JS 库顶层字符串常量绑定只允许单个标识符',
+        'JS 库顶层字面量绑定只允许单个标识符',
       );
     }
     final declarator = declarations.single;
@@ -482,59 +628,161 @@ class JsLibraryScope {
     if (id is! IdentifierPattern) {
       return reject(
         JsLibraryScopeError.unsupportedDeclaration,
-        'JS 库顶层字符串常量绑定不允许解构模式',
+        'JS 库顶层字面量绑定不允许解构模式',
       );
     }
     final name = id.name;
     if (name.isEmpty || !_isResolvableIdentifier(name)) {
       return reject(
         JsLibraryScopeError.unsupportedDeclaration,
-        'JS 库顶层字符串常量绑定名不是可解析标识符',
+        'JS 库顶层字面量绑定名不是可解析标识符',
       );
     }
     if (_reservedFunctionNames.contains(name)) {
       return reject(
         JsLibraryScopeError.unsupportedDeclaration,
-        'JS 库顶层字符串常量绑定名与宿主对象/危险属性/内建对象同名',
+        'JS 库顶层字面量绑定名与宿主对象/危险属性同名',
       );
     }
     final init = declarator.init;
-    if (init is! LiteralExpression ||
-        init.type != 'string' ||
-        init.value is! String) {
+    if (init == null) {
       return reject(
         JsLibraryScopeError.unsupportedDeclaration,
-        'JS 库顶层字符串常量绑定的初始化只允许纯字符串字面量',
+        'JS 库顶层字面量绑定必须带静态字面量初始化',
       );
     }
-    final value = init.value as String;
-    if (_hasControlCharacter(value)) {
-      return reject(
-        JsLibraryScopeError.unsupportedDeclaration,
-        'JS 库顶层字符串常量绑定的值含控制字符',
-      );
-    }
-    if (value.length > maxBindingValueLength) {
-      return reject(
-        JsLibraryScopeError.tooLarge,
-        'JS 库顶层字符串常量绑定的值超出长度上限（$maxBindingValueLength）',
-      );
+    final checked = _checkLiteralValue(init, enforceLength: true);
+    if (checked.error != null) {
+      return reject(checked.error!, checked.message!);
     }
     if (functionNames.contains(name) || bindingNames.contains(name)) {
       return reject(
         JsLibraryScopeError.unsupportedDeclaration,
-        'JS 库顶层字符串常量绑定名与已声明函数名或绑定名重复',
+        'JS 库顶层字面量绑定名与已声明函数名或绑定名重复',
       );
     }
     bindingNames.add(name);
-    return (name: name, length: value.length, error: null);
+    return (name: name, length: checked.length, error: null);
+  }
+
+  /// 校验顶层允许的静态字面量。
+  ///
+  /// 允许基本字面量（字符串、无插值模板、数字、布尔、null、undefined）与仅由
+  /// 它们递归组成的数组/对象字面量；不允许函数调用、成员访问、eval、函数/箭头
+  /// 表达式、展开、计算属性、模板插值与正则字面量。通过时返回其中字符串值总
+  /// 长度；[enforceLength] 为 true 时同时套用单值与控制字符限制。
+  static ({int length, JsLibraryScopeError? error, String? message})
+  _checkLiteralValue(Expression node, {required bool enforceLength}) {
+    ({int length, JsLibraryScopeError? error, String? message}) fail(
+      JsLibraryScopeError error,
+      String message,
+    ) => (length: 0, error: error, message: message);
+
+    var total = 0;
+    ({int length, JsLibraryScopeError? error, String? message}) visit(
+      Expression value,
+    ) {
+      if (value is LiteralExpression) {
+        switch (value.type) {
+          case 'string':
+          case 'template':
+            final text = value.value;
+            if (text is! String) {
+              return fail(
+                JsLibraryScopeError.unsupportedDeclaration,
+                'JS 库顶层字面量中的字符串值不合法',
+              );
+            }
+            if (_hasControlCharacter(text)) {
+              return fail(
+                JsLibraryScopeError.unsupportedDeclaration,
+                'JS 库顶层字面量中的字符串值含控制字符',
+              );
+            }
+            if (enforceLength && text.length > maxBindingValueLength) {
+              return fail(
+                JsLibraryScopeError.tooLarge,
+                'JS 库顶层字面量中的字符串值超出长度上限'
+                '（$maxBindingValueLength）',
+              );
+            }
+            total += text.length;
+            return (length: total, error: null, message: null);
+          case 'number':
+          case 'boolean':
+          case 'null':
+          case 'undefined':
+            return (length: total, error: null, message: null);
+          default:
+            return fail(
+              JsLibraryScopeError.unsupportedDeclaration,
+              'JS 库顶层字面量只允许字符串/数字/布尔/null/undefined 基本字面量',
+            );
+        }
+      }
+      if (value is ArrayExpression) {
+        for (final element in value.elements) {
+          if (element == null) {
+            return fail(
+              JsLibraryScopeError.unsupportedDeclaration,
+              'JS 库顶层数组字面量不允许空位',
+            );
+          }
+          final result = visit(element);
+          if (result.error != null) return result;
+        }
+        return (length: total, error: null, message: null);
+      }
+      if (value is ObjectExpression) {
+        for (final property in value.properties) {
+          if (property is! ObjectProperty ||
+              property.computed ||
+              property.kind != null) {
+            return fail(
+              JsLibraryScopeError.unsupportedDeclaration,
+              'JS 库顶层对象字面量只允许普通静态属性',
+            );
+          }
+          final key = property.key;
+          final staticKey =
+              key is IdentifierExpression ||
+              (key is LiteralExpression &&
+                  (key.type == 'string' || key.type == 'number'));
+          if (!staticKey) {
+            return fail(
+              JsLibraryScopeError.unsupportedDeclaration,
+              'JS 库顶层对象字面量的属性名只允许标识符或字符串/数字字面量',
+            );
+          }
+          final result = visit(property.value);
+          if (result.error != null) return result;
+        }
+        return (length: total, error: null, message: null);
+      }
+      return fail(
+        JsLibraryScopeError.unsupportedDeclaration,
+        'JS 库顶层字面量的值只允许基本字面量与嵌套数组/对象字面量',
+      );
+    }
+
+    final result = visit(node);
+    if (result.error != null) return result;
+    return (length: total, error: null, message: null);
   }
 
   /// 提供与 [resolveTemplateValues] 一致的保留名预检：
-  /// 只要预检结果中声明了宿主对象/危险属性/内建对象名，即视为库整体不合法，
+  /// 只要预检结果中声明了宿主对象/危险属性名，即视为库整体不合法，
   /// 供纯静态调用方在不执行脚本的前提下复用同一判定。
+  ///
+  /// 内建对象名（`Object`/`Map`/`Date` 等）不在保留集内，允许库定义同名函数
+  /// 局部遮蔽内建。
   static bool hasReservedIdentifiers(JsLibraryScopeResult result) =>
       result.identifiers.any(_reservedFunctionNames.contains);
+
+  /// 拒绝是否来自「外部脚本 URL」（`scheme://`、`//host`、`data:` 或 JSON
+  /// 映射）；调用方据此给出专用提示，专用文案见 [JsLibraryScopeResult.message]。
+  static bool isExternalScriptUrl(JsLibraryScopeResult result) =>
+      result.error == JsLibraryScopeError.scriptUrl;
 
   /// 同一模板的全部库入口共享一个预算；借用的 [execution] 不续期、不释放，
   /// 由调用方（持有者）负责 dispose。支持两种求值来源：

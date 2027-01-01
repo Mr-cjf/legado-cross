@@ -524,19 +524,40 @@ class SigningWorkflowContractTest(unittest.TestCase):
 
     def test_pr_only_debug_jobs_and_summary_consistency(self):
         blocks = self._job_blocks()
-        for name in ("build-linux", "build-macos", "build-ios", "build-android", "build-windows"):
+        debug_jobs = {
+            "build-android": "android",
+            "build-windows": "windows",
+            "build-linux": "linux",
+            "build-macos": "macos",
+            "build-ios": "ios",
+        }
+        for name, platform in debug_jobs.items():
             self.assertIn(name, blocks, f"ci.yml 缺少 job：{name}")
-            self.assertIn("if: github.event_name == 'pull_request'", blocks[name], name)
+            block = blocks[name]
+            self.assertIn("needs: pr-targets", block, name)
+            self.assertIn(
+                "if: github.event_name == 'pull_request' && "
+                f"needs.pr-targets.outputs.{platform} == 'true'",
+                block,
+                name,
+            )
         for row in (
-            "row 'Linux' \"$R_LINUX\" \"$E_DEBUG\"",
-            "row 'macOS' \"$R_MACOS\" \"$E_DEBUG\"",
-            "row 'iOS' \"$R_IOS\" \"$E_DEBUG\"",
+            "row 'Android APK 调试版' \"$R_ANDROID\" \"$E_DEBUG_ANDROID\"",
+            "row 'Windows 调试版' \"$R_WINDOWS\" \"$E_DEBUG_WINDOWS\"",
+            "row 'Linux' \"$R_LINUX\" \"$E_DEBUG_LINUX\"",
+            "row 'macOS' \"$R_MACOS\" \"$E_DEBUG_MACOS\"",
+            "row 'iOS' \"$R_IOS\" \"$E_DEBUG_IOS\"",
         ):
             self.assertIn(row, self.ci_text)
         summary = blocks["build-summary"]
-        for name in ("build-linux", "build-macos", "build-ios"):
-            expected = f"(needs.{name}.result == 'success') != (github.event_name == 'pull_request')"
+        for name, platform in debug_jobs.items():
+            expected = (
+                f"(needs.{name}.result == 'success') != "
+                "(github.event_name == 'pull_request' && "
+                f"needs.pr-targets.outputs.{platform} == 'true')"
+            )
             self.assertIn(expected, summary)
+            self.assertIn(f"E_DEBUG_{platform.upper()}:", summary)
 
     def test_flutter_test_shards_parallel_and_summarized(self):
         blocks = self._job_blocks()
@@ -559,7 +580,7 @@ class SigningWorkflowContractTest(unittest.TestCase):
             r"needs\.[a-z0-9-]+\.result == 'failure' && '[^']*' \|\| ''",
             summary,
         )
-        self.assertEqual(len(placeholders), 14)
+        self.assertEqual(len(placeholders), 16)
         self.assertEqual(len(placeholders), len(arguments))
         self.assertIn("needs.test-shards.result == 'failure'", summary)
 
@@ -598,15 +619,60 @@ class SigningWorkflowContractTest(unittest.TestCase):
         self.assertIn("needs.analyze-test.result == 'success'", android_sign_env)
         self.assertIn("needs.build-android-test-artifact.result == 'success'", android_sign_env)
 
-    def test_cache_keys_and_ios_spm_cache(self):
+    def test_cache_keys_and_macos_intermediates(self):
         blocks = self._job_blocks()
         self.assertIn("timeout-minutes: 5", blocks["select-targets"])
-        expected_key = "key: spm-${{ runner.os }}-${{ hashFiles('apps/reader/pubspec.lock') }}"
+        release = blocks["build-macos-release"]
+        self.assertNotIn("缓存 macOS 编译中间产物", release)
+        self.assertNotIn("xcode-macos-", release)
+        self.assertNotIn("Intermediates.noindex", release)
+        self.assertNotIn("ci_restore_mtime", release)
+        self.assertFalse((REPO / "scripts" / "ci_restore_mtime.py").exists())
         for name in ("build-macos-release", "build-macos", "build-ios"):
             block = blocks[name]
-            self.assertIn("缓存 Swift Package Manager 依赖", block, name)
-            self.assertIn(expected_key, block, name)
-            self.assertNotIn("Package.resolved", block, name)
+            self.assertNotIn("缓存 Swift Package Manager 依赖", block, name)
+            self.assertNotIn("org.swift.swiftpm", block, name)
+
+    def test_ios_release_and_pr_targets_contract(self):
+        blocks = self._job_blocks()
+        self.assertIn("build-ios-release", blocks)
+        self.assertIn("pr-targets", blocks)
+        self.assertLess(
+            self.ci_text.index("  build-windows:\n"),
+            self.ci_text.index("  build-ios-release:\n"),
+        )
+        self.assertLess(
+            self.ci_text.index("  build-macos-release:\n"),
+            self.ci_text.index("  pr-targets:\n"),
+        )
+        self.assertLess(
+            self.ci_text.index("  build-ios-release:\n"),
+            self.ci_text.index("  merge-checksums:\n"),
+        )
+        pr_targets = blocks["pr-targets"]
+        for name in ("android", "windows", "linux", "macos", "ios"):
+            self.assertIn(f"{name}: ${{{{ steps.select.outputs.{name} }}}}", pr_targets)
+        release = blocks["build-ios-release"]
+        self.assertIn(
+            "python3 scripts/package_ios.py --app-dir apps/reader/build/ios/iphoneos/Runner.app --output build/ios-artifact --unsigned",
+            release,
+        )
+        self.assertIn(
+            'python3 scripts/package_ios.py --ipa "$ipa_path" --output build/ios-artifact',
+            release,
+        )
+        self.assertNotIn("python-version: '3.10'", release)
+        selector = self.ci_text.split("select-targets:", 1)[1].split("analyze-test:", 1)[0]
+        self.assertIn("ios: ${{ steps.push.outputs.ios || steps.manual.outputs.ios }}", selector)
+        self.assertIn("ios=true", selector)
+        summary = blocks["build-summary"]
+        self.assertIn("needs.build-ios-release.result", summary)
+        self.assertIn("E_IOS_RELEASE", summary)
+        self.assertIn("row 'iOS 安装包' \"$R_IOS_RELEASE\" \"${E_IOS_RELEASE:-false}\"", summary)
+        merge = blocks["merge-checksums"]
+        self.assertIn("build-ios-release", merge)
+        self.assertIn("needs.build-ios-release.result != 'failure'", merge)
+        self.assertIn("build-ios-release", merge.split("needs:", 1)[1].split("if:", 1)[0])
 
 
 if __name__ == "__main__":

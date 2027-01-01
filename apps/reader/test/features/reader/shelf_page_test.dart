@@ -191,12 +191,12 @@ void main() {
     );
 
     expect(find.text('你的书架还是空的'), findsOneWidget);
-    // 手机档取消底部标签栏：发现与书源入口收进悬浮抽屉（宽 min(84vw,320)），
+    // 手机档取消底部标签栏：发现与书源入口收进悬浮抽屉（宽 min(78vw,288)），
     // 默认收起在屏外，正文满宽零占位。
     expect(find.byType(NavigationBar), findsNothing);
     expect(find.byType(ShelfSidebar), findsOneWidget);
-    expect(tester.getSize(find.byType(ShelfSidebar)).width, 320);
-    expect(tester.getTopLeft(find.byType(ShelfSidebar)).dx, -320);
+    expect(tester.getSize(find.byType(ShelfSidebar)).width, 288);
+    expect(tester.getTopLeft(find.byType(ShelfSidebar)).dx, -288);
     final workspace = tester.getRect(
       find.byKey(const ValueKey('shelf-workspace')),
     );
@@ -456,12 +456,12 @@ void main() {
 
     for (final (size, columns, sidebarWidth, sidebarLeft)
         in <(Size, int, double, double)>[
-      // 手机 / 平板正文满宽（workspace = 视口宽），抽屉宽 min(84vw,320) 收起在屏外；
+      // 手机 / 平板正文满宽（workspace = 视口宽），抽屉宽 min(78vw,288) 收起在屏外；
       // 桌面 ≥1200 常驻 232px，workspace 让出 232。
-      (const Size(320, 740), 3, 268.8, -268.8),
-      (const Size(600, 540), 3, 320, -320),
-      (const Size(800, 900), 5, 320, -320),
-      (const Size(960, 900), 6, 320, -320),
+      (const Size(320, 740), 3, 249.6, -249.6),
+      (const Size(600, 540), 3, 288, -288),
+      (const Size(800, 900), 5, 288, -288),
+      (const Size(960, 900), 6, 288, -288),
       (const Size(1280, 800), 6, 232, 0),
       (const Size(1600, 900), 7, 232, 0),
     ]) {
@@ -472,10 +472,13 @@ void main() {
           grid.gridDelegate as SliverGridDelegateWithFixedCrossAxisCount;
       expect(delegate.crossAxisCount, columns, reason: '$size');
       expect(find.text('小说'), findsOneWidget);
-      expect(tester.getSize(find.byType(ShelfSidebar)).width, sidebarWidth);
+      expect(
+        tester.getSize(find.byType(ShelfSidebar)).width,
+        closeTo(sidebarWidth, 0.01),
+      );
       expect(
         tester.getTopLeft(find.byType(ShelfSidebar)).dx,
-        sidebarLeft,
+        closeTo(sidebarLeft, 0.01),
         reason: '$size 抽屉收起在屏外 / 桌面常驻贴左缘',
       );
       expect(tester.takeException(), isNull);
@@ -808,12 +811,12 @@ void main() {
     expect(find.text('Ctrl K'), findsOneWidget);
     expect(tester.takeException(), isNull);
 
-    // 1199 进入平板悬浮抽屉：抽屉宽 min(84vw,320) 且收起在屏外，不显示提示，文字搜书按钮仍可点。
+    // 1199 进入平板悬浮抽屉：抽屉宽 min(78vw,288) 且收起在屏外，不显示提示，文字搜书按钮仍可点。
     await pumpAt(const Size(1199, 900));
     expect(find.text('Ctrl K'), findsNothing);
     expect(find.text('搜书'), findsOneWidget);
-    expect(tester.getSize(find.byType(ShelfSidebar)).width, 320);
-    expect(tester.getTopLeft(find.byType(ShelfSidebar)).dx, -320);
+    expect(tester.getSize(find.byType(ShelfSidebar)).width, 288);
+    expect(tester.getTopLeft(find.byType(ShelfSidebar)).dx, -288);
     expect(tester.takeException(), isNull);
 
     // 紧凑横屏（桌面宽度、高度 ≤560）不显示提示。
@@ -826,12 +829,12 @@ void main() {
     await pumpAt(const Size(900, 800));
     expect(find.text('Ctrl K'), findsNothing);
     expect(find.text('搜书'), findsOneWidget);
-    expect(tester.getSize(find.byType(ShelfSidebar)).width, 320);
+    expect(tester.getSize(find.byType(ShelfSidebar)).width, 288);
     await pumpAt(const Size(390, 844));
     expect(find.text('Ctrl K'), findsNothing);
     expect(find.text('搜书'), findsOneWidget);
-    expect(tester.getSize(find.byType(ShelfSidebar)).width, 320);
-    expect(tester.getTopLeft(find.byType(ShelfSidebar)).dx, -320);
+    expect(tester.getSize(find.byType(ShelfSidebar)).width, 288);
+    expect(tester.getTopLeft(find.byType(ShelfSidebar)).dx, -288);
     expect(tester.takeException(), isNull);
 
     // 大字下桌面搜书收成图标按钮，提示随文字一起收起。

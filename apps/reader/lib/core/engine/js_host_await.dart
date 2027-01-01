@@ -4,7 +4,10 @@
 ///
 /// - 单个表达式语句：`JSON.parse(java.ajax(...))`、`String(java.ajax(...))`；
 /// - 顶层语句：`let/var/const value = java.ajax(...);` 或
-///   `value = java.ajax(...);`，且该语句之后还有其他顶层语句。
+///   `value = java.ajax(...);`，且该语句之后还有其他顶层语句；一条声明语句
+///   含多个声明器（逗号分隔）时逐个判定，例如
+///   `var su = source.key, url = su + "/menu.html", html = java.ajax(url);`
+///   只在 `java` 前插入 `await`，其余声明器字节不变；
 /// - 顶层（或 async 函数内、可转换的顶层 IIFE 内）的
 ///   `java.connect(...)` 与 `java.startBrowserAwait(...)`：
 ///   `java.connect(...)` 后接成员链（`.getBody()` / `.body`）时改写为
@@ -414,16 +417,17 @@ bool _parsesAsScript(String code) {
 /// 顶层声明/赋值语句的受限扩展。
 ///
 /// 只在以下条件全部成立时，按 `java` token 的准确起始区间插入 `await`：
-/// 语句是 `let/var/const value = java.ajax(...);`（单一声明、标识符绑定）
-/// 或 `value = java.ajax(...);`（标识符直赋），其后还有其他顶层语句，且
-/// 整个脚本中 `java` 宿主未被遮蔽、重赋或成员改写。其余情况原样返回。
+/// 语句是 `let/var/const value = java.ajax(...);`（标识符绑定的声明器，一条
+/// 语句可含多个逗号分隔的声明器，逐个判定）或 `value = java.ajax(...);`
+/// （标识符直赋），其后还有其他顶层语句，且整个脚本中 `java` 宿主未被遮蔽、
+/// 重赋或成员改写。其余情况原样返回。
 String _adaptLegacyTopLevelAssignments(String script, Program program) {
   final candidates = <IdentifierExpression>[];
   for (var index = 0; index < program.body.length; index++) {
-    final host = _legacyAssignmentHost(program.body[index]);
-    if (host == null) continue;
+    final hosts = _legacyAssignmentHosts(program.body[index]);
+    if (hosts.isEmpty) continue;
     if (!_hasFollowingStatement(program.body, index)) continue;
-    candidates.add(host);
+    candidates.addAll(hosts);
   }
   if (candidates.isEmpty) return script;
 
@@ -470,29 +474,44 @@ String _adaptLegacyTopLevelAssignments(String script, Program program) {
   return adapted;
 }
 
-/// 从顶层声明或直赋语句中取出 `java.ajax(...)` 的 `java` 标识符节点。
-IdentifierExpression? _legacyAssignmentHost(Statement statement) {
+/// 从顶层声明或直赋语句中取出全部 `java.ajax(...)` 的 `java` 标识符节点。
+///
+/// 一条 `let`/`var`/`const` 语句可以含多个逗号分隔的声明器；每个声明器独立
+/// 判定，只有「标识符绑定 + 初始化式恰为 `java.ajax(...)`」的声明器参与改写
+/// （例如 `var su = source.key, url = su + "/menu.html", html = java.ajax(url);`
+/// 只改写含 `java.ajax` 的那个声明器）。解构等非标识符绑定的声明器不参与
+/// 改写，也不阻止同一语句中其它声明器被改写。返回顺序为源码出现顺序。
+List<IdentifierExpression> _legacyAssignmentHosts(Statement statement) {
   if (statement is VariableDeclaration) {
     if (statement.kind != 'let' &&
         statement.kind != 'var' &&
         statement.kind != 'const') {
-      return null;
+      return const <IdentifierExpression>[];
     }
-    if (statement.declarations.length != 1) return null;
-    final declaration = statement.declarations.single;
-    if (declaration.id is! IdentifierPattern) return null;
-    final initializer = declaration.init;
-    return initializer == null ? null : _javaAjaxHost(initializer);
+    final hosts = <IdentifierExpression>[];
+    for (final declaration in statement.declarations) {
+      if (declaration.id is! IdentifierPattern) continue;
+      final initializer = declaration.init;
+      if (initializer == null) continue;
+      final host = _javaAjaxHost(initializer);
+      if (host != null) hosts.add(host);
+    }
+    return hosts;
   }
   if (statement is ExpressionStatement) {
     final expression = statement.expression;
     if (expression is! AssignmentExpression || expression.operator != '=') {
-      return null;
+      return const <IdentifierExpression>[];
     }
-    if (expression.left is! IdentifierExpression) return null;
-    return _javaAjaxHost(expression.right);
+    if (expression.left is! IdentifierExpression) {
+      return const <IdentifierExpression>[];
+    }
+    final host = _javaAjaxHost(expression.right);
+    return host == null
+        ? const <IdentifierExpression>[]
+        : <IdentifierExpression>[host];
   }
-  return null;
+  return const <IdentifierExpression>[];
 }
 
 /// 其后是否还有其他顶层语句（忽略空语句）。

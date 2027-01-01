@@ -77,6 +77,39 @@ void main() {
       expect(evaluator.calls.single.context.sourceKey, testSourceUrl);
     });
 
+    test('书源 loginUrl 透传到 RuleContext.sourceLoginUrl', () async {
+      final evaluator = _FakeJsEvaluator(
+        (script, content, context) =>
+            const JsEvaluationResult(values: <String>[_jsonCategories]),
+      );
+      final parser = _parser(evaluator);
+      final source = BookSource.fromJson(<String, dynamic>{
+        'bookSourceUrl': testSourceUrl,
+        'bookSourceName': '发现登录源',
+        'loginUrl': 'https://example.test/login',
+        'exploreUrl': '<js>buildCategories()</js>',
+      });
+
+      await parser.parseExploreUrlAsync(source);
+
+      expect(
+        evaluator.calls.single.context.sourceLoginUrl,
+        'https://example.test/login',
+      );
+    });
+
+    test('书源未配置 loginUrl 时 RuleContext.sourceLoginUrl 为 null', () async {
+      final evaluator = _FakeJsEvaluator(
+        (script, content, context) =>
+            const JsEvaluationResult(values: <String>[_jsonCategories]),
+      );
+      final parser = _parser(evaluator);
+
+      await parser.parseExploreUrlAsync(_source('<js>buildCategories()</js>'));
+
+      expect(evaluator.calls.single.context.sourceLoginUrl, isNull);
+    });
+
     test('@js: 前缀剥离后求值并解析返回的分类', () async {
       final evaluator = _FakeJsEvaluator(
         (script, content, context) =>
@@ -288,6 +321,29 @@ void main() {
 
       expect(categories, hasLength(2));
       expect(evaluator.calls.single.script, 'buildCategories()');
+    });
+
+    test('@js 返回空分类数组时报「脚本返回空分类列表」而非未配置', () async {
+      final evaluator = _FakeJsEvaluator(
+        (script, content, context) =>
+            const JsEvaluationResult(values: <String>['[]']),
+      );
+      final parser = _parser(evaluator);
+
+      await expectLater(
+        parser.parseExploreUrlAsync(_source('@js:buildCategories()')),
+        throwsA(
+          isA<ParserException>()
+              .having(
+                (e) => e.diagnostic?.code,
+                'code',
+                RuleDiagnosticCode.noMatch,
+              )
+              .having((e) => e.field, 'field', 'exploreUrl')
+              .having((e) => e.message, 'message', contains('返回空分类列表'))
+              .having((e) => e.message, 'message', isNot(contains('未配置任何分类'))),
+        ),
+      );
     });
 
     test('默认装配的求值器已开启 enableJsoup 与 enableToast', () async {

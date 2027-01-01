@@ -383,10 +383,8 @@ class AppUpdateStatusBody extends StatelessWidget {
         final rel = m.release;
         final cancelled = m.phase == AppUpdateManagerPhase.cancelled;
         final subtitle = switch (platform) {
-          AppUpdatePlatform.android =>
-            '下载完成后会校验安装包，再由你手动确认安装；不会自动下载或安装。',
-          AppUpdatePlatform.ios =>
-            '将打开官方发布页，用浏览器查看并下载安装包；不会自动下载或安装。',
+          AppUpdatePlatform.android => '下载完成后会校验安装包，再由你手动确认安装；不会自动下载或安装。',
+          AppUpdatePlatform.ios => '将打开官方发布页，用浏览器查看并下载安装包；不会自动下载或安装。',
           AppUpdatePlatform.windows ||
           AppUpdatePlatform.macos ||
           AppUpdatePlatform.linux =>
@@ -639,9 +637,7 @@ class AppUpdateStatusBody extends StatelessWidget {
             _StatusLine(
               leading: const _Spinner(),
               title: '正在打开发布页面…',
-              subtitle: android
-                  ? '随后会在浏览器中打开发布页。'
-                  : '随后会在浏览器中打开官方发布页。',
+              subtitle: android ? '随后会在浏览器中打开发布页。' : '随后会在浏览器中打开官方发布页。',
             ),
           ],
         );
@@ -730,13 +726,22 @@ List<Widget> buildAppUpdateActionButtons(
     case AppUpdateManagerPhase.idle:
     case AppUpdateManagerPhase.checking:
       if (dismiss != null) {
-        buttons.add(TextButton(onPressed: dismiss, child: const Text('关闭')));
+        buttons.add(
+          TextButton(
+            style: appUpdateActionButtonStyle(),
+            onPressed: dismiss,
+            child: const Text('关闭'),
+          ),
+        );
       }
 
     case AppUpdateManagerPhase.upToDate:
       buttons.add(
         OutlinedButton.icon(
-          onPressed: m.isBusy ? null : () => unawaited(m.checkNow(manual: true)),
+          style: appUpdateActionButtonStyle(),
+          onPressed: m.isBusy
+              ? null
+              : () => unawaited(m.checkNow(manual: true)),
           icon: const Icon(Icons.refresh_rounded, size: 18),
           label: const Text('重新检查'),
         ),
@@ -744,6 +749,7 @@ List<Widget> buildAppUpdateActionButtons(
       if (dismiss != null) {
         buttons.add(
           FilledButton.icon(
+            style: appUpdateActionButtonStyle(),
             onPressed: dismiss,
             icon: const Icon(Icons.check_rounded, size: 18),
             label: const Text('知道了'),
@@ -754,7 +760,13 @@ List<Widget> buildAppUpdateActionButtons(
     case AppUpdateManagerPhase.available:
     case AppUpdateManagerPhase.cancelled:
       if (dismiss != null) {
-        buttons.add(TextButton(onPressed: dismiss, child: const Text('取消更新')));
+        buttons.add(
+          TextButton(
+            style: appUpdateActionButtonStyle(),
+            onPressed: dismiss,
+            child: const Text('取消更新'),
+          ),
+        );
       }
       if (platform.hasInAppAsset) {
         // Android 与桌面（desktopReplace）都走应用内下载：下载 → 校验 → 完成。
@@ -769,6 +781,7 @@ List<Widget> buildAppUpdateActionButtons(
         // 仅 iOS（externalReleasePage）没有应用内资产，改为打开发布页。
         buttons.add(
           FilledButton.icon(
+            style: appUpdateActionButtonStyle(),
             key: SettingsAppUpdateSection.openReleasePageButtonKey,
             onPressed: m.isBusy ? null : () => unawaited(m.openReleasePage()),
             icon: const Icon(Icons.open_in_new_rounded, size: 18),
@@ -779,10 +792,17 @@ List<Widget> buildAppUpdateActionButtons(
 
     case AppUpdateManagerPhase.downloading:
       if (dismiss != null) {
-        buttons.add(TextButton(onPressed: dismiss, child: const Text('关闭')));
+        buttons.add(
+          TextButton(
+            style: appUpdateActionButtonStyle(),
+            onPressed: dismiss,
+            child: const Text('关闭'),
+          ),
+        );
       }
       buttons.add(
         OutlinedButton.icon(
+          style: appUpdateActionButtonStyle(),
           key: SettingsAppUpdateSection.cancelButtonKey,
           onPressed: () => unawaited(m.cancelDownload()),
           icon: const Icon(Icons.close_rounded, size: 18),
@@ -800,10 +820,17 @@ List<Widget> buildAppUpdateActionButtons(
 
     case AppUpdateManagerPhase.verifying:
       if (dismiss != null) {
-        buttons.add(TextButton(onPressed: dismiss, child: const Text('关闭')));
+        buttons.add(
+          TextButton(
+            style: appUpdateActionButtonStyle(),
+            onPressed: dismiss,
+            child: const Text('关闭'),
+          ),
+        );
       }
       buttons.add(
         OutlinedButton.icon(
+          style: appUpdateActionButtonStyle(),
           key: SettingsAppUpdateSection.cancelButtonKey,
           onPressed: () => unawaited(m.cancelDownload()),
           icon: const Icon(Icons.close_rounded, size: 18),
@@ -820,7 +847,13 @@ List<Widget> buildAppUpdateActionButtons(
 
     case AppUpdateManagerPhase.readyToInstall:
       if (dismiss != null) {
-        buttons.add(TextButton(onPressed: dismiss, child: const Text('稍后安装')));
+        buttons.add(
+          TextButton(
+            style: appUpdateActionButtonStyle(),
+            onPressed: dismiss,
+            child: const Text('稍后安装'),
+          ),
+        );
       }
       buttons.add(
         const AppUpdateProgressButton(
@@ -831,6 +864,7 @@ List<Widget> buildAppUpdateActionButtons(
       );
       buttons.add(
         FilledButton.icon(
+          style: appUpdateActionButtonStyle(),
           key: SettingsAppUpdateSection.installButtonKey,
           onPressed: m.isBusy ? null : () => unawaited(m.install()),
           icon: const Icon(Icons.system_update_alt_rounded, size: 18),
@@ -840,10 +874,17 @@ List<Widget> buildAppUpdateActionButtons(
 
     case AppUpdateManagerPhase.installing:
       if (dismiss != null) {
-        buttons.add(TextButton(onPressed: dismiss, child: const Text('关闭')));
+        buttons.add(
+          TextButton(
+            style: appUpdateActionButtonStyle(),
+            onPressed: dismiss,
+            child: const Text('关闭'),
+          ),
+        );
       }
       buttons.add(
         FilledButton.icon(
+          style: appUpdateActionButtonStyle(),
           onPressed: null,
           icon: const _ButtonSpinner(),
           label: const Text('正在请求安装…'),
@@ -852,11 +893,18 @@ List<Widget> buildAppUpdateActionButtons(
 
     case AppUpdateManagerPhase.permissionRequired:
       if (dismiss != null) {
-        buttons.add(TextButton(onPressed: dismiss, child: const Text('关闭')));
+        buttons.add(
+          TextButton(
+            style: appUpdateActionButtonStyle(),
+            onPressed: dismiss,
+            child: const Text('关闭'),
+          ),
+        );
       }
       if (!m.settingsRequested) {
         buttons.add(
           FilledButton.icon(
+            style: appUpdateActionButtonStyle(),
             key: SettingsAppUpdateSection.openSettingsButtonKey,
             onPressed: m.openingSettings
                 ? null
@@ -870,6 +918,7 @@ List<Widget> buildAppUpdateActionButtons(
       } else {
         buttons.add(
           OutlinedButton.icon(
+            style: appUpdateActionButtonStyle(),
             key: SettingsAppUpdateSection.openSettingsButtonKey,
             onPressed: m.openingSettings
                 ? null
@@ -882,6 +931,7 @@ List<Widget> buildAppUpdateActionButtons(
         );
         buttons.add(
           FilledButton.icon(
+            style: appUpdateActionButtonStyle(),
             key: SettingsAppUpdateSection.continueInstallButtonKey,
             onPressed: m.isBusy ? null : () => unawaited(m.install()),
             icon: const Icon(Icons.system_update_alt_rounded, size: 18),
@@ -892,10 +942,17 @@ List<Widget> buildAppUpdateActionButtons(
 
     case AppUpdateManagerPhase.installerOpened:
       if (dismiss != null) {
-        buttons.add(TextButton(onPressed: dismiss, child: const Text('关闭')));
+        buttons.add(
+          TextButton(
+            style: appUpdateActionButtonStyle(),
+            onPressed: dismiss,
+            child: const Text('关闭'),
+          ),
+        );
       }
       buttons.add(
         FilledButton.icon(
+          style: appUpdateActionButtonStyle(),
           key: SettingsAppUpdateSection.installButtonKey,
           onPressed: m.isBusy ? null : () => unawaited(m.install()),
           icon: const Icon(Icons.refresh_rounded, size: 18),
@@ -905,16 +962,29 @@ List<Widget> buildAppUpdateActionButtons(
 
     case AppUpdateManagerPhase.restarting:
       if (dismiss != null) {
-        buttons.add(TextButton(onPressed: dismiss, child: const Text('关闭')));
+        buttons.add(
+          TextButton(
+            style: appUpdateActionButtonStyle(),
+            onPressed: dismiss,
+            child: const Text('关闭'),
+          ),
+        );
       }
 
     case AppUpdateManagerPhase.retryWaiting:
       if (dismiss != null) {
-        buttons.add(TextButton(onPressed: dismiss, child: const Text('关闭')));
+        buttons.add(
+          TextButton(
+            style: appUpdateActionButtonStyle(),
+            onPressed: dismiss,
+            child: const Text('关闭'),
+          ),
+        );
       }
       if (m.pendingOperation == AppUpdateOperation.download) {
         buttons.add(
           OutlinedButton.icon(
+            style: appUpdateActionButtonStyle(),
             key: SettingsAppUpdateSection.cancelButtonKey,
             onPressed: () => unawaited(m.cancelDownload()),
             icon: const Icon(Icons.close_rounded, size: 18),
@@ -924,6 +994,7 @@ List<Widget> buildAppUpdateActionButtons(
       }
       buttons.add(
         FilledButton.icon(
+          style: appUpdateActionButtonStyle(),
           key: SettingsAppUpdateSection.retryButtonKey,
           onPressed: () => unawaited(m.retryNow()),
           icon: const Icon(Icons.refresh_rounded, size: 18),
@@ -933,15 +1004,28 @@ List<Widget> buildAppUpdateActionButtons(
 
     case AppUpdateManagerPhase.openingReleasePage:
       if (dismiss != null) {
-        buttons.add(TextButton(onPressed: dismiss, child: const Text('关闭')));
+        buttons.add(
+          TextButton(
+            style: appUpdateActionButtonStyle(),
+            onPressed: dismiss,
+            child: const Text('关闭'),
+          ),
+        );
       }
 
     case AppUpdateManagerPhase.releasePageOpened:
       if (dismiss != null) {
-        buttons.add(TextButton(onPressed: dismiss, child: const Text('关闭')));
+        buttons.add(
+          TextButton(
+            style: appUpdateActionButtonStyle(),
+            onPressed: dismiss,
+            child: const Text('关闭'),
+          ),
+        );
       }
       buttons.add(
         OutlinedButton.icon(
+          style: appUpdateActionButtonStyle(),
           key: SettingsAppUpdateSection.reopenDownloadButtonKey,
           onPressed: m.isBusy ? null : () => unawaited(m.openReleasePage()),
           icon: const Icon(Icons.open_in_new_rounded, size: 18),
@@ -951,10 +1035,17 @@ List<Widget> buildAppUpdateActionButtons(
 
     case AppUpdateManagerPhase.failed:
       if (dismiss != null) {
-        buttons.add(TextButton(onPressed: dismiss, child: const Text('关闭')));
+        buttons.add(
+          TextButton(
+            style: appUpdateActionButtonStyle(),
+            onPressed: dismiss,
+            child: const Text('关闭'),
+          ),
+        );
       }
       buttons.add(
         FilledButton.icon(
+          style: appUpdateActionButtonStyle(),
           key: SettingsAppUpdateSection.retryButtonKey,
           onPressed: () => unawaited(m.retryNow()),
           icon: const Icon(Icons.refresh_rounded, size: 18),
@@ -970,8 +1061,8 @@ String _retrySubtitle(AppUpdateManager m) {
   return switch (m.pendingOperation) {
     AppUpdateOperation.download => '下载被中断，将自动重试；已下载的数据会尽量保留。',
     AppUpdateOperation.install => '系统安装请求没有成功，将自动重试；也可以立即重试。',
-    AppUpdateOperation.openDownload || AppUpdateOperation.openReleasePage =>
-      '打开网页没有成功，将自动重试；也可以立即重试。',
+    AppUpdateOperation.openDownload ||
+    AppUpdateOperation.openReleasePage => '打开网页没有成功，将自动重试；也可以立即重试。',
     AppUpdateOperation.check || null => '检查更新没有成功，将自动重试；也可以立即重试。',
   };
 }
@@ -1046,9 +1137,7 @@ class _DownloadBody extends StatelessWidget {
                 children: [
                   Expanded(
                     child: Text(
-                      verifying
-                          ? '校验中'
-                          : (unknownTotal ? '正在下载…' : '已下载'),
+                      verifying ? '校验中' : (unknownTotal ? '正在下载…' : '已下载'),
                       style: const TextStyle(
                         color: ShelfPalette.muted,
                         fontSize: 12,

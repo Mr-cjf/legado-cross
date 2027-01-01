@@ -5,11 +5,13 @@ import argparse
 import hashlib
 import http.client
 import json
+import os
 import re
 import signal
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -29,6 +31,8 @@ CHUNK_BYTES = 1024 * 1024
 DOWNLOAD_TIMEOUT_SECONDS = 120
 SOCKET_TIMEOUT_SECONDS = 15
 APKSIGNER_TIMEOUT_SECONDS = 30
+DOWNLOAD_RETRIES = 3
+DOWNLOAD_RETRY_DELAY_SECONDS = 2
 INCOMPATIBLE = 1
 UNVERIFIABLE = 2
 MIGRATION_ALLOWED = 3
@@ -46,6 +50,14 @@ PREVIEW_TAG = re.compile(r"preview-[0-9a-f]{7}")
 
 class VerificationError(Exception):
     pass
+
+
+class RetryableDownloadError(VerificationError):
+    """可重试的下载传输错误：超时、网络/HTTP 5xx、下载字节数不足。
+
+    SHA-256 不匹配、超过声明大小属于完整性/安全问题，只抛 VerificationError，
+    绝不重试。
+    """
 
 
 @dataclass(frozen=True)
@@ -118,10 +130,17 @@ class ReleaseRedirectHandler(urllib.request.HTTPRedirectHandler):
 
 
 def download_timed_out(_signum, _frame):
-    raise VerificationError(f"旧 APK 下载超过 {DOWNLOAD_TIMEOUT_SECONDS} 秒")
+    raise RetryableDownloadError(f"旧 APK 下载超过 {DOWNLOAD_TIMEOUT_SECONDS} 秒")
 
 
-def download_verified_apk(asset: ReleaseAsset, destination: Path) -> None:
+def _http_status_error(code: int) -> VerificationError:
+    message = f"旧 APK 下载返回 HTTP {code}"
+    if 500 <= code < 600:
+        return RetryableDownloadError(message)
+    return VerificationError(message)
+
+
+def _download_apk_once(asset: ReleaseAsset, part: Path) -> None:
     # The Ubuntu runner uses a wall-clock deadline as well as the socket timeout.
     if not hasattr(signal, "SIGALRM"):
         raise VerificationError("旧 APK 下载限时需要支持 SIGALRM 的运行环境")
@@ -133,8 +152,8 @@ def download_verified_apk(asset: ReleaseAsset, destination: Path) -> None:
     try:
         with opener.open(asset.url, timeout=SOCKET_TIMEOUT_SECONDS) as response:
             if response.status != 200:
-                raise VerificationError(f"旧 APK 下载返回 HTTP {response.status}")
-            with destination.open("wb") as output:
+                raise _http_status_error(response.status)
+            with part.open("wb") as output:
                 while chunk := response.read(min(CHUNK_BYTES, asset.size - size + 1)):
                     size += len(chunk)
                     if size > asset.size:
@@ -143,19 +162,49 @@ def download_verified_apk(asset: ReleaseAsset, destination: Path) -> None:
                     output.write(chunk)
     except urllib.error.HTTPError as error:
         error.close()
-        raise VerificationError(f"旧 APK 下载返回 HTTP {error.code}") from error
+        raise _http_status_error(error.code) from error
     except urllib.error.URLError as error:
-        raise VerificationError(f"旧 APK 下载失败（{type(error.reason).__name__}）") from error
-    except (OSError, http.client.HTTPException, ValueError) as error:
+        raise RetryableDownloadError(f"旧 APK 下载失败（{type(error.reason).__name__}）") from error
+    except (OSError, http.client.HTTPException) as error:
+        raise RetryableDownloadError(f"旧 APK 下载失败（{type(error).__name__}）") from error
+    except ValueError as error:
         raise VerificationError(f"旧 APK 下载失败（{type(error).__name__}）") from error
     finally:
         signal.alarm(0)
         signal.signal(signal.SIGALRM, previous_handler)
 
     if size != asset.size:
-        raise VerificationError(f"旧 APK 大小不符（预期 {asset.size} 字节，收到 {size} 字节）")
+        raise RetryableDownloadError(f"旧 APK 大小不符（预期 {asset.size} 字节，收到 {size} 字节）")
     if sha256.hexdigest() != asset.sha256:
         raise VerificationError("旧 APK SHA-256 校验不符")
+
+
+def download_verified_apk(asset: ReleaseAsset, destination: Path) -> None:
+    """下载旧 APK，先通过大小精确相等与 SHA-256 校验，再原子替换到 destination。
+
+    每次尝试都完整下载到 `<destination>.part`，校验通过才 `os.replace`，绝不降低
+    任何安全校验。只对传输类失败（超时 / URLError / HTTP 5xx / 字节数不足）重试，
+    最多 DOWNLOAD_RETRIES 次；超过声明大小、SHA-256 不匹配立即失败且不重试。
+    """
+    part = destination.with_name(f"{destination.name}.part")
+    for attempt in range(1, DOWNLOAD_RETRIES + 2):
+        try:
+            _download_apk_once(asset, part)
+            os.replace(part, destination)
+            return
+        except RetryableDownloadError as error:
+            part.unlink(missing_ok=True)
+            if attempt > DOWNLOAD_RETRIES:
+                raise
+            print(
+                f"旧 APK 下载第 {attempt} 次失败（{error}），"
+                f"{DOWNLOAD_RETRY_DELAY_SECONDS} 秒后重试。",
+                file=sys.stderr,
+            )
+            time.sleep(DOWNLOAD_RETRY_DELAY_SECONDS)
+        except VerificationError:
+            part.unlink(missing_ok=True)
+            raise
 
 
 def read_signers(apk: Path, label: str) -> set[str]:

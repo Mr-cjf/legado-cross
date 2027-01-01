@@ -97,7 +97,7 @@
     @media (width < 1200px) {
       html { scrollbar-gutter:stable; }
       .shell {
-        --sidebar-space:0px; --sidebar-width:min(84vw,320px); --sidebar-size:var(--sidebar-width);
+        --sidebar-space:0px; --sidebar-width:min(78vw,288px); --sidebar-size:var(--sidebar-width);
         --sidebar-outer:22px; --sidebar-inner:16px; --sidebar-target:0;
         --drawer-progress:clamp(0,var(--sidebar-progress,var(--p,var(--sidebar-target))),1);
         overflow-x:clip; transition:none;

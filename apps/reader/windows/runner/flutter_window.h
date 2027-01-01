@@ -10,6 +10,10 @@
 
 #include "win32_window.h"
 
+namespace legado {
+class AppUpdateNotifier;
+}  // namespace legado
+
 // A window that does nothing but host a Flutter view.
 class FlutterWindow : public Win32Window {
  public:
@@ -36,6 +40,20 @@ class FlutterWindow : public Win32Window {
       const flutter::MethodCall<flutter::EncodableValue>& call,
       std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result);
 
+  // Registers the app-update notification channel with the current engine.
+  void RegisterAppUpdateNotificationChannel();
+
+  // Unregisters the app-update notification channel before the engine goes.
+  void UnregisterAppUpdateNotificationChannel();
+
+  // Handles method calls on the app-update notification channel.
+  void HandleAppUpdateNotificationCall(
+      const flutter::MethodCall<flutter::EncodableValue>& call,
+      std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result);
+
+  // Tells Dart that the user cancelled the update from a notification.
+  void SendUpdateCancelRequested();
+
   // The project to run.
   flutter::DartProject project_;
 
@@ -45,6 +63,15 @@ class FlutterWindow : public Win32Window {
   // The app-update channel; valid only while |flutter_controller_| is alive.
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
       app_update_channel_;
+
+  // The app-update notification channel; valid only while
+  // |flutter_controller_| is alive.
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
+      app_update_notification_channel_;
+
+  // Native Windows notification backend for update progress. Kept behind a
+  // pimpl so WinRT and COM headers stay out of this header.
+  std::unique_ptr<legado::AppUpdateNotifier> update_notifier_;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

@@ -80,6 +80,24 @@ void main() {
     expect(result.diagnostics, isNotEmpty);
   });
 
+  test('java.t2s / java.s2t 可用且不再报未知成员', () async {
+    final result = await evaluator.evaluate(
+      'java.t2s("繁體字")',
+      context: const RuleContext(),
+    );
+    expect(result.values, <String>['繁体字']);
+    expect(result.diagnostics, isEmpty);
+    expect(result.outcome, RuleOutcome.matched);
+
+    final traditional = await evaluator.evaluate(
+      'java.s2t("汉字")',
+      context: const RuleContext(),
+    );
+    expect(traditional.values, <String>['漢字']);
+    expect(traditional.diagnostics, isEmpty);
+    expect(traditional.outcome, RuleOutcome.matched);
+  });
+
   test('execution 预算到期映射为 E_TIMEOUT（可重试）并保留宿主诊断', () async {
     // 预算到期在 JsExecutionContext 里等价于 `cancel(deadlineExceeded)`
     // （预算 Timer 到期时正是 cancel 该原因）。这里在脚本内用宿主回调同步
@@ -227,6 +245,155 @@ void main() {
       expect(result.values, <String>['still-ok']);
       expect(result.logs, isNotEmpty);
       expect(variables.snapshotFor('source-a'), isEmpty);
+    });
+  });
+
+  group('诊断归类', () {
+    test('未知 java 成员归类为 E_CAPABILITY_UNSUPPORTED 并带成员名', () async {
+      final result = await evaluator.evaluate(
+        'java.nope(1)',
+        context: const RuleContext(),
+      );
+      expect(result.values, isEmpty);
+      final diagnostic = result.diagnostics.last;
+      expect(diagnostic.code, RuleDiagnosticCode.capabilityUnsupported);
+      expect(diagnostic.member, 'nope');
+      expect(diagnostic.message, contains('nope'));
+      expect(diagnostic.errorType, 'TypeError');
+      expect(result.outcome, RuleOutcome.capabilityUnsupported);
+    });
+
+    test('已有宿主诊断时保留宿主码，不被 E_JS_EXCEPTION 覆盖', () async {
+      final result = await evaluator.evaluate(
+        'java.base64Encode("x", "UTF-8"); throw new Error("boom");',
+        context: const RuleContext(),
+      );
+      final codes = result.diagnostics.map((d) => d.code).toList();
+      expect(codes, isNotEmpty);
+      expect(
+        codes.every(
+          (code) => code == RuleDiagnosticCode.capabilityUnsupported,
+        ),
+        isTrue,
+        reason: '$codes',
+      );
+      expect(codes, isNot(contains(RuleDiagnosticCode.jsException)));
+    });
+
+    test('已有宿主诊断时未知 java 成员不覆盖宿主归类', () async {
+      final result = await evaluator.evaluate(
+        'java.base64Encode("x", "UTF-8"); java.nope()',
+        context: const RuleContext(),
+      );
+      final diagnostic = result.diagnostics.last;
+      expect(diagnostic.code, RuleDiagnosticCode.capabilityUnsupported);
+      expect(diagnostic.member, isNull);
+      expect(
+        result.diagnostics.map((d) => d.member),
+        isNot(contains('nope')),
+      );
+    });
+
+    test('外部 jsLib URL 透出专用诊断文案', () async {
+      final result = await evaluator.evaluate(
+        '"ok"',
+        context: const RuleContext(jsLib: 'https://example.com/jsLib.js'),
+      );
+      expect(result.values, <String>['ok']);
+      final diagnostic = result.diagnostics.single;
+      expect(diagnostic.code, RuleDiagnosticCode.capabilityUnsupported);
+      expect(
+        diagnostic.message,
+        startsWith('[js] 书源 jsLib 外部 jsLib URL 不支持：'),
+      );
+      expect(diagnostic.message, contains('未注入全局函数库'));
+      expect(diagnostic.message, isNot(contains('未通过静态预检')));
+      expect(diagnostic.message, isNot(contains('example.com')));
+    });
+
+    test('非外部 URL 的 jsLib 预检失败仍报通用文案', () async {
+      final result = await evaluator.evaluate(
+        '"ok"',
+        context: const RuleContext(jsLib: 'var x = compute();'),
+      );
+      expect(
+        result.diagnostics.map((d) => d.message),
+        contains('[js] 书源 jsLib 未通过静态预检，未注入全局函数库'),
+      );
+    });
+  });
+
+  group('Legado 全局：source 别名 / infoMap / \$\$\$', () {
+    test('source.key / source.loginUrl / source.enabledCookieJar 可读', () async {
+      final result = await evaluator.evaluate(
+        'var s = source;\n'
+        's.key + "|" + s.getKey() + "|" + s.loginUrl + "|" + s.enabledCookieJar;',
+        context: const RuleContext(
+          baseUrl: 'https://example.test/explore',
+          sourceKey: 'internal-9',
+          sourceUrl: 'https://example.test/source.json',
+          sourceLoginUrl: 'https://example.test/login.js',
+          sourceEnabledCookieJar: true,
+        ),
+      );
+      expect(result.diagnostics, isEmpty);
+      expect(result.values, <String>[
+        'https://example.test/source.json|'
+            'https://example.test/source.json|'
+            'https://example.test/login.js|true',
+      ]);
+    });
+
+    test('source.loginUrl 缺省仍可读（键存在、值为 null，不抛 ReferenceError）', () async {
+      final result = await evaluator.evaluate(
+        'String(source.loginUrl) + "/" + typeof source.loginUrl;',
+        context: const RuleContext(
+          sourceUrl: 'https://example.test/source.json',
+        ),
+      );
+      expect(result.diagnostics, isEmpty);
+      expect(result.values, <String>['null/object']);
+    });
+
+    test('infoMap 属性可读写且 infoMap.save() 不报错', () async {
+      final result = await evaluator.evaluate(
+        'infoMap["频道"] = "玄幻";\n'
+        'infoMap.count = 2;\n'
+        'infoMap.save();\n'
+        'infoMap["频道"] + "/" + infoMap.count;',
+        context: const RuleContext(),
+      );
+      expect(result.diagnostics, isEmpty);
+      expect(result.values, <String>['玄幻/2']);
+    });
+
+    test('\$\$\$ 对象可读写属性', () async {
+      final result = await evaluator.evaluate(
+        r'$$$.url = "https://example.test/api";' '\n'
+        r'$$$.n = 1;' '\n'
+        r'$$$.url + "/" + $$$.n;',
+        context: const RuleContext(),
+      );
+      expect(result.diagnostics, isEmpty);
+      expect(result.values, <String>['https://example.test/api/1']);
+    });
+
+    test('infoMap / \$\$\$ 每次求值隔离，不跨求值残留', () async {
+      final first = await evaluator.evaluate(
+        'infoMap["频道"] = "玄幻";\n'
+        r'$$$.url = "u";' '\n'
+        r'infoMap["频道"] + $$$.url;',
+        context: const RuleContext(),
+      );
+      expect(first.diagnostics, isEmpty);
+      expect(first.values, <String>['玄幻u']);
+
+      final second = await evaluator.evaluate(
+        'typeof infoMap["频道"] + "/" + typeof \$\$\$.url;',
+        context: const RuleContext(),
+      );
+      expect(second.diagnostics, isEmpty);
+      expect(second.values, <String>['undefined/undefined']);
     });
   });
 }
