@@ -470,11 +470,13 @@ bool ReadBoolArgument(const flutter::EncodableValue* arguments, const char* name
   if (const auto* flag = std::get_if<bool>(value)) {
     return *flag;
   }
-  if (const auto* small = std::get_if<int32_t>(value)) {
-    return *small != 0;
+  // Windows SDK headers (rpcndr.h) define |small| as a macro for char, so the
+  // integer locals must not use that name.
+  if (const auto* int32_value = std::get_if<int32_t>(value)) {
+    return *int32_value != 0;
   }
-  if (const auto* large = std::get_if<int64_t>(value)) {
-    return *large != 0;
+  if (const auto* int64_value = std::get_if<int64_t>(value)) {
+    return *int64_value != 0;
   }
   return false;
 }
@@ -489,12 +491,12 @@ bool ReadProgressArgument(const flutter::EncodableValue* arguments,
     *progress = *number;
     return true;
   }
-  if (const auto* small = std::get_if<int32_t>(value)) {
-    *progress = static_cast<double>(*small);
+  if (const auto* int32_value = std::get_if<int32_t>(value)) {
+    *progress = static_cast<double>(*int32_value);
     return true;
   }
-  if (const auto* large = std::get_if<int64_t>(value)) {
-    *progress = static_cast<double>(*large);
+  if (const auto* int64_value = std::get_if<int64_t>(value)) {
+    *progress = static_cast<double>(*int64_value);
     return true;
   }
   return false;
@@ -661,9 +663,9 @@ class AppUpdateNotifier {
           if (SUCCEEDED(group.Set(kUpdateNotificationGroup)) &&
               SUCCEEDED(tag.Set(kUpdateNotificationTag)) &&
               SUCCEEDED(app_id.Set(kUpdateAppUserModelId))) {
-            // RemoveGrouped(group, tag, applicationId) clears the toast from
-            // both the screen and Action Center.
-            history->RemoveGrouped(group.Get(), tag.Get(), app_id.Get());
+            // Remove(tag, group, applicationId) clears the toast from both the
+            // screen and Action Center.
+            history->Remove(tag.Get(), group.Get(), app_id.Get());
           }
         }
       }
@@ -692,8 +694,10 @@ class AppUpdateNotifier {
       return false;
     }
     ComPtr<IToastNotifier> notifier;
-    if (FAILED(statics->CreateToastNotifier(app_id.Get(),
-                                            notifier.GetAddressOf()))) {
+    // The overload taking an application id is projected as
+    // CreateToastNotifierWithId in the ABI header.
+    if (FAILED(statics->CreateToastNotifierWithId(
+            app_id.Get(), notifier.GetAddressOf()))) {
       return false;
     }
     manager_statics_ = statics;
@@ -960,8 +964,10 @@ void FlutterWindow::HandleAppUpdateNotificationCall(
 
 void FlutterWindow::SendUpdateCancelRequested() {
   if (app_update_notification_channel_) {
-    app_update_notification_channel_->InvokeMethod("cancelRequested",
-                                                   flutter::EncodableValue());
+    // InvokeMethod takes the arguments as a unique_ptr; a default constructed
+    // EncodableValue encodes as null, matching invokeMethod('cancelRequested').
+    app_update_notification_channel_->InvokeMethod(
+        "cancelRequested", std::make_unique<flutter::EncodableValue>());
   }
 }
 
