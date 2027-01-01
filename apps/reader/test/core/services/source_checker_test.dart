@@ -136,7 +136,9 @@ void main() {
     final checker = SourceChecker(
       repository: repository,
       parser: parser,
-      perSourceTimeout: const Duration(milliseconds: 30),
+      // 阈值留足余量：timeout.test 永不返回、仍必然走超时分支；300ms 以上
+      // 避免 CI 高负载下 pass.test 的纯内存校验被误判为未完成。
+      perSourceTimeout: const Duration(milliseconds: 500),
       searchKeyword: 'abc',
     );
 

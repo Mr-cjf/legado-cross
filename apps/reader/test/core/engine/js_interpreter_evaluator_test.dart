@@ -80,24 +80,75 @@ void main() {
     expect(result.diagnostics, isNotEmpty);
   });
 
-  test('execution 预算到期映射为 E_TIMEOUT（可重试）并保留宿主诊断', () async {
+  test('execution 预算到期映射为 E_TIMEOUT（可重试）', () async {
     const timeoutEvaluator = JsInterpreterEvaluator();
     final execution = timeoutEvaluator.beginExecution(
       budget: const Duration(milliseconds: 50),
     );
     addTearDown(execution.dispose);
     final result = await timeoutEvaluator.evaluateWithExecution(
-      '(async () => {'
-      '  java.base64Encode(123);'
-      '  await new Promise(() => {});'
-      '})()',
+      '(async () => { await new Promise(() => {}); })()',
       context: const RuleContext(baseUrl: 'https://example.test/'),
       execution: execution,
     );
     final codes = result.diagnostics.map((d) => d.code).toList();
     expect(codes, contains(RuleDiagnosticCode.timeout));
-    // 已收集的宿主诊断（base64Encode 非法实参）不因 execution 停止而丢失。
-    expect(codes, contains(RuleDiagnosticCode.jsException));
+    final primary = result.diagnostics.last;
+    expect(primary.code, RuleDiagnosticCode.timeout);
+    expect(result.outcome, RuleOutcome.timeout);
+    expect(
+      isRetryableParserError(
+        ParserException.fromDiagnostic(
+          diagnostic: primary,
+          phase: 'explore',
+          field: 'exploreUrl',
+        ),
+      ),
+      isTrue,
+    );
+  });
+
+  test('execution 停止时保留已收集的宿主诊断且超时诊断置末（可重试）', () async {
+    // 预算给足，先等待脚本真正执行到 java.put 标记（此前的 base64Encode
+    // 非法实参已收集宿主诊断），再确定性触发预算到期停止：避免墙钟预算在
+    // 慢机上先于脚本启动到期，导致断言依赖时序。
+    final variables = JsRuleVariables();
+    final evaluator = JsInterpreterEvaluator(ruleVariables: variables);
+    final execution = evaluator.beginExecution(
+      budget: const Duration(seconds: 30),
+    );
+    addTearDown(execution.dispose);
+    final pending = evaluator.evaluateWithExecution(
+      '(async () => {'
+      '  java.base64Encode(123);'
+      '  java.put("ready", "1");'
+      '  await new Promise(() => {});'
+      '})()',
+      context: const RuleContext(
+        baseUrl: 'https://example.test/',
+        sourceKey: 'source-a',
+      ),
+      execution: execution,
+    );
+    final wait = Stopwatch()..start();
+    while (!variables.snapshotFor('source-a').containsKey('ready') &&
+        wait.elapsed < const Duration(seconds: 10)) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    expect(
+      variables.snapshotFor('source-a').containsKey('ready'),
+      isTrue,
+      reason: '脚本应在预算内执行到 java.put 标记',
+    );
+    execution.cancel(JsStopReason.deadlineExceeded);
+    final result = await pending;
+    final codes = result.diagnostics.map((d) => d.code).toList();
+    // 已收集的宿主诊断（base64Encode 非法实参）不因 execution 停止而丢失，
+    // 且超时诊断作为主诊断置末。
+    expect(codes, <String>[
+      RuleDiagnosticCode.jsException,
+      RuleDiagnosticCode.timeout,
+    ]);
     final primary = result.diagnostics.last;
     expect(primary.code, RuleDiagnosticCode.timeout);
     expect(result.outcome, RuleOutcome.timeout);
