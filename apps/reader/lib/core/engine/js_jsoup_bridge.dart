@@ -14,9 +14,17 @@
 /// - Document / Element 包装：`select(css)`（→ Elements）、
 ///   `selectFirst(css)`（→ Element 或 null）、`text()`、`attr(name)`（缺失返回
 ///   空字符串）、`hasClass(class)`、`nextElementSibling()`（无则 null）、
-///   `equals(other)`；
-/// - Elements 集合包装：`size()`、`get(index)`（越界返回 null）、`text()`、
-///   `attr(name)`、`hasClass(class)`、`equals(other)`。
+///   `html()`（见下方语义）、`equals(other)`；
+/// - Elements 集合包装：`size()`、`get(index)`（越界返回 null）、`length` 属性
+///   与数字索引 `A[i]`（越界 / 负索引得到 undefined）、`html()`、`toArray()`
+///   （每次调用新建的 JS 数组，元素与 `get(i)` 同为 Element 包装）、`text()`、
+///   `attr(name)`、`hasClass(class)`、`equals(other)`。所有成员方法不可枚举，
+///   数值索引可枚举，因此 `for..in` 只枚举数字索引 `"0"`…`"n-1"`。
+///
+/// `html()` 的取值口径：Element 返回底层 `dom.Element.outerHtml`（与本仓库
+/// `CssRule` 把 `html` 字段取 outerHtml 的既有语义一致）；Elements 把各元素的
+/// outerHtml 以换行 `\n` 连接（空集合返回空字符串）。**与 Jsoup 的
+/// `Element.html()`（innerHtml）不同**，此处选择 outerHtml 并锁定。
 ///
 /// 包装对象不做身份缓存：每次调用都新建包装，`equals` 比较的是底层 DOM 节点
 /// 引用（同一解析文档内同一节点实例相同），因此
@@ -208,6 +216,12 @@ class JsJsoupBridge {
           ? JSValueFactory.nullValue()
           : _elementObject(next, parseToken);
     });
+    _defineMethod(
+      object,
+      'html',
+      0,
+      (args) => JSValueFactory.string(element.outerHtml),
+    );
     _defineMethod(object, 'equals', 1, (args) {
       final target = _argObjectWithSlot(args, _slotElement);
       return JSValueFactory.boolean(
@@ -241,6 +255,21 @@ class JsJsoupBridge {
       }
       return _elementObject(list[index], parseToken);
     });
+    _defineMethod(object, 'html', 0, (args) {
+      final parts = <String>[];
+      for (final element in list) {
+        parts.add(element.outerHtml);
+      }
+      return JSValueFactory.string(parts.join('\n'));
+    });
+    _defineMethod(
+      object,
+      'toArray',
+      0,
+      (args) => JSValueFactory.array(<JSValue>[
+        for (final element in list) _elementObject(element, parseToken),
+      ]),
+    );
     _defineMethod(object, 'text', 0, (args) {
       final parts = <String>[];
       for (final element in list) {
@@ -282,6 +311,34 @@ class JsJsoupBridge {
       }
       return JSValueFactory.boolean(true);
     });
+    // 数字索引与 `length`：对齐 JS Array-like 语义，使 `A[i]` / `A.length`
+    // 可用。索引属性用 getter 按需构造 Element 包装（与 `get(i)` 一样不缓存
+    // 包装身份），不在 select 时预先分配全部元素包装；索引可枚举（供
+    // `for..in` 只枚举下标），`length` 不可枚举。
+    for (var i = 0; i < list.length; i++) {
+      final index = i;
+      object.defineProperty(
+        '$index',
+        PropertyDescriptor(
+          getter: JSNativeFunction(
+            functionName: 'jsoupElementsItem',
+            expectedArgs: 0,
+            nativeImpl: (args) => _elementObject(list[index], parseToken),
+          ),
+          enumerable: true,
+          configurable: false,
+        ),
+      );
+    }
+    object.defineProperty(
+      'length',
+      PropertyDescriptor(
+        value: JSValueFactory.number(list.length.toDouble()),
+        writable: false,
+        enumerable: false,
+        configurable: false,
+      ),
+    );
     return object;
   }
 
@@ -289,7 +346,10 @@ class JsJsoupBridge {
   static bool _hasSameParseToken(JSObject target, Object parseToken) =>
       identical(target.getInternalSlot(_slotParseToken), parseToken);
 
-  /// 以不可覆写、不可删除、可枚举的方式定义成员方法。
+  /// 以不可覆写、不可删除、不可枚举的方式定义成员方法。
+  ///
+  /// 不可枚举使 `for..in` 不会枚举到方法名；Elements 只额外暴露可枚举的
+  /// 数字索引属性。
   static void _defineMethod(
     JSObject object,
     String name,
@@ -305,7 +365,7 @@ class JsJsoupBridge {
           nativeImpl: impl,
         ),
         writable: false,
-        enumerable: true,
+        enumerable: false,
         configurable: false,
       ),
     );
