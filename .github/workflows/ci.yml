@@ -652,14 +652,14 @@ jobs:
     # 失败项模板保持 8 个占位符：前 7 项为上游 needs 失败项，第 8 项预留给合并后的发行校验和阶段。
     # job 级 name 无法读取 steps 上下文，合并校验和内部步骤失败由汇总步骤结果表与退出码反映。
     name: >-
-      ${{ contains(needs.*.result, 'failure') && format('失败项汇总{0}{1}{2}{3}{4}{5}{6}{7}',
-      needs.select-targets.result == 'failure' && ' · 平台选择' || '',
-      needs.build-android-test-artifact.result == 'failure' && ' · Android 测试附件' || '',
-      needs.sign-android.result == 'failure' && ' · Android 正式签名' || '',
-      needs.build-windows-release.result == 'failure' && ' · Windows release ZIP' || '',
-      needs.build-linux-release.result == 'failure' && ' · Linux release tar.gz' || '',
-      needs.build-macos-release.result == 'failure' && ' · macOS release ZIP' || '',
-      needs.build-ios-release.result == 'failure' && ' · iOS 安装包' || '',
+      ${{ (contains(needs.*.result, 'failure') || contains(needs.*.result, 'abandoned')) && format('失败项汇总{0}{1}{2}{3}{4}{5}{6}{7}',
+      (needs.select-targets.result == 'failure' || needs.select-targets.result == 'abandoned') && ' · 平台选择' || '',
+      (needs.build-android-test-artifact.result == 'failure' || needs.build-android-test-artifact.result == 'abandoned') && ' · Android 测试附件' || '',
+      (needs.sign-android.result == 'failure' || needs.sign-android.result == 'abandoned') && ' · Android 正式签名' || '',
+      (needs.build-windows-release.result == 'failure' || needs.build-windows-release.result == 'abandoned') && ' · Windows release ZIP' || '',
+      (needs.build-linux-release.result == 'failure' || needs.build-linux-release.result == 'abandoned') && ' · Linux release tar.gz' || '',
+      (needs.build-macos-release.result == 'failure' || needs.build-macos-release.result == 'abandoned') && ' · macOS release ZIP' || '',
+      (needs.build-ios-release.result == 'failure' || needs.build-ios-release.result == 'abandoned') && ' · iOS 安装包' || '',
       '')
       || contains(needs.*.result, 'cancelled') && '结果汇总 · 有任务取消'
       || (needs.select-targets.result == 'success') != (github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch'))
@@ -972,6 +972,7 @@ jobs:
               skipped:false) label='⏭️ 已按条件跳过' ;;
               failure:*) label='❌ 失败'; failed=1 ;;
               cancelled:*) label='🚫 已取消'; failed=1 ;;
+              abandoned:*) label='🚫 已放弃（未获 runner）'; failed=1 ;;
               skipped:true) label='❌ 意外跳过'; failed=1 ;;
               success:false) label='❌ 意外执行'; failed=1 ;;
               *) label='❔ 未知'; failed=1 ;;

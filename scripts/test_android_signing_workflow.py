@@ -549,12 +549,13 @@ class SigningWorkflowContractTest(unittest.TestCase):
         self.assertIsNotNone(template)
         placeholders = re.findall(r"\{\d+\}", template.group(1))
         arguments = re.findall(
-            r"needs\.[a-z0-9-]+\.result == 'failure' && '[^']*' \|\| ''",
+            r"\(needs\.[a-z0-9-]+\.result == 'failure' \|\| needs\.[a-z0-9-]+\.result == 'abandoned'\) && '[^']*' \|\| ''",
             summary,
         )
         self.assertEqual(len(placeholders), 8)
         # 第 8 项为合并后的发行校验和阶段保留槽；job 级 name 不能读取 steps 上下文，只列 7 个 needs 失败项。
         self.assertEqual(len(arguments), 7)
+        self.assertIn("contains(needs.*.result, 'abandoned')", summary)
         self.assertNotIn("needs.merge-checksums", self.ci_text)
         for removed in ("test-shards", "analyze-test", "pr-targets", "E_DEBUG_"):
             self.assertNotIn(removed, summary)
@@ -906,6 +907,36 @@ class SigningWorkflowContractTest(unittest.TestCase):
                 block.index(f"- name: {expected['cache']}"),
                 block.index(f"- name: {expected['build']}"),
             )
+
+    def test_summary_reports_abandoned_job_as_failure(self):
+        summary = self._job_blocks()["build-summary"]
+        self.assertIn("abandoned:*) label='🚫 已放弃（未获 runner）'; failed=1 ;;", summary)
+        self.assertIn("abandoned:*)", summary.split("*) label='❔ 未知'; failed=1 ;;", 1)[0])
+        summary_script = step_run(self.ci_text, "生成结果汇总表")
+        env = {
+            "R_SELECT": "success",
+            "R_ANDROID_TEST": "success",
+            "R_ANDROID_SIGN": "success",
+            "R_WINDOWS_RELEASE": "success",
+            "R_LINUX_RELEASE": "skipped",
+            "R_MACOS_RELEASE": "success",
+            "R_IOS_RELEASE": "abandoned",
+            "R_MERGE": "success",
+            "E_SELECT": "true",
+            "E_ANDROID_TEST": "true",
+            "E_ANDROID_SIGN": "true",
+            "E_WINDOWS_RELEASE": "true",
+            "E_LINUX_RELEASE": "false",
+            "E_MACOS_RELEASE": "true",
+            "E_IOS_RELEASE": "true",
+            "E_MERGE": "true",
+            "M_MERGE_MISMATCH": "false",
+        }
+        result = self._run(summary_script, env)
+        self.assertEqual(result.result.returncode, 1, result.result.stderr)
+        self.assertIn("| iOS 安装包 | 🚫 已放弃（未获 runner） |", result.summary)
+        self.assertNotIn("❔ 未知", result.summary)
+        self.assertIn("| 发行校验和合并 | ✅ 成功 |", result.summary)
 
     # ---- 构建时长压缩契约：并发、预装 Python、浅检出、Windows 增量缓存与签名超时 ----
 
