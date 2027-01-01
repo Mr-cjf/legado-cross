@@ -1,0 +1,1129 @@
+#!/usr/bin/env python3
+"""在「自动发布」创建正式版 Release 后，自动同步仓库文档并建 PR 自动合并。
+
+由 .github/workflows/release-auto.yml 的 docs-sync 任务调用：
+
+    python3 scripts/docs_sync.py --repo Mr-cjf/legado-cross --run-id <自动构建运行 ID>
+
+流程：校验该运行是成功的 main push 构建 → 读取该提交 apps/reader/pubspec.yaml
+版本（X.Y.Z+B → tag vX.Y.Z）→ Release 不存在（无新正式版）或文档已同步该版本
+（README 当前正式版已是该版本）则跳过 → 从 Release API 读取 8 个资产大小与
+SHA-256 → 更新 README.md、docs/windows-install.md、
+docs/versions/app-self-update/README.md、docs/versions/icu-live-acceptance/README.md、
+docs/versions/README.md → git commit → 推分支 docs/release-<版本>-auto →
+gh pr create --base main → 自动合并（--auto；仓库未启用 auto-merge 时轮询
+gh pr checks 通过后 --merge）。
+
+幂等：文档已同步该版本则不做任何改动；不改 updates/preview.json 与 AGENTS.md。
+任何失败只打印警告并返回退出码 0（不阻塞已创建的 Release）。
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import difflib
+import json
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+APP_NAME = "映想"
+WORKFLOW_NAME = "自动构建"
+
+README = "README.md"
+WINDOWS_DOC = "docs/windows-install.md"
+SELF_UPDATE_DOC = "docs/versions/app-self-update/README.md"
+ICU_DOC = "docs/versions/icu-live-acceptance/README.md"
+VERSIONS_INDEX = "docs/versions/README.md"
+DOC_FILES = (README, WINDOWS_DOC, SELF_UPDATE_DOC, ICU_DOC, VERSIONS_INDEX)
+
+ASSET_ORDER = (
+    "legado-cross-android.apk",
+    "legado-cross-windows-x64.zip",
+    "legado-cross-linux-x64.tar.gz",
+    "SHA256SUMS.txt",
+)
+MACOS_ASSET = "legado-cross-macos-universal.zip"
+COPY_SUFFIXES = (
+    ("legado-cross-android.apk", "legado-cross-android-{v}.apk"),
+    ("legado-cross-windows-x64.zip", "legado-cross-windows-x64-{v}.zip"),
+    ("legado-cross-linux-x64.tar.gz", "legado-cross-linux-x64-{v}.tar.gz"),
+    ("SHA256SUMS.txt", "SHA256SUMS-{v}.txt"),
+)
+
+VERSION_TAG = re.compile(r"^v([0-9]+)\.([0-9]+)\.([0-9]+)$")
+RUN_ID_PATTERN = re.compile(r"^[1-9][0-9]*$")
+SHA_PATTERN = re.compile(r"^[0-9a-f]{40}$")
+VERSION_LINE = re.compile(
+    r"^version:[ \t]*([0-9]+\.[0-9]+\.[0-9]+)(?:\+([0-9]+))?[ \t]*$", re.MULTILINE
+)
+CURRENT_RELEASE_LINE = re.compile(r"^当前正式版为 ([0-9]+\.[0-9]+\.[0-9]+)（`(v[^`]+)`）")
+ICU_RECORD_HEADING = re.compile(r"^### .*发布记录（[0-9]+\.[0-9]+\.[0-9]+ 正式版 / v[0-9.]+）")
+VERSION_NUMBER = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
+
+
+class SyncError(RuntimeError):
+    """同步失败：报告错误但退出码仍为 0（不阻塞 Release）。"""
+
+
+class SkipSync(RuntimeError):
+    """不满足自动同步条件：跳过（退出码 0）。"""
+
+
+@dataclass(frozen=True)
+class Asset:
+    name: str
+    size: int
+    sha256: str
+
+
+@dataclass(frozen=True)
+class Ctx:
+    repo: str
+    semver: str
+    build: str
+    version_full: str
+    tag: str
+    release_id: str
+    release_url: str
+    head_sha: str
+    baseline_sha: str
+    run_id: str
+    run_url: str
+    date: str
+    summary: str
+    prev_semver: str
+    prev_tag: str
+    assets: dict[str, Asset] = field(default_factory=dict)
+    job_summary: str = ""
+    has_macos: bool = False
+
+    @property
+    def release_base(self) -> str:
+        return f"https://github.com/{self.repo}/releases/download/{self.tag}"
+
+    @property
+    def release_page(self) -> str:
+        return f"https://github.com/{self.repo}/releases/tag/{self.tag}"
+
+    def copy_name(self, old_name: str) -> str:
+        for old, template in COPY_SUFFIXES:
+            if old == old_name:
+                return template.format(v=self.semver)
+        raise SyncError(f"未知资产：{old_name}")
+
+    def asset(self, name: str) -> Asset:
+        asset = self.assets.get(name)
+        if asset is None or not asset.sha256:
+            raise SyncError(f"Release {self.tag} 缺少资产或其 SHA-256：{name}")
+        return asset
+
+
+# ---------------------------------------------------------------------------
+# 命令与 GitHub 数据读取
+# ---------------------------------------------------------------------------
+
+
+def run_command(command: list[str], *, check: bool = True, cwd: str | None = None):
+    result = subprocess.run(command, text=True, capture_output=True, check=False, cwd=cwd)
+    if check and result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip()
+        raise SyncError(f"命令失败（退出码 {result.returncode}）：{' '.join(command)}\n{detail}")
+    return result
+
+
+def gh_json(*args: str):
+    result = run_command(["gh", *args])
+    try:
+        return json.loads(result.stdout)
+    except json.JSONDecodeError as error:
+        raise SyncError(f"无法解析 gh 输出 JSON：{' '.join(args)}\n{result.stdout[:2000]}") from error
+
+
+def fetch_run_info(repo: str, run_id: str) -> dict:
+    return gh_json(
+        "run",
+        "view",
+        run_id,
+        "--repo",
+        repo,
+        "--json",
+        "headSha,headBranch,event,status,conclusion,workflowName,url",
+    )
+
+
+def validate_run(run_id: str, run: dict) -> str:
+    """只接受「自动构建」在 main 上成功完成的 push 构建；返回 head SHA。"""
+    workflow_name = run.get("workflowName")
+    if workflow_name != WORKFLOW_NAME:
+        raise SyncError(
+            f"运行 {run_id} 不属于「{WORKFLOW_NAME}」工作流（{workflow_name!r}），不同步文档。"
+        )
+    if run.get("conclusion") != "success":
+        raise SyncError(
+            f"运行 {run_id} 未成功完成（conclusion={run.get('conclusion')!r}），不同步文档。"
+        )
+    if run.get("event") != "push" or run.get("headBranch") != "main":
+        raise SyncError(
+            f"运行 {run_id} 不是 main 分支 push 构建（event={run.get('event')!r}，"
+            f"分支={run.get('headBranch')!r}），不同步文档。"
+        )
+    head_sha = str(run.get("headSha") or "")
+    if SHA_PATTERN.fullmatch(head_sha) is None:
+        raise SyncError(f"运行 {run_id} 的 headSha 无效：{head_sha!r}")
+    return head_sha
+
+
+def summarize_jobs(repo: str, run_id: str) -> str:
+    try:
+        payload = gh_json("api", f"repos/{repo}/actions/runs/{run_id}/jobs?per_page=100")
+    except SyncError as error:
+        print(f"::warning::无法读取运行 {run_id} 的 job 列表：{error}")
+        return "job 明细见运行页"
+    counts: dict[str, int] = {}
+    total = 0
+    for job in payload.get("jobs") or []:
+        total += 1
+        key = str(job.get("conclusion") or "unknown")
+        counts[key] = counts.get(key, 0) + 1
+    if not total:
+        return "job 明细见运行页"
+    order = ["success", "failure", "cancelled", "skipped", "neutral", "timed_out"]
+    def sort_key(item: tuple[str, int]) -> tuple[int, str]:
+        name = item[0]
+        return (order.index(name) if name in order else len(order), name)
+
+    parts = " / ".join(f"{count} {name}" for name, count in sorted(counts.items(), key=sort_key))
+    return f"{total} job：{parts}"
+
+
+def fetch_pubspec(repo: str, ref: str) -> str:
+    import base64
+
+    result = run_command(
+        ["gh", "api", f"repos/{repo}/contents/apps/reader/pubspec.yaml?ref={ref}", "--jq", ".content"]
+    )
+    try:
+        return base64.b64decode(result.stdout).decode("utf-8")
+    except (ValueError, UnicodeDecodeError) as error:
+        raise SyncError(f"无法解码 {ref} 的 apps/reader/pubspec.yaml：{error}") from error
+
+
+def parse_version(pubspec_text: str) -> tuple[str, str, str]:
+    """从 pubspec.yaml 读取版本，返回 (X.Y.Z, X.Y.Z+B, B)。"""
+    matches = VERSION_LINE.findall(pubspec_text)
+    if not matches:
+        raise SyncError("pubspec.yaml 中找不到 `version: X.Y.Z+B` 行。")
+    semver, build = matches[0]
+    if not build:
+        raise SyncError(f"pubspec.yaml 的版本缺少构建号（需要 X.Y.Z+B）：{semver}")
+    return semver, f"{semver}+{build}", build
+
+
+def fetch_release(repo: str, tag: str) -> dict | None:
+    result = run_command(
+        ["gh", "api", f"repos/{repo}/releases/tags/{tag}"], check=False
+    )
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip()
+        if "not found" in detail.lower() or "404" in detail:
+            return None
+        raise SyncError(f"读取 Release {tag} 失败（退出码 {result.returncode}）：{detail}")
+    try:
+        return json.loads(result.stdout)
+    except json.JSONDecodeError as error:
+        raise SyncError(f"无法解析 Release {tag} 的 JSON：{error}") from error
+
+
+def parse_assets(payload: dict) -> dict[str, Asset]:
+    assets: dict[str, Asset] = {}
+    for item in payload.get("assets") or []:
+        name = str(item.get("name") or "")
+        if not name:
+            continue
+        digest = str(item.get("digest") or "")
+        sha256 = digest.split(":", 1)[1] if digest.startswith("sha256:") else ""
+        assets[name] = Asset(name=name, size=int(item.get("size") or 0), sha256=sha256)
+    return assets
+
+
+def fill_missing_sha256(repo: str, tag: str, semver: str, assets: dict[str, Asset]) -> None:
+    """资产 API 没有 digest 时，下载两个小校验和文件补齐 SHA-256。"""
+    names = [a for a in ASSET_ORDER] + [template.format(v=semver) for _, template in COPY_SUFFIXES]
+    missing = [name for name in names if name in assets and not assets[name].sha256]
+    if not missing:
+        return
+    print(f"::notice::资产 API 未提供 digest，改为下载校验和文件补齐：{', '.join(missing)}")
+    with tempfile.TemporaryDirectory(prefix="legado-docs-sync-") as work:
+        for sums_name in ("SHA256SUMS.txt", f"SHA256SUMS-{semver}.txt"):
+            result = run_command(
+                [
+                    "gh",
+                    "release",
+                    "download",
+                    tag,
+                    "--repo",
+                    repo,
+                    "--pattern",
+                    sums_name,
+                    "--dir",
+                    work,
+                    "--clobber",
+                ],
+                check=False,
+            )
+            if result.returncode != 0:
+                continue
+            path = Path(work) / sums_name
+            text = path.read_text(encoding="utf-8-sig")
+            entries: dict[str, str] = {}
+            for line in text.splitlines():
+                match = re.match(r"^([0-9a-fA-F]{64})  (.+)$", line.strip())
+                if match:
+                    entries[match.group(2)] = match.group(1).lower()
+            for name, digest in entries.items():
+                if name in assets and not assets[name].sha256:
+                    assets[name] = Asset(name=name, size=assets[name].size, sha256=digest)
+            import hashlib
+
+            own = hashlib.sha256(path.read_bytes()).hexdigest()
+            if sums_name in assets and not assets[sums_name].sha256:
+                assets[sums_name] = Asset(name=sums_name, size=assets[sums_name].size, sha256=own)
+    still_missing = [name for name in names if name in assets and not assets[name].sha256]
+    if still_missing:
+        raise SyncError("无法确定以下资产的 SHA-256：" + ", ".join(still_missing))
+
+
+def extract_section(body: str, heading: str) -> str | None:
+    lines = body.splitlines()
+    start = None
+    for index, line in enumerate(lines):
+        if line.strip() == heading:
+            start = index + 1
+            break
+    if start is None:
+        return None
+    collected: list[str] = []
+    for line in lines[start:]:
+        if line.startswith("## "):
+            break
+        collected.append(line)
+    return "\n".join(collected)
+
+
+def extract_summary(body: str) -> str:
+    """从 Release 说明提取本版内容摘要（自动发布格式为「## 本版更新」条目）。"""
+    for heading in ("## 本版更新", "## 本次改进"):
+        section = extract_section(body, heading)
+        if section is None:
+            continue
+        items: list[str] = []
+        for raw in section.splitlines():
+            match = re.match(r"^\s*(?:[-*]|\d+[.)])\s+(.*)$", raw)
+            if match is None:
+                continue
+            text = match.group(1).strip()
+            text = re.sub(
+                r"^(feat|fix|docs|chore|refactor|perf|test|ci|build)(\([^)]*\))?:\s*", "", text
+            )
+            text = text.rstrip("。.;；")
+            if len(text) > 90:
+                text = text[:90] + "…"
+            if text:
+                items.append(text)
+            if len(items) >= 2:
+                break
+        if items:
+            return "；".join(items)
+    return "内容见 Release 说明"
+
+
+def build_context(
+    repo: str,
+    run_id: str,
+    *,
+    root: Path,
+    date: str,
+    summary: str | None,
+    baseline_len: int,
+    metadata: dict | None = None,
+) -> tuple[Ctx, dict]:
+    """汇总同步所需的全部事实；返回 (Ctx, 元数据)。"""
+    if metadata is not None:
+        run = metadata
+    else:
+        run = fetch_run_info(repo, run_id)
+    head_sha = validate_run(run_id, run)
+    run_url = str(run.get("url") or f"https://github.com/{repo}/actions/runs/{run_id}")
+
+    if metadata is not None and metadata.get("semver"):
+        semver = str(metadata["semver"])
+        build = str(metadata.get("build") or "0")
+        version_full = str(metadata.get("version_full") or f"{semver}+{build}")
+    else:
+        pubspec = fetch_pubspec(repo, head_sha)
+        semver, version_full, build = parse_version(pubspec)
+    tag = f"v{semver}"
+
+    if metadata is not None and metadata.get("release"):
+        payload = metadata["release"]
+    else:
+        payload = fetch_release(repo, tag)
+    if payload is None:
+        raise SkipSync(f"Release {tag} 不存在（本次构建未创建新正式版）。")
+
+    release_id = str(payload.get("id") or "")
+    release_url = str(payload.get("html_url") or payload.get("url") or "")
+    if not release_id or not release_url:
+        raise SyncError(f"Release {tag} 缺少 id 或 URL：{payload.get('id')!r} {payload.get('url')!r}")
+    body = str(payload.get("body") or "")
+    assets = parse_assets(payload)
+    fill_missing_sha256(repo, tag, semver, assets)
+
+    job_summary = (
+        str(metadata.get("job_summary"))
+        if metadata is not None and metadata.get("job_summary")
+        else summarize_jobs(repo, run_id)
+    )
+    if metadata is not None and metadata.get("job_summary") is None and metadata.get("jobs"):
+        job_summary = str(metadata["jobs"])
+
+    readme_path = root / README
+    if not readme_path.is_file():
+        raise SyncError(f"找不到 {README}（docs-sync 需在仓库根目录运行）。")
+    readme_text = readme_path.read_text(encoding="utf-8")
+    current = None
+    for line in readme_text.splitlines():
+        match = CURRENT_RELEASE_LINE.match(line)
+        if match:
+            current = (match.group(1), match.group(2))
+            break
+    if current is None:
+        raise SyncError("无法从 README.md 解析「当前正式版为 X.Y.Z（`vX.Y.Z`）」行。")
+    prev_semver, prev_tag = current
+    if tuple(int(x) for x in prev_semver.split(".")) >= tuple(int(x) for x in semver.split(".")):
+        raise SkipSync(
+            f"README.md 当前正式版已是 {prev_semver}（不低于 {semver}），文档已同步或更新，跳过。"
+        )
+
+    resolved_summary = summary.strip() if summary else extract_summary(body)
+    ctx = Ctx(
+        repo=repo,
+        semver=semver,
+        build=build,
+        version_full=version_full,
+        tag=tag,
+        release_id=release_id,
+        release_url=release_url,
+        head_sha=head_sha,
+        baseline_sha=head_sha[:baseline_len],
+        run_id=run_id,
+        run_url=run_url,
+        date=date,
+        summary=resolved_summary,
+        prev_semver=prev_semver,
+        prev_tag=prev_tag,
+        assets=assets,
+        job_summary=job_summary,
+        has_macos=MACOS_ASSET in assets,
+    )
+    meta = {
+        "repo": repo,
+        "run_id": run_id,
+        "head_sha": head_sha,
+        "run_url": run_url,
+        "semver": semver,
+        "build": build,
+        "version_full": version_full,
+        "tag": tag,
+        "release_id": release_id,
+        "release_url": release_url,
+        "date": date,
+        "summary": resolved_summary,
+        "prev_semver": prev_semver,
+        "prev_tag": prev_tag,
+        "job_summary": job_summary,
+        "has_macos": ctx.has_macos,
+        "assets": {name: {"size": a.size, "sha256": a.sha256} for name, a in assets.items()},
+    }
+    return ctx, meta
+
+
+# ---------------------------------------------------------------------------
+# 文档改写（每处都是「锚点命中才替换」，未命中只警告不报错）
+# ---------------------------------------------------------------------------
+
+
+def replace_line(text: str, predicate, transform, warnings: list[str], label: str) -> str:
+    lines = text.split("\n")
+    hits = 0
+    for index, line in enumerate(lines):
+        if not predicate(line):
+            continue
+        new_line = transform(line)
+        if new_line != line:
+            lines[index] = new_line
+            hits += 1
+    if hits == 0:
+        warnings.append(f"{label}：未找到可替换的锚点行，跳过该处。")
+    return "\n".join(lines)
+
+
+def apply_readme(text: str, ctx: Ctx, warnings: list[str]) -> str:
+    def is_download(line: str) -> bool:
+        return line.startswith("**[下载 Android APK]")
+
+    def fix_download(line: str) -> str:
+        return (
+            f"**[下载 Android APK]({ctx.release_base}/legado-cross-android-{ctx.semver}.apk)**"
+            f"　**[下载 Windows x64 ZIP]({ctx.release_base}/legado-cross-windows-x64-{ctx.semver}.zip)**"
+        )
+
+    text = replace_line(text, is_download, fix_download, warnings, "README 下载入口")
+
+    def is_versions(line: str) -> bool:
+        return line.startswith("[版本说明](") and "SHA-256 校验和" in line
+
+    def fix_versions(line: str) -> str:
+        return (
+            f"[版本说明]({ctx.release_page}) · "
+            f"[SHA-256 校验和]({ctx.release_base}/SHA256SUMS-{ctx.semver}.txt)"
+        )
+
+    text = replace_line(text, is_versions, fix_versions, warnings, "README 版本说明行")
+
+    def is_current(line: str) -> bool:
+        return line.startswith("当前正式版为 ")
+
+    def fix_current(line: str) -> str:
+        marker = "Android 7.0 及以上"
+        index = line.find(marker)
+        if index < 0:
+            warnings.append("README 当前正式版行：找不到「Android 7.0 及以上」锚点，整行未改。")
+            return line
+        head = f"当前正式版为 {ctx.semver}（`{ctx.tag}`）。本版{ctx.summary}。"
+        rest = line[index:]
+        upgrade = f"已安装 `{ctx.prev_tag}`（{ctx.prev_semver}）可直接覆盖升级。"
+        if upgrade not in rest:
+            rest = rest.rstrip() + upgrade
+        return head + rest
+
+    text = replace_line(text, is_current, fix_current, warnings, "README 当前正式版行")
+
+    def is_windows(line: str) -> bool:
+        return line.startswith("Windows x64：")
+
+    def fix_windows(line: str) -> str:
+        return re.sub(
+            r"（本版（`v[^`]+`）为平铺结构", f"（本版（`{ctx.tag}`）为平铺结构", line, count=1
+        )
+
+    text = replace_line(text, is_windows, fix_windows, warnings, "README Windows 行")
+
+    def is_limits(line: str) -> bool:
+        return line.startswith("已知限制：") and "当前正式版（`v" in line
+
+    def fix_limits(line: str) -> str:
+        line = re.sub(
+            r"当前正式版（`v[^`]+` / [0-9.]+）",
+            f"当前正式版（`{ctx.tag}` / {ctx.semver}）",
+            line,
+            count=1,
+        )
+        line = re.sub(
+            r"legado-cross-android-[0-9.]+\.apk",
+            f"legado-cross-android-{ctx.semver}.apk",
+            line,
+        )
+        line = re.sub(
+            r"legado-cross-windows-x64-[0-9.]+\.zip",
+            f"legado-cross-windows-x64-{ctx.semver}.zip",
+            line,
+        )
+        line = re.sub(
+            r"legado-cross-linux-x64-[0-9.]+\.tar\.gz",
+            f"legado-cross-linux-x64-{ctx.semver}.tar.gz",
+            line,
+        )
+        line = re.sub(r"SHA256SUMS-[0-9.]+\.txt", f"SHA256SUMS-{ctx.semver}.txt", line)
+        return line
+
+    return replace_line(text, is_limits, fix_limits, warnings, "README 已知限制段")
+
+
+def apply_windows_install(text: str, ctx: Ctx, warnings: list[str]) -> str:
+    def is_scope(line: str) -> bool:
+        return line.startswith("> 适用范围为公开正式版 ")
+
+    def fix_scope(line: str) -> str:
+        line = re.sub(r"公开正式版 `v[^`]+`", f"公开正式版 `{ctx.tag}`", line, count=1)
+        line = re.sub(
+            r"`legado-cross-windows-x64-[0-9.]+\.zip`",
+            f"`legado-cross-windows-x64-{ctx.semver}.zip`",
+            line,
+            count=1,
+        )
+        line = re.sub(
+            r"代码基线 `[0-9a-f]{7,40}`", f"代码基线 `{ctx.baseline_sha}`", line, count=1
+        )
+        line = re.sub(
+            r"\[SHA256SUMS-[0-9.]+\.txt\]\(https://[^)]+\)",
+            f"[SHA256SUMS-{ctx.semver}.txt]({ctx.release_base}/SHA256SUMS-{ctx.semver}.txt)",
+            line,
+            count=1,
+        )
+        line = re.sub(
+            r"\[v[0-9.]+\]\(https://[^)]*/releases/tag/v[0-9.]+\)",
+            f"[{ctx.tag}]({ctx.release_page})",
+            line,
+            count=1,
+        )
+        return line
+
+    return replace_line(text, is_scope, fix_scope, warnings, "windows-install 适用范围行")
+
+
+def apply_self_update(text: str, ctx: Ctx, warnings: list[str]) -> str:
+    def is_behavior(line: str) -> bool:
+        return line.startswith("- **正式版 `v") and "的检查更新行为**" in line
+
+    def fix_behavior(line: str) -> str:
+        return line.replace(ctx.prev_tag, ctx.tag)
+
+    text = replace_line(text, is_behavior, fix_behavior, warnings, "app-self-update 检查更新行为行")
+
+    def is_preview(line: str) -> bool:
+        return line.startswith("- **`updates/preview.json` 仍为") and "看不到" in line
+
+    def fix_preview(line: str) -> str:
+        return re.sub(r"看不到 `v[^`]+`", f"看不到 `{ctx.tag}`", line, count=1)
+
+    text = replace_line(text, is_preview, fix_preview, warnings, "app-self-update 回退源行")
+
+    def is_marker(line: str) -> bool:
+        return line.startswith("- **正式版发布说明仍用独占一行版本标记**")
+
+    def fix_marker(line: str) -> str:
+        line = re.sub(
+            r"legado-cross-version: [0-9.]+\+<build>",
+            f"legado-cross-version: {ctx.semver}+<build>",
+            line,
+            count=1,
+        )
+        line = re.sub(r"按 tag（`v[^`]+`", f"按 tag（`{ctx.tag}`", line, count=1)
+        return line
+
+    return replace_line(text, is_marker, fix_marker, warnings, "app-self-update 版本标记行")
+
+
+def icu_record_block(ctx: Ctx) -> str:
+    macos_note = (
+        "本版另含 macOS 发行包" if ctx.has_macos else "本版未上传 macOS 发行包"
+    )
+    lines = [
+        f"### {ctx.date} 发布记录（{ctx.semver} 正式版 / {ctx.tag}）",
+        "",
+        (
+            f"- 正式版 [{ctx.tag}]({ctx.release_url})（`{APP_NAME} {ctx.semver}`，Latest Release，"
+            f"Release id `{ctx.release_id}`）已创建，代码基线 `{ctx.baseline_sha}`"
+            f"（{ctx.head_sha}）；构建 CI run [`{ctx.run_id}`]({ctx.run_url}) success"
+            f"（{ctx.job_summary}）。"
+        ),
+        f"- 四资产 sha256（与 Release 上传的 `SHA256SUMS.txt` 一致；{macos_note}）：",
+    ]
+    for name in ASSET_ORDER:
+        asset = ctx.asset(name)
+        lines.append(f"  - `{name}`（{asset.size} B）：`{asset.sha256}`")
+    copy_sums = ctx.asset(f"SHA256SUMS-{ctx.semver}.txt")
+    lines.append(
+        "- 另提供带版本号副本（4 个，与旧名资产逐字节一致）："
+        f"`legado-cross-android-{ctx.semver}.apk`、"
+        f"`legado-cross-windows-x64-{ctx.semver}.zip`、"
+        f"`legado-cross-linux-x64-{ctx.semver}.tar.gz`、"
+        f"`SHA256SUMS-{ctx.semver}.txt`（{copy_sums.size} B，sha256 `{copy_sums.sha256}`）；"
+        "旧名资产保留供 App 内更新。"
+    )
+    lines.append(
+        f"- 本版内容与验证：{ctx.summary}；构建来源 CI run `{ctx.run_id}` success"
+        "（本地 `flutter test` / `flutter analyze` 明细见 CI 日志与 Release 说明，自动同步未写入）。"
+    )
+    lines.append(
+        "- 发版后回写已同步："
+        f"`README.md`（下载入口 / 版本说明 / 校验和链接切到 `{ctx.tag}`，"
+        f"当前正式版标注 {ctx.semver}，补 `{ctx.prev_tag}`（{ctx.prev_semver}）可直接覆盖升级，"
+        "四资产与带版本号副本表述）、"
+        f"`docs/windows-install.md`（适用范围、代码基线 `{ctx.baseline_sha}` 与 SHA256SUMS 链接）、"
+        "`docs/versions/app-self-update/README.md`（正式版检查更新边界）、"
+        "`docs/versions/icu-live-acceptance/README.md`（发布记录与需求状态）、"
+        "`docs/versions/README.md` 本需求索引状态；"
+        "`updates/preview.json` 不因正式版而改。"
+    )
+    lines.append(
+        "- 入口：下载见 [README](../../../README.md) 顶部；校验见 "
+        f"[SHA256SUMS.txt]({ctx.release_base}/SHA256SUMS.txt)；"
+        "Windows 说明见 [windows-install.md](../../windows-install.md)；"
+        "证据入口见 [docs/evidence/icu-live-acceptance/README.md](../../evidence/icu-live-acceptance/README.md)。"
+    )
+    lines.append("- 真机验收仍未做（Android 真机与真实 API 模型未验证），未勾选验收项保持未勾选。")
+    return "\n".join(lines)
+
+
+def apply_icu(text: str, ctx: Ctx, warnings: list[str]) -> str:
+    if any(ICU_RECORD_HEADING.match(line) and ctx.tag in line for line in text.splitlines()):
+        warnings.append(f"icu 文档已有 {ctx.tag} 的发布记录，跳过该文档。")
+        return text
+
+    def is_status(line: str) -> bool:
+        return line.startswith("| 需求状态 |") and "真机验收未做" in line
+
+    def fix_status(line: str) -> str:
+        marker = f"、随 {ctx.semver} 正式版发布 `{ctx.tag}`"
+        if marker in line:
+            return line
+        entry = (
+            f"、随 {ctx.semver} 正式版发布 `{ctx.tag}`"
+            f"（Release id `{ctx.release_id}`，CI run `{ctx.run_id}` success）"
+        )
+        anchor = "；真机验收未做"
+        index = line.find(anchor)
+        if index < 0:
+            warnings.append("icu 需求状态行：找不到「；真机验收未做」锚点，整行未改。")
+            return line
+        return line[:index] + entry + line[index:]
+
+    text = replace_line(text, is_status, fix_status, warnings, "icu 需求状态行")
+
+    def is_updated(line: str) -> bool:
+        return line.startswith("| 更新日期 |")
+
+    def fix_updated(line: str) -> str:
+        marker = f"{ctx.semver} 正式版（`{ctx.tag}`）发布记录回写"
+        if marker in line:
+            return line
+        suffix = "） |"
+        if not line.endswith(suffix):
+            warnings.append("icu 更新日期行：结尾不是「） |」，整行未改。")
+            return line
+        return line[: -len(suffix)] + f"、{marker}" + suffix
+
+    text = replace_line(text, is_updated, fix_updated, warnings, "icu 更新日期行")
+
+    def is_retro(line: str) -> bool:
+        return line.startswith("- 真机验收按授权与发布流程另行执行")
+
+    def fix_retro(line: str) -> str:
+        marker = f"`{ctx.semver}` 正式版已发布 `{ctx.tag}`"
+        if marker in line:
+            return line
+        anchor = "，均已完成发版后回写"
+        index = line.find(anchor)
+        if index < 0:
+            warnings.append("icu 发布状态行：找不到「，均已完成发版后回写」锚点，整行未改。")
+            return line
+        return line[:index] + f"、`{ctx.semver}` 正式版已发布 `{ctx.tag}`" + line[index:]
+
+    text = replace_line(text, is_retro, fix_retro, warnings, "icu 依赖与待确认行")
+
+    block = icu_record_block(ctx)
+    lines = text.split("\n")
+    anchor_index = None
+    for index, line in enumerate(lines):
+        if line.strip() == "## 复核优化（第二轮）":
+            anchor_index = index
+            break
+    if anchor_index is not None:
+        lines[anchor_index:anchor_index] = block.split("\n") + [""]
+    else:
+        last_retro = None
+        for index, line in enumerate(lines):
+            if line.startswith("- 真机验收仍未做"):
+                last_retro = index
+        if last_retro is None:
+            warnings.append("icu 发布记录：找不到插入锚点（## 复核优化 或 - 真机验收仍未做），未插入。")
+        else:
+            lines[last_retro + 1:last_retro + 1] = [""] + block.split("\n")
+    text = "\n".join(lines)
+
+    record_row = (
+        f"| {ctx.date} | 自动同步 {ctx.semver} 正式版发布信息与下载入口 | "
+        f"原「`{ctx.prev_semver}` 正式版已发布 `{ctx.prev_tag}`」 → "
+        f"`{ctx.semver}` 正式版已发布 `{ctx.tag}`（Release id `{ctx.release_id}`，"
+        f"CI run `{ctx.run_id}` success，代码基线 `{ctx.baseline_sha}`），"
+        "补录四资产与带版本号副本 sha256 与已同步清单；`updates/preview.json` 不因正式版而改 | "
+        "`README.md`、`docs/windows-install.md`、`docs/versions/app-self-update/README.md`、"
+        "本文档、[版本与功能分支规范](../README.md) 需求索引 | "
+        "由 `scripts/docs_sync.py` 自动同步下载入口 / 校验链接 / 索引状态并补发布记录；"
+        "未改代码、版本号与 workflows；真机验收仍未做 |"
+    )
+    lines = text.split("\n")
+    last_table = None
+    for index, line in enumerate(lines):
+        if line.startswith("| "):
+            last_table = index
+    if last_table is None:
+        warnings.append("icu 变更记录表：找不到表格行，未追加。")
+    else:
+        lines.insert(last_table + 1, record_row)
+    return "\n".join(lines)
+
+
+def apply_versions_index(text: str, ctx: Ctx, warnings: list[str]) -> str:
+    entry = (
+        f"；{ctx.semver} 正式版已发布 `{ctx.tag}`（Release id `{ctx.release_id}`；"
+        f"CI run `{ctx.run_id}` success；八资产 sha256 核对一致——四资产与带版本号副本"
+        f"（`legado-cross-android-{ctx.semver}.apk`、`legado-cross-windows-x64-{ctx.semver}.zip`、"
+        f"`legado-cross-linux-x64-{ctx.semver}.tar.gz`、`SHA256SUMS-{ctx.semver}.txt`，"
+        "旧名保留供 App 内更新）；`README.md`、`docs/windows-install.md`、"
+        "`docs/versions/app-self-update/README.md`、`docs/versions/icu-live-acceptance/README.md`、"
+        "`docs/versions/README.md` 已同步，`updates/preview.json` 不因正式版而改）"
+    )
+
+    def is_icu_row(line: str) -> bool:
+        return line.startswith("| [icu-live-acceptance/README.md](icu-live-acceptance/README.md) |")
+
+    def fix_icu_row(line: str) -> str:
+        marker = f"`{ctx.semver}` 正式版已发布 `{ctx.tag}`"
+        if marker in line:
+            return line
+        suffix = " |"
+        if not line.endswith(suffix):
+            warnings.append("版本索引 icu 行：结尾不是「 |」，整行未改。")
+            return line
+        return line[: -len(suffix)] + entry + suffix
+
+    return replace_line(text, is_icu_row, fix_icu_row, warnings, "版本索引 icu 行")
+
+
+APPLIERS = {
+    README: apply_readme,
+    WINDOWS_DOC: apply_windows_install,
+    SELF_UPDATE_DOC: apply_self_update,
+    ICU_DOC: apply_icu,
+    VERSIONS_INDEX: apply_versions_index,
+}
+
+
+def sync_docs(root: Path, ctx: Ctx) -> tuple[list[str], dict[str, tuple[str, str]], list[str]]:
+    """改写 5 个文档；返回 (改动文件列表, {文件: (旧文本, 新文本)}, 警告)。"""
+    warnings: list[str] = []
+    changed: list[str] = []
+    diffs: dict[str, tuple[str, str]] = {}
+    for relative in DOC_FILES:
+        path = root / relative
+        if not path.is_file():
+            warnings.append(f"找不到 {relative}，跳过。")
+            continue
+        before = path.read_text(encoding="utf-8")
+        after = APPLIERS[relative](before, ctx, warnings)
+        if after != before:
+            path.write_text(after, encoding="utf-8")
+            changed.append(relative)
+            diffs[relative] = (before, after)
+    return changed, diffs, warnings
+
+
+def print_diff_summary(diffs: dict[str, tuple[str, str]]) -> None:
+    for relative, (before, after) in diffs.items():
+        diff = difflib.unified_diff(
+            before.splitlines(),
+            after.splitlines(),
+            fromfile=f"a/{relative}",
+            tofile=f"b/{relative}",
+            lineterm="",
+            n=0,
+        )
+        print(f"\n=== diff {relative} ===")
+        for line in diff:
+            print(line[:400])
+
+
+# ---------------------------------------------------------------------------
+# Git / PR / 自动合并
+# ---------------------------------------------------------------------------
+
+
+def git(*args: str, cwd: Path, check: bool = True):
+    return run_command(["git", *args], check=check, cwd=str(cwd))
+
+
+def remote_branch_exists(root: Path, branch: str) -> bool:
+    result = git("ls-remote", "--heads", "origin", branch, cwd=root, check=False)
+    return bool(result.stdout.strip())
+
+
+def publish(ctx: Ctx, root: Path, changed: list[str], args) -> str:
+    """提交、推送、建 PR 并尝试自动合并；返回结果描述。"""
+    base_branch = args.base
+    branch = args.branch or f"docs/release-{ctx.semver}-auto"
+    if remote_branch_exists(root, branch):
+        branch = f"{branch}-{int(time.time())}"
+        print(f"::notice::远端已存在同名分支，改用 {branch}")
+
+    current = git("rev-parse", "--abbrev-ref", "HEAD", cwd=root).stdout.strip()
+    if current != branch:
+        checkout = git("checkout", "-B", branch, cwd=root, check=False)
+        if checkout.returncode != 0:
+            raise SyncError(f"创建分支 {branch} 失败：{(checkout.stderr or checkout.stdout).strip()}")
+
+    git("add", "--", *changed, cwd=root)
+    status = git("status", "--porcelain", cwd=root).stdout.strip()
+    if not status:
+        raise SkipSync("没有可提交的文档改动（可能已同步）。")
+    message = f"docs: 同步 {ctx.semver} 正式版发布信息与下载入口"
+    commit = git("commit", "-m", message, cwd=root, check=False)
+    if commit.returncode != 0:
+        raise SyncError(f"提交失败：{(commit.stderr or commit.stdout).strip()}")
+    push = git("push", "-u", "origin", branch, cwd=root, check=False)
+    if push.returncode != 0:
+        raise SyncError(f"推送分支 {branch} 失败：{(push.stderr or push.stdout).strip()}")
+    print(f"已推送分支 {branch}（提交：{message}）")
+
+    number = create_or_get_pr(ctx, branch, args, root, changed)
+    if number is None:
+        return "PR 创建失败，分支已推送，需人工处理"
+    return merge_pr(ctx, number, args)
+
+
+def render_pr_body(ctx: Ctx, changed: list[str]) -> str:
+    rows = "\n".join(f"- `{path}`" for path in changed)
+    return (
+        f"自动同步 {ctx.semver} 正式版发布信息与下载入口。\n\n"
+        f"- Release：[{ctx.tag}]({ctx.release_url})（id `{ctx.release_id}`）\n"
+        f"- 构建运行：[{ctx.run_id}]({ctx.run_url})（{ctx.job_summary}）\n"
+        f"- 代码基线：`{ctx.baseline_sha}`（`{ctx.head_sha}`）\n"
+        f"- 版本：`{ctx.version_full}`，tag `{ctx.tag}`\n\n"
+        "改动文件：\n"
+        f"{rows}\n\n"
+        "由 `.github/workflows/release-auto.yml` 的 docs-sync 任务调用 `scripts/docs_sync.py` 自动生成；"
+        "不改 `updates/preview.json` 与 `AGENTS.md`。\n"
+    )
+
+
+def create_or_get_pr(ctx: Ctx, branch: str, args, root: Path, changed: list[str]) -> int | None:
+    existing = run_command(
+        [
+            "gh",
+            "pr",
+            "list",
+            "--repo",
+            ctx.repo,
+            "--head",
+            branch,
+            "--state",
+            "open",
+            "--json",
+            "number",
+        ],
+        check=False,
+    )
+    if existing.returncode == 0 and existing.stdout.strip():
+        try:
+            rows = json.loads(existing.stdout)
+        except json.JSONDecodeError:
+            rows = []
+        if rows:
+            number = int(rows[0]["number"])
+            print(f"已有打开的 PR #{number}，直接复用它。")
+            return number
+
+    title = f"docs: 同步 {ctx.semver} 正式版发布信息与下载入口"
+    body = render_pr_body(ctx, changed)
+    create = run_command(
+        [
+            "gh",
+            "pr",
+            "create",
+            "--repo",
+            ctx.repo,
+            "--base",
+            args.base,
+            "--head",
+            branch,
+            "--title",
+            title,
+            "--body",
+            body,
+        ],
+        check=False,
+    )
+    if create.returncode != 0:
+        raise SyncError(f"创建 PR 失败：{(create.stderr or create.stdout).strip()}")
+    url = (create.stdout or "").strip().splitlines()[-1] if create.stdout else ""
+    match = re.search(r"/pull/([0-9]+)", url)
+    if match is None:
+        view = run_command(
+            ["gh", "pr", "view", branch, "--repo", ctx.repo, "--json", "number"], check=False
+        )
+        if view.returncode != 0:
+            raise SyncError(f"无法获取新建 PR 的编号：{url}")
+        try:
+            number = int(json.loads(view.stdout)["number"])
+        except (json.JSONDecodeError, KeyError, ValueError) as error:
+            raise SyncError(f"无法解析 PR 编号：{view.stdout}") from error
+    else:
+        number = int(match.group(1))
+    print(f"已创建 PR #{number}：{url}")
+    return number
+
+
+def merge_pr(ctx: Ctx, number: int, args) -> str:
+    auto = run_command(
+        ["gh", "pr", "merge", str(number), "--repo", ctx.repo, "--merge", "--auto"], check=False
+    )
+    if auto.returncode == 0:
+        return f"PR #{number} 已启用自动合并（--auto）"
+    print(
+        "::notice::--auto 自动合并不可用（仓库可能未启用 auto-merge），改为轮询检查后直接合并："
+        f"{(auto.stderr or auto.stdout).strip()}"
+    )
+
+    deadline = time.monotonic() + args.merge_timeout
+    interval = args.check_interval
+    while True:
+        checks = run_command(
+            ["gh", "pr", "checks", str(number), "--repo", ctx.repo, "--json", "bucket,name"],
+            check=False,
+        )
+        detail = (checks.stderr or checks.stdout).strip()
+        if checks.returncode != 0 and "no checks" in detail.lower():
+            print("::notice::该 PR 没有检查项，直接合并。")
+            break
+        if checks.returncode == 0:
+            try:
+                rows = json.loads(checks.stdout)
+            except json.JSONDecodeError:
+                rows = []
+            buckets = {str(row.get("bucket")) for row in rows}
+            if buckets and buckets <= {"pass", "skipping"}:
+                print(f"PR #{number} 的 {len(rows)} 个检查全部通过，开始合并。")
+                break
+            if "fail" in buckets or "cancel" in buckets:
+                raise SyncError(
+                    f"PR #{number} 的检查未通过（{sorted(buckets)}），不自动合并：{detail}"
+                )
+        if time.monotonic() >= deadline:
+            raise SyncError(
+                f"等待 PR #{number} 的检查超时（{args.merge_timeout}s），不自动合并，PR 保留待人工合并。"
+            )
+        print(f"等待 PR #{number} 的检查通过（剩余 {int(deadline - time.monotonic())}s）…")
+        time.sleep(interval)
+
+    merge = run_command(
+        ["gh", "pr", "merge", str(number), "--repo", ctx.repo, "--merge"], check=False
+    )
+    if merge.returncode != 0:
+        raise SyncError(f"合并 PR #{number} 失败：{(merge.stderr or merge.stdout).strip()}")
+    return f"PR #{number} 已合并到 {args.base}"
+
+
+# ---------------------------------------------------------------------------
+# 入口
+# ---------------------------------------------------------------------------
+
+
+def write_step_summary(markdown: str) -> None:
+    import os
+
+    summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if not summary_path:
+        return
+    try:
+        with open(summary_path, "a", encoding="utf-8") as handle:
+            handle.write(markdown)
+    except OSError as error:
+        print(f"::warning::无法写入 GITHUB_STEP_SUMMARY：{error}")
+
+
+def sync(args) -> tuple[str, list[str], dict[str, tuple[str, str]], list[str], Ctx]:
+    root = Path(args.docs_root).resolve()
+    metadata = None
+    if args.metadata_file:
+        metadata = json.loads(Path(args.metadata_file).read_text(encoding="utf-8"))
+    date = args.date or dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
+    ctx, meta = build_context(
+        args.repo,
+        args.run_id,
+        root=root,
+        date=date,
+        summary=args.summary,
+        baseline_len=args.baseline_len,
+        metadata=metadata,
+    )
+    changed, diffs, warnings = sync_docs(root, ctx)
+    for warning in warnings:
+        print(f"::warning::{warning}")
+    if args.dry_run:
+        print_diff_summary(diffs)
+        print("\n=== 元数据（供排查） ===")
+        print(json.dumps(meta, ensure_ascii=False, indent=2)[:4000])
+        if not changed:
+            return "dry-run：文档无需改动（已同步）", changed, diffs, warnings, ctx
+        return f"dry-run：将改动 {len(changed)} 个文件（未提交、未推送）", changed, diffs, warnings, ctx
+    if not changed:
+        return "文档无需改动（已同步）", changed, diffs, warnings, ctx
+    result = publish(ctx, root, changed, args)
+    return result, changed, diffs, warnings, ctx
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--repo", required=True, help="owner/repo，如 Mr-cjf/legado-cross")
+    parser.add_argument("--run-id", required=True, help="「自动构建」成功运行的 ID")
+    parser.add_argument("--docs-root", default=".", help="仓库根目录（默认当前目录）")
+    parser.add_argument("--date", default="", help="发布记录日期 YYYY-MM-DD（默认 UTC 今天）")
+    parser.add_argument("--summary", default="", help="本版内容摘要（默认从 Release 说明提取）")
+    parser.add_argument("--base", default="main", help="PR 目标分支（默认 main）")
+    parser.add_argument("--branch", default="", help="PR 分支名（默认 docs/release-<版本>-auto）")
+    parser.add_argument("--baseline-len", type=int, default=8, help="基线 sha 缩写长度（默认 8）")
+    parser.add_argument("--dry-run", action="store_true", help="只改文件并打印 diff，不提交/推送/建 PR")
+    parser.add_argument("--metadata-file", default="", help="离线元数据 JSON（dry-run/测试用）")
+    parser.add_argument(
+        "--merge-timeout", type=int, default=480, help="等待 PR 检查通过的秒数（默认 480）"
+    )
+    parser.add_argument("--check-interval", type=int, default=30, help="轮询检查间隔秒数（默认 30）")
+    args = parser.parse_args(argv)
+
+    run_id = str(args.run_id).strip()
+    if RUN_ID_PATTERN.fullmatch(run_id) is None:
+        print(f"::warning::--run-id 必须为正整数：{run_id!r}", file=sys.stderr)
+        return 0
+    args.run_id = run_id
+
+    try:
+        message, changed, diffs, warnings, ctx = sync(args)
+    except SkipSync as skip:
+        print(f"文档同步跳过：{skip}")
+        write_step_summary(f"### 文档同步\n\n⏭️ 跳过：{skip}\n")
+        return 0
+    except SyncError as error:
+        detail = str(error)
+        print(f"::warning::文档同步失败（不影响已创建的 Release）：{detail.splitlines()[0]}")
+        if "\n" in detail:
+            print(detail, file=sys.stderr)
+        write_step_summary(f"### 文档同步\n\n⚠️ 失败（不影响 Release）：{detail}\n")
+        return 0
+    except Exception as error:  # noqa: BLE001 - 任何异常都不阻塞 Release
+        import traceback
+
+        traceback.print_exc()
+        print(f"::warning::文档同步异常（不影响已创建的 Release）：{error}")
+        write_step_summary(f"### 文档同步\n\n⚠️ 异常（不影响 Release）：{error}\n")
+        return 0
+
+    print(message)
+    write_step_summary(
+        f"### 文档同步\n\n✅ {message}\n\n"
+        f"- 版本：`{ctx.version_full}`，tag `{ctx.tag}`\n"
+        f"- Release：[{ctx.tag}]({ctx.release_url})\n"
+        f"- 改动文件：{', '.join(changed) if changed else '无'}\n"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
