@@ -22,6 +22,13 @@ TestDefaultBinaryMessenger get messenger =>
 
 String repeat(String unit, int count) => List<String>.filled(count, unit).join();
 
+/// 默认让静态清单源不可用（404）：这些用例聚焦平台服务与 API / preview 路径。
+ScriptedTransport testTransport({Map<String, Object>? metadata}) {
+  final transport = ScriptedTransport(metadata: metadata);
+  transport.setMetadataJson(appUpdateReleasesManifestUri, '', statusCode: 404);
+  return transport;
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -53,8 +60,8 @@ void main() {
         'build': 2,
       };
       for (final service in <AppUpdateService>[
-        AndroidAppUpdateService(transport: ScriptedTransport()),
-        WindowsAppUpdateService(transport: ScriptedTransport()),
+        AndroidAppUpdateService(transport: testTransport()),
+        WindowsAppUpdateService(transport: testTransport()),
       ]) {
         channelCalls.clear();
         final version = await service.currentVersion();
@@ -77,7 +84,7 @@ void main() {
       ];
       for (final result in invalidResults) {
         channelHandler = (_) async => result;
-        final service = AndroidAppUpdateService(transport: ScriptedTransport());
+        final service = AndroidAppUpdateService(transport: testTransport());
         await expectLater(
           service.currentVersion(),
           throwsUpdate('无法读取当前版本信息'),
@@ -87,14 +94,14 @@ void main() {
 
       channelHandler = (_) async =>
           throw PlatformException(code: 'boom', message: 'raw');
-      final failed = AndroidAppUpdateService(transport: ScriptedTransport());
+      final failed = AndroidAppUpdateService(transport: testTransport());
       await expectLater(
         failed.currentVersion(),
         throwsUpdate('无法读取当前版本信息'),
       );
 
       messenger.setMockMethodCallHandler(updateChannel, null);
-      final missing = WindowsAppUpdateService(transport: ScriptedTransport());
+      final missing = WindowsAppUpdateService(transport: testTransport());
       await expectLater(
         missing.currentVersion(),
         throwsUpdate('无法读取当前版本信息'),
@@ -123,7 +130,7 @@ void main() {
 
     test('iOS 读取并解析 currentVersion 字符串（shortVersion+build）', () async {
       channelHandler = (call) async => '1.0.1+2';
-      final service = IosAppUpdateService(transport: ScriptedTransport());
+      final service = IosAppUpdateService(transport: testTransport());
       final version = await service.currentVersion();
       expect(version.version, '1.0.1');
       expect(version.build, 2);
@@ -137,7 +144,7 @@ void main() {
     });
 
     test('iOS 版本字符串非法或读取失败时抛出中文错误', () async {
-      final service = IosAppUpdateService(transport: ScriptedTransport());
+      final service = IosAppUpdateService(transport: testTransport());
       final invalid = <Object?>[
         '1.0+2',
         '1.0.1+',
@@ -175,7 +182,7 @@ void main() {
 
   group('Android 安装权限设置', () {
     test('打开设置调用 openInstallSettings 无参并返回', () async {
-      final service = AndroidAppUpdateService(transport: ScriptedTransport());
+      final service = AndroidAppUpdateService(transport: testTransport());
       await service.openInstallSettings();
       expect(channelCalls.single.method, 'openInstallSettings');
       expect(channelCalls.single.arguments, isNull);
@@ -186,7 +193,7 @@ void main() {
         code: 'settingsUnavailable',
         message: 'raw settings failure',
       );
-      final service = AndroidAppUpdateService(transport: ScriptedTransport());
+      final service = AndroidAppUpdateService(transport: testTransport());
       await expectLater(
         service.openInstallSettings(),
         throwsUpdate('无法打开安装权限设置，请稍后重试'),
@@ -205,14 +212,14 @@ void main() {
     final release = windowsReleaseFor(payload);
 
     test('platform 为 windows', () {
-      final service = WindowsAppUpdateService(transport: ScriptedTransport());
+      final service = WindowsAppUpdateService(transport: testTransport());
       expect(service.platform, AppUpdatePlatform.windows);
     });
 
     test('openDownload 通过原生通道打开官方 ZIP 地址', () async {
       var openerCalled = false;
       final service = WindowsAppUpdateService(
-        transport: ScriptedTransport(),
+        transport: testTransport(),
         uriOpener: (uri) async => openerCalled = true,
       );
 
@@ -230,7 +237,7 @@ void main() {
         code: 'downloadUnavailable',
         message: 'raw open failure',
       );
-      final service = WindowsAppUpdateService(transport: ScriptedTransport());
+      final service = WindowsAppUpdateService(transport: testTransport());
       await expectLater(
         service.openDownload(release),
         throwsUpdate('无法打开下载页面，请稍后重试'),
@@ -247,7 +254,7 @@ void main() {
       final opened = <Uri>[];
       messenger.setMockMethodCallHandler(updateChannel, null);
       final service = WindowsAppUpdateService(
-        transport: ScriptedTransport(),
+        transport: testTransport(),
         uriOpener: (uri) async => opened.add(uri),
       );
 
@@ -259,7 +266,7 @@ void main() {
     test('openDownload 拒绝非法 release 且不调用原生与兜底', () async {
       var openerCalled = false;
       final service = WindowsAppUpdateService(
-        transport: ScriptedTransport(),
+        transport: testTransport(),
         uriOpener: (uri) async => openerCalled = true,
       );
       final androidUrl = AppRelease(
@@ -280,7 +287,7 @@ void main() {
 
     test('openReleasePage 复用原生通道；未实现时退回系统浏览器', () async {
       final service = WindowsAppUpdateService(
-        transport: ScriptedTransport(),
+        transport: testTransport(),
         uriOpener: (uri) async => fail('原生通道成功时不应走兜底'),
       );
 
@@ -296,7 +303,7 @@ void main() {
       channelHandler = (_) async =>
           throw PlatformException(code: 'invalidUrl', message: 'raw');
       final service = WindowsAppUpdateService(
-        transport: ScriptedTransport(),
+        transport: testTransport(),
         uriOpener: (uri) async => fail('渠道报错不应走兜底'),
       );
       await expectLater(
@@ -316,7 +323,7 @@ void main() {
       final opened = <Uri>[];
       messenger.setMockMethodCallHandler(updateChannel, null);
       final service = WindowsAppUpdateService(
-        transport: ScriptedTransport(),
+        transport: testTransport(),
         uriOpener: (uri) async => opened.add(uri),
       );
 
@@ -326,7 +333,7 @@ void main() {
     });
 
     test('openReleasePage 拒绝非法 tag 且不调用原生', () async {
-      final service = WindowsAppUpdateService(transport: ScriptedTransport());
+      final service = WindowsAppUpdateService(transport: testTransport());
       final invalid = AppRelease.externalReleasePage(
         version: const AppVersion('1.0.1', 2),
         tag: 'bad..tag',
@@ -339,7 +346,7 @@ void main() {
     });
 
     test('Windows 不支持安装权限设置', () async {
-      final service = WindowsAppUpdateService(transport: ScriptedTransport());
+      final service = WindowsAppUpdateService(transport: testTransport());
       await expectLater(
         service.openInstallSettings(),
         throwsUpdate('当前平台不支持安装权限设置'),
@@ -477,7 +484,7 @@ void main() {
         ]);
 
     test('platform 为 ios 且无应用内资产', () {
-      final service = IosAppUpdateService(transport: ScriptedTransport());
+      final service = IosAppUpdateService(transport: testTransport());
       expect(service.platform, AppUpdatePlatform.ios);
       expect(AppUpdatePlatform.ios.assetName, isNull);
       expect(AppUpdatePlatform.ios.hasInAppAsset, isFalse);
@@ -487,7 +494,7 @@ void main() {
     });
 
     test('检查更新：仅版本标记 + 官方预览 tag，无资产要求', () async {
-      final transport = ScriptedTransport();
+      final transport = testTransport();
       transport.setMetadataJson(appUpdateReleasesUri, iosMetadataBody());
       final service = IosAppUpdateService(transport: transport);
 
@@ -496,18 +503,21 @@ void main() {
       expect(release, expectedRelease);
       expect(release!.hasDownloadAsset, isFalse);
       expect(release.url, appUpdateReleasePageUri('preview-1234abc'));
-      expect(transport.metadataCalls, <Uri>[appUpdateReleasesUri]);
+      expect(transport.metadataCalls, <Uri>[
+        appUpdateReleasesManifestUri,
+        appUpdateReleasesUri,
+      ]);
     });
 
     test('检查更新：无更高版本时返回 null', () async {
-      final transport = ScriptedTransport();
+      final transport = testTransport();
       transport.setMetadataJson(appUpdateReleasesUri, iosMetadataBody());
       final service = IosAppUpdateService(transport: transport);
       expect(await service.check(const AppVersion('1.0.2', 2)), isNull);
     });
 
     test('检查更新：非预览 tag 或缺少版本标记时报错', () async {
-      final transport = ScriptedTransport();
+      final transport = testTransport();
       transport.setMetadataJson(
         appUpdateReleasesUri,
         iosMetadataBody(tag: 'v1.0.2+2'),
@@ -518,7 +528,7 @@ void main() {
         throwsUpdate('新版本标签信息无效'),
       );
 
-      final transport2 = ScriptedTransport();
+      final transport2 = testTransport();
       transport2.setMetadataJson(
         appUpdateReleasesUri,
         jsonEncode(<Object?>[
@@ -538,7 +548,7 @@ void main() {
     });
 
     test('不支持应用内下载与安装', () async {
-      final service = IosAppUpdateService(transport: ScriptedTransport());
+      final service = IosAppUpdateService(transport: testTransport());
       await expectLater(
         service.download(expectedRelease, onProgress: (_, _) {}),
         throwsUpdate('当前平台不支持应用内下载'),
@@ -555,7 +565,7 @@ void main() {
     });
 
     test('openReleasePage 经原生通道打开官方发布页', () async {
-      final service = IosAppUpdateService(transport: ScriptedTransport());
+      final service = IosAppUpdateService(transport: testTransport());
 
       await service.openReleasePage(expectedRelease);
 
@@ -571,7 +581,7 @@ void main() {
     });
 
     test('openReleasePage 拒绝非预览 tag 或非官方地址且不调用原生', () async {
-      final service = IosAppUpdateService(transport: ScriptedTransport());
+      final service = IosAppUpdateService(transport: testTransport());
       final nonPreview = AppRelease.externalReleasePage(
         version: const AppVersion('1.0.2', null),
         tag: 'v1.0.2+2',
@@ -595,7 +605,7 @@ void main() {
     });
 
     test('openReleasePage 渠道错误或不支持时映射为中文提示', () async {
-      final service = IosAppUpdateService(transport: ScriptedTransport());
+      final service = IosAppUpdateService(transport: testTransport());
       for (final code in <String>['invalidUrl', 'openFailed', 'other']) {
         channelHandler = (_) async =>
             throw PlatformException(code: code, message: 'raw');
@@ -619,26 +629,26 @@ void main() {
       final services = <AppUpdatePlatform, AppUpdateService?>{
         AppUpdatePlatform.android: createAppUpdateService(
           platform: AppUpdatePlatform.android,
-          transport: ScriptedTransport(),
+          transport: testTransport(),
         ),
         AppUpdatePlatform.windows: createAppUpdateService(
           platform: AppUpdatePlatform.windows,
-          transport: ScriptedTransport(),
+          transport: testTransport(),
           supportDirectoryProvider: () async => tempDir,
         ),
         AppUpdatePlatform.macos: createAppUpdateService(
           platform: AppUpdatePlatform.macos,
-          transport: ScriptedTransport(),
+          transport: testTransport(),
           supportDirectoryProvider: () async => tempDir,
         ),
         AppUpdatePlatform.linux: createAppUpdateService(
           platform: AppUpdatePlatform.linux,
-          transport: ScriptedTransport(),
+          transport: testTransport(),
           supportDirectoryProvider: () async => tempDir,
         ),
         AppUpdatePlatform.ios: createAppUpdateService(
           platform: AppUpdatePlatform.ios,
-          transport: ScriptedTransport(),
+          transport: testTransport(),
         ),
       };
       for (final entry in services.entries) {
@@ -660,7 +670,7 @@ void main() {
     });
 
     test('构造不联网：无任何传输调用', () {
-      final transport = ScriptedTransport();
+      final transport = testTransport();
       for (final platform in AppUpdatePlatform.values) {
         createAppUpdateService(
           platform: platform,
@@ -675,7 +685,7 @@ void main() {
     });
 
     test('不传 platform 时按运行平台返回实例或 null', () {
-      final service = createAppUpdateService(transport: ScriptedTransport());
+      final service = createAppUpdateService(transport: testTransport());
       if (Platform.isAndroid) {
         expect(service, isA<AndroidAppUpdateService>());
       } else if (Platform.isWindows) {
@@ -709,7 +719,7 @@ void main() {
     });
 
     test('桌面端下载引擎支持注入下载器实例', () {
-      final shared = AppUpdateDownloader(transport: ScriptedTransport());
+      final shared = AppUpdateDownloader(transport: testTransport());
       final service = createAppUpdateService(
         platform: AppUpdatePlatform.linux,
         supportDirectoryProvider: () async => tempDir,
@@ -796,6 +806,10 @@ void main() {
       );
 
       expect(isAllowedAppUpdateMetadataUri(appUpdateReleasesUri), isTrue);
+      expect(
+        isAllowedAppUpdateMetadataUri(appUpdateReleasesManifestUri),
+        isTrue,
+      );
       expect(
         isAllowedAppUpdateMetadataUri(appUpdatePreviewFallbackUri),
         isTrue,

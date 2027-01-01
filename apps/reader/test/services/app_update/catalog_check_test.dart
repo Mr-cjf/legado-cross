@@ -13,9 +13,23 @@ Matcher throwsUpdate(String message) => throwsA(
   ),
 );
 
+Matcher throwsUpdateCode(String message, String code) => throwsA(
+  isA<AppUpdateException>()
+      .having((error) => error.message, 'message', message)
+      .having((error) => error.code, 'code', code),
+);
+
 String otherSha = List<String>.filled(64, '0').join();
 
 String jsonOf(List<Object?> releases) => jsonEncode(releases);
+
+/// 默认让静态清单源不可用（404）：API / preview 回退路径的用例聚焦原有行为；
+/// 静态清单主源相关用例显式设置清单响应。
+ScriptedTransport testTransport({Map<String, Object>? metadata}) {
+  final transport = ScriptedTransport(metadata: metadata);
+  transport.setMetadataJson(appUpdateReleasesManifestUri, '', statusCode: 404);
+  return transport;
+}
 
 void main() {
   final payload = utf8Bytes('legado-cross-android-apk-payload');
@@ -41,7 +55,7 @@ void main() {
     List<Object?>? assets,
     Map<String, Object>? extraMetadata,
   }) {
-    final transport = ScriptedTransport(metadata: extraMetadata);
+    final transport = testTransport(metadata: extraMetadata);
     transport.setMetadataJson(
       appUpdateReleasesUri,
       jsonOf(<Object?>[
@@ -59,7 +73,7 @@ void main() {
   }
 
   ScriptedTransport apiTransport(Object apiOutcome) {
-    final transport = ScriptedTransport();
+    final transport = testTransport();
     if (apiOutcome is String) {
       transport.setMetadataJson(appUpdateReleasesUri, apiOutcome);
     } else if (apiOutcome is AppUpdateMetadataResult) {
@@ -72,7 +86,7 @@ void main() {
 
   group('版本识别', () {
     test('跳过 draft 与无关 Release，选择最高三段版本（含 prerelease）', () async {
-      final transport = ScriptedTransport();
+      final transport = testTransport();
       transport.setMetadataJson(
         appUpdateReleasesUri,
         jsonOf(<Object?>[
@@ -144,7 +158,10 @@ void main() {
           sha256: sha,
         ),
       );
-      expect(transport.metadataCalls, <Uri>[appUpdateReleasesUri]);
+      expect(transport.metadataCalls, <Uri>[
+        appUpdateReleasesManifestUri,
+        appUpdateReleasesUri,
+      ]);
     });
 
     test('发布体标记优先于 tag 与标题', () async {
@@ -232,7 +249,7 @@ void main() {
 
     test('旧 preview-2594e5c 固定识别为 1.0.0+1', () async {
       ScriptedTransport legacyTransport() {
-        final transport = ScriptedTransport();
+        final transport = testTransport();
         transport.setMetadataJson(
           appUpdateReleasesUri,
           jsonOf(<Object?>[
@@ -489,7 +506,7 @@ void main() {
     test('Windows 使用 ZIP 资产且相同三段版本比较 build', () async {
       final zipPayload = utf8Bytes('legado-cross-windows-zip');
       final zipSha = sha256Hex(zipPayload);
-      final transport = ScriptedTransport();
+      final transport = testTransport();
       transport.setMetadataJson(
         appUpdateReleasesUri,
         jsonOf(<Object?>[
@@ -527,7 +544,7 @@ void main() {
     test('Windows 三段更高时允许 build 不前进', () async {
       final zipPayload = utf8Bytes('legado-cross-windows-zip');
       final zipSha = sha256Hex(zipPayload);
-      final transport = ScriptedTransport();
+      final transport = testTransport();
       transport.setMetadataJson(
         appUpdateReleasesUri,
         jsonOf(<Object?>[
@@ -553,7 +570,7 @@ void main() {
     });
 
     test('当前版本信息无效时报错且不请求网络', () async {
-      final transport = ScriptedTransport();
+      final transport = testTransport();
       await expectLater(
         androidCatalog(transport).check(const AppVersion('1.0', 1)),
         throwsUpdate('当前版本信息无效'),
@@ -663,7 +680,11 @@ void main() {
           .check(const AppVersion('1.0.0', 1));
       expect(result, isNotNull);
       expect(result!.sha256, sha);
-      expect(transport.metadataCalls, <Uri>[appUpdateReleasesUri, sumsUri]);
+      expect(transport.metadataCalls, <Uri>[
+          appUpdateReleasesManifestUri,
+          appUpdateReleasesUri,
+          sumsUri,
+        ]);
     });
 
     test('digest 为空字符串时同样回退 SHA256SUMS.txt', () async {
@@ -691,7 +712,10 @@ void main() {
         androidCatalog(transport).check(const AppVersion('1.0.0', 1)),
         throwsUpdate('新版本缺少安装包校验信息'),
       );
-      expect(transport.metadataCalls, <Uri>[appUpdateReleasesUri]);
+      expect(transport.metadataCalls, <Uri>[
+        appUpdateReleasesManifestUri,
+        appUpdateReleasesUri,
+      ]);
     });
 
     test('SHA256SUMS.txt 不含本资产或存在重复条目时报错', () async {
@@ -913,7 +937,7 @@ void main() {
     });
 
     test('Android 新版缺 APK、Windows 新版缺 ZIP 时分别报错', () async {
-      final androidTransport = ScriptedTransport();
+      final androidTransport = testTransport();
       androidTransport.setMetadataJson(
         appUpdateReleasesUri,
         jsonOf(<Object?>[
@@ -933,7 +957,7 @@ void main() {
         throwsUpdate('新版本缺少 Android 安装包'),
       );
 
-      final windowsTransport = ScriptedTransport();
+      final windowsTransport = testTransport();
       windowsTransport.setMetadataJson(
         appUpdateReleasesUri,
         jsonOf(<Object?>[
@@ -955,7 +979,7 @@ void main() {
     });
 
     test('最高版本缺资产时报错，不会退回旧版本', () async {
-      final transport = ScriptedTransport();
+      final transport = testTransport();
       transport.setMetadataJson(
         appUpdateReleasesUri,
         jsonOf(<Object?>[
@@ -1014,7 +1038,7 @@ void main() {
       Object? apiError,
       required Object? previewOutcome,
     }) async {
-      final transport = ScriptedTransport();
+      final transport = testTransport();
       if (apiError != null) {
         transport.setMetadataError(appUpdateReleasesUri, apiError);
       } else if (apiResult != null) {
@@ -1032,7 +1056,7 @@ void main() {
     }
 
     test('API 403 限流时回退 preview.json 并返回新版', () async {
-      final transport = ScriptedTransport();
+      final transport = testTransport();
       transport.setMetadataJson(
         appUpdateReleasesUri,
         '{"message":"API rate limit exceeded"}',
@@ -1052,6 +1076,7 @@ void main() {
       expect(result.sizeBytes, previewPayload.length);
       expect(result.sha256, previewSha);
       expect(transport.metadataCalls, <Uri>[
+        appUpdateReleasesManifestUri,
         appUpdateReleasesUri,
         appUpdatePreviewFallbackUri,
       ]);
@@ -1095,7 +1120,10 @@ void main() {
             body: '',
           ),
         ),
-        throwsUpdate('检查更新失败，更新服务暂时不可用，请稍后重试'),
+        throwsUpdateCode(
+          '更新服务暂时受限，请稍后重试',
+          appUpdateServiceLimitedCode,
+        ),
       );
       await expectLater(
         checkWithFallback(
@@ -1105,7 +1133,10 @@ void main() {
             body: '',
           ),
         ),
-        throwsUpdate('检查更新失败，更新服务暂时不可用，请稍后重试'),
+        throwsUpdateCode(
+          '更新服务暂时受限，请稍后重试',
+          appUpdateServiceLimitedCode,
+        ),
       );
     });
 
@@ -1167,8 +1198,8 @@ void main() {
       );
     });
 
-    test('preview 回退后判定已是最新时返回无更新', () async {
-      final transport = ScriptedTransport();
+    test('preview 回退后判定无更新时抛受限错误，不误报已是最新', () async {
+      final transport = testTransport();
       transport.setMetadataJson(
         appUpdateReleasesUri,
         '{"message":"API rate limit exceeded"}',
@@ -1176,9 +1207,18 @@ void main() {
       );
       transport.setMetadataJson(appUpdatePreviewFallbackUri, previewJson);
 
-      final result = await androidCatalog(transport)
-          .check(const AppVersion('1.0.1', 2));
-      expect(result, isNull);
+      await expectLater(
+        androidCatalog(transport).check(const AppVersion('1.0.1', 2)),
+        throwsUpdateCode(
+          '更新服务暂时受限，请稍后重试',
+          appUpdateServiceLimitedCode,
+        ),
+      );
+      expect(transport.metadataCalls, <Uri>[
+        appUpdateReleasesManifestUri,
+        appUpdateReleasesUri,
+        appUpdatePreviewFallbackUri,
+      ]);
     });
 
     test('API 成功但数据有问题时不回退 preview', () async {
@@ -1189,7 +1229,10 @@ void main() {
         androidCatalog(transport).check(const AppVersion('1.0.0', 1)),
         throwsUpdate('更新信息格式错误'),
       );
-      expect(transport.metadataCalls, <Uri>[appUpdateReleasesUri]);
+      expect(transport.metadataCalls, <Uri>[
+        appUpdateReleasesManifestUri,
+        appUpdateReleasesUri,
+      ]);
     });
 
     test('API 成功但新版缺资产时不回退 preview', () async {
@@ -1200,19 +1243,47 @@ void main() {
         androidCatalog(transport).check(const AppVersion('1.0.0', 1)),
         throwsUpdate('新版本缺少 Android 安装包'),
       );
-      expect(transport.metadataCalls, <Uri>[appUpdateReleasesUri]);
+      expect(transport.metadataCalls, <Uri>[
+        appUpdateReleasesManifestUri,
+        appUpdateReleasesUri,
+      ]);
     });
 
-    test('API 其他非 200、协议错误不回退 preview', () async {
+    test('API 其他非 200 仍回退 preview，协议错误不回退', () async {
       final serverError = apiTransport(
         const AppUpdateMetadataResult(statusCode: 500, body: ''),
       );
       serverError.setMetadataJson(appUpdatePreviewFallbackUri, previewJson);
+      final result = await androidCatalog(
+        serverError,
+      ).check(const AppVersion('1.0.0', 1));
+      expect(result, isNotNull);
+      expect(result!.version, const AppVersion('1.0.1', 2));
+      expect(serverError.metadataCalls, <Uri>[
+        appUpdateReleasesManifestUri,
+        appUpdateReleasesUri,
+        appUpdatePreviewFallbackUri,
+      ]);
+
+      final serverErrorNoPreview = apiTransport(
+        const AppUpdateMetadataResult(statusCode: 500, body: ''),
+      );
+      serverErrorNoPreview.setMetadataJson(
+        appUpdatePreviewFallbackUri,
+        '',
+        statusCode: 404,
+      );
       await expectLater(
-        androidCatalog(serverError).check(const AppVersion('1.0.0', 1)),
+        androidCatalog(
+          serverErrorNoPreview,
+        ).check(const AppVersion('1.0.0', 1)),
         throwsUpdate('检查更新失败，更新服务暂时不可用，请稍后重试'),
       );
-      expect(serverError.metadataCalls, <Uri>[appUpdateReleasesUri]);
+      expect(serverErrorNoPreview.metadataCalls, <Uri>[
+        appUpdateReleasesManifestUri,
+        appUpdateReleasesUri,
+        appUpdatePreviewFallbackUri,
+      ]);
 
       final protocol = apiTransport(
         const AppUpdateTransportException(
@@ -1224,7 +1295,10 @@ void main() {
         androidCatalog(protocol).check(const AppVersion('1.0.0', 1)),
         throwsUpdate('检查更新失败，请稍后重试'),
       );
-      expect(protocol.metadataCalls, <Uri>[appUpdateReleasesUri]);
+      expect(protocol.metadataCalls, <Uri>[
+        appUpdateReleasesManifestUri,
+        appUpdateReleasesUri,
+      ]);
     });
   });
 
@@ -1255,7 +1329,7 @@ void main() {
             : linuxPayload;
         final sha = platform == AppUpdatePlatform.macos ? macSha : linuxSha;
         final assetName = platform.assetName!;
-        final transport = ScriptedTransport();
+        final transport = testTransport();
         transport.setMetadataJson(
           appUpdateReleasesUri,
           jsonOf(<Object?>[
@@ -1287,7 +1361,11 @@ void main() {
         expect(result.sizeBytes, payload.length);
         expect(result.sha256, sha, reason: platform.name);
         expect(result.hasDownloadAsset, isTrue);
-        expect(transport.metadataCalls, <Uri>[appUpdateReleasesUri, sumsUri]);
+        expect(transport.metadataCalls, <Uri>[
+          appUpdateReleasesManifestUri,
+          appUpdateReleasesUri,
+          sumsUri,
+        ]);
       }
     });
 
@@ -1304,7 +1382,7 @@ void main() {
           required String version,
           required int build,
         }) {
-          final transport = ScriptedTransport();
+          final transport = testTransport();
           transport.setMetadataJson(
             appUpdateReleasesUri,
             jsonOf(<Object?>[
@@ -1386,7 +1464,7 @@ void main() {
           const AppVersion('1.0.1.x', 1),
           const AppVersion('1.0.1', -1),
         ]) {
-          final transport = ScriptedTransport();
+          final transport = testTransport();
           await expectLater(
             catalogOf(platform, transport).check(current),
             throwsUpdate('当前版本信息无效'),
@@ -1404,7 +1482,7 @@ void main() {
         AppUpdatePlatform.macos,
         AppUpdatePlatform.linux,
       ]) {
-        final transport = ScriptedTransport();
+        final transport = testTransport();
         transport.setMetadataJson(
           appUpdateReleasesUri,
           jsonOf(<Object?>[
@@ -1435,7 +1513,7 @@ void main() {
       String body = '<!-- legado-cross-version: 1.0.14+15 -->',
       List<Object?> assets = const <Object?>[],
     }) {
-      final transport = ScriptedTransport();
+      final transport = testTransport();
       transport.setMetadataJson(
         appUpdateReleasesUri,
         jsonOf(<Object?>[
@@ -1460,7 +1538,10 @@ void main() {
       expect(result.hasDownloadAsset, isFalse);
       expect(result.sizeBytes, 0);
       expect(result.sha256, '');
-      expect(transport.metadataCalls, <Uri>[appUpdateReleasesUri]);
+      expect(transport.metadataCalls, <Uri>[
+        appUpdateReleasesManifestUri,
+        appUpdateReleasesUri,
+      ]);
     });
 
     test('iOS 按 semver+build 比较：三段更高即可，相同三段比较 build', () async {
@@ -1544,11 +1625,14 @@ void main() {
       ).check(const AppVersion('1.0.13', 14));
       expect(result, isNotNull);
       expect(result!.hasDownloadAsset, isFalse);
-      expect(transport.metadataCalls, <Uri>[appUpdateReleasesUri]);
+      expect(transport.metadataCalls, <Uri>[
+        appUpdateReleasesManifestUri,
+        appUpdateReleasesUri,
+      ]);
     });
 
     test('iOS 支持 preview.json 回退', () async {
-      final transport = ScriptedTransport();
+      final transport = testTransport();
       transport.setMetadataJson(
         appUpdateReleasesUri,
         '{"message":"API rate limit exceeded"}',
@@ -1575,6 +1659,7 @@ void main() {
         Uri.parse(appUpdateReleasePageUrl('preview-c6af740')),
       );
       expect(transport.metadataCalls, <Uri>[
+        appUpdateReleasesManifestUri,
         appUpdateReleasesUri,
         appUpdatePreviewFallbackUri,
       ]);
