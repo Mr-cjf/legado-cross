@@ -1,7 +1,9 @@
+import 'dart:async';
 import 'dart:convert';
 
 import '../contracts/rule_engine.dart';
 import '../parser/conditional_static_selector.dart';
+import '../services/http_log_sanitizer.dart';
 import 'css_rule.dart';
 import 'html_xpath.dart';
 import 'js_evaluator.dart';
@@ -12,6 +14,14 @@ import 'regex_rule.dart';
 import 'rule_parser.dart';
 import 'static_pure_js.dart';
 import 'static_url_transform.dart';
+
+/// `@js:` / `<js>` 路由：规则前缀（若有）、脚本正文、未闭合说明与标记类型。
+typedef _JsRoute = ({
+  String? baseRule,
+  String script,
+  String? incompleteReason,
+  String kind,
+});
 
 /// 支持求值会话透传的 [JsEvaluator] 扩展接口。
 ///
@@ -512,9 +522,7 @@ class DefaultRuleEngine implements JsExecutionRuleEngine {
     return -1;
   }
 
-  ({String? baseRule, String script, String? incompleteReason})? _findJsRoute(
-    String rule,
-  ) {
+  _JsRoute? _findJsRoute(String rule) {
     var depth = 0;
     String? quote;
     var i = 0;
@@ -551,6 +559,7 @@ class DefaultRuleEngine implements JsExecutionRuleEngine {
           baseRule: base.isEmpty ? null : base,
           script: rule.substring(i + 4),
           incompleteReason: null,
+          kind: '@js',
         );
       }
       if (depth == 0 && rule.startsWith('<js>', i)) {
@@ -559,6 +568,7 @@ class DefaultRuleEngine implements JsExecutionRuleEngine {
           baseRule: null,
           script: close < 0 ? rule : rule.substring(i + 4, close),
           incompleteReason: _jsTagIncompleteReason(rule, i, close),
+          kind: '<js>',
         );
       }
       i++;
@@ -580,7 +590,7 @@ class DefaultRuleEngine implements JsExecutionRuleEngine {
   }
 
   Future<List<String>> _evalJsRoute(
-    ({String? baseRule, String script, String? incompleteReason}) route,
+    _JsRoute route,
     Object? content,
     RuleContext ctx,
     RuleResultMode mode,
@@ -658,6 +668,7 @@ class DefaultRuleEngine implements JsExecutionRuleEngine {
             diagnostics,
             session: session,
             execution: execution,
+            ruleLabel: _jsRouteLabel(route),
           );
         }
         return const <String>[];
@@ -677,6 +688,7 @@ class DefaultRuleEngine implements JsExecutionRuleEngine {
               diagnostics,
               session: session,
               execution: execution,
+              ruleLabel: _jsRouteLabel(route),
             ),
           );
         }
@@ -693,6 +705,7 @@ class DefaultRuleEngine implements JsExecutionRuleEngine {
       diagnostics,
       session: session,
       execution: execution,
+      ruleLabel: _jsRouteLabel(route),
     );
   }
 
@@ -898,6 +911,7 @@ class DefaultRuleEngine implements JsExecutionRuleEngine {
           diagnostics,
           session: session,
           execution: execution,
+          ruleLabel: '模板',
         );
       }
       return _evalTemplate(rule, ctx, mode, logs, diagnostics);
@@ -994,6 +1008,7 @@ class DefaultRuleEngine implements JsExecutionRuleEngine {
     bool asTemplate = false,
     RuleEvaluationSession? session,
     JsExecutionContext? execution,
+    String? ruleLabel,
   }) async {
     final evaluator = _js;
     if (evaluator == null) {
@@ -1065,13 +1080,15 @@ class DefaultRuleEngine implements JsExecutionRuleEngine {
       }
       return values;
     } catch (e) {
-      logs.add('[js] JS 执行失败: $e');
+      final message = _jsFailureMessage(e, ruleLabel: ruleLabel);
+      logs.add(message);
       _addDiagnostic(
         diagnostics,
         JsDiagnostic(
           code: RuleDiagnosticCode.jsException,
-          message: '[js] JS 执行失败: $e',
+          message: message,
           capability: 'js',
+          errorType: _safeJsErrorType(e),
         ),
       );
       return const <String>[];
@@ -1385,6 +1402,7 @@ class DefaultRuleEngine implements JsExecutionRuleEngine {
     List<JsDiagnostic> diagnostics, {
     RuleEvaluationSession? session,
     JsExecutionContext? execution,
+    String? ruleLabel,
   }) async {
     try {
       final result = await _invokeJs(
@@ -1406,13 +1424,15 @@ class DefaultRuleEngine implements JsExecutionRuleEngine {
       }
       return values;
     } catch (e) {
-      logs.add('[js] JS 执行失败: $e');
+      final message = _jsFailureMessage(e, ruleLabel: ruleLabel);
+      logs.add(message);
       _addDiagnostic(
         diagnostics,
         JsDiagnostic(
           code: RuleDiagnosticCode.jsException,
-          message: '[js] JS 执行失败: $e',
+          message: message,
           capability: 'js',
+          errorType: _safeJsErrorType(e),
         ),
       );
       return const <String>[];
@@ -1456,6 +1476,7 @@ class DefaultRuleEngine implements JsExecutionRuleEngine {
             diagnostics,
             session: session,
             execution: execution,
+            ruleLabel: r'##$## 模板',
           ),
         );
         continue;
@@ -1475,6 +1496,85 @@ class DefaultRuleEngine implements JsExecutionRuleEngine {
     }
     return filtered;
   }
+
+  /// JS 求值失败消息：规则名（若有）+ 脱敏异常类型与简要信息。
+  ///
+  /// 异常原文可能携带脚本正文、URL 查询串与凭据：只保留截断后的摘要，
+  /// 不回显完整规则脚本或异常栈；错误码仍固定为
+  /// [RuleDiagnosticCode.jsException]。
+  static String _jsFailureMessage(Object error, {String? ruleLabel}) {
+    final type = _safeJsErrorType(error);
+    String raw;
+    try {
+      raw = error.toString();
+    } catch (_) {
+      raw = '';
+    }
+    final detail = _safeDiagnosticFragment(raw, maxLength: 200);
+    final label = ruleLabel?.trim() ?? '';
+    final prefix = label.isEmpty ? '[js] JS 执行失败' : '[js] JS 执行失败（规则: $label）';
+    if (detail == null) return '$prefix: $type（详情已脱敏）';
+    return '$prefix: $type: $detail';
+  }
+
+  /// 脱敏异常类型：仅输出契约允许的固定分类，不暴露任意异常类名或泛型参数。
+  static String _safeJsErrorType(Object error) {
+    if (error is TimeoutException) return 'TimeoutException';
+    if (error is TypeError) return 'TypeError';
+    if (error is RangeError) return 'RangeError';
+    if (error is Error) return 'Error';
+    return 'other';
+  }
+
+  /// 诊断文本的安全摘要：去脚本正文、换行、URL 查询串/凭据并限长。
+  ///
+  /// 只用于定位，绝不回显完整规则脚本或异常栈。
+  static String? _safeDiagnosticFragment(
+    String? raw, {
+    required int maxLength,
+  }) {
+    var text = raw?.trim() ?? '';
+    if (text.isEmpty) return null;
+    // 先截断超长异常文本，避免对整段异常栈做正则扫描。
+    if (text.length > 4000) text = text.substring(0, 4000);
+    // 脚本标记及其后的正文不进入日志/诊断（`@js:` / `<js>` / `</js>`）。
+    final marker = _jsScriptMarker.firstMatch(text);
+    if (marker != null) text = text.substring(0, marker.start);
+    // 模板正文 `{{...}}` 视为脚本，整段丢弃。
+    text = text.replaceAll(_inlineTemplate, ' ');
+    // 残余的脚本特征文本（函数体、箭头函数、变量声明）整体舍弃。
+    if (_scriptLikeFragment.hasMatch(text)) text = '';
+    text = text.replaceAll(_whitespaceRun, ' ').trim();
+    // URL 的凭据与查询串/片段不进入消息（保留 scheme://host/path）。
+    text = text.replaceAllMapped(_urlUserInfo, (match) => '${match[1]}***@');
+    text = text.replaceAllMapped(
+      _urlQueryOrFragment,
+      (match) => '${match[1]}?***',
+    );
+    text = HttpLogSanitizer.redactBody(text).trim();
+    if (text.isEmpty) return null;
+    if (text.length <= maxLength) return text;
+    return '${text.substring(0, maxLength)}…';
+  }
+
+  /// `@js:` / `<js>` 规则名（若有前缀规则）+ 标记类型。
+  static String _jsRouteLabel(_JsRoute route) {
+    final base = _safeDiagnosticFragment(route.baseRule, maxLength: 60);
+    return base == null ? route.kind : '$base ${route.kind}';
+  }
+
+  static final RegExp _jsScriptMarker = RegExp(r'@js:|<js>|</js>');
+  static final RegExp _inlineTemplate = RegExp(r'\{\{[\s\S]*?\}\}');
+  static final RegExp _scriptLikeFragment = RegExp(
+    r'function\s*\(|=>|\b(?:var|let|const|return)\s|===|!==',
+  );
+  static final RegExp _whitespaceRun = RegExp(r'\s+');
+  static final RegExp _urlUserInfo = RegExp(
+    r'([A-Za-z][A-Za-z0-9+.\-]*://)[^\s/?#@]+@',
+  );
+  static final RegExp _urlQueryOrFragment = RegExp(
+    r'([A-Za-z][A-Za-z0-9+.\-]*://[^\s?#]+)[?#][^\s]*',
+  );
 
   static void _addDiagnostic(
     List<JsDiagnostic> diagnostics,
