@@ -151,6 +151,9 @@ class _ReaderPageState extends State<ReaderPage>
 
   // ---- 界面状态 ----
   bool _chromeVisible = true;
+  /// 正文子树宿主：菜单显隐会在 Column / Stack 之间换结构，用 GlobalKey 保留
+  /// 子树，滚动位置与已排版内容不会因切换菜单被重建。
+  final _bodyHostKey = GlobalKey(debugLabel: '阅读正文宿主');
   bool? _tocSideOpen;
   bool? _styleSideOpen;
   bool _exitPending = false;
@@ -1629,12 +1632,14 @@ class _ReaderPageState extends State<ReaderPage>
       compactLandscape: compactLandscape,
     );
     final topRegion = _ChromeRegion(
+      key: const ValueKey('reader-top-chrome'),
       visible: chromeVisible,
       child: _imageMode
           ? _buildImageHeader(palette)
           : _buildTopBar(palette, compactLandscape: compactLandscape),
     );
     final bottomRegion = _ChromeRegion(
+      key: const ValueKey('reader-bottom-dock'),
       visible: chromeVisible,
       child: _imageMode
           ? _buildImageControls(
@@ -1644,12 +1649,17 @@ class _ReaderPageState extends State<ReaderPage>
             )
           : _buildTextDock(palette, bottom, compactLandscape: compactLandscape),
     );
-    final body = RefreshIndicator(
-      key: const ValueKey('reader-content-refresh'),
-      onRefresh: _refreshChapter,
-      color: palette.accent,
-      backgroundColor: palette.surface,
-      child: _buildBodyArea(mode: mode),
+    // 菜单显隐会切换 Column / Stack 结构：正文子树挂 GlobalKey 保留，
+    // 滚动位置与已排版内容不因切换菜单重建。
+    final body = KeyedSubtree(
+      key: _bodyHostKey,
+      child: RefreshIndicator(
+        key: const ValueKey('reader-content-refresh'),
+        onRefresh: _refreshChapter,
+        color: palette.accent,
+        backgroundColor: palette.surface,
+        child: _buildBodyArea(mode: mode),
+      ),
     );
     if (_imageMode) {
       // 图文页的工具栏与缩放/进度条始终可见，保留占位布局以免长期遮挡图片。
@@ -1661,7 +1671,18 @@ class _ReaderPageState extends State<ReaderPage>
         ],
       );
     }
-    // 正文与上下菜单叠放：菜单只是覆盖层，隐藏后正文铺满整屏，不再留下占位空白。
+    if (chromeVisible) {
+      // 菜单可见时正文让出顶/底栏的真实高度：分页按避让后的高度排版、
+      // 滚动按避让后的视口滚动，底栏不再盖住正文末行。
+      return Column(
+        children: [
+          topRegion,
+          Expanded(child: body),
+          bottomRegion,
+        ],
+      );
+    }
+    // 菜单隐藏时正文铺满整屏；菜单只作为不可交互的覆盖层保留淡出过渡。
     return Stack(
       children: [
         Positioned.fill(child: body),
@@ -2610,7 +2631,7 @@ class _ReaderPageState extends State<ReaderPage>
       1.0,
       math.min(availWidth - horizontalPadding * 2, 690.0),
     );
-    // 菜单改为覆盖层后正文不再让位，上下只保留极小的呼吸间距。
+    // 菜单可见时正文已经让出顶/底栏高度，页内上下只保留极小的呼吸间距。
     const verticalPadding = 8.0;
     final contentHeight = math.max(1.0, availHeight - verticalPadding * 2);
     const columnGap = 36.0;
@@ -2640,7 +2661,8 @@ class _ReaderPageState extends State<ReaderPage>
       _pagination = pagination;
       _paginationKey = layoutKey;
       _pageIndex = pagination.pageIndexForOffset(_pendingOffset);
-      _pendingOffset = pagination.offsetForPage(_pageIndex);
+      // 重排（菜单显隐、旋转、改字号）只重算所在页，不把锚点挪到新页首：
+      // 锚点留在原字符偏移上，撤销重排后能回到原来那一页；翻页时才归一。
       _schedulePaginationRebuild();
     }
     _layoutColumns = columns;
@@ -3012,9 +3034,14 @@ Widget _readerTextButton(
   );
 }
 
-/// 顶栏 / 底栏的显隐过渡：仅控制覆盖层的透明度与可交互性，不占正文尺寸。
+/// 顶栏 / 底栏的显隐过渡：只控制透明度与可交互性，占不占正文尺寸由
+/// `_buildReaderColumn` 选用的 Column / Stack 决定。
 class _ChromeRegion extends StatelessWidget {
-  const _ChromeRegion({required this.visible, required this.child});
+  const _ChromeRegion({
+    super.key,
+    required this.visible,
+    required this.child,
+  });
 
   final bool visible;
   final Widget child;
