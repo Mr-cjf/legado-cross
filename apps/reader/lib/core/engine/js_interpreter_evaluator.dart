@@ -70,6 +70,11 @@
 ///   操作前校验目标与可信来源同 scheme / host / 有效端口：有非空 `sourceUrl`
 ///   时只认该来源，未提供 `sourceUrl` 时回退当前规则 `baseUrl`；拒绝
 ///   userinfo 与不可信来源并脱敏诊断）；
+/// - 全局函数 `getCookie(url[, key])`：与 `cookie.getCookie(url)` 同一实现
+///   （同样只在注入 [cookieStore] 时提供）。Legado 脚本与 jsLib 在顶层 / 普通
+///   函数调用位置写 `getCookie(...)`（含 `this.getCookie(...)`，非严格函数
+///   调用时 `this` 是 globalThis）不再抛 ReferenceError；第二参数（tag/key
+///   形态）忽略，[CookieStore] 只支持按 URL 读取；
 /// - 异步 HTTP 宿主桥 `java.ajax(url)` / `java.connect(url)`：仅在同时注入
 ///   [httpClient] 且当前规则具备可校验的安全上下文（`sourceUrl` / `sourceKey`
 ///   可解析为公网 HTTP(S) 基址）时开放，见 [JsHttpBridge.forClient] 与
@@ -698,9 +703,20 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
     interpreter.setGlobal('Env', _buildJsEnvGlobal(context));
     final store = cookieStore;
     if (store != null) {
+      final cookieBridge = _cookieBridge(
+        store,
+        context.baseUrl,
+        context.sourceUrl,
+        onHostError,
+      );
+      interpreter.setGlobal('cookie', cookieBridge);
+      // Legado 顶层全局函数 `getCookie(url[, key])`：与 `cookie.getCookie(url)`
+      // 共用同一实现。魔丸小说 jsLib 的 `Api()` 写 `this.getCookie(...)`，在
+      // 顶层 / 普通函数调用时 `this` 是 globalThis，全局缺少 getCookie 会抛
+      // E_JS_EXCEPTION；与 `cookie` 对象一样只在注入 CookieStore 时提供。
       interpreter.setGlobal(
-        'cookie',
-        _cookieBridge(store, context.baseUrl, context.sourceUrl, onHostError),
+        'getCookie',
+        _globalGetCookieBridge(cookieBridge['getCookie']),
       );
     }
     // 书源内联 JS 库 `jsLib`：预检与库源码求值都在 [_preparedInterpreter]
@@ -965,6 +981,7 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
     'cache',
     'source',
     'cookie',
+    'getCookie',
     'infoMap',
     r'$$$',
   };
@@ -1909,6 +1926,25 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
       'setCookie': setCookie,
       'removeCookie': removeCookie,
     };
+  }
+
+  /// 顶层全局 `getCookie(url[, key])` 桥：复用 `cookie.getCookie(url)` 的实现。
+  ///
+  /// - 单参 `url`：语义与 `cookie.getCookie(url)` 完全一致（缺省 / 空串回退当前
+  ///   规则 `baseUrl`，返回 Cookie 请求头文本，无 Cookie 返回空串；目标与可信
+  ///   来源校验、脱敏诊断沿用 [_cookieBridge] 的同一逻辑）；
+  /// - 第二参数（Legado 的 tag/key 形态）：[CookieStore] 只有按 URL 读取能力、
+  ///   没有 tag/key 查询接口，因此忽略第二参数，仍按 URL 语义读取。
+  static dynamic _globalGetCookieBridge(dynamic readCookie) {
+    final read = readCookie as Function;
+    dynamic getCookie([dynamic url = _unset, dynamic key = _unset]) {
+      // 忽略 key：底层 CookieStore 不支持按 tag/key 查询。
+      return Function.apply(read, <dynamic>[
+        identical(url, _unset) ? null : url,
+      ]);
+    }
+
+    return getCookie;
   }
 
   /// 解析并严格校验 Cookie 目标/可信来源：只接受无 userinfo、端口有效的
