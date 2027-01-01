@@ -674,6 +674,53 @@ class SigningWorkflowContractTest(unittest.TestCase):
         self.assertIn("needs.build-ios-release.result != 'failure'", merge)
         self.assertIn("build-ios-release", merge.split("needs:", 1)[1].split("if:", 1)[0])
 
+    # ---- 按平台路径选端与单平台发版契约 ----
+
+    def test_platform_selective_release_contract(self):
+        selector = self.ci_text.split("select-targets:", 1)[1].split("analyze-test:", 1)[0]
+        # push 选端直接消费脚本输出，不再内联覆写强制五端全选。
+        self.assertIn(
+            'python3 scripts/ci_changed_targets.py "$BEFORE" "$AFTER" >> "$GITHUB_OUTPUT"',
+            selector,
+        )
+        self.assertNotIn("push_targets.txt", selector)
+        self.assertNotIn("any(", selector)
+        self.assertNotIn("ios_changed", selector)
+        for name in ("android", "windows", "linux", "macos", "ios"):
+            self.assertIn(
+                f"{name}: ${{{{ steps.push.outputs.{name} || steps.manual.outputs.{name} }}}}",
+                selector,
+            )
+        summary = self._job_blocks()["build-summary"]
+        # 汇总表按 select-targets 的逐端结果判定，未选中平台显示“已按条件跳过”。
+        for name in (
+            "E_ANDROID_TEST",
+            "E_WINDOWS_RELEASE",
+            "E_LINUX_RELEASE",
+            "E_MACOS_RELEASE",
+            "E_IOS_RELEASE",
+        ):
+            self.assertIn(f'"${{{name}:-false}}"', summary)
+        self.assertIn("row 'Android 正式签名' \"$R_ANDROID_SIGN\" \"$E_ANDROID_SIGN\"", summary)
+        self.assertIn("row '发行校验和合并' \"$R_MERGE\" \"$E_MERGE\"", summary)
+        self.assertIn("E_ANDROID_SIGN: ${{", summary)
+        self.assertIn("E_MERGE: ${{", summary)
+        # 合并校验和按实际成功平台动态收集 SHA256SUMS.txt，无硬编码多端清单。
+        merge = self._job_blocks()["merge-checksums"]
+        self.assertIn(
+            "mapfile -t sums < <(find build/release-artifacts -mindepth 2 "
+            "-maxdepth 2 -name SHA256SUMS.txt | sort)",
+            merge,
+        )
+        for name in (
+            "sign-android",
+            "build-windows-release",
+            "build-linux-release",
+            "build-macos-release",
+            "build-ios-release",
+        ):
+            self.assertIn(f"if: needs.{name}.result == 'success'", merge)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -58,6 +58,20 @@ MACOS_ASSET = "legado-cross-macos-universal.zip"
 IOS_ASSET = "legado-cross-ios.ipa"
 # 可选平台资产：老 Release 没有它们，仅在资产存在时才要求补齐 SHA-256。
 EXTRA_ASSETS = (MACOS_ASSET, IOS_ASSET)
+# 核心平台资产：老调用未提供资产清单时按「存在」处理（兼容旧行为）。
+CORE_ASSETS = (
+    "legado-cross-android.apk",
+    "legado-cross-windows-x64.zip",
+    "legado-cross-linux-x64.tar.gz",
+    "SHA256SUMS.txt",
+)
+# README 下载入口行里每个平台链接的资产名与锚点文案。
+DOWNLOAD_LINKS = (
+    ("legado-cross-android.apk", "下载 Android APK"),
+    ("legado-cross-windows-x64.zip", "下载 Windows x64 ZIP"),
+    (MACOS_ASSET, "下载 macOS Universal ZIP"),
+    (IOS_ASSET, "下载 iOS IPA"),
+)
 COPY_SUFFIXES = (
     ("legado-cross-android.apk", "legado-cross-android-{v}.apk"),
     ("legado-cross-windows-x64.zip", "legado-cross-windows-x64-{v}.zip"),
@@ -140,6 +154,21 @@ class Ctx:
         if asset is None or not asset.sha256:
             raise SyncError(f"Release {self.tag} 缺少资产或其 SHA-256：{name}")
         return asset
+
+    def has_asset(self, name: str) -> bool:
+        """本次 Release 是否含该资产。
+
+        资产清单为空（旧调用/单测未填）时回退到旧口径：核心资产视为存在，
+        macOS/iOS 由 `has_macos` / `has_ios` 决定。单平台 Release 只含部分资产时
+        严格按实际资产判断，避免生成失效链接。
+        """
+        if self.assets:
+            return name in self.assets
+        if name == MACOS_ASSET:
+            return self.has_macos
+        if name == IOS_ASSET:
+            return self.has_ios
+        return name in CORE_ASSETS
 
 
 # ---------------------------------------------------------------------------
@@ -521,8 +550,13 @@ def sync_update_manifests(
 
     两份清单共用同一份最新正式版条目：静态主源供新版 App 直接读取（不消耗 GitHub
     API 额度），回退清单供旧版 App 在 API 403/429/超时/连接失败时兜底。
+
+    `updates/preview.json` 是 App 内单 APK 更新清单：仅当本次 Release 含 Android
+    安装包时才更新它，否则保持原样（单平台改动不会把 App 内更新入口指向别的平台）。
     """
     for relative in MANIFEST_FILES:
+        if relative == PREVIEW_MANIFEST and not ctx.has_asset("legado-cross-android.apk"):
+            continue
         path = root / relative
         before = read_manifest(root, relative)
         after = render_manifest(relative, ctx, before)
@@ -682,19 +716,26 @@ def apply_readme(text: str, ctx: Ctx, warnings: list[str]) -> str:
         return line.startswith("**[下载 Android APK]")
 
     def fix_download(line: str) -> str:
-        parts = [
-            f"**[下载 Android APK]({ctx.release_base}/legado-cross-android-{ctx.semver}.apk)**",
-            f"**[下载 Windows x64 ZIP]({ctx.release_base}/legado-cross-windows-x64-{ctx.semver}.zip)**",
-        ]
-        if ctx.has_macos:
-            parts.append(
-                f"**[下载 macOS Universal ZIP]({ctx.release_base}/legado-cross-macos-universal-{ctx.semver}.zip)**"
+        appended: list[str] = []
+        for asset_name, label in DOWNLOAD_LINKS:
+            if not ctx.has_asset(asset_name):
+                # 本次 Release 未含该平台：保留原有链接，绝不生成失效链接。
+                continue
+            url = f"{ctx.release_base}/{ctx.copy_name(asset_name)}"
+            pattern = re.compile(
+                r"(\*\*\[" + re.escape(label) + r"\]\()([^)]*)(\)\*\*)"
             )
-        if ctx.has_ios:
-            parts.append(
-                f"**[下载 iOS IPA]({ctx.release_base}/legado-cross-ios-{ctx.semver}.ipa)**"
-            )
-        return "　".join(parts)
+            if pattern.search(line):
+                line = pattern.sub(
+                    lambda match, value=url: f"{match.group(1)}{value}{match.group(3)}",
+                    line,
+                    count=1,
+                )
+            else:
+                appended.append(f"**[{label}]({url})**")
+        if appended:
+            line = "　".join([line, *appended]) if line else "　".join(appended)
+        return line
 
     text = replace_line(text, is_download, fix_download, warnings, "README 下载入口")
 
