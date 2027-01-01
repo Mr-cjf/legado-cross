@@ -4,7 +4,9 @@
 /// 脚本内容，也不加载外部脚本：
 /// - 输入必须是内联源码，外部脚本 URL（`scheme://...`、协议相对 `//host`、
 ///   `data:` 或 JSON 映射 `{"名称":"https://.../jsLib.js"}`）直接拒绝，并给
-///   出「外部 jsLib URL 不支持」专用诊断原因（不回显 URL 原文）；
+///   出「外部 jsLib URL 不支持」专用诊断原因（不回显 URL 原文）；求值器可
+///   先用 [JsLibraryScope.externalJsLibUrls] 取出 JSON 映射中的 http(s) URL
+///   拉取并内联，再交给本模块预检；
 /// - 输入非空、长度不超过 [JsLibraryScope.maxLibraryLength]、顶层函数声明
 ///   个数不超过 [JsLibraryScope.maxFunctions]、顶层字面量绑定个数与其中字符串
 ///   总长度不超过 [JsLibraryScope.maxStringBindings] 等上限；
@@ -245,6 +247,64 @@ class JsLibraryScope {
     return 'JSON 映射 URL';
   }
 
+  /// 解析 JSON 映射形态的外部 jsLib URL：`{"名称":"https://.../jsLib.js"}` 与
+  /// 数组元素中的外部 URL 值。
+  ///
+  /// 返回 null 表示输入不是外部 URL 的 JSON 映射（内联源码、整段纯 URL、
+  /// `data:`、协议相对 URL，或 JSON 映射中不含外部 URL）；否则返回按出现
+  /// 顺序去重的 http(s) URL 列表与是否出现非 http(s) 的外部 URL 形态
+  /// （`file:`、`data:`、协议相对 URL 等）：出现时调用方必须整体拒绝、不得
+  /// 拉取。不回显 URL 原文。
+  static ({List<String> urls, bool unsupported})? externalJsLibUrls(
+    String source,
+  ) {
+    final trimmed = source.trim();
+    if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) return null;
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(trimmed);
+    } catch (_) {
+      return null;
+    }
+    final urls = <String>[];
+    final seen = <String>{};
+    var unsupported = false;
+    void collect(Object? node) {
+      if (node is String) {
+        final value = node.trim();
+        if (!_externalUrlPattern.hasMatch(value)) return;
+        if (_isHttpUrl(value)) {
+          if (seen.add(value)) urls.add(value);
+        } else {
+          unsupported = true;
+        }
+        return;
+      }
+      if (node is Map) {
+        for (final value in node.values) {
+          collect(value);
+        }
+        return;
+      }
+      if (node is List) {
+        for (final value in node) {
+          collect(value);
+        }
+      }
+    }
+
+    collect(decoded);
+    if (!unsupported && urls.isEmpty) return null;
+    return (urls: List<String>.unmodifiable(urls), unsupported: unsupported);
+  }
+
+  /// 是否 http(s) 脚本地址（只做前缀判断；主机、端口与私网等目标校验由
+  /// 调用方的受限 HTTP 桥完成）。
+  static bool _isHttpUrl(String url) {
+    final lower = url.toLowerCase();
+    return lower.startsWith('http://') || lower.startsWith('https://');
+  }
+
   /// 单个外部 URL 的形态描述。
   static String _externalUrlFormOf(String url) {
     if (url.startsWith('//')) return '协议相对 URL';
@@ -344,7 +404,7 @@ class JsLibraryScope {
         return JsLibraryScopeResult.rejected(
           JsLibraryScopeError.unsupportedDeclaration,
           'JS 库顶层第 ${index + 1} 项不是允许的有名同步函数声明、'
-              '字面量绑定或字面量赋值',
+          '字面量绑定或字面量赋值',
         );
       }
       final name = statement.id.name;
@@ -493,7 +553,7 @@ class JsLibraryScope {
       return JsLibraryScopeResult.rejected(
         JsLibraryScopeError.unsupportedDeclaration,
         'JS 库顶层第 ${index + 1} 项不是允许的有名同步函数声明、'
-            '字面量绑定或字面量赋值',
+        '字面量绑定或字面量赋值',
       );
     }
     final target = expression.left;
@@ -643,7 +703,7 @@ class JsLibraryScope {
               return fail(
                 JsLibraryScopeError.tooLarge,
                 'JS 库顶层字面量中的字符串值超出长度上限'
-                    '（$maxBindingValueLength）',
+                '（$maxBindingValueLength）',
               );
             }
             total += text.length;

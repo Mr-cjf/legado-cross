@@ -41,7 +41,12 @@
 ///   在本次求值前把库声明装入全局作用域，`@js` / `<js>` / `{{}}` 脚本可
 ///   直接调用库函数（对齐 Legado 的书源级 JS 库）；预检失败或命中保留名时
 ///   不注入并追加固定脱敏诊断，规则脚本本身仍按原样求值。未配置 `jsLib`
-///   的书源行为不变；
+///   的书源行为不变；JSON 映射形态的外部 URL
+///   （`{"名称":"https://.../jsLib.js"}`，见
+///   [JsLibraryScope.externalJsLibUrls]）在条目首次建立时经受限 HTTP 桥
+///   （仅公网 HTTP(S) 目标、逐跳重定向校验、超时与响应大小上限）拉取并
+///   内联为库源码，再走同一静态预检，拉取结果随缓存条目复用、不重复拉取；
+///   拉取失败或内容不合规时不注入并追加固定脱敏诊断；
 /// - 规则临时变量桥 `java.put(key, value)` / `java.get(key)`：每次求值只
 ///   绑定一次 [JsRuleVariablesView]（未注入 [ruleVariables] 时使用单次临时
 ///   表，仅本次求值内可见）。`java.put` 同步写入，实参按 JS 语义 `String()`
@@ -280,6 +285,15 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
   /// 防止脚本循环非法调用造成无界内存增长。
   static const int maxHostDiagnostics = 16;
 
+  /// 外部 jsLib（JSON 映射 URL）单个响应体的大小上限（字节）。
+  static const int maxExternalJsLibBytes = 512 * 1024;
+
+  /// 外部 jsLib（JSON 映射 URL）单次请求的超时预算。
+  static const Duration externalJsLibTimeout = Duration(seconds: 10);
+
+  /// 外部 jsLib（JSON 映射 URL）单次最多拉取的 URL 个数。
+  static const int maxExternalJsLibUrls = 8;
+
   // 保留 const 构造兼容；可变生命周期按求值器实例隔离，不放入共享缓存。
   static final Expando<_EvaluatorExecutionState> _executionStates =
       Expando<_EvaluatorExecutionState>();
@@ -516,7 +530,7 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
     // jsLib 预检/求值）按 (sourceKey, jsLib, enableToast, enableJsoup, cookie
     // 桥) 缓存；下面所有与本次内容、上下文、预算绑定的状态逐个重建。
     final cacheStore = _interpreterCache;
-    final entry = _preparedInterpreter(cacheStore, context, execution);
+    final entry = await _preparedInterpreter(cacheStore, context, execution);
     final interpreter = entry.interpreter;
     final libraryDiagnostic = entry.libraryDiagnostic;
     if (libraryDiagnostic != null) {
@@ -702,9 +716,7 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
         final libraryCode = entry.libraryLoaded ? null : entry.libraryCode;
         if (libraryCode != null) {
           executedCode = libraryCode;
-          await execution.guard(
-            () => interpreter.evalAsyncToDart(libraryCode),
-          );
+          await execution.guard(() => interpreter.evalAsyncToDart(libraryCode));
           entry.libraryLoaded = true;
         }
         executedCode = code;
@@ -720,9 +732,7 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
           try {
             executedCode = '(async function(){\n$code\n})()';
             value = await execution.guard(
-              () => interpreter.evalAsyncToDart(
-                executedCode,
-              ),
+              () => interpreter.evalAsyncToDart(executedCode),
             );
           } catch (retryError) {
             scriptError = retryError;
@@ -746,8 +756,8 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
     // 失败时直接剔除条目——半途停止的求值可能留下悬挂帧与残留 Promise，
     // 绝不复用被污染的解释器。脚本声明了与库函数同名的全局时同样剔除，因为
     // 库函数已被遮蔽且无法就地恢复。
-    final shadowedLibrary = declaredNames != null &&
-        declaredNames.any(entry.libraryNames.contains);
+    final shadowedLibrary =
+        declaredNames != null && declaredNames.any(entry.libraryNames.contains);
     if (scriptError != null || declaredNames == null || shadowedLibrary) {
       cacheStore.discard(entry);
     } else {
@@ -827,8 +837,7 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
           scriptLine: metadata.scriptLine,
           scriptCol: metadata.scriptCol,
           diagnosticCode: RuleDiagnosticCode.capabilityUnsupported,
-          message:
-              '[js] 宿主成员 java.$unknownMember 不存在或未注入，能力不支持',
+          message: '[js] 宿主成员 java.$unknownMember 不存在或未注入，能力不支持',
           member: unknownMember,
         );
       }
@@ -880,6 +889,8 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
   /// 本身仍继续求值，不因库不合法而丢失原有脚本能力。
   /// 外部脚本 URL（[JsLibraryScope.isExternalScriptUrl]）透出「外部 jsLib
   /// URL 不支持」专用文案（不回显 URL 原文），其余预检失败保持通用文案。
+  /// JSON 映射中全为 http(s) URL 的形态不进入本方法（保留名判定与预检在
+  /// [_loadExternalJsLibrary] 拉取内联后执行），非 http(s) 形态仍在此拒绝。
   static ({String? code, JsDiagnostic? diagnostic}) _prepareJsLibrary(
     String? raw,
   ) {
@@ -939,23 +950,42 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
   /// 缓存键只由「决定解释器里注入什么」的条件组成（见
   /// [JsInterpreterCacheKey]）：`sourceKey` / `jsLib` / `enableToast` /
   /// `enableJsoup` / 是否注入 `cookie` 桥。命中时不再重复 jsLib 预检与库源码
-  /// 求值；同键条目正在被另一次求值占用时，本次回退新建临时解释器（不入
-  /// 缓存），绝不并发共用同一个 VM。
-  JsInterpreterCacheEntry _preparedInterpreter(
+  /// 求值（外部 jsLib URL 的拉取结果同样随条目复用，不重复拉取）；同键条目
+  /// 正在被另一次求值占用时，本次回退新建临时解释器（不入缓存），绝不并发
+  /// 共用同一个 VM。
+  Future<JsInterpreterCacheEntry> _preparedInterpreter(
     JsInterpreterCache cacheStore,
     RuleContext context,
     JsExecutionContext execution,
-  ) {
+  ) async {
+    final jsLib = (context.jsLib ?? '').trim();
     final key = JsInterpreterCacheKey(
       sourceKey: context.sourceKey ?? '',
-      jsLib: (context.jsLib ?? '').trim(),
+      jsLib: jsLib,
       enableToast: enableToast,
       enableJsoup: enableJsoup,
       hasCookieBridge: cookieStore != null,
     );
+    // 外部 jsLib URL（JSON 映射）：先建条目，拉取到内联源码后再回填库字段。
+    // 只拉取全为 http(s) URL 的形态；含非 http(s) 外部 URL（file:/data:/
+    // 协议相对等）时不拉取，交给 [_prepareJsLibrary] 按既有规则拒绝。
+    final external = JsLibraryScope.externalJsLibUrls(jsLib);
+    final externalUrls = external != null && !external.unsupported
+        ? external.urls
+        : const <String>[];
     final lease = cacheStore.lease(
       key: key,
       build: (interpreter) {
+        if (externalUrls.isNotEmpty) {
+          // 拉取是异步的：先建条目，随后在 await 之后回填库源码 / 诊断。
+          return JsInterpreterCacheEntry(
+            key: key,
+            interpreter: interpreter,
+            libraryCode: null,
+            libraryDiagnostic: null,
+            libraryNames: const <String>{},
+          );
+        }
         // 书源内联 JS 库 `jsLib`：对齐 Legado 的「书源级 JS 库」语义，仅在
         // 书源配置了非空 jsLib 时注入，让 @js / <js> / {{}} 脚本可直接调用
         // 库函数。注入前先做静态预检（有名同步函数声明与受限字符串常量绑定，
@@ -967,18 +997,183 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
           interpreter: interpreter,
           libraryCode: library.code,
           libraryDiagnostic: library.diagnostic,
-          libraryNames:
-              _scriptGlobalNames(library.code) ?? const <String>{},
+          libraryNames: _scriptGlobalNames(library.code) ?? const <String>{},
         );
       },
     );
     final entry = lease.entry;
+    // 先登记租约再 await 拉取：拉取中途被停止（异常传播）时由
+    // evaluateWithExecution 的兜底释放清掉在途标记，条目不会永久不可用。
     _executionState.leases.update(
       execution,
       (entries) => entries..add(entry),
       ifAbsent: () => <JsInterpreterCacheEntry>[entry],
     );
+    // 缓存命中且已回填（库源码或诊断至少一项非空）时不重复拉取；首次建立、
+    // 在途冲突回退的临时条目，以及中途被停止而尚未回填的条目才拉取。
+    if (externalUrls.isNotEmpty &&
+        entry.libraryCode == null &&
+        entry.libraryDiagnostic == null) {
+      await _loadExternalJsLibrary(
+        entry,
+        externalUrls,
+        context: context,
+        execution: execution,
+      );
+    }
     return entry;
+  }
+
+  /// 拉取外部 jsLib URL（JSON 映射）并内联为库源码。
+  ///
+  /// 只接受 [JsLibraryScope.externalJsLibUrls] 给出的 http(s) 目标，复用
+  /// [JsHttpBridge.forClient] 的受限请求路径（静态公网校验、逐跳重定向校验、
+  /// 超时与响应大小上限）；每个 URL 单独 GET 并按出现顺序以换行拼接，再交给
+  /// [JsLibraryScope.wrap] 做既有静态预检（保留名判定不变）。成功时回填
+  /// [entry] 的库源码与声明全局名（缓存命中后不再重复拉取）；失败时不注入，
+  /// 写入固定脱敏诊断（不回显 URL 原文或底层异常）。
+  Future<void> _loadExternalJsLibrary(
+    JsInterpreterCacheEntry entry,
+    List<String> urls, {
+    required RuleContext context,
+    required JsExecutionContext execution,
+  }) async {
+    const fetchFailedMessage = '[js] 书源 jsLib 外部 URL 拉取失败，未注入全局函数库';
+    void deny(String message, {String? reasonCode}) {
+      entry.libraryDiagnostic = JsDiagnostic(
+        code: RuleDiagnosticCode.capabilityUnsupported,
+        message: message,
+        capability: 'js',
+        reasonCode: reasonCode,
+      );
+    }
+
+    void failFetch(JsDiagnostic diagnostic) =>
+        entry.libraryDiagnostic = diagnostic;
+
+    if (urls.length > maxExternalJsLibUrls) {
+      deny(
+        '[js] 书源 jsLib 外部 URL 数量超出上限（$maxExternalJsLibUrls），'
+        '未注入全局函数库',
+      );
+      return;
+    }
+    final client = httpClient;
+    final rawBase = (context.sourceUrl ?? '').trim();
+    final baseUri = rawBase.isEmpty ? null : Uri.tryParse(rawBase);
+    if (client == null || baseUri == null) {
+      deny(
+        '[js] 书源 jsLib 外部 URL 无法拉取'
+        '（缺少可用的 HTTP 客户端或来源基址），未注入全局函数库',
+      );
+      return;
+    }
+    final JsHttpBridge bridge;
+    try {
+      bridge = JsHttpBridge.forClient(
+        client: _ExecutionHttpClient(client, execution),
+        baseUri: baseUri,
+        sourceKey: context.sourceKey ?? '',
+        timeout: externalJsLibTimeout,
+        // 每个 URL 一次 GET，另留逐跳重定向（最多 5 跳）的请求预算。
+        maxRequestsPerEvaluation: urls.length * 6,
+        maxResponseBytes: maxExternalJsLibBytes,
+        sourceHeaders: context.sourceHeaders,
+        enabledCookieJar: context.sourceEnabledCookieJar,
+      );
+    } on JsHttpBridgeException catch (error) {
+      deny(
+        '[js] 书源 jsLib 外部 URL 拉取被拒绝（来源基址不可校验），未注入全局函数库',
+        reasonCode: error.reasonCode,
+      );
+      return;
+    } catch (_) {
+      deny('[js] 书源 jsLib 外部 URL 拉取被拒绝（来源基址不可校验），未注入全局函数库');
+      return;
+    }
+    try {
+      final segments = <String>[];
+      for (final raw in urls) {
+        final Uri target;
+        try {
+          target = bridge.resolve(raw);
+        } on JsHttpBridgeException catch (error) {
+          deny(
+            '[js] 书源 jsLib 外部 URL 被拒绝（仅支持公网 HTTP(S) 地址），'
+            '未注入全局函数库',
+            reasonCode: error.reasonCode,
+          );
+          return;
+        }
+        final SourceResponse response;
+        try {
+          response = await bridge.fetch(target);
+        } on JsHttpBridgeException catch (error) {
+          failFetch(
+            JsDiagnostic(
+              code: error.diagnosticCode,
+              message: fetchFailedMessage,
+              capability: 'js',
+              reasonCode: error.reasonCode,
+            ),
+          );
+          return;
+        } catch (_) {
+          failFetch(
+            const JsDiagnostic(
+              code: RuleDiagnosticCode.http,
+              message: fetchFailedMessage,
+              capability: 'js',
+            ),
+          );
+          return;
+        }
+        if (!response.isSuccess) {
+          failFetch(
+            const JsDiagnostic(
+              code: RuleDiagnosticCode.http,
+              message: fetchFailedMessage,
+              capability: 'js',
+            ),
+          );
+          return;
+        }
+        segments.add(response.body);
+      }
+      final source = segments.join('\n').trim();
+      final wrapped = JsLibraryScope.wrap(source);
+      if (!wrapped.ok) {
+        entry.libraryDiagnostic = JsDiagnostic(
+          code: RuleDiagnosticCode.capabilityUnsupported,
+          message: JsLibraryScope.isExternalScriptUrl(wrapped)
+              ? '[js] 书源 jsLib ${wrapped.message}，未注入全局函数库'
+              : '[js] 书源 jsLib 外部 URL 内容未通过静态预检，未注入全局函数库',
+          capability: 'js',
+        );
+        return;
+      }
+      if (JsLibraryScope.hasReservedIdentifiers(wrapped)) {
+        entry.libraryDiagnostic = const JsDiagnostic(
+          code: RuleDiagnosticCode.capabilityUnsupported,
+          message: '[js] 书源 jsLib 声明了保留名，未注入全局函数库',
+          capability: 'js',
+        );
+        return;
+      }
+      entry.libraryCode = source;
+      entry.libraryNames = _scriptGlobalNames(source) ?? const <String>{};
+    } on JsExecutionStopped {
+      rethrow;
+    } catch (_) {
+      // 兜底：任何未归类的失败都不注入、不抛出，只留固定脱敏诊断。
+      entry.libraryDiagnostic = const JsDiagnostic(
+        code: RuleDiagnosticCode.http,
+        message: fetchFailedMessage,
+        capability: 'js',
+      );
+    } finally {
+      bridge.close();
+    }
   }
 
   /// 可选宿主全局（`book` / `chapter`）：有值时注入，没有时显式清成
@@ -1451,8 +1646,7 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
           RuleDiagnosticCode.cancelled => '[js] JS 执行已取消或中止',
           RuleDiagnosticCode.capabilityUnsupported =>
             '[js] JS 执行失败：宿主已有不支持能力诊断，异常详情已脱敏',
-          RuleDiagnosticCode.resourceLimit =>
-            '[js] JS 执行失败：宿主已有资源超限诊断，异常详情已脱敏',
+          RuleDiagnosticCode.resourceLimit => '[js] JS 执行失败：宿主已有资源超限诊断，异常详情已脱敏',
           _ => '[js] JS 执行失败: 异常详情已脱敏',
         };
     return JsEvaluationResult(
@@ -1575,9 +1769,7 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
       dynamic g = _unset,
       dynamic h = _unset,
     ]) {
-      if (identical(key, _unset) ||
-          key == null ||
-          identical(value, _unset)) {
+      if (identical(key, _unset) || key == null || identical(value, _unset)) {
         logs.add('[js] java.put 实参缺失，已忽略本次写入');
         return null;
       }

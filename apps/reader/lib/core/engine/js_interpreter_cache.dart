@@ -95,15 +95,20 @@ class JsInterpreterCacheEntry {
   final JSInterpreter interpreter;
 
   /// 书源内联库源码（仅在首次求值时装入一次；命中时不重复求值）。
-  final String? libraryCode;
+  ///
+  /// 外部 JSON 映射 URL 形态的 jsLib 需要先拉取再内联，拉取在条目建立后的
+  /// 异步阶段完成并回填（[libraryDiagnostic] / [libraryNames] 同步回填），
+  /// 因此不是 final；命中复用的条目保持首次回填的结果。
+  String? libraryCode;
 
   /// 书源内联库静态预检诊断（未配置/通过预检时为 null）；每次求值都要重新
-  /// 追加到本次诊断列表，不跨求值共享。
-  final JsDiagnostic? libraryDiagnostic;
+  /// 追加到本次诊断列表，不跨求值共享。外部 jsLib 拉取失败后的诊断同样在
+  /// 此保存。
+  JsDiagnostic? libraryDiagnostic;
 
   /// 书源内联库声明的全局名（顶层函数/常量声明）：脚本全局清理时跳过它们，
   /// 否则会把库函数一并删掉。
-  final Set<String> libraryNames;
+  Set<String> libraryNames;
 
   /// 库源码是否已装入本解释器的全局作用域（只在首次使用时求值一次）。
   bool libraryLoaded = false;
