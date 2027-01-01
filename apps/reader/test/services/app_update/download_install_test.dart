@@ -546,7 +546,9 @@ void main() {
       transport.rangeDownload = (uri, start, ifRange) async => manual;
       final downloader = AppUpdateDownloader(
         transport: transport,
-        downloadTimeout: const Duration(milliseconds: 90),
+        // 总超时要覆盖「响应返回到首块落盘」的真实 IO 耗时，留足余量后
+        // 再等它触发，避免慢机上超时先到、已推入的分块还没写进分片。
+        downloadTimeout: const Duration(seconds: 1),
       );
 
       final future = runDownload(downloader, release);
@@ -556,12 +558,14 @@ void main() {
       );
       manual.add(payload.sublist(0, offset));
       await waitUntil(
-        () => partFilesIn(downloadDir).isNotEmpty,
-        reason: '等待分片创建',
+        () =>
+            partFilesIn(downloadDir).isNotEmpty &&
+            partFilesIn(downloadDir).first.lengthSync() == offset,
+        reason: '等待分片写入磁盘',
       );
 
       await expectLater(
-        future.timeout(const Duration(seconds: 2)),
+        future.timeout(const Duration(seconds: 5)),
         throwsUpdate('下载超时，请稍后重试'),
       );
       expect(manual.closeCalls, greaterThanOrEqualTo(1));
