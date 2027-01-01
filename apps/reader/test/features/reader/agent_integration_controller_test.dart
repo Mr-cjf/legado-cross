@@ -1140,7 +1140,7 @@ void main() {
       expect(h.controller.embeddedReady, isFalse);
     });
 
-    test('清单平台与当前平台不匹配 → 提示仅提供 Windows x64 且不下载', () async {
+    test('能力可用但清单平台与当前平台不匹配 → 提示清单不匹配且不下载', () async {
       final json = File('assets/dsh/runtime-manifest.json')
           .readAsStringSync()
           .replaceFirst('"platform": "win"', '"platform": "plan9"');
@@ -1150,7 +1150,10 @@ void main() {
       await h.controller.setMode(AgentMode.embedded);
 
       expect(h.installer.installCalls, 0);
-      expect(h.controller.embeddedError, '当前平台暂无内嵌 Agent 运行时（仅提供 Windows x64）');
+      expect(
+        h.controller.embeddedError,
+        '内嵌 Agent 运行时清单与当前平台不匹配（平台：plan9，架构：x64）',
+      );
       expect(h.inners, isEmpty);
     });
 
@@ -1161,9 +1164,55 @@ void main() {
       await h.controller.setMode(AgentMode.embedded);
 
       expect(h.installer.installCalls, 0);
-      expect(h.controller.embeddedError, '当前平台暂无内嵌 Agent 运行时（仅提供 Windows x64）');
+      expect(
+        h.controller.embeddedError,
+        '当前平台暂无内嵌 Agent 运行时（支持 Android 与 Windows x64）',
+      );
       expect(h.controller.embeddedReady, isFalse);
       expect(h.inners, isEmpty);
+    });
+
+    test('macOS/Linux 已安装运行时或环境变量命中都不得启动内嵌宿主', () async {
+      for (final os in <String>['macos', 'linux']) {
+        // 场景一：locator 能定位到「已安装」的运行时。
+        final installed = await _createEmbeddedHarness(operatingSystem: os);
+        installed.locator.result = _resolvedRuntime;
+        await installed.controller.init();
+        await installed.controller.setMode(AgentMode.embedded);
+
+        expect(installed.controller.embeddedReady, isFalse, reason: os);
+        expect(
+          installed.controller.embeddedError,
+          '当前平台暂无内嵌 Agent 运行时（支持 Android 与 Windows x64）',
+          reason: os,
+        );
+        expect(installed.locator.calls, 0, reason: '$os 不做 locate 判定');
+        expect(installed.installer.installCalls, 0, reason: os);
+        expect(installed.inners, isEmpty, reason: os);
+
+        // 场景二：LEGADO_DSH_PATH 指向的运行时本可命中（locator 抛环境变量错）。
+        final envHit = await _createEmbeddedHarness(operatingSystem: os);
+        envHit.locator.error = AgentHostException(
+          AgentHostErrorCode.runtimeEnvironmentPathInvalid,
+          r'/missing/dsh 不存在',
+        );
+        await envHit.controller.init();
+        await envHit.controller.setMode(AgentMode.embedded);
+
+        expect(envHit.controller.embeddedReady, isFalse, reason: os);
+        expect(
+          envHit.controller.embeddedError,
+          '当前平台暂无内嵌 Agent 运行时（支持 Android 与 Windows x64）',
+          reason: os,
+        );
+        expect(
+          envHit.controller.embeddedError,
+          isNot(contains('LEGADO_DSH_PATH')),
+        );
+        expect(envHit.locator.calls, 0, reason: '$os 不做 locate 判定');
+        expect(envHit.installer.installCalls, 0, reason: os);
+        expect(envHit.inners, isEmpty, reason: os);
+      }
     });
 
     test('宿主启动失败 → embeddedError；重试后成功', () async {
@@ -2057,7 +2106,7 @@ void main() {
 
       const unsupported = AgentInstallCondition(
         status: AgentInstallStatus.unsupportedPlatform,
-        reason: '仅提供 Windows x64',
+        reason: '当前平台不支持内嵌 Agent 运行时',
       );
       expect(unsupported.canInstall, isFalse);
       expect(unsupported.installed, isFalse);
@@ -2109,7 +2158,7 @@ void main() {
       expect(h.controller.installNeedsConfirmation, isTrue);
     });
 
-    test('平台不匹配时只读检查返回 unsupportedPlatform 且不下载', () async {
+    test('平台不支持时只读检查返回 unsupportedPlatform 且不下载', () async {
       final h = await _createEmbeddedHarness(operatingSystem: 'linux');
       h.locator.result = null;
       await h.controller.init();
@@ -2118,9 +2167,51 @@ void main() {
 
       expect(condition.status, AgentInstallStatus.unsupportedPlatform);
       expect(condition.canInstall, isFalse);
-      expect(condition.reason, '当前平台暂无内嵌 Agent 运行时（仅提供 Windows x64）');
+      expect(condition.reason, '当前平台暂无内嵌 Agent 运行时（支持 Android 与 Windows x64）');
       expect(h.installer.installCalls, 0);
       expect(h.inners, isEmpty);
+    });
+
+    test('macOS/Linux 已安装运行时也不报 installed：只读检查直接 unsupportedPlatform', () async {
+      for (final os in <String>['macos', 'linux']) {
+        final h = await _createEmbeddedHarness(operatingSystem: os);
+        // 本机「已安装」可定位：能力门禁必须先于 locate/installed 判定。
+        h.locator.result = _resolvedRuntime;
+        await h.controller.init();
+
+        final condition = await h.controller.checkInstallCondition();
+
+        expect(condition.status, AgentInstallStatus.unsupportedPlatform, reason: os);
+        expect(condition.installed, isFalse, reason: os);
+        expect(condition.canInstall, isFalse, reason: os);
+        expect(
+          condition.reason,
+          '当前平台暂无内嵌 Agent 运行时（支持 Android 与 Windows x64）',
+          reason: os,
+        );
+        expect(h.locator.calls, 0, reason: '$os 能力不可用时不做 locate 判定');
+        expect(h.installer.installCalls, 0, reason: os);
+        expect(h.inners, isEmpty, reason: os);
+      }
+    });
+
+    test('macOS/Linux 命中 LEGADO_DSH_PATH 也不报已安装：仍返回 unsupportedPlatform', () async {
+      for (final os in <String>['macos', 'linux']) {
+        final h = await _createEmbeddedHarness(operatingSystem: os);
+        h.locator.error = AgentHostException(
+          AgentHostErrorCode.runtimeEnvironmentPathInvalid,
+          r'/missing/dsh 不存在',
+        );
+        await h.controller.init();
+
+        final condition = await h.controller.checkInstallCondition();
+
+        expect(condition.status, AgentInstallStatus.unsupportedPlatform, reason: os);
+        expect(condition.reason, isNot(contains('LEGADO_DSH_PATH')), reason: os);
+        expect(h.locator.calls, 0, reason: '$os 能力不可用时不做 locate 判定');
+        expect(h.installer.installCalls, 0, reason: os);
+        expect(h.inners, isEmpty, reason: os);
+      }
     });
 
     test('locator 抛错时只读检查返回 unavailable 并给出脱敏原因', () async {

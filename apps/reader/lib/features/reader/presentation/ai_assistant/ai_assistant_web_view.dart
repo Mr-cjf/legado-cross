@@ -9,14 +9,19 @@
 library;
 
 import 'dart:async';
-import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import 'package:webview_windows/webview_windows.dart';
 
+import '../../../../core/platform/platform_capabilities.dart';
+import '../../../../core/platform/platform_id.dart';
+
 /// 通用加载失败文案（不含 URL 细节）。
 const String _kLoadFailedText = '页面加载失败，请检查网络后重试';
+
+/// 内嵌 WebView 的实现种类（实现选择不属能力矩阵，见设计 §3.2）。
+enum _AiWebViewImpl { windows, mobile }
 
 /// 按平台渲染 AI 助手页面的 WebView 容器。
 ///
@@ -42,12 +47,19 @@ class _AiAssistantWebViewState extends State<AiAssistantWebView> {
   /// 单调递增的重试计数：变化时用新 key 重建子 WebView，等于彻底重载。
   int _attempt = 0;
 
-  bool get _usesWindowsWebView => Platform.isWindows;
+  /// 支持判断读能力矩阵（判定源 `current` = `dart:io` `Platform`）。
+  bool get _supported =>
+      PlatformCapabilities.current.aiAssistantWebView.isAvailable;
 
-  bool get _usesMobileWebView =>
-      Platform.isAndroid || Platform.isIOS || Platform.isMacOS;
-
-  bool get _supported => _usesWindowsWebView || _usesMobileWebView;
+  /// 实现选择按平台标识分叉：Windows 用 `webview_windows`，Android / iOS /
+  /// macOS 用 `webview_flutter`，其它平台不支持。
+  _AiWebViewImpl? get _impl => switch (platformIdForCurrent()) {
+    PlatformId.windows => _AiWebViewImpl.windows,
+    PlatformId.android ||
+    PlatformId.ios ||
+    PlatformId.macos => _AiWebViewImpl.mobile,
+    PlatformId.linux || PlatformId.ohos || PlatformId.unknown => null,
+  };
 
   void _handleLoading() {
     if (!mounted || (_loading && _errorText == null)) {
@@ -106,12 +118,13 @@ class _AiAssistantWebViewState extends State<AiAssistantWebView> {
 
   @override
   Widget build(BuildContext context) {
-    if (!_supported) {
+    final impl = _impl;
+    if (!_supported || impl == null) {
       return _UnsupportedPlaceholder(host: widget.url.host);
     }
 
     final key = ValueKey<int>(_attempt);
-    final Widget view = _usesWindowsWebView
+    final Widget view = impl == _AiWebViewImpl.windows
         ? _WindowsAiWebView(
             key: key,
             url: widget.url,

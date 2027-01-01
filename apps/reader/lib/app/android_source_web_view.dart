@@ -12,6 +12,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import '../core/contracts/source_web_view.dart';
+import '../core/platform/platform_capabilities.dart';
 
 /// 与 Android 原生侧约定的通道名。
 const String kSourceWebViewChannelName = 'legado/source_webview';
@@ -57,7 +58,8 @@ class AndroidSourceWebView implements SourceWebView, SourceBrowserAwaitHost {
   bool _browserAwaitPending = false;
 
   @override
-  bool get isSupported => _targetPlatform == TargetPlatform.android;
+  bool get isSupported =>
+      PlatformCapabilities.forTarget(_targetPlatform).sourceWebView.isAvailable;
 
   @override
   Future<SourceWebViewResult> render(SourceWebViewRequest request) async {

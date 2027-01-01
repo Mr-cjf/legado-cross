@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:legado_cross/core/platform/platform_id.dart';
 import 'package:legado_cross/services/app_update/app_update_service.dart';
 
 Matcher throwsUpdate(String message) => throwsA(
@@ -170,6 +171,41 @@ void main() {
           isIOS: false,
         ),
         isNull,
+      );
+    });
+
+    test('PlatformId 桥接：五端映射到对应枚举', () {
+      expect(
+        appUpdatePlatformFromPlatformId(PlatformId.android),
+        AppUpdatePlatform.android,
+      );
+      expect(
+        appUpdatePlatformFromPlatformId(PlatformId.ios),
+        AppUpdatePlatform.ios,
+      );
+      expect(
+        appUpdatePlatformFromPlatformId(PlatformId.windows),
+        AppUpdatePlatform.windows,
+      );
+      expect(
+        appUpdatePlatformFromPlatformId(PlatformId.macos),
+        AppUpdatePlatform.macos,
+      );
+      expect(
+        appUpdatePlatformFromPlatformId(PlatformId.linux),
+        AppUpdatePlatform.linux,
+      );
+    });
+
+    test('PlatformId 桥接：ohos 与 unknown 返回 null', () {
+      expect(appUpdatePlatformFromPlatformId(PlatformId.ohos), isNull);
+      expect(appUpdatePlatformFromPlatformId(PlatformId.unknown), isNull);
+    });
+
+    test('currentAppUpdatePlatform 经 platformIdForCurrent 桥接', () {
+      expect(
+        currentAppUpdatePlatform(),
+        appUpdatePlatformFromPlatformId(platformIdForCurrent()),
       );
     });
 
