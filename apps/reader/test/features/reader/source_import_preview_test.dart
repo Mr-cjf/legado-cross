@@ -37,6 +37,9 @@ Map<String, Object?> _source({
 
 String _arrayJson(List<Object?> items) => jsonEncode(items);
 
+String _repeat(String unit, int count) =>
+    List<String>.filled(count, unit).join();
+
 /// 最小化的选择器文件替身：只需字节流与文件名。
 base class _FakePlatformFile extends PlatformFile {
   _FakePlatformFile({required this.name, required List<Uint8List> chunks})
@@ -536,6 +539,53 @@ void main() {
         ),
       );
       expect(await services.repository.getAll(), isEmpty);
+    });
+
+    test('文本体积按 UTF-8 字节数判定：中文码元数未超阈值仍按字节拒绝', () async {
+      const prefix =
+          '{"bookSourceUrl":"https://example.test/utf8",'
+          '"bookSourceName":"书源",';
+      const comment = '中';
+      final body = _repeat(comment, 40);
+      final text = '$prefix"bookSourceComment":"$body",'
+          '"searchUrl":"https://example.test/s?q={{key}}"}';
+      final tokenLength = text.length;
+      final byteLength = utf8ByteLengthOf(text);
+      expect(tokenLength, lessThan(byteLength));
+
+      // 阈值取 UTF-16 码元数：旧口径会放行，字节口径必须拒绝。
+      final limited = SourceImportService(
+        services,
+        maxImportBytes: tokenLength,
+      );
+      await expectLater(
+        limited.previewJsonText(text),
+        throwsA(
+          isA<SourceImportException>()
+              .having((e) => e.canRetry, 'canRetry', isFalse)
+              .having((e) => e.message, 'message', contains('过大'))
+              // 报出的体积是 UTF-8 字节数（261），不是 UTF-16 码元数（177）。
+              .having(
+                (e) => e.message,
+                'message',
+                contains('书源内容过大（$byteLength 字节）'),
+              )
+              .having(
+                (e) => e.message,
+                'message',
+                isNot(contains('书源内容过大（$tokenLength 字节）')),
+              ),
+        ),
+      );
+      expect(await services.repository.getAll(), isEmpty);
+
+      // 阈值恰好等于 UTF-8 字节数时同一内容通过（边界含等号）。
+      final exact = await SourceImportService(
+        services,
+        maxImportBytes: byteLength,
+      ).previewJsonText(text);
+      expect(exact.items.single.status, SourceImportPreviewStatus.add);
+      expect(exact.items.single.source!.bookSourceComment, body);
     });
 
     test('图片书源类型标签为「图片」', () async {

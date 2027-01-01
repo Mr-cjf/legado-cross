@@ -99,6 +99,7 @@ git branch --show-current
 | --- | --- | --- | --- |
 | `android-single-app-dsh/README.md` | Android 单 APK 内嵌 dsh 宿主、两端独立升级/回退与对话保护 | 待绑定 | 待验收 |
 | `source-file-import/README.md` | 书架「添加书源」支持从本地 JSON / TXT 文件导入书源 | 待绑定（用户明确授权直接使用 `main`） | 开发中 |
+| [book-source-large-import/README.md](book-source-large-import/README.md) | 支持导入 36 MB / 9,467 条大书源：文件导入上限 16 MiB → 64 MiB、体积判定统一 UTF-8 字节、地址下载 64 MiB / 300 秒、导入与仓库读写性能优化、书源管理页与选源交互优化、新增规模测试 | `dsh-20ac0cd4-6015` | 待验收（代码、测试与文档已完成并本地提交，版本号 `1.0.21+22`；`flutter analyze --no-pub` 0 issue、全量 `flutter test --no-pub` +3890 通过 / ~14 跳过；真实 36 MB 附件端到端测试通过；PR/合并与真机验收待实际结果） |
 | `app-self-update/README.md` | 书架手动「检查应用更新」，Android 应用内下载校验后调起系统安装，Windows x64 引导下载新版 ZIP（检查时机、自动重试、后台下载与 Windows 应用内更新已由 [background-app-update](background-app-update/README.md) 扩展，见该需求变更记录） | 待绑定（用户明确授权直接使用 `main`） | 开发中 |
 | `multi-model-profiles-v2/README.md` | 内嵌 dsh 多模型配置档案（v2 配置存储、只读 v1 迁移、按档案隔离的本地 API Key 与重启一致性） | `feature/multi-model-profiles-v2` | 已发布试用版（`1.0.3+4` / `preview-f6e9a5c`；原 `1.0.2+3` 候选随本次发布；修复 `c5eb3c0`、`6ff7256` 已合入；真机/真实 API 模型未验证） |
 | `modu-ui-handoff/README.md` | Modu UI 交接稿落地，覆盖八个视图、十二个用例与响应式规范 | `feature/modu-ui-handoff` | 已落地并随 `1.0.17+18` 发布 `preview-4f6cc58`（Release id `505855316`；CI run `53039303607` success；三项界面更新：圆形主题揭示、左右手侧边栏、搜书框下联想；提交 `a9e31d6`；离线设计稿与 Flutter 实现已落地，视觉细节待用户确认） |

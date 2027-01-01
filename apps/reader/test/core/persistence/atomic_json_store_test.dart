@@ -47,7 +47,9 @@ void main() {
       final store = AtomicJsonStore(nestedPath);
       await store.write(<String, Object?>{
         'schemaVersion': 1,
-        'nested': <String, Object?>{'list': <int>[1, 2]},
+        'nested': <String, Object?>{
+          'list': <int>[1, 2],
+        },
       });
 
       final stored = await store.read();
@@ -137,7 +139,8 @@ void main() {
 
       releaseFirst.complete();
       await Future.wait(<Future<void>>[first, second]);
-      expect(writeCalls, 3); // 第二次写入 temp + 轮转备份 temp，或 temp + 备份。
+      // 第二次写入只写自己的 temp；备份轮转走「复制旧主文件」快速路径，不再写文件。
+      expect(writeCalls, 2);
       expect(readJsonSync(storePath)['v'], 2);
       expect(readJsonSync(backupPath)['v'], 1);
     });
@@ -382,9 +385,9 @@ void main() {
     });
 
     test('schemaVersion 非整数时返回 null', () async {
-      File(storePath).writeAsStringSync(
-        jsonEncode(<String, Object?>{'schemaVersion': '1'}),
-      );
+      File(
+        storePath,
+      ).writeAsStringSync(jsonEncode(<String, Object?>{'schemaVersion': '1'}));
       final stored = await AtomicJsonStore(storePath).read();
       expect(stored.schemaVersion, isNull);
     });
@@ -421,10 +424,7 @@ void main() {
       final stored = await store.read();
       expect(stored.recoveredFromBackup, isTrue);
       expect(stored.value['v'], 1);
-      expect(
-        fileNames().where((name) => name.endsWith('.tmp')),
-        isEmpty,
-      );
+      expect(fileNames().where((name) => name.endsWith('.tmp')), isEmpty);
     });
 
     test('主文件损坏：发布成功后才删除备份', () async {
@@ -501,10 +501,7 @@ void main() {
       );
       expect(readJsonSync(storePath)['v'], 2);
       expect((await store.read()).value['v'], 2);
-      expect(
-        fileNames().where((name) => name.endsWith('.tmp')),
-        isEmpty,
-      );
+      expect(fileNames().where((name) => name.endsWith('.tmp')), isEmpty);
     });
   });
 
@@ -565,9 +562,8 @@ void main() {
       File(backupPath).writeAsStringSync('{"schemaVersion":1}');
 
       await expectLater(
-        AtomicJsonStore(storePath).read(
-          isValid: (value) => value['cookies'] is List,
-        ),
+        AtomicJsonStore(storePath)
+            .read(isValid: (value) => value['cookies'] is List),
         throwsA(isA<AtomicStoreCorruptException>()),
       );
     });
@@ -630,10 +626,10 @@ void main() {
       final backupBefore = File(backupPath).readAsStringSync();
 
       File(storePath).writeAsStringSync('{"schemaVersion":1,"cookies":"oops"}');
-      await store.write(
-        <String, Object?>{'schemaVersion': 1, 'cookies': <Object?>[]},
-        isValid: cookiesValid,
-      );
+      await store.write(<String, Object?>{
+        'schemaVersion': 1,
+        'cookies': <Object?>[],
+      }, isValid: cookiesValid);
 
       expect(File(backupPath).readAsStringSync(), backupBefore);
       expect(readJsonSync(backupPath)['cookies'], <Object?>['first']);
@@ -646,10 +642,9 @@ void main() {
       File(storePath).writeAsStringSync(original);
       final sidecar = '$storePath.v2.unsupported';
 
-      await store.write(
-        <String, Object?>{'schemaVersion': 1},
-        preserveExistingAt: sidecar,
-      );
+      await store.write(<String, Object?>{
+        'schemaVersion': 1,
+      }, preserveExistingAt: sidecar);
 
       expect(File(sidecar).readAsStringSync(), original);
       expect(readJsonSync(storePath)['schemaVersion'], 1);
@@ -673,16 +668,230 @@ void main() {
       File(storePath).writeAsStringSync(original);
 
       await expectLater(
-        store.write(
-          <String, Object?>{'schemaVersion': 1},
-          preserveExistingAt: '$storePath.v2.unsupported',
-        ),
+        store.write(<String, Object?>{
+          'schemaVersion': 1,
+        }, preserveExistingAt: '$storePath.v2.unsupported'),
         throwsA(isA<FileSystemException>()),
       );
 
       expect(File(storePath).readAsStringSync(), original);
       expect(File('$storePath.v2.unsupported').existsSync(), isFalse);
       expect(fileNames().where((name) => name.endsWith('.tmp')), isEmpty);
+    });
+  });
+
+  group('备份轮转轻量化（指纹快速路径）', () {
+    test('已确认有效的主文件直接复制为备份：快速路径只做写入自检，不再读盘校验', () async {
+      var validations = 0;
+      var memoryChecks = 0;
+      final written = <Map<String, Object?>>[];
+      bool cookiesValid(Map<String, Object?> value) {
+        validations++;
+        // 写入内容自检收到的是调用方传入的那个 Map 本身；读盘校验收到的是
+        // jsonDecode 产出的新 Map，与写入值不是同一个对象。
+        if (written.any((v) => identical(v, value))) memoryChecks++;
+        return value['cookies'] is List;
+      }
+
+      final store = AtomicJsonStore(storePath);
+      final first = <String, Object?>{'cookies': <Object?>[]};
+      written.add(first);
+      await store.write(first, isValid: cookiesValid);
+      // 首次写入没有旧主文件可轮转：只做一次写入内容自检（不读盘）。
+      expect(validations, 1);
+      expect(memoryChecks, 1);
+
+      final second = <String, Object?>{
+        'cookies': <Object?>['second'],
+      };
+      written.add(second);
+      await store.write(second, isValid: cookiesValid);
+      // 旧主文件由本实例写入且指纹未变：直接复制字节为备份，不再重新解析。
+      expect(validations, 2); // 只新增一次写入内容自检
+      expect(memoryChecks, 2);
+      expect(readJsonSync(backupPath)['cookies'], isEmpty);
+      expect(readJsonSync(storePath)['cookies'], <Object?>['second']);
+
+      // 读取会完整校验一次并记住指纹；随后写盘轮转同样不重复校验。
+      final stored = await store.read(isValid: cookiesValid);
+      expect(stored.value['cookies'], <Object?>['second']);
+      expect(validations, 3); // +1 读盘完整校验
+      expect(memoryChecks, 2);
+      final third = <String, Object?>{
+        'cookies': <Object?>['third'],
+      };
+      written.add(third);
+      await store.write(third, isValid: cookiesValid);
+      expect(validations, 4); // 仍只有写入内容自检，快速路径不读盘
+      expect(memoryChecks, 3);
+      expect(readJsonSync(backupPath)['cookies'], <Object?>['second']);
+    });
+
+    test('主文件被外部改写后指纹失效：重新校验，非法主文件不覆盖既有有效备份', () async {
+      var validations = 0;
+      bool cookiesValid(Map<String, Object?> value) {
+        validations++;
+        return value['cookies'] is List;
+      }
+
+      final store = AtomicJsonStore(storePath);
+      await store.write(<String, Object?>{
+        'cookies': <Object?>['first'],
+      }, isValid: cookiesValid);
+      await store.write(<String, Object?>{
+        'cookies': <Object?>['second'],
+      }, isValid: cookiesValid);
+      expect(readJsonSync(backupPath)['cookies'], <Object?>['first']);
+      validations = 0;
+
+      // 外部把主文件改成可解析但非法的内容。
+      File(storePath).writeAsStringSync('{"cookies":"oops"}');
+      await store.write(<String, Object?>{
+        'cookies': <Object?>['third'],
+      }, isValid: cookiesValid);
+      // 1 次写入内容自检 + 1 次读盘完整校验（外部改写使指纹失效）。
+      expect(validations, 2);
+      expect(readJsonSync(backupPath)['cookies'], <Object?>[
+        'first',
+      ]); // 旧有效备份未被覆盖
+      expect(readJsonSync(storePath)['cookies'], <Object?>['third']);
+    });
+
+    test('校验口径切换时重新校验，不沿用旧口径的已确认有效', () async {
+      var strictValidations = 0;
+      bool lenient(Map<String, Object?> value) => value['cookies'] is List;
+      bool strict(Map<String, Object?> value) {
+        strictValidations++;
+        return value['cookies'] is List &&
+            (value['cookies'] as List).isNotEmpty;
+      }
+
+      final store = AtomicJsonStore(storePath);
+      await store.write(<String, Object?>{
+        'cookies': <Object?>['first'],
+      }, isValid: lenient);
+      await store.write(<String, Object?>{
+        'cookies': <Object?>['second'],
+      }, isValid: lenient);
+      expect(readJsonSync(backupPath)['cookies'], <Object?>['first']);
+
+      await store.write(<String, Object?>{
+        'cookies': <Object?>['third'],
+      }, isValid: strict);
+      // 1 次写入内容自检 + 1 次读盘完整校验（校验口径切换使指纹失效）。
+      expect(strictValidations, 2);
+      expect(readJsonSync(backupPath)['cookies'], <Object?>['second']);
+
+      // 外部改成对 lenient 有效、对 strict 无效的主文件：重新校验后拒绝轮转。
+      File(storePath).writeAsStringSync('{"cookies":[]}');
+      strictValidations = 0;
+      await store.write(<String, Object?>{
+        'cookies': <Object?>['fourth'],
+      }, isValid: strict);
+      // 1 次写入内容自检 + 1 次读盘完整校验（外部改写使指纹失效）。
+      expect(strictValidations, 2);
+      expect(readJsonSync(backupPath)['cookies'], <Object?>['second']);
+    });
+
+    test('写入内容不满足 isValid：不记指纹，下次轮转不用无效主文件覆盖有效备份', () async {
+      bool cookiesValid(Map<String, Object?> value) => value['cookies'] is List;
+
+      final store = AtomicJsonStore(storePath);
+      await store.write(<String, Object?>{
+        'cookies': <Object?>['first'],
+      }, isValid: cookiesValid);
+      await store.write(<String, Object?>{
+        'cookies': <Object?>['second'],
+      }, isValid: cookiesValid);
+      expect(readJsonSync(backupPath)['cookies'], <Object?>['first']);
+
+      // 写入内容本身不满足调用方的 isValid（例如序列化/反序列化不对称）：
+      // 写盘照样发布，但这份主文件不能被记为「已确认有效」。
+      await store.write(<String, Object?>{
+        'cookies': 'oops',
+      }, isValid: cookiesValid);
+      // 本次轮转的旧主文件仍然有效：备份更新为 second。
+      expect(readJsonSync(backupPath)['cookies'], <Object?>['second']);
+      expect(readJsonSync(storePath)['cookies'], 'oops');
+
+      // 此刻读取会把无效主文件视为损坏并回退有效备份。
+      final recovered = await store.read(isValid: cookiesValid);
+      expect(recovered.recoveredFromBackup, isTrue);
+      expect(recovered.value['cookies'], <Object?>['second']);
+
+      // 关键断言：下一次写盘不得用无效主文件覆盖唯一有效备份。
+      await store.write(<String, Object?>{
+        'cookies': <Object?>['fourth'],
+      }, isValid: cookiesValid);
+      expect(readJsonSync(backupPath)['cookies'], <Object?>['second']);
+      expect(readJsonSync(storePath)['cookies'], <Object?>['fourth']);
+    });
+
+    test('写入内容自检抛异常：视为不成立，下次轮转保留既有有效备份', () async {
+      var throwNow = false;
+      bool cookiesValid(Map<String, Object?> value) {
+        if (throwNow) throw StateError('注入：校验异常');
+        return value['cookies'] is List;
+      }
+
+      final store = AtomicJsonStore(storePath);
+      await store.write(<String, Object?>{
+        'cookies': <Object?>['first'],
+      }, isValid: cookiesValid);
+      await store.write(<String, Object?>{
+        'cookies': <Object?>['second'],
+      }, isValid: cookiesValid);
+      expect(readJsonSync(backupPath)['cookies'], <Object?>['first']);
+
+      // 自检抛异常：本次发布的新主文件不记为已确认有效（本次轮转的旧主文件
+      // 仍走快速路径，备份更新为 second）。
+      throwNow = true;
+      await store.write(<String, Object?>{
+        'cookies': <Object?>['third'],
+      }, isValid: cookiesValid);
+      expect(readJsonSync(backupPath)['cookies'], <Object?>['second']);
+
+      // 下一次写盘回退完整校验：主文件校验抛异常 → 不覆盖既有有效备份。
+      await store.write(<String, Object?>{
+        'cookies': <Object?>['fourth'],
+      }, isValid: cookiesValid);
+      expect(readJsonSync(backupPath)['cookies'], <Object?>['second']);
+      expect(readJsonSync(storePath)['cookies'], <Object?>['fourth']);
+    });
+
+    test('备份复制失败：本次写入失败、原主文件与旧备份保持不变', () async {
+      var failCopy = false;
+      final store = AtomicJsonStore(
+        storePath,
+        hooks: AtomicStoreHooks(
+          copyFile: (source, target) async {
+            if (failCopy) {
+              throw const FileSystemException('注入：复制备份失败');
+            }
+            await source.copy(target.path);
+          },
+        ),
+      );
+      // 未传 isValid（默认口径）：第二次写盘的备份轮转走 copyFile 快速路径，
+      // 备份内容由 copyFile 注入的回调产出，不经 writeFile。
+      await store.write(<String, Object?>{'v': 1});
+      await store.write(<String, Object?>{'v': 2});
+      final mainBefore = File(storePath).readAsStringSync();
+      final backupBefore = File(backupPath).readAsStringSync();
+
+      failCopy = true;
+      await expectLater(
+        store.write(<String, Object?>{'v': 3}),
+        throwsA(isA<FileSystemException>()),
+      );
+      expect(File(storePath).readAsStringSync(), mainBefore);
+      expect(File(backupPath).readAsStringSync(), backupBefore);
+      expect(fileNames().where((name) => name.endsWith('.tmp')), isEmpty);
+
+      failCopy = false;
+      await store.write(<String, Object?>{'v': 4});
+      expect(readJsonSync(storePath)['v'], 4);
+      expect(readJsonSync(backupPath)['v'], 2);
     });
   });
 

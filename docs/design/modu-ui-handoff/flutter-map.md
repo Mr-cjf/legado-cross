@@ -11,7 +11,7 @@
 - [../../../apps/reader/lib/features/reader/data/reader_controller.dart](../../../apps/reader/lib/features/reader/data/reader_controller.dart) 的 `ReaderController` 继承 `ChangeNotifier`，存储 key 为 `reader.shelf.v1`、`reader.progress.v1`、`reader.settings.v1`、`reader.lastBook.v1`，方法有 `load`、`addDemoBooks`、`reloadShelf`、`addBook`（同 id 返回 false）、`removeBook`、`markActive`、`saveProgress`（250ms 去抖）、`updateSettings`、`offlineChapterCount`。
 - [../../../apps/reader/lib/core/services/app_services.dart](../../../apps/reader/lib/core/services/app_services.dart) 的 `AppServices` 聚合 repository、validator、ruleEngine、cookieStore、httpLogStore、httpClient、parser、debugger、checker、draftService。`createDefaultAppServices` 未注入 repository 时用内存仓库 `InMemoryBookSourceRepository`，正式文件仓库由 `AppRuntime` 注入。
 - `SourceParser` 提供 `search`、`parseExploreUrl`、`parseExploreCategories`、`exploreBooks`、`bookInfo`、`toc`、`content`。`_parseBookList` 填充 `SearchBook.origin` 与 `originName`。[source_parser.dart](../../../apps/reader/lib/core/parser/source_parser.dart) · [parse_models.dart](../../../apps/reader/lib/core/parser/parse_models.dart)
-- [../../../apps/reader/lib/features/reader/data/source_import_service.dart](../../../apps/reader/lib/features/reader/data/source_import_service.dart) 的 `SourceImportService` 提供 `importFromInput`、`importJsonText`、`pickAndImportFile`（文件上限 16 MiB）、`search`、`buildShelfBook`，异常为 `SourceImportException`、`SourceSearchException`。
+- [../../../apps/reader/lib/features/reader/data/source_import_service.dart](../../../apps/reader/lib/features/reader/data/source_import_service.dart) 的 `SourceImportService` 提供 `importFromInput`、`importJsonText`、`pickAndImportFile`（文件上限 64 MiB，按 UTF-8 编码字节数计）、`previewFromFile`、`previewJsonText`、`downloadSourceJson`（响应体上限同文件导入的 64 MiB，超时 `defaultDownloadTimeout` 300 秒）、`search`、`buildShelfBook`，异常为 `SourceImportException`、`SourceSearchException`。粘贴 JSON 上限为 `maxImportBytes` 2 MiB（同样按 UTF-8 字节数判定）。
 
 **模型**
 - [../../../apps/reader/lib/core/models/book_source.dart](../../../apps/reader/lib/core/models/book_source.dart) 的 `BookSource` 以 `bookSourceUrl` 为主键，`enabled`（`:63`）与 `enabledExplore`（`:64`）是两个独立布尔，`bookSourceType` 为 0 文本、1 音频、2 图片、3 文件、4 视频，另有 `bookSourceGroup`、`exploreUrl`、`searchUrl`、各规则对象、`loginUrl`、`loginUi` 与 `extra`。
@@ -86,7 +86,7 @@
 | 启用、发现、CookieJar | `enabled`、`enabledExplore`、`enabledCookieJar` |
 
 **VIEW-IMPORT 导入与确认**
-已有 `showAddSourceDialog`（`add_source_dialog.dart:11`）的两阶段输入和搜索流程、URL 下载、JSON 粘贴、文件导入、`SourceImportOutcome.summary` 反馈。`ImportResult` 区分成功和失败项目，可作确认页基础。缺口包括导入覆盖确认、按 `bookSourceType` 分类并提示可阅读性、缺 `searchUrl` 与分隔项的导入提示、复用已有书源的显式选择。导入失败的三类文案见第三节。[add_source_dialog.dart](../../../apps/reader/lib/features/reader/presentation/add_source_dialog.dart)
+已有 `showAddSourceDialog`（`add_source_dialog.dart:11`）的两阶段输入和搜索流程、URL 下载、JSON 粘贴、文件导入、`SourceImportOutcome.summary` 反馈。`ImportResult` 区分成功和失败项目，可作确认页基础。书源较多时单源下拉只展示当前选中项与最多 12 条候选，其余通过「搜索全部 N 个书源…」弹窗按关键词过滤、每页 50 条分页查找；预览统计与已选数量使用缓存维护，识别文件期间显示「正在识别文件内容，大文件可能需要几秒…」与不确定进度条。缺口包括导入覆盖确认、按 `bookSourceType` 分类并提示可阅读性、缺 `searchUrl` 与分隔项的导入提示、复用已有书源的显式选择。导入失败的三类文案见第三节。[add_source_dialog.dart](../../../apps/reader/lib/features/reader/presentation/add_source_dialog.dart)
 
 **Agent 接入（部分实现）**
 

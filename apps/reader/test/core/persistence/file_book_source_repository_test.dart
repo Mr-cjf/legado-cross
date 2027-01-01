@@ -7,6 +7,11 @@ import 'package:legado_cross/core/persistence/persistence.dart';
 
 import '../fixtures.dart';
 
+Map<String, dynamic> sameUrlJson(String name) => <String, dynamic>{
+  ...fullSampleJson(),
+  'bookSourceName': name,
+};
+
 void main() {
   late Directory tempDir;
   late String sourcesPath;
@@ -410,6 +415,100 @@ void main() {
         'https://example.test/search-updated?q={{key}}',
       );
       expect(all.single.ruleSearch.bookList, '.updated');
+    });
+
+    test('批量导入线性化后语义不变：同址同名/同址异名/冲突后缀/非法不占键', () async {
+      final repo = await openRepo();
+      final keyB = BookSource.variantKey(sampleSourceUrl, '乙');
+      final keyC = BookSource.variantKey(sampleSourceUrl, '丙');
+      final keyB2 = '$keyB~2';
+
+      // 预置：甲（url 主键）+ 乙（异名键 keyB），再把乙改名为「乙改」保留旧键，
+      // 使「乙」的异名基础键 keyB 被已改名条目占用。
+      final seeded = await repo.importJson(
+        jsonEncode(<Object?>[sameUrlJson('甲'), sameUrlJson('乙')]),
+      );
+      expect(seeded.importedCount, 2);
+      expect(seeded.imported[0].sourceKey, sampleSourceUrl);
+      expect(seeded.imported[1].sourceKey, keyB);
+      await repo.save(seeded.imported[1].copyWith(bookSourceName: '乙改'));
+
+      final result = await repo.importJson(
+        jsonEncode(<Object?>[
+          // 0：非法且不重复 → 校验失败；不得分配/占用键，不影响后续「乙」的
+          // 冲突后缀分配路径。
+          <String, Object?>{
+            'bookSourceUrl': sampleSourceUrl,
+            'bookSourceName': '  ',
+          },
+          // 1：同址同名（甲）→ 更新主条目，保留 url 键。
+          <String, Object?>{
+            ...sameUrlJson('甲'),
+            'searchUrl': 'https://example.test/search-updated?q={{key}}',
+          },
+          // 2：同址异名（丙）→ 新增，使用确定性异名键 keyC。
+          sameUrlJson('丙'),
+          // 3：同址异名（乙）→ 旧键 keyB 被改名条目占用，落冲突后缀 keyB~2。
+          sameUrlJson('乙'),
+          // 4：与 3 同址同名 → 同批重复失败。
+          sameUrlJson('乙'),
+          // 5：与 2 同址同名 → 同批重复失败。
+          sameUrlJson('丙'),
+          // 6：既非法又与 3 同址同名 → 保持旧口径：重复原因优先于校验问题。
+          <String, Object?>{
+            ...sameUrlJson('乙'),
+            'respondTime': -1,
+          },
+        ]),
+      );
+
+      expect(result.importedCount, 3);
+      expect(result.failureCount, 4);
+      expect(result.failures.map((f) => f.index).toList(), <int>[0, 4, 5, 6]);
+      expect(result.imported.map((s) => s.sourceKey).toList(), <String>[
+        sampleSourceUrl,
+        keyC,
+        keyB2,
+      ]);
+      expect(result.imported[0].searchUrl,
+          'https://example.test/search-updated?q={{key}}');
+
+      // 0：非法项仅报告校验问题。
+      expect(result.failures[0].index, 0);
+      expect(result.failures[0].issues.single.field, 'bookSourceName');
+      expect(result.failures[0].issues.single.message, contains('必填字段'));
+      // 4：重复失败指向本批次第 4 项（index 3）。
+      expect(result.failures[1].index, 4);
+      expect(
+        result.failures[1].issues.single.message,
+        contains('bookSourceUrl 重复（与本批次第 4 项相同'),
+      );
+      // 5：重复失败指向本批次第 3 项（index 2）。
+      expect(result.failures[2].index, 5);
+      expect(
+        result.failures[2].issues.single.message,
+        contains('bookSourceUrl 重复（与本批次第 3 项相同'),
+      );
+      // 6：非法但同址同名 → 仍按重复原因失败。
+      expect(result.failures[3].index, 6);
+      expect(
+        result.failures[3].issues.single.message,
+        contains('bookSourceUrl 重复（与本批次第 4 项相同'),
+      );
+
+      // 内存与落盘结果一致；非法项未占键，改名条目旧键保留。
+      final all = await repo.getAll();
+      final byName = <String, BookSource>{
+        for (final source in all) source.bookSourceName: source,
+      };
+      expect(all, hasLength(4));
+      expect(byName['甲']!.sourceKey, sampleSourceUrl);
+      expect(byName['乙改']!.sourceKey, keyB);
+      expect(byName['丙']!.sourceKey, keyC);
+      expect(byName['乙']!.sourceKey, keyB2);
+      final reopened = await openRepo();
+      expect((await reopened.getAll()).map((s) => s.sourceKey).toSet(),
+          <String>{sampleSourceUrl, keyB, keyC, keyB2});
     });
 
     test('语法非法 JSON 抛出 BookSourceFormatException 且不写盘', () async {

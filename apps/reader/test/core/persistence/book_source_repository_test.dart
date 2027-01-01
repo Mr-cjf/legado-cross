@@ -263,35 +263,50 @@ void main() {
     });
   });
 
-  group('深拷贝隔离', () {
-    test('修改 getByUrl / getAll 返回对象（含 extra 嵌套值）不影响仓库', () async {
+  group('读共享 / 写隔离', () {
+    test('getAll 返回新建只读列表，元素与仓库共享实例（不逐条深拷贝）', () async {
       final repo = await openRepo();
       await repo.importJson(jsonEncode(fullSampleJson()));
 
-      final first = (await repo.getByUrl(sampleSourceUrl))!;
-      final firstNested =
-          (first.extra['xFutureField'] as Map)['nested'] as List;
-      firstNested.add(999);
+      final listA = await repo.getAll();
+      final listB = await repo.getAll();
+      expect(identical(listA, listB), isFalse); // 每次都是新列表
+      expect(() => listA.add(listB.single), throwsUnsupportedError);
 
-      final all = await repo.getAll();
-      final allNested =
-          ((all.single.extra['xFutureField'] as Map)['nested'] as List);
-      allNested.add(888);
-      ((all.single.extra['xFutureField'] as Map))['extraKey'] = 'mutated';
-
-      final again = (await repo.getByUrl(sampleSourceUrl))!;
-      expect(again.extra['xFutureFlag'], 'keep-me');
-      expect(again.extra['xFutureField'], <String, Object?>{
-        'nested': <Object?>[1, 2, 3],
-      });
-      expect(again.ruleSearch.extra['xRuleExt'], 'keep-rule-ext');
-      // 每次读取都返回独立副本（extra 不被共享）。
-      expect(identical(again.extra['xFutureField'], first.extra['xFutureField']),
-          isFalse);
-      expect(identical(again.ruleSearch.extra, first.ruleSearch.extra), isFalse);
+      final fromUrl = (await repo.getByUrl(sampleSourceUrl))!;
+      final fromKey = (await repo.getBySourceKey(sampleSourceUrl))!;
+      // 读取侧不深拷贝：各处拿到的是同一个仓库内部实例。
+      expect(identical(listA.single, fromUrl), isTrue);
+      expect(identical(fromUrl, fromKey), isTrue);
 
       final fromDisk = await openRepo();
       final loaded = (await fromDisk.getByUrl(sampleSourceUrl))!;
+      expect(loaded.toJson(), fromUrl.toJson());
+      expect(identical(loaded, fromUrl), isFalse); // 重新打开是来自磁盘的新实例
+      expect(loaded.extra['xFutureFlag'], 'keep-me');
+      expect(loaded.extra['xFutureField'], <String, Object?>{
+        'nested': <Object?>[1, 2, 3],
+      });
+    });
+
+    test('读共享：修改返回对象的 extra 嵌套值会作用于仓库内存态（须视为只读）', () async {
+      final repo = await openRepo();
+      await repo.importJson(jsonEncode(fullSampleJson()));
+
+      final shared = (await repo.getAll()).single;
+      ((shared.extra['xFutureField'] as Map)['nested'] as List).add(999);
+      ((shared.extra['xFutureField'] as Map))['extraKey'] = 'mutated';
+
+      final again = (await repo.getByUrl(sampleSourceUrl))!;
+      expect(identical(again, shared), isTrue);
+      expect(again.extra['xFutureField'], <String, Object?>{
+        'nested': <Object?>[1, 2, 3, 999],
+        'extraKey': 'mutated',
+      });
+
+      // 未重新提交前，磁盘内容不受内存修改影响。
+      final onDisk = (await openRepo()).getByUrl(sampleSourceUrl);
+      final loaded = (await onDisk)!;
       expect(loaded.extra['xFutureFlag'], 'keep-me');
       expect(loaded.extra['xFutureField'], <String, Object?>{
         'nested': <Object?>[1, 2, 3],
@@ -313,6 +328,30 @@ void main() {
         'nested': <Object?>[1, 2, 3],
       });
       expect(loaded.ruleSearch.extra['xRuleExt'], 'keep-rule-ext');
+
+      final reopened = await openRepo();
+      final onDisk = (await reopened.getByUrl(sampleSourceUrl))!;
+      expect(onDisk.extra['xFutureFlag'], 'keep-me');
+      expect(onDisk.extra['xFutureField'], <String, Object?>{
+        'nested': <Object?>[1, 2, 3],
+      });
+    });
+
+    test('commitBatch 后修改传入对象不影响仓库与磁盘（写入侧仍深拷贝）', () async {
+      final repo = await openRepo();
+      final source = BookSource.fromJson(fullSampleJson());
+      final result = await repo.commitBatch(upserts: <BookSource>[source]);
+      expect(result.upserted, 1);
+      expect(repo.revision, 1);
+
+      ((source.extra['xFutureField'] as Map)['nested'] as List).add(7);
+      ((source.extra['xFutureField'] as Map))['added'] = 'after-commit';
+
+      final loaded = (await repo.getByUrl(sampleSourceUrl))!;
+      expect(loaded.extra['xFutureFlag'], 'keep-me');
+      expect(loaded.extra['xFutureField'], <String, Object?>{
+        'nested': <Object?>[1, 2, 3],
+      });
 
       final reopened = await openRepo();
       final onDisk = (await reopened.getByUrl(sampleSourceUrl))!;
