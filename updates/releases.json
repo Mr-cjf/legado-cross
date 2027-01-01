@@ -1,96 +1,96 @@
 [
   {
-    "tag_name": "v1.0.33",
-    "name": "映想 1.0.33",
-    "html_url": "https://github.com/Mr-cjf/legado-cross/releases/tag/v1.0.33",
-    "published_at": "2027-01-01T19:58:05Z",
-    "body": "<!-- legado-cross-version: 1.0.33+34 -->\n\n# 映想 1.0.33\n\n本版由 `.github/workflows/release-auto.yml` 在 main 分支「自动构建」成功后自动创建（Latest Release）。\n\n本次发布平台：**Android / Windows / Linux / macOS / iOS**。\n\n## 本版更新\n\n- ci: 自动构建去测试与 PR 调试构建，macOS 公证迁入 release-auto\n- feat: 添加后台保活能力\n- chore: 删除 Flutter 测试代码并同步验证门禁\n- Merge remote-tracking branch 'origin/main' into dsh-e8a92c28-408d\n- docs: 同步 1.0.32 正式版发布信息、下载入口与更新清单\n- docs: 同步 1.0.32 正式版发布信息、下载入口与更新清单（PR #101）\n- feat: 后台保活能力并移除 Flutter 测试代码（PR #100）\n- merge: 合并 main（PR #100 等）到 CI 改造分支\n- fix: 修复阅读正文 JSON 转义与内联 JSON 片段残留\n- Merge remote-tracking branch 'origin/main' into fix/reader-json-escape\n- fix: 修复阅读正文 JSON 转义与内联 JSON 片段残留（PR #102）\n- feat: 补 java.getElement（Legado 单参规则解析）\n- feat: 补 java.getElement（Legado 单参规则解析）（PR #103）\n- feat: E_JS_EXCEPTION 诊断带规则名与脱敏摘要\n- feat: E_JS_EXCEPTION 诊断带规则名与脱敏摘要（PR #104）\n\n## 下载资产\n\n| 资产 | 说明 |\n| --- | --- |\n| `legado-cross-android.apk` | Android（正式签名） |\n| `legado-cross-windows-x64.zip` | Windows x64（解压即用） |\n| `legado-cross-linux-x64.tar.gz` | Linux x64 |\n| `legado-cross-macos-universal.zip` | macOS Universal（未签名，首次打开需手动允许） |\n| `legado-cross-ios.ipa` | iOS（未签名 IPA，需自签后安装） |\n| `SHA256SUMS.txt` | 上述五端旧名资产的 SHA-256 |\n| `SHA256SUMS-1.0.33.txt` | 带版本号副本的 SHA-256 |\n\n带版本号副本（与旧名逐字节相同）：`legado-cross-android-1.0.33.apk`、`legado-cross-windows-x64-1.0.33.zip`、`legado-cross-linux-x64-1.0.33.tar.gz`、`legado-cross-macos-universal-1.0.33.zip`、`legado-cross-ios-1.0.33.ipa`。下载后可用 `sha256sum -c SHA256SUMS.txt` 校验。\n\n## 安装提示\n\n**macOS 安装包（未签名）**：`legado-cross-macos-universal.zip` 解压后为 `legado_cross.app`，因未配置 Apple 开发者证书未做签名公证。首次打开请右键点击 App 选择「打开」；若提示无法验证开发者或已损坏，在终端执行 `xattr -cr /Applications/legado_cross.app`（或指向解压后 app 的实际路径）后重试。\n\n**iOS 安装包（未签名 IPA，需重签安装）**：`legado-cross-ios.ipa` 为未签名构建，iPhone 无法直接安装。请下载后用 AltStore、Sideloadly 或爱思助手等自签工具，使用你自己的 Apple ID（免费 Apple ID 即可，无需付费开发者账号）给 IPA 签名后安装；免费 Apple ID 签名有效期为 7 天，到期重签即可。\n\n## 验证说明\n\n- 构建来源：自动构建运行 `53189321433`（https://github.com/Mr-cjf/legado-cross/actions/runs/53189321433），提交 `fc9691f4aa51cf935abdeda89e1d4455d613ec3c`。\n- Android 资产来自 `android-signing` 环境的正式签名附件，不使用调试签名测试附件。\n- 校验：五端产物已用实际 SHA-256 核对自带 `SHA256SUMS.txt`；合并校验和 artifact 与 五端产物逐条一致。\n- 校验不一致时工作流直接失败，不会创建 Release。\n\n## 已知限制\n\n- iOS 端 App 内更新检查只认 `preview-<7位提交>` tag，本正式版不作为 iOS 更新入口。\n- macOS 产物为未签名/未公证构建，仅作测试分发：首次打开需按上方提示手动允许，正式发行需配置 Developer ID 证书并完成公证。\n- iOS 产物为未签名 IPA，无法直接安装，需按上方提示用自签工具签名后安装。\n- 自动发布不修改 `updates/preview.json`；正式版下载入口与说明见仓库文档。\n",
+    "tag_name": "v1.0.34",
+    "name": "映想 1.0.34",
+    "html_url": "https://github.com/Mr-cjf/legado-cross/releases/tag/v1.0.34",
+    "published_at": "2027-01-01T21:27:22Z",
+    "body": "<!-- legado-cross-version: 1.0.34+35 -->\n\n# 映想 1.0.34\n\n本版由 `.github/workflows/release-auto.yml` 在 main 分支「自动构建」成功后自动创建（Latest Release）。\n\n本次发布平台：**Android / Windows / Linux / macOS / iOS**。\n\n## 本版更新\n\n- docs: 同步 1.0.33 正式版发布信息、下载入口与更新清单\n- docs: 同步 1.0.33 正式版发布信息、下载入口与更新清单（PR #105）\n- feat: 补 Jsoup Elements/Element 常用方法\n- feat: 补 Jsoup Elements/Element 常用方法（PR #106）\n- chore: 移除残留的 Flutter 测试文件\n- chore: 将版本号升至 1.0.34+35\n- docs: 标记 reader-body-json-residue 已随 1.0.33 发布\n- docs: 标记 reader-body-json-residue 已随 1.0.33 发布（PR #108）\n- chore: 将版本号升至 1.0.34+35（PR #109）\n- chore: 移除残留的 Flutter 测试文件（PR #107）\n- ci: 合并收尾 job 并启用 iOS/macOS Xcode 编译缓存\n- docs: 宿主 API 缺口清单（Legado 官方 / legado-ios / Readori 对照）\n- docs: 宿主 API 缺口清单（Legado 官方 / legado-ios / Readori 对照）（PR #110）\n- fix: 汇总正确识别 abandoned 任务并保持失败判定\n- feat: 补全局 src/title/nextChapterUrl/chapters（P0）\n- feat: 补全局 src/title/nextChapterUrl/chapters（P0）（PR #111）\n- fix: 修正 iOS/macOS Xcode 编译缓存转发与 key 更新\n- feat: 补 source 登录态存储与 getTag/getLogin*/put*/remove*/getHeaderMap（P0）\n- feat: 补 source 登录态存储与 getTag/getLogin*/put*/remove*/getHeaderMap（P0）（PR #112）\n\n## 下载资产\n\n| 资产 | 说明 |\n| --- | --- |\n| `legado-cross-android.apk` | Android（正式签名） |\n| `legado-cross-windows-x64.zip` | Windows x64（解压即用） |\n| `legado-cross-linux-x64.tar.gz` | Linux x64 |\n| `legado-cross-macos-universal.zip` | macOS Universal（未签名，首次打开需手动允许） |\n| `legado-cross-ios.ipa` | iOS（未签名 IPA，需自签后安装） |\n| `SHA256SUMS.txt` | 上述五端旧名资产的 SHA-256 |\n| `SHA256SUMS-1.0.34.txt` | 带版本号副本的 SHA-256 |\n\n带版本号副本（与旧名逐字节相同）：`legado-cross-android-1.0.34.apk`、`legado-cross-windows-x64-1.0.34.zip`、`legado-cross-linux-x64-1.0.34.tar.gz`、`legado-cross-macos-universal-1.0.34.zip`、`legado-cross-ios-1.0.34.ipa`。下载后可用 `sha256sum -c SHA256SUMS.txt` 校验。\n\n## 安装提示\n\n**macOS 安装包（未签名）**：`legado-cross-macos-universal.zip` 解压后为 `legado_cross.app`，因未配置 Apple 开发者证书未做签名公证。首次打开请右键点击 App 选择「打开」；若提示无法验证开发者或已损坏，在终端执行 `xattr -cr /Applications/legado_cross.app`（或指向解压后 app 的实际路径）后重试。\n\n**iOS 安装包（未签名 IPA，需重签安装）**：`legado-cross-ios.ipa` 为未签名构建，iPhone 无法直接安装。请下载后用 AltStore、Sideloadly 或爱思助手等自签工具，使用你自己的 Apple ID（免费 Apple ID 即可，无需付费开发者账号）给 IPA 签名后安装；免费 Apple ID 签名有效期为 7 天，到期重签即可。\n\n## 验证说明\n\n- 构建来源：自动构建运行 `53199703599`（https://github.com/Mr-cjf/legado-cross/actions/runs/53199703599），提交 `243f865b80936271a2f31636330f7545c1f5f110`。\n- Android 资产来自 `android-signing` 环境的正式签名附件，不使用调试签名测试附件。\n- 校验：五端产物已用实际 SHA-256 核对自带 `SHA256SUMS.txt`；合并校验和 artifact 与 五端产物逐条一致。\n- 校验不一致时工作流直接失败，不会创建 Release。\n\n## 已知限制\n\n- iOS 端 App 内更新检查只认 `preview-<7位提交>` tag，本正式版不作为 iOS 更新入口。\n- macOS 产物为未签名/未公证构建，仅作测试分发：首次打开需按上方提示手动允许，正式发行需配置 Developer ID 证书并完成公证。\n- iOS 产物为未签名 IPA，无法直接安装，需按上方提示用自签工具签名后安装。\n- 自动发布不修改 `updates/preview.json`；正式版下载入口与说明见仓库文档。\n",
     "prerelease": false,
     "draft": false,
     "assets": [
       {
-        "name": "SHA256SUMS-1.0.33.txt",
+        "name": "SHA256SUMS-1.0.34.txt",
         "size": 503,
         "state": "uploaded",
-        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/v1.0.33/SHA256SUMS-1.0.33.txt",
-        "digest": "sha256:af27e9f102cf9df40d787d03973457ce5256511a25571713cbfc6b0ed987b8e1"
+        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/v1.0.34/SHA256SUMS-1.0.34.txt",
+        "digest": "sha256:7446abd587e6ef1c5ba89ba787278dbc87ae95b1acbe69237a3058c7d1dc7e3c"
       },
       {
         "name": "SHA256SUMS.txt",
         "size": 468,
         "state": "uploaded",
-        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/v1.0.33/SHA256SUMS.txt",
-        "digest": "sha256:433530ad336a13dc80eed0b818fb9a8f5bc0ed88030248d86493dbecc5865ed9"
+        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/v1.0.34/SHA256SUMS.txt",
+        "digest": "sha256:95f0c9f0d2366aef4a8ddb4c254a97e02d484dee390afddb36c668cf54853af0"
       },
       {
-        "name": "legado-cross-android-1.0.33.apk",
-        "size": 108665628,
+        "name": "legado-cross-android-1.0.34.apk",
+        "size": 108710684,
         "state": "uploaded",
-        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/v1.0.33/legado-cross-android-1.0.33.apk",
-        "digest": "sha256:2681e2e4e3e16bd7b730a87961299c6c4f555b2f919f95d633340a22f28bfb83"
+        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/v1.0.34/legado-cross-android-1.0.34.apk",
+        "digest": "sha256:db4535fa65b6dd02ee48aaf1c91036b1402a453c40b3346c28cd2532acb79f25"
       },
       {
         "name": "legado-cross-android.apk",
-        "size": 108665628,
+        "size": 108710684,
         "state": "uploaded",
-        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/v1.0.33/legado-cross-android.apk",
-        "digest": "sha256:2681e2e4e3e16bd7b730a87961299c6c4f555b2f919f95d633340a22f28bfb83"
+        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/v1.0.34/legado-cross-android.apk",
+        "digest": "sha256:db4535fa65b6dd02ee48aaf1c91036b1402a453c40b3346c28cd2532acb79f25"
       },
       {
-        "name": "legado-cross-ios-1.0.33.ipa",
-        "size": 13680243,
+        "name": "legado-cross-ios-1.0.34.ipa",
+        "size": 13700150,
         "state": "uploaded",
-        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/v1.0.33/legado-cross-ios-1.0.33.ipa",
-        "digest": "sha256:5c26c12f40e0fe5f69dcd73d4b962c554601977879a2c2d3cb49140ecb73d2d1"
+        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/v1.0.34/legado-cross-ios-1.0.34.ipa",
+        "digest": "sha256:d75d43d9006247e70416be4fa1746c1c59189c9640100d5de010a483f8fb7e8b"
       },
       {
         "name": "legado-cross-ios.ipa",
-        "size": 13680243,
+        "size": 13700150,
         "state": "uploaded",
-        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/v1.0.33/legado-cross-ios.ipa",
-        "digest": "sha256:5c26c12f40e0fe5f69dcd73d4b962c554601977879a2c2d3cb49140ecb73d2d1"
+        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/v1.0.34/legado-cross-ios.ipa",
+        "digest": "sha256:d75d43d9006247e70416be4fa1746c1c59189c9640100d5de010a483f8fb7e8b"
       },
       {
-        "name": "legado-cross-linux-x64-1.0.33.tar.gz",
-        "size": 15167686,
+        "name": "legado-cross-linux-x64-1.0.34.tar.gz",
+        "size": 15175982,
         "state": "uploaded",
-        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/v1.0.33/legado-cross-linux-x64-1.0.33.tar.gz",
-        "digest": "sha256:07a6f800290b765f4568a84c0e3372c98620acfd4c942cd1293f5c2d32cdab31"
+        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/v1.0.34/legado-cross-linux-x64-1.0.34.tar.gz",
+        "digest": "sha256:bf60445941860dc0c4f395ed8bd92d4c4fcd9ba06a32dc1d6da793eac614f613"
       },
       {
         "name": "legado-cross-linux-x64.tar.gz",
-        "size": 15167686,
+        "size": 15175982,
         "state": "uploaded",
-        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/v1.0.33/legado-cross-linux-x64.tar.gz",
-        "digest": "sha256:07a6f800290b765f4568a84c0e3372c98620acfd4c942cd1293f5c2d32cdab31"
+        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/v1.0.34/legado-cross-linux-x64.tar.gz",
+        "digest": "sha256:bf60445941860dc0c4f395ed8bd92d4c4fcd9ba06a32dc1d6da793eac614f613"
       },
       {
-        "name": "legado-cross-macos-universal-1.0.33.zip",
-        "size": 30383298,
+        "name": "legado-cross-macos-universal-1.0.34.zip",
+        "size": 30413934,
         "state": "uploaded",
-        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/v1.0.33/legado-cross-macos-universal-1.0.33.zip",
-        "digest": "sha256:d5a22331b17f057a76fb2cf3a3bbfd23e93fdc9919bdd5931d5982dea4c2a54f"
+        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/v1.0.34/legado-cross-macos-universal-1.0.34.zip",
+        "digest": "sha256:1f381896ac1abe64f36b891e65989819a1ad59e9717a026e57b7a44ff03f9dea"
       },
       {
         "name": "legado-cross-macos-universal.zip",
-        "size": 30383298,
+        "size": 30413934,
         "state": "uploaded",
-        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/v1.0.33/legado-cross-macos-universal.zip",
-        "digest": "sha256:d5a22331b17f057a76fb2cf3a3bbfd23e93fdc9919bdd5931d5982dea4c2a54f"
+        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/v1.0.34/legado-cross-macos-universal.zip",
+        "digest": "sha256:1f381896ac1abe64f36b891e65989819a1ad59e9717a026e57b7a44ff03f9dea"
       },
       {
-        "name": "legado-cross-windows-x64-1.0.33.zip",
-        "size": 18114684,
+        "name": "legado-cross-windows-x64-1.0.34.zip",
+        "size": 18130635,
         "state": "uploaded",
-        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/v1.0.33/legado-cross-windows-x64-1.0.33.zip",
-        "digest": "sha256:0a06639f7fad357f8e46703821f2ca002f113a1f19a7afad49e8b9e3b43c967b"
+        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/v1.0.34/legado-cross-windows-x64-1.0.34.zip",
+        "digest": "sha256:235820df703154a3f7f2edc870fb3e00261c73ead98009913fac9c009ddf4ab2"
       },
       {
         "name": "legado-cross-windows-x64.zip",
-        "size": 18114684,
+        "size": 18130635,
         "state": "uploaded",
-        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/v1.0.33/legado-cross-windows-x64.zip",
-        "digest": "sha256:0a06639f7fad357f8e46703821f2ca002f113a1f19a7afad49e8b9e3b43c967b"
+        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/v1.0.34/legado-cross-windows-x64.zip",
+        "digest": "sha256:235820df703154a3f7f2edc870fb3e00261c73ead98009913fac9c009ddf4ab2"
       }
     ]
   }
