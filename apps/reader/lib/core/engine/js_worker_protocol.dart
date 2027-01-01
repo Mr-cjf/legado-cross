@@ -368,6 +368,7 @@ class JsHostCapabilities {
     this.ruleVariables = false,
     this.variableStore = false,
     this.loginStore = false,
+    this.bookVariableStore = false,
     this.httpClient = false,
     this.webView = false,
     this.sourceFormToast = false,
@@ -392,6 +393,10 @@ class JsHostCapabilities {
   /// `putLoginInfo` / `removeLoginInfo`）。
   final bool loginStore;
 
+  /// 是否注入书级变量写回（`book.putVariable` / `book.variableMap` 的持久
+  /// 分区）。
+  final bool bookVariableStore;
+
   /// 是否注入 `java.ajax` / `java.connect` / `java.get` / `java.post` 桥。
   final bool httpClient;
 
@@ -409,6 +414,7 @@ class JsHostCapabilities {
     'ruleVariables': ruleVariables,
     'variableStore': variableStore,
     'loginStore': loginStore,
+    'bookVariableStore': bookVariableStore,
     'httpClient': httpClient,
     'webView': webView,
     'sourceFormToast': sourceFormToast,
@@ -425,6 +431,7 @@ class JsHostCapabilities {
       ruleVariables: read('ruleVariables'),
       variableStore: read('variableStore'),
       loginStore: read('loginStore'),
+      bookVariableStore: read('bookVariableStore'),
       httpClient: read('httpClient'),
       webView: read('webView'),
       sourceFormToast: read('sourceFormToast'),
@@ -607,6 +614,8 @@ class JsWorkerContext {
     this.sourceKey,
     this.sourceUrl,
     this.sourceVariable,
+    this.bookKey,
+    this.bookVariable,
     this.sourceName,
     this.sourceLoginHeader,
     this.sourceLoginInfo,
@@ -633,6 +642,13 @@ class JsWorkerContext {
 
   /// 书源持久字段 `variable`（书源级变量脚本文本）。
   final String? sourceVariable;
+
+  /// 书级变量分区键（`<内部 sourceKey>|<bookUrl>`）；null 表示无书籍。
+  final String? bookKey;
+
+  /// 书级变量初始快照（书籍持久列 `variable` 的 JSON 文本）；null 表示
+  /// 书籍未配置。
+  final String? bookVariable;
 
   /// 书源名称（`bookSourceName`），供 `source.getTag()` 读取。
   final String? sourceName;
@@ -694,6 +710,10 @@ class JsWorkerContext {
     if (sourceVariableValue != null) {
       map['sourceVariable'] = sourceVariableValue;
     }
+    final bookKeyValue = bookKey;
+    if (bookKeyValue != null) map['bookKey'] = bookKeyValue;
+    final bookVariableValue = bookVariable;
+    if (bookVariableValue != null) map['bookVariable'] = bookVariableValue;
     final sourceNameValue = sourceName;
     if (sourceNameValue != null) map['sourceName'] = sourceNameValue;
     final sourceLoginHeaderValue = sourceLoginHeader;
@@ -739,6 +759,8 @@ class JsWorkerContext {
       sourceKey: _optionalString(map, 'sourceKey', context),
       sourceUrl: _optionalString(map, 'sourceUrl', context),
       sourceVariable: _optionalString(map, 'sourceVariable', context),
+      bookKey: _optionalString(map, 'bookKey', context),
+      bookVariable: _optionalString(map, 'bookVariable', context),
       sourceName: _optionalString(map, 'sourceName', context),
       sourceLoginHeader: _optionalString(map, 'sourceLoginHeader', context),
       sourceLoginInfo: _optionalString(map, 'sourceLoginInfo', context),

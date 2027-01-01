@@ -11,6 +11,7 @@ import '../engine/default_rule_engine.dart';
 import '../engine/in_memory_cookie_store.dart';
 import '../engine/in_memory_js_host_cache.dart';
 import '../engine/isolate_js_evaluator.dart';
+import '../engine/js_book_variable_store.dart';
 import '../engine/js_disk_cache.dart';
 import '../engine/js_evaluator.dart';
 import '../engine/js_execution_evaluator.dart';
@@ -222,7 +223,9 @@ class AppServices {
 /// 固定子目录但不调用 `open()`（仅内存镜像，不读写磁盘）；默认
 /// [variableStore] 使用无落盘回调的存储（仅进程内）。需要跨重启持久化的
 /// 宿主（如 `AppRuntime`）应显式构造并注入，同时自行负责 flush/close。
-/// 默认 [loginStore] 同样使用无落盘回调的存储（仅进程内）。
+/// 默认 [loginStore] 同样使用无落盘回调的存储（仅进程内）；默认
+/// [bookVariableStore] 也是如此（`book.putVariable` 只在本次求值的内存
+/// 映射内生效，跨重启持久化需宿主显式注入目录存储并自行 flush/close）。
 /// 默认路径另创建一份 [JsRuleVariables] 作为求值器的 `ruleVariables`
 /// 命名参数传入，并由返回的 [AppServices] 托管、在 [AppServices.close]
 /// 中关闭；传入自定义 [jsEvaluator] 时不创建、不注入。
@@ -238,6 +241,7 @@ AppServices createDefaultAppServices({
   JsDiskCache? diskCache,
   JsSourceVariableStore? variableStore,
   JsSourceLoginStore? loginStore,
+  JsBookVariableStore? bookVariableStore,
   CookieStore? cookieStore,
   HttpLogStore? httpLogStore,
   SourceWebView? webView,
@@ -296,6 +300,8 @@ AppServices createDefaultAppServices({
       variableStore ?? JsSourceVariableStore(save: (_) async {});
   final effectiveLoginStore =
       loginStore ?? JsSourceLoginStore(save: (_) async {});
+  final effectiveBookVariableStore =
+      bookVariableStore ?? JsBookVariableStore(save: (_) async {});
   // 仅默认求值器路径创建并托管规则变量存储；自定义 evaluator 不注入、
   // 不共享，避免影响其自身行为。
   final effectiveRuleVariables = jsEvaluator == null ? JsRuleVariables() : null;
@@ -315,6 +321,7 @@ AppServices createDefaultAppServices({
       diskCache: effectiveDiskCache,
       variableStore: effectiveVariableStore,
       loginStore: effectiveLoginStore,
+      bookVariableStore: effectiveBookVariableStore,
       ruleVariables: effectiveRuleVariables,
       httpClient: httpClient,
       webView: webView,
@@ -328,6 +335,7 @@ AppServices createDefaultAppServices({
       diskCache: effectiveDiskCache,
       variableStore: effectiveVariableStore,
       loginStore: effectiveLoginStore,
+      bookVariableStore: effectiveBookVariableStore,
       ruleVariables: effectiveRuleVariables,
       httpClient: httpClient,
       webView: webView,

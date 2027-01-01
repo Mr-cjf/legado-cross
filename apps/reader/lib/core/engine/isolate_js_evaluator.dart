@@ -55,6 +55,7 @@ import '../persistence/file_cookie_store.dart';
 import 'in_memory_cookie_store.dart';
 import 'in_memory_js_host_cache.dart';
 import 'isolate_js_worker.dart';
+import 'js_book_variable_store.dart';
 import 'js_disk_cache.dart';
 import 'js_evaluator.dart';
 import 'js_execution_context.dart';
@@ -72,6 +73,7 @@ class IsolateJsEvaluator implements JsExecutionEvaluator {
     this.diskCache,
     this.variableStore,
     this.loginStore,
+    this.bookVariableStore,
     this.ruleVariables,
     this.httpClient,
     this.webView,
@@ -96,6 +98,12 @@ class IsolateJsEvaluator implements JsExecutionEvaluator {
 
   /// `source` 登录态写回使用的书源登录态存储（主 isolate 的真实存储）。
   final JsSourceLoginStore? loginStore;
+
+  /// `book.putVariable` 写回使用的书级变量持久存储（主 isolate 的真实存储）。
+  ///
+  /// 为 null 时 worker 内 `book.putVariable` 只改本次求值的内存映射，不写回
+  /// 主机；注入时按 `RuleContext.bookKey` 分区播种影子存储并回放差量。
+  final JsBookVariableStore? bookVariableStore;
 
   /// `java.get` / `java.put` 使用的规则临时变量表。
   final JsRuleVariables? ruleVariables;
@@ -320,6 +328,8 @@ class IsolateJsEvaluator implements JsExecutionEvaluator {
         sourceKey: sourceKey.isEmpty ? null : sourceKey,
         sourceUrl: context.sourceUrl,
         sourceVariable: context.sourceVariable,
+        bookKey: context.bookKey,
+        bookVariable: context.bookVariable,
         sourceName: context.sourceName,
         sourceLoginHeader: context.sourceLoginHeader,
         sourceLoginInfo: context.sourceLoginInfo,
@@ -363,6 +373,7 @@ class IsolateJsEvaluator implements JsExecutionEvaluator {
     ruleVariables: ruleVariables != null,
     variableStore: variableStore != null,
     loginStore: loginStore != null,
+    bookVariableStore: bookVariableStore != null,
     httpClient: httpClient != null,
     webView: webView != null,
     sourceFormToast: sourceFormToast != null,
@@ -376,6 +387,8 @@ class IsolateJsEvaluator implements JsExecutionEvaluator {
     browserAwait: _browserAwaitHost != null,
     variableMaxLength: variableStore?.maxVariableLength,
     variableMaxSources: variableStore?.maxSources,
+    bookVariableMaxLength: bookVariableStore?.maxVariableLength,
+    bookVariableMaxBooks: bookVariableStore?.maxBooks,
   );
 
   /// 浏览器人机验证宿主：优先统一宿主 [browserAwaitHost]，未注入时回退
@@ -445,6 +458,20 @@ class IsolateJsEvaluator implements JsExecutionEvaluator {
     );
   }
 
+  /// 主 isolate 当前书的变量覆盖分区（无覆盖时返回 null；worker 侧不播种，
+  /// 回放据此区分「无覆盖」与「变量全部删除」）。
+  Map<String, Object?>? _bookVariableSeed(String? bookKey) {
+    final store = bookVariableStore;
+    final key = bookKey?.trim() ?? '';
+    if (store == null || key.isEmpty) return null;
+    if (!store.hasBook(key)) return null;
+    final values = store.variablesFor(key);
+    if (values == null) return null;
+    return <String, Object?>{
+      for (final entry in values.entries) entry.key: entry.value,
+    };
+  }
+
   /// 主 isolate 已存在的登录请求头覆盖值；无覆盖时返回 null（worker 侧不
   /// 播种，回放据此区分「清除覆盖」与「未写入」）。
   String? _sourceLoginHeaderSeed(String? sourceKey, String? initialHeader) {
@@ -496,6 +523,7 @@ class IsolateJsEvaluator implements JsExecutionEvaluator {
           request.context.sourceKey,
           request.context.sourceVariable,
         ),
+        'bookVariable': _bookVariableSeed(request.context.bookKey),
         'sourceLoginHeader': _sourceLoginHeaderSeed(
           request.context.sourceKey,
           request.context.sourceLoginHeader,
@@ -1047,6 +1075,16 @@ class IsolateJsEvaluator implements JsExecutionEvaluator {
         header: false,
       );
     }
+    final bookVariables = bookVariableStore;
+    final bookDelta = partitions['bookVariable'];
+    if (bookVariables != null && bookDelta is Map) {
+      await _replayBookVariable(
+        bookVariables,
+        jsWorkerMessageMap(bookDelta),
+        execution,
+        diagnostics,
+      );
+    }
     return diagnostics;
   }
 
@@ -1263,6 +1301,86 @@ class IsolateJsEvaluator implements JsExecutionEvaluator {
         diagnostics.add(_replayDiagnostic(RuleDiagnosticCode.jsException));
         return;
     }
+    try {
+      await execution.guard(store.flush);
+    } catch (error) {
+      if (error is JsExecutionStopped) return;
+      diagnostics.add(_replayDiagnostic(RuleDiagnosticCode.storage));
+    }
+  }
+
+  /// 书级变量回放：差量携带目标书的完整变量映射（`variables` 为 null 表示
+  /// 该书的变量已全部删除）；与主侧当前状态一致时跳过，否则逐键对齐后等待
+  /// 落盘。
+  Future<void> _replayBookVariable(
+    JsBookVariableStore store,
+    Map<String, Object?> payload,
+    JsExecutionContext execution,
+    List<JsDiagnostic> diagnostics,
+  ) async {
+    final rawBookKey = payload['bookKey'];
+    if (rawBookKey is! String || rawBookKey.trim().isEmpty) {
+      diagnostics.add(_replayDiagnostic(RuleDiagnosticCode.jsException));
+      return;
+    }
+    final bookKey = rawBookKey;
+    final target = <String, String>{};
+    final rawVariables = payload['variables'];
+    if (rawVariables != null) {
+      if (rawVariables is! Map) {
+        diagnostics.add(_replayDiagnostic(RuleDiagnosticCode.jsException));
+        return;
+      }
+      for (final entry in rawVariables.entries) {
+        final name = entry.key;
+        final value = entry.value;
+        if (name is! String || name.trim().isEmpty || value is! String) {
+          diagnostics.add(_replayDiagnostic(RuleDiagnosticCode.jsException));
+          return;
+        }
+        target[name] = value;
+      }
+    }
+    final current = store.variablesFor(bookKey);
+    if (current == null && target.isEmpty) return;
+    if (current != null &&
+        current.length == target.length &&
+        target.entries.every((entry) => current[entry.key] == entry.value)) {
+      return;
+    }
+    var rejected = false;
+    if (current != null) {
+      for (final name in current.keys.toList(growable: false)) {
+        if (target.containsKey(name)) continue;
+        switch (store.putVariable(bookKey, name, null)) {
+          case JsBookVariableWriteResult.written:
+            break;
+          case JsBookVariableWriteResult.tooLong:
+          case JsBookVariableWriteResult.tooManyBooks:
+          case JsBookVariableWriteResult.tooManyVariables:
+            diagnostics.add(_replayDiagnostic(RuleDiagnosticCode.resourceLimit));
+            rejected = true;
+          case JsBookVariableWriteResult.invalidKey:
+            diagnostics.add(_replayDiagnostic(RuleDiagnosticCode.jsException));
+            rejected = true;
+        }
+      }
+    }
+    target.forEach((name, value) {
+      switch (store.putVariable(bookKey, name, value)) {
+        case JsBookVariableWriteResult.written:
+          break;
+        case JsBookVariableWriteResult.tooLong:
+        case JsBookVariableWriteResult.tooManyBooks:
+        case JsBookVariableWriteResult.tooManyVariables:
+          diagnostics.add(_replayDiagnostic(RuleDiagnosticCode.resourceLimit));
+          rejected = true;
+        case JsBookVariableWriteResult.invalidKey:
+          diagnostics.add(_replayDiagnostic(RuleDiagnosticCode.jsException));
+          rejected = true;
+      }
+    });
+    if (rejected) return;
     try {
       await execution.guard(store.flush);
     } catch (error) {
