@@ -235,6 +235,12 @@ class FileCookieStore implements PersistableCookieStore {
   }
 
   @override
+  void replaceCookies(String url, List<String> setCookieHeaders) {
+    _delegate.replaceCookies(url, setCookieHeaders);
+    _schedulePersist();
+  }
+
+  @override
   void clear(String url) {
     _delegate.clear(url);
     _schedulePersist();

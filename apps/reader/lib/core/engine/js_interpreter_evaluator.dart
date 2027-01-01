@@ -86,16 +86,23 @@
 ///   明确 `http(s)://` 地址、显式路径（`/`、`./`、`../` 开头）或多参调用
 ///   委托现有受限网络 get 的 [JSNativeFunction]（不重复执行）；缺少安全
 ///   上下文时网络形态被拒绝，不支持的类型上报脱敏诊断并返回 null；
-/// - `cookie` 最小桥：`cookie.getCookie(url)`、`cookie.setCookie(url, value)`、
-///   `cookie.removeCookie(url)`（仅注入 [cookieStore] 时提供，见 [_cookieBridge]；
-///   操作前校验目标与可信来源同 scheme / host / 有效端口：有非空 `sourceUrl`
-///   时只认该来源，未提供 `sourceUrl` 时回退当前规则 `baseUrl`；拒绝
-///   userinfo 与不可信来源并脱敏诊断）；
-/// - 全局函数 `getCookie(url[, key])`：与 `cookie.getCookie(url)` 同一实现
-///   （同样只在注入 [cookieStore] 时提供）。Legado 脚本与 jsLib 在顶层 / 普通
-///   函数调用位置写 `getCookie(...)`（含 `this.getCookie(...)`，非严格函数
-///   调用时 `this` 是 globalThis）不再抛 ReferenceError；第二参数（tag/key
-///   形态）忽略，[CookieStore] 只支持按 URL 读取；
+/// - `cookie` 桥：`cookie.getCookie(url)`、`cookie.getKey(url, key)`、
+///   `cookie.setCookie(url, value)`、`cookie.replaceCookie(url, value)`、
+///   `cookie.setWebCookie(url, value)`、`cookie.removeCookie(url)`（仅注入
+///   [cookieStore] 时提供，见 [_cookieBridge]；操作前校验目标与可信来源同
+///   scheme / host / 有效端口：有非空 `sourceUrl` 时只认该来源，未提供
+///   `sourceUrl` 时回退当前规则 `baseUrl`；拒绝 userinfo 与不可信来源并脱敏
+///   诊断）。`getKey` 取单键值（缺失返回空串）；`replaceCookie` 按同名覆盖
+///   写入；`setWebCookie` 需要内置浏览器 CookieManager 通道，当前固定按
+///   `E_CAPABILITY_UNSUPPORTED` 上报；
+/// - 全局函数 `getCookie(url[, key])`：单参同 `cookie.getCookie(url)`；带非空
+///   `key` 时按 `cookie.getKey(url, key)` 取单键值（同样只在注入 [cookieStore]
+///   时提供）。Legado 脚本与 jsLib 在顶层 / 普通函数调用位置写
+///   `getCookie(...)`（含 `this.getCookie(...)`，非严格函数调用时 `this` 是
+///   globalThis）不再抛 ReferenceError；
+/// - `java.getCookieHeader(url)` / `java.setCookie(url, value)`：复用 `cookie`
+///   桥的 `getCookie` / `setCookie` 同一实现（同一同源校验与脱敏诊断），只在
+///   注入 [cookieStore] 时提供；
 /// - 异步 HTTP 宿主桥 `java.ajax(url)` / `java.connect(url)`：仅在同时注入
 ///   [httpClient] 且当前规则具备可校验的安全上下文（`sourceUrl` / `sourceKey`
 ///   可解析为公网 HTTP(S) 基址）时开放，见 [JsHttpBridge.forClient] 与
@@ -626,6 +633,12 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
       interpreter.setGlobal('book', bookGlobal);
     }
     _setOptionalGlobal(interpreter, 'chapter', context.chapter);
+    // Cookie 桥：`cookie.*` 与 `java.getCookieHeader` / `java.setCookie` 共用
+    // 同一实现（同一同源校验与脱敏诊断）；只在注入 [cookieStore] 时提供。
+    final store = cookieStore;
+    final cookieBridge = store == null
+        ? null
+        : _cookieBridge(store, context.baseUrl, context.sourceUrl, onHostError);
     final javaBridge = <String, dynamic>{
       'log': _logBridge(logs),
       ...buildJsSyncJavaBridge(onError: onHostError),
@@ -633,6 +646,12 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
       // 拒绝复用同一 [onHostError] 收集脱敏诊断。
       ...buildJsDocumentBridge(content: contentText, onError: onHostError),
     };
+    if (cookieBridge != null) {
+      // Legado `java.getCookieHeader(url)` / `java.setCookie(url, cookie)`：
+      // 与 `cookie.getCookie` / `cookie.setCookie` 共用同一实现。
+      javaBridge['getCookieHeader'] = cookieBridge['getCookie'];
+      javaBridge['setCookie'] = cookieBridge['setCookie'];
+    }
     // 变量视图：每次求值只 bind 一次；未注入 [ruleVariables] 时使用单次
     // 临时表（读写只在本次求值内可见，不跨求值保留）。
     final ruleVars = ruleVariables;
@@ -762,22 +781,19 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
     // 来自当前书源上下文（见 [_buildJsEnvGlobal]），避免脚本引用 `Env` 时抛
     // ReferenceError；属性写入不回写宿主、不跨求值残留。
     interpreter.setGlobal('Env', _buildJsEnvGlobal(context));
-    final store = cookieStore;
-    if (store != null) {
-      final cookieBridge = _cookieBridge(
-        store,
-        context.baseUrl,
-        context.sourceUrl,
-        onHostError,
-      );
+    if (cookieBridge != null) {
       interpreter.setGlobal('cookie', cookieBridge);
-      // Legado 顶层全局函数 `getCookie(url[, key])`：与 `cookie.getCookie(url)`
-      // 共用同一实现。魔丸小说 jsLib 的 `Api()` 写 `this.getCookie(...)`，在
-      // 顶层 / 普通函数调用时 `this` 是 globalThis，全局缺少 getCookie 会抛
-      // E_JS_EXCEPTION；与 `cookie` 对象一样只在注入 CookieStore 时提供。
+      // Legado 顶层全局函数 `getCookie(url[, key])`：单参同
+      // `cookie.getCookie(url)`，带非空 key 时同 `cookie.getKey(url, key)`。
+      // 魔丸小说 jsLib 的 `Api()` 写 `this.getCookie(...)`，在顶层 / 普通函数
+      // 调用时 `this` 是 globalThis，全局缺少 getCookie 会抛 E_JS_EXCEPTION；
+      // 与 `cookie` 对象一样只在注入 CookieStore 时提供。
       interpreter.setGlobal(
         'getCookie',
-        _globalGetCookieBridge(cookieBridge['getCookie']),
+        _globalGetCookieBridge(
+          cookieBridge['getCookie'],
+          cookieBridge['getKey'],
+        ),
       );
     }
     // 书源内联 JS 库 `jsLib`：预检与库源码求值都在 [_preparedInterpreter]
@@ -1944,8 +1960,8 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
     return put;
   }
 
-  /// `cookie.*` 最小桥（对应规范中 `cookie.getCookie` / `setCookie` /
-  /// `removeCookie`）。
+  /// `cookie.*` 桥（对应 Legado 的 `cookie.getCookie` / `getKey` / `setCookie` /
+  /// `replaceCookie` / `setWebCookie` / `removeCookie`）。
   ///
   /// 官方帮助文档只确证方法名与参数形态（`cookie.getCookie(url)`、
   /// `cookie.setCookie(url, value)`、`cookie.removeCookie(url)`），未确证返回值
@@ -1953,10 +1969,16 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
   ///
   /// - `getCookie(url)`：返回 [CookieStore.getCookieHeader] 得到的请求头文本
   ///   （`a=1; b=2` 形态）；无 Cookie 时返回空字符串 `''`，不返回 null。
+  /// - `getKey(url, key)`：从同一请求头文本解析单键值（`a=1; b=2` 中取 `a`）；
+  ///   键缺失、`key` 为空或目标被拒绝时返回空字符串 `''`。
   /// - `setCookie(url, value)`：把 `value` 当作**一条** `Set-Cookie` 行原样交给
   ///   [CookieStore.saveFromResponse]（`name=value` 加可选 `; Path=/`、`; Domain=`
   ///   等属性），复用现有 Set-Cookie 解析与校验，不额外补写属性；需要写多条
   ///   Cookie 时按条多次调用。`value` 缺失/为空时不写入。
+  /// - `replaceCookie(url, value)`：同样把 `value` 当作一条 `Set-Cookie` 行解析，
+  ///   但交给 [CookieStore.replaceCookies] 做同名同路径覆盖写入（不保留旧值）。
+  /// - `setWebCookie(url, value)`：内置浏览器 CookieManager 通道尚未接入
+  ///   WebView 宿主，固定按 `E_CAPABILITY_UNSUPPORTED` 上报，不写任何存储。
   /// - `removeCookie(url)`：调用 [CookieStore.clear] 清除该 URL 域下的 Cookie。
   /// - `url` 省略/为空字符串时回退到当前规则的 `baseUrl`；两者都为空时不读不写。
   /// - 每次操作前校验目标与可信来源同 scheme / 规范化 host / 有效端口：
@@ -2016,6 +2038,34 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
       return null;
     }
 
+    dynamic getKey([dynamic url, dynamic key]) {
+      final target = resolveUrl(url);
+      final name = key == null ? '' : _stringifyValue(key).trim();
+      if (target.isEmpty || name.isEmpty) return '';
+      if (!checkTarget(target, 'cookie.getKey')) return '';
+      return _cookieValueFromHeader(store.getCookieHeader(target), name);
+    }
+
+    dynamic replaceCookie([dynamic url, dynamic value]) {
+      final target = resolveUrl(url);
+      final text = value == null ? '' : _stringifyValue(value).trim();
+      if (target.isEmpty) return null;
+      if (!checkTarget(target, 'cookie.replaceCookie')) return null;
+      if (text.isEmpty) return null;
+      store.replaceCookies(target, <String>[text]);
+      return null;
+    }
+
+    dynamic setWebCookie([dynamic url, dynamic value]) {
+      // 内置浏览器 CookieManager 尚无写入通道（WebView 宿主未暴露 Cookie 管理
+      // 能力），固定按能力不支持上报，不触碰任何存储。
+      onHostError?.call(
+        RuleDiagnosticCode.capabilityUnsupported,
+        'cookie.setWebCookie',
+      );
+      return null;
+    }
+
     dynamic removeCookie([dynamic url]) {
       final target = resolveUrl(url);
       if (target.isEmpty) return null;
@@ -2026,25 +2076,47 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
 
     return <String, dynamic>{
       'getCookie': getCookie,
+      'getKey': getKey,
       'setCookie': setCookie,
+      'replaceCookie': replaceCookie,
+      'setWebCookie': setWebCookie,
       'removeCookie': removeCookie,
     };
   }
 
-  /// 顶层全局 `getCookie(url[, key])` 桥：复用 `cookie.getCookie(url)` 的实现。
+  /// 从 Cookie 请求头文本（`a=1; b=2` 形态）取单键值；键缺失返回空串。
+  static String _cookieValueFromHeader(String? header, String key) {
+    if (header == null || header.isEmpty) return '';
+    for (final segment in header.split(';')) {
+      final part = segment.trim();
+      if (part.isEmpty) continue;
+      final index = part.indexOf('=');
+      if (index <= 0) continue;
+      if (part.substring(0, index).trim() != key) continue;
+      return part.substring(index + 1).trim();
+    }
+    return '';
+  }
+
+  /// 顶层全局 `getCookie(url[, key])` 桥：复用 `cookie` 桥的同一实现。
   ///
   /// - 单参 `url`：语义与 `cookie.getCookie(url)` 完全一致（缺省 / 空串回退当前
   ///   规则 `baseUrl`，返回 Cookie 请求头文本，无 Cookie 返回空串；目标与可信
   ///   来源校验、脱敏诊断沿用 [_cookieBridge] 的同一逻辑）；
-  /// - 第二参数（Legado 的 tag/key 形态）：[CookieStore] 只有按 URL 读取能力、
-  ///   没有 tag/key 查询接口，因此忽略第二参数，仍按 URL 语义读取。
-  static dynamic _globalGetCookieBridge(dynamic readCookie) {
+  /// - 第二参数 `key`（Legado 的 tag/key 形态）：非空时按 `cookie.getKey(url,
+  ///   key)` 取单键值（缺失返回空串）；省略 / null / 空串时仍返回全量请求头。
+  static dynamic _globalGetCookieBridge(dynamic readCookie, dynamic readKey) {
     final read = readCookie as Function;
+    final readByKey = readKey as Function;
     dynamic getCookie([dynamic url = _unset, dynamic key = _unset]) {
-      // 忽略 key：底层 CookieStore 不支持按 tag/key 查询。
-      return Function.apply(read, <dynamic>[
-        identical(url, _unset) ? null : url,
-      ]);
+      final urlValue = identical(url, _unset) ? null : url;
+      final keyText = identical(key, _unset) || key == null
+          ? ''
+          : _stringifyValue(key).trim();
+      if (keyText.isEmpty) {
+        return Function.apply(read, <dynamic>[urlValue]);
+      }
+      return Function.apply(readByKey, <dynamic>[urlValue, keyText]);
     }
 
     return getCookie;

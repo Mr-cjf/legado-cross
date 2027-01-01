@@ -91,6 +91,9 @@ const String jsWorkerRpcBrowserAwait = 'browserAwait';
 /// RPC 方法名（无回复）：Cookie 写入（`cookie.setCookie` / 响应 Set-Cookie）。
 const String jsWorkerRpcCookieWrite = 'cookieWrite';
 
+/// RPC 方法名（无回复）：Cookie 同名覆盖写入（`cookie.replaceCookie`）。
+const String jsWorkerRpcCookieReplace = 'cookieReplace';
+
 /// RPC 方法名（无回复）：Cookie 清理（`cookie.removeCookie`）。
 const String jsWorkerRpcCookieClear = 'cookieClear';
 
@@ -1205,6 +1208,15 @@ class _RpcCookieStore implements CookieStore {
   void saveFromResponse(String url, List<String> setCookieHeaders) {
     _delegate.saveFromResponse(url, setCookieHeaders);
     _worker.notifyRpc(jsWorkerRpcCookieWrite, <String, Object?>{
+      'url': url,
+      'headers': List<Object?>.of(setCookieHeaders),
+    });
+  }
+
+  @override
+  void replaceCookies(String url, List<String> setCookieHeaders) {
+    _delegate.replaceCookies(url, setCookieHeaders);
+    _worker.notifyRpc(jsWorkerRpcCookieReplace, <String, Object?>{
       'url': url,
       'headers': List<Object?>.of(setCookieHeaders),
     });

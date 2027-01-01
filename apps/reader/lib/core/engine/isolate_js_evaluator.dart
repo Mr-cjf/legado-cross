@@ -765,6 +765,8 @@ class IsolateJsEvaluator implements JsExecutionEvaluator {
         _replyAsync(rpcId, _handleBrowserAwaitRpc(payload), evalId);
       case jsWorkerRpcCookieWrite:
         _applyCookieWrite(payload, evalId);
+      case jsWorkerRpcCookieReplace:
+        _applyCookieReplace(payload, evalId);
       case jsWorkerRpcCookieClear:
         _applyCookieClear(payload, evalId);
       case jsWorkerRpcToast:
@@ -978,6 +980,26 @@ class IsolateJsEvaluator implements JsExecutionEvaluator {
       store.clear(url);
     } catch (_) {
       // 同上。
+    }
+  }
+
+  /// Cookie 同名覆盖写（同步应用：语义同 [_applyCookieWrite] 的写入通道）。
+  void _applyCookieReplace(Map<String, Object?> payload, Object? evalId) {
+    if (!_isActiveEval(evalId)) return;
+    final store = cookieStore;
+    if (store == null) return;
+    final url = payload['url'];
+    final headers = payload['headers'];
+    if (url is! String || headers is! List) return;
+    final lines = <String>[];
+    for (final item in headers) {
+      if (item is String) lines.add(item);
+    }
+    if (lines.isEmpty) return;
+    try {
+      store.replaceCookies(url, lines);
+    } catch (_) {
+      // 宿主存储异常不改写求值结果。
     }
   }
 

@@ -49,6 +49,28 @@ class InMemoryCookieStore implements CookieStore {
   }
 
   @override
+  void replaceCookies(String url, List<String> setCookieHeaders) {
+    final uri = Uri.tryParse(url);
+    if (uri == null || uri.host.isEmpty) return;
+    final now = DateTime.now();
+    for (final header in setCookieHeaders) {
+      final parsed = _parseSetCookie(header, uri, now);
+      if (parsed == null) continue;
+      // 同名覆盖：先删除该 URL 范围内同名同路径的旧记录（含不同 domain 的
+      // 匹配项），再写入新值，避免请求头出现同名重复 Cookie。
+      _cookies.removeWhere(
+        (_, c) =>
+            c.name == parsed.name &&
+            c.path == parsed.path &&
+            _domainMatches(uri.host, c.domain),
+      );
+      if (!parsed.expired) {
+        _cookies[storedCookieKey(parsed)] = parsed;
+      }
+    }
+  }
+
+  @override
   void clear(String url) {
     final uri = Uri.tryParse(url);
     if (uri == null || uri.host.isEmpty) return;

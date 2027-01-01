@@ -192,6 +192,13 @@ abstract interface class CookieStore {
   /// 写入响应中的 Set-Cookie 列表。
   void saveFromResponse(String url, List<String> setCookieHeaders);
 
+  /// 覆盖写入 Set-Cookie 列表：同名同路径的旧 Cookie 先删除再写入。
+  ///
+  /// 与 [saveFromResponse] 的合并写入对应 Legado 的 `cookie.setCookie` /
+  /// `cookie.replaceCookie` 语义差异；当前实现按「同名 + 同路径（且 domain
+  /// 匹配目标 URL）」删除旧记录后写入新值。
+  void replaceCookies(String url, List<String> setCookieHeaders);
+
   /// 清理指定 URL 的 Cookie。
   void clear(String url);
 }
