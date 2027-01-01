@@ -1,5 +1,5 @@
-/// `java.getString(rule)` / `java.getElements(rule)` / `java.setContent(text)`
-/// 受限本地文档桥。
+/// `java.getString(rule)` / `java.getElements(rule)` / `java.getElement(rule)` /
+/// `java.setContent(text)` 受限本地文档桥。
 ///
 /// 契约（当前实现策略，非上游源码复制；与 Legado 同名方法的差异在此记录）：
 /// - 由 [buildJsDocumentBridge] 返回 `Map<String, dynamic>`，供 JS 宿主注入
@@ -22,25 +22,36 @@
 ///   时按 [CssRule] 的既有提取语义取该属性值；无匹配返回空数组。
 ///   结果数超过 [maxNodes] 或总字符数超过 [maxOutputLength] 时原子拒绝
 ///   （`E_RESOURCE_LIMIT`），不截断，也不返回元素对象或原生节点。
+/// - `getElement(rule)`：单参 String，走与 `getElements` 相同的规则归一化与
+///   [CssRule] 解析，但返回本地 Jsoup Elements 包装对象（见
+///   `buildJsoupElementsObject`，只暴露 `size()` / `get(i)` / `select(css)` /
+///   `text()` / `html()` / `toArray()` / `length` / `[i]` 等只读成员，不暴露
+///   原生节点）。规则末段的 `@attr` / 固定提取器不改变返回的元素集合（只
+///   应用选择器部分），需要取值时用 `getString` / `getElements`；无匹配返回
+///   空 Elements（`size() === 0`）；结果数超过 [maxNodes] 时原子拒绝
+///   （`E_RESOURCE_LIMIT`）。
 /// - `setContent(text)`：单参 String，替换本次求值的文档内容并返回 null
 ///   （对应 Legado `void setContent`，JS 侧得到 null 而非伪造值）；仅作用于
 ///   当前桥实例——一次求值一个实例，内容按求值隔离，不影响其它求值或宿主
 ///   规则内容。非 String 或超过 [maxContentLength] 原子拒绝，原内容保持不变。
 /// - 上限：[maxInputLength] 单次规则文本字符数、[maxContentLength] 文档内容
 ///   字符数（构造时传入的初始 `content` 超限则视为空文档，不接受）、
-///   [maxOutputLength] 单次输出字符数、[maxNodes] 单次 `getElements` 返回节点
-///   数、[maxCalls] 单次求值三个成员的合计调用数。超限一律原子拒绝并上报
-///   `E_RESOURCE_LIMIT`，不做截断。
+///   [maxOutputLength] 单次输出字符数、[maxNodes] 单次 `getElements` /
+///   `getElement` 返回节点数、[maxCalls] 单次求值四个成员的合计调用数。
+///   超限一律原子拒绝并上报 `E_RESOURCE_LIMIT`，不做截断。
 /// - 错误脱敏：所有拒绝只向 [onError] 上报 `(错误码, 成员名)`，成员名固定为
-///   `getString` / `getElements` / `setContent`；不含规则原文、文档内容、
-///   解析日志、异常文本或堆栈。选择器解析与诊断只在桥内部消化。
+///   `getString` / `getElements` / `getElement` / `setContent`；不含规则原文、
+///   文档内容、解析日志、异常文本或堆栈。选择器解析与诊断只在桥内部消化。
 /// - 多参调用（如 `getString(rule, all)`）属于未确认重载，按
 ///   `E_CAPABILITY_UNSUPPORTED` 拒绝；参数为 null/undefined/非字符串按
 ///   `E_JS_EXCEPTION` 拒绝。
 library;
 
+import 'package:html/dom.dart' as dom;
+
 import '../contracts/rule_engine.dart';
 import 'css_rule.dart';
+import 'js_jsoup_bridge.dart';
 
 /// 未传入实参的哨兵（与显式传入的 null/undefined 区分）。
 const Object _unset = Object();
@@ -57,10 +68,11 @@ const int defaultMaxOutputLength = 262144;
 /// 单次 `getElements` 返回节点数默认上限。
 const int defaultMaxNodes = 200;
 
-/// 单次求值三个成员合计调用数默认上限。
+/// 单次求值四个成员合计调用数默认上限。
 const int defaultMaxCalls = 64;
 
-/// 构造 `java.getString` / `java.getElements` / `java.setContent` 受限本地桥。
+/// 构造 `java.getString` / `java.getElements` / `java.getElement` /
+/// `java.setContent` 受限本地桥。
 ///
 /// - [content]：本次求值的初始文档内容；仅接受 String，其余类型或超长按空
 ///   文档处理（不伪造内容）。
@@ -122,10 +134,10 @@ class JsDocumentBridge {
   /// 单次输出字符数上限。
   final int maxOutputLength;
 
-  /// 单次 `getElements` 返回节点数上限。
+  /// 单次 `getElements` / `getElement` 返回节点数上限。
   final int maxNodes;
 
-  /// 单次求值三个成员的合计调用数上限。
+  /// 单次求值四个成员的合计调用数上限。
   final int maxCalls;
 
   String? _content;
@@ -134,10 +146,11 @@ class JsDocumentBridge {
   /// 本次求值已消耗的调用次数。
   int get callsUsed => _calls;
 
-  /// 交给 JS 宿主注入的成员表：仅这三个受限成员，无其它键。
+  /// 交给 JS 宿主注入的成员表：仅这四个受限成员，无其它键。
   Map<String, dynamic> get hostMethods => <String, dynamic>{
     'getString': getString,
     'getElements': getElements,
+    'getElement': getElement,
     'setContent': setContent,
   };
 
@@ -199,6 +212,29 @@ class JsDocumentBridge {
       }
     }
     return List<String>.unmodifiable(values);
+  }
+
+  /// `java.getElement(rule)`：返回匹配元素的 Jsoup Elements 包装对象。
+  dynamic getElement([
+    dynamic rule = _unset,
+    dynamic b = _unset,
+    dynamic c = _unset,
+    dynamic d = _unset,
+    dynamic e = _unset,
+  ]) {
+    const member = 'getElement';
+    if (_hasExtraArgs(b, c, d, e)) {
+      return _reject(RuleDiagnosticCode.capabilityUnsupported, member);
+    }
+    if (!_consumeCall(member)) return null;
+    final prepared = _prepareRule(rule, member);
+    if (prepared == null) return null;
+    final elements = _evaluateElements(prepared, member);
+    if (elements == null) return null;
+    if (elements.length > maxNodes) {
+      return _reject(RuleDiagnosticCode.resourceLimit, member);
+    }
+    return buildJsoupElementsObject(elements);
   }
 
   /// `java.setContent(text)`：替换本次求值的文档内容，返回 null。
@@ -313,6 +349,40 @@ class JsDocumentBridge {
       return _reject(RuleDiagnosticCode.jsException, member);
     }
     return values;
+  }
+
+  /// 调用 [CssRule.evaluateElements] 并把未支持 / 失败日志映射为脱敏拒绝。
+  List<dom.Element>? _evaluateElements(_PreparedRule prepared, String member) {
+    if (prepared.rule.isEmpty) return const <dom.Element>[];
+    final content = _content;
+    if (content == null) return const <dom.Element>[];
+    final logs = <String>[];
+    final diagnostics = <JsDiagnostic>[];
+    final List<dom.Element> elements;
+    try {
+      elements = CssRule.evaluateElements(
+        content,
+        prepared.rule,
+        logs: logs,
+        legadoDefault: prepared.legadoDefault,
+        diagnostics: diagnostics,
+      );
+    } catch (_) {
+      // 底层异常文本一律不外传。
+      return _reject(RuleDiagnosticCode.jsException, member);
+    }
+    if (diagnostics.any(
+      (d) => d.code == RuleDiagnosticCode.capabilityUnsupported,
+    )) {
+      return _reject(RuleDiagnosticCode.capabilityUnsupported, member);
+    }
+    if (logs.any(_isUnsupportedLog)) {
+      return _reject(RuleDiagnosticCode.capabilityUnsupported, member);
+    }
+    if (logs.any(_isFailureLog)) {
+      return _reject(RuleDiagnosticCode.jsException, member);
+    }
+    return elements;
   }
 
   /// 上报脱敏诊断并返回 null（不泄露任何输入片段与底层文本）。

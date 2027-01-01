@@ -112,6 +112,61 @@ class CssRule {
     );
   }
 
+  /// 只返回匹配元素、不做文本/属性提取的求值入口。
+  ///
+  /// 规则归一化、Legado 默认规则语义、末段提取器识别、诊断与 [evaluate]
+  /// 共用同一套实现；返回按命中顺序排列的 `dom.Element`（`-` 前缀规则同样
+  /// 反序），供 `java.getElement` 等需要元素对象的本地桥复用。空规则、非法
+  /// 内容或没有匹配时返回空列表。
+  static List<dom.Element> evaluateElements(
+    Object? content,
+    String rule, {
+    required List<String> logs,
+    bool legadoDefault = false,
+    List<JsDiagnostic>? diagnostics,
+  }) {
+    if (content == null) return const <dom.Element>[];
+    if (content is! String) {
+      logs.add('[css] 内容不是 HTML 字符串，无法使用 CSS 规则');
+      return const <dom.Element>[];
+    }
+    final trimmed = rule.trim();
+    if (trimmed.isEmpty) return const <dom.Element>[];
+    dom.Document doc;
+    try {
+      doc = HtmlDocumentCache.parse(content);
+    } catch (e) {
+      logs.add('[css] HTML 解析失败: $e');
+      return const <dom.Element>[];
+    }
+    if (legadoDefault) {
+      if (trimmed.length > 1 && trimmed.startsWith('-')) {
+        final body = trimmed.substring(1).trim();
+        if (body.length > 1 && body.startsWith(':')) {
+          // 正则规则作用在字符串上，没有元素结果。
+          return const <dom.Element>[];
+        }
+        final elements = _selectLegadoElements(
+          doc,
+          body,
+          logs: logs,
+          diagnostics: diagnostics,
+        );
+        return elements.reversed.toList();
+      }
+      return _selectLegadoElements(
+        doc,
+        trimmed,
+        logs: logs,
+        diagnostics: diagnostics,
+      );
+    }
+    final parsed = _splitAttr(trimmed);
+    final selector = parsed.selector.trim();
+    if (selector.isEmpty) return const <dom.Element>[];
+    return _queryAll(doc, selector, logs: logs, diagnostics: diagnostics);
+  }
+
   /// 把反序后的列表按 [all] 截取：`all` 返回完整反序列表，否则仅取首项。
   static List<String> _reverseAndLimit(List<String> values, bool all) {
     if (values.isEmpty) return const <String>[];
@@ -257,19 +312,51 @@ class CssRule {
       }
     }
 
+    if (legadoUrlExtractor) {
+      // URL 提取模式：末段不作为选择器，直接作为提取器作用于之前的范围。
+      List<dom.Element>? scope;
+      for (var i = 0; i < parts.length - 1; i++) {
+        scope = _applyLegadoSelectorSegment(
+          doc,
+          scope,
+          parts[i],
+          logs: logs,
+          diagnostics: diagnostics,
+        );
+        if (scope.isEmpty) return const <String>[];
+      }
+      final root = rootElementAttributes
+          ? _singleContentRootElement(doc)
+          : null;
+      final target = scope ?? (root == null ? _rootElements(doc) : [root]);
+      return _collectValues(target, parts.last, all: all);
+    }
+
+    final selection = _selectLegadoParts(
+      doc,
+      parts,
+      logs: logs,
+      diagnostics: diagnostics,
+    );
+    if (selection.elements.isEmpty) return const <String>[];
+    if (elementAsHtml && selection.extractor == null) {
+      return _collectElementValues(selection.elements, all: all);
+    }
+    return _collectValues(selection.elements, selection.extractor, all: all);
+  }
+
+  /// 按 Legado 分段规则逐步筛选元素，并在末段识别提取器。
+  static _LegadoSelection _selectLegadoParts(
+    dom.Document doc,
+    List<String> parts, {
+    required List<String> logs,
+    List<JsDiagnostic>? diagnostics,
+  }) {
     List<dom.Element>? elements;
     String? extractor;
-
     for (var i = 0; i < parts.length; i++) {
       final part = parts[i];
       final isLast = i == parts.length - 1;
-      if (isLast && legadoUrlExtractor) {
-        final root = rootElementAttributes
-            ? _singleContentRootElement(doc)
-            : null;
-        final scope = elements ?? (root == null ? _rootElements(doc) : [root]);
-        return _collectValues(scope, part, all: all);
-      }
       if (isLast && parts.length > 1) {
         final fixed = _fixedExtractor(part);
         if (fixed != null) {
@@ -291,14 +378,31 @@ class CssRule {
         logs: logs,
         diagnostics: diagnostics,
       );
-      if (elements.isEmpty) return const <String>[];
+      if (elements.isEmpty) {
+        return _LegadoSelection(const <dom.Element>[], extractor);
+      }
     }
+    return _LegadoSelection(elements ?? const <dom.Element>[], extractor);
+  }
 
-    if (elements == null) return const <String>[];
-    if (elementAsHtml && extractor == null) {
-      return _collectElementValues(elements, all: all);
-    }
-    return _collectValues(elements, extractor, all: all);
+  /// 只取匹配元素（不应用末段提取器），供 `java.getElement` 使用。
+  static List<dom.Element> _selectLegadoElements(
+    dom.Document doc,
+    String rule, {
+    required List<String> logs,
+    List<JsDiagnostic>? diagnostics,
+  }) {
+    final parts = _splitTopLevelAt(rule)
+        .map((p) => p.trim())
+        .where((p) => p.isNotEmpty)
+        .toList();
+    if (parts.isEmpty) return const <dom.Element>[];
+    return _selectLegadoParts(
+      doc,
+      parts,
+      logs: logs,
+      diagnostics: diagnostics,
+    ).elements;
   }
 
   /// 列表/容器字段上下文：保留命中元素的 outerHtml 交给后续字段规则。
@@ -1391,6 +1495,14 @@ class _SplitRule {
 
   final String selector;
   final String? attr;
+}
+
+/// Legado 规则选择结果：命中元素与末段识别出的提取器（无则 null）。
+class _LegadoSelection {
+  const _LegadoSelection(this.elements, this.extractor);
+
+  final List<dom.Element> elements;
+  final String? extractor;
 }
 
 sealed class _LegadoStep {
