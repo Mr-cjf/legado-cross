@@ -1938,4 +1938,195 @@ void main() {
       await disposeManager(manager);
     });
   });
+
+  group('残留候选与不可重试失败', () {
+    test('持久化候选低于当前已安装版本：丢弃残留状态并可重新检查', () async {
+      service.currentVersionValue = const AppVersion('1.0.21', 22);
+      await store.save(
+        stateWith(
+          version: '1.0.18',
+          build: 19,
+          tag: 'v1.0.18+19',
+          phase: 'readyToInstall',
+          operation: 'install',
+          retryCount: 2,
+          nextRetryAt: clock.now.add(const Duration(seconds: 5)),
+          receivedBytes: 4096,
+          errorCode: 'versionMismatch',
+        ),
+      );
+      final manager = createManager();
+      await manager.initialize();
+
+      expect(manager.currentVersion, const AppVersion('1.0.21', 22));
+      expect(manager.release, isNull);
+      expect(manager.phase, AppUpdateManagerPhase.idle);
+      expect(manager.pendingOperation, isNull);
+      expect(manager.retryCount, 0);
+      expect(manager.nextRetryAt, isNull);
+      expect(manager.errorMessage, isNull);
+      expect(manager.bytesReceived, 0);
+      expect(manager.totalBytes, 0);
+      expect(manager.hasDownloadedRelease, isFalse);
+      expect(timers.activeCount, 0);
+
+      await manager.flushPersistence();
+      final saved = (await persistedState())!;
+      expect(saved.version, isNull);
+      expect(saved.phase, 'idle');
+      expect(saved.operation, isNull);
+      expect(saved.retryCount, 0);
+      expect(saved.nextRetryAt, isNull);
+
+      // 残留候选被丢弃后不再挡住检查：下一次检查能拿到真正的新版本。
+      final newer = testRelease(
+        version: '1.0.22',
+        build: 23,
+        tag: 'v1.0.22+23',
+      );
+      service.checkResult = newer;
+      await manager.checkNow(manual: true);
+      expect(service.checkCalls, 1);
+      expect(manager.phase, AppUpdateManagerPhase.available);
+      expect(manager.release, newer);
+      expect(manager.currentVersion, const AppVersion('1.0.21', 22));
+      await disposeManager(manager);
+    });
+
+    test('持久化候选仍比当前新：保留候选与阶段，不误清', () async {
+      service.currentVersionValue = const AppVersion('1.0.21', 22);
+      await store.save(
+        stateWith(
+          version: '1.0.22',
+          build: 23,
+          tag: 'v1.0.22+23',
+          phase: 'available',
+          retryCount: 1,
+        ),
+      );
+      final manager = createManager();
+      await manager.initialize();
+
+      final expected = testRelease(
+        version: '1.0.22',
+        build: 23,
+        tag: 'v1.0.22+23',
+      );
+      expect(manager.currentVersion, const AppVersion('1.0.21', 22));
+      expect(manager.release, expected);
+      expect(manager.phase, AppUpdateManagerPhase.available);
+      expect(manager.newVersionPrompt, isTrue);
+      expect(manager.retryCount, 1);
+      expect(manager.nextRetryAt, isNull);
+      expect(manager.pendingOperation, isNull);
+      expect(timers.activeCount, 0);
+
+      await manager.flushPersistence();
+      final saved = (await persistedState())!;
+      expect(saved.version, '1.0.22');
+      expect(saved.build, 23);
+      expect(saved.phase, 'available');
+      expect(saved.retryCount, 1);
+      await disposeManager(manager);
+    });
+
+    test('安装返回 versionMismatch：不排重试、状态 failed、重试状态清空', () async {
+      final manager = await managerWithDownloaded();
+      service.installError = const AppUpdateException(
+        '更新版本校验失败，请重新下载',
+        code: 'versionMismatch',
+      );
+      await manager.install();
+
+      expect(manager.phase, AppUpdateManagerPhase.failed);
+      expect(manager.retryCount, 0);
+      expect(manager.nextRetryAt, isNull);
+      expect(manager.isRetryWaiting, isFalse);
+      expect(manager.errorMessage, '更新版本校验失败，请重新下载');
+      expect(manager.pendingOperation, AppUpdateOperation.install);
+      expect(manager.release, isNull);
+      expect(manager.hasDownloadedRelease, isFalse);
+      expect(manager.bytesReceived, 0);
+      expect(manager.totalBytes, 0);
+      expect(timers.activeCount, 0);
+
+      await manager.flushPersistence();
+      final saved = (await persistedState())!;
+      expect(saved.phase, 'failed');
+      expect(saved.version, isNull);
+      expect(saved.operation, 'install');
+      expect(saved.retryCount, 0);
+      expect(saved.nextRetryAt, isNull);
+
+      // 缺少候选版本时「重试」改为重新检查更新（引导用户重新检查）。
+      final newer = testRelease(
+        version: '1.0.22',
+        build: 23,
+        tag: 'v1.0.22+23',
+      );
+      service.checkResult = newer;
+      await manager.retryNow();
+      expect(service.checkCalls, 2);
+      expect(manager.phase, AppUpdateManagerPhase.available);
+      expect(manager.release, newer);
+      expect(manager.retryCount, 0);
+      expect(timers.activeCount, 0);
+      await disposeManager(manager);
+    });
+
+    test('hashMismatch 与 invalidPackage 同样不排自动重试', () async {
+      final cases = <(String, String)>[
+        ('hashMismatch', '安装包校验失败，请重新下载'),
+        ('invalidPackage', '安装包无效，请重新下载'),
+      ];
+      for (final (code, message) in cases) {
+        final dir = await Directory.systemTemp.createTemp(
+          'app_update_terminal_test_',
+        );
+        addTearDown(() async {
+          if (await dir.exists()) await dir.delete(recursive: true);
+        });
+        final localService = FakeAppUpdateService();
+        final manager = AppUpdateManager(
+          service: localService,
+          store: AppUpdateStore(supportDir: dir),
+          now: clock.call,
+          timerFactory: timers.create,
+          exitApp: (_) {},
+        );
+        localService.checkResult = testRelease();
+        await manager.initialize();
+        await manager.checkNow(manual: true);
+        await manager.download();
+        expect(manager.phase, AppUpdateManagerPhase.readyToInstall);
+
+        localService.installError = AppUpdateException(message, code: code);
+        await manager.install();
+        expect(manager.phase, AppUpdateManagerPhase.failed, reason: code);
+        expect(manager.retryCount, 0, reason: code);
+        expect(manager.nextRetryAt, isNull, reason: code);
+        expect(manager.errorMessage, message, reason: code);
+        expect(manager.release, isNull, reason: code);
+        expect(manager.hasDownloadedRelease, isFalse, reason: code);
+        expect(timers.activeCount, 0, reason: code);
+        await manager.flushPersistence();
+        manager.dispose();
+      }
+    });
+
+    test('无错误码的安装失败仍按 2 秒等待自动重试', () async {
+      final manager = await managerWithDownloaded();
+      service.installError = const AppUpdateException('无法打开系统安装器，请稍后重试');
+      await manager.install();
+
+      expect(manager.phase, AppUpdateManagerPhase.retryWaiting);
+      expect(manager.retryCount, 1);
+      expect(manager.nextRetryAt, clock.now.add(const Duration(seconds: 2)));
+      expect(manager.release, testRelease());
+      expect(manager.hasDownloadedRelease, isTrue);
+      expect(timers.activeCount, 1);
+      expect(timers.lastActive.delay, const Duration(seconds: 2));
+      await disposeManager(manager);
+    });
+  });
 }
