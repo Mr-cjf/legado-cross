@@ -215,6 +215,7 @@
   - `legado-cross-windows-x64.zip`（17430639 B）：`f41d828933a1b5b32239bffe838102d5fda03b683c731ba7a9e64d0b522cc2e1`
   - `legado-cross-linux-x64.tar.gz`（14445702 B）：`06500519c5234eb254c0664666a4f71840620ac4dfa6d048bd7cf2a8580a5d96`
   - `SHA256SUMS.txt`（282 B）：`dcb724cfe30b469e0d8ec97cfad9d6f149ffbc0dc9c41186fc6741f6b9caa804`
+- 另提供带版本号副本（4 个，与旧名资产逐字节一致）：`legado-cross-android-1.0.19.apk`、`legado-cross-windows-x64-1.0.19.zip`、`legado-cross-linux-x64-1.0.19.tar.gz`、`SHA256SUMS-1.0.19.txt`（303 B，sha256 `ab9b3c272383c8c771d4e9e0286246752d31cd4d7317fe92e4052dc4bbe0e810`）；旧名资产保留供 App 内更新。
 - 本版内容与验证：修复联网请求期间主线程卡顿（线性脱敏、前缀截断、书单解析让出事件循环）并修复图片章节「没有正文内容」的回归（提交 `064eb32`；版本号提交 `1b2d86d`）；`flutter test` 3862 通过 / 14 跳过 / 0 失败、`flutter analyze` 无 issue（与 Release body 一致）；APK 沿用同一正式签名证书。
 - 发版后回写已同步：`README.md`（下载入口 / 版本说明 / 校验和链接切到 `v1.0.19`，当前正式版标注 1.0.19，补 `preview-d21be94`（1.0.18+19）可直接覆盖升级，四资产表述）、`docs/windows-install.md`（适用范围、代码基线 `cc0d85cd` 与 SHA256SUMS 链接）、`docs/versions/app-self-update/README.md`（正式版检查更新边界）、`docs/versions/icu-live-acceptance/README.md`（发布记录与需求状态）、`docs/versions/README.md` 本需求索引状态；`updates/preview.json` 不因正式版而改（保持 `preview-d21be94` 回退源），`AGENTS.md` 补「正式版发布」说明。
 - 入口：下载见 [README](../../../README.md) 顶部；校验见 [SHA256SUMS.txt](https://github.com/Mr-cjf/legado-cross/releases/download/v1.0.19/SHA256SUMS.txt)；Windows 说明见 [windows-install.md](../../windows-install.md)；证据入口见 [docs/evidence/icu-live-acceptance/README.md](../../evidence/icu-live-acceptance/README.md)。
