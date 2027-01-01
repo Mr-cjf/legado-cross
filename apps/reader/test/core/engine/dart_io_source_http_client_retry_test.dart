@@ -35,6 +35,50 @@ class _FakeSocket implements Socket {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+/// 确定性假时钟：由测试显式推进，消除真实耗时抖动造成的偶发失败。
+class _FakeStopwatch implements Stopwatch {
+  Duration _elapsed = Duration.zero;
+  bool _running = false;
+
+  /// 显式推进已流逝时间（模拟退避/拨号耗时）。
+  void advance(Duration delta) {
+    _elapsed += delta;
+  }
+
+  @override
+  Duration get elapsed => _elapsed;
+
+  @override
+  int get elapsedMicroseconds => _elapsed.inMicroseconds;
+
+  @override
+  int get elapsedMilliseconds => _elapsed.inMilliseconds;
+
+  @override
+  int get elapsedTicks => _elapsed.inMicroseconds;
+
+  @override
+  int get frequency => Duration.microsecondsPerSecond;
+
+  @override
+  bool get isRunning => _running;
+
+  @override
+  void reset() {
+    _elapsed = Duration.zero;
+  }
+
+  @override
+  void start() {
+    _running = true;
+  }
+
+  @override
+  void stop() {
+    _running = false;
+  }
+}
+
 /// 假连接工厂：按 IP 决定成功/失败，并记录每次拨号。
 class _FakeConnector {
   _FakeConnector({required this.failingIps});
@@ -296,7 +340,8 @@ void main() {
         failingIps: <String>{'93.184.216.34', '93.184.216.35'},
       );
       final attempts = <ConnectionAttemptRecord>[];
-      final clock = Stopwatch()..start();
+      // 注入确定性假时钟：避免真实耗时抖动让首个 IP 尚未拨号就被判超时。
+      final clock = _FakeStopwatch()..start();
       final dialer = IpConnectionDialer(
         addresses: <InternetAddress>[
           InternetAddress('93.184.216.34'),
@@ -304,11 +349,11 @@ void main() {
           InternetAddress('93.184.216.36'),
         ],
         maxAttempts: 10,
-        timeout: const Duration(milliseconds: 1),
+        timeout: const Duration(milliseconds: 100),
         clock: clock,
         wait: (d) async {
-          // 模拟退避期间预算耗尽。
-          await Future<void>.delayed(const Duration(milliseconds: 5));
+          // 模拟退避等待期间预算耗尽：把假时钟推进到截止时间之后。
+          clock.advance(const Duration(milliseconds: 200));
         },
         randomInt: (_) => 0,
         connector: connector.call,
@@ -322,6 +367,7 @@ void main() {
       );
       // 只拨了第一个 IP，退避后已超时，不再尝试后续 IP。
       expect(connector.dialed, <String>['93.184.216.34']);
+      expect(attempts, hasLength(1));
     });
 
     test('取消后不再继续拨号', () async {
