@@ -9,6 +9,7 @@ import '../../../core/parser/search_merger.dart';
 import '../../../core/parser/source_dispatch.dart';
 import '../../../services/app_update/app_update_manager.dart';
 import '../../../services/app_update/app_update_scheduler.dart';
+import '../../../services/keep_alive/keep_alive_controller.dart';
 import '../../../services/reader_download/reader_download_manager.dart';
 import '../application/agent_integration_controller.dart';
 import '../data/reader_controller.dart';
@@ -43,6 +44,7 @@ class ReaderApp extends StatelessWidget {
     this.appUpdateManager,
     this.appUpdateScheduler,
     this.downloadManager,
+    this.keepAliveController,
   });
 
   final ReaderController controller;
@@ -63,6 +65,9 @@ class ReaderApp extends StatelessWidget {
   /// 整本下载管理器；为 null 时不显示下载入口（保持兼容）。
   final ReaderDownloadManager? downloadManager;
 
+  /// 后台保活控制器；为 null 时设置页「后台保活」分组显示未接入说明。
+  final KeepAliveController? keepAliveController;
+
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
@@ -77,6 +82,7 @@ class ReaderApp extends StatelessWidget {
         appUpdateManager: appUpdateManager,
         appUpdateScheduler: appUpdateScheduler,
         downloadManager: downloadManager,
+        keepAliveController: keepAliveController,
       ),
     );
   }
@@ -105,6 +111,7 @@ class ReaderShell extends StatefulWidget {
     this.appUpdateManager,
     this.appUpdateScheduler,
     this.downloadManager,
+    this.keepAliveController,
   });
 
   final ReaderController controller;
@@ -119,6 +126,9 @@ class ReaderShell extends StatefulWidget {
 
   /// 整本下载管理器；为 null 时不显示下载入口（保持兼容）。
   final ReaderDownloadManager? downloadManager;
+
+  /// 后台保活控制器；为 null 时设置页「后台保活」分组显示未接入说明。
+  final KeepAliveController? keepAliveController;
 
   @override
   State<ReaderShell> createState() => _ReaderShellState();
@@ -274,6 +284,7 @@ class _ReaderShellState extends State<ReaderShell> {
         settingsReader: () => controller.settings,
         agentController: widget.agentController,
         appUpdateManager: widget.appUpdateManager,
+        keepAliveController: widget.keepAliveController,
       ),
       group: group,
       source: source,
@@ -294,6 +305,7 @@ class _ReaderShellState extends State<ReaderShell> {
       agentController: widget.agentController,
       appUpdateManager: widget.appUpdateManager,
       appUpdateScheduler: widget.appUpdateScheduler,
+      keepAliveController: widget.keepAliveController,
       isActive: _tab == _shelfTab,
       onOpenBook: _openShelfBook,
       onOpenDiscover: () => _selectTab(_discoverTab),

@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file: data:; style-src 'self' file: 'unsafe-inline'; script-src 'self' file: 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <title>墨读 · 设置与 Agent 安装</title>
+  <link rel="stylesheet" href="../prototype/css/keep-alive.css">
   <style>
     :root {
       color-scheme:light; --paper:#f8f7f3; --surface:#fffefa; --sidebar:#efeee8; --soft:#eeeee7;
@@ -192,6 +193,7 @@
   <dialog id="dialog" aria-labelledby="dialogTitle" aria-describedby="dialogText">
     <h2 id="dialogTitle"></h2><p id="dialogText"></p><div class="actions" id="dialogActions"></div>
   </dialog>
+  <script src="../prototype/js/09a-keep-alive.js"></script>
   <script>
     'use strict';
     const $ = selector => document.querySelector(selector);
@@ -220,8 +222,10 @@
         <path stroke-width="2" d="M296 196q26-23 19-78m-17 19 17-27 17 27-17-20m0 5-22 31 22-14 24 14-24-24m-1 13-27 31 26-12 28 12-27-23m31 40q12-15 10-44m-12 15 12-22 13 22-13-12m-1 6-16 19 16-6 15 6-15-15"/>
       </g></svg>`;
     const groups = {
-      look:['moon','外观与阅读'], nav:['nav','导航'], agent:['agent','Agent 与运行时'], app:['app','应用更新'], data:['books','书源与数据'], about:['info','关于']
+      look:['moon','外观与阅读'], nav:['nav','导航'], agent:['agent','Agent 与运行时'], app:['app','应用更新'],
+      'keep-alive':['clock','后台保活'], data:['books','书源与数据'], about:['info','关于']
     };
+    const keepAlive = createKeepAliveDemo(refreshMenu);
     const modes = {off:'关闭',external:'外接',embedded:'内嵌'};
     const stages = {empty:'未安装',available:'可安装',downloading:'下载中',verifying:'校验中',complete:'下载完成',installing:'安装中',ready:'已就绪',update:'可更新',failed:'下载失败',invalid:'校验失败',broken:'安装失败',idle:'待检查',permission:'需要安装权限',latest:'已是最新版',unknown:'总量未知'};
     const scenes = {
@@ -244,7 +248,8 @@
     const label = (key) => ({
       look:`${isDark()?'夜间':'日间'}模式 · 阅读样式`,nav:`${root.dataset.hand==='left'?'左':'右'}手 · 侧边栏位置`,
       agent:mode==='embedded'?`下载与安装 · ${stateText(tasks.agent)}`:mode==='off'?'已关闭':connected?'外接 · 已连接':'外接 · 未连接',
-      app:`墨读 ${tasks.app.current} · ${stateText(tasks.app)}`,data:'书源管理 · 草案 · 缓存',about:'关于墨读 · 开源许可'
+      app:`墨读 ${tasks.app.current} · ${stateText(tasks.app)}`,'keep-alive':keepAlive.summary,
+      data:'书源管理 · 草案 · 缓存',about:'关于墨读 · 开源许可'
     })[key];
     const button = (action,text,style='',symbol='') => `<button data-action="${action}" class="${style}">${symbol?icon(symbol):''}${text}</button>`;
     const row = (symbol,title,description,value,action) => `<button class="row" data-action="${action}">${icon(symbol)}<span class="copy"><strong>${title}</strong><small>${description}</small></span><span class="trailing">${value}</span>${icon('arrow')}</button>`;
@@ -329,6 +334,7 @@
         case 'about':html+=row('info','关于墨读','查看产品信息',tasks.app.current,'about')+row('books','开源许可','应用与运行时组件','查看','licenses');break;
       }
       panel.innerHTML=html;
+      if(group==='keep-alive')panel.appendChild(keepAlive.panel);
       panel.classList.toggle('enter',enter);
       const toggle=panel.querySelector('[data-action=theme]');
       if(toggle){toggle.setAttribute('aria-pressed',isDark());toggle.setAttribute('aria-label',isDark()?'切换日间模式':'切换夜间模式');toggle.classList.remove('primary')}
@@ -460,7 +466,7 @@
     }
     $('#scene').onchange=e=>preview(...e.target.value.split('/'));
     document.addEventListener('keydown',e=>{
-      if(e.key==='Escape'&&!dialog.open&&!e.isComposing&&frame.dataset.open==='yes'){e.preventDefault();back()}
+      if(e.key==='Escape'&&!$('dialog[open]')&&!e.isComposing&&frame.dataset.open==='yes'){e.preventDefault();back()}
     });
     window.addEventListener('hashchange',()=>{if(Object.hasOwn(groups,linkGroup()))openGroup(linkGroup())});
     window.addEventListener('resize',()=>{syncSize();refreshMenu()});

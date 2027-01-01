@@ -13,6 +13,7 @@ class MainActivity : FlutterActivity() {
     private var systemProxyChannel: SystemProxyChannel? = null
     private var readerDownloadChannel: ReaderDownloadChannel? = null
     private var appUpdateNotificationChannel: AppUpdateNotificationChannel? = null
+    private var keepAliveChannel: KeepAliveChannel? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -77,6 +78,20 @@ class MainActivity : FlutterActivity() {
         )
         updateNotificationMessenger.setMethodCallHandler(updateNotificationChannel)
         updateNotificationChannel.attachMethodChannel(updateNotificationMessenger)
+        // 后台保活通道（Dart 侧 KeepAliveService 对应 legado/keep_alive）。
+        val keepAlive = KeepAliveChannel(this)
+        keepAliveChannel = keepAlive
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "legado/keep_alive")
+            .setMethodCallHandler(keepAlive)
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        keepAliveChannel?.onRequestPermissionsResult(requestCode, grantResults)
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
     }
 
     override fun onDestroy() {
@@ -94,6 +109,8 @@ class MainActivity : FlutterActivity() {
         ReaderDownloadService.stopAll()
         appUpdateNotificationChannel?.dispose()
         appUpdateNotificationChannel = null
+        keepAliveChannel?.dispose()
+        keepAliveChannel = null
         super.onDestroy()
     }
 }

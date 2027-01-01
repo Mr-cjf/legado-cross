@@ -559,21 +559,29 @@ class SigningWorkflowContractTest(unittest.TestCase):
             self.assertIn(expected, summary)
             self.assertIn(f"E_DEBUG_{platform.upper()}:", summary)
 
-    def test_flutter_test_shards_parallel_and_summarized(self):
+    def test_flutter_test_shards_removed(self):
+        # 2027-01-02 用户要求：Flutter 测试代码已删除，不再运行 flutter test（原 test-shards job 已移除）。
         blocks = self._job_blocks()
-        self.assertIn("test-shards", blocks)
-        shards = blocks["test-shards"]
-        self.assertIn("--total-shards=4", shards)
-        self.assertIn("--shard-index=${{ matrix.shard }}", shards)
-        self.assertIn("--concurrency=4", shards)
-        self.assertNotIn("--concurrency=2", shards)
+        self.assertNotIn("test-shards", blocks)
+        self.assertIn(
+            "2027-01-02 用户要求：Flutter 测试代码（apps/reader/test、test_driver）已删除，不再运行 flutter test",
+            self.ci_text,
+        )
+        active = "\n".join(
+            line for line in self.ci_text.splitlines() if not line.lstrip().startswith("#")
+        )
+        self.assertNotIn("- run: flutter test", active)
+        self.assertNotIn("--total-shards", active)
+        self.assertNotIn("--shard-index", active)
+        self.assertNotIn("test-shards", active)
         self.assertNotIn("- run: flutter test", blocks["analyze-test"])
-        self.assertLess(self.ci_text.index("  test-shards:"), self.ci_text.index("  build-summary:"))
+        self.assertNotIn("flutter test", blocks["analyze-test"])
         summary = blocks["build-summary"]
         needs = summary.split("needs:", 1)[1].split("if:", 1)[0]
-        self.assertIn("- test-shards", needs)
-        self.assertIn("row 'Flutter 单元测试（4 分片）' \"$R_TEST_SHARDS\" true", summary)
-        self.assertIn("needs.analyze-test.result != 'success' || needs.test-shards.result != 'success'", summary)
+        self.assertNotIn("- test-shards", needs)
+        self.assertNotIn("test-shards", summary)
+        self.assertNotIn("R_TEST_SHARDS", summary)
+        self.assertNotIn("Flutter 单元测试", summary)
         template = re.search(r"format\('失败项汇总([^']*)'", summary)
         self.assertIsNotNone(template)
         placeholders = re.findall(r"\{\d+\}", template.group(1))
@@ -581,9 +589,8 @@ class SigningWorkflowContractTest(unittest.TestCase):
             r"needs\.[a-z0-9-]+\.result == 'failure' && '[^']*' \|\| ''",
             summary,
         )
-        self.assertEqual(len(placeholders), 16)
+        self.assertEqual(len(placeholders), 15)
         self.assertEqual(len(placeholders), len(arguments))
-        self.assertIn("needs.test-shards.result == 'failure'", summary)
 
     def test_ci_python_version_uses_preinstalled_312(self):
         self.assertNotIn("python-version: '3.10'", self.ci_text)
@@ -609,14 +616,15 @@ class SigningWorkflowContractTest(unittest.TestCase):
             blocks["build-windows-release"],
         )
 
-    def test_sign_android_gated_by_test_shards(self):
+    def test_sign_android_gated_by_analyze_test(self):
         caller = self.ci_text.split("sign-android:", 1)[1].split("build-windows:", 1)[0]
-        self.assertIn("needs: [analyze-test, test-shards, build-android-test-artifact]", caller)
-        self.assertIn("needs.test-shards.result == 'success'", caller)
+        self.assertIn("needs: [analyze-test, build-android-test-artifact]", caller)
+        self.assertNotIn("test-shards", caller)
+        self.assertIn("needs.analyze-test.result == 'success'", caller)
         self.assertNotIn("pull_request", caller)
         summary = self._job_blocks()["build-summary"]
         android_sign_env = summary.split("E_ANDROID_SIGN:", 1)[1].splitlines()[0]
-        self.assertIn("needs.test-shards.result == 'success'", android_sign_env)
+        self.assertNotIn("test-shards", android_sign_env)
         self.assertIn("needs.analyze-test.result == 'success'", android_sign_env)
         self.assertIn("needs.build-android-test-artifact.result == 'success'", android_sign_env)
 

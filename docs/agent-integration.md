@@ -237,6 +237,8 @@ node scripts/agent-smoke/mcp-smoke.mjs --token '<token>' --expect-tools 15
 
 > 本节保留历史 SDK harness 的执行方式、历史结果与勘误；不作为现行 Web 生产入口、Android 设备或发布验收。
 
+> **测试代码已按用户要求删除（2027-01-02）**：`apps/reader/test`、`apps/reader/test_driver` 不再存在，本节列出的测试文件与 `flutter test` 命令均已失效，仅作历史记录；`flutter analyze --no-pub` 与 Python 离线测试不受影响。
+
 默认 `flutter test` 不运行这两项验收，仅在各自开关开启时才执行（stub 验收会联网下载 runtime 并运行本地 stub；真实模型验收会联网调用官方 API）；**不要在任何命令或文件中填写真实密钥**。
 
 **stub 验收**（`apps/reader/test/integration/embedded_agent_acceptance_test.dart`，开关 `LEGADO_ACCEPTANCE=1`）
@@ -314,4 +316,4 @@ node scripts/agent-smoke/mcp-smoke.mjs --token '<token>' --expect-tools 15
 **Android 约束**
 - Android 启动仍只把当前 active 档案的 Key 注入默认环境变量名 `DEEPSEEK_API_KEY`；Android 本机内嵌只支持默认凭据 `DEEPSEEK_API_KEY`：active 的 `credentialRef` 非默认且该凭据已存 Key 时启动被拒（「当前安卓内嵌运行时只支持默认 DEEPSEEK_API_KEY，请改用默认凭据后再启动内嵌 Agent」）。对话框显示本机凭据/联网说明；active 使用非默认凭据时显示恢复横幅，「恢复默认凭据」只把 active 的 `credentialRef` 改回默认（不迁移/不删除旧 Key、不显示旧键名、不自动保存），恢复后仍需确认/填写 API Key 并保存（默认凭据已有 Key 时显示「已保存（不显示）」，留空不覆盖）。
 - Android 下把非默认凭据档案设为当前、保存仍为非默认凭据的 active、删除 active 后顺位为非默认凭据均被拒且不落盘；非 active 档案编辑不触发该限制，非 Android 模式不显示恢复入口并沿用原 `credentialRef`。现有 Android 模拟器证据（`docs/evidence/wave-7/android-single-app-smoke.md`、`android-release-ui.md`）沿用，真实 API 模型与 ARM 真机未在 Android 验证。
-- 相关测试：`apps/reader/test/services/agent_host/contract_test.dart`、`file_agent_host_config_store_test.dart`、`test/features/reader/agent_chat_controller_test.dart`、`agent_chat_dialog_test.dart`、`test/services/agent_host/agent_model_endpoint_test.dart`、`android_embedded_agent_test.dart`、`test/features/reader/model_profile_key_reopen_blackbox_test.dart`（黑盒独立测试）等；按档案隔离 Key、删除不清除 Key、接口地址变更防误用旧 Key、遗留旧 Key 拒绝复用与失败恢复已由这些测试覆盖，`flutter analyze --no-pub` 与全量 `flutter test --no-pub --concurrency=2 -r expanded` 本地通过（本轮通过 2057、跳过 9、失败 0；前一轮 2051/9/0；修复 `c5eb3c0`、`6ff7256`）。真机与真实 API 模型未验证，已随 `1.0.3+4` 试用版发布。
+- 相关测试：`apps/reader/test/services/agent_host/contract_test.dart`、`file_agent_host_config_store_test.dart`、`test/features/reader/agent_chat_controller_test.dart`、`agent_chat_dialog_test.dart`、`test/services/agent_host/agent_model_endpoint_test.dart`、`android_embedded_agent_test.dart`、`test/features/reader/model_profile_key_reopen_blackbox_test.dart`（黑盒独立测试）等；按档案隔离 Key、删除不清除 Key、接口地址变更防误用旧 Key、遗留旧 Key 拒绝复用与失败恢复已由这些测试覆盖，`flutter analyze --no-pub` 与全量 `flutter test --no-pub --concurrency=2 -r expanded` 本地通过（本轮通过 2057、跳过 9、失败 0；前一轮 2051/9/0；修复 `c5eb3c0`、`6ff7256`；Flutter 测试代码已于 2027-01-02 按用户要求删除，测试文件与通过数字均为历史记录）。真机与真实 API 模型未验证，已随 `1.0.3+4` 试用版发布。

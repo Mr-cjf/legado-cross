@@ -13,7 +13,7 @@
 | 默认分支 | `main` | 功能分支的拉出与同步基线 |
 | 保护分支 | `main` | 命中时停止写操作，除非项目规范和用户授权都明确允许 |
 | 对比基线 | `origin/main` | PR 前全量差异审查的基线（如默认分支），由项目配置声明 |
-| 验证命令 | `pwsh -NoProfile -Command 'Set-Location -LiteralPath apps/reader && flutter analyze --no-pub && flutter test --no-pub'` | 只记录在项目配置中，执行时按用户授权 |
+| 验证命令 | `pwsh -NoProfile -Command 'Set-Location -LiteralPath apps/reader && flutter analyze --no-pub'`（原 `flutter test --no-pub` 已不适用：Flutter 测试代码已于 2027-01-02 按用户要求删除） | 只记录在项目配置中，执行时按用户授权 |
 | 发布命令与目标分支 | 由项目配置声明 | 未声明时不得合并到发布目标或执行发布 |
 
 ## 执行清单
@@ -23,7 +23,7 @@
 - [ ] 提交信息格式：`<type>: <描述>`（feat/fix/refactor/docs/test/chore/ci/perf）
 - [ ] PR 前用 `git diff origin/main...HEAD` 审查全量差异（不只是最后一次提交）
 - [ ] 同一功能的代码变更必须在同一 PR 中（禁止拆分为多个 PR 规避审查）
-- [ ] PR 合并前项目配置的 CI 验证通过（`pwsh -NoProfile -Command 'Set-Location -LiteralPath apps/reader && flutter analyze --no-pub && flutter test --no-pub'` 不允许跳过）
+- [ ] PR 合并前项目配置的 CI 验证通过（`pwsh -NoProfile -Command 'Set-Location -LiteralPath apps/reader && flutter analyze --no-pub'` 不允许跳过；Flutter 测试代码已按用户要求删除）
 - [ ] 禁止 force push 到保护分支 `main`
 - [ ] 功能分支只从默认分支 `main`（或其专用依赖分支的被依赖功能分支）同步
 - [ ] 合并完成后已切回自己的功能分支；提交 / push 前确认当前分支不是保护分支
@@ -59,7 +59,7 @@
    git diff origin/main...HEAD
 
    # 确认项目配置的验证命令通过
-   pwsh -NoProfile -Command 'Set-Location -LiteralPath apps/reader && flutter analyze --no-pub && flutter test --no-pub'
+   pwsh -NoProfile -Command 'Set-Location -LiteralPath apps/reader && flutter analyze --no-pub'
    ```
 
 2. **PR 描述**：说明变更原因（Why）而非罗列变更内容（What）
