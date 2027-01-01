@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2027-01-01T04:33:42.240Z",
+  "generatedAt": "2027-01-01T10:12:31.035Z",
   "source": "docs/design/modu-ui-handoff/sidebar-overlay/index.html",
   "url": "file:///root/workspace/legado-cross/.agents/worktrees/dsh-7df910de-671d/docs/design/modu-ui-handoff/sidebar-overlay/index.html",
   "viewport": {
@@ -98,9 +98,9 @@
       "file": "/root/workspace/legado-cross/.agents/worktrees/dsh-7df910de-671d/docs/design/modu-ui-handoff/sidebar-overlay/previews/01-phone-light-collapsed.png",
       "name": "01-phone-light-collapsed.png",
       "note": "亮色 · 手机左手收起，中央右滑打开，正文 390px",
-      "sizeBytes": 384344,
+      "sizeBytes": 385292,
       "status": "收起",
-      "measure": "正文 390 px · 抽屉 320 px",
+      "measure": "正文 390 px · 抽屉 288 px",
       "progress": "0%",
       "theme": "light",
       "hand": "left",
@@ -112,9 +112,9 @@
         "y": 147
       },
       "drawer": {
-        "w": 320,
+        "w": 288,
         "h": 744,
-        "x": -8,
+        "x": 24,
         "y": 147
       },
       "close": null,
@@ -128,9 +128,9 @@
       "file": "/root/workspace/legado-cross/.agents/worktrees/dsh-7df910de-671d/docs/design/modu-ui-handoff/sidebar-overlay/previews/02-phone-light-expanded.png",
       "name": "02-phone-light-expanded.png",
       "note": "亮色 · 手机左手展开，左下「收起」，焦点在书架",
-      "sizeBytes": 312368,
+      "sizeBytes": 330281,
       "status": "展开",
-      "measure": "正文 390 px · 抽屉 320 px",
+      "measure": "正文 390 px · 抽屉 288 px",
       "progress": "100%",
       "theme": "light",
       "hand": "left",
@@ -142,7 +142,7 @@
         "y": 147
       },
       "drawer": {
-        "w": 320,
+        "w": 288,
         "h": 744,
         "x": 312,
         "y": 147
@@ -163,9 +163,9 @@
       "file": "/root/workspace/legado-cross/.agents/worktrees/dsh-7df910de-671d/docs/design/modu-ui-handoff/sidebar-overlay/previews/03-phone-dark-expanded.png",
       "name": "03-phone-dark-expanded.png",
       "note": "暗色 · 手机左手展开，左下「收起」",
-      "sizeBytes": 319806,
+      "sizeBytes": 337820,
       "status": "展开",
-      "measure": "正文 390 px · 抽屉 320 px",
+      "measure": "正文 390 px · 抽屉 288 px",
       "progress": "100%",
       "theme": "dark",
       "hand": "left",
@@ -177,7 +177,7 @@
         "y": 147
       },
       "drawer": {
-        "w": 320,
+        "w": 288,
         "h": 744,
         "x": 312,
         "y": 147
@@ -198,9 +198,9 @@
       "file": "/root/workspace/legado-cross/.agents/worktrees/dsh-7df910de-671d/docs/design/modu-ui-handoff/sidebar-overlay/previews/04-phone-light-right-collapsed.png",
       "name": "04-phone-light-right-collapsed.png",
       "note": "亮色 · 手机右手收起，菜单和把手在右侧",
-      "sizeBytes": 384623,
+      "sizeBytes": 385573,
       "status": "收起",
-      "measure": "正文 390 px · 抽屉 320 px",
+      "measure": "正文 390 px · 抽屉 288 px",
       "progress": "0%",
       "theme": "light",
       "hand": "right",
@@ -212,7 +212,7 @@
         "y": 147
       },
       "drawer": {
-        "w": 320,
+        "w": 288,
         "h": 744,
         "x": 702,
         "y": 147
@@ -228,9 +228,9 @@
       "file": "/root/workspace/legado-cross/.agents/worktrees/dsh-7df910de-671d/docs/design/modu-ui-handoff/sidebar-overlay/previews/05-phone-light-right-expanded.png",
       "name": "05-phone-light-right-expanded.png",
       "note": "亮色 · 手机右手展开，右下「收起」，向右滑关闭",
-      "sizeBytes": 330595,
+      "sizeBytes": 345487,
       "status": "展开",
-      "measure": "正文 390 px · 抽屉 320 px",
+      "measure": "正文 390 px · 抽屉 288 px",
       "progress": "100%",
       "theme": "light",
       "hand": "right",
@@ -242,9 +242,9 @@
         "y": 147
       },
       "drawer": {
-        "w": 320,
+        "w": 288,
         "h": 744,
-        "x": 382,
+        "x": 414,
         "y": 147
       },
       "close": {
@@ -262,10 +262,10 @@
     {
       "file": "/root/workspace/legado-cross/.agents/worktrees/dsh-7df910de-671d/docs/design/modu-ui-handoff/sidebar-overlay/previews/06-phone-light-dragging.png",
       "name": "06-phone-light-dragging.png",
-      "note": "亮色 · 手机中央向右拖动 144px，展开 45%",
-      "sizeBytes": 341795,
+      "note": "亮色 · 手机中央向右拖动 130px，展开 45%",
+      "sizeBytes": 347212,
       "status": "拖动中",
-      "measure": "正文 390 px · 抽屉 320 px",
+      "measure": "正文 390 px · 抽屉 288 px",
       "progress": "45%",
       "theme": "light",
       "hand": "left",
@@ -277,14 +277,14 @@
         "y": 147
       },
       "drawer": {
-        "w": 320,
+        "w": 288,
         "h": 744,
-        "x": 136,
+        "x": 154,
         "y": 147
       },
       "close": null,
       "handleVisible": "hidden",
-      "veilOpacity": "0.45",
+      "veilOpacity": "0.451389",
       "scrollHint": "hidden",
       "docH": 1000,
       "docW": 1440
@@ -293,9 +293,9 @@
       "file": "/root/workspace/legado-cross/.agents/worktrees/dsh-7df910de-671d/docs/design/modu-ui-handoff/sidebar-overlay/previews/07-tablet-light-collapsed.png",
       "name": "07-tablet-light-collapsed.png",
       "note": "亮色 · 平板收起，正文 820px",
-      "sizeBytes": 395523,
+      "sizeBytes": 396436,
       "status": "收起",
-      "measure": "正文 820 px · 抽屉 320 px",
+      "measure": "正文 820 px · 抽屉 288 px",
       "progress": "0%",
       "theme": "light",
       "hand": "left",
@@ -307,9 +307,9 @@
         "y": 147
       },
       "drawer": {
-        "w": 320,
+        "w": 288,
         "h": 744,
-        "x": -204,
+        "x": -172,
         "y": 147
       },
       "close": null,
@@ -323,9 +323,9 @@
       "file": "/root/workspace/legado-cross/.agents/worktrees/dsh-7df910de-671d/docs/design/modu-ui-handoff/sidebar-overlay/previews/08-tablet-dark-expanded.png",
       "name": "08-tablet-dark-expanded.png",
       "note": "暗色 · 平板展开，左下「收起」",
-      "sizeBytes": 364647,
+      "sizeBytes": 370393,
       "status": "展开",
-      "measure": "正文 820 px · 抽屉 320 px",
+      "measure": "正文 820 px · 抽屉 288 px",
       "progress": "100%",
       "theme": "dark",
       "hand": "left",
@@ -337,7 +337,7 @@
         "y": 147
       },
       "drawer": {
-        "w": 320,
+        "w": 288,
         "h": 744,
         "x": 116,
         "y": 147

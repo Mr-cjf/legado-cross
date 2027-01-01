@@ -108,7 +108,7 @@ h1 { font-size:clamp(28px,3vw,36px); letter-spacing:3px; margin:6px 0 }
 .handle .i { width:17px }
 [data-hand=right] .handle { left:auto; right:0 }
 .veil { position:absolute; inset:0; background:#10251c55; opacity:var(--p); pointer-events:none; transition:opacity 200ms linear; touch-action:pan-y pinch-zoom }
-.drawer { position:absolute; inset:0 auto 0 0; width:min(84%,320px); background:var(--sidebar); padding:22px 16px 14px 22px; border-right:1px solid var(--line); border-radius:0 18px 18px 0; display:flex; flex-direction:column; gap:16px; transform:translateX(calc((var(--p) - 1) * var(--sign) * 100%)); transition:transform 260ms var(--curve); touch-action:pan-y pinch-zoom }
+.drawer { position:absolute; inset:0 auto 0 0; width:min(78%,288px); background:var(--sidebar); padding:22px 16px 14px 22px; border-right:1px solid var(--line); border-radius:0 18px 18px 0; display:flex; flex-direction:column; gap:16px; transform:translateX(calc((var(--p) - 1) * var(--sign) * 100%)); transition:transform 260ms var(--curve); touch-action:pan-y pinch-zoom }
 .drawer-scroll { position:relative; flex:1; display:flex; flex-direction:column; gap:16px; overflow-y:auto; overscroll-behavior:contain; scrollbar-width:none; margin:-6px; padding:6px; scroll-padding:6px; touch-action:pan-y pinch-zoom }
 [data-hand=right] .drawer { inset:0 0 0 auto; padding-inline:16px 22px; border-radius:18px 0 0 18px; border-right:0; border-left:1px solid var(--line); text-align:right }
 .expanded .veil,.dragging .veil { pointer-events:auto }

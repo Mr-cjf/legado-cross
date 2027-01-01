@@ -129,7 +129,7 @@ Finder _byKey(String key) => find.byKey(ValueKey<String>(key));
 
 void main() {
   group('sidebar overlay drawer', () {
-    testWidgets('手机：正文满宽零占位，抽屉默认收起，抽屉宽 min(84vw,320)', (
+    testWidgets('手机：正文满宽零占位，抽屉默认收起，抽屉宽 min(78vw,288)', (
       tester,
     ) async {
       final taps = _BodyTaps();
@@ -137,20 +137,20 @@ void main() {
       expect(state.tier, SidebarTier.phone);
       expect(state.expanded, isFalse);
       expect(state.progress, 0);
-      expect(state.width, 320); // min(0.84 * 400, 320)
+      expect(state.width, 288); // min(0.78 * 400, 288)
       expect(tester.getRect(_byKey('body')).width, 400);
       expect(tester.getRect(_byKey('body')).left, 0);
       // 收起态把手在屏内、抽屉在屏外、遮罩不拦截正文点击。
       expect(_byKey('sidebar-edge-handle'), findsOneWidget);
-      expect(tester.getRect(_byKey('sidebar-drawer')).left, -320);
+      expect(tester.getRect(_byKey('sidebar-drawer')).left, -288);
       await tester.tapAt(const Offset(200, 400));
       expect(taps.count, 1);
     });
 
-    testWidgets('平板：同样零占位且抽屉宽度封顶 320', (tester) async {
+    testWidgets('平板：同样零占位且抽屉宽度封顶 288', (tester) async {
       final state = await _pumpFrame(tester, size: const Size(800, 1000));
       expect(state.tier, SidebarTier.tablet);
-      expect(state.width, 320); // min(0.84 * 800, 320)
+      expect(state.width, 288); // min(0.78 * 800, 288)
       expect(tester.getRect(_byKey('body')).width, 800);
       expect(tester.getRect(_byKey('body')).left, 0);
       expect(state.progress, 0);
@@ -164,7 +164,7 @@ void main() {
       expect(state.expanded, isTrue);
       expect(state.progress, 1);
       expect(tester.getRect(_byKey('sidebar-drawer')).left, 0);
-      expect(tester.getRect(_byKey('sidebar-drawer')).width, 320);
+      expect(tester.getRect(_byKey('sidebar-drawer')).width, 288);
       // 展开时焦点进入抽屉（role="dialog" 等效落点）。
       expect(FocusManager.instance.primaryFocus?.debugLabel, 'ModuSidebarDrawer');
       // 点遮罩不关闭，也不触发底下的控件。
@@ -191,7 +191,7 @@ void main() {
       expect(state.dragging, isTrue);
       expect(state.progress, greaterThan(0.15));
       expect(state.progress, lessThan(1));
-      expect(tester.getRect(_byKey('sidebar-drawer')).left, greaterThan(-320));
+      expect(tester.getRect(_byKey('sidebar-drawer')).left, greaterThan(-288));
       await gesture.up();
       await tester.pumpAndSettle();
       expect(state.expanded, isTrue);
@@ -254,8 +254,8 @@ void main() {
       expect(state.expanded, isTrue);
       final drawer = tester.getRect(_byKey('sidebar-drawer'));
       expect(drawer.right, 400);
-      expect(drawer.left, 80);
-      expect(drawer.width, 320);
+      expect(drawer.left, 112);
+      expect(drawer.width, 288);
     });
 
     testWidgets('抽屉内反向滑动关闭', (tester) async {

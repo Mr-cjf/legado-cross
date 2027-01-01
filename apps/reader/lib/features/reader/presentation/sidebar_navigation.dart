@@ -404,9 +404,9 @@ class SidebarActionButton extends StatelessWidget {
 /// 悬浮抽屉（设计稿 `docs/design/modu-ui-handoff/sidebar-overlay/README.md`）：
 /// 手机与平板把导航叠加在正文之上，三态都占 0px；桌面保持常驻侧栏。
 ///
-/// 抽屉宽度 `min(84vw, 320px)`，内侧圆角 18px。
-const double kSidebarDrawerWidthFactor = 0.84;
-const double kSidebarDrawerMaxWidth = 320;
+/// 抽屉宽度 `min(78vw, 288px)`，内侧圆角 18px。
+const double kSidebarDrawerWidthFactor = 0.78;
+const double kSidebarDrawerMaxWidth = 288;
 const double kSidebarDrawerRadius = 18;
 
 /// 跟手接管阈值：横移必须大于纵移的 1.5 倍才接管，先过滤 5px 抖动。
@@ -426,7 +426,7 @@ const double kSidebarHandleHitWidth = 44;
 const double kSidebarHandleHeight = 56;
 const double kSidebarHandleHeightFraction = 0.58;
 
-/// 移动档悬浮抽屉宽度：`min(84vw, 320px)`。
+/// 移动档悬浮抽屉宽度：`min(78vw, 288px)`。
 double sidebarDrawerWidthFor(double viewportWidth) =>
     math.min(viewportWidth * kSidebarDrawerWidthFactor, kSidebarDrawerMaxWidth);
 
