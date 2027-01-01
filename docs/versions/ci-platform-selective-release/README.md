@@ -6,10 +6,9 @@
 | 需求名称 | 按平台路径选端构建与单平台正式版发布 |
 | 绑定功能分支 | ci/platform-selective-release |
 | 目标合并分支 | main |
-| 需求状态 | 开发中 |
+| 需求状态 | 已合并 |
 | 创建日期 | 2027-01-01 |
 | 更新日期 | 2027-01-01 |
-
 ## 背景与目标
 
 现状（前序 `ci-build-speedup` 引入的临时策略）：`select-targets` 只要原规则命中任一平台，就把 `android`/`windows`/`linux`/`macos`/`ios` 五个开关全部置为 `true`，因此只改一个平台的文件也会触发五端全量构建，正式版自动发布也随之产出五端资产。
@@ -81,3 +80,11 @@ CI 行为：
 | 日期 | 来源或原因 | 原要求与新要求的差异 | 受影响范围 | 处理结果 |
 | --- | --- | --- | --- | --- |
 | 2027-01-01 | 用户要求按改动路径选端，只有共有代码才全平台构建，避免单平台改动牵动五端构建与发版 | 原 `select-targets` 命中任一平台即五端全选、自动发版五端齐发；现按路径逐端判断，单平台正式版只发该平台资产 | `ci.yml`、`scripts/ci_changed_targets.py`、自动发版脚本、契约测试、`AGENTS.md` 与本需求文档 | 三组并行实施中 |
+
+## 合并与实测记录
+
+- 合并 PR：#82（merge commit `ac4412c64e065f37d7ba7e7094338ccdf0b01d64`，合并到 `main`）。
+- 单平台云端实测：`workflow_dispatch target=android`（run `53160459453`，sha `ac4412c6`）`completed/success`，仅执行 Android release 构建、Android 正式签名与合并校验和，Windows/Linux/macOS/iOS release 与调试 job 全部 skipped，`build-summary` 为「全部通过」；未触发正式版 Release 误发版。
+- 本地选端函数实测：`packaging_targets` 验证 10 类路径——Android/iOS/Windows/Linux/macOS 各自目录与 `package_ios.py` 均只选中本端；`lib/` 与 `pubspec.lock` 选中全部五端；`docs/` 与测试文件选中为空。
+- 单平台发版由 `test_release_packaging.py` 离线测试覆盖（仅含该平台 4 资产 + SHA256SUMS；已存在同版本 Release 只更新本次平台；`docs_sync` 保留其它平台链接）。
+- PR CI 说明：PR 首轮与全新 run 中 Windows/Android/iOS/Linux/测试/静态检查均通过；`macOS 调试版` 因外部 macOS runner 长期排队多次被取消导致汇总失败，合并前已通过本地全量测试与 actionlint。
