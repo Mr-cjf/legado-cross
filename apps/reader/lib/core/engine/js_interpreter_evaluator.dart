@@ -27,6 +27,13 @@
 ///   `sourceUrl` / `sourceVariable` / `sourceHeaders`）；显式注入
 ///   [JsSourceVariableStore] 时额外提供 `source.setVariable(value)` 写回
 ///   当前内部 `sourceKey`；
+/// - 书源内联库 `jsLib` 全局注入：仅当 [RuleContext.jsLib] 非空且通过
+///   [JsLibraryScope.wrap] 的静态预检（只接受有名同步函数声明与受限字符串
+///   常量绑定，有界长度/个数），且不声明宿主对象/危险属性/内建对象名时，
+///   在本次求值前把库声明装入全局作用域，`@js` / `<js>` / `{{}}` 脚本可
+///   直接调用库函数（对齐 Legado 的书源级 JS 库）；预检失败或命中保留名时
+///   不注入并追加固定脱敏诊断，规则脚本本身仍按原样求值。未配置 `jsLib`
+///   的书源行为不变；
 /// - 规则临时变量桥 `java.put(key, value)` / `java.get(key)`：每次求值只
 ///   绑定一次 [JsRuleVariablesView]（未注入 [ruleVariables] 时使用单次临时
 ///   表，仅本次求值内可见）。`java.put` 同步写入且只接受两个字符串实参；
@@ -100,6 +107,7 @@ import 'js_execution_evaluator.dart';
 import 'js_host_await.dart';
 import 'js_http_bridge.dart';
 import 'js_jsoup_bridge.dart';
+import 'js_library_scope.dart';
 import 'js_rule_variables.dart';
 import 'js_sleep_bridge.dart';
 import 'js_source_bridge.dart';
@@ -559,6 +567,16 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
         _cookieBridge(store, context.baseUrl, context.sourceUrl, onHostError),
       );
     }
+    // 书源内联 JS 库 `jsLib`：对齐 Legado 的「书源级 JS 库」语义，仅在书源
+    // 配置了非空 jsLib 时注入，让 @js / <js> / {{}} 脚本可直接调用库函数。
+    // 注入前先做静态预检（有名同步函数声明与受限字符串常量绑定，且不声明
+    // 宿主对象/危险属性/内建对象）；预检不通过时不注入并追加脱敏诊断，
+    // 规则脚本本身仍按原样求值。
+    final library = _prepareJsLibrary(context.jsLib);
+    final libraryDiagnostic = library.diagnostic;
+    if (libraryDiagnostic != null) {
+      hostDiagnostics.add(libraryDiagnostic);
+    }
 
     dynamic value;
     Object? scriptError;
@@ -574,6 +592,15 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
     unawaited(execution.stopped.then((_) => cleanup()));
     try {
       try {
+        final libraryCode = library.code;
+        if (libraryCode != null) {
+          // 库源码只含预检通过的顶层声明：单独求值一次即把函数装入全局
+          // 作用域（库函数声明随顶层脚本执行进入全局绑定）。不把库原文并入
+          // 规则脚本，避免改变规则脚本的报错行号与单条脚本长度口径。
+          await execution.guard(
+            () => interpreter.evalAsyncToDart(libraryCode),
+          );
+        }
         value = await execution.guard(() => interpreter.evalAsyncToDart(code));
       } on JSSyntaxError catch (error) {
         if (!asTemplate && _isTopLevelReturn(error)) {
@@ -664,6 +691,45 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
 
   static bool _isTopLevelReturn(JSSyntaxError error) =>
       error.toString().contains('Return statement outside function');
+
+  /// 预检书源内联 JS 库 `jsLib`，返回可装入全局作用域的库源码。
+  ///
+  /// 未配置或纯空白时返回 `(code: null, diagnostic: null)`：不注入、不产生
+  /// 诊断，未配置 `jsLib` 的书源行为不变。配置了库时必须通过
+  /// [JsLibraryScope.wrap] 的 AST 预检（内联、有名同步函数声明与受限字符串
+  /// 常量绑定、长度与个数上限），且不得声明宿主对象/危险属性/内建对象名
+  /// （[JsLibraryScope.hasReservedIdentifiers]）。不通过时不注入，返回固定
+  /// 脱敏文案的诊断（不回显库源码），由调用方追加到本次求值诊断；规则脚本
+  /// 本身仍继续求值，不因库不合法而丢失原有脚本能力。
+  static ({String? code, JsDiagnostic? diagnostic}) _prepareJsLibrary(
+    String? raw,
+  ) {
+    if (raw == null) return (code: null, diagnostic: null);
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return (code: null, diagnostic: null);
+    final wrapped = JsLibraryScope.wrap(trimmed);
+    if (!wrapped.ok) {
+      return (
+        code: null,
+        diagnostic: const JsDiagnostic(
+          code: RuleDiagnosticCode.capabilityUnsupported,
+          message: '[js] 书源 jsLib 未通过静态预检，未注入全局函数库',
+          capability: 'js',
+        ),
+      );
+    }
+    if (JsLibraryScope.hasReservedIdentifiers(wrapped)) {
+      return (
+        code: null,
+        diagnostic: const JsDiagnostic(
+          code: RuleDiagnosticCode.capabilityUnsupported,
+          message: '[js] 书源 jsLib 声明了保留名，未注入全局函数库',
+          capability: 'js',
+        ),
+      );
+    }
+    return (code: trimmed, diagnostic: null);
+  }
 
   /// execution 停止原因映射诊断码：`deadlineExceeded` → `E_TIMEOUT`（可重试
   /// 的瞬态超时）；其余停止原因（取消 / scope 关闭 / 已释放）→ `E_CANCELLED`。

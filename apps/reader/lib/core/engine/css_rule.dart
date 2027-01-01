@@ -21,6 +21,9 @@ import 'regex_rule.dart';
 /// 支持的提取（`@attr` 或 Legado 规则的最后一段）：
 /// - `text`（默认）：元素聚合文本
 /// - `ownText`：元素自身直接文本节点拼接
+/// - `textNodes`：元素**直接**文本节点逐个裁剪（空白字符 <= `' '`）后，非空者
+///   用 `\n` 连接；不含后代元素文本（对齐 Legado `AnalyzeByJSoup` 的
+///   `textNodes`）
 /// - `html` / `outerHtml`：元素 outerHtml，先移除子树内的 `script` / `style`
 /// - `all`：元素 outerHtml，保留 `script` / `style`（Legado `@all` 语义）
 /// - `innerHtml`：元素 innerHtml
@@ -235,15 +238,16 @@ class CssRule {
 
     // 条目根上下文：列表规则保留的元素 HTML 交给子规则时，单段规则作用于
     // 条目根元素（唯一根）：
-    // - 独立 `text`（含 `@text`，顶层 `@` 分段后同为单段）取条目根元素的
-    //   聚合文本（复用现有 text 提取路径），不能当成 `<text>` 标签选择器；
-    //   仅在条目上下文生效，避免整页输入被拼成书名或列表模式被改错。
+    // - 独立 `text` / `textNodes`（含 `@text` / `@textNodes`，顶层 `@` 分段后
+    //   同为单段）取条目根元素的聚合文本 / 直接文本节点，不能当成
+    //   `<text>` 标签选择器；仅在条目上下文生效，避免整页输入被拼成书名或
+    //   列表模式被改错。
     // - 单段属性名（如 `title`、`href`）按根元素同名属性取值。
     if (rootElementAttributes && parts.length == 1) {
       final part = parts.single;
       final root = _singleContentRootElement(doc);
-      if (root != null && part == 'text') {
-        return _collectValues(<dom.Element>[root], 'text', all: all);
+      if (root != null && (part == 'text' || part == 'textNodes')) {
+        return _collectValues(<dom.Element>[root], part, all: all);
       }
       if (root != null &&
           _looksLikeAttributeName(part) &&
@@ -366,6 +370,7 @@ class CssRule {
   static String? _fixedExtractor(String part) {
     switch (part) {
       case 'text':
+      case 'textNodes':
       case 'ownText':
       case 'html':
       case 'all':
@@ -1151,6 +1156,7 @@ class CssRule {
       }
       return buffer.toString();
     }
+    if (attr == 'textNodes') return _textNodes(el);
     if (attr == 'html' || attr == 'outerHtml') {
       return _htmlWithoutScriptAndStyle(el);
     }
@@ -1167,6 +1173,38 @@ class CssRule {
       }
     }
     return null;
+  }
+
+  /// `textNodes` 提取：元素**直接**文本节点逐个裁剪（空白字符 <= `' '`）后，
+  /// 非空者用 `\n` 连接（对齐 Legado `AnalyzeByJSoup` 的 `textNodes` 分支：
+  /// `element.textNodes().map { it.text().trim() }.filter { it.isNotEmpty() }
+  /// .joinToString("\n")`）。
+  ///
+  /// 只取直接文本节点，不含后代元素里的文本（后代文本由 `text` 聚合）；
+  /// 没有直接文本节点时返回空串，由 [_collectValues] 过滤。
+  static String _textNodes(dom.Element el) {
+    final parts = <String>[];
+    for (final node in el.nodes) {
+      if (node is! dom.Text) continue;
+      final trimmed = _trimAsciiWhitespace(node.data);
+      if (trimmed.isEmpty) continue;
+      parts.add(trimmed);
+    }
+    return parts.join('\n');
+  }
+
+  /// 对齐 Kotlin `trim { it <= ' ' }`：只裁剪 code unit <= `0x20` 的首尾字符
+  /// （Dart `String.trim` 会额外裁剪 NBSP、全角空格等 Unicode 空白，范围不同）。
+  static String _trimAsciiWhitespace(String input) {
+    var start = 0;
+    var end = input.length;
+    while (start < end && input.codeUnitAt(start) <= 0x20) {
+      start++;
+    }
+    while (end > start && input.codeUnitAt(end - 1) <= 0x20) {
+      end--;
+    }
+    return input.substring(start, end);
   }
 
   /// `html` / `outerHtml` 提取：元素 outerHtml，先移除子树内的 `script` /

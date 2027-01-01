@@ -11,6 +11,7 @@ import '../engine/js_execution_context.dart';
 import '../engine/js_evaluator.dart';
 import '../engine/js_library_scope.dart';
 import '../engine/js_source_response.dart';
+import '../engine/regex_rule.dart';
 import '../models/book_source.dart';
 import '../models/rules.dart';
 import 'browser_await_target.dart';
@@ -1746,21 +1747,32 @@ class SourceParser {
     if (!hasImages) {
       rawContentText = _formatContentHtml(rawContentText);
     }
+    final orderedPages = pages.isEmpty ? chapterUrl : pages.last;
+    // `replaceRegex` 的脚本求值上下文：与规则求值同一套书源快照，页面
+    // 地址取最后一页（与下方资源提取一致）。
+    final replaceContext = _sourceContext(
+      source: source,
+      pageUrl: orderedPages,
+      book: book,
+      chapter: chapter,
+    );
     if (rule.replaceRegex != null && rule.replaceRegex!.trim().isNotEmpty) {
-      rawContentText = _applyReplaceRegex(
+      rawContentText = await _applyReplaceRegex(
         rawContentText,
         rule.replaceRegex!,
         phase: phase,
         field: 'ruleContent.replaceRegex',
+        context: replaceContext,
       );
     }
     final List<ContentBlock> finalBlocks;
     final String contentText;
     if (hasImages) {
-      finalBlocks = _finalizeChapterBlocks(
+      finalBlocks = await _finalizeChapterBlocks(
         chapterBlocks,
         rule.replaceRegex,
         phase: phase,
+        context: replaceContext,
       );
       contentText = finalBlocks
           .where((block) => block.isText)
@@ -1770,7 +1782,6 @@ class SourceParser {
       finalBlocks = const <ContentBlock>[];
       contentText = rawContentText;
     }
-    final orderedPages = pages.isEmpty ? chapterUrl : pages.last;
     final resources = _extractResources(
       rawContentText,
       rule.sourceRegex,
@@ -1994,11 +2005,12 @@ class SourceParser {
 
   /// 章节图文块收尾：按 `replaceRegex` 清理文本块、丢弃空文本块、合并相邻
   /// 文本块；图片块原样保留（去重已在逐页构建时完成）。
-  List<ContentBlock> _finalizeChapterBlocks(
+  Future<List<ContentBlock>> _finalizeChapterBlocks(
     List<ContentBlock> blocks,
     String? replaceRegex, {
     required String phase,
-  }) {
+    required RuleContext context,
+  }) async {
     final pattern = replaceRegex?.trim() ?? '';
     final result = <ContentBlock>[];
     for (final block in blocks) {
@@ -2008,11 +2020,12 @@ class SourceParser {
       }
       var text = block.text;
       if (pattern.isNotEmpty) {
-        text = _applyReplaceRegex(
+        text = await _applyReplaceRegex(
           text,
           replaceRegex!,
           phase: phase,
           field: 'ruleContent.replaceRegex',
+          context: context,
         );
       }
       text = text.trim();
@@ -3621,21 +3634,79 @@ class SourceParser {
 
   static bool _hasImageTag(String value) => _imageTagPattern.hasMatch(value);
 
-  String _applyReplaceRegex(
+  /// 执行 `ruleContent.replaceRegex`（Legado `ContentRule.replaceRegex`）。
+  ///
+  /// 复用 [RegexRule.applyReplaceRule]：支持 `@js:` / `<js>...</js>`、
+  /// `##pattern##replacement`、`##pattern##`、`/pattern/flags` 与裸正则。
+  /// 脚本以当前正文为 JS 全局 `result`，返回的字符串即替换后的正文；
+  /// 未注入求值器、脚本执行失败（含产出错误诊断）或结果不可用时保留原文
+  /// （`degraded`），不吞掉正文。非 JS 形态的非法正则仍按既有
+  /// `invalidFormat` 诊断报错（[ReplaceRegexResult.error]）。
+  Future<String> _applyReplaceRegex(
     String input,
     String pattern, {
     required String phase,
     required String field,
-  }) {
-    final trimmed = pattern.trim();
-    final regExp = _compileRegex(pattern, phase: phase, field: field);
-    var replacement = '';
-    if (trimmed.startsWith('##')) {
-      // ##pattern##replacement 形式（replacement 可省）。
-      final parts = trimmed.split('##');
-      replacement = parts.length >= 3 ? parts.sublist(2).join('##') : '';
+    required RuleContext context,
+  }) async {
+    final logs = <String>[];
+    final evaluator = jsEvaluator;
+    final outcome = await RegexRule.applyReplaceRule(
+      input,
+      pattern,
+      logs: logs,
+      // 未注入求值器时传 null：由 applyReplaceRule 记录「未注入」日志并
+      // 保留原文，而不是伪装成脚本执行失败。
+      runJs: evaluator == null
+          ? null
+          : (script, result) => _runReplaceRegexJs(
+              script,
+              result,
+              evaluator: evaluator,
+              context: context,
+            ),
+    );
+    final error = outcome.error;
+    if (error != null) {
+      throw ParserException(
+        kind: ParserErrorKind.invalidFormat,
+        phase: phase,
+        message: '$field 不是合法正则: $error',
+        field: field,
+        rule: pattern,
+        cause: error,
+      );
     }
-    return input.replaceAll(regExp, replacement);
+    if (outcome.degraded) {
+      // 脚本降级只写固定标签事件：脚本原文、正文与异常文本都不进操作日志。
+      SourceOperationLog.mark('$phase 正文替换降级', field: field);
+    }
+    return outcome.text;
+  }
+
+  /// 执行 `replaceRegex` 的 `@js:` / `<js>` 脚本：以当前正文为全局
+  /// `result`，返回脚本产出的第一个字符串结果；带错误诊断（执行失败、
+  /// 能力未接入、超预算等）时返回 null，由 [RegexRule.applyReplaceRule]
+  /// 保留原文并标记降级。
+  Future<String?> _runReplaceRegexJs(
+    String script,
+    String result, {
+    required JsEvaluator evaluator,
+    required RuleContext context,
+  }) async {
+    // 空脚本会把正文整体替换成空串：按「结果不可用」处理，保留原文。
+    if (script.trim().isEmpty) return null;
+    final evaluation = await evaluator.evaluate(
+      script,
+      content: result,
+      context: context,
+    );
+    for (final diagnostic in evaluation.diagnostics) {
+      if (diagnostic.isError) return null;
+    }
+    // 求值器把空串结果折成空列表（与脚本返回 null/undefined 同形），按
+    // 「返回空串 = 正文被全部过滤」接受；只有错误诊断才降级保留原文。
+    return evaluation.values.isEmpty ? '' : evaluation.values.first;
   }
 
   /// 编译正则：支持 `##pattern##replacement`、`/pattern/flags`

@@ -1,8 +1,12 @@
 /// `java.connect` 三个缺口回归：书源请求头继承、Cookie 开关透传、3xx 逐跳重定向。
 ///
 /// 覆盖：
-/// - 书源静态请求头（如 User-Agent）继承到 `java.connect` / `java.ajax`，
-///   与桥接层白名单取交集；白名单外/敏感/CRLF/超长的书源头静默剔除；
+/// - 书源静态请求头（如 User-Agent / Referer / X-Requested-With）继承到
+///   `java.connect` / `java.ajax`，与桥接层白名单取交集；白名单外/敏感/CRLF/
+///   超长的书源头静默剔除；
+/// - `java.ajax(url,{json})` 的 Legado 尾随 URL 选项串：`,` 之后按 JSON 对象
+///   解析，`headers` 经白名单过滤后作为本次请求头转发；URL 主体不带选项串；
+///   非法 JSON 选项降级为整条 URL 处理；无选项串的旧用法行为不变；
 /// - `get` / `post` 显式请求头经白名单校验后覆盖同名书源头，敏感头/CRLF/
 ///   超长仍直接拒绝且不发请求；
 /// - 书源 `enabledCookieJar` 透传到每一跳：`true` 保存 `Set-Cookie` 且下一跳
@@ -168,7 +172,7 @@ void main() {
       }
     });
 
-    test('书源静态头与白名单取交集，敏感/CRLF/超长项一律不透传', () async {
+    test('书源静态头与白名单取交集，Referer/X-Requested-With 透传，敏感/CRLF/超长项一律不透传', () async {
       final longValue = 'a' * (JsHttpBridge.maxRequestHeaderLength + 1);
       final http = _StubHttpClient(routes: <String, Object>{_connectUrl: 'ok'});
       final evaluator = JsInterpreterEvaluator(httpClient: http);
@@ -184,6 +188,7 @@ void main() {
             'Accept-Encoding': 'gzip',
             'Accept-Language': 'zh\r\nX-Injected: 1',
             'Referer': 'https://other.example/',
+            'X-Requested-With': 'XMLHttpRequest',
             'Cookie': 'sid=leak',
             'Authorization': 'Bearer leak',
             'X-Custom': 'v',
@@ -193,10 +198,12 @@ void main() {
 
       expect(result.diagnostics, isEmpty);
       expect(result.values, <String>['ok']);
-      // 仅白名单内的合法项外发：User-Agent 与 Accept。
+      // 仅白名单内的合法项外发：User-Agent / Accept / Referer / X-Requested-With。
       expect(http.requests.single.headers, <String, String>{
         'user-agent': _ua,
         'accept': 'text/html',
+        'referer': 'https://other.example/',
+        'x-requested-with': 'XMLHttpRequest',
       });
     });
 
@@ -257,6 +264,206 @@ void main() {
       );
       // 拒绝的显式头请求不会发出（只保留前面 override 的 1 次）。
       expect(http.requests, hasLength(1));
+    });
+  });
+
+  group('java.ajax URL 选项串与请求头转发', () {
+    test('解析 url,{headers} 选项串：URL 去掉选项串，Referer/X-Requested-With/Accept 转发', () async {
+      const targetPath = '/modules/article/ajax2.php?aid=1&id=2';
+      final http = _StubHttpClient(
+        routes: <String, Object>{'$_host$targetPath': 'chapter-body'},
+      );
+      final evaluator = JsInterpreterEvaluator(httpClient: http);
+      const optionJson =
+          '{"headers":{"Referer":"$_host/123.html","Accept":"*/*",'
+          '"X-Requested-With":"XMLHttpRequest"}}';
+      final result = await evaluator.evaluate(
+        "(async () => java.ajax('$_host$targetPath,$optionJson'))()",
+        context: const RuleContext(
+          baseUrl: '$_host/123.html',
+          sourceUrl: _host,
+          sourceHeaders: <String, String>{'User-Agent': _ua},
+        ),
+      );
+
+      expect(result.diagnostics, isEmpty);
+      expect(result.values, <String>['chapter-body']);
+      final request = http.requests.single;
+      expect(request.url, '$_host$targetPath');
+      expect(request.headers, <String, String>{
+        'user-agent': _ua,
+        'referer': '$_host/123.html',
+        'accept': '*/*',
+        'x-requested-with': 'XMLHttpRequest',
+      });
+    });
+
+    test('选项串 headers 经白名单过滤：敏感头与白名单外头静默剔除，不拒绝整条调用', () async {
+      const targetPath = '/ajax2.php?aid=1';
+      final http = _StubHttpClient(
+        routes: <String, Object>{'$_host$targetPath': 'ok'},
+      );
+      final evaluator = JsInterpreterEvaluator(httpClient: http);
+      const optionJson =
+          '{"headers":{"Referer":"$_host/123.html","Cookie":"sid=leak",'
+          '"Authorization":"Bearer leak","X-Custom":"v",'
+          '"User-Agent":"Option-UA"}}';
+      final result = await evaluator.evaluate(
+        "(async () => java.ajax('$_host$targetPath,$optionJson'))()",
+        context: const RuleContext(
+          baseUrl: _host,
+          sourceUrl: _host,
+          sourceHeaders: <String, String>{'User-Agent': _ua},
+        ),
+      );
+
+      expect(result.diagnostics, isEmpty);
+      expect(result.values, <String>['ok']);
+      expect(http.requests.single.headers, <String, String>{
+        'referer': '$_host/123.html',
+        'user-agent': 'Option-UA',
+      });
+    });
+
+    test('选项串 Referer 大小写不敏感覆盖书源静态 Referer', () async {
+      const targetPath = '/ajax2.php?aid=4';
+      final http = _StubHttpClient(
+        routes: <String, Object>{'$_host$targetPath': 'ok'},
+      );
+      final evaluator = JsInterpreterEvaluator(httpClient: http);
+      const optionJson = '{"headers":{"referer":"$_host/123.html"}}';
+      final result = await evaluator.evaluate(
+        "(async () => java.ajax('$_host$targetPath,$optionJson'))()",
+        context: const RuleContext(
+          baseUrl: _host,
+          sourceUrl: _host,
+          sourceHeaders: <String, String>{
+            'Referer': 'https://source.example/',
+          },
+        ),
+      );
+
+      expect(result.values, <String>['ok']);
+      expect(http.requests.single.headers['referer'], '$_host/123.html');
+    });
+
+    test('选项串缺 Referer 时用 baseUri 兜底', () async {
+      const targetPath = '/ajax2.php?aid=2';
+      final http = _StubHttpClient(
+        routes: <String, Object>{'$_host$targetPath': 'ok'},
+      );
+      final evaluator = JsInterpreterEvaluator(httpClient: http);
+      const optionJson = '{"headers":{"Accept":"*/*"}}';
+      final result = await evaluator.evaluate(
+        "(async () => java.ajax('$_host$targetPath,$optionJson'))()",
+        context: const RuleContext(baseUrl: _host, sourceUrl: _host),
+      );
+
+      expect(result.values, <String>['ok']);
+      expect(http.requests.single.headers, <String, String>{
+        'accept': '*/*',
+        'referer': _host,
+      });
+    });
+
+    test('选项串缺 Referer 且书源静态 Referer 存在时，不覆盖书源 Referer', () async {
+      const targetPath = '/ajax2.php?aid=3';
+      final http = _StubHttpClient(
+        routes: <String, Object>{'$_host$targetPath': 'ok'},
+      );
+      final evaluator = JsInterpreterEvaluator(httpClient: http);
+      const optionJson = '{"headers":{"Accept":"*/*"}}';
+      final result = await evaluator.evaluate(
+        "(async () => java.ajax('$_host$targetPath,$optionJson'))()",
+        context: const RuleContext(
+          baseUrl: _host,
+          sourceUrl: _host,
+          sourceHeaders: <String, String>{
+            'Referer': 'https://source.example/',
+          },
+        ),
+      );
+
+      expect(result.values, <String>['ok']);
+      expect(http.requests.single.headers['referer'], 'https://source.example/');
+    });
+
+    test('无选项串旧用法回归：URL 原样（含查询逗号），不追加 Referer', () async {
+      const targetPath = '/ajax2.php?aid=1,2';
+      final http = _StubHttpClient(
+        routes: <String, Object>{'$_host$targetPath': 'ajax-ok'},
+      );
+      final evaluator = JsInterpreterEvaluator(httpClient: http);
+      final result = await evaluator.evaluate(
+        '(async () => java.ajax("$_host$targetPath"))()',
+        context: const RuleContext(
+          baseUrl: _host,
+          sourceUrl: _host,
+          sourceHeaders: <String, String>{'User-Agent': _ua},
+        ),
+      );
+
+      expect(result.diagnostics, isEmpty);
+      expect(result.values, <String>['ajax-ok']);
+      expect(http.requests.single.url, '$_host$targetPath');
+      expect(http.requests.single.headers, <String, String>{'user-agent': _ua});
+    });
+
+    test('选项串非法 JSON 时降级为整条 URL，不抛解析异常', () async {
+      final invalid = '$_host/ajax2.php?a=1,{not-json}';
+      final target =
+          Uri.parse(_host).resolveUri(Uri.tryParse(invalid)!).toString();
+      final http = _StubHttpClient(routes: <String, Object>{target: 'raw-url'});
+      final evaluator = JsInterpreterEvaluator(httpClient: http);
+      final result = await evaluator.evaluate(
+        "(async () => java.ajax('$invalid'))()",
+        context: const RuleContext(baseUrl: _host, sourceUrl: _host),
+      );
+
+      expect(result.diagnostics, isEmpty);
+      expect(result.values, <String>['raw-url']);
+      expect(http.requests.single.url, target);
+    });
+
+    test('端到端：token 脚本 + eval + 带 headers 选项串的正文请求', () async {
+      const tokenUrl = '$_host/scripts/chapter.js.php?url=/ajax2.php&id=1';
+      const bodyUrl = '$_host/modules/article/ajax2.php?aid=1&id=2';
+      final http = _StubHttpClient(
+        routes: <String, Object>{
+          tokenUrl: 'var token = "abc";',
+          bodyUrl: '正文内容',
+        },
+      );
+      final evaluator = JsInterpreterEvaluator(httpClient: http);
+      final script = '''
+(async () => {
+  const tokenScript = await java.ajax("$tokenUrl");
+  eval(tokenScript);
+  const target = "$bodyUrl";
+  return await java.ajax(target + ',{"headers":{"Referer":"' + baseUrl + '","Accept":"*/*","X-Requested-With":"XMLHttpRequest"}}');
+})()
+''';
+      final result = await evaluator.evaluate(
+        script,
+        context: const RuleContext(
+          baseUrl: '$_host/123.html',
+          sourceUrl: _host,
+          sourceHeaders: <String, String>{'User-Agent': _ua},
+        ),
+      );
+
+      expect(result.diagnostics, isEmpty);
+      expect(result.values, <String>['正文内容']);
+      expect(http.requests, hasLength(2));
+      expect(http.requests[0].url, tokenUrl);
+      expect(http.requests[0].headers, <String, String>{'user-agent': _ua});
+      expect(http.requests[1].url, bodyUrl);
+      expect(http.requests[1].headers, <String, String>{
+        'user-agent': _ua,
+        'referer': '$_host/123.html',
+        'accept': '*/*',
+        'x-requested-with': 'XMLHttpRequest',
+      });
     });
   });
 
