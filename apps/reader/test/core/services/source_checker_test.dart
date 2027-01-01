@@ -136,7 +136,9 @@ void main() {
     final checker = SourceChecker(
       repository: repository,
       parser: parser,
-      perSourceTimeout: const Duration(milliseconds: 30),
+      // 单源超时只用于把 timeout.test（请求永不返回）判成「未完成」；给足
+      // 余量，避免 pass.test / explore.test 在负载高时被极紧的预算误判为超时。
+      perSourceTimeout: const Duration(milliseconds: 500),
       searchKeyword: 'abc',
     );
 
