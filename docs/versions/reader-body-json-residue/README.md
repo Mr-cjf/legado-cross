@@ -6,7 +6,7 @@
 | 需求名称 | 正文 JSON 残留修复：字面 `<br\/>`（`\/` 未还原）与内联 JSON 片段字段残留（`cle_id":6646,"chapter_id":5259137,"content":"“`）的清洗与提取 |
 | 绑定功能分支 | `fix/reader-json-escape` |
 | 目标合并分支 | main |
-| 需求状态 | 待发版（实现与本地验证完成：`flutter analyze --no-pub` 0 issue、定向 8 文件 212 通过、全量 `flutter test --no-pub --concurrency=4` 4638 通过 / 0 失败 / 14 跳过；版本号已升至 1.0.33+34；真机与真实站点未验证；按 main 上 fcf9b3a 门禁政策（删除 Flutter 测试代码），本 PR 不包含测试文件改动） |
+| 需求状态 | 已发布（v1.0.33 / 1.0.33+34；PR #102 合并 `4b172da`；2027-01-01 发布 `v1.0.33`（Release id `506847895`，publishedAt 2027-01-01T19:58:05Z；自动构建 run `53189321433` success、自动发布 run `53190179914` success；十二资产全部 `state=uploaded`，sha256 与 `SHA256SUMS.txt` / `SHA256SUMS-1.0.33.txt` 及 `updates/preview.json`、`updates/releases.json` 逐条核对一致）；实现与本地验证：`flutter analyze --no-pub` 0 issue、定向 8 文件 212 通过、全量 `flutter test --no-pub --concurrency=4` 4638 通过 / 0 失败 / 14 跳过；真机与真实站点未验证；按 main 上 fcf9b3a 门禁政策（删除 Flutter 测试代码），本 PR 不包含测试文件改动） |
 | 创建日期 | 2027-01-02 |
 | 更新日期 | 2027-01-02 |
 
@@ -101,6 +101,7 @@
 - 以上为合并前本地验证；按 main 上 fcf9b3a 门禁政策（删除 Flutter 测试代码，门禁为 `flutter analyze --no-pub`），本 PR 不包含测试文件改动。
 - **未验证**：真实书源站点联网、六端构建与真机、旧缓存实机读回。
 - 以上只覆盖离线单测与静态分析，不代表真实书源站点与真机效果。
+- **发布后核验（2027-01-02）**：`v1.0.33` 已发布（Release id `506847895`，publishedAt `2027-01-01T19:58:05Z`，非草稿/非预发布），自动构建 run `53189321433` 与自动发布 run `53190179914` 均 success；12 资产全部 `state=uploaded`，`SHA256SUMS.txt`（5 条旧名）与 `SHA256SUMS-1.0.33.txt`（5 条带版本号）sha256 一致且与 Release 资产、`updates/preview.json` / `updates/releases.json` 逐条比对 12/12 一致；`README.md`、`docs/windows-install.md` 下载入口已指向 1.0.33。**异常**：`release-auto` 的 notarize-macos 签名/公证步骤实际被 skipped，macOS 产物未签名未公证（Release 说明已注明未签名与首次打开处理方式）。
 
 ## 验收标准
 
@@ -117,7 +118,7 @@
 
 ## 依赖与待确认事项
 
-- 全量 r6 已回填（4638 通过 / 0 失败 / 14 跳过）；发版（版本号已升至 1.0.33+34，CI 与 Release）待后续流程。
+- 全量 r6 已回填（4638 通过 / 0 失败 / 14 跳过）；发版已完成：`v1.0.33`（Release id `506847895`；自动构建 run `53189321433` success、自动发布 run `53190179914` success；十二资产 sha256 核对一致）。
 - JSON 片段检测的误判取舍（纯 ASCII 英文散文引用 JSON 片段）待真实样本验证，必要时收紧。
 - `\/` 触发时同段 `\n` / `\t` 一并解码的副作用（Windows 路径）为已知取舍，待用户确认可接受。
 - 旧缓存块文本与 `normalizeBlockText` 空白折叠差异、图文路径 `replaceRegex` 双重执行、`sourceRegex` 用原文、占比判定开销记为后续优化项。
@@ -135,3 +136,4 @@
 | --- | --- | --- | --- | --- |
 | 2027-01-02 | 用户反馈：`\uXXXX` 乱码修好后正文出现字面 `<br\/>` 与开头 JSON 字段残留；附带章节加载日志单章约 29.5s | 原「只解字面 `\uXXXX`、不做 JSON 转义与内联 JSON 提取」被取代：新增 JSON 字符串转义解码、内联 JSON `content` 提取、统一入口 `normalizeBodyText`、分页按页规范化合并、缓存 `escapesNormalized` 标记与旧缓存兜底 | `unicode_escapes.dart`、`json_content_extractor.dart`、`body_text_normalizer.dart`、`source_parser.dart`、`content_block_extractor.dart`、`reader_content_repository.dart`、5 个测试文件更新 + 1 个新增、本文件与[版本索引](../README.md)、[reader-unicode-preload-download](../reader-unicode-preload-download/README.md) 过期描述与行号、[平台矩阵](../../platform-matrix.md) Dart 侧文件清单 | 实现与本地验证完成（`flutter analyze --no-pub` 0 issue、定向 8 文件 212 通过、全量 `04:57 +4638 ~14: All tests passed!`（4638 通过 / 0 失败 / 14 跳过））；版本号升至 1.0.33+34；按 main 上 fcf9b3a 门禁政策测试代码不纳入仓库；文档同步完成，状态待发版 |
 | 2027-01-02 | 提交前准备（全量结果回填 + 门禁政策对齐） | 原「全量 r6 待回填、测试随 PR 提交」改为实绩回填，并按 main 上 fcf9b3a 门禁政策（删除 Flutter 测试代码，门禁 = `flutter analyze --no-pub`）不把测试文件改动纳入 PR；版本号升至 1.0.33+34 | 本文件、[reader-unicode-preload-download](../reader-unicode-preload-download/README.md)、[版本索引](../README.md)、`apps/reader/pubspec.yaml` | 全量 `04:57 +4638 ~14: All tests passed!`（`/tmp/legado-verify/full-r6.log`）、analyze 0 issue（`/tmp/legado-verify/analyze-r4.log`）回填；测试备份在 `/tmp/legado-verify/json-fix-tests/`；版本 1.0.32+33 → 1.0.33+34 |
+| 2027-01-02 | 发布后核验回写（1.0.33 已发布） | 需求状态由「待发版」改为「已发布」并补发布与核验事实（Release id `506847895`、自动构建 run `53189321433`、自动发布 run `53190179914`、十二资产 sha256 与 SHA256SUMS / 更新清单逐条一致） | 本文件「需求状态」「测试与验收记录」「依赖与待确认事项」、[版本索引](../README.md) 索引行 | `v1.0.33` 发布后核验通过（12/12 资产 `state=uploaded`、sha256 一致、下载入口指向 1.0.33）；docs-sync 不自动更新本需求状态，本次手动回写状态与验收记录 |
