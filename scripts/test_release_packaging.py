@@ -1,4 +1,4 @@
-"""离线单元测试：iOS 打包、自动发布与文档同步扩展。
+"""离线单元测试：iOS 打包、mtime 缓存复用、自动发布与文档同步扩展。
 
 不联网、不调用真实 gh/git 远端，全部使用临时目录与 mock。
 """
@@ -25,18 +25,21 @@ from zipfile import ZipFile
 if __package__:
     from . import (
         auto_release,
+        ci_restore_mtime,
         compare_android_signers,
         docs_sync,
         package_ios,
     )
 else:
     import auto_release
+    import ci_restore_mtime
     import compare_android_signers
     import docs_sync
     import package_ios
 
 SCRIPTS = Path(__file__).resolve().parent
 PACKAGE_IOS_SCRIPT = SCRIPTS / "package_ios.py"
+RESTORE_MTIME_SCRIPT = SCRIPTS / "ci_restore_mtime.py"
 HEAD_SHA = "a" * 40
 VERSION_FULL = "1.0.1+2"
 SEMVER = "1.0.1"
@@ -229,6 +232,118 @@ class PackageIosTest(unittest.TestCase):
     def test_help_正常退出(self):
         result = self.run_script("--help")
         self.assertEqual(result.returncode, 0, result.stderr)
+
+
+class RestoreMtimeTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.repo = self.root / "repo"
+        self.repo.mkdir()
+        self.intermediates = self.root / "intermediates"
+        self.env = {
+            **os.environ,
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_CONFIG_NOSYSTEM": "1",
+        }
+
+    def git(self, *args: str) -> str:
+        result = subprocess.run(
+            ["git", *args],
+            cwd=self.repo,
+            env=self.env,
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            check=True,
+        )
+        return result.stdout.strip()
+
+    def commit(self, message: str) -> str:
+        self.git("-c", "user.email=test@example.com", "-c", "user.name=Test", "commit", "-q", "-m", message)
+        return self.git("rev-parse", "HEAD")
+
+    def run_script(self, *args: str):
+        return subprocess.run(
+            [sys.executable, str(RESTORE_MTIME_SCRIPT), *args],
+            cwd=self.repo,
+            env=self.env,
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+
+    def test_回拨未变更文件_mtime_且_mark_写入_HEAD(self):
+        self.git("init", "-q")
+        (self.repo / "unchanged.txt").write_text("same\n", encoding="utf-8")
+        (self.repo / "changed.txt").write_text("v1\n", encoding="utf-8")
+        self.git("add", "--", "unchanged.txt", "changed.txt")
+        first_sha = self.commit("first")
+        (self.repo / "changed.txt").write_text("v2\n", encoding="utf-8")
+        self.git("add", "--", "changed.txt")
+        head_sha = self.commit("second")
+        self.assertNotEqual(first_sha, head_sha)
+
+        self.intermediates.mkdir(parents=True)
+        (self.intermediates / ".last-build-sha").write_text(
+            f"{first_sha}\n", encoding="utf-8"
+        )
+        changed_path = self.repo / "changed.txt"
+        before_mtime_ns = changed_path.stat().st_mtime_ns
+        result = self.run_script("--intermediates", str(self.intermediates))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            int((self.repo / "unchanged.txt").stat().st_mtime), 946684800
+        )
+        self.assertEqual(changed_path.stat().st_mtime_ns, before_mtime_ns)
+        self.assertIn("本次变更文件数 1", result.stdout)
+
+        result = self.run_script("--intermediates", str(self.intermediates), "--mark")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        marker = self.intermediates / ".last-build-sha"
+        self.assertEqual(marker.read_text(encoding="utf-8").strip(), head_sha)
+
+    def test_同一提交重跑时仍回拨全部跟踪文件(self):
+        self.git("init", "-q")
+        (self.repo / "file.txt").write_text("x\n", encoding="utf-8")
+        self.git("add", "--", "file.txt")
+        sha = self.commit("first")
+        self.intermediates.mkdir(parents=True)
+        (self.intermediates / ".last-build-sha").write_text(f"{sha}\n", encoding="utf-8")
+        result = self.run_script("--intermediates", str(self.intermediates))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(int((self.repo / "file.txt").stat().st_mtime), 946684800)
+        self.assertIn("本次变更文件数 0", result.stdout)
+
+    def test_无上次构建记录时跳过且不报错(self):
+        self.git("init", "-q")
+        (self.repo / "file.txt").write_text("x\n", encoding="utf-8")
+        self.git("add", "--", "file.txt")
+        self.commit("first")
+        result = self.run_script("--intermediates", str(self.intermediates))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("无上次构建记录", result.stdout)
+        self.assertNotEqual(
+            int((self.repo / "file.txt").stat().st_mtime), 946684800
+        )
+
+    def test_git_diff_失败时不改_mtime_且返回_0(self):
+        self.git("init", "-q")
+        (self.repo / "file.txt").write_text("x\n", encoding="utf-8")
+        self.git("add", "--", "file.txt")
+        self.commit("first")
+        self.intermediates.mkdir(parents=True)
+        (self.intermediates / ".last-build-sha").write_text(
+            f"{'b' * 40}\n", encoding="utf-8"
+        )
+        result = self.run_script("--intermediates", str(self.intermediates))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("::warning::", result.stdout)
+        self.assertNotEqual(
+            int((self.repo / "file.txt").stat().st_mtime), 946684800
+        )
 
 
 class ValidateRunTest(unittest.TestCase):
@@ -722,6 +837,7 @@ class ConstantsTest(unittest.TestCase):
         self.assertEqual(package_ios.ARCHIVE_NAME, auto_release.IOS_ASSET)
         self.assertEqual(package_ios.ARCHIVE_NAME, docs_sync.IOS_ASSET)
         self.assertEqual(auto_release.MACOS_ASSET, docs_sync.MACOS_ASSET)
+        self.assertEqual(ci_restore_mtime.OLD_MTIME, 946684800)
         self.assertEqual(auto_release.CN_COUNT[3], "三")
         self.assertEqual(len(auto_release.ALL_PLATFORMS), 5)
 
