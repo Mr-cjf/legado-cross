@@ -6,9 +6,9 @@
 | 需求名称 | 自动化构建加速优化 |
 | 绑定功能分支 | `dsh-808f8e13-b08b` |
 | 目标合并分支 | main |
-| 需求状态 | 开发中 |
+| 需求状态 | 已合并|
 | 创建日期 | 2027-01-01 |
-| 更新日期 | 2027-01-01 |
+| 更新日期 | 2027-01-01|
 
 ## 背景与目标
 
@@ -87,3 +87,15 @@
 | --- | --- | --- | --- | --- |
 | 2027-01-01 | 用户提出缩短自动化构建耗时（PR 与 push main 两条路径） | 初版需求，无前后差异 | `.github/workflows/ci.yml`、`scripts/test_android_signing_workflow.py`、`AGENTS.md`、`docs/versions/README.md`、`apps/reader/windows/CMakeLists.txt`、`apps/reader/android/gradle.properties`、`apps/reader/android/app/build.gradle.kts` | 建立本文档与索引行；`ci.yml`、契约测试与 `AGENTS.md` 改动完成，PR 与 main 实测待执行 |
 | 2027-01-01 | 审查发现正式签名只门控 `analyze-test` 与测试附件，未门控 `test-shards` | 验收标准新增「`test-shards` 任一分片失败时，`sign-android` 必须为 skipped，绝不产出正式签名附件」；补充 `select-targets` 超时、SPM 缓存 key 简化与 `build-ios` SPM 缓存、`analyze-test` 文案 | `.github/workflows/ci.yml`、`scripts/test_android_signing_workflow.py`、本需求文档、`docs/versions/README.md` 索引行 | `sign-android` 的 `needs`/`if` 与 `build-summary` 门禁加入 `test-shards`，新增两个契约测试方法，本地全量测试通过 |
+
+
+## 合并与实测记录（2027-01-01）
+
+- 合并 PR：
+  - PR #54（`dsh-808f8e13-b08b` → `main`）：CI 优化主体，merge commit `9c5fc570`。
+  - PR #60（`ci/stabilize-test-shards` → `main`）：将测试分片并发由 `--concurrency=4` 收敛为 `--concurrency=2`，消除计时敏感用例在 4 vCPU runner 上偶发预算到期抖动，merge commit `da594ba72a`。
+- 保留功能分支绑定：`dsh-808f8e13-b08b`。
+- 实测结果（GitHub Actions 真实运行）：
+  - PR CI（run 53124376799）：全绿 335s（历史基线 475s，省 140s）；Windows debug 465s→304s（构建 352s→约 156s），Android debug 356s→222s。
+  - main 四端全量 release（run 53125159675）：`completed/success` 汇总「全部通过」，端到端 462s（含 select-targets 排队约 117s；历史基线 631~655s），纯 job 执行链约 336s。Windows release 584s→252s（构建 423~439s→165s）；Android release 冷缓存 498s / 热缓存 205s（构建 287s→107s）；macOS release 315s；Linux release 115s；正式签名 28s，四端发行附件与 SHA256SUMS.txt 全部生成。
+  - 安全门禁验证：热缓存中间轮 run 53122204158 因测试分片偶发失败时，`sign-android` 正确跳过（E_ANDROID_SIGN=false），未产出正式签名 APK。
