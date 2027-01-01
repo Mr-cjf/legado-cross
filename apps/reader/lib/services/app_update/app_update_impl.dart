@@ -80,13 +80,13 @@ Future<AppVersion> _readCurrentVersion() async {
 
 String _platformErrorMessage(String code, String fallback) {
   switch (code) {
-    case 'versionMismatch':
+    case appUpdateVersionMismatchCode:
       return '更新版本校验失败，请重新下载';
-    case 'hashMismatch':
+    case appUpdateHashMismatchCode:
       return '安装包校验失败，请重新下载';
     case 'signatureMismatch':
       return '安装包签名不一致，无法覆盖安装';
-    case 'invalidPackage':
+    case appUpdateInvalidPackageCode:
       return '安装包无效，请重新下载';
     case 'settingsUnavailable':
       return '无法打开安装权限设置，请稍后重试';
@@ -313,7 +313,10 @@ final class AndroidAppUpdateService implements AppUpdateService {
       throw const AppUpdateException('尚未下载安装包，请先下载更新');
     }
     if (!await appUpdateFileMatchesRelease(apk, release)) {
-      throw const AppUpdateException('安装包校验失败，请重新下载');
+      throw const AppUpdateException(
+        '安装包校验失败，请重新下载',
+        code: appUpdateHashMismatchCode,
+      );
     }
     Object? result;
     try {
@@ -328,6 +331,9 @@ final class AndroidAppUpdateService implements AppUpdateService {
     } on PlatformException catch (error) {
       throw AppUpdateException(
         _platformErrorMessage(error.code, '无法打开系统安装器，请稍后重试'),
+        // 保留原生错误码：versionMismatch / hashMismatch / invalidPackage 等
+        // 确定性校验失败重试必然再次失败，由上层决定不再自动重试。
+        code: error.code,
       );
     } on MissingPluginException {
       throw const AppUpdateException('无法打开系统安装器，请稍后重试');
@@ -457,7 +463,10 @@ final class _DesktopUpdateFlow {
       throw const AppUpdateException('尚未下载更新包，请先下载更新');
     }
     if (!await appUpdateFileMatchesRelease(archive, release)) {
-      throw const AppUpdateException('安装包校验失败，请重新下载');
+      throw const AppUpdateException(
+        '安装包校验失败，请重新下载',
+        code: appUpdateHashMismatchCode,
+      );
     }
 
     // 清理上一次残留的暂存/备份与结果文件，避免误读旧 apply_result。
