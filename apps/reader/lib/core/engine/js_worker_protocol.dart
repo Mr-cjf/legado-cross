@@ -600,6 +600,7 @@ class JsWorkerContext {
     this.sourceKey,
     this.sourceUrl,
     this.sourceVariable,
+    this.jsLib,
     this.sourceHeaders = const <String, String>{},
     this.sourceEnabledCookieJar = false,
     this.book,
@@ -617,6 +618,12 @@ class JsWorkerContext {
 
   /// 书源持久字段 `variable`（书源级变量脚本文本）。
   final String? sourceVariable;
+
+  /// 书源内联库脚本文本（`jsLib`）；null 表示未配置。
+  ///
+  /// 必须随快照传到 worker：worker 内的 `JsInterpreterEvaluator` 只在
+  /// `RuleContext.jsLib` 非空时把书源内联库注入 JS 全局作用域。
+  final String? jsLib;
 
   /// 书源公开请求头快照（敏感头不进入快照）。
   final Map<String, String> sourceHeaders;
@@ -645,6 +652,8 @@ class JsWorkerContext {
     if (sourceVariableValue != null) {
       map['sourceVariable'] = sourceVariableValue;
     }
+    final jsLibValue = jsLib;
+    if (jsLibValue != null) map['jsLib'] = jsLibValue;
     final bookValue = book;
     if (bookValue != null) map['book'] = normalizeJsWorkerData(bookValue);
     final chapterValue = chapter;
@@ -662,6 +671,7 @@ class JsWorkerContext {
       sourceKey: _optionalString(map, 'sourceKey', context),
       sourceUrl: _optionalString(map, 'sourceUrl', context),
       sourceVariable: _optionalString(map, 'sourceVariable', context),
+      jsLib: _optionalString(map, 'jsLib', context),
       sourceHeaders:
           _optionalStringMap(map, 'sourceHeaders', context) ??
           const <String, String>{},

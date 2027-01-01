@@ -173,6 +173,62 @@ void main() {
       );
     });
 
+    test('@js: 伴随宿主拒绝诊断但返回合法 JSON 时仍优先采用结果', () async {
+      final evaluator = _FakeJsEvaluator(
+        (script, content, context) => const JsEvaluationResult(
+          values: <String>[_jsonCategories],
+          diagnostics: <JsDiagnostic>[
+            JsDiagnostic(
+              code: RuleDiagnosticCode.permissionDenied,
+              message: '[js] java.put 被拒绝',
+              capability: 'js',
+              member: 'put',
+            ),
+          ],
+        ),
+      );
+      final parser = _parser(evaluator);
+
+      final categories = await parser.parseExploreUrlAsync(
+        _source('@js:buildCategories()'),
+      );
+
+      // 宿主诊断只降级为日志，不否决脚本返回的合法分类数据。
+      expect(categories, hasLength(2));
+      expect(categories[0].title, '玄幻');
+      expect(categories[1].title, '分隔行');
+      expect(evaluator.calls.single.script, 'buildCategories()');
+    });
+
+    test('有诊断且返回值不是可用分类时仍抛出诊断错误', () async {
+      final evaluator = _FakeJsEvaluator(
+        (script, content, context) => const JsEvaluationResult(
+          values: <String>['err:E_HTTP'],
+          diagnostics: <JsDiagnostic>[
+            JsDiagnostic(
+              code: RuleDiagnosticCode.http,
+              message: '[http] 请求失败',
+              capability: 'js',
+            ),
+          ],
+        ),
+      );
+      final parser = _parser(evaluator);
+
+      await expectLater(
+        parser.parseExploreUrlAsync(_source('<js>java.connect("/x")</js>')),
+        throwsA(
+          isA<ParserException>()
+              .having((e) => e.kind, 'kind', ParserErrorKind.http)
+              .having(
+                (e) => e.diagnostic?.code,
+                'code',
+                RuleDiagnosticCode.http,
+              ),
+        ),
+      );
+    });
+
     test('未注入 JS 引擎时回退静态提取，仍无条目则报能力未接入', () async {
       final parser = _parser(null);
 

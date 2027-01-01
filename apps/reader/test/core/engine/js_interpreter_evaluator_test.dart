@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:legado_cross/core/contracts/rule_engine.dart';
 import 'package:legado_cross/core/engine/js_execution_context.dart';
 import 'package:legado_cross/core/engine/js_interpreter_evaluator.dart';
+import 'package:legado_cross/core/engine/js_rule_variables.dart';
 import 'package:legado_cross/core/parser/parser.dart';
 
 void main() {
@@ -154,5 +155,62 @@ void main() {
       ),
       isFalse,
     );
+  });
+
+  group('java.put 宿主桥', () {
+    test('java.put("k", [1,2]) 按 JS 语义逗号拼接写入且不丢求值结果', () async {
+      final variables = JsRuleVariables();
+      final putEvaluator = JsInterpreterEvaluator(ruleVariables: variables);
+      final result = await putEvaluator.evaluate(
+        'var fl = [1, 2]; java.put("fl", fl); "ok"',
+        context: const RuleContext(sourceKey: 'source-a'),
+      );
+
+      expect(result.diagnostics, isEmpty);
+      expect(result.values, <String>['ok']);
+      expect(variables.snapshotFor('source-a'), <String, String>{
+        'fl': '1,2',
+      });
+    });
+
+    test('java.put 按 JS 语义字符串化对象/数字/布尔/null，并忽略多余实参', () async {
+      final variables = JsRuleVariables();
+      final putEvaluator = JsInterpreterEvaluator(ruleVariables: variables);
+      final result = await putEvaluator.evaluate(
+        'java.put("obj", {a: 1});'
+        'java.put("num", 3.5);'
+        'java.put("int", 3);'
+        'java.put("flag", true);'
+        'java.put("nil", null);'
+        'java.put("extra", "v", 1, 2);'
+        '"done"',
+        context: const RuleContext(sourceKey: 'source-a'),
+      );
+
+      expect(result.diagnostics, isEmpty);
+      expect(result.values, <String>['done']);
+      expect(variables.snapshotFor('source-a'), <String, String>{
+        'obj': '[object Object]',
+        'num': '3.5',
+        'int': '3',
+        'flag': 'true',
+        'nil': 'null',
+        'extra': 'v',
+      });
+    });
+
+    test('java.put 失败降级为日志且保留求值结果', () async {
+      final variables = JsRuleVariables();
+      final putEvaluator = JsInterpreterEvaluator(ruleVariables: variables);
+      final result = await putEvaluator.evaluate(
+        'java.put(); java.put("", "v"); "still-ok"',
+        context: const RuleContext(sourceKey: 'source-a'),
+      );
+
+      expect(result.diagnostics, isEmpty);
+      expect(result.values, <String>['still-ok']);
+      expect(result.logs, isNotEmpty);
+      expect(variables.snapshotFor('source-a'), isEmpty);
+    });
   });
 }
