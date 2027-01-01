@@ -887,17 +887,21 @@ class SigningWorkflowContractTest(unittest.TestCase):
                 f"key: {expected['prefix']}${{{{ runner.os }}}}-${{{{ hashFiles(",
                 block,
             )
+            self.assertIn("}}-${{ github.run_id }}", block)
             for pattern in expected["hash_inputs"]:
                 self.assertIn(f"'{pattern}'", block)
             self.assertIn(
-                f"restore-keys: |\n            {expected['prefix']}",
+                f"restore-keys: |\n            {expected['prefix']}${{{{ runner.os }}}}-",
                 block,
             )
-            self.assertIn("COMPILATION_CACHE_ENABLE_CACHING: 'YES'", block)
+            self.assertIn("FLUTTER_XCODE_COMPILATION_CACHE_ENABLE_CACHING: 'YES'", block)
             self.assertIn(
-                "COMPILATION_CACHE_CAS_PATH: ${{ runner.temp }}/xcode-compilation-cache",
+                "FLUTTER_XCODE_COMPILATION_CACHE_CAS_PATH: ${{ runner.temp }}/xcode-compilation-cache",
                 block,
             )
+            self.assertNotIn("\n          COMPILATION_CACHE_ENABLE_CACHING:", block)
+            self.assertNotIn("\n          COMPILATION_CACHE_CAS_PATH:", block)
+            self.assertIn("github.run_id", block)
             self.assertIn("回退方法", block)
             self.assertLess(
                 block.index(f"- name: {expected['prepare']}"),

@@ -435,21 +435,24 @@ jobs:
           cache: true
       # Xcode 内容寻址 compilation cache（CAS）：与历史上实测无提速并已回退的 Xcode 中间产物目录缓存不同，
       # 这里缓存 Xcode 26 原生 compilation cache 目录；macOS Podfile.lock 不存在时 hashFiles 仅按已存在文件计算。
+      # Flutter xcodeproj.dart 只把 FLUTTER_XCODE_ 前缀的 env 转成 xcodebuild 构建参数（裸 COMPILATION_CACHE_* 不会被转发）。
+      # key 追加 github.run_id：actions/cache 对 primary key 命中不再保存，#262 产生的 202 B 空包会被后续 run 永久命中，
+      # 每次 run 使用新 key 以保存更新后的 CAS 归档，restore-keys 仍按固定前缀恢复上次缓存。
       # 回退方法：删除「准备 macOS Xcode 编译缓存目录」「缓存 macOS Xcode 编译缓存」两个步骤，
-      # 并删除「构建 macOS release」步骤 env 中的 COMPILATION_CACHE_ENABLE_CACHING 与 COMPILATION_CACHE_CAS_PATH。
+      # 并删除「构建 macOS release」步骤 env 中的 FLUTTER_XCODE_COMPILATION_CACHE_ENABLE_CACHING 与 FLUTTER_XCODE_COMPILATION_CACHE_CAS_PATH。
       - name: 准备 macOS Xcode 编译缓存目录
         run: mkdir -p "$RUNNER_TEMP/xcode-compilation-cache"
       - name: 缓存 macOS Xcode 编译缓存
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/xcode-compilation-cache
-          key: macos-xcode-compilation-cache-${{ runner.os }}-${{ hashFiles('apps/reader/macos/Podfile.lock', 'apps/reader/pubspec.lock', 'apps/reader/macos/Runner.xcodeproj/project.pbxproj') }}
+          key: macos-xcode-compilation-cache-${{ runner.os }}-${{ hashFiles('apps/reader/macos/Podfile.lock', 'apps/reader/pubspec.lock', 'apps/reader/macos/Runner.xcodeproj/project.pbxproj') }}-${{ github.run_id }}
           restore-keys: |
-            macos-xcode-compilation-cache-
+            macos-xcode-compilation-cache-${{ runner.os }}-
       - name: 构建 macOS release
         env:
-          COMPILATION_CACHE_ENABLE_CACHING: 'YES'
-          COMPILATION_CACHE_CAS_PATH: ${{ runner.temp }}/xcode-compilation-cache
+          FLUTTER_XCODE_COMPILATION_CACHE_ENABLE_CACHING: 'YES'
+          FLUTTER_XCODE_COMPILATION_CACHE_CAS_PATH: ${{ runner.temp }}/xcode-compilation-cache
         run: bash scripts/build.sh macos release
       - name: 打包并校验 macOS 附件
         id: package
@@ -516,17 +519,20 @@ jobs:
           cache: true
       # Xcode 内容寻址 compilation cache（CAS）：仅 build-ios-release 启用，不涉及 macOS release。
       # iOS Podfile.lock 当前不存在时 hashFiles 仅按已存在文件计算。
+      # Flutter xcodeproj.dart 只把 FLUTTER_XCODE_ 前缀的 env 转成 xcodebuild 构建参数（裸 COMPILATION_CACHE_* 不会被转发）。
+      # key 追加 github.run_id：actions/cache 对 primary key 命中不再保存，#262 产生的 202 B 空包会被后续 run 永久命中，
+      # 每次 run 使用新 key 以保存更新后的 CAS 归档，restore-keys 仍按固定前缀恢复上次缓存。
       # 回退方法：删除「准备 iOS Xcode 编译缓存目录」「缓存 iOS Xcode 编译缓存」两个步骤，
-      # 并删除「构建 iOS release（无证书凭据时不签名）」步骤 env 中的 COMPILATION_CACHE_ENABLE_CACHING 与 COMPILATION_CACHE_CAS_PATH。
+      # 并删除「构建 iOS release（无证书凭据时不签名）」步骤 env 中的 FLUTTER_XCODE_COMPILATION_CACHE_ENABLE_CACHING 与 FLUTTER_XCODE_COMPILATION_CACHE_CAS_PATH。
       - name: 准备 iOS Xcode 编译缓存目录
         run: mkdir -p "$RUNNER_TEMP/xcode-compilation-cache"
       - name: 缓存 iOS Xcode 编译缓存
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/xcode-compilation-cache
-          key: ios-xcode-compilation-cache-${{ runner.os }}-${{ hashFiles('apps/reader/ios/Podfile.lock', 'apps/reader/pubspec.lock', 'apps/reader/ios/Runner.xcodeproj/project.pbxproj') }}
+          key: ios-xcode-compilation-cache-${{ runner.os }}-${{ hashFiles('apps/reader/ios/Podfile.lock', 'apps/reader/pubspec.lock', 'apps/reader/ios/Runner.xcodeproj/project.pbxproj') }}-${{ github.run_id }}
           restore-keys: |
-            ios-xcode-compilation-cache-
+            ios-xcode-compilation-cache-${{ runner.os }}-
       - name: 读取应用版本
         id: meta
         run: |
@@ -539,8 +545,8 @@ jobs:
       - name: 构建 iOS release（无证书凭据时不签名）
         id: build_ios
         env:
-          COMPILATION_CACHE_ENABLE_CACHING: 'YES'
-          COMPILATION_CACHE_CAS_PATH: ${{ runner.temp }}/xcode-compilation-cache
+          FLUTTER_XCODE_COMPILATION_CACHE_ENABLE_CACHING: 'YES'
+          FLUTTER_XCODE_COMPILATION_CACHE_CAS_PATH: ${{ runner.temp }}/xcode-compilation-cache
           IOS_CERTIFICATE_BASE64: ${{ secrets.LEGADO_IOS_CERTIFICATE_BASE64 }}
           IOS_CERTIFICATE_PASSWORD: ${{ secrets.LEGADO_IOS_CERTIFICATE_PASSWORD }}
           IOS_PROVISIONING_PROFILE_BASE64: ${{ secrets.LEGADO_IOS_PROVISIONING_PROFILE_BASE64 }}
