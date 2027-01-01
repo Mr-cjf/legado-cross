@@ -176,6 +176,6 @@ switch ($Platform) {
         $buildArgs = @('build', 'hap', "--$Mode")
         if ($TargetPlatform) { $buildArgs += @('--target-platform', $TargetPlatform) }
         Invoke-Build $ohosFlutter $buildArgs
-        Write-Host '产物目录: ohos/entry/build/default/outputs/default/'
+        Write-Host '产物目录: build/ohos/hap/（签名 entry-default-signed.hap，未签名 entry-default-unsigned.hap）'
     }
 }

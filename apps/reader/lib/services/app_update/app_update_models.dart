@@ -3,7 +3,7 @@
 /// 仅供阅读器更新流程使用；不涉及外部文档、书源或 Agent 运行时更新。
 library;
 
-import 'dart:io' show Platform;
+import '../../core/platform/platform_id.dart';
 
 /// 支持应用更新（应用内更新或发布页外链）的平台。
 enum AppUpdatePlatform { android, windows, macos, linux, ios }
@@ -87,14 +87,24 @@ AppUpdatePlatform? appUpdatePlatformFromFlags({
   return null;
 }
 
+/// 将归一化平台标识桥接为领域枚举 [AppUpdatePlatform]。
+///
+/// 映射：android / ios / windows / macos / linux 一一对应；鸿蒙
+/// （[PlatformId.ohos]）与未识别平台（[PlatformId.unknown]）返回 `null`，
+/// 与原未识别行为一致（鸿蒙后续接入 AGC 更新时再扩展枚举与映射）。
+AppUpdatePlatform? appUpdatePlatformFromPlatformId(PlatformId platform) =>
+    switch (platform) {
+      PlatformId.android => AppUpdatePlatform.android,
+      PlatformId.ios => AppUpdatePlatform.ios,
+      PlatformId.windows => AppUpdatePlatform.windows,
+      PlatformId.macos => AppUpdatePlatform.macos,
+      PlatformId.linux => AppUpdatePlatform.linux,
+      PlatformId.ohos || PlatformId.unknown => null,
+    };
+
 /// 当前运行平台；无法识别时返回 `null`。
-AppUpdatePlatform? currentAppUpdatePlatform() => appUpdatePlatformFromFlags(
-  isAndroid: Platform.isAndroid,
-  isWindows: Platform.isWindows,
-  isMacOS: Platform.isMacOS,
-  isLinux: Platform.isLinux,
-  isIOS: Platform.isIOS,
-);
+AppUpdatePlatform? currentAppUpdatePlatform() =>
+    appUpdatePlatformFromPlatformId(platformIdForCurrent());
 
 /// 应用版本：三段 [version]（`MAJOR.MINOR.PATCH`）+ 可选 [build]。
 class AppVersion {

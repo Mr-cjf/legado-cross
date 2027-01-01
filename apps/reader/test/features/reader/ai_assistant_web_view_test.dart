@@ -1,15 +1,11 @@
-import 'dart:io';
-
 import 'package:flutter_test/flutter_test.dart';
+import 'package:legado_cross/core/platform/platform_capabilities.dart';
 import 'package:legado_cross/features/reader/presentation/ai_assistant/ai_assistant_web_view.dart';
 import 'package:material_ui/material_ui.dart';
 
 /// 仅在无内嵌 WebView 实现的平台上运行（CI Linux）；其它平台跳过。
-final bool _hasEmbeddedWebView =
-    Platform.isWindows ||
-    Platform.isAndroid ||
-    Platform.isIOS ||
-    Platform.isMacOS;
+final bool _supportsEmbeddedWebView =
+    PlatformCapabilities.current.aiAssistantWebView.isAvailable;
 
 void main() {
   testWidgets('不支持的平台只展示主机名，URL 更新后不泄露 token', (WidgetTester tester) async {
@@ -31,5 +27,5 @@ void main() {
     expect(find.textContaining('second.example.com'), findsOneWidget);
     expect(find.textContaining('first.example.com'), findsNothing);
     expect(find.textContaining('secret-token-b'), findsNothing);
-  }, skip: _hasEmbeddedWebView);
+  }, skip: _supportsEmbeddedWebView);
 }

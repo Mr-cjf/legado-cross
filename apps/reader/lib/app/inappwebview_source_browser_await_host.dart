@@ -2,8 +2,10 @@
 /// WebView 展示挑战页，一套代码覆盖 Android / iOS / macOS / Windows。
 ///
 /// 行为约定：
-/// - 仅 Android / iOS / macOS / Windows 且注入了可用 navigator 时声明支持
-///   （Linux 无稳定实现，直接声明不支持）；`openBrowserAwait` 在平台不支持、
+/// - 平台能力读 `PlatformCapabilities.browserAwait`（默认
+///   `PlatformCapabilities.forTarget(platform ?? defaultTargetPlatform)`）：
+///   Android / iOS / macOS / Windows 可用，Linux / 鸿蒙为规划中、其余端不成立；
+///   仅能力可用且注入了可用 navigator 时声明支持；`openBrowserAwait` 在能力不可用、
 ///   无 navigator 或已有验证在途时抛 `browserUnavailable`；
 /// - 验证窗口 UA 与触发验证的 HTTP 请求保持一致（`request.userAgent`，缺省、
 ///   空白或超过 512 UTF-8 字节时回退默认 UA）；
@@ -31,6 +33,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../core/contracts/source_web_view.dart';
 import '../core/parser/browser_await_target.dart';
+import '../core/platform/platform_capabilities.dart';
 
 /// 过门自动检测脚本：观察到挑战态（挑战标题或挑战 DOM 元素存在）返回 `'2'`；
 /// 挑战已消失且页面已有可见正文返回 `'1'`；无法判定（脚本异常、空白页或跳转
@@ -137,13 +140,12 @@ SourceWebViewException awaitFailureException(InAppWebViewAwaitFailure failure) {
 
 /// 平台是否支持统一 Dart 验证宿主：Android / iOS / macOS / Windows。
 ///
-/// Linux 无稳定实现（`flutter_inappwebview` 没有稳定 Linux 插件），
-/// Fuchsia 同样不支持；两者一律声明不支持，由上层给出固定降级文案。
+/// 判定改读能力矩阵 `PlatformCapabilities.browserAwait`（设计 §2.2 ②）：Linux
+/// 无稳定实现（`flutter_inappwebview` 没有稳定 Linux 插件）为规划中、鸿蒙为规划中、
+/// Fuchsia 落 `PlatformId.unknown` 不成立，三者一律声明不支持，由上层给出固定降级
+/// 文案；逐平台结果与旧白名单等价。
 bool isInAppWebViewSupportedPlatform(TargetPlatform platform) {
-  return platform == TargetPlatform.android ||
-      platform == TargetPlatform.iOS ||
-      platform == TargetPlatform.macOS ||
-      platform == TargetPlatform.windows;
+  return PlatformCapabilities.forTarget(platform).browserAwait.isAvailable;
 }
 
 /// 判定标题是否为挑战标题（与 Android 弹窗口径一致，大小写不敏感）。
@@ -450,6 +452,7 @@ class InAppWebViewSourceBrowserAwaitHost implements SourceBrowserAwaitHost {
   InAppWebViewSourceBrowserAwaitHost({
     this.navigatorKey,
     this.platform,
+    this.caps,
     this.cookieManager,
   });
 
@@ -459,6 +462,10 @@ class InAppWebViewSourceBrowserAwaitHost implements SourceBrowserAwaitHost {
   /// 平台覆盖（测试注入）；省略时使用 [defaultTargetPlatform]。
   final TargetPlatform? platform;
 
+  /// 能力矩阵覆盖（测试注入）；省略时按 [platform] 或 [defaultTargetPlatform]
+  /// 经 `PlatformCapabilities.forTarget` 取矩阵。
+  final PlatformCapabilities? caps;
+
   /// `CookieManager` 覆盖（测试注入）；省略时使用共享实例。
   final CookieManager? cookieManager;
 
@@ -467,19 +474,23 @@ class InAppWebViewSourceBrowserAwaitHost implements SourceBrowserAwaitHost {
 
   TargetPlatform get _targetPlatform => platform ?? defaultTargetPlatform;
 
+  /// 生效的能力矩阵：显式注入优先，否则按目标平台取初始矩阵。
+  PlatformCapabilities get _capabilities =>
+      caps ?? PlatformCapabilities.forTarget(_targetPlatform);
+
   CookieManager get _cookieManagerInstance =>
       cookieManager ?? CookieManager.instance();
 
   @override
   bool get supportsBrowserAwait =>
-      isInAppWebViewSupportedPlatform(_targetPlatform) &&
+      _capabilities.browserAwait.isAvailable &&
       navigatorKey?.currentState != null;
 
   @override
   Future<SourceBrowserAwaitResult> openBrowserAwait(
     SourceBrowserAwaitRequest request,
   ) async {
-    if (!isInAppWebViewSupportedPlatform(_targetPlatform)) {
+    if (!_capabilities.browserAwait.isAvailable) {
       throw awaitFailureException(InAppWebViewAwaitFailure.unavailable);
     }
     final navigator = navigatorKey?.currentState;

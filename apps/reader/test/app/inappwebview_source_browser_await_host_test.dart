@@ -14,6 +14,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:legado_cross/app/inappwebview_source_browser_await_host.dart';
 import 'package:legado_cross/core/contracts/source_web_view.dart';
 import 'package:legado_cross/core/engine/dart_io_source_http_client.dart';
+import 'package:legado_cross/core/platform/platform_capabilities.dart';
 import 'package:material_ui/material_ui.dart';
 
 /// 断言 [action] 抛出 [SourceWebViewException] 且错误码为 [code]。
@@ -574,14 +575,14 @@ void main() {
 
     test('未注入 navigatorKey 时声明不支持', () {
       final host = InAppWebViewSourceBrowserAwaitHost(
-        platform: TargetPlatform.android,
+        caps: PlatformCapabilities.forTarget(TargetPlatform.android),
       );
       expect(host.supportsBrowserAwait, isFalse);
     });
 
     test('Linux 平台不弹窗、直接抛 browserUnavailable', () async {
       final host = InAppWebViewSourceBrowserAwaitHost(
-        platform: TargetPlatform.linux,
+        caps: PlatformCapabilities.forTarget(TargetPlatform.linux),
       );
       expect(host.supportsBrowserAwait, isFalse);
       await expectLater(
@@ -598,7 +599,7 @@ void main() {
 
     test('无进行中验证时 cancelBrowserAwait 为空操作', () {
       final host = InAppWebViewSourceBrowserAwaitHost(
-        platform: TargetPlatform.android,
+        caps: PlatformCapabilities.forTarget(TargetPlatform.android),
       );
       host.cancelBrowserAwait();
       expect(host.supportsBrowserAwait, isFalse);
@@ -613,19 +614,19 @@ void main() {
 
       final androidHost = InAppWebViewSourceBrowserAwaitHost(
         navigatorKey: navigatorKey,
-        platform: TargetPlatform.android,
+        caps: PlatformCapabilities.forTarget(TargetPlatform.android),
       );
       expect(androidHost.supportsBrowserAwait, isTrue);
 
       final windowsHost = InAppWebViewSourceBrowserAwaitHost(
         navigatorKey: navigatorKey,
-        platform: TargetPlatform.windows,
+        caps: PlatformCapabilities.forTarget(TargetPlatform.windows),
       );
       expect(windowsHost.supportsBrowserAwait, isTrue);
 
       final linuxHost = InAppWebViewSourceBrowserAwaitHost(
         navigatorKey: navigatorKey,
-        platform: TargetPlatform.linux,
+        caps: PlatformCapabilities.forTarget(TargetPlatform.linux),
       );
       expect(linuxHost.supportsBrowserAwait, isFalse);
     });
@@ -637,7 +638,7 @@ void main() {
       );
       final host = InAppWebViewSourceBrowserAwaitHost(
         navigatorKey: navigatorKey,
-        platform: TargetPlatform.android,
+        caps: PlatformCapabilities.forTarget(TargetPlatform.android),
       );
 
       for (final url in <String>[
@@ -670,7 +671,7 @@ void main() {
       );
       final host = InAppWebViewSourceBrowserAwaitHost(
         navigatorKey: navigatorKey,
-        platform: TargetPlatform.android,
+        caps: PlatformCapabilities.forTarget(TargetPlatform.android),
       );
       await expectLater(
         host.openBrowserAwait(buildRequest(timeout: Duration.zero)),
@@ -683,6 +684,71 @@ void main() {
         ),
       );
       expect(find.byType(Dialog), findsNothing);
+    });
+  });
+
+  group('InAppWebViewSourceBrowserAwaitHost 能力矩阵注入', () {
+    testWidgets('注入的 caps 覆盖 platform 参数', (WidgetTester tester) async {
+      final navigatorKey = GlobalKey<NavigatorState>();
+      await tester.pumpWidget(
+        MaterialApp(navigatorKey: navigatorKey, home: const SizedBox.shrink()),
+      );
+      final available = InAppWebViewSourceBrowserAwaitHost(
+        navigatorKey: navigatorKey,
+        platform: TargetPlatform.linux,
+        caps: PlatformCapabilities.forTarget(TargetPlatform.android),
+      );
+      expect(available.supportsBrowserAwait, isTrue);
+
+      final planned = InAppWebViewSourceBrowserAwaitHost(
+        navigatorKey: navigatorKey,
+        platform: TargetPlatform.android,
+        caps: PlatformCapabilities.forTarget(TargetPlatform.linux),
+      );
+      expect(planned.supportsBrowserAwait, isFalse);
+    });
+
+    testWidgets('保留 platform 参数按 forTarget(platform) 判定', (
+      WidgetTester tester,
+    ) async {
+      final navigatorKey = GlobalKey<NavigatorState>();
+      await tester.pumpWidget(
+        MaterialApp(navigatorKey: navigatorKey, home: const SizedBox.shrink()),
+      );
+      final androidHost = InAppWebViewSourceBrowserAwaitHost(
+        navigatorKey: navigatorKey,
+        platform: TargetPlatform.android,
+      );
+      expect(androidHost.supportsBrowserAwait, isTrue);
+
+      final linuxHost = InAppWebViewSourceBrowserAwaitHost(
+        navigatorKey: navigatorKey,
+        platform: TargetPlatform.linux,
+      );
+      expect(linuxHost.supportsBrowserAwait, isFalse);
+    });
+
+    test('browserAwait 不可用时不弹窗、抛 browserUnavailable', () async {
+      final host = InAppWebViewSourceBrowserAwaitHost(
+        caps: PlatformCapabilities.forTarget(TargetPlatform.linux),
+      );
+      expect(host.supportsBrowserAwait, isFalse);
+      await expectLater(
+        host.openBrowserAwait(
+          SourceBrowserAwaitRequest(
+            url: 'https://example.test/verify',
+            title: '人机验证',
+            timeout: const Duration(seconds: 60),
+          ),
+        ),
+        throwsA(
+          isA<SourceWebViewException>().having(
+            (SourceWebViewException error) => error.code,
+            'code',
+            SourceWebViewErrorCode.browserUnavailable,
+          ),
+        ),
+      );
     });
   });
 }

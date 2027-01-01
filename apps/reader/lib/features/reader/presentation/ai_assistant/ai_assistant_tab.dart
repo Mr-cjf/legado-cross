@@ -13,10 +13,10 @@
 library;
 
 import 'dart:async';
-import 'dart:io' show Platform;
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../../../core/platform/platform_capabilities.dart';
 import '../../../../services/agent_host/agent_host.dart'
     show AgentMode, AgentRuntimeInstallPhase, AgentRuntimeInstallProgress;
 import '../../application/agent_integration_controller.dart';
@@ -49,12 +49,9 @@ class AiAssistantTab extends StatelessWidget {
   /// 回退 [onOpenSettings]；本页不创建第二个宿主。
   final VoidCallback? onOpenModelSettings;
 
-  /// 与渲染层的实际平台实现一致；Android 使用系统 WebView。
+  /// 与渲染层一致：读能力矩阵（判定源 `current` = `dart:io` `Platform`）。
   static bool get _supportsEmbeddedWebView =>
-      Platform.isAndroid ||
-      Platform.isWindows ||
-      Platform.isIOS ||
-      Platform.isMacOS;
+      PlatformCapabilities.current.aiAssistantWebView.isAvailable;
 
   @override
   Widget build(BuildContext context) {

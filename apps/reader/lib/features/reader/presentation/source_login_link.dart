@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import '../../../core/legado_core.dart';
+import '../../../core/platform/platform_capabilities.dart';
 
 /// 仅把普通网页登录地址交给外部浏览器，不执行规则、不读取或同步凭据。
 class SourceLoginLink {
@@ -12,8 +13,12 @@ class SourceLoginLink {
 
   static const _channel = MethodChannel('legado/source_login_link');
 
+  /// 判定源 ⑤：`forTarget(defaultTargetPlatform)` 并保留 `kIsWeb` 短路。
   static bool get _supported =>
-      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+      !kIsWeb &&
+      PlatformCapabilities.forTarget(defaultTargetPlatform)
+          .sourceLoginExternal
+          .isAvailable;
 
   static SourceLoginLink? fromSource(BookSource source) {
     if (!_supported) return null;

@@ -571,6 +571,9 @@ Future<_ReviewEnv> _buildEnv({
     agentHostLayout: AgentHostLayout(
       '${drafts.directory.path}${Platform.pathSeparator}agent_host',
     ),
+    // 本套用例模拟移动伴侣/桌面宿主（内嵌运行时能力可用端）；Linux 宿主机上
+    // 跑测试时须显式注入平台，否则能力矩阵按 linux 判为不可用。
+    operatingSystem: mobile ? 'android' : 'windows',
   );
   await agent.init();
   await settleHostEvents(10);
