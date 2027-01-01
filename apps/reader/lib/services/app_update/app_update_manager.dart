@@ -32,6 +32,16 @@ const Duration appUpdateProgressPersistInterval = Duration(milliseconds: 500);
 /// 桌面替换脚本报告失败时持久化的错误码。
 const String appUpdateApplyFailedErrorCode = 'installApplyFailed';
 
+/// 确定性失败（重试必然再次失败）的错误码：不再排自动重试。
+///
+/// 安装包与目标版本 / 哈希不一致或安装包本身无效时，重复请求安装只会得到同样的
+/// 结果，必须由用户重新检查更新（重新下载）才能恢复。
+const Set<String> appUpdateTerminalErrorCodes = <String>{
+  appUpdateVersionMismatchCode,
+  appUpdateHashMismatchCode,
+  appUpdateInvalidPackageCode,
+};
+
 /// 更新流程阶段（供 UI 渲染）。
 ///
 /// 覆盖：idle、checking、upToDate、available、downloading、verifying、
@@ -312,6 +322,10 @@ class AppUpdateManager extends ChangeNotifier {
   /// 恢复持久化状态：未完成下载、等待重试（按 `nextRetryAt` 计算剩余等待）、
   /// 待确认安装或外链结果。
   ///
+  /// - 有持久化状态时先读取当前已安装版本（[currentVersion] 不再为空）；
+  /// - 持久化的候选不高于当前已安装版本（如用户已手动升级）时丢弃候选、操作、
+  ///   重试与下载授权状态并回到 [AppUpdateManagerPhase.idle]，由下一次检查重新
+  ///   确定是否有更新（残留候选不会再挡住检查）；
   /// - 未到期：继续等待（安排计时器）；
   /// - 已到期：立即续试一次且不重置 `retryCount`（失败时再消耗下一次预算）；
   /// - 未完成下载（downloading / verifying）中断后：发行信息有效、用户已授权
@@ -342,10 +356,27 @@ class AppUpdateManager extends ChangeNotifier {
     if (result.isUnsupportedSchema) {
       _storeWritable = false;
     }
-    final state = result.state;
+    final hadState = result.state != null;
+    var state = result.state;
     AppUpdateOperation? immediateRetry;
     Duration? pendingWait;
     AppUpdateManagerPhase? persistedPhase;
+    if (state != null) {
+      // 恢复前先读取当前已安装版本：用于填充 `currentVersion`（UI 不再显示「—」），
+      // 并判断持久化的候选是否已被当前已安装版本追平或超越。
+      _currentVersion = await _readCurrentVersionValue();
+      final current = _currentVersion;
+      final candidate = _releaseFromPersisted(state);
+      if (candidate != null &&
+          current != null &&
+          !_isReleaseNewerThanInstalled(candidate, current)) {
+        // 残留候选（例如用户已手动升级到 1.0.21+22，而持久化仍是 1.0.18+19）：
+        // 该候选既无法安装也不该继续作为「新版本」展示，丢弃它以及跟随其上的
+        // 操作 / 重试 / 授权状态，回到 idle，由下一次检查重新确定是否有更新。
+        _discardStaleUpdateState();
+        state = null;
+      }
+    }
     if (state != null) {
       _lastPromptedTag = state.lastPromptedTag;
       _lastCheckedAt = state.lastCheckedAt;
@@ -431,7 +462,7 @@ class AppUpdateManager extends ChangeNotifier {
       pendingWait = null;
     }
     _initialized = true;
-    if (state != null || applyResultHandled) {
+    if (hadState || applyResultHandled) {
       _persistNow();
     }
     if (pendingWait != null) {
@@ -552,6 +583,49 @@ class AppUpdateManager extends ChangeNotifier {
     } catch (_) {
       return null;
     }
+  }
+
+  /// 读取当前已安装版本；读取失败返回 `null`（不打断状态恢复）。
+  Future<AppVersion?> _readCurrentVersionValue() async {
+    try {
+      return await _service.currentVersion();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 持久化的候选是否比当前已安装版本更新（可安装）。
+  ///
+  /// 版本信息无效或无法比较（如 Android 构建号未递增）视为「不更新」：这类候选
+  /// 无法安装，不应继续占据「新版本」位置。
+  bool _isReleaseNewerThanInstalled(AppRelease candidate, AppVersion current) {
+    try {
+      return isAppUpdateNewer(
+        platform: _service.platform,
+        candidate: candidate.version,
+        current: current,
+      );
+    } on AppUpdateException {
+      return false;
+    }
+  }
+
+  /// 丢弃残留的更新任务状态（持久化的候选不高于当前已安装版本）。
+  ///
+  /// 清空候选发行信息、下载进度、待重做操作、重试预算与下载授权，回到
+  /// [AppUpdateManagerPhase.idle]，等待下一次检查重新确定是否有更新。已下载的
+  /// 安装包不在此删除：下载器按资产身份与固定路径写入，下一次下载会覆盖它。
+  void _discardStaleUpdateState() {
+    _release = null;
+    _bytesReceived = 0;
+    _totalBytes = 0;
+    _operation = null;
+    _retryState = AppUpdateRetry.initialState;
+    _errorMessage = null;
+    _errorCode = null;
+    _newVersionPrompt = false;
+    _userDownloadAuthorized = false;
+    _phase = AppUpdateManagerPhase.idle;
   }
 
   void _restoreStaticPhase(AppUpdateManagerPhase? persisted) {
@@ -1103,6 +1177,22 @@ class AppUpdateManager extends ChangeNotifier {
     _errorMessage = _messageFor(error, _defaultErrorMessage(operation));
     _errorCode = _errorCodeFor(operation, error);
     _operation = operation;
+    if (_isTerminalFailure(error)) {
+      // 确定性失败（版本不一致 / 哈希不符 / 安装包无效）：重试只会得到同样的
+      // 结果，不再排自动重试。清空重试状态与残留的候选版本（已下载安装包随之
+      // 失效），保留错误文案与操作：用户点「重试」时因缺少候选版本会自动重新
+      // 检查更新，从而拿到与当前版本匹配的新发行版重新下载。
+      _clearRetryTimer();
+      _retryState = AppUpdateRetry.reset();
+      _release = null;
+      _bytesReceived = 0;
+      _totalBytes = 0;
+      _userDownloadAuthorized = false;
+      _phase = AppUpdateManagerPhase.failed;
+      _persistNow();
+      _notify();
+      return;
+    }
     final decision = AppUpdateRetry.onFailure(_now(), _retryState);
     _retryState = decision.state;
     switch (decision.action) {
@@ -1118,6 +1208,12 @@ class AppUpdateManager extends ChangeNotifier {
     }
     _persistNow();
     _notify();
+  }
+
+  /// 该失败是否为确定性失败（重试必然再次失败，见 [appUpdateTerminalErrorCodes]）。
+  bool _isTerminalFailure(Object error) {
+    final code = error is AppUpdateException ? error.code : null;
+    return code != null && appUpdateTerminalErrorCodes.contains(code);
   }
 
   void _scheduleRetryTimer(Duration delay) {

@@ -265,14 +265,31 @@ enum AppInstallStatus {
   installerOpened,
 }
 
+/// 平台错误码：安装包与目标版本不一致（原生 `installApk` 的版本校验失败）。
+const String appUpdateVersionMismatchCode = 'versionMismatch';
+
+/// 平台错误码：安装包 SHA-256 与目标发行版不一致。
+const String appUpdateHashMismatchCode = 'hashMismatch';
+
+/// 平台错误码：安装包不可用 / 无法校验（文件缺失、不可读、格式无效等）。
+const String appUpdateInvalidPackageCode = 'invalidPackage';
+
 /// 面向 UI 的更新异常；[message] 为简明中文，不包含原始异常、路径或密钥。
 class AppUpdateException implements Exception {
-  const AppUpdateException(this.message);
+  const AppUpdateException(this.message, {this.code});
 
   final String message;
 
+  /// 机器可读错误码，供上层区分「重试必然再次失败」的确定性失败。
+  ///
+  /// 取自原生平台错误码（如 [appUpdateVersionMismatchCode]）或本地校验失败码；
+  /// 未知时为 `null`（此时按可重试处理）。不用于展示，也不写入持久化状态。
+  final String? code;
+
   @override
-  String toString() => 'AppUpdateException: $message';
+  String toString() => code == null
+      ? 'AppUpdateException: $message'
+      : 'AppUpdateException($code): $message';
 }
 
 /// 应用更新服务（公共接口，由 `createAppUpdateService()` 按平台创建）。
