@@ -131,15 +131,18 @@ class _ThrowingDohResolver extends DohResolver {
 
 /// 假系统代理读取器。
 class _FakeSystemProxyProvider extends SystemProxyProvider {
-  _FakeSystemProxyProvider(this.proxy) : super(isAndroid: () => false);
+  _FakeSystemProxyProvider(this.proxy) : super(reader: const NoopProxyReader());
 
   final SystemProxyInfo? proxy;
   int calls = 0;
 
   @override
-  Future<SystemProxyInfo?> getProxy() async {
+  Future<SystemProxyReadResult> read() async {
     calls++;
-    return proxy;
+    final value = proxy;
+    return value == null
+        ? const SystemProxyReadResult.unconfigured()
+        : SystemProxyReadResult.configured(value);
   }
 }
 

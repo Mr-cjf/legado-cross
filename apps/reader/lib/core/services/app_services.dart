@@ -198,6 +198,9 @@ class AppServices {
 /// 创建默认装配的应用服务。
 ///
 /// - 未注入 [innerHttpClient] 时使用 [DartIoSourceHttpClient]（绑定 [cookieStore]）；
+///   其系统代理提供者取 [SystemProxyProvider] 默认的 Noop 读取器（恒 unsupported，
+///   不读环境变量、不起子进程），默认装配因此在任意宿主上都行为一致；真实平台
+///   代理读取由装配根 `AppRuntime.create` 按能力矩阵显式注入；
 /// - 未注入 [httpLogStore] 时按 [config] 创建内存日志存储；
 /// - 未注入 [repository] 时创建内存仓库并载入 [initialSources]；
 /// - 未注入 [jsEvaluator] 时创建默认求值器：按
@@ -249,6 +252,9 @@ AppServices createDefaultAppServices({
       innerHttpClient ??
       DartIoSourceHttpClient(
         cookieStore: effectiveCookieStore,
+        // 默认兜底为 [SystemProxyProvider] 的 Noop 读取器（恒 unsupported，不读
+        // 环境变量/不起进程），保证默认装配与测试不受宿主环境影响；真实平台
+        // 代理读取由装配根（`AppRuntime.create`）按能力矩阵显式注入。
         systemProxyProvider: SystemProxyProvider(),
       );
   final httpClient = LoggingSourceHttpClient(

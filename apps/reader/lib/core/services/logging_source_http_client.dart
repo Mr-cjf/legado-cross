@@ -16,8 +16,9 @@ import 'source_operation_log.dart';
 ///
 /// 若内层客户端提供请求级诊断快照（[SourceRequestDiagnosticsProvider]），
 /// 把本次请求的固定枚举/计数（`proxySource` / `pacFallback` /
-/// `dohFallback` / `dohIps`）写入 [HttpLogEntry.metadata] 与 HTTP 事件的
-/// 详情行；只写白名单字段，不写代理主机等敏感信息。
+/// `dohFallback` / `dohIps` / 可选 `proxyStatus`）写入
+/// [HttpLogEntry.metadata] 与 HTTP 事件的详情行；只写白名单字段，不写代理
+/// 主机等敏感信息。
 ///
 /// 例外是记录开关关闭（`recording=false`）：此时只写一条固定的「记录关闭」
 /// 标记，方法、主机、状态码、耗时与错误分类一律不写，避免关掉记录后仍从
@@ -161,6 +162,14 @@ class LoggingSourceHttpClient implements SourceHttpClient {
     'failed',
   };
 
+  /// 合法系统代理读取状态枚举（后加字段；未设置/非法值时不输出该字段）。
+  static const Set<String> _proxyStatusValues = <String>{
+    'configured',
+    'unconfigured',
+    'unavailable',
+    'planned',
+  };
+
   /// 读取并消费内层客户端的请求级诊断快照；内层不提供或读取失败时返回 null。
   SourceRequestDiagnostics? _takeDiagnostics(SourceRequest request) {
     try {
@@ -173,7 +182,8 @@ class LoggingSourceHttpClient implements SourceHttpClient {
   }
 
   /// 固定诊断 metadata：只输出白名单枚举与计数，未知取值退化为 `unknown`，
-  /// 避免把内层实现细节或敏感文本写进日志。
+  /// 避免把内层实现细节或敏感文本写进日志；后加的 `proxyStatus` 为空/未设置
+  /// 或不在白名单时不输出该字段，保持既有字段顺序与文案不变。
   static Map<String, String>? _diagnosticsMetadata(
     SourceRequestDiagnostics? diagnostics,
   ) {
@@ -185,12 +195,18 @@ class LoggingSourceHttpClient implements SourceHttpClient {
         ? diagnostics.dohFallback
         : 'unknown';
     final dohIps = diagnostics.dohIps < 0 ? 0 : diagnostics.dohIps;
-    return <String, String>{
+    final metadata = <String, String>{
       'proxySource': proxySource,
       'pacFallback': diagnostics.pacFallback ? 'true' : 'false',
       'dohFallback': dohFallback,
       'dohIps': dohIps.toString(),
     };
+    // `proxyStatus` 追加在 metadata 尾部；有值才输出，不得改变现有字段顺序。
+    final proxyStatus = diagnostics.proxyStatus;
+    if (proxyStatus != null && _proxyStatusValues.contains(proxyStatus)) {
+      metadata['proxyStatus'] = proxyStatus;
+    }
+    return metadata;
   }
 
   /// 把固定 metadata 拼成操作日志详情行的 `key=value` 文本。

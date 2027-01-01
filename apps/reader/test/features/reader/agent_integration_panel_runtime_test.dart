@@ -827,7 +827,13 @@ void main() {
 
   testWidgets('Android 未配对：内嵌启动被门禁挡住，仍可打开入口配对后提示缺少运行时', (tester) async {
     final backend = _FakeMobileRuntimeBackend(current: null);
-    final env = await _openRuntimeEnv(tester, backend);
+    // 用例语义是 Android 手机伴侣场景；显式注入平台以避免 Linux 宿主上被
+    // 平台能力门禁（内嵌运行时能力不可用）提前拦截。
+    final env = await _openRuntimeEnv(
+      tester,
+      backend,
+      operatingSystem: 'android',
+    );
     await _pumpPanel(tester, env.controller);
     await _enterEmbedded(tester, env.controller);
 

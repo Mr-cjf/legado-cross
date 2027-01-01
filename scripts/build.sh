@@ -119,7 +119,7 @@ case "$PLATFORM" in
     ARGS=(build hap "--$MODE")
     [[ -n "$TARGET_PLATFORM" ]] && ARGS+=(--target-platform "$TARGET_PLATFORM")
     run "$SDK/bin/flutter" "${ARGS[@]}"
-    echo "产物目录: ohos/entry/build/default/outputs/default/"
+    echo "产物目录: build/ohos/hap/（签名 entry-default-signed.hap，未签名 entry-default-unsigned.hap）"
     ;;
   *)
     usage

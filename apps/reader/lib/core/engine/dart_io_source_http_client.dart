@@ -6,8 +6,10 @@ import 'dart:typed_data';
 
 import 'package:charset/charset.dart';
 
+import '../contracts/platform_diagnostic.dart';
 import '../contracts/source_http_client.dart';
 import '../persistence/atomic_json_store.dart';
+import '../platform/platform_capabilities.dart';
 import 'charset_decoder.dart';
 import 'doh_resolver.dart';
 import 'js_http_bridge.dart' show JsHttpBridgeException;
@@ -24,10 +26,13 @@ import 'system_proxy_provider.dart';
 ///   为 `false` 时仍附加 [cookieStore] 中已保存的 Cookie 但不保存新响应
 /// - HTTP 代理（[SourceRequest.proxy]）：明文 HTTP 代理，HTTPS 目标经
 ///   `CONNECT` 隧道转发并仍按目标域名校验证书
-/// - 系统代理（Android Wi-Fi 手动代理）：未显式指定 [SourceRequest.proxy]
-///   且未指定 `dnsIp`/`dnsIps` 时读取系统 ProxyInfo，通过请求级临时
-///   HttpClient 应用 `findProxy`；排除列表命中走直连，PAC 配置不支持并降级
-///   直连记录。优先级：显式 [SourceRequest.proxy] > 系统代理 > 直连
+/// - 系统代理（按平台读取器读取，见 `SystemProxyProvider.read()`）：未显式
+///   指定 [SourceRequest.proxy] 且未指定 `dnsIp`/`dnsIps` 时读取系统
+///   ProxyInfo，通过请求级临时 HttpClient 应用 `findProxy`；排除列表命中走
+///   直连，PAC 配置不支持并降级直连记录。优先级：显式 [SourceRequest.proxy] >
+///   系统代理 > 直连。能力矩阵 `systemProxyRead` 为 planned / unavailable 或
+///   读取器返回 unconfigured / unsupported 时不应用系统代理，记对应
+///   `platform_capability_*` 诊断码，并在诊断快照 `proxyStatus` 给出固定枚举
 /// - DoH 兜底解析（[DohResolver]）：仅当直连路径（无显式
 ///   [SourceRequest.proxy]、无 `dnsIp`/`dnsIps`、系统代理未生效、`uri.host`
 ///   不是 IP 字面量）且**请求尚未发送**（连接阶段，请求体未写完/未
@@ -82,12 +87,15 @@ class DartIoSourceHttpClient
     IpAffinityCache? affinityCache,
     String? affinityCacheFile,
     SystemProxyProvider? systemProxyProvider,
+    PlatformCapabilities? platformCapabilities,
     HttpClient Function()? httpClientFactory,
     DohResolver? dohResolver,
     Duration connectionTimeout = defaultConnectionTimeout,
   }) : _client = _createClient(httpClient, connectionTimeout),
        _dohResolver = dohResolver ?? DohResolver(),
        _systemProxyProvider = systemProxyProvider ?? SystemProxyProvider(),
+       _platformCapabilities =
+           platformCapabilities ?? PlatformCapabilities.current,
        _httpClientFactory = httpClientFactory ?? _defaultHttpClientFactory,
        _affinity =
            affinityCache ?? IpAffinityCache(filePath: affinityCacheFile),
@@ -97,8 +105,11 @@ class DartIoSourceHttpClient
 
   final HttpClient _client;
 
-  /// 系统代理读取器（Android Wi-Fi 手动代理）；默认读取原生通道。
+  /// 系统代理提供者（按平台读取器读取系统代理三态结果）。
   final SystemProxyProvider _systemProxyProvider;
+
+  /// 平台能力矩阵：区分「平台不支持 / 规划中 / 未配置」的系统代理诊断。
+  final PlatformCapabilities _platformCapabilities;
 
   /// 请求级临时 HttpClient 工厂（测试可注入；默认新建 dart:io HttpClient）。
   final HttpClient Function() _httpClientFactory;
@@ -192,7 +203,10 @@ class DartIoSourceHttpClient
   String? get lastProxySource => _lastProxySource;
   String? _lastProxySource;
 
-  /// 最近一次 [send] 的代理降级诊断（脱敏枚举，不含代理主机等配置）。
+  /// 最近一次 [send] 的代理降级 / 能力诊断（脱敏枚举，不含代理主机等配置）。
+  ///
+  /// 取值：`pac_unsupported_fallback_direct` 或 `PlatformDiagnosticCode` 的
+  /// `platform_capability_*`；未触发降级时为 null。
   String? get lastProxyDiagnostic => _lastProxyDiagnostic;
   String? _lastProxyDiagnostic;
 
@@ -325,21 +339,12 @@ class DartIoSourceHttpClient
           return created.connect(uri);
         };
     } else {
-      final remaining = deadline.difference(DateTime.now());
-      if (remaining <= Duration.zero) {
-        throw TimeoutException(
-          '请求超时（${request.timeout.inMilliseconds}ms）: $target',
-        );
-      }
-      SystemProxyInfo? proxy;
-      try {
-        proxy = await _systemProxyProvider.getProxy().timeout(remaining);
-      } on TimeoutException {
-        throw TimeoutException(
-          '请求超时（${request.timeout.inMilliseconds}ms）: $target',
-        );
-      }
-      systemProxy = proxy;
+      systemProxy = await _readSystemProxy(
+        deadline,
+        request,
+        target,
+        diagnostics,
+      );
       if (systemProxy != null) {
         if (systemProxy.hasPac) {
           // 不支持 PAC 自动代理配置：降级直连并记录诊断。
@@ -588,6 +593,77 @@ class DartIoSourceHttpClient
   ) {
     _lastProxyDiagnostic = value;
     tracker.proxyDiagnostic = value;
+  }
+
+  void _setProxyStatus(_RequestDiagnosticsTracker tracker, String value) {
+    tracker.proxyStatus = value;
+  }
+
+  /// 读取系统代理并按能力矩阵写诊断，返回实际生效的代理配置（未生效为 null）。
+  ///
+  /// 能力矩阵优先：`systemProxyRead` 为 planned / unavailable 时不读取系统
+  /// 代理（不访问通道/进程），直接写对应诊断码；能力可用时按 `read()` 三态：
+  /// - configured → 返回代理配置，后续代理应用 / PAC / 优先级语义不变；
+  /// - unconfigured → `platform_capability_unconfigured`；
+  /// - unsupported → `platform_capability_unavailable`（能力可用但读取器
+  ///   未实现的 fallback）。
+  Future<SystemProxyInfo?> _readSystemProxy(
+    DateTime deadline,
+    SourceRequest request,
+    String target,
+    _RequestDiagnosticsTracker diagnostics,
+  ) async {
+    final capability = _platformCapabilities.systemProxyRead;
+    if (capability != CapabilityStatus.available) {
+      if (capability == CapabilityStatus.planned) {
+        _setProxyStatus(diagnostics, 'planned');
+        _setProxyDiagnostic(
+          diagnostics,
+          PlatformDiagnosticCode.platformCapabilityPlanned,
+        );
+      } else {
+        _setProxyStatus(diagnostics, 'unavailable');
+        _setProxyDiagnostic(
+          diagnostics,
+          PlatformDiagnosticCode.platformCapabilityUnavailable,
+        );
+      }
+      return null;
+    }
+    final remaining = deadline.difference(DateTime.now());
+    if (remaining <= Duration.zero) {
+      throw TimeoutException(
+        '请求超时（${request.timeout.inMilliseconds}ms）: $target',
+      );
+    }
+    final SystemProxyReadResult result;
+    try {
+      result = await _systemProxyProvider.read().timeout(remaining);
+    } on TimeoutException {
+      throw TimeoutException(
+        '请求超时（${request.timeout.inMilliseconds}ms）: $target',
+      );
+    }
+    if (result.isConfigured) {
+      _setProxyStatus(diagnostics, 'configured');
+      return result.info;
+    }
+    if (result.isUnsupported) {
+      // 能力可用但读取器返回 unsupported：按能力不可用 fallback 记诊断。
+      _setProxyStatus(diagnostics, 'unavailable');
+      _setProxyDiagnostic(
+        diagnostics,
+        PlatformDiagnosticCode.platformCapabilityUnavailable,
+      );
+      return null;
+    }
+    // 未配置（含 configured 但缺 info 的异常形态）：按未配置记诊断，走直连。
+    _setProxyStatus(diagnostics, 'unconfigured');
+    _setProxyDiagnostic(
+      diagnostics,
+      PlatformDiagnosticCode.platformCapabilityUnconfigured,
+    );
+    return null;
   }
 
   void _setDohFallback(_RequestDiagnosticsTracker tracker, String value) {
@@ -1302,6 +1378,7 @@ class SourceRequestDiagnostics {
     required this.pacFallback,
     required this.dohFallback,
     required this.dohIps,
+    this.proxyStatus,
   });
 
   /// 代理来源枚举：`explicit` / `system` / `none`。
@@ -1316,10 +1393,15 @@ class SourceRequestDiagnostics {
   /// DoH 解析到的公网 IP 数量（未触发或解析为空时为 0）。
   final int dohIps;
 
+  /// 系统代理读取状态枚举：`configured` / `unconfigured` / `unavailable` /
+  /// `planned`；未读取系统代理的路径（显式代理、指定解析 IP）为 null。
+  final String? proxyStatus;
+
   @override
   String toString() =>
       'SourceRequestDiagnostics(proxySource=$proxySource, '
-      'pacFallback=$pacFallback, dohFallback=$dohFallback, dohIps=$dohIps)';
+      'pacFallback=$pacFallback, dohFallback=$dohFallback, dohIps=$dohIps, '
+      'proxyStatus=$proxyStatus)';
 }
 
 /// 提供请求级诊断快照的书源 HTTP 客户端能力（供日志装饰器读取）。
@@ -1338,12 +1420,14 @@ class _RequestDiagnosticsTracker {
   String? proxyDiagnostic;
   String dohFallback = 'none';
   int dohIps = 0;
+  String? proxyStatus;
 
   SourceRequestDiagnostics snapshot() => SourceRequestDiagnostics(
     proxySource: proxySource,
     pacFallback: proxyDiagnostic == 'pac_unsupported_fallback_direct',
     dohFallback: dohFallback,
     dohIps: dohIps,
+    proxyStatus: proxyStatus,
   );
 }
 

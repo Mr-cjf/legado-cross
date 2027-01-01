@@ -2,6 +2,7 @@
 ///
 /// 覆盖：
 /// - 正常请求把固定诊断枚举/计数写入 `HttpLogEntry.metadata` 与操作日志详情；
+/// - `proxyStatus` 追加在 metadata 尾部；空/未设置/非法值时不输出该字段；
 /// - 并发请求的日志归属正确（各自诊断不串）；
 /// - `recording=false` 时不输出任何诊断 metadata；
 /// - 内层抛异常时失败日志仍带诊断 metadata；
@@ -16,6 +17,8 @@ import 'package:legado_cross/core/contracts/source_http_client.dart';
 import 'package:legado_cross/core/engine/dart_io_source_http_client.dart';
 import 'package:legado_cross/core/engine/doh_resolver.dart';
 import 'package:legado_cross/core/engine/system_proxy_provider.dart';
+import 'package:legado_cross/core/platform/platform_capabilities.dart';
+import 'package:legado_cross/core/platform/platform_id.dart';
 import 'package:legado_cross/core/services/services.dart';
 import 'package:legado_cross/core/services/source_operation_log.dart';
 
@@ -125,12 +128,17 @@ class _FakeDohResolver extends DohResolver {
 
 /// 假系统代理读取器：始终返回给定配置。
 class _FakeSystemProxyProvider extends SystemProxyProvider {
-  _FakeSystemProxyProvider(this.proxy) : super(isAndroid: () => false);
+  _FakeSystemProxyProvider(this.proxy) : super(reader: const NoopProxyReader());
 
   final SystemProxyInfo? proxy;
 
   @override
-  Future<SystemProxyInfo?> getProxy() async => proxy;
+  Future<SystemProxyReadResult> read() async {
+    final value = proxy;
+    return value == null
+        ? const SystemProxyReadResult.unconfigured()
+        : SystemProxyReadResult.configured(value);
+  }
 }
 
 void main() {
@@ -152,6 +160,7 @@ void main() {
             pacFallback: false,
             dohFallback: 'none',
             dohIps: 0,
+            proxyStatus: 'configured',
           ),
         );
         return SourceResponse(url: req.url, statusCode: 200, body: 'ok');
@@ -172,11 +181,13 @@ void main() {
         'pacFallback': 'false',
         'dohFallback': 'none',
         'dohIps': '0',
+        'proxyStatus': 'configured',
       });
       final detail = entry.formatDetail();
       expect(detail, contains('--- metadata ---'));
       expect(detail, contains('proxySource: system'));
       expect(detail, contains('dohFallback: none'));
+      expect(detail, contains('proxyStatus: configured'));
       expect(detail, isNot(contains('secret')));
 
       final logText = log.lines().join('\n');
@@ -184,7 +195,46 @@ void main() {
         logText,
         contains('proxySource=system pacFallback=false dohFallback=none dohIps=0'),
       );
+      expect(logText, contains('dohIps=0 proxyStatus=configured'));
       expect(logText, isNot(contains('secret')));
+    });
+
+    test('proxyStatus 为空/未设置/非法时不输出该字段', () async {
+      for (final status in <String?>[null, '', 'bogus']) {
+        final store = HttpLogStore();
+        final request = SourceRequest(url: 'https://a.test/no-proxy-status');
+        late final _DiagnosticsFakeInnerClient inner;
+        inner = _DiagnosticsFakeInnerClient((req) async {
+          inner.putDiagnostics(
+            req,
+            SourceRequestDiagnostics(
+              proxySource: 'system',
+              pacFallback: false,
+              dohFallback: 'none',
+              dohIps: 0,
+              proxyStatus: status,
+            ),
+          );
+          return SourceResponse(url: req.url, statusCode: 200, body: 'ok');
+        });
+        final client = LoggingSourceHttpClient(inner: inner, logStore: store);
+        final log = SourceOperationLog();
+        addTearDown(log.dispose);
+
+        await log.run('无状态', () async {
+          await client.send(request);
+        });
+
+        final entry = store.list().single;
+        expect(entry.metadata, <String, String>{
+          'proxySource': 'system',
+          'pacFallback': 'false',
+          'dohFallback': 'none',
+          'dohIps': '0',
+        });
+        expect(entry.metadata.containsKey('proxyStatus'), isFalse);
+        expect(log.lines().join('\n'), isNot(contains('proxyStatus')));
+      }
     });
 
     test('并发请求的诊断日志按请求归属，互不串', () async {
@@ -204,6 +254,7 @@ void main() {
               pacFallback: false,
               dohFallback: 'none',
               dohIps: 0,
+              proxyStatus: 'configured',
             ),
           );
           return SourceResponse(url: request.url, statusCode: 200, body: 'A');
@@ -211,13 +262,14 @@ void main() {
         await gateB.future;
         inner.putDiagnostics(
           request,
-          const SourceRequestDiagnostics(
-            proxySource: 'none',
-            pacFallback: true,
-            dohFallback: 'success',
-            dohIps: 2,
-          ),
-        );
+            const SourceRequestDiagnostics(
+              proxySource: 'none',
+              pacFallback: true,
+              dohFallback: 'success',
+              dohIps: 2,
+              proxyStatus: 'planned',
+            ),
+          );
         return SourceResponse(url: request.url, statusCode: 201, body: 'B');
       });
       final client = LoggingSourceHttpClient(inner: inner, logStore: store);
@@ -245,10 +297,12 @@ void main() {
       expect(entryA.metadata['pacFallback'], 'false');
       expect(entryA.metadata['dohFallback'], 'none');
       expect(entryA.metadata['dohIps'], '0');
+      expect(entryA.metadata['proxyStatus'], 'configured');
       expect(entryB.metadata['proxySource'], 'none');
       expect(entryB.metadata['pacFallback'], 'true');
       expect(entryB.metadata['dohFallback'], 'success');
       expect(entryB.metadata['dohIps'], '2');
+      expect(entryB.metadata['proxyStatus'], 'planned');
 
       final textA = log.lines(filter: '操作A').join('\n');
       final textB = log.lines(filter: '操作B').join('\n');
@@ -261,6 +315,10 @@ void main() {
         textB,
         contains('proxySource=none pacFallback=true dohFallback=success dohIps=2'),
       );
+      expect(textA, contains('dohIps=0 proxyStatus=configured'));
+      expect(textA, isNot(contains('proxyStatus=planned')));
+      expect(textB, contains('dohIps=2 proxyStatus=planned'));
+      expect(textB, isNot(contains('proxyStatus=configured')));
       expect(textB, isNot(contains('proxySource=system')));
     });
 
@@ -276,6 +334,7 @@ void main() {
             pacFallback: true,
             dohFallback: 'success',
             dohIps: 3,
+            proxyStatus: 'configured',
           ),
         );
         return SourceResponse(url: req.url, statusCode: 200, body: 'ok');
@@ -295,6 +354,7 @@ void main() {
       expect(text, isNot(contains('pacFallback')));
       expect(text, isNot(contains('dohFallback')));
       expect(text, isNot(contains('dohIps')));
+      expect(text, isNot(contains('proxyStatus')));
       expect(text, isNot(contains('system')));
       expect(text, isNot(contains('a.test')));
     });
@@ -311,6 +371,7 @@ void main() {
             pacFallback: false,
             dohFallback: 'failed',
             dohIps: 0,
+            proxyStatus: 'unavailable',
           ),
         );
         throw StateError('连接失败');
@@ -323,6 +384,7 @@ void main() {
       expect(entry.statusCode, isNull);
       expect(entry.metadata['proxySource'], 'none');
       expect(entry.metadata['dohFallback'], 'failed');
+      expect(entry.metadata['proxyStatus'], 'unavailable');
     });
   });
 
@@ -339,6 +401,9 @@ void main() {
         httpClient: direct.build(),
         connector: connector.call,
         systemProxyProvider: _FakeSystemProxyProvider(null),
+        platformCapabilities: PlatformCapabilities.forPlatform(
+          PlatformId.android,
+        ),
         dohResolver: resolver,
         wait: (_) async {},
         randomInt: (_) => 0,
@@ -366,12 +431,14 @@ void main() {
         'pacFallback': 'false',
         'dohFallback': 'success',
         'dohIps': '2',
+        'proxyStatus': 'unconfigured',
       });
       final logText = log.lines().join('\n');
       expect(
         logText,
         contains('proxySource=none pacFallback=false dohFallback=success dohIps=2'),
       );
+      expect(logText, contains('dohIps=2 proxyStatus=unconfigured'));
       // 快照被日志装饰器消费后清除，不残留旧诊断。
       expect(inner.diagnosticsFor(request), isNull);
     });

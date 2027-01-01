@@ -1,11 +1,13 @@
 /// Android Wi-Fi 系统代理适配测试。
 ///
 /// 覆盖：
-/// - SystemProxyProvider：非 Android 返回 null 且不调用通道；解析原生 Map、
-///   缓存 30 秒；通道缺失/平台异常/非法返回值返回 null；
+/// - SystemProxyProvider：默认 Noop 读取器返回 null 且不调用通道；注入
+///   AndroidChannelProxyReader 解析原生 Map、缓存 30 秒；通道缺失/平台异常/
+///   非法返回值返回 null；
 /// - SystemProxyInfo：排除列表匹配与 findProxy 指令；
-/// - DartIoSourceHttpClient：有系统代理走代理；无代理直连；排除列表命中直连；
-///   PAC 降级直连并记录；显式 SourceRequest.proxy 优先于系统代理。
+/// - DartIoSourceHttpClient：有系统代理走代理；无代理直连并记录
+///   `platform_capability_unconfigured`；排除列表命中直连；PAC 降级直连并
+///   记录；显式 SourceRequest.proxy 优先于系统代理。
 library;
 
 import 'dart:async';
@@ -14,20 +16,24 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:legado_cross/core/contracts/platform_diagnostic.dart';
 import 'package:legado_cross/core/contracts/source_http_client.dart';
 import 'package:legado_cross/core/engine/dart_io_source_http_client.dart';
 import 'package:legado_cross/core/engine/system_proxy_provider.dart';
 
 class _FakeSystemProxyProvider extends SystemProxyProvider {
-  _FakeSystemProxyProvider(this.proxy) : super(isAndroid: () => false);
+  _FakeSystemProxyProvider(this.proxy) : super(reader: const NoopProxyReader());
 
   final SystemProxyInfo? proxy;
   int calls = 0;
 
   @override
-  Future<SystemProxyInfo?> getProxy() async {
+  Future<SystemProxyReadResult> read() async {
     calls++;
-    return proxy;
+    final value = proxy;
+    return value == null
+        ? const SystemProxyReadResult.unconfigured()
+        : SystemProxyReadResult.configured(value);
   }
 }
 
@@ -113,7 +119,7 @@ void main() {
   HttpOverrides.global = null;
 
   group('SystemProxyProvider', () {
-    test('非 Android 返回 null 且不调用通道', () async {
+    test('默认读取器（非 Android）返回 unsupported 且不调用通道', () async {
       const channel = MethodChannel('legado/system_proxy_test_non_android');
       final messenger =
           TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
@@ -128,10 +134,9 @@ void main() {
         };
       });
       addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
-      final provider = SystemProxyProvider(
-        channel: channel,
-        isAndroid: () => false,
-      );
+      final provider = SystemProxyProvider();
+      final result = await provider.read();
+      expect(result.status, SystemProxyReadStatus.unsupported);
       expect(await provider.getProxy(), isNull);
       expect(invoked, 0);
     });
@@ -154,8 +159,7 @@ void main() {
       addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
       var now = DateTime(2026, 1, 1, 12);
       final provider = SystemProxyProvider(
-        channel: channel,
-        isAndroid: () => true,
+        reader: AndroidChannelProxyReader(channel: channel),
         now: () => now,
       );
       final first = await provider.getProxy();
@@ -196,8 +200,7 @@ void main() {
       addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
       var now = DateTime(2026, 1, 1);
       final provider = SystemProxyProvider(
-        channel: channel,
-        isAndroid: () => true,
+        reader: AndroidChannelProxyReader(channel: channel),
         now: () => now,
       );
       expect(await provider.getProxy(), isNull);
@@ -214,8 +217,7 @@ void main() {
           TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
       addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
       final provider = SystemProxyProvider(
-        channel: channel,
-        isAndroid: () => true,
+        reader: AndroidChannelProxyReader(channel: channel),
       );
 
       // 未注册处理器：MissingPluginException 被吞掉，按直连处理。
@@ -259,8 +261,7 @@ void main() {
       );
       addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
       final provider = SystemProxyProvider(
-        channel: channel,
-        isAndroid: () => true,
+        reader: AndroidChannelProxyReader(channel: channel),
       );
       final info = await provider.getProxy();
       expect(info, isNotNull);
@@ -357,7 +358,11 @@ void main() {
       expect(directServer.hits, 1);
       expect(provider.calls, 1);
       expect(client.lastProxySource, 'none');
-      expect(client.lastProxyDiagnostic, isNull);
+      // 能力可用但读取器返回 unconfigured：记平台能力未配置诊断，走直连。
+      expect(
+        client.lastProxyDiagnostic,
+        PlatformDiagnosticCode.platformCapabilityUnconfigured,
+      );
     });
 
     test('目标命中 exclusionList 时直连', () async {
