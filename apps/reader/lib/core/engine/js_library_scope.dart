@@ -188,6 +188,7 @@ class JsLibraryScope {
     'cache',
     'source',
     'cookie',
+    'getCookie',
     'console',
     'window',
     'document',
