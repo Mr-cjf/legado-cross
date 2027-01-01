@@ -17,6 +17,9 @@ analyzer:
     - windows/**
     - macos/**
     - linux/**
+    # vendored 的 js_interpreter 补丁版（从上游 0.0.5 复制后修复 'as' 词法标记），
+    # 不参与本项目的 lint 检查。
+    - third_party/**
 
 linter:
   # The lint rules applied to this project can be customized in the
