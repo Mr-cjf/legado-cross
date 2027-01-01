@@ -605,6 +605,7 @@ class JsWorkerContext {
     this.sourceEnabledCookieJar = false,
     this.book,
     this.chapter,
+    this.variables = const <String, Object?>{},
   });
 
   /// 当前页面 URL（相对 URL 解析基准）。
@@ -637,6 +638,12 @@ class JsWorkerContext {
   /// 归一化后的 `chapter` 投影；null 表示未提供。
   final Map<String, Object?>? chapter;
 
+  /// 规则求值上下文里的临时变量（`RuleContext.variables` 的可发送子集）。
+  ///
+  /// 搜索 / 发现阶段的 `key`（关键词）与 `page`（页码）从这里传到 worker，
+  /// 由 worker 内求值器注入同名 JS 全局；不包含书源持久字段 `variable`。
+  final Map<String, Object?> variables;
+
   /// 编码为可发送的 Map；null 字段省略。
   Map<String, Object?> encode() {
     final map = <String, Object?>{
@@ -660,6 +667,10 @@ class JsWorkerContext {
     if (chapterValue != null) {
       map['chapter'] = normalizeJsWorkerData(chapterValue);
     }
+    final variablesValue = variables;
+    if (variablesValue.isNotEmpty) {
+      map['variables'] = normalizeJsWorkerData(variablesValue);
+    }
     return map;
   }
 
@@ -679,6 +690,9 @@ class JsWorkerContext {
           _optionalBool(map, 'sourceEnabledCookieJar', context) ?? false,
       book: _optionalDataMap(map, 'book', context),
       chapter: _optionalDataMap(map, 'chapter', context),
+      variables:
+          _optionalDataMap(map, 'variables', context) ??
+          const <String, Object?>{},
     );
   }
 }
