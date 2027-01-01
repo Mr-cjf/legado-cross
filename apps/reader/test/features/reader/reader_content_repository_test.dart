@@ -862,6 +862,58 @@ void main() {
       expect(offline.blocks, isEmpty);
     });
 
+    test('文字源 ruleContent.imageStyle=FULL 的纯图章节：保留图文块、写缓存、可离线回读', () async {
+      final book = _networkBookFor(_textSource, 'https://text.test/book/5');
+      final built = _buildServices(
+        source: _textSource,
+        toc: const TocResult(
+          chapters: <Chapter>[
+            Chapter(index: 0, title: '只有图片', url: 'https://text.test/c/5'),
+          ],
+        ),
+        onContent: (url) async => const ContentResult(
+          title: '只有图片',
+          content: '',
+          imageStyle: ContentImageStyle(
+            raw: 'FULL',
+            mode: ContentImageMode.full,
+          ),
+          blocks: _pureImageBlocks,
+        ),
+      );
+      addTearDown(built.services.close);
+      final storage = InMemoryReaderStorage();
+      final repo = ReaderContentRepository(
+        storage: storage,
+        services: built.services,
+      );
+
+      final first = await repo.loadChapter(book, 0);
+      expect(built.parser.contentCalls, 1);
+      expect(first.fromCache, isFalse);
+      expect(first.title, '只有图片');
+      expect(first.content, isEmpty);
+      expect(first.hasBlocks, isTrue, reason: 'imageStyle=FULL 保留 parser 生成的图文块');
+      expect(_jsonBlocks(first.blocks), _jsonBlocks(_pureImageBlocks));
+
+      final raw = await storage.readString(
+        ReaderContentRepository.chapterKey(book.id, 0),
+      );
+      expect(raw, isNotNull, reason: 'FULL 纯图章节视为成功结果并写入缓存');
+      final decoded = jsonDecode(raw!) as Map<String, dynamic>;
+      expect(decoded['content'], '');
+      expect(decoded['blocks'], _jsonBlocks(_pureImageBlocks));
+      expect(await repo.cachedChapterIndexes(book.id), contains(0));
+
+      final offline =
+          await ReaderContentRepository(storage: storage).loadChapter(book, 0);
+      expect(offline.fromCache, isTrue);
+      expect(offline.title, '只有图片');
+      expect(offline.content, isEmpty);
+      expect(offline.hasBlocks, isTrue);
+      expect(_jsonBlocks(offline.blocks), _jsonBlocks(_pureImageBlocks));
+    });
+
     test('图文空章：返回空章节供阅读页显示空章态，不写入正文缓存', () async {
       final book = _networkBookFor(_imageSource, 'https://pictures.test/book/4');
       final built = _buildServices(

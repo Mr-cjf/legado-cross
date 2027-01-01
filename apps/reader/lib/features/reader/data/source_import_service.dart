@@ -13,8 +13,10 @@ import '../../../core/models/static_source.dart';
 import '../../../core/services/source_operation_log.dart';
 import 'reader_models.dart';
 import 'source_file_picker.dart';
+import 'source_import_limits.dart';
 import 'source_import_preview.dart';
 
+export 'source_import_limits.dart';
 export 'source_import_preview.dart';
 
 /// 导入书源或搜索时面向界面的错误。
@@ -202,8 +204,12 @@ class SourceImportService {
     this.searchRetryPolicy = searchParserRetryPolicy,
   });
 
-  /// 从本地文件导入书源时的默认字节上限（16 MiB）。
-  static const int defaultMaxFileImportBytes = 16 * 1024 * 1024;
+  /// 从本地文件导入书源时的默认字节上限（64 MiB）。
+  static const int defaultMaxFileImportBytes = 64 * 1024 * 1024;
+
+  /// 从书源地址下载 JSON 时的默认超时（300 秒）；下载响应体上限与
+  /// [maxFileImportBytes] 同口径。
+  static const Duration defaultDownloadTimeout = Duration(seconds: 300);
 
   final AppServices services;
 
@@ -351,7 +357,8 @@ class SourceImportService {
   }
 
   SourceImportException _fileTooLargeError() => SourceImportException(
-    '文件过大，书源文件请控制在 ${_formatBytes(maxFileImportBytes)} 以内。',
+    '文件过大，书源文件请控制在 '
+    '${formatSourceImportBytes(maxFileImportBytes)} 以内。',
     canRetry: false,
   );
 
@@ -367,21 +374,42 @@ class SourceImportService {
       throw const SourceImportException('请输入书源 JSON 文本或书源地址。', canRetry: false);
     }
 
-    String jsonText;
-    if (_looksLikeUrl(input)) {
-      jsonText = await downloadSourceJson(input);
-    } else {
-      jsonText = input;
-    }
-    return importJsonText(jsonText);
+    if (!_looksLikeUrl(input)) return importJsonText(input);
+    // 地址下载与本地文件导入同一体积口径：按 UTF-8 字节数限制到
+    // [maxFileImportBytes]，不再受粘贴文本的 2 MiB 限制。
+    final jsonText = await downloadSourceJson(input);
+    return _importJsonText(jsonText, maxBytes: maxFileImportBytes);
   }
 
   /// 从书源地址下载 JSON 文本。
+  ///
+  /// 响应体上限为 [maxFileImportBytes]（与本地文件导入一致），单次下载最多等待
+  /// [defaultDownloadTimeout]。
   Future<String> downloadSourceJson(String url) async {
     final SourceResponse response;
     try {
-      response = await services.httpClient.send(SourceRequest(url: url));
+      response = await services.httpClient.send(
+        SourceRequest(
+          url: url,
+          timeout: defaultDownloadTimeout,
+          maxResponseBytes: maxFileImportBytes,
+        ),
+      );
     } catch (error) {
+      if (error is SourceResponseLimitException) {
+        throw SourceImportException(
+          '下载的书源内容过大（超过 ${formatSourceImportBytes(error.limit)}），'
+          '请改用本地文件导入。',
+          detail: error.toString(),
+          canRetry: false,
+        );
+      }
+      if (error is TimeoutException) {
+        throw SourceImportException(
+          '下载书源超时，请检查网络后重试。',
+          detail: error.toString(),
+        );
+      }
       throw SourceImportException(
         '下载书源失败：无法连接服务器，请检查地址与网络。',
         detail: error.toString(),
@@ -489,10 +517,10 @@ class SourceImportService {
     if (input.isEmpty) {
       throw const SourceImportException('请输入书源 JSON 文本或书源地址。', canRetry: false);
     }
-    final jsonText = _looksLikeUrl(input)
-        ? await downloadSourceJson(input)
-        : input;
-    return previewJsonText(jsonText);
+    if (!_looksLikeUrl(input)) return previewJsonText(input);
+    // 与 [importFromInput] 一致：地址下载按 [maxFileImportBytes] 判定体积。
+    final jsonText = await downloadSourceJson(input);
+    return _previewJsonText(jsonText, maxBytes: maxFileImportBytes);
   }
 
   /// 解析书源 JSON 文本并生成导入预览（新增/可更新/已存在/冲突/无效）；
@@ -508,9 +536,12 @@ class SourceImportService {
     if (text.isEmpty) {
       throw const SourceImportException('书源内容为空。', canRetry: false);
     }
-    if (text.length > maxBytes) {
+    // 体积按 UTF-8 字节口径判定，不用 UTF-16 码元数（`String.length`）。
+    final byteLength = utf8ByteLengthOf(text);
+    if (byteLength > maxBytes) {
       throw SourceImportException(
-        '书源内容过大（${_formatBytes(text.length)}），单个文件请控制在 ${_formatBytes(maxBytes)} 以内。',
+        '书源内容过大（${formatSourceImportBytes(byteLength)}），'
+        '单个文件请控制在 ${formatSourceImportBytes(maxBytes)} 以内。',
         canRetry: false,
       );
     }
@@ -563,6 +594,8 @@ class SourceImportService {
     final items = <SourceImportPreviewItem>[];
     for (var i = 0; i < rawItems.length; i++) {
       final raw = rawItems[i];
+      // 立即松开列表对该条原始 JSON 的引用，预览大文件时不必同时持有全部条目。
+      rawItems[i] = null;
       if (raw is! Map) {
         items.add(
           SourceImportPreviewItem(
@@ -582,7 +615,16 @@ class SourceImportService {
       final rawUrlValue = json['bookSourceUrl'];
       final rawUrl = rawUrlValue is String ? rawUrlValue.trim() : null;
 
-      final validation = validator.validateJson(json);
+      // 每条只解析一次书源模型：默认校验器复用该模型完成类型与取值校验。
+      BookSource? parsedForValidation;
+      final ValidationResult validation;
+      if (validator is DefaultBookSourceValidator) {
+        final parsed = BookSource.fromJson(json);
+        parsedForValidation = parsed;
+        validation = validator.validateParsedJson(json, parsed);
+      } else {
+        validation = validator.validateJson(json);
+      }
       if (!validation.isValid) {
         items.add(
           SourceImportPreviewItem(
@@ -598,9 +640,28 @@ class SourceImportService {
         continue;
       }
 
+      // 外部注入的校验器可能放行非字符串地址；按无效书源处理，避免
+      // `as String` 抛出 TypeError 中断整批预览。
+      if (rawUrlValue is! String) {
+        items.add(
+          SourceImportPreviewItem(
+            index: i,
+            status: SourceImportPreviewStatus.invalid,
+            rawUrl: rawUrl,
+            issues: <ValidationIssue>[
+              ValidationIssue(
+                field: 'bookSourceUrl',
+                message: '书源地址必须是字符串',
+              ),
+            ],
+          ),
+        );
+        continue;
+      }
+
       final String canonical;
       try {
-        canonical = canonicalSourceUrl(rawUrlValue as String);
+        canonical = canonicalSourceUrl(rawUrlValue);
       } on FormatException catch (error) {
         items.add(
           SourceImportPreviewItem(
@@ -615,10 +676,18 @@ class SourceImportService {
         continue;
       }
 
-      final parsed = BookSource.fromJson(<String, dynamic>{
-        ...json,
-        'bookSourceUrl': canonical,
-      });
+      final BookSource parsed;
+      if (parsedForValidation == null) {
+        parsed = BookSource.fromJson(<String, dynamic>{
+          ...json,
+          'bookSourceUrl': canonical,
+        });
+      } else if (parsedForValidation.bookSourceUrl == canonical) {
+        parsed = parsedForValidation;
+      } else {
+        // 与重新 fromJson 等价：只把地址换成规范化值，其余字段与原解析一致。
+        parsed = parsedForValidation.copyWith(bookSourceUrl: canonical);
+      }
       final name = parsed.bookSourceName.trim();
       final pairKey = _sourcePairKey(canonical, name);
       final firstIndex = seenPairs[pairKey];
@@ -645,8 +714,12 @@ class SourceImportService {
       final BookSource previewSource;
       if (existing == null) {
         status = SourceImportPreviewStatus.add;
-        final key = BookSource.allocateSourceKey(canonical, name, occupiedKeys);
-        occupiedKeys.add(key);
+        // 复用同一个可变占用键集合，线性分配新键。
+        final key = BookSource.allocateSourceKeyInto(
+          canonical,
+          name,
+          occupiedKeys,
+        );
         previewSource = _sourceWithKey(parsed, key);
       } else {
         status = parsed.lastUpdateTime > existing.lastUpdateTime
@@ -763,8 +836,11 @@ class SourceImportService {
       } else {
         // 按实际提交顺序重新分配新键：首个未占用地址用规范 URL，后续同址名称
         // 用 variantKey，并避开仓库当前键与本次已规划的键（含过期预览重排）。
-        final key = BookSource.allocateSourceKey(canonical, name, occupiedKeys);
-        occupiedKeys.add(key);
+        final key = BookSource.allocateSourceKeyInto(
+          canonical,
+          name,
+          occupiedKeys,
+        );
         final source = _sourceWithKey(incoming, key);
         upserts.add(source);
         itemResults.add(
@@ -897,9 +973,12 @@ class SourceImportService {
     if (text.isEmpty) {
       throw const SourceImportException('书源内容为空。', canRetry: false);
     }
-    if (text.length > maxBytes) {
+    // 体积按 UTF-8 字节口径判定，不用 UTF-16 码元数（`String.length`）。
+    final byteLength = utf8ByteLengthOf(text);
+    if (byteLength > maxBytes) {
       throw SourceImportException(
-        '书源内容过大（${_formatBytes(text.length)}），单个文件请控制在 ${_formatBytes(maxBytes)} 以内。',
+        '书源内容过大（${formatSourceImportBytes(byteLength)}），'
+        '单个文件请控制在 ${formatSourceImportBytes(maxBytes)} 以内。',
         canRetry: false,
       );
     }
@@ -1073,9 +1152,4 @@ class SourceImportService {
     return input.startsWith('http://') || input.startsWith('https://');
   }
 
-  static String _formatBytes(int bytes) {
-    if (bytes < 1024) return '$bytes 字节';
-    if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
-    return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
-  }
 }

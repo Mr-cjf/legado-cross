@@ -136,6 +136,15 @@ pwsh scripts/build.ps1 -Platform windows   # Windows debug
   6. 复核各端验证状态标注，不把待验证项写成已验证。
 - 每个试用版反馈给用户时包含：直接下载入口、本次更新点、最短验证路径；不改动已发布版本与历史标记。
 
+## 正式版发布
+- 通过全部验证的版本可发 GitHub 正式版（Latest Release）：tag 用 `v<版本>`（如 `v1.0.19`），标题用 `<应用名> <版本>`（如「映想 1.0.19」），人工执行 `gh release create v<版本> --latest …`，**不带 `--prerelease`**；发版仍按现有流程与授权人工执行，不自动发版（`ci.yml` 只产出 CI artifact，不含 `gh release` 步骤）。
+- release body 首行仍写独占一行的版本标记 `<!-- legado-cross-version: X.Y.Z+build -->`（如 `<!-- legado-cross-version: 1.0.19+20 -->`，构建号按实际填写）：App 内更新检查按该标记解析版本号；标记带前缀但格式非法（行内混排、跨行、版本非法）时报「更新信息格式错误」（`app_update_catalog.dart:174-179`）。
+- **`updates/preview.json` 不因正式版而改**：该文件是公开 API 403/429、超时或连接失败时的回退清单，`scripts/compare_android_signers.py:64-71` 强校验其首条必须是 `draft=false` + `prerelease=true` + `preview-[0-9a-f]{7}` tag，改成正式版条目会直接断 CI 签名基线；正式版的条目、下载入口与校验记录写在 `README.md` 与对应文档里。
+- 资产命名不变：`legado-cross-android.apk`、`legado-cross-windows-x64.zip`、`SHA256SUMS.txt`（与试用版同名，下载链接按 `releases/download/v<版本>/<资产名>` 区分）。可另提供带版本号副本（`legado-cross-android-<版本>.apk`、`legado-cross-windows-x64-<版本>.zip`、`legado-cross-linux-x64-<版本>.tar.gz`、`SHA256SUMS-<版本>.txt`）；旧名保留，App 内更新仍按旧名取资产。
+- 检查更新行为：版本检查只在非 draft 发布中按解析出的版本号取最大者（`app_update_catalog.dart:299-312`），正式版版本号高于既有试用版时会被优先选中；Android/Windows/macOS/Linux 接受 `v1.0.19` 这类 semver tag（`app_update_transport.dart:174`），但各自仍要求该 release 内含唯一、状态为已上传的对应平台资产（`app_update_catalog.dart:344`、`401-403`），缺资产时报「新版本缺少 …」。
+- 已知限制：**iOS 端 App 内更新检查只认 `preview-[0-9a-f]{7}` tag**（`app_update_transport.dart:155,192`），`v1.0.19` 在 iOS 上不会被视为可更新版本——iOS 选中该候选后因 tag 不合规报「新版本标签信息无效」（`app_update_catalog.dart:383-384`），发布正式版时不要把它当作 iOS 端更新入口。
+- 发布后同步文档：`README.md`、`docs/windows-install.md`、`docs/versions/icu-live-acceptance/README.md`、`docs/versions/README.md`；检查更新行为的变化回写 [app-self-update 发布与维护说明](docs/versions/app-self-update/README.md)。
+
 ## 许可与合规红线
 - 自有代码 MIT。
 - **禁止复制上游 Legado 的 Kotlin 代码、界面资源、字体图标等**；净室实现，只以公开格式与外部行为为输入。

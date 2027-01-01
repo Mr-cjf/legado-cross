@@ -39,6 +39,10 @@ class LoggingSourceHttpClient implements SourceHttpClient {
       response = await inner.send(request);
     } catch (error) {
       stopwatch.stop();
+      // `_record` 前后的固定耗时标记：只写固定中文文案与毫秒数，
+      // 不含任何请求数据。
+      final recordWatch = Stopwatch()..start();
+      SourceOperationLog.mark('HTTP 记录 开始');
       _record(
         request: request,
         statusCode: null,
@@ -46,11 +50,18 @@ class LoggingSourceHttpClient implements SourceHttpClient {
         error: error,
         diagnostics: _takeDiagnostics(request),
       );
+      recordWatch.stop();
+      SourceOperationLog.mark(
+        'HTTP 记录 完成',
+        count: recordWatch.elapsedMilliseconds,
+      );
       rethrow;
     }
     // 记录动作在 try/catch 之外：日志侧任何异常都不可能被当成请求异常重抛，
     // 也不会覆盖内层客户端已经返回的响应。
     stopwatch.stop();
+    final recordWatch = Stopwatch()..start();
+    SourceOperationLog.mark('HTTP 记录 开始');
     _record(
       request: request,
       statusCode: response.statusCode,
@@ -58,6 +69,11 @@ class LoggingSourceHttpClient implements SourceHttpClient {
       responseHeaders: response.headers,
       responseBody: _responseBody(response),
       diagnostics: _takeDiagnostics(request),
+    );
+    recordWatch.stop();
+    SourceOperationLog.mark(
+      'HTTP 记录 完成',
+      count: recordWatch.elapsedMilliseconds,
     );
     return response;
   }

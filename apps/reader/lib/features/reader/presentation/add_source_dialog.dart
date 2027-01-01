@@ -87,6 +87,14 @@ class _AddSourceDialogState extends State<_AddSourceDialog> {
   bool _canReuse = true;
   SourceImportPreview? _preview;
   final Set<int> _selectedIndexes = {};
+
+  /// 预览统计缓存：状态计数、可保存条目数、是否有同址已有项，以及当前
+  /// 选中的新增/替换数量。只在加载预览与勾选变化时更新，避免每次 build 全表重算。
+  List<String> _previewSummary = const <String>[];
+  int _previewSelectableCount = 0;
+  bool _previewHasExisting = false;
+  int _selectedAddCount = 0;
+  int _selectedUpdateCount = 0;
   bool _preserveLocal = true;
   SourceImportOutcome? _outcome;
   Set<String> _savedUrls = {};
@@ -349,6 +357,7 @@ class _AddSourceDialogState extends State<_AddSourceDialog> {
           _selectedIndexes
             ..clear()
             ..addAll(preview.defaultSelectedItems.map((item) => item.index));
+          _refreshPreviewStats();
           _preserveLocal = true;
           _stage = _Stage.preview;
         }
@@ -388,6 +397,62 @@ class _AddSourceDialogState extends State<_AddSourceDialog> {
         SourceLogButton(log: _log),
       ],
     );
+  }
+
+  /// 扫描一次预览条目，重建统计与已选数量缓存（供 build 直接读取）。
+  void _refreshPreviewStats() {
+    final preview = _preview;
+    if (preview == null) {
+      _previewSummary = const <String>[];
+      _previewSelectableCount = 0;
+      _previewHasExisting = false;
+      _selectedAddCount = 0;
+      _selectedUpdateCount = 0;
+      return;
+    }
+    final counts = <SourceImportPreviewStatus, int>{
+      for (final status in SourceImportPreviewStatus.values) status: 0,
+    };
+    var selectable = 0;
+    var hasExisting = false;
+    var add = 0;
+    var update = 0;
+    final selected = _selectedIndexes;
+    for (final item in preview.items) {
+      counts[item.status] = (counts[item.status] ?? 0) + 1;
+      if (item.isSelectable) selectable += 1;
+      if (item.hasExisting) hasExisting = true;
+      if (item.isSelectable && selected.contains(item.index)) {
+        if (item.existing == null) {
+          add += 1;
+        } else {
+          update += 1;
+        }
+      }
+    }
+    _previewSummary = <String>[
+      for (final status in SourceImportPreviewStatus.values)
+        '${status.label} ${counts[status] ?? 0}',
+    ];
+    _previewSelectableCount = selectable;
+    _previewHasExisting = hasExisting;
+    _selectedAddCount = add;
+    _selectedUpdateCount = update;
+  }
+
+  /// 勾选变化时增量维护已选数量，避免每次点击都重扫整份预览。
+  void _applyPreviewSelection(SourceImportPreviewItem item, bool selected) {
+    if (!item.isSelectable) return;
+    final changed = selected
+        ? _selectedIndexes.add(item.index)
+        : _selectedIndexes.remove(item.index);
+    if (!changed) return;
+    final delta = selected ? 1 : -1;
+    if (item.existing == null) {
+      _selectedAddCount += delta;
+    } else {
+      _selectedUpdateCount += delta;
+    }
   }
 
   Future<void> _confirmPreview() async {
@@ -543,6 +608,7 @@ class _AddSourceDialogState extends State<_AddSourceDialog> {
       _outcome = null;
       _preview = null;
       _selectedIndexes.clear();
+      _refreshPreviewStats();
       _savedReadFailed = false;
       _emptyHint = null;
       _error = null;
@@ -677,27 +743,9 @@ class _AddSourceDialogState extends State<_AddSourceDialog> {
   }
 
   Widget _buildFooter() {
-    final preview = _preview;
-    final selectedAdd = preview == null
-        ? 0
-        : preview.items
-              .where(
-                (item) =>
-                    item.isSelectable &&
-                    _selectedIndexes.contains(item.index) &&
-                    item.existing == null,
-              )
-              .length;
-    final selectedUpdate = preview == null
-        ? 0
-        : preview.items
-              .where(
-                (item) =>
-                    item.isSelectable &&
-                    _selectedIndexes.contains(item.index) &&
-                    item.existing != null,
-              )
-              .length;
+    // 已选数量由缓存字段提供，避免每次 build 全表扫描几千条预览条目。
+    final selectedAdd = _selectedAddCount;
+    final selectedUpdate = _selectedUpdateCount;
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -754,7 +802,7 @@ class _AddSourceDialogState extends State<_AddSourceDialog> {
                       child: const Text('重新选择'),
                     ),
                     FilledButton(
-                      onPressed: _busy || _preview!.selectableCount == 0
+                      onPressed: _busy || _previewSelectableCount == 0
                           ? null
                           : _confirmPreview,
                       child: Text(_busy ? '正在保存…' : '保存所选书源'),
@@ -867,20 +915,30 @@ class _AddSourceDialogState extends State<_AddSourceDialog> {
         if (_busy)
           Padding(
             padding: const EdgeInsets.only(top: 10),
-            child: RegionStatus(
-              kind: RegionStatusKind.loading,
-              message: fileBusy ? '正在识别文件内容…' : '正在识别书源…',
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                RegionStatus(
+                  kind: RegionStatusKind.loading,
+                  message: fileBusy
+                      ? '正在识别文件内容，大文件可能需要几秒…'
+                      : '正在识别书源…',
+                ),
+                // 大文件解析没有可读的实际进度，用不确定进度条给出持续反馈。
+                if (fileBusy) ...[
+                  const SizedBox(height: 8),
+                  const LinearProgressIndicator(),
+                ],
+              ],
             ),
           ),
       ],
     );
   }
 
-  Widget _buildPreviewSummary(SourceImportPreview preview) {
-    final entries = <String>[
-      for (final status in SourceImportPreviewStatus.values)
-        '${status.label} ${preview.countOf(status)}',
-    ];
+  Widget _buildPreviewSummary() {
+    // 统计在预览加载与勾选时算好（_refreshPreviewStats），build 只读缓存。
+    final entries = _previewSummary;
     return Semantics(
       liveRegion: true,
       label: entries.join(' · '),
@@ -910,7 +968,7 @@ class _AddSourceDialogState extends State<_AddSourceDialog> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _buildPreviewSummary(preview),
+        _buildPreviewSummary(),
         const SizedBox(height: 12),
         ConstrainedBox(
           constraints: BoxConstraints(maxHeight: viewport.height * .38),
@@ -932,11 +990,7 @@ class _AddSourceDialogState extends State<_AddSourceDialog> {
                     ? null
                     : (selected) {
                         setState(() {
-                          if (selected) {
-                            _selectedIndexes.add(item.index);
-                          } else {
-                            _selectedIndexes.remove(item.index);
-                          }
+                          _applyPreviewSelection(item, selected);
                           _error = null;
                         });
                       },
@@ -944,7 +998,15 @@ class _AddSourceDialogState extends State<_AddSourceDialog> {
             },
           ),
         ),
-        if (preview.hasExisting)
+        if (_busy)
+          Padding(
+            padding: const EdgeInsets.only(top: 10),
+            child: RegionStatus(
+              kind: RegionStatusKind.loading,
+              message: '正在保存 ${_selectedAddCount + _selectedUpdateCount} 个书源…',
+            ),
+          ),
+        if (_previewHasExisting)
           CheckboxListTile(
             contentPadding: EdgeInsets.zero,
             controlAffinity: ListTileControlAffinity.leading,
@@ -957,7 +1019,8 @@ class _AddSourceDialogState extends State<_AddSourceDialog> {
                     _error = null;
                   }),
           ),
-        if (preview.selectableCount == 0) _errorWithLog('没有可保存的书源，请修正内容后重新选择。'),
+        if (_previewSelectableCount == 0)
+          _errorWithLog('没有可保存的书源，请修正内容后重新选择。'),
         Padding(
           padding: const EdgeInsets.only(top: 8),
           child: Text(
@@ -1046,19 +1109,10 @@ class _AddSourceDialogState extends State<_AddSourceDialog> {
                 child: DropdownButton<String>(
                   isExpanded: true,
                   value: source.sourceKey,
-                  items: [
-                    for (final source in _sources)
-                      DropdownMenuItem(
-                        value: source.sourceKey,
-                        child: Text(
-                          '${sourceSearchDisplayName(source)}'
-                          '${_isSearchable(source) ? '' : '（不可搜）'}',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                  ],
-                  onChanged: _addingId != null ? null : _chooseSource,
+                  items: _sourceDropdownItems(source),
+                  onChanged: _addingId != null
+                      ? null
+                      : _onSourceDropdownChanged,
                 ),
               ),
             )
@@ -1126,6 +1180,87 @@ class _AddSourceDialogState extends State<_AddSourceDialog> {
     });
   }
 
+  /// 下拉一次最多构建多少条候选。书源规模大时只展示当前选中项与少量候选，
+  /// 其余通过「搜索全部书源…」打开可搜索弹窗按需查找。
+  static const int _sourcePickerLimit = 12;
+
+  /// 「搜索全部书源…」项的哨兵值；只用于触发弹窗，不会成为选中值。
+  static const String _sourcePickerSentinel = '\u0000pick-more';
+
+  bool get _sourcePickerTruncated => _sources.length > _sourcePickerLimit;
+
+  /// 截断后的下拉候选：当前选中的书源始终在列（避免 DropdownButton 断言），
+  /// 其余按原顺序补足上限。
+  List<BookSource> _pickerCandidates(BookSource selected) {
+    if (!_sourcePickerTruncated) return _sources;
+    final candidates = <BookSource>[selected];
+    final seen = <String>{selected.sourceKey};
+    for (final source in _sources) {
+      if (candidates.length >= _sourcePickerLimit) break;
+      if (seen.add(source.sourceKey)) candidates.add(source);
+    }
+    return candidates;
+  }
+
+  String _sourceLabel(BookSource source) =>
+      '${sourceSearchDisplayName(source)}'
+      '${_isSearchable(source) ? '' : '（不可搜）'}';
+
+  List<DropdownMenuItem<String>> _sourceDropdownItems(BookSource source) {
+    final truncated = _sourcePickerTruncated;
+    return <DropdownMenuItem<String>>[
+      if (truncated)
+        DropdownMenuItem(
+          value: _sourcePickerSentinel,
+          child: Text(
+            '搜索全部 ${_sources.length} 个书源…',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+        ),
+      for (final candidate in _pickerCandidates(source))
+        DropdownMenuItem(
+          value: candidate.sourceKey,
+          child: Text(
+            _sourceLabel(candidate),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+        ),
+    ];
+  }
+
+  void _onSourceDropdownChanged(String? value) {
+    if (_addingId != null) return;
+    if (value == _sourcePickerSentinel) {
+      // 哨兵项不改变当前选中源，只打开可搜索列表。
+      _openSourcePicker();
+      return;
+    }
+    _chooseSource(value);
+  }
+
+  Future<void> _openSourcePicker() async {
+    if (_blocked) return;
+    final picked = await showDialog<String>(
+      context: context,
+      barrierColor: ModuPalette.dialogScrim,
+      animationStyle: MediaQuery.disableAnimationsOf(context)
+          ? AnimationStyle.noAnimation
+          : null,
+      builder: (dialogContext) => Theme(
+        data: buildModuTheme(brightness: Theme.of(dialogContext).brightness),
+        child: _SourcePickerDialog(
+          sources: _sources,
+          selectedKey: _selectedSourceKey,
+          labelOf: _sourceLabel,
+        ),
+      ),
+    );
+    if (!mounted || picked == null) return;
+    _chooseSource(picked);
+  }
+
   Widget _buildResultTile(SearchBook result, BookSource source) {
     final shelfBook = widget.importService.buildShelfBook(
       book: result,
@@ -1154,6 +1289,230 @@ class _AddSourceDialogState extends State<_AddSourceDialog> {
           ),
         const SizedBox(height: 8),
       ],
+    );
+  }
+}
+
+/// 「搜索全部书源」弹窗：书源规模大时（如 9,000+ 条）先按关键词过滤，再按页
+/// 展示候选，每次最多渲染 [_SourcePickerDialogState._pageSize] 条，绝不为全部
+/// 候选一次性建菜单项。
+class _SourcePickerDialog extends StatefulWidget {
+  const _SourcePickerDialog({
+    required this.sources,
+    required this.selectedKey,
+    required this.labelOf,
+  });
+
+  final List<BookSource> sources;
+  final String? selectedKey;
+  final String Function(BookSource source) labelOf;
+
+  @override
+  State<_SourcePickerDialog> createState() => _SourcePickerDialogState();
+}
+
+class _SourcePickerDialogState extends State<_SourcePickerDialog> {
+  /// 每次最多展示多少条候选；其余靠输入关键词缩小范围或「加载更多」分页。
+  static const int _pageSize = 50;
+
+  final TextEditingController _queryController = TextEditingController();
+
+  /// 与 [widget.sources] 一一对应的小写检索串，避免每次按键都对全量字段重做
+  /// 小写转换与字符串拼接。
+  late final List<String> _haystack = <String>[
+    for (final source in widget.sources)
+      '${source.bookSourceName}\n${source.bookSourceUrl}\n'
+              '${source.bookSourceGroup ?? ''}'
+          .toLowerCase(),
+  ];
+
+  String _query = '';
+  int _visibleLimit = _pageSize;
+
+  @override
+  void dispose() {
+    _queryController.dispose();
+    super.dispose();
+  }
+
+  void _onQueryChanged(String value) {
+    final query = value.trim().toLowerCase();
+    if (query == _query) return;
+    setState(() {
+      _query = query;
+      // 换关键词后回到第一页，避免上一次「加载更多」放大新结果。
+      _visibleLimit = _pageSize;
+    });
+  }
+
+  /// 按当前查询词匹配候选；未输入关键词时把当前选中项置顶，避免它排到几千条
+  /// 之后看不到。返回值只用于计数与当前页渲染，不用于一次性生成菜单项。
+  List<BookSource> _matches() {
+    final query = _query;
+    final matched = <BookSource>[];
+    for (var i = 0; i < widget.sources.length; i++) {
+      if (query.isEmpty || _haystack[i].contains(query)) {
+        matched.add(widget.sources[i]);
+      }
+    }
+    final selectedKey = widget.selectedKey;
+    if (query.isEmpty && selectedKey != null) {
+      final index = matched.indexWhere(
+        (source) => source.sourceKey == selectedKey,
+      );
+      if (index > 0) matched.insert(0, matched.removeAt(index));
+    }
+    return matched;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = ModuPalette.of(context);
+    final media = MediaQuery.sizeOf(context);
+    final matches = _matches();
+    final shown = matches.length > _visibleLimit
+        ? _visibleLimit
+        : matches.length;
+    final remaining = matches.length - shown;
+    return Dialog(
+      backgroundColor: palette.surface,
+      insetPadding: const EdgeInsets.all(20),
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxWidth: 520,
+          maxHeight: media.height * .85,
+        ),
+        child: SizedBox(
+          width: double.infinity,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 8, 8, 4),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Semantics(
+                        header: true,
+                        child: Text(
+                          '选择书源',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.titleLarge,
+                        ),
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: '关闭',
+                      onPressed: () => Navigator.of(context).pop(),
+                      icon: const Icon(Icons.close_rounded),
+                    ),
+                  ],
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 20),
+                child: TextField(
+                  key: const ValueKey('source-picker-query'),
+                  controller: _queryController,
+                  autofocus: true,
+                  onChanged: _onQueryChanged,
+                  decoration: const InputDecoration(
+                    labelText: '搜索书源',
+                    hintText: '输入名称、地址或分组',
+                    prefixIcon: Icon(Icons.search_rounded, size: 19),
+                  ),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 10, 20, 4),
+                child: Text(
+                  '共 ${widget.sources.length} 个书源，匹配 ${matches.length} 个，'
+                  '已显示 $shown 个',
+                  style: TextStyle(
+                    color: palette.muted,
+                    fontSize: 11,
+                    height: 1.5,
+                  ),
+                ),
+              ),
+              Flexible(
+                child: matches.isEmpty
+                    ? const _InlineNotice(
+                        message: '没有匹配的书源，换个关键词试试。',
+                        error: false,
+                      )
+                    : ListView.builder(
+                        key: const PageStorageKey('source-picker-results'),
+                        primary: false,
+                        shrinkWrap: true,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 4,
+                        ),
+                        itemCount: shown,
+                        itemBuilder: (context, index) {
+                          final source = matches[index];
+                          final selected =
+                              source.sourceKey == widget.selectedKey;
+                          return ListTile(
+                            key: ValueKey(
+                              'source-picker-${source.sourceKey}',
+                            ),
+                            dense: true,
+                            selected: selected,
+                            title: Text(
+                              widget.labelOf(source),
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            subtitle: Text(
+                              source.sourceKey,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            trailing: selected
+                                ? const Icon(Icons.check_rounded, size: 18)
+                                : null,
+                            onTap: () =>
+                                Navigator.of(context).pop(source.sourceKey),
+                          );
+                        },
+                      ),
+              ),
+              if (remaining > 0)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
+                  child: Align(
+                    alignment: AlignmentDirectional.centerStart,
+                    child: TextButton(
+                      key: const ValueKey('source-picker-more'),
+                      onPressed: () =>
+                          setState(() => _visibleLimit += _pageSize),
+                      child: Text('加载更多（还有 $remaining 个）'),
+                    ),
+                  ),
+                ),
+              const Divider(),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    TextButton(
+                      onPressed: () => Navigator.of(context).pop(),
+                      child: const Text('取消'),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

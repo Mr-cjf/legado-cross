@@ -12,6 +12,9 @@ const String _validSourceJson =
     '"bookSourceName":"测试书源",'
     '"searchUrl":"https://example.test/s?q={{key}}"}';
 
+String _repeat(String unit, int count) =>
+    List<String>.filled(count, unit).join();
+
 void main() {
   late SourceImportService service;
 
@@ -111,6 +114,183 @@ void main() {
         '同名#2',
         '同名#3',
       });
+    });
+
+    test('粘贴文本体积按 UTF-8 字节数判定（不用 String.length）', () async {
+      const prefix =
+          '{"bookSourceUrl":"https://example.test/utf8",'
+          '"bookSourceName":"书源",';
+      final body = _repeat('中', 40);
+      final text = '$prefix"bookSourceComment":"$body"}';
+      final tokenLength = text.length;
+      expect(tokenLength, lessThan(utf8ByteLengthOf(text)));
+      final limited = SourceImportService(
+        createDefaultAppServices(),
+        maxImportBytes: tokenLength,
+      );
+
+      await expectLater(
+        limited.importFromInput(text),
+        throwsA(
+          isA<SourceImportException>()
+              .having((error) => error.canRetry, 'canRetry', isFalse)
+              .having((error) => error.message, 'message', contains('过大')),
+        ),
+      );
+      expect(await limited.services.repository.getAll(), isEmpty);
+
+      // 阈值等于 UTF-8 字节数时同一内容导入成功。
+      final exact = await SourceImportService(
+        createDefaultAppServices(),
+        maxImportBytes: utf8ByteLengthOf(text),
+      ).importFromInput(text);
+      expect(exact.importedCount, 1);
+    });
+  });
+
+  group('书源地址下载', () {
+    const url = 'https://example.test/sources.json';
+
+    test('下载带 64 MiB 响应上限与 300 秒超时，URL 导入按文件上限判定体积', () async {
+      final comment = _repeat('a', 2 * 1024 * 1024 + 1024);
+      final text =
+          '{"bookSourceUrl":"https://example.test/big","bookSourceName":"大文件书源",'
+          '"bookSourceComment":"$comment",'
+          '"searchUrl":"https://example.test/s?q={{key}}"}';
+      final client = FakeSourceHttpClient(<String, Object>{url: text});
+      final urlService = SourceImportService(
+        createDefaultAppServices(innerHttpClient: client),
+      );
+
+      final preview = await urlService.previewFromInput(url);
+      expect(preview.items.single.status, SourceImportPreviewStatus.add);
+      final outcome = await urlService.importFromInput(url);
+
+      expect(outcome.importedCount, 1);
+      expect(client.requests, hasLength(2));
+      for (final request in client.requests) {
+        expect(request.url, url);
+        expect(request.maxResponseBytes, 64 * 1024 * 1024);
+        expect(request.timeout, const Duration(seconds: 300));
+      }
+      final all = await urlService.services.repository.getAll();
+      expect(all.single.bookSourceComment, comment);
+    });
+
+    test('响应体上限与文本上限跟随 maxFileImportBytes 配置', () async {
+      final client = FakeSourceHttpClient(<String, Object>{
+        url: _validSourceJson,
+      });
+      final urlService = SourceImportService(
+        createDefaultAppServices(innerHttpClient: client),
+        maxFileImportBytes: 100,
+      );
+
+      await expectLater(
+        urlService.importFromInput(url),
+        throwsA(
+          isA<SourceImportException>()
+              .having((error) => error.canRetry, 'canRetry', isFalse)
+              .having((error) => error.message, 'message', contains('过大')),
+        ),
+      );
+      await expectLater(
+        urlService.previewFromInput(url),
+        throwsA(
+          isA<SourceImportException>().having(
+            (error) => error.message,
+            'message',
+            contains('过大'),
+          ),
+        ),
+      );
+      expect(client.requests, hasLength(2));
+      for (final request in client.requests) {
+        expect(request.maxResponseBytes, 100);
+      }
+      expect(await urlService.services.repository.getAll(), isEmpty);
+    });
+
+    test('响应体超限提示改用本地文件导入且不可重试', () async {
+      final client = _ErrorSourceHttpClient(
+        const SourceResponseLimitException(limit: 100, receivedBytes: 101),
+      );
+      final urlService = SourceImportService(
+        createDefaultAppServices(innerHttpClient: client),
+        maxFileImportBytes: 100,
+      );
+
+      await expectLater(
+        urlService.importFromInput(url),
+        throwsA(
+          isA<SourceImportException>()
+              .having((error) => error.canRetry, 'canRetry', isFalse)
+              .having(
+                (error) => error.message,
+                'message',
+                '下载的书源内容过大（超过 100 字节），请改用本地文件导入。',
+              )
+              .having(
+                (error) => error.detail,
+                'detail',
+                contains('response_too_large'),
+              ),
+        ),
+      );
+      expect(client.requests, hasLength(1));
+      expect(client.requests.single.maxResponseBytes, 100);
+      expect(await urlService.services.repository.getAll(), isEmpty);
+    });
+
+    test('下载超时提示检查网络且可重试', () async {
+      final client = _ErrorSourceHttpClient(
+        TimeoutException('请求超时（300000ms）'),
+      );
+      final urlService = SourceImportService(
+        createDefaultAppServices(innerHttpClient: client),
+      );
+
+      await expectLater(
+        urlService.previewFromInput(url),
+        throwsA(
+          isA<SourceImportException>()
+              .having((error) => error.canRetry, 'canRetry', isTrue)
+              .having(
+                (error) => error.message,
+                'message',
+                '下载书源超时，请检查网络后重试。',
+              )
+              .having((error) => error.detail, 'detail', contains('请求超时')),
+        ),
+      );
+      expect(client.requests.single.timeout, const Duration(seconds: 300));
+      expect(await urlService.services.repository.getAll(), isEmpty);
+    });
+
+    test('其它下载异常仍提示无法连接服务器', () async {
+      final client = _ErrorSourceHttpClient(Exception('connection refused'));
+      final urlService = SourceImportService(
+        createDefaultAppServices(innerHttpClient: client),
+      );
+
+      await expectLater(
+        urlService.importFromInput(url),
+        throwsA(
+          isA<SourceImportException>()
+              .having((error) => error.canRetry, 'canRetry', isTrue)
+              .having(
+                (error) => error.message,
+                'message',
+                '下载书源失败：无法连接服务器，请检查地址与网络。',
+              )
+              .having(
+                (error) => error.detail,
+                'detail',
+                contains('connection refused'),
+              ),
+        ),
+      );
+      expect(await urlService.services.repository.getAll(), isEmpty);
     });
   });
 
@@ -487,4 +667,21 @@ class _ScriptedSearchParser extends SourceParser {
     searchCalls++;
     return onCall(searchCalls);
   }
+}
+
+/// 抛出预设异常（含非 Exception 的 [SourceResponseLimitException]）并记录请求。
+class _ErrorSourceHttpClient implements SourceHttpClient {
+  _ErrorSourceHttpClient(this.error);
+
+  final Object error;
+  final List<SourceRequest> requests = <SourceRequest>[];
+
+  @override
+  Future<SourceResponse> send(SourceRequest request) async {
+    requests.add(request);
+    throw error;
+  }
+
+  @override
+  void close() {}
 }

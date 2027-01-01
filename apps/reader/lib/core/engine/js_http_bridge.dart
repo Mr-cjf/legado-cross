@@ -29,10 +29,16 @@ typedef JsHttpHostResolver = Future<List<String>> Function(String host);
 ///   跨协议/主机/端口、userinfo 与私网字面量跳转一律拒绝；
 /// - 不设置代理；所有入口（`ajax` / `connect` / `get` / `post`）继承书源
 ///   静态请求头（[RuleContext.sourceHeaders]），与允许白名单取交集：白名单
-///   之外的项（含 Accept-Encoding、Referer）、敏感头（Cookie、Authorization、
-///   Proxy-* 等）与非法值（控制字符/超长）静默剔除，绝不外发；`get` /
+///   之外的项（如 Accept-Encoding）、敏感头（Cookie、Authorization、
+///   Proxy-* 等）与非法值（控制字符/超长）静默剔除，绝不外发；书源级
+///   `Referer` / `X-Requested-With` 在允许白名单内，可随请求外发；`get` /
 ///   `post` 的显式请求头仍按白名单校验（敏感头与非法头直接拒绝）并大小写
 ///   不敏感覆盖同名书源头；
+/// - `java.ajax(url,{json})` 支持 Legado 的尾随 URL 选项串：`,{...}` 解析为
+///   JSON 对象，其中 `headers` 经白名单/敏感头过滤后作为本次请求头覆盖同名
+///   书源头，URL 主体不带选项串；选项串存在且最终没有 `Referer` 时用
+///   [baseUri] 兜底；选项串非法（非 JSON 对象）时不做拆分，整条按 URL
+///   处理（保持原有降级行为，不抛解析异常）；
 /// - 书源 `enabledCookieJar` 开关透传到每一跳 [SourceRequest]：`true` 时由
 ///   客户端保存响应 `Set-Cookie`，`false` 时不保存但仍附带已有 Cookie；
 ///   connect 与 `get` / `post` 共用同一份响应头白名单
@@ -170,6 +176,11 @@ class JsHttpBridge {
   static const int defaultMaxRequestsPerEvaluation = 32;
   static const int defaultMaxResponseBytes = 2 * 1024 * 1024;
   static const int maxUrlLength = 8192;
+
+  /// `java.ajax` 尾随选项串（`,{json}`）的最大长度；超出不做拆分、原样按
+  /// URL 处理。
+  static const int maxAjaxOptionLength = 16 * 1024;
+
   static const int maxOutputChars = 2 * 1024 * 1024;
 
   /// 文本请求体上限（UTF-8 字节）：超出即拒绝，不截断、不重发。
@@ -188,7 +199,9 @@ class JsHttpBridge {
     'cache-control',
     'content-type',
     'pragma',
+    'referer',
     'user-agent',
+    'x-requested-with',
   };
 
   static const Set<String> _sensitiveHeaderNames = <String>{
@@ -336,7 +349,7 @@ class JsHttpBridge {
   /// 书源静态请求头与允许白名单取交集（小写键）。
   ///
   /// 只保留 [_allowedRequestHeaders] 内、非敏感、名/值长度受限且不含控制
-  /// 字符的条目；白名单之外的公开项（如 Accept-Encoding、Referer）、敏感头
+  /// 字符的条目；白名单之外的公开项（如 Accept-Encoding）、敏感头
   /// （Cookie、Authorization、Proxy-* 等）与畸形/超长/CRLF 值一律静默丢弃，
   /// 绝不外发；请求级白名单校验不受影响。
   static Map<String, String> _sanitizeSourceHeaders(Map<String, String> raw) {
@@ -362,13 +375,14 @@ class JsHttpBridge {
     return Map<String, String>.unmodifiable(filtered);
   }
 
-  /// 映射 `java.ajax(url)`、`java.connect(url)`、`java.get(url[, headers])`
+  /// 映射 `java.ajax(url,{json})`、`java.connect(url)`、`java.get(url[, headers])`
   /// 与 `java.post(url, body[, headers])` 到 JS 可调用回调。
   ///
   /// 四个入口共用同一份 [_fetch] 校验（同源、静态公网校验、超时、请求预算、
   /// 响应体上限、3xx 逐跳跟随/拒绝）；所有入口继承书源静态请求头，`get` /
   /// `post` 的显式头经白名单校验后覆盖同名书源头，`post` 必须显式传入有界
-  /// UTF-8 文本请求体。
+  /// UTF-8 文本请求体。`ajax` 额外解析 Legado 的 `url,{json}` 尾随选项串，
+  /// 只取其中 `headers` 并沿用同一白名单/敏感头过滤（见 [_fetchAjax]）。
   ///
   /// 返回形态（当前实现策略）：
   /// - `ajax` 仍返回纯文本正文（截断到 [maxOutputChars]），不改既有语义；
@@ -390,8 +404,7 @@ class JsHttpBridge {
     return (List<Object?> args) async {
       switch (name) {
         case 'ajax':
-          final response = await fetch(_argumentAt(args, 0));
-          return _truncate(response.body);
+          return _truncate((await _fetchAjax(args)).body);
         case 'connect':
           return _describe(await fetch(_argumentAt(args, 0)));
         case 'get':
@@ -402,6 +415,133 @@ class JsHttpBridge {
           throw const JsHttpBridgeException('unsupported_bridge');
       }
     };
+  }
+
+  /// 执行 `java.ajax(url)`：解析 Legado 的 `url,{json}` 尾随选项串后按既有
+  /// [resolve] 与 [_fetch] 校验发送（同源 / 公网 / 无 userinfo / 重定向 /
+  /// 请求预算 / 响应体上限 / Cookie 开关透传均与其它入口一致）。
+  ///
+  /// 选项串只取 `headers` 对象，经 [_sanitizeOptionHeaders] 与书源静态头同一
+  /// 套白名单/敏感头/长度/控制字符过滤后作为本次请求头（大小写不敏感覆盖
+  /// 同名书源静态头）；选项串其它键（`method`/`body`/`charset`/`timeout` 等）
+  /// 当前实现忽略，不改变请求形态。
+  ///
+  /// 选项串存在且选项与书源静态头都没有 `Referer` 时，用 [baseUri] 兜底
+  /// 一个 `referer`；无选项串的旧式 `java.ajax(url)` 调用完全继承原行为，
+  /// 不追加任何请求头。
+  Future<SourceResponse> _fetchAjax(List<Object?> args) async {
+    final raw = args.isNotEmpty ? args[0] : null;
+    if (raw is! String) {
+      throw const JsHttpBridgeException('invalid_request');
+    }
+    final parsed = _splitAjaxOptionString(raw);
+    var headers = parsed.headers;
+    if (parsed.hasOptions &&
+        !headers.containsKey('referer') &&
+        !_sourceHeaders.containsKey('referer')) {
+      final referer = _defaultAjaxReferer();
+      if (referer != null) {
+        headers = Map<String, String>.unmodifiable(<String, String>{
+          ...headers,
+          'referer': referer,
+        });
+      }
+    }
+    return _fetch(
+      resolve(parsed.url),
+      _BridgeRequest(method: 'GET', headers: headers),
+    );
+  }
+
+  /// 解析 Legado `java.ajax` 的 `url,{json}` 尾随选项串。
+  ///
+  /// 从右向左扫描 `,{...}` 候选：仅当 `,{` 之后的文本能按严格 JSON 解析为
+  /// 对象、且逗号前有非空 URL 主体时才拆分（与 `url_utils.splitUrlOptions`
+  /// 同一扫描策略，但非法选项不抛异常）。选项串不合法（非 JSON 对象、超长、
+  /// 缺少 URL 主体）时原样返回整条文本与空头表，`hasOptions` 为 false，交由
+  /// 既有 [resolve] 按 URL 处理。
+  ({String url, Map<String, String> headers, bool hasOptions})
+  _splitAjaxOptionString(String raw) {
+    final text = raw.trim();
+    if (text.isEmpty ||
+        !text.endsWith('}') ||
+        text.length > maxUrlLength + maxAjaxOptionLength) {
+      return (url: raw, headers: const <String, String>{}, hasOptions: false);
+    }
+    var searchFrom = text.length - 1;
+    while (searchFrom >= 0) {
+      final comma = text.lastIndexOf(',', searchFrom);
+      if (comma < 0) break;
+      var brace = comma + 1;
+      while (brace < text.length &&
+          _isStructuralJsonWhitespace(text.codeUnitAt(brace))) {
+        brace++;
+      }
+      if (brace < text.length && text[brace] == '{') {
+        final optionText = text.substring(brace);
+        if (optionText.length <= maxAjaxOptionLength) {
+          final decoded = _tryDecodeJsonObject(optionText);
+          if (decoded != null) {
+            final urlPart = text.substring(0, comma).trim();
+            if (urlPart.isNotEmpty) {
+              return (
+                url: urlPart,
+                headers: _sanitizeOptionHeaders(decoded['headers']),
+                hasOptions: true,
+              );
+            }
+          }
+        }
+      }
+      searchFrom = comma - 1;
+    }
+    return (url: raw, headers: const <String, String>{}, hasOptions: false);
+  }
+
+  /// 严格 JSON 对象解析：非对象或非法 JSON 一律返回 null（不抛异常）。
+  static Map<String, dynamic>? _tryDecodeJsonObject(String text) {
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(text);
+    } catch (_) {
+      return null;
+    }
+    if (decoded is! Map) return null;
+    final result = <String, dynamic>{};
+    for (final entry in decoded.entries) {
+      final key = entry.key;
+      if (key is! String) return null;
+      result[key] = entry.value;
+    }
+    return result;
+  }
+
+  /// 是否为 JSON 结构空白（空格 / 制表 / 换行 / 回车）。
+  static bool _isStructuralJsonWhitespace(int unit) =>
+      unit == 0x20 || unit == 0x09 || unit == 0x0a || unit == 0x0d;
+
+  /// 选项串 `headers` 过滤：复用书源静态头的白名单/敏感头/长度/控制字符
+  /// 规则，只保留键与值都为 String 的条目；白名单外与敏感头静默剔除
+  /// （不因请求头拒绝整条 `java.ajax` 调用）。
+  static Map<String, String> _sanitizeOptionHeaders(Object? raw) {
+    if (raw is! Map) return const <String, String>{};
+    final pairs = <String, String>{};
+    for (final entry in raw.entries) {
+      final name = entry.key;
+      final value = entry.value;
+      if (name is! String || value is! String) continue;
+      pairs[name] = value;
+    }
+    if (pairs.isEmpty) return const <String, String>{};
+    return _sanitizeSourceHeaders(pairs);
+  }
+
+  /// `java.ajax` 缺省 `Referer`：有选项串且最终没有 `Referer` 时用 [baseUri]
+  /// 兜底；基址含查询串或片段时不外发，避免把书源地址参数带进 Referer。
+  String? _defaultAjaxReferer() {
+    if (!_isHttpScheme(baseUri.scheme) || baseUri.host.isEmpty) return null;
+    if (baseUri.query.isNotEmpty || baseUri.fragment.isNotEmpty) return null;
+    return baseUri.toString();
   }
 
   /// 构造 `get` / `post` 的只读 JS 响应对象：`body()` / `header(name)` /

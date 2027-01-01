@@ -26,8 +26,13 @@ class HttpLogEntry {
 
   static String? _sanitizeError(String? error) {
     if (error == null) return null;
+    // 先截断到有界前缀再脱敏，避免超长错误文本的正则扫描拖慢日志构造。
+    final bounded = HttpLogSanitizer.truncateUtf8(
+      error,
+      HttpLogSanitizer.maxBodyBytes * 4,
+    );
     return HttpLogSanitizer.truncateUtf8(
-      HttpLogSanitizer.sanitizeUrl(HttpLogSanitizer.redactBody(error)),
+      HttpLogSanitizer.sanitizeUrl(HttpLogSanitizer.redactBody(bounded)),
       HttpLogSanitizer.maxBodyBytes,
     );
   }

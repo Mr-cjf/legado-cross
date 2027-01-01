@@ -59,14 +59,26 @@ class AtomicStoreHooks {
     this.writeFile,
     this.renameFile,
     this.deleteFile,
+    this.copyFile,
     this.onBackupCleanupError,
   });
 
   /// 写入并 flush 文件内容；默认 `file.writeAsString(contents, flush: true)`。
+  ///
+  /// 备份轮转快速路径（旧主文件已确认有效且指纹未变）改为按字节复制（见
+  /// [copyFile]），**不再**经本回调重写备份内容；本回调仍用于临时主文件写入
+  /// 与完整校验路径的备份写入。
   final Future<void> Function(File file, String contents)? writeFile;
 
   /// 原子替换目标文件；默认 `source.rename(target.path)`。
   final Future<void> Function(File source, File target)? renameFile;
+
+  /// 复制文件字节（备份轮转快速路径）；默认 `source.copy(target.path)`。
+  ///
+  /// 仅在旧主文件「已确认有效且指纹未变」时用于轮转备份：该路径不调用
+  /// [writeFile]，也不再读入并解析旧主文件。注入失败按本次写入失败处理，
+  /// 既有备份与原主文件保持不变。
+  final Future<void> Function(File source, File target)? copyFile;
 
   /// 删除文件；默认 `file.delete()`。
   final Future<void> Function(File file)? deleteFile;
@@ -82,6 +94,9 @@ class AtomicStoreHooks {
 /// - 临时文件写在目标同目录并 flush，再原子重命名覆盖目标（Windows 已验证可替换）；
 ///   临时文件名带进程号与实例标识，避免多实例撞名；
 /// - 发布前把有效的旧主文件轮转为备份（`backupPath`，默认 `$path.bak`）；
+///   已确认有效（本实例写入且写入内容通过 `isValid` 自检、或读取校验通过，
+///   且主文件指纹未变）的旧主文件直接按字节复制为备份（走
+///   [AtomicStoreHooks.copyFile]，不再写入），不再重新读取、解析并重建整份内容；
 /// - 写入失败向上抛出，不删除唯一有效副本，不提前提交；
 /// - 读取时主文件损坏回退有效备份并标记 [StoredJson.recoveredFromBackup]，
 ///   主备均损坏抛出 [AtomicStoreCorruptException]。
@@ -99,6 +114,12 @@ class AtomicJsonStore {
   bool _closed = false;
   Object? _firstWriteError;
   StackTrace? _firstWriteErrorStack;
+
+  /// 主文件「已确认有效」的指纹（见 [AtomicJsonStore._fingerprintMain]）。
+  ///
+  /// 用于让备份轮转跳过「重新读取并解析整份旧主文件」；为空或与当前主文件
+  /// 指纹不符时回退到完整的读取 + 校验流程。
+  _ValidatedMain? _validatedMain;
 
   static int _instanceSeq = 0;
   late final String _tempTag =
@@ -118,6 +139,18 @@ class AtomicJsonStore {
   /// 有效数据（影响发布前清理备份与轮转备份能否覆盖既有备份）。由调用方按自身
   /// envelope 语义传入，避免「可解析但内容非法」的主文件被当作有效数据。
   ///
+  /// 轮转备份轻量化：主文件经本实例写入成功，或经 [read] 完整校验通过后，会记录
+  /// 其指纹（大小、修改时间、头部字节）与校验口径 [isValid]。下次写盘时若指纹与
+  /// 校验口径都未变（主文件未被外部改写），直接把旧主文件字节复制为备份（走
+  /// [AtomicStoreHooks.copyFile]，不写临时内容、不读盘解析），不再 `readAsString`
+  /// + `jsonDecode` + [isValid] 重建模型；指纹或口径变化时回退到完整校验，校验
+  /// 不通过仍保留既有有效备份。
+  ///
+  /// 写入内容自检：[isValid] 提供时，发布前会用内存中的 [value] 调用一次它（不读
+  /// 盘）确认「本次写入的内容本身满足校验」。自检不成立（含抛出）时不把新主文件
+  /// 记为「已确认有效」——否则下次写盘会用无效主文件覆盖唯一有效备份；此时下次
+  /// 轮转回退完整校验，校验不通过仍保留既有有效备份。
+  ///
   /// [preserveExistingAt] 提供且主文件存在时，发布新主文件前先把主文件原子重命名
   /// 到该路径（保留原始字节，不删除、不轮转备份）；重命名失败则本次写入整体失败，
   /// 主文件原样保留、不写入任何内容。
@@ -136,6 +169,9 @@ class AtomicJsonStore {
     } catch (error, stack) {
       return Future<void>.error(error, stack);
     }
+    // 写入内容自检（只用内存值，不读盘）：不成立时绝不把新主文件记为「已确认
+    // 有效」，避免下次轮转备份时用无效主文件覆盖唯一有效备份。
+    final contentValid = _acceptsContent(value, isValid);
     final completer = Completer<void>();
     _queue = _queue.then((_) async {
       try {
@@ -144,6 +180,7 @@ class AtomicJsonStore {
           retainBackup: retainBackup,
           isValid: isValid,
           preserveExistingAt: preserveExistingAt,
+          writtenContentValid: contentValid,
         );
         completer.complete();
       } catch (error, stack) {
@@ -210,6 +247,7 @@ class AtomicJsonStore {
     required bool retainBackup,
     bool Function(Map<String, Object?> value)? isValid,
     String? preserveExistingAt,
+    required bool writtenContentValid,
   }) async {
     final target = File(path);
     final dir = target.parent;
@@ -244,6 +282,10 @@ class AtomicJsonStore {
       if (!published) await _tryDelete(temp);
     }
 
+    // 刚发布的主文件内容由本实例写出：只有写入内容通过 isValid 自检才记下指纹，
+    // 后续轮转备份可直接复制字节；未通过则清空标记，下次回退完整校验。
+    await _rememberMainValid(isValid, writtenContentValid: writtenContentValid);
+
     if (!retainBackup && !backupHandledBeforePublish) {
       await _cleanupBackupAfterPublish();
     }
@@ -268,6 +310,13 @@ class AtomicJsonStore {
     bool Function(Map<String, Object?> value)? isValid,
   ) async {
     if (!await target.exists()) return;
+    final fingerprint = await _fingerprintMain(isValid);
+    if (fingerprint == null) return; // 主文件不可访问：保留已有备份，不覆盖。
+    if (_matchesKnownValidMain(fingerprint)) {
+      // 已确认有效且指纹未变：直接复制旧主文件字节为备份（不读入内存、不解析）。
+      await _writeBackupBytes(target);
+      return;
+    }
     final String current;
     try {
       current = await target.readAsString();
@@ -292,11 +341,9 @@ class AtomicJsonStore {
       if (!accepted) return;
     }
 
-    final backup = File(backupPath);
-    final backupDir = backup.parent;
-    if (!await backupDir.exists()) {
-      await backupDir.create(recursive: true);
-    }
+    // 本次完整校验确认主文件有效：记下指纹，后续写盘可走复制快速路径。
+    _validatedMain = fingerprint;
+    final backup = await _prepareBackupFile();
     final backupTemp = File('${backup.path}.$_tempTag.${_tempSeq++}.tmp');
     try {
       await _writeFile(backupTemp, current);
@@ -304,6 +351,101 @@ class AtomicJsonStore {
     } catch (_) {
       await _tryDelete(backupTemp);
       rethrow;
+    }
+  }
+
+  /// 把已确认有效的旧主文件字节复制为备份（临时文件 + 原子重命名）。
+  Future<void> _writeBackupBytes(File source) async {
+    final backup = await _prepareBackupFile();
+    final backupTemp = File('${backup.path}.$_tempTag.${_tempSeq++}.tmp');
+    try {
+      await _copyFile(source, backupTemp);
+      await _renameFile(backupTemp, backup);
+    } catch (_) {
+      await _tryDelete(backupTemp);
+      rethrow;
+    }
+  }
+
+  Future<File> _prepareBackupFile() async {
+    final backup = File(backupPath);
+    final backupDir = backup.parent;
+    if (!await backupDir.exists()) {
+      await backupDir.create(recursive: true);
+    }
+    return backup;
+  }
+
+  /// 计算主文件当前指纹；主文件不存在或不可访问时返回 null。
+  Future<_ValidatedMain?> _fingerprintMain(
+    bool Function(Map<String, Object?> value)? isValid,
+  ) async {
+    final file = File(path);
+    try {
+      final stat = await file.stat();
+      if (stat.type != FileSystemEntityType.file) return null;
+      final handle = await file.open();
+      try {
+        final size = await handle.length();
+        final sampleSize = size < _fingerprintSampleBytes
+            ? size
+            : _fingerprintSampleBytes;
+        final head = sampleSize <= 0
+            ? const <int>[]
+            : await handle.read(sampleSize);
+        return _ValidatedMain(size, stat.modified, isValid, head);
+      } finally {
+        await handle.close();
+      }
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 主文件是否已被确认有效（内容指纹与校验口径都未变）。
+  bool _matchesKnownValidMain(_ValidatedMain current) {
+    final known = _validatedMain;
+    if (known == null) return false;
+    if (known.size != current.size) return false;
+    if (known.modified != current.modified) return false;
+    if (known.isValid != current.isValid) return false;
+    return _sameSampleBytes(known.head, current.head);
+  }
+
+  static bool _sameSampleBytes(List<int> a, List<int> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
+
+  /// 记录主文件当前指纹为「已确认有效」；取不到指纹时清空（后续走完整校验）。
+  ///
+  /// [writtenContentValid] 为 false 表示本实例刚发布的内存内容未通过调用方
+  /// [isValid] 自检（已发布成功但不可信）：清空标记，绝不把它记为已确认有效。
+  Future<void> _rememberMainValid(
+    bool Function(Map<String, Object?> value)? isValid, {
+    bool writtenContentValid = true,
+  }) async {
+    if (!writtenContentValid) {
+      _validatedMain = null;
+      return;
+    }
+    _validatedMain = await _fingerprintMain(isValid);
+  }
+
+  /// 用内存中的写入值调用调用方校验（不读盘）；未提供 [isValid] 时默认口径
+  /// （顶层是 JSON 对象）对 `Map` 恒成立，抛出异常视为不成立。
+  static bool _acceptsContent(
+    Map<String, Object?> value,
+    bool Function(Map<String, Object?> value)? isValid,
+  ) {
+    if (isValid == null) return true;
+    try {
+      return isValid(value);
+    } catch (_) {
+      return false;
     }
   }
 
@@ -317,6 +459,12 @@ class AtomicJsonStore {
     final hook = _hooks.renameFile;
     if (hook != null) return hook(source, target);
     return source.rename(target.path);
+  }
+
+  Future<void> _copyFile(File source, File target) {
+    final hook = _hooks.copyFile;
+    if (hook != null) return hook(source, target);
+    return source.copy(target.path);
   }
 
   Future<void> _deleteFile(File file) {
@@ -342,6 +490,8 @@ class AtomicJsonStore {
   }) async {
     final main = await _tryRead(File(path), isValid);
     if (main.ok) {
+      // 主文件刚通过完整校验：记下指纹，后续写盘轮转备份可直接复制字节。
+      await _rememberMainValid(isValid);
       return StoredJson(
         value: main.value!,
         recoveredFromBackup: false,
@@ -392,7 +542,16 @@ class AtomicJsonStore {
     File file,
     bool Function(Map<String, Object?> value)? isValid,
   ) async {
+    if (file.path == path) {
+      final fingerprint = await _fingerprintMain(isValid);
+      if (fingerprint != null && _matchesKnownValidMain(fingerprint)) {
+        return true; // 已确认有效且指纹未变：无需重新读取并解析整份内容。
+      }
+    }
     final outcome = await _tryRead(file, isValid);
+    if (outcome.ok && file.path == path) {
+      await _rememberMainValid(isValid);
+    }
     return outcome.ok;
   }
 
@@ -420,9 +579,7 @@ class AtomicJsonStore {
       return _ReadOutcome.corrupt('JSON 解析失败：${error.message}');
     }
     if (decoded is! Map) {
-      return _ReadOutcome.corrupt(
-        '顶层必须是 JSON 对象，实际为 ${decoded.runtimeType}',
-      );
+      return _ReadOutcome.corrupt('顶层必须是 JSON 对象，实际为 ${decoded.runtimeType}');
     }
     final value = Map<String, Object?>.from(decoded);
     if (isValid != null) {
@@ -464,4 +621,19 @@ class _ReadOutcome {
   final bool missing;
   final Map<String, Object?>? value;
   final String? error;
+}
+
+/// 主文件指纹采样的头部字节数。
+const int _fingerprintSampleBytes = 64;
+
+/// 主文件「已确认有效」的指纹：内容大小、修改时间、头部字节与校验口径。
+class _ValidatedMain {
+  const _ValidatedMain(this.size, this.modified, this.isValid, this.head);
+
+  final int size;
+  final DateTime modified;
+  final bool Function(Map<String, Object?> value)? isValid;
+
+  /// 主文件开头至多 [_fingerprintSampleBytes] 字节，用于识别同大小改写。
+  final List<int> head;
 }

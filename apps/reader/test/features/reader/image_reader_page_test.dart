@@ -590,7 +590,7 @@ void main() {
     expect(controller.bookmarksFor(_book.id), [1]);
   });
 
-  testWidgets('明确文字书源即使正文附图文块也按文字排版', (tester) async {
+  testWidgets('文字源章节带 imageStyle=FULL 图文块时按图文流排版', (tester) async {
     final controller = _controller(
       _FixtureRepository(
         sourceType: 0,
@@ -625,13 +625,55 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.byType(ReaderImageFlow), findsNothing, reason: '明确文字书源不走图文流');
+    expect(find.byType(ReaderImageFlow), findsOneWidget, reason: '文字源章节带 imageStyle=FULL 图文块时按图文流排版');
+    expect(find.textContaining('块内文字'), findsOneWidget);
     expect(
       find.textContaining('第一段文字，附一张图。', findRichText: true),
-      findsOneWidget,
+      findsNothing,
+      reason: '块存在时不再重复呈现正文文本',
     );
-    expect(find.text('块内文字'), findsNothing, reason: '文字排版只呈现正文内容');
-    expect(imageRequests, 0, reason: '文字排版不请求附图块');
+    expect(imageRequests, 1, reason: '图文流请求图片块');
+  });
+
+  testWidgets('文字源章节有 blocks 时渲染 ReaderImageFlow，不显示『本章暂无图文内容』', (tester) async {
+    final controller = _controller(
+      _FixtureRepository(
+        sourceType: 0,
+        onToc: () async => const [
+          ChapterInfo(title: '海边', url: 'https://pictures.example/book/first'),
+        ],
+        onChapter: (_) async => const ChapterText(
+          title: '海边',
+          content: '',
+          fromCache: false,
+          blocks: [
+            ContentBlock(type: ContentBlock.typeText, text: '块内文字'),
+            ContentBlock(
+              type: ContentBlock.typeImage,
+              src: 'art/attached.png',
+              alt: '附图',
+            ),
+          ],
+        ),
+      ),
+    );
+    var imageRequests = 0;
+    await _pumpReader(
+      tester,
+      ReaderPage(
+        book: _book,
+        controller: controller,
+        imageLoader: (_) {
+          imageRequests++;
+          return _PendingImage()..complete();
+        },
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(ReaderImageFlow), findsOneWidget, reason: '文字源章节带图文块时按图文流渲染');
+    expect(find.text('本章暂无图文内容'), findsNothing);
+    expect(find.textContaining('块内文字'), findsOneWidget);
+    expect(imageRequests, 1, reason: '图文流请求图片块');
   });
 
   testWidgets('来源元数据缺失时缓存图文块仍按图文流回读', (tester) async {

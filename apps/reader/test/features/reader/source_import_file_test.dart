@@ -399,10 +399,10 @@ void main() {
       expect(fileOutcome.hasFailures, isFalse);
     });
 
-    test('默认上限为 16 MiB，超过原 2 MiB 的文件可以正常导入', () async {
+    test('默认上限为 64 MiB，超过原 2 MiB 的文件可以正常导入', () async {
       final manualOnly = SourceImportService(services);
       expect(manualOnly.maxImportBytes, 2 * 1024 * 1024);
-      expect(manualOnly.maxFileImportBytes, 16 * 1024 * 1024);
+      expect(manualOnly.maxFileImportBytes, 64 * 1024 * 1024);
 
       final comment = _repeat('a', 2 * 1024 * 1024 + 1024);
       final text =
@@ -411,7 +411,7 @@ void main() {
           '"searchUrl":"https://example.test/s?q={{key}}"}';
       final bytes = _bytesOf(text);
       expect(bytes.length, greaterThan(2 * 1024 * 1024));
-      expect(bytes.length, lessThan(16 * 1024 * 1024));
+      expect(bytes.length, lessThan(64 * 1024 * 1024));
       final file = _FakePlatformFile(
         name: 'big.json',
         chunks: <Uint8List>[bytes],
@@ -427,6 +427,32 @@ void main() {
       final all = await services.repository.getAll();
       expect(all.single.bookSourceUrl, 'https://example.test/big');
       expect(all.single.bookSourceComment, comment);
+    });
+  });
+
+  group('sourceKey 线性分配', () {
+    test('allocateSourceKeyInto 结果与 allocateSourceKey 一致并登记新键', () {
+      const url = 'https://example.test/same';
+      final occupied = <String>{url};
+
+      final first = BookSource.allocateSourceKeyInto(url, '甲', occupied);
+      expect(first, BookSource.allocateSourceKey(url, '甲', <String>[url]));
+
+      final second = BookSource.allocateSourceKeyInto(url, '甲', occupied);
+      expect(
+        second,
+        BookSource.allocateSourceKey(url, '甲', <String>[url, first]),
+      );
+      expect(second, '$first~2');
+      expect(occupied, <String>{url, first, second});
+    });
+
+    test('allocateSourceKey 不写入传入的已占用键集合', () {
+      const url = 'https://example.test/same';
+      final occupied = <String>{url};
+      final key = BookSource.allocateSourceKey(url, '甲', occupied);
+      expect(key, isNot(url));
+      expect(occupied, <String>{url});
     });
   });
 

@@ -6,7 +6,7 @@
 | 需求名称 | 书源风控自适应与风控可见（首期 S1–S6）＋ 挑战页识别与自动人机验证闭环（二期 P1–P2 与统一 Dart 验证宿主） |
 | 绑定功能分支 | dsh-b77b8a6f-da1f |
 | 目标合并分支 | main |
-| 需求状态 | 待验收（首期 S1–S6 与二期 P1–P2 本地实现完成；首期离线全量验证通过，二期 `flutter analyze --no-pub` 无 issue、分批串行定向测试 277 通过 0 失败；**全量 `flutter test` 未在本容器跑**，交由 GitHub CI；尚未建 PR / 合并；真实站点风控效果仅命中 1 条 403 挑战页，真机验证弹窗未实测） |
+| 需求状态 | 已验收并已合并，随 `1.0.17+18` 发布 `preview-4f6cc58`（PR #29 合并 `4f6cc58`；Release id `505855316`；CI run `53039303607` success；四资产 sha256 与 `SHA256SUMS.txt` 核对一致；首期离线全量验证通过，二期 `flutter analyze --no-pub` 无 issue、分批串行定向测试 277 通过 0 失败，全量 `flutter test` 已交由 GitHub CI 通过；真实站点风控效果仅命中 1 条 403 挑战页，真机验证弹窗仍未实测） |
 | 创建日期 | 2027-01-01 |
 | 更新日期 | 2027-01-01 |
 
@@ -138,6 +138,7 @@ legado-cross 阅读器（`apps/reader`）的引擎在站点风控面前既不收
 - **二期 P2 引擎闭环**：已完成（`browser_await_target.dart`、`source_parser.dart` 挑战恢复闭环、`app_services` / `source_debugger` 透传与测试）。
 - **二期统一验证宿主**：已完成（`inappwebview_source_browser_await_host.dart`、`app_runtime.dart` / `main.dart` / `reader_shell.dart` 接线、`flutter_inappwebview: 6.1.5`、`java.startBrowserAwait` 同走统一宿主）。
 - **二期收尾（2027-01-01）**：需求文档、索引与能力矩阵同步；验证见下节；工作区改动尚未提交、未建 PR（本次交付只改文档）。
+- **发布（2027-01-01）**：PR #29 已合并（merge commit `4f6cc58`），随 `1.0.17+18` 发布 `preview-4f6cc58`（四资产：`legado-cross-android.apk`、`legado-cross-linux-x64.tar.gz`、`legado-cross-windows-x64.zip` 与合并 `SHA256SUMS.txt`）。
 
 ## 验收标准
 
@@ -156,21 +157,22 @@ legado-cross 阅读器（`apps/reader`）的引擎在站点风控面前既不收
 - [x] 实施计划 `.plan-mode/plan.md` 未被改动（196 行）；`.plan-mode/` 未纳入提交。
 - [x] `flutter analyze --no-pub`（二期）输出 `No issues found!`，退出码 0——2027-01-01 实测。
 - [x] 二期定向测试分批串行（`--concurrency=1`）共 277 通过 0 失败——A 批 75（`app/inappwebview_source_browser_await_host_test.dart` 34 / `core/parser/challenge_detector_test.dart` 19 / `core/parser/browser_await_target_test.dart` 8 / `core/parser/source_parser_challenge_test.dart` 14）；B 批 61（`source_parser_risk_control_test.dart` / `parser_retry_test.dart` / `http_client_test.dart` / `source_operation_log_test.dart`）；C 批 141（`source_debugger_test.dart` 30 / `app_services_test.dart` 12 / `js_browser_await_bridge_test.dart` 17 / `isolate_js_evaluator_test.dart` 26 / `source_checker_test.dart` 5 / `source_draft_service_test.dart` 51）。
-- [ ] 全量 `flutter test`（二期）——**未在本容器执行**（内存限制会触发环境重启），交由 GitHub CI 执行。
+- [x] 全量 `flutter test`（二期）——本容器未执行（内存限制会触发环境重启），交由 GitHub CI 执行：main `4f6cc58` 的 CI run `53039303607` 结论 `success`（2027-01-01 发布时核对）。
 - [x] 挑战页识别：体积 ≤ 32 KiB 且状态码 ∈ {200, 403, 429, 503} 才判；强信号（`cf-mitigated` / `cf-chl-out` 响应头、`just a moment...` / `attention required!` / `安全验证` 标题、`__cf_chl_` / `challenge-platform` / `cf-browser-verification` 正文）命中即判；非 2xx 中文弱词命中；`200` 响应只含弱词永不判挑战；命中抛 `E_RISK_CONTROL` + `reasonCode=challenge`，操作日志仍为 `解析失败(风控)`、含 `challenge`、不含 `E_UNKNOWN`。
 - [x] 引擎闭环：宿主缺失 / `supportsBrowserAwait=false` / `loginCheckJs` 已降级 / URL 非法或非公网 → 不弹窗直接 `E_RISK_CONTROL` + `challenge`；可自动时弹窗一次、Cookie 回写、同一请求只重发一次；第二次仍挑战或非 2xx 给固定文案；取消 / 超时 / 不可用映射固定中文文案；平台异常文本不外传。
 - [x] 统一宿主：Android / Windows / macOS / iOS 声明支持、Linux 不支持；预置 Cookie、UA 透传、自动过门检测、`CookieManager.getCookies` 含 HttpOnly、超时 / 取消错误映射均有定向测试（34 项）。
 - [x] JS 桥统一宿主：`JsInterpreterEvaluator` / `IsolateJsEvaluator` 接受 `browserAwaitHost`，`java.startBrowserAwait` 优先使用统一宿主（`js_browser_await_bridge_test.dart` 17 项、`isolate_js_evaluator_test.dart` 26 项）。
 - [ ] 二期真实联网与真机验收——**部分完成**：附件 29 条非成人类合格书源全测，容器网络下 0 成功（多数超时 / 连接重置 / parking 页），但 `www.ixuanquge.com` 的 403 挑战页被 `E_RISK_CONTROL` + `challenge` 命中；真机 / 真桌面弹窗、人工过门后的 Cookie 回写与重发尚未实测。
-- [ ] 建立 PR、合并与真实站点验收——**待完成**（本地提交已完成，未 push；真实站点 403/429 表现、UA 效果与候选验证限速的真实网络行为未实测）。
+- [x] 建立 PR 与合并——PR #29 已合并（merge commit `4f6cc58`，2027-01-01），随 `1.0.17+18` 发布 `preview-4f6cc58`。
+- [ ] 真实站点验收——**待完成**（真实站点 403/429 表现、UA 效果与候选验证限速的真实网络行为未实测；目前仅命中 1 条 403 挑战页）。
 
 ## 依赖与待确认事项
 
-- 无新增第三方依赖，不涉及 `THIRD_PARTY_NOTICES.md`；不新增工程命令，`AGENTS.md` 与 `.project-standards.yml` 无需改动。
+- 首期（S1–S6）无新增第三方依赖，不涉及 `THIRD_PARTY_NOTICES.md`；二期新增依赖已登记，见下条；不新增工程命令，`AGENTS.md` 与 `.project-standards.yml` 无需改动。
 - 验证环境：本机无 `pwsh` 与系统 `flutter`，使用 `/tmp/flutter-run/bin` 的 Flutter 3.50.4 / Dart 3.14.4 执行 `flutter analyze --no-pub` 与 `flutter test --no-pub`；`.project-standards.yml` 声明的 pwsh 统一命令需在开发机复核。
 - 默认 UA 改变既有行为：个别站点按 UA 区分返回（可能变好或变坏）；逃生口为 `defaultUserAgent: null`（或空串），回滚只需移除常量与 `_run` 补全块。
 - 不可控项：TLS / JA3 / HTTP2 指纹、IP 声誉、验证码类型、站点改版、登录站点；首期不做承诺。
-- 二期新增第三方依赖 `flutter_inappwebview: 6.1.5`（`apps/reader/pubspec.yaml:54`、`pubspec.lock`，并连带更新 macOS / Windows 生成插件注册文件；Android 侧为其内置的 WebView 插件）。**`THIRD_PARTY_NOTICES.md` 目前尚未登记该依赖**（本次交付范围只含 3 份文档，未改动该文件），需按项目规范补登记并核对许可证与传递依赖。
+- 二期新增第三方依赖 `flutter_inappwebview: 6.1.5`（`apps/reader/pubspec.yaml:54`、`pubspec.lock`，并连带更新 macOS / Windows 生成插件注册文件；Android 侧为其内置的 WebView 插件）。**已登记于 `THIRD_PARTY_NOTICES.md`（「统一 Dart 书源验证 WebView 依赖（flutter_inappwebview）」一节，:76-95）与 `docs/licensing.md` 第 8 节（:45-48）**：`flutter_inappwebview` 6.1.5 及 7 个传递包（`flutter_inappwebview_android` 1.1.3、`flutter_inappwebview_ios` 1.1.2、`flutter_inappwebview_macos` 1.1.2、`flutter_inappwebview_windows` 0.6.0、`flutter_inappwebview_web` 1.1.2、`flutter_inappwebview_platform_interface` 1.3.0+1、`flutter_inappwebview_internal_annotations` 1.3.0）均为 Apache-2.0，许可证与传递依赖已核对并补录（二期交付当时范围只含 3 份文档，未改动该文件）。
 - 二期平台限制：Linux（以及 Android / Windows / macOS / iOS 之外平台）无稳定 `flutter_inappwebview` 插件，固定降级为 `E_RISK_CONTROL` + `challenge`；验证弹窗依赖应用级 `navigatorKey`，无 Navigator 的环境（无头测试 / 纯 Dart harness）声明不支持。
 - 二期验证环境：全量 `flutter test` 因容器内存限制未执行，交由 GitHub CI 复核；真机 / 真桌面弹窗与真实站点人工过门回写待实测。
 - 待确认：无。
@@ -184,9 +186,16 @@ legado-cross 阅读器（`apps/reader`）的引擎在站点风控面前既不收
 - 关键代码：`apps/reader/lib/core/parser/parser_retry.dart`、`apps/reader/lib/core/engine/dart_io_source_http_client.dart`、`apps/reader/lib/core/contracts/rule_engine.dart`、`apps/reader/lib/core/parser/parser_exception.dart`、`apps/reader/lib/core/parser/source_parser.dart`、`apps/reader/lib/core/services/source_operation_log.dart`、`apps/reader/lib/core/services/source_debugger.dart`、`apps/reader/lib/core/services/source_checker.dart`、`apps/reader/lib/core/parser/verify_search_keywords.dart`、`apps/reader/lib/services/agent/source_draft_diff.dart`、`apps/reader/lib/features/reader/presentation/draft_review_dialog.dart`。
 - 二期关键代码：`apps/reader/lib/core/parser/challenge_detector.dart`、`apps/reader/lib/core/parser/browser_await_target.dart`、`apps/reader/lib/app/inappwebview_source_browser_await_host.dart`、`apps/reader/lib/core/parser/source_parser.dart`（`_recoverFromChallenge`）、`apps/reader/lib/core/services/app_services.dart`、`apps/reader/lib/core/services/source_debugger.dart`、`apps/reader/lib/app/app_runtime.dart`、`apps/reader/lib/main.dart`、`apps/reader/lib/core/engine/js_interpreter_evaluator.dart`、`apps/reader/lib/core/engine/isolate_js_evaluator.dart`、`apps/reader/pubspec.yaml`。
 
+## 发布记录
+
+| 发布日期 | 版本 | Release | 资产 | 记录 |
+| --- | --- | --- | --- | --- |
+| 2027-01-01 | `1.0.17+18` | [`preview-4f6cc58`](https://github.com/Mr-cjf/legado-cross/releases/tag/preview-4f6cc58)（Release id `505855316`） | 4 个资产：`legado-cross-android.apk`、`legado-cross-linux-x64.tar.gz`、`legado-cross-windows-x64.zip` 与合并 `SHA256SUMS.txt`（sha256 与 `sha256sum -c` 核对一致；macOS universal ZIP 未上传） | main `4f6cc58` CI run `53039303607` success；PR #29 合并 `4f6cc58`；`updates/preview.json`、`README.md`、`docs/windows-install.md` 已同步 |
+
 ## 变更记录
 
 | 日期 | 来源或原因 | 原要求与新要求的差异 | 受影响范围 | 处理结果 |
 | --- | --- | --- | --- | --- |
 | 2027-01-01 | 初始创建（依据 `.plan-mode/plan.md` 与已完成的 S1–S6 实现、最终验证结果） | 新增需求 `source-risk-control`：记录首期风控自适应与风控可见的范围、行为、非目标与验收证据 | 本文件、`docs/versions/README.md` 索引、`docs/compat/legado-capability-matrix.md`、S1–S6 代码与测试 | 已完成 S1–S6 实现与离线全量验证（`flutter analyze` 0 issue、`flutter test` `+3388 ~9` 全通过），本地分组提交收尾；PR / 合并与真实站点验收待完成 |
-| 2027-01-01 | 二期追加（P1 挑战页识别 + P2 自动人机验证闭环 + 统一 Dart 验证宿主） | 首期非目标中的「挑战页识别 / 自动过验证」改为二期交付：新增挑战页识别器与 `challenge` 原因码、引擎侧「弹窗 → Cookie 回写 → 同一请求只重发一次」闭环、统一宿主覆盖 Android / Windows / macOS / iOS；`java.startBrowserAwait` 由仅 Android 改为同一宿主；仍不做自动改书源、TLS 指纹伪装、Linux 宿主、外部自动化浏览器与验证码自动破解 | 本文件、`docs/versions/README.md` 索引、`docs/compat/legado-capability-matrix.md`、`challenge_detector.dart` / `browser_await_target.dart` / `inappwebview_source_browser_await_host.dart`（新）、`source_parser.dart` / `rule_engine.dart` / `source_operation_log.dart` / `app_services.dart` / `source_debugger.dart` / `app_runtime.dart` / `main.dart` / `reader_shell.dart` / `js_interpreter_evaluator.dart` / `isolate_js_evaluator.dart` / `source_web_view.dart`、`pubspec.yaml` 与 `pubspec.lock` 及配套测试 | 已完成 P1–P2 与统一宿主实现；`flutter analyze --no-pub` 0 issue；分批串行定向测试 277 通过 0 失败；全量 `flutter test` 未在本容器跑（交 GitHub CI）；真实联网 sweep 命中 1 条 403 挑战页；真机弹窗待验；`THIRD_PARTY_NOTICES.md` 待补登记 `flutter_inappwebview` |
+| 2027-01-01 | 二期追加（P1 挑战页识别 + P2 自动人机验证闭环 + 统一 Dart 验证宿主） | 首期非目标中的「挑战页识别 / 自动过验证」改为二期交付：新增挑战页识别器与 `challenge` 原因码、引擎侧「弹窗 → Cookie 回写 → 同一请求只重发一次」闭环、统一宿主覆盖 Android / Windows / macOS / iOS；`java.startBrowserAwait` 由仅 Android 改为同一宿主；仍不做自动改书源、TLS 指纹伪装、Linux 宿主、外部自动化浏览器与验证码自动破解 | 本文件、`docs/versions/README.md` 索引、`docs/compat/legado-capability-matrix.md`、`challenge_detector.dart` / `browser_await_target.dart` / `inappwebview_source_browser_await_host.dart`（新）、`source_parser.dart` / `rule_engine.dart` / `source_operation_log.dart` / `app_services.dart` / `source_debugger.dart` / `app_runtime.dart` / `main.dart` / `reader_shell.dart` / `js_interpreter_evaluator.dart` / `isolate_js_evaluator.dart` / `source_web_view.dart`、`pubspec.yaml` 与 `pubspec.lock` 及配套测试 | 已完成 P1–P2 与统一宿主实现；`flutter analyze --no-pub` 0 issue；分批串行定向测试 277 通过 0 失败；全量 `flutter test` 未在本容器跑（交 GitHub CI）；真实联网 sweep 命中 1 条 403 挑战页；真机弹窗待验；`flutter_inappwebview` 6.1.5 及 7 个传递包已登记于 `THIRD_PARTY_NOTICES.md` 与 `docs/licensing.md`（Apache-2.0） |
+| 2027-01-01 | 发布同步（PR #29 合并 `4f6cc58` 后随 `1.0.17+18` 发布 `preview-4f6cc58`） | 需求状态由「待验收」改为「已验收并已合并」；验收项按事实勾选（建 PR 与合并、全量 `flutter test` 交由 CI 通过），未完成项（二期真实联网与真机验收、真实站点验收）保持未勾选；新增「发布记录」章节 | 本文件、`docs/versions/README.md` 索引 | 已同步 `updates/preview.json`、`README.md`、`docs/windows-install.md` 下载入口与两份版本文档 |

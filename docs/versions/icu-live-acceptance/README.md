@@ -6,9 +6,9 @@
 | 需求名称 | 以真实 Icu 书源做六阶段端到端联网验收，并修复验收暴露的解析与 JS 宿主能力缺口 |
 | 绑定功能分支 | dsh-52f927f3-cd6e |
 | 目标合并分支 | main |
-| 需求状态 | 已合并（PR #8 合并 `03bfb8c`）并随 `1.0.9+10` 发布 `preview-394d901`（CI run `52793976920` success）、随 `1.0.10+11` 发布 `preview-14d0a2d`（Release id `504791307`，CI run `52881793405` success）、随 `1.0.11+12` 发布 `preview-614359c`（Release id `504949615`，CI run `52904338593` success）、随 `1.0.12+13` 发布 `preview-8204dcb`（Release id `505013103`，CI run `52916314224` success）、随 `1.0.14+15` 发布 `preview-c6af740`（Release id `505462488`，CI run `52978797981` success）、随 `1.0.15+16` 发布 `preview-cb0aa73`（Release id `505685044`，CI run `53011760048` success）、随 `1.0.16+17` 发布 `preview-3356371`（Release id `505821074`，CI run `53034363454` success）、随 `1.0.16+17` 再次发布 `preview-d0b1b26`（Release id `505825344`，CI run `53034589886` success）；真机验收未做 |
+| 需求状态 | 已合并（PR #8 合并 `03bfb8c`）并随 `1.0.9+10` 发布 `preview-394d901`（CI run `52793976920` success）、随 `1.0.10+11` 发布 `preview-14d0a2d`（Release id `504791307`，CI run `52881793405` success）、随 `1.0.11+12` 发布 `preview-614359c`（Release id `504949615`，CI run `52904338593` success）、随 `1.0.12+13` 发布 `preview-8204dcb`（Release id `505013103`，CI run `52916314224` success）、随 `1.0.14+15` 发布 `preview-c6af740`（Release id `505462488`，CI run `52978797981` success）、随 `1.0.15+16` 发布 `preview-cb0aa73`（Release id `505685044`，CI run `53011760048` success）、随 `1.0.16+17` 发布 `preview-3356371`（Release id `505821074`，CI run `53034363454` success）、随 `1.0.16+17` 再次发布 `preview-d0b1b26`（Release id `505825344`，CI run `53034589886` success）、随 `1.0.18+19` 发布 `preview-d21be94`（Release id `505968996`，CI run `53060153620` success）、随 1.0.19 正式版发布 `v1.0.19`（Release id `506085881`，CI run `53080525990` success）、随 1.0.20 正式版发布 `v1.0.20`（Release id `506167309`，CI run `53094088095` success）、随 1.0.21 正式版发布 `v1.0.21`（Release id `506237318`，CI run `53105013390` success）；真机验收未做 |
 | 创建日期 | 2026-12-30 |
-| 更新日期 | 2026-12-31（含 1.0.9+10 发布记录回写、真机反馈修复与 1.0.10+11 升版及发布记录回写、1.0.11+12 升版及发布记录回写、1.0.12+13 升版及发布记录回写、1.0.14+15 升版及发布记录回写、1.0.15+16 升版及发布记录回写、1.0.16+17 升版及发布记录回写、1.0.16+17 再次发布（preview-d0b1b26）及发布记录回写） |
+| 更新日期 | 2027-01-01（含 1.0.9+10 发布记录回写、真机反馈修复与 1.0.10+11 升版及发布记录回写、1.0.11+12 升版及发布记录回写、1.0.12+13 升版及发布记录回写、1.0.14+15 升版及发布记录回写、1.0.15+16 升版及发布记录回写、1.0.16+17 升版及发布记录回写、1.0.16+17 再次发布（preview-d0b1b26）及发布记录回写、1.0.18+19 发布记录回写、1.0.19 正式版（`v1.0.19`）发布记录回写、1.0.20 正式版（`v1.0.20`）发布记录回写、1.0.21 正式版（`v1.0.21`）发布记录回写） |
 
 ## 背景与目标
 
@@ -195,6 +195,58 @@
 - 入口：下载见 [README](../../../README.md) 顶部；校验见 [SHA256SUMS.txt](https://github.com/Mr-cjf/legado-cross/releases/download/preview-d0b1b26/SHA256SUMS.txt)；Windows 说明见 [windows-install.md](../../windows-install.md)；证据入口见 [docs/evidence/icu-live-acceptance/README.md](../../evidence/icu-live-acceptance/README.md)。
 - 真机验收仍未做（Android 真机与真实 API 模型未验证），未勾选验收项保持未勾选。
 
+### 2027-01-01 发布记录（1.0.18+19 / preview-d21be94）
+
+- 预发布 [preview-d21be94](https://github.com/Mr-cjf/legado-cross/releases/tag/preview-d21be94)（`映想 1.0.18 试用版`，prerelease，Release id `505968996`）已创建，代码基线 `d21be949`（PR #37 合并 `d21be949093d0ffba9338b94f1bcf6fd7639d6ec`）；构建 CI run [`53060153620`](https://github.com/Mr-cjf/legado-cross/actions/runs/53060153620) success（main，14 job 全部成功或 skipped）。
+- 三资产 sha256（与 Release 上传的 `SHA256SUMS.txt` 一致；本版未上传 macOS / Linux 发行包）：
+  - `legado-cross-android.apk`（106576612 B）：`accff3d6c90d7e69da30905ebe7c121db65fd3f9d969b40a8c34a99a4b4c0545`
+  - `legado-cross-windows-x64.zip`（17428813 B）：`7cdfbcc87ab8e8c237cb681652f3b4f76da325f2800c46f2d072eaf19a3ca66a`
+  - `SHA256SUMS.txt`（186 B）：`a5b3836346973d2c5e2eacbbf14ba2cd60b3dab83da64310f50fe2bd6359cb4c4`
+- 本版内容与验证：只修「联网时卡死 20 秒以上」这一个已定位并复现的卡顿根因——`LoggingSourceHttpClient._record` → `HttpLogEntry` → `http_log_sanitizer.dart` 的 `sanitizeBody` 对完整响应 body 先跑 3 个正则脱敏、最后才截断到 8192 字节，全程同步跑在主 isolate；修复改为先 `truncateUtf8(body, maxBodyBytes * 4)` → `redactBody` → 再截断，`RegExp(r'[_\-\s]')` 提为 `static final`，`_isSensitiveName` 加便宜剪枝，`http_log_entry.dart` 的 `_sanitizeError` 同样先截断到 32KiB（提交 `3745fe1`；版本号提交 `fe95920`）；`_record` 前后加 mark、`限速等待` mark 提前并按 phase 区分文案；新增 1MB HTML body 回归用例（实测 71ms，断言 < 500ms 且脱敏截断后不超过 8KiB）；`flutter test --no-pub` 3856 通过 / 14 跳过 / 0 失败、`flutter analyze --no-pub` 无 issue（与 Release body 一致）；APK 签名证书 SHA-256 `b0579983c42ab2769e3e429172eb0fb58d12ea48446196b7f39117740056c3ec`（沿用同一正式签名证书）。
+- 发版后回写已同步：`updates/preview.json`（仅保留 `preview-d21be94` 一条与三项资产，body 与 Release 一致）、`README.md`（下载入口 / 版本说明 / 校验和链接切到 `preview-d21be94`，当前试用版标注 1.0.18+19，补 `preview-4f6cc58`（1.0.17+18）可直接覆盖升级）、`docs/windows-install.md`（适用范围、代码基线 `d21be949` 与 SHA256SUMS 链接）、`docs/versions/icu-live-acceptance/README.md`（发布记录与需求状态）、`docs/versions/README.md` 本需求索引状态。
+- 入口：下载见 [README](../../../README.md) 顶部；校验见 [SHA256SUMS.txt](https://github.com/Mr-cjf/legado-cross/releases/download/preview-d21be94/SHA256SUMS.txt)；Windows 说明见 [windows-install.md](../../windows-install.md)；证据入口见 [docs/evidence/icu-live-acceptance/README.md](../../evidence/icu-live-acceptance/README.md)。
+- 真机验收仍未做（Android 真机与真实 API 模型未验证），未勾选验收项保持未勾选。
+
+### 2027-01-01 发布记录（1.0.19 正式版 / v1.0.19）
+
+- 正式版 [v1.0.19](https://github.com/Mr-cjf/legado-cross/releases/tag/v1.0.19)（`映想 1.0.19`，Latest Release，Release id `506085881`）已创建，代码基线 `cc0d85cd`（PR #39 合并 `cc0d85cde08e2427fadfc163a04d97b61af4cf8b`）；构建 CI run [`53080525990`](https://github.com/Mr-cjf/legado-cross/actions/runs/53080525990) success。
+- 四资产 sha256（与 Release 上传的 `SHA256SUMS.txt` 一致；本版未上传 macOS 发行包）：
+  - `legado-cross-android.apk`（106584804 B）：`efd7507192366eccc39222ac98bc8871d02fd404549ce7746f328586f07ac1d6`
+  - `legado-cross-windows-x64.zip`（17430639 B）：`f41d828933a1b5b32239bffe838102d5fda03b683c731ba7a9e64d0b522cc2e1`
+  - `legado-cross-linux-x64.tar.gz`（14445702 B）：`06500519c5234eb254c0664666a4f71840620ac4dfa6d048bd7cf2a8580a5d96`
+  - `SHA256SUMS.txt`（282 B）：`dcb724cfe30b469e0d8ec97cfad9d6f149ffbc0dc9c41186fc6741f6b9caa804`
+- 另提供带版本号副本（4 个，与旧名资产逐字节一致）：`legado-cross-android-1.0.19.apk`、`legado-cross-windows-x64-1.0.19.zip`、`legado-cross-linux-x64-1.0.19.tar.gz`、`SHA256SUMS-1.0.19.txt`（303 B，sha256 `ab9b3c272383c8c771d4e9e0286246752d31cd4d7317fe92e4052dc4bbe0e810`）；旧名资产保留供 App 内更新。
+- 本版内容与验证：修复联网请求期间主线程卡顿（线性脱敏、前缀截断、书单解析让出事件循环）并修复图片章节「没有正文内容」的回归（提交 `064eb32`；版本号提交 `1b2d86d`）；`flutter test` 3862 通过 / 14 跳过 / 0 失败、`flutter analyze` 无 issue（与 Release body 一致）；APK 沿用同一正式签名证书。
+- 发版后回写已同步：`README.md`（下载入口 / 版本说明 / 校验和链接切到 `v1.0.19`，当前正式版标注 1.0.19，补 `preview-d21be94`（1.0.18+19）可直接覆盖升级，四资产表述）、`docs/windows-install.md`（适用范围、代码基线 `cc0d85cd` 与 SHA256SUMS 链接）、`docs/versions/app-self-update/README.md`（正式版检查更新边界）、`docs/versions/icu-live-acceptance/README.md`（发布记录与需求状态）、`docs/versions/README.md` 本需求索引状态；`updates/preview.json` 不因正式版而改（保持 `preview-d21be94` 回退源），`AGENTS.md` 补「正式版发布」说明。
+- 入口：下载见 [README](../../../README.md) 顶部；校验见 [SHA256SUMS.txt](https://github.com/Mr-cjf/legado-cross/releases/download/v1.0.19/SHA256SUMS.txt)；Windows 说明见 [windows-install.md](../../windows-install.md)；证据入口见 [docs/evidence/icu-live-acceptance/README.md](../../evidence/icu-live-acceptance/README.md)。
+- 真机验收仍未做（Android 真机与真实 API 模型未验证），未勾选验收项保持未勾选。
+
+### 2027-01-01 发布记录（1.0.20 正式版 / v1.0.20）
+
+- 正式版 [v1.0.20](https://github.com/Mr-cjf/legado-cross/releases/tag/v1.0.20)（`映想 1.0.20`，Latest Release，Release id `506167309`）已创建，代码基线 `c14a127a`（PR #42 合并 `c14a127aef8422e42f7bb75e5548943903a124b7`）；构建 CI run [`53094088095`](https://github.com/Mr-cjf/legado-cross/actions/runs/53094088095) success（14 job 全部成功）。
+- 四资产 sha256（与 Release 上传的 `SHA256SUMS.txt` 一致；本版未上传 macOS 发行包）：
+  - `legado-cross-android.apk`（106584804 B）：`26485ff8cc6f76f11639401314fe41ff1b5491502d2b4a64ea0931ee1632da62`
+  - `legado-cross-windows-x64.zip`（17430373 B）：`9c8b6b10035b3bc34d7dd28be6fbdb3cc5021f6733d169f33034447813440727`
+  - `legado-cross-linux-x64.tar.gz`（14445561 B）：`c9dc637c52681de924ec7e38bb46b1de0fae00fa48ee81ec2419fb3872d16cfd`
+  - `SHA256SUMS.txt`（282 B）：`57b5ed424a91b3a53bb16834d441a9d51e940fa3bd8b7974b459e17ddd9c3785`
+- 另提供带版本号副本（4 个，与旧名资产逐字节一致）：`legado-cross-android-1.0.20.apk`、`legado-cross-windows-x64-1.0.20.zip`、`legado-cross-linux-x64-1.0.20.tar.gz`、`SHA256SUMS-1.0.20.txt`（303 B，sha256 `2fd1a57aaacc0adbcee2af3f80d2a9e20edcf989306e8ec03d0904df0a96559c`）；旧名资产保留供 App 内更新。
+- 本版内容与验证：修复阅读布局——漫画图片按真实比例显示且图间距为 0（原写死 300:430 比例导致大空白）；小说隐藏上下菜单后不再留空白（菜单改为叠层覆盖不占位、上下留白收紧：翻页 8，滚动章首 12 / 章末 16）（提交 `86d9942`；版本号提交 `448aa4f`）；`flutter test` 3862 通过 / 14 跳过 / 0 失败（`03:18 +3862 ~14: All tests passed!`）、`flutter analyze` 无 issue（与 Release body 一致）；APK 沿用同一正式签名证书。
+- 发版后回写已同步：`README.md`（下载入口 / 版本说明 / 校验和链接切到 `v1.0.20`，当前正式版标注 1.0.20，补 `v1.0.19`（1.0.19）可直接覆盖升级，四资产与带版本号副本表述）、`docs/windows-install.md`（适用范围、代码基线 `c14a127a` 与 SHA256SUMS 链接）、`docs/versions/app-self-update/README.md`（正式版检查更新边界）、`docs/versions/icu-live-acceptance/README.md`（发布记录与需求状态）、`docs/versions/README.md` 本需求索引状态；`updates/preview.json` 不因正式版而改（保持 `preview-d21be94` 回退源）。
+- 入口：下载见 [README](../../../README.md) 顶部；校验见 [SHA256SUMS.txt](https://github.com/Mr-cjf/legado-cross/releases/download/v1.0.20/SHA256SUMS.txt)；Windows 说明见 [windows-install.md](../../windows-install.md)；证据入口见 [docs/evidence/icu-live-acceptance/README.md](../../evidence/icu-live-acceptance/README.md)。
+### 2027-01-01 发布记录（1.0.21 正式版 / v1.0.21）
+
+- 正式版 [v1.0.21](https://github.com/Mr-cjf/legado-cross/releases/tag/v1.0.21)（`映想 1.0.21`，Latest Release，Release id `506237318`）已创建，代码基线 `ee248630`（PR #45 合并 `ee2486309e863e9ca9233c55a1866dee2acb11a2`；PR #44 大书源 fix `752e07f`、固定 PR #45 fix `589bdcd`；版本号提交 `9268875`（1.0.21+22））；构建 CI run [`53105013390`](https://github.com/Mr-cjf/legado-cross/actions/runs/53105013390) success（14 job：12 success / 2 skipped）。
+- 四资产 sha256（与 Release 上传的 `SHA256SUMS.txt` 一致；本版未上传 macOS 发行包）：
+  - `legado-cross-android.apk`（106625764 B）：`15ba36408011909e78747dccad1bdc0cfcc7de63658351af352c722114c5ab7c`
+  - `legado-cross-windows-x64.zip`（17446110 B）：`c9935daa34a6b87cada13129e6b5a90a812d7f9de54aa4568dddbad7370cae4b`
+  - `legado-cross-linux-x64.tar.gz`（14455349 B）：`bfc788d9a99d786e0a0f4a6a14bf0d8e9e676790c379797c597ffc9340f72d72`
+  - `SHA256SUMS.txt`（282 B）：`0827e3500e0afa8b58281b1e91c3cad989e4414e9e421c72e2ae28131a198207`
+- 另提供带版本号副本（4 个，与旧名资产逐字节一致）：`legado-cross-android-1.0.21.apk`、`legado-cross-windows-x64-1.0.21.zip`、`legado-cross-linux-x64-1.0.21.tar.gz`、`SHA256SUMS-1.0.21.txt`（303 B，sha256 `50ccbc12ec1e37ac439bed1393e0f904c0df78083fb17e7c39afdf1da7a78596`）；旧名资产保留供 App 内更新。
+- 本版内容与验证：① PR #44 支持导入 36 MB 大书源（文件导入上限 16 → 64 MiB、地址下载 64 MiB / 最大等待 300 秒、书源预览与管理交互、性能优化，修复 `752e07f`）；② PR #45 修复小说阅读菜单可见时底部文字被遮挡（菜单可见时正文避让顶/底栏真实高度，隐藏时铺满无留白，修复 `589bdcd`）；`flutter test` 3898 通过 / 14 跳过 / 0 失败（`06:24 +3898 ~14: All tests passed!`）、`flutter analyze` 无 issue（与 Release body 一致）。
+- 发版后回写已同步：`README.md`（下载入口 / 版本说明 / 校验和链接切到 `v1.0.21`，当前正式版标注 1.0.21，补 `v1.0.20`（1.0.20）可直接覆盖升级，四资产与带版本号副本表述）、`docs/windows-install.md`（适用范围、代码基线 `ee248630` 与 SHA256SUMS 链接）、`docs/versions/app-self-update/README.md`（正式版检查更新边界）、`docs/versions/icu-live-acceptance/README.md`（发布记录与需求状态）、`docs/versions/README.md` 本需求索引状态；`updates/preview.json` 不因正式版而改（保持 `preview-d21be94` 回退源）。
+- 入口：下载见 [README](../../../README.md) 顶部；校验见 [SHA256SUMS.txt](https://github.com/Mr-cjf/legado-cross/releases/download/v1.0.21/SHA256SUMS.txt)；Windows 说明见 [windows-install.md](../../windows-install.md)；证据入口见 [docs/evidence/icu-live-acceptance/README.md](../../evidence/icu-live-acceptance/README.md)。
+- 真机验收仍未做（Android 真机与真实 API 模型未验证），未勾选验收项保持未勾选。
+
 ## 复核优化（第二轮）
 
 针对 Icu 验收遗留问题做的一轮复核优化，共六项，均已入仓并带测试：
@@ -269,7 +321,7 @@
   - 站点偶发风控：分类页可能返回人机验证页，书源脚本会调用 `java.startBrowserAwait` 走 Android WebView 弹窗验证；纯 Dart harness 无 WebView 宿主时该调用固定返回 `E_CAPABILITY_UNSUPPORTED`，本次表现为 run8-try1 的 `E_JS_EXCEPTION`，重试轮成功。
   - 第一轮记录的两项 JS 宿主缺口已修复：`loginCheckJs` 已接入响应流程并支持 `result.body()`/`result.url()` 信封通道；`java.connect` 已继承书源请求头（含 UA）、透传 `enabledCookieJar` 并支持逐跳安全 3xx。
   - 登录流程（`loginUrl` / `loginUi`）仍未实现，非本轮验收范围。
-- 真机验收按授权与发布流程另行执行；本需求分支的提交、推送与 PR 合并已完成，`1.0.9+10` 已发布 `preview-394d901`、`1.0.10+11` 已发布 `preview-14d0a2d`、`1.0.11+12` 已发布 `preview-614359c`、`1.0.12+13` 已发布 `preview-8204dcb`、`1.0.14+15` 已发布 `preview-c6af740`、`1.0.15+16` 已发布 `preview-cb0aa73`、`1.0.16+17` 已发布 `preview-3356371`、`1.0.16+17` 再次发布 `preview-d0b1b26`，均已完成发版后回写（见「2026-12-31 发布记录」）。
+- 真机验收按授权与发布流程另行执行；本需求分支的提交、推送与 PR 合并已完成，`1.0.9+10` 已发布 `preview-394d901`、`1.0.10+11` 已发布 `preview-14d0a2d`、`1.0.11+12` 已发布 `preview-614359c`、`1.0.12+13` 已发布 `preview-8204dcb`、`1.0.14+15` 已发布 `preview-c6af740`、`1.0.15+16` 已发布 `preview-cb0aa73`、`1.0.16+17` 已发布 `preview-3356371`、`1.0.16+17` 再次发布 `preview-d0b1b26`、`1.0.18+19` 已发布 `preview-d21be94`、`1.0.19` 正式版已发布 `v1.0.19`、`1.0.20` 正式版已发布 `v1.0.20`、`1.0.21` 正式版已发布 `v1.0.21`，均已完成发版后回写（见「2026-12-31 发布记录」与「2027-01-01 发布记录」）。
 
 ## 关联文档
 
@@ -295,3 +347,7 @@
 | 2026-12-31 | 用户授权发版后回写 1.0.15+16 发布信息与下载入口 | 原「1.0.15+16 升版完成、发布记录待发版后回写」 → `1.0.15+16` 已发布 `preview-cb0aa73`（Release id `505685044`，CI run `53011760048` success），补录三资产 sha256 与已同步清单 | `updates/preview.json`、`README.md`、`docs/windows-install.md`、本文档、[版本与功能分支规范](../README.md) 需求索引 | 同步下载入口 / 校验链接 / 索引状态并补发布记录；未改代码、版本号与 workflows；真机验收仍未做 |
 | 2026-12-31 | 用户授权发版后回写 1.0.16+17 发布信息与下载入口 | 原「1.0.16+17 升版完成、发布记录待发版后回写」 → `1.0.16+17` 已发布 `preview-3356371`（Release id `505821074`，CI run `53034363454` success），补录五资产 sha256 与已同步清单 | `updates/preview.json`、`README.md`、`docs/windows-install.md`、本文档、[版本与功能分支规范](../README.md) 需求索引 | 同步下载入口 / 校验链接 / 索引状态并补发布记录；未改代码、版本号与 workflows；真机验收仍未做 |
 | 2026-12-31 | 用户授权发版后回写 1.0.16+17（preview-d0b1b26）发布信息与下载入口 | 原「1.0.16+17 已发布 `preview-3356371`」 → `1.0.16+17` 再次发布 `preview-d0b1b26`（Release id `505825344`，CI run `53034589886` success，代码基线 `d0b1b263`；PR #28 合并 `d0b1b26`），补录三资产 sha256 与已同步清单 | `updates/preview.json`、`README.md`、`docs/windows-install.md`、本文档、[版本与功能分支规范](../README.md) 需求索引 | 同步下载入口 / 校验链接 / 索引状态并补发布记录；未改代码、版本号与 workflows；真机验收仍未做 |
+| 2027-01-01 | 用户授权发版后回写 1.0.18+19 发布信息与下载入口 | 原「1.0.17+18 已发布 `preview-4f6cc58`」 → `1.0.18+19` 已发布 `preview-d21be94`（Release id `505968996`，CI run `53060153620` success，代码基线 `d21be949`；PR #37 合并 `d21be94`），补录三资产 sha256 与已同步清单 | `updates/preview.json`、`README.md`、`docs/windows-install.md`、本文档、[版本与功能分支规范](../README.md) 需求索引 | 同步下载入口 / 校验链接 / 索引状态并补发布记录；未改代码、版本号与 workflows；真机验收仍未做 |
+| 2027-01-01 | 用户授权发布 1.0.19 正式版后回写发布信息与下载入口 | 原「`1.0.18+19` 已发布 `preview-d21be94`」 → `1.0.19` 正式版已发布 `v1.0.19`（Release id `506085881`，CI run `53080525990` success，代码基线 `cc0d85cd`；PR #39 合并 `cc0d85c`），补录四资产 sha256 与已同步清单；`updates/preview.json` 不因正式版而改 | `README.md`、`docs/windows-install.md`、`docs/versions/app-self-update/README.md`、本文档、[版本与功能分支规范](../README.md) 需求索引 | 同步下载入口 / 校验链接 / 索引状态并补发布记录；未改代码、版本号与 workflows；真机验收仍未做 |
+| 2027-01-01 | 用户授权发布 1.0.20 正式版后回写发布信息与下载入口 | 原「`1.0.19` 正式版已发布 `v1.0.19`」 → `1.0.20` 正式版已发布 `v1.0.20`（Release id `506167309`，CI run `53094088095` success，代码基线 `c14a127a`；PR #42 合并 `c14a127a`），补录四资产与带版本号副本 sha256 与已同步清单；`updates/preview.json` 不因正式版而改 | `README.md`、`docs/windows-install.md`、`docs/versions/app-self-update/README.md`、本文档、[版本与功能分支规范](../README.md) 需求索引 | 同步下载入口 / 校验链接 / 索引状态并补发布记录；未改代码、版本号与 workflows；真机验收仍未做 |
+| 2027-01-01 | 用户授权发布 1.0.21 正式版后回写发布信息与下载入口 | 原「`1.0.20` 正式版已发布 `v1.0.20`」 → `1.0.21` 正式版已发布 `v1.0.21`（Release id `506237318`，CI run `53105013390` success，代码基线 `ee248630`；PR #45 合并 `ee248630`），补录四资产与带版本号副本 sha256 与已同步清单；`updates/preview.json` 不因正式版而改 | `README.md`、`docs/windows-install.md`、`docs/versions/app-self-update/README.md`、本文档、[版本与功能分支规范](../README.md) 需求索引 | 同步下载入口 / 校验链接 / 索引状态并补发布记录；未改代码、版本号与 workflows；真机验收仍未做 |

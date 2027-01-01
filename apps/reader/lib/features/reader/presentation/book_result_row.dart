@@ -103,15 +103,12 @@ class BookResultRow extends StatelessWidget {
     final author = book.author.trim();
     final kind = book.kind.trim();
     final status = statusLabel?.trim() ?? '';
+    final wordCount = detail ? '' : book.wordCount.trim();
     final intro = book.intro.trim();
     final byline = [
       if (!detail && author.isNotEmpty) discovery ? '作者：$author' : author,
       if (layout == BookResultLayout.search && kind.isNotEmpty) kind,
     ].join(' · ');
-    final tags = [
-      if (detail && kind.isNotEmpty) kind,
-      if (status.isNotEmpty) status,
-    ];
     final overview = intro.isEmpty ? '暂无简介' : intro;
     final description = discovery ? '简介：$overview' : overview;
     final source = (sourceName ?? book.originName).trim();
@@ -132,6 +129,33 @@ class BookResultRow extends StatelessWidget {
       fontFamilyFallback: kShelfSansFallback,
       fontSize: compact ? 9 : 10,
     );
+
+    Widget tag(String label, {bool isWordCount = false}) => Container(
+      decoration: BoxDecoration(
+        color: isWordCount ? palette.accentSoft : palette.soft,
+        borderRadius: BorderRadius.circular(4),
+      ),
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+      child: Text(
+        label,
+        semanticsLabel: isWordCount ? '字数，$label' : null,
+        maxLines: isWordCount ? 1 : null,
+        overflow: isWordCount ? TextOverflow.ellipsis : null,
+        style: muted.copyWith(
+          fontSize: 9,
+          height: 1.5,
+          color: isWordCount ? palette.ink : palette.muted,
+          fontWeight: isWordCount ? FontWeight.w600 : null,
+        ),
+      ),
+    );
+
+    final metadata = [
+      if (byline.isNotEmpty) Text(byline, style: muted),
+      if (detail && kind.isNotEmpty) tag(kind),
+      if (status.isNotEmpty) tag(status),
+      if (wordCount.isNotEmpty) tag(wordCount, isWordCount: true),
+    ];
 
     final content = Padding(
       padding: detail
@@ -186,32 +210,13 @@ class BookResultRow extends StatelessWidget {
                       letterSpacing: compact ? 0.5 : 1,
                     ),
                   ),
-                  if (byline.isNotEmpty || tags.isNotEmpty) ...[
+                  if (metadata.isNotEmpty) ...[
                     SizedBox(height: detail ? 14 : 5),
                     Wrap(
                       spacing: detail || compact ? 6 : 8,
                       runSpacing: 4,
                       crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        if (byline.isNotEmpty) Text(byline, style: muted),
-                        for (final tag in tags)
-                          DecoratedBox(
-                            decoration: BoxDecoration(
-                              color: palette.soft,
-                              borderRadius: BorderRadius.circular(4),
-                            ),
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 7,
-                                vertical: 3,
-                              ),
-                              child: Text(
-                                tag,
-                                style: muted.copyWith(fontSize: 9, height: 1.5),
-                              ),
-                            ),
-                          ),
-                      ],
+                      children: metadata,
                     ),
                   ],
                   if (!detail) ...[
@@ -298,6 +303,7 @@ class BookResultRow extends StatelessWidget {
                 book.name,
                 if (byline.isNotEmpty) byline,
                 if (status.isNotEmpty) status,
+                if (wordCount.isNotEmpty) '字数，$wordCount',
                 description,
                 ?sourceLabel,
                 ?shelfLabel,

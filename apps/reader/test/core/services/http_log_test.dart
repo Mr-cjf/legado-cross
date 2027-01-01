@@ -148,6 +148,136 @@ void main() {
       expect(small.responseBody, '小响应');
     });
 
+    test('32KiB 长 token 脱敏保持线性（不触发正则回溯）', () {
+      final store = HttpLogStore();
+      final longAlpha = 'a' * 32768;
+      final longToken = 'x' * 32768;
+      // 旧实现对每个起点重扫到串尾（O(n²)），这类 32KiB 连续 token 要数秒。
+      final bodies = <String>[
+        longAlpha,
+        longToken,
+        '$longToken=1',
+        '$longToken: v',
+        'token=$longAlpha',
+      ];
+      var maxMs = 0;
+      for (final body in bodies) {
+        final sw = Stopwatch()..start();
+        final sanitized = HttpLogSanitizer.sanitizeBody(body);
+        final entry = store.record(
+          method: 'POST',
+          url: 'https://a.test/long',
+          statusCode: 200,
+          durationMs: 1,
+          responseBody: body,
+        );
+        sw.stop();
+        expect(sanitized, isNotNull);
+        expect(
+          utf8.encode(sanitized!).length,
+          lessThanOrEqualTo(HttpLogSanitizer.maxBodyBytes),
+        );
+        expect(entry, isNotNull);
+        expect(
+          utf8.encode(entry!.responseBody!).length,
+          lessThanOrEqualTo(HttpLogEntry.maxBodyBytes),
+        );
+        expect(
+          sw.elapsedMilliseconds,
+          lessThan(100),
+          reason: '长 token 脱敏耗时 ${sw.elapsedMilliseconds}ms',
+        );
+        if (sw.elapsedMilliseconds > maxMs) maxMs = sw.elapsedMilliseconds;
+      }
+      // 脱敏语义不变：超长 value 整体遮罩（超预算时先截断再脱敏，带截断标记）。
+      expect(HttpLogSanitizer.redactBody('token=$longAlpha'), 'token=***');
+      expect(
+        HttpLogSanitizer.sanitizeBody('token=${'a' * 32760}'),
+        'token=***',
+      );
+      expect(
+        HttpLogSanitizer.sanitizeBody('token=$longAlpha'),
+        startsWith('token=***\n'),
+      );
+      // ignore: avoid_print
+      print('PERF LONG_TOKEN_MAX_MS=$maxMs');
+    });
+
+    test('truncateUtf8 只编码有界前缀且返回值语义不变', () {
+      const suffix = '\n…[已截断]';
+      final suffixBytes = utf8.encode(suffix).length;
+
+      // 预算内：原样返回（含多字节字符与代理对）。
+      expect(HttpLogSanitizer.truncateUtf8('短文本 abc', 64), '短文本 abc');
+      expect(HttpLogSanitizer.truncateUtf8('😀abc', 64), '😀abc');
+      expect(HttpLogSanitizer.truncateUtf8('abc', 0), '');
+
+      // 超预算：字节数不超预算、带截断标记、前缀是原文真前缀且不切断代理对。
+      final long = '中文和 emoji 😀12' * 5000;
+      for (final maxBytes in <int>[16, 32, 64, 1024, 8192]) {
+        final out = HttpLogSanitizer.truncateUtf8(long, maxBytes);
+        expect(out.endsWith(suffix), isTrue, reason: 'maxBytes=$maxBytes');
+        final head = out.substring(0, out.length - suffix.length);
+        expect(long.startsWith(head), isTrue, reason: 'maxBytes=$maxBytes');
+        expect(
+          utf8.encode(head).length + suffixBytes,
+          lessThanOrEqualTo(maxBytes),
+        );
+        expect(utf8.encode(out).length, lessThanOrEqualTo(maxBytes));
+        // 编码往返一致 = 没有孤立代理或 U+FFFD。
+        expect(utf8.decode(utf8.encode(out)), out);
+      }
+
+      // 预算放不下截断标记时：只截断、不加标记（与旧实现一致）。
+      final tiny = HttpLogSanitizer.truncateUtf8(long, 8);
+      expect(utf8.encode(tiny).length, lessThanOrEqualTo(8));
+      expect(long.startsWith(tiny), isTrue);
+      expect(tiny.endsWith(suffix), isFalse);
+    });
+
+    test('1MB HTML body 构造耗时可接受，且截断后 ≤ 8KiB', () {
+      final buffer = StringBuffer('<html><body>\n');
+      var i = 0;
+      while (buffer.length < 1024 * 1024) {
+        buffer.write(
+          '<a href="https://example.com/api/item?id=$i&token=tok$i'
+          '&page=$i">条目 $i</a>\n',
+        );
+        i++;
+      }
+      buffer.write('</body></html>');
+      final html = buffer.toString();
+
+      final stopwatch = Stopwatch()..start();
+      final entry = HttpLogEntry(
+        id: 1,
+        time: DateTime(2026, 1, 1),
+        method: 'GET',
+        url: 'https://example.com/page?token=tok&page=1',
+        statusCode: 200,
+        durationMs: 1,
+        responseBody: html,
+      );
+      stopwatch.stop();
+
+      // 先截断再脱敏后应远低于 500ms；阈值故意放宽，避免机器抖动 flaky。
+      expect(stopwatch.elapsedMilliseconds, lessThan(500));
+      final body = entry.responseBody!;
+      expect(
+        utf8.encode(body).length,
+        lessThanOrEqualTo(HttpLogEntry.maxBodyBytes),
+      );
+      expect(body, contains('[已截断]'));
+      expect(body, contains('token=***'));
+      expect(body, isNot(contains('token=tok0')));
+      expect(body, isNot(contains('token=tok1')));
+      // ignore: avoid_print
+      print(
+        'PERF 1MB_HTML_ENTRY_MS=${stopwatch.elapsedMilliseconds} '
+        'OUT_BYTES=${utf8.encode(body).length}',
+      );
+    });
+
     test('URL 查询敏感参数脱敏，摘要与详情统一使用脱敏后 URL', () {
       const rawUrl =
           'https://a.test/api?token=tok123&sign=sig456&accessKey=ak1'

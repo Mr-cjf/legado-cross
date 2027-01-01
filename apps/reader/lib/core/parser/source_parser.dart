@@ -11,6 +11,7 @@ import '../engine/js_execution_context.dart';
 import '../engine/js_evaluator.dart';
 import '../engine/js_library_scope.dart';
 import '../engine/js_source_response.dart';
+import '../engine/regex_rule.dart';
 import '../models/book_source.dart';
 import '../models/rules.dart';
 import 'browser_await_target.dart';
@@ -914,7 +915,7 @@ class SourceParser {
         field: 'exploreUrl.url',
       );
     }
-    SourceOperationLog.mark('发现书单 准备请求');
+    SourceOperationLog.mark('$phase 准备请求');
     final response = await _fetch(phase: phase, url: url, source: source);
     final pageUrl = _pageUrl(response, url);
     return _parseBookList(
@@ -1746,21 +1747,32 @@ class SourceParser {
     if (!hasImages) {
       rawContentText = _formatContentHtml(rawContentText);
     }
+    final orderedPages = pages.isEmpty ? chapterUrl : pages.last;
+    // `replaceRegex` 的脚本求值上下文：与规则求值同一套书源快照，页面
+    // 地址取最后一页（与下方资源提取一致）。
+    final replaceContext = _sourceContext(
+      source: source,
+      pageUrl: orderedPages,
+      book: book,
+      chapter: chapter,
+    );
     if (rule.replaceRegex != null && rule.replaceRegex!.trim().isNotEmpty) {
-      rawContentText = _applyReplaceRegex(
+      rawContentText = await _applyReplaceRegex(
         rawContentText,
         rule.replaceRegex!,
         phase: phase,
         field: 'ruleContent.replaceRegex',
+        context: replaceContext,
       );
     }
     final List<ContentBlock> finalBlocks;
     final String contentText;
     if (hasImages) {
-      finalBlocks = _finalizeChapterBlocks(
+      finalBlocks = await _finalizeChapterBlocks(
         chapterBlocks,
         rule.replaceRegex,
         phase: phase,
+        context: replaceContext,
       );
       contentText = finalBlocks
           .where((block) => block.isText)
@@ -1770,7 +1782,6 @@ class SourceParser {
       finalBlocks = const <ContentBlock>[];
       contentText = rawContentText;
     }
-    final orderedPages = pages.isEmpty ? chapterUrl : pages.last;
     final resources = _extractResources(
       rawContentText,
       rule.sourceRegex,
@@ -1994,11 +2005,12 @@ class SourceParser {
 
   /// 章节图文块收尾：按 `replaceRegex` 清理文本块、丢弃空文本块、合并相邻
   /// 文本块；图片块原样保留（去重已在逐页构建时完成）。
-  List<ContentBlock> _finalizeChapterBlocks(
+  Future<List<ContentBlock>> _finalizeChapterBlocks(
     List<ContentBlock> blocks,
     String? replaceRegex, {
     required String phase,
-  }) {
+    required RuleContext context,
+  }) async {
     final pattern = replaceRegex?.trim() ?? '';
     final result = <ContentBlock>[];
     for (final block in blocks) {
@@ -2008,11 +2020,12 @@ class SourceParser {
       }
       var text = block.text;
       if (pattern.isNotEmpty) {
-        text = _applyReplaceRegex(
+        text = await _applyReplaceRegex(
           text,
           replaceRegex!,
           phase: phase,
           field: 'ruleContent.replaceRegex',
+          context: context,
         );
       }
       text = text.trim();
@@ -2555,7 +2568,7 @@ class SourceParser {
     required BookSource source,
   }) async {
     final built = await _buildRequest(phase: phase, url: url, source: source);
-    SourceOperationLog.mark('发现书单 请求构建完成');
+    SourceOperationLog.mark('$phase 请求构建完成');
     final request = built.request;
     final SourceResponse response;
     try {
@@ -2592,7 +2605,7 @@ class SourceParser {
     );
     if (source.loginCheckJs != null &&
         source.loginCheckJs!.trim().isNotEmpty) {
-      SourceOperationLog.mark('发现书单 登录检查');
+      SourceOperationLog.mark('$phase 登录检查');
     }
     final loginCheckDiagnostic = loginCheck.diagnostic;
     if (loginCheckDiagnostic != null) {
@@ -2665,7 +2678,7 @@ class SourceParser {
         url: checkedUrl,
         source: source,
       );
-      SourceOperationLog.mark('发现书单 响应脚本');
+      SourceOperationLog.mark('$phase 响应脚本');
       httpResponse = SourceResponse(
         url: checkedResponse.url,
         statusCode: checkedResponse.statusCode,
@@ -3089,22 +3102,20 @@ class SourceParser {
     if (limiter == null) return httpClient.send(request);
     var acquired = false;
     final waitWatch = Stopwatch()..start();
-    int? waitMs;
     try {
       final response = await limiter.run<SourceResponse>(
         source.bookSourceUrl,
         source.concurrentRate,
         () {
           acquired = true;
-          waitMs = waitWatch.elapsedMilliseconds;
+          final waited = waitWatch.elapsedMilliseconds;
+          if (waited > 200) {
+            SourceOperationLog.mark('$phase 限速等待', count: waited);
+          }
           return httpClient.send(request);
         },
         acquireTimeout: request.timeout,
       );
-      final waited = waitMs;
-      if (waited != null && waited > 200) {
-        SourceOperationLog.mark('发现书单 限速等待', count: waited);
-      }
       return response;
     } on SourceRateCancelledException catch (e) {
       throw ParserException.fromDiagnostic(
@@ -3321,6 +3332,7 @@ class SourceParser {
     required String body,
     required bool applyCheckKeyWord,
   }) async {
+    SourceOperationLog.mark('$phase 书单解析 开始');
     final context = _sourceContext(source: source, pageUrl: pageUrl);
     final listResponse = await _eval(
       phase: phase,
@@ -3333,7 +3345,7 @@ class SourceParser {
     final items = listResponse.values
         .where((v) => v.trim().isNotEmpty)
         .toList(growable: false);
-    SourceOperationLog.mark('发现书单 书单条目', count: items.length);
+    SourceOperationLog.mark('$phase 书单条目', count: items.length);
     if (items.isEmpty) {
       throw _responseException(
         listResponse,
@@ -3350,6 +3362,9 @@ class SourceParser {
     // 空项并继续解析后续真实条目；配置缺失、脚本错误、资源上限等仍直接透出。
     // 整页无有效条目时优先上报已取到书名的地址跳过诊断，否则以首条书名诊断
     // 失败，不伪造书名或地址。
+    //
+    // 每个条目处理完让出一次事件循环：整页数十条目的同步求值会把主 isolate
+    // 连续占住数百毫秒，期间界面无法响应（网络请求期间也要求可操作）。
     ParserException? firstSkippedNameEntry;
     ParserException? firstSkippedBookUrlEntry;
     for (var i = 0; i < items.length; i++) {
@@ -3369,6 +3384,7 @@ class SourceParser {
         if (phase != 'explore' || error.outcome != RuleOutcome.noMatch) rethrow;
         // 发现列表可能混有分隔等非书籍元素。整页无书名时保留首条错误。
         firstSkippedNameEntry ??= error;
+        await Future<void>.delayed(Duration.zero);
         continue;
       }
       final author = await _scalar(
@@ -3422,6 +3438,7 @@ class SourceParser {
         // 诊断，否则回落到首条书名诊断，不伪造地址。
         if (phase != 'explore' || error.outcome != RuleOutcome.noMatch) rethrow;
         firstSkippedBookUrlEntry ??= error;
+        await Future<void>.delayed(Duration.zero);
         continue;
       }
       final coverRaw = await _scalar(
@@ -3453,8 +3470,9 @@ class SourceParser {
           originName: source.bookSourceName,
         ),
       );
+      await Future<void>.delayed(Duration.zero);
     }
-    SourceOperationLog.mark('发现书单 字段解析', count: books.length);
+    SourceOperationLog.mark('$phase 字段解析', count: books.length);
     if (books.isEmpty) {
       final skippedEntry = firstSkippedBookUrlEntry ?? firstSkippedNameEntry;
       if (skippedEntry != null) throw skippedEntry;
@@ -3616,21 +3634,79 @@ class SourceParser {
 
   static bool _hasImageTag(String value) => _imageTagPattern.hasMatch(value);
 
-  String _applyReplaceRegex(
+  /// 执行 `ruleContent.replaceRegex`（Legado `ContentRule.replaceRegex`）。
+  ///
+  /// 复用 [RegexRule.applyReplaceRule]：支持 `@js:` / `<js>...</js>`、
+  /// `##pattern##replacement`、`##pattern##`、`/pattern/flags` 与裸正则。
+  /// 脚本以当前正文为 JS 全局 `result`，返回的字符串即替换后的正文；
+  /// 未注入求值器、脚本执行失败（含产出错误诊断）或结果不可用时保留原文
+  /// （`degraded`），不吞掉正文。非 JS 形态的非法正则仍按既有
+  /// `invalidFormat` 诊断报错（[ReplaceRegexResult.error]）。
+  Future<String> _applyReplaceRegex(
     String input,
     String pattern, {
     required String phase,
     required String field,
-  }) {
-    final trimmed = pattern.trim();
-    final regExp = _compileRegex(pattern, phase: phase, field: field);
-    var replacement = '';
-    if (trimmed.startsWith('##')) {
-      // ##pattern##replacement 形式（replacement 可省）。
-      final parts = trimmed.split('##');
-      replacement = parts.length >= 3 ? parts.sublist(2).join('##') : '';
+    required RuleContext context,
+  }) async {
+    final logs = <String>[];
+    final evaluator = jsEvaluator;
+    final outcome = await RegexRule.applyReplaceRule(
+      input,
+      pattern,
+      logs: logs,
+      // 未注入求值器时传 null：由 applyReplaceRule 记录「未注入」日志并
+      // 保留原文，而不是伪装成脚本执行失败。
+      runJs: evaluator == null
+          ? null
+          : (script, result) => _runReplaceRegexJs(
+              script,
+              result,
+              evaluator: evaluator,
+              context: context,
+            ),
+    );
+    final error = outcome.error;
+    if (error != null) {
+      throw ParserException(
+        kind: ParserErrorKind.invalidFormat,
+        phase: phase,
+        message: '$field 不是合法正则: $error',
+        field: field,
+        rule: pattern,
+        cause: error,
+      );
     }
-    return input.replaceAll(regExp, replacement);
+    if (outcome.degraded) {
+      // 脚本降级只写固定标签事件：脚本原文、正文与异常文本都不进操作日志。
+      SourceOperationLog.mark('$phase 正文替换降级', field: field);
+    }
+    return outcome.text;
+  }
+
+  /// 执行 `replaceRegex` 的 `@js:` / `<js>` 脚本：以当前正文为全局
+  /// `result`，返回脚本产出的第一个字符串结果；带错误诊断（执行失败、
+  /// 能力未接入、超预算等）时返回 null，由 [RegexRule.applyReplaceRule]
+  /// 保留原文并标记降级。
+  Future<String?> _runReplaceRegexJs(
+    String script,
+    String result, {
+    required JsEvaluator evaluator,
+    required RuleContext context,
+  }) async {
+    // 空脚本会把正文整体替换成空串：按「结果不可用」处理，保留原文。
+    if (script.trim().isEmpty) return null;
+    final evaluation = await evaluator.evaluate(
+      script,
+      content: result,
+      context: context,
+    );
+    for (final diagnostic in evaluation.diagnostics) {
+      if (diagnostic.isError) return null;
+    }
+    // 求值器把空串结果折成空列表（与脚本返回 null/undefined 同形），按
+    // 「返回空串 = 正文被全部过滤」接受；只有错误诊断才降级保留原文。
+    return evaluation.values.isEmpty ? '' : evaluation.values.first;
   }
 
   /// 编译正则：支持 `##pattern##replacement`、`/pattern/flags`

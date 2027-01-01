@@ -223,9 +223,22 @@ class DefaultBookSourceValidator implements BookSourceValidator {
       ]);
     }
     final json = Map<String, dynamic>.from(rawJson);
+    return validateParsedJson(json, BookSource.fromJson(json));
+  }
+
+  /// 与 [validateJson] 等价，但复用调用方已解析出的书源模型，避免每条书源
+  /// 重复执行一次 [BookSource.fromJson]。
+  ///
+  /// [json] 必须是解析出 [source] 的那份原始 JSON 对象（顶层字段类型检查以它
+  /// 为准）；[source] 可以是它的等价模型（例如地址已规范化的副本）。
+  /// 返回的 issues 与 [validateJson] 完全一致。
+  ValidationResult validateParsedJson(
+    Map<String, dynamic> json,
+    BookSource source,
+  ) {
     final issues = <ValidationIssue>[];
     _checkTopLevelTypes(json, issues);
-    issues.addAll(validate(BookSource.fromJson(json)).issues);
+    issues.addAll(validate(source).issues);
     return ValidationResult(issues);
   }
 

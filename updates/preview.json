@@ -1,38 +1,31 @@
 [
   {
-    "tag_name": "preview-4f6cc58",
-    "name": "映想 1.0.17 试用版",
-    "body": "<!-- legado-cross-version: 1.0.17+18 -->\n\n# 映想 1.0.17 试用版\n\n## 本次改进\n\n本版为书源风控处理补齐「挑战页识别 → 自动验证 → Cookie 回写 → 重发」的闭环，并把浏览器验证宿主统一到 Dart 实现（`flutter_inappwebview`），同时落地三项界面更新（昼夜切换圆形主题揭示、左右手侧边栏、搜书框下联想与最近搜索），并修复 Android / Windows 的构建兼容性问题。构建对应 main `4f6cc582fdb0e9ffa91f1ce0c4a9b59636b8a9ef`（CI run 53039303607）。\n\n### 界面更新（圆形主题揭示、左右手侧边栏、搜书框下联想）\n\n- **圆形主题揭示**：切换昼夜主题时以触发按钮中心为圆心做圆形揭示（550 ms，`cubic-bezier(.38, 0, .22, 1)`），揭示结束后释放旧画面；系统打开「减少动效」时直接切换、不播放揭示；快速连点接管进行中的揭示并回到起始主题，揭示遮罩不拦截点击与语义，动画中仍可再次切换；揭示进行中视口或宿主布局尺寸变化时安全结束并落到目标亮度、无残留。\n- **左右手侧边栏**：新增 `sidebar_navigation.dart`（`ModuSidebarFrame`）统一三档侧栏——手机（`W ≤599`）72px 图标栏、平板（`600 ≤ W ≤1199`）80px 图标栏，均可展开到 232px；桌面（`W ≥1200`）232px 图文侧栏、可收起到 80px；取消手机底部标签栏，任一时刻只有一套侧栏（书架页由书架自带侧栏承担）；`reader_settings.dart` 新增 `sidebarHand`（默认左手，本地持久化，壳层与书架共享），左右手模式整套位置、图标与文字顺序镜像，文字阅读方向与条目顺序不变；切换左右手或断点只调整侧栏宽度与正文让位，保留当前标签与各页状态。\n- **搜书框下联想**：新增 `book_search_suggestions.dart` 与 `search_history_store.dart`。输入 200 ms 去抖后出建议：书名前缀（至多 2 条）→ 作者 → 最近搜索 → 其余书名，同文案去重、最多 8 条；空词只列最近搜索，没有历史不展开；最近搜索记在 `reader.searchHistory.v1`，新词置顶、去重、最多 8 条；面板以输入框为锚点（左右齐边、下方 6 px、上限 220），行高 52 px；方向键从首末项开始并停到边界，Enter 选中活动项提交、Esc 收起保留输入、点击外部也收起，点击建议回填提交并记入最近搜索；读屏播报加载、条数与空态，减少动效时取消旋转与出现动画。\n- 对应提交 `a9e31d6`（`feat: 落地圆形主题揭示、左右手侧边栏与搜书框下联想`）；离线设计稿见 `docs/design/modu-ui-handoff/circular-theme-reveal/`、`sidebar-navigation/`、`search-suggest/`。\n\n### 书源挑战页识别\n\n- **新增 `challenge_detector.dart`**（`apps/reader/lib/core/parser/challenge_detector.dart`）：以「强信号 + 小体积响应 + 状态码」组合判定挑战页；HTTP 200 且命中中文弱词时永不判为挑战页，避免把正常正文误判成挑战页。\n- **风控诊断新增 `challenge` 原因码**：挑战页的诊断原因记为 `challenge`；既有日志输出仍为「解析失败(风控)」，日志格式不变。\n\n### 引擎自动验证闭环\n\n- **`_fetch` 自动验证**：在 `loginCheckJs` 检查之后检测挑战页；命中后调用验证宿主完成验证，把验证得到的 Cookie 回写，再对同一请求重发——同一请求只重发一次。\n- **仍被拦截**：重发后仍然命中挑战页时返回固定文案。\n- **不发起验证**：无验证宿主、URL 非法，或 `loginCheckJs` 已触发时，直接以 `E_RISK_CONTROL` + `challenge` 返回。\n- **新增 `browser_await_target.dart`**（`apps/reader/lib/core/parser/browser_await_target.dart`）。\n\n### 统一 Dart 验证宿主\n\n- **新增 `inappwebview_source_browser_await_host.dart`**（`apps/reader/lib/app/inappwebview_source_browser_await_host.dart`）：基于 `flutter_inappwebview 6.1.5` 的统一验证宿主，Android / Windows / macOS / iOS 共用同一实现。\n- 验证弹窗内嵌 WebView：设置 UA、预置 Cookie，并自动检测「过门」——与 `cf_clearance` 旧值对比，且必须实际见过挑战态才判定通过；通过 `CookieManager` 读取 Cookie（包含 HttpOnly Cookie）。\n- **接线**：`app_runtime` / `app_services` 与两个 evaluator 接入，含 `java.startBrowserAwait`。\n- **Linux 降级**：Linux 暂不支持统一验证宿主，`supportsBrowserAwait = false`，走降级逻辑。\n\n### 兼容性修复\n\n- **Android**：`android.r8.proguardAndroidTxt.disallowed=false`，兼容 AGP 9 对 proguard 文本配置的检查。\n- **Windows**：定义 `_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS`，修复 MSVC 14.52 下 STL1011 实验性协程弃用警告导致的编译错误。\n- **第三方声明**：补充 `flutter_inappwebview`（Apache-2.0）。\n\n## 验证结果\n\n- **CI**：main `4f6cc582fdb0e9ffa91f1ce0c4a9b59636b8a9ef` 的 run `53039303607`（自动构建）结论为 `success`，产出 6 个 artifact：Android 正式签名 APK、Android test-only APK、Windows ZIP、Linux tar.gz、macOS unsigned ZIP、合并校验和。 三项界面更新的 widget 测试（`circular_theme_reveal_test.dart`、`book_search_suggest_test.dart` 等）随该 run 的静态检查与单元测试通过。\n- **资产校验**：本 Release 的 `legado-cross-android.apk`、`legado-cross-linux-x64.tar.gz`、`legado-cross-windows-x64.zip` 与合并校验和 `SHA256SUMS.txt` 逐行核对一致（`sha256sum -c` 仅 macOS 行因未下载该文件报缺失，属预期）：\n\n```text\nb287f63d666862ae16f94d5ebdf938204dac11a77146fcf86e64d6216277355f  legado-cross-android.apk\nb91fb8ae8d9123e87284221beb3a1aad42294aa658516aa16d23f5219939e470  legado-cross-linux-x64.tar.gz\n39235d7b88d3165fc0b57d9f33202fe459fa22d05590b3550df317ff2dc3ab97  legado-cross-windows-x64.zip\ne369065aa16cf160163b72aee252bcd901881e257af145a135ddfccdcd0fe7d9  SHA256SUMS.txt\n```\n\n- macOS 包（`legado-cross-macos-universal.zip`）未随本 Release 上传，其 SHA-256 仍列在 `SHA256SUMS.txt` 中（`b1a37eadce799d9c68db2da6266db9b6b043b055fdaeef1a7d2c79522f37ff4b`），需要时从上述 CI run 的 artifact 获取。\n\n## 怎么试（最短验证路径）\n\n1. 下载本 Release 的 Android APK 覆盖安装（1.0.6 及之后同一正式签名，可直接覆盖升级；`preview-db15d36` 需先卸载旧版），或解压 Windows x64 ZIP 覆盖旧目录后运行 `legado_cross.exe`。\n2. **圆形主题揭示**：点夜间主题按钮，确认昼夜切换以按钮中心为圆心圆形揭示；系统开启「减少动效」后应直接切换；连点两次确认无异常并可回到起始主题。\n3. **左右手侧边栏**：点侧栏收展键，确认手机 / 平板为 72 / 80 px 图标栏并可在 232 px 间展开、桌面为 232 px 图文侧栏可收起到 80 px；切换左右手模式，确认整套位置镜像且当前标签与各页状态保留；手机不再有底部标签栏。\n4. **搜书框下联想**：进搜书页聚焦搜索框（有历史时只列最近搜索），输入关键词停 200 ms 看联想列表，方向键与 Enter 选择、Esc 收起、点击外部收起；点击建议回填并提交后重新聚焦，确认该词进入最近搜索。\n5. **书源风控闭环**（本版另一主线）：对触发挑战页的书源发起请求，确认验证弹窗出现；完成验证后自动回写 Cookie 并对同一请求只重发一次；仍被拦截时给出固定文案。\n\n## 安装说明\n\n- 下载对应平台包：Android 用 `legado-cross-android.apk`；Windows 用 `legado-cross-windows-x64.zip`；Linux 用 `legado-cross-linux-x64.tar.gz`。\n- 下载后可用 `SHA256SUMS.txt` 校验 SHA-256（`sha256sum -c SHA256SUMS.txt`，其中 macOS 行需先下载 macOS 包）。\n- 旧版可覆盖升级；1.0.6 及之后版本使用同一正式签名证书，Android 可直接安装 APK 覆盖，数据不受影响。\n\n---\n\n[![](https://img.shields.io/badge/powered_by-dsh-4D6BFE?style=flat-square&logo=deepseek&logoColor=white)](https://github.com/deepseek-ai/deepseek-harness)\n\n",
+    "tag_name": "preview-d21be94",
+    "name": "映想 1.0.18 试用版",
+    "body": "<!-- legado-cross-version: 1.0.18+19 -->\n\n# 映想 1.0.18 试用版\n\n## 本次改进\n\n本版只做一件事：修掉「联网时卡死 20 秒以上」这个已经定位并复现的卡顿根因——HTTP 日志脱敏把主线程堵死了。详情页、分类书单、发现页书单共用同一条请求路径，所以都表现为转圈很久、界面不响应，现在这条路径不再同步处理整份响应。构建对应 main `d21be949093d0ffba9338b94f1bcf6fd7639d6ec`（Merge PR #37，CI run `53060153620`）。\n\n### 修复联网 21 秒卡死\n\n- **根因**：`LoggingSourceHttpClient._record` → `HttpLogEntry` → `http_log_sanitizer.dart` 的 `sanitizeBody`，对**完整响应 body** 先跑 3 个正则脱敏、最后才截断到 8192 字节，全程同步跑在主 isolate 上。日志里的 `690ms` 只是 HTTP 真实耗时，`HTTP 记录#1` 的时间戳是脱敏结束才写下，所以看着各项耗时都对不上。书籍详情、分类书单、发现书单走的都是这条路径，于是全都卡。\n- **修复**：`sanitizeBody` 改为**先截断再脱敏**——先 `truncateUtf8(body, maxBodyBytes * 4)` → `redactBody` → 再 `truncateUtf8(..., maxBodyBytes)`；`RegExp(r'[_\\-\\s]')` 提为 `static final`，不再每次调用重建；`_isSensitiveName` 增加一条便宜的剪枝；`http_log_entry.dart` 的 `_sanitizeError` 同样先截断到 32KiB。\n- 对应提交 `3745fe1`（`fix: HTTP 日志脱敏先截断再脱敏，消除联网 21 秒主线程卡顿`）；版本号提交 `fe95920`（`chore: 将版本号升至 1.0.18+19`）。\n\n### 可观测性\n\n- `_record` 前后各加一个 mark，日志里能直接看出「记录」本身花掉多少时间，方便区分等待、传输与记录。\n- `限速等待` mark 提前到 acquire 之后、send 之前，并带上 phase 信息。\n- `_fetch` 的 mark 文案按 phase 区分，不再一律硬编码成「发现书单」。\n\n### 测试\n\n- 新增用例：用 1MB HTML body 构造 `HttpLogEntry`，实测耗时 71ms（断言 < 500ms），并校验脱敏截断后不超过 8KiB。\n\n## 验证结果\n\n- **自动化测试**：`flutter test --no-pub` → `07:23 +3856 ~14: All tests passed!`（3856 通过 / 14 跳过 / 0 失败）。\n- **静态检查**：`flutter analyze --no-pub` → `No issues found!`。\n- **CI**：main 的 run `53060153620` 结论 `success`（14 个 job 全部成功或 skipped）。\n- **版本号**：`1.0.18+19`。\n- **APK badging**（发版时核对）：versionCode `19`、versionName `1.0.18`、label `映想`。\n- **签名证书 SHA-256**（沿用上一版）：`b0579983c42ab2769e3e429172eb0fb58d12ea48446196b7f39117740056c3ec`。\n- **三资产校验**（与本机 `sha256sum` 逐条核对一致）：\n\n```text\naccff3d6c90d7e69da30905ebe7c121db65fd3f9d969b40a8c34a99a4b4c0545  legado-cross-android.apk\n7cdfbcc87ab8e8c237cb681652f3b4f76da325f2800c46f2d072eaf19a3ca66a  legado-cross-windows-x64.zip\na5b3836346973d2c5e2eacbbf14ba2cd60b3dab83da64310f50fe2bd6359cb4c  SHA256SUMS.txt\n```\n\n## 怎么试（最短验证路径）\n\n1. 安装本 Release 的 Android APK，覆盖升级即可（同一正式签名）。\n2. 打开**发现页**、**分类书单**、**书籍详情**，确认不再出现「转圈 20 秒、界面不响应」。\n3. 进操作日志面板，看是否出现 `HTTP 记录 开始` / `HTTP 记录 完成` 两条 mark 及其耗时；`限速等待` 的文案应按 phase 区分（不再一律显示「发现书单」）。\n4. 如果仍有长卡顿，请把这次日志回传——mark 与耗时能直接区分是限速等待、网络传输还是记录本身慢。\n\n## 已知限制\n\n- 本轮**只修了「日志脱敏阻塞主线程」这一个已经定位的卡顿根因**；其它尚未定位的联网耗时没有改动（网络本身慢、限速等待仍在）。\n- 主线程停顿仍**未**进入操作日志面板（`onStall` 还没接），真机上停顿到底多长、是否彻底消失，仍需实测确认。\n- 下拉刷新等 1.0.16 已有的能力保持不变。\n- **真机验证尚未完成**：请按上面的「怎么试」实测并回传日志。\n\n## 安装 / 升级\n\n- Android 7.0+；`legado-cross-android.apk` 与 1.0.6 及之后版本使用同一正式签名，可直接覆盖安装，数据不受影响。\n- `legado-cross-windows-x64.zip` 解压后运行 `legado_cross.exe`。\n- 下载地址：Release `preview-d21be94` 下的三份资产 `legado-cross-android.apk`、`legado-cross-windows-x64.zip`、`SHA256SUMS.txt`；校验用 `sha256sum -c SHA256SUMS.txt`。\n\n---\n\n[![](https://img.shields.io/badge/powered_by-dsh-4D6BFE?style=flat-square&logo=deepseek&logoColor=white)](https://github.com/deepseek-ai/deepseek-harness)\n",
     "draft": false,
     "prerelease": true,
     "assets": [
       {
         "name": "legado-cross-android.apk",
         "state": "uploaded",
-        "size": 106572516,
-        "digest": "sha256:b287f63d666862ae16f94d5ebdf938204dac11a77146fcf86e64d6216277355f",
-        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/preview-4f6cc58/legado-cross-android.apk"
-      },
-      {
-        "name": "legado-cross-linux-x64.tar.gz",
-        "state": "uploaded",
-        "size": 14443048,
-        "digest": "sha256:b91fb8ae8d9123e87284221beb3a1aad42294aa658516aa16d23f5219939e470",
-        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/preview-4f6cc58/legado-cross-linux-x64.tar.gz"
+        "size": 106576612,
+        "digest": "sha256:accff3d6c90d7e69da30905ebe7c121db65fd3f9d969b40a8c34a99a4b4c0545",
+        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/preview-d21be94/legado-cross-android.apk"
       },
       {
         "name": "legado-cross-windows-x64.zip",
         "state": "uploaded",
-        "size": 17427829,
-        "digest": "sha256:39235d7b88d3165fc0b57d9f33202fe459fa22d05590b3550df317ff2dc3ab97",
-        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/preview-4f6cc58/legado-cross-windows-x64.zip"
+        "size": 17428813,
+        "digest": "sha256:7cdfbcc87ab8e8c237cb681652f3b4f76da325f2800c46f2d072eaf19a3ca66a",
+        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/preview-d21be94/legado-cross-windows-x64.zip"
       },
       {
         "name": "SHA256SUMS.txt",
         "state": "uploaded",
-        "size": 381,
-        "digest": "sha256:e369065aa16cf160163b72aee252bcd901881e257af145a135ddfccdcd0fe7d9",
-        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/preview-4f6cc58/SHA256SUMS.txt"
+        "size": 186,
+        "digest": "sha256:a5b3836346973d2c5e2eacbbf14ba2cd60b3dab83da64310f50fe2bd6359cb4c",
+        "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/preview-d21be94/SHA256SUMS.txt"
       }
     ]
   }

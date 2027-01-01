@@ -124,12 +124,23 @@ class BookSourceValidationException implements Exception {
 /// 书源存取契约：导入、导出、按 url 读取、校验。
 ///
 /// 实现要求：导入文本支持单个书源对象或书源数组；导出为书源数组 JSON 文本。
+///
+/// 内存隔离约定（大数据量下不逐条深拷贝）：
+/// - 写入侧（[save] 等）保存调用方对象的独立副本，调用方之后修改入参不影响
+///   实现内部状态；
+/// - 读取侧（[getByUrl] / [getAll] / [getBySourceKey]）可返回实现内部共享的
+///   [BookSource] 实例，调用方必须把读到的书源视为只读：`BookSource` 字段不可写，
+///   但 `extra` 与规则 `extra` 里的嵌套 Map/List 可变，修改会污染实现内部状态。
 abstract interface class BookSourceRepository {
   /// 兼容读取选择器：先按 sourceKey 精确匹配（同址异名可精确取到），
   /// 否则回退首个 bookSourceUrl 相同的书源；不存在返回 null。
+  /// 返回的实例可能与实现内部共享，须视为只读。
   Future<BookSource?> getByUrl(String bookSourceUrl);
 
   /// 列出全部书源（按插入顺序）。
+  ///
+  /// 返回新建的只读列表，元素为共享实例（不逐条深拷贝）；修改返回对象里的
+  /// `extra` 等可变嵌套结构会影响实现内部状态，调用方须把元素视为只读。
   Future<List<BookSource>> getAll();
 
   /// 按 `source.sourceKey` 保存或覆盖单个书源（同址异名不互相覆盖）；
