@@ -1356,6 +1356,11 @@ class _DiscoverPageState extends State<DiscoverPage> {
         : windowWidth < 1200
         ? 30.0
         : (windowWidth * .038).clamp(28.0, 64.0).toDouble();
+    // 视觉规范 §17.3：安全区由 MediaQuery 统一读取一次再向下传递；padding 为 0
+    // （桌面 / Web）时不留额外间距，只让出刘海 / 手势条本身的高度。
+    final safePadding = MediaQuery.paddingOf(context);
+    final topSafe = safePadding.top;
+    final bottomSafe = safePadding.bottom;
     return ColoredBox(
       color: palette.paper,
       child: LayoutBuilder(
@@ -1374,7 +1379,9 @@ class _DiscoverPageState extends State<DiscoverPage> {
             child: SizedBox(
               width: math.min(workspaceWidth, 1416.0),
               child: Padding(
-                padding: EdgeInsets.symmetric(horizontal: inset),
+                // 顶部让出状态栏（否则顶栏按钮压在状态栏里），底部让出手势条，
+                // 两列 Positioned 随之内缩；安全区为 0 时等同于原布局。
+                padding: EdgeInsets.fromLTRB(inset, topSafe, inset, bottomSafe),
                 child: Stack(
                   children: [
                     Positioned(

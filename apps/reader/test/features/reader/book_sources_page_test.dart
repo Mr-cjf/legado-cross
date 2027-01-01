@@ -90,6 +90,7 @@ Future<void> _pumpPage(
   WidgetTester tester,
   BookSourceRepository repository, {
   Size size = const Size(1280, 850),
+  EdgeInsets safeArea = EdgeInsets.zero,
   Future<void> Function(BuildContext)? onImport,
   ValueChanged<BookSource>? onSearchSource,
   ValueChanged<BookSource>? onDiscoverSource,
@@ -103,6 +104,13 @@ Future<void> _pumpPage(
   await tester.pumpWidget(
     MaterialApp(
       theme: buildModuTheme(),
+      builder: (context, child) {
+        final media = MediaQuery.of(context);
+        return MediaQuery(
+          data: media.copyWith(padding: safeArea, viewPadding: safeArea),
+          child: child!,
+        );
+      },
       home: Scaffold(
         body: BookSourcesPage(
           repository: repository,
@@ -1455,5 +1463,51 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('显示 260 / 260 个书源'), findsOneWidget);
     expect(find.text('批量书源0'), findsOneWidget);
+  });
+
+  testWidgets('安全区：书源管理顶栏避让状态栏、底部不压手势条，无安全区时不加留白', (tester) async {
+    final repository = _Repository(initialSources: [_textSource]);
+    final heading = find.text('书源管理');
+
+    // 无安全区（桌面 / Web）：滚动视口占满整屏、内容起点仍在 verticalInset，
+    // 不因安全区逻辑额外留白（visual-spec §17.3「无安全区等价」）。
+    await _pumpPage(tester, repository, size: const Size(390, 844));
+    await tester.pumpAndSettle();
+    final zeroTop = tester.getTopLeft(heading).dy;
+    final zeroViewport = tester.getRect(find.byType(CustomScrollView));
+    expect(zeroViewport.top, 0.0);
+    expect(zeroViewport.bottom, 844.0);
+    // 内容起点仍为 verticalInset 20：安全区为 0 时不增加额外留白。
+    expect(zeroTop, 30.0);
+
+    // 手机典型安全区（上状态栏 24 / 下手势条 34）。
+    await _pumpPage(
+      tester,
+      repository,
+      size: const Size(390, 844),
+      safeArea: const EdgeInsets.only(top: 24, bottom: 34),
+    );
+    await tester.pumpAndSettle();
+    final safeTop = tester.getTopLeft(heading).dy;
+    final safeViewport = tester.getRect(find.byType(CustomScrollView));
+
+    // 顶栏整体下移 24，标题不再落在状态栏内。
+    expect(safeTop, zeroTop + 24);
+    expect(safeTop, greaterThanOrEqualTo(24));
+    // 列表视口底部让出手势条高度，末项不再压手势条。
+    expect(safeViewport.top, 24.0);
+    expect(safeViewport.bottom, 844.0 - 34);
+
+    // 键盘弹起时底部安全区归零（MediaQuery.padding 已扣掉 viewInsets），
+    // 顶部仍让出状态栏、底部不再留白，避免与键盘重复扣除。
+    await _pumpPage(
+      tester,
+      repository,
+      size: const Size(390, 844),
+      safeArea: const EdgeInsets.only(top: 24),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(heading).dy, zeroTop + 24);
+    expect(tester.getRect(find.byType(CustomScrollView)).bottom, 844.0);
   });
 }
