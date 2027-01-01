@@ -93,17 +93,29 @@
 /// `java.toast` 仅在表单本地会话显式注入 [sourceFormToast] 时追加，默认
 /// 规则执行路径保持不注入；通用 `toast` / `longToast` 需要显式提供
 /// [onToast] 或 [enableToast]。
+///
+/// 解释器复用：`JSInterpreter` 实例按 `(sourceKey, jsLib, enableToast,
+/// enableJsoup, cookie 桥)` 缓存复用（见 [JsInterpreterCache]：容量有界、
+/// 空闲过期；同键条目在途时本次回退新建临时解释器，绝不并发共用同一 VM）。
+/// 每次求值仍重建 `result` / `baseUrl` / `sourceKey` / `book` / `chapter`
+/// （命中时 `book` / `chapter` 显式设置或清成 `undefined`，不沿用上一次
+/// 求值的值）、全部宿主桥、超时预算、诊断收集与 cleanup；求值后清理本次
+/// 脚本声明的全局名，恢复「每次求值都看到干净全局作用域」的语义（`let` /
+/// `const` / `class` 词法绑定重复声明会直接抛 SyntaxError）。求值被停止
+/// （超时/取消）或脚本失败时剔除缓存条目，不复用可能被污染的解释器。
 library;
 
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:js_interpreter/js_interpreter.dart';
 
 import '../contracts/rule_engine.dart';
 import '../contracts/source_http_client.dart';
 import '../contracts/source_web_view.dart';
 import 'in_memory_js_host_cache.dart';
+import 'js_interpreter_cache.dart';
 import 'js_async_host.dart';
 import 'js_browser_await_bridge.dart';
 import 'js_disk_cache.dart';
@@ -139,6 +151,7 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
     this.onToast,
     this.enableToast = false,
     this.enableJsoup = false,
+    this.interpreterCache,
   });
 
   /// `cookie.*` 桥使用的 Cookie 存储。
@@ -223,6 +236,29 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
   /// 与 CSS 选择，不联网、不执行脚本、不暴露原生 DOM 对象。
   final bool enableJsoup;
 
+  /// 解释器复用缓存。
+  ///
+  /// 默认 null：每个求值器实例自持一份（见 [_interpreterCache]），生命周期
+  /// 与求值器一致。worker 串行求值时按求值器实例新建（`isolate_js_worker`
+  /// 每次求值新建求值器），需要显式传入 worker 级缓存才能在多次求值之间
+  /// 真正复用。
+  final JsInterpreterCache? interpreterCache;
+
+  /// 未显式注入 [interpreterCache] 时使用的自持缓存（按实例隔离）。
+  ///
+  /// 类是可 `const` 构造的，实例字段只能是 final，因此可变缓存按实例身份
+  /// 存放在 [Expando] 里（与 [_executionStates] 同一做法）。
+  static final Expando<JsInterpreterCache> _ownedInterpreterCaches =
+      Expando<JsInterpreterCache>();
+
+  JsInterpreterCache get _interpreterCache =>
+      interpreterCache ??
+      (_ownedInterpreterCaches[this] ??= JsInterpreterCache());
+
+  /// 本求值器实际使用的解释器缓存（测试用：读取构造/命中指标）。
+  @visibleForTesting
+  JsInterpreterCache get debugInterpreterCache => _interpreterCache;
+
   /// 单条脚本的最大长度（字符）。
   static const int maxScriptLength = 65536;
 
@@ -256,6 +292,11 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
     }
     for (final cleanup in state.cleanups.toList(growable: false)) {
       cleanup();
+    }
+    // 自持缓存随求值器关闭一起释放；显式注入的缓存由调用方持有（worker 级
+    // 缓存跨求值器实例存活），不在这里清空。
+    if (interpreterCache == null) {
+      _ownedInterpreterCaches[this]?.clear();
     }
   }
 
@@ -323,6 +364,10 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
         final count = state.active[execution] ?? 1;
         if (count <= 1) {
           state.active.remove(execution);
+          // 最外层求值结束：兜底释放本次执行占用的解释器条目（正常路径已在
+          // _evaluate 里按结果保留或剔除；这里保证异常路径也不会让条目永远
+          // 停留在“在途”状态）。
+          _releaseInterpreters(state, execution);
         } else {
           state.active[execution] = count - 1;
         }
@@ -344,6 +389,22 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
         scriptCol: metadata.scriptCol,
         diagnosticCode: hostCode ?? stoppedCode,
       );
+    }
+  }
+
+  /// 兜底释放 [execution] 占用的解释器条目。
+  ///
+  /// 只清在途标记：是否保留在缓存里已由 `_evaluate` 判定（失败时已剔除），
+  /// 已剔除的条目 [JsInterpreterCache.release] 会静默忽略。
+  void _releaseInterpreters(
+    _EvaluatorExecutionState state,
+    JsExecutionContext execution,
+  ) {
+    final leased = state.leases.remove(execution);
+    if (leased == null) return;
+    final cache = _interpreterCache;
+    for (final entry in leased) {
+      cache.release(entry);
     }
   }
 
@@ -438,21 +499,31 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
     // 之前，只作用于实际 JS 代码；普通 JS、已有 await 与同步工具原样保留。
     final code = adaptLegacyHostExpression(rawCode);
 
-    final interpreter = JSInterpreter();
+    // 本次脚本可能写入全局作用域的名字：求值结束后按它清理（缓存复用的解释器
+    // 必须回到干净的全局作用域，否则 `let` / `const` / `class` 重声明会直接
+    // 抛 SyntaxError）。null 表示脚本解析不了，无法判断全局写入，求值后剔除
+    // 缓存条目。
+    final declaredNames = _scriptGlobalNames(code);
+    // 解释器复用：`JSInterpreter` 的固定开销（BytecodeVM + 内建 globals +
+    // jsLib 预检/求值）按 (sourceKey, jsLib, enableToast, enableJsoup, cookie
+    // 桥) 缓存；下面所有与本次内容、上下文、预算绑定的状态逐个重建。
+    final cacheStore = _interpreterCache;
+    final entry = _preparedInterpreter(cacheStore, context, execution);
+    final interpreter = entry.interpreter;
+    final libraryDiagnostic = entry.libraryDiagnostic;
+    if (libraryDiagnostic != null) {
+      hostDiagnostics.add(libraryDiagnostic);
+    }
     // 本次求值的实际初始文档内容：与全局 `result` 同源，也作为本地文档桥
     // 隔离实例的初始内容。
     final contentText = _contentText(content);
     interpreter.setGlobal('result', contentText);
     interpreter.setGlobal('baseUrl', context.baseUrl);
     interpreter.setGlobal('sourceKey', context.sourceKey ?? '');
-    final book = context.book;
-    if (book != null) {
-      interpreter.setGlobal('book', book);
-    }
-    final chapter = context.chapter;
-    if (chapter != null) {
-      interpreter.setGlobal('chapter', chapter);
-    }
+    // `book` / `chapter` 显式设置或清除：缓存命中的解释器可能带着上一次求值
+    // 的值，不能沿用「非空才设置」，否则缺省上下文的求值会读到旧书 / 旧章节。
+    _setOptionalGlobal(interpreter, 'book', context.book);
+    _setOptionalGlobal(interpreter, 'chapter', context.chapter);
     final javaBridge = <String, dynamic>{
       'log': _logBridge(logs),
       ...buildJsSyncJavaBridge(onError: onHostError),
@@ -580,16 +651,9 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
         _cookieBridge(store, context.baseUrl, context.sourceUrl, onHostError),
       );
     }
-    // 书源内联 JS 库 `jsLib`：对齐 Legado 的「书源级 JS 库」语义，仅在书源
-    // 配置了非空 jsLib 时注入，让 @js / <js> / {{}} 脚本可直接调用库函数。
-    // 注入前先做静态预检（有名同步函数声明与受限字符串常量绑定，且不声明
-    // 宿主对象/危险属性/内建对象）；预检不通过时不注入并追加脱敏诊断，
-    // 规则脚本本身仍按原样求值。
-    final library = _prepareJsLibrary(context.jsLib);
-    final libraryDiagnostic = library.diagnostic;
-    if (libraryDiagnostic != null) {
-      hostDiagnostics.add(libraryDiagnostic);
-    }
+    // 书源内联 JS 库 `jsLib`：预检与库源码求值都在 [_preparedInterpreter]
+    // 里按缓存条目做一次；命中缓存时库函数已在解释器全局作用域里，诊断也在
+    // 上面按条目重新追加到本次诊断列表。
 
     dynamic value;
     Object? scriptError;
@@ -606,17 +670,26 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
     _executionState.cleanups.add(cleanup);
     // 停止时只关闭桥，不通过拒绝 Promise 后排空微任务来恢复脚本。
     unawaited(execution.stopped.then((_) => cleanup()));
+    // 求值前已存在的全局名：本次脚本声明的名字若与它重名（宿主注入、内建
+    // 对象、库函数），求值后不删除，避免把宿主桥或内建对象删掉。
+    final preexistingGlobals = declaredNames == null
+        ? const <String>{}
+        : <String>{
+            for (final name in declaredNames)
+              if (interpreter.hasGlobal(name)) name,
+          };
     try {
       try {
-        final libraryCode = library.code;
+        // 库源码只在条目首次使用时求值一次：单独求值即把函数装入全局作用域
+        // （库函数声明随顶层脚本执行进入全局绑定）。不把库原文并入规则脚本，
+        // 避免改变规则脚本的报错行号与单条脚本长度口径。
+        final libraryCode = entry.libraryLoaded ? null : entry.libraryCode;
         if (libraryCode != null) {
-          // 库源码只含预检通过的顶层声明：单独求值一次即把函数装入全局
-          // 作用域（库函数声明随顶层脚本执行进入全局绑定）。不把库原文并入
-          // 规则脚本，避免改变规则脚本的报错行号与单条脚本长度口径。
           executedCode = libraryCode;
           await execution.guard(
             () => interpreter.evalAsyncToDart(libraryCode),
           );
+          entry.libraryLoaded = true;
         }
         executedCode = code;
         value = await execution.guard(() => interpreter.evalAsyncToDart(code));
@@ -650,6 +723,30 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
       // 宿主（丢弃残留等待与迟到结果，不通过排空微任务恢复脚本）。
       cleanup();
       _executionState.cleanups.remove(cleanup);
+    }
+
+    // 解释器复用的收尾：求值成功时把本次脚本声明的全局名清掉（恢复「每次
+    // 求值都看到干净全局作用域」的语义）；求值被停止（超时 / 取消）或脚本
+    // 失败时直接剔除条目——半途停止的求值可能留下悬挂帧与残留 Promise，
+    // 绝不复用被污染的解释器。脚本声明了与库函数同名的全局时同样剔除，因为
+    // 库函数已被遮蔽且无法就地恢复。
+    final shadowedLibrary = declaredNames != null &&
+        declaredNames.any(entry.libraryNames.contains);
+    if (scriptError != null || declaredNames == null || shadowedLibrary) {
+      cacheStore.discard(entry);
+    } else {
+      final removable = <String>[
+        for (final name in declaredNames)
+          if (!preexistingGlobals.contains(name) &&
+              !_hostGlobalNames.contains(name) &&
+              !entry.libraryNames.contains(name))
+            name,
+      ];
+      if (_clearScriptGlobals(interpreter, removable)) {
+        cacheStore.release(entry);
+      } else {
+        cacheStore.discard(entry);
+      }
     }
 
     // 写回后的异步边界：等待书源变量持久化落盘，并对已打开的磁盘缓存等待
@@ -801,6 +898,238 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
     }
     return (code: trimmed, diagnostic: null);
   }
+
+  /// 宿主每次求值都会重新注入的全局名：脚本全局清理时跳过它们（下一次求值
+  /// 本来就会重新 `setGlobal`，删掉只会破坏本次求值之后的其他桥）。
+  static const Set<String> _hostGlobalNames = <String>{
+    'result',
+    'baseUrl',
+    'sourceKey',
+    'book',
+    'chapter',
+    'java',
+    'org',
+    'Packages',
+    'cache',
+    'source',
+    'cookie',
+  };
+
+  /// 取本次求值可用的解释器条目（命中缓存复用 / 未命中新建），并登记到本次
+  /// execution，由 [evaluateWithExecution] 兜底释放。
+  ///
+  /// 缓存键只由「决定解释器里注入什么」的条件组成（见
+  /// [JsInterpreterCacheKey]）：`sourceKey` / `jsLib` / `enableToast` /
+  /// `enableJsoup` / 是否注入 `cookie` 桥。命中时不再重复 jsLib 预检与库源码
+  /// 求值；同键条目正在被另一次求值占用时，本次回退新建临时解释器（不入
+  /// 缓存），绝不并发共用同一个 VM。
+  JsInterpreterCacheEntry _preparedInterpreter(
+    JsInterpreterCache cacheStore,
+    RuleContext context,
+    JsExecutionContext execution,
+  ) {
+    final key = JsInterpreterCacheKey(
+      sourceKey: context.sourceKey ?? '',
+      jsLib: (context.jsLib ?? '').trim(),
+      enableToast: enableToast,
+      enableJsoup: enableJsoup,
+      hasCookieBridge: cookieStore != null,
+    );
+    final lease = cacheStore.lease(
+      key: key,
+      build: (interpreter) {
+        // 书源内联 JS 库 `jsLib`：对齐 Legado 的「书源级 JS 库」语义，仅在
+        // 书源配置了非空 jsLib 时注入，让 @js / <js> / {{}} 脚本可直接调用
+        // 库函数。注入前先做静态预检（有名同步函数声明与受限字符串常量绑定，
+        // 且不声明宿主对象/危险属性/内建对象）；预检不通过时不注入并追加
+        // 脱敏诊断，规则脚本本身仍按原样求值。
+        final library = _prepareJsLibrary(context.jsLib);
+        return JsInterpreterCacheEntry(
+          key: key,
+          interpreter: interpreter,
+          libraryCode: library.code,
+          libraryDiagnostic: library.diagnostic,
+          libraryNames:
+              _scriptGlobalNames(library.code) ?? const <String>{},
+        );
+      },
+    );
+    final entry = lease.entry;
+    _executionState.leases.update(
+      execution,
+      (entries) => entries..add(entry),
+      ifAbsent: () => <JsInterpreterCacheEntry>[entry],
+    );
+    return entry;
+  }
+
+  /// 可选宿主全局（`book` / `chapter`）：有值时注入，没有时显式清成
+  /// `undefined`。
+  ///
+  /// 缓存命中的解释器可能带着上一次求值的值，因此不能「非空才设置」；清成
+  /// `undefined` 后 `typeof book === 'undefined'`、`if (book)` 为假，与全局
+  /// 不存在的既有语义一致（只有 `'book' in globalThis` 为真）。
+  static void _setOptionalGlobal(
+    JSInterpreter interpreter,
+    String name,
+    Object? value,
+  ) {
+    interpreter.setGlobal(name, value ?? JSValueFactory.undefined());
+  }
+
+  /// 清理本次求值脚本写进全局作用域的名字。
+  ///
+  /// 复用解释器必须让每次求值看到与「全新解释器」一致的全局作用域：`let` /
+  /// `const` / `class` 词法绑定重声明会直接抛 SyntaxError，`var` 与函数声明
+  /// 也会把值带到下一次求值。删除走 `delete globalThis[name]`：VM 的全局删除
+  /// 会同时移除词法绑定与普通全局（[JSInterpreter] 没有公开的删除 API）。
+  /// 返回 false 表示清理脚本求值失败，调用方据此剔除缓存条目。
+  static bool _clearScriptGlobals(
+    JSInterpreter interpreter,
+    List<String> names,
+  ) {
+    if (names.isEmpty) return true;
+    final buffer = StringBuffer();
+    for (final name in names) {
+      buffer.write('delete globalThis[${jsonEncode(name)}];');
+    }
+    try {
+      interpreter.eval(buffer.toString());
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 静态收集脚本可能写进全局作用域的名字（顶层 `var` / `let` / `const` /
+  /// 函数 / 类声明，含块级、分支与循环内的声明）。
+  ///
+  /// 返回 null 表示脚本无法解析（语法错误等）：调用方按「无法判断全局写入」
+  /// 处理，求值后剔除缓存条目。脚本里没有任何声明关键字时直接返回空集，避免
+  /// 为每次求值多解析一遍脚本（explore 的 `if(result){ eval(result) }` 走
+  /// 这条快路径）。函数体与类体不进入：其中的声明是局部绑定。
+  static Set<String>? _scriptGlobalNames(String? code) {
+    if (code == null) return const <String>{};
+    if (!_declarationKeywords.hasMatch(code)) return const <String>{};
+    final Program program;
+    try {
+      program = JSParser.parseString(code, allowTopLevelAwait: true);
+    } catch (_) {
+      return null;
+    }
+    final names = <String>{};
+    void addPatternNames(Object? pattern) {
+      if (pattern is IdentifierPattern) {
+        names.add(pattern.name);
+        return;
+      }
+      if (pattern is ObjectPattern) {
+        for (final property in pattern.properties) {
+          addPatternNames(property.value);
+        }
+        addPatternNames(pattern.restElement);
+        return;
+      }
+      if (pattern is ArrayPattern) {
+        for (final element in pattern.elements) {
+          addPatternNames(element);
+        }
+        addPatternNames(pattern.restElement);
+        return;
+      }
+      if (pattern is AssignmentPattern) {
+        addPatternNames(pattern.left);
+      }
+    }
+
+    void addDeclarationNames(Declaration declaration) {
+      if (declaration is VariableDeclaration) {
+        for (final variable in declaration.declarations) {
+          addPatternNames(variable.id);
+        }
+        return;
+      }
+      if (declaration is AwaitUsingDeclaration) {
+        for (final variable in declaration.declarations) {
+          addPatternNames(variable.id);
+        }
+      }
+    }
+
+    void collect(List<Statement> statements) {
+      for (final statement in statements) {
+        final effective = statement is ExportDeclarationStatement
+            ? statement.declaration
+            : statement;
+        if (effective is VariableDeclaration) {
+          addDeclarationNames(effective);
+          continue;
+        }
+        if (effective is AwaitUsingDeclaration) {
+          addDeclarationNames(effective);
+          continue;
+        }
+        if (effective is FunctionDeclaration) {
+          names.add(effective.id.name);
+          continue;
+        }
+        if (effective is ClassDeclaration) {
+          final id = effective.id;
+          if (id != null) names.add(id.name);
+          continue;
+        }
+        if (effective is BlockStatement) {
+          collect(effective.body);
+        } else if (effective is IfStatement) {
+          collect(<Statement>[effective.consequent]);
+          final alternate = effective.alternate;
+          if (alternate != null) collect(<Statement>[alternate]);
+        } else if (effective is SwitchStatement) {
+          for (final switchCase in effective.cases) {
+            collect(switchCase.consequent);
+          }
+        } else if (effective is LabeledStatement) {
+          collect(<Statement>[effective.body]);
+        } else if (effective is TryStatement) {
+          collect(effective.block.body);
+          final handler = effective.handler;
+          if (handler != null) collect(handler.body.body);
+          final finalizer = effective.finalizer;
+          if (finalizer != null) collect(finalizer.body);
+        } else if (effective is ForStatement) {
+          final init = effective.init;
+          if (init is VariableDeclaration) {
+            addDeclarationNames(init);
+          }
+          collect(<Statement>[effective.body]);
+        } else if (effective is ForInStatement) {
+          final left = effective.left;
+          if (left is VariableDeclaration) {
+            addDeclarationNames(left);
+          }
+          collect(<Statement>[effective.body]);
+        } else if (effective is ForOfStatement) {
+          final left = effective.left;
+          if (left is VariableDeclaration) {
+            addDeclarationNames(left);
+          }
+          collect(<Statement>[effective.body]);
+        } else if (effective is WhileStatement) {
+          collect(<Statement>[effective.body]);
+        } else if (effective is DoWhileStatement) {
+          collect(<Statement>[effective.body]);
+        }
+      }
+    }
+
+    collect(program.body);
+    return names;
+  }
+
+  /// 声明关键字：脚本里出现其中之一才需要解析一遍取全局名。
+  static final RegExp _declarationKeywords = RegExp(
+    r'\b(?:var|let|const|function|class)\b',
+  );
 
   /// execution 停止原因映射诊断码：`deadlineExceeded` → `E_TIMEOUT`（可重试
   /// 的瞬态超时）；其余停止原因（取消 / scope 关闭 / 已释放）→ `E_CANCELLED`。
@@ -1545,6 +1874,11 @@ class _EvaluatorExecutionState {
   final JsExecutionScope scope = JsExecutionScope();
   final Map<JsExecutionContext, int> active = <JsExecutionContext, int>{};
   final Set<void Function()> cleanups = <void Function()>{};
+
+  /// 每次执行占用的解释器缓存条目（按 execution 记录）：求值结束时兜底释放
+  /// 在途标记，异常路径也不会让条目永远停在「在途」状态。
+  final Map<JsExecutionContext, List<JsInterpreterCacheEntry>> leases =
+      <JsExecutionContext, List<JsInterpreterCacheEntry>>{};
 }
 
 /// 仅复制请求并收紧剩余超时；不重启、不重放，也不声称取消底层 socket。
