@@ -3373,12 +3373,15 @@ class _ReaderPageState extends State<ReaderPage>
         ? (contentWidth - columnGap) / 2
         : contentWidth;
     final pageHeight = contentHeight;
+    // 分页测量与渲染共用同一个语言环境：断行与字形回退都按它走。
+    final locale = Localizations.maybeLocaleOf(context);
 
     final signature = readerLayoutSignature(
       settings: _settings,
       maxWidth: pageWidth,
       maxHeight: pageHeight,
       showTitle: true,
+      locale: locale,
     );
     final layoutKey = '${widget.book.id}|$_chapterIndex|$columns|$signature';
 
@@ -3390,6 +3393,7 @@ class _ReaderPageState extends State<ReaderPage>
         maxWidth: pageWidth,
         maxHeight: pageHeight,
         showTitle: true,
+        locale: locale,
       );
       _pagination = pagination;
       _paginationKey = layoutKey;
@@ -3564,7 +3568,7 @@ class _ReaderPageState extends State<ReaderPage>
     final paragraphs = chapter.paragraphs;
     final toc = _toc ?? const <ChapterInfo>[];
     final paragraphGap = _settings.paragraphGapPixels();
-    final align = _textAlignFor(_settings.align);
+    final align = readerTextAlignFor(_settings.align);
     final indent = _settings.firstLineIndent ? ReaderSettings.indentPrefix : '';
     final hasPrev = _chapterIndex > 0;
     final hasNext = _chapterIndex < toc.length - 1;
@@ -3718,14 +3722,6 @@ class _ReaderPageState extends State<ReaderPage>
 // ---------------------------------------------------------------------------
 // 私有组件
 // ---------------------------------------------------------------------------
-
-TextAlign _textAlignFor(ReaderAlign align) {
-  return switch (align) {
-    ReaderAlign.justify => TextAlign.justify,
-    ReaderAlign.start => TextAlign.start,
-    ReaderAlign.center => TextAlign.center,
-  };
-}
 
 enum _TrialExit { discard, add }
 
@@ -4149,7 +4145,11 @@ class _CoverPageTurnState extends State<_CoverPageTurn>
   }
 }
 
-/// 单页正文：按分页块顺序排版，样式与测量时完全一致。
+/// 判定单页内容是否超出页框时的浮点噪声容忍（像素）。
+const double _pageOverflowTolerance = 0.01;
+
+/// 单页正文：按分页块顺序排版，样式与测量时完全一致（同一份完整 TextStyle、
+/// 同一对齐方式、同一 locale，且都不做文本缩放）。
 class _PageContent extends StatelessWidget {
   const _PageContent({
     required this.slice,
@@ -4167,15 +4167,19 @@ class _PageContent extends StatelessWidget {
     final titleStyle = readerPageTitleStyle(settings).copyWith(color: ink);
     final paragraphGap = settings.paragraphGapPixels();
     final titleGap = readerTitleGap(settings);
-    final align = _textAlignFor(settings.align);
+    final align = readerTextAlignFor(settings.align);
+    final locale = Localizations.maybeLocaleOf(context);
 
     final children = <Widget>[];
+    // 分页给出的块高累加起来就是这一页应有的内容高度，用来校验实际页框。
+    var contentHeight = 0.0;
     for (var i = 0; i < slice.blocks.length; i++) {
       final block = slice.blocks[i];
       final top = i > 0 && !block.isTitle && block.isParagraphStart
           ? paragraphGap
           : 0.0;
       final bottom = block.isTitle ? titleGap : 0.0;
+      contentHeight += top + block.height + bottom;
       children.add(
         Padding(
           padding: EdgeInsets.only(top: top, bottom: bottom),
@@ -4185,6 +4189,7 @@ class _PageContent extends StatelessWidget {
               block.text,
               style: block.isTitle ? titleStyle : bodyStyle,
               textAlign: block.isTitle ? TextAlign.start : align,
+              locale: locale,
               softWrap: true,
             ),
           ),
@@ -4192,17 +4197,33 @@ class _PageContent extends StatelessWidget {
       );
     }
 
+    final content = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: children,
+    );
+
     return ClipRect(
       child: MediaQuery.withNoTextScaling(
-        child: SingleChildScrollView(
-          primary: false,
-          physics: const NeverScrollableScrollPhysics(),
-          padding: EdgeInsets.zero,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            mainAxisSize: MainAxisSize.min,
-            children: children,
-          ),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final overflow = contentHeight - constraints.maxHeight;
+            assert(
+              overflow <= _pageOverflowTolerance,
+              '单页内容高度 ${contentHeight.toStringAsFixed(2)} 超出页高 '
+              '${constraints.maxHeight.toStringAsFixed(2)}：'
+              '分页测量与渲染样式不一致，末行会被页底裁掉',
+            );
+            if (overflow > _pageOverflowTolerance) {
+              // 兜底：整页等比缩小，而不是把末行默默裁掉。
+              return FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.topLeft,
+                child: SizedBox(width: constraints.maxWidth, child: content),
+              );
+            }
+            return content;
+          },
         ),
       ),
     );

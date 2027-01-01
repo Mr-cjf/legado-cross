@@ -395,8 +395,11 @@ void main() {
       final sansBody = readerBodyTextStyle(sans);
       expect(sansBody.fontSize, 20);
       expect(sansBody.height, 2.4);
-      expect(sansBody.fontFamily, isNull);
+      // 主字族必须显式给出：渲染的 Text 会合并 DefaultTextStyle，字族留空就会
+      // 换成应用主题的 PingFang SC，与分页测量的字族不一致 → 断行不同 → 页底裁字。
+      expect(sansBody.fontFamily, kShelfSansFallback.first);
       expect(sansBody.fontFamilyFallback, kShelfSansFallback);
+      expect(sansBody.inherit, isFalse, reason: '正文样式不得依赖环境默认文字样式');
 
       final sansPaperBody = readerBodyTextStyle(sans, paper: ReaderPaper.white);
       expect(sansPaperBody.fontFamily, kShelfSansFallback.first);
@@ -420,6 +423,27 @@ void main() {
         showTitle: true,
       );
       expect(signature(sans), isNot(signature(serif)));
+      // 亚像素尺寸变化必须改变签名，否则旧分页会配上新页高。
+      expect(
+        readerLayoutSignature(
+          settings: sans,
+          maxWidth: 360,
+          maxHeight: 640.4,
+          showTitle: true,
+        ),
+        isNot(signature(sans)),
+        reason: '页高出现亚像素变化就必须重新分页',
+      );
+      expect(
+        readerLayoutSignature(
+          settings: sans,
+          maxWidth: 360.4,
+          maxHeight: 640,
+          showTitle: true,
+        ),
+        isNot(signature(sans)),
+        reason: '页宽出现亚像素变化就必须重新分页',
+      );
 
       final pagination = paginateChapter(
         title: '黑体排版章节',
@@ -429,6 +453,9 @@ void main() {
         maxHeight: 640,
       );
       expect(pagination.pages, isNotEmpty);
+      // maxHeight 记的是渲染页框高度，页底安全余量只体现在「放得下的内容」更少。
+      expect(pagination.maxHeight, 640);
+      expect(readerPageBottomSafety(sans), greaterThan(0));
     });
   });
 }

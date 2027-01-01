@@ -7,6 +7,7 @@ import 'package:legado_cross/features/reader/data/reader_content_repository.dart
 import 'package:legado_cross/features/reader/data/reader_controller.dart';
 import 'package:legado_cross/features/reader/data/reader_models.dart';
 import 'package:legado_cross/features/reader/data/reader_storage.dart';
+import 'package:legado_cross/features/reader/presentation/pagination.dart';
 import 'package:legado_cross/features/reader/presentation/reader_page.dart';
 import 'package:legado_cross/features/reader/presentation/reader_theme.dart';
 import 'package:material_ui/material_ui.dart';
@@ -389,5 +390,132 @@ void main() {
       reason: '滚动模式小进度只显示全书百分比，不显示页号',
     );
     expect(_opacityIn(tester, _smallProgressKey), 1, reason: '菜单收起后小进度淡入');
+  });
+
+  testWidgets('手机分页：渲染样式与分页测量一致，末行不被页底裁切', (tester) async {
+    await _pumpReader(tester, size: _phoneSize);
+
+    // 页高 = 正文区高度（屏高 − 36 小进度）− 页内上下各 8 的留白，分页与渲染共用。
+    final spreadRect = tester.getRect(_spreadFinder());
+    expect(
+      spreadRect.height,
+      closeTo(_phoneSize.height - _smallProgressHeight - 16, 0.01),
+      reason: '页高必须等于传给分页的 maxHeight',
+    );
+
+    final measured = readerBodyTextStyle(kModuReaderDefaults);
+    // 期望值独立写死（半个字号），不引用被测函数做阈值：否则安全余量函数一旦被
+    // 改回 0，断言阈值跟着变松，这条回归测试就失去鉴别力。
+    final expectedBottomSafety = measured.fontSize! * 0.5;
+    expect(
+      readerPageBottomSafety(kModuReaderDefaults),
+      expectedBottomSafety,
+      reason: '页底安全余量应为半个字号',
+    );
+    final bodyTexts = find.descendant(
+      of: _spreadFinder(),
+      matching: find.byWidgetPredicate(
+        (widget) =>
+            widget is Text &&
+            widget.style != null &&
+            widget.style!.fontSize == measured.fontSize,
+      ),
+    );
+    expect(bodyTexts, findsWidgets, reason: '当前页应排出正文块');
+
+    for (final element in bodyTexts.evaluate()) {
+      final text = element.widget as Text;
+      // Text 渲染时会合并 DefaultTextStyle（应用主题是 PingFang SC）：合并后的
+      // 有效样式必须与分页测量用的样式一致，否则字族/行高换掉，页内会多出一行
+      // 而把末行裁掉。
+      final effective = DefaultTextStyle.of(element).style.merge(text.style);
+      expect(
+        effective.fontFamily,
+        measured.fontFamily,
+        reason: '有效字族必须与分页测量一致（不能落回应用主题字族）',
+      );
+      expect(effective.fontFamilyFallback, measured.fontFamilyFallback);
+      expect(effective.fontSize, measured.fontSize);
+      expect(effective.height, measured.height);
+      expect(effective.letterSpacing, measured.letterSpacing);
+      expect(effective.fontWeight, measured.fontWeight);
+      expect(effective.textBaseline, measured.textBaseline);
+      expect(effective.leadingDistribution, measured.leadingDistribution);
+
+      final rect = tester.getRect(
+        find.byElementPredicate((candidate) => candidate == element),
+      );
+      expect(
+        rect.bottom,
+        lessThanOrEqualTo(spreadRect.bottom - expectedBottomSafety + 0.01),
+        reason: '末行下缘必须留在页底安全余量之上（不被页底裁切）',
+      );
+    }
+    expect(tester.takeException(), isNull, reason: '分页渲染不应有溢出等异常');
+
+    // 模型层：分页器算出的每页内容高度都要让出同一份页底安全余量，且真实页框
+    // maxHeight 不扣余量（渲染复用页框高度）。
+    final pagination = paginateChapter(
+      title: _chapters[0].title,
+      paragraphs: _contents[0].split('\n'),
+      settings: kModuReaderDefaults,
+      maxWidth: spreadRect.width,
+      maxHeight: spreadRect.height,
+      showTitle: true,
+    );
+    expect(
+      pagination.maxHeight,
+      spreadRect.height,
+      reason: '分页 maxHeight 应等于渲染页框高度',
+    );
+    expect(pagination.pages.length, greaterThan(1), reason: '长正文应排出多页');
+
+    double pageContentHeight(PageSlice slice) {
+      var height = 0.0;
+      for (var i = 0; i < slice.blocks.length; i++) {
+        final block = slice.blocks[i];
+        final top = i > 0 && !block.isTitle && block.isParagraphStart
+            ? kModuReaderDefaults.paragraphGapPixels()
+            : 0.0;
+        final bottom = block.isTitle
+            ? readerTitleGap(kModuReaderDefaults)
+            : 0.0;
+        height += top + block.height + bottom;
+      }
+      return height;
+    }
+
+    final pageHeights = pagination.pages.map(pageContentHeight).toList();
+    for (final height in pageHeights) {
+      expect(
+        height,
+        lessThanOrEqualTo(pagination.maxHeight - expectedBottomSafety + 0.01),
+        reason: '每页内容高度必须让出页底安全余量，否则末行下缘会被页底裁掉',
+      );
+    }
+
+    // 页高扫描：页框高度连续变化时，总有些页高卡在「再多放一行/一段就超」的
+    // 边界上。若分页的可放高度漏扣了安全余量，这里必然出现越界的页；只测一个
+    // 页高会因贪心留白恰好绕开边界，失去鉴别力。
+    var scannedPages = 0;
+    for (var maxHeight = 360.0; maxHeight <= 600.0; maxHeight += 4.0) {
+      final scanned = paginateChapter(
+        title: _chapters[0].title,
+        paragraphs: _contents[0].split('\n').take(6).toList(),
+        settings: kModuReaderDefaults,
+        maxWidth: spreadRect.width,
+        maxHeight: maxHeight,
+        showTitle: true,
+      );
+      scannedPages += scanned.pages.length;
+      for (final page in scanned.pages) {
+        expect(
+          pageContentHeight(page),
+          lessThanOrEqualTo(maxHeight - expectedBottomSafety + 0.01),
+          reason: '页高 $maxHeight 下每页内容高度必须让出页底安全余量',
+        );
+      }
+    }
+    expect(scannedPages, greaterThan(100), reason: '扫描应覆盖足够多的分页样本');
   });
 }
