@@ -21,6 +21,17 @@
 
 分支角色、目标分支、保护名单、PR 对比基线、验证命令和发布命令必须由目标项目配置声明（见 `.project-standards.yml`）；没有声明时停在预览或要求确认，不得根据分支名称或目录名猜测。默认分支 `main` 是功能分支拉出与同步的基线；保护分支名单 `main` 中的分支受保护，命中时停止写操作，除非项目规范和用户授权都明确允许。验证命令 `pwsh -NoProfile -Command 'Set-Location -LiteralPath apps/reader && flutter analyze --no-pub && flutter test --no-pub'` 只记录在配置中，不在初始化或模板替换阶段执行，执行时按用户授权与项目规范。项目配置文件只允许非敏感的项目元数据和命令。
 
+## UI 交互变更：设计稿先行（强制）
+
+涉及 **UI 交互**（界面布局、组件、交互、动效、响应式、样式等；Web 原型 `docs/design/modu-ui-handoff/prototype/` 与 Flutter 客户端 `apps/reader/` 均算）的任何变更，必须按下列顺序执行，不得跳步：
+
+1. **设计稿先行**：先在 `docs/design/modu-ui-handoff/<feature>/` 产出 UI 设计稿——`index.html`（可交互稿）+ `README.md`（设计依据、多端自适应、亮/暗主题、无障碍、待确认项），提交用户审阅。此时只允许写设计稿目录。
+2. **用户确认**：只有用户明确确认「UI 稿没有问题」后，才能进入实现。
+3. **实现**：确认后改 Web 原型 / Flutter 客户端 / 回写规范。
+4. **禁止项**：用户确认前不得修改业务代码或原型（`apps/reader/`、`docs/design/modu-ui-handoff/prototype/` 均算），不得以「先实现、待确认」推进。
+5. **不适用**：纯非 UI 改动（仅业务逻辑、数据、构建、文档等）不受本节约束。
+6. **违反即返工**：未按本节流程的交付视为未完成，按返工处理，不进入验收。细则见 [UI 规范](docs/design/modu-ui-handoff/visual-spec.md) §14「UI 交互变更流程（强制）」。
+
 ## 执行工作流
 
 主代理负责组织、审核、跟踪和最终交付。问答直接回答，文档等简单改动采用简短计划与自检；复杂或跨模块任务按以下五步推进。
@@ -178,7 +189,7 @@ pwsh scripts/build.ps1 -Platform windows   # Windows debug
 
 **预览入口**（相对仓库根）：[三端预览器](docs/design/modu-ui-handoff/index.html) · [离线交互原型](docs/design/modu-ui-handoff/prototype/discovery.html) · [圆形主题揭示](docs/design/modu-ui-handoff/circular-theme-reveal/index.html) · [左右手侧边栏](docs/design/modu-ui-handoff/sidebar-navigation/index.html) · [搜索框下联想](docs/design/modu-ui-handoff/search-suggest/index.html) · [悬浮导航抽屉](docs/design/modu-ui-handoff/sidebar-overlay/index.html) · [漫画图片旋转](docs/design/modu-ui-handoff/comic-image-rotate/index.html) · [统一设置与 Agent 安装](docs/design/modu-ui-handoff/settings-module/index.html)。
 
-改动交互或 UI 时须同步更新对应设计稿与 [UI 规范](docs/design/modu-ui-handoff/visual-spec.md)，不得只改代码不改稿。
+改动交互或 UI 时须先完成「UI 交互变更：设计稿先行（强制）」流程（设计稿 → 用户确认 → 实现），确认后同样须同步更新对应设计稿与 [UI 规范](docs/design/modu-ui-handoff/visual-spec.md)，不得只改代码不改稿。
 
 原型**不是单文件**，按职责拆成多文件，便于多个子代理并行修改：
 

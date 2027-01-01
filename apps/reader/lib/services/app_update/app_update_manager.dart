@@ -19,6 +19,7 @@ import '../../core/persistence/atomic_json_store.dart';
 import 'app_update_desktop.dart'
     show DesktopApplyResult, clearApplyResult, readApplyResult;
 import 'app_update_models.dart';
+import 'app_update_notifier.dart';
 import 'app_update_retry.dart';
 import 'app_update_store.dart';
 import 'app_update_transport.dart';
@@ -28,6 +29,12 @@ const Duration appUpdateAutoCheckInterval = Duration(hours: 24);
 
 /// 下载进度持久化的节流间隔。
 const Duration appUpdateProgressPersistInterval = Duration(milliseconds: 500);
+
+/// 更新通知（进度）的最小刷新间隔：更短时间内的小幅进度变化合并为一次通知。
+const Duration appUpdateNotificationInterval = Duration(milliseconds: 500);
+
+/// 触发刷新更新通知所需的最小进度变化（1%）。
+const double appUpdateNotificationProgressStep = 0.01;
 
 /// 桌面替换脚本报告失败时持久化的错误码。
 const String appUpdateApplyFailedErrorCode = 'installApplyFailed';
@@ -176,12 +183,17 @@ class AppUpdateManager extends ChangeNotifier {
     AppUpdateExitApp? exitApp,
     AppUpdateProcessRunner? processRunner,
     Future<Directory> Function()? supportDirectoryProvider,
+    AppUpdateNotifier? notifier,
   }) : _now = now ?? DateTime.now,
        _timerFactory = timerFactory ?? createAppUpdateTimer,
        _exitApp = exitApp ?? _defaultAppUpdateExit,
        _processRunner = processRunner ?? Process.run,
        _supportDirectoryProvider =
-           supportDirectoryProvider ?? getApplicationSupportDirectory;
+           supportDirectoryProvider ?? getApplicationSupportDirectory,
+       _notifier = notifier ?? AppUpdateNotifier() {
+    // 原生通知上的「取消」直接转成取消下载（未在下载时为空操作）。
+    _notifier.setOnCancel(_handleNotificationCancel);
+  }
 
   final AppUpdateService _service;
   final AppUpdateStore _store;
@@ -191,6 +203,7 @@ class AppUpdateManager extends ChangeNotifier {
   final AppUpdateExitApp _exitApp;
   final AppUpdateProcessRunner _processRunner;
   final Future<Directory> Function() _supportDirectoryProvider;
+  final AppUpdateNotifier _notifier;
 
   AppUpdateManagerPhase _phase = AppUpdateManagerPhase.idle;
   AppRelease? _release;
@@ -213,6 +226,8 @@ class AppUpdateManager extends ChangeNotifier {
   int _runId = 0;
   AppUpdateTimerHandle? _retryTimer;
   DateTime? _lastProgressPersistAt;
+  DateTime? _lastNotificationAt;
+  double? _lastNotifiedProgress;
   Future<void>? _initializeFuture;
   Future<void> _persistQueue = Future<void>.value();
 
@@ -626,6 +641,7 @@ class AppUpdateManager extends ChangeNotifier {
     _newVersionPrompt = false;
     _userDownloadAuthorized = false;
     _phase = AppUpdateManagerPhase.idle;
+    _dismissUpdateNotification();
   }
 
   void _restoreStaticPhase(AppUpdateManagerPhase? persisted) {
@@ -716,6 +732,8 @@ class AppUpdateManager extends ChangeNotifier {
     _disposed = true;
     _runId++;
     _clearRetryTimer();
+    _dismissUpdateNotification();
+    _notifier.dispose();
     super.dispose();
   }
 
@@ -836,6 +854,7 @@ class AppUpdateManager extends ChangeNotifier {
     _totalBytes = _release?.sizeBytes ?? 0;
     _userDownloadAuthorized = false;
     _phase = AppUpdateManagerPhase.cancelled;
+    _dismissUpdateNotification();
     _persistNow();
     _notify();
   }
@@ -988,9 +1007,12 @@ class AppUpdateManager extends ChangeNotifier {
         _bytesReceived = 0;
         _totalBytes = _release?.sizeBytes ?? 0;
         _lastProgressPersistAt = null;
+        _lastNotificationAt = null;
+        _lastNotifiedProgress = null;
         _userDownloadAuthorized = true;
       case AppUpdateOperation.install:
         _phase = AppUpdateManagerPhase.installing;
+        _dismissUpdateNotification();
       case AppUpdateOperation.openDownload:
       case AppUpdateOperation.openReleasePage:
         _phase = AppUpdateManagerPhase.openingReleasePage;
@@ -1048,6 +1070,7 @@ class AppUpdateManager extends ChangeNotifier {
   }
 
   Future<void> _performDownload(int run, AppRelease target) async {
+    _notifyUpdateProgress(force: true);
     await _service.download(
       target,
       onProgress: (received, total) {
@@ -1056,6 +1079,7 @@ class AppUpdateManager extends ChangeNotifier {
             _phase != AppUpdateManagerPhase.verifying) {
           return;
         }
+        final wasVerifying = _phase == AppUpdateManagerPhase.verifying;
         final resolvedTotal = total > 0 ? total : target.sizeBytes;
         final clampedReceived = received < 0 ? 0 : received;
         _bytesReceived = clampedReceived;
@@ -1063,7 +1087,12 @@ class AppUpdateManager extends ChangeNotifier {
         if (_totalBytes > 0 && _bytesReceived >= _totalBytes) {
           _phase = AppUpdateManagerPhase.verifying;
         }
+        final verifying = _phase == AppUpdateManagerPhase.verifying;
         _maybePersistProgress();
+        _notifyUpdateProgress(
+          indeterminate: verifying,
+          force: verifying && !wasVerifying,
+        );
         _notify();
       },
     );
@@ -1073,6 +1102,7 @@ class AppUpdateManager extends ChangeNotifier {
     _bytesReceived = verifiedTotal;
     _handleSuccess();
     _phase = AppUpdateManagerPhase.readyToInstall;
+    _notifyUpdateComplete(target);
     _persistNow();
     _notify();
   }
@@ -1189,6 +1219,7 @@ class AppUpdateManager extends ChangeNotifier {
       _totalBytes = 0;
       _userDownloadAuthorized = false;
       _phase = AppUpdateManagerPhase.failed;
+      _notifyUpdateFailure(operation);
       _persistNow();
       _notify();
       return;
@@ -1206,6 +1237,7 @@ class AppUpdateManager extends ChangeNotifier {
       case AppUpdateRetryAction.none:
         _phase = AppUpdateManagerPhase.failed;
     }
+    _notifyUpdateFailure(operation);
     _persistNow();
     _notify();
   }
@@ -1297,6 +1329,97 @@ class AppUpdateManager extends ChangeNotifier {
       }
     }
     return operation.name;
+  }
+
+  // ---------------------------------------------------------------------------
+  // 内部：系统通知
+  // ---------------------------------------------------------------------------
+
+  /// 通知正文里的版本文本（无候选版本时为空串）。
+  String _notificationVersionLabel() {
+    final version = _release?.version;
+    return version == null ? '' : 'v$version';
+  }
+
+  /// 展示 / 刷新下载进度通知。
+  ///
+  /// 节流：距上次通知不足 [appUpdateNotificationInterval] 且进度变化不足
+  /// [appUpdateNotificationProgressStep] 时合并为不通知；[force] 为 `true`
+  /// （下载开始、进入校验、阶段变化）时无视节流立即刷新。
+  void _notifyUpdateProgress({bool indeterminate = false, bool force = false}) {
+    final now = _now();
+    final value = progress;
+    if (!force) {
+      final lastAt = _lastNotificationAt;
+      final lastValue = _lastNotifiedProgress;
+      final elapsed = lastAt == null ? null : now.difference(lastAt);
+      final timeReady =
+          elapsed == null ||
+          elapsed.isNegative ||
+          elapsed >= appUpdateNotificationInterval;
+      final progressReady =
+          indeterminate ||
+          lastValue == null ||
+          (value - lastValue).abs() >= appUpdateNotificationProgressStep;
+      if (!timeReady && !progressReady) return;
+    }
+    _lastNotificationAt = now;
+    _lastNotifiedProgress = value;
+    final label = _notificationVersionLabel();
+    final percent = (value * 100).round().clamp(0, 100);
+    final String body;
+    if (indeterminate) {
+      body = label.isEmpty ? '正在校验安装包…' : '$label 正在校验安装包…';
+    } else {
+      body = label.isEmpty ? '下载进度 $percent%' : '$label 下载进度 $percent%';
+    }
+    unawaited(
+      _notifier.showProgress(
+        title: indeterminate ? '正在校验更新' : '正在下载更新',
+        body: body,
+        progress: indeterminate ? null : value,
+        indeterminate: indeterminate,
+        cancellable: true,
+      ),
+    );
+  }
+
+  /// 下载并校验完成：展示完成通知。
+  void _notifyUpdateComplete(AppRelease target) {
+    _lastNotificationAt = null;
+    _lastNotifiedProgress = null;
+    unawaited(
+      _notifier.showComplete(
+        title: '更新已下载完成',
+        body: 'v${target.version} 已下载完成，点击安装',
+      ),
+    );
+  }
+
+  /// 下载失败：展示失败通知（非下载操作不提示）。
+  void _notifyUpdateFailure(AppUpdateOperation operation) {
+    if (operation != AppUpdateOperation.download) return;
+    final message = _errorMessage ?? _defaultErrorMessage(operation);
+    final label = _notificationVersionLabel();
+    unawaited(
+      _notifier.showFailed(
+        title: '更新下载失败',
+        body: label.isEmpty ? message : '$label $message',
+      ),
+    );
+  }
+
+  /// 清除更新通知并重置节流状态。
+  void _dismissUpdateNotification() {
+    _lastNotificationAt = null;
+    _lastNotifiedProgress = null;
+    unawaited(_notifier.dismiss());
+  }
+
+  /// 原生通知上的「取消」回调：转成取消下载。
+  void _handleNotificationCancel() {
+    if (_disposed) return;
+    unawaited(cancelDownload());
   }
 
   // ---------------------------------------------------------------------------

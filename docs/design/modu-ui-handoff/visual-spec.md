@@ -424,6 +424,7 @@ Flutter 的键盘和读屏验收沿用来源可读名称、开关状态、选中
 
 | 变动范围 | 必须同步更新的设计稿 | 必须回写的规范章节 |
 | --- | --- | --- |
+| **UI 交互变更流程（强制，先于实现）**：设计稿先行 → 用户确认 → 实现 → 规范回写（适用范围、禁止项与例外见本章「UI 交互变更流程（强制）」） | 新增 `docs/design/modu-ui-handoff/<feature>/index.html`（可交互稿）与 `README.md`（设计依据、多端自适应、亮/暗主题、无障碍、待确认项）；提交用户审阅并获「UI 稿没有问题」确认后方可进入实现 | 本章「UI 交互变更流程（强制）」、§15（新增待确认项）、§16（新增设计稿摘要） |
 | 主题切换、圆形揭示（Web `data-action="theme"`、Flutter 阅读页夜间、`startViewTransition` / `RepaintBoundary` 实现、降级路径、`ReaderMotion` 常量） | [circular-theme-reveal/index.html](./circular-theme-reveal/index.html) 与 [README.md](./circular-theme-reveal/README.md) | §3 颜色 token、§12.1、§12.3、§12.4、§13.3 |
 | 侧边栏、左右手、手机导航（取消底部标签栏、72/80/232 尺寸、悬浮子菜单、收展手势、`data-nav` 路由委托） | [sidebar-navigation/index.html](./sidebar-navigation/index.html) 与 [README.md](./sidebar-navigation/README.md) | §4「响应式与导航统一口径」、§6 触控、§12.1、§13.3–§13.4 |
 | 搜书框下联想（框下浮层、combobox 与键盘、防抖、条数上限、键盘避让、历史持久化） | [search-suggest/index.html](./search-suggest/index.html) 与 [README.md](./search-suggest/README.md) | §12.1、§13.3–§13.5、§15 |
@@ -452,6 +453,19 @@ Flutter 的键盘和读屏验收沿用来源可读名称、开关状态、选中
 - 本文件与设计稿不一致时以本文件为准，同时必须把差异回写本文件，禁止长期双口径。
 - 三份新设计稿原「尚未改动原型、客户端或测试」「实现时同步验证」的自述已按实现落地回写为「已落地」与实现锚点（[sidebar-navigation](./sidebar-navigation/README.md):5 与「已同步的契约与验证」、[search-suggest](./search-suggest/README.md):5 与「设计依据与实现落点」、[circular-theme-reveal](./circular-theme-reveal/README.md):46–50）；后续新增设计稿若取自述未落地的方案，落地后须按同一规则回写。
 - 任何 UI/交互改动不得只改一端或单一尺寸；只改一端、只验证单一尺寸、或交付说明缺少「自适应验证结果」的，按 §17.8 判为不得交付。
+
+### UI 交互变更流程（强制）
+
+**适用范围**：任何涉及 UI 交互（界面布局、组件、交互、动效、响应式、样式等）的变更，含 Web 原型 `prototype/` 与 Flutter 客户端 `apps/reader/`。纯非 UI 改动（仅业务逻辑、数据、构建、文档等）不适用。
+
+固定顺序，不得跳步：
+
+1. **设计稿先行**：先在 `docs/design/modu-ui-handoff/<feature>/` 产出 UI 设计稿——`index.html`（可交互稿）+ `README.md`（设计依据、多端自适应、亮/暗主题、无障碍、待确认项），提交用户审阅；此阶段只允许写设计稿目录。
+2. **用户确认**：只有用户明确确认「UI 稿没有问题」后，才能进入实现。
+3. **实现**：确认后改 Web 原型 / Flutter 客户端与测试。
+4. **回写规范**：按本章「对应关系表」回写本规范对应章节、设计稿 README 与实现锚点，并同步 [flows.json](./flows.json) 与 [validate_flows.py](./validate_flows.py)。
+
+**禁止与返工**：用户确认前不得修改业务代码或原型（`apps/reader/`、`prototype/` 均算），不得以「先实现、待确认」推进；未按本流程（跳过设计稿、未获确认即改代码或原型）的交付一律视为未完成，**违反即返工**，不进入验收。
 
 ## 15. 待用户确认项汇总
 

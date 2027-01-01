@@ -98,7 +98,8 @@ class _FakeAppUpdateService implements AppUpdateService {
   Future<void> Function(
     AppRelease release,
     void Function(int received, int total) onProgress,
-  )? onDownload;
+  )?
+  onDownload;
   Future<AppInstallStatus> Function(AppRelease release)? onInstall;
   Future<void> Function()? onOpenInstallSettings;
   Future<void> Function(AppRelease release)? onOpenDownload;
@@ -387,7 +388,10 @@ void main() {
       expect(_inDialog(find.text('20.0 MB')), findsOneWidget);
       expect(_inDialog(find.text('下载更新')), findsOneWidget);
       expect(_inDialog(find.text('取消更新')), findsOneWidget);
-      expect(_inDialog(find.byKey(AppUpdateDialog.downloadButtonKey)), findsOneWidget);
+      expect(
+        _inDialog(find.byKey(AppUpdateDialog.downloadButtonKey)),
+        findsOneWidget,
+      );
       expect(service.downloadCalls, 0);
     });
 
@@ -429,7 +433,10 @@ void main() {
       expect(service.downloadCalls, 1);
       expect(_inDialog(find.text('正在下载并校验更新…')), findsOneWidget);
       expect(_inDialog(find.text('下载过程可随时取消；关闭此窗口不会停止下载。')), findsOneWidget);
-      expect(tester.widget<Text>(find.byKey(AppUpdateDialog.progressLabelKey)).data, '25%');
+      expect(
+        tester.widget<Text>(find.byKey(AppUpdateDialog.progressLabelKey)).data,
+        '25%',
+      );
       expect(_inDialog(find.text('5.0 MB / 20.0 MB')), findsOneWidget);
       final progressButton = tester.widget<AppUpdateProgressButton>(
         find.byKey(AppUpdateDialog.downloadButtonKey),
@@ -437,9 +444,15 @@ void main() {
       expect(progressButton.phase, AppUpdateProgressButtonPhase.downloading);
       expect(progressButton.progress, closeTo(0.25, 0.001));
       expect(progressButton.onPressed, isNull);
-      expect(_inDialog(find.byKey(AppUpdateDialog.cancelButtonKey)), findsOneWidget);
+      expect(
+        _inDialog(find.byKey(AppUpdateDialog.cancelButtonKey)),
+        findsOneWidget,
+      );
       expect(_inDialog(find.text('取消下载')), findsOneWidget);
-      expect(_inDialog(find.byKey(AppUpdateDialog.installButtonKey)), findsNothing);
+      expect(
+        _inDialog(find.byKey(AppUpdateDialog.installButtonKey)),
+        findsNothing,
+      );
 
       await tester.tap(find.byKey(AppUpdateDialog.cancelButtonKey));
       await _advance(tester);
@@ -449,9 +462,15 @@ void main() {
       expect(_inDialog(find.text('已取消下载')), findsOneWidget);
       expect(_inDialog(find.text('当前版本未受影响；需要时可重新下载更新。')), findsOneWidget);
       expect(_inDialog(find.text('已取消下载，需要时可重新点击下载。')), findsOneWidget);
-      expect(_inDialog(find.byKey(AppUpdateDialog.progressLabelKey)), findsNothing);
+      expect(
+        _inDialog(find.byKey(AppUpdateDialog.progressLabelKey)),
+        findsNothing,
+      );
       expect(_inDialog(find.text('下载更新')), findsOneWidget);
-      expect(_inDialog(find.byKey(AppUpdateDialog.installButtonKey)), findsNothing);
+      expect(
+        _inDialog(find.byKey(AppUpdateDialog.installButtonKey)),
+        findsNothing,
+      );
 
       // cancelled 阶段重新打开会触发一次重新检查。
       await closeWithTooltip(tester);
@@ -459,6 +478,64 @@ void main() {
       expect(service.checkCalls, 2);
       expect(manager.phase, AppUpdateManagerPhase.available);
       expect(_inDialog(find.text('发现新版本')), findsOneWidget);
+    });
+
+    testWidgets('下载中的进度按钮与取消下载同用 8px 圆角与 44px 高度，填充按圆角裁剪', (tester) async {
+      final gate = Completer<void>();
+      service.onDownload = (release, onProgress) async {
+        onProgress(release.sizeBytes * 24 ~/ 100, release.sizeBytes);
+        await gate.future;
+      };
+      await _openDialog(tester, manager: manager);
+
+      await tester.tap(find.byKey(AppUpdateDialog.downloadButtonKey));
+      await _advance(tester);
+      expect(manager.phase, AppUpdateManagerPhase.downloading);
+      expect(
+        _inDialog(
+          find.descendant(
+            of: find.byKey(AppUpdateDialog.downloadButtonKey),
+            matching: find.text('24%'),
+          ),
+        ),
+        findsOneWidget,
+      );
+
+      Finder materialOf(Key key) =>
+          find.descendant(of: find.byKey(key), matching: find.byType(Material));
+      RoundedRectangleBorder shapeOf(Key key) =>
+          tester.widget<Material>(materialOf(key)).shape!
+              as RoundedRectangleBorder;
+
+      // 取消下载与进度按钮共用 8px 圆角与 44px 高度。
+      for (final key in [
+        AppUpdateDialog.cancelButtonKey,
+        AppUpdateDialog.downloadButtonKey,
+      ]) {
+        expect(
+          shapeOf(key).borderRadius,
+          BorderRadius.circular(8),
+          reason: '$key 圆角',
+        );
+        expect(tester.getSize(materialOf(key)).height, 44, reason: '$key 高度');
+      }
+
+      // 进度填充铺满按钮，必须显式裁剪到圆角内。
+      final progressMaterial = tester.widget<Material>(
+        materialOf(AppUpdateDialog.downloadButtonKey),
+      );
+      expect(progressMaterial.clipBehavior, Clip.antiAlias);
+      final clip = tester.widget<ClipRRect>(
+        find.byKey(AppUpdateProgressButton.clipKey),
+      );
+      expect(clip.borderRadius, BorderRadius.circular(8));
+      expect(
+        find.descendant(
+          of: find.byKey(AppUpdateProgressButton.clipKey),
+          matching: find.byKey(AppUpdateProgressButton.fillKey),
+        ),
+        findsOneWidget,
+      );
     });
 
     testWidgets('下载按钮显示实时进度、校验中与下载完成状态', (tester) async {
@@ -482,7 +559,10 @@ void main() {
       expect(button.phase, AppUpdateProgressButtonPhase.downloading);
       expect(button.progress, closeTo(0.25, 0.001));
       expect(button.onPressed, isNull);
-      expect(_inDialog(find.byKey(AppUpdateDialog.cancelButtonKey)), findsOneWidget);
+      expect(
+        _inDialog(find.byKey(AppUpdateDialog.cancelButtonKey)),
+        findsOneWidget,
+      );
 
       progressGate.complete();
       await tester.pump();
@@ -490,17 +570,20 @@ void main() {
 
       expect(manager.phase, AppUpdateManagerPhase.verifying);
       expect(_inDialog(find.text('正在校验下载内容…')), findsOneWidget);
+      expect(_inDialog(find.text('下载已完成，正在校验安装包；校验通过后才能安装。')), findsOneWidget);
       expect(
-        _inDialog(find.text('下载已完成，正在校验安装包；校验通过后才能安装。')),
-        findsOneWidget,
+        tester.widget<Text>(find.byKey(AppUpdateDialog.progressLabelKey)).data,
+        '校验中',
       );
-      expect(tester.widget<Text>(find.byKey(AppUpdateDialog.progressLabelKey)).data, '校验中');
       button = tester.widget<AppUpdateProgressButton>(
         find.byKey(AppUpdateDialog.downloadButtonKey),
       );
       expect(button.phase, AppUpdateProgressButtonPhase.verifying);
       expect(button.onPressed, isNull);
-      expect(_inDialog(find.byKey(AppUpdateDialog.cancelButtonKey)), findsOneWidget);
+      expect(
+        _inDialog(find.byKey(AppUpdateDialog.cancelButtonKey)),
+        findsOneWidget,
+      );
 
       verifyGate.complete();
       await _advance(tester);
@@ -513,7 +596,10 @@ void main() {
       expect(button.phase, AppUpdateProgressButtonPhase.completed);
       expect(button.onPressed, isNull);
       expect(_inDialog(find.text('下载完成')), findsOneWidget);
-      expect(_inDialog(find.byKey(AppUpdateDialog.installButtonKey)), findsOneWidget);
+      expect(
+        _inDialog(find.byKey(AppUpdateDialog.installButtonKey)),
+        findsOneWidget,
+      );
       expect(_inDialog(find.text('安装更新')), findsOneWidget);
       expect(service.installCalls, 0);
     });
@@ -546,7 +632,10 @@ void main() {
       await reopenDialog(tester);
 
       expect(_inDialog(find.text('正在下载并校验更新…')), findsOneWidget);
-      expect(tester.widget<Text>(find.byKey(AppUpdateDialog.progressLabelKey)).data, '50%');
+      expect(
+        tester.widget<Text>(find.byKey(AppUpdateDialog.progressLabelKey)).data,
+        '50%',
+      );
       expect(_inDialog(find.text('10.0 MB / 20.0 MB')), findsOneWidget);
       final button = tester.widget<AppUpdateProgressButton>(
         find.byKey(AppUpdateDialog.downloadButtonKey),
@@ -560,7 +649,10 @@ void main() {
 
       expect(manager.phase, AppUpdateManagerPhase.readyToInstall);
       expect(_inDialog(find.text('下载完成，已校验通过')), findsOneWidget);
-      expect(_inDialog(find.byKey(AppUpdateDialog.installButtonKey)), findsOneWidget);
+      expect(
+        _inDialog(find.byKey(AppUpdateDialog.installButtonKey)),
+        findsOneWidget,
+      );
       expect(service.downloadCalls, 1);
       expect(service.checkCalls, 1);
     });
@@ -720,9 +812,15 @@ void main() {
       expect(manager.phase, AppUpdateManagerPhase.permissionRequired);
       expect(service.installCalls, 1);
       expect(_inDialog(find.text('需要允许安装未知应用')), findsOneWidget);
-      expect(_inDialog(find.byKey(AppUpdateDialog.openSettingsButtonKey)), findsOneWidget);
+      expect(
+        _inDialog(find.byKey(AppUpdateDialog.openSettingsButtonKey)),
+        findsOneWidget,
+      );
       expect(_inDialog(find.text('去设置')), findsOneWidget);
-      expect(_inDialog(find.byKey(AppUpdateDialog.continueInstallButtonKey)), findsNothing);
+      expect(
+        _inDialog(find.byKey(AppUpdateDialog.continueInstallButtonKey)),
+        findsNothing,
+      );
 
       await tester.tap(find.byKey(AppUpdateDialog.openSettingsButtonKey));
       await _advance(tester);
@@ -730,7 +828,10 @@ void main() {
       expect(service.openInstallSettingsCalls, 1);
       expect(manager.phase, AppUpdateManagerPhase.permissionRequired);
       expect(_inDialog(find.text('重新打开设置')), findsOneWidget);
-      expect(_inDialog(find.byKey(AppUpdateDialog.continueInstallButtonKey)), findsOneWidget);
+      expect(
+        _inDialog(find.byKey(AppUpdateDialog.continueInstallButtonKey)),
+        findsOneWidget,
+      );
       expect(_inDialog(find.text('继续安装')), findsOneWidget);
 
       service.installResult = AppInstallStatus.installerOpened;
@@ -742,7 +843,10 @@ void main() {
       expect(_inDialog(find.text('已交给系统确认')), findsOneWidget);
       expect(_inDialog(find.textContaining('安装成功')), findsNothing);
       expect(_inDialog(find.textContaining('已安装完成')), findsNothing);
-      expect(_inDialog(find.byKey(AppUpdateDialog.installButtonKey)), findsOneWidget);
+      expect(
+        _inDialog(find.byKey(AppUpdateDialog.installButtonKey)),
+        findsOneWidget,
+      );
       expect(_inDialog(find.text('重新安装')), findsOneWidget);
 
       await tester.tap(find.byKey(AppUpdateDialog.installButtonKey));
@@ -797,9 +901,15 @@ void main() {
         tester.widget<Text>(find.byKey(AppUpdateDialog.retryCountdownKey)).data,
         '重试第 1/3 次，2 秒后',
       );
-      expect(_inDialog(find.byKey(AppUpdateDialog.retryButtonKey)), findsOneWidget);
+      expect(
+        _inDialog(find.byKey(AppUpdateDialog.retryButtonKey)),
+        findsOneWidget,
+      );
       expect(_inDialog(find.text('立即重试')), findsOneWidget);
-      expect(_inDialog(find.byKey(AppUpdateDialog.cancelButtonKey)), findsNothing);
+      expect(
+        _inDialog(find.byKey(AppUpdateDialog.cancelButtonKey)),
+        findsNothing,
+      );
       expect(service.checkCalls, 1);
 
       clock.advance(const Duration(seconds: 1));
@@ -825,7 +935,10 @@ void main() {
       expect(manager.phase, AppUpdateManagerPhase.available);
       expect(_inDialog(find.text('发现新版本')), findsOneWidget);
       expect(service.checkCalls, 2);
-      expect(_inDialog(find.byKey(AppUpdateDialog.retryCountdownKey)), findsNothing);
+      expect(
+        _inDialog(find.byKey(AppUpdateDialog.retryCountdownKey)),
+        findsNothing,
+      );
     });
 
     testWidgets('自动重试耗尽后进入失败状态，可手动重试恢复', (tester) async {
@@ -839,7 +952,10 @@ void main() {
       expect(_inDialog(find.text('操作没有完成')), findsOneWidget);
       expect(_inDialog(find.byKey(AppUpdateDialog.errorKey)), findsOneWidget);
       expect(_inDialog(find.text('检查更新失败，请检查网络后重试')), findsOneWidget);
-      expect(_inDialog(find.byKey(AppUpdateDialog.retryCountdownKey)), findsNothing);
+      expect(
+        _inDialog(find.byKey(AppUpdateDialog.retryCountdownKey)),
+        findsNothing,
+      );
       expect(_inDialog(find.text('重试')), findsOneWidget);
       expect(service.checkCalls, 4);
 
@@ -871,7 +987,10 @@ void main() {
       expect(manager.retryCount, 3);
       expect(_inDialog(find.text('操作没有完成')), findsOneWidget);
       expect(_inDialog(find.text('检查更新失败，请检查网络后重试')), findsOneWidget);
-      expect(_inDialog(find.byKey(AppUpdateDialog.retryButtonKey)), findsOneWidget);
+      expect(
+        _inDialog(find.byKey(AppUpdateDialog.retryButtonKey)),
+        findsOneWidget,
+      );
 
       service.checkError = null;
       await tester.tap(find.byKey(AppUpdateDialog.retryButtonKey));
@@ -894,18 +1013,21 @@ void main() {
       expect(manager.phase, AppUpdateManagerPhase.retryWaiting);
       expect(manager.pendingOperation, AppUpdateOperation.download);
       expect(_inDialog(find.text('操作没有完成，等待自动重试')), findsOneWidget);
-      expect(
-        _inDialog(find.text('下载被中断，将自动重试；已下载的数据会尽量保留。')),
-        findsOneWidget,
-      );
+      expect(_inDialog(find.text('下载被中断，将自动重试；已下载的数据会尽量保留。')), findsOneWidget);
       expect(_inDialog(find.text('下载更新失败，请检查网络后重试')), findsOneWidget);
       expect(
         tester.widget<Text>(find.byKey(AppUpdateDialog.retryCountdownKey)).data,
         '重试第 1/3 次，2 秒后',
       );
-      expect(_inDialog(find.byKey(AppUpdateDialog.retryButtonKey)), findsOneWidget);
+      expect(
+        _inDialog(find.byKey(AppUpdateDialog.retryButtonKey)),
+        findsOneWidget,
+      );
       expect(_inDialog(find.text('立即重试')), findsOneWidget);
-      expect(_inDialog(find.byKey(AppUpdateDialog.cancelButtonKey)), findsOneWidget);
+      expect(
+        _inDialog(find.byKey(AppUpdateDialog.cancelButtonKey)),
+        findsOneWidget,
+      );
       expect(_inDialog(find.text('取消下载')), findsOneWidget);
 
       await tester.tap(find.byKey(AppUpdateDialog.cancelButtonKey));
@@ -914,7 +1036,10 @@ void main() {
       expect(manager.phase, AppUpdateManagerPhase.cancelled);
       expect(service.cancelDownloadCalls, 0);
       expect(_inDialog(find.text('已取消下载')), findsOneWidget);
-      expect(_inDialog(find.byKey(AppUpdateDialog.retryCountdownKey)), findsNothing);
+      expect(
+        _inDialog(find.byKey(AppUpdateDialog.retryCountdownKey)),
+        findsNothing,
+      );
     });
 
     testWidgets('键盘 Tab 聚焦下载按钮，Enter 触发下载', (tester) async {
@@ -933,7 +1058,8 @@ void main() {
           of: download,
           matching: find.byType(Material),
         );
-        return (tester.widget<Material>(material).shape! as OutlinedBorder).side;
+        return (tester.widget<Material>(material).shape! as OutlinedBorder)
+            .side;
       }
 
       bool isFocused() {
@@ -956,7 +1082,10 @@ void main() {
       expect(service.downloadCalls, 1);
       expect(manager.phase, AppUpdateManagerPhase.downloading);
       expect(_inDialog(find.text('正在下载并校验更新…')), findsOneWidget);
-      expect(tester.widget<Text>(find.byKey(AppUpdateDialog.progressLabelKey)).data, '50%');
+      expect(
+        tester.widget<Text>(find.byKey(AppUpdateDialog.progressLabelKey)).data,
+        '50%',
+      );
     });
 
     testWidgets('减少动画模式下下载进度即时更新', (tester) async {
@@ -972,8 +1101,12 @@ void main() {
       expect(manager.phase, AppUpdateManagerPhase.downloading);
 
       double fillRatio() {
-        final button = tester.getRect(find.byKey(AppUpdateDialog.downloadButtonKey));
-        final fill = tester.getRect(find.byKey(AppUpdateProgressButton.fillKey));
+        final button = tester.getRect(
+          find.byKey(AppUpdateDialog.downloadButtonKey),
+        );
+        final fill = tester.getRect(
+          find.byKey(AppUpdateProgressButton.fillKey),
+        );
         return fill.width / button.width;
       }
 
@@ -983,7 +1116,10 @@ void main() {
       await tester.pump();
 
       expect(fillRatio(), closeTo(0.5, 0.01));
-      expect(tester.widget<Text>(find.byKey(AppUpdateDialog.progressLabelKey)).data, '50%');
+      expect(
+        tester.widget<Text>(find.byKey(AppUpdateDialog.progressLabelKey)).data,
+        '50%',
+      );
     });
 
     testWidgets('iOS 通过外链按钮打开发布页，并可再次打开', (tester) async {
@@ -994,7 +1130,10 @@ void main() {
       await _openDialog(tester, manager: manager);
 
       expect(manager.phase, AppUpdateManagerPhase.available);
-      expect(_inDialog(find.byKey(AppUpdateDialog.downloadButtonKey)), findsNothing);
+      expect(
+        _inDialog(find.byKey(AppUpdateDialog.downloadButtonKey)),
+        findsNothing,
+      );
       expect(
         _inDialog(find.byKey(AppUpdateDialog.openReleasePageButtonKey)),
         findsOneWidget,
@@ -1050,11 +1189,7 @@ void main() {
       expect(manager.phase, AppUpdateManagerPhase.available);
       expect(_inDialog(find.text('发现新版本')), findsOneWidget);
       expect(
-        _inDialog(
-          find.text(
-            '下载并校验完成后，再由你在应用内确认安装；安装时会退出应用、替换当前版本并自动重启。',
-          ),
-        ),
+        _inDialog(find.text('下载并校验完成后，再由你在应用内确认安装；安装时会退出应用、替换当前版本并自动重启。')),
         findsOneWidget,
       );
       expect(_inDialog(find.text('压缩包大小')), findsOneWidget);
@@ -1102,9 +1237,7 @@ void main() {
       expect(service.openDownloadCalls, 0);
       expect(_inDialog(find.text('下载完成，已校验通过')), findsOneWidget);
       expect(
-        _inDialog(
-          find.text('点击「安装更新」后将退出本应用，由替换脚本替换当前版本并自动重启。'),
-        ),
+        _inDialog(find.text('点击「安装更新」后将退出本应用，由替换脚本替换当前版本并自动重启。')),
         findsOneWidget,
       );
       button = tester.widget<AppUpdateProgressButton>(
@@ -1113,7 +1246,10 @@ void main() {
       expect(button.phase, AppUpdateProgressButtonPhase.completed);
       expect(button.onPressed, isNull);
       expect(_inDialog(find.text('下载完成')), findsOneWidget);
-      expect(_inDialog(find.byKey(AppUpdateDialog.installButtonKey)), findsOneWidget);
+      expect(
+        _inDialog(find.byKey(AppUpdateDialog.installButtonKey)),
+        findsOneWidget,
+      );
       expect(_inDialog(find.text('安装更新')), findsOneWidget);
     });
 
@@ -1131,10 +1267,7 @@ void main() {
       expect(service.installCalls, 1);
       expect(manager.phase, AppUpdateManagerPhase.restarting);
       expect(_inDialog(find.text('正在重启应用…')), findsOneWidget);
-      expect(
-        _inDialog(find.text('应用即将退出，由替换脚本完成更新替换并重新启动。')),
-        findsOneWidget,
-      );
+      expect(_inDialog(find.text('应用即将退出，由替换脚本完成更新替换并重新启动。')), findsOneWidget);
     });
 
     testWidgets('窄屏大字号下对话框可滚动、按钮不小于 44 且不溢出', (tester) async {
