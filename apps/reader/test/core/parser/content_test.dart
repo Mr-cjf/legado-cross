@@ -349,5 +349,58 @@ void main() {
         expect(result.content, '若 a<b 且 c>d 成立，则结论保持原样');
       });
     });
+
+    group('正文里的字面 Unicode 转义', () {
+      Future<String> runWith(String rawContent, {String? replaceRegex}) async {
+        final http = FakeSourceHttpClient(<String, Object>{
+          _chapterUrl: _chapterHtml,
+        });
+        final engine = FakeRuleEngine((request) {
+          if (request.rule == '#content@html') return one(rawContent);
+          return const RuleResponse();
+        });
+        final parser = SourceParser(ruleEngine: engine, httpClient: http);
+        final result = await parser.content(
+          contentSource(
+            ruleContent: <String, dynamic>{
+              'content': '#content@html',
+              'replaceRegex': ?replaceRegex,
+            },
+          ),
+          _chapterUrl,
+        );
+        return result.content;
+      }
+
+      test('纯文本正文含 \\uXXXX 时解码为正常字符，其它转义保留', () async {
+        final content = await runWith(
+          r'\u7b2c\u4e00\u6bb5\u3002\n\u7b2c\u4e8c\u6bb5\u3002',
+        );
+        expect(content, '第一段。\\n第二段。');
+        expect(content, isNot(contains(r'\u')));
+      });
+
+      test('\\u003cbr\\u003e 解码后按 HTML 标签清洗为分段', () async {
+        final content = await runWith(
+          r'\u7b2c\u4e00\u6bb5\u3002\u003cbr /\u003e\u7b2c\u4e8c\u6bb5\u3002',
+        );
+        expect(content, '第一段。\n第二段。');
+        expect(content, isNot(contains('<br')));
+        expect(content, isNot(contains(r'\u')));
+      });
+
+      test('代理对与 \\u{...} 码点写法在正文中解码', () async {
+        final content = await runWith(r'表情\uD83D\uDE00与\u{1F601}。');
+        expect(content, '表情😀与😁。');
+      });
+
+      test('replaceRegex 在解码后的正文上执行', () async {
+        final content = await runWith(
+          r'\u7b2c\u4e00\u6bb5\u5e7f\u544a\u3002\u6b63\u6587',
+          replaceRegex: '##广告##',
+        );
+        expect(content, '第一段。正文');
+      });
+    });
   });
 }

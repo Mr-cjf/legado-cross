@@ -11,6 +11,7 @@ class MainActivity : FlutterActivity() {
     private var sourceWebViewChannel: SourceWebViewChannel? = null
     private var sourceLoginLinkChannel: SourceLoginLinkChannel? = null
     private var systemProxyChannel: SystemProxyChannel? = null
+    private var readerDownloadChannel: ReaderDownloadChannel? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -62,6 +63,11 @@ class MainActivity : FlutterActivity() {
         systemProxyChannel = proxyChannel
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "legado/system_proxy")
             .setMethodCallHandler(proxyChannel)
+        // 整本下载前台服务保活（Dart 侧 ReaderDownloadBridge 对应 legado/reader_download）。
+        val downloadChannel = ReaderDownloadChannel(this)
+        readerDownloadChannel = downloadChannel
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "legado/reader_download")
+            .setMethodCallHandler(downloadChannel)
     }
 
     override fun onDestroy() {
@@ -73,6 +79,10 @@ class MainActivity : FlutterActivity() {
         sourceLoginLinkChannel = null
         systemProxyChannel?.dispose()
         systemProxyChannel = null
+        readerDownloadChannel?.dispose()
+        readerDownloadChannel = null
+        // Activity 销毁会随 Flutter 引擎结束 Dart 侧下载：清理前台保活通知，避免残留。
+        ReaderDownloadService.stopAll()
         super.onDestroy()
     }
 }

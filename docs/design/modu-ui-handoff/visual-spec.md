@@ -18,6 +18,7 @@
 | 手机 / 平板悬浮导航抽屉（零占位、中间横滑、顶栏菜单、边缘把手、点遮罩不关闭） | 本文件 §4「响应式与导航统一口径」、§6、§12.1、§16.2、§16.4 + [sidebar-overlay](./sidebar-overlay/README.md) | 已落地（原型 + Flutter；抽屉宽度与圆角、把手、阈值与采样、遮罩参数待确认，见 U-17～U-21；真机与读屏未验证） | [交互稿](./sidebar-overlay/index.html)；实现锚点：[sidebar_navigation.dart:404–431](../../../apps/reader/lib/features/reader/presentation/sidebar_navigation.dart#L404-L431)（`min(84vw,320px)`、圆角 18、36px / 0.35px·ms、5px 抖动、1.5 倍、80ms 采样）、[sidebar_navigation.dart:900–1134](../../../apps/reader/lib/features/reader/presentation/sidebar_navigation.dart#L900-L1134)（零占位、遮罩、把手、`inert`）、[responsive.css:100–141](./prototype/css/responsive.css#L100-L141)、[02-nav.js:223–278](./prototype/js/02-nav.js#L223-L278) |
 | 漫画图片旋转（Flutter 图片阅读模式、旋转作用域与缩放复位） | 本文件 §8「图片旋转」、§12.1、§13.3、§16.4 + [comic-image-rotate](./comic-image-rotate/README.md) | 已落地（仅 Flutter 图片阅读模式；Web 原型不新增旋转工具；双指旋转、切章保留与过渡参数待确认，见 U-22～U-24；真机与读屏未验证） | [交互稿](./comic-image-rotate/index.html)；实现锚点：[image_rotation_state.dart:1–149](../../../apps/reader/lib/features/reader/presentation/image_rotation_state.dart#L1-L149)、[image_rotation_controls.dart:28–48](../../../apps/reader/lib/features/reader/presentation/image_rotation_controls.dart#L28-L48)（44px 热区、48px 高、200ms）、[image_reader_page.dart:724–760](../../../apps/reader/lib/features/reader/presentation/image_reader_page.dart#L724-L760)（`RotatedBox` 与宽高互换）、[reader_page.dart:2129](../../../apps/reader/lib/features/reader/presentation/reader_page.dart#L2129)、[reader_settings.dart:213–215](../../../apps/reader/lib/features/reader/data/reader_settings.dart#L213-L215)（`imageQuarterTurns` 0…3） |
 | 统一设置模块（六组设置页、Agent 安装状态机、应用更新与运行时更新分列） | 本文件 §4、§6、§12.1、§13、§16.4、§17.2 + [settings-module](./settings-module/README.md) | 已落地（原型 + Flutter；第五项命名、三档外壳、首装确认与任务并行规则等待确认，见 U-25～U-32；真实下载安装未验证） | [交互稿](./settings-module/index.html)；实现锚点：[settings_page.dart:145–175](../../../apps/reader/lib/features/reader/presentation/settings_page.dart#L145-L175)（三档外壳、行高 82/80）、[settings_route.dart:209–234](../../../apps/reader/lib/features/reader/presentation/settings_route.dart#L209-L234)（`openSettingsRoute` 与快捷直达）、[discovery.html:200–247](./prototype/discovery.html#L200-L247)（六组目录与面板）、[09b-settings.js](./prototype/js/09b-settings.js)、[09a-settings-tasks.js:102–126](./prototype/js/09a-settings-tasks.js#L102-L126)（状态机动作表） |
+| 整本下载与章节预加载（阅读页顶栏下载按钮、图文菜单下载项、详情页「下载整本」、下载面板 `reader_download_sheet`、设置「预加载章数」行 0–24） | 本文件 §16.5（**无独立设计稿；Web 原型与 `prototype/` 不新增下载入口与预加载设置项**） | 已落地（**仅 Flutter 客户端**；参数待确认，见 U-34；Android 前台服务原生已实现但未编译、未实机，真机与读屏未验证） | 实现锚点：[reader_page.dart:1806–1815](../../../apps/reader/lib/features/reader/presentation/reader_page.dart#L1806-L1815)（顶栏下载按钮）、[reader_page.dart:2074–2078](../../../apps/reader/lib/features/reader/presentation/reader_page.dart#L2074-L2078)（图文菜单「下载」）、[book_detail_page.dart:1213–1219](../../../apps/reader/lib/features/reader/presentation/book_detail_page.dart#L1213-L1219)（详情页「下载整本」）、[reader_download_sheet.dart:18–41](../../../apps/reader/lib/features/reader/presentation/reader_download_sheet.dart#L18-L41)（下载面板）、[settings_preferences_section.dart:223–229](../../../apps/reader/lib/features/reader/presentation/settings_preferences_section.dart#L223-L229) 与 `:483`（预加载章数行） |
 
 状态用词固定为：**已实测**（离线原型实测事实）、**已落地**（设计稿口径已在原型与 Flutter 实现，后附实现锚点；视觉细节仍待用户确认）、**设计稿定稿 · 待用户确认**（设计稿给出明确参数但尚未落地时使用）、**提案 · 待用户确认**（设计稿自述为提案或待定使用）。§16.1–§16.3 与 §16.4 的六份设计稿当前均为「已落地」（[sidebar-overlay](./sidebar-overlay/README.md)、[comic-image-rotate](./comic-image-rotate/README.md)、[settings-module](./settings-module/README.md) 三份新稿已按设计稿实现，实现锚点上表与 §16.4）；未确认的取值保留为「已落地 · 参数待确认」（U-17～U-32；其中 U-23 双指旋转未实现，U-25、U-26、U-29、U-30、U-32 部分落地，见 §15），不得写成「已实测」；漫画旋转只落在 Flutter 图片阅读模式，Web 原型无对应控件。「设计稿定稿 · 待用户确认」暂无在册条目，保留定义供后续设计稿使用。
 
@@ -472,10 +473,11 @@ Flutter 的键盘和读屏验收沿用来源可读名称、开关状态、选中
 | U-31 | settings-module（已落地 · 参数待确认） | 是否将应用更新与运行时更新合并为同一个分组 | 已按建议保持独立：应用更新组与运行时卡分列，两组共用进度表达但不复用任务实例（[settings_route.dart:98–145](../../../apps/reader/lib/features/reader/presentation/settings_route.dart#L98-L145)、[09a-settings-tasks.js:102–126](./prototype/js/09a-settings-tasks.js#L102-L126)）；是否合并待确认 | 本文件 §16.4 |
 | U-32 | settings-module（部分落地 · 参数待确认） | 模型配置的正式宿主入口、缓存管理入口（可选提案）与设置内搜索的范围 | 已落地：缓存入口仅在提供 `cacheLabel` 或 `onOpenCache` 时渲染（[settings_data_about_section.dart:13–16](../../../apps/reader/lib/features/reader/presentation/settings_data_about_section.dart#L13-L16)）；模型配置入口随宿主能力打开；设置内搜索未实现，范围仍待确认 | 本文件 §16.4 |
 | U-33 | sidebar-overlay（已确认 · 已落地） | 呼出与关闭方式、中间横滑适用范围（**已确认**，留档） | 呼出：① 屏幕中间横向滑动（主入口、最常用，内容区任意位置起手，不限边缘 24px；左手模式向右滑 / 右手模式向左滑）；② 顶栏菜单按钮点击；③ 边缘把手点击 / 拖动（辅助入口）。关闭：① 抽屉内固定「收起」按钮（拇指可达、左右手镜像、≥44px）；② 抽屉上反向滑动（左手左滑 / 右手右滑）；③ 选中导航项自动收起；④ Esc；点遮罩不作为关闭方式；展开时把手不变成收起把手；中间横滑适用范围**已确认**：阅读页不启用中间横滑（保留翻页手势），书架 / 发现 / 书源 / 助手等非阅读页面启用（[02-nav.js:277–278](./prototype/js/02-nav.js#L277-L278)）；其他可横滑组件（如横向滚动列表）的冲突优先级规则仍待确认 | 已回写本文件 §4 统一表、§14、§16.2、§16.4、§17.7；[sidebar-overlay/README.md](./sidebar-overlay/README.md) 与交互稿已同步 |
+| U-34 | 本规范 §16.5（新增 · 仅 Flutter 客户端） | 整本下载与章节预加载的交互参数：预加载上限 24 与 `-`/`+` 步进（非滑块）、下载面板状态文案与进度条规格、下载入口（顶栏图标 / 图文菜单项 / 详情页按钮）的图标与摆放顺序 | 已按现有 token 落地：预加载 0–24 步进 1、默认 1，0 显示「关闭」；面板顶部圆角 22、最大宽 720、进度条 6px / 圆角 3；入口为阅读页顶栏 `download_rounded`、图文「更多」菜单「下载」、详情页「下载整本」；无设计稿与 Web 原型对应物 | 本文件 §16.5、§17.2、§17.8 |
 
 ## 16. 新设计稿规格摘要
 
-本章只做摘要，参数细节与源码锚点以各设计稿 README 为准；动效与无障碍的跨稿统一条款在 §12、§13。§16.1–§16.3 与 §16.4 的六份设计稿均为「已落地（原型 + Flutter）」，其中 §16.4 三份新稿未确认的参数标为「已落地 · 参数待确认」。
+本章只做摘要，参数细节与源码锚点以各设计稿 README 为准；动效与无障碍的跨稿统一条款在 §12、§13。§16.1–§16.3 与 §16.4 的六份设计稿均为「已落地（原型 + Flutter）」，其中 §16.4 三份新稿未确认的参数标为「已落地 · 参数待确认」。§16.5 为本期新增的 **Flutter 客户端**功能（整本下载与章节预加载），无独立设计稿与 Web 原型对应物，参数与源码锚点直接写在该节，未确认取值同样标为「已落地 · 参数待确认」（见 U-34）。
 
 ### 16.1 昼夜主题圆形揭示（circular-theme-reveal）
 
@@ -529,6 +531,55 @@ Flutter 的键盘和读屏验收沿用来源可读名称、开关状态、选中
 - **Flutter 入口**：书架侧栏底部「设置」（[shelf_components.dart:834–845](../../../apps/reader/lib/features/reader/presentation/shelf_components.dart#L834-L845)）、壳层侧栏底部「设置」（[reader_shell.dart:902–911](../../../apps/reader/lib/features/reader/presentation/reader_shell.dart#L902-L911)）、AI 助手页设置入口（[ai_assistant_tab.dart:186–203](../../../apps/reader/lib/features/reader/presentation/ai_assistant/ai_assistant_tab.dart#L186-L203)）与书架应用更新入口（[shelf_page.dart:498–521](../../../apps/reader/lib/features/reader/presentation/shelf_page.dart#L498-L521)）统一走 `openSettingsRoute` 直达对应分组（[settings_route.dart:209–234](../../../apps/reader/lib/features/reader/presentation/settings_route.dart#L209-L234)）。
 - **三档外壳与返回**：compact 全屏路由（安全区只扣一次）、medium 居中对话框 640×86%、expanded 420 侧滑面板按手别镜像；来源与返回由 `SettingsEntrySource` 与 `SettingsBackAction` 决定（[settings_page.dart:71–159](../../../apps/reader/lib/features/reader/presentation/settings_page.dart#L71-L159)）；参数待确认见 U-25～U-32。
 
+### 16.5 整本下载与章节预加载（Flutter 客户端，已落地 · 参数待确认）
+
+本节记录本期新增的下载入口、下载面板与「预加载章数」设置行的视觉与交互口径。**实现只在 Flutter 客户端**（`apps/reader/`），无独立设计稿，Web 原型与 `prototype/` 不新增下载入口与预加载设置项；参数沿用 §3 颜色 token、§6 触控下限（≥44px）、§12 动效与 §17 多端自适应口径，未确认取值标为「已落地 · 参数待确认」（U-34），不得写成「已实测」。需求文档见 [reader-unicode-preload-download/README.md](../../versions/reader-unicode-preload-download/README.md)。
+
+**受影响范围（§14 清单）**：受影响端为 Flutter 客户端（`apps/reader/`），Web 原型与设计稿不适用；受影响断点为 §4 三档（`W` 手机 `<600` / 平板 `[600,1200)` / 桌面 `≥1200`）与紧凑横屏 `W≥600 && H≤560`，下载面板为底部弹层（最大宽 720），设置行随 §16.4 的设置页三档外壳；受影响输入方式为触控、鼠标、键盘（Tab / Enter / Space）与混合设备（§17.5）。
+
+#### 下载入口（三处）
+
+三处入口**仅在注入整本下载管理器时显示**；未注入时（离线组装、既有测试）全部隐藏，保持兼容（`reader_shell.dart:473-481` 的 `_downloadCallback`）。
+
+| 入口 | 位置与形态 | 实现锚点 |
+| --- | --- | --- |
+| 阅读页顶栏（文本阅读） | 「下载整本」图标按钮，`Icons.download_rounded`，位于「换源」与夜间主题之间，tooltip「下载整本」 | [reader_page.dart:1806–1815](../../../apps/reader/lib/features/reader/presentation/reader_page.dart#L1806-L1815)，key `reader-download-button` |
+| 图文阅读「更多」菜单 | 新增「下载」菜单项，位于「刷新」与「夜读」之间；未注入下载管理器时禁用（§7 书源菜单同口径：菜单项最小高 44px） | [reader_page.dart:2074–2078](../../../apps/reader/lib/features/reader/presentation/reader_page.dart#L2074-L2078) |
+| 详情页底部操作区 | 「下载整本」描边按钮（`OutlinedButton.icon`，图标 18px），位于「放入书架」与「阅读」之间；`_busy` / `_pickingSource` 期间与详情页其它操作一致禁用 | [book_detail_page.dart:1213–1219](../../../apps/reader/lib/features/reader/presentation/book_detail_page.dart#L1213-L1219)，key `book-detail-download` |
+
+- **顶栏按钮尺寸自适应**：顶栏动作按钮按可用宽收缩触控区（下限 32 逻辑像素），书名保底 48 逻辑像素：`actionSize = clamp((可用宽 − 48 返回 − 40 日志 − 48 书名保底) / 动作数, 32, 44)`，其中动作数含试读「加入书架」、「换源」、下载、夜间主题、本章书签与「详情」；窄屏新增下载入口后不挤掉标题、不整行溢出（[reader_page.dart:1745–1765](../../../apps/reader/lib/features/reader/presentation/reader_page.dart#L1745-L1765)、§17.4 文本与缩放）。
+
+#### 下载面板 `reader_download_sheet`
+
+底部弹层 [`showReaderDownloadSheet`](../../../apps/reader/lib/features/reader/presentation/reader_download_sheet.dart#L18-L41)：`isScrollControlled`、`useSafeArea`（上安全区由拖拽柄处理，面板内 `SafeArea(top: false)`）、`showDragHandle`、`surface` 底、`dialogScrim` 遮罩、barrierLabel「关闭下载面板」、最大宽 720、顶部圆角 22、`clipBehavior: antiAlias`；`MediaQuery.disableAnimationsOf(context)` 为真时以 `AnimationStyle.noAnimation` 打开（§12.3）。关闭面板不取消下载，面板只通过 `ListenableBuilder` 监听 `ReaderDownloadManager` 刷新、不自存任务状态。
+
+内容自上而下（`SingleChildScrollView`，内边距 `24, 0, 24, 24`，根 `ValueKey('reader-download-sheet')`）：
+
+1. 标题「整本下载」20px/700 衬线；
+2. 书名 15px/600，最多两行省略；
+3. 状态与百分比同一行：状态 14px/600（`reader-download-status`），百分比 13px `muted`（`reader-download-percent`）；状态文案为 未开始 / 下载中 / 已暂停 / 下载完成 / 下载完成（有失败章节）/ 已取消 / 下载失败；
+4. 仅 `running` 且当前章序号有效时显示「正在缓存第 N 章」12px `muted`（`reader-download-current`）；
+5. 进度条 `LinearProgressIndicator`：高 6px、`accent` 填充、`line` 底、圆角 3（`reader-download-progress`）；
+6. 「已缓存 X/Y 章」13px（`reader-download-cached`）；
+7. 「失败章节：N」13px，有失败时用 `errorInk`，否则 `muted`（`reader-download-errors`）；
+8. 动作区（`Wrap`，间距 12 / 行距 8）：开始 `FilledButton`、暂停与继续 `OutlinedButton`、取消 `TextButton`，key 依次为 `reader-download-start` / `-pause` / `-resume` / `-cancel`；按状态启用——开始用于 `idle` / `completed` / `completedWithErrors` / `cancelled`，暂停用于 `running`，继续用于 `paused` / `failed`，取消用于 `running` / `paused` / `failed`。
+
+#### 设置页「预加载章数」行（0–24）
+
+位于「设置 → 外观与阅读」的阅读样式行之后（[settings_preferences_section.dart:223–229](../../../apps/reader/lib/features/reader/presentation/settings_preferences_section.dart#L223-L229)）：
+
+- 行结构：左侧 34×34 圆形图标底（`greenSoft` 底、`line` 描边、`Icons.download_for_offline` 18px `green`）→ 标题「预加载章数」16px/700 衬线 + 副标题「读完当前章后后台预取后续章节，0 为关闭」12px `muted` → `-` / `+` 圆形步进按钮（`Icons.remove_circle_outline` / `Icons.add_circle_outline`，19px；`IconButton` 最小触控 44×44，`paper` 底、`line` 描边，到 0 / 24 边界时对应按钮禁用）→ 当前值 52 逻辑像素宽居中（`关闭` 或 `N 章`，13px/600 `green`）。锚点：`_PreloadChaptersRow`（[settings_preferences_section.dart:483](../../../apps/reader/lib/features/reader/presentation/settings_preferences_section.dart#L483)），行内组装在 `:223-229`；key：`settings-appearance-preload`、`-decrease`、`-value`、`-increase`、`-hint`（[settings_preferences_section.dart:108-120](../../../apps/reader/lib/features/reader/presentation/settings_preferences_section.dart#L108-L120)）。
+- 说明行：「后台预加载的章节写入本地缓存，可离线阅读；0 表示关闭，修改立即保存。」（12px、`muted`）。
+- 取值范围：与 `ReaderSettings.preloadChapterCount` 一致——0–24、步进 1、默认 1（`reader_settings.dart:221-223`、`:262`）；0 显示「关闭」。修改立即通过 `onChanged` 写回设置并持久化，下次读完当前章后生效。
+- 设置页路由需读取最新设置（[settings_route.dart](../../../apps/reader/lib/features/reader/presentation/settings_route.dart) 的 `settingsListenable` / `settingsReader`），否则改完仍显示打开路由时的设置快照。
+
+#### 无障碍、减少动效与待确认
+
+- 顶栏下载按钮与图文菜单项沿用既有图标按钮与菜单语义（可读名称由 tooltip / 菜单文案承担，装饰图标对读屏隐藏，§13.3）；下载面板按钮为原生 `FilledButton` / `OutlinedButton` / `TextButton`，键盘 Tab 可达、Enter / Space 触发；面板自身以 `barrierLabel` 关闭；设置行两个步进按钮带 tooltip「减少预加载章数」/「增加预加载章数」，到边界时语义报告禁用。读屏实测（TalkBack / VoiceOver）**未进行**。
+- 减少动效：下载面板在 `MediaQuery.disableAnimationsOf(context)` 为真时不播放打开动画（§12.3）；进度条为静态值渲染，不新增常驻动画。
+- 待确认（U-34）：预加载上限 24 与 `-`/`+` 步进（非滑块）的交互、下载面板状态文案与进度条规格（6px / 圆角 3）、下载入口图标与摆放顺序；真机触控与读屏未验证。
+- **自适应验证结果（§17.8）**：本次改动**未**在 Web 端（不适用）、真机、textScale 1.0/1.3/2.0 与系统「减少动效」运行中切换下实测；已由 widget 测试覆盖入口渲染、面板状态与设置行步进（`reader_download_entry_test`、`reader_download_sheet_test`、`reader_download_wiring_test`、`settings_preferences_test`），A1–A10 其余项**未验证**（无设备/无真机环境），不得写成通过。
+
 ## 17. 多端自适应规范（强制）
 
 本章补齐「UI 调整必须考虑不同端自适应」的系统性要求。断点仍以 §4「断点定义（决议 D6）」为唯一来源，本章**不新增断点、不新增阈值**；本章规定各端形态矩阵、安全区、文本缩放、输入方式、动态变化、浮层叠加与验收方式。状态用词沿用文首「规范状态与唯一入口」的四档定义（已实测 / 已落地 / 设计稿定稿 · 待用户确认 / 提案 · 待用户确认）；凡本章写「强制」的条目是交付门槛，不是提案。
@@ -558,6 +609,7 @@ Flutter 的键盘和读屏验收沿用来源可读名称、开关状态、选中
 - **悬浮抽屉已落地（手机 / 平板）**：[sidebar-overlay](./sidebar-overlay/README.md) 已取代原 72px / 80px 图标栏（正文满宽；呼出为屏幕中间横滑主入口 + 顶栏菜单 + 边缘把手，仅非阅读页面启用横滑，见 U-33），本表手机 / 平板两行、§4 统一表与 A1 判定已同步为抽屉形态；抽屉宽度与圆角、把手、阈值与采样、遮罩参数待确认（U-17～U-21）。
 - **漫画图片旋转已落地（仅 Flutter 图片阅读模式）**：[comic-image-rotate](./comic-image-rotate/README.md) 为新增能力，不改本章三档断点与各档导航形态；旋转按钮在紧凑横屏（`W≥600 && H≤560`）优先同排、可用宽不足时换行且不缩小热区（双指旋转未实现，U-23 仍待确认）。
 - **统一设置模块已落地**：[settings-module](./settings-module/README.md) 已按稿实现 Flutter 三档外壳（compact 全屏路由、medium 居中对话框最大宽 640 / 高 86%、expanded 420 侧滑面板，[settings_page.dart:145–175](../../../apps/reader/lib/features/reader/presentation/settings_page.dart#L145-L175)），Web 在桌面 232px 常驻侧栏内做目录 + 详情；不改本章三档断点与各档导航形态（U-25～U-28 待定稿）。
+- **整本下载与章节预加载已落地（仅 Flutter 客户端，§16.5）**：阅读页顶栏新增「下载整本」按钮（按可用宽动态收缩动作按钮、书名保底 48 逻辑像素）；下载面板为底部弹层（最大宽 720、`useSafeArea`）；设置页新增「预加载章数」行（0–24 步进）。不改本章三档断点与各档导航形态，Web 原型与设计稿无对应改动（U-34 待定稿）。
 
 - **Flutter 三档与 `ReaderFormFactor` 的对齐**：枚举为 `compact / medium / expanded` 三值（[reader_theme.dart:118](../../../apps/reader/lib/features/reader/presentation/reader_theme.dart#L118)），但 `formFactorFor` 的阈值是 600 / **1024**（[reader_theme.dart:120–124](../../../apps/reader/lib/features/reader/presentation/reader_theme.dart#L120-L124)），与 D6 的 600 / **1200** 不一致；阅读边距分档（[reader_settings.dart:252–262](../../../apps/reader/lib/features/reader/data/reader_settings.dart#L252-L262)）与阅读翻页模式（[reader_page.dart:710](../../../apps/reader/lib/features/reader/presentation/reader_page.dart#L710)）同样用 1024，而壳层与页面形态用 1200（[shelf_page.dart:467](../../../apps/reader/lib/features/reader/presentation/shelf_page.dart#L467)、[book_sources_page.dart:892](../../../apps/reader/lib/features/reader/presentation/book_sources_page.dart#L892)、[reader_page.dart:1295](../../../apps/reader/lib/features/reader/presentation/reader_page.dart#L1295)）。**统一口径：壳层与页面形态以 D6 的 600 / 1200 为准**（与 [sidebar-navigation](./sidebar-navigation/README.md):32–38 的断点表一致）；是否把 `ReaderFormFactor` 与阅读内部阈值一并统一见 U-16。
 - **窄手机 `<360` 两端已一致**：Web 书架 3 列、间距 16px、左右 16px（§4）；Flutter 书架在 compact 且 `viewportWidth < 360` 时取 16px、否则 20px（[shelf_page.dart:585](../../../apps/reader/lib/features/reader/presentation/shelf_page.dart#L585)）。改脏边距时两端必须同步改。
@@ -634,6 +686,7 @@ Flutter 的键盘和读屏验收沿用来源可读名称、开关状态、选中
 - **读屏**：VoiceOver / TalkBack 实测（抽屉焦点域与 `inert`、旋转 `liveRegion`、设置分组播报）未做，仅按 §13.3 约定语义口径。
 - **缩放与输入**：A5（Flutter textScale 1.0/1.3/2.0、Web 100%/125%/150%）、A6 混合设备双高亮、A8 浮层叠加连按 Esc、A10 超宽屏未逐项实测；A9 系统「减少动效」在运行中切换的实测未做（Web 已按 `responsive.css:402–406` 关闭过渡，Flutter 抽屉与旋转已读 `disableAnimationsOf`）。
 - **A1 判定**：手机 / 平板判定已改为「0 占位悬浮抽屉、正文满宽、无旧 72/80 图标栏与底部标签栏」；Web 抽屉形态见 `responsive.css:96–151`，真实移动浏览器的 `touch-action` 行为未在真机确认。
+- **整本下载与章节预加载（§16.5）**：仅 widget / 单元测试覆盖下载入口渲染、下载面板状态与操作、设置行步进（`reader_download_entry_test`、`reader_download_sheet_test`、`reader_download_wiring_test`、`settings_preferences_test`）；A2 紧凑横屏、A5 缩放与字体（textScale 1.0/1.3/2.0）、A6 混合设备、A9 减少动效运行中切换均**未验证**；Android 前台服务（`legado/reader_download` 原生保活）原生已实现（`ReaderDownloadService` / `ReaderDownloadChannel`、manifest 三项权限与服务组件、通知图标）但**未编译、未实机**，读屏（TalkBack / VoiceOver）未做。
 
 **交付门槛（强制）**：
 
