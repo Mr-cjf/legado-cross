@@ -77,6 +77,75 @@ void main() {
     expect(find.text('已在书架'), findsOneWidget);
   });
 
+  for (final layout in [BookResultLayout.discovery, BookResultLayout.search]) {
+    testWidgets('${layout.name} 显示去除首尾空白的字数，读屏包含字数并保留两行简介', (tester) async {
+      final semantics = tester.ensureSemantics();
+      const book = SearchBook(
+        name: '雾港来信',
+        author: '林舟',
+        bookUrl: '',
+        kind: '散文',
+        intro: '旧港口寄来一封迟到的信。',
+        wordCount: ' 548.8万字 ',
+      );
+      await _pumpHost(
+        tester,
+        BookResultRow(book: book, layout: layout, onOpen: () {}),
+      );
+
+      expect(find.text('548.8万字'), findsOneWidget);
+      expect(find.semantics.byLabel(RegExp(r'字数，548\.8万字')), findsOne);
+      final intro = tester.widget<Text>(find.textContaining(book.intro));
+      expect(intro.maxLines, 2);
+      expect(intro.overflow, TextOverflow.ellipsis);
+      semantics.dispose();
+    });
+
+    testWidgets('${layout.name} 空字数和纯空白均不占用标签行', (tester) async {
+      for (final value in ['', ' \t ']) {
+        await _pumpHost(
+          tester,
+          BookResultRow(
+            layout: layout,
+            book: SearchBook(
+              name: '雾港来信',
+              author: '',
+              bookUrl: '',
+              wordCount: value,
+            ),
+          ),
+        );
+        expect(find.byType(Wrap), findsNothing);
+        expect(find.textContaining('暂无简介'), findsOneWidget);
+      }
+    });
+  }
+
+  testWidgets('没有作者时字数可单独显示，窄屏大字号下长标签不溢出', (tester) async {
+    const book = SearchBook(
+      name: '雾港来信',
+      author: '',
+      bookUrl: '',
+      wordCount: '总字数约为 5,488,000 字（含番外）',
+    );
+    await _pumpHost(
+      tester,
+      const MediaQuery(
+        data: MediaQueryData(
+          size: Size(280, 844),
+          textScaler: TextScaler.linear(2),
+        ),
+        child: BookResultRow(book: book, rank: 1),
+      ),
+      viewportWidth: 280,
+    );
+
+    final label = tester.widget<Text>(find.text(book.wordCount));
+    expect(label.maxLines, 1);
+    expect(label.overflow, TextOverflow.ellipsis);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('发现和搜索结果按工作区宽度选择封面规格', (tester) async {
     await _pumpHost(
       tester,
@@ -200,6 +269,7 @@ void main() {
           bookUrl: 'https://books.example/book/garden',
           kind: '散文',
           coverUrl: 'invalid-cover',
+          wordCount: '548.8万字',
         ),
         layout: BookResultLayout.detail,
         statusLabel: '连载中',
@@ -210,6 +280,7 @@ void main() {
     _expectCover(96, tester);
     expect(find.text('散文'), findsOneWidget);
     expect(find.text('连载中'), findsOneWidget);
+    expect(find.text('548.8万字'), findsNothing);
     expect(find.text('已在书架'), findsOneWidget);
     expect(find.byType(ModuAction), findsNothing);
     expect(find.byType(Image), findsNothing);
