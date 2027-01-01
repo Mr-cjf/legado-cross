@@ -1,0 +1,508 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file: data:; style-src 'self' file: 'unsafe-inline'; script-src 'self' file: 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>映想 · 书源诊断入口 · M2 评审稿</title>
+<style>
+  :root {
+    color-scheme:light;
+    --paper:#f8f7f3; --surface:#fffefa; --side:#efeee8; --soft:#eeeee7; --line:#e4e5dc;
+    --green:#2a5142; --wash:#e4ece4; --on:#fbfaf2; --ink:#263e35; --text:#29382f; --sub:#59695e;
+    --accent:#b47d4f; --gold:#84542e; --sand:#f0e5d6; --error:#963f31; --danger:#f4e3de;
+    --page:#f8f5ec; --page-ink:#394238; --shadow:0 12px 42px #233a2912;
+    --serif:"Noto Serif SC","Source Han Serif SC","Songti SC","STSong","SimSun",serif;
+    --sans:"PingFang SC","Microsoft YaHei UI","Microsoft YaHei","Noto Sans SC",sans-serif;
+  }
+  [data-theme="dark"] {
+    color-scheme:dark;
+    --paper:#13201b; --surface:#1b2b23; --side:#101b16; --soft:#22342a; --line:#304034;
+    --green:#abc7ab; --wash:#2c4335; --on:#14281b; --ink:#e0e8da; --text:#d6dfd1; --sub:#b5c3b3;
+    --accent:#d6a475; --gold:#e2b687; --sand:#3d3425; --error:#f0a395; --danger:#3a2622;
+    --page:#16251f; --page-ink:#c5d2c0; --shadow:0 14px 46px #0003;
+  }
+  * { box-sizing:border-box; }
+  [hidden] { display:none !important; }
+  body,h1,h2,h3,p,figure,dl,dd { margin:0; }
+  body { background:var(--paper); color:var(--text); font:14px/1.65 var(--sans); overflow-wrap:anywhere; }
+  h1,h2,h3 { font-family:var(--serif); line-height:1.4; color:var(--ink); }
+  button,select { border:0; background:transparent; color:inherit; cursor:pointer; font:inherit; padding:0; min-width:44px; min-height:44px; border-radius:9px; touch-action:manipulation; transition:background .18s,color .18s; }
+  button { display:inline-flex; align-items:center; justify-content:center; gap:7px; }
+  button[aria-disabled="true"] { cursor:default; }
+  button:focus-visible,select:focus-visible,input:focus-visible { outline:2px solid var(--accent); outline-offset:4px; }
+  button:active:not([aria-disabled="true"]) { transform:translateY(1px); }
+  .icon { width:18px; height:18px; flex:none; fill:none; stroke:currentColor; stroke-width:1.65; stroke-linecap:round; stroke-linejoin:round; }
+  .sr { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
+  .line { display:flex; align-items:center; gap:10px; flex-wrap:wrap; min-width:0; }
+  .between { justify-content:space-between; }
+  .soft { color:var(--sub); font-size:13px; }
+  .review { max-width:1480px; margin:auto; padding:24px clamp(16px,3vw,32px) 36px; }
+  .seal { display:grid; place-items:center; width:36px; height:40px; font:20px var(--serif); color:var(--on); background:var(--green); outline:1px solid var(--on); outline-offset:-4px; border-radius:4px 4px 8px 4px; }
+  .brand { gap:14px; }
+  .brand small { letter-spacing:.12em; font-size:11px; font-weight:600; color:var(--green); }
+  h1 { font-size:clamp(24px,2.6vw,32px); letter-spacing:.04em; }
+  .badge { font-size:12px; color:var(--gold); background:var(--sand); padding:4px 10px; border-radius:999px; }
+  .intro { margin:12px 0 18px; }
+  .intro b { color:var(--green); }
+  .toolbar { padding:12px 14px; background:var(--surface); border:1px solid var(--line); border-radius:14px; gap:12px 18px; }
+  .segments { background:var(--side); display:flex; gap:4px; padding:3px; flex-wrap:wrap; border-radius:11px; max-width:100%; }
+  .segments button,.reset,select { padding:0 13px; font-size:13px; }
+  .segments [aria-pressed="true"] { color:var(--on); background:var(--green); font-weight:600; }
+  .toolbar label { font-size:13px; color:var(--sub); display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
+  select,.reset { color:var(--ink); border:1px solid var(--line); background:var(--surface); }
+  .caption { margin:14px 2px 10px; font-size:12px; color:var(--sub); }
+  .caption span:first-child { border-left:3px solid var(--accent); padding-left:9px; }
+  .canvas { width:100%; margin:auto; background:var(--paper); position:relative; height:clamp(520px,70vh,720px); container:screen / size; border-radius:18px; box-shadow:0 0 0 1px var(--line),var(--shadow); overflow:hidden; }
+  .canvas[data-device="phone"] { width:min(390px,100%); height:740px; border-radius:26px; box-shadow:0 0 0 5px #20382e,var(--shadow); }
+  .canvas[data-device="tablet"] { width:min(800px,100%); height:680px; }
+  .canvas[data-device="landscape"] { width:min(800px,100%); height:400px; }
+  .guide { display:grid; gap:12px; margin-top:22px; padding-top:18px; border-top:1px solid var(--line); grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr)); }
+  .guide article { padding:10px 14px; }
+  .guide h3 { font-size:16px; margin-bottom:6px; }
+  .guide h3 span { margin-right:8px; color:var(--gold); font:italic 17px Georgia,serif; }
+  .guide p { color:var(--sub); font-size:13px; }
+
+  /* 产品画布：搜书、详情和阅读都是单独打开的路由。 */
+  .route { --pad:30px; height:100%; display:flex; flex-direction:column; background:var(--paper); padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+  .page-head,.content,.dock { width:100%; max-width:1000px; margin-inline:auto; padding-inline:var(--pad); }
+  .page-head { flex:none; min-height:72px; display:flex; align-items:center; justify-content:space-between; gap:10px; }
+  .page-head h2 { font-size:21px; font-weight:600; letter-spacing:.03em; }
+  .page-head .icon { width:21px; height:21px; }
+  .title { display:flex; align-items:center; min-width:0; gap:14px; }
+  .title > div { min-width:0; }
+  .title small { font-size:12px; color:var(--sub); display:block; }
+  .content { flex:1; min-height:0; overflow:auto; scrollbar-width:thin; padding-bottom:18px; }
+  .link { color:var(--green); font-size:13px; padding:0 10px; }
+  .utils { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+  .book { display:flex; gap:20px; align-items:center; padding:16px 0; border-block:1px solid var(--line); }
+  .cover { box-shadow:3px 6px 12px #14231422; width:78px; height:106px; flex:none; border-radius:3px 6px 6px 3px; }
+  .book h3 { font-size:21px; letter-spacing:.05em; margin-bottom:5px; }
+  .book p + p { margin-top:5px; }
+  .book .source { font-size:12px; color:var(--green); }
+  .searchline { background:var(--surface); border:1px solid var(--line); border-radius:10px; padding:10px 14px; min-height:46px; }
+  .searchline .soft { margin-left:auto; }
+  .fields { margin-top:12px; }
+  .fields h3 { margin-bottom:8px; font:600 14px var(--sans); }
+  .field { display:flex; align-items:center; flex-wrap:wrap; min-height:44px; padding:8px 0; gap:12px; border-top:1px solid var(--line); }
+  .field dt { color:var(--sub); min-width:3em; }
+  .field dd { display:flex; flex:1; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px; }
+  .field span { color:var(--green); font-size:13px; }
+  .dock { min-height:64px; flex:none; border-top:1px solid var(--line); padding-block:8px 12px; display:flex; align-items:center; justify-content:center; gap:10px; flex-wrap:wrap; color:var(--sub); font-size:13px; }
+  .dock .pill { padding:9px 18px; border-radius:10px; border:1px solid var(--line); }
+  .dock .read { color:var(--on); background:var(--green); }
+  .dock .inactive { opacity:.55; }
+  .reader { background:var(--page); color:var(--page-ink); }
+  .reader .page-head { max-width:1416px; border-bottom:1px solid var(--line); }
+  .reader h2 { font-size:17px; }
+  .reader .content { display:flex; padding:0; }
+  .reader .reader-state { margin:auto; max-width:520px; width:100%; }
+  .reader .utils { justify-content:center; padding-bottom:28px; }
+  .reader .dock { max-width:1416px; justify-content:space-between; }
+  .reader-tools { gap:20px; flex-wrap:nowrap; }
+  .track { width:clamp(60px,28cqw,360px); height:3px; border-radius:2px; background:var(--line); }
+  .track::before { display:block; width:22%; height:3px; border-radius:2px; background:var(--accent); content:""; }
+
+  /* 共用错误态与两条并列的操作路径 */
+  .error { padding:65px 15px; text-align:center; }
+  .error h3 { font:400 21px/1.4 var(--serif); }
+  .reason { margin-top:10px; font-size:12px; line-height:1.6; white-space:pre-line; }
+  .actions { display:flex; flex-wrap:wrap; justify-content:center; gap:10px; margin-top:20px; }
+  .actions button { border:1px solid var(--green); color:var(--green); border-radius:10px; max-width:100%; }
+  .retry { padding:8px 20px; font:13px var(--serif); }
+  .send { padding:8px 15px; font-size:13px; font-weight:600; min-width:min(154px,100%); }
+  .send .icon,.retry .icon { width:17px; height:17px; }
+  .send[aria-disabled="true"] { color:var(--green); background:var(--wash); border-color:transparent; }
+  .send[data-state="sending"] .icon,.retry[aria-busy="true"] .icon { animation:turn .85s linear infinite; }
+  @keyframes turn { to { transform:rotate(1turn); } }
+  .notice { display:flex; text-align:left; gap:9px; align-items:flex-start; margin:14px auto 0; padding:11px 13px; max-width:394px; border-radius:10px; background:var(--wash); color:var(--green); font-size:13px; line-height:1.65; }
+  .notice .icon { margin-top:2px; }
+  .notice[data-tone="error"] { background:var(--danger); color:var(--error); }
+  .notice[data-tone="quiet"] { background:var(--soft); color:var(--sub); }
+  .notice b { font-weight:600; }
+  .notice span { display:block; }
+  .notice .example { margin-top:3px; color:var(--ink); user-select:text; }
+  .veil { position:absolute; inset:0; display:grid; place-items:center; background:#10251c50; padding:12px; }
+  .sheet { display:flex; flex-direction:column; width:min(408px,100%); max-height:100%; min-height:0; background:var(--surface); padding:20px 24px 12px; border-radius:22px; box-shadow:0 16px 52px #15291f29; }
+  .sheet h2 { font:600 21px/1.5 var(--serif); }
+  .sheet > .line { flex:none; }
+  .sheet-body { min-height:0; overflow:auto; scrollbar-width:thin; margin:6px -7px 0; padding:6px 7px 12px; }
+  .sheet-foot { flex:none; border-top:1px solid var(--line); padding-top:6px; }
+  .sheet-foot .link:last-child { font-weight:600; }
+  .sheet .actions { margin-top:16px; }
+  .sheet .notice { margin-top:12px; }
+  .sources { margin:6px 0 0; border:0; padding:0; min-width:0; }
+  .sources label { cursor:pointer; display:flex; align-items:center; gap:12px; padding:11px 12px; border:1px solid transparent; border-radius:10px; min-height:44px; }
+  .sources label + label { margin-top:4px; }
+  .sources label:has(:checked) { border-color:var(--green); background:var(--wash); }
+  .sources input { flex:none; width:17px; height:17px; margin:0; accent-color:var(--green); }
+  .sources b { font-weight:600; color:var(--ink); font-size:14px; }
+  .sources small { display:block; font-size:12px; color:var(--sub); margin-top:1px; }
+  .sources em { color:var(--green); font-style:normal; font-weight:600; font-size:12px; }
+  .scope { margin-top:12px; font-size:12px; color:var(--sub); text-align:center; }
+  .logline { padding:9px 0; border-bottom:1px solid var(--line); }
+  .logline:last-child { border:none; }
+  .logline b { display:block; }
+  .logline span { color:var(--sub); font-size:13px; }
+  @container screen (width < 600px) {
+    .route { --pad:20px; }
+    .veil { padding:0; align-items:end; }
+    .sheet { padding:18px max(20px,env(safe-area-inset-right)) calc(8px + env(safe-area-inset-bottom)) max(20px,env(safe-area-inset-left)); border-radius:22px 22px 0 0; max-height:calc(100% - 20px - env(safe-area-inset-top)); width:100%; }
+    .sheet::before { content:""; width:36px; height:4px; flex:none; margin:-6px auto 12px; background:var(--line); border-radius:2px; }
+    .book { gap:14px; }
+    .book h3 { font-size:19px; }
+    .cover { width:68px; height:92px; }
+    .reader-tools { gap:12px; }
+    .dock .pill { padding-inline:12px; }
+  }
+  @container screen (width < 360px) {
+    .route { --pad:16px; }
+    .sheet { padding-inline:max(16px,env(safe-area-inset-left)) max(16px,env(safe-area-inset-right)); }
+    .reader-tools { gap:8px; }
+    .actions { gap:8px; }
+  }
+  @container screen (width >= 600px) and (height <= 560px) {
+    .page-head { min-height:64px; }
+    .reader .page-head { min-height:54px; }
+    .dock { min-height:58px; padding-block:6px; }
+    .error { padding-block:24px; }
+    .reader .utils { padding-bottom:12px; }
+    .sheet { padding-block:10px 6px; }
+    .book { padding-block:10px; }
+  }
+  @media (hover:hover) {
+    body:not(.keyboard) button:not([aria-disabled="true"]):not([aria-pressed="true"]):hover { background:var(--wash); color:var(--green); }
+    body:not(.keyboard) .sources label:not(:has(:checked)):hover { background:var(--soft); }
+  }
+  @media (max-width:599px) {
+    .review { padding-top:16px; }
+    .segments button,select,.reset { padding-inline:10px; }
+    .toolbar { padding:10px; }
+    .intro { font-size:13px; }
+    .guide article { padding:4px; }
+  }
+  @media (prefers-reduced-motion:reduce) {
+    *,*::before,*::after { animation:none !important; transition:none !important; scroll-behavior:auto !important; }
+    button:active:not([aria-disabled="true"]) { transform:none; }
+  }
+</style>
+</head>
+<body>
+<svg width="0" height="0" aria-hidden="true" style="position:absolute" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="i-ai" viewBox="0 0 24 24"><path d="M12 3v4M9 3h3M3 12H1m22 0h-2"/><rect x="3" y="7" width="18" height="14" rx="4"/><path d="M8 12v2m8-2v2m-6 3h4"/></symbol>
+  <symbol id="i-spinner" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-9-9"/></symbol>
+  <symbol id="i-queued" viewBox="0 0 24 24"><path d="M4 5h15M4 11h7M4 17h4"/><circle cx="17" cy="16" r="5"/><path d="M17 13v3l2 1"/></symbol>
+  <symbol id="i-log" viewBox="0 0 24 24"><path d="M5 3h14v18l-3.5-2-3.5 2-3.5-2L5 21ZM9 8h6M9 12h6M9 16h3"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14A9 9 0 0 1 10 3a9.2 9.2 0 1 0 10 11Z"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></symbol>
+  <symbol id="i-repeat" viewBox="0 0 24 24"><path d="M4 10a8 8 0 1 1 1 7M4 4v6h6"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M21 12H3m8-8-8 8 8 8"/></symbol>
+  <symbol id="i-bookmark" viewBox="0 0 24 24"><path d="M6 4q0-1 1-1h10q1 0 1 1v17l-6-4-6 4Z"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v6m0 3v.5"/></symbol>
+  <symbol id="i-book" viewBox="0 0 78 106">
+    <rect width="78" height="106" fill="#2c5246"/><circle cx="58" cy="24" r="10" fill="#e8c18a"/>
+    <path d="M0 63Q14 37 40 56T78 46V106H0Z" fill="#658175"/><path d="M0 72Q24 65 46 71T78 68V106H0Z" fill="#b5c5ae"/>
+    <path d="M0 83Q25 75 78 82V106H0Z" fill="#486659"/><path fill="none" stroke="#eee6cc" d="M29 87h24m-8 4h17M27 97h9M46 62h9l-3 2h-4Zm4 0v-8l4 6h-4"/>
+    <path stroke="#183e30" stroke-width="3" opacity=".45" d="M4 0v106"/>
+    <text x="23" y="11" fill="#fff7e3" font-family="SimSun,serif" font-size="12" style="writing-mode:vertical-rl;letter-spacing:3px">雾港来信</text>
+  </symbol>
+</svg>
+<main class="review">
+  <header class="line between">
+    <div class="line brand"><span class="seal" aria-hidden="true">映</span><div><small>映想　/　M2 阅读器</small><h1>书源诊断入口</h1></div></div>
+    <div class="line"><span class="badge">提案 · 待确认</span>
+      <div class="segments" role="group" aria-label="外观">
+        <button data-theme-choice="light" aria-pressed="true"><svg class="icon" aria-hidden="true"><use href="#i-sun"/></svg>日间</button>
+        <button data-theme-choice="dark" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-moon"/></svg>夜间</button>
+      </div>
+    </div>
+  </header>
+  <p class="intro">在出错的位置点<b>「交给 DSH 诊断」</b>，再到「AI 助手」发起诊断。加入队列不会自动开启对话。</p>
+  <section class="toolbar line between" aria-label="评审控制，不属于应用界面">
+    <div class="segments" role="group" aria-label="错误位置">
+      <button data-scene="search">搜索失败</button><button data-scene="detail">详情错误</button><button data-scene="catalog">详情 · 目录</button><button data-scene="toc">阅读 · 目录</button><button data-scene="content">正文错误</button>
+    </div>
+    <div class="line">
+      <label>画布<select id="device"><option value="auto">随窗口</option><option value="phone">手机 390</option><option value="tablet">平板 800</option><option value="landscape">横屏 800 × 400</option></select></label>
+      <label>状态<select id="state"><option value="idle">默认</option><option value="sending">提交中</option><option value="queued">已排队</option><option value="failed">提交失败</option><option value="missing">无诊断记录</option></select></label>
+      <button class="reset" id="reset"><svg class="icon" aria-hidden="true"><use href="#i-repeat"/></svg>重置</button>
+    </div>
+  </section>
+  <div class="caption line between"><span id="caption"></span><span id="size"></span></div>
+  <section class="canvas" id="canvas" aria-label="映想应用局部预览" data-device="auto">
+    <div class="route" id="route"></div>
+    <div class="veil" id="veil" hidden>
+      <section class="sheet" role="dialog" aria-labelledby="sheet-title">
+        <div class="line between"><h2 id="sheet-title" tabindex="-1">书源搜索明细</h2></div>
+        <div class="sheet-body" id="sheet-body"></div>
+        <footer class="sheet-foot line between"><button class="link" id="sheet-log"><svg class="icon" aria-hidden="true"><use href="#i-log"/></svg>查看日志</button><button class="link" id="close">关闭</button></footer>
+      </section>
+    </div>
+  </section>
+  <div role="status" aria-atomic="true" class="sr" id="live"></div>
+  <section class="guide" aria-label="本稿评审要点">
+    <article><h3><span>01</span>排查哪一处？</h3><p id="context"></p></article>
+    <article><h3><span>02</span>先重试，还是请助手看看？</h3><p>「重试」只重做原操作。诊断只提交当前问题，不改变阅读位置，也不会改写书源。</p></article>
+    <article><h3><span>03</span>排队后怎么做？</h3><p>返回主导航，切换到「AI 助手」，发送提示中的示例话术。此稿仅模拟排队，不访问网络。</p></article>
+  </section>
+</main>
+<script>
+'use strict';
+const byId = id => document.getElementById(id);
+const sceneNotes = {
+  search:['搜书 / 书源搜索明细','多源失败时，先在明细里选一个书源。切换来源可检查各自的排队状态。'],
+  detail:['书籍详情 / 书籍信息加载失败','保留搜索结果里的封面与作者。诊断属于详情请求，不提交目录或正文。'],
+  catalog:['书籍详情 / 目录加载失败','书籍信息仍可查看。目录的重试和诊断都在目录字段下方，不移到底部操作栏。'],
+  toc:['阅读页 / 目录加载失败','仅在没有可读正文的整页错误态显示。若旧正文仍可阅读，不用错误页打断。'],
+  content:['阅读页 / 章节加载失败','只针对本次加载失败的章节。保留书名、章节位置和查看日志入口。']
+};
+const sources = [
+  {name:'松风书屋', reason:'连接超时，请稍后重试。'},
+  {name:'青屿文库', reason:'书源未能解析搜索结果。'}
+];
+const labels = {search:'搜索',detail:'详情',catalog:'目录',toc:'目录',content:'正文'};
+const states = {idle:['ai','交给 DSH 诊断'],sending:['spinner','提交中…'],queued:['queued','已排队'],failed:['ai','交给 DSH 诊断'],missing:['ai','交给 DSH 诊断']};
+const args = new URLSearchParams(location.hash.slice(1));
+let scene = Object.hasOwn(sceneNotes,args.get('scene')) ? args.get('scene') : 'search';
+let chosen = 0;
+let layer = '';
+let returnTo = null;
+let logOrigin = '';
+const records = new Map();
+const canvas = byId('canvas');
+const route = byId('route');
+const veil = byId('veil');
+const sheetBody = byId('sheet-body');
+const statePicker = byId('state');
+const device = byId('device');
+function icon(id, cls='icon') { return `<svg class="${cls}" aria-hidden="true"><use href="#i-${id}"/></svg>`; }
+function sourceName() { return scene === 'search' ? sources[chosen].name : '松风书屋'; }
+function key() { return scene === 'search' ? 'search-' + chosen : scene; }
+function item(id = key()) {
+  if (!records.has(id)) records.set(id, {state:'idle',busy:false,job:0,retry:0});
+  return records.get(id);
+}
+function announce(text) { byId('live').textContent = text; }
+function setTheme(name) {
+  document.documentElement.dataset.theme = name;
+  document.querySelectorAll('[data-theme-choice]').forEach(el => el.setAttribute('aria-pressed',String(el.dataset.themeChoice === name)));
+}
+function setDevice() {
+  canvas.dataset.device = device.value;
+  measure();
+}
+function measure() {
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  const tier = w < 600 ? '手机' : h <= 560 ? '紧凑横屏' : w < 1200 ? '平板' : '桌面';
+  byId('size').textContent = `${tier} · ${w} × ${h}　离线示例`;
+}
+function book() {
+  return `<div class="book">${icon('book','cover')}<div><h3>雾港来信</h3><p class="soft">江南舟　·　悬疑小说</p><p class="source">${scene === 'search' ? '云舟书局 · 可用来源' : '松风书屋'}</p></div></div>`;
+}
+function logButton() { return `<button class="link" data-act="log">${icon('log')}查看日志</button>`; }
+function actions() {
+  return '<div class="actions"><button class="retry" data-act="retry">重试</button><button class="send" data-act="send"></button></div><div class="notice" hidden></div>';
+}
+function errorRegion(title, reason) {
+  return `<div class="error"><h3>${title}</h3><p class="reason">${reason}</p>${actions()}</div>`;
+}
+function header(title, subtitle='') {
+  const tools = subtitle ? `<div class="line reader-tools" aria-hidden="true">${icon('repeat')}${icon('bookmark')}</div>` : '';
+  return `<header class="page-head"><div class="title">${icon('back')}<div><h2>${title}</h2>${subtitle ? `<small>${subtitle}</small>` : ''}</div></div>${tools}</header>`;
+}
+function searchView() {
+  return `${header('搜书')}<div class="content"><div class="searchline line">${icon('search')}雾港来信<span class="soft">全部参与源</span></div>
+    ${errorRegion('2 个书源搜索失败','松风书屋：连接超时，请稍后重试。\n已显示可用来源的结果。')}
+    <div class="utils"><button class="link" data-act="issues">查看明细</button>${logButton()}</div>${book()}</div>`;
+}
+function detailView() {
+  const info = scene === 'detail';
+  return `${header('书籍详情')}<div class="content">${book()}
+    ${info ? errorRegion('书籍信息加载失败','松风书屋：未能读取书籍信息，请稍后重试。') + logButton() : ''}
+    <section class="fields"><h3>书籍信息</h3><dl>
+      <div class="field"><dt>作者</dt><dd>江南舟</dd></div><div class="field"><dt>来源</dt><dd>松风书屋<span>换源</span></dd></div>
+      <div class="field"><dt>目录</dt><dd>${info ? '38 章<span>查看目录</span>' : '暂不可用'}</dd></div>
+    </dl></section>${info ? '' : errorRegion('目录加载失败','未能从松风书屋获取章节列表。') + logButton()}</div>
+    <footer class="dock" aria-label="原有页面操作示意"><span class="pill">放入书架</span><span class="pill read ${info ? '' : 'inactive'}">阅读</span></footer>`;
+}
+function readingView() {
+  const toc = scene === 'toc';
+  return `${header('雾港来信',toc ? '松风书屋' : '第八章　灯塔以北')}<div class="content"><div class="reader-state">
+    ${toc ? errorRegion('目录加载失败','松风书屋：连接超时，请稍后重试。') : errorRegion('章节加载失败','松风书屋：未能读取本章正文，请稍后重试。')}
+    <div class="utils">${logButton()}</div></div></div>
+    <footer class="dock" aria-label="阅读位置示意"><span>上一章</span>${toc ? '<span>目录</span>' : '<span class="line"><span class="track"></span>8 / 38</span>'}<span>下一章</span></footer>`;
+}
+function chooseScene(next, focusSheet=false) {
+  layer = ''; returnTo = null; logOrigin = ''; veil.hidden = true; route.inert = false;
+  scene = next;
+  document.querySelectorAll('[data-scene]').forEach(el => el.setAttribute('aria-pressed',String(el.dataset.scene === scene)));
+  byId('context').textContent = sceneNotes[scene][1];
+  route.classList.toggle('reader', scene === 'toc' || scene === 'content');
+  route.innerHTML = scene === 'search' ? searchView() : scene === 'detail' || scene === 'catalog' ? detailView() : readingView();
+  update();
+  if (scene === 'search') showIssues(route.querySelector('[data-act="issues"]'),focusSheet);
+  if (scene === 'catalog') {
+    const pane = route.querySelector('.content');
+    pane.scrollTop = pane.scrollHeight;
+  }
+}
+function showIssues(trigger, focus=true) {
+  returnTo = trigger; layer = 'issues'; route.inert = true; veil.hidden = false;
+  byId('sheet-title').textContent = '书源搜索明细'; byId('sheet-log').hidden = false;
+  byId('close').textContent = '关闭';
+  sheetBody.innerHTML = `<p class="soft">选择要诊断的书源</p><fieldset class="sources"><legend class="sr">失败的书源</legend>
+    ${sources.map((s,i) => `<label><input type="radio" name="source" value="${i}" ${i === chosen ? 'checked' : ''}><span><b>${s.name}</b> <em></em><small>${s.reason}</small></span></label>`).join('')}
+    </fieldset><p class="scope">重试会重新搜索全部参与源，诊断只针对选中书源。</p>${actions()}`;
+  sheetBody.scrollTop = 0;
+  update();
+  if (focus) sheetBody.querySelector(':checked').focus({preventScroll:true});
+}
+function showLog(trigger) {
+  logOrigin = layer;
+  if (!layer) returnTo = trigger;
+  layer = 'log'; route.inert = true; veil.hidden = false;
+  byId('sheet-title').textContent = '查看日志'; byId('sheet-log').hidden = true;
+  byId('close').textContent = logOrigin === 'issues' ? '返回明细' : '关闭';
+  const lines = scene === 'search' ? sources : [{name:sourceName(),reason:route.querySelector('.reason').textContent}];
+  sheetBody.innerHTML = '<p class="soft">本次操作 · 脱敏示例</p>' + lines.map(row => `<div class="logline"><b>${row.name} · ${labels[scene]}失败</b><span>${row.reason}</span></div>`).join('');
+  byId('close').focus();
+}
+function closeLayer() {
+  if (!layer) return;
+  if (layer === 'log' && logOrigin === 'issues') {
+    showIssues(returnTo,false); byId('sheet-log').focus(); return;
+  }
+  layer = ''; veil.hidden = true; route.inert = false; update();
+  if (returnTo && returnTo.isConnected) returnTo.focus();
+}
+function update() {
+  const entry = item();
+  statePicker.value = entry.state;
+  byId('caption').textContent = (scene === 'search' && !layer ? '搜书 / 失败摘要' : sceneNotes[scene][0]) + (entry.state === 'sending' && !entry.job ? ' · 静态预览，可切换状态' : '');
+  if (layer === 'log') return;
+  const summary = scene === 'search' && !layer;
+  const target = layer === 'issues' ? sheetBody : route;
+  const btn = target.querySelector('.send');
+  const retry = target.querySelector('.retry');
+  const notice = target.querySelector('.notice');
+  const state = summary ? 'idle' : entry.state;
+  const [glyph,copy] = states[state];
+  const busy = scene === 'search' ? sources.some((s,i) => item('search-' + i).busy) : entry.busy;
+  const sending = state === 'sending';
+  const locked = busy || sending || state === 'queued' || state === 'missing';
+  btn.dataset.state = state; btn.setAttribute('aria-disabled',String(locked)); btn.setAttribute('aria-busy',String(sending));
+  btn.setAttribute('aria-label',summary ? '交给 DSH 诊断，先选择书源' : `${copy}，${sourceName()}，${labels[scene]}`);
+  btn.innerHTML = icon(glyph) + `<span>${copy}</span>`;
+  retry.setAttribute('aria-disabled',String(busy)); retry.setAttribute('aria-busy',String(busy));
+  retry.innerHTML = busy ? icon('spinner') + '重试中…' : '重试';
+  const queuedCount = sources.filter((s,i) => item('search-' + i).state === 'queued').length;
+  if (layer === 'issues') {
+    sheetBody.querySelectorAll('em').forEach((el,i) => {
+      const status = item('search-' + i).state;
+      el.textContent = status === 'queued' || status === 'sending' ? states[status][1] : '';
+    });
+  }
+  let message = '', tone = 'quiet';
+  if (state === 'queued' || (summary && queuedCount)) {
+    tone = 'queued';
+    const queued = summary ? `${queuedCount} 个书源问题已排队` : '诊断请求已排队';
+    const sample = summary ? '请诊断我刚提交的书源问题。' : `请诊断「${sourceName()}」的${labels[scene]}问题。`;
+    message = `<b>${queued}。</b>请返回主导航，切换到「AI 助手」，发送：<span class="example">${sample}</span>`;
+  } else if (state === 'failed') {
+    tone = 'error'; message = '提交失败，尚未排队。请再点一次「交给 DSH 诊断」。';
+  } else if (state === 'missing') {
+    message = '没有找到这次失败的诊断记录。请先重试，复现问题后再提交。';
+  }
+  notice.hidden = !message; notice.dataset.tone = tone;
+  notice.innerHTML = message ? icon(tone === 'queued' ? 'ai' : 'info') + `<div>${message}</div>` : '';
+  notice.id = layer === 'issues' ? 'sheet-notice' : 'route-notice';
+  if (message) btn.setAttribute('aria-describedby',notice.id); else btn.removeAttribute('aria-describedby');
+}
+function revealNotice() {
+  const target = layer === 'issues' ? sheetBody : route.querySelector('.content');
+  const note = target.querySelector('.notice');
+  if (!note || note.hidden) return;
+  const delta = note.getBoundingClientRect().bottom - target.getBoundingClientRect().bottom;
+  if (delta > 0) target.scrollTop += delta + 8;
+}
+function send(button) {
+  if (scene === 'search' && !layer) { showIssues(button); return; }
+  const entry = item(), id = key(), origin = sourceName();
+  if (entry.state !== 'idle' && entry.state !== 'failed') return;
+  entry.state = 'sending'; announce(`正在提交${origin}的诊断请求。`);
+  entry.job = setTimeout(() => {
+    entry.job = 0; entry.state = 'queued';
+    if (id === key() || (scene === 'search' && id.startsWith('search-'))) {
+      update(); if (id === key()) revealNotice();
+      announce(`${origin}的诊断请求已排队。请返回主导航，切换到 AI 助手发起诊断。`);
+    }
+  },1100);
+  update();
+}
+function clearEntry(entry) {
+  clearTimeout(entry.job); clearTimeout(entry.retry);
+  Object.assign(entry,{job:0,retry:0,state:'idle',busy:false});
+}
+function retryLoad() {
+  const search = scene === 'search';
+  const items = search ? sources.map((s,i) => item('search-' + i)) : [item()];
+  if (items.some(entry => entry.busy)) return;
+  const origin = scene;
+  items.forEach(entry => {
+    clearEntry(entry); entry.busy = true;
+    entry.retry = setTimeout(() => {
+      entry.retry = 0; entry.busy = false;
+      if (origin === scene) {
+        update();
+        if (!items.some(it => it.busy)) announce('本次重试仍然失败，可以提交新的诊断请求。');
+      }
+    },800);
+  });
+  update(); announce(search ? '正在重新搜索全部参与源。' : '正在重试。');
+}
+function previewState(value) {
+  if (layer === 'log') closeLayer();
+  if (scene === 'search' && !layer) showIssues(route.querySelector('[data-act="issues"]'),false);
+  const entry = item(); clearEntry(entry); entry.state = value; update(); revealNotice();
+  announce('预览：' + statePicker.selectedOptions[0].textContent);
+}
+function init() {
+  document.querySelectorAll('[data-theme-choice]').forEach(el => el.addEventListener('click',() => setTheme(el.dataset.themeChoice)));
+  document.querySelectorAll('[data-scene]').forEach(el => el.addEventListener('click',() => chooseScene(el.dataset.scene)));
+  device.addEventListener('change',setDevice);
+  statePicker.addEventListener('change',() => previewState(statePicker.value));
+  byId('reset').addEventListener('click',() => {
+    records.forEach(clearEntry); chosen = 0; chooseScene(scene); announce('已重置所有示例，保留当前场景、画布与外观。');
+  });
+  byId('close').addEventListener('click',closeLayer);
+  byId('sheet-log').addEventListener('click',event => showLog(event.currentTarget));
+  sheetBody.addEventListener('change',event => {
+    if (event.target.name !== 'source') return;
+    chosen = Number(event.target.value); update(); announce('已选择' + sourceName() + '。' + statePicker.selectedOptions[0].textContent);
+  });
+  canvas.addEventListener('click',event => {
+    const button = event.target.closest('button[data-act]');
+    if (!button || button.getAttribute('aria-disabled') === 'true') return;
+    switch (button.dataset.act) {
+      case 'issues': showIssues(button); break;
+      case 'log': showLog(button); break;
+      case 'send': send(button); break;
+      case 'retry': retryLoad(); break;
+    }
+  });
+  document.addEventListener('keydown',event => {
+    document.body.classList.add('keyboard');
+    if (event.key === 'Escape' && layer && event.target.tagName !== 'SELECT') { event.preventDefault(); closeLayer(); }
+  });
+  document.addEventListener('pointermove',() => document.body.classList.remove('keyboard'));
+  setTheme(args.get('theme') === 'dark' ? 'dark' : 'light');
+  if ([...device.options].some(opt => opt.value === args.get('device'))) device.value = args.get('device');
+  setDevice(); chooseScene(scene);
+  if (Object.hasOwn(states,args.get('state'))) previewState(args.get('state'));
+  new ResizeObserver(measure).observe(canvas);
+}
+init();
+</script>
+</body>
+</html>

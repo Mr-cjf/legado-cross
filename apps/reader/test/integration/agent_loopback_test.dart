@@ -695,7 +695,7 @@ void main() {
       expect(notified.statusCode, 202);
       expect(notified.body, isEmpty);
 
-      // tools/list：15 个工具，含草案工具，不含 confirm/cancel
+      // tools/list：24 个工具，含草案工具、页面取证工具与使用期诊断工具，不含 confirm/cancel
       final tools = await t.rpc(<String, Object?>{
         'jsonrpc': '2.0',
         'id': 2,
@@ -707,8 +707,27 @@ void main() {
           .cast<Map>()
           .map((tool) => tool['name'] as String)
           .toList(growable: false);
-      expect(toolNames, hasLength(15));
+      expect(toolNames, hasLength(24));
       expect(toolNames, containsAll(<String>['list_drafts', 'get_draft']));
+      expect(
+        toolNames,
+        containsAll(<String>[
+          'get_source_diagnostics',
+          'get_source_failure',
+        ]),
+      );
+      expect(
+        toolNames,
+        containsAll(<String>[
+          'fetch_page',
+          'analyze_html',
+          'browser_open',
+          'browser_snapshot',
+          'browser_eval_js',
+          'list_pending_browser_requests',
+          'claim_browser_request',
+        ]),
+      );
       expect(toolNames, isNot(contains('confirm')));
       expect(toolNames, isNot(contains('cancel')));
 

@@ -350,6 +350,7 @@ void main() {
         sourceWebView: CapabilityStatus.unavailable,
         browserAwait: CapabilityStatus.available,
         aiAssistantWebView: CapabilityStatus.available,
+        browserTab: CapabilityStatus.available,
         embeddedAgentRuntime: CapabilityStatus.available,
         appUpdateInstall: CapabilityStatus.available,
         sourceLoginExternal: CapabilityStatus.planned,

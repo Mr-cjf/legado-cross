@@ -1,8 +1,9 @@
 /// 统一设置页「外观与阅读」与「导航」偏好分组内容。
 ///
 /// 本文件只提供可嵌入的设置分组组件，不改动设置骨架、阅读页或壳层：
-/// - [SettingsAppearanceSection]：夜间模式、阅读样式（展开复用 [ReaderStylePanel]）、
-///   预加载章数（-/+ 步进，0 表示关闭）；
+/// - [SettingsAppearanceSection]：夜间模式、阅读样式（展开复用 [ReaderStylePanel]）；
+///   原「预加载章数」行已迁入「阅读下载与缓存」分组
+///   （`SettingsDownloadCacheSection`），这里只保留 key 常量兼容既有测试；
 /// - [SettingsNavigationSection]：侧边栏位置（复用 [showSidebarHandDialog]）、悬浮抽屉说明；
 /// - [settingsPreferencesSection]：按 [SettingsGroupId] 返回对应分组内容，供 S8 组装注入。
 ///
@@ -69,8 +70,8 @@ ReaderSettings readerSettingsWithNightMode(
 /// - 阅读样式行显示当前字号（如 `20 px`），点击展开复用 [ReaderStylePanel]，
 ///   面板内字号、行距、纸张等修改直接通过 [onChanged] 写回同一份设置；再次点击
 ///   收起。
-/// - 预加载章数行显示当前值（`N 章` / `关闭`），用 -/+ 在 0..24 间步进，
-///   修改立即通过 [onChanged] 写回并在下次读完当前章后生效。
+/// - 「预加载章数」已迁入「阅读下载与缓存」分组（U-46），本分组不再渲染该行，
+///   避免重复入口；[preloadRowKey] 等常量保留给迁移后的行与既有测试引用。
 ///
 /// 设计稿里的「演示书库」仅 Web 原型提供，Flutter 端不渲染。
 class SettingsAppearanceSection extends StatefulWidget {
@@ -219,18 +220,6 @@ class _SettingsAppearanceSectionState extends State<SettingsAppearanceSection> {
           ),
           const SizedBox(height: 6),
         ],
-        _rowDivider(palette),
-        _PreloadChaptersRow(
-          key: SettingsAppearanceSection.preloadRowKey,
-          count: settings.preloadChapterCount,
-          palette: palette,
-          onChanged: (next) =>
-              widget.onChanged(settings.copyWith(preloadChapterCount: next)),
-        ),
-        const _HintText(
-          '后台预加载的章节写入本地缓存，可离线阅读；0 表示关闭，修改立即保存。',
-          key: SettingsAppearanceSection.preloadHintKey,
-        ),
         const _HintText(
           '夜间模式保存为全局阅读主题偏好；阅读页内临时切换亮度不会改写这里。',
           key: SettingsAppearanceSection.nightModeHintKey,
@@ -383,6 +372,7 @@ Widget? settingsPreferencesSection(
     ),
     SettingsGroupId.agent ||
     SettingsGroupId.appUpdate ||
+    SettingsGroupId.readDownloadCache ||
     SettingsGroupId.sources ||
     SettingsGroupId.about => null,
   };
@@ -470,136 +460,6 @@ class _PreferenceRow extends StatelessWidget {
             ],
           ),
         ),
-      ),
-    );
-  }
-}
-
-/// 「预加载章数」行：显示当前值，用 -/+ 在 0..24 间步进（0 表示关闭）。
-///
-/// 取值范围与 [ReaderSettings.preloadChapterCount] 的合法区间一致；到达边界
-/// 时对应按钮禁用。修改通过 [onChanged] 交回调用方持久化并生效。
-class _PreloadChaptersRow extends StatelessWidget {
-  const _PreloadChaptersRow({
-    super.key,
-    required this.count,
-    required this.palette,
-    required this.onChanged,
-  });
-
-  final int count;
-  final ModuPalette palette;
-  final ValueChanged<int> onChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    final clamped = count.clamp(
-      ReaderSettings.minPreloadChapterCount,
-      ReaderSettings.maxPreloadChapterCount,
-    );
-    final canDecrease = clamped > ReaderSettings.minPreloadChapterCount;
-    final canIncrease = clamped < ReaderSettings.maxPreloadChapterCount;
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 4),
-      child: Row(
-        children: <Widget>[
-          Container(
-            width: 34,
-            height: 34,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: palette.greenSoft,
-              border: Border.all(color: palette.line),
-            ),
-            child: Icon(
-              Icons.download_for_offline,
-              size: 18,
-              color: palette.green,
-            ),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: <Widget>[
-                Text(
-                  '预加载章数',
-                  style: _serif(palette, size: 16, weight: FontWeight.w700),
-                ),
-                const SizedBox(height: 3),
-                Text(
-                  '读完当前章后后台预取后续章节，0 为关闭',
-                  style: _sans(palette, size: 12, color: palette.muted),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 10),
-          _RoundStepButton(
-            key: SettingsAppearanceSection.preloadDecreaseKey,
-            // 与阅读样式面板的 -/+ 图标区分：避免同一分组内出现两个同名图标。
-            icon: Icons.remove_circle_outline,
-            tooltip: '减少预加载章数',
-            palette: palette,
-            onTap: canDecrease ? () => onChanged(clamped - 1) : null,
-          ),
-          SizedBox(
-            width: 52,
-            child: Center(
-              child: Text(
-                clamped == 0 ? '关闭' : '$clamped 章',
-                key: SettingsAppearanceSection.preloadValueKey,
-                style: _sans(
-                  palette,
-                  size: 13,
-                  weight: FontWeight.w600,
-                  color: palette.green,
-                ),
-              ),
-            ),
-          ),
-          _RoundStepButton(
-            key: SettingsAppearanceSection.preloadIncreaseKey,
-            icon: Icons.add_circle_outline,
-            tooltip: '增加预加载章数',
-            palette: palette,
-            onTap: canIncrease ? () => onChanged(clamped + 1) : null,
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-/// 圆角步进按钮：与阅读样式面板的 -/+ 按钮保持同一设计语言。
-class _RoundStepButton extends StatelessWidget {
-  const _RoundStepButton({
-    super.key,
-    required this.icon,
-    required this.tooltip,
-    required this.palette,
-    required this.onTap,
-  });
-
-  final IconData icon;
-  final String tooltip;
-  final ModuPalette palette;
-  final VoidCallback? onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final enabled = onTap != null;
-    return IconButton(
-      tooltip: tooltip,
-      onPressed: onTap,
-      icon: Icon(icon, size: 19, color: enabled ? palette.text : palette.line),
-      style: IconButton.styleFrom(
-        backgroundColor: palette.paper,
-        disabledBackgroundColor: palette.paper.withValues(alpha: 0.5),
-        side: BorderSide(color: palette.line),
-        minimumSize: const Size.square(kModuMinTapTarget),
-        padding: EdgeInsets.zero,
       ),
     );
   }

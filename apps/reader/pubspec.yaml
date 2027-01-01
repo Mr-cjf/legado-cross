@@ -52,6 +52,7 @@ dependencies:
   # 统一 Dart 书源验证宿主（Android / iOS / macOS / Windows 内嵌 WebView +
   # CookieManager）；锁定确切版本以保证解析可复现。
   flutter_inappwebview: 6.1.5
+  flutter_tts: ^4.2.5
 
 dev_dependencies:
   flutter_test:

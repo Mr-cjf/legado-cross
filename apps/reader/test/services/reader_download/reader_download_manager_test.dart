@@ -195,6 +195,42 @@ void main() {
       expect((await store.load(book.id))!.status, ReaderDownloadStatus.completed);
     });
 
+    test('终态不依赖 errorCount：中途重新 start 清零后仍有未缓存章节 → completedWithErrors', () async {
+      final gateOne = Completer<void>();
+      final gateTwo = Completer<void>();
+      final content = _FakeContent(failing: <int>{1})
+        ..gates[1] = gateOne
+        ..gates[2] = gateTwo;
+      final store = ReaderDownloadStore(storage: InMemoryReaderStorage());
+      final manager = makeManager(content: content, store: store);
+      addTearDown(manager.dispose);
+
+      final first = manager.start(book);
+      await pumpUntil(() => content.loaded.length == 2);
+      gateOne.complete();
+      await pumpUntil(
+        () =>
+            content.loaded.length == 3 &&
+            manager.progressFor(book.id)!.errorCount == 1,
+      );
+
+      // 运行中再次 start：errorCount 被清零，旧循环仍继续跑完后续章节。
+      final second = manager.start(book);
+      await pumpUntil(() => manager.progressFor(book.id)!.errorCount == 0);
+      gateTwo.complete();
+      await Future.wait(<Future<void>>[first, second]);
+
+      final progress = manager.progressFor(book.id)!;
+      expect(progress.done, 3, reason: '第 1 章仍未缓存');
+      expect(progress.errorCount, 0, reason: '重新开始后本轮没有新的失败');
+      expect(
+        progress.status,
+        ReaderDownloadStatus.completedWithErrors,
+        reason: '有未缓存章节时不得因 errorCount == 0 误判 completed',
+      );
+      expect(content.loaded, <int>[0, 1, 2, 3]);
+    });
+
     test('目录加载失败：状态 failed，已缓存保留，resume 可重试', () async {
       final content = _FakeContent(cached: <int>{0})..tocFails = true;
       final store = ReaderDownloadStore(storage: InMemoryReaderStorage());
@@ -822,7 +858,7 @@ class _FakeContent extends ReaderContentRepository {
   Set<int> get cached => Set<int>.of(_cached);
 
   @override
-  Future<List<ChapterInfo>> loadTocFor(ContentBookRef ref) async {
+  Future<List<ChapterInfo>> loadTocFor(ContentBookRef ref, {String origin = 'user'}) async {
     tocCalls += 1;
     if (tocFails) throw const ReaderLoadException('目录加载失败');
     return <ChapterInfo>[

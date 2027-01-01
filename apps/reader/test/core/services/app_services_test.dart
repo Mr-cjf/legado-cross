@@ -7,6 +7,7 @@ import 'package:legado_cross/core/engine/js_interpreter_evaluator.dart';
 import 'package:legado_cross/core/models/book_source.dart';
 import 'package:legado_cross/core/parser/verify_search_keywords.dart';
 import 'package:legado_cross/core/services/services.dart';
+import 'package:legado_cross/core/services/source_diagnostic_store.dart';
 
 import '../parser/parser_test_support.dart';
 
@@ -97,6 +98,21 @@ void main() {
     expect(services.debugger, isNotNull);
     expect(services.checker, isNotNull);
     expect(await services.repository.getAll(), isEmpty);
+  });
+
+  test('createDefaultAppServices 默认提供 SourceDiagnosticStore', () {
+    final services = createDefaultAppServices();
+    addTearDown(services.close);
+
+    expect(services.diagnosticStore, isA<SourceDiagnosticStore>());
+  });
+
+  test('withHostServices 透传同一个 diagnosticStore', () {
+    final seeded = createDefaultAppServices();
+    final host = seeded.withHostServices();
+    addTearDown(host.close);
+
+    expect(host.diagnosticStore, same(seeded.diagnosticStore));
   });
 
   test('默认校验关键词为空串，装配后的 SourceChecker 从词表取词', () {

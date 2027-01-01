@@ -240,6 +240,59 @@ void main() {
         throwsA(isA<ReaderLoadException>()),
       );
     });
+
+    test('按章清理只删目标章正文，目录缓存与其它章节缓存保留', () async {
+      await storage.writeString(
+        ReaderContentRepository.chapterKey(networkBook.id, 1),
+        jsonEncode(<String, dynamic>{
+          'title': '第二章 落雨',
+          'content': '第二章缓存正文。',
+          'cachedAt': 1700000000000,
+        }),
+      );
+      await storage.writeString(
+        ReaderContentRepository.cacheIndexKey(networkBook.id),
+        jsonEncode(<String, dynamic>{
+          'chapters': <int>[0, 1],
+        }),
+      );
+      final repo = ReaderContentRepository(storage: storage);
+      // 先读一次让内存副本生效。
+      expect((await repo.loadChapter(networkBook, 0)).fromCache, isTrue);
+      expect(await repo.cachedChapterIndexes(networkBook.id), <int>{0, 1});
+
+      await repo.clearChapterContent(networkBook.id, 0);
+
+      expect(
+        await storage.readString(
+          ReaderContentRepository.chapterKey(networkBook.id, 0),
+        ),
+        isNull,
+      );
+      expect(
+        await storage.readString(
+          ReaderContentRepository.chapterKey(networkBook.id, 1),
+        ),
+        isNotNull,
+        reason: '其它章节正文缓存不受影响',
+      );
+      expect(await repo.cachedChapterIndexes(networkBook.id), <int>{1});
+      expect(
+        await storage.readString(ReaderContentRepository.tocKey(networkBook.id)),
+        isNotNull,
+        reason: '目录缓存不清',
+      );
+      expect(await repo.loadToc(networkBook), hasLength(2));
+      expect(
+        (await repo.loadChapter(networkBook, 1)).content,
+        contains('第二章缓存正文'),
+      );
+      // 内存副本失效：目标章需重新联网，无服务时报缓存未命中错误。
+      await expectLater(
+        repo.loadChapter(networkBook, 0),
+        throwsA(isA<ReaderLoadException>()),
+      );
+    });
   });
 
   group('章节正文缓存 schema 版本', () {
@@ -1827,6 +1880,135 @@ void main() {
         reason: '清理后不再写回过期索引',
       );
     });
+
+    test('按章清理只取消该章的过期回写，不影响同书其它章节', () async {
+      final gate = Completer<void>();
+      final fetched = <String>[];
+      final built = buildText(
+        onContent: (url) async {
+          fetched.add(url);
+          if (url.endsWith('/c/1')) await gate.future;
+          return ContentResult(title: '章', content: '正文:$url');
+        },
+      );
+      addTearDown(built.services.close);
+      final storage = InMemoryReaderStorage();
+      final repo = ReaderContentRepository(
+        storage: storage,
+        services: built.services,
+      );
+
+      final prefetch = repo.prefetchAfter(prefetchRef, 0, count: 2);
+      // 等第 1 章抓取挂起。
+      for (var i = 0; i < 200 && fetched.isEmpty; i++) {
+        await Future<void>.delayed(Duration.zero);
+      }
+      expect(fetched, <String>['https://text.test/c/1']);
+
+      await repo.clearChapterContent(prefetchRef.id, 1);
+      gate.complete();
+      await prefetch;
+
+      expect(
+        fetched,
+        <String>['https://text.test/c/1', 'https://text.test/c/2'],
+        reason: '按章清理不应取消其它章节的预取',
+      );
+      expect(
+        storage.snapshot.containsKey(
+          ReaderContentRepository.chapterKey(prefetchRef.id, 1),
+        ),
+        isFalse,
+        reason: '清理前发起的抓取不得把第 1 章写回缓存',
+      );
+      expect(
+        await repo.cachedChapterIndexes(prefetchRef.id),
+        <int>{2},
+        reason: '只清理第 1 章，第 2 章仍正常登记',
+      );
+    });
+
+    test('读盘期间按章清理：过期读盘结果不回写内存副本', () async {
+      final targetKey = ReaderContentRepository.chapterKey(networkBook.id, 0);
+      final storage = _GatedChapterStorage(targetKey);
+      await storage.writeString(
+        targetKey,
+        jsonEncode(<String, dynamic>{
+          'schemaVersion': ReaderContentRepository.chapterCacheSchemaVersion,
+          'title': '第一章 灯塔',
+          'content': '磁盘缓存正文。',
+          'cachedAt': 1700000000000,
+        }),
+      );
+      final repo = ReaderContentRepository(storage: storage);
+      final loading = repo.loadChapterFor(
+        ContentBookRef.fromShelfBook(networkBook),
+        0,
+      );
+      for (var i = 0; i < 200 && storage.chapterReads < 1; i++) {
+        await Future<void>.delayed(Duration.zero);
+      }
+      expect(storage.chapterReads, 1, reason: '首次章节读盘已挂起');
+
+      // 读盘挂起期间按章清理：版本推进、磁盘章节删除、内存副本移除。
+      await repo.clearChapterContent(networkBook.id, 0);
+      storage.chapterGate.complete();
+      final loaded = await loading;
+      expect(loaded.content, contains('磁盘缓存正文'), reason: '当次在途调用仍返回读到的正文');
+
+      // 若旧读盘结果被回写内存副本，这次调用会命中过期副本而不是报缓存未命中。
+      await expectLater(
+        repo.loadChapterFor(ContentBookRef.fromShelfBook(networkBook), 0),
+        throwsA(isA<ReaderLoadException>()),
+        reason: '过期读盘结果不得回写内存副本',
+      );
+    });
+
+    test('索引写盘期间按章清理：清理串行排在其后，旧序号不会复活', () async {
+      final indexKey = ReaderContentRepository.cacheIndexKey(prefetchRef.id);
+      final storage = _GatedIndexWriteStorage(indexKey);
+      final built = buildText(
+        onContent: (url) async => ContentResult(title: '章', content: '正文:$url'),
+      );
+      addTearDown(built.services.close);
+      final repo = ReaderContentRepository(
+        storage: storage,
+        services: built.services,
+      );
+
+      final loading = repo.loadChapterFor(prefetchRef, 0);
+      for (var i = 0; i < 200 && storage.indexWrites < 1; i++) {
+        await Future<void>.delayed(Duration.zero);
+      }
+      expect(storage.indexWrites, 1, reason: '登记索引的首次写盘已挂起');
+
+      // 写盘挂起期间按章清理：清理的索引写盘必须排在登记之后，最终磁盘
+      // 索引不得包含刚清理掉的序号。
+      final clearing = repo.clearChapterContent(prefetchRef.id, 0);
+      storage.indexWriteGate.complete();
+      await clearing;
+      await loading;
+
+      expect(
+        await repo.cachedChapterIndexes(prefetchRef.id),
+        isEmpty,
+        reason: '清理后内存索引不含已清理章节',
+      );
+      expect(
+        await ReaderContentRepository(
+          storage: storage,
+        ).cachedChapterIndexes(prefetchRef.id),
+        isEmpty,
+        reason: '清理后磁盘索引不得被旧登记写回（序号复活）',
+      );
+      expect(
+        storage.snapshot.containsKey(
+          ReaderContentRepository.chapterKey(prefetchRef.id, 0),
+        ),
+        isFalse,
+        reason: '按章清理已删除章节正文缓存',
+      );
+    });
   });
 }
 
@@ -1842,6 +2024,44 @@ class _GatedIndexStorage extends InMemoryReaderStorage {
       if (indexReads == 1) await indexGate.future;
     }
     return super.readString(key);
+  }
+}
+
+/// 首次读取目标章节键时挂起的存储：用于构造「章节读盘期间按章清理」的竞态。
+class _GatedChapterStorage extends InMemoryReaderStorage {
+  _GatedChapterStorage(this.targetKey);
+
+  final String targetKey;
+  final Completer<void> chapterGate = Completer<void>();
+  int chapterReads = 0;
+
+  @override
+  Future<String?> readString(String key) async {
+    // 先取到值再挂起：模拟「值已读出、尚未回写 memo」的窗口。
+    final value = await super.readString(key);
+    if (key == targetKey) {
+      chapterReads += 1;
+      if (chapterReads == 1) await chapterGate.future;
+    }
+    return value;
+  }
+}
+
+/// 首次写入缓存索引键时挂起的存储：用于构造「索引写盘期间按章清理」的竞态。
+class _GatedIndexWriteStorage extends InMemoryReaderStorage {
+  _GatedIndexWriteStorage(this.targetKey);
+
+  final String targetKey;
+  final Completer<void> indexWriteGate = Completer<void>();
+  int indexWrites = 0;
+
+  @override
+  Future<void> writeString(String key, String value) async {
+    if (key == targetKey) {
+      indexWrites += 1;
+      if (indexWrites == 1) await indexWriteGate.future;
+    }
+    await super.writeString(key, value);
   }
 }
 

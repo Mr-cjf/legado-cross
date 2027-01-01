@@ -1,6 +1,8 @@
 import '../contracts/source_http_client.dart';
 import '../engine/dart_io_source_http_client.dart';
 import 'http_log_store.dart';
+import 'source_diagnostic_context.dart';
+import 'source_diagnostic_models.dart';
 import 'source_operation_log.dart';
 
 /// 带日志记录的 [SourceHttpClient] 装饰器。
@@ -23,6 +25,11 @@ import 'source_operation_log.dart';
 /// 例外是记录开关关闭（`recording=false`）：此时只写一条固定的「记录关闭」
 /// 标记，方法、主机、状态码、耗时与错误分类一律不写，避免关掉记录后仍从
 /// 操作日志里泄漏 HTTP metadata（诊断 metadata 同样不写）。
+///
+/// 当请求处于 [SourceDiagnosticContext] 的操作 Zone 内且本次请求实际产生了
+/// HTTP 记录编号时，还会向该上下文追加一条 [SourceDiagnosticRequest]：
+/// 仅含记录编号、脱敏 URL（[SourceDiagnosticSanitizer.safeUrl]）、状态码与
+/// 耗时；记录关闭时不追加（不采集 HTTP 元数据）。
 class LoggingSourceHttpClient implements SourceHttpClient {
   LoggingSourceHttpClient({required this.inner, required this.logStore});
 
@@ -108,6 +115,7 @@ class LoggingSourceHttpClient implements SourceHttpClient {
     }
     final field = _requestField(request);
     final metadata = _diagnosticsMetadata(diagnostics);
+    int? httpLogId;
     String recordTag;
     try {
       final entry = logStore.record(
@@ -122,6 +130,7 @@ class LoggingSourceHttpClient implements SourceHttpClient {
         error: error?.toString(),
         metadata: metadata ?? const <String, String>{},
       );
+      httpLogId = entry?.id;
       recordTag = entry == null ? _recordClosed : '记录#${entry.id}';
     } catch (_) {
       // 存储侧异常不得连带吞掉操作日志事件。
@@ -138,6 +147,43 @@ class LoggingSourceHttpClient implements SourceHttpClient {
       );
     } catch (_) {
       // 日志错误不得影响正常请求/响应流程。
+    }
+    if (httpLogId != null) {
+      _addDiagnosticRequest(
+        httpLogId: httpLogId,
+        request: request,
+        statusCode: statusCode,
+        durationMs: durationMs,
+      );
+    }
+  }
+
+  /// 把本次请求的脱敏线索追加到当前操作诊断上下文；无上下文时不做任何事。
+  ///
+  /// 仅在 HTTP 记录开启并实际生成记录编号时调用（记录关闭时不采集 HTTP
+  /// 元数据）。请求级未携带重试次数与页码，`attempt` / `page` 保持 null。
+  /// 诊断侧任何异常都被吞掉，不影响既有日志与请求流程。
+  void _addDiagnosticRequest({
+    required int httpLogId,
+    required SourceRequest request,
+    required int? statusCode,
+    required int durationMs,
+  }) {
+    try {
+      final context = SourceDiagnosticContext.current;
+      if (context == null) return;
+      context.addRequest(
+        SourceDiagnosticRequest(
+          httpLogId: httpLogId,
+          safeUrl: SourceDiagnosticSanitizer.safeUrl(request.url),
+          status: statusCode,
+          durationMs: durationMs,
+          attempt: null,
+          page: null,
+        ),
+      );
+    } catch (_) {
+      // 诊断错误不得影响正常请求/响应流程。
     }
   }
 

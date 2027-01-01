@@ -228,7 +228,10 @@ void main() {
       expect(states, <int>[SourceDebugger.stateDone]);
       expect(events.last.isTerminal, isTrue);
       expect(events.last.timedOut, isFalse);
-      expect(http.requests.single.url, 'https://example.test/search?q=abc&page=1');
+      expect(
+        http.requests.single.url,
+        'https://example.test/search?q=abc&page=1',
+      );
       expect(debugger.isBusy, isFalse);
     });
 
@@ -448,21 +451,23 @@ void main() {
       );
 
       expect(verification.verified, isTrue);
-      expect(
-        verification.stages.map((s) => s.stage).toList(),
-        <String>['search', 'bookInfo', 'toc', 'content'],
-      );
+      expect(verification.stages.map((s) => s.stage).toList(), <String>[
+        'search',
+        'bookInfo',
+        'toc',
+        'content',
+      ]);
       expect(verification.stages.every((s) => s.ok), isTrue);
-      expect(verification.stages.map((s) => s.message).join('\n'), contains('示例书籍'));
       expect(
-        http.requests.map((r) => r.url).toList(),
-        <String>[
-          'https://example.test/search?q=abc&page=1',
-          'https://example.test/book/1',
-          'https://example.test/toc',
-          'https://example.test/chap/1',
-        ],
+        verification.stages.map((s) => s.message).join('\n'),
+        contains('示例书籍'),
       );
+      expect(http.requests.map((r) => r.url).toList(), <String>[
+        'https://example.test/search?q=abc&page=1',
+        'https://example.test/book/1',
+        'https://example.test/toc',
+        'https://example.test/chap/1',
+      ]);
       expect(
         (await debugger.repository.getAll()).map((s) => s.bookSourceUrl),
         <String>[testSourceUrl],
@@ -508,9 +513,7 @@ void main() {
       final http = FakeSourceHttpClient(_routes());
       final debugger = _debuggerFor(
         http,
-        sources: <BookSource>[
-          _fullSource().copyWith(enabledCookieJar: false),
-        ],
+        sources: <BookSource>[_fullSource().copyWith(enabledCookieJar: false)],
       );
 
       final result = await debugger.run(
@@ -914,4 +917,473 @@ void main() {
       );
     });
   });
+
+  group('SourceDebugger 严格验证与定向复验', () {
+    test('严格模式：四段全部通过，正文校验首章与末章两个不同章节 URL', () async {
+      final http = FakeSourceHttpClient(_twoChapterRoutes());
+      final debugger = _debuggerWithHandler(http, _twoChapterHandler());
+
+      final verification = await debugger.verifyCandidate(
+        _fullSource(),
+        searchKeyword: 'abc',
+        strict: true,
+      );
+
+      expect(verification.verified, isTrue);
+      expect(verification.strict, isTrue);
+      expect(verification.recheck, isNull);
+      expect(verification.stages.map((s) => s.stage).toList(), <String>[
+        'search',
+        'bookInfo',
+        'toc',
+        'content',
+      ]);
+      expect(verification.stages.every((s) => s.ok), isTrue);
+      final content = verification.stages.last;
+      expect(content.message, contains('严格模式正文解析成功'));
+      expect(content.message, contains('校验 2 章'));
+      expect(http.requests.map((r) => r.url).toList(), <String>[
+        'https://example.test/search?q=abc&page=1',
+        'https://example.test/book/1',
+        'https://example.test/toc',
+        'https://example.test/chap/1',
+        'https://example.test/chap/2',
+      ]);
+    });
+
+    test('严格模式不接受 explore 回落替代 search 阶段（宽松模式仍允许）', () async {
+      Map<String, Object> routes() => _twoChapterRoutes()
+        ..['https://example.test/book/2'] = '<html><body>detail2</body></html>';
+
+      // 宽松模式：搜索无结果，explore 回落成功 → verified=true。
+      final looseDebugger = _debuggerWithHandler(
+        FakeSourceHttpClient(routes()),
+        _exploreFallbackHandler(),
+      );
+      final loose = await looseDebugger.verifyCandidate(
+        _fullSource(),
+        searchKeyword: 'abc',
+      );
+      expect(loose.verified, isTrue);
+      expect(loose.strict, isFalse);
+      final looseByStage = {for (final s in loose.stages) s.stage: s};
+      expect(looseByStage['search']!.ok, isFalse);
+      expect(looseByStage['explore']!.ok, isTrue);
+      expect(looseByStage['explore']!.message, isNot(contains('严格模式')));
+
+      // 严格模式：同一场景回落仍执行（用于后续阶段诊断），但 search 不通过
+      // 即整体判 verified=false，不接受 explore 替代 search。
+      final strictDebugger = _debuggerWithHandler(
+        FakeSourceHttpClient(routes()),
+        _exploreFallbackHandler(),
+      );
+      final strict = await strictDebugger.verifyCandidate(
+        _fullSource(),
+        searchKeyword: 'abc',
+        strict: true,
+      );
+      expect(strict.verified, isFalse);
+      expect(strict.strict, isTrue);
+      final byStage = {for (final s in strict.stages) s.stage: s};
+      expect(byStage['search']!.ok, isFalse);
+      expect(byStage['explore']!.ok, isTrue);
+      expect(byStage['explore']!.message, contains('严格模式不接受发现回落'));
+      expect(byStage['bookInfo']!.ok, isTrue);
+      expect(byStage['toc']!.ok, isTrue);
+      expect(byStage['content']!.ok, isTrue);
+    });
+
+    test('严格模式不接受仅首章：章节 URL 去重后不足两章时 content 失败且不发正文请求', () async {
+      // 默认夹具两章都解析出同一章节 URL（/chap/1），去重后仅 1 个可用章节。
+      final http = FakeSourceHttpClient(_routes());
+      final debugger = _debuggerFor(http);
+
+      final verification = await debugger.verifyCandidate(
+        _fullSource(),
+        searchKeyword: 'abc',
+        strict: true,
+      );
+
+      expect(verification.verified, isFalse);
+      expect(verification.strict, isTrue);
+      final byStage = {for (final s in verification.stages) s.stage: s};
+      expect(byStage['search']!.ok, isTrue);
+      expect(byStage['bookInfo']!.ok, isTrue);
+      expect(byStage['toc']!.ok, isTrue);
+      final content = byStage['content']!;
+      expect(content.ok, isFalse);
+      expect(content.message, contains('严格模式要求至少校验 2 个不同章节 URL 的正文'));
+      expect(content.message, contains('仅 1 个'));
+      expect(http.requests.every((r) => !r.url.contains('/chap/')), isTrue);
+    });
+
+    test('严格模式正文多章校验：末章正文疑似错误文案时 content 失败', () async {
+      final http = FakeSourceHttpClient(_twoChapterRoutes());
+      final debugger = _debuggerWithHandler(
+        http,
+        _twoChapterHandler(secondChapterContent: '404 Not Found'),
+      );
+
+      final verification = await debugger.verifyCandidate(
+        _fullSource(),
+        searchKeyword: 'abc',
+        strict: true,
+      );
+
+      expect(verification.verified, isFalse);
+      final content = verification.stages.last;
+      expect(content.stage, 'content');
+      expect(content.ok, isFalse);
+      expect(content.message, contains('严格模式正文校验失败'));
+      expect(content.message, contains('疑似错误文案'));
+      expect(
+        http.requests.map((r) => r.url).toList(),
+        containsAll(<String>[
+          'https://example.test/chap/1',
+          'https://example.test/chap/2',
+        ]),
+      );
+    });
+
+    test('定向复验 search：原搜索词样本复验通过，只发起搜索请求', () async {
+      final http = FakeSourceHttpClient(_routes());
+      final debugger = _debuggerFor(http);
+
+      final result = await debugger.recheckFailedStage(
+        _fullSource(),
+        failedStage: SourceDebugger.verifyStageSearch,
+        sample: const VerifySample(searchKeyword: 'abc'),
+      );
+
+      expect(result.verified, isTrue);
+      expect(result.stages.single.stage, SourceDebugger.verifyStageSearch);
+      expect(result.stages.single.ok, isTrue);
+      final recheck = result.recheck!;
+      expect(recheck.stage, SourceDebugger.verifyStageSearch);
+      expect(recheck.status, RecheckStatus.passed);
+      expect(recheck.ok, isTrue);
+      expect(recheck.unverifiable, isFalse);
+      expect(recheck.sample.searchKeyword, 'abc');
+      expect(recheck.message, contains('定向复验 search 通过'));
+      expect(http.requests.map((r) => r.url).toList(), <String>[
+        'https://example.test/search?q=abc&page=1',
+      ]);
+    });
+
+    test('定向复验 content：原章节 URL 样本复验通过，只发起该章节请求', () async {
+      final http = FakeSourceHttpClient(_routes());
+      final debugger = _debuggerFor(http);
+
+      final result = await debugger.recheckFailedStage(
+        _fullSource(),
+        failedStage: SourceDebugger.verifyStageContent,
+        sample: const VerifySample(chapterUrl: 'https://example.test/chap/1'),
+      );
+
+      expect(result.verified, isTrue);
+      expect(result.stages.single.stage, SourceDebugger.verifyStageContent);
+      expect(result.stages.single.ok, isTrue);
+      expect(result.recheck!.status, RecheckStatus.passed);
+      expect(result.recheck!.message, contains('定向复验 content 通过'));
+      expect(http.requests.map((r) => r.url).toList(), <String>[
+        'https://example.test/chap/1',
+      ]);
+    });
+
+    test('定向复验 toc：仅提供原书键时先解析出目录地址再复验目录', () async {
+      final http = FakeSourceHttpClient(_routes());
+      final debugger = _debuggerFor(http);
+
+      final result = await debugger.recheckFailedStage(
+        _fullSource(),
+        failedStage: SourceDebugger.verifyStageToc,
+        sample: const VerifySample(bookUrl: 'https://example.test/book/1'),
+      );
+
+      expect(result.verified, isTrue);
+      expect(result.recheck!.status, RecheckStatus.passed);
+      expect(result.recheck!.message, contains('定向复验 toc 通过'));
+      expect(http.requests.map((r) => r.url).toList(), <String>[
+        'https://example.test/book/1',
+        'https://example.test/toc',
+      ]);
+    });
+
+    test('定向复验：样本缺失或阶段未知时明确标注 unverifiable，不发请求', () async {
+      final untouched = FakeSourceHttpClient(_routes());
+      final debugger = _debuggerFor(untouched);
+
+      final missingSample = await debugger.recheckFailedStage(
+        _fullSource(),
+        failedStage: SourceDebugger.verifyStageContent,
+        sample: VerifySample.empty,
+      );
+      expect(missingSample.verified, isFalse);
+      expect(missingSample.stages.single.ok, isFalse);
+      final missingRecheck = missingSample.recheck!;
+      expect(missingRecheck.status, RecheckStatus.unverifiable);
+      expect(missingRecheck.ok, isFalse);
+      expect(missingRecheck.unverifiable, isTrue);
+      expect(missingRecheck.message, startsWith('unverifiable：'));
+      expect(missingRecheck.message, contains('content'));
+
+      final unknownStage = await debugger.recheckFailedStage(
+        _fullSource(),
+        failedStage: 'unknownStage',
+        sample: const VerifySample(bookUrl: 'https://example.test/book/1'),
+      );
+      expect(unknownStage.verified, isFalse);
+      expect(unknownStage.recheck!.status, RecheckStatus.unverifiable);
+      expect(unknownStage.recheck!.message, contains('未知的失败阶段'));
+      expect(untouched.requests, isEmpty);
+    });
+
+    test('定向复验：原样本可复验但场景仍失败时状态为 failed，不向上抛出', () async {
+      final http = FakeSourceHttpClient(_twoChapterRoutes());
+      final debugger = _debuggerWithHandler(
+        http,
+        _twoChapterHandler(secondChapterContent: '404 Not Found'),
+      );
+
+      final result = await debugger.recheckFailedStage(
+        _fullSource(),
+        failedStage: SourceDebugger.verifyStageContent,
+        sample: const VerifySample(chapterUrl: 'https://example.test/chap/2'),
+      );
+
+      expect(result.verified, isFalse);
+      expect(result.stages.single.ok, isFalse);
+      final recheck = result.recheck!;
+      expect(recheck.status, RecheckStatus.failed);
+      expect(recheck.unverifiable, isFalse);
+      expect(recheck.message, contains('定向复验 content 失败'));
+      expect(recheck.message, contains('疑似错误文案'));
+    });
+
+    test(
+      'verifyCandidate 严格模式 + 定向复验通过后整体 verified=true，recheck 记录结果',
+      () async {
+        final http = FakeSourceHttpClient(_twoChapterRoutes());
+        final debugger = _debuggerWithHandler(http, _twoChapterHandler());
+
+        final verified = await debugger.verifyCandidate(
+          _fullSource(),
+          searchKeyword: 'abc',
+          strict: true,
+          recheckStage: SourceDebugger.verifyStageContent,
+          recheckSample: const VerifySample(
+            chapterUrl: 'https://example.test/chap/2',
+          ),
+        );
+
+        expect(verified.verified, isTrue);
+        expect(verified.strict, isTrue);
+        final recheck = verified.recheck!;
+        expect(recheck.stage, SourceDebugger.verifyStageContent);
+        expect(recheck.status, RecheckStatus.passed);
+        expect(recheck.ok, isTrue);
+        expect(verified.stages.map((s) => s.stage).toList(), <String>[
+          'search',
+          'bookInfo',
+          'toc',
+          'content',
+        ]);
+        // 严格正文校验（首章 + 末章）与定向复验（原章节）各请求一次 /chap/2。
+        expect(
+          http.requests
+              .where((r) => r.url == 'https://example.test/chap/2')
+              .length,
+          2,
+        );
+      },
+    );
+
+    test(
+      'verifyCandidate 严格模式四段通过但定向复验 unverifiable → verified=false 并标注',
+      () async {
+        final http = FakeSourceHttpClient(_twoChapterRoutes());
+        final debugger = _debuggerWithHandler(http, _twoChapterHandler());
+
+        final result = await debugger.verifyCandidate(
+          _fullSource(),
+          searchKeyword: 'abc',
+          strict: true,
+          recheckStage: SourceDebugger.verifyStageContent,
+          recheckSample: VerifySample.empty,
+        );
+
+        expect(result.verified, isFalse);
+        expect(result.strict, isTrue);
+        expect(result.stages.every((s) => s.ok), isTrue);
+        final recheck = result.recheck!;
+        expect(recheck.status, RecheckStatus.unverifiable);
+        expect(recheck.unverifiable, isTrue);
+        expect(recheck.message, startsWith('unverifiable：'));
+      },
+    );
+
+    test('verifyStrict 严格模式四段通过但定向复验失败 → verified=false', () async {
+      final http = FakeSourceHttpClient(_twoChapterRoutes());
+      final debugger = _debuggerWithHandler(http, _twoChapterHandler());
+
+      final result = await debugger.verifyStrict(
+        _fullSource(),
+        searchKeyword: 'abc',
+        recheckStage: SourceDebugger.verifyStageSearch,
+        recheckSample: const VerifySample(searchKeyword: 'missing'),
+      );
+
+      expect(result.strict, isTrue);
+      expect(
+        result.stages.where((s) => s.stage != 'explore').every((s) => s.ok),
+        isTrue,
+      );
+      expect(result.recheck!.status, RecheckStatus.failed);
+      expect(result.recheck!.message, contains('定向复验 search 失败'));
+      expect(result.verified, isFalse);
+    });
+
+    test('定向复验参数校验：maxPages<=0 / 已取消 / verifyCandidate 复验参数不成对', () async {
+      final http = FakeSourceHttpClient(_routes());
+      final debugger = _debuggerFor(http);
+
+      await expectLater(
+        debugger.recheckFailedStage(
+          _fullSource(),
+          failedStage: SourceDebugger.verifyStageContent,
+          sample: const VerifySample(chapterUrl: 'https://example.test/chap/1'),
+          maxPages: 0,
+        ),
+        throwsA(isA<ArgumentError>()),
+      );
+      await expectLater(
+        debugger.recheckFailedStage(
+          _fullSource(),
+          failedStage: SourceDebugger.verifyStageContent,
+          sample: const VerifySample(chapterUrl: 'https://example.test/chap/1'),
+          isCancelled: () => true,
+        ),
+        throwsA(isA<VerificationCancelledException>()),
+      );
+      await expectLater(
+        debugger.verifyCandidate(
+          _fullSource(),
+          searchKeyword: 'abc',
+          recheckStage: SourceDebugger.verifyStageContent,
+        ),
+        throwsA(isA<ArgumentError>()),
+      );
+      expect(http.requests, isEmpty);
+    });
+
+    test('CandidateVerification 严格/定向复验 JSON 往返与旧数据兼容', () {
+      final verification = CandidateVerification(
+        verified: false,
+        stages: const <VerificationStage>[
+          VerificationStage(stage: 'content', ok: false, message: '正文解析失败'),
+        ],
+        checkedAt: DateTime.utc(2026, 12, 23, 10),
+        strict: true,
+        recheck: const VerificationRecheck(
+          stage: 'content',
+          status: RecheckStatus.unverifiable,
+          message: 'unverifiable：content 阶段原章节 URL 样本缺失，无法定向复验',
+          sample: VerifySample(),
+        ),
+      );
+      final restored = CandidateVerification.fromJson(verification.toJson());
+      expect(restored.verified, isFalse);
+      expect(restored.strict, isTrue);
+      final recheck = restored.recheck!;
+      expect(recheck.stage, 'content');
+      expect(recheck.status, RecheckStatus.unverifiable);
+      expect(recheck.unverifiable, isTrue);
+      expect(recheck.ok, isFalse);
+      expect(recheck.message, verification.recheck!.message);
+
+      // 旧数据不含 strict / recheck 字段：解析为宽松模式、无定向复验。
+      final legacy = CandidateVerification.fromJson(<String, dynamic>{
+        'verified': true,
+        'stages': <Object>[],
+        'checkedAt': '2026-12-23T10:00:00Z',
+      });
+      expect(legacy.strict, isFalse);
+      expect(legacy.recheck, isNull);
+
+      // 新字段类型非法时抛 FormatException。
+      expect(
+        () => CandidateVerification.fromJson(<String, dynamic>{
+          'verified': true,
+          'stages': <Object>[],
+          'checkedAt': '2026-12-23T10:00:00Z',
+          'strict': 'yes',
+        }),
+        throwsA(isA<FormatException>()),
+      );
+      expect(
+        () => CandidateVerification.fromJson(<String, dynamic>{
+          'verified': true,
+          'stages': <Object>[],
+          'checkedAt': '2026-12-23T10:00:00Z',
+          'recheck': 'bad',
+        }),
+        throwsA(isA<FormatException>()),
+      );
+      expect(
+        () => VerificationRecheck.fromJson(<String, dynamic>{
+          'stage': 'content',
+          'status': 'unknown',
+          'message': 'x',
+        }),
+        throwsA(isA<FormatException>()),
+      );
+    });
+  });
+}
+
+/// 两章不同 URL 的路由：在默认夹具上补充第二章正文页。
+Map<String, Object> _twoChapterRoutes() =>
+    _routes()
+      ..['https://example.test/chap/2'] = '<html><body>chapter2</body></html>';
+
+/// 两章不同 URL 的规则 handler：`a@href` 按章节条目返回 /chap/1 或 /chap/2，
+/// `#content@html` 按正文页面返回不同文本（默认第二章正常，可注入异常文本）。
+RuleHandler _twoChapterHandler({String secondChapterContent = '第二章正文。'}) {
+  final base = _handler();
+  return (request) {
+    if (request.rule == 'a@href') {
+      return one('${request.content}'.contains('c2') ? '/chap/2' : '/chap/1');
+    }
+    if (request.rule == '#content@html') {
+      final body = '${request.content}';
+      return one(body.contains('chapter2') ? secondChapterContent : '这是正文内容。');
+    }
+    return base(request);
+  };
+}
+
+/// search 无结果（触发 explore 回落）的两章 handler。
+RuleHandler _exploreFallbackHandler() {
+  final base = _twoChapterHandler();
+  return (request) {
+    if (request.rule == '.result') return many(const <String>[]);
+    return base(request);
+  };
+}
+
+SourceDebugger _debuggerWithHandler(
+  SourceHttpClient client,
+  RuleHandler handler, {
+  Duration timeout = const Duration(seconds: 5),
+}) {
+  return SourceDebugger(
+    repository: InMemoryBookSourceRepository(
+      initialSources: <BookSource>[_fullSource()],
+    ),
+    parser: SourceParser(
+      ruleEngine: FakeRuleEngine(handler),
+      httpClient: client,
+    ),
+    defaultTimeout: timeout,
+  );
 }

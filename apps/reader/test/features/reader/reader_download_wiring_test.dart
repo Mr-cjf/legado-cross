@@ -106,7 +106,7 @@ class _WiringContent extends ReaderContentRepository {
   Future<BookInfo?> loadBookInfoFor(ContentBookRef ref) async => null;
 
   @override
-  Future<List<ChapterInfo>> loadTocFor(ContentBookRef ref) async => chapters;
+  Future<List<ChapterInfo>> loadTocFor(ContentBookRef ref, {String origin = 'user'}) async => chapters;
 
   @override
   Future<Set<int>> cachedChapterIndexes(String bookId) async =>

@@ -14,7 +14,7 @@ import '../../core/fixtures.dart';
 import '../../core/parser/parser_test_support.dart';
 import 'mcp_test_support.dart';
 
-/// 15 个工具名称（顺序与兼容规范一致）。
+/// 24 个工具名称（顺序与兼容规范一致；Phase 0 的取证/浏览器与诊断工具追加在末尾）。
 const List<String> expectedToolNames = <String>[
   'save_source',
   'debug_source',
@@ -31,6 +31,15 @@ const List<String> expectedToolNames = <String>[
   'check_source',
   'list_drafts',
   'get_draft',
+  'browser_open',
+  'browser_snapshot',
+  'browser_eval_js',
+  'list_pending_browser_requests',
+  'claim_browser_request',
+  'fetch_page',
+  'analyze_html',
+  'get_source_diagnostics',
+  'get_source_failure',
 ];
 
 const String _jsSourceText = '''
@@ -45,12 +54,12 @@ var source = {
 
 void main() {
   group('McpTools 注册', () {
-    test('注册 15 个工具且 schema/注解合法', () {
+    test('注册 24 个工具且 schema/注解合法', () {
       final services = buildMcpTestServices();
       addTearDown(services.close);
       final tools = McpTools(services: services);
       expect(tools.tools.map((tool) => tool.name).toList(), expectedToolNames);
-      expect(tools.descriptors, hasLength(15));
+      expect(tools.descriptors, hasLength(24));
       for (final descriptor in tools.descriptors) {
         expect(descriptor['name'], isA<String>());
         expect(descriptor['description'], isA<String>());
@@ -62,6 +71,19 @@ void main() {
       expect(tools.hasTool('save_source'), isTrue);
       expect(tools.hasTool('list_drafts'), isTrue);
       expect(tools.hasTool('get_draft'), isTrue);
+      for (final name in <String>[
+        'browser_open',
+        'browser_snapshot',
+        'browser_eval_js',
+        'list_pending_browser_requests',
+        'claim_browser_request',
+        'fetch_page',
+        'analyze_html',
+        'get_source_diagnostics',
+        'get_source_failure',
+      ]) {
+        expect(tools.hasTool(name), isTrue);
+      }
       expect(tools.hasTool('nope'), isFalse);
       final descriptions = <String, String>{
         for (final descriptor in tools.descriptors)

@@ -184,7 +184,7 @@ class _NavContent extends ReaderContentRepository {
   Future<BookInfo?> loadBookInfoFor(ContentBookRef ref) async => null;
 
   @override
-  Future<List<ChapterInfo>> loadTocFor(ContentBookRef ref) async {
+  Future<List<ChapterInfo>> loadTocFor(ContentBookRef ref, {String origin = 'user'}) async {
     final url = ref.sourceUrl.trim();
     if (url == _imageSourceUrl) return _imageChapters;
     if (url != _shelfSourceUrl) {

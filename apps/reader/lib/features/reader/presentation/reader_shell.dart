@@ -4,14 +4,18 @@ import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/models/book_source.dart';
+import '../../../core/contracts/source_http_client.dart';
 import '../../../core/parser/parse_models.dart';
 import '../../../core/parser/search_merger.dart';
 import '../../../core/parser/source_dispatch.dart';
+import '../../../services/browser/browser_service.dart';
 import '../../../services/app_update/app_update_manager.dart';
 import '../../../services/app_update/app_update_scheduler.dart';
 import '../../../services/reader_download/reader_download_manager.dart';
 import '../application/agent_integration_controller.dart';
+import '../data/reader_cache_stats.dart';
 import '../data/reader_controller.dart';
+import '../data/reader_image_service.dart';
 import '../data/reader_models.dart';
 import '../data/source_import_service.dart';
 import 'add_source_dialog.dart';
@@ -19,9 +23,11 @@ import 'ai_assistant/ai_assistant_tab.dart';
 import 'book_detail_page.dart';
 import 'book_search_page.dart';
 import 'book_sources_page.dart';
+import 'browser/browser_tab.dart';
 import 'discover_page.dart';
 import 'image_reader_page.dart';
 import 'reader_download_sheet.dart';
+import 'reader_cache_management_page.dart';
 import 'reader_page.dart';
 import 'reader_theme.dart';
 import 'settings_page.dart';
@@ -30,7 +36,7 @@ import 'shelf_components.dart';
 import 'shelf_page.dart';
 import 'sidebar_navigation.dart';
 
-/// 应用根组件：全局书架主题 + 书架 / 发现 / 书源 / 阅读路由。
+/// 应用根组件：全局书架主题 + 书架 / 发现 / 书源 / AI 助手 / 浏览器 / 阅读路由。
 ///
 /// [controller] 与 [importService] 由调用方创建并持有；本组件不负责释放。
 class ReaderApp extends StatelessWidget {
@@ -43,6 +49,9 @@ class ReaderApp extends StatelessWidget {
     this.appUpdateManager,
     this.appUpdateScheduler,
     this.downloadManager,
+    this.imageService,
+    this.browser,
+    this.cookieStore,
   });
 
   final ReaderController controller;
@@ -63,6 +72,15 @@ class ReaderApp extends StatelessWidget {
   /// 整本下载管理器；为 null 时不显示下载入口（保持兼容）。
   final ReaderDownloadManager? downloadManager;
 
+  /// 统一图片服务单例（离线固定层 → 可淘汰层 → 网络）；可注入便于测试。
+  final ReaderImageService? imageService;
+
+  /// 浏览器工具服务（「浏览器」tab 使用）；为 null 时浏览器页显示占位提示。
+  final BrowserService? browser;
+
+  /// App 侧 Cookie 存储（透传给「浏览器」tab 的页面控制器）；为 null 时浏览器页显示占位提示。
+  final CookieStore? cookieStore;
+
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
@@ -77,18 +95,21 @@ class ReaderApp extends StatelessWidget {
         appUpdateManager: appUpdateManager,
         appUpdateScheduler: appUpdateScheduler,
         downloadManager: downloadManager,
+        imageService: imageService,
+        browser: browser,
+        cookieStore: cookieStore,
       ),
     );
   }
 }
 
-/// 书架、发现、书源与阅读的外壳。
+/// 书架、发现、书源、AI 助手、浏览器与阅读的外壳。
 ///
 /// - 首次进入先 `controller.load()` 恢复书架、进度、样式与上次阅读记录，
 ///   加载中或读取失败时显示 [ShelfSplash]；
 /// - 加载完成后若存在「上次阅读的书籍」（重开应用场景），自动进入该书阅读页，
 ///   由 [ReaderPage] 按保存的进度回到上次的章节与位置；用户主动返回书架后不再自动恢复；
-/// - 首页用 `IndexedStack` 保留书架 / 发现 / 书源页面实例，切回时保留筛选、
+/// - 首页用 `IndexedStack` 保留书架 / 发现 / 书源 / AI 助手 / 浏览器页面实例，切回时保留筛选、
 ///   展开、焦点与滚动位置；书架页沿用其自带导航，发现与书源页由壳层提供导航；
 /// - 导航统一为可切换左右手的侧栏（手机 72px、平板 80px 图标栏、桌面 232px
 ///   图文侧栏），取消窄屏底部标签栏；书架页隐藏壳层导航，桌面与平板由书架自带
@@ -105,6 +126,9 @@ class ReaderShell extends StatefulWidget {
     this.appUpdateManager,
     this.appUpdateScheduler,
     this.downloadManager,
+    this.imageService,
+    this.browser,
+    this.cookieStore,
   });
 
   final ReaderController controller;
@@ -120,6 +144,15 @@ class ReaderShell extends StatefulWidget {
   /// 整本下载管理器；为 null 时不显示下载入口（保持兼容）。
   final ReaderDownloadManager? downloadManager;
 
+  /// 统一图片服务单例；透传给阅读页与图文流。
+  final ReaderImageService? imageService;
+
+  /// 浏览器工具服务（「浏览器」tab，第 5 个主导航项）；为 null 时该页显示占位提示。
+  final BrowserService? browser;
+
+  /// App 侧 Cookie 存储（「浏览器」tab 的页面控制器注入用）；为 null 时该页显示占位提示。
+  final CookieStore? cookieStore;
+
   @override
   State<ReaderShell> createState() => _ReaderShellState();
 }
@@ -129,6 +162,7 @@ class _ReaderShellState extends State<ReaderShell> {
   static const int _discoverTab = 1;
   static const int _sourcesTab = 2;
   static const int _assistantTab = 3;
+  static const int _browserTab = 4;
 
   final ValueNotifier<int> _manageRevision = ValueNotifier<int>(0);
   final Set<int> _visitedTabs = <int>{_shelfTab};
@@ -259,10 +293,14 @@ class _ReaderShellState extends State<ReaderShell> {
     SettingsGroupId? group,
     SettingsEntrySource source = SettingsEntrySource.sidebar,
     String? triggerLabel,
-  }) {
-    if (!mounted) return Future<void>.value();
+  }) async {
+    if (!mounted) return;
     final controller = widget.controller;
     _closeDrawerIfOpen();
+    // 缓存占用摘要（设置页「阅读下载与缓存」分区的缓存管理入口；U-46 迁移后
+    // 旧「书源与数据」入口不再渲染）。
+    final cacheLabel = await _loadCacheLabel();
+    if (!mounted) return;
     return openSettingsRoute(
       context,
       config: SettingsRouteConfig(
@@ -274,12 +312,52 @@ class _ReaderShellState extends State<ReaderShell> {
         settingsReader: () => controller.settings,
         agentController: widget.agentController,
         appUpdateManager: widget.appUpdateManager,
+        cacheLabel: cacheLabel,
+        // 管理页返回后入口行重读摘要：清理可淘汰缓存后摘要不再停留旧占用。
+        cacheLabelReader: _loadCacheLabel,
+        onOpenCache: widget.downloadManager == null
+            ? null
+            : _openCacheManagement,
       ),
       group: group,
       source: source,
       triggerLabel: triggerLabel,
       hand: controller.settings.sidebarHand,
     );
+  }
+
+  /// 读取缓存占用摘要：未注入下载管理器时为 null（不显示缓存入口），读取失败显示
+  /// 「读取失败」。
+  Future<String?> _loadCacheLabel() async {
+    final manager = widget.downloadManager;
+    if (manager == null) return null;
+    try {
+      final stats = await manager.cacheStats();
+      return formatReaderCacheBytes(stats.totalBytes);
+    } catch (_) {
+      return '读取失败';
+    }
+  }
+
+  /// 打开缓存管理页：只清理可淘汰图片缓存（固定保留 / 按书清理本期不做）。
+  Future<void> _openCacheManagement() async {
+    final manager = widget.downloadManager;
+    if (manager == null || !mounted) return;
+    final imageService = widget.imageService;
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => ReaderCacheManagementPage(
+          statsReader: manager.cacheStats,
+          settingsReader: () => widget.controller.settings,
+          clearEvictable: imageService?.evictableCache.clear,
+        ),
+      ),
+    );
+  }
+
+  /// 读取缓存占用快照（注入给书架页的缓存入口）。
+  Future<ReaderCacheStats> _readCacheStats() {
+    return widget.downloadManager!.cacheStats();
   }
 
   // -------------------------------------------------------------------------
@@ -302,6 +380,8 @@ class _ReaderShellState extends State<ReaderShell> {
       onOpenAssistant: () => _selectTab(_assistantTab),
       onOpenDetail: _openShelfDetail,
       onImportSources: _importSources,
+      cacheStatsReader: widget.downloadManager == null ? null : _readCacheStats,
+      clearEvictableCache: widget.imageService?.evictableCache.clear,
     );
   }
 
@@ -363,6 +443,23 @@ class _ReaderShellState extends State<ReaderShell> {
           triggerLabel: '模型设置',
         ),
       ),
+    );
+  }
+
+  /// 第 5 个主导航页「浏览器」（设计稿：browser-source-generation）。
+  ///
+  /// 浏览器服务或 Cookie 存储未注入（例如测试或非宿主装配）时显示占位提示，
+  /// 不创建页面控制器、不触碰 WebView 插件。
+  Widget _buildBrowserTab() {
+    final browser = widget.browser;
+    final cookieStore = widget.cookieStore;
+    if (browser == null || cookieStore == null) {
+      return const _BrowserShellNotice();
+    }
+    return BrowserTab(
+      key: const ValueKey<String>('browser'),
+      browser: browser,
+      cookieStore: cookieStore,
     );
   }
 
@@ -474,10 +571,30 @@ class _ReaderShellState extends State<ReaderShell> {
       widget.downloadManager == null ? null : _openDownloadSheet;
 
   /// 打开整本下载面板（底部弹层）；面板自身监听管理器刷新进度。
+  ///
+  /// 传入当前设置快照与下载范围保存回调：面板内切换「正文+图片 / 仅正文」时
+  /// 写回 `ReaderSettings.downloadIncludeImages` 并持久化（与设置分区共用同一
+  /// 字段）；面板只读本次打开时的快照，切换由面板内部即时反映。
   void _openDownloadSheet(BookshelfBook book) {
     final manager = widget.downloadManager;
     if (manager == null || !mounted) return;
-    unawaited(showReaderDownloadSheet(context, manager: manager, book: book));
+    final controller = widget.controller;
+    unawaited(
+      showReaderDownloadSheet(
+        context,
+        manager: manager,
+        book: book,
+        settings: controller.settings,
+        onDownloadIncludeImagesChanged: (value) {
+          if (controller.settings.downloadIncludeImages == value) return;
+          unawaited(
+            controller.updateSettings(
+              controller.settings.copyWith(downloadIncludeImages: value),
+            ),
+          );
+        },
+      ),
+    );
   }
 
   Future<void> _pushDetail({
@@ -598,6 +715,7 @@ class _ReaderShellState extends State<ReaderShell> {
             ),
           ),
           onDownload: _downloadCallback,
+          imageService: widget.imageService,
         ),
       ),
     );
@@ -653,7 +771,7 @@ class _ReaderShellState extends State<ReaderShell> {
         final onShelf = _tab == _shelfTab;
         final hand = controller.settings.sidebarHand;
 
-        // 四页始终处在同一个 IndexedStack 槽位；改变导航形态、左右手或断点时只
+        // 五页始终处在同一个 IndexedStack 槽位；改变导航形态、左右手或断点时只
         // 调整侧栏宽度与正文让位，不替换 IndexedStack 的父链，保留各页实例状态。
         final content = IndexedStack(
           index: _tab,
@@ -669,6 +787,10 @@ class _ReaderShellState extends State<ReaderShell> {
               const SizedBox.shrink(),
             if (_visitedTabs.contains(_assistantTab))
               _buildAssistantTab()
+            else
+              const SizedBox.shrink(),
+            if (_visitedTabs.contains(_browserTab))
+              _buildBrowserTab()
             else
               const SizedBox.shrink(),
           ],
@@ -721,6 +843,7 @@ class _ReaderRoute extends StatefulWidget {
     required this.onOpenDetails,
     required this.onSwitchSource,
     this.onDownload,
+    this.imageService,
     this.initialChapterIndex,
   });
 
@@ -732,6 +855,7 @@ class _ReaderRoute extends StatefulWidget {
   final ValueChanged<BookshelfBook> onOpenDetails;
   final ValueChanged<BookshelfBook> onSwitchSource;
   final ValueChanged<BookshelfBook>? onDownload;
+  final ReaderImageService? imageService;
 
   @override
   State<_ReaderRoute> createState() => _ReaderRouteState();
@@ -828,6 +952,7 @@ class _ReaderRouteState extends State<_ReaderRoute> {
         onOpenDetails: widget.onOpenDetails,
         onSwitchSource: widget.onSwitchSource,
         onDownload: widget.onDownload,
+        imageService: widget.imageService,
       );
     }
     return ReaderPage(
@@ -841,11 +966,12 @@ class _ReaderRouteState extends State<_ReaderRoute> {
       onOpenDetails: widget.onOpenDetails,
       onSwitchSource: widget.onSwitchSource,
       onDownload: widget.onDownload,
+      imageService: widget.imageService,
     );
   }
 }
 
-/// 发现 / 书源 / AI 助手标签页的侧栏：手机 72px、平板 80px 图标栏，
+/// 发现 / 书源 / AI 助手 / 浏览器标签页的侧栏：手机 72px、平板 80px 图标栏，
 /// 桌面 232px 图文侧栏，随左右手模式镜像整套位置。
 class _ShellSidebar extends StatelessWidget {
   const _ShellSidebar({
@@ -900,6 +1026,14 @@ class _ShellSidebar extends StatelessWidget {
         label: 'AI 助手',
         selected: tab == 3,
         onTap: () => onSelect(3),
+      ),
+      SidebarNavEntry(
+        key: const ValueKey<String>('shell-nav-browser'),
+        icon: Icons.public_outlined,
+        selectedIcon: Icons.public,
+        label: '浏览器',
+        selected: tab == 4,
+        onTap: () => onSelect(4),
       ),
     ];
     final foldIcon = expanded != hand.isRight
@@ -970,6 +1104,60 @@ class _ShellSidebar extends StatelessWidget {
               ),
             ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+/// 「浏览器」页在浏览器服务 / Cookie 存储未注入时的占位提示。
+///
+/// 样式沿用 AI 助手未接入提示（安全区、可滚动、窄屏与大字兼容）。
+class _BrowserShellNotice extends StatelessWidget {
+  const _BrowserShellNotice();
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = ModuPalette.of(context);
+    return SizedBox.expand(
+      key: const ValueKey<String>('browser-shell-no-service'),
+      child: ColoredBox(
+        color: palette.paper,
+        child: SafeArea(
+          child: Center(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.all(24),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 420),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    Icon(
+                      Icons.public_outlined,
+                      size: 40,
+                      color: palette.muted,
+                    ),
+                    const SizedBox(height: 16),
+                    Text(
+                      '浏览器暂不可用',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        color: palette.ink,
+                        fontSize: 16,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      '当前没有接入浏览器服务，无法打开内嵌网页。',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: palette.muted),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
         ),
       ),
     );

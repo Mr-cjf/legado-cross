@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:legado_cross/features/reader/data/reader_settings.dart';
 import 'package:legado_cross/features/reader/presentation/reader_style_panel.dart';
 import 'package:legado_cross/features/reader/presentation/reader_theme.dart';
+import 'package:legado_cross/features/reader/presentation/settings_download_cache_section.dart';
 import 'package:legado_cross/features/reader/presentation/settings_page.dart';
 import 'package:legado_cross/features/reader/presentation/settings_preferences_section.dart';
 import 'package:material_ui/material_ui.dart';
@@ -226,23 +227,35 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('预加载章数行显示当前值，+/- 步进后立即写回设置', (tester) async {
-      final changes = await _pumpSection(
+    testWidgets('预加载章数已迁出外观分组，原位置不再渲染', (tester) async {
+      await _pumpSection(
         tester,
         ReaderSettings.moduDefaults,
         (settings, onChanged) =>
             SettingsAppearanceSection(settings: settings, onChanged: onChanged),
+      );
+      expect(find.byKey(SettingsAppearanceSection.preloadRowKey), findsNothing);
+      expect(find.byKey(SettingsAppearanceSection.preloadHintKey), findsNothing);
+      expect(find.text('预加载章数'), findsNothing);
+      expect(find.text('预加载章节数'), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('预加载章数行显示当前值，+/- 步进后立即写回设置（迁移至阅读下载与缓存）', (
+      tester,
+    ) async {
+      final changes = await _pumpSection(
+        tester,
+        ReaderSettings.moduDefaults,
+        (settings, onChanged) =>
+            SettingsDownloadCacheSection(settings: settings, onChanged: onChanged),
       );
 
       expect(
         find.byKey(SettingsAppearanceSection.preloadRowKey),
         findsOneWidget,
       );
-      expect(find.text('预加载章数'), findsOneWidget);
-      expect(
-        find.byKey(SettingsAppearanceSection.preloadHintKey),
-        findsOneWidget,
-      );
+      expect(find.text('预加载章节数'), findsOneWidget);
       expect(
         tester
             .widget<Text>(
@@ -286,7 +299,7 @@ void main() {
         tester,
         ReaderSettings.moduDefaults.copyWith(preloadChapterCount: 0),
         (settings, onChanged) =>
-            SettingsAppearanceSection(settings: settings, onChanged: onChanged),
+            SettingsDownloadCacheSection(settings: settings, onChanged: onChanged),
       );
 
       expect(
@@ -333,7 +346,7 @@ void main() {
         tester,
         ReaderSettings.moduDefaults.copyWith(preloadChapterCount: 24),
         (settings, onChanged) =>
-            SettingsAppearanceSection(settings: settings, onChanged: onChanged),
+            SettingsDownloadCacheSection(settings: settings, onChanged: onChanged),
       );
 
       expect(
@@ -483,6 +496,7 @@ void main() {
       for (final group in <SettingsGroupId>[
         SettingsGroupId.agent,
         SettingsGroupId.appUpdate,
+        SettingsGroupId.readDownloadCache,
         SettingsGroupId.sources,
         SettingsGroupId.about,
       ]) {

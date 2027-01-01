@@ -1823,10 +1823,38 @@ void main() {
     expect(find.text('调试验证通过'), findsNothing);
 
     // 同 URL 修订草案（revision+1）回到未验证，再验证一次同文案成功。
-    await tester.runAsync(() async {
-      await env.drafts.draftService.createDraft(mcpVerifyCandidate());
-      await env.agent.refreshDrafts();
-    });
+    //
+    // 不能把这里的 createDraft/refreshDrafts 放进 tester.runAsync 的 await 里：
+    // SourceDraftService 的串行链（_serialized）和 AtomicJsonStore 的写队列
+    // （_queue）都是 .then 链，回调运行在注册时所在的 zone。第一次 verify 由
+    // UI 点击在 FakeAsync zone 注册了后续队列回调，runAsync 的真实 zone 等不到
+    // 它们（等待期间不会 pump FakeAsync），两个 zone 互等会死锁。改为在 fake
+    // zone 发起、由 _driveIo 交替推进「真实 IO + pump 冲刷 fake 微任务」。
+    var revised = false;
+    Object? reviseError;
+    unawaited(
+      env.drafts.draftService
+          .createDraft(mcpVerifyCandidate())
+          .then((_) => env.agent.refreshDrafts())
+          .then<void>(
+            (_) => revised = true,
+            onError: (Object error, StackTrace stackTrace) {
+              reviseError = error;
+              revised = true;
+            },
+          ),
+    );
+    await _driveIo(
+      tester,
+      until: () => revised,
+      snapshot: () =>
+          'revised=$revised, actionError=${env.agent.actionError}',
+    );
+    expect(
+      reviseError,
+      isNull,
+      reason: '第二次 createDraft/refreshDrafts 失败：$reviseError',
+    );
     await tester.pumpAndSettle();
 
     await verifyCard();

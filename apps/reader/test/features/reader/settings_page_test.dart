@@ -45,12 +45,13 @@ SettingsGroupContentBuilder _injectedContent() {
 
 void main() {
   group('骨架纯函数契约', () {
-    test('六组目录顺序固定，来源参数 id 可解析', () {
+    test('七组目录顺序固定，来源参数 id 可解析', () {
       expect(SettingsGroupId.values.map((g) => g.label).toList(), [
         '外观与阅读',
         '导航',
         'Agent 与运行时',
         '应用更新',
+        '阅读下载与缓存',
         '书源与数据',
         '关于',
       ]);
@@ -58,6 +59,10 @@ void main() {
       expect(SettingsGroupId.fromId('nav'), SettingsGroupId.navigation);
       expect(SettingsGroupId.fromId('agent'), SettingsGroupId.agent);
       expect(SettingsGroupId.fromId('app'), SettingsGroupId.appUpdate);
+      expect(
+        SettingsGroupId.fromId('downloadCache'),
+        SettingsGroupId.readDownloadCache,
+      );
       expect(SettingsGroupId.fromId('sources'), SettingsGroupId.sources);
       expect(SettingsGroupId.fromId('about'), SettingsGroupId.about);
       expect(SettingsGroupId.fromId('unknown'), isNull);
@@ -102,7 +107,7 @@ void main() {
     });
   });
 
-  testWidgets('目录列出六个分组，点击进入注入详情，返回先回目录再关闭', (tester) async {
+  testWidgets('目录列出七个分组，点击进入注入详情，返回先回目录再关闭', (tester) async {
     var closed = 0;
     final selected = <SettingsGroupId?>[];
     await _pump(
@@ -115,7 +120,7 @@ void main() {
     );
 
     expect(find.byKey(const ValueKey('settings-directory')), findsOneWidget);
-    expect(SettingsGroupId.values, hasLength(6));
+    expect(SettingsGroupId.values, hasLength(7));
     for (final group in SettingsGroupId.values) {
       expect(
         find.byKey(ValueKey<String>('settings-group-${group.id}')),

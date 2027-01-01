@@ -298,7 +298,7 @@ void _expectShellTab(
       (widget) => widget is SidebarNavTile && widget.selected,
     ),
   );
-  const navLabels = <String>['书架', '发现', '书源', 'AI 助手'];
+  const navLabels = <String>['书架', '发现', '书源', 'AI 助手', '浏览器'];
   expect(selectedTile.label, navLabels[tabIndex], reason: '侧栏应选中当前 tab');
 }
 
@@ -684,7 +684,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('AI 助手 tab：窄屏图标栏 4 项可进入，跨断点保持单套导航并可返回书架', (tester) async {
+  testWidgets('AI 助手 tab：窄屏图标栏 5 项可进入，跨断点保持单套导航并可返回书架', (tester) async {
     await _pumpShell(tester, size: const Size(599, 900));
 
     await _tapNav(tester, 'AI 助手');
@@ -709,8 +709,8 @@ void main() {
       expect(_sidebarBoxes(tester, find.byType(AiAssistantTab)), findsOneWidget);
       expect(
         find.byType(SidebarNavTile),
-        findsNWidgets(4),
-        reason: '侧栏应有书架/发现/书源/AI 助手 4 项',
+        findsNWidgets(5),
+        reason: '侧栏应有书架/发现/书源/AI 助手/浏览器 5 项',
       );
       final tile = tester.widget<SidebarNavTile>(
         find.byWidgetPredicate(

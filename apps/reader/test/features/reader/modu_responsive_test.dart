@@ -112,7 +112,7 @@ class _DetailContent extends ReaderContentRepository {
   );
 
   @override
-  Future<List<ChapterInfo>> loadTocFor(ContentBookRef ref) async => _chapters;
+  Future<List<ChapterInfo>> loadTocFor(ContentBookRef ref, {String origin = 'user'}) async => _chapters;
 }
 
 class _DetailController extends ReaderController {

@@ -37,6 +37,11 @@ enum SettingsGroupId {
   navigation('nav', '导航', '侧边栏位置、悬浮抽屉'),
   agent('agent', 'Agent 与运行时', '接入方式、连接服务、安装与更新'),
   appUpdate('app', '应用更新', '检查应用更新、当前版本、下载与安装'),
+  readDownloadCache(
+    'downloadcache',
+    '阅读下载与缓存',
+    '预加载 · 下载范围 · 图片缓存与清理',
+  ),
   sources('sources', '书源与数据', '书源管理、书源草案、缓存管理'),
   about('about', '关于', '关于墨读、开源许可');
 

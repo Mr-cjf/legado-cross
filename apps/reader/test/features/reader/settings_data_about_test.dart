@@ -266,11 +266,15 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    test('其余四个分组返回 null', () {
+    test('其余五个分组返回 null', () {
       expect(settingsDataAboutSection(SettingsGroupId.appearance), isNull);
       expect(settingsDataAboutSection(SettingsGroupId.navigation), isNull);
       expect(settingsDataAboutSection(SettingsGroupId.agent), isNull);
       expect(settingsDataAboutSection(SettingsGroupId.appUpdate), isNull);
+      expect(
+        settingsDataAboutSection(SettingsGroupId.readDownloadCache),
+        isNull,
+      );
     });
   });
 }

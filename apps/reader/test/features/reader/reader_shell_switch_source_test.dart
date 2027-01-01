@@ -160,7 +160,7 @@ class _ShellContent extends ReaderContentRepository {
   Future<BookInfo?> loadBookInfoFor(ContentBookRef ref) async => null;
 
   @override
-  Future<List<ChapterInfo>> loadTocFor(ContentBookRef ref) async {
+  Future<List<ChapterInfo>> loadTocFor(ContentBookRef ref, {String origin = 'user'}) async {
     final source = ref.sourceUrl.trim();
     tocRequests.add(source);
     return switch (source) {

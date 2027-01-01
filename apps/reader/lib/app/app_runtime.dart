@@ -32,6 +32,7 @@ import '../services/agent_host/runtime_installer_impl.dart';
 import '../services/agent_host/runtime_locator_impl.dart';
 import '../services/agent_host/web_agent_host.dart';
 import '../services/agent_host/windows_runtime_update_backend.dart';
+import '../services/browser/browser_service.dart';
 import '../services/debug_ws/debug_ws.dart';
 import '../services/mcp/mcp.dart';
 import 'agent_credentials.dart';
@@ -333,6 +334,11 @@ class AppRuntime {
       debugger: seeded.debugger,
       searchKeyword: config.checkerSearchKeyword,
     );
+    // 浏览器工具服务（Phase 0）：由运行时创建并注入，供 MCP 浏览器工具使用；
+    // 页面控制器由 UI 层在浏览器页创建后通过 attachController 接入；同一 WebView
+    // 控制器（实现 BrowserCookieSyncAdapter）用 attachCookieSync 接入 Cookie 同步。
+    // 生命周期由 AppServices.close（经 ServiceHost.close）统一释放。
+    final browser = BrowserService();
     // 默认装配已登记自建 JS 求值器的关闭句柄与规则变量；追加宿主专属的草案
     // 服务与发现目录缓存时须经 [AppServices.withHostServices] 复制，不能另建
     // 新实例，否则会丢掉这两项（生产 worker 模式下泄漏 worker isolate 与其
@@ -340,6 +346,7 @@ class AppRuntime {
     final services = seeded.withHostServices(
       draftService: draftService,
       discoverCatalogCache: discoverCatalogCache,
+      browser: browser,
     );
     final activity = McpActivityTracker();
     final host = ServiceHost(

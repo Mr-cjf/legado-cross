@@ -28,6 +28,15 @@ const List<String> _expectedToolNames = <String>[
   'check_source',
   'list_drafts',
   'get_draft',
+  'browser_open',
+  'browser_snapshot',
+  'browser_eval_js',
+  'list_pending_browser_requests',
+  'claim_browser_request',
+  'fetch_page',
+  'analyze_html',
+  'get_source_diagnostics',
+  'get_source_failure',
 ];
 
 const String _jsSourceText = '''
@@ -280,7 +289,7 @@ void main() {
       expect(unknown.json['id'], 13);
     });
 
-    test('tools/list 返回全部 15 个工具（无 confirm/cancel）', () async {
+    test('tools/list 返回全部 24 个工具（无 confirm/cancel）', () async {
       final sessionId = await _initializeSession(client);
       final response = await client.postRpc(<String, dynamic>{
         'jsonrpc': '2.0',

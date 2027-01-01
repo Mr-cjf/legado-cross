@@ -13,6 +13,7 @@ import 'package:legado_cross/core/persistence/file_book_source_repository.dart';
 import 'package:legado_cross/core/persistence/file_cookie_store.dart';
 import 'package:legado_cross/core/services/app_services.dart';
 import 'package:legado_cross/services/agent/source_draft_service.dart';
+import 'package:legado_cross/services/browser/browser_service.dart';
 
 import '../../core/parser/parser_test_support.dart';
 
@@ -47,8 +48,9 @@ AppServices buildMcpTestServices({
   AppServicesConfig config = mcpTestServicesConfig,
   SourceHttpClient? innerHttpClient,
   CookieStore? cookieStore,
+  BrowserService? browser,
 }) {
-  return createDefaultAppServices(
+  final services = createDefaultAppServices(
     config: config,
     initialSources: initialSources,
     innerHttpClient:
@@ -59,6 +61,10 @@ AppServices buildMcpTestServices({
     ruleEngine: FakeRuleEngine(keyedRules(rules ?? mcpSearchRules())),
     cookieStore: cookieStore,
   );
+  if (browser == null) return services;
+  // 与生产装配一致：经 withHostServices 复制并注入浏览器服务，保留自建 JS
+  // 求值器的关闭句柄；调用方只持有并关闭返回的副本。
+  return services.withHostServices(browser: browser);
 }
 
 /// 带草案服务的测试装配：临时目录 + FileBookSourceRepository + SourceDraftService。

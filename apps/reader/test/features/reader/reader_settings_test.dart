@@ -18,6 +18,10 @@ void main() {
       expect(settings.marginLevel, 1);
       expect(settings.palette.id, ReaderThemeId.paper);
       expect(settings.pageTurnAnimation, ReaderPageTurnAnimation.cover);
+      expect(settings.preloadImageCount, 2);
+      expect(settings.downloadImageConcurrency, 4);
+      expect(settings.downloadIncludeImages, isTrue);
+      expect(settings.imagePinnedMaxBytes, 1073741824);
     });
   });
 
@@ -418,6 +422,15 @@ void main() {
           'hideStatusBar',
           'pageTurnAnimation',
           'preloadChapterCount',
+          'preloadImageCount',
+          'preloadWifiOnly',
+          'downloadImageConcurrency',
+          'downloadIncludeImages',
+          'imageCacheMaxBytes',
+          'imagePinnedMaxBytes',
+          'castTint',
+          'speechRate',
+          'speechAutoNextChapter',
         },
       );
     });
@@ -573,6 +586,600 @@ void main() {
       expect(base.hashCode, same.hashCode);
       expect(base == other, isFalse);
       expect(base == defaults, isFalse);
+    });
+  });
+
+  group('图文下载与预缓存字段', () {
+    const defaults = ReaderSettings.defaults;
+
+    test('默认值与常量：图片预取 2 章 / 并发 4 / 含图 / 1 GiB 配额', () {
+      expect(defaults.preloadImageCount, 2);
+      expect(defaults.downloadImageConcurrency, 4);
+      expect(defaults.downloadIncludeImages, isTrue);
+      expect(defaults.imagePinnedMaxBytes, 1073741824);
+      expect(const ReaderSettings().preloadImageCount, 2);
+      expect(const ReaderSettings().downloadImageConcurrency, 4);
+      expect(const ReaderSettings().downloadIncludeImages, isTrue);
+      expect(const ReaderSettings().imagePinnedMaxBytes, 1073741824);
+      expect(ReaderSettings.defaultPreloadImageCount, 2);
+      expect(ReaderSettings.minPreloadImageCount, 0);
+      expect(ReaderSettings.maxPreloadImageCount, 24);
+      expect(ReaderSettings.minPreloadImageCount, ReaderSettings.minPreloadChapterCount);
+      expect(ReaderSettings.maxPreloadImageCount, ReaderSettings.maxPreloadChapterCount);
+      expect(ReaderSettings.defaultDownloadImageConcurrency, 4);
+      expect(ReaderSettings.minDownloadImageConcurrency, 1);
+      expect(ReaderSettings.maxDownloadImageConcurrency, 8);
+      expect(ReaderSettings.defaultDownloadIncludeImages, isTrue);
+      expect(
+        const ReaderSettings().downloadIncludeImages,
+        ReaderSettings.defaultDownloadIncludeImages,
+      );
+      expect(ReaderSettings.defaultImagePinnedMaxBytes, 1073741824);
+      expect(ReaderSettings.minImagePinnedMaxBytes, 0);
+      expect(ReaderSettings.maxImagePinnedMaxBytes, 17179869184);
+    });
+
+    test('copyWith 可设置，未指定时保持原值', () {
+      final custom = defaults.copyWith(
+        preloadImageCount: 0,
+        downloadImageConcurrency: 8,
+        downloadIncludeImages: false,
+        imagePinnedMaxBytes: 2147483648,
+      );
+      expect(custom.preloadImageCount, 0);
+      expect(custom.downloadImageConcurrency, 8);
+      expect(custom.downloadIncludeImages, isFalse);
+      expect(custom.imagePinnedMaxBytes, 2147483648);
+
+      final styled = custom.copyWith(fontSize: 24);
+      expect(styled.preloadImageCount, 0);
+      expect(styled.downloadImageConcurrency, 8);
+      expect(styled.downloadIncludeImages, isFalse);
+      expect(styled.imagePinnedMaxBytes, 2147483648);
+      expect(styled.fontSize, 24);
+    });
+
+    test('copyWith 越界值收敛到各自区间', () {
+      expect(defaults.copyWith(preloadImageCount: -1).preloadImageCount, 0);
+      expect(
+        defaults.copyWith(preloadImageCount: 25).preloadImageCount,
+        ReaderSettings.maxPreloadImageCount,
+      );
+      expect(defaults.copyWith(preloadImageCount: 24).preloadImageCount, 24);
+      expect(
+        defaults.copyWith(downloadImageConcurrency: 0).downloadImageConcurrency,
+        ReaderSettings.minDownloadImageConcurrency,
+      );
+      expect(
+        defaults.copyWith(downloadImageConcurrency: -3).downloadImageConcurrency,
+        ReaderSettings.minDownloadImageConcurrency,
+      );
+      expect(
+        defaults.copyWith(downloadImageConcurrency: 9).downloadImageConcurrency,
+        ReaderSettings.maxDownloadImageConcurrency,
+      );
+      expect(
+        defaults.copyWith(imagePinnedMaxBytes: -1).imagePinnedMaxBytes,
+        ReaderSettings.minImagePinnedMaxBytes,
+      );
+      expect(
+        defaults.copyWith(imagePinnedMaxBytes: 1 << 40).imagePinnedMaxBytes,
+        ReaderSettings.maxImagePinnedMaxBytes,
+      );
+    });
+
+    test('JSON 往返保留四个字段且键名为 camelCase', () {
+      final custom = defaults.copyWith(
+        preloadImageCount: 6,
+        downloadImageConcurrency: 3,
+        downloadIncludeImages: false,
+        imagePinnedMaxBytes: 536870912,
+      );
+      final encoded = custom.toJson();
+      expect(encoded['preloadImageCount'], 6);
+      expect(encoded['downloadImageConcurrency'], 3);
+      expect(encoded['downloadIncludeImages'], isFalse);
+      expect(encoded['imagePinnedMaxBytes'], 536870912);
+      final restored = ReaderSettings.fromJson(jsonDecode(jsonEncode(encoded)));
+      expect(restored.preloadImageCount, 6);
+      expect(restored.downloadImageConcurrency, 3);
+      expect(restored.downloadIncludeImages, isFalse);
+      expect(restored.imagePinnedMaxBytes, 536870912);
+      expect(restored, custom);
+      expect(restored.hashCode, custom.hashCode);
+
+      final defaultEncoded = defaults.toJson();
+      expect(defaultEncoded['preloadImageCount'], 2);
+      expect(defaultEncoded['downloadImageConcurrency'], 4);
+      expect(defaultEncoded['downloadIncludeImages'], isTrue);
+      expect(defaultEncoded['imagePinnedMaxBytes'], 1073741824);
+    });
+
+    test('旧 JSON 缺字段时回退默认值', () {
+      final legacy = <String, dynamic>{'fontSize': 22, 'themeId': 'night'};
+      for (final key in <String>[
+        'preloadImageCount',
+        'downloadImageConcurrency',
+        'downloadIncludeImages',
+        'imagePinnedMaxBytes',
+      ]) {
+        expect(legacy.containsKey(key), isFalse);
+      }
+      final parsed = ReaderSettings.fromJson(legacy);
+      expect(parsed.preloadImageCount, 2);
+      expect(parsed.downloadImageConcurrency, 4);
+      expect(
+        parsed.downloadIncludeImages,
+        ReaderSettings.defaultDownloadIncludeImages,
+      );
+      expect(parsed.imagePinnedMaxBytes, 1073741824);
+      expect(parsed.fontSize, 22);
+      expect(parsed.themeId, ReaderThemeId.night);
+    });
+
+    test('非法值回退默认，不抛异常', () {
+      for (final invalid in <Object?>['不是数字', '', true, null, <int>[]]) {
+        final parsed = ReaderSettings.fromJson(<String, dynamic>{
+          'preloadImageCount': invalid,
+          'downloadImageConcurrency': invalid,
+          'imagePinnedMaxBytes': invalid,
+        });
+        expect(
+          parsed.preloadImageCount,
+          ReaderSettings.defaultPreloadImageCount,
+          reason: 'preloadImageCount 非法值 $invalid 应回退默认',
+        );
+        expect(
+          parsed.downloadImageConcurrency,
+          ReaderSettings.defaultDownloadImageConcurrency,
+          reason: 'downloadImageConcurrency 非法值 $invalid 应回退默认',
+        );
+        expect(
+          parsed.imagePinnedMaxBytes,
+          ReaderSettings.defaultImagePinnedMaxBytes,
+          reason: 'imagePinnedMaxBytes 非法值 $invalid 应回退默认',
+        );
+      }
+      for (final invalid in <Object?>['yes', '', 0, 1, null, <String, dynamic>{}]) {
+        expect(
+          ReaderSettings.fromJson(<String, dynamic>{
+            'downloadIncludeImages': invalid,
+          }).downloadIncludeImages,
+          ReaderSettings.defaultDownloadIncludeImages,
+          reason: 'downloadIncludeImages 非法值 $invalid 应回退默认',
+        );
+      }
+      expect(
+        ReaderSettings.fromJson(<String, dynamic>{
+          'preloadImageCount': double.nan,
+          'downloadImageConcurrency': double.infinity,
+          'imagePinnedMaxBytes': double.negativeInfinity,
+        }),
+        ReaderSettings.defaults,
+      );
+      final huge = ReaderSettings.fromJson(<String, dynamic>{
+        'preloadImageCount': 1.5e300,
+        'downloadImageConcurrency': 1.5e300,
+        'imagePinnedMaxBytes': 1.5e300,
+      });
+      expect(huge.preloadImageCount, ReaderSettings.maxPreloadImageCount);
+      expect(
+        huge.downloadImageConcurrency,
+        ReaderSettings.maxDownloadImageConcurrency,
+      );
+      expect(huge.imagePinnedMaxBytes, ReaderSettings.maxImagePinnedMaxBytes);
+    });
+
+    test('越界值与数字字符串被解析并收敛', () {
+      final parsed = ReaderSettings.fromJson(<String, dynamic>{
+        'preloadImageCount': 99,
+        'downloadImageConcurrency': 0,
+        'downloadIncludeImages': false,
+        'imagePinnedMaxBytes': -5,
+      });
+      expect(parsed.preloadImageCount, ReaderSettings.maxPreloadImageCount);
+      expect(
+        parsed.downloadImageConcurrency,
+        ReaderSettings.minDownloadImageConcurrency,
+      );
+      expect(parsed.downloadIncludeImages, isFalse);
+      expect(parsed.imagePinnedMaxBytes, ReaderSettings.minImagePinnedMaxBytes);
+
+      final lower = ReaderSettings.fromJson(<String, dynamic>{
+        'preloadImageCount': -3,
+        'downloadImageConcurrency': 99,
+        'imagePinnedMaxBytes': 1 << 40,
+      });
+      expect(lower.preloadImageCount, ReaderSettings.minPreloadImageCount);
+      expect(
+        lower.downloadImageConcurrency,
+        ReaderSettings.maxDownloadImageConcurrency,
+      );
+      expect(lower.imagePinnedMaxBytes, ReaderSettings.maxImagePinnedMaxBytes);
+
+      final fromStrings = ReaderSettings.fromJson(<String, dynamic>{
+        'preloadImageCount': '6',
+        'downloadImageConcurrency': '3',
+        'imagePinnedMaxBytes': '2147483648',
+      });
+      expect(fromStrings.preloadImageCount, 6);
+      expect(fromStrings.downloadImageConcurrency, 3);
+      expect(fromStrings.imagePinnedMaxBytes, 2147483648);
+
+      final rounded = ReaderSettings.fromJson(<String, dynamic>{
+        'preloadImageCount': 4.6,
+        'downloadImageConcurrency': 5.4,
+        'imagePinnedMaxBytes': 1073741824.0,
+      });
+      expect(rounded.preloadImageCount, 5);
+      expect(rounded.downloadImageConcurrency, 5);
+      expect(rounded.imagePinnedMaxBytes, 1073741824);
+    });
+
+    test('相等性与哈希包含四个新字段', () {
+      final base = defaults.copyWith(
+        preloadImageCount: 6,
+        downloadImageConcurrency: 3,
+        downloadIncludeImages: false,
+        imagePinnedMaxBytes: 536870912,
+      );
+      final same = defaults.copyWith(
+        preloadImageCount: 6,
+        downloadImageConcurrency: 3,
+        downloadIncludeImages: false,
+        imagePinnedMaxBytes: 536870912,
+      );
+      expect(base, same);
+      expect(base.hashCode, same.hashCode);
+      expect(base == defaults, isFalse);
+      expect(defaults.copyWith(preloadImageCount: 3) == defaults, isFalse);
+      expect(
+        defaults.copyWith(downloadImageConcurrency: 5) == defaults,
+        isFalse,
+      );
+      expect(
+        defaults.copyWith(downloadIncludeImages: false) == defaults,
+        isFalse,
+      );
+      expect(
+        defaults.copyWith(imagePinnedMaxBytes: 2147483648) == defaults,
+        isFalse,
+      );
+    });
+  });
+
+  group('多角色朗读设置 castTint / speechRate / speechAutoNextChapter', () {
+    const defaults = ReaderSettings.defaults;
+
+    test('默认值：不着色 / 语速 1.0 / 自动下一章开启', () {
+      expect(defaults.castTint, isFalse);
+      expect(defaults.speechRate, 1.0);
+      expect(defaults.speechAutoNextChapter, isTrue);
+      expect(const ReaderSettings().castTint, isFalse);
+      expect(const ReaderSettings().speechRate, 1.0);
+      expect(const ReaderSettings().speechAutoNextChapter, isTrue);
+      expect(ReaderSettings.defaultSpeechRate, 1.0);
+      expect(ReaderSettings.minSpeechRate, 0.5);
+      expect(ReaderSettings.maxSpeechRate, 2.0);
+    });
+
+    test('copyWith 可设置，未指定时保持原值', () {
+      final custom = defaults.copyWith(
+        castTint: true,
+        speechRate: 1.5,
+        speechAutoNextChapter: false,
+      );
+      expect(custom.castTint, isTrue);
+      expect(custom.speechRate, 1.5);
+      expect(custom.speechAutoNextChapter, isFalse);
+
+      final styled = custom.copyWith(fontSize: 24);
+      expect(styled.castTint, isTrue);
+      expect(styled.speechRate, 1.5);
+      expect(styled.speechAutoNextChapter, isFalse);
+      expect(styled.fontSize, 24);
+    });
+
+    test('copyWith 语速越界收敛到 0.5–2.0', () {
+      expect(defaults.copyWith(speechRate: 0.1).speechRate, 0.5);
+      expect(defaults.copyWith(speechRate: -3).speechRate, 0.5);
+      expect(defaults.copyWith(speechRate: 9).speechRate, 2.0);
+      expect(defaults.copyWith(speechRate: 0.5).speechRate, 0.5);
+      expect(defaults.copyWith(speechRate: 2.0).speechRate, 2.0);
+      expect(defaults.copyWith(speechRate: 1.25).speechRate, 1.25);
+    });
+
+    test('JSON 往返保留三字段且键名为 camelCase', () {
+      final custom = defaults.copyWith(
+        castTint: true,
+        speechRate: 1.25,
+        speechAutoNextChapter: false,
+      );
+      final encoded = custom.toJson();
+      expect(encoded['castTint'], isTrue);
+      expect(encoded['speechRate'], 1.25);
+      expect(encoded['speechAutoNextChapter'], isFalse);
+      final restored = ReaderSettings.fromJson(jsonDecode(jsonEncode(encoded)));
+      expect(restored.castTint, isTrue);
+      expect(restored.speechRate, 1.25);
+      expect(restored.speechAutoNextChapter, isFalse);
+      expect(restored, custom);
+      expect(restored.hashCode, custom.hashCode);
+
+      final defaultEncoded = defaults.toJson();
+      expect(defaultEncoded['castTint'], isFalse);
+      expect(defaultEncoded['speechRate'], 1.0);
+      expect(defaultEncoded['speechAutoNextChapter'], isTrue);
+    });
+
+    test('旧数据缺字段回退默认值', () {
+      final legacy = <String, dynamic>{'fontSize': 22, 'themeId': 'night'};
+      expect(legacy.containsKey('castTint'), isFalse);
+      expect(legacy.containsKey('speechRate'), isFalse);
+      expect(legacy.containsKey('speechAutoNextChapter'), isFalse);
+      final parsed = ReaderSettings.fromJson(legacy);
+      expect(parsed.castTint, isFalse);
+      expect(parsed.speechRate, ReaderSettings.defaultSpeechRate);
+      expect(parsed.speechAutoNextChapter, isTrue);
+      expect(parsed.fontSize, 22);
+      expect(parsed.themeId, ReaderThemeId.night);
+    });
+
+    test('fromJson 越界语速 clamp，非法类型回退默认', () {
+      expect(
+        ReaderSettings.fromJson(<String, dynamic>{
+          'speechRate': 0.1,
+        }).speechRate,
+        ReaderSettings.minSpeechRate,
+      );
+      expect(
+        ReaderSettings.fromJson(<String, dynamic>{
+          'speechRate': 5,
+        }).speechRate,
+        ReaderSettings.maxSpeechRate,
+      );
+      expect(
+        ReaderSettings.fromJson(<String, dynamic>{
+          'speechRate': '1.5',
+        }).speechRate,
+        1.5,
+      );
+      for (final invalid in <Object?>['不是数字', '', true, null, <int>[]]) {
+        expect(
+          ReaderSettings.fromJson(<String, dynamic>{
+            'speechRate': invalid,
+          }).speechRate,
+          ReaderSettings.defaultSpeechRate,
+          reason: '非法语速 $invalid 应回退默认',
+        );
+      }
+      expect(
+        ReaderSettings.fromJson(<String, dynamic>{
+          'speechRate': double.nan,
+        }).speechRate,
+        ReaderSettings.defaultSpeechRate,
+      );
+      expect(
+        ReaderSettings.fromJson(<String, dynamic>{
+          'speechRate': double.infinity,
+        }).speechRate,
+        ReaderSettings.defaultSpeechRate,
+      );
+      for (final invalid in <Object?>[
+        'yes',
+        '',
+        0,
+        1,
+        null,
+        <String, dynamic>{},
+      ]) {
+        final parsed = ReaderSettings.fromJson(<String, dynamic>{
+          'castTint': invalid,
+          'speechAutoNextChapter': invalid,
+        });
+        expect(
+          parsed.castTint,
+          isFalse,
+          reason: '非法 castTint $invalid 应回退 false',
+        );
+        expect(
+          parsed.speechAutoNextChapter,
+          isTrue,
+          reason: '非法 speechAutoNextChapter $invalid 应回退 true',
+        );
+      }
+      final customFlags = ReaderSettings.fromJson(<String, dynamic>{
+        'castTint': true,
+        'speechAutoNextChapter': false,
+      });
+      expect(customFlags.castTint, isTrue);
+      expect(customFlags.speechAutoNextChapter, isFalse);
+      expect(
+        ReaderSettings.fromJson(<String, dynamic>{
+          'castTint': 'yes',
+          'speechAutoNextChapter': 'no',
+        }),
+        ReaderSettings.defaults,
+      );
+    });
+
+    test('相等性与哈希包含三个新字段', () {
+      final base = defaults.copyWith(
+        castTint: true,
+        speechRate: 1.25,
+        speechAutoNextChapter: false,
+      );
+      final same = defaults.copyWith(
+        castTint: true,
+        speechRate: 1.25,
+        speechAutoNextChapter: false,
+      );
+      expect(base, same);
+      expect(base.hashCode, same.hashCode);
+      expect(base == defaults, isFalse);
+      expect(defaults.copyWith(castTint: true) == defaults, isFalse);
+      expect(defaults.copyWith(speechRate: 1.5) == defaults, isFalse);
+      expect(
+        defaults.copyWith(speechAutoNextChapter: false) == defaults,
+        isFalse,
+      );
+    });
+  });
+
+  group('仅 WiFi 预加载 preloadWifiOnly 与可淘汰图片缓存上限 imageCacheMaxBytes', () {
+    const defaults = ReaderSettings.defaults;
+
+    test('默认值：仅 WiFi 预加载默认开启，图片缓存上限 512 MiB', () {
+      expect(defaults.preloadWifiOnly, isTrue);
+      expect(defaults.imageCacheMaxBytes, 536870912);
+      expect(const ReaderSettings().preloadWifiOnly, isTrue);
+      expect(const ReaderSettings().imageCacheMaxBytes, 536870912);
+      expect(ReaderSettings.defaultPreloadWifiOnly, isTrue);
+      expect(ReaderSettings.defaultImageCacheMaxBytes, 536870912);
+      expect(ReaderSettings.minImageCacheMaxBytes, 64 * 1024 * 1024);
+      expect(ReaderSettings.maxImageCacheMaxBytes, 4 * 1024 * 1024 * 1024);
+    });
+
+    test('copyWith 可设置且未指定时保持原值', () {
+      final custom = defaults.copyWith(
+        preloadWifiOnly: false,
+        imageCacheMaxBytes: 2147483648,
+      );
+      expect(custom.preloadWifiOnly, isFalse);
+      expect(custom.imageCacheMaxBytes, 2147483648);
+
+      final styled = custom.copyWith(fontSize: 24);
+      expect(styled.preloadWifiOnly, isFalse);
+      expect(styled.imageCacheMaxBytes, 2147483648);
+      expect(styled.fontSize, 24);
+    });
+
+    test('copyWith 越界值收敛到 64 MiB..4 GiB，档位值原样保留', () {
+      expect(
+        defaults.copyWith(imageCacheMaxBytes: 1).imageCacheMaxBytes,
+        ReaderSettings.minImageCacheMaxBytes,
+      );
+      expect(
+        defaults.copyWith(imageCacheMaxBytes: -1).imageCacheMaxBytes,
+        ReaderSettings.minImageCacheMaxBytes,
+      );
+      expect(
+        defaults.copyWith(imageCacheMaxBytes: 1 << 40).imageCacheMaxBytes,
+        ReaderSettings.maxImageCacheMaxBytes,
+      );
+      // 设置页档位：128 MiB / 256 MiB / 512 MiB / 1 GiB / 2 GiB。
+      for (final level in <int>[128, 256, 512, 1024, 2048]) {
+        final bytes = level * 1024 * 1024;
+        expect(
+          defaults.copyWith(imageCacheMaxBytes: bytes).imageCacheMaxBytes,
+          bytes,
+          reason: '档位 $level MiB 应原样保留',
+        );
+      }
+    });
+
+    test('JSON 往返保留两个字段且键名为 camelCase', () {
+      final custom = defaults.copyWith(
+        preloadWifiOnly: false,
+        imageCacheMaxBytes: 268435456,
+      );
+      final encoded = custom.toJson();
+      expect(encoded['preloadWifiOnly'], isFalse);
+      expect(encoded['imageCacheMaxBytes'], 268435456);
+      final restored = ReaderSettings.fromJson(jsonDecode(jsonEncode(encoded)));
+      expect(restored.preloadWifiOnly, isFalse);
+      expect(restored.imageCacheMaxBytes, 268435456);
+      expect(restored, custom);
+      expect(restored.hashCode, custom.hashCode);
+    });
+
+    test('缺省与非法值回退默认', () {
+      final empty = ReaderSettings.fromJson(<String, dynamic>{});
+      expect(empty.preloadWifiOnly, ReaderSettings.defaultPreloadWifiOnly);
+      expect(empty.imageCacheMaxBytes, ReaderSettings.defaultImageCacheMaxBytes);
+
+      for (final invalid in <Object?>[
+        null,
+        '不是数字',
+        double.nan,
+        double.infinity,
+        <String, dynamic>{},
+      ]) {
+        final parsed = ReaderSettings.fromJson(<String, dynamic>{
+          'preloadWifiOnly': invalid,
+          'imageCacheMaxBytes': invalid,
+        });
+        expect(
+          parsed.preloadWifiOnly,
+          ReaderSettings.defaultPreloadWifiOnly,
+          reason: 'preloadWifiOnly 非法值 $invalid 应回退默认',
+        );
+        expect(
+          parsed.imageCacheMaxBytes,
+          ReaderSettings.defaultImageCacheMaxBytes,
+          reason: 'imageCacheMaxBytes 非法值 $invalid 应回退默认',
+        );
+      }
+      // 数值等非布尔类型同样回退默认（开关只接受 bool）。
+      expect(
+        ReaderSettings.fromJson(<String, dynamic>{
+          'preloadWifiOnly': 1.5e300,
+        }).preloadWifiOnly,
+        ReaderSettings.defaultPreloadWifiOnly,
+      );
+    });
+
+    test('越界值收敛到边界，数字字符串与小数按既有规则解析', () {
+      expect(
+        ReaderSettings.fromJson(<String, dynamic>{
+          'imageCacheMaxBytes': -5,
+        }).imageCacheMaxBytes,
+        ReaderSettings.minImageCacheMaxBytes,
+      );
+      expect(
+        ReaderSettings.fromJson(<String, dynamic>{
+          'imageCacheMaxBytes': 1 << 40,
+        }).imageCacheMaxBytes,
+        ReaderSettings.maxImageCacheMaxBytes,
+      );
+      // 超大浮点数按既有 _jsonInt 规则取整后收敛到上限。
+      expect(
+        ReaderSettings.fromJson(<String, dynamic>{
+          'imageCacheMaxBytes': 1.5e300,
+        }).imageCacheMaxBytes,
+        ReaderSettings.maxImageCacheMaxBytes,
+      );
+      expect(
+        ReaderSettings.fromJson(<String, dynamic>{
+          'imageCacheMaxBytes': '268435456',
+          'preloadWifiOnly': false,
+        }).imageCacheMaxBytes,
+        268435456,
+      );
+      expect(
+        ReaderSettings.fromJson(<String, dynamic>{
+          'imageCacheMaxBytes': 536870912.0,
+        }).imageCacheMaxBytes,
+        536870912,
+      );
+    });
+
+    test('相等性与哈希包含两个新字段', () {
+      expect(defaults.copyWith(preloadWifiOnly: false) == defaults, isFalse);
+      expect(
+        defaults.copyWith(imageCacheMaxBytes: 268435456) == defaults,
+        isFalse,
+      );
+      final sameA = defaults.copyWith(
+        preloadWifiOnly: false,
+        imageCacheMaxBytes: 1073741824,
+      );
+      final sameB = defaults.copyWith(
+        preloadWifiOnly: false,
+        imageCacheMaxBytes: 1073741824,
+      );
+      expect(sameA, sameB);
+      expect(sameA.hashCode, sameB.hashCode);
     });
   });
 }

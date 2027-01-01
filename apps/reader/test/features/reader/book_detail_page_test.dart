@@ -72,7 +72,7 @@ class _DetailContent extends ReaderContentRepository {
   }
 
   @override
-  Future<List<ChapterInfo>> loadTocFor(ContentBookRef ref) async {
+  Future<List<ChapterInfo>> loadTocFor(ContentBookRef ref, {String origin = 'user'}) async {
     events.add('directory');
     directories.add(ref);
     final load = directory;

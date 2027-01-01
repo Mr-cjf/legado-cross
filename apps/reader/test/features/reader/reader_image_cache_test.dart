@@ -173,5 +173,51 @@ void main() {
       expect(await cache.lookup(url), isNotNull);
       expect(await cache.totalBytes(), 8);
     });
+
+    test('maxBytes 运行时可更新：后续淘汰按新上限执行', () async {
+      final cache = ReaderImageCache(rootDir: cacheDir(), maxBytes: 12);
+      for (final id in <String>['a', 'b', 'c']) {
+        await cache.put(imageUrl(id), bytesOf(4));
+      }
+      expect(await cache.totalBytes(), 12);
+
+      // 运行中把上限从 12 调到 6（如设置项 imageCacheMaxBytes 变更）。
+      cache.maxBytes = 6;
+      expect(cache.maxBytes, 6);
+
+      // 写入第 4 张：总量 14 > 6，按 mtime 升序淘汰最旧，直到不超 6。
+      await cache.put(imageUrl('d'), bytesOf(2));
+      expect(await cache.lookup(imageUrl('a')), isNull);
+      expect(await cache.lookup(imageUrl('b')), isNull);
+      expect(await cache.lookup(imageUrl('c')), isNotNull);
+      expect(await cache.lookup(imageUrl('d')), isNotNull);
+      expect(await cache.totalBytes(), 6);
+    });
+
+    test('调低上限后 trimToLimit 立即淘汰最旧文件到新上限', () async {
+      final cache = ReaderImageCache(rootDir: cacheDir(), maxBytes: 100);
+      for (final id in <String>['a', 'b', 'c']) {
+        await cache.put(imageUrl(id), bytesOf(4));
+      }
+      expect(await cache.totalBytes(), 12);
+
+      cache.maxBytes = 8;
+      await cache.trimToLimit();
+      expect(await cache.totalBytes(), 8);
+      expect(await cache.lookup(imageUrl('a')), isNull);
+      expect(await cache.lookup(imageUrl('b')), isNotNull);
+      expect(await cache.lookup(imageUrl('c')), isNotNull);
+
+      // 已满足上限时再次 trim 不删除任何文件。
+      await cache.trimToLimit();
+      expect(await cache.totalBytes(), 8);
+    });
+
+    test('maxBytes 必须为正数：运行时传入 0 或负数抛出 ArgumentError', () {
+      final cache = ReaderImageCache(rootDir: cacheDir(), maxBytes: 8);
+      expect(() => cache.maxBytes = 0, throwsArgumentError);
+      expect(() => cache.maxBytes = -1, throwsArgumentError);
+      expect(cache.maxBytes, 8, reason: '非法赋值不应改动当前上限');
+    });
   });
 }

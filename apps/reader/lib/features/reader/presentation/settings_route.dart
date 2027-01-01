@@ -6,7 +6,11 @@
 ///   写回）；
 /// - Agent 与运行时 → [SettingsAgentSection]（复用接入控制器与运行时更新区）；
 /// - 应用更新 → [SettingsAppUpdateSection]（复用应用级更新管理器）；
+/// - 阅读下载与缓存 → [SettingsDownloadCacheSection]（预加载 / 下载 / 缓存与存储）；
 /// - 书源与数据 → [SettingsSourcesSection]、关于 → [SettingsAboutSection]。
+///
+/// 缓存管理入口只保留在「阅读下载与缓存」分区（U-46 迁移）；「书源与数据」
+/// 分组不再注入缓存摘要与打开回调，旧入口不渲染。
 ///
 /// 所有分组共用设置页骨架的三档外壳、返回规则与状态保持（见
 /// `settings_page.dart` 与 `docs/design/modu-ui-handoff/settings-module/README.md`）。
@@ -24,6 +28,7 @@ import 'agent_integration_panel.dart';
 import 'reader_theme.dart';
 import 'settings_app_update_section.dart';
 import 'settings_data_about_section.dart';
+import 'settings_download_cache_section.dart';
 import 'settings_page.dart';
 import 'settings_preferences_section.dart';
 
@@ -46,6 +51,7 @@ class SettingsRouteConfig {
     this.sourceCount,
     this.draftCount,
     this.cacheLabel,
+    this.cacheLabelReader,
     this.onOpenSources,
     this.onOpenDrafts,
     this.onOpenCache,
@@ -93,14 +99,21 @@ class SettingsRouteConfig {
   /// 缓存占用文案（如 `86 MB`）；与 [onOpenCache] 同为 null 时不显示缓存入口。
   final String? cacheLabel;
 
+  /// 可重读的缓存占用摘要（返回如 `86 MB`；读取失败返回「读取失败」）。
+  ///
+  /// 注入后「阅读下载与缓存」的缓存管理入口在管理页返回（清理后）重读并
+  /// 刷新显示，避免入口摘要停留在打开设置路由时的一次性快照。
+  final Future<String?> Function()? cacheLabelReader;
+
   /// 打开现有书源管理页。
   final VoidCallback? onOpenSources;
 
   /// 进入书源草案处理。
   final VoidCallback? onOpenDrafts;
 
-  /// 进入缓存管理（分类占用与二次确认由调用方负责）。
-  final VoidCallback? onOpenCache;
+  /// 进入缓存管理（分类占用与二次确认由调用方负责）；返回的 Future 在管理页
+  /// 关闭后完成，供入口行重读摘要。
+  final Future<void> Function()? onOpenCache;
 
   /// 打开关于信息（缺省原地展开产品信息）。
   final VoidCallback? onOpenAbout;
@@ -151,15 +164,23 @@ SettingsGroupContentBuilder _buildGroupContent(SettingsRouteConfig config) {
           );
         }
         return SettingsAppUpdateSection(manager: manager);
+      case SettingsGroupId.readDownloadCache:
+        return SettingsDownloadCacheSection(
+          settings: config.currentSettings,
+          onChanged: config.onSettingsChanged,
+          cacheLabel: config.cacheLabel,
+          cacheLabelReader: config.cacheLabelReader,
+          onOpenCache: config.onOpenCache,
+        );
       case SettingsGroupId.sources:
+        // U-46 迁移：缓存管理入口已迁至「阅读下载与缓存」分区，此处不再注入
+        // cacheLabel / onOpenCache（旧入口不渲染，避免重复入口）。
         return SettingsSourcesSection(
           controller: config.agentController,
           sourceCount: config.sourceCount,
           draftCount: config.draftCount,
-          cacheLabel: config.cacheLabel,
           onOpenSources: config.onOpenSources,
           onOpenDrafts: config.onOpenDrafts,
-          onOpenCache: config.onOpenCache,
         );
       case SettingsGroupId.about:
         return SettingsAboutSection(
@@ -194,9 +215,19 @@ SettingsGroupSummaryBuilder buildSettingsGroupSummary(
         return group.summary;
       case SettingsGroupId.appUpdate:
         return version == null ? group.summary : '当前版本 $version · 检查并安装更新';
+      case SettingsGroupId.readDownloadCache:
+        final settings = config.currentSettings;
+        final preload = settings.preloadChapterCount == 0
+            ? '预加载关闭'
+            : '预加载 ${settings.preloadChapterCount} 章';
+        final scope = settings.downloadIncludeImages
+            ? '整本下载包含图片'
+            : '整本下载仅正文';
+        return '$preload · $scope';
       case SettingsGroupId.sources:
         final sources = config.sourceCount;
-        if (sources == null) return group.summary;
+        // 「书源与数据」分组不再渲染缓存入口，回退文案也不提缓存管理。
+        if (sources == null) return '书源管理、书源草案';
         final drafts = config.draftCount ?? 0;
         return '书源 $sources 个 · 书源草案 $drafts 份';
       case SettingsGroupId.about:

@@ -22,7 +22,7 @@ class _CachedContent extends ReaderContentRepository {
   final List<int> loaded = <int>[];
 
   @override
-  Future<List<ChapterInfo>> loadTocFor(ContentBookRef ref) async => [
+  Future<List<ChapterInfo>> loadTocFor(ContentBookRef ref, {String origin = 'user'}) async => [
     for (var index = 0; index < titles.length; index++)
       ChapterInfo(title: titles[index], url: 'https://text.test/c/$index'),
   ];

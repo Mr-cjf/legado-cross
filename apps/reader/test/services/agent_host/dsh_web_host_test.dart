@@ -8,6 +8,7 @@ import 'package:legado_cross/services/agent_host/agent_host.dart';
 import 'package:legado_cross/services/agent_host/agent_patch_builder.dart';
 import 'package:legado_cross/services/agent_host/agent_process_launcher.dart';
 import 'package:legado_cross/services/agent_host/dsh_web_host.dart';
+import 'package:legado_cross/services/agent_host/source_generation_sop.dart';
 import 'package:legado_cross/services/agent_host/web_agent_host.dart';
 
 const String _apiKey = 'sk-test-api-key-SECRET-1';
@@ -164,8 +165,14 @@ ResolvedAgentLaunchConfig _buildConfig(Directory temp) {
 
 /// 等 start() 完成进程启动与 stdout 订阅。
 Future<void> _waitUntilRunning(DshWebHost host, _FakeLauncher launcher) async {
-  for (var i = 0; i < 200 && !(launcher.launchCalls > 0 && host.isRunning); i++) {
-    await Future<void>.delayed(Duration.zero);
+  // 启动前有 SOP / patch 的异步文件写入，仅让出微任务不足以等到 launch；
+  // 用真实时间轮询（上限 10 秒），确保进程已拉起。
+  final deadline = DateTime.now().add(const Duration(seconds: 10));
+  while (!(launcher.launchCalls > 0 && host.isRunning)) {
+    if (DateTime.now().isAfter(deadline)) {
+      fail('dsh Web host did not start within 10 seconds');
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 5));
   }
   // 再多让出两轮，确保 _waitForListenUri 的订阅已建立。
   await Future<void>.delayed(Duration.zero);
@@ -277,7 +284,8 @@ void main() {
           '--profile',
           'web',
           '--patch',
-          '${config.patchesDirectory}/$legadoMcpPatchFileName',
+          '${config.patchesDirectory}/$legadoMcpPatchFileName'
+              .replaceAll('\\', '/'),
           '--port',
           '0',
           '--no-open',
@@ -371,8 +379,10 @@ void main() {
       expect(host.isRunning, isTrue);
 
       // 参数：--profile web --patch <patch 文件> --port 0 --no-open
+      // writeLegadoMcpPatchFile 会把目录规范为正斜杠，期望值同步规范化。
       final expectedPatchPath =
-          '${config.patchesDirectory}/$legadoMcpPatchFileName';
+          '${config.patchesDirectory}/$legadoMcpPatchFileName'
+              .replaceAll('\\', '/');
       expect(launcher.executablePath, _runtime.executablePath);
       expect(launcher.arguments, <String>[
         '--profile',
@@ -602,6 +612,65 @@ void main() {
         host.start(),
         _throwsHostError(AgentHostErrorCode.hostAlreadyStarted),
       );
+      await host.stop();
+    });
+
+    test('启动前写入书源生成 SOP 到 DSH_HOME/AGENTS.md', () async {
+      final config = _buildConfig(temp);
+      final process = _FakeDshProcess();
+      final launcher = _FakeLauncher(process);
+      final host = DshWebHost(
+        launchConfig: config,
+        launcher: launcher,
+        isWindows: false,
+        inheritedEnvironment: const <String, String>{},
+      );
+
+      final future = host.start();
+      await _waitUntilRunning(host, launcher);
+      // 写入发生在拉起 dsh 进程之前：进程刚启动时 SOP 已经在 DSH_HOME 中。
+      final sopFile = File('${config.dshHome}/$sourceGenerationSopFileName');
+      expect(sopFile.existsSync(), isTrue);
+      final content = sopFile.readAsStringSync();
+      expect(content, sourceGenerationSop);
+      expect(content.split('\n').first, sourceGenerationSopManagedMarker);
+      expect(host.diagnostics, isEmpty);
+
+      process.emitLine('http://127.0.0.1:4321/?token=$_webToken');
+      final uri = await future;
+      expect(uri.port, 4321);
+      expect(launcher.launchCalls, 1);
+      await host.stop();
+    });
+
+    test('SOP 写入失败只记录诊断，不阻断 dsh 启动', () async {
+      final config = _buildConfig(temp);
+      // 用同名目录占住 AGENTS.md 路径，使 SOP 写入失败。
+      Directory(
+        '${config.dshHome}/$sourceGenerationSopFileName',
+      ).createSync(recursive: true);
+      final process = _FakeDshProcess();
+      final launcher = _FakeLauncher(process);
+      final host = DshWebHost(
+        launchConfig: config,
+        launcher: launcher,
+        isWindows: false,
+        inheritedEnvironment: const <String, String>{},
+      );
+
+      final future = host.start();
+      await _waitUntilRunning(host, launcher);
+      expect(
+        host.diagnostics.any(
+          (line) => line.contains('source generation SOP injection failed'),
+        ),
+        isTrue,
+      );
+      process.emitLine('http://127.0.0.1:4321/?token=$_webToken');
+      final uri = await future;
+      expect(uri.port, 4321);
+      expect(launcher.launchCalls, 1);
+      expect(host.isRunning, isTrue);
       await host.stop();
     });
   });

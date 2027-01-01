@@ -84,7 +84,7 @@ class _TurnContent extends ReaderContentRepository {
   Future<BookInfo?> loadBookInfoFor(ContentBookRef ref) async => null;
 
   @override
-  Future<List<ChapterInfo>> loadTocFor(ContentBookRef ref) async => _chapters;
+  Future<List<ChapterInfo>> loadTocFor(ContentBookRef ref, {String origin = 'user'}) async => _chapters;
 
   @override
   Future<ChapterText> loadChapterFor(ContentBookRef ref, int index) async {

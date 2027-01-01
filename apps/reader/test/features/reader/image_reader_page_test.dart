@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart' show SynchronousFuture;
@@ -10,10 +11,12 @@ import 'package:legado_cross/core/models/book_source.dart';
 import 'package:legado_cross/core/parser/content_blocks.dart';
 import 'package:legado_cross/core/parser/source_dispatch.dart'
     show bookSourceTypeImage;
-import 'package:legado_cross/features/reader/data/book_download_manager.dart';
 import 'package:legado_cross/features/reader/data/reader_content_repository.dart';
 import 'package:legado_cross/features/reader/data/reader_controller.dart';
 import 'package:legado_cross/features/reader/data/reader_image_cache.dart';
+import 'package:legado_cross/features/reader/data/reader_image_offline_store.dart';
+import 'package:legado_cross/features/reader/data/reader_image_service.dart';
+import 'package:legado_cross/features/reader/data/reader_image_uri.dart';
 import 'package:legado_cross/features/reader/data/reader_models.dart';
 import 'package:legado_cross/features/reader/data/reader_settings.dart';
 import 'package:legado_cross/features/reader/data/reader_storage.dart';
@@ -182,6 +185,9 @@ class _StubHttpClient implements HttpClient {
   bool autoUncompress = true;
 
   @override
+  Duration? connectionTimeout;
+
+  @override
   Future<HttpClientRequest> getUrl(Uri url) async {
     _overrides.requested.add(url);
     return _StubHttpClientRequest(_overrides, url);
@@ -228,6 +234,11 @@ class _StubHttpHeaders implements HttpHeaders {
   }
 
   @override
+  void removeAll(String name) {
+    values.remove(name.toLowerCase());
+  }
+
+  @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
@@ -239,6 +250,9 @@ class _StubHttpClientResponse extends Stream<List<int>>
 
   @override
   int get statusCode => 200;
+
+  @override
+  int get contentLength => bytes.length;
 
   @override
   StreamSubscription<List<int>> listen(
@@ -1532,7 +1546,7 @@ void main() {
     expect(lastBlock.top, lessThan(scrollRect.bottom));
     expect(lastBlock.bottom, greaterThan(scrollRect.top));
 
-    // 更多菜单：原页头的换源/刷新/下载与书名、章节路径、来源元信息全部可见可操作。
+    // 更多菜单：换源/下载与书名、章节路径、来源元信息可见可操作；刷新已移到顶栏独立按钮。
     final more = find.byTooltip('更多');
     Future<void> openMenu() async {
       await tester.tap(more);
@@ -1545,7 +1559,7 @@ void main() {
     expect(find.text('来源：海图书房'), findsOneWidget);
     expect(find.text('书籍详情'), findsOneWidget);
     expect(find.text('换源'), findsOneWidget);
-    expect(find.text('刷新'), findsOneWidget);
+    expect(find.text('刷新'), findsNothing, reason: '更多菜单不再保留「刷新」项');
     expect(find.text('下载'), findsOneWidget);
     expect(find.text('夜读'), findsOneWidget);
     expect(find.text('加入书架'), findsOneWidget);
@@ -1561,13 +1575,12 @@ void main() {
     expect(downloads.single.id, _book.id);
 
     final loadsBeforeRefresh = requested.length;
-    await openMenu();
-    await tester.tap(find.text('刷新'));
+    await tester.tap(find.byTooltip('刷新'));
     await tester.pumpAndSettle();
     expect(
       requested.length,
       loadsBeforeRefresh + 1,
-      reason: '更多菜单「刷新」应重新加载当前章',
+      reason: '顶栏刷新按钮应重新加载当前章',
     );
     expect(requested.last, 0);
 
@@ -2459,122 +2472,29 @@ void main() {
     expect(loads, [0, 1]);
   });
 
-  testWidgets('更多菜单「下载」下载当前章，完成后提示并显示已下载态', (tester) async {
-    final gate = Completer<List<int>?>();
-    final cache = _MemoryImageCache();
-    const chapter = ChapterText(
-      title: '海边',
-      content: '',
-      fromCache: true,
-      blocks: [
-        ContentBlock(
-          type: ContentBlock.typeImage,
-          src: 'https://pics.example/download.png',
-          referer: 'https://pics.example/',
-          alt: '下载图',
-        ),
-      ],
-    );
-    final controller = _controller(
-      _FixtureRepository(
-        toc: const [
-          ChapterInfo(title: '海边', url: 'https://pictures.example/book/first'),
-        ],
-        onChapter: (_) async => chapter,
-      ),
-    );
-    final content = controller.content;
-    final manager = BookDownloadManager(
-      loader: content.loadChapter,
-      tocLoader: content.loadToc,
-      imageFetcher: (url, {referer}) => gate.future,
-      imageCache: cache,
-    );
-    addTearDown(manager.dispose);
+  testWidgets('图文更多菜单：未注入 onDownload 时隐藏下载入口', (tester) async {
+    // 旧内置下载器已删除：下载统一由外壳通过 onDownload 打开整本下载面板，
+    // 未注入回调时菜单不得展示无法工作的下载项。
+    final controller = _controller(_FixtureRepository());
     await _pumpReader(
       tester,
       ReaderPage(
         book: _book,
         controller: controller,
         imageLoader: (_) => _PendingImage()..complete(),
-        imageCache: cache,
-        downloadManager: manager,
-      ),
-    );
-    await tester.pumpAndSettle();
-
-    // 菜单「下载」在缺少 onDownload 回调时也可点击并触发内置下载。
-    await tester.tap(find.byTooltip('更多'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('下载'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 100));
-    expect(find.text('正在下载本章…'), findsOneWidget, reason: '下载开始应提示进度');
-    expect(manager.isChapterDownloaded(_book.id, 0), isFalse);
-
-    gate.complete(_testPng);
-    await tester.pumpAndSettle();
-    expect(
-      manager.isChapterDownloaded(_book.id, 0),
-      isTrue,
-      reason: '下载完成应标记本章已下载',
-    );
-    expect(
-      cache.stored.keys,
-      contains('https://pics.example/download.png'),
-      reason: '下载到的图片应写入图片磁盘缓存',
-    );
-    expect(find.text('本章已下载'), findsOneWidget, reason: '下载完成应提示本章已下载');
-
-    // 已下载后菜单文案变为「已下载」，点击只提示不再重复下载。
-    await tester.tap(find.byTooltip('更多'));
-    await tester.pumpAndSettle();
-    expect(find.text('已下载'), findsOneWidget);
-    expect(find.text('下载'), findsNothing);
-    await tester.tap(find.text('已下载'));
-    await tester.pumpAndSettle();
-    expect(find.text('本章已下载'), findsOneWidget);
-  });
-
-  testWidgets('更多菜单「下载整本」按目录下载全部章节', (tester) async {
-    final cache = _MemoryImageCache();
-    final controller = _controller(
-      _FixtureRepository(
-        toc: const [
-          ChapterInfo(title: '海边', url: 'https://pictures.example/book/first'),
-          ChapterInfo(title: '归航', url: 'https://pictures.example/book/second'),
-        ],
-        onChapter: (index) async => index == 0 ? _mixedChapter : _nextChapter,
-      ),
-    );
-    final content = controller.content;
-    final manager = BookDownloadManager(
-      loader: content.loadChapter,
-      tocLoader: content.loadToc,
-      imageFetcher: (url, {referer}) async => _testPng,
-      imageCache: cache,
-    );
-    addTearDown(manager.dispose);
-    await _pumpReader(
-      tester,
-      ReaderPage(
-        book: _book,
-        controller: controller,
-        imageLoader: (_) => _PendingImage()..complete(),
-        downloadManager: manager,
       ),
     );
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('更多'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('下载整本'));
-    await tester.pumpAndSettle();
-    expect(manager.isChapterDownloaded(_book.id, 0), isTrue);
+    expect(find.text('下载'), findsNothing, reason: '无外壳下载回调时隐藏「下载」');
     expect(
-      manager.isChapterDownloaded(_book.id, 1),
-      isTrue,
-      reason: '下载整本应下载目录中的全部章节',
+      find.text('下载整本'),
+      findsNothing,
+      reason: '无外壳下载回调时隐藏「下载整本」',
     );
+    expect(find.text('书籍详情'), findsOneWidget, reason: '其他菜单项不受影响');
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('ReaderPage 与 ImageReaderPage 都把磁盘缓存透传给图文流', (tester) async {
@@ -2628,6 +2548,347 @@ void main() {
       same(cache),
       reason: 'ImageReaderPage 的磁盘缓存应经阅读页透传到图文流',
     );
+  });
+
+  testWidgets('离线固定层命中合法图时直接渲染，不调用 ensure', (tester) async {
+    final temp = Directory.systemTemp.createTempSync('legado_reader_pinned_');
+    addTearDown(() {
+      if (temp.existsSync()) temp.deleteSync(recursive: true);
+    });
+    final offline = ReaderImageOfflineStore(
+      rootDir: Directory('${temp.path}${Platform.pathSeparator}pinned'),
+    );
+    final cache = ReaderImageCache(
+      rootDir: Directory('${temp.path}${Platform.pathSeparator}cache'),
+    );
+    const src = 'https://pics.example/pinned.png';
+    final uri = Uri.parse(src);
+    final bookHash = bookHashOf('image-book');
+    expect(
+      await tester.runAsync(() => offline.pin(bookHash, uri, _testPng)),
+      isTrue,
+      reason: '夹具应能写入离线固定层',
+    );
+    var fetchCalls = 0;
+    final service = ReaderImageService(
+      evictableCache: cache,
+      offlineStore: offline,
+      fetcher: (uri, headers) async {
+        fetchCalls++;
+        return ImageFetchResponse.ok(_testPng);
+      },
+      sleep: (_) async {},
+    );
+    final scroll = ScrollController();
+    addTearDown(scroll.dispose);
+    await _pumpReader(
+      tester,
+      Scaffold(
+        body: ReaderImageFlow(
+          chapter: const ChapterText(
+            title: '固定层',
+            content: '',
+            fromCache: true,
+            blocks: [
+              ContentBlock(type: ContentBlock.typeImage, src: src, alt: '固定图'),
+            ],
+          ),
+          settings: ReaderSettings.moduDefaults,
+          paper: ReaderPaper.white,
+          controller: scroll,
+          initialFraction: 0,
+          zoom: 1,
+          brightness: 1,
+          imageService: service,
+          bookId: 'image-book',
+          onPositionChanged: (_) {},
+          onZoomChanged: (_) {},
+        ),
+      ),
+    );
+    await _pumpUntil(
+      tester,
+      () => find.byType(RawImage).evaluate().isNotEmpty,
+      attempts: 100,
+    );
+    expect(find.byType(RawImage), findsOneWidget);
+    expect(fetchCalls, 0, reason: '离线固定层命中合法图时不应调用 ensure/网络');
+    expect(
+      await tester.runAsync(() => cache.lookup(uri)),
+      isNull,
+      reason: '离线固定层命中合法图时不应写可淘汰层',
+    );
+  });
+
+  testWidgets('离线固定层命中损坏或空文件时回退 ensure 取图并覆盖修复 pin', (tester) async {
+    final temp = Directory.systemTemp.createTempSync('legado_reader_pinned_');
+    addTearDown(() {
+      if (temp.existsSync()) temp.deleteSync(recursive: true);
+    });
+    final offline = ReaderImageOfflineStore(
+      rootDir: Directory('${temp.path}${Platform.pathSeparator}pinned'),
+    );
+    final cache = ReaderImageCache(
+      rootDir: Directory('${temp.path}${Platform.pathSeparator}cache'),
+    );
+    final bookHash = bookHashOf('image-book');
+    var fetchCalls = 0;
+    final service = ReaderImageService(
+      evictableCache: cache,
+      offlineStore: offline,
+      fetcher: (uri, headers) async {
+        fetchCalls++;
+        return ImageFetchResponse.ok(_testPng);
+      },
+      sleep: (_) async {},
+    );
+
+    Future<Uint8List?> pinnedBytes(Uri uri) async {
+      final file = await offline.lookup(bookHash, uri);
+      return file?.readAsBytes();
+    }
+
+    Future<void> pumpFlow(String src, Key key) async {
+      final scroll = ScrollController();
+      addTearDown(scroll.dispose);
+      await _pumpReader(
+        tester,
+        Scaffold(
+          body: ReaderImageFlow(
+            key: key,
+            chapter: ChapterText(
+              title: '坏固定层',
+              content: '',
+              fromCache: true,
+              blocks: [
+                ContentBlock(
+                  type: ContentBlock.typeImage,
+                  src: src,
+                  alt: '坏固定图',
+                ),
+              ],
+            ),
+            settings: ReaderSettings.moduDefaults,
+            paper: ReaderPaper.white,
+            controller: scroll,
+            initialFraction: 0,
+            zoom: 1,
+            brightness: 1,
+            imageService: service,
+            bookId: 'image-book',
+            onPositionChanged: (_) {},
+            onZoomChanged: (_) {},
+          ),
+        ),
+      );
+    }
+
+    // 损坏文件：固定层里存的是 HTML 错误页（magic bytes 不合法）。
+    const corruptedSrc = 'https://pics.example/corrupted.png';
+    final corruptedUri = Uri.parse(corruptedSrc);
+    expect(
+      await tester.runAsync(
+        () => offline.pin(
+          bookHash,
+          corruptedUri,
+          utf8.encode('<html>404</html>'),
+        ),
+      ),
+      isTrue,
+    );
+    await pumpFlow(corruptedSrc, const ValueKey('flow-corrupted'));
+    await _pumpUntil(
+      tester,
+      () => find.byType(RawImage).evaluate().isNotEmpty,
+      attempts: 100,
+    );
+    expect(find.byType(RawImage), findsOneWidget, reason: '坏 pin 应回退 ensure 并成功渲染');
+    expect(find.text('图片加载失败'), findsNothing);
+    expect(fetchCalls, 1, reason: '坏 pin 视作未命中，回退 ensure 取图');
+    expect(
+      await tester.runAsync(() => pinnedBytes(corruptedUri)),
+      _testPng,
+      reason: 'ensure 成功后应覆盖修复坏 pin',
+    );
+
+    // 空文件：同样视作未命中并修复。
+    const emptySrc = 'https://pics.example/empty.png';
+    final emptyUri = Uri.parse(emptySrc);
+    expect(
+      await tester.runAsync(() => offline.pin(bookHash, emptyUri, _testPng)),
+      isTrue,
+    );
+    await tester.runAsync(() async {
+      final file = await offline.lookup(bookHash, emptyUri);
+      await file!.writeAsBytes(const <int>[]);
+    });
+    await pumpFlow(emptySrc, const ValueKey('flow-empty'));
+    await _pumpUntil(
+      tester,
+      () => find.byType(RawImage).evaluate().isNotEmpty,
+      attempts: 100,
+    );
+    expect(find.byType(RawImage), findsOneWidget, reason: '空 pin 应回退 ensure 并成功渲染');
+    expect(fetchCalls, 2, reason: '空文件视作未命中，回退 ensure 取图');
+    expect(
+      await tester.runAsync(() => pinnedBytes(emptyUri)),
+      _testPng,
+      reason: 'ensure 成功后应覆盖修复空 pin',
+    );
+
+    // 修复后的 pin 再次进入阅读页时直接命中，不再触发取图。
+    await pumpFlow(corruptedSrc, const ValueKey('flow-repaired'));
+    await _pumpUntil(
+      tester,
+      () => find.byType(RawImage).evaluate().isNotEmpty,
+      attempts: 100,
+    );
+    expect(find.byType(RawImage), findsOneWidget);
+    expect(fetchCalls, 2, reason: '修复后的合法 pin 应直接命中，不再调用 ensure');
+  });
+
+  testWidgets('重试时负缓存绕过只对本次取图生效一次', (tester) async {
+    final temp = Directory.systemTemp.createTempSync('legado_reader_retry_');
+    addTearDown(() {
+      if (temp.existsSync()) temp.deleteSync(recursive: true);
+    });
+    final offline = ReaderImageOfflineStore(
+      rootDir: Directory('${temp.path}${Platform.pathSeparator}pinned'),
+    );
+    final cache = ReaderImageCache(
+      rootDir: Directory('${temp.path}${Platform.pathSeparator}cache'),
+    );
+    var fetchCalls = 0;
+    final service = ReaderImageService(
+      evictableCache: cache,
+      offlineStore: offline,
+      fetcher: (uri, headers) async {
+        fetchCalls++;
+        return ImageFetchResponse.http(404, 'Not Found');
+      },
+      sleep: (_) async {},
+    );
+    const src = 'https://pics.example/missing.png';
+    final scroll = ScrollController();
+    addTearDown(scroll.dispose);
+    await _pumpReader(
+      tester,
+      Scaffold(
+        body: ReaderImageFlow(
+          chapter: const ChapterText(
+            title: '重试',
+            content: '',
+            fromCache: true,
+            blocks: [
+              ContentBlock(type: ContentBlock.typeImage, src: src, alt: '缺图'),
+            ],
+          ),
+          settings: ReaderSettings.moduDefaults,
+          paper: ReaderPaper.white,
+          controller: scroll,
+          initialFraction: 0,
+          zoom: 1,
+          brightness: 1,
+          imageService: service,
+          bookId: 'image-book',
+          onPositionChanged: (_) {},
+          onZoomChanged: (_) {},
+        ),
+      ),
+    );
+    await _pumpUntil(
+      tester,
+      () => find.text('图片加载失败').evaluate().isNotEmpty,
+      attempts: 100,
+    );
+    expect(find.text('图片加载失败'), findsOneWidget);
+    expect(fetchCalls, 1, reason: '首次取图 404 记入负缓存');
+    expect(service.negativeCacheLength, 1);
+
+    // 重试：负缓存绕过只生效一次，恰好再发起一次网络请求（仍 404）。
+    await tester.tap(find.text('重试'));
+    await tester.pump();
+    await _pumpUntil(tester, () => fetchCalls == 2, attempts: 100);
+    expect(fetchCalls, 2, reason: '重试绕过负缓存一次，再发起一次请求');
+    await _pumpUntil(
+      tester,
+      () => find.text('图片加载失败').evaluate().isNotEmpty,
+      attempts: 100,
+    );
+    expect(find.text('图片加载失败'), findsOneWidget);
+    expect(service.negativeCacheLength, 1);
+
+    // 第二次重试同样只放行一次；失败后不重复取图，负缓存继续拦截。
+    await tester.tap(find.text('重试'));
+    await tester.pump();
+    await _pumpUntil(tester, () => fetchCalls == 3, attempts: 100);
+    expect(fetchCalls, 3);
+    await _pumpUntil(
+      tester,
+      () => find.text('图片加载失败').evaluate().isNotEmpty,
+      attempts: 100,
+    );
+    await tester.pump(const Duration(seconds: 1));
+    expect(fetchCalls, 3, reason: '负缓存绕过只对一次取图生效，失败后继续被负缓存拦截');
+  });
+
+  testWidgets('ReaderPage 注入 imageService 时复用其可淘汰缓存', (tester) async {
+    final temp = Directory.systemTemp.createTempSync('legado_reader_cache_reuse_');
+    addTearDown(() {
+      if (temp.existsSync()) temp.deleteSync(recursive: true);
+    });
+    final cache = ReaderImageCache(
+      rootDir: Directory('${temp.path}${Platform.pathSeparator}cache'),
+    );
+    final service = ReaderImageService(
+      evictableCache: cache,
+      offlineStore: ReaderImageOfflineStore(
+        rootDir: Directory('${temp.path}${Platform.pathSeparator}pinned'),
+      ),
+    );
+    final controller = _controller(_FixtureRepository());
+    await _pumpReader(
+      tester,
+      ReaderPage(
+        book: _book,
+        controller: controller,
+        imageLoader: (_) => _PendingImage()..complete(),
+        imageService: service,
+      ),
+    );
+    await tester.pumpAndSettle();
+    final flow = tester.widget<ReaderImageFlow>(find.byType(ReaderImageFlow));
+    expect(flow.imageService, same(service));
+    expect(
+      flow.imageCache,
+      same(service.evictableCache),
+      reason: 'ReaderPage 应复用统一图片服务的可淘汰缓存，而不是自建第二份',
+    );
+  });
+
+  testWidgets('ReaderPage 的书源地址取 bookSourceUrl 而非来源键 sourceKey', (tester) async {
+    final repository = _FixtureRepository(
+      source: const BookSource(
+        bookSourceUrl: 'https://book.example',
+        bookSourceName: '海图书房',
+        bookSourceType: bookSourceTypeImage,
+        header: '{"Cookie": "token=1"}',
+      ),
+    );
+    final controller = _controller(repository);
+    await _pumpReader(
+      tester,
+      ReaderPage(
+        book: _book.copyWith(sourceUrl: 'internal-source-key'),
+        controller: controller,
+        imageLoader: (_) => _PendingImage()..complete(),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final flow = tester.widget<ReaderImageFlow>(find.byType(ReaderImageFlow));
+    expect(flow.sourceUrl, 'https://book.example');
+    expect(flow.sourceHost, 'book.example');
+    expect(flow.sourceHeaders?['Cookie'], 'token=1');
   });
 }
 

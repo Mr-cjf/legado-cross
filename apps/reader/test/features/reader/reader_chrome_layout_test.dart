@@ -22,7 +22,8 @@ const Size _desktopSize = Size(1280, 800);
 
 const ValueKey<String> _topChromeKey = ValueKey('reader-top-chrome');
 const ValueKey<String> _bottomDockKey = ValueKey('reader-bottom-dock');
-const ValueKey<String> _contentRefreshKey = ValueKey('reader-content-refresh');
+/// 正文区容器 key（原 `reader-content-refresh`；下拉刷新已移除，改为顶栏刷新按钮）。
+const ValueKey<String> _contentRefreshKey = ValueKey('reader-content-body');
 const ValueKey<String> _smallProgressKey = ValueKey('reader-small-progress');
 const ValueKey<String> _smallProgressTitleKey = ValueKey(
   'reader-small-progress-title',
@@ -88,7 +89,7 @@ class _LayoutContent extends ReaderContentRepository {
   Future<BookInfo?> loadBookInfoFor(ContentBookRef ref) async => null;
 
   @override
-  Future<List<ChapterInfo>> loadTocFor(ContentBookRef ref) async => _chapters;
+  Future<List<ChapterInfo>> loadTocFor(ContentBookRef ref, {String origin = 'user'}) async => _chapters;
 
   @override
   Future<ChapterText> loadChapterFor(ContentBookRef ref, int index) async {

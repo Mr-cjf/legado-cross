@@ -832,7 +832,7 @@ void main() {
       );
     }
 
-    test('多条同址：upsert 验证失败且确认不改写正式库', () async {
+    test('多条同址：upsert 草案创建即被拒绝，草案存储与正式库均不改动', () async {
       final h = await _Harness.open();
       addTearDown(h.dispose);
       await h.seedFormal(_source(name: '主源 A'));
@@ -840,17 +840,20 @@ void main() {
       expect(h.repository.revision, 2);
       expect(sameUrlB().sourceKey, isNot(_draftUrl));
 
-      final draft = await h.service.createDraft(_source(name: '同址源 B 更新'));
-      final verified = await h.service.verifyDraft(draft.id);
-      expect(verified.status, DraftStatus.failed);
-      expect(verified.verifiedAgainstRevision, isNull);
-      expect(verified.lastError, contains('该地址对应多个书源'));
-      expect(verified.verification!.verified, isFalse);
-
       await expectLater(
-        h.service.confirm(draft.id, expectedRevision: 1),
-        throwsA(isA<DraftNotVerifiedException>()),
+        h.service.createDraft(_source(name: '同址源 B 更新')),
+        throwsA(
+          isA<DraftConflictException>()
+              .having(
+                (e) => e.kind,
+                'kind',
+                DraftConflictKind.ambiguousSource,
+              )
+              .having((e) => e.message, 'message', contains('该地址对应多个书源')),
+        ),
       );
+      expect(await h.service.list(), isEmpty);
+      expect(File(h.draftsPath).existsSync(), isFalse);
       expect(h.repository.revision, 2);
       final all = await h.repository.getAll();
       expect(all.length, 2);
@@ -899,22 +902,26 @@ void main() {
       );
     });
 
-    test('多条同址：delete 验证失败且确认不删任何书源', () async {
+    test('多条同址：delete 草案创建即被拒绝，不产生草案也不删任何书源', () async {
       final h = await _Harness.open();
       addTearDown(h.dispose);
       await h.seedFormal(_source(name: '主源 A'));
       await h.seedFormal(sameUrlB());
 
-      final draft = await h.service.createDeleteDraft(_draftUrl);
-      final verified = await h.service.verifyDraft(draft.id);
-      expect(verified.status, DraftStatus.failed);
-      expect(verified.verifiedAgainstRevision, isNull);
-      expect(verified.lastError, contains('该地址对应多个书源'));
-
       await expectLater(
-        h.service.confirm(draft.id, expectedRevision: 1),
-        throwsA(isA<DraftNotVerifiedException>()),
+        h.service.createDeleteDraft(_draftUrl),
+        throwsA(
+          isA<DraftConflictException>()
+              .having(
+                (e) => e.kind,
+                'kind',
+                DraftConflictKind.ambiguousSource,
+              )
+              .having((e) => e.message, 'message', contains('该地址对应多个书源')),
+        ),
       );
+      expect(await h.service.list(), isEmpty);
+      expect(File(h.draftsPath).existsSync(), isFalse);
       expect(h.repository.revision, 2);
       final all = await h.repository.getAll();
       expect(all.length, 2);
@@ -1357,6 +1364,702 @@ void main() {
       expect(after.revision, before.revision);
       expect(after.verification!.verified, isTrue);
       expect(after.verifiedAgainstRevision, before.verifiedAgainstRevision);
+    });
+  });
+
+  group('SourceDraftService 目标锁定与修订冲突保护', () {
+    test('reviseDraft 改变目标地址被拒绝：targetChanged，草案与正式库均不变', () async {
+      final h = await _Harness.open();
+      addTearDown(h.dispose);
+      await h.seedFormal(_source(name: '正式源'));
+
+      final draft = await h.service.createDraft(_source(name: '初始候选'));
+      final verified = await h.service.verifyDraft(draft.id);
+      expect(verified.status, DraftStatus.verified);
+
+      await expectLater(
+        h.service.reviseDraft(
+          draft.id,
+          _source(url: 'https://other.test', name: '改址候选'),
+        ),
+        throwsA(
+          isA<DraftConflictException>()
+              .having((e) => e.kind, 'kind', DraftConflictKind.targetChanged)
+              .having((e) => e.message, 'message', contains('不得改变目标书源地址')),
+        ),
+      );
+
+      final after = await h.service.get(draft.id);
+      expect(after!.revision, 1);
+      expect(after.status, DraftStatus.verified);
+      expect(after.bookSourceUrl, _draftUrl);
+      expect(after.candidate!.bookSourceUrl, _draftUrl);
+      expect(after.candidate!.bookSourceName, '初始候选');
+
+      expect(h.repository.revision, 1);
+      expect((await h.repository.getByUrl(_draftUrl))!.bookSourceName, '正式源');
+      expect(await h.repository.getByUrl('https://other.test'), isNull);
+    });
+
+    test('其他未完成草案占用同一目标：createDraft / createDeleteDraft / createRepairDraft 均被拒绝', () async {
+      final h = await _Harness.open();
+      addTearDown(h.dispose);
+      await h.seedFormal(_source(name: '正式源'));
+
+      final first = await h.service.createDraft(_source(name: '草案 A'));
+      final duplicate = first.toJson()
+        ..['id'] = 'legacy-dup'
+        ..['operation'] = 'delete'
+        ..['name'] = '重复草案'
+        ..['candidate'] = null;
+      await h.draftsStore.write(<String, Object?>{
+        'schemaVersion': 1,
+        'revision': 2,
+        'drafts': <Map<String, dynamic>>[first.toJson(), duplicate],
+      });
+      final fresh = await SourceDraftService.open(
+        store: h.draftsStore,
+        repository: h.repository,
+        debugger: h.debugger,
+        searchKeyword: 'abc',
+      );
+      expect((await fresh.list()).length, 2);
+
+      Matcher pendingConflict() => throwsA(
+        isA<DraftConflictException>()
+            .having(
+              (e) => e.kind,
+              'kind',
+              DraftConflictKind.pendingDraftConflict,
+            )
+            .having((e) => e.conflictingDraftId, 'other', 'legacy-dup')
+            .having((e) => e.message, 'message', contains('其他未完成草案')),
+      );
+
+      await expectLater(
+        fresh.createDraft(_source(name: '新草案')),
+        pendingConflict(),
+      );
+      await expectLater(fresh.createDeleteDraft(_draftUrl), pendingConflict());
+      await expectLater(
+        fresh.createRepairDraft(
+          diagnosticId: 'diag-1',
+          bookSourceUrl: _draftUrl,
+          targetSourceKey: _draftUrl,
+          expectedRevision: 1,
+          rulePatch: <String, dynamic>{'ruleSearch.name': 'h4@text'},
+        ),
+        pendingConflict(),
+      );
+
+      expect((await fresh.list()).length, 2);
+      expect(
+        (jsonDecode(File(h.draftsPath).readAsStringSync())
+            as Map<String, dynamic>)['revision'],
+        2,
+      );
+      expect(h.repository.revision, 1);
+      expect((await h.repository.getAll()).length, 1);
+    });
+  });
+
+  group('SourceDraftService 定向规则修复（createRepairDraft）', () {
+    BookSource sameUrlB({String name = '同址源 B'}) {
+      return _source(name: name).copyWith(
+        sourceKey: BookSource.allocateSourceKey(_draftUrl, name, <String>[
+          _draftUrl,
+        ]),
+      );
+    }
+
+    test('基于原源合并白名单规则补丁：身份与未列字段保持原样，正式库零写入', () async {
+      final h = await _Harness.open();
+      addTearDown(h.dispose);
+      final original = _source(name: '原源');
+      await h.seedFormal(original);
+      final before = jsonEncode((await h.repository.getByUrl(_draftUrl))!.toJson());
+
+      final draft = await h.service.createRepairDraft(
+        diagnosticId: 'diag-001',
+        bookSourceUrl: _draftUrl,
+        targetSourceKey: _draftUrl,
+        expectedRevision: 1,
+        rulePatch: <String, dynamic>{
+          'ruleSearch': <String, dynamic>{
+            'name': 'h4@text',
+            'author': '.writer@text',
+          },
+          'ruleContent.content': '#article@html',
+          'searchUrl': 'https://example.test/s?q={{key}}&page={{page}}',
+        },
+      );
+
+      expect(draft.operation, DraftOperation.upsert);
+      expect(draft.revision, 1);
+      expect(draft.status, DraftStatus.unverified);
+      expect(draft.applied, isFalse);
+      expect(draft.verification, isNull);
+      expect(draft.verifiedAgainstRevision, isNull);
+      expect(draft.bookSourceUrl, _draftUrl);
+      expect(draft.name, '原源');
+
+      final candidate = draft.candidate!;
+      // 身份字段来自原源。
+      expect(candidate.bookSourceUrl, _draftUrl);
+      expect(candidate.bookSourceName, '原源');
+      expect(candidate.sourceKey, _draftUrl);
+      // 补丁字段生效。
+      expect(candidate.searchUrl, 'https://example.test/s?q={{key}}&page={{page}}');
+      expect(candidate.ruleSearch.name, 'h4@text');
+      expect(candidate.ruleSearch.author, '.writer@text');
+      expect(candidate.ruleContent.content, '#article@html');
+      // 未列字段沿用原源（规则对象内与规则对象外都保留）。
+      expect(candidate.ruleSearch.bookList, '.result');
+      expect(candidate.ruleSearch.bookUrl, 'h3@href');
+      expect(candidate.ruleSearch.coverUrl, 'img@src');
+      expect(candidate.ruleSearch.intro, '.intro@text');
+      expect(candidate.ruleContent.title, 'h1@text');
+      expect(candidate.ruleToc.chapterList, 'li.chapter');
+      expect(candidate.ruleToc.chapterName, 'a@text');
+      expect(candidate.ruleBookInfo.name, 'h1@text');
+      expect(candidate.ruleExplore.bookList, '.item');
+      expect(candidate.exploreUrl, contains('玄幻'));
+
+      // 正式库零写入。
+      expect(h.repository.revision, 1);
+      expect(
+        jsonEncode((await h.repository.getByUrl(_draftUrl))!.toJson()),
+        before,
+      );
+      expect((await h.service.list()).length, 1);
+    });
+
+    test('按内部 sourceKey 精确定位：展示用脱敏 URL 不参与身份判定', () async {
+      final h = await _Harness.open();
+      addTearDown(h.dispose);
+      const realUrl = 'https://example.test/api';
+      await h.seedFormal(_source(url: realUrl, name: '路径源'));
+
+      final draft = await h.service.createRepairDraft(
+        diagnosticId: 'diag-path',
+        bookSourceUrl: 'https://example.test/…',
+        targetSourceKey: realUrl,
+        expectedRevision: 1,
+        rulePatch: <String, dynamic>{'ruleSearch.name': 'h4@text'},
+      );
+      expect(draft.bookSourceUrl, realUrl);
+      expect(draft.candidate!.bookSourceUrl, realUrl);
+      expect(draft.candidate!.sourceKey, realUrl);
+      expect(draft.candidate!.ruleSearch.name, 'h4@text');
+      expect(h.repository.revision, 1);
+    });
+
+    test('同址多源拒绝创建修复草案：ambiguousSource，无草案落盘', () async {
+      final h = await _Harness.open();
+      addTearDown(h.dispose);
+      await h.seedFormal(_source(name: '主源 A'));
+      await h.seedFormal(sameUrlB());
+      final before = jsonEncode((await h.repository.getAll()).map((s) => s.toJson()).toList());
+
+      await expectLater(
+        h.service.createRepairDraft(
+          diagnosticId: 'diag-1',
+          bookSourceUrl: _draftUrl,
+          expectedRevision: 2,
+          rulePatch: <String, dynamic>{'ruleSearch.name': 'h4@text'},
+        ),
+        throwsA(
+          isA<DraftConflictException>()
+              .having(
+                (e) => e.kind,
+                'kind',
+                DraftConflictKind.ambiguousSource,
+              )
+              .having((e) => e.message, 'message', contains('该地址对应多个书源')),
+        ),
+      );
+      expect(await h.service.list(), isEmpty);
+      expect(File(h.draftsPath).existsSync(), isFalse);
+      expect(h.repository.revision, 2);
+      expect(
+        jsonEncode((await h.repository.getAll()).map((s) => s.toJson()).toList()),
+        before,
+      );
+    });
+
+    test('目标书源不存在：targetMissing，无草案落盘', () async {
+      final h = await _Harness.open();
+      addTearDown(h.dispose);
+
+      await expectLater(
+        h.service.createRepairDraft(
+          diagnosticId: 'diag-1',
+          bookSourceUrl: _draftUrl,
+          expectedRevision: 0,
+          rulePatch: <String, dynamic>{'ruleSearch.name': 'h4@text'},
+        ),
+        throwsA(
+          isA<DraftConflictException>()
+              .having((e) => e.kind, 'kind', DraftConflictKind.targetMissing)
+              .having((e) => e.message, 'message', contains('目标书源不存在')),
+        ),
+      );
+      expect(await h.service.list(), isEmpty);
+      expect(File(h.draftsPath).existsSync(), isFalse);
+      expect(await h.repository.getAll(), isEmpty);
+    });
+
+    test('目标身份键不符：targetChanged；身份键一致时锁定该内部键且不写其他书源', () async {
+      final h = await _Harness.open();
+      addTearDown(h.dispose);
+      final b = sameUrlB();
+      await h.seedFormal(b);
+      expect(b.sourceKey, isNot(_draftUrl));
+
+      // sourceKey 给成了 URL 主键，而该地址唯一书源的内部键是 B 键：身份不符。
+      await expectLater(
+        h.service.createRepairDraft(
+          diagnosticId: 'diag-1',
+          bookSourceUrl: _draftUrl,
+          targetSourceKey: _draftUrl,
+          expectedRevision: 1,
+          rulePatch: <String, dynamic>{'header': '{"X-Repair":"1"}'},
+        ),
+        throwsA(
+          isA<DraftConflictException>()
+              .having((e) => e.kind, 'kind', DraftConflictKind.targetChanged)
+              .having((e) => e.message, 'message', contains('sourceKey')),
+        ),
+      );
+      expect(await h.service.list(), isEmpty);
+      expect(h.repository.revision, 1);
+
+      // 身份键一致：基于 B 原源合并，名称沿用原源，验证后确认写回 B 原键。
+      final draft = await h.service.createRepairDraft(
+        diagnosticId: 'diag-1',
+        bookSourceUrl: _draftUrl,
+        targetSourceKey: b.sourceKey,
+        expectedRevision: 1,
+        rulePatch: <String, dynamic>{'header': '{"X-Repair":"1"}'},
+      );
+      expect(draft.candidate!.bookSourceName, '同址源 B');
+      expect(draft.candidate!.header, '{"X-Repair":"1"}');
+      expect(draft.candidate!.ruleSearch.name, 'h3@text');
+
+      final verified = await h.service.verifyDraft(draft.id);
+      expect(verified.status, DraftStatus.verified);
+      expect(verified.verifiedAgainstRevision, 1);
+      final result = await h.service.confirm(draft.id, expectedRevision: 1);
+      expect(result.applied, isTrue);
+      expect(result.repositoryRevision, 2);
+
+      final all = await h.repository.getAll();
+      expect(all.length, 1);
+      expect(all.single.sourceKey, b.sourceKey);
+      expect(all.single.bookSourceName, '同址源 B');
+      expect(all.single.header, '{"X-Repair":"1"}');
+      expect(await h.repository.getBySourceKey(_draftUrl), isNull);
+    });
+
+    test('仓库版本不符：targetChanged（期望 revision 与实际不符），无草案落盘', () async {
+      final h = await _Harness.open();
+      addTearDown(h.dispose);
+      await h.seedFormal(_source(name: '正式源'));
+      final before = jsonEncode((await h.repository.getByUrl(_draftUrl))!.toJson());
+
+      await expectLater(
+        h.service.createRepairDraft(
+          diagnosticId: 'diag-1',
+          bookSourceUrl: _draftUrl,
+          expectedRevision: 0,
+          rulePatch: <String, dynamic>{'ruleSearch.name': 'h4@text'},
+        ),
+        throwsA(
+          isA<DraftConflictException>()
+              .having((e) => e.kind, 'kind', DraftConflictKind.targetChanged)
+              .having((e) => e.message, 'message', contains('revision=0'))
+              .having((e) => e.message, 'message', contains('revision=1')),
+        ),
+      );
+      expect(await h.service.list(), isEmpty);
+      expect(File(h.draftsPath).existsSync(), isFalse);
+      expect(h.repository.revision, 1);
+      expect(
+        jsonEncode((await h.repository.getByUrl(_draftUrl))!.toJson()),
+        before,
+      );
+
+      // 其他书源变化也会推进仓库 revision：同样视为版本不符，要求重新诊断。
+      await h.seedFormal(_source(url: 'https://other.test', name: '外部源'));
+      await expectLater(
+        h.service.createRepairDraft(
+          diagnosticId: 'diag-1',
+          bookSourceUrl: _draftUrl,
+          expectedRevision: 1,
+          rulePatch: <String, dynamic>{'ruleSearch.name': 'h4@text'},
+        ),
+        throwsA(
+          isA<DraftConflictException>().having(
+            (e) => e.kind,
+            'kind',
+            DraftConflictKind.targetChanged,
+          ),
+        ),
+      );
+      expect(await h.service.list(), isEmpty);
+      expect(h.repository.revision, 2);
+    });
+
+    test('规则补丁字段白名单与类型校验：非白名单字段一律拒绝且不落盘', () async {
+      final h = await _Harness.open();
+      addTearDown(h.dispose);
+      final original = _source(name: '正式源');
+      await h.seedFormal(original);
+      final before = jsonEncode((await h.repository.getByUrl(_draftUrl))!.toJson());
+
+      final badPatches = <Map<String, dynamic>>[
+        <String, dynamic>{'bookSourceUrl': 'https://evil.test'},
+        <String, dynamic>{'bookSourceName': '改名'},
+        <String, dynamic>{'sourceKey': 'https://evil.test'},
+        <String, dynamic>{'enabled': false},
+        <String, dynamic>{'customOrder': 99},
+        <String, dynamic>{'ruleSearch.bookSourceUrl': 'x'},
+        <String, dynamic>{'ruleSearch.name': 123},
+        <String, dynamic>{'ruleSearch': 'not-a-map'},
+        <String, dynamic>{'searchUrl': 1},
+        <String, dynamic>{'searchUrl.sub': 'x'},
+        <String, dynamic>{'ruleReview.enabled': 'yes'},
+        <String, dynamic>{},
+        <String, dynamic>{'ruleSearch': <String, dynamic>{}},
+      ];
+      for (final patch in badPatches) {
+        await expectLater(
+          h.service.createRepairDraft(
+            diagnosticId: 'diag-1',
+            bookSourceUrl: _draftUrl,
+            expectedRevision: 1,
+            rulePatch: patch,
+          ),
+          throwsA(isA<SourceRulePatchException>()),
+          reason: '补丁应被拒绝: $patch',
+        );
+      }
+      expect(await h.service.list(), isEmpty);
+      expect(File(h.draftsPath).existsSync(), isFalse);
+      expect(h.repository.revision, 1);
+      expect(
+        jsonEncode((await h.repository.getByUrl(_draftUrl))!.toJson()),
+        before,
+      );
+
+      // diagnosticId 为空同样拒绝。
+      await expectLater(
+        h.service.createRepairDraft(
+          diagnosticId: '   ',
+          bookSourceUrl: _draftUrl,
+          expectedRevision: 1,
+          rulePatch: <String, dynamic>{'header': '{"X":"1"}'},
+        ),
+        throwsA(isA<ArgumentError>()),
+      );
+    });
+
+    test('同一修复草案按 URL 修订：revision 递增、清空旧验证结果，正式源保持原状', () async {
+      final h = await _Harness.open();
+      addTearDown(h.dispose);
+      await h.seedFormal(_source(name: '原源'));
+
+      final first = await h.service.createRepairDraft(
+        diagnosticId: 'diag-1',
+        bookSourceUrl: _draftUrl,
+        targetSourceKey: _draftUrl,
+        expectedRevision: 1,
+        rulePatch: <String, dynamic>{'header': '{"X":"1"}'},
+      );
+      final verified = await h.service.verifyDraft(first.id);
+      expect(verified.status, DraftStatus.verified);
+      expect(verified.verifiedAgainstRevision, 1);
+
+      final second = await h.service.createRepairDraft(
+        diagnosticId: 'diag-1',
+        bookSourceUrl: _draftUrl,
+        targetSourceKey: _draftUrl,
+        expectedRevision: 1,
+        rulePatch: <String, dynamic>{
+          'header': '{"X":"2"}',
+          'ruleSearch.author': '.writer@text',
+        },
+        expectedDraftRevision: 1,
+      );
+      expect(second.id, first.id);
+      expect(second.revision, 2);
+      expect(second.status, DraftStatus.unverified);
+      expect(second.verification, isNull);
+      expect(second.verifiedAgainstRevision, isNull);
+      expect(second.applied, isFalse);
+      expect(second.bookSourceUrl, _draftUrl);
+      expect(second.name, '原源');
+      expect(second.candidate!.header, '{"X":"2"}');
+      expect(second.candidate!.ruleSearch.author, '.writer@text');
+      // 第二次修复仍以正式库原源为基线：第一次补丁的 name 修改不残留。
+      expect(second.candidate!.ruleSearch.name, 'h3@text');
+      expect(second.candidate!.bookSourceName, '原源');
+      expect((await h.service.list()).length, 1);
+      expect((await h.service.list()).single.revision, 2);
+
+      // 正式库零写入：原源 header 仍为空，author 仍是原值。
+      expect(h.repository.revision, 1);
+      final formal = await h.repository.getByUrl(_draftUrl);
+      expect(formal!.header, isNull);
+      expect(formal.ruleSearch.author, '.author@text');
+      expect(formal.ruleSearch.name, 'h3@text');
+    });
+
+    test('expectedDraftRevision 不符：DraftRevisionConflictException，草案与正式库不变', () async {
+      final h = await _Harness.open();
+      addTearDown(h.dispose);
+      await h.seedFormal(_source(name: '原源'));
+
+      final first = await h.service.createRepairDraft(
+        diagnosticId: 'diag-1',
+        bookSourceUrl: _draftUrl,
+        expectedRevision: 1,
+        rulePatch: <String, dynamic>{'header': '{"X":"1"}'},
+      );
+      await expectLater(
+        h.service.createRepairDraft(
+          diagnosticId: 'diag-2',
+          bookSourceUrl: _draftUrl,
+          expectedRevision: 1,
+          rulePatch: <String, dynamic>{'header': '{"X":"2"}'},
+          expectedDraftRevision: 99,
+        ),
+        throwsA(
+          isA<DraftRevisionConflictException>()
+              .having((e) => e.expectedRevision, 'expected', 99)
+              .having((e) => e.actualRevision, 'actual', 1),
+        ),
+      );
+      final kept = await h.service.get(first.id);
+      expect(kept!.revision, 1);
+      expect(kept.candidate!.header, '{"X":"1"}');
+      expect(h.repository.revision, 1);
+      expect((await h.repository.getByUrl(_draftUrl))!.header, isNull);
+    });
+
+    test('同址已有未完成删除草案：修复草案创建被拒绝（pendingDraftConflict）', () async {
+      final h = await _Harness.open();
+      addTearDown(h.dispose);
+      await h.seedFormal(_source(name: '正式源'));
+
+      final del = await h.service.createDeleteDraft(_draftUrl);
+      await expectLater(
+        h.service.createRepairDraft(
+          diagnosticId: 'diag-1',
+          bookSourceUrl: _draftUrl,
+          targetSourceKey: _draftUrl,
+          expectedRevision: 1,
+          rulePatch: <String, dynamic>{'header': '{"X":"1"}'},
+        ),
+        throwsA(
+          isA<DraftConflictException>()
+              .having(
+                (e) => e.kind,
+                'kind',
+                DraftConflictKind.pendingDraftConflict,
+              )
+              .having((e) => e.conflictingDraftId, 'other', del.id)
+              .having((e) => e.message, 'message', contains('删除草案')),
+        ),
+      );
+      final kept = await h.service.get(del.id);
+      expect(kept!.operation, DraftOperation.delete);
+      expect(kept.revision, 1);
+      expect((await h.service.list()).length, 1);
+      expect(h.repository.revision, 1);
+      expect((await h.repository.getByUrl(_draftUrl))!.bookSourceName, '正式源');
+    });
+
+    test('修复草案沿用仓库 revision + CAS 保护：外部变化置 stale，重新验证后可确认，其他书源保留', () async {
+      final h = await _Harness.open();
+      addTearDown(h.dispose);
+      await h.seedFormal(_source(name: '原源'));
+
+      final draft = await h.service.createRepairDraft(
+        diagnosticId: 'diag-1',
+        bookSourceUrl: _draftUrl,
+        targetSourceKey: _draftUrl,
+        expectedRevision: 1,
+        rulePatch: <String, dynamic>{
+          'header': '{"X-Repair":"1"}',
+          'ruleContent.content': '#content@html',
+        },
+      );
+      final verified = await h.service.verifyDraft(draft.id);
+      expect(verified.status, DraftStatus.verified);
+      expect(verified.verifiedAgainstRevision, 1);
+      expect(h.repository.revision, 1);
+
+      // 验证后正式库被外部修改 → stale，修复候选不写入正式库。
+      await h.seedFormal(_source(url: 'https://other.test', name: '外部源'));
+      expect(h.repository.revision, 2);
+      await expectLater(
+        h.service.confirm(draft.id, expectedRevision: 1),
+        throwsA(isA<DraftStaleException>()),
+      );
+      final stale = await h.service.get(draft.id);
+      expect(stale!.status, DraftStatus.stale);
+      expect(stale.applied, isFalse);
+      expect((await h.repository.getByUrl(_draftUrl))!.header, isNull);
+      expect(await h.repository.getByUrl('https://other.test'), isNotNull);
+      expect(h.repository.revision, 2);
+
+      // 重新验证后确认：补齐提交，其他书源不被改动。
+      final reverified = await h.service.verifyDraft(draft.id);
+      expect(reverified.status, DraftStatus.verified);
+      expect(reverified.verifiedAgainstRevision, 2);
+      final result = await h.service.confirm(draft.id, expectedRevision: 1);
+      expect(result.applied, isTrue);
+      expect(result.alreadyApplied, isFalse);
+      expect(result.repositoryRevision, 3);
+      final repaired = await h.repository.getByUrl(_draftUrl);
+      expect(repaired!.header, '{"X-Repair":"1"}');
+      expect(repaired.ruleSearch.name, 'h3@text');
+      expect(repaired.bookSourceName, '原源');
+      expect((await h.repository.getByUrl('https://other.test'))!.bookSourceName, '外部源');
+      expect((await h.repository.getAll()).length, 2);
+    });
+
+    test('修复草案重启降级 stale：确认被拒绝，正式源不被写入', () async {
+      final h = await _Harness.open();
+      addTearDown(h.dispose);
+      await h.seedFormal(_source(name: '原源'));
+
+      final draft = await h.service.createRepairDraft(
+        diagnosticId: 'diag-1',
+        bookSourceUrl: _draftUrl,
+        targetSourceKey: _draftUrl,
+        expectedRevision: 1,
+        rulePatch: <String, dynamic>{'header': '{"X":"1"}'},
+      );
+      final verified = await h.service.verifyDraft(draft.id);
+      expect(verified.status, DraftStatus.verified);
+
+      await h.restart();
+      final restored = await h.service.get(draft.id);
+      expect(restored!.status, DraftStatus.stale);
+      expect(restored.verifiedAgainstRevision, 1);
+      expect(restored.candidate!.header, '{"X":"1"}');
+      await expectLater(
+        h.service.confirm(draft.id, expectedRevision: 1),
+        throwsA(isA<DraftNotVerifiedException>()),
+      );
+      expect((await h.repository.getByUrl(_draftUrl))!.header, isNull);
+      expect(h.repository.revision, 1);
+    });
+  });
+
+  group('SourceDraftService 确认阶段目标锁定', () {
+    test('候选地址与草案目标地址不一致（旧数据/被篡改）：验证与确认均被拒绝并置 failed', () async {
+      final h = await _Harness.open();
+      addTearDown(h.dispose);
+      final draft = await h.service.createDraft(_source(name: '示例源'));
+      final verified = await h.service.verifyDraft(draft.id);
+      expect(verified.status, DraftStatus.verified);
+      expect(h.repository.revision, 0);
+
+      // 篡改草案存储：候选地址被改成了另一个地址，模拟旧版本遗留的地址漂移草案。
+      final envelope = h.readDraftsEnvelope();
+      final draftJson = Map<String, dynamic>.from(
+        (envelope['drafts'] as List).single as Map,
+      );
+      final candidateJson = Map<String, dynamic>.from(
+        draftJson['candidate'] as Map,
+      );
+      candidateJson['bookSourceUrl'] = 'https://other.test';
+      candidateJson['bookSourceName'] = '被改址的源';
+      draftJson['candidate'] = candidateJson;
+      await h.draftsStore.write(<String, Object?>{
+        'schemaVersion': 1,
+        'revision': (envelope['revision'] as int) + 1,
+        'drafts': <Map<String, dynamic>>[draftJson],
+      });
+      final fresh = await SourceDraftService.open(
+        store: h.draftsStore,
+        repository: h.repository,
+        debugger: h.debugger,
+        searchKeyword: 'abc',
+      );
+
+      await expectLater(
+        fresh.verifyDraft(draft.id),
+        throwsA(
+          isA<DraftConflictException>()
+              .having((e) => e.kind, 'kind', DraftConflictKind.targetChanged)
+              .having((e) => e.message, 'message', contains('不一致')),
+        ),
+      );
+      expect(h.repository.revision, 0);
+      expect(await h.repository.getAll(), isEmpty);
+      expect(await h.repository.getByUrl('https://other.test'), isNull);
+      final stored = await fresh.get(draft.id);
+      expect(stored!.status, DraftStatus.failed);
+      expect(stored.applied, isFalse);
+      expect(stored.verification, isNull);
+      expect(stored.verifiedAgainstRevision, isNull);
+      expect(stored.lastError, contains('不一致'));
+      // 已判失败的草案不能再确认写入正式库。
+      await expectLater(
+        fresh.confirm(draft.id, expectedRevision: 1),
+        throwsA(isA<DraftNotVerifiedException>()),
+      );
+      expect(h.repository.revision, 0);
+      expect(await h.repository.getAll(), isEmpty);
+    });
+
+    test('新建书源时候选内部键占用其他书源键：拒绝写入，不覆盖其他书源', () async {
+      final h = await _Harness.open();
+      addTearDown(h.dispose);
+      // 其他地址书源占用了内部键 _draftUrl（与本书源地址同值），新建同址书源会撞键。
+      await h.seedFormal(
+        BookSource(
+          bookSourceUrl: 'https://other.test',
+          sourceKey: _draftUrl,
+          bookSourceName: '其他源',
+        ),
+      );
+      expect(h.repository.revision, 1);
+
+      final draft = await h.service.createDraft(
+        _source(url: _draftUrl, name: '新源'),
+      );
+      final verified = await h.service.verifyDraft(draft.id);
+      expect(verified.status, DraftStatus.verified);
+      expect(verified.verifiedAgainstRevision, 1);
+
+      await expectLater(
+        h.service.confirm(draft.id, expectedRevision: 1),
+        throwsA(
+          isA<DraftConflictException>()
+              .having(
+                (e) => e.kind,
+                'kind',
+                DraftConflictKind.sourceKeyCollision,
+              )
+              .having((e) => e.message, 'message', contains('已被其他书源')),
+        ),
+      );
+      expect(h.repository.revision, 1);
+      final all = await h.repository.getAll();
+      expect(all.length, 1);
+      expect(all.single.bookSourceUrl, 'https://other.test');
+      final other = await h.repository.getBySourceKey(_draftUrl);
+      expect(other!.bookSourceUrl, 'https://other.test');
+      expect(other.bookSourceName, '其他源');
+      final failed = await h.service.get(draft.id);
+      expect(failed!.status, DraftStatus.failed);
+      expect(failed.applied, isFalse);
+      expect(failed.lastError, contains('已被其他书源'));
     });
   });
 }

@@ -11,6 +11,7 @@ class MainActivity : FlutterActivity() {
     private var sourceWebViewChannel: SourceWebViewChannel? = null
     private var sourceLoginLinkChannel: SourceLoginLinkChannel? = null
     private var systemProxyChannel: SystemProxyChannel? = null
+    private var networkTypeChannel: NetworkTypeChannel? = null
     private var readerDownloadChannel: ReaderDownloadChannel? = null
     private var appUpdateNotificationChannel: AppUpdateNotificationChannel? = null
 
@@ -64,6 +65,11 @@ class MainActivity : FlutterActivity() {
         systemProxyChannel = proxyChannel
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "legado/system_proxy")
             .setMethodCallHandler(proxyChannel)
+        // 仅 WiFi 预加载门控的网络类型查询（Dart 侧 NetworkTypeProbe 对应 legado/network_type）。
+        val netTypeChannel = NetworkTypeChannel(applicationContext)
+        networkTypeChannel = netTypeChannel
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "legado/network_type")
+            .setMethodCallHandler(netTypeChannel)
         // 整本下载前台服务保活（Dart 侧 ReaderDownloadBridge 对应 legado/reader_download）。
         val downloadChannel = ReaderDownloadChannel(this)
         readerDownloadChannel = downloadChannel
@@ -88,6 +94,8 @@ class MainActivity : FlutterActivity() {
         sourceLoginLinkChannel = null
         systemProxyChannel?.dispose()
         systemProxyChannel = null
+        networkTypeChannel?.dispose()
+        networkTypeChannel = null
         readerDownloadChannel?.dispose()
         readerDownloadChannel = null
         // Activity 销毁会随 Flutter 引擎结束 Dart 侧下载：清理前台保活通知，避免残留。
