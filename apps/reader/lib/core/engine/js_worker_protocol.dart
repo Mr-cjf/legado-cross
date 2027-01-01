@@ -367,6 +367,7 @@ class JsHostCapabilities {
     this.diskCache = false,
     this.ruleVariables = false,
     this.variableStore = false,
+    this.loginStore = false,
     this.httpClient = false,
     this.webView = false,
     this.sourceFormToast = false,
@@ -387,6 +388,10 @@ class JsHostCapabilities {
   /// 是否注入 `source.setVariable` 写回。
   final bool variableStore;
 
+  /// 是否注入 `source` 登录态写回（`putLoginHeader` / `removeLoginHeader` /
+  /// `putLoginInfo` / `removeLoginInfo`）。
+  final bool loginStore;
+
   /// 是否注入 `java.ajax` / `java.connect` / `java.get` / `java.post` 桥。
   final bool httpClient;
 
@@ -403,6 +408,7 @@ class JsHostCapabilities {
     'diskCache': diskCache,
     'ruleVariables': ruleVariables,
     'variableStore': variableStore,
+    'loginStore': loginStore,
     'httpClient': httpClient,
     'webView': webView,
     'sourceFormToast': sourceFormToast,
@@ -418,6 +424,7 @@ class JsHostCapabilities {
       diskCache: read('diskCache'),
       ruleVariables: read('ruleVariables'),
       variableStore: read('variableStore'),
+      loginStore: read('loginStore'),
       httpClient: read('httpClient'),
       webView: read('webView'),
       sourceFormToast: read('sourceFormToast'),
@@ -600,6 +607,9 @@ class JsWorkerContext {
     this.sourceKey,
     this.sourceUrl,
     this.sourceVariable,
+    this.sourceName,
+    this.sourceLoginHeader,
+    this.sourceLoginInfo,
     this.jsLib,
     this.sourceHeaders = const <String, String>{},
     this.sourceEnabledCookieJar = false,
@@ -623,6 +633,15 @@ class JsWorkerContext {
 
   /// 书源持久字段 `variable`（书源级变量脚本文本）。
   final String? sourceVariable;
+
+  /// 书源名称（`bookSourceName`），供 `source.getTag()` 读取。
+  final String? sourceName;
+
+  /// 登录请求头初始快照（`source.getLoginHeader()` 的回退值）。
+  final String? sourceLoginHeader;
+
+  /// 登录信息初始快照（`source.getLoginInfo()` 的回退值）。
+  final String? sourceLoginInfo;
 
   /// 书源内联库脚本文本（`jsLib`）；null 表示未配置。
   ///
@@ -675,6 +694,16 @@ class JsWorkerContext {
     if (sourceVariableValue != null) {
       map['sourceVariable'] = sourceVariableValue;
     }
+    final sourceNameValue = sourceName;
+    if (sourceNameValue != null) map['sourceName'] = sourceNameValue;
+    final sourceLoginHeaderValue = sourceLoginHeader;
+    if (sourceLoginHeaderValue != null) {
+      map['sourceLoginHeader'] = sourceLoginHeaderValue;
+    }
+    final sourceLoginInfoValue = sourceLoginInfo;
+    if (sourceLoginInfoValue != null) {
+      map['sourceLoginInfo'] = sourceLoginInfoValue;
+    }
     final jsLibValue = jsLib;
     if (jsLibValue != null) map['jsLib'] = jsLibValue;
     final bookValue = book;
@@ -710,6 +739,9 @@ class JsWorkerContext {
       sourceKey: _optionalString(map, 'sourceKey', context),
       sourceUrl: _optionalString(map, 'sourceUrl', context),
       sourceVariable: _optionalString(map, 'sourceVariable', context),
+      sourceName: _optionalString(map, 'sourceName', context),
+      sourceLoginHeader: _optionalString(map, 'sourceLoginHeader', context),
+      sourceLoginInfo: _optionalString(map, 'sourceLoginInfo', context),
       jsLib: _optionalString(map, 'jsLib', context),
       sourceHeaders:
           _optionalStringMap(map, 'sourceHeaders', context) ??

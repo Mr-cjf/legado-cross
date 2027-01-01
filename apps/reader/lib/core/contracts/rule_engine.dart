@@ -320,6 +320,9 @@ class RuleContext {
     this.sourceHeaders = const <String, String>{},
     this.sourceEnabledCookieJar = false,
     this.sourceLoginUrl,
+    this.sourceName,
+    this.sourceLoginHeader,
+    this.sourceLoginInfo,
     this.charset,
     this.xpathElementAsXml = false,
     this.cssElementAsHtml = false,
@@ -381,6 +384,22 @@ class RuleContext {
   /// 语义读取 `source.loginUrl`（部分书源会 `eval(String(source.loginUrl))`
   /// 执行登录脚本，或用它拼登录地址）。
   final String? sourceLoginUrl;
+
+  /// 书源快照：书源名称（`bookSourceName`）。
+  ///
+  /// 供 JS 规则按 Legado 语义读取 `source.getTag()`；书源未配置或空白时
+  /// 为 null，求值器注入空串。
+  final String? sourceName;
+
+  /// 书源登录请求头（`source.getLoginHeader()` 的初始快照）。
+  ///
+  /// 默认 null；由求值器从登录态存储覆盖注入，存储无覆盖条目时回退本值。
+  final String? sourceLoginHeader;
+
+  /// 书源登录信息（`source.getLoginInfo()` 的初始快照）。
+  ///
+  /// 默认 null；由求值器从登录态存储覆盖注入，存储无覆盖条目时回退本值。
+  final String? sourceLoginInfo;
 
   /// 页面字符集（null 表示自动检测）。
   final String? charset;
@@ -452,6 +471,9 @@ class RuleContext {
     sourceHeaders: sourceHeaders,
     sourceEnabledCookieJar: sourceEnabledCookieJar,
     sourceLoginUrl: sourceLoginUrl,
+    sourceName: sourceName,
+    sourceLoginHeader: sourceLoginHeader,
+    sourceLoginInfo: sourceLoginInfo,
     charset: charset,
     xpathElementAsXml: xpathElementAsXml,
     cssElementAsHtml: cssElementAsHtml,
@@ -477,6 +499,9 @@ class RuleContext {
     sourceHeaders: sourceHeaders,
     sourceEnabledCookieJar: sourceEnabledCookieJar,
     sourceLoginUrl: sourceLoginUrl,
+    sourceName: sourceName,
+    sourceLoginHeader: sourceLoginHeader,
+    sourceLoginInfo: sourceLoginInfo,
     charset: charset,
     xpathElementAsXml: value,
     cssElementAsHtml: cssElementAsHtml,
@@ -502,6 +527,9 @@ class RuleContext {
     sourceHeaders: sourceHeaders,
     sourceEnabledCookieJar: sourceEnabledCookieJar,
     sourceLoginUrl: sourceLoginUrl,
+    sourceName: sourceName,
+    sourceLoginHeader: sourceLoginHeader,
+    sourceLoginInfo: sourceLoginInfo,
     charset: charset,
     xpathElementAsXml: xpathElementAsXml,
     cssElementAsHtml: value,
@@ -527,6 +555,9 @@ class RuleContext {
     sourceHeaders: sourceHeaders,
     sourceEnabledCookieJar: sourceEnabledCookieJar,
     sourceLoginUrl: sourceLoginUrl,
+    sourceName: sourceName,
+    sourceLoginHeader: sourceLoginHeader,
+    sourceLoginInfo: sourceLoginInfo,
     charset: charset,
     xpathElementAsXml: xpathElementAsXml,
     cssElementAsHtml: cssElementAsHtml,
@@ -551,6 +582,9 @@ class RuleContext {
     sourceHeaders: sourceHeaders,
     sourceEnabledCookieJar: sourceEnabledCookieJar,
     sourceLoginUrl: sourceLoginUrl,
+    sourceName: sourceName,
+    sourceLoginHeader: sourceLoginHeader,
+    sourceLoginInfo: sourceLoginInfo,
     charset: charset,
     xpathElementAsXml: xpathElementAsXml,
     cssElementAsHtml: cssElementAsHtml,
@@ -584,6 +618,9 @@ class RuleContext {
     sourceHeaders: sourceHeaders,
     sourceEnabledCookieJar: sourceEnabledCookieJar,
     sourceLoginUrl: sourceLoginUrl,
+    sourceName: sourceName,
+    sourceLoginHeader: sourceLoginHeader,
+    sourceLoginInfo: sourceLoginInfo,
     charset: charset,
     xpathElementAsXml: xpathElementAsXml,
     cssElementAsHtml: cssElementAsHtml,

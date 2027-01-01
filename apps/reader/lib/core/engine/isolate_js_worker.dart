@@ -48,6 +48,7 @@ import 'js_execution_context.dart';
 import 'js_interpreter_cache.dart';
 import 'js_interpreter_evaluator.dart';
 import 'js_rule_variables.dart';
+import 'js_source_login_store.dart';
 import 'js_source_variable_store.dart';
 import 'js_worker_protocol.dart';
 
@@ -357,6 +358,10 @@ class _ShadowSeed {
     required this.diskCache,
     required this.sourceVariableOverride,
     required this.sourceVariableValue,
+    required this.sourceLoginHeaderOverride,
+    required this.sourceLoginHeaderValue,
+    required this.sourceLoginInfoOverride,
+    required this.sourceLoginInfoValue,
   });
 
   const _ShadowSeed.empty()
@@ -365,7 +370,11 @@ class _ShadowSeed {
       hostCache = const <String, Object>{},
       diskCache = const <String, Object>{},
       sourceVariableOverride = false,
-      sourceVariableValue = null;
+      sourceVariableValue = null,
+      sourceLoginHeaderOverride = false,
+      sourceLoginHeaderValue = null,
+      sourceLoginInfoOverride = false,
+      sourceLoginInfoValue = null;
 
   /// 归一化（trim）后的内部书源键。
   final String sourceKey;
@@ -384,6 +393,18 @@ class _ShadowSeed {
 
   /// 播种的书源变量覆盖值（无覆盖时为 null）。
   final String? sourceVariableValue;
+
+  /// 主 isolate 是否播了登录请求头覆盖条目。
+  final bool sourceLoginHeaderOverride;
+
+  /// 播种的登录请求头覆盖值（无覆盖时为 null）。
+  final String? sourceLoginHeaderValue;
+
+  /// 主 isolate 是否播了登录信息覆盖条目。
+  final bool sourceLoginInfoOverride;
+
+  /// 播种的登录信息覆盖值（无覆盖时为 null）。
+  final String? sourceLoginInfoValue;
 }
 
 /// 影子分区播种失败：本次求值必须失败，不得沿用残留的旧分区。
@@ -589,6 +610,15 @@ class _JsWorker {
                 _config.variableMaxSources ?? defaultJsSourceVariableMaxSources,
           )
         : null;
+    final loginStore = _config.capabilities.loginStore && sourceKey.isNotEmpty
+        ? JsSourceLoginStore(
+            save: (_) async {},
+            initial: JsSourceLoginSnapshot(
+              loginHeaders: _loginSeed(message['sourceLoginHeader'], sourceKey),
+              loginInfos: _loginSeed(message['sourceLoginInfo'], sourceKey),
+            ),
+          )
+        : null;
     // 浏览器人机验证宿主：主 isolate 声明支持时（即使没有 WebView 渲染适配器，
     // 例如桌面统一宿主）也注入经 RPC 转发的宿主；与 WebView 复用同一个适配器
     // 实例。主 isolate 未声明支持时保持 null，脚本得到固定的
@@ -604,6 +634,7 @@ class _JsWorker {
       jsHostCache: _config.capabilities.hostCache ? _hostCache : null,
       diskCache: _config.capabilities.diskCache ? _diskCacheFor() : null,
       variableStore: variableStore,
+      loginStore: loginStore,
       ruleVariables: _config.capabilities.ruleVariables ? _ruleVariables : null,
       httpClient: _config.capabilities.httpClient
           ? _RpcSourceHttpClient(this)
@@ -648,7 +679,7 @@ class _JsWorker {
     }
     return _WorkerOutcome(
       result: result,
-      partitions: _collectDeltas(seed, variableStore),
+      partitions: _collectDeltas(seed, variableStore, loginStore),
     );
   }
 
@@ -698,6 +729,9 @@ class _JsWorker {
     sourceKey: source.sourceKey,
     sourceUrl: source.sourceUrl,
     sourceVariable: source.sourceVariable,
+    sourceName: source.sourceName,
+    sourceLoginHeader: source.sourceLoginHeader,
+    sourceLoginInfo: source.sourceLoginInfo,
     jsLib: source.jsLib,
     sourceHeaders: source.sourceHeaders,
     sourceEnabledCookieJar: source.sourceEnabledCookieJar,
@@ -757,6 +791,8 @@ class _JsWorker {
       diskCache.addAll(_seedDiskCache(sourceKey, message['diskCache']));
     }
     final Object? sourceVariableSeed = message['sourceVariable'];
+    final Object? sourceLoginHeaderSeed = message['sourceLoginHeader'];
+    final Object? sourceLoginInfoSeed = message['sourceLoginInfo'];
     return _ShadowSeed(
       sourceKey: sourceKey,
       ruleVariables: ruleVariables,
@@ -765,6 +801,14 @@ class _JsWorker {
       sourceVariableOverride: sourceVariableSeed is String,
       sourceVariableValue: sourceVariableSeed is String
           ? sourceVariableSeed
+          : null,
+      sourceLoginHeaderOverride: sourceLoginHeaderSeed is String,
+      sourceLoginHeaderValue: sourceLoginHeaderSeed is String
+          ? sourceLoginHeaderSeed
+          : null,
+      sourceLoginInfoOverride: sourceLoginInfoSeed is String,
+      sourceLoginInfoValue: sourceLoginInfoSeed is String
+          ? sourceLoginInfoSeed
           : null,
     );
   }
@@ -833,6 +877,7 @@ class _JsWorker {
   Map<String, Object?> _collectDeltas(
     _ShadowSeed seed,
     JsSourceVariableStore? variableStore,
+    JsSourceLoginStore? loginStore,
   ) {
     final sourceKey = seed.sourceKey;
     if (sourceKey.isEmpty) return const <String, Object?>{};
@@ -900,6 +945,31 @@ class _JsWorker {
         };
       }
     }
+    final logins = loginStore;
+    if (logins != null) {
+      final headerOverride = logins.hasLoginHeaderOverride(sourceKey);
+      final headerValue = logins.getLoginHeader(sourceKey);
+      final headerChanged =
+          headerOverride != seed.sourceLoginHeaderOverride ||
+          (headerOverride && headerValue != seed.sourceLoginHeaderValue);
+      if (headerChanged) {
+        // 分区存在即表示「本次求值写过登录请求头」：值为 null 表示清除覆盖。
+        deltas['sourceLoginHeader'] = <String, Object?>{
+          'value': headerOverride ? headerValue : null,
+        };
+      }
+      final infoOverride = logins.hasLoginInfoOverride(sourceKey);
+      final infoValue = logins.getLoginInfo(sourceKey);
+      final infoChanged =
+          infoOverride != seed.sourceLoginInfoOverride ||
+          (infoOverride && infoValue != seed.sourceLoginInfoValue);
+      if (infoChanged) {
+        // 分区存在即表示「本次求值写过登录信息」：值为 null 表示清除覆盖。
+        deltas['sourceLoginInfo'] = <String, Object?>{
+          'value': infoOverride ? infoValue : null,
+        };
+      }
+    }
     return deltas;
   }
 
@@ -926,6 +996,13 @@ class _JsWorker {
   /// 书源变量初值：只有主 isolate 存在覆盖条目时才播种，避免把「无覆盖」误
   /// 当成覆盖写回（回放据此比较 override 与值）。
   static Map<String, String> _variableSeed(Object? raw, String sourceKey) {
+    if (raw is! String) return const <String, String>{};
+    return <String, String>{sourceKey: raw};
+  }
+
+  /// 登录态初值：只有主 isolate 存在覆盖条目时才播种，避免把「无覆盖」误
+  /// 当成覆盖写回（回放据此比较 override 与值）。
+  static Map<String, String> _loginSeed(Object? raw, String sourceKey) {
     if (raw is! String) return const <String, String>{};
     return <String, String>{sourceKey: raw};
   }

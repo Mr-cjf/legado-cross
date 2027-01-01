@@ -3775,6 +3775,16 @@ class SourceParser {
     return null;
   }
 
+  /// 书源快照：书源名称（`bookSourceName`）；未配置或空白时为 null。
+  ///
+  /// 供 JS 规则按 Legado 语义读取 `source.getTag()`；只读取书源自身持久
+  /// 字段的原文，不 trim、不补默认值，也不使用其它字段替代。
+  String? _sourceNameSnapshot(BookSource source) {
+    final raw = source.bookSourceName;
+    if (raw.trim().isNotEmpty) return raw;
+    return null;
+  }
+
   /// 书源快照：`header` 中的公开请求头配置（见 [_publicSourceHeaderNames]）。
   ///
   /// `@js:` / `<js>` 形式的 header 需要求值，且已在请求阶段解析，这里不重复
@@ -3829,6 +3839,12 @@ class SourceParser {
     sourceEnabledCookieJar: source.enabledCookieJar,
     // 书源登录地址 / 登录脚本文本：JS 规则按 Legado 语义读取 source.loginUrl。
     sourceLoginUrl: _sourceLoginUrlSnapshot(source),
+    // 书源名称：JS 规则按 Legado 语义读取 source.getTag()。
+    sourceName: _sourceNameSnapshot(source),
+    // 登录请求头 / 登录信息：书源模型无对应持久字段，快照为 null；求值器
+    // 从登录态存储覆盖注入（source.getLoginHeader / getLoginInfo）。
+    sourceLoginHeader: null,
+    sourceLoginInfo: null,
     // 只读书籍 / 章节快照：由调用方从真实解析产物传入，缺省为 null，
     // 不按 URL 推导伪造。
     book: book,
