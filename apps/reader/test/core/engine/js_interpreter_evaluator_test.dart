@@ -80,6 +80,24 @@ void main() {
     expect(result.diagnostics, isNotEmpty);
   });
 
+  test('java.t2s / java.s2t 可用且不再报未知成员', () async {
+    final result = await evaluator.evaluate(
+      'java.t2s("繁體字")',
+      context: const RuleContext(),
+    );
+    expect(result.values, <String>['繁体字']);
+    expect(result.diagnostics, isEmpty);
+    expect(result.outcome, RuleOutcome.matched);
+
+    final traditional = await evaluator.evaluate(
+      'java.s2t("汉字")',
+      context: const RuleContext(),
+    );
+    expect(traditional.values, <String>['漢字']);
+    expect(traditional.diagnostics, isEmpty);
+    expect(traditional.outcome, RuleOutcome.matched);
+  });
+
   test('execution 预算到期映射为 E_TIMEOUT（可重试）并保留宿主诊断', () async {
     // 预算到期在 JsExecutionContext 里等价于 `cancel(deadlineExceeded)`
     // （预算 Timer 到期时正是 cancel 该原因）。这里在脚本内用宿主回调同步

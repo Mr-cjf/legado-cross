@@ -78,6 +78,14 @@
 ///   false。对象不提供任何写入、网络或任意 Java/宿主能力，JS 侧改写只作用于
 ///   本次副本，不影响宿主；`searchParams` 方法参数类型非法或超长同样上报
 ///   `E_JS_EXCEPTION` / `E_RESOURCE_LIMIT` 并返回 null。
+/// - `t2s(str)` / `s2t(str)`：单参，基于 OpenCC 全量数据（`TSCharacters` +
+///   `TSPhrases` / `STCharacters` + `STPhrases`，每行取首个候选值）做
+///   繁体→简体 / 简体→繁体转换：最长短语优先，未命中回退字符级映射，仍未
+///   命中保留原字符（英文、数字、标点原样）。String 原样，其他非 null 值按
+///   `toString()` 转换（贴近 Rhino 对 Java `String` 实参的宽松转换）；null /
+///   undefined（缺参）上报 `E_JS_EXCEPTION`。多余实参上报
+///   `E_CAPABILITY_UNSUPPORTED`；输入/输出长度超限上报 `E_RESOURCE_LIMIT`。
+///   词典在首次调用时懒解压一次并进程内缓存，纯计算、不访问文件与网络。
 /// - 长度上限：输入字符数超过 [maxInputLength] 或输出字符数超过
 ///   [maxOutputLength] 时**原子拒绝**，上报 `E_RESOURCE_LIMIT` 并返回 null，
 ///   不做截断（`base64DecodeToByteArray` 的输出上限按字节数计；数字时间戳
@@ -95,6 +103,7 @@ import 'dart:math';
 import 'package:crypto/crypto.dart' as crypto;
 
 import '../contracts/rule_engine.dart';
+import 'opencc_converter.dart';
 
 const Object _unset = Object();
 
@@ -104,12 +113,12 @@ const String _uriReserved = r';/?:@&=+$,#';
 
 /// 构造 `java` 同步桥（`base64Encode` / `base64Decode` / `encodeURI` /
 /// `md5Encode` / `base64DecodeToByteArray` / `timeFormat` / `toURL` /
-/// `digestHex` / `randomUUID` / `aesBase64DecodeToString`）。
+/// `digestHex` / `randomUUID` / `aesBase64DecodeToString` / `t2s` / `s2t`）。
 ///
 /// - [onError] 接收脱敏诊断：`(错误码, 成员名)`，成员名为
 ///   `base64Encode` / `base64Decode` / `encodeURI` / `md5Encode` /
 ///   `base64DecodeToByteArray` / `timeFormat` / `toURL` / `digestHex` /
-///   `randomUUID` / `aesBase64DecodeToString`。
+///   `randomUUID` / `aesBase64DecodeToString` / `t2s` / `s2t`。
 /// - [maxInputLength] 单次调用的输入字符数上限（默认 65536）。
 /// - [maxOutputLength] 单次调用的输出字符数（`base64DecodeToByteArray` 为
 ///   字节数）上限（默认 262144）。
@@ -529,6 +538,68 @@ Map<String, dynamic> buildJsSyncJavaBridge({
     return decoded;
   }
 
+  dynamic t2sMember([
+    dynamic input = _unset,
+    dynamic b = _unset,
+    dynamic c = _unset,
+    dynamic d = _unset,
+    dynamic e = _unset,
+    dynamic f = _unset,
+    dynamic g = _unset,
+    dynamic h = _unset,
+  ]) {
+    if (_hasExtraArgs(b, c, d, e, f, g, h)) {
+      onError(RuleDiagnosticCode.capabilityUnsupported, 't2s');
+      return null;
+    }
+    final text = _coerceStringArg(input);
+    if (text == null) {
+      onError(RuleDiagnosticCode.jsException, 't2s');
+      return null;
+    }
+    if (text.length > maxInputLength) {
+      onError(RuleDiagnosticCode.resourceLimit, 't2s');
+      return null;
+    }
+    final converted = OpenccConverter.t2s(text);
+    if (converted.length > maxOutputLength) {
+      onError(RuleDiagnosticCode.resourceLimit, 't2s');
+      return null;
+    }
+    return converted;
+  }
+
+  dynamic s2tMember([
+    dynamic input = _unset,
+    dynamic b = _unset,
+    dynamic c = _unset,
+    dynamic d = _unset,
+    dynamic e = _unset,
+    dynamic f = _unset,
+    dynamic g = _unset,
+    dynamic h = _unset,
+  ]) {
+    if (_hasExtraArgs(b, c, d, e, f, g, h)) {
+      onError(RuleDiagnosticCode.capabilityUnsupported, 's2t');
+      return null;
+    }
+    final text = _coerceStringArg(input);
+    if (text == null) {
+      onError(RuleDiagnosticCode.jsException, 's2t');
+      return null;
+    }
+    if (text.length > maxInputLength) {
+      onError(RuleDiagnosticCode.resourceLimit, 's2t');
+      return null;
+    }
+    final converted = OpenccConverter.s2t(text);
+    if (converted.length > maxOutputLength) {
+      onError(RuleDiagnosticCode.resourceLimit, 's2t');
+      return null;
+    }
+    return converted;
+  }
+
   dynamic toUrlMember([
     dynamic input = _unset,
     dynamic base = _unset,
@@ -625,6 +696,8 @@ Map<String, dynamic> buildJsSyncJavaBridge({
     'digestHex': digestHexMember,
     'randomUUID': randomUuidMember,
     'aesBase64DecodeToString': aesBase64DecodeToStringMember,
+    't2s': t2sMember,
+    's2t': s2tMember,
   };
 }
 
@@ -656,6 +729,13 @@ bool _hasTrailingArgs(
     !identical(h, _unset);
 
 String? _stringArg(dynamic value) => value is String ? value : null;
+
+/// 实参宽松转字符串（`t2s` / `s2t` 用）：String 原样，其他非 null 值按
+/// `toString()`；缺参（`_unset`）与 null/undefined 返回 null 由调用方报错。
+String? _coerceStringArg(dynamic value) {
+  if (identical(value, _unset) || value == null) return null;
+  return value is String ? value : value.toString();
+}
 
 /// 把标准/URL-safe、带/不带填充的 Base64 文本规范化为标准字母表无填充文本。
 /// 跳过 `=` 与任何非 Base64 字母表字符。
