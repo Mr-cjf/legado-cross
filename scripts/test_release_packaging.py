@@ -533,8 +533,11 @@ class ReleaseFlowTest(unittest.TestCase):
 
         captured: dict = {}
 
-        def fake_create_release(repo, tag, semver, head_sha, notes_file, assets):
+        def fake_create_release(
+            repo, tag, semver, head_sha, notes_file, assets, *, mark_latest=True
+        ):
             captured["tag"] = tag
+            captured["mark_latest"] = mark_latest
             captured["semver"] = semver
             captured["notes"] = notes_file.read_text(encoding="utf-8")
             captured["assets"] = sorted(path.name for path in assets)
@@ -563,6 +566,12 @@ class ReleaseFlowTest(unittest.TestCase):
         ), mock.patch.object(
             auto_release, "collect_changes", return_value=["修复若干问题"]
         ), mock.patch.object(
+            auto_release,
+            "run_command",
+            return_value=subprocess.CompletedProcess(
+                ["gh"], 0, stdout="v1.0.0\n", stderr=""
+            ),
+        ), mock.patch.object(
             auto_release, "create_release", side_effect=fake_create_release
         ):
             tag, count, verification = auto_release.release(REPO, "12345")
@@ -571,6 +580,7 @@ class ReleaseFlowTest(unittest.TestCase):
         self.assertEqual(count, 12)
         self.assertIn("五端", verification)
         self.assertEqual(captured["tag"], "v1.0.1")
+        self.assertTrue(captured["mark_latest"])
         self.assertEqual(captured["semver"], "1.0.1")
         self.assertEqual(len(captured["assets"]), 12)
         self.assertIn("legado-cross-macos-universal.zip", captured["assets"])

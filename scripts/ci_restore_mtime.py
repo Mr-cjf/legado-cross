@@ -47,6 +47,16 @@ def mark(intermediates: Path) -> int:
     return 0
 
 
+def repository_root() -> Path:
+    result = git("rev-parse", "--show-toplevel")
+    if result.returncode != 0:
+        raise RuntimeError(
+            (result.stderr or result.stdout).strip()
+            or "git rev-parse --show-toplevel 失败"
+        )
+    return Path(result.stdout.strip())
+
+
 def changed_files(last_sha: str) -> set[str] | None:
     """返回上次构建到 HEAD 的变更文件集合；git diff 失败返回 None。"""
     result = git("diff", "--name-only", "-z", f"{last_sha}..HEAD")
@@ -83,15 +93,16 @@ def restore(intermediates: Path) -> int:
     if not changed:
         print("上次构建到 HEAD 无变更文件，跳过 mtime 调整")
         return 0
+    repo_root = repository_root()
     adjusted = 0
     for relative in tracked_files():
         if relative in changed:
             continue
-        path = Path(relative)
-        if not path.is_file():
+        full_path = os.path.join(repo_root, relative)
+        if not os.path.exists(full_path):
             continue
         try:
-            os.utime(path, (OLD_MTIME, OLD_MTIME))
+            os.utime(full_path, (OLD_MTIME, OLD_MTIME))
         except OSError as error:
             print(f"::warning::无法回拨 {relative} 的 mtime：{error}")
             continue

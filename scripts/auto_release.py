@@ -660,6 +660,8 @@ def create_release(
     head_sha: str,
     notes_file: Path,
     assets: list[Path],
+    *,
+    mark_latest: bool = True,
 ) -> str:
     command = [
         "gh",
@@ -667,7 +669,7 @@ def create_release(
         "create",
         "--repo",
         repo,
-        "--latest",
+        "--latest" if mark_latest else "--latest=false",
         "--title",
         f"{APP_NAME} {semver}",
         "--notes-file",
@@ -722,7 +724,7 @@ def release(repo: str, run_id: str, *, require_latest_main: bool = False) -> tup
         for note in describe_skipped_platforms(groups, selected):
             print(f"::notice::{note}")
         if missing:
-            raise SkipRelease("三端产物不齐全，跳过发布：" + "；".join(missing))
+            raise SkipRelease("核心三端（Android/Windows/Linux）产物不齐全，跳过发布：" + "；".join(missing))
         for platform in EXTRA_PLATFORMS:
             if platform.key not in selected:
                 print(
@@ -754,7 +756,25 @@ def release(repo: str, run_id: str, *, require_latest_main: bool = False) -> tup
         )
         notes_file = root / "release-notes.md"
         notes_file.write_text(notes, encoding="utf-8")
-        result = create_release(repo, tag, semver, head_sha, notes_file, assets)
+        latest_result = run_command(
+            ["gh", "api", f"repos/{repo}/releases/latest", "--jq", ".tag_name"],
+            check=False,
+        )
+        mark_latest = True
+        if latest_result.returncode == 0:
+            latest_tag = (latest_result.stdout or "").strip()
+            latest_match = VERSION_TAG.match(latest_tag)
+            if latest_match is not None:
+                latest_version = tuple(int(part) for part in latest_match.groups())
+                current_version = tuple(int(part) for part in semver.split("."))
+                if latest_version > current_version:
+                    mark_latest = False
+                    print(
+                        f"::notice::远端 Latest 已是 {latest_tag}，本次补发 {tag} 不设为 Latest。"
+                    )
+        result = create_release(
+            repo, tag, semver, head_sha, notes_file, assets, mark_latest=mark_latest
+        )
         print(result)
         print(f"自动发布完成：{tag}（版本 {version_full}），{len(assets)} 个资产。")
         return tag, len(assets), verification

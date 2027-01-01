@@ -580,7 +580,7 @@ class SigningWorkflowContractTest(unittest.TestCase):
             r"needs\.[a-z0-9-]+\.result == 'failure' && '[^']*' \|\| ''",
             summary,
         )
-        self.assertEqual(len(placeholders), 15)
+        self.assertEqual(len(placeholders), 16)
         self.assertEqual(len(placeholders), len(arguments))
         self.assertIn("needs.test-shards.result == 'failure'", summary)
 
