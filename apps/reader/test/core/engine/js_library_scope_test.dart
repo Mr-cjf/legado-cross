@@ -369,6 +369,83 @@ var a = [1];
     });
   });
 
+  group('预检上限放宽（第三方 jsLib 规模）', () {
+    test('新上限内的 512 个函数与 64 个字符串绑定通过', () {
+      final buffer = StringBuffer();
+      for (var i = 0; i < JsLibraryScope.maxFunctions; i++) {
+        buffer.writeln('function f$i() { return 1; }');
+      }
+      for (var i = 0; i < JsLibraryScope.maxStringBindings; i++) {
+        buffer.writeln("var v$i = '${'x' * 200}';");
+      }
+      final source = buffer.toString();
+      expect(source.length, lessThan(JsLibraryScope.maxLibraryLength));
+      final result = JsLibraryScope.wrap(source);
+      expect(result.ok, isTrue, reason: result.message);
+      expect(result.identifiers, hasLength(JsLibraryScope.maxFunctions));
+    });
+
+    test('约 200KB 的库在新上限内通过（旧 65536 上限会拒）', () {
+      final source = "function big() { return '${'x' * 200000}'; }\n";
+      expect(source.length, greaterThan(65536));
+      expect(source.length, lessThan(JsLibraryScope.maxLibraryLength));
+      final result = JsLibraryScope.wrap(source);
+      expect(result.ok, isTrue, reason: result.message);
+      expect(result.identifiers, <String>['big']);
+    });
+
+    test('单值 2048 与绑定总值 16384 边界通过', () {
+      final single = JsLibraryScope.wrap("var big = '${'x' * 2048}';");
+      expect(single.ok, isTrue, reason: single.message);
+      final total = StringBuffer();
+      for (var i = 0; i < 64; i++) {
+        total.writeln("var v$i = '${'x' * 256}';");
+      }
+      final atLimit = JsLibraryScope.wrap(total.toString());
+      expect(atLimit.ok, isTrue, reason: atLimit.message);
+    });
+
+    test('超出新上限（600 函数 / >256KB / 65 绑定 / 单值 2049 / 总值 16385）被拒', () {
+      final tooManyFunctions = StringBuffer();
+      for (var i = 0; i < 600; i++) {
+        tooManyFunctions.writeln('function f$i() { return 1; }');
+      }
+      expect(
+        JsLibraryScope.wrap(tooManyFunctions.toString()).error,
+        JsLibraryScopeError.tooLarge,
+      );
+
+      final tooLong =
+          'function f() {}'
+          '${'x' * (JsLibraryScope.maxLibraryLength - 14)}';
+      expect(tooLong.length, JsLibraryScope.maxLibraryLength + 1);
+      expect(JsLibraryScope.wrap(tooLong).error, JsLibraryScopeError.tooLarge);
+
+      final tooManyBindings = StringBuffer();
+      for (var i = 0; i < 65; i++) {
+        tooManyBindings.writeln("var v$i = 'x';");
+      }
+      expect(
+        JsLibraryScope.wrap(tooManyBindings.toString()).error,
+        JsLibraryScopeError.tooLarge,
+      );
+
+      expect(
+        JsLibraryScope.wrap("var big = '${'x' * 2049}';").error,
+        JsLibraryScopeError.tooLarge,
+      );
+
+      final tooLargeTotal = StringBuffer();
+      for (var i = 0; i < 64; i++) {
+        tooLargeTotal.writeln("var v$i = '${'x' * (i == 63 ? 257 : 256)}';");
+      }
+      expect(
+        JsLibraryScope.wrap(tooLargeTotal.toString()).error,
+        JsLibraryScopeError.tooLarge,
+      );
+    });
+  });
+
   group('jsLib 注入（端到端）', () {
     final engine = DefaultRuleEngine(
       jsEvaluator: const JsInterpreterEvaluator(),
