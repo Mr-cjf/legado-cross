@@ -141,6 +141,17 @@ enum ReaderPageMode {
   final String label;
 }
 
+/// 翻页动画：滑动淡入 / 覆盖 / 无动画。
+enum ReaderPageTurnAnimation {
+  slideFade('滑淡'),
+  cover('覆盖'),
+  none('无动画');
+
+  const ReaderPageTurnAnimation(this.label);
+
+  final String label;
+}
+
 /// 正文对齐方式。
 enum ReaderAlign {
   justify('两端'),
@@ -188,6 +199,9 @@ class ReaderSettings {
     this.fontFamily = ReaderFontFamily.serif,
     this.sidebarHand = SidebarHand.left,
     this.imageQuarterTurns = defaultImageQuarterTurns,
+    this.hideStatusBar = false,
+    this.pageTurnAnimation = ReaderPageTurnAnimation.cover,
+    this.preloadChapterCount = defaultPreloadChapterCount,
   });
 
   static const ReaderSettings defaults = ReaderSettings();
@@ -213,6 +227,13 @@ class ReaderSettings {
   static const int defaultImageQuarterTurns = 0;
   static const int minImageQuarterTurns = 0;
   static const int maxImageQuarterTurns = 3;
+
+  /// 预加载章数：读完当前章后后台预取后续章节的数量。
+  ///
+  /// 默认预取下一章；0 表示关闭预加载；用户可在 0..24 之间自定义。
+  static const int defaultPreloadChapterCount = 1;
+  static const int minPreloadChapterCount = 0;
+  static const int maxPreloadChapterCount = 24;
 
   /// 正文列的最大宽度（宽屏下居中，避免一行过长）。
   static const double contentMaxWidth = 720.0;
@@ -247,6 +268,20 @@ class ReaderSettings {
   /// 仅影响显示方向，不改原图文件；单图与整章调整不写回该值。
   final int imageQuarterTurns;
 
+  /// 阅读时隐藏系统状态栏（仅移动端 Android / iOS 生效，默认关闭）。
+  ///
+  /// 只在阅读路由处于前台期间应用；退出阅读、关闭开关或桌面平台恢复系统栏。
+  final bool hideStatusBar;
+
+  /// 翻页动画（滑淡 / 覆盖 / 无动画，默认覆盖）。
+  final ReaderPageTurnAnimation pageTurnAnimation;
+
+  /// 读完当前章后后台预加载的后续章节数（0 表示关闭）。
+  ///
+  /// 预取章节复用现有章节缓存（`reader.chapter.v2.<bookId>#<index>` 与
+  /// cacheindex）持久化；后续整本下载可据此跳过已缓存章节。
+  final int preloadChapterCount;
+
   ReaderThemePalette get palette => ReaderThemes.byId(themeId);
 
   /// 按视口宽度与边距档位计算左右边距（像素）。
@@ -277,6 +312,9 @@ class ReaderSettings {
     ReaderFontFamily? fontFamily,
     SidebarHand? sidebarHand,
     int? imageQuarterTurns,
+    bool? hideStatusBar,
+    ReaderPageTurnAnimation? pageTurnAnimation,
+    int? preloadChapterCount,
   }) {
     return ReaderSettings(
       fontSize: (fontSize ?? this.fontSize).clamp(minFontSize, maxFontSize),
@@ -302,6 +340,10 @@ class ReaderSettings {
         minImageQuarterTurns,
         maxImageQuarterTurns,
       ),
+      hideStatusBar: hideStatusBar ?? this.hideStatusBar,
+      pageTurnAnimation: pageTurnAnimation ?? this.pageTurnAnimation,
+      preloadChapterCount: (preloadChapterCount ?? this.preloadChapterCount)
+          .clamp(minPreloadChapterCount, maxPreloadChapterCount),
     );
   }
 
@@ -318,6 +360,9 @@ class ReaderSettings {
       'fontFamily': fontFamily.name,
       'sidebarHand': sidebarHand.name,
       'imageQuarterTurns': imageQuarterTurns,
+      'hideStatusBar': hideStatusBar,
+      'pageTurnAnimation': pageTurnAnimation.name,
+      'preloadChapterCount': preloadChapterCount,
     };
   }
 
@@ -332,6 +377,7 @@ class ReaderSettings {
     }
 
     final indent = raw['firstLineIndent'];
+    final hideStatusBar = raw['hideStatusBar'];
     return ReaderSettings(
       fontSize: readDouble('fontSize', defaultFontSize).clamp(
         minFontSize,
@@ -375,6 +421,16 @@ class ReaderSettings {
         raw['imageQuarterTurns'],
         fallback: defaultImageQuarterTurns,
       ).clamp(minImageQuarterTurns, maxImageQuarterTurns),
+      hideStatusBar: hideStatusBar is bool ? hideStatusBar : false,
+      pageTurnAnimation: _enumByName(
+        ReaderPageTurnAnimation.values,
+        raw['pageTurnAnimation'],
+        ReaderPageTurnAnimation.cover,
+      ),
+      preloadChapterCount: _jsonInt(
+        raw['preloadChapterCount'],
+        fallback: defaultPreloadChapterCount,
+      ).clamp(minPreloadChapterCount, maxPreloadChapterCount),
     );
   }
 
@@ -391,7 +447,10 @@ class ReaderSettings {
         other.marginLevel == marginLevel &&
         other.fontFamily == fontFamily &&
         other.sidebarHand == sidebarHand &&
-        other.imageQuarterTurns == imageQuarterTurns;
+        other.imageQuarterTurns == imageQuarterTurns &&
+        other.hideStatusBar == hideStatusBar &&
+        other.pageTurnAnimation == pageTurnAnimation &&
+        other.preloadChapterCount == preloadChapterCount;
   }
 
   @override
@@ -407,6 +466,9 @@ class ReaderSettings {
     fontFamily,
     sidebarHand,
     imageQuarterTurns,
+    hideStatusBar,
+    pageTurnAnimation,
+    preloadChapterCount,
   );
 }
 

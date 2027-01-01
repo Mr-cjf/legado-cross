@@ -4,11 +4,13 @@
 /// - 由 [buildJsSyncJavaBridge] 返回 `Map<String, dynamic>`，供 JS 宿主注入为
 ///   `java` 对象；全部成员都是同步闭包，不发起任何 IO/网络，不暴露任意
 ///   原生 Java 类、文件访问或网络访问。
-/// - 除 `toURL(url[, baseUrl])` 可选第二参外，每个成员仅支持**一个实参**：
-///   `base64Encode(str)`、`base64Decode(str)`、`encodeURI(str)`、
-///   `md5Encode(str)`、`base64DecodeToByteArray(str)`、`timeFormat(time)`。
-///   其他参数个数（如 flags、charset、format）属于未确认重载，明确拒绝并
-///   上报 `E_CAPABILITY_UNSUPPORTED`，不猜测语义。
+/// - 参数个数固定为下列契约形式：`base64Encode(str)`、`base64Decode(str)`、
+///   `encodeURI(str)`、`md5Encode(str)`、`base64DecodeToByteArray(str)`、
+///   `timeFormat(time)` 仅支持**一个实参**；`toURL(url[, baseUrl])` 可选
+///   第二参；`digestHex(algorithm, input)` 需两个实参；`randomUUID()` 零参；
+///   `aesBase64DecodeToString(base64, key[, transformationOrIv[, iv]])`
+///   二至四参（详见下方各成员说明）。其他参数个数属于未确认重载，明确拒绝
+///   并上报 `E_CAPABILITY_UNSUPPORTED`，不猜测语义。
 /// - 实参类型/取值不合法（含 null/undefined/对象或畸形输入）上报
 ///   `E_JS_EXCEPTION`，返回 null。
 /// - `base64Encode(str)`：按 UTF-8 编码为字节后做标准 Base64（`A–Z a–z 0–9 + /`、
@@ -19,6 +21,13 @@
 ///   上报 `E_JS_EXCEPTION`；空串/仅非法字符返回空字符串。字节按 UTF-8 解码，
 ///   非法字节替换为 U+FFFD（对齐 Java `new String(bytes, UTF_8)` 的替换语义），
 ///   不抛异常。
+/// - `hexDecodeToString(hex)`：单参 String，按十六进制把文本解码为字节，再按
+///   UTF-8 宽松解码为字符串（非法字节替换为 U+FFFD，不抛异常）。接受大小写
+///   十六进制数字，忽略空白与任何非十六进制字符；忽略可选的 `0x` / `0X`
+///   前缀（去掉首尾空白后判断）。有效十六进制字符数为奇数视为畸形，上报
+///   `E_JS_EXCEPTION` 并返回 null；空串/无有效十六进制字符返回空字符串。
+///   多余实参上报 `E_CAPABILITY_UNSUPPORTED`；实参缺失或非 String 上报
+///   `E_JS_EXCEPTION`；输入/输出超限上报 `E_RESOURCE_LIMIT`。
 /// - `encodeURI(str)`：采用 JavaScript `encodeURI` 的保留集合：不转义
 ///   `A–Z a–z 0–9 - _ . ! ~ * ' ( )` 与保留字符 `; , / ? : @ & = + $ #`；
 ///   其余字符按 UTF-8 字节转义为 `%XX`（大写十六进制）。因此空格 → `%20`，
@@ -39,6 +48,29 @@
 ///   `yyyy-MM-dd HH:mm:ss`（年份限 0–9999）。**仅支持默认格式**：自定义
 ///   format 第二参数属于未确认重载，上报 `E_CAPABILITY_UNSUPPORTED`；非法
 ///   类型、非数字字符串或越界时间戳上报 `E_JS_EXCEPTION`。
+/// - `digestHex(algorithm, input)`：两参 String，按 UTF-8 编码 `input` 后计算
+///   摘要，返回小写十六进制字符串。`algorithm` 忽略大小写与 `-`/`_`
+///   分隔符，支持 `md5`、`sha`/`sha1`、`sha224`、`sha256`、`sha384`、
+///   `sha512`；其他算法或多余实参上报 `E_CAPABILITY_UNSUPPORTED`。实参缺失
+///   或类型非法上报 `E_JS_EXCEPTION`，输入/输出超限上报 `E_RESOURCE_LIMIT`。
+/// - `randomUUID()`：零参，返回小写 RFC 4122 UUID v4（版本位 `4`、变体位
+///   `8`–`b`）字符串（36 字符）。传入任何实参上报
+///   `E_CAPABILITY_UNSUPPORTED`；平台不提供安全随机源时上报
+///   `E_JS_EXCEPTION` 并返回 null。
+/// - `aesBase64DecodeToString(base64, key[, transformationOrIv[, iv]])`：
+///   二至四参 String。`base64` 输入规范化与解码规则与 `base64Decode` 相同，
+///   解密后按 UTF-8 宽松解码为字符串（非法字节替换为 U+FFFD）。`key` 的
+///   UTF-8 字节数必须为 16 / 24 / 32（AES-128/192/256）。第三参为含 `/` 的
+///   transformation 时（`AES/ECB/PKCS5Padding`、`AES/CBC/PKCS5Padding`、
+///   `AES/ECB/NoPadding`、`AES/CBC/NoPadding`，`PKCS7Padding` 视为
+///   `PKCS5Padding`），第四参为 CBC 的 IV；第三参不含 `/` 时按 IV 处理
+///   （等价 `AES/CBC/PKCS5Padding` + 该 IV），此时不接受第四参。省略第三参
+///   默认 `AES/ECB/PKCS5Padding`。ECB 不接受 IV；CBC 缺少 IV、IV 非 16 字节、
+///   key 长度非法、密文为空或非 16 字节整块、Base64 畸形、PKCS#7 填充非法
+///   均上报 `E_JS_EXCEPTION` 并返回 null；不支持的 transformation 或多余
+///   实参上报 `E_CAPABILITY_UNSUPPORTED`；输入/输出超限上报
+///   `E_RESOURCE_LIMIT`。**该成员只做本地 AES 解密**，不联网、不访问文件
+///   或密钥库。
 /// - `toURL(url[, baseUrl])`：纯计算解析 HTTP(S) 地址，返回每次调用新建的
 ///   只读 JS 快照对象，字段为 `href` / `origin` / `protocol` / `username` /
 ///   `password` / `host` / `hostname` / `port` / `pathname` / `search` /
@@ -53,6 +85,14 @@
 ///   false。对象不提供任何写入、网络或任意 Java/宿主能力，JS 侧改写只作用于
 ///   本次副本，不影响宿主；`searchParams` 方法参数类型非法或超长同样上报
 ///   `E_JS_EXCEPTION` / `E_RESOURCE_LIMIT` 并返回 null。
+/// - `t2s(str)` / `s2t(str)`：单参，基于 OpenCC 全量数据（`TSCharacters` +
+///   `TSPhrases` / `STCharacters` + `STPhrases`，每行取首个候选值）做
+///   繁体→简体 / 简体→繁体转换：最长短语优先，未命中回退字符级映射，仍未
+///   命中保留原字符（英文、数字、标点原样）。String 原样，其他非 null 值按
+///   `toString()` 转换（贴近 Rhino 对 Java `String` 实参的宽松转换）；null /
+///   undefined（缺参）上报 `E_JS_EXCEPTION`。多余实参上报
+///   `E_CAPABILITY_UNSUPPORTED`；输入/输出长度超限上报 `E_RESOURCE_LIMIT`。
+///   词典在首次调用时懒解压一次并进程内缓存，纯计算、不访问文件与网络。
 /// - 长度上限：输入字符数超过 [maxInputLength] 或输出字符数超过
 ///   [maxOutputLength] 时**原子拒绝**，上报 `E_RESOURCE_LIMIT` 并返回 null，
 ///   不做截断（`base64DecodeToByteArray` 的输出上限按字节数计；数字时间戳
@@ -65,10 +105,12 @@
 library;
 
 import 'dart:convert';
+import 'dart:math';
 
 import 'package:crypto/crypto.dart' as crypto;
 
 import '../contracts/rule_engine.dart';
+import 'opencc_converter.dart';
 
 const Object _unset = Object();
 
@@ -76,12 +118,15 @@ const String _uriUnescaped =
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.!~*'()";
 const String _uriReserved = r';/?:@&=+$,#';
 
-/// 构造 `java` 同步桥（`base64Encode` / `base64Decode` / `encodeURI` /
-/// `md5Encode` / `base64DecodeToByteArray` / `timeFormat` / `toURL`）。
+/// 构造 `java` 同步桥（`base64Encode` / `base64Decode` / `hexDecodeToString` /
+/// `encodeURI` / `md5Encode` / `base64DecodeToByteArray` / `timeFormat` /
+/// `toURL` / `digestHex` / `randomUUID` / `aesBase64DecodeToString` / `t2s` /
+/// `s2t`）。
 ///
 /// - [onError] 接收脱敏诊断：`(错误码, 成员名)`，成员名为
-///   `base64Encode` / `base64Decode` / `encodeURI` / `md5Encode` /
-///   `base64DecodeToByteArray` / `timeFormat` / `toURL`。
+///   `base64Encode` / `base64Decode` / `hexDecodeToString` / `encodeURI` /
+///   `md5Encode` / `base64DecodeToByteArray` / `timeFormat` / `toURL` /
+///   `digestHex` / `randomUUID` / `aesBase64DecodeToString` / `t2s` / `s2t`。
 /// - [maxInputLength] 单次调用的输入字符数上限（默认 65536）。
 /// - [maxOutputLength] 单次调用的输出字符数（`base64DecodeToByteArray` 为
 ///   字节数）上限（默认 262144）。
@@ -153,6 +198,42 @@ Map<String, dynamic> buildJsSyncJavaBridge({
     final decoded = utf8.decode(bytes, allowMalformed: true);
     if (decoded.length > maxOutputLength) {
       onError(RuleDiagnosticCode.resourceLimit, 'base64Decode');
+      return null;
+    }
+    return decoded;
+  }
+
+  dynamic hexDecodeToStringMember([
+    dynamic input = _unset,
+    dynamic b = _unset,
+    dynamic c = _unset,
+    dynamic d = _unset,
+    dynamic e = _unset,
+    dynamic f = _unset,
+    dynamic g = _unset,
+    dynamic h = _unset,
+  ]) {
+    if (_hasExtraArgs(b, c, d, e, f, g, h)) {
+      onError(RuleDiagnosticCode.capabilityUnsupported, 'hexDecodeToString');
+      return null;
+    }
+    final text = _stringArg(input);
+    if (text == null) {
+      onError(RuleDiagnosticCode.jsException, 'hexDecodeToString');
+      return null;
+    }
+    if (text.length > maxInputLength) {
+      onError(RuleDiagnosticCode.resourceLimit, 'hexDecodeToString');
+      return null;
+    }
+    final bytes = _decodeHexBytes(text);
+    if (bytes == null) {
+      onError(RuleDiagnosticCode.jsException, 'hexDecodeToString');
+      return null;
+    }
+    final decoded = utf8.decode(bytes, allowMalformed: true);
+    if (decoded.length > maxOutputLength) {
+      onError(RuleDiagnosticCode.resourceLimit, 'hexDecodeToString');
       return null;
     }
     return decoded;
@@ -301,6 +382,268 @@ Map<String, dynamic> buildJsSyncJavaBridge({
     return formatted;
   }
 
+  dynamic digestHexMember([
+    dynamic algorithm = _unset,
+    dynamic input = _unset,
+    dynamic c = _unset,
+    dynamic d = _unset,
+    dynamic e = _unset,
+    dynamic f = _unset,
+    dynamic g = _unset,
+    dynamic h = _unset,
+  ]) {
+    if (_hasTrailingArgs(c, d, e, f, g, h)) {
+      onError(RuleDiagnosticCode.capabilityUnsupported, 'digestHex');
+      return null;
+    }
+    final algorithmName = _stringArg(algorithm);
+    final text = _stringArg(input);
+    if (algorithmName == null || text == null) {
+      onError(RuleDiagnosticCode.jsException, 'digestHex');
+      return null;
+    }
+    if (algorithmName.length > maxInputLength ||
+        text.length > maxInputLength) {
+      onError(RuleDiagnosticCode.resourceLimit, 'digestHex');
+      return null;
+    }
+    final hash = _digestForName(algorithmName);
+    if (hash == null) {
+      onError(RuleDiagnosticCode.capabilityUnsupported, 'digestHex');
+      return null;
+    }
+    final digest = hash.convert(utf8.encode(text)).toString();
+    if (digest.length > maxOutputLength) {
+      onError(RuleDiagnosticCode.resourceLimit, 'digestHex');
+      return null;
+    }
+    return digest;
+  }
+
+  dynamic randomUuidMember([
+    dynamic a = _unset,
+    dynamic b = _unset,
+    dynamic c = _unset,
+    dynamic d = _unset,
+    dynamic e = _unset,
+    dynamic f = _unset,
+    dynamic g = _unset,
+    dynamic h = _unset,
+  ]) {
+    if (!identical(a, _unset) ||
+        _hasExtraArgs(b, c, d, e, f, g, h)) {
+      onError(RuleDiagnosticCode.capabilityUnsupported, 'randomUUID');
+      return null;
+    }
+    final uuid = _randomUuidV4();
+    if (uuid == null) {
+      onError(RuleDiagnosticCode.jsException, 'randomUUID');
+      return null;
+    }
+    if (uuid.length > maxOutputLength) {
+      onError(RuleDiagnosticCode.resourceLimit, 'randomUUID');
+      return null;
+    }
+    return uuid;
+  }
+
+  dynamic aesBase64DecodeToStringMember([
+    dynamic input = _unset,
+    dynamic key = _unset,
+    dynamic third = _unset,
+    dynamic fourth = _unset,
+    dynamic e = _unset,
+    dynamic f = _unset,
+    dynamic g = _unset,
+    dynamic h = _unset,
+  ]) {
+    if (!identical(e, _unset) ||
+        !identical(f, _unset) ||
+        !identical(g, _unset) ||
+        !identical(h, _unset)) {
+      onError(
+        RuleDiagnosticCode.capabilityUnsupported,
+        'aesBase64DecodeToString',
+      );
+      return null;
+    }
+    final text = _stringArg(input);
+    final keyText = _stringArg(key);
+    if (text == null || keyText == null) {
+      onError(RuleDiagnosticCode.jsException, 'aesBase64DecodeToString');
+      return null;
+    }
+    if (text.length > maxInputLength || keyText.length > maxInputLength) {
+      onError(RuleDiagnosticCode.resourceLimit, 'aesBase64DecodeToString');
+      return null;
+    }
+    var transformation = 'AES/ECB/PKCS5Padding';
+    String? ivText;
+    if (!identical(third, _unset)) {
+      final thirdText = _stringArg(third);
+      if (thirdText == null) {
+        onError(RuleDiagnosticCode.jsException, 'aesBase64DecodeToString');
+        return null;
+      }
+      if (thirdText.length > maxInputLength) {
+        onError(RuleDiagnosticCode.resourceLimit, 'aesBase64DecodeToString');
+        return null;
+      }
+      if (thirdText.contains('/')) {
+        transformation = thirdText;
+        if (!identical(fourth, _unset)) {
+          final fourthText = _stringArg(fourth);
+          if (fourthText == null) {
+            onError(RuleDiagnosticCode.jsException, 'aesBase64DecodeToString');
+            return null;
+          }
+          if (fourthText.length > maxInputLength) {
+            onError(
+              RuleDiagnosticCode.resourceLimit,
+              'aesBase64DecodeToString',
+            );
+            return null;
+          }
+          ivText = fourthText;
+        }
+      } else {
+        // 不含 `/` 的第三参按 IV 处理：等价 AES/CBC/PKCS5Padding + 该 IV。
+        if (!identical(fourth, _unset)) {
+          onError(
+            RuleDiagnosticCode.capabilityUnsupported,
+            'aesBase64DecodeToString',
+          );
+          return null;
+        }
+        transformation = 'AES/CBC/PKCS5Padding';
+        ivText = thirdText;
+      }
+    } else if (!identical(fourth, _unset)) {
+      onError(
+        RuleDiagnosticCode.capabilityUnsupported,
+        'aesBase64DecodeToString',
+      );
+      return null;
+    }
+    final spec = _parseAesTransformation(transformation);
+    if (spec == null) {
+      onError(
+        RuleDiagnosticCode.capabilityUnsupported,
+        'aesBase64DecodeToString',
+      );
+      return null;
+    }
+    final keyBytes = utf8.encode(keyText);
+    if (keyBytes.length != 16 &&
+        keyBytes.length != 24 &&
+        keyBytes.length != 32) {
+      onError(RuleDiagnosticCode.jsException, 'aesBase64DecodeToString');
+      return null;
+    }
+    List<int>? ivBytes;
+    if (spec.cbc) {
+      if (ivText == null) {
+        onError(RuleDiagnosticCode.jsException, 'aesBase64DecodeToString');
+        return null;
+      }
+      ivBytes = utf8.encode(ivText);
+      if (ivBytes.length != 16) {
+        onError(RuleDiagnosticCode.jsException, 'aesBase64DecodeToString');
+        return null;
+      }
+    } else if (ivText != null) {
+      // ECB 不接受 IV。
+      onError(RuleDiagnosticCode.jsException, 'aesBase64DecodeToString');
+      return null;
+    }
+    final normalized = _normalizeBase64(text);
+    final cipherBytes = _decodeBase64Bytes(normalized);
+    if (cipherBytes == null ||
+        cipherBytes.isEmpty ||
+        cipherBytes.length % 16 != 0) {
+      onError(RuleDiagnosticCode.jsException, 'aesBase64DecodeToString');
+      return null;
+    }
+    final plain = _aesDecryptBytes(
+      cipherBytes,
+      keyBytes,
+      ivBytes,
+      pkcs7: spec.padding,
+    );
+    if (plain == null) {
+      onError(RuleDiagnosticCode.jsException, 'aesBase64DecodeToString');
+      return null;
+    }
+    final decoded = utf8.decode(plain, allowMalformed: true);
+    if (decoded.length > maxOutputLength) {
+      onError(RuleDiagnosticCode.resourceLimit, 'aesBase64DecodeToString');
+      return null;
+    }
+    return decoded;
+  }
+
+  dynamic t2sMember([
+    dynamic input = _unset,
+    dynamic b = _unset,
+    dynamic c = _unset,
+    dynamic d = _unset,
+    dynamic e = _unset,
+    dynamic f = _unset,
+    dynamic g = _unset,
+    dynamic h = _unset,
+  ]) {
+    if (_hasExtraArgs(b, c, d, e, f, g, h)) {
+      onError(RuleDiagnosticCode.capabilityUnsupported, 't2s');
+      return null;
+    }
+    final text = _coerceStringArg(input);
+    if (text == null) {
+      onError(RuleDiagnosticCode.jsException, 't2s');
+      return null;
+    }
+    if (text.length > maxInputLength) {
+      onError(RuleDiagnosticCode.resourceLimit, 't2s');
+      return null;
+    }
+    final converted = OpenccConverter.t2s(text);
+    if (converted.length > maxOutputLength) {
+      onError(RuleDiagnosticCode.resourceLimit, 't2s');
+      return null;
+    }
+    return converted;
+  }
+
+  dynamic s2tMember([
+    dynamic input = _unset,
+    dynamic b = _unset,
+    dynamic c = _unset,
+    dynamic d = _unset,
+    dynamic e = _unset,
+    dynamic f = _unset,
+    dynamic g = _unset,
+    dynamic h = _unset,
+  ]) {
+    if (_hasExtraArgs(b, c, d, e, f, g, h)) {
+      onError(RuleDiagnosticCode.capabilityUnsupported, 's2t');
+      return null;
+    }
+    final text = _coerceStringArg(input);
+    if (text == null) {
+      onError(RuleDiagnosticCode.jsException, 's2t');
+      return null;
+    }
+    if (text.length > maxInputLength) {
+      onError(RuleDiagnosticCode.resourceLimit, 's2t');
+      return null;
+    }
+    final converted = OpenccConverter.s2t(text);
+    if (converted.length > maxOutputLength) {
+      onError(RuleDiagnosticCode.resourceLimit, 's2t');
+      return null;
+    }
+    return converted;
+  }
+
   dynamic toUrlMember([
     dynamic input = _unset,
     dynamic base = _unset,
@@ -389,11 +732,17 @@ Map<String, dynamic> buildJsSyncJavaBridge({
   return <String, dynamic>{
     'base64Encode': base64EncodeMember,
     'base64Decode': base64DecodeMember,
+    'hexDecodeToString': hexDecodeToStringMember,
     'encodeURI': encodeUriMember,
     'md5Encode': md5EncodeMember,
     'base64DecodeToByteArray': base64DecodeToByteArrayMember,
     'timeFormat': timeFormatMember,
     'toURL': toUrlMember,
+    'digestHex': digestHexMember,
+    'randomUUID': randomUuidMember,
+    'aesBase64DecodeToString': aesBase64DecodeToStringMember,
+    't2s': t2sMember,
+    's2t': s2tMember,
   };
 }
 
@@ -425,6 +774,13 @@ bool _hasTrailingArgs(
     !identical(h, _unset);
 
 String? _stringArg(dynamic value) => value is String ? value : null;
+
+/// 实参宽松转字符串（`t2s` / `s2t` 用）：String 原样，其他非 null 值按
+/// `toString()`；缺参（`_unset`）与 null/undefined 返回 null 由调用方报错。
+String? _coerceStringArg(dynamic value) {
+  if (identical(value, _unset) || value == null) return null;
+  return value is String ? value : value.toString();
+}
 
 /// 把标准/URL-safe、带/不带填充的 Base64 文本规范化为标准字母表无填充文本。
 /// 跳过 `=` 与任何非 Base64 字母表字符。
@@ -700,6 +1056,30 @@ int _hexDigit(int code) {
   return -1;
 }
 
+/// 十六进制文本 → 字节（`hexDecodeToString` 用）。
+///
+/// 忽略首尾空白与可选的 `0x` / `0X` 前缀，跳过任何非十六进制字符；有效
+/// 十六进制字符数为奇数视为畸形，返回 null。
+List<int>? _decodeHexBytes(String input) {
+  var text = input.trim();
+  if (text.length >= 2 &&
+      text.codeUnitAt(0) == 0x30 &&
+      (text.codeUnitAt(1) == 0x78 || text.codeUnitAt(1) == 0x58)) {
+    text = text.substring(2);
+  }
+  final digits = <int>[];
+  for (var i = 0; i < text.length; i++) {
+    final value = _hexDigit(text.codeUnitAt(i));
+    if (value >= 0) digits.add(value);
+  }
+  if (digits.length.isOdd) return null;
+  final bytes = <int>[];
+  for (var i = 0; i < digits.length; i += 2) {
+    bytes.add((digits[i] << 4) | digits[i + 1]);
+  }
+  return bytes;
+}
+
 /// 构造只读 `searchParams` 快照对象；仅提供 `get(name)` 与 `has(name)`。
 Map<String, dynamic> _buildUrlSearchParams(
   List<MapEntry<String, String>> pairs, {
@@ -804,3 +1184,310 @@ String? _urlSearchParamName(
   }
   return name;
 }
+
+/// 按名称解析 `digestHex` 的摘要算法：忽略大小写与 `-`/`_` 分隔符。
+///
+/// 仅允许固定白名单；未知算法返回 null（由调用方上报
+/// `E_CAPABILITY_UNSUPPORTED`）。
+crypto.Hash? _digestForName(String raw) {
+  final normalized = raw
+      .trim()
+      .toLowerCase()
+      .replaceAll('-', '')
+      .replaceAll('_', '');
+  return switch (normalized) {
+    'md5' => crypto.md5,
+    'sha' || 'sha1' => crypto.sha1,
+    'sha224' => crypto.sha224,
+    'sha256' => crypto.sha256,
+    'sha384' => crypto.sha384,
+    'sha512' => crypto.sha512,
+    _ => null,
+  };
+}
+
+/// 生成小写 RFC 4122 UUID v4；平台缺少安全随机源时返回 null。
+String? _randomUuidV4() {
+  try {
+    final random = Random.secure();
+    final bytes = List<int>.generate(16, (_) => random.nextInt(256));
+    // 版本位固定 4，变体位固定 10xx（8–b）。
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    final hex = bytes
+        .map((byte) => byte.toRadixString(16).padLeft(2, '0'))
+        .join();
+    return '${hex.substring(0, 8)}-${hex.substring(8, 12)}-'
+        '${hex.substring(12, 16)}-${hex.substring(16, 20)}-'
+        '${hex.substring(20)}';
+  } on Object {
+    return null;
+  }
+}
+
+/// 解析 AES transformation：返回 `(cbc, padding)`；不支持的形式返回 null。
+({bool cbc, bool padding})? _parseAesTransformation(String raw) {
+  final parts = raw
+      .trim()
+      .split('/')
+      .map((part) => part.trim().toUpperCase())
+      .toList(growable: false);
+  if (parts.isEmpty || parts.first != 'AES') return null;
+  if (parts.length > 3) return null;
+  final mode = parts.length >= 2 && parts[1].isNotEmpty ? parts[1] : 'ECB';
+  final padding = parts.length >= 3 && parts[2].isNotEmpty
+      ? parts[2]
+      : 'PKCS5PADDING';
+  final bool cbc;
+  switch (mode) {
+    case 'ECB':
+      cbc = false;
+      break;
+    case 'CBC':
+      cbc = true;
+      break;
+    default:
+      return null;
+  }
+  final bool pad;
+  switch (padding) {
+    case 'PKCS5PADDING':
+    case 'PKCS7PADDING':
+      pad = true;
+      break;
+    case 'NOPADDING':
+      pad = false;
+      break;
+    default:
+      return null;
+  }
+  return (cbc: cbc, padding: pad);
+}
+
+/// 本地 AES 解密（ECB / CBC，PKCS#7 或 NoPadding）；填充非法时返回 null。
+///
+/// `cipherBytes` 必须为非空且长度为 16 的倍数，`keyBytes` 必须为 16/24/32
+/// 字节，`ivBytes` 仅在 CBC 时提供且为 16 字节（由调用方预先校验）。
+List<int>? _aesDecryptBytes(
+  List<int> cipherBytes,
+  List<int> keyBytes,
+  List<int>? ivBytes, {
+  required bool pkcs7,
+}) {
+  final decryptor = _AesBlockDecryptor(keyBytes);
+  final plain = <int>[];
+  if (ivBytes == null) {
+    for (var offset = 0; offset < cipherBytes.length; offset += 16) {
+      plain.addAll(
+        decryptor.decryptBlock(cipherBytes.sublist(offset, offset + 16)),
+      );
+    }
+  } else {
+    var previous = List<int>.of(ivBytes);
+    for (var offset = 0; offset < cipherBytes.length; offset += 16) {
+      final block = cipherBytes.sublist(offset, offset + 16);
+      final decrypted = decryptor.decryptBlock(block);
+      for (var index = 0; index < 16; index++) {
+        plain.add(decrypted[index] ^ previous[index]);
+      }
+      previous = block;
+    }
+  }
+  if (!pkcs7) return plain;
+  if (plain.isEmpty) return null;
+  final pad = plain.last;
+  if (pad < 1 || pad > 16 || pad > plain.length) return null;
+  for (var index = plain.length - pad; index < plain.length; index++) {
+    if (plain[index] != pad) return null;
+  }
+  return plain.sublist(0, plain.length - pad);
+}
+
+/// 单块 AES 解密（FIPS-197 逆密码），支持 128/192/256 位密钥。
+class _AesBlockDecryptor {
+  _AesBlockDecryptor(List<int> key)
+    : _roundKeys = _expandAesKey(key),
+      _rounds = key.length ~/ 4 + 6;
+
+  final List<List<int>> _roundKeys;
+  final int _rounds;
+
+  List<int> decryptBlock(List<int> block) {
+    final state = List<int>.of(block);
+    _addRoundKey(state, _roundKeys[_rounds]);
+    for (var round = _rounds - 1; round >= 1; round--) {
+      _invShiftRows(state);
+      _invSubBytes(state);
+      _addRoundKey(state, _roundKeys[round]);
+      _invMixColumns(state);
+    }
+    _invShiftRows(state);
+    _invSubBytes(state);
+    _addRoundKey(state, _roundKeys[0]);
+    return state;
+  }
+}
+
+/// AES S 盒（按 GF(2^8) 逆元 + 仿射变换生成，避免手写表出错）。
+final List<int> _aesSbox = _buildAesSbox();
+
+/// AES 逆 S 盒（由 S 盒反演得到）。
+final List<int> _aesInverseSbox = _buildInverseAesSbox(_aesSbox);
+
+List<int> _buildAesSbox() {
+  final sbox = List<int>.filled(256, 0);
+  for (var x = 0; x < 256; x++) {
+    final inverse = x == 0 ? 0 : _gfPower(x, 254);
+    sbox[x] =
+        inverse ^
+        _rotateLeft8(inverse, 1) ^
+        _rotateLeft8(inverse, 2) ^
+        _rotateLeft8(inverse, 3) ^
+        _rotateLeft8(inverse, 4) ^
+        0x63;
+  }
+  return sbox;
+}
+
+List<int> _buildInverseAesSbox(List<int> sbox) {
+  final inverse = List<int>.filled(256, 0);
+  for (var i = 0; i < 256; i++) {
+    inverse[sbox[i]] = i;
+  }
+  return inverse;
+}
+
+/// AES 密钥扩展，返回 Nr+1 个 16 字节轮密钥。
+List<List<int>> _expandAesKey(List<int> key) {
+  final nk = key.length ~/ 4;
+  final rounds = nk + 6;
+  final totalWords = 4 * (rounds + 1);
+  final words = List<List<int>>.generate(
+    totalWords,
+    (_) => List<int>.filled(4, 0),
+  );
+  for (var i = 0; i < nk; i++) {
+    words[i] = <int>[
+      key[4 * i],
+      key[4 * i + 1],
+      key[4 * i + 2],
+      key[4 * i + 3],
+    ];
+  }
+  var rcon = 0x01;
+  for (var i = nk; i < totalWords; i++) {
+    var temp = List<int>.of(words[i - 1]);
+    if (i % nk == 0) {
+      temp = <int>[temp[1], temp[2], temp[3], temp[0]];
+      for (var j = 0; j < 4; j++) {
+        temp[j] = _aesSbox[temp[j]];
+      }
+      temp[0] ^= rcon;
+      rcon = _gfMultiply(rcon, 2);
+    } else if (nk > 6 && i % nk == 4) {
+      for (var j = 0; j < 4; j++) {
+        temp[j] = _aesSbox[temp[j]];
+      }
+    }
+    final previous = words[i - nk];
+    words[i] = <int>[
+      previous[0] ^ temp[0],
+      previous[1] ^ temp[1],
+      previous[2] ^ temp[2],
+      previous[3] ^ temp[3],
+    ];
+  }
+  final roundKeys = <List<int>>[];
+  for (var round = 0; round <= rounds; round++) {
+    roundKeys.add(<int>[
+      ...words[4 * round],
+      ...words[4 * round + 1],
+      ...words[4 * round + 2],
+      ...words[4 * round + 3],
+    ]);
+  }
+  return roundKeys;
+}
+
+void _addRoundKey(List<int> state, List<int> roundKey) {
+  for (var i = 0; i < 16; i++) {
+    state[i] ^= roundKey[i];
+  }
+}
+
+void _invSubBytes(List<int> state) {
+  for (var i = 0; i < 16; i++) {
+    state[i] = _aesInverseSbox[state[i]];
+  }
+}
+
+void _invShiftRows(List<int> state) {
+  for (var row = 1; row < 4; row++) {
+    final original = <int>[
+      for (var col = 0; col < 4; col++) state[4 * col + row],
+    ];
+    for (var col = 0; col < 4; col++) {
+      state[4 * col + row] = original[(col - row) & 3];
+    }
+  }
+}
+
+void _invMixColumns(List<int> state) {
+  for (var col = 0; col < 4; col++) {
+    final base = 4 * col;
+    final a0 = state[base];
+    final a1 = state[base + 1];
+    final a2 = state[base + 2];
+    final a3 = state[base + 3];
+    state[base] =
+        _gfMultiply(a0, 0x0e) ^
+        _gfMultiply(a1, 0x0b) ^
+        _gfMultiply(a2, 0x0d) ^
+        _gfMultiply(a3, 0x09);
+    state[base + 1] =
+        _gfMultiply(a0, 0x09) ^
+        _gfMultiply(a1, 0x0e) ^
+        _gfMultiply(a2, 0x0b) ^
+        _gfMultiply(a3, 0x0d);
+    state[base + 2] =
+        _gfMultiply(a0, 0x0d) ^
+        _gfMultiply(a1, 0x09) ^
+        _gfMultiply(a2, 0x0e) ^
+        _gfMultiply(a3, 0x0b);
+    state[base + 3] =
+        _gfMultiply(a0, 0x0b) ^
+        _gfMultiply(a1, 0x0d) ^
+        _gfMultiply(a2, 0x09) ^
+        _gfMultiply(a3, 0x0e);
+  }
+}
+
+/// GF(2^8) 乘法，既约多项式 x^8 + x^4 + x^3 + x + 1（0x11b）。
+int _gfMultiply(int a, int b) {
+  var left = a & 0xff;
+  var right = b & 0xff;
+  var product = 0;
+  for (var i = 0; i < 8; i++) {
+    if (right & 1 != 0) product ^= left;
+    final highBit = left & 0x80;
+    left = (left << 1) & 0xff;
+    if (highBit != 0) left ^= 0x1b;
+    right >>= 1;
+  }
+  return product;
+}
+
+int _gfPower(int base, int exponent) {
+  var result = 1;
+  var current = base & 0xff;
+  var remaining = exponent;
+  while (remaining > 0) {
+    if (remaining & 1 != 0) result = _gfMultiply(result, current);
+    current = _gfMultiply(current, current);
+    remaining >>= 1;
+  }
+  return result;
+}
+
+int _rotateLeft8(int value, int shift) =>
+    ((value << shift) | (value >> (8 - shift))) & 0xff;

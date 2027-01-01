@@ -5,6 +5,32 @@ import 'reader_theme.dart';
 /// 下载达到 100% 后仍需校验，只有校验通过才能进入 [completed]。
 enum AppUpdateProgressButtonPhase { ready, downloading, verifying, completed }
 
+/// 更新动作按钮统一的圆角半径：设计稿规定「取消下载」与进度按钮同用 8px。
+const double kAppUpdateActionRadius = 8;
+
+/// 更新动作按钮的最小高度与最小触控热区（设计稿 44px）。
+const double kAppUpdateActionMinHeight = 44;
+
+/// 更新动作按钮共用的圆角形状：进度填充与文字都按这条边裁切。
+const RoundedRectangleBorder kAppUpdateActionShape = RoundedRectangleBorder(
+  borderRadius: BorderRadius.all(Radius.circular(kAppUpdateActionRadius)),
+);
+
+/// 覆盖主题默认的 14px 圆角与 46px 高度，让同一行的更新动作按钮保持一致；
+/// [overrides] 用于叠加禁用、焦点等状态样式。
+ButtonStyle appUpdateActionButtonStyle([ButtonStyle? overrides]) {
+  const base = ButtonStyle(
+    shape: WidgetStatePropertyAll<OutlinedBorder>(kAppUpdateActionShape),
+    minimumSize: WidgetStatePropertyAll<Size>(
+      Size(kAppUpdateActionMinHeight, kAppUpdateActionMinHeight),
+    ),
+    padding: WidgetStatePropertyAll<EdgeInsetsGeometry>(
+      EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+    ),
+  );
+  return overrides == null ? base : base.merge(overrides);
+}
+
 /// 更新对话框的应用内下载按钮。由调用方驱动阶段，取消或重试时可重置进度。
 ///
 /// 仅 [AppUpdateProgressButtonPhase.ready] 接受点击，传入空的 [onPressed] 可
@@ -19,6 +45,9 @@ class AppUpdateProgressButton extends StatelessWidget {
   });
 
   static const fillKey = ValueKey<String>('app-update-download-fill');
+
+  /// 进度填充层的圆角裁剪，避免直角色块盖住按钮圆角。
+  static const clipKey = ValueKey<String>('app-update-download-fill-clip');
 
   final VoidCallback? onPressed;
   final FocusNode? focusNode;
@@ -78,52 +107,63 @@ class AppUpdateProgressButton extends StatelessWidget {
     return FilledButton(
       focusNode: focusNode,
       onPressed: ready ? onPressed : null,
-      style: ButtonStyle(
-        animationDuration: reduceMotion || !ready ? Duration.zero : null,
-        splashFactory: reduceMotion ? NoSplash.splashFactory : null,
-        side: _focused(
-          const BorderSide(color: ShelfPalette.accent, width: kModuFocusWidth),
-        ),
-        backgroundColor: _focused(ShelfPalette.surfaceHighest),
-        foregroundColor: ready
-            ? _focused(ShelfPalette.text)
-            : const WidgetStatePropertyAll(ShelfPalette.onAccent),
-        backgroundBuilder: ready
-            ? null
-            : (context, states, child) {
-                return Stack(
-                  fit: StackFit.passthrough,
-                  children: [
-                    Positioned.fill(
-                      child: FractionallySizedBox(
-                        alignment: Alignment.centerLeft,
-                        widthFactor: value,
-                        child: ColoredBox(
-                          key: fillKey,
-                          color: completed
-                              ? ShelfPalette.celadon
-                              : ShelfPalette.accent,
+      // FilledButton 默认 Clip.none：进度填充铺满按钮，不显式裁剪会露出直角色块。
+      clipBehavior: Clip.antiAlias,
+      style: appUpdateActionButtonStyle(
+        ButtonStyle(
+          animationDuration: reduceMotion || !ready ? Duration.zero : null,
+          splashFactory: reduceMotion ? NoSplash.splashFactory : null,
+          side: _focused(
+            const BorderSide(
+              color: ShelfPalette.accent,
+              width: kModuFocusWidth,
+            ),
+          ),
+          backgroundColor: _focused(ShelfPalette.surfaceHighest),
+          foregroundColor: ready
+              ? _focused(ShelfPalette.text)
+              : const WidgetStatePropertyAll(ShelfPalette.onAccent),
+          backgroundBuilder: ready
+              ? null
+              : (context, states, child) {
+                  return ClipRRect(
+                    key: clipKey,
+                    borderRadius: BorderRadius.circular(kAppUpdateActionRadius),
+                    child: Stack(
+                      fit: StackFit.passthrough,
+                      children: [
+                        Positioned.fill(
+                          child: FractionallySizedBox(
+                            alignment: Alignment.centerLeft,
+                            widthFactor: value,
+                            child: ColoredBox(
+                              key: fillKey,
+                              color: completed
+                                  ? ShelfPalette.celadon
+                                  : ShelfPalette.accent,
+                            ),
+                          ),
                         ),
-                      ),
+                        // 分界线经过文字时，两侧各用对应背景的高对比前景色。
+                        if (downloading)
+                          ShaderMask(
+                            blendMode: BlendMode.srcIn,
+                            shaderCallback: (bounds) => LinearGradient(
+                              colors: const [
+                                ShelfPalette.onAccent,
+                                ShelfPalette.text,
+                              ],
+                              stops: [value, value],
+                            ).createShader(bounds),
+                            child: child,
+                          )
+                        else
+                          child!,
+                      ],
                     ),
-                    // 分界线经过文字时，两侧各用对应背景的高对比前景色。
-                    if (downloading)
-                      ShaderMask(
-                        blendMode: BlendMode.srcIn,
-                        shaderCallback: (bounds) => LinearGradient(
-                          colors: const [
-                            ShelfPalette.onAccent,
-                            ShelfPalette.text,
-                          ],
-                          stops: [value, value],
-                        ).createShader(bounds),
-                        child: child,
-                      )
-                    else
-                      child!,
-                  ],
-                );
-              },
+                  );
+                },
+        ),
       ),
       child: Semantics(
         excludeSemantics: true,

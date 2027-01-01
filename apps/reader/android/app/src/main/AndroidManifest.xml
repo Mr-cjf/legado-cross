@@ -2,9 +2,14 @@
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
+    <!-- 整本下载前台保活：Android 9+ 前台服务权限，Android 14+ 需要 dataSync 类型权限 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
+    <!-- 后台保活：Android 14+ 需要 specialUse 类型权限 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
+    <!-- Android 13+ 展示下载进度通知需要运行时通知权限 -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <!-- 后台保活：引导用户忽略电池优化 -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"/>
     <application
         android:label="映想"
@@ -43,6 +48,12 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/app_update_file_paths" />
         </provider>
+        <!-- 整本下载前台保活服务：只做保活与进度通知，下载逻辑在 Dart 侧 -->
+        <service
+            android:name=".ReaderDownloadService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+        <!-- 后台保活：长期运行的前台服务（specialUse） -->
         <service
             android:name=".KeepAliveService"
             android:exported="false"

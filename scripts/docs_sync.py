@@ -55,10 +55,29 @@ ASSET_ORDER = (
     "SHA256SUMS.txt",
 )
 MACOS_ASSET = "legado-cross-macos-universal.zip"
+IOS_ASSET = "legado-cross-ios.ipa"
+# 可选平台资产：老 Release 没有它们，仅在资产存在时才要求补齐 SHA-256。
+EXTRA_ASSETS = (MACOS_ASSET, IOS_ASSET)
+# 核心平台资产：老调用未提供资产清单时按「存在」处理（兼容旧行为）。
+CORE_ASSETS = (
+    "legado-cross-android.apk",
+    "legado-cross-windows-x64.zip",
+    "legado-cross-linux-x64.tar.gz",
+    "SHA256SUMS.txt",
+)
+# README 下载入口行里每个平台链接的资产名与锚点文案。
+DOWNLOAD_LINKS = (
+    ("legado-cross-android.apk", "下载 Android APK"),
+    ("legado-cross-windows-x64.zip", "下载 Windows x64 ZIP"),
+    (MACOS_ASSET, "下载 macOS Universal ZIP"),
+    (IOS_ASSET, "下载 iOS IPA"),
+)
 COPY_SUFFIXES = (
     ("legado-cross-android.apk", "legado-cross-android-{v}.apk"),
     ("legado-cross-windows-x64.zip", "legado-cross-windows-x64-{v}.zip"),
     ("legado-cross-linux-x64.tar.gz", "legado-cross-linux-x64-{v}.tar.gz"),
+    ("legado-cross-macos-universal.zip", "legado-cross-macos-universal-{v}.zip"),
+    ("legado-cross-ios.ipa", "legado-cross-ios-{v}.ipa"),
     ("SHA256SUMS.txt", "SHA256SUMS-{v}.txt"),
 )
 
@@ -112,6 +131,7 @@ class Ctx:
     assets: dict[str, Asset] = field(default_factory=dict)
     job_summary: str = ""
     has_macos: bool = False
+    has_ios: bool = False
     release_entry: dict = field(default_factory=dict)
     docs_already_synced: bool = False
 
@@ -134,6 +154,21 @@ class Ctx:
         if asset is None or not asset.sha256:
             raise SyncError(f"Release {self.tag} 缺少资产或其 SHA-256：{name}")
         return asset
+
+    def has_asset(self, name: str) -> bool:
+        """本次 Release 是否含该资产。
+
+        资产清单为空（旧调用/单测未填）时回退到旧口径：核心资产视为存在，
+        macOS/iOS 由 `has_macos` / `has_ios` 决定。单平台 Release 只含部分资产时
+        严格按实际资产判断，避免生成失效链接。
+        """
+        if self.assets:
+            return name in self.assets
+        if name == MACOS_ASSET:
+            return self.has_macos
+        if name == IOS_ASSET:
+            return self.has_ios
+        return name in CORE_ASSETS
 
 
 # ---------------------------------------------------------------------------
@@ -170,7 +205,7 @@ def fetch_run_info(repo: str, run_id: str) -> dict:
 
 
 def validate_run(run_id: str, run: dict) -> str:
-    """只接受「自动构建」在 main 上成功完成的 push 构建；返回 head SHA。"""
+    """只接受「自动构建」在 main 上成功完成的 push 或手动 dispatch 构建；返回 head SHA。"""
     workflow_name = run.get("workflowName")
     if workflow_name != WORKFLOW_NAME:
         raise SyncError(
@@ -180,10 +215,10 @@ def validate_run(run_id: str, run: dict) -> str:
         raise SyncError(
             f"运行 {run_id} 未成功完成（conclusion={run.get('conclusion')!r}），不同步文档。"
         )
-    if run.get("event") != "push" or run.get("headBranch") != "main":
+    if run.get("event") not in {"push", "workflow_dispatch"} or run.get("headBranch") != "main":
         raise SyncError(
-            f"运行 {run_id} 不是 main 分支 push 构建（event={run.get('event')!r}，"
-            f"分支={run.get('headBranch')!r}），不同步文档。"
+            f"运行 {run_id} 不是 main 分支 push 或手动 dispatch 构建"
+            f"（event={run.get('event')!r}，分支={run.get('headBranch')!r}），不同步文档。"
         )
     head_sha = str(run.get("headSha") or "")
     if SHA_PATTERN.fullmatch(head_sha) is None:
@@ -266,7 +301,11 @@ def parse_assets(payload: dict) -> dict[str, Asset]:
 
 def fill_missing_sha256(repo: str, tag: str, semver: str, assets: dict[str, Asset]) -> None:
     """资产 API 没有 digest 时，下载两个小校验和文件补齐 SHA-256。"""
-    names = [a for a in ASSET_ORDER] + [template.format(v=semver) for _, template in COPY_SUFFIXES]
+    names = (
+        [a for a in ASSET_ORDER]
+        + list(EXTRA_ASSETS)
+        + [template.format(v=semver) for _, template in COPY_SUFFIXES]
+    )
     missing = [name for name in names if name in assets and not assets[name].sha256]
     if not missing:
         return
@@ -511,8 +550,13 @@ def sync_update_manifests(
 
     两份清单共用同一份最新正式版条目：静态主源供新版 App 直接读取（不消耗 GitHub
     API 额度），回退清单供旧版 App 在 API 403/429/超时/连接失败时兜底。
+
+    `updates/preview.json` 是 App 内单 APK 更新清单：仅当本次 Release 含 Android
+    安装包时才更新它，否则保持原样（单平台改动不会把 App 内更新入口指向别的平台）。
     """
     for relative in MANIFEST_FILES:
+        if relative == PREVIEW_MANIFEST and not ctx.has_asset("legado-cross-android.apk"):
+            continue
         path = root / relative
         before = read_manifest(root, relative)
         after = render_manifest(relative, ctx, before)
@@ -609,6 +653,7 @@ def build_context(
         assets=assets,
         job_summary=job_summary,
         has_macos=MACOS_ASSET in assets,
+        has_ios=IOS_ASSET in assets,
         release_entry=build_release_entry(repo, tag, payload, assets),
         docs_already_synced=docs_already_synced,
     )
@@ -640,6 +685,7 @@ def build_context(
         "prev_tag": prev_tag,
         "job_summary": job_summary,
         "has_macos": ctx.has_macos,
+        "has_ios": ctx.has_ios,
         "assets": {name: {"size": a.size, "sha256": a.sha256} for name, a in assets.items()},
     }
     return ctx, meta
@@ -670,10 +716,26 @@ def apply_readme(text: str, ctx: Ctx, warnings: list[str]) -> str:
         return line.startswith("**[下载 Android APK]")
 
     def fix_download(line: str) -> str:
-        return (
-            f"**[下载 Android APK]({ctx.release_base}/legado-cross-android-{ctx.semver}.apk)**"
-            f"　**[下载 Windows x64 ZIP]({ctx.release_base}/legado-cross-windows-x64-{ctx.semver}.zip)**"
-        )
+        appended: list[str] = []
+        for asset_name, label in DOWNLOAD_LINKS:
+            if not ctx.has_asset(asset_name):
+                # 本次 Release 未含该平台：保留原有链接，绝不生成失效链接。
+                continue
+            url = f"{ctx.release_base}/{ctx.copy_name(asset_name)}"
+            pattern = re.compile(
+                r"(\*\*\[" + re.escape(label) + r"\]\()([^)]*)(\)\*\*)"
+            )
+            if pattern.search(line):
+                line = pattern.sub(
+                    lambda match, value=url: f"{match.group(1)}{value}{match.group(3)}",
+                    line,
+                    count=1,
+                )
+            else:
+                appended.append(f"**[{label}]({url})**")
+        if appended:
+            line = "　".join([line, *appended]) if line else "　".join(appended)
+        return line
 
     text = replace_line(text, is_download, fix_download, warnings, "README 下载入口")
 
@@ -816,6 +878,11 @@ def icu_record_block(ctx: Ctx) -> str:
     macos_note = (
         "本版另含 macOS 发行包" if ctx.has_macos else "本版未上传 macOS 发行包"
     )
+    present_extra = [name for name in EXTRA_ASSETS if name in ctx.assets]
+    present_assets = list(ASSET_ORDER) + present_extra
+    count_text = {4: "四", 5: "五", 6: "六"}.get(
+        len(present_assets), str(len(present_assets))
+    )
     lines = [
         f"### {ctx.date} 发布记录（{ctx.semver} 正式版 / {ctx.tag}）",
         "",
@@ -825,18 +892,26 @@ def icu_record_block(ctx: Ctx) -> str:
             f"（{ctx.head_sha}）；构建 CI run [`{ctx.run_id}`]({ctx.run_url}) success"
             f"（{ctx.job_summary}）。"
         ),
-        f"- 四资产 sha256（与 Release 上传的 `SHA256SUMS.txt` 一致；{macos_note}）：",
+        f"- {count_text}资产 sha256（与 Release 上传的 `SHA256SUMS.txt` 一致；{macos_note}）：",
     ]
-    for name in ASSET_ORDER:
+    for name in present_assets:
         asset = ctx.asset(name)
         lines.append(f"  - `{name}`（{asset.size} B）：`{asset.sha256}`")
     copy_sums = ctx.asset(f"SHA256SUMS-{ctx.semver}.txt")
+    copy_parts = [
+        f"`legado-cross-android-{ctx.semver}.apk`",
+        f"`legado-cross-windows-x64-{ctx.semver}.zip`",
+        f"`legado-cross-linux-x64-{ctx.semver}.tar.gz`",
+    ]
+    if MACOS_ASSET in present_extra:
+        copy_parts.append(f"`legado-cross-macos-universal-{ctx.semver}.zip`")
+    if IOS_ASSET in present_extra:
+        copy_parts.append(f"`legado-cross-ios-{ctx.semver}.ipa`")
     lines.append(
-        "- 另提供带版本号副本（4 个，与旧名资产逐字节一致）："
-        f"`legado-cross-android-{ctx.semver}.apk`、"
-        f"`legado-cross-windows-x64-{ctx.semver}.zip`、"
-        f"`legado-cross-linux-x64-{ctx.semver}.tar.gz`、"
-        f"`SHA256SUMS-{ctx.semver}.txt`（{copy_sums.size} B，sha256 `{copy_sums.sha256}`）；"
+        f"- 另提供带版本号副本（{len(copy_parts) + 1} 个，与旧名资产逐字节一致）："
+        + "、".join(copy_parts)
+        + "、"
+        + f"`SHA256SUMS-{ctx.semver}.txt`（{copy_sums.size} B，sha256 `{copy_sums.sha256}`）；"
         "旧名资产保留供 App 内更新。"
     )
     lines.append(
@@ -847,7 +922,7 @@ def icu_record_block(ctx: Ctx) -> str:
         "- 发版后回写已同步："
         f"`README.md`（下载入口 / 版本说明 / 校验和链接切到 `{ctx.tag}`，"
         f"当前正式版标注 {ctx.semver}，补 `{ctx.prev_tag}`（{ctx.prev_semver}）可直接覆盖升级，"
-        "四资产与带版本号副本表述）、"
+        f"{count_text}资产与带版本号副本表述）、"
         f"`docs/windows-install.md`（适用范围、代码基线 `{ctx.baseline_sha}` 与 SHA256SUMS 链接）、"
         "`docs/versions/app-self-update/README.md`（正式版检查更新边界）、"
         "`docs/versions/icu-live-acceptance/README.md`（发布记录与需求状态）、"
@@ -868,6 +943,11 @@ def apply_icu(text: str, ctx: Ctx, warnings: list[str]) -> str:
     if any(ICU_RECORD_HEADING.match(line) and ctx.tag in line for line in text.splitlines()):
         warnings.append(f"icu 文档已有 {ctx.tag} 的发布记录，跳过该文档。")
         return text
+
+    present_assets = len(ASSET_ORDER) + sum(
+        1 for name in EXTRA_ASSETS if name in ctx.assets
+    )
+    count_text = {4: "四", 5: "五", 6: "六"}.get(present_assets, str(present_assets))
 
     def is_status(line: str) -> bool:
         return line.startswith("| 需求状态 |") and "真机验收未做" in line
@@ -945,7 +1025,7 @@ def apply_icu(text: str, ctx: Ctx, warnings: list[str]) -> str:
         f"原「`{ctx.prev_semver}` 正式版已发布 `{ctx.prev_tag}`」 → "
         f"`{ctx.semver}` 正式版已发布 `{ctx.tag}`（Release id `{ctx.release_id}`，"
         f"CI run `{ctx.run_id}` success，代码基线 `{ctx.baseline_sha}`），"
-        "补录四资产与带版本号副本 sha256 与已同步清单（`updates/releases.json` 与 `updates/preview.json` 同为最新正式版条目） | "
+        f"补录{count_text}资产与带版本号副本 sha256 与已同步清单（`updates/releases.json` 与 `updates/preview.json` 同为最新正式版条目） | "
         "`README.md`、`docs/windows-install.md`、`docs/versions/app-self-update/README.md`、"
         "本文档、[版本与功能分支规范](../README.md) 需求索引 | "
         "由 `scripts/docs_sync.py` 自动同步下载入口 / 校验链接 / 索引状态并补发布记录；"
@@ -964,11 +1044,25 @@ def apply_icu(text: str, ctx: Ctx, warnings: list[str]) -> str:
 
 
 def apply_versions_index(text: str, ctx: Ctx, warnings: list[str]) -> str:
+    copy_names = [
+        f"`legado-cross-android-{ctx.semver}.apk`",
+        f"`legado-cross-windows-x64-{ctx.semver}.zip`",
+        f"`legado-cross-linux-x64-{ctx.semver}.tar.gz`",
+    ]
+    if ctx.has_macos:
+        copy_names.append(f"`legado-cross-macos-universal-{ctx.semver}.zip`")
+    if ctx.has_ios:
+        copy_names.append(f"`legado-cross-ios-{ctx.semver}.ipa`")
+    copy_names.append(f"`SHA256SUMS-{ctx.semver}.txt`")
+    fixed_count = 4 + int(ctx.has_macos) + int(ctx.has_ios)
+    total_count = fixed_count + len(copy_names)
+    numbers = {4: "四", 5: "五", 6: "六", 8: "八", 10: "十", 12: "十二"}
+    total_text = numbers.get(total_count, str(total_count))
+    fixed_text = numbers.get(fixed_count, str(fixed_count))
     entry = (
         f"；{ctx.semver} 正式版已发布 `{ctx.tag}`（Release id `{ctx.release_id}`；"
-        f"CI run `{ctx.run_id}` success；八资产 sha256 核对一致——四资产与带版本号副本"
-        f"（`legado-cross-android-{ctx.semver}.apk`、`legado-cross-windows-x64-{ctx.semver}.zip`、"
-        f"`legado-cross-linux-x64-{ctx.semver}.tar.gz`、`SHA256SUMS-{ctx.semver}.txt`，"
+        f"CI run `{ctx.run_id}` success；{total_text}资产 sha256 核对一致——{fixed_text}资产与带版本号副本"
+        f"（{'、'.join(copy_names)}，"
         "旧名保留供 App 内更新）；`README.md`、`docs/windows-install.md`、"
         "`docs/versions/app-self-update/README.md`、`docs/versions/icu-live-acceptance/README.md`、"
         "`docs/versions/README.md` 已同步，`updates/releases.json` 与 `updates/preview.json` 同步为最新正式版条目）"
@@ -1079,7 +1173,7 @@ def publish(ctx: Ctx, root: Path, changed: list[str], args) -> str:
     number = create_or_get_pr(ctx, branch, args, root, changed)
     if number is None:
         return "PR 创建失败，分支已推送，需人工处理"
-    return merge_pr(ctx, number, args)
+    return merge_pr(ctx, number, args, changed)
 
 
 def render_pr_body(ctx: Ctx, changed: list[str]) -> str:
@@ -1166,7 +1260,75 @@ def create_or_get_pr(ctx: Ctx, branch: str, args, root: Path, changed: list[str]
     return number
 
 
-def merge_pr(ctx: Ctx, number: int, args) -> str:
+def docs_only_paths(paths: list[str]) -> bool:
+    """改动是否仅限文档与更新清单（不含代码）。"""
+    allowed = set(DOC_FILES) | set(MANIFEST_FILES)
+    if not paths:
+        return False
+    for path in paths:
+        if path in allowed or path.startswith("docs/") or path.startswith("updates/"):
+            continue
+        return False
+    return True
+
+
+def zero_job_workflow_failure(ctx: Ctx, head_sha: str) -> bool:
+    """确认该提交的「自动构建」运行是 0 个 job 的 workflow 文件启动错误。"""
+    try:
+        runs = gh_json(
+            "api",
+            f"repos/{ctx.repo}/actions/runs?event=pull_request&head_sha={head_sha}&per_page=10",
+        )
+        for run in runs.get("workflow_runs") or []:
+            name = str(run.get("name") or "")
+            if name and name != WORKFLOW_NAME:
+                continue
+            conclusion = str(run.get("conclusion") or "")
+            if conclusion not in {"failure", "startup_failure"}:
+                continue
+            run_id = run.get("id")
+            if run_id is None:
+                continue
+            jobs = gh_json(
+                "api", f"repos/{ctx.repo}/actions/runs/{run_id}/jobs?per_page=1"
+            )
+            total = jobs.get("total_count")
+            if total is None:
+                total = len(jobs.get("jobs") or [])
+            if int(total) == 0:
+                return True
+    except (SyncError, ValueError, TypeError) as error:
+        print(f"::notice::无法确认检查失败是否来自 0-job 工作流启动错误：{error}")
+    return False
+
+
+def workflow_file_issue_ignorable(
+    ctx: Ctx, number: int, changed: list[str] | None
+) -> bool:
+    """检查失败是否仅由 0-job workflow 文件启动错误引起且 PR 只改文档/清单。"""
+    view = run_command(
+        ["gh", "pr", "view", str(number), "--repo", ctx.repo, "--json", "headRefOid,files"],
+        check=False,
+    )
+    if view.returncode != 0:
+        return False
+    try:
+        payload = json.loads(view.stdout)
+    except json.JSONDecodeError:
+        return False
+    head_sha = str(payload.get("headRefOid") or "")
+    files = [
+        str(item.get("path") or "")
+        for item in payload.get("files") or []
+        if isinstance(item, dict) and item.get("path")
+    ]
+    paths = list(changed) if changed else files
+    if not head_sha or not docs_only_paths(paths):
+        return False
+    return zero_job_workflow_failure(ctx, head_sha)
+
+
+def merge_pr(ctx: Ctx, number: int, args, changed: list[str] | None = None) -> str:
     auto = run_command(
         ["gh", "pr", "merge", str(number), "--repo", ctx.repo, "--merge", "--auto"], check=False
     )
@@ -1188,9 +1350,9 @@ def merge_pr(ctx: Ctx, number: int, args) -> str:
         if checks.returncode != 0 and "no checks" in detail.lower():
             print("::notice::该 PR 没有检查项，直接合并。")
             break
-        if checks.returncode == 0:
+        if checks.returncode == 0 or checks.stdout.strip():
             try:
-                rows = json.loads(checks.stdout)
+                rows = json.loads(checks.stdout) if checks.stdout.strip() else []
             except json.JSONDecodeError:
                 rows = []
             buckets = {str(row.get("bucket")) for row in rows}
@@ -1198,10 +1360,22 @@ def merge_pr(ctx: Ctx, number: int, args) -> str:
                 print(f"PR #{number} 的 {len(rows)} 个检查全部通过，开始合并。")
                 break
             if "fail" in buckets or "cancel" in buckets:
+                if workflow_file_issue_ignorable(ctx, number, changed):
+                    print(
+                        f"::warning::PR #{number} 的检查失败来自 0 个 job 的 workflow 文件启动错误"
+                        "（改动仅文档与更新清单），忽略该失败继续合并。"
+                    )
+                    break
                 raise SyncError(
                     f"PR #{number} 的检查未通过（{sorted(buckets)}），不自动合并：{detail}"
                 )
         if time.monotonic() >= deadline:
+            if workflow_file_issue_ignorable(ctx, number, changed):
+                print(
+                    f"::warning::PR #{number} 的检查因 0 个 job 的 workflow 文件启动错误未通过"
+                    "（改动仅文档与更新清单），忽略并继续合并。"
+                )
+                break
             raise SyncError(
                 f"等待 PR #{number} 的检查超时（{args.merge_timeout}s），不自动合并，PR 保留待人工合并。"
             )

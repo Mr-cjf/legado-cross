@@ -1,5 +1,8 @@
 import 'dart:collection';
 import 'dart:convert';
+import 'dart:io';
+import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:flutter/gestures.dart' show PointerDeviceKind, PointerEvent;
 import 'package:material_ui/material_ui.dart';
@@ -7,6 +10,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../core/parser/content_blocks.dart';
 import '../../../core/parser/source_dispatch.dart';
 import '../data/reader_controller.dart';
+import '../data/reader_image_cache.dart';
 import '../data/reader_models.dart';
 import '../data/reader_settings.dart';
 import 'image_rotation_state.dart';
@@ -33,6 +37,8 @@ class ImageReaderPage extends StatelessWidget {
     this.paperPreferences,
     this.onPaperPreferencesChanged,
     this.imageLoader,
+    this.imageCache,
+    this.onReachedEnd,
     this.allowTrialAdd = true,
   });
 
@@ -48,25 +54,61 @@ class ImageReaderPage extends StatelessWidget {
   final ValueChanged<ReaderPaperPreferences>? onPaperPreferencesChanged;
   final ReaderImageLoader? imageLoader;
 
+  /// 漫画图片磁盘缓存。提供后，http(s) 图片先查磁盘、未命中再下载并写盘；
+  /// 省略时保持原有的网络图片加载行为。
+  final ReaderImageCache? imageCache;
+
+  /// 图文流滚动接近底部时触发一次，直到滚离底部或内容高度变化后才再次触发。
+  final VoidCallback? onReachedEnd;
+
   /// Set to false for offline previews that cannot be added to the shelf.
   final bool allowTrialAdd;
 
   @override
-  Widget build(BuildContext context) => ReaderPage(
-    book: book,
-    controller: controller,
-    readingKind: SourceReadingKind.image,
-    onBack: onBack,
-    initialChapterIndex: initialChapterIndex,
-    chapterRequestId: chapterRequestId,
-    onOpenDetails: onOpenDetails,
-    onSwitchSource: onSwitchSource,
-    onDownload: onDownload,
-    paperPreferences: paperPreferences,
-    onPaperPreferencesChanged: onPaperPreferencesChanged,
-    imageLoader: imageLoader,
-    allowTrialAdd: allowTrialAdd,
-  );
+  Widget build(BuildContext context) {
+    final reader = ReaderPage(
+      book: book,
+      controller: controller,
+      readingKind: SourceReadingKind.image,
+      onBack: onBack,
+      initialChapterIndex: initialChapterIndex,
+      chapterRequestId: chapterRequestId,
+      onOpenDetails: onOpenDetails,
+      onSwitchSource: onSwitchSource,
+      onDownload: onDownload,
+      paperPreferences: paperPreferences,
+      onPaperPreferencesChanged: onPaperPreferencesChanged,
+      imageLoader: imageLoader,
+      imageCache: imageCache,
+      allowTrialAdd: allowTrialAdd,
+    );
+    if (imageCache == null && onReachedEnd == null) return reader;
+    return _ImageReaderFlowScope(
+      imageCache: imageCache,
+      onReachedEnd: onReachedEnd,
+      child: reader,
+    );
+  }
+}
+
+/// 把 [ImageReaderPage] 的可选配置传给 [ReaderImageFlow]，无需改动 [ReaderPage]。
+class _ImageReaderFlowScope extends InheritedWidget {
+  const _ImageReaderFlowScope({
+    required this.imageCache,
+    required this.onReachedEnd,
+    required super.child,
+  });
+
+  final ReaderImageCache? imageCache;
+  final VoidCallback? onReachedEnd;
+
+  static _ImageReaderFlowScope? maybeOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<_ImageReaderFlowScope>();
+
+  @override
+  bool updateShouldNotify(_ImageReaderFlowScope oldWidget) =>
+      oldWidget.imageCache != imageCache ||
+      oldWidget.onReachedEnd != onReachedEnd;
 }
 
 /// The current image and scroll position in the active chapter.
@@ -131,6 +173,8 @@ class ReaderImageFlow extends StatefulWidget {
     required this.onPositionChanged,
     required this.onZoomChanged,
     this.imageLoader,
+    this.imageCache,
+    this.onReachedEnd,
     this.fallbackFocusNode,
     this.chapterUrl,
     this.rotationState,
@@ -148,6 +192,8 @@ class ReaderImageFlow extends StatefulWidget {
   final ValueChanged<ReaderImagePosition> onPositionChanged;
   final ValueChanged<double> onZoomChanged;
   final ReaderImageLoader? imageLoader;
+  final ReaderImageCache? imageCache;
+  final VoidCallback? onReachedEnd;
   final FocusNode? fallbackFocusNode;
   final String? chapterUrl;
 
@@ -258,6 +304,10 @@ class _ReaderImageFlowState extends State<ReaderImageFlow> {
   bool _checkingLayout = false;
   bool _draining = false;
   bool _firstImageSettled = false;
+  bool _endNotified = false;
+  double? _endExtent;
+  ReaderImageCache? _scopeImageCache;
+  VoidCallback? _scopeOnReachedEnd;
   double? _restoreFraction;
   double _pinchDistance = 0;
   double _pinchZoom = 1;
@@ -268,6 +318,10 @@ class _ReaderImageFlowState extends State<ReaderImageFlow> {
   ({int page, double offset})? _pendingAnchor;
 
   ImageRotationState get _rotation => widget.rotationState ?? _ownRotation;
+
+  ReaderImageCache? get _imageCache => widget.imageCache ?? _scopeImageCache;
+
+  VoidCallback? get _onReachedEnd => widget.onReachedEnd ?? _scopeOnReachedEnd;
 
   /// Angle actually rendered for [image]: only a loaded image rotates.
   int _renderedQuarterTurns(_FlowImage image) => image.isLoaded
@@ -301,6 +355,14 @@ class _ReaderImageFlowState extends State<ReaderImageFlow> {
         _restoreFraction ??= _reportedPosition?.fraction;
       }
     }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final scope = _ImageReaderFlowScope.maybeOf(context);
+    _scopeImageCache = scope?.imageCache;
+    _scopeOnReachedEnd = scope?.onReachedEnd;
   }
 
   @override
@@ -504,6 +566,15 @@ class _ReaderImageFlowState extends State<ReaderImageFlow> {
       _drainQueue();
       return;
     }
+    final cache = _imageCache;
+    final cacheUri =
+        widget.imageLoader == null && cache != null && !widget.offlineReplay
+        ? _cacheableImageUri(image.block, widget.chapterUrl)
+        : null;
+    if (cacheUri != null) {
+      _loadCachedImage(image, cacheUri, cache!);
+      return;
+    }
     try {
       final provider =
           widget.imageLoader?.call(image.block) ??
@@ -512,6 +583,15 @@ class _ReaderImageFlowState extends State<ReaderImageFlow> {
             widget.chapterUrl,
             offlineReplay: widget.offlineReplay,
           );
+      _resolveImage(image, provider);
+    } catch (_) {
+      _completeImage(image);
+    }
+  }
+
+  void _resolveImage(_FlowImage image, ImageProvider<Object> provider) {
+    if (!mounted || _activeImage != image) return;
+    try {
       final stream = provider.resolve(createLocalImageConfiguration(context));
       final listener = ImageStreamListener(
         (frame, _) => _completeImage(image, frame: frame),
@@ -523,6 +603,83 @@ class _ReaderImageFlowState extends State<ReaderImageFlow> {
     } catch (_) {
       _completeImage(image);
     }
+  }
+
+  /// 先查磁盘缓存，命中直接读本地文件；未命中则下载字节、写盘后展示。
+  Future<void> _loadCachedImage(
+    _FlowImage image,
+    Uri uri,
+    ReaderImageCache cache,
+  ) async {
+    try {
+      final cached = await cache.lookup(uri);
+      if (!mounted || _activeImage != image) return;
+      if (cached != null) {
+        _resolveImage(image, FileImage(cached));
+        return;
+      }
+      final bytes = await _downloadImageBytes(uri, image.block.referer.trim());
+      if (!mounted || _activeImage != image) return;
+      if (bytes == null || bytes.isEmpty) {
+        _completeImage(image);
+        return;
+      }
+      try {
+        await cache.put(uri, bytes);
+      } catch (_) {
+        // 写盘失败不影响本次展示。
+      }
+      if (!mounted || _activeImage != image) return;
+      _resolveImage(image, MemoryImage(bytes));
+    } catch (_) {
+      _completeImage(image);
+    }
+  }
+
+  Future<Uint8List?> _downloadImageBytes(Uri uri, String referer) async {
+    final client = HttpClient();
+    try {
+      final request = await client.getUrl(uri);
+      if (referer.isNotEmpty) {
+        request.headers.set(HttpHeaders.refererHeader, referer);
+      }
+      final response = await request.close();
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        await response.drain<void>();
+        return null;
+      }
+      final builder = BytesBuilder(copy: false);
+      await for (final chunk in response) {
+        builder.add(chunk);
+      }
+      return builder.takeBytes();
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  /// 图文流接近底部时触发一次 [ReaderImageFlow.onReachedEnd]；滚离底部或
+  /// 内容高度变化后重新武装。
+  void _checkReachedEnd(ScrollMetrics metrics, {required bool allowTrigger}) {
+    if (metrics.axis != Axis.vertical || !metrics.hasContentDimensions) return;
+    if (_endExtent != metrics.maxScrollExtent) {
+      _endExtent = metrics.maxScrollExtent;
+      _endNotified = false;
+    }
+    final remaining = metrics.maxScrollExtent - metrics.pixels;
+    final threshold = math.max(80.0, metrics.viewportDimension / 3);
+    if (remaining > threshold) {
+      _endNotified = false;
+      return;
+    }
+    if (!allowTrigger || _endNotified) return;
+    final callback = _onReachedEnd;
+    if (callback == null) return;
+    _endNotified = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) callback();
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
   }
 
   void _completeImage(_FlowImage image, {ImageInfo? frame}) {
@@ -605,57 +762,64 @@ class _ReaderImageFlowState extends State<ReaderImageFlow> {
       child: LayoutBuilder(
         builder: (context, constraints) {
           // 漫画整列铺满：左右不再留额外边距，图片宽度 = 列宽 × 缩放倍数。
-          final columnWidth = constraints.maxWidth.clamp(0.0, 560.0).toDouble();
+          final columnWidth = constraints.maxWidth.clamp(0.0, 720.0).toDouble();
           final imageWidth = columnWidth * widget.zoom;
           return Stack(
             children: [
               NotificationListener<ScrollMetricsNotification>(
-                onNotification: (_) {
+                onNotification: (notification) {
                   _scheduleLayoutCheck();
+                  _checkReachedEnd(notification.metrics, allowTrigger: false);
                   return false;
                 },
-                child: Listener(
-                  onPointerDown: _rememberTouch,
-                  onPointerMove: _updatePinch,
-                  onPointerUp: _forgetTouch,
-                  onPointerCancel: _forgetTouch,
-                  child: SingleChildScrollView(
-                    key: const ValueKey('reader-image-scroll'),
-                    controller: widget.controller,
-                    padding: EdgeInsets.zero,
-                    child: Center(
-                      child: SizedBox(
-                        width: columnWidth,
-                        child: Column(
-                          children: [
-                            for (var i = 0; i < _blocks.length; i++)
-                              if (_imagesByBlock[i] case final image?)
-                                _imageTile(
-                                  image,
-                                  i,
-                                  columnWidth: columnWidth,
-                                  imageWidth: imageWidth,
-                                )
-                              else if (_blocks[i].isText &&
-                                  _blocks[i].text.trim().isNotEmpty)
-                                Padding(
-                                  key: ValueKey('reader-block-$i'),
-                                  padding: EdgeInsets.fromLTRB(
-                                    8,
-                                    6,
-                                    8,
-                                    6 + settings.paragraphGapPixels(),
-                                  ),
-                                  child: SizedBox(
-                                    width: double.infinity,
-                                    child: Text(
-                                      '${settings.firstLineIndent ? ReaderSettings.indentPrefix : ''}${_blocks[i].text}',
-                                      style: bodyStyle,
-                                      textAlign: textAlign,
+                child: NotificationListener<ScrollNotification>(
+                  onNotification: (notification) {
+                    _checkReachedEnd(notification.metrics, allowTrigger: true);
+                    return false;
+                  },
+                  child: Listener(
+                    onPointerDown: _rememberTouch,
+                    onPointerMove: _updatePinch,
+                    onPointerUp: _forgetTouch,
+                    onPointerCancel: _forgetTouch,
+                    child: SingleChildScrollView(
+                      key: const ValueKey('reader-image-scroll'),
+                      controller: widget.controller,
+                      padding: EdgeInsets.zero,
+                      child: Center(
+                        child: SizedBox(
+                          width: columnWidth,
+                          child: Column(
+                            children: [
+                              for (var i = 0; i < _blocks.length; i++)
+                                if (_imagesByBlock[i] case final image?)
+                                  _imageTile(
+                                    image,
+                                    i,
+                                    columnWidth: columnWidth,
+                                    imageWidth: imageWidth,
+                                  )
+                                else if (_blocks[i].isText &&
+                                    _blocks[i].text.trim().isNotEmpty)
+                                  Padding(
+                                    key: ValueKey('reader-block-$i'),
+                                    padding: EdgeInsets.fromLTRB(
+                                      8,
+                                      6,
+                                      8,
+                                      6 + settings.paragraphGapPixels(),
+                                    ),
+                                    child: SizedBox(
+                                      width: double.infinity,
+                                      child: Text(
+                                        '${settings.firstLineIndent ? ReaderSettings.indentPrefix : ''}${_blocks[i].text}',
+                                        style: bodyStyle,
+                                        textAlign: textAlign,
+                                      ),
                                     ),
                                   ),
-                                ),
-                          ],
+                            ],
+                          ),
                         ),
                       ),
                     ),
@@ -823,10 +987,7 @@ class _ReaderImageFlowState extends State<ReaderImageFlow> {
       height: height,
       child: ColoredBox(
         key: ValueKey('reader-block-$blockIndex'),
-        color: Color.alphaBlend(
-          paper.muted.withValues(alpha: 0.12),
-          paper.background,
-        ),
+        color: paper.background,
         child: Semantics(
           container: true,
           image: frame != null || illustration != null,
@@ -871,4 +1032,23 @@ ImageProvider<Object> _defaultImage(
   }
   if (!uri.hasScheme && !uri.hasAuthority) return AssetImage(src);
   throw const FormatException('图片地址无法加载');
+}
+
+/// 解析出可走磁盘缓存的 http(s) 图片地址；其它形式返回 null，保持原加载路径。
+Uri? _cacheableImageUri(ContentBlock block, String? chapterUrl) {
+  if (block.intendedError) return null;
+  final src = block.src.trim();
+  if (src.isEmpty) return null;
+  final uri = Uri.tryParse(src);
+  if (uri == null || uri.scheme == 'data') return null;
+  if (block.encoding.trim().toLowerCase() == 'base64' && !uri.hasScheme) {
+    return null;
+  }
+  final base = chapterUrl == null ? null : Uri.tryParse(chapterUrl);
+  final address = !uri.hasScheme && base != null ? base.resolveUri(uri) : uri;
+  if ((address.scheme == 'http' || address.scheme == 'https') &&
+      address.hasAuthority) {
+    return address;
+  }
+  return null;
 }

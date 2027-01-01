@@ -1,6 +1,10 @@
 'use strict';
 
     let activeImageChapter = null;
+    let imageAutoNextTimer = 0;
+
+    const IMAGE_DOWNLOAD_PREFIX = 'modu.downloaded.';
+    const IMAGE_AUTO_NEXT_THRESHOLD = 80;
 
     // 详情接线可把同一份章节数组挂到 book.chapters，图库默认使用 Wave 1 的样例。
     function imageReaderChapters(book) {
@@ -17,30 +21,100 @@
       }));
     }
 
+    // CSP connect-src 'none'：不联网，下载/缓存用 localStorage 模拟离线保存。
+    function imageDownloadKey(book, index) {
+      const bookId = book?.id ?? book?.bookUrl ?? 'unknown';
+      return `${IMAGE_DOWNLOAD_PREFIX}${bookId}.${index}`;
+    }
+
+    function readImageDownload(book, index) {
+      try {
+        const raw = localStorage.getItem(imageDownloadKey(book, index));
+        if (!raw) return null;
+        const data = JSON.parse(raw);
+        return data && typeof data === 'object' ? data : { savedAt: 0, blocks: [] };
+      } catch (_) { return null; }
+    }
+
+    function isImageChapterDownloaded(book, index) {
+      return !!readImageDownload(book, index);
+    }
+
+    function downloadImageChapter(book, index, entry) {
+      const key = imageDownloadKey(book, index);
+      const record = {
+        title: entry?.title || '',
+        savedAt: Date.now(),
+        blocks: Array.isArray(entry?.blocks) ? entry.blocks : [],
+      };
+      try {
+        localStorage.setItem(key, JSON.stringify(record));
+        return true;
+      } catch (_) {
+        // 超出配额时退化为只记录已下载标记，阅读时仍按章节数据渲染。
+        try {
+          localStorage.setItem(key, JSON.stringify({ title: record.title, savedAt: record.savedAt, blocks: [] }));
+          return true;
+        } catch (_) { return false; }
+      }
+    }
+
+    function clearImageDownloads(book, chapters) {
+      let removed = 0;
+      for (let index = 0; index < chapters.length; index += 1) {
+        const key = imageDownloadKey(book, index);
+        try {
+          if (localStorage.getItem(key) !== null) {
+            localStorage.removeItem(key);
+            removed += 1;
+          }
+        } catch (_) {}
+      }
+      return removed;
+    }
+
     const imageReader = $('#image-reader');
-    // HTML 接线可直接提供这两个同级节点。过渡期间由脚本补齐，并隐藏旧壳。
+    // HTML 接线可直接提供这些同级节点。过渡期间由脚本补齐，并隐藏旧壳。
     function mountImageReaderFlow() {
       for (const child of imageReader.children) child.hidden = true;
       if (!$('#image-flow-scroll', imageReader)) {
         imageReader.insertAdjacentHTML('beforeend', `
           <header id="image-flow-toolbar" class="image-flow-toolbar" aria-label="图文阅读工具">
             <button type="button" class="text-button" id="image-flow-back">返回</button>
-            <button type="button" class="text-button" id="image-flow-toc">目录</button>
-            <h1 class="image-flow-title" id="image-flow-title" aria-live="polite"></h1>
-            <select class="image-flow-chapters" id="image-flow-chapters" aria-label="章节切换"></select>
+            <button type="button" class="image-flow-title-button" id="image-flow-toc" title="目录与章节选择" aria-haspopup="dialog"><span class="image-flow-title" id="image-flow-title" aria-live="polite"></span></button>
+            <button type="button" class="icon-button image-flow-more" id="image-flow-more" aria-label="更多操作" aria-haspopup="menu" aria-expanded="false" aria-controls="image-flow-menu"><svg class="icon"><use href="#i-more"/></svg></button>
           </header>
           <div id="image-flow-scroll" class="reading-scroll image-flow-scroll" role="region" aria-labelledby="image-flow-title" tabindex="0">
             <p id="image-flow-loading" class="image-flow-status" role="status" hidden></p>
             <article id="image-flow-blocks" class="image-flow-blocks"></article>
+          </div>
+          <footer id="image-flow-progress" class="image-flow-progress" aria-label="章节进度">
+            <button type="button" class="text-button" id="image-flow-prev">上一章</button>
+            <div class="image-flow-progress-track" id="image-flow-progress-track" role="progressbar" aria-valuemin="1" aria-valuemax="1" aria-valuenow="1" aria-label="章节进度">
+              <span class="image-flow-progress-label" id="image-flow-progress-label"></span>
+              <span class="image-flow-progress-bar"><span class="image-flow-progress-fill" id="image-flow-progress-fill"></span></span>
+            </div>
+            <button type="button" class="text-button" id="image-flow-next">下一章</button>
+          </footer>
+          <p id="image-flow-hint" class="image-flow-status image-flow-hint" role="status" hidden></p>
+          <div id="image-flow-menu" class="image-flow-menu" role="menu" aria-label="图文阅读更多操作" hidden>
+            <button type="button" class="image-flow-menu-item" id="image-flow-download" role="menuitem">下载本章</button>
+            <button type="button" class="image-flow-menu-item" id="image-flow-clear-download" role="menuitem">清除下载</button>
           </div>`);
       }
-      $('#image-flow-toolbar').hidden = false;
-      $('#image-flow-scroll').hidden = false;
+      for (const id of ['#image-flow-toolbar', '#image-flow-scroll', '#image-flow-progress']) {
+        const node = $(id, imageReader);
+        if (node) node.hidden = false;
+      }
     }
 
     function disposeImageReader() {
       const chapter = activeImageChapter;
       activeImageChapter = null;
+      clearTimeout(imageAutoNextTimer);
+      imageAutoNextTimer = 0;
+      hideImageFlowHint();
+      closeImageFlowMenu();
       if (!chapter) return;
       chapter.observer?.disconnect();
       chapter.resizeObserver?.disconnect();
@@ -64,6 +138,90 @@
       const status = $('#image-flow-loading');
       status.hidden = !visible;
       status.textContent = visible ? stateCopy.loading.imageReader : '';
+    }
+
+    function showImageFlowHint(text) {
+      const hint = $('#image-flow-hint');
+      if (!hint) return;
+      hint.textContent = text;
+      hint.hidden = false;
+    }
+
+    function hideImageFlowHint() {
+      const hint = $('#image-flow-hint');
+      if (!hint) return;
+      hint.hidden = true;
+      hint.textContent = '';
+    }
+
+    function updateImageFlowProgress(chapter) {
+      const total = chapter.chapters.length;
+      const prev = $('#image-flow-prev');
+      const next = $('#image-flow-next');
+      const track = $('#image-flow-progress-track');
+      const fill = $('#image-flow-progress-fill');
+      const label = $('#image-flow-progress-label');
+      if (prev) prev.disabled = chapter.index <= 0;
+      if (next) next.disabled = chapter.index >= total - 1;
+      if (track) {
+        track.setAttribute('aria-valuemin', '1');
+        track.setAttribute('aria-valuemax', String(total));
+        track.setAttribute('aria-valuenow', String(chapter.index + 1));
+      }
+      if (fill) fill.style.width = `${total > 1 ? (chapter.index + 1) / total * 100 : 100}%`;
+      if (label) label.textContent = `${chapter.index + 1} / ${total}${chapter.fromCache ? ' · 已下载' : ''}`;
+    }
+
+    function syncImageFlowMenu() {
+      const chapter = activeImageChapter;
+      if (!chapter) return;
+      const downloaded = isImageChapterDownloaded(chapter.book, chapter.index);
+      const download = $('#image-flow-download');
+      if (download) {
+        download.textContent = downloaded ? '已下载本章' : '下载本章';
+        download.disabled = downloaded;
+      }
+      const clear = $('#image-flow-clear-download');
+      if (clear) clear.disabled = !chapter.chapters.some((_, index) => isImageChapterDownloaded(chapter.book, index));
+    }
+
+    function setImageFlowMenu(open) {
+      const menu = $('#image-flow-menu');
+      const more = $('#image-flow-more');
+      if (!menu || !more) return;
+      menu.hidden = !open;
+      more.setAttribute('aria-expanded', String(open));
+      if (open) syncImageFlowMenu();
+    }
+
+    function closeImageFlowMenu() {
+      setImageFlowMenu(false);
+    }
+
+    function downloadCurrentImageChapter() {
+      const chapter = activeImageChapter;
+      if (!chapter || !isActiveImageChapter(chapter)) return;
+      const entry = chapter.chapters[chapter.index] || { title: '', blocks: [] };
+      const saved = downloadImageChapter(chapter.book, chapter.index, entry);
+      closeImageFlowMenu();
+      if (!saved) {
+        toast('下载失败，请检查浏览器存储空间');
+        return;
+      }
+      chapter.fromCache = true;
+      updateImageFlowProgress(chapter);
+      toast('已下载本章');
+    }
+
+    function clearCurrentImageDownloads() {
+      const chapter = activeImageChapter;
+      if (!chapter || !isActiveImageChapter(chapter)) return;
+      const removed = clearImageDownloads(chapter.book, chapter.chapters);
+      closeImageFlowMenu();
+      chapter.fromCache = false;
+      imageReader.dataset.cacheState = 'live';
+      updateImageFlowProgress(chapter);
+      toast(removed ? '已清除下载' : '当前没有已下载的章节');
     }
 
     function showImageFlowEmpty(chapter) {
@@ -202,6 +360,55 @@
       }
     }
 
+    // 自动下一章：滚到距底 ≤80px（或视口 1/3）时切换下一章；滚离后重新布防，避免一次到底触发多次。
+    function imageFlowAutoNext() {
+      const chapter = activeImageChapter;
+      if (!chapter || !isActiveImageChapter(chapter) || imageAutoNextTimer) return;
+      const scroll = $('#image-flow-scroll');
+      if (!scroll || scroll.scrollTop <= 0) return;
+      const distance = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight;
+      const threshold = Math.min(IMAGE_AUTO_NEXT_THRESHOLD, scroll.clientHeight / 3);
+      if (distance > threshold) {
+        chapter.autoNextArmed = true;
+        return;
+      }
+      if (!chapter.autoNextArmed) return;
+      const nextIndex = chapter.index + 1;
+      if (!chapter.chapters[nextIndex]) {
+        chapter.autoNextArmed = false;
+        if (!chapter.lastChapterNotice) {
+          chapter.lastChapterNotice = true;
+          toast('已是最后一章');
+        }
+        return;
+      }
+      chapter.autoNextArmed = false;
+      showImageFlowHint('正在加载下一章…');
+      imageAutoNextTimer = setTimeout(() => {
+        imageAutoNextTimer = 0;
+        if (activeImageChapter !== chapter || !isActiveImageChapter(chapter)) {
+          hideImageFlowHint();
+          return;
+        }
+        setImageReaderChapter(nextIndex);
+      }, 320);
+    }
+
+    // 沉浸：点击滚动区中间切换顶栏 / 进度栏显隐（复用 .controls-hidden）。
+    function imageFlowTap(event) {
+      const chapter = activeImageChapter;
+      if (!chapter || !isActiveImageChapter(chapter)) return;
+      if (event.target.closest('button,a,input,select,label')) return;
+      if (window.getSelection()?.toString()) return;
+      if ($('#image-flow-menu') && !$('#image-flow-menu').hidden) {
+        closeImageFlowMenu();
+        return;
+      }
+      const bounds = $('#reader').getBoundingClientRect();
+      if (event.clientX < bounds.width * 0.23 || event.clientX > bounds.width * 0.77) return;
+      $('#reader').classList.toggle('controls-hidden');
+    }
+
     function renderImageChapter() {
       disposeImageReader();
       const book = currentBook;
@@ -209,10 +416,15 @@
       const requestedIndex = Number.isInteger(currentChapter) ? currentChapter : 0;
       const index = Math.max(0, Math.min(chapters.length - 1, requestedIndex));
       const entry = chapters[index] || { title: '目录', blocks: [] };
+      const cached = readImageDownload(book, index);
+      const blocksData = cached && Array.isArray(cached.blocks) && cached.blocks.length
+        ? cached.blocks
+        : (Array.isArray(entry.blocks) ? entry.blocks : []);
       const reader = $('#reader');
-      const chapter = { book, chapters, index, images: [], nextImage: 0, wantedThrough: -1, events: new AbortController() };
+      const chapter = { book, chapters, index, images: [], nextImage: 0, wantedThrough: -1, events: new AbortController(), autoNextArmed: true, fromCache: !!cached };
       currentChapter = index;
       activeImageChapter = chapter;
+      imageReader.dataset.cacheState = cached ? 'downloaded' : 'live';
 
       // 返回确认保留当前阅读。实际退出或切换阅读模式后解除本章监听。
       chapter.lifecycle = new MutationObserver(() => {
@@ -223,25 +435,24 @@
 
       const title = $('#image-flow-title');
       title.textContent = entry.title;
-      title.title = entry.title;
-      const picker = $('#image-flow-chapters');
-      picker.replaceChildren(...chapters.map((item, position) => new Option(item.title, String(position))));
-      picker.value = String(index);
-      picker.disabled = chapters.length < 2;
+      const titleButton = $('#image-flow-toc');
+      if (titleButton) titleButton.title = entry.title || '目录与章节选择';
 
       const scroll = $('#image-flow-scroll');
       const blocks = $('#image-flow-blocks');
-      blocks.replaceChildren(...entry.blocks.map((block, blockIndex) => createImageFlowBlock(chapter, block, blockIndex)));
+      blocks.replaceChildren(...blocksData.map((block, blockIndex) => createImageFlowBlock(chapter, block, blockIndex)));
       scroll.scrollTop = 0;
-      setImageFlowLoading(chapter.images.length > 0);
-      if (!entry.blocks.length) showImageFlowEmpty(chapter);
+      updateImageFlowProgress(chapter);
+      // 已下载章节直接渲染缓存内容，不显示加载态。
+      setImageFlowLoading(!cached && chapter.images.length > 0);
+      if (!blocksData.length) showImageFlowEmpty(chapter);
       if (chapter.images.length) {
         // 首图无需等待可见性通知，后续图片由滚动位置或顺序回退放行。
         chapter.wantedThrough = chapter.images[0].blockIndex;
         watchImageFlow(chapter, scroll);
         drainImageFlow(chapter);
       }
-      if (document.activeElement !== picker && !document.querySelector('dialog[open]')) scroll.focus({ preventScroll: true });
+      if (!document.querySelector('dialog[open]')) scroll.focus({ preventScroll: true });
     }
 
     function setImageReaderChapter(index) {
@@ -266,7 +477,8 @@
         tabs.hidden = false;
         chapter.contentsDialog = null;
       }, { once: true, signal: chapter.events.signal });
-      $('#contents-meta').textContent = `${chapter.book.title || chapter.book.name} · 共 ${chapter.chapters.length} 章`;
+      const downloadedCount = chapter.chapters.filter((_, index) => isImageChapterDownloaded(chapter.book, index)).length;
+      $('#contents-meta').textContent = `${chapter.book.title || chapter.book.name} · 共 ${chapter.chapters.length} 章${downloadedCount ? ` · 已下载 ${downloadedCount} 章` : ''}`;
       $('#chapter-list').replaceChildren(...chapter.chapters.map((item, index) => {
         const button = document.createElement('button');
         button.type = 'button';
@@ -278,6 +490,13 @@
         const title = document.createElement('span');
         title.textContent = item.title;
         button.append(number, title);
+        if (isImageChapterDownloaded(chapter.book, index)) {
+          button.classList.add('downloaded');
+          const badge = document.createElement('span');
+          badge.className = 'chapter-downloaded';
+          badge.textContent = '已下载';
+          button.append(badge);
+        }
         if (index === chapter.index) {
           button.classList.add('active');
           button.setAttribute('aria-current', 'true');
@@ -291,4 +510,25 @@
     mountImageReaderFlow();
     $('#image-flow-back').addEventListener('click', exitReader);
     $('#image-flow-toc').addEventListener('click', openImageReaderContents);
-    $('#image-flow-chapters').addEventListener('change', event => setImageReaderChapter(event.currentTarget.value));
+    $('#image-flow-prev').addEventListener('click', () => {
+      const chapter = activeImageChapter;
+      if (chapter) setImageReaderChapter(chapter.index - 1);
+    });
+    $('#image-flow-next').addEventListener('click', () => {
+      const chapter = activeImageChapter;
+      if (chapter) setImageReaderChapter(chapter.index + 1);
+    });
+    $('#image-flow-more').addEventListener('click', event => {
+      event.stopPropagation();
+      const menu = $('#image-flow-menu');
+      if (menu) setImageFlowMenu(menu.hidden);
+    });
+    $('#image-flow-download').addEventListener('click', downloadCurrentImageChapter);
+    $('#image-flow-clear-download').addEventListener('click', clearCurrentImageDownloads);
+    $('#image-flow-scroll').addEventListener('scroll', imageFlowAutoNext, { passive: true });
+    $('#image-flow-scroll').addEventListener('click', imageFlowTap);
+    document.addEventListener('click', event => {
+      const target = event.target instanceof Element ? event.target : null;
+      if (target && target.closest('#image-flow-menu, #image-flow-more')) return;
+      if ($('#image-flow-menu') && !$('#image-flow-menu').hidden) closeImageFlowMenu();
+    });

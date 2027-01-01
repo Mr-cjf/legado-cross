@@ -11,6 +11,8 @@ class MainActivity : FlutterActivity() {
     private var sourceWebViewChannel: SourceWebViewChannel? = null
     private var sourceLoginLinkChannel: SourceLoginLinkChannel? = null
     private var systemProxyChannel: SystemProxyChannel? = null
+    private var readerDownloadChannel: ReaderDownloadChannel? = null
+    private var appUpdateNotificationChannel: AppUpdateNotificationChannel? = null
     private var keepAliveChannel: KeepAliveChannel? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -63,6 +65,20 @@ class MainActivity : FlutterActivity() {
         systemProxyChannel = proxyChannel
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "legado/system_proxy")
             .setMethodCallHandler(proxyChannel)
+        // 整本下载前台服务保活（Dart 侧 ReaderDownloadBridge 对应 legado/reader_download）。
+        val downloadChannel = ReaderDownloadChannel(this)
+        readerDownloadChannel = downloadChannel
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "legado/reader_download")
+            .setMethodCallHandler(downloadChannel)
+        val updateNotificationChannel = AppUpdateNotificationChannel(this)
+        appUpdateNotificationChannel = updateNotificationChannel
+        val updateNotificationMessenger = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "legado/app_update_notification",
+        )
+        updateNotificationMessenger.setMethodCallHandler(updateNotificationChannel)
+        updateNotificationChannel.attachMethodChannel(updateNotificationMessenger)
+        // 后台保活通道（Dart 侧 KeepAliveService 对应 legado/keep_alive）。
         val keepAlive = KeepAliveChannel(this)
         keepAliveChannel = keepAlive
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "legado/keep_alive")
@@ -87,6 +103,12 @@ class MainActivity : FlutterActivity() {
         sourceLoginLinkChannel = null
         systemProxyChannel?.dispose()
         systemProxyChannel = null
+        readerDownloadChannel?.dispose()
+        readerDownloadChannel = null
+        // Activity 销毁会随 Flutter 引擎结束 Dart 侧下载：清理前台保活通知，避免残留。
+        ReaderDownloadService.stopAll()
+        appUpdateNotificationChannel?.dispose()
+        appUpdateNotificationChannel = null
         keepAliveChannel?.dispose()
         keepAliveChannel = null
         super.onDestroy()

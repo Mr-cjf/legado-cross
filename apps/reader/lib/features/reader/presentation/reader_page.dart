@@ -1,15 +1,20 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:math' as math;
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
-import 'package:flutter/services.dart' show KeyDownEvent, LogicalKeyboardKey;
+import 'package:flutter/services.dart'
+    show KeyDownEvent, LogicalKeyboardKey, SystemChrome, SystemUiMode;
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/parser/offline_sample.dart';
 import '../../../core/parser/source_dispatch.dart';
+import '../data/book_download_manager.dart';
 import '../data/reader_content_repository.dart';
 import '../data/reader_controller.dart';
+import '../data/reader_image_cache.dart';
 import '../data/reader_models.dart';
 import '../data/reader_settings.dart';
 import 'image_reader_page.dart'
@@ -43,6 +48,8 @@ class ReaderPage extends StatefulWidget {
     this.paperPreferences,
     this.onPaperPreferencesChanged,
     this.imageLoader,
+    this.imageCache,
+    this.downloadManager,
     this.allowTrialAdd = true,
   });
 
@@ -66,6 +73,12 @@ class ReaderPage extends StatefulWidget {
   final ReaderPaperPreferences? paperPreferences;
   final ValueChanged<ReaderPaperPreferences>? onPaperPreferencesChanged;
   final ReaderImageLoader? imageLoader;
+
+  /// 漫画图片磁盘缓存；省略时由阅读页自建一个并透传给图文流。
+  final ReaderImageCache? imageCache;
+
+  /// 离线下载管理器；省略时用 [controller] 的内容仓库创建默认管理器。
+  final BookDownloadManager? downloadManager;
   final bool allowTrialAdd;
 
   @override
@@ -76,6 +89,9 @@ class _ReaderPageState extends State<ReaderPage>
     with WidgetsBindingObserver, SingleTickerProviderStateMixin {
   static final _sessionPapers = Expando<ReaderPaperPreferences>();
   static const _imageProgressUnits = 10000;
+  /// 菜单收起时底部小进度行的高度：文字阅读在两种菜单状态下都留出同样的
+  /// 页脚，末行不会被小进度压住，菜单显隐也不改正文约束与分页键。
+  static const double _smallProgressHeight = 36.0;
 
   // ---- 样式 ----
   late ReaderSettings _settings;
@@ -130,6 +146,17 @@ class _ReaderPageState extends State<ReaderPage>
   String _sourceUrl = '';
   bool _isOfflineComic = false;
 
+  // ---- 下载 / 图片磁盘缓存 ----
+  /// 图文图片磁盘缓存：可由外部注入，默认自建；退出阅读页时不销毁，下次继续复用。
+  late final ReaderImageCache _imageCache =
+      widget.imageCache ?? ReaderImageCache();
+
+  /// 已就绪的下载管理器（外部注入或内部创建完成）。
+  BookDownloadManager? _downloadManager;
+
+  /// 正在创建的默认下载管理器；点击下载时等待它完成。
+  Future<BookDownloadManager>? _downloadManagerPending;
+
   // ---- 分页 / 滚动 ----
   ChapterPagination? _pagination;
   String? _paginationKey;
@@ -152,6 +179,10 @@ class _ReaderPageState extends State<ReaderPage>
   final _imagePosition = ValueNotifier<ReaderImagePosition?>(null);
   final _tocRevision = ValueNotifier<int>(0);
   double _imageFraction = 0;
+
+  /// 图文流自动翻章的防抖：一次到底只触发一次，滚离底部或内容高度变化后重新武装。
+  bool _imageEndNotified = false;
+  double? _imageEndExtent;
   double _imageBrightness = 1;
   double _zoom = 1;
 
@@ -164,8 +195,15 @@ class _ReaderPageState extends State<ReaderPage>
 
   // ---- 界面状态 ----
   bool _chromeVisible = true;
-  /// 正文子树宿主：菜单显隐会在 Column / Stack 之间换结构，用 GlobalKey 保留
-  /// 子树，滚动位置与已排版内容不会因切换菜单被重建。
+
+  /// 是否已按偏好隐藏系统状态栏（只在移动端阅读期间生效，离开或关闭即恢复）。
+  bool _statusBarHidden = false;
+
+  /// 回到前台时阅读路由被自己的弹层盖住，系统栏重设推迟到弹层关闭后补做。
+  bool _statusBarReapplyPending = false;
+
+  /// 正文子树宿主：菜单显隐只改浮层可见性（图文流仍会换 Column / Stack），
+  /// 用 GlobalKey 保留子树，滚动位置与已排版内容不会因切换菜单被重建。
   final _bodyHostKey = GlobalKey(debugLabel: '阅读正文宿主');
   bool? _tocSideOpen;
   bool? _styleSideOpen;
@@ -178,8 +216,6 @@ class _ReaderPageState extends State<ReaderPage>
   final _backFocus = FocusNode(debugLabel: '返回来处');
   final _tocFocus = FocusNode(debugLabel: '阅读目录');
   final _styleFocus = FocusNode(debugLabel: '阅读样式');
-  final _dockTocFocus = FocusNode(debugLabel: '底栏目录');
-  final _dockSettingsFocus = FocusNode(debugLabel: '底栏设置');
   FocusNode? _tocReturnFocus;
   FocusNode? _styleReturnFocus;
   ModalRoute<dynamic>? _styleSheetRoute;
@@ -230,10 +266,12 @@ class _ReaderPageState extends State<ReaderPage>
     _scrollFractionNotifier = ValueNotifier<double>(0);
     _scrollController = ScrollController(keepScrollOffset: false);
     _readBookState(startAt: widget.initialChapterIndex);
+    _prepareDownloadManager();
     // 书架上的提示条不应跟进阅读页、遮住底栏的翻章按钮。
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       ScaffoldMessenger.maybeOf(context)?.hideCurrentSnackBar();
+      unawaited(_applyStatusBarPreference());
     });
     unawaited(_loadInitial());
   }
@@ -352,11 +390,17 @@ class _ReaderPageState extends State<ReaderPage>
     if (MediaQuery.disableAnimationsOf(context) || viewportChanged) {
       _skipThemeReveal();
     }
+    // 阅读路由重新成为前台（自己的弹层关闭）时补做被推迟的系统栏重设。
+    if (_statusBarReapplyPending && ModalRoute.of(context)?.isCurrent == true) {
+      _statusBarReapplyPending = false;
+      unawaited(_applyStatusBarPreference(force: true));
+    }
   }
 
   @override
   void dispose() {
     _dismissStyleSheetRoute();
+    _restoreStatusBar();
     WidgetsBinding.instance.removeObserver(this);
     if (!_leaving) unawaited(_persistProgress(immediate: true));
     unawaited(widget.controller.flush());
@@ -375,14 +419,19 @@ class _ReaderPageState extends State<ReaderPage>
     _backFocus.dispose();
     _tocFocus.dispose();
     _styleFocus.dispose();
-    _dockTocFocus.dispose();
-    _dockSettingsFocus.dispose();
     _log.dispose();
     super.dispose();
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      // 前后台切换只在阅读路由仍处于前台时重设系统栏偏好。
+      if (_statusBarHidden || _settings.hideStatusBar) {
+        unawaited(_applyStatusBarPreference(force: true));
+      }
+      return;
+    }
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.inactive ||
         state == AppLifecycleState.hidden) {
@@ -555,6 +604,8 @@ class _ReaderPageState extends State<ReaderPage>
         _scrollNeedRestore = true;
         _imageFraction = toEnd ? 1 : restoreFraction ?? 0;
         _imagePosition.value = null;
+        _imageEndNotified = false;
+        _imageEndExtent = null;
         _turnDirection = 1;
         _failedIndex = null;
         _failedOffset = null;
@@ -562,6 +613,9 @@ class _ReaderPageState extends State<ReaderPage>
         _failedToEnd = false;
       });
       unawaited(_persistProgress(immediate: true));
+      // 读当前章成功后后台预加载后续章节：unawaited 不阻塞界面，预取章数
+      // 读取设置（0 为关闭），失败由仓库静默跳过。
+      unawaited(widget.controller.prefetchAfter(widget.book, index));
     } on ReaderLoadException catch (error) {
       if (!mounted || requestId != _chapterRequestId || _leaving) return;
       _handleChapterFailure(
@@ -712,6 +766,53 @@ class _ReaderPageState extends State<ReaderPage>
     unawaited(_persistProgress());
   }
 
+  /// 图文流滚到底的阈值与防抖：与 `ReaderImageFlow` 内的判定一致
+  /// （剩余不足 max(80, 视口/3) 视为到底，一次到底只触发一次；滚离底部或
+  /// 内容高度变化后重新武装）。[allowTrigger] 为 false 时（内容高度变化通知）
+  /// 只重置武装，不主动翻章。
+  void _checkImageReachedEnd(
+    ScrollMetrics metrics, {
+    required bool allowTrigger,
+  }) {
+    if (_leaving || !_imageMode) return;
+    if (metrics.axis != Axis.vertical || !metrics.hasContentDimensions) return;
+    if (_imageEndExtent != metrics.maxScrollExtent) {
+      _imageEndExtent = metrics.maxScrollExtent;
+      _imageEndNotified = false;
+    }
+    final remaining = metrics.maxScrollExtent - metrics.pixels;
+    if (remaining > math.max(80.0, metrics.viewportDimension / 3)) {
+      _imageEndNotified = false;
+      return;
+    }
+    if (!allowTrigger || _imageEndNotified) return;
+    final toc = _toc;
+    if (toc == null || toc.isEmpty) return;
+    if (_chapterIndex + 1 >= toc.length || _chapterLoading) return;
+    _imageEndNotified = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _onImageReachedEnd();
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
+  /// 图文流滚到底自动进入下一章：末章与加载中直接跳过，切章后新章节从顶部开始。
+  void _onImageReachedEnd() {
+    if (!mounted || _leaving || !_imageMode || _chapterLoading) return;
+    final toc = _toc;
+    if (toc == null || toc.isEmpty) return;
+    final next = _chapterIndex + 1;
+    if (next >= toc.length) return;
+    _showMessage('正在加载下一章…');
+    // 切章前先回到顶部：新章节的图文流以章首位置挂载（initialFraction 0）。
+    if (_scrollController.hasClients) _scrollController.jumpTo(0);
+    _imageEndNotified = false;
+    _imageEndExtent = null;
+    _imageFraction = 0;
+    _imagePosition.value = null;
+    unawaited(_loadChapter(next, restoreOffset: 0));
+  }
+
   // -------------------------------------------------------------------------
   // 交互
   // -------------------------------------------------------------------------
@@ -751,13 +852,23 @@ class _ReaderPageState extends State<ReaderPage>
   void _applySettings(ReaderSettings next) {
     if (next == _settings) return;
     if (!mounted) return;
+    // 只改动画 / 状态栏偏好不触碰排版：滚动模式不必走滚动位置恢复。
+    final layoutChanged =
+        _settings.copyWith(
+          pageTurnAnimation: next.pageTurnAnimation,
+          hideStatusBar: next.hideStatusBar,
+        ) !=
+        next;
     setState(() {
-      if (_activeMode == ReaderPageMode.scroll && !_imageMode) {
+      if (layoutChanged &&
+          _activeMode == ReaderPageMode.scroll &&
+          !_imageMode) {
         _scrollRestoreFraction = _scrollFraction;
         _scrollNeedRestore = true;
       }
       _settings = next;
     });
+    unawaited(_applyStatusBarPreference());
     unawaited(widget.controller.updateSettings(next));
   }
 
@@ -963,6 +1074,59 @@ class _ReaderPageState extends State<ReaderPage>
     });
   }
 
+  /// 隐藏状态栏只在移动端阅读期间生效；桌面保持系统窗口标题栏与任务栏原状
+  /// （iOS 宿主视图控制器对状态栏可见性的支持仍待真机核验）。
+  bool get _supportsSystemStatusBar {
+    final platform = Theme.of(context).platform;
+    return platform == TargetPlatform.android || platform == TargetPlatform.iOS;
+  }
+
+  /// 按当前偏好与阅读路由前台状态应用系统栏模式。
+  ///
+  /// 普通菜单显隐不调用系统栏 API：只有开启或关闭「隐藏状态栏」、退出阅读
+  /// 或回到前台时才会调用。系统拒绝隐藏时吞掉异常，阅读页继续按安全区避让。
+  Future<void> _applyStatusBarPreference({bool force = false}) async {
+    if (!mounted) return;
+    // 桌面平台永不触碰系统栏 API（系统窗口标题栏与任务栏保持原状），
+    // 也从未隐藏过系统栏，因此无需恢复调用。
+    if (!_supportsSystemStatusBar) {
+      _statusBarReapplyPending = false;
+      _statusBarHidden = false;
+      return;
+    }
+    final desired = _settings.hideStatusBar;
+    if (!force && desired == _statusBarHidden) return;
+    // 回到前台重设时只在阅读路由仍处于前台时执行；用户在界面面板里切换开关
+    // 时即使面板弹层盖在阅读页上也要立即按新偏好生效。
+    if (force && desired && ModalRoute.of(context)?.isCurrent == false) {
+      // 弹层（样式面板）盖在阅读页上：等它关闭后在 _openStyle 里补做。
+      _statusBarReapplyPending = true;
+      return;
+    }
+    _statusBarReapplyPending = false;
+    _statusBarHidden = desired;
+    await _setSystemUiMode(
+      desired ? SystemUiMode.immersiveSticky : SystemUiMode.edgeToEdge,
+    );
+  }
+
+  /// 退出阅读或卸载阅读页时恢复系统栏（Android 为 edge-to-edge 全栏可见，
+  /// iOS 恢复状态栏与底部指示条），再次进入时重新应用偏好。
+  void _restoreStatusBar() {
+    _statusBarReapplyPending = false;
+    if (!_statusBarHidden) return;
+    _statusBarHidden = false;
+    unawaited(_setSystemUiMode(SystemUiMode.edgeToEdge));
+  }
+
+  Future<void> _setSystemUiMode(SystemUiMode mode) async {
+    try {
+      await SystemChrome.setEnabledSystemUIMode(mode);
+    } catch (_) {
+      // 平台不支持或被系统拒绝时忽略：阅读页继续按安全区避让系统栏。
+    }
+  }
+
   void _turnPage(int delta) {
     final pagination = _pagination;
     if (pagination == null || _chapter == null || _chapterLoading) return;
@@ -1096,6 +1260,7 @@ class _ReaderPageState extends State<ReaderPage>
         }
       }
       _leaving = true;
+      _restoreStatusBar();
       _rotation.clearOnExit();
       _rotationTarget = null;
       unawaited(widget.controller.flush());
@@ -1227,6 +1392,141 @@ class _ReaderPageState extends State<ReaderPage>
         duration: const Duration(seconds: 2),
       ),
     );
+  }
+
+  // -------------------------------------------------------------------------
+  // 下载与图片磁盘缓存
+  // -------------------------------------------------------------------------
+
+  /// 创建默认下载管理器：章节正文取 [ReaderController.content]，图片带 Referer
+  /// 下载后写入 [_imageCache]。构造注入了 [ReaderPage.downloadManager] 时直接沿用。
+  void _prepareDownloadManager() {
+    final injected = widget.downloadManager;
+    if (injected != null) {
+      _downloadManager = injected;
+      return;
+    }
+    final pending = BookDownloadManager.createDefault(
+      loader: (book, index) =>
+          widget.controller.content.loadChapter(book, index),
+      tocLoader: (book) => widget.controller.content.loadToc(book),
+      imageFetcher: _fetchImageBytes,
+      imageCache: _imageCache,
+    );
+    _downloadManagerPending = pending;
+    unawaited(_bindDownloadManager(pending));
+  }
+
+  Future<void> _bindDownloadManager(Future<BookDownloadManager> pending) async {
+    try {
+      final manager = await pending;
+      if (!mounted) return;
+      setState(() => _downloadManager = manager);
+    } catch (_) {
+      // 管理器创建失败不阻塞阅读；点击下载时按「下载服务不可用」提示。
+    }
+  }
+
+  /// 等待下载管理器就绪；创建失败时返回 null。
+  Future<BookDownloadManager?> _resolveDownloadManager() async {
+    final ready = _downloadManager;
+    if (ready != null) return ready;
+    final pending = _downloadManagerPending;
+    if (pending == null) return null;
+    try {
+      return await pending;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 图片下载：dart:io HttpClient 直连并带 Referer；非 2xx 返回 null 交给下载器重试。
+  Future<List<int>?> _fetchImageBytes(Uri url, {String? referer}) async {
+    final client = HttpClient();
+    try {
+      final request = await client.getUrl(url);
+      final value = referer?.trim() ?? '';
+      if (value.isNotEmpty) {
+        request.headers.set(HttpHeaders.refererHeader, value);
+      }
+      final response = await request.close();
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        await response.drain<void>();
+        return null;
+      }
+      final builder = BytesBuilder(copy: false);
+      await for (final chunk in response) {
+        builder.add(chunk);
+      }
+      return builder.takeBytes();
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  /// 当前章是否已下载。外部 [ReaderPage.onDownload] 回调不展示已下载态。
+  bool get _currentChapterDownloaded {
+    if (widget.onDownload != null) return false;
+    final manager = _downloadManager;
+    if (manager == null) return false;
+    return manager.isChapterDownloaded(widget.book.id, _chapterIndex);
+  }
+
+  /// 菜单「下载」：外部 [ReaderPage.onDownload] 优先，否则下载当前章到本地缓存。
+  Future<void> _downloadCurrentChapter() async {
+    final external = widget.onDownload;
+    if (external != null) {
+      external(widget.book);
+      return;
+    }
+    final index = _chapterIndex;
+    final manager = await _resolveDownloadManager();
+    if (!mounted) return;
+    if (manager == null) {
+      _showMessage('下载服务不可用，请稍后重试。');
+      return;
+    }
+    if (manager.isChapterDownloaded(widget.book.id, index)) {
+      _showMessage('本章已下载');
+      return;
+    }
+    _showMessage('正在下载本章…');
+    try {
+      await manager.downloadChapter(widget.book, index);
+    } catch (_) {
+      if (!mounted) return;
+      _showMessage('下载失败，请稍后重试。');
+      return;
+    }
+    if (!mounted) return;
+    if (manager.isChapterDownloaded(widget.book.id, index)) {
+      _showMessage('本章已下载');
+      return;
+    }
+    final error = manager.stateOf(widget.book.id, index)?.error;
+    _showMessage(
+      error == null || error.isEmpty ? '下载失败，请稍后重试。' : '下载失败：$error',
+    );
+  }
+
+  /// 菜单「下载整本」：按目录顺序把全部章节加入下载队列。
+  Future<void> _downloadWholeBook() async {
+    final manager = await _resolveDownloadManager();
+    if (!mounted) return;
+    if (manager == null) {
+      _showMessage('下载服务不可用，请稍后重试。');
+      return;
+    }
+    _showMessage('正在下载整本…');
+    try {
+      await manager.downloadBook(widget.book, toc: _toc);
+    } catch (_) {
+      if (!mounted) return;
+      _showMessage('下载整本失败，请稍后重试。');
+      return;
+    }
+    if (!mounted) return;
+    _showMessage('整本下载已结束');
   }
 
   KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
@@ -1649,7 +1949,6 @@ class _ReaderPageState extends State<ReaderPage>
   }) {
     final chromeVisible =
         _chromeVisible ||
-        _imageMode ||
         _chapter == null ||
         _chapterLoading ||
         _chapterError != null;
@@ -1661,6 +1960,7 @@ class _ReaderPageState extends State<ReaderPage>
     final topRegion = _ChromeRegion(
       key: const ValueKey('reader-top-chrome'),
       visible: chromeVisible,
+      slideOffset: const Offset(0, -0.19),
       child: _imageMode
           ? _buildImageHeader(palette)
           : _buildTopBar(palette, compactLandscape: compactLandscape),
@@ -1668,16 +1968,12 @@ class _ReaderPageState extends State<ReaderPage>
     final bottomRegion = _ChromeRegion(
       key: const ValueKey('reader-bottom-dock'),
       visible: chromeVisible,
+      slideOffset: const Offset(0, 0.18),
       child: _imageMode
-          ? _buildImageControls(
-              palette,
-              bottom,
-              compactLandscape: compactLandscape,
-            )
+          ? _buildImageControls(palette, bottom)
           : _buildTextDock(palette, bottom, compactLandscape: compactLandscape),
     );
-    // 菜单显隐会切换 Column / Stack 结构：正文子树挂 GlobalKey 保留，
-    // 滚动位置与已排版内容不因切换菜单重建。
+    // 正文子树挂 GlobalKey：菜单显隐只改浮层可见性，不重建正文、不换结构。
     final body = KeyedSubtree(
       key: _bodyHostKey,
       child: RefreshIndicator(
@@ -1689,33 +1985,133 @@ class _ReaderPageState extends State<ReaderPage>
       ),
     );
     if (_imageMode) {
-      // 图文页的工具栏与缩放/进度条始终可见，保留占位布局以免长期遮挡图片。
-      return Column(
+      // 图文阅读维持原有分层：菜单可见时让出顶/底栏高度，隐藏时图片铺满整屏。
+      if (chromeVisible) {
+        return Column(
+          children: [
+            topRegion,
+            Expanded(child: body),
+            bottomRegion,
+          ],
+        );
+      }
+      return Stack(
         children: [
-          topRegion,
-          Expanded(child: body),
-          bottomRegion,
+          Positioned.fill(child: body),
+          Positioned(top: 0, left: 0, right: 0, child: topRegion),
+          Positioned(left: 0, right: 0, bottom: 0, child: bottomRegion),
         ],
       );
     }
-    if (chromeVisible) {
-      // 菜单可见时正文让出顶/底栏的真实高度：分页按避让后的高度排版、
-      // 滚动按避让后的视口滚动，底栏不再盖住正文末行。
-      return Column(
-        children: [
-          topRegion,
-          Expanded(child: body),
-          bottomRegion,
-        ],
-      );
-    }
-    // 菜单隐藏时正文铺满整屏；菜单只作为不可交互的覆盖层保留淡出过渡。
+    // 文字阅读始终用同一个 Stack：正文只让出固定的一行小进度高度，顶栏、
+    // 底栏与小进度都是浮层。菜单显隐只改透明度与位移，正文约束、分页键、
+    // 字符锚点与滚动偏移都不变（分页不再因菜单显隐重新分页）。
     return Stack(
       children: [
-        Positioned.fill(child: body),
+        Positioned.fill(
+          child: Padding(
+            padding: const EdgeInsets.only(bottom: _smallProgressHeight),
+            child: body,
+          ),
+        ),
+        Positioned(
+          left: 0,
+          right: 0,
+          bottom: 0,
+          child: _buildSmallProgress(
+            palette,
+            mode: mode,
+            visible: !chromeVisible,
+          ),
+        ),
         Positioned(top: 0, left: 0, right: 0, child: topRegion),
         Positioned(left: 0, right: 0, bottom: 0, child: bottomRegion),
       ],
+    );
+  }
+
+  /// 菜单收起时底部一行小进度：左章节名、右章内页码与全书百分比。
+  ///
+  /// 与菜单交替淡入：菜单展开时不显示，内容不响应点击。
+  Widget _buildSmallProgress(
+    ReaderThemePalette palette, {
+    required ReaderPageMode mode,
+    required bool visible,
+  }) {
+    final toc = _toc ?? const <ChapterInfo>[];
+    final total = toc.length;
+    final chapterTitle = _chapterTitle;
+    final Widget content;
+    if (mode == ReaderPageMode.scroll) {
+      // 滚动模式没有稳定页号：只显示章名与全书百分比。
+      content = ValueListenableBuilder<double>(
+        valueListenable: _scrollFractionNotifier,
+        builder: (context, fraction, _) {
+          final bookFraction = total > 0
+              ? ((_chapterIndex + fraction) / total)
+                    .clamp(0.0, 1.0)
+                    .toDouble()
+              : null;
+          return _SmallProgressRow(
+            palette: palette,
+            chapterTitle: chapterTitle,
+            progressText: bookFraction == null
+                ? ''
+                : _percentWithDecimal(bookFraction),
+          );
+        },
+      );
+    } else {
+      final pagination = _pagination;
+      final columns = _layoutColumns;
+      final pageCount = pagination?.pageCount ?? 0;
+      final current = pageCount > 0 ? _pageIndex.clamp(0, pageCount - 1) : 0;
+      final String pageText;
+      if (pagination == null || pageCount == 0) {
+        pageText = '';
+      } else if (columns == 2) {
+        final first = (current ~/ 2) * 2;
+        final last = math.min(first + 1, pageCount - 1);
+        pageText = first == last
+            ? '${first + 1}/$pageCount'
+            : '${first + 1}–${last + 1}/$pageCount';
+      } else {
+        pageText = '${current + 1}/$pageCount';
+      }
+      // 分页在布局阶段完成，首帧可能还没有 _pagination：与底栏一致按当前
+      // 章节与字符偏移估算全书进度，避免误显示 0%。
+      final double? fraction;
+      if (pagination != null && total > 0) {
+        fraction =
+            ((_chapterIndex + pagination.fractionForPage(current)) / total)
+                .clamp(0.0, 1.0)
+                .toDouble();
+      } else if (total > 0) {
+        final chapterLength = _chapter?.charLength ?? 0;
+        final chapterFraction = chapterLength > 0
+            ? (_pendingOffset / chapterLength).clamp(0.0, 1.0).toDouble()
+            : 0.0;
+        fraction = ((_chapterIndex + chapterFraction) / total)
+            .clamp(0.0, 1.0)
+            .toDouble();
+      } else {
+        fraction = null;
+      }
+      content = _SmallProgressRow(
+        palette: palette,
+        chapterTitle: chapterTitle,
+        progressText: <String>[
+          if (pageText.isNotEmpty) pageText,
+          if (fraction != null) _percentWithDecimal(fraction),
+        ].join(' '),
+      );
+    }
+    return _ChromeRegion(
+      key: const ValueKey('reader-small-progress'),
+      visible: visible,
+      slideOffset: const Offset(0, 0.25),
+      acceptInput: false,
+      child: SizedBox(height: _smallProgressHeight, child: content),
     );
   }
 
@@ -1739,82 +2135,115 @@ class _ReaderPageState extends State<ReaderPage>
         padding: const EdgeInsets.symmetric(horizontal: 8),
         child: SizedBox(
           height: compactLandscape ? 54 : 75,
-          child: Row(
-            children: [
-              _ChromeButton(
-                icon: Icons.arrow_back_rounded,
-                tooltip: backLabel,
-                palette: palette,
-                onTap: () => _handleBack(trigger: _backFocus),
-                focusNode: _backFocus,
-                size: 48,
-              ),
-              Expanded(
-                child: Tooltip(
-                  message: widget.book.title,
-                  excludeFromSemantics: true,
-                  child: Text(
-                    widget.book.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      fontSize: 13,
-                      color: palette.text,
-                      fontFamilyFallback: kReaderSerifFallback,
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              // 顶栏按钮多时按可用宽度收缩触控区（下限 32），为书名保留至少
+              // 48 逻辑像素：窄屏加下载入口后也不把标题挤没或让整行溢出。
+              const double backSize = 48;
+              const double logWidth = 40;
+              const double titleMinWidth = 48;
+              final actionCount =
+                  (_isTrial ? 1 : 0) +
+                  (widget.onSwitchSource != null ? 1 : 0) +
+                  (widget.onDownload != null ? 1 : 0) +
+                  2 + // 夜间主题 + 本章书签
+                  (widget.onOpenDetails != null ? 1 : 0);
+              final fit =
+                  (constraints.maxWidth - backSize - logWidth - titleMinWidth) /
+                  actionCount;
+              final actionSize = fit.clamp(32.0, kModuMinTapTarget).toDouble();
+              return Row(
+                children: [
+                  _ChromeButton(
+                    icon: Icons.arrow_back_rounded,
+                    tooltip: backLabel,
+                    palette: palette,
+                    onTap: () => _handleBack(trigger: _backFocus),
+                    focusNode: _backFocus,
+                    size: backSize,
+                  ),
+                  Expanded(
+                    child: Tooltip(
+                      message: widget.book.title,
+                      excludeFromSemantics: true,
+                      child: Text(
+                        widget.book.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontSize: 13,
+                          color: palette.text,
+                          fontFamilyFallback: kReaderSerifFallback,
+                        ),
+                      ),
                     ),
                   ),
-                ),
-              ),
-              if (_isTrial)
-                _ChromeButton(
-                  icon: Icons.add_rounded,
-                  tooltip: '加入书架',
-                  palette: palette,
-                  onTap: _shelfCommitPending || !_canAddTrial
-                      ? null
-                      : () => unawaited(_addTrial()),
-                ),
-              if (widget.onSwitchSource != null)
-                _ChromeButton(
-                  icon: Icons.swap_horiz_rounded,
-                  tooltip: '换源',
-                  palette: palette,
-                  onTap: () => widget.onSwitchSource?.call(widget.book),
-                ),
-              _ChromeButton(
-                key: _nightButtonKey,
-                icon: _brightness == Brightness.dark
-                    ? Icons.light_mode_outlined
-                    : Icons.dark_mode_outlined,
-                tooltip: '切换阅读夜间主题',
-                palette: palette,
-                onTap: _toggleNight,
-              ),
-              _ChromeButton(
-                icon: bookmarked
-                    ? Icons.bookmark_rounded
-                    : Icons.bookmark_border_rounded,
-                tooltip: bookmarked ? '移除本章书签' : '添加本章书签',
-                palette: palette,
-                active: bookmarked,
-                onTap: canBookmark && !_bookmarkPending
-                    ? () => unawaited(_toggleBookmark())
-                    : null,
-              ),
-              if (widget.onOpenDetails != null)
-                _ChromeButton(
-                  icon: Icons.more_horiz_rounded,
-                  tooltip: '查看书籍详情',
-                  palette: palette,
-                  onTap: () => widget.onOpenDetails?.call(widget.book),
-                ),
-              // 40 宽只为窄屏留出标题空间：顶栏按钮多时不让标题被挤没或整行溢出。
-              SizedBox(
-                width: 40,
-                child: SourceLogButton(log: _log, compact: true),
-              ),
-            ],
+                  if (_isTrial)
+                    _ChromeButton(
+                      icon: Icons.add_rounded,
+                      tooltip: '加入书架',
+                      palette: palette,
+                      size: actionSize,
+                      onTap: _shelfCommitPending || !_canAddTrial
+                          ? null
+                          : () => unawaited(_addTrial()),
+                    ),
+                  if (widget.onSwitchSource != null)
+                    _ChromeButton(
+                      icon: Icons.swap_horiz_rounded,
+                      tooltip: '换源',
+                      palette: palette,
+                      size: actionSize,
+                      onTap: () => widget.onSwitchSource?.call(widget.book),
+                    ),
+                  if (widget.onDownload != null)
+                    _ChromeButton(
+                      key: const ValueKey<String>('reader-download-button'),
+                      icon: Icons.download_rounded,
+                      tooltip: '下载整本',
+                      palette: palette,
+                      size: actionSize,
+                      onTap: () => widget.onDownload?.call(widget.book),
+                    ),
+                  _ChromeButton(
+                    key: _nightButtonKey,
+                    icon: _brightness == Brightness.dark
+                        ? Icons.light_mode_outlined
+                        : Icons.dark_mode_outlined,
+                    tooltip: '切换阅读夜间主题',
+                    palette: palette,
+                    size: actionSize,
+                    onTap: _toggleNight,
+                  ),
+                  _ChromeButton(
+                    icon: bookmarked
+                        ? Icons.bookmark_rounded
+                        : Icons.bookmark_border_rounded,
+                    tooltip: bookmarked ? '移除本章书签' : '添加本章书签',
+                    palette: palette,
+                    active: bookmarked,
+                    size: actionSize,
+                    onTap: canBookmark && !_bookmarkPending
+                        ? () => unawaited(_toggleBookmark())
+                        : null,
+                  ),
+                  if (widget.onOpenDetails != null)
+                    _ChromeButton(
+                      icon: Icons.more_horiz_rounded,
+                      tooltip: '查看书籍详情',
+                      palette: palette,
+                      size: actionSize,
+                      onTap: () => widget.onOpenDetails?.call(widget.book),
+                    ),
+                  // 40 宽只为窄屏留出标题空间：顶栏按钮多时不让标题被挤没或整行溢出。
+                  SizedBox(
+                    width: logWidth,
+                    child: SourceLogButton(log: _log, compact: true),
+                  ),
+                ],
+              );
+            },
           ),
         ),
       ),
@@ -1822,7 +2251,6 @@ class _ReaderPageState extends State<ReaderPage>
   }
 
   Widget _buildImageHeader(ReaderThemePalette palette) {
-    final toc = _toc ?? const <ChapterInfo>[];
     final title = _chapterTitle;
     final gap = (MediaQuery.sizeOf(context).width * 0.015)
         .clamp(4.0, 16.0)
@@ -1845,13 +2273,8 @@ class _ReaderPageState extends State<ReaderPage>
                 focusNode: _backFocus,
               ),
               SizedBox(width: gap),
-              _readerTextButton(
-                palette,
-                '目录',
-                () => unawaited(_openToc(trigger: _tocFocus)),
-                focusNode: _tocFocus,
-              ),
-              SizedBox(width: gap),
+              // 标题即目录入口：顶栏只保留「返回 | 标题 | 更多」，
+              // 章节信息不再在标题、目录按钮与章节下拉里重复三遍。
               Expanded(
                 child: Semantics(
                   header: true,
@@ -1859,79 +2282,38 @@ class _ReaderPageState extends State<ReaderPage>
                   child: Tooltip(
                     message: title,
                     excludeFromSemantics: true,
-                    child: Text(
-                      title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: palette.text,
-                        fontSize: (MediaQuery.sizeOf(context).width * 0.024)
-                            .clamp(13.0, 18.0)
-                            .toDouble(),
-                        height: 1.4,
-                        fontWeight: FontWeight.w600,
-                        fontFamilyFallback: kReaderSerifFallback,
+                    child: InkWell(
+                      key: const ValueKey('reader-image-title-toc'),
+                      onTap: () => unawaited(_openToc(trigger: _tocFocus)),
+                      borderRadius: BorderRadius.circular(8),
+                      child: SizedBox(
+                        height: kModuMinTapTarget,
+                        child: Align(
+                          alignment: Alignment.centerLeft,
+                          child: Text(
+                            title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: palette.text,
+                              fontSize:
+                                  (MediaQuery.sizeOf(context).width * 0.024)
+                                      .clamp(13.0, 18.0)
+                                      .toDouble(),
+                              height: 1.4,
+                              fontWeight: FontWeight.w600,
+                              fontFamilyFallback: kReaderSerifFallback,
+                            ),
+                          ),
+                        ),
                       ),
                     ),
                   ),
                 ),
               ),
               SizedBox(width: gap),
-              _buildChapterSelector(toc, palette),
-              SizedBox(width: gap),
               _buildImageMenu(palette),
             ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildChapterSelector(
-    List<ChapterInfo> toc,
-    ReaderThemePalette palette,
-  ) {
-    return Semantics(
-      label: '章节切换',
-      child: SizedBox(
-        width: (MediaQuery.sizeOf(context).width * 0.30)
-            .clamp(96.0, 220.0)
-            .toDouble(),
-        height: kModuMinTapTarget,
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            border: Border.all(color: palette.divider),
-            borderRadius: BorderRadius.circular(6),
-          ),
-          child: DropdownButtonHideUnderline(
-            child: DropdownButton<int>(
-              key: const ValueKey('reader-image-chapter-selector'),
-              value: toc.isEmpty ? null : _chapterIndex,
-              hint: const Text('章节'),
-              isExpanded: true,
-              padding: const EdgeInsets.symmetric(horizontal: 8),
-              dropdownColor: palette.surface,
-              style: TextStyle(color: palette.text, fontSize: 12),
-              items: [
-                for (var index = 0; index < toc.length; index++)
-                  DropdownMenuItem<int>(
-                    value: index,
-                    child: Text(
-                      toc[index].title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-              ],
-              onChanged: toc.length < 2 || _chapterLoading
-                  ? null
-                  : (index) {
-                      if (index != null &&
-                          (index != _chapterIndex || _chapter == null)) {
-                        _jumpChapter(index);
-                      }
-                    },
-            ),
           ),
         ),
       ),
@@ -1961,11 +2343,17 @@ class _ReaderPageState extends State<ReaderPage>
           case _ImageMenu.refresh:
             unawaited(_refresh());
           case _ImageMenu.download:
-            widget.onDownload?.call(widget.book);
+            unawaited(_downloadCurrentChapter());
+          case _ImageMenu.downloadBook:
+            unawaited(_downloadWholeBook());
           case _ImageMenu.night:
             _toggleNight();
           case _ImageMenu.add:
             unawaited(_addTrial());
+          case _ImageMenu.adjust:
+            unawaited(_openImageAdjust());
+          case _ImageMenu.style:
+            unawaited(_openStyle(_styleFocus));
         }
       },
       itemBuilder: (context) => [
@@ -2037,8 +2425,13 @@ class _ReaderPageState extends State<ReaderPage>
         ),
         PopupMenuItem(
           value: _ImageMenu.download,
-          enabled: widget.onDownload != null,
-          child: const Text('下载'),
+          // 外部 onDownload 回调与内置下载管理器都可完成下载，菜单项恒可点击。
+          child: Text(_currentChapterDownloaded ? '已下载' : '下载'),
+        ),
+        PopupMenuItem(
+          value: _ImageMenu.downloadBook,
+          enabled: widget.onDownload == null,
+          child: const Text('下载整本'),
         ),
         PopupMenuItem(
           value: _ImageMenu.night,
@@ -2053,34 +2446,46 @@ class _ReaderPageState extends State<ReaderPage>
                 : (_isTrial && !_canAddTrial ? '此图文试读暂不支持加入书架' : '加入书架'),
           ),
         ),
+        const PopupMenuDivider(),
+        PopupMenuItem(
+          value: _ImageMenu.adjust,
+          child: const Text('画面'),
+        ),
+        PopupMenuItem(
+          value: _ImageMenu.style,
+          child: const Text('界面与设置'),
+        ),
       ],
     );
   }
 
   Widget _buildImageControls(
     ReaderThemePalette palette,
-    Widget navigator, {
-    required bool compactLandscape,
-  }) {
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final tools = _buildImageTools(palette);
-        final dock = _buildImageDock(palette);
-        // 加入旋转控件后工具组变宽：可用宽不足时按设计稿换行，不压缩触控热区。
-        if (compactLandscape && constraints.maxWidth >= 700) {
-          return Row(
-            children: [
-              tools,
-              Expanded(child: navigator),
-              dock,
-            ],
-          );
-        }
-        return Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [tools, navigator, dock],
-        );
-      },
+    Widget navigator,
+  ) {
+    // 底栏固定两行：行 1 主工具、行 2 进度行；原来的 dock 行已取消
+    // （目录 → 顶栏标题点击，界面 / 设置 → 更多菜单与「画面」面板）。
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        DecoratedBox(
+          decoration: BoxDecoration(
+            border: Border(top: BorderSide(color: palette.divider)),
+          ),
+          child: SizedBox(
+            width: double.infinity,
+            child: Center(
+              // 窄屏（320 宽）横向可滚：不压缩 44px 触控热区，也不整行溢出。
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                child: _buildImageTools(palette),
+              ),
+            ),
+          ),
+        ),
+        navigator,
+      ],
     );
   }
 
@@ -2193,6 +2598,11 @@ class _ReaderPageState extends State<ReaderPage>
           '本卷书签',
           canBookmark ? () => unawaited(_toggleBookmark()) : null,
         ),
+        (
+          Icons.tune_rounded,
+          '画面',
+          () => unawaited(_openImageAdjust()),
+        ),
       ])
         _ChromeButton(
           icon: icon,
@@ -2211,56 +2621,252 @@ class _ReaderPageState extends State<ReaderPage>
     );
   }
 
-  Widget _buildImageDock(ReaderThemePalette palette) {
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        border: Border(top: BorderSide(color: palette.divider)),
+  /// 画面面板：旋转（四档 / 重置 / 应用范围）、缩放与亮度集中在一处，
+  /// 左侧不再常驻竖条遮挡画面。
+  Future<void> _openImageAdjust({FocusNode? trigger}) async {
+    final origin = trigger ?? FocusManager.instance.primaryFocus;
+    final screen = MediaQuery.sizeOf(context);
+    final sheetBrightness = _brightness;
+    final sheetPalette = _palette;
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: sheetPalette.surface,
+      barrierColor: ModuPalette.dialogScrim,
+      sheetAnimationStyle: _sheetAnimation,
+      elevation: 0,
+      clipBehavior: Clip.antiAlias,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
       ),
-      child: Row(
+      constraints: BoxConstraints(
+        maxWidth: screen.width < 600 ? screen.width : 560,
+      ),
+      builder: (sheetContext) => StatefulBuilder(
+        builder: (context, setSheetState) => SafeArea(
+          top: false,
+          child: Theme(
+            data: buildModuTheme(brightness: sheetBrightness),
+            child: _buildImageAdjustPanel(
+              sheetPalette,
+              setSheetState,
+              sheetContext,
+            ),
+          ),
+        ),
+      ),
+    );
+    if (mounted) _restoreFocus(origin, _readerFocus);
+  }
+
+  Widget _buildImageAdjustPanel(
+    ReaderThemePalette palette,
+    StateSetter setSheetState,
+    BuildContext sheetContext,
+  ) {
+    final canZoom =
+        (_imagePosition.value?.total ?? 0) > 0 ||
+        (_chapter?.blocks.any((block) => block.isImage) ?? false);
+    final labelStyle = TextStyle(
+      fontSize: 13,
+      fontWeight: FontWeight.w600,
+      color: palette.text,
+      fontFamilyFallback: kShelfSansFallback,
+    );
+    return Padding(
+      key: const ValueKey('reader-image-adjust-panel'),
+      padding: const EdgeInsets.fromLTRB(16, 6, 16, 18),
+      child: Column(
         mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          _readerTextButton(
-            palette,
-            '目录',
-            () => unawaited(_openToc(trigger: _dockTocFocus)),
-            focusNode: _dockTocFocus,
+          Row(
+            children: [
+              Text(
+                '画面',
+                style: labelStyle.copyWith(fontSize: 15),
+              ),
+              const Spacer(),
+              IconButton(
+                tooltip: '关闭画面面板',
+                onPressed: () => Navigator.of(sheetContext).pop(),
+                icon: Icon(Icons.close_rounded, color: palette.text),
+              ),
+            ],
           ),
-          _readerTextButton(palette, '朗读', null),
-          _readerTextButton(
-            palette,
-            '界面',
-            () => unawaited(_openStyle(_styleFocus)),
-            focusNode: _styleFocus,
+          const SizedBox(height: 4),
+          Row(
+            children: [
+              Text('旋转', style: labelStyle),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Wrap(
+                  alignment: WrapAlignment.end,
+                  spacing: 2,
+                  children: [
+                    // 四档角度直接可点，另有「重置」回到 0°；
+                    // 「应用到本章 / 设为全局默认」仍在工具行旋转控件的方向菜单里。
+                    for (final turns in const <int>[0, 1, 2, 3])
+                      _adjustAngleButton(palette, turns, setSheetState),
+                    _adjustAngleResetButton(palette, setSheetState),
+                  ],
+                ),
+              ),
+            ],
           ),
-          _readerTextButton(
-            palette,
-            '设置',
-            () => unawaited(_openStyle(_dockSettingsFocus)),
-            focusNode: _dockSettingsFocus,
+          const SizedBox(height: 4),
+          Row(
+            children: [
+              Text('缩放', style: labelStyle),
+              const Spacer(),
+              _ChromeButton(
+                key: const ValueKey('reader-image-panel-zoom-out'),
+                icon: Icons.remove_rounded,
+                tooltip: '画面缩小',
+                palette: palette,
+                onTap: canZoom && _zoom > 0.6
+                    ? () {
+                        _changeZoom(_zoom / 1.25);
+                        setSheetState(() {});
+                      }
+                    : null,
+              ),
+              SizedBox(
+                width: 56,
+                child: Text(
+                  '${(_zoom * 100).round()}%',
+                  key: const ValueKey('reader-image-panel-zoom-label'),
+                  textAlign: TextAlign.center,
+                  style: labelStyle.copyWith(
+                    fontWeight: FontWeight.w500,
+                    fontFeatures: const <FontFeature>[
+                      FontFeature.tabularFigures(),
+                    ],
+                  ),
+                ),
+              ),
+              _ChromeButton(
+                key: const ValueKey('reader-image-panel-zoom-in'),
+                icon: Icons.add_rounded,
+                tooltip: '画面放大',
+                palette: palette,
+                onTap: canZoom && _zoom < 2.5
+                    ? () {
+                        _changeZoom(_zoom * 1.25);
+                        setSheetState(() {});
+                      }
+                    : null,
+              ),
+              _ChromeButton(
+                key: const ValueKey('reader-image-panel-zoom-reset'),
+                icon: Icons.fit_screen_outlined,
+                tooltip: '画面复位',
+                palette: palette,
+                onTap: canZoom && _zoom != 1
+                    ? () {
+                        _changeZoom(1);
+                        setSheetState(() {});
+                      }
+                    : null,
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Row(
+            children: [
+              Text('亮度', style: labelStyle),
+              const SizedBox(width: 8),
+              Expanded(
+                child: SizedBox(
+                  height: kModuMinTapTarget,
+                  child: Slider(
+                    key: const ValueKey('reader-image-brightness'),
+                    min: 0.4,
+                    max: 1,
+                    divisions: 12,
+                    activeColor: palette.accent,
+                    value: _imageBrightness,
+                    label: '图面亮度 ${percentLabel(_imageBrightness)}',
+                    semanticFormatterCallback: (value) =>
+                        '图面亮度 ${percentLabel(value)}',
+                    onChanged: (value) {
+                      setState(() => _imageBrightness = value);
+                      setSheetState(() {});
+                    },
+                  ),
+                ),
+              ),
+            ],
           ),
         ],
       ),
     );
   }
 
-  Widget _buildBrightness(ReaderThemePalette palette, double viewportHeight) {
-    return RotatedBox(
-      quarterTurns: 3,
-      child: SizedBox(
-        width: math.min(144.0, viewportHeight),
-        height: kModuMinTapTarget,
-        child: Slider(
-          key: const ValueKey('reader-image-brightness'),
-          min: 0.4,
-          max: 1,
-          divisions: 12,
-          activeColor: palette.accent,
-          value: _imageBrightness,
-          label: '图面亮度 ${percentLabel(_imageBrightness)}',
-          semanticFormatterCallback: (value) => '图面亮度 ${percentLabel(value)}',
-          onChanged: (value) => setState(() => _imageBrightness = value),
-        ),
+  /// 画面面板的角度档位按钮：当前档高亮，选中档不可重复点。
+  Widget _adjustAngleButton(
+    ReaderThemePalette palette,
+    int quarterTurns,
+    StateSetter setSheetState,
+  ) {
+    final selected = _rotationQuarterTurns == quarterTurns;
+    final enabled = (_rotationTarget?.enabled ?? false) && !selected;
+    return TextButton(
+      key: ValueKey('reader-image-panel-angle-$quarterTurns'),
+      onPressed: enabled
+          ? () {
+              _rotateCurrentImage(quarterTurns);
+              setSheetState(() {});
+            }
+          : null,
+      style: _adjustButtonStyle(palette, selected: selected),
+      child: Text(
+        '${quarterTurns * 90}°',
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
       ),
+    );
+  }
+
+  Widget _adjustAngleResetButton(
+    ReaderThemePalette palette,
+    StateSetter setSheetState,
+  ) {
+    final enabled =
+        (_rotationTarget?.enabled ?? false) && _rotationQuarterTurns != 0;
+    return TextButton(
+      key: const ValueKey('reader-image-panel-angle-reset'),
+      onPressed: enabled
+          ? () {
+              _rotateCurrentImage(0);
+              setSheetState(() {});
+            }
+          : null,
+      style: _adjustButtonStyle(palette, selected: false),
+      child: const Text('重置', maxLines: 1, overflow: TextOverflow.ellipsis),
+    );
+  }
+
+  ButtonStyle _adjustButtonStyle(
+    ReaderThemePalette palette, {
+    required bool selected,
+  }) {
+    return TextButton.styleFrom(
+      minimumSize: const Size(44, kModuMinTapTarget),
+      padding: const EdgeInsets.symmetric(horizontal: 4),
+      visualDensity: VisualDensity.standard,
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      foregroundColor: selected ? palette.accent : palette.text,
+      disabledForegroundColor: palette.text.withValues(alpha: 0.40),
+      backgroundColor: selected
+          ? palette.accent.withValues(alpha: 0.14)
+          : Colors.transparent,
+      textStyle: const TextStyle(
+        fontSize: 12,
+        fontFamilyFallback: kShelfSansFallback,
+      ),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
     );
   }
 
@@ -2396,25 +3002,31 @@ class _ReaderPageState extends State<ReaderPage>
               onChanged: canSeek ? _seekImage : null,
             ),
           );
+          // 进度行只留页码（如「3/12 25.0%」）：章节标题已在顶栏标题里，
+          // 不再在底栏重复第二遍。
           final readout = Semantics(
             liveRegion: true,
-            child: _ProgressText(
-              top: _chapterTitle,
-              bottom: label,
-              palette: palette,
+            child: Text(
+              label,
+              key: const ValueKey('reader-image-progress-label'),
+              maxLines: 1,
+              style: TextStyle(
+                fontSize: 11,
+                color: palette.secondaryText,
+                fontFamilyFallback: kShelfSansFallback,
+                fontFeatures: const <FontFeature>[
+                  FontFeature.tabularFigures(),
+                ],
+              ),
             ),
           );
-          return compactLandscape
-              ? Row(
-                  children: [
-                    Expanded(child: slider),
-                    Expanded(child: readout),
-                  ],
-                )
-              : Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [readout, slider],
-                );
+          return Row(
+            children: [
+              Expanded(child: slider),
+              const SizedBox(width: 8),
+              readout,
+            ],
+          );
         },
       );
     } else if (mode == ReaderPageMode.scroll) {
@@ -2601,46 +3213,70 @@ class _ReaderPageState extends State<ReaderPage>
         );
       }
       return LayoutBuilder(
-        builder: (context, constraints) => Stack(
-          fit: StackFit.expand,
-          children: [
-            // 图文流同样允许内容不足一屏时下拉，用于强制刷新当前章。
-            ScrollConfiguration(
-              behavior: ScrollConfiguration.of(context).copyWith(
-                physics: const AlwaysScrollableScrollPhysics(
-                  parent: ClampingScrollPhysics(),
+        builder: (context, constraints) => GestureDetector(
+          // 点画面中央切换 chrome（沉浸阅读）：chrome 隐藏后顶/底栏不占位，
+          // 图片铺满整屏；再点中央恢复。
+          behavior: HitTestBehavior.opaque,
+          excludeFromSemantics: true,
+          onTapUp: (details) {
+            final x = details.localPosition.dx;
+            if (x >= constraints.maxWidth * 0.27 &&
+                x <= constraints.maxWidth * 0.73) {
+              _toggleChrome();
+            }
+          },
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              // 图文流同样允许内容不足一屏时下拉，用于强制刷新当前章。
+              // 滚到底自动翻章：由外层监听滚动通知（不改图文流内部），
+              // 阈值与防抖见 [_checkImageReachedEnd]。
+              NotificationListener<ScrollMetricsNotification>(
+                onNotification: (notification) {
+                  _checkImageReachedEnd(
+                    notification.metrics,
+                    allowTrigger: false,
+                  );
+                  return false;
+                },
+                child: NotificationListener<ScrollNotification>(
+                  onNotification: (notification) {
+                    _checkImageReachedEnd(
+                      notification.metrics,
+                      allowTrigger: true,
+                    );
+                    return false;
+                  },
+                  child: ScrollConfiguration(
+                    behavior: ScrollConfiguration.of(context).copyWith(
+                      physics: const AlwaysScrollableScrollPhysics(
+                        parent: ClampingScrollPhysics(),
+                      ),
+                    ),
+                    child: ReaderImageFlow(
+                      key: ValueKey(_chapterRevision),
+                      chapter: chapter,
+                      settings: _settings,
+                      paper: _paper,
+                      controller: _scrollController,
+                      initialFraction: _imageFraction,
+                      zoom: _zoom,
+                      brightness: _imageBrightness,
+                      onPositionChanged: _onImagePositionChanged,
+                      onZoomChanged: _changeZoom,
+                      imageLoader: _loggedImageLoader,
+                      imageCache: _imageCache,
+                      fallbackFocusNode: _readerFocus,
+                      chapterUrl: toc[_chapterIndex].url,
+                      offlineReplay: _isOfflineComic,
+                      rotationState: _rotation,
+                      onRotationTargetChanged: _onRotationTargetChanged,
+                    ),
+                  ),
                 ),
               ),
-              child: ReaderImageFlow(
-                key: ValueKey(_chapterRevision),
-                chapter: chapter,
-                settings: _settings,
-                paper: _paper,
-                controller: _scrollController,
-                initialFraction: _imageFraction,
-                zoom: _zoom,
-                brightness: _imageBrightness,
-                onPositionChanged: _onImagePositionChanged,
-                onZoomChanged: _changeZoom,
-                imageLoader: _loggedImageLoader,
-                fallbackFocusNode: _readerFocus,
-                chapterUrl: toc[_chapterIndex].url,
-                offlineReplay: _isOfflineComic,
-                rotationState: _rotation,
-                onRotationTargetChanged: _onRotationTargetChanged,
-              ),
-            ),
-            if (chapter.blocks.any((block) => block.isImage) &&
-                constraints.maxHeight >= kModuMinTapTarget)
-              Positioned(
-                left: 4,
-                top: 0,
-                bottom: 0,
-                child: Center(
-                  child: _buildBrightness(palette, constraints.maxHeight),
-                ),
-              ),
-          ],
+            ],
+          ),
         ),
       );
     }
@@ -2737,12 +3373,15 @@ class _ReaderPageState extends State<ReaderPage>
         ? (contentWidth - columnGap) / 2
         : contentWidth;
     final pageHeight = contentHeight;
+    // 分页测量与渲染共用同一个语言环境：断行与字形回退都按它走。
+    final locale = Localizations.maybeLocaleOf(context);
 
     final signature = readerLayoutSignature(
       settings: _settings,
       maxWidth: pageWidth,
       maxHeight: pageHeight,
       showTitle: true,
+      locale: locale,
     );
     final layoutKey = '${widget.book.id}|$_chapterIndex|$columns|$signature';
 
@@ -2754,6 +3393,7 @@ class _ReaderPageState extends State<ReaderPage>
         maxWidth: pageWidth,
         maxHeight: pageHeight,
         showTitle: true,
+        locale: locale,
       );
       _pagination = pagination;
       _paginationKey = layoutKey;
@@ -2827,20 +3467,47 @@ class _ReaderPageState extends State<ReaderPage>
           child: Center(
             child: Padding(
               padding: EdgeInsets.symmetric(vertical: verticalPadding),
-              child: MediaQuery.disableAnimationsOf(context)
-                  ? spreadContent
-                  : AnimatedSwitcher(
-                      duration: const Duration(milliseconds: 210),
-                      switchInCurve: Curves.easeOutCubic,
-                      switchOutCurve: Curves.easeInCubic,
-                      transitionBuilder: _pageTransition,
-                      child: spreadContent,
-                    ),
+              child: _buildPagedBody(
+                spreadContent: spreadContent,
+                layoutKey: layoutKey,
+                paper: palette.background,
+              ),
             ),
           ),
         ),
       ),
     );
+  }
+
+  /// 翻页动画分支：滑淡沿用 210 ms 淡变与 4.5% 短距离滑入；覆盖为 280 ms
+  /// 整页滑入；无动画与减少动效直接替换且不创建过渡层。仅文字分页走这里。
+  Widget _buildPagedBody({
+    required Widget spreadContent,
+    required String layoutKey,
+    required Color paper,
+  }) {
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    switch (_settings.pageTurnAnimation) {
+      case ReaderPageTurnAnimation.none:
+        return spreadContent;
+      case ReaderPageTurnAnimation.slideFade:
+        if (reduceMotion) return spreadContent;
+        return AnimatedSwitcher(
+          duration: const Duration(milliseconds: 210),
+          switchInCurve: Curves.easeOutCubic,
+          switchOutCurve: Curves.easeInCubic,
+          transitionBuilder: _pageTransition,
+          child: spreadContent,
+        );
+      case ReaderPageTurnAnimation.cover:
+        if (reduceMotion) return spreadContent;
+        return _CoverPageTurn(
+          scope: layoutKey,
+          direction: _turnDirection,
+          paper: paper,
+          child: spreadContent,
+        );
+    }
   }
 
   Widget _pageTransition(Widget child, Animation<double> animation) {
@@ -2901,7 +3568,7 @@ class _ReaderPageState extends State<ReaderPage>
     final paragraphs = chapter.paragraphs;
     final toc = _toc ?? const <ChapterInfo>[];
     final paragraphGap = _settings.paragraphGapPixels();
-    final align = _textAlignFor(_settings.align);
+    final align = readerTextAlignFor(_settings.align);
     final indent = _settings.firstLineIndent ? ReaderSettings.indentPrefix : '';
     final hasPrev = _chapterIndex > 0;
     final hasNext = _chapterIndex < toc.length - 1;
@@ -3056,17 +3723,19 @@ class _ReaderPageState extends State<ReaderPage>
 // 私有组件
 // ---------------------------------------------------------------------------
 
-TextAlign _textAlignFor(ReaderAlign align) {
-  return switch (align) {
-    ReaderAlign.justify => TextAlign.justify,
-    ReaderAlign.start => TextAlign.start,
-    ReaderAlign.center => TextAlign.center,
-  };
-}
-
 enum _TrialExit { discard, add }
 
-enum _ImageMenu { details, switchSource, refresh, download, night, add }
+enum _ImageMenu {
+  details,
+  switchSource,
+  refresh,
+  download,
+  downloadBook,
+  night,
+  add,
+  adjust,
+  style,
+}
 
 ButtonStyle _readerIconStyle(
   ReaderThemePalette palette, {
@@ -3131,39 +3800,109 @@ Widget _readerTextButton(
   );
 }
 
-/// 顶栏 / 底栏的显隐过渡：只控制透明度与可交互性，占不占正文尺寸由
-/// `_buildReaderColumn` 选用的 Column / Stack 决定。
+/// 顶栏 / 底栏 / 小进度的显隐过渡：只控制透明度与位移，不参与布局。
+/// 文字阅读里三者都是浮层，显隐不改变正文约束、分页键与滚动偏移。
 class _ChromeRegion extends StatelessWidget {
   const _ChromeRegion({
     super.key,
     required this.visible,
     required this.child,
+    this.slideOffset = Offset.zero,
+    this.acceptInput = true,
   });
 
   final bool visible;
   final Widget child;
 
+  /// 隐藏时的位移（相对自身尺寸的比例）：顶栏向上、底栏向下淡出滑出。
+  final Offset slideOffset;
+
+  /// 可见时是否接收指针与焦点；小进度这类只读浮层恒为 false。
+  final bool acceptInput;
+
   @override
   Widget build(BuildContext context) {
+    final duration = MediaQuery.disableAnimationsOf(context)
+        ? Duration.zero
+        : ReaderMotion.fast;
     return IgnorePointer(
-      ignoring: !visible,
+      ignoring: !visible || !acceptInput,
       child: ExcludeFocus(
         excluding: !visible,
         child: ExcludeSemantics(
           excluding: !visible,
-          child: AnimatedOpacity(
-            opacity: visible ? 1 : 0,
-            duration: MediaQuery.disableAnimationsOf(context)
-                ? Duration.zero
-                : ReaderMotion.fast,
+          child: AnimatedSlide(
+            offset: visible ? Offset.zero : slideOffset,
+            duration: duration,
             curve: ReaderMotion.enter,
-            child: child,
+            child: AnimatedOpacity(
+              opacity: visible ? 1 : 0,
+              duration: duration,
+              curve: ReaderMotion.enter,
+              child: child,
+            ),
           ),
         ),
       ),
     );
   }
 }
+
+/// 菜单收起时底部一行小进度：左侧章节名（过长省略），右侧章内页码与全书
+/// 百分比（保留一位小数，数字不省略）。
+class _SmallProgressRow extends StatelessWidget {
+  const _SmallProgressRow({
+    required this.palette,
+    required this.chapterTitle,
+    required this.progressText,
+  });
+
+  final ReaderThemePalette palette;
+  final String chapterTitle;
+  final String progressText;
+
+  @override
+  Widget build(BuildContext context) {
+    final style = TextStyle(
+      fontSize: 12,
+      color: palette.secondaryText,
+      fontFamilyFallback: kShelfSansFallback,
+    );
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 20),
+      child: Row(
+        children: <Widget>[
+          Expanded(
+            child: Text(
+              chapterTitle,
+              key: const ValueKey('reader-small-progress-title'),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: style,
+            ),
+          ),
+          if (progressText.isNotEmpty) ...<Widget>[
+            const SizedBox(width: 12),
+            Text(
+              progressText,
+              key: const ValueKey('reader-small-progress-label'),
+              maxLines: 1,
+              style: style.copyWith(
+                fontFeatures: const <FontFeature>[
+                  FontFeature.tabularFigures(),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// 全书百分比（保留一位小数）：如 `99.9%`，末页前最多到 99.9%。
+String _percentWithDecimal(double fraction) =>
+    '${(fraction.clamp(0.0, 1.0) * 100).toStringAsFixed(1)}%';
 
 class _ChromeButton extends StatelessWidget {
   const _ChromeButton({
@@ -3272,7 +4011,145 @@ class _ProgressText extends StatelessWidget {
   }
 }
 
-/// 单页正文：按分页块顺序排版，样式与测量时完全一致。
+/// 覆盖翻页（cover）：旧跨页留在底层原位与不透明度不变，只对新跨页做整页滑入。
+/// 旧页最多保留一层，且不接受触摸与读屏焦点；换章、重排或减少动效时直切。
+class _CoverPageTurn extends StatefulWidget {
+  const _CoverPageTurn({
+    required this.child,
+    required this.scope,
+    required this.direction,
+    required this.paper,
+  });
+
+  /// 当前跨页内容（带 spreadKey 的 KeyedSubtree）。
+  final Widget child;
+
+  /// 章与排版标识（当前 layoutKey）：变化说明换章或重排，直切不播动画。
+  final String scope;
+
+  /// 翻页方向：1 向前（下一页从右侧滑入），-1 向后（上一页从左侧滑入）。
+  final int direction;
+
+  /// 覆盖层的纸色。
+  final Color paper;
+
+  static const Duration duration = Duration(milliseconds: 280);
+  static const ValueKey<String> underlayKey = ValueKey(
+    'reader-page-turn-underlay',
+  );
+  static const ValueKey<String> foregroundKey = ValueKey(
+    'reader-page-turn-foreground',
+  );
+
+  @override
+  State<_CoverPageTurn> createState() => _CoverPageTurnState();
+}
+
+class _CoverPageTurnState extends State<_CoverPageTurn>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller;
+
+  /// 正在退出的旧跨页；静止时为 null。
+  Widget? _underlay;
+  int _direction = 1;
+
+  @override
+  void initState() {
+    super.initState();
+    _direction = widget.direction;
+    // 静止时停在终点：新页位于原位，不出现过渡。
+    _controller = AnimationController(
+      vsync: this,
+      duration: _CoverPageTurn.duration,
+      value: 1,
+    )..addStatusListener(_handleStatus);
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  /// 过渡结束即移除旧页，始终只保留一层；由帧驱动，不用定时器。
+  void _handleStatus(AnimationStatus status) {
+    if (status == AnimationStatus.completed && _underlay != null) {
+      setState(() => _underlay = null);
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant _CoverPageTurn oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.child.key == oldWidget.child.key) {
+      // 同一跨页：菜单显隐等重建不重启过渡。
+      return;
+    }
+    if (widget.scope != oldWidget.scope) {
+      // 换章或排版变化：直切，丢弃旧页与进行中的过渡。
+      _direction = widget.direction;
+      _underlay = null;
+      _controller.value = 1;
+      return;
+    }
+    // 同章内翻页：快速连翻先结束上一段过渡，旧页只留上一帧的当前页。
+    _controller.stop();
+    _direction = widget.direction;
+    _underlay = oldWidget.child;
+    _controller.forward(from: 0);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final underlay = _underlay;
+    final slide = Tween<Offset>(
+      begin: Offset(_direction.toDouble(), 0),
+      end: Offset.zero,
+    ).chain(CurveTween(curve: Curves.easeOutCubic)).animate(_controller);
+    final foreground = SlideTransition(
+      key: _CoverPageTurn.foregroundKey,
+      position: slide,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: widget.paper,
+          // 前缘淡阴影只在覆盖进行时出现，落向旧页一侧。
+          boxShadow: underlay == null
+              ? null
+              : <BoxShadow>[
+                  BoxShadow(
+                    color: const Color(0x24000000),
+                    offset: Offset(-4.0 * _direction, 0),
+                    blurRadius: 12,
+                  ),
+                ],
+        ),
+        child: widget.child,
+      ),
+    );
+    // 两层跨页都裁在跨页区域内：滑入的新页不越过正文留白，只做整页覆盖。
+    return ClipRect(
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: <Widget>[
+          if (underlay != null)
+            IgnorePointer(
+              key: _CoverPageTurn.underlayKey,
+              child: ExcludeSemantics(
+                child: ExcludeFocus(child: underlay),
+              ),
+            ),
+          foreground,
+        ],
+      ),
+    );
+  }
+}
+
+/// 判定单页内容是否超出页框时的浮点噪声容忍（像素）。
+const double _pageOverflowTolerance = 0.01;
+
+/// 单页正文：按分页块顺序排版，样式与测量时完全一致（同一份完整 TextStyle、
+/// 同一对齐方式、同一 locale，且都不做文本缩放）。
 class _PageContent extends StatelessWidget {
   const _PageContent({
     required this.slice,
@@ -3290,15 +4167,19 @@ class _PageContent extends StatelessWidget {
     final titleStyle = readerPageTitleStyle(settings).copyWith(color: ink);
     final paragraphGap = settings.paragraphGapPixels();
     final titleGap = readerTitleGap(settings);
-    final align = _textAlignFor(settings.align);
+    final align = readerTextAlignFor(settings.align);
+    final locale = Localizations.maybeLocaleOf(context);
 
     final children = <Widget>[];
+    // 分页给出的块高累加起来就是这一页应有的内容高度，用来校验实际页框。
+    var contentHeight = 0.0;
     for (var i = 0; i < slice.blocks.length; i++) {
       final block = slice.blocks[i];
       final top = i > 0 && !block.isTitle && block.isParagraphStart
           ? paragraphGap
           : 0.0;
       final bottom = block.isTitle ? titleGap : 0.0;
+      contentHeight += top + block.height + bottom;
       children.add(
         Padding(
           padding: EdgeInsets.only(top: top, bottom: bottom),
@@ -3308,6 +4189,7 @@ class _PageContent extends StatelessWidget {
               block.text,
               style: block.isTitle ? titleStyle : bodyStyle,
               textAlign: block.isTitle ? TextAlign.start : align,
+              locale: locale,
               softWrap: true,
             ),
           ),
@@ -3315,17 +4197,33 @@ class _PageContent extends StatelessWidget {
       );
     }
 
+    final content = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: children,
+    );
+
     return ClipRect(
       child: MediaQuery.withNoTextScaling(
-        child: SingleChildScrollView(
-          primary: false,
-          physics: const NeverScrollableScrollPhysics(),
-          padding: EdgeInsets.zero,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            mainAxisSize: MainAxisSize.min,
-            children: children,
-          ),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final overflow = contentHeight - constraints.maxHeight;
+            assert(
+              overflow <= _pageOverflowTolerance,
+              '单页内容高度 ${contentHeight.toStringAsFixed(2)} 超出页高 '
+              '${constraints.maxHeight.toStringAsFixed(2)}：'
+              '分页测量与渲染样式不一致，末行会被页底裁掉',
+            );
+            if (overflow > _pageOverflowTolerance) {
+              // 兜底：整页等比缩小，而不是把末行默默裁掉。
+              return FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.topLeft,
+                child: SizedBox(width: constraints.maxWidth, child: content),
+              );
+            }
+            return content;
+          },
         ),
       ),
     );

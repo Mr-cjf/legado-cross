@@ -11,6 +11,8 @@ import '../core/engine/js_disk_cache.dart';
 import '../core/engine/js_source_variable_store.dart';
 import '../core/engine/system_proxy_provider.dart';
 import '../core/impl/default_book_source_validator.dart';
+import '../core/platform/platform_capabilities.dart';
+import '../core/platform/platform_id.dart';
 import '../core/persistence/atomic_json_store.dart';
 import '../core/persistence/file_book_source_repository.dart';
 import '../core/persistence/file_cookie_store.dart';
@@ -196,16 +198,20 @@ class AppRuntime {
   /// 但不创建运行时定位器/安装器（内嵌模式会提示缺少清单）。
   ///
   /// 平台差异：
-  /// - Windows x64 且有清单：把 [DefaultAgentRuntimeLocator] 包装为
-  ///   [WindowsRuntimeUpdateBackend]；无清单维持原样（定位器/安装器为 null）；
+  /// - 内嵌 dsh 运行时装配门禁读能力矩阵 `embeddedAgentRuntime`（能力可用才
+  ///   装配平台专属后端）；
   /// - Android：无论清单如何，[runtimeInstaller] 为 null，[runtimeLocator] 为
   ///   [AndroidEmbeddedRuntimeBackend]（随 APK 的 Node 与本地 npm 包，不依赖
   ///   本机伴侣或配对），内嵌宿主经 [AndroidNodeLauncher] 启动 [WebAgentHost]
   ///   （不下载/执行任何桌面 runtime 二进制）；
-  /// - 其它平台维持原样。
+  /// - Windows x64 且有清单：把 [DefaultAgentRuntimeLocator] 包装为
+  ///   [WindowsRuntimeUpdateBackend]；无清单维持原样（定位器/安装器为 null）；
+  /// - 其它平台维持既有 manifest 逻辑。
   ///
-  /// 书源 WebView 渲染仅在 Android 目标平台注入现有 [AndroidSourceWebView]；
-  /// 其它平台不注入（`ruleContent.webJs` 保持「能力未接入」诊断）。
+  /// 书源 WebView 渲染门禁读能力矩阵 `sourceWebView`：能力可用（当前仅
+  /// Android）且实现自检（[AndroidSourceWebView.isSupported]）通过时注入现有
+  /// [AndroidSourceWebView]；其它平台不注入（`ruleContent.webJs` 保持「能力
+  /// 未接入」诊断）。
   ///
   /// 浏览器人机验证（挑战页自动恢复与 JS 桥 `java.startBrowserAwait`）统一走
   /// 注入的 InAppWebView 宿主：宿主自行按平台声明 `supportsBrowserAwait`
@@ -278,10 +284,18 @@ class AppRuntime {
     }
 
     final targetPlatform = platformOverride ?? _detectPlatform();
-    // 书源 WebView 渲染适配器：仅在 Android 目标平台且平台声明支持时注入；
-    // 其它平台保持未注入，普通书源与既有解析路径不受影响。
+    // 平台能力门禁统一读能力矩阵：生产路径直接读 [PlatformCapabilities.current]
+    // （dart:io `Platform` 归一化，见设计 §2.2）；测试注入 [platformOverride] 时
+    // 按注入的装配目标平台取对应矩阵，保持逐平台等价的注入语义（`other` 保守
+    // 落到 [PlatformId.unknown]）。
+    final capabilities = platformOverride == null
+        ? PlatformCapabilities.current
+        : _capabilitiesFor(targetPlatform);
+    // 书源 WebView 渲染适配器：门禁读能力矩阵（当前仅 Android 可用），且实现
+    // 自检（[AndroidSourceWebView.isSupported]）通过才注入；其它平台保持未注入，
+    // 普通书源与既有解析路径不受影响。
     SourceWebView? sourceWebView;
-    if (targetPlatform == AppRuntimePlatform.android) {
+    if (capabilities.sourceWebView.isAvailable) {
       final androidWebView = AndroidSourceWebView();
       if (androidWebView.isSupported) {
         sourceWebView = androidWebView;
@@ -298,7 +312,11 @@ class AppRuntime {
         cookieStore: cookieStore,
         defaultUserAgent: DartIoSourceHttpClient.defaultUserAgentValue,
         affinityCacheFile: _join(directory.path, ipAffinityCacheFileName),
-        systemProxyProvider: SystemProxyProvider(),
+        // 系统代理读取器按上面已解析的能力矩阵选择（含 [platformOverride]
+        // 注入；不支持平台为 Noop，不访问通道/进程）。
+        systemProxyProvider: SystemProxyProvider(
+          reader: createSystemProxyReader(capabilities),
+        ),
       ),
       repository: repository,
       validator: validator,
@@ -348,7 +366,10 @@ class AppRuntime {
     final AgentRuntimeInstaller? runtimeInstaller;
     final AgentRuntimeLocator? runtimeLocator;
     final EmbeddedAgentHost embeddedAgentHost;
-    if (targetPlatform == AppRuntimePlatform.android) {
+    // 内嵌 dsh 运行时装配门禁读能力矩阵 `embeddedAgentRuntime`；Android 与
+    // Windows x64 的能力可用，具体后端仍由装配目标平台（构造分支）决定。
+    if (capabilities.embeddedAgentRuntime.isAvailable &&
+        targetPlatform == AppRuntimePlatform.android) {
       runtimeInstaller = null;
       runtimeLocator = AndroidEmbeddedRuntimeBackend(
         layout: agentHostLayout,
@@ -377,7 +398,9 @@ class AppRuntime {
           installer: installer,
         );
         runtimeInstaller = installer;
-        runtimeLocator = targetPlatform == AppRuntimePlatform.windowsX64
+        runtimeLocator =
+            capabilities.embeddedAgentRuntime.isAvailable &&
+                targetPlatform == AppRuntimePlatform.windowsX64
             ? WindowsRuntimeUpdateBackend(
                 layout: agentHostLayout,
                 baseline: runtimeManifest,
@@ -489,6 +512,26 @@ class AppRuntime {
       return AppRuntimePlatform.windowsX64;
     }
     return AppRuntimePlatform.other;
+  }
+
+  /// 测试注入的装配目标平台 → 对应能力矩阵。
+  ///
+  /// 生产路径不使用本方法（直接用 [PlatformCapabilities.current]）；
+  /// [AppRuntimePlatform.other] 是装配分支而非平台枚举，注入时保守落到
+  /// [PlatformId.unknown]（全部能力不可用），保持既有测试「其它平台不装配
+  /// 平台专属能力」的断言语义。
+  static PlatformCapabilities _capabilitiesFor(AppRuntimePlatform platform) {
+    return switch (platform) {
+      AppRuntimePlatform.android => PlatformCapabilities.forPlatform(
+        PlatformId.android,
+      ),
+      AppRuntimePlatform.windowsX64 => PlatformCapabilities.forPlatform(
+        PlatformId.windows,
+      ),
+      AppRuntimePlatform.other => PlatformCapabilities.forPlatform(
+        PlatformId.unknown,
+      ),
+    };
   }
 
   static bool get _isX64Process {

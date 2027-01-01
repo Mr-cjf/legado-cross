@@ -314,7 +314,7 @@
     }
     const explanations={
       style:['阅读样式','打开阅读样式面板，调整字体、字号、行距和纸张。'], demo:['演示书库','仅 Web 原型提供演示书库，导入前说明影响范围。'],
-      drawer:['悬浮抽屉','手机和平板可点菜单或边缘把手打开。在所选侧边缘 24 px 内向内滑动也能打开。选中后自动收起，桌面保留常驻侧栏。'],
+      drawer:['悬浮抽屉','手机和平板可点顶栏菜单或从内容区任意位置横滑打开（左手向右 / 右手向左，仅非阅读页；阅读页横滑翻页）。点遮罩不关闭；抽屉内「收起」、反向滑动、选中导航项或 Esc 关闭，桌面保留常驻侧栏。'],
       tokens:['访问令牌','在接入面板管理 MCP 与调试 WS 令牌。进入时默认隐藏，重置前单独确认。演示中不读取或保存令牌。'],
       model:['模型配置','前往当前宿主支持的模型设置。模型连接状态与运行时安装状态分开显示。'],
       companion:['本机伴侣（实验性）','仅 Android 本机运行时显示，需本机 Termux + Ubuntu 下的 dsh 运行时在前台。已保存配对只表示本机保存了记录，不代表伴侣正在运行或已连接；可解除绑定后重新配对。'],
@@ -329,7 +329,7 @@
         case 'agent':html=agentPanel();break;
         case 'app':html=heading('仅更新墨读客户端')+card('app')+row('info','当前版本','查看版本说明',tasks.app.current,'history')+row('agent','Agent 与运行时','单独管理内嵌 Agent','前往','agent');break;
         case 'look':html+=row('moon','夜间模式','切换界面明暗',isDark()?'已开启':'未开启','theme')+row('type','阅读样式','字体、行距与纸张','20 px','style')+row('books','演示书库','Web 原型专用','查看','demo');break;
-        case 'nav':html+=`<div class="inline">${icon('nav')}<span class="copy"><strong>侧边栏位置</strong><small>按惯用手调整导航方向</small></span>${choices('侧边栏位置',{left:'左手',right:'右手'},root.dataset.hand,'hand')}</div>`+row('info','悬浮抽屉','菜单或边缘把手打开','操作说明','drawer');break;
+        case 'nav':html+=`<div class="inline">${icon('nav')}<span class="copy"><strong>侧边栏位置</strong><small>按惯用手调整导航方向</small></span>${choices('侧边栏位置',{left:'左手',right:'右手'},root.dataset.hand,'hand')}</div>`+row('info','悬浮抽屉','菜单或内容区横滑打开','操作说明','drawer');break;
         case 'data':html+=row('books','书源管理','导入与管理书源','12 个','sources')+row('draft','书源草案','查看待确认的草案','2 份','drafts')+row('cache','缓存管理','查看本机占用','86 MB','cache');break;
         case 'about':html+=row('info','关于墨读','查看产品信息',tasks.app.current,'about')+row('books','开源许可','应用与运行时组件','查看','licenses');break;
       }

@@ -524,19 +524,40 @@ class SigningWorkflowContractTest(unittest.TestCase):
 
     def test_pr_only_debug_jobs_and_summary_consistency(self):
         blocks = self._job_blocks()
-        for name in ("build-linux", "build-macos", "build-ios", "build-android", "build-windows"):
+        debug_jobs = {
+            "build-android": "android",
+            "build-windows": "windows",
+            "build-linux": "linux",
+            "build-macos": "macos",
+            "build-ios": "ios",
+        }
+        for name, platform in debug_jobs.items():
             self.assertIn(name, blocks, f"ci.yml 缺少 job：{name}")
-            self.assertIn("if: github.event_name == 'pull_request'", blocks[name], name)
+            block = blocks[name]
+            self.assertIn("needs: pr-targets", block, name)
+            self.assertIn(
+                "if: github.event_name == 'pull_request' && "
+                f"needs.pr-targets.outputs.{platform} == 'true'",
+                block,
+                name,
+            )
         for row in (
-            "row 'Linux' \"$R_LINUX\" \"$E_DEBUG\"",
-            "row 'macOS' \"$R_MACOS\" \"$E_DEBUG\"",
-            "row 'iOS' \"$R_IOS\" \"$E_DEBUG\"",
+            "row 'Android APK 调试版' \"$R_ANDROID\" \"$E_DEBUG_ANDROID\"",
+            "row 'Windows 调试版' \"$R_WINDOWS\" \"$E_DEBUG_WINDOWS\"",
+            "row 'Linux' \"$R_LINUX\" \"$E_DEBUG_LINUX\"",
+            "row 'macOS' \"$R_MACOS\" \"$E_DEBUG_MACOS\"",
+            "row 'iOS' \"$R_IOS\" \"$E_DEBUG_IOS\"",
         ):
             self.assertIn(row, self.ci_text)
         summary = blocks["build-summary"]
-        for name in ("build-linux", "build-macos", "build-ios"):
-            expected = f"(needs.{name}.result == 'success') != (github.event_name == 'pull_request')"
+        for name, platform in debug_jobs.items():
+            expected = (
+                f"(needs.{name}.result == 'success') != "
+                "(github.event_name == 'pull_request' && "
+                f"needs.pr-targets.outputs.{platform} == 'true')"
+            )
             self.assertIn(expected, summary)
+            self.assertIn(f"E_DEBUG_{platform.upper()}:", summary)
 
     def test_flutter_test_shards_removed(self):
         # 2027-01-02 用户要求：Flutter 测试代码已删除，不再运行 flutter test（原 test-shards job 已移除）。
@@ -568,7 +589,7 @@ class SigningWorkflowContractTest(unittest.TestCase):
             r"needs\.[a-z0-9-]+\.result == 'failure' && '[^']*' \|\| ''",
             summary,
         )
-        self.assertEqual(len(placeholders), 13)
+        self.assertEqual(len(placeholders), 15)
         self.assertEqual(len(placeholders), len(arguments))
 
     def test_ci_python_version_uses_preinstalled_312(self):
@@ -607,15 +628,174 @@ class SigningWorkflowContractTest(unittest.TestCase):
         self.assertIn("needs.analyze-test.result == 'success'", android_sign_env)
         self.assertIn("needs.build-android-test-artifact.result == 'success'", android_sign_env)
 
-    def test_cache_keys_and_ios_spm_cache(self):
+    def test_cache_keys_and_macos_intermediates(self):
         blocks = self._job_blocks()
         self.assertIn("timeout-minutes: 5", blocks["select-targets"])
-        expected_key = "key: spm-${{ runner.os }}-${{ hashFiles('apps/reader/pubspec.lock') }}"
+        release = blocks["build-macos-release"]
+        self.assertNotIn("缓存 macOS 编译中间产物", release)
+        self.assertNotIn("xcode-macos-", release)
+        self.assertNotIn("Intermediates.noindex", release)
+        self.assertNotIn("ci_restore_mtime", release)
+        self.assertTrue((REPO / "scripts" / "ci_restore_mtime.py").is_file())
         for name in ("build-macos-release", "build-macos", "build-ios"):
             block = blocks[name]
-            self.assertIn("缓存 Swift Package Manager 依赖", block, name)
-            self.assertIn(expected_key, block, name)
-            self.assertNotIn("Package.resolved", block, name)
+            self.assertNotIn("缓存 Swift Package Manager 依赖", block, name)
+            self.assertNotIn("org.swift.swiftpm", block, name)
+
+    def test_ios_release_and_pr_targets_contract(self):
+        blocks = self._job_blocks()
+        self.assertIn("build-ios-release", blocks)
+        self.assertIn("pr-targets", blocks)
+        self.assertLess(
+            self.ci_text.index("  build-windows:\n"),
+            self.ci_text.index("  build-ios-release:\n"),
+        )
+        self.assertLess(
+            self.ci_text.index("  build-macos-release:\n"),
+            self.ci_text.index("  pr-targets:\n"),
+        )
+        self.assertLess(
+            self.ci_text.index("  build-ios-release:\n"),
+            self.ci_text.index("  merge-checksums:\n"),
+        )
+        pr_targets = blocks["pr-targets"]
+        for name in ("android", "windows", "linux", "macos", "ios"):
+            self.assertIn(f"{name}: ${{{{ steps.select.outputs.{name} }}}}", pr_targets)
+        release = blocks["build-ios-release"]
+        self.assertIn(
+            "python3 scripts/package_ios.py --app-dir apps/reader/build/ios/iphoneos/Runner.app --output build/ios-artifact --unsigned",
+            release,
+        )
+        self.assertIn(
+            'python3 scripts/package_ios.py --ipa "$ipa_path" --output build/ios-artifact',
+            release,
+        )
+        self.assertNotIn("python-version: '3.10'", release)
+        selector = self.ci_text.split("select-targets:", 1)[1].split("analyze-test:", 1)[0]
+        self.assertIn("ios: ${{ steps.push.outputs.ios || steps.manual.outputs.ios }}", selector)
+        self.assertIn("ios=true", selector)
+        summary = blocks["build-summary"]
+        self.assertIn("needs.build-ios-release.result", summary)
+        self.assertIn("E_IOS_RELEASE", summary)
+        self.assertIn("row 'iOS 安装包' \"$R_IOS_RELEASE\" \"${E_IOS_RELEASE:-false}\"", summary)
+        merge = blocks["merge-checksums"]
+        self.assertIn("build-ios-release", merge)
+        self.assertIn("needs.build-ios-release.result != 'failure'", merge)
+        self.assertIn("build-ios-release", merge.split("needs:", 1)[1].split("if:", 1)[0])
+
+    # ---- 按平台路径选端与单平台发版契约 ----
+
+    def test_platform_selective_release_contract(self):
+        selector = self.ci_text.split("select-targets:", 1)[1].split("analyze-test:", 1)[0]
+        # push 选端直接消费脚本输出，不再内联覆写强制五端全选。
+        self.assertIn(
+            'python3 scripts/ci_changed_targets.py "$BEFORE" "$AFTER" >> "$GITHUB_OUTPUT"',
+            selector,
+        )
+        self.assertNotIn("push_targets.txt", selector)
+        self.assertNotIn("any(", selector)
+        self.assertNotIn("ios_changed", selector)
+        for name in ("android", "windows", "linux", "macos", "ios"):
+            self.assertIn(
+                f"{name}: ${{{{ steps.push.outputs.{name} || steps.manual.outputs.{name} }}}}",
+                selector,
+            )
+        summary = self._job_blocks()["build-summary"]
+        # 汇总表按 select-targets 的逐端结果判定，未选中平台显示“已按条件跳过”。
+        for name in (
+            "E_ANDROID_TEST",
+            "E_WINDOWS_RELEASE",
+            "E_LINUX_RELEASE",
+            "E_MACOS_RELEASE",
+            "E_IOS_RELEASE",
+        ):
+            self.assertIn(f'"${{{name}:-false}}"', summary)
+        self.assertIn("row 'Android 正式签名' \"$R_ANDROID_SIGN\" \"$E_ANDROID_SIGN\"", summary)
+        self.assertIn("row '发行校验和合并' \"$R_MERGE\" \"$E_MERGE\"", summary)
+        self.assertIn("E_ANDROID_SIGN: ${{", summary)
+        self.assertIn("E_MERGE: ${{", summary)
+        # 合并校验和按实际成功平台动态收集 SHA256SUMS.txt，无硬编码多端清单。
+        merge = self._job_blocks()["merge-checksums"]
+        self.assertIn(
+            "mapfile -t sums < <(find build/release-artifacts -mindepth 2 "
+            "-maxdepth 2 -name SHA256SUMS.txt | sort)",
+            merge,
+        )
+        for name in (
+            "sign-android",
+            "build-windows-release",
+            "build-linux-release",
+            "build-macos-release",
+            "build-ios-release",
+        ):
+            self.assertIn(f"if: needs.{name}.result == 'success'", merge)
+
+    # ---- 构建时长压缩契约：并发取消、预装 Python、浅检出、Windows 增量缓存与签名超时 ----
+
+    def test_concurrency_cancels_superseded_pr_and_main_push_runs(self):
+        blocks = self._job_blocks()
+        header = self.ci_text.split("\njobs:\n", 1)[0]
+        self.assertIn("group: ci-${{ github.event_name }}-${{ github.ref }}", header)
+        self.assertIn(
+            "cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}",
+            header,
+        )
+        self.assertNotIn("workflow_dispatch", header.split("cancel-in-progress:", 1)[1])
+        self.assertIn("sign-android", blocks)
+        # 自动发版只发布 head 等于当前 main 最新提交的构建，旧 run 被取消不会丢失发版。
+        release_auto = (REPO / ".github" / "workflows" / "release-auto.yml").read_text(encoding="utf-8")
+        self.assertIn("--require-latest-main", release_auto)
+
+    def test_macos_jobs_use_preinstalled_python_and_shallow_checkout(self):
+        blocks = self._job_blocks()
+        for name in ("build-macos-release", "build-ios-release"):
+            self.assertIn(name, blocks)
+            self.assertNotIn("actions/setup-python", blocks[name], name)
+            self.assertIn("python3", blocks[name], name)
+        macos = blocks["build-macos-release"]
+        self.assertIn("fetch-depth: 1", macos)
+        self.assertNotIn("fetch-depth: 0", macos)
+        self.assertNotIn("ci_restore_mtime", macos)
+
+    def test_windows_release_caches_incremental_build_directory(self):
+        windows = self._job_blocks()["build-windows-release"]
+        self.assertIn("uses: actions/cache@v4", windows)
+        self.assertIn("path: apps/reader/build/windows/x64", windows)
+        self.assertIn("apps/reader/pubspec.lock", windows)
+        self.assertIn("apps/reader/windows/**", windows)
+        self.assertIn("restore-keys: |", windows)
+        self.assertIn("windows-release-build-", windows)
+        self.assertIn("回退方法", windows)
+        self.assertIn("fetch-depth: 0", windows)
+        self.assertIn(
+            "python scripts/ci_restore_mtime.py --intermediates apps/reader/build/windows/x64",
+            windows,
+        )
+        self.assertIn(
+            "python scripts/ci_restore_mtime.py --intermediates apps/reader/build/windows/x64 --mark",
+            windows,
+        )
+        for step_name in ("恢复未变更源文件的修改时间", "记录本次 Windows 构建快照"):
+            step = windows.split(f"- name: {step_name}", 1)[1].split("- name:", 1)[0]
+            self.assertIn("PYTHONUTF8: '1'", step, step_name)
+        self.assertLess(
+            windows.index("- name: 缓存 Windows 增量构建产物"),
+            windows.index("- name: 恢复未变更源文件的修改时间"),
+        )
+        self.assertLess(
+            windows.index("- name: 恢复未变更源文件的修改时间"),
+            windows.index("- name: 构建 Windows release"),
+        )
+        self.assertLess(
+            windows.index("- name: 构建 Windows release"),
+            windows.index("- name: 记录本次 Windows 构建快照"),
+        )
+
+    def test_android_signing_job_has_timeout(self):
+        signing_jobs = self.signing_text.split("\njobs:\n", 1)[1]
+        self.assertIn("  sign-android:\n", signing_jobs)
+        self.assertIn("    timeout-minutes: 20\n", signing_jobs)
+        self.assertIn("    environment: android-signing\n", signing_jobs)
 
 
 if __name__ == "__main__":

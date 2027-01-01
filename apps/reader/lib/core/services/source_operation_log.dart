@@ -376,13 +376,18 @@ class SourceOperationLog {
     return parts.join(' ');
   }
 
-  /// 日志可显示的原因码白名单（17 个固定枚举）。
+  /// 日志可显示的原因码白名单（22 个固定枚举）。
   ///
   /// 白名单之外的取值一律记为 `unknown`，避免把脚本或异常原文写进日志。
   static const Set<String> _loggableReasonCodes = <String>{
     'destination_unverified',
     'transport_failed',
     'timeout',
+    'dns',
+    'tls',
+    'connect',
+    'closed',
+    'unknown',
     'private_network_denied',
     'origin_denied',
     'redirect_denied',

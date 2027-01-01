@@ -10,7 +10,17 @@
 ///   超集，补充 `li/tr/td/...` 等常见块级与表格标签，使正文分段更完整；
 /// - 标签识别用逐字符扫描器而非单个正则：属性值里的 `>` 不会截断标签，
 ///   未闭合的 `<` 与纯文本比较符（`a<b`、`x < y`）不会被误删；
-/// - 实体单次扫描解码（`&amp;lt;` → `&lt;`），不会重复解码。
+/// - 实体单次扫描解码（`&amp;lt;` → `&lt;`），不会重复解码；
+/// - 处理顺序为「空白/不可见实体预处理 → 单次实体解码 → 剥标签 → 折叠空白」：
+///   实体解码出的真实标签（`&lt;br /&gt;` → `<br />`）按标签语义分段或删除，
+///   不会以字面标签文本残留；解码出的 `<` 若仍是纯文本比较符
+///   （`a &lt; b` 里的 `<`）则按非标签字符保留。
+/// - 与 Legado 的处理顺序相反：Legado 先 `formatKeepImg` 剥标签再
+///   `unescapeHtml4` 还原实体，因此 `&lt;b&gt;` 在 Legado 里会字面保留为
+///   `<b>` 文本；本模块先解实体再剥标签，`&lt;b&gt;` 按真实标签删除（输出
+///   空串）。这样正文里被转义的排版标签（`&lt;br&gt;`、`&lt;p&gt;`）不会
+///   以字面标签残留，代价是需要字面显示 `<tag>` 的正文会丢掉标签文本；
+///   纯文本比较符（`a &lt; b`）不受影响，仍按 `<` 保留。
 ///
 /// 职责边界：本模块只做「标签 → 换行 / 删除」与实体还原，**不**清除
 /// `<script>` / `<style>` 的文本内容；这两类节点的剔除由正文规则在
@@ -58,25 +68,30 @@ class HtmlFormatter {
     if (html.isEmpty) return '';
     var text = html.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
 
-    // 1) 空白 / 不可见实体与字符预处理：必须早于标签扫描与折叠，
-    //    这样 `&nbsp;` 产生的空格能与折叠规则（`\s*\n+\s*`）一致处理。
+    // 1) 空白 / 不可见实体与字符预处理：必须早于实体解码、标签扫描与折叠，
+    //    这样 `&nbsp;` 产生的空格能与折叠规则（`\s*\n+\s*`）一致处理；
+    //    `&amp;nbsp;` 这类双重转义不命中这里，保持「单次解码」语义。
     text = text
         .replaceAll(_spaceEntities, ' ')
         .replaceAll(_invisibleEntities, '')
         .replaceAll(_invisibleChars, '')
         .replaceAll('\u00a0', ' ');
 
-    // 2) 标签 → 分段换行 / 删除（keepImg 保留 `<img>`）。
-    text = _stripTags(text, keepImg: keepImg);
-
-    // 3) 折叠连续换行与周围空白，并去掉首尾空白。
-    //    不添加缩进：缩进由数据层的 indent / indentPrefix 负责。
-    text = text.replaceAll(_blankLineRuns, '\n').trim();
-
-    // 4) 实体解码（只有含 `&` 才走），单次扫描、绝不重复解码。
+    // 2) 实体解码（只有含 `&` 才走），单次扫描、绝不重复解码。
+    //    必须先于标签剥离：`&lt;br /&gt;` 解码后就是真实标签，要按标签语义
+    //    处理（分段/删除），不能残留字面 `<br />`；`&amp;lt;` 一次解码只得到
+    //    `&lt;`，不会继续变成 `<`。
     if (text.contains('&')) {
       text = _decodeEntities(text);
     }
+
+    // 3) 标签 → 分段换行 / 删除（keepImg 保留 `<img>`）。
+    text = _stripTags(text, keepImg: keepImg);
+
+    // 4) 折叠连续换行与周围空白，并去掉首尾空白。
+    //    不添加缩进：缩进由数据层的 indent / indentPrefix 负责。
+    text = text.replaceAll(_blankLineRuns, '\n').trim();
+
     return text;
   }
 

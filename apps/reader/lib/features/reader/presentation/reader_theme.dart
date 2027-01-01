@@ -34,32 +34,48 @@ const List<String> kModuNumberFallback = <String>['Georgia', 'Serif'];
 const ReaderSettings kModuReaderDefaults = ReaderSettings.moduDefaults;
 
 /// 按 [ReaderSettings] 构造正文文字样式（排版测量与渲染共用，必须完全一致）。
+///
+/// 样式必须是完整字面量（`inherit: false` + 显式主字族）：`Text` 渲染时会去
+/// 合并 `DefaultTextStyle`（应用主题是 `PingFang SC`），一旦这里把字族留空，
+/// 渲染就会改用主题字族，而分页测量仍用回退字族——断行与行数因此不同，末行被
+/// 页底裁掉。两份样式字段完全相同，测量与渲染才落在同一份排版上。
 TextStyle readerBodyTextStyle(ReaderSettings settings, {ReaderPaper? paper}) {
   final fallback = settings.fontFamily == ReaderFontFamily.sans
       ? kShelfSansFallback
       : kReaderSerifFallback;
   return TextStyle(
+    inherit: false,
     fontSize: settings.fontSize,
     height: settings.lineHeight,
     color: paper?.ink ?? settings.palette.text,
-    fontFamily: paper == null ? null : fallback.first,
+    fontFamily: fallback.first,
     fontFamilyFallback: fallback,
     letterSpacing: 0.2,
     fontWeight: FontWeight.w400,
   );
 }
 
-/// 按阅读字号和纸色构造章节标题样式。
+/// 按阅读字号和纸色构造章节标题样式（同样不继承环境样式，理由见正文样式）。
 TextStyle readerPageTitleStyle(ReaderSettings settings, {ReaderPaper? paper}) {
   return TextStyle(
+    inherit: false,
     fontSize: settings.fontSize * 1.32,
     height: 1.35,
     fontWeight: FontWeight.w700,
     color: paper?.ink ?? settings.palette.text,
-    fontFamily: paper == null ? null : kReaderSerifFallback.first,
+    fontFamily: kReaderSerifFallback.first,
     fontFamilyFallback: kReaderSerifFallback,
     letterSpacing: 0.4,
   );
+}
+
+/// 阅读排版的对齐方式：分页测量与渲染共用同一份映射。
+TextAlign readerTextAlignFor(ReaderAlign align) {
+  return switch (align) {
+    ReaderAlign.justify => TextAlign.justify,
+    ReaderAlign.start => TextAlign.start,
+    ReaderAlign.center => TextAlign.center,
+  };
 }
 
 /// 文字与图文阅读共用的四种纸色。已有设置可用 [fromThemeId] 转换。

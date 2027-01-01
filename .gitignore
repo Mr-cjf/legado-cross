@@ -74,3 +74,12 @@ target/
 
 # 保留应用的 pubspec.lock（应用而非库，锁定依赖版本）
 !apps/reader/pubspec.lock
+
+# 计划模式与临时分析/探针产物（仅本地保留，不入库）
+# - .plan-mode/：计划模式生成的本地计划文件（项目文档明确说明「不随提交入库」）
+# - legado_book_source_run_regression_test.dart：201 条书源运行级统计快照脚本，
+#   断言仅「全部被处理不崩溃」，并把报告写到 /tmp；从未入库、无引用
+# - probe_js_result_test.dart：选择器语义探测脚本，只 print 无断言
+/.plan-mode/
+apps/reader/test/core/compat/legado_book_source_run_regression_test.dart
+apps/reader/test/core/engine/probe_js_result_test.dart

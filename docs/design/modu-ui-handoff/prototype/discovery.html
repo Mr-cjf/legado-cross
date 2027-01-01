@@ -80,8 +80,6 @@
     </aside>
     <div id="sidebar-flyout" class="sidebar-flyout" role="group" aria-label="二级导航" hidden></div>
     <button type="button" id="sidebar-veil" class="sidebar-veil" aria-label="收起侧边栏" tabindex="-1"></button>
-    <!-- 边缘把手：仅手机/平板显示，桌面（>=1200 常驻侧栏）隐藏 -->
-    <button type="button" id="handle" class="sidebar-handle" data-action="sidebar-toggle" aria-label="打开导航" aria-controls="drawer" aria-expanded="false" title="点击或按住向内拖动，打开导航"><svg class="icon small" aria-hidden="true"><use href="#i-right"/></svg></button>
     <main class="workspace" id="main-content">
       <div class="page-wrap">
         <header class="appbar">
@@ -228,7 +226,7 @@
                   </span>
                 </div>
               </div>
-              <button type="button" class="settings-row" id="settings-drawer-help" data-action="drawer-help"><svg class="icon" aria-hidden="true"><use href="#i-info"/></svg><div><strong>悬浮抽屉</strong><p>顶栏菜单、边缘把手与横滑呼出；「收起」、反向滑动、选项或 Esc 关闭。</p></div><span class="trailing">查看说明</span><svg class="icon small" aria-hidden="true"><use href="#i-right"/></svg></button>
+              <button type="button" class="settings-row" id="settings-drawer-help" data-action="drawer-help"><svg class="icon" aria-hidden="true"><use href="#i-info"/></svg><div><strong>悬浮抽屉</strong><p>顶栏菜单与内容区横滑呼出；「收起」、反向滑动、选项或 Esc 关闭。</p></div><span class="trailing">查看说明</span><svg class="icon small" aria-hidden="true"><use href="#i-right"/></svg></button>
               <div class="settings-mount" id="settings-nav-mount" data-settings-mount="nav"></div>
             </section>
             <section class="settings-group" id="settings-panel-agent" data-settings-panel="agent" aria-labelledby="settings-heading-agent">
@@ -270,13 +268,25 @@
     <div class="image-reader" id="image-reader" hidden>
       <header id="image-flow-toolbar" class="image-flow-toolbar" aria-label="图文阅读工具">
         <button type="button" class="text-button" id="image-flow-back">返回</button>
-        <button type="button" class="text-button" id="image-flow-toc">目录</button>
-        <h1 class="image-flow-title" id="image-flow-title" aria-live="polite"></h1>
-        <select class="image-flow-chapters" id="image-flow-chapters" aria-label="章节切换"></select>
+        <button type="button" class="image-flow-title-button" id="image-flow-toc" title="目录与章节选择" aria-haspopup="dialog"><span class="image-flow-title" id="image-flow-title" aria-live="polite"></span></button>
+        <button type="button" class="icon-button image-flow-more" id="image-flow-more" aria-label="更多操作" aria-haspopup="menu" aria-expanded="false" aria-controls="image-flow-menu"><svg class="icon"><use href="#i-more"/></svg></button>
       </header>
       <div id="image-flow-scroll" class="reading-scroll image-flow-scroll" role="region" aria-labelledby="image-flow-title" tabindex="0">
         <p id="image-flow-loading" class="image-flow-status" role="status" hidden></p>
         <article id="image-flow-blocks" class="image-flow-blocks"></article>
+      </div>
+      <footer id="image-flow-progress" class="image-flow-progress" aria-label="章节进度">
+        <button type="button" class="text-button" id="image-flow-prev">上一章</button>
+        <div class="image-flow-progress-track" id="image-flow-progress-track" role="progressbar" aria-valuemin="1" aria-valuemax="1" aria-valuenow="1" aria-label="章节进度">
+          <span class="image-flow-progress-label" id="image-flow-progress-label"></span>
+          <span class="image-flow-progress-bar"><span class="image-flow-progress-fill" id="image-flow-progress-fill"></span></span>
+        </div>
+        <button type="button" class="text-button" id="image-flow-next">下一章</button>
+      </footer>
+      <p id="image-flow-hint" class="image-flow-status image-flow-hint" role="status" hidden></p>
+      <div id="image-flow-menu" class="image-flow-menu" role="menu" aria-label="图文阅读更多操作" hidden>
+        <button type="button" class="image-flow-menu-item" id="image-flow-download" role="menuitem">下载本章</button>
+        <button type="button" class="image-flow-menu-item" id="image-flow-clear-download" role="menuitem">清除下载</button>
       </div>
     </div>
   </section>

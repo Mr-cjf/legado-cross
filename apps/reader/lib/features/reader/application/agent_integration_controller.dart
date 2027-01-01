@@ -11,7 +11,6 @@ library;
 
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io' show Platform;
 
 import 'package:flutter/foundation.dart' show ChangeNotifier, debugPrint;
 
@@ -20,6 +19,8 @@ import '../../../app/embedded_agent_host.dart';
 import '../../../app/service_host.dart';
 import '../../../core/legado_core.dart';
 import '../../../core/persistence/atomic_json_store.dart';
+import '../../../core/platform/platform_capabilities.dart';
+import '../../../core/platform/platform_id.dart';
 import '../../../services/agent/source_draft_service.dart';
 import '../../../services/agent_host/agent_host.dart';
 import '../../../services/agent_host/file_agent_host_config_store.dart';
@@ -121,7 +122,8 @@ enum AgentInstallStatus {
   /// 未安装但满足安装条件：经用户确认后可执行「下载并安装」。
   installable,
 
-  /// 当前平台没有可用的内嵌运行时（如仅提供 Windows x64）。
+  /// 当前平台没有可用的内嵌运行时（能力见
+  /// `PlatformCapabilities.embeddedAgentRuntime`），或清单与当前平台/架构不匹配。
   unsupportedPlatform,
 
   /// 缺少清单/安装器，或只读检查本身失败（原因见 [AgentInstallCondition.reason]）。
@@ -216,7 +218,9 @@ class AgentIntegrationController extends ChangeNotifier {
                      agentHostLayout.modelCredentialsFile,
                    ),
                  )),
-        _operatingSystem = operatingSystem ?? Platform.operatingSystem {
+       _platformId = operatingSystem == null
+           ? platformIdForCurrent()
+           : platformIdForOperatingSystem(operatingSystem) {
     _embeddedHostSubscription = this.embeddedAgentHost.events.listen(
       _onEmbeddedHostEvent,
       // 错误详情可能含带令牌的地址；启动失败仍由原有启动流程负责呈现。
@@ -244,9 +248,16 @@ class AgentIntegrationController extends ChangeNotifier {
   final AgentRuntimeLocator? runtimeLocator;
   final AgentRuntimeInstaller? runtimeInstaller;
 
-  /// 当前操作系统标识（仅用于桌面运行时清单的平台判定）；默认取
-  /// [Platform.operatingSystem]，测试可注入以在任意宿主机验证平台映射。
-  final String _operatingSystem;
+  /// 归一化后的平台标识（仅用于桌面运行时清单的平台判定与能力矩阵查询）；
+  /// 默认取 [platformIdForCurrent]，测试可经 `operatingSystem` 注入以在任意
+  /// 宿主机验证平台映射。
+  final PlatformId _platformId;
+
+  /// 当前端能力矩阵：未注入 `operatingSystem` 时即
+  /// `PlatformCapabilities.current`；注入时按注入平台构造，保证测试在任意
+  /// 宿主机上判定与文案一致。
+  PlatformCapabilities get _capabilities =>
+      PlatformCapabilities.forPlatform(_platformId);
 
   /// 测试可注入聊天控制器工厂；默认创建真实 [AgentChatController]。
   final AgentChatController Function(AgentIntegrationController controller)?
@@ -1139,6 +1150,15 @@ class AgentIntegrationController extends ChangeNotifier {
         targetArch: 'js',
       );
     }
+    // 能力门禁前置：平台能力不可用时直接判「不支持」，不进入 locate/已安装
+    // 判定（macOS/Linux/iOS 即使本机已装运行时或 LEGADO_DSH_PATH 命中，也不
+    // 报已安装、不启动）。
+    if (!_capabilities.embeddedAgentRuntime.isAvailable) {
+      return AgentInstallCondition(
+        status: AgentInstallStatus.unsupportedPlatform,
+        reason: _platformUnsupportedRuntimeMessage,
+      );
+    }
     ResolvedRuntime? runtime;
     try {
       runtime = await locator.locate();
@@ -1170,9 +1190,9 @@ class AgentIntegrationController extends ChangeNotifier {
     }
     final desktopManifest = manifest!;
     if (!_manifestSupportedOnCurrentPlatform(desktopManifest)) {
-      return const AgentInstallCondition(
+      return AgentInstallCondition(
         status: AgentInstallStatus.unsupportedPlatform,
-        reason: '当前平台暂无内嵌 Agent 运行时（仅提供 Windows x64）',
+        reason: _unsupportedRuntimeMessage(desktopManifest),
       );
     }
     if (runtimeInstaller == null) {
@@ -1223,6 +1243,17 @@ class AgentIntegrationController extends ChangeNotifier {
         _notify();
         return null;
       }
+    } else if (!_capabilities.embeddedAgentRuntime.isAvailable) {
+      // 能力门禁前置：不可用平台不调用 locate、不进入已安装/首装流程。
+      final unsupportedReason = _platformUnsupportedRuntimeMessage;
+      _embeddedError = unsupportedReason;
+      _installNeedsConfirmation = false;
+      _installCondition = AgentInstallCondition(
+        status: AgentInstallStatus.unsupportedPlatform,
+        reason: unsupportedReason,
+      );
+      _notify();
+      return null;
     } else {
       try {
         runtime = await locator.locate();
@@ -1259,11 +1290,12 @@ class AgentIntegrationController extends ChangeNotifier {
     if (runtime == null) {
       final desktopManifest = manifest!;
       if (!_manifestSupportedOnCurrentPlatform(desktopManifest)) {
-        _embeddedError = '当前平台暂无内嵌 Agent 运行时（仅提供 Windows x64）';
+        final unsupportedReason = _unsupportedRuntimeMessage(desktopManifest);
+        _embeddedError = unsupportedReason;
         _installNeedsConfirmation = false;
-        _installCondition = const AgentInstallCondition(
+        _installCondition = AgentInstallCondition(
           status: AgentInstallStatus.unsupportedPlatform,
-          reason: '当前平台暂无内嵌 Agent 运行时（仅提供 Windows x64）',
+          reason: unsupportedReason,
         );
         _notify();
         return null;
@@ -1407,14 +1439,79 @@ class AgentIntegrationController extends ChangeNotifier {
     }
   }
 
-  /// 当前平台是否与运行时清单（平台/架构）匹配：当前仅支持桌面 x64。
+  /// 当前平台是否与运行时清单（平台/架构）匹配。
+  ///
+  /// 平台判定读能力矩阵 `embeddedAgentRuntime`（见
+  /// `lib/core/platform/platform_capabilities.dart` 与设计文档 §3.2 / §4.1）：
+  /// 能力不可用时直接判否——调用方已在能力门禁前置拦下，macOS/Linux/iOS 等
+  /// 不可用平台不会走到清单匹配；Android 内嵌后端不走本方法，由
+  /// `_embeddedAndroidBackend` 分支单独处理。
+  ///
+  /// 能力可用时再比对清单的 `platform` 取值（windows→`win`、macos→`mac`、
+  /// linux→`linux`），其余平台判否；架构只支持 `x64`。注意：当前能力矩阵只对
+  /// android/windows 判可用，而 android 不走本方法，因此 `macos`/`linux` 两个
+  /// 分支在现有矩阵下不可达，保留它们仅为能力矩阵将来放开 macOS/Linux 时
+  /// 无需再改此处。
   bool _manifestSupportedOnCurrentPlatform(AgentRuntimeManifest manifest) {
     if (manifest.arch != 'x64') return false;
-    final os = _operatingSystem;
-    if (os == 'windows') return manifest.platform == 'win';
-    if (os == 'macos') return manifest.platform == 'mac';
-    if (os == 'linux') return manifest.platform == 'linux';
-    return false;
+    if (!_capabilities.embeddedAgentRuntime.isAvailable) return false;
+    return switch (_platformId) {
+      PlatformId.windows => manifest.platform == 'win',
+      PlatformId.macos => manifest.platform == 'mac',
+      PlatformId.linux => manifest.platform == 'linux',
+      _ => false,
+    };
+  }
+
+  /// 平台展示名（仅用于「支持平台」文案；能力判定不在此处）。
+  static String _platformDisplayName(PlatformId platform) =>
+      switch (platform) {
+        PlatformId.android => 'Android',
+        PlatformId.ios => 'iOS',
+        PlatformId.windows => 'Windows x64',
+        PlatformId.macos => 'macOS',
+        PlatformId.linux => 'Linux',
+        PlatformId.ohos => 'HarmonyOS',
+        PlatformId.unknown => '未知平台',
+      };
+
+  /// 由能力矩阵推导的「支持内嵌运行时」的平台展示名列表。
+  ///
+  /// 不在文案里硬编码平台名：能力矩阵变化时列表与文案自动同步。
+  static List<String> get _supportedEmbeddedRuntimePlatformLabels =>
+      PlatformId.values
+          .where(
+            (platform) => PlatformCapabilities.forPlatform(
+              platform,
+            ).embeddedAgentRuntime.isAvailable,
+          )
+          .map(_platformDisplayName)
+          .toList(growable: false);
+
+  /// 平台不支持内嵌运行时时的用户文案（与清单无关，供能力门禁前置使用）。
+  String get _platformUnsupportedRuntimeMessage {
+    final labels = _supportedEmbeddedRuntimePlatformLabels;
+    if (labels.isEmpty) return '当前平台暂无内嵌 Agent 运行时';
+    if (labels.length == 1) {
+      return '当前平台暂无内嵌 Agent 运行时（支持 ${labels.single}）';
+    }
+    final head = labels.sublist(0, labels.length - 1).join('、');
+    return '当前平台暂无内嵌 Agent 运行时（支持 $head 与 ${labels.last}）';
+  }
+
+  /// 内嵌运行时在「平台不支持」或「清单与当前平台不匹配」时的用户文案。
+  ///
+  /// 由能力矩阵驱动：`_capabilities.embeddedAgentRuntime.isAvailable` 为 false
+  /// 时给出平台不支持的文案（支持平台列表由
+  /// [_supportedEmbeddedRuntimePlatformLabels] 按能力矩阵生成，不硬编码平台名，
+  /// 见 `platform_capabilities.dart` 与设计文档 §4.1）；能力可用但清单平台/架构
+  /// 不匹配时只说明清单不匹配，不误报成平台不支持。
+  String _unsupportedRuntimeMessage(AgentRuntimeManifest manifest) {
+    if (_capabilities.embeddedAgentRuntime.isAvailable) {
+      return '内嵌 Agent 运行时清单与当前平台不匹配'
+          '（平台：${manifest.platform}，架构：${manifest.arch}）';
+    }
+    return _platformUnsupportedRuntimeMessage;
   }
 
   /// 运行时相关错误码 → 中文文案（已脱敏）。

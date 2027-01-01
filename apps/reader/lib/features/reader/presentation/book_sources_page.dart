@@ -994,83 +994,92 @@ class _BookSourcesPageState extends State<BookSourcesPage> {
         : 30.0;
     final verticalInset = !phone && viewport.height <= 560 ? 10.0 : 20.0;
     final palette = ModuPalette.of(context);
+    // 视觉规范 §17.3：安全区由 MediaQuery 统一读取一次再向下传递；padding 为 0
+    // （桌面 / Web）时不留额外间距，只让出状态栏 / 手势条本身的高度。键盘弹起时
+    // MediaQuery.padding 已扣掉 viewInsets，底部不会再叠加留白。
+    final safePadding = MediaQuery.paddingOf(context);
+    final topSafe = safePadding.top;
+    final bottomSafe = safePadding.bottom;
     return Material(
       color: palette.paper,
       child: Align(
         alignment: Alignment.topCenter,
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 1416),
-          child: CustomScrollView(
-            key: const PageStorageKey('book-sources'),
-            slivers: [
-              SliverPadding(
-                padding: EdgeInsets.fromLTRB(inset, verticalInset, inset, 8),
-                sliver: SliverToBoxAdapter(
-                  child: _controls(all, visible.length),
-                ),
-              ),
-              SliverPadding(
-                padding: EdgeInsets.symmetric(horizontal: inset),
-                sliver: SliverToBoxAdapter(child: _status(all, visible)),
-              ),
-              SliverPadding(
-                padding: EdgeInsets.fromLTRB(inset, 0, inset, verticalInset),
-                sliver: SliverList(
-                  delegate: SliverChildBuilderDelegate(
-                    (context, index) {
-                      final source = visible[index];
-                      final sourceKey = source.sourceKey;
-                      return _SourceRow(
-                        key: ValueKey(sourceKey),
-                        source: source,
-                        staticExternal: _isStaticExternalSource(source),
-                        phone: phone,
-                        desktop: desktop,
-                        busy: _busy,
-                        selecting: _selecting,
-                        selected: _selected.contains(sourceKey),
-                        onSelect: (value) => setState(() {
-                          if (value) {
-                            _selected.add(sourceKey);
-                          } else {
-                            _selected.remove(sourceKey);
-                          }
-                        }),
-                        onSearchEnabled: (value) =>
-                            _setEnabled(source, value, discover: false),
-                        onDiscoverEnabled: (value) =>
-                            _setEnabled(source, value, discover: true),
-                        onSearch: widget.onSearchSource == null
-                            ? null
-                            : () => _openSource(source, discover: false),
-                        onDiscover: widget.onDiscoverSource == null
-                            ? null
-                            : () => _openSource(source, discover: true),
-                        onAction: (action) => switch (action) {
-                          _SourceAction.edit => _edit(source),
-                          _SourceAction.pin => _pin(source),
-                          _SourceAction.search => _openSource(
-                            source,
-                            discover: false,
-                          ),
-                          _SourceAction.login => _openLogin(source),
-                          _SourceAction.localActions => _openLocalActions(
-                            source,
-                          ),
-                          _SourceAction.refresh => _refresh(),
-                          _SourceAction.delete => _remove([
-                            sourceKey,
-                          ], name: _sourceName(source)),
-                        },
-                      );
-                    },
-                    childCount: visible.length,
-                    findChildIndexCallback: (key) =>
-                        key is ValueKey<String> ? indexes[key.value] : null,
+          child: Padding(
+            padding: EdgeInsets.only(top: topSafe, bottom: bottomSafe),
+            child: CustomScrollView(
+              key: const PageStorageKey('book-sources'),
+              slivers: [
+                SliverPadding(
+                  padding: EdgeInsets.fromLTRB(inset, verticalInset, inset, 8),
+                  sliver: SliverToBoxAdapter(
+                    child: _controls(all, visible.length),
                   ),
                 ),
-              ),
-            ],
+                SliverPadding(
+                  padding: EdgeInsets.symmetric(horizontal: inset),
+                  sliver: SliverToBoxAdapter(child: _status(all, visible)),
+                ),
+                SliverPadding(
+                  padding: EdgeInsets.fromLTRB(inset, 0, inset, verticalInset),
+                  sliver: SliverList(
+                    delegate: SliverChildBuilderDelegate(
+                      (context, index) {
+                        final source = visible[index];
+                        final sourceKey = source.sourceKey;
+                        return _SourceRow(
+                          key: ValueKey(sourceKey),
+                          source: source,
+                          staticExternal: _isStaticExternalSource(source),
+                          phone: phone,
+                          desktop: desktop,
+                          busy: _busy,
+                          selecting: _selecting,
+                          selected: _selected.contains(sourceKey),
+                          onSelect: (value) => setState(() {
+                            if (value) {
+                              _selected.add(sourceKey);
+                            } else {
+                              _selected.remove(sourceKey);
+                            }
+                          }),
+                          onSearchEnabled: (value) =>
+                              _setEnabled(source, value, discover: false),
+                          onDiscoverEnabled: (value) =>
+                              _setEnabled(source, value, discover: true),
+                          onSearch: widget.onSearchSource == null
+                              ? null
+                              : () => _openSource(source, discover: false),
+                          onDiscover: widget.onDiscoverSource == null
+                              ? null
+                              : () => _openSource(source, discover: true),
+                          onAction: (action) => switch (action) {
+                            _SourceAction.edit => _edit(source),
+                            _SourceAction.pin => _pin(source),
+                            _SourceAction.search => _openSource(
+                              source,
+                              discover: false,
+                            ),
+                            _SourceAction.login => _openLogin(source),
+                            _SourceAction.localActions => _openLocalActions(
+                              source,
+                            ),
+                            _SourceAction.refresh => _refresh(),
+                            _SourceAction.delete => _remove([
+                              sourceKey,
+                            ], name: _sourceName(source)),
+                          },
+                        );
+                      },
+                      childCount: visible.length,
+                      findChildIndexCallback: (key) =>
+                          key is ValueKey<String> ? indexes[key.value] : null,
+                    ),
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       ),

@@ -32,6 +32,8 @@ jobs:
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
+    # 防止签名配置缺失、下载或校验异常时任务长期悬挂；正常签名约 20s。
+    timeout-minutes: 20
     environment: android-signing
     defaults:
       run:

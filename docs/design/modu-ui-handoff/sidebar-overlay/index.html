@@ -64,13 +64,13 @@ h1 { font-size:clamp(28px,3vw,36px); letter-spacing:3px; margin:6px 0 }
 .state.active b::after { content:"当前"; font:12px var(--sans); margin-left:9px; color:var(--green); background:var(--green-soft); padding:3px 6px; border-radius:4px; vertical-align:2px }
 .diagram { position:relative; flex:none; width:64px; height:50px; border-radius:7px; border:1px solid var(--muted); background:repeating-linear-gradient(var(--line) 0 3px,transparent 3px 9px) center/70% 62% no-repeat,var(--paper); overflow:hidden; transform:scaleX(var(--sign)) }
 .diagram::before,.diagram::after { content:""; position:absolute; inset:0; background:#10251c55; opacity:var(--step) }
-.diagram::after { width:calc(80% * var(--step)); background:var(--green-soft); border-right:1px solid var(--green); opacity:1; box-shadow:inset 0 12px var(--green-soft),inset 0 21px var(--green) }
-.state:first-child .diagram::after { inset:17px auto; width:5px; background:var(--green); border-radius:0 3px 3px 0; height:15px }
+.diagram::after { width:calc(var(--drawer-ratio,64%) * var(--step)); background:var(--green-soft); border-right:1px solid var(--green); opacity:1; box-shadow:inset 0 12px var(--green-soft),inset 0 21px var(--green) }
+.state:first-child .diagram::after { display:none }
 .tip { font-size:13px; line-height:1.85; margin-top:18px }
 .tip b { color:var(--ink) }
 .boundary { margin-top:18px; color:var(--green); font-size:13px }
 [data-device=desktop] .legend { margin:24px auto; max-width:920px }
-[data-device=desktop] :is(.states,.tip,.summary) { display:none }
+[data-device=desktop] .legend :is(.states,.tip,.summary) { display:none }
 /* 正文保持原位。只有桌面给侧栏留一列。尺寸由 inset 决定，用 size 容器让宽度与高度查询一致求值。 */
 .workspace { position:absolute; inset:0; display:flex; flex-direction:column; container-type:size; min-width:0 }
 .appbar { min-height:72px; flex-direction:var(--row); gap:8px; padding-inline:12px; color:var(--ink) }
@@ -101,19 +101,14 @@ h1 { font-size:clamp(28px,3vw,36px); letter-spacing:3px; margin:6px 0 }
 .prose p { text-indent:2em; margin:14px 0 }
 .line { padding:18px 0; border-bottom:1px solid var(--line) }
 .line p { color:var(--quiet); font-size:13px; margin-top:5px }
-/* 内容区横滑呼出。把手独立的 44×56px 热区可点、可拖。 */
-.handle { position:absolute; top:58%; left:0; width:44px; height:56px; padding:0; transform:translateY(-50%); display:flex; flex-direction:var(--row); outline-offset:-4px!important; touch-action:pan-y pinch-zoom }
-.handle:hover { background:none }
-.handle span { display:grid; place-items:center; width:20px; height:56px; background:var(--green); color:var(--on-green); border-radius:0 14px 14px 0; transform:scaleX(var(--sign)); box-shadow:var(--shadow) }
-.handle .i { width:17px }
-[data-hand=right] .handle { left:auto; right:0 }
 .veil { position:absolute; inset:0; background:#10251c55; opacity:var(--p); pointer-events:none; transition:opacity 200ms linear; touch-action:pan-y pinch-zoom }
-.drawer { position:absolute; inset:0 auto 0 0; width:min(84%,320px); background:var(--sidebar); padding:22px 16px 14px 22px; border-right:1px solid var(--line); border-radius:0 18px 18px 0; display:flex; flex-direction:column; gap:16px; transform:translateX(calc((var(--p) - 1) * var(--sign) * 100%)); transition:transform 260ms var(--curve); touch-action:pan-y pinch-zoom }
+.drawer { position:absolute; inset:0 auto 0 0; width:min(64vw, 240px); background:var(--sidebar); padding:22px 16px 14px 22px; border-right:1px solid var(--line); border-radius:0 18px 18px 0; display:flex; flex-direction:column; gap:16px; transform:translateX(calc((var(--p) - 1) * var(--sign) * 100%)); transition:transform 260ms var(--curve); touch-action:pan-y pinch-zoom }
+/* 窄窗口预览平板时，模拟视口仍有至少 600px。 */
+[data-device=tablet] .drawer { width:240px }
 .drawer-scroll { position:relative; flex:1; display:flex; flex-direction:column; gap:16px; overflow-y:auto; overscroll-behavior:contain; scrollbar-width:none; margin:-6px; padding:6px; scroll-padding:6px; touch-action:pan-y pinch-zoom }
 [data-hand=right] .drawer { inset:0 0 0 auto; padding-inline:16px 22px; border-radius:18px 0 0 18px; border-right:0; border-left:1px solid var(--line); text-align:right }
 .expanded .veil,.dragging .veil { pointer-events:auto }
 .expanded .drawer,.dragging .drawer { box-shadow:var(--shadow) }
-.expanded .handle,.dragging .handle { visibility:hidden }
 .dragging :is(.drawer,.veil),.reset :is(.drawer,.veil) { transition:none }
 .drawer :is(.heading,.brand,.foot,.nav-item) { flex-direction:var(--row) }
 .drawer .heading { padding-bottom:14px; border-bottom:1px solid var(--line) }
@@ -131,11 +126,11 @@ h1 { font-size:clamp(28px,3vw,36px); letter-spacing:3px; margin:6px 0 }
 #close { flex-direction:var(--row); gap:6px; padding-inline:16px; font-size:14px; color:var(--on-green) }
 #close .i { width:18px; transform:scaleX(calc(-1 * var(--sign))) }
 .note { margin:auto 16px 12px; color:var(--quiet); font:17px/2 var(--serif); letter-spacing:2px }
-[data-device=desktop] :is(#menu,.handle,.veil,#close) { display:none }
+[data-device=desktop] :is(#menu,.veil,#close) { display:none }
 [data-device=desktop] .drawer { width:232px; transform:none; transition:none; border-radius:0 }
 [data-device=desktop][data-hand=left] .workspace { left:232px }
 [data-device=desktop][data-hand=right] .workspace { right:232px }
-@container (width < 360px) { .page { padding-inline:16px } .reading-count { display:none } }
+@container (width < 360px) { .page { padding-inline:16px } .reading-count { display:none } .drawer .brand { padding-inline:0; gap:8px } }
 @container (width >= 600px) {
   .appbar { min-height:112px; padding-inline:24px } .appbar h2 { font-size:29px }
   .page { padding-inline:30px } .hero { min-height:208px; padding-inline:32px } .hero h3 { font-size:31px }
@@ -221,7 +216,6 @@ h1 { font-size:clamp(28px,3vw,36px); letter-spacing:3px; margin:6px 0 }
             <section id="other" hidden></section>
             <article class="prose" hidden><h3>第十二章　灯塔来客</h3><p id="chapter"></p><div class="summary"><button id="back">返回书架</button><span id="folio"></span><button id="turn" class="primary">下一页</button></div></article>
           </div>
-          <button class="handle" id="handle" aria-label="打开导航" title="点击或按住向内拖动，打开导航" aria-controls="drawer" aria-expanded="false"><span><svg class="i" aria-hidden="true"><use href="#right"/></svg></span></button>
         </div>
         <div class="veil" id="sidebar-veil" aria-hidden="true"></div>
         <aside class="drawer" id="drawer" aria-label="墨读导航" inert>
@@ -244,11 +238,11 @@ h1 { font-size:clamp(28px,3vw,36px); letter-spacing:3px; margin:6px 0 }
     <p id="intro"></p>
     <div class="summary"><span>侧栏占位 <b>0 px</b></span><span>正文位移 <b>0 px</b></span><span>展开 <b id="progress">0%</b></span></div>
     <div class="states">
-      <div class="state" style="--step:0"><i class="diagram" aria-hidden="true"></i><div><b>收起</b>在内容区任意位置横滑即可展开。也可点顶栏菜单 ≡，或点按、拖动边缘把手。</div></div>
+      <div class="state" style="--step:0"><i class="diagram" aria-hidden="true"></i><div><b>收起</b>非阅读页可在内容区任意位置横滑，也可点顶栏菜单 ≡。</div></div>
       <div class="state" style="--step:.5"><i class="diagram" aria-hidden="true"></i><div><b>拖动中</b>抽屉跟手移动，遮罩逐渐加深。短距离慢拖后松手会回弹。</div></div>
       <div class="state" style="--step:1"><i class="diagram" aria-hidden="true"></i><div><b>展开</b><span id="close-hint"></span>选中导航项自动收起。按 Esc 也可收起，点遮罩保持展开。</div></div>
     </div>
-    <p class="tip"><b>松手判定</b>　沿开合方向滑动 ≥36px 或速度 ≥0.35px/ms。纵向滚动照常。<br><b>阅读页</b>　横滑正文只翻页。打开导航请用菜单或把手。</p>
+    <p class="tip"><b>松手判定</b>　沿开合方向滑动 ≥36px 或速度 ≥0.35px/ms。纵向滚动照常。<br><b>阅读页</b>　横滑正文只翻页。点顶栏菜单 ≡ 打开导航。</p>
     <p class="boundary">手机 &lt;600px 与平板 600–1199px 使用抽屉。桌面 ≥1200px 保留 232px 常驻侧栏。</p>
   </section>
 </main>
@@ -256,7 +250,7 @@ h1 { font-size:clamp(28px,3vw,36px); letter-spacing:3px; margin:6px 0 }
 'use strict';
 const $ = s => document.querySelector(s), all = s => [...document.querySelectorAll(s)];
 const root = document.documentElement, screenBox = $('#screen'), drawer = $('#drawer'), main = $('.workspace'), page = $('.page');
-const menu = $('#menu'), handle = $('#handle'), nav = $('.navigation'), reduce = matchMedia('(prefers-reduced-motion: reduce)');
+const menu = $('#menu'), nav = $('.navigation'), reduce = matchMedia('(prefers-reduced-motion: reduce)');
 const desktop = () => root.dataset.device === 'desktop', right = () => root.dataset.hand === 'right';
 const icon = name => `<svg class="i" aria-hidden="true"><use href="#${name}"/></svg>`;
 const names = {shelf:'书架',discover:'发现',sources:'书源',assistant:'AI 助手',profile:'我的'};
@@ -266,10 +260,10 @@ const rows = {
   discover:[['新书上架','远星回响 · 纪川'],['编辑精选','山海之间 · 沈岚'],['短篇故事','春日来迟 · 温禾']],
   sources:[['山野书库','文学 · 散文'],['远帆书屋','小说 · 科幻'],['灯下文集','短篇 · 随笔']],
   assistant:[['近期对话','梳理《雾港来信》的人物关系'],['已收藏','推荐一本安静的散文集']],
-  profile:[['导航设置','在预览栏切换左右手，菜单和把手会一起换边。'],['阅读时光','在读 3 本 · 已读完 1 本']]
+  profile:[['导航设置','在预览栏切换左右手，菜单和侧栏会一起换边。'],['阅读时光','在读 3 本 · 已读完 1 本']]
 };
 const chapters = ['潮水退去时，码头上多了一只旧木箱。海雾把远山和屋顶连成了一片，唯有灯塔上的光，隔一阵就从窗前扫过。守塔人把信放在桌上，等着门外的脚步声。','敲门声只响了两下。来人收起雨伞，带进一阵咸湿的海风。他指着信封上的邮戳说，那是一座已经从航海图上消失的小岛。'];
-let view='shelf', folio=0, open=false, origin=handle, drag=null, blockClick=false, clickTimer=0;
+let view='shelf', folio=0, open=false, drag=null, blockClick=false, clickTimer=0;
 const scrolls = {};
 nav.insertAdjacentHTML('beforeend',Object.entries(names).map(([key,name])=>`<button class="nav-item" data-nav="${key}">${icon(key)}${name}</button>`).join(''));
 function filter(value) {
@@ -308,22 +302,22 @@ function draw(p,tracking=false) {
   if($('#status').textContent!==text) $('#status').textContent=text;
   all('.state').forEach((el,i)=>el.classList.toggle('active',i===state));
 }
-function settle(value,trigger) {
+function settle(value) {
   const wasOpen=open; open=value&&!desktop(); drag=null;
-  if(trigger) origin=trigger;
   screenBox.classList.remove('dragging'); screenBox.classList.toggle('expanded',open);
   main.inert=open; drawer.inert=!open&&!desktop();
   drawer.setAttribute('role',desktop()?'complementary':'dialog');
   if(open) drawer.setAttribute('aria-modal','true'); else drawer.removeAttribute('aria-modal');
-  for(const b of [handle,menu]) b.setAttribute('aria-expanded',String(open));
+  menu.setAttribute('aria-expanded',String(open));
   draw(Number(open));
   if(open&&!wasOpen) {
     const b=nav.querySelector('[aria-current]'), scroller=$('.drawer-scroll');
     b.focus({preventScroll:true}); scroller.scrollTop=Math.max(0,nav.offsetTop+b.offsetTop+b.offsetHeight-scroller.clientHeight+6);
   }
-  if(!open&&wasOpen&&!desktop()) origin.focus({preventScroll:true});
+  if(!open&&wasOpen&&!desktop()) menu.focus({preventScroll:true});
 }
 function measure() {
+  $('.states').style.setProperty('--drawer-ratio',`${drawer.getBoundingClientRect().width/screenBox.clientWidth*100}%`);
   $('#measure').textContent=`正文 ${main.clientWidth} px · ${desktop()?'侧栏':'抽屉'} ${drawer.offsetWidth} px`;
   const port=$('.viewport'); $('#scroll-hint').hidden=port.scrollWidth<=port.clientWidth;
   if(!open) port.scrollLeft=right()?port.scrollWidth:0;
@@ -336,14 +330,14 @@ function preview(device,hand) {
   $('#hand-name').textContent=right()?'右手模式':'左手模式';
   $('#range').textContent={phone:'手机 · <600 px',tablet:'平板 · 600–1199 px',desktop:'桌面 · ≥1200 px'}[device];
   $('h1').textContent=desktop()?'常驻侧边栏':'悬浮导航抽屉';
-  $('#intro').textContent=desktop()?'桌面沿用图文侧栏，正文留出 232px。选中导航后侧栏保持可见，无把手、遮罩或滑动开合。':`内容区横滑是主入口。从屏幕中间向${right()?'左':'右'}滑，抽屉从${right()?'右':'左'}侧展开。无需贴边起手，书封保持原位。`;
+  $('#intro').textContent=desktop()?'桌面沿用图文侧栏，正文留出 232px。选中导航后侧栏保持可见，无需滑动开合。':`在书架中央向${right()?'左':'右'}滑，抽屉从${right()?'右':'左'}侧展开，书封保持原位。抽屉宽度为视口的 64%，最大 240px。`;
   $('#close-hint').textContent=`点${right()?'右下':'左下'}角的「收起」，或在抽屉内向${right()?'右':'左'}滑。`;
   settle(false); measure(); screenBox.classList.remove('reset');
 }
 document.addEventListener('click',e=>{
   const b=e.target.closest('button'); if(!b) return;
   const d=b.dataset;
-  if(b===handle||b===menu) settle(true,b);
+  if(b===menu) settle(true);
   else if(b.id==='close') settle(false);
   else if(d.nav) choose(d.nav);
   else if(d.device||d.hand) preview(d.device||root.dataset.device,d.hand||root.dataset.hand);
@@ -368,9 +362,9 @@ screenBox.addEventListener('pointerdown',e=>{
   blockClick=false; clearTimeout(clickTimer);
   // 遮罩只拦截背景操作，点按不移走焦点，滑动也不收起。
   if(open&&!drawer.contains(e.target)) { e.preventDefault(); return }
-  // 非阅读页面任意位置均可横滑。阅读正文只翻页，边缘把手仍可拖动。
+  // 阅读页横滑正文只翻页，顶栏菜单仅响应点按。
   const reading=!open&&view==='read'&&page.contains(e.target);
-  const eligible=open||view!=='read'||reading||handle.contains(e.target);
+  const eligible=open||view!=='read'||reading;
   if(!eligible&&!e.target.closest('button')) return;
   drag={id:e.pointerId,x:e.clientX,y:e.clientY,t:e.timeStamp,eligible,reading,active:false,width:drawer.getBoundingClientRect().width,sign:(right()?-1:1)*(open?-1:1),samples:[[e.clientX,e.timeStamp]]};
 });
@@ -395,7 +389,7 @@ screenBox.addEventListener('pointerup',e=>{
   if(d.reading) { if(Math.abs(dx)>=36) turn(dx<0?1:0); return }
   const [x,t]=d.samples[0], speed=(e.clientX-x)*d.sign/Math.max(1,e.timeStamp-t);
   const pass=dx*d.sign>=36||speed>=.35;
-  settle(pass?!open:open,pass&&!open?handle:null);
+  settle(pass?!open:open);
 });
 // 取消路径经 settle 按 open 复位 main.inert；失去捕获早于合成 click，不在此清 blockClick，由 350ms 定时器兜底。
 function cancelDrag() { if(drag) settle(open) }

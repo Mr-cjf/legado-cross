@@ -1,13 +1,13 @@
 {
-  "generatedAt": "2027-01-01T04:33:42.240Z",
+  "generatedAt": "2027-01-01T13:40:09.822Z",
   "source": "docs/design/modu-ui-handoff/sidebar-overlay/index.html",
-  "url": "file:///root/workspace/legado-cross/.agents/worktrees/dsh-7df910de-671d/docs/design/modu-ui-handoff/sidebar-overlay/index.html",
   "viewport": {
     "width": 1440,
     "height": 1000
   },
   "deviceScaleFactor": 2,
   "fullPage": true,
+  "chromium": "160.0.8195.19",
   "platformFonts": {
     ".hero h3": "WenQuanYi Zen Hei (4 glyphs, custom=false)",
     ".brand": "WenQuanYi Zen Hei (7 glyphs, custom=false)",
@@ -17,90 +17,17 @@
     ".cover strong": "WenQuanYi Zen Hei (4 glyphs, custom=false)"
   },
   "pageErrors": [],
-  "touchTests": {
-    "tool": "Playwright chromium headless_shell 160.0.8195.19",
-    "method": "hasTouch:true 上下文 + CDP Input.dispatchTouchEvent 真实 touchStart/touchMove(10 步)/touchEnd",
-    "viewports": [
-      "390×844 手机（左手/右手）",
-      "820×1100 平板",
-      "390×844 阅读页"
-    ],
-    "passed": 15,
-    "total": 15,
-    "cases": [
-      {
-        "name": "计算样式 .page/.drawer-scroll/.viewport 均为 pan-y pinch-zoom",
-        "pass": true
-      },
-      {
-        "name": "a1 左手 390×844 .page 中间右滑 → 抽屉展开",
-        "pass": true
-      },
-      {
-        "name": "a2/d 左手抽屉 .drawer-scroll 内向左滑 → 收起",
-        "pass": true
-      },
-      {
-        "name": "a3 左手收起态向左滑（反向）不展开且无 pointercancel",
-        "pass": true
-      },
-      {
-        "name": "b1 右手 390×844 .page 中间左滑 → 抽屉展开",
-        "pass": true
-      },
-      {
-        "name": "b2 右手抽屉 .drawer-scroll 内向右滑 → 收起",
-        "pass": true
-      },
-      {
-        "name": "c1 平板 820×1100 .page 中间右滑 → 抽屉展开",
-        "pass": true
-      },
-      {
-        "name": "c2 平板抽屉内向左滑 → 收起",
-        "pass": true
-      },
-      {
-        "name": "e 阅读页 390×844 .page 中间左滑 → 不呼出且翻页",
-        "pass": true
-      },
-      {
-        "name": "e2 阅读页中间右滑 → 不呼出（回第一页）",
-        "pass": true
-      },
-      {
-        "name": "i 纵向真实触摸滚动仍正常且不呼出",
-        "pass": true
-      },
-      {
-        "name": "f1 鼠标拖动 .page 中间右滑 → 抽屉展开",
-        "pass": true
-      },
-      {
-        "name": "f2 鼠标抽屉内反向拖动 → 收起",
-        "pass": true
-      },
-      {
-        "name": "h 对照：.page 置 touch-action:auto 时复现 pointercancel 且不展开",
-        "pass": true
-      },
-      {
-        "name": "g 无 console error / pageerror",
-        "pass": true
-      }
-    ],
-    "pointercancelInNormalCases": 0,
-    "pointercancelInControlCase": 1,
-    "controlCase": "对照：临时把 .page 的 touch-action 置为 auto，复现 1 次 pointercancel 且抽屉不展开（证明真实触摸用例有效）"
-  },
+  "externalRequests": 0,
   "shots": [
     {
-      "file": "/root/workspace/legado-cross/.agents/worktrees/dsh-7df910de-671d/docs/design/modu-ui-handoff/sidebar-overlay/previews/01-phone-light-collapsed.png",
+      "file": "01-phone-light-collapsed.png",
       "name": "01-phone-light-collapsed.png",
-      "note": "亮色 · 手机左手收起，中央右滑打开，正文 390px",
-      "sizeBytes": 384344,
+      "note": "亮色 · 手机左手收起，正文 390px，向右滑展开",
+      "sizeBytes": 375033,
+      "width": 2880,
+      "height": 2000,
       "status": "收起",
-      "measure": "正文 390 px · 抽屉 320 px",
+      "measure": "正文 390 px · 抽屉 240 px",
       "progress": "0%",
       "theme": "light",
       "hand": "left",
@@ -108,29 +35,36 @@
       "screen": {
         "w": 390,
         "h": 744,
-        "x": 312,
+        "x": 312.203125,
         "y": 147
       },
       "drawer": {
-        "w": 320,
+        "w": 240,
         "h": 744,
-        "x": -8,
+        "x": 72.203125,
         "y": 147
       },
       "close": null,
-      "handleVisible": "visible",
+      "menu": {
+        "w": 44,
+        "h": 44,
+        "x": 324.203125,
+        "y": 161
+      },
       "veilOpacity": "0",
       "scrollHint": "hidden",
       "docH": 1000,
       "docW": 1440
     },
     {
-      "file": "/root/workspace/legado-cross/.agents/worktrees/dsh-7df910de-671d/docs/design/modu-ui-handoff/sidebar-overlay/previews/02-phone-light-expanded.png",
+      "file": "02-phone-light-expanded.png",
       "name": "02-phone-light-expanded.png",
       "note": "亮色 · 手机左手展开，左下「收起」，焦点在书架",
-      "sizeBytes": 312368,
+      "sizeBytes": 334054,
+      "width": 2880,
+      "height": 2000,
       "status": "展开",
-      "measure": "正文 390 px · 抽屉 320 px",
+      "measure": "正文 390 px · 抽屉 240 px",
       "progress": "100%",
       "theme": "light",
       "hand": "left",
@@ -138,34 +72,41 @@
       "screen": {
         "w": 390,
         "h": 744,
-        "x": 312,
+        "x": 312.203125,
         "y": 147
       },
       "drawer": {
-        "w": 320,
+        "w": 240,
         "h": 744,
-        "x": 312,
+        "x": 312.203125,
         "y": 147
       },
       "close": {
         "w": 84,
         "h": 44,
-        "x": 334,
+        "x": 334.203125,
         "y": 833
       },
-      "handleVisible": "hidden",
+      "menu": {
+        "w": 44,
+        "h": 44,
+        "x": 324.203125,
+        "y": 161
+      },
       "veilOpacity": "1",
       "scrollHint": "hidden",
       "docH": 1000,
       "docW": 1440
     },
     {
-      "file": "/root/workspace/legado-cross/.agents/worktrees/dsh-7df910de-671d/docs/design/modu-ui-handoff/sidebar-overlay/previews/03-phone-dark-expanded.png",
+      "file": "03-phone-dark-expanded.png",
       "name": "03-phone-dark-expanded.png",
       "note": "暗色 · 手机左手展开，左下「收起」",
-      "sizeBytes": 319806,
+      "sizeBytes": 338505,
+      "width": 2880,
+      "height": 2000,
       "status": "展开",
-      "measure": "正文 390 px · 抽屉 320 px",
+      "measure": "正文 390 px · 抽屉 240 px",
       "progress": "100%",
       "theme": "dark",
       "hand": "left",
@@ -173,34 +114,41 @@
       "screen": {
         "w": 390,
         "h": 744,
-        "x": 312,
+        "x": 312.203125,
         "y": 147
       },
       "drawer": {
-        "w": 320,
+        "w": 240,
         "h": 744,
-        "x": 312,
+        "x": 312.203125,
         "y": 147
       },
       "close": {
         "w": 84,
         "h": 44,
-        "x": 334,
+        "x": 334.203125,
         "y": 833
       },
-      "handleVisible": "hidden",
+      "menu": {
+        "w": 44,
+        "h": 44,
+        "x": 324.203125,
+        "y": 161
+      },
       "veilOpacity": "1",
       "scrollHint": "hidden",
       "docH": 1000,
       "docW": 1440
     },
     {
-      "file": "/root/workspace/legado-cross/.agents/worktrees/dsh-7df910de-671d/docs/design/modu-ui-handoff/sidebar-overlay/previews/04-phone-light-right-collapsed.png",
+      "file": "04-phone-light-right-collapsed.png",
       "name": "04-phone-light-right-collapsed.png",
-      "note": "亮色 · 手机右手收起，菜单和把手在右侧",
-      "sizeBytes": 384623,
+      "note": "亮色 · 手机右手收起，顶栏菜单在右侧，向左滑展开",
+      "sizeBytes": 375291,
+      "width": 2880,
+      "height": 2000,
       "status": "收起",
-      "measure": "正文 390 px · 抽屉 320 px",
+      "measure": "正文 390 px · 抽屉 240 px",
       "progress": "0%",
       "theme": "light",
       "hand": "right",
@@ -208,29 +156,36 @@
       "screen": {
         "w": 390,
         "h": 744,
-        "x": 312,
+        "x": 312.203125,
         "y": 147
       },
       "drawer": {
-        "w": 320,
+        "w": 240,
         "h": 744,
-        "x": 702,
+        "x": 702.203125,
         "y": 147
       },
       "close": null,
-      "handleVisible": "visible",
+      "menu": {
+        "w": 44,
+        "h": 44,
+        "x": 646.203125,
+        "y": 161
+      },
       "veilOpacity": "0",
       "scrollHint": "hidden",
       "docH": 1000,
       "docW": 1440
     },
     {
-      "file": "/root/workspace/legado-cross/.agents/worktrees/dsh-7df910de-671d/docs/design/modu-ui-handoff/sidebar-overlay/previews/05-phone-light-right-expanded.png",
+      "file": "05-phone-light-right-expanded.png",
       "name": "05-phone-light-right-expanded.png",
       "note": "亮色 · 手机右手展开，右下「收起」，向右滑关闭",
-      "sizeBytes": 330595,
+      "sizeBytes": 350832,
+      "width": 2880,
+      "height": 2000,
       "status": "展开",
-      "measure": "正文 390 px · 抽屉 320 px",
+      "measure": "正文 390 px · 抽屉 240 px",
       "progress": "100%",
       "theme": "light",
       "hand": "right",
@@ -238,64 +193,78 @@
       "screen": {
         "w": 390,
         "h": 744,
-        "x": 312,
+        "x": 312.203125,
         "y": 147
       },
       "drawer": {
-        "w": 320,
+        "w": 240,
         "h": 744,
-        "x": 382,
+        "x": 462.203125,
         "y": 147
       },
       "close": {
         "w": 84,
         "h": 44,
-        "x": 596,
+        "x": 596.203125,
         "y": 833
       },
-      "handleVisible": "hidden",
+      "menu": {
+        "w": 44,
+        "h": 44,
+        "x": 646.203125,
+        "y": 161
+      },
       "veilOpacity": "1",
       "scrollHint": "hidden",
       "docH": 1000,
       "docW": 1440
     },
     {
-      "file": "/root/workspace/legado-cross/.agents/worktrees/dsh-7df910de-671d/docs/design/modu-ui-handoff/sidebar-overlay/previews/06-phone-light-dragging.png",
+      "file": "06-phone-light-dragging.png",
       "name": "06-phone-light-dragging.png",
-      "note": "亮色 · 手机中央向右拖动 144px，展开 45%",
-      "sizeBytes": 341795,
+      "note": "亮色 · 手机向右拖动 120px，展开 50%",
+      "sizeBytes": 342564,
+      "width": 2880,
+      "height": 2000,
       "status": "拖动中",
-      "measure": "正文 390 px · 抽屉 320 px",
-      "progress": "45%",
+      "measure": "正文 390 px · 抽屉 240 px",
+      "progress": "50%",
       "theme": "light",
       "hand": "left",
       "device": "phone",
       "screen": {
         "w": 390,
         "h": 744,
-        "x": 312,
+        "x": 312.203125,
         "y": 147
       },
       "drawer": {
-        "w": 320,
+        "w": 240,
         "h": 744,
-        "x": 136,
+        "x": 192.203125,
         "y": 147
       },
       "close": null,
-      "handleVisible": "hidden",
-      "veilOpacity": "0.45",
+      "menu": {
+        "w": 44,
+        "h": 44,
+        "x": 324.203125,
+        "y": 161
+      },
+      "veilOpacity": "0.5",
       "scrollHint": "hidden",
       "docH": 1000,
       "docW": 1440
     },
     {
-      "file": "/root/workspace/legado-cross/.agents/worktrees/dsh-7df910de-671d/docs/design/modu-ui-handoff/sidebar-overlay/previews/07-tablet-light-collapsed.png",
+      "file": "07-tablet-light-collapsed.png",
       "name": "07-tablet-light-collapsed.png",
       "note": "亮色 · 平板收起，正文 820px",
-      "sizeBytes": 395523,
+      "sizeBytes": 388354,
+      "width": 2880,
+      "height": 2000,
       "status": "收起",
-      "measure": "正文 820 px · 抽屉 320 px",
+      "measure": "正文 820 px · 抽屉 240 px",
       "progress": "0%",
       "theme": "light",
       "hand": "left",
@@ -303,29 +272,36 @@
       "screen": {
         "w": 820,
         "h": 744,
-        "x": 116,
+        "x": 116.203125,
         "y": 147
       },
       "drawer": {
-        "w": 320,
+        "w": 240,
         "h": 744,
-        "x": -204,
+        "x": -123.796875,
         "y": 147
       },
       "close": null,
-      "handleVisible": "visible",
+      "menu": {
+        "w": 44,
+        "h": 44,
+        "x": 140.203125,
+        "y": 181
+      },
       "veilOpacity": "0",
       "scrollHint": "hidden",
       "docH": 1000,
       "docW": 1440
     },
     {
-      "file": "/root/workspace/legado-cross/.agents/worktrees/dsh-7df910de-671d/docs/design/modu-ui-handoff/sidebar-overlay/previews/08-tablet-dark-expanded.png",
+      "file": "08-tablet-dark-expanded.png",
       "name": "08-tablet-dark-expanded.png",
       "note": "暗色 · 平板展开，左下「收起」",
-      "sizeBytes": 364647,
+      "sizeBytes": 364387,
+      "width": 2880,
+      "height": 2000,
       "status": "展开",
-      "measure": "正文 820 px · 抽屉 320 px",
+      "measure": "正文 820 px · 抽屉 240 px",
       "progress": "100%",
       "theme": "dark",
       "hand": "left",
@@ -333,32 +309,39 @@
       "screen": {
         "w": 820,
         "h": 744,
-        "x": 116,
+        "x": 116.203125,
         "y": 147
       },
       "drawer": {
-        "w": 320,
+        "w": 240,
         "h": 744,
-        "x": 116,
+        "x": 116.203125,
         "y": 147
       },
       "close": {
         "w": 84,
         "h": 44,
-        "x": 138,
+        "x": 138.203125,
         "y": 833
       },
-      "handleVisible": "hidden",
+      "menu": {
+        "w": 44,
+        "h": 44,
+        "x": 140.203125,
+        "y": 181
+      },
       "veilOpacity": "1",
       "scrollHint": "hidden",
       "docH": 1000,
       "docW": 1440
     },
     {
-      "file": "/root/workspace/legado-cross/.agents/worktrees/dsh-7df910de-671d/docs/design/modu-ui-handoff/sidebar-overlay/previews/09-desktop-light-sidebar.png",
+      "file": "09-desktop-light-sidebar.png",
       "name": "09-desktop-light-sidebar.png",
       "note": "亮色 · 桌面侧栏常驻 232px，正文 978px",
-      "sizeBytes": 314594,
+      "sizeBytes": 311582,
+      "width": 2880,
+      "height": 2326,
       "status": "桌面 · 常驻 232 px",
       "measure": "正文 978 px · 侧栏 232 px",
       "progress": "0%",
@@ -378,17 +361,19 @@
         "y": 147
       },
       "close": null,
-      "handleVisible": "visible",
+      "menu": null,
       "veilOpacity": "0",
       "scrollHint": "hidden",
       "docH": 1163,
       "docW": 1440
     },
     {
-      "file": "/root/workspace/legado-cross/.agents/worktrees/dsh-7df910de-671d/docs/design/modu-ui-handoff/sidebar-overlay/previews/10-desktop-dark-sidebar.png",
+      "file": "10-desktop-dark-sidebar.png",
       "name": "10-desktop-dark-sidebar.png",
       "note": "暗色 · 桌面侧栏常驻 232px",
-      "sizeBytes": 313501,
+      "sizeBytes": 310472,
+      "width": 2880,
+      "height": 2326,
       "status": "桌面 · 常驻 232 px",
       "measure": "正文 978 px · 侧栏 232 px",
       "progress": "0%",
@@ -408,11 +393,120 @@
         "y": 147
       },
       "close": null,
-      "handleVisible": "visible",
+      "menu": null,
       "veilOpacity": "0",
       "scrollHint": "hidden",
       "docH": 1163,
       "docW": 1440
     }
-  ]
+  ],
+  "touchTests": {
+    "tool": "Playwright Chromium 160.0.8195.19",
+    "method": "离线 hasTouch:true + CDP Input.dispatchTouchEvent 触摸模拟，另测键盘与尺寸",
+    "viewports": [
+      "390×844",
+      "820×1100",
+      "320/359/360/375×844"
+    ],
+    "passed": 24,
+    "total": 24,
+    "cases": [
+      {
+        "name": "无边缘控件且仅有一个菜单按钮",
+        "pass": true
+      },
+      {
+        "name": "滚动容器保留横滑",
+        "pass": true
+      },
+      {
+        "name": "原边缘区域点按不打开",
+        "pass": true
+      },
+      {
+        "name": "左手中央右滑打开并聚焦当前项",
+        "pass": true
+      },
+      {
+        "name": "点击遮罩不关闭",
+        "pass": true
+      },
+      {
+        "name": "左手抽屉反向收起并归焦菜单",
+        "pass": true
+      },
+      {
+        "name": "反向不呼出",
+        "pass": true
+      },
+      {
+        "name": "右手中央左滑打开",
+        "pass": true
+      },
+      {
+        "name": "右手抽屉右滑收起",
+        "pass": true
+      },
+      {
+        "name": "固定收起按钮",
+        "pass": true
+      },
+      {
+        "name": "选择当前项自动收起",
+        "pass": true
+      },
+      {
+        "name": "阅读页左滑只翻页",
+        "pass": true
+      },
+      {
+        "name": "阅读页右滑只翻页",
+        "pass": true
+      },
+      {
+        "name": "阅读页菜单可打开",
+        "pass": true
+      },
+      {
+        "name": "Esc 关闭并归焦菜单",
+        "pass": true
+      },
+      {
+        "name": "纵滑滚动不呼出",
+        "pass": true
+      },
+      {
+        "name": "平板右滑展开",
+        "pass": true
+      },
+      {
+        "name": "平板反向滑动收起",
+        "pass": true
+      },
+      {
+        "name": "320px 抽屉宽度与标题单行",
+        "pass": true
+      },
+      {
+        "name": "359px 抽屉宽度与标题单行",
+        "pass": true
+      },
+      {
+        "name": "360px 抽屉宽度与标题单行",
+        "pass": true
+      },
+      {
+        "name": "375px 抽屉宽度与标题单行",
+        "pass": true
+      },
+      {
+        "name": "390px 抽屉宽度与标题单行",
+        "pass": true
+      },
+      {
+        "name": "无控制台或页面错误",
+        "pass": true
+      }
+    ]
+  }
 }
