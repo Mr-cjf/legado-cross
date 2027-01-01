@@ -396,4 +396,59 @@ void main() {
       expect(second.values, <String>['undefined/undefined']);
     });
   });
+
+  group('Legado 全局：key / page / Env', () {
+    test('key / page 缺省可读：空串与 "1"，不抛 ReferenceError', () async {
+      final result = await evaluator.evaluate(
+        'typeof key + "/" + key + "/" + typeof page + "/" + page;',
+        context: const RuleContext(),
+      );
+      expect(result.diagnostics, isEmpty);
+      expect(result.values, <String>['string//string/1']);
+    });
+
+    test('key / page 取 RuleContext.variables 同名键', () async {
+      final result = await evaluator.evaluate(
+        'key + "/" + page;',
+        context: const RuleContext(
+          variables: <String, Object?>{'key': '斗破', 'page': 2},
+        ),
+      );
+      expect(result.diagnostics, isEmpty);
+      expect(result.values, <String>['斗破/2']);
+    });
+
+    test('Env 可读：书源环境快照字段', () async {
+      final result = await evaluator.evaluate(
+        'Env.bookSourceUrl + "|" + Env.baseUrl + "|" + Env.sourceKey;',
+        context: const RuleContext(
+          baseUrl: 'https://example.test/explore',
+          sourceKey: 'internal-9',
+          sourceUrl: 'https://example.test/source.json',
+        ),
+      );
+      expect(result.diagnostics, isEmpty);
+      expect(result.values, <String>[
+        'https://example.test/source.json|'
+            'https://example.test/explore|internal-9',
+      ]);
+    });
+
+    test('key / page / Env 每次求值重新注入，不跨求值残留', () async {
+      final first = await evaluator.evaluate(
+        'key = "改写"; page = "9"; Env.extra = "x";\n'
+        'key + "|" + page + "|" + Env.extra;',
+        context: const RuleContext(),
+      );
+      expect(first.diagnostics, isEmpty);
+      expect(first.values, <String>['改写|9|x']);
+
+      final second = await evaluator.evaluate(
+        'key + "|" + page + "|" + typeof Env.extra;',
+        context: const RuleContext(),
+      );
+      expect(second.diagnostics, isEmpty);
+      expect(second.values, <String>['|1|undefined']);
+    });
+  });
 }

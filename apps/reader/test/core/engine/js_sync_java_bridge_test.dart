@@ -5,6 +5,8 @@
 /// - 默认 Base64：UTF-8 字节、标准字母表、带 `=` 填充、不换行；
 /// - 单参解码：接受 URL-safe（`-`/`_`）、无填充/多填充、跳过非法字符（空白/
 ///   换行/杂字符）；畸形长度（有效字符数 mod 4 == 1）上报 `E_JS_EXCEPTION`；
+/// - `hexDecodeToString`：十六进制 → UTF-8 文本，忽略空白/非十六进制字符与
+///   可选 `0x` 前缀，奇数个有效十六进制字符上报 `E_JS_EXCEPTION`；
 /// - 重载：仅支持单参 String；多余实参明确拒绝并上报
 ///   `E_CAPABILITY_UNSUPPORTED`；非 String 实参上报 `E_JS_EXCEPTION`；
 /// - `encodeURI` 锁定策略：空格 → `%20`、`+` 原样保留、保留字符不转义、
@@ -68,6 +70,64 @@ void main() {
       expect(errors, <String>[
         '${RuleDiagnosticCode.jsException}:base64Decode',
         '${RuleDiagnosticCode.jsException}:base64Decode',
+      ]);
+    });
+
+    test('hexDecodeToString 解码十六进制文本为 UTF-8 字符串', () {
+      expect(java['hexDecodeToString']('68656c6c6f'), 'hello');
+      expect(java['hexDecodeToString']('48656C6C6F'), 'Hello');
+      expect(java['hexDecodeToString']('e4b8ade69687'), '中文');
+      // 可选 0x 前缀、空白与非十六进制字符被忽略。
+      expect(java['hexDecodeToString']('0x68656c6c6f'), 'hello');
+      expect(java['hexDecodeToString'](' 68 65\n6c 6c 6f '), 'hello');
+      expect(java['hexDecodeToString']('zz'), '');
+      expect(java['hexDecodeToString'](''), '');
+      // 非法 UTF-8 字节按 U+FFFD 替换，不抛异常。
+      expect(java['hexDecodeToString']('ff'), '\uFFFD');
+      expect(errors, isEmpty);
+
+      // 有效十六进制字符数为奇数视为畸形。
+      expect(java['hexDecodeToString']('686'), isNull);
+      expect(errors, <String>[
+        '${RuleDiagnosticCode.jsException}:hexDecodeToString',
+      ]);
+    });
+
+    test('hexDecodeToString 拒绝非 String 实参与多余实参并受长度上限约束', () {
+      expect(java['hexDecodeToString'](null), isNull);
+      expect(java['hexDecodeToString'](), isNull);
+      expect(java['hexDecodeToString']('6865', 'extra'), isNull);
+      expect(errors, <String>[
+        '${RuleDiagnosticCode.jsException}:hexDecodeToString',
+        '${RuleDiagnosticCode.jsException}:hexDecodeToString',
+        '${RuleDiagnosticCode.capabilityUnsupported}:hexDecodeToString',
+      ]);
+      errors.clear();
+
+      final limits = <String>[];
+      final limited = buildJsSyncJavaBridge(
+        onError: (code, member) => limits.add('$code:$member'),
+        maxInputLength: 8,
+        maxOutputLength: 4,
+      );
+      // 输入超限：10 字符 > 8。
+      expect(limited['hexDecodeToString']('68656c6c6f'), isNull);
+      // 输入 8 字符合法，解码结果 4 字符刚好。
+      expect(limited['hexDecodeToString']('68656c6c'), 'hell');
+      expect(limits, <String>[
+        '${RuleDiagnosticCode.resourceLimit}:hexDecodeToString',
+      ]);
+      limits.clear();
+
+      // 输出超限：输入 12 字符合法（≤64），解码结果 6 字符 > 4。
+      final outputLimited = buildJsSyncJavaBridge(
+        onError: (code, member) => limits.add('$code:$member'),
+        maxInputLength: 64,
+        maxOutputLength: 4,
+      );
+      expect(outputLimited['hexDecodeToString']('68656c6c6f6f'), isNull);
+      expect(limits, <String>[
+        '${RuleDiagnosticCode.resourceLimit}:hexDecodeToString',
       ]);
     });
 
@@ -380,6 +440,10 @@ void main() {
       expect(
         interpreter.evalToDart('java.digestHex("md5", "abc")'),
         '900150983cd24fb0d6963f7d28e17f72',
+      );
+      expect(
+        interpreter.evalToDart('java.hexDecodeToString("68656c6c6f")'),
+        'hello',
       );
       expect(
         interpreter.evalToDart(

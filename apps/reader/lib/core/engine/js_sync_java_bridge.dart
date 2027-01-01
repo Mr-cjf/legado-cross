@@ -21,6 +21,13 @@
 ///   上报 `E_JS_EXCEPTION`；空串/仅非法字符返回空字符串。字节按 UTF-8 解码，
 ///   非法字节替换为 U+FFFD（对齐 Java `new String(bytes, UTF_8)` 的替换语义），
 ///   不抛异常。
+/// - `hexDecodeToString(hex)`：单参 String，按十六进制把文本解码为字节，再按
+///   UTF-8 宽松解码为字符串（非法字节替换为 U+FFFD，不抛异常）。接受大小写
+///   十六进制数字，忽略空白与任何非十六进制字符；忽略可选的 `0x` / `0X`
+///   前缀（去掉首尾空白后判断）。有效十六进制字符数为奇数视为畸形，上报
+///   `E_JS_EXCEPTION` 并返回 null；空串/无有效十六进制字符返回空字符串。
+///   多余实参上报 `E_CAPABILITY_UNSUPPORTED`；实参缺失或非 String 上报
+///   `E_JS_EXCEPTION`；输入/输出超限上报 `E_RESOURCE_LIMIT`。
 /// - `encodeURI(str)`：采用 JavaScript `encodeURI` 的保留集合：不转义
 ///   `A–Z a–z 0–9 - _ . ! ~ * ' ( )` 与保留字符 `; , / ? : @ & = + $ #`；
 ///   其余字符按 UTF-8 字节转义为 `%XX`（大写十六进制）。因此空格 → `%20`，
@@ -111,14 +118,15 @@ const String _uriUnescaped =
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.!~*'()";
 const String _uriReserved = r';/?:@&=+$,#';
 
-/// 构造 `java` 同步桥（`base64Encode` / `base64Decode` / `encodeURI` /
-/// `md5Encode` / `base64DecodeToByteArray` / `timeFormat` / `toURL` /
-/// `digestHex` / `randomUUID` / `aesBase64DecodeToString` / `t2s` / `s2t`）。
+/// 构造 `java` 同步桥（`base64Encode` / `base64Decode` / `hexDecodeToString` /
+/// `encodeURI` / `md5Encode` / `base64DecodeToByteArray` / `timeFormat` /
+/// `toURL` / `digestHex` / `randomUUID` / `aesBase64DecodeToString` / `t2s` /
+/// `s2t`）。
 ///
 /// - [onError] 接收脱敏诊断：`(错误码, 成员名)`，成员名为
-///   `base64Encode` / `base64Decode` / `encodeURI` / `md5Encode` /
-///   `base64DecodeToByteArray` / `timeFormat` / `toURL` / `digestHex` /
-///   `randomUUID` / `aesBase64DecodeToString` / `t2s` / `s2t`。
+///   `base64Encode` / `base64Decode` / `hexDecodeToString` / `encodeURI` /
+///   `md5Encode` / `base64DecodeToByteArray` / `timeFormat` / `toURL` /
+///   `digestHex` / `randomUUID` / `aesBase64DecodeToString` / `t2s` / `s2t`。
 /// - [maxInputLength] 单次调用的输入字符数上限（默认 65536）。
 /// - [maxOutputLength] 单次调用的输出字符数（`base64DecodeToByteArray` 为
 ///   字节数）上限（默认 262144）。
@@ -190,6 +198,42 @@ Map<String, dynamic> buildJsSyncJavaBridge({
     final decoded = utf8.decode(bytes, allowMalformed: true);
     if (decoded.length > maxOutputLength) {
       onError(RuleDiagnosticCode.resourceLimit, 'base64Decode');
+      return null;
+    }
+    return decoded;
+  }
+
+  dynamic hexDecodeToStringMember([
+    dynamic input = _unset,
+    dynamic b = _unset,
+    dynamic c = _unset,
+    dynamic d = _unset,
+    dynamic e = _unset,
+    dynamic f = _unset,
+    dynamic g = _unset,
+    dynamic h = _unset,
+  ]) {
+    if (_hasExtraArgs(b, c, d, e, f, g, h)) {
+      onError(RuleDiagnosticCode.capabilityUnsupported, 'hexDecodeToString');
+      return null;
+    }
+    final text = _stringArg(input);
+    if (text == null) {
+      onError(RuleDiagnosticCode.jsException, 'hexDecodeToString');
+      return null;
+    }
+    if (text.length > maxInputLength) {
+      onError(RuleDiagnosticCode.resourceLimit, 'hexDecodeToString');
+      return null;
+    }
+    final bytes = _decodeHexBytes(text);
+    if (bytes == null) {
+      onError(RuleDiagnosticCode.jsException, 'hexDecodeToString');
+      return null;
+    }
+    final decoded = utf8.decode(bytes, allowMalformed: true);
+    if (decoded.length > maxOutputLength) {
+      onError(RuleDiagnosticCode.resourceLimit, 'hexDecodeToString');
       return null;
     }
     return decoded;
@@ -688,6 +732,7 @@ Map<String, dynamic> buildJsSyncJavaBridge({
   return <String, dynamic>{
     'base64Encode': base64EncodeMember,
     'base64Decode': base64DecodeMember,
+    'hexDecodeToString': hexDecodeToStringMember,
     'encodeURI': encodeUriMember,
     'md5Encode': md5EncodeMember,
     'base64DecodeToByteArray': base64DecodeToByteArrayMember,
@@ -1009,6 +1054,30 @@ int _hexDigit(int code) {
   if (code >= 0x41 && code <= 0x46) return code - 0x41 + 10;
   if (code >= 0x61 && code <= 0x66) return code - 0x61 + 10;
   return -1;
+}
+
+/// 十六进制文本 → 字节（`hexDecodeToString` 用）。
+///
+/// 忽略首尾空白与可选的 `0x` / `0X` 前缀，跳过任何非十六进制字符；有效
+/// 十六进制字符数为奇数视为畸形，返回 null。
+List<int>? _decodeHexBytes(String input) {
+  var text = input.trim();
+  if (text.length >= 2 &&
+      text.codeUnitAt(0) == 0x30 &&
+      (text.codeUnitAt(1) == 0x78 || text.codeUnitAt(1) == 0x58)) {
+    text = text.substring(2);
+  }
+  final digits = <int>[];
+  for (var i = 0; i < text.length; i++) {
+    final value = _hexDigit(text.codeUnitAt(i));
+    if (value >= 0) digits.add(value);
+  }
+  if (digits.length.isOdd) return null;
+  final bytes = <int>[];
+  for (var i = 0; i < digits.length; i += 2) {
+    bytes.add((digits[i] << 4) | digits[i + 1]);
+  }
+  return bytes;
 }
 
 /// 构造只读 `searchParams` 快照对象；仅提供 `get(name)` 与 `has(name)`。

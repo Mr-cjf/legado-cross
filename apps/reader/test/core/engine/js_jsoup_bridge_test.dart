@@ -4,7 +4,9 @@
 /// - `enableJsoup` 默认 false：不注入 `org` 全局对象（默认注入表不变）；
 /// - 开启后 `org.jsoup.Jsoup.parse(html)` 返回包装文档，`select` /
 ///   `selectFirst` / `text` / `attr` / `hasClass` / `nextElementSibling` /
-///   `equals` 与 Elements 的 `size` / `get` 在真实结构上语义正确；
+///   `html` / `equals` 与 Elements 的 `size` / `get` / `length` 属性 / 数字
+///   索引 `A[i]` / `html` / `toArray` 在真实结构上语义正确；
+/// - Elements 的成员方法不可枚举，`for..in` 只枚举数字索引；
 /// - 非法选择器与越界索引按空结果 / null 处理，不产生诊断；
 /// - 输入超长按上限截断，选择结果数按上限截断（不抛异常）。
 library;
@@ -122,6 +124,73 @@ void main() {
             '"tags":["连载",""]},'
             '{"title":"第二卷","linkCount":1,"hrefs":["/book/3"],"tags":[""]}]',
       ]);
+    });
+
+    test('Elements 支持 length 属性与数字索引 A[i]', () async {
+      const evaluator = JsInterpreterEvaluator(enableJsoup: true);
+
+      final result = await evaluator.evaluate(
+        'var doc = org.jsoup.Jsoup.parse(result);'
+        'var titles = doc.select(".layui-tab-item-title");'
+        'return ['
+        '  String(titles.length),'
+        '  titles[0].text(),'
+        '  titles[1].text(),'
+        '  String(titles[2] === undefined),'
+        '  String(titles[-1] === undefined),'
+        '  String(titles.length === titles.size())'
+        '].join("|");',
+        content: _html,
+        context: _context,
+      );
+
+      expect(result.diagnostics, isEmpty);
+      expect(result.values, <String>['2|第一卷|第二卷|true|true|true']);
+    });
+
+    test('Element/Elements 的 html() 返回 outerHtml 与换行连接结果', () async {
+      const evaluator = JsInterpreterEvaluator(enableJsoup: true);
+
+      final result = await evaluator.evaluate(
+        'var doc = org.jsoup.Jsoup.parse(result);'
+        'var titles = doc.select(".layui-tab-item-title");'
+        'return ['
+        '  titles[0].html(),'
+        '  titles.html()'
+        '].join("|");',
+        content: _html,
+        context: _context,
+      );
+
+      expect(result.diagnostics, isEmpty);
+      expect(result.values, <String>[
+        '<div class="layui-tab-item-title">第一卷</div>|'
+            '<div class="layui-tab-item-title">第一卷</div>\n'
+            '<div class="layui-tab-item-title">第二卷</div>',
+      ]);
+    });
+
+    test('Elements.toArray() 返回 JS 数组且 for..in 只枚举数字索引', () async {
+      const evaluator = JsInterpreterEvaluator(enableJsoup: true);
+
+      final result = await evaluator.evaluate(
+        'var doc = org.jsoup.Jsoup.parse(result);'
+        'var titles = doc.select(".layui-tab-item-title");'
+        'var arr = titles.toArray();'
+        'var keys = [];'
+        'for (var k in titles) { keys.push(k); }'
+        'return ['
+        '  String(arr.length),'
+        '  arr[0].text(),'
+        '  arr[1].text(),'
+        '  keys.join(",")'
+        '].join("|");',
+        content: _html,
+        context: _context,
+      );
+
+      expect(result.diagnostics, isEmpty);
+      expect(result.values, <String>['2|第一卷|第二卷|0,1']);
     });
 
     test('非法选择器与越界索引按空结果/null 处理', () async {
