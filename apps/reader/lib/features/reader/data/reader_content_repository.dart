@@ -503,11 +503,15 @@ class ReaderContentRepository {
       );
       final content = result.content.trim();
       final title = chapter.title;
-      // 只有 bookSourceType == 2 的图文流才使用解析块。文字来源忽略附带块：
-      // 正文为空时即便解析出图片块也按原错误路径处理，正文非空时保持纯文本，
+      // 图文流来源（bookSourceType == 2）使用解析块；文字来源仅在显式声明
+      // ruleContent.imageStyle=FULL（parser 已按图文块路径生成块）时保留块，
+      // 其余情况忽略附带块：正文为空时按原错误路径处理，正文非空时保持纯文本，
       // 避免把文字章节误判为图文流阅读模式。
       final isImageSource = readingKindOf(source) == SourceReadingKind.image;
-      final blocks = isImageSource ? result.blocks : const <ContentBlock>[];
+      final blocks =
+          (isImageSource || result.imageStyle?.mode == ContentImageMode.full)
+          ? result.blocks
+          : const <ContentBlock>[];
       if (content.isEmpty && blocks.isEmpty) {
         // 图文流书源的空章是正常状态：返回空章节，由阅读页显示空章态；
         // 不写入缓存，避免把一次空结果当成成功缓存。

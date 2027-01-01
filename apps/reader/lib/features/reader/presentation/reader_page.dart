@@ -84,6 +84,7 @@ class _ReaderPageState extends State<ReaderPage>
   ui.Image? _revealSnapshot;
   Offset? _revealOrigin;
   Size? _revealSize;
+
   /// 最近一次依赖的视口尺寸；变化（旋转 / 窗口调整）时安全结束揭示。
   Size? _revealViewport;
   late final AnimationController _revealController;
@@ -168,9 +169,13 @@ class _ReaderPageState extends State<ReaderPage>
   ModalRoute<dynamic>? _styleSheetRoute;
 
   bool get _imageMode {
-    // 有明确来源类型（bookSourceType / 外部 readingKind）时只按来源类型分派；
-    // 仅在来源元数据缺失的离线回读时才借助缓存章节的图文块兜底。
-    if (_readingKindExplicit) return _readingKind == SourceReadingKind.image;
+    // 图文流来源按来源类型分派；文字来源仅在章节带图文块（ruleContent
+    // imageStyle=FULL）时走图文流，其余保持文字排版；来源元数据缺失的离线
+    // 回读同样借助缓存章节的图文块兜底。
+    if (_readingKindExplicit) {
+      return _readingKind == SourceReadingKind.image ||
+          (_chapter?.hasBlocks ?? false);
+    }
     return _readingKind == SourceReadingKind.image ||
         (_chapter?.hasBlocks ?? false);
   }
@@ -373,7 +378,10 @@ class _ReaderPageState extends State<ReaderPage>
 
   /// 加载目录并进入阅读。刷新时可用 [restoreOffset] / [restoreFraction]
   /// 覆盖沿用位置，避免重载后回到旧偏移。
-  Future<void> _loadInitial({int? restoreOffset, double? restoreFraction}) async {
+  Future<void> _loadInitial({
+    int? restoreOffset,
+    double? restoreFraction,
+  }) async {
     if (_tocLoading || _leaving) return;
     final request = ++_bookRequestId;
     setState(() {
@@ -1518,16 +1526,12 @@ class _ReaderPageState extends State<ReaderPage>
                                 child: _buildTocPanel(
                                   onClose: () {
                                     setState(() => _tocSideOpen = false);
-                                    _restoreFocus(
-                                      _tocReturnFocus,
-                                      _tocFocus,
-                                    );
+                                    _restoreFocus(_tocReturnFocus, _tocFocus);
                                   },
                                 ),
                               ),
                             ],
-                            if (_isDesktop &&
-                                _styleSideOpen == true) ...[
+                            if (_isDesktop && _styleSideOpen == true) ...[
                               VerticalDivider(
                                 width: 1,
                                 thickness: 1,
@@ -1624,40 +1628,45 @@ class _ReaderPageState extends State<ReaderPage>
       mode,
       compactLandscape: compactLandscape,
     );
-    return Column(
-      children: [
-        _ChromeRegion(
-          visible: chromeVisible,
-          child: _imageMode
-              ? _buildImageHeader(palette)
-              : _buildTopBar(palette, compactLandscape: compactLandscape),
-        ),
-        Expanded(
-          child: RefreshIndicator(
-            key: const ValueKey('reader-content-refresh'),
-            onRefresh: _refreshChapter,
-            color: palette.accent,
-            backgroundColor: palette.surface,
-            child: _buildBodyArea(
-              mode: mode,
+    final topRegion = _ChromeRegion(
+      visible: chromeVisible,
+      child: _imageMode
+          ? _buildImageHeader(palette)
+          : _buildTopBar(palette, compactLandscape: compactLandscape),
+    );
+    final bottomRegion = _ChromeRegion(
+      visible: chromeVisible,
+      child: _imageMode
+          ? _buildImageControls(
+              palette,
+              bottom,
               compactLandscape: compactLandscape,
-            ),
-          ),
-        ),
-        _ChromeRegion(
-          visible: chromeVisible,
-          child: _imageMode
-              ? _buildImageControls(
-                  palette,
-                  bottom,
-                  compactLandscape: compactLandscape,
-                )
-              : _buildTextDock(
-                  palette,
-                  bottom,
-                  compactLandscape: compactLandscape,
-                ),
-        ),
+            )
+          : _buildTextDock(palette, bottom, compactLandscape: compactLandscape),
+    );
+    final body = RefreshIndicator(
+      key: const ValueKey('reader-content-refresh'),
+      onRefresh: _refreshChapter,
+      color: palette.accent,
+      backgroundColor: palette.surface,
+      child: _buildBodyArea(mode: mode),
+    );
+    if (_imageMode) {
+      // 图文页的工具栏与缩放/进度条始终可见，保留占位布局以免长期遮挡图片。
+      return Column(
+        children: [
+          topRegion,
+          Expanded(child: body),
+          bottomRegion,
+        ],
+      );
+    }
+    // 正文与上下菜单叠放：菜单只是覆盖层，隐藏后正文铺满整屏，不再留下占位空白。
+    return Stack(
+      children: [
+        Positioned.fill(child: body),
+        Positioned(top: 0, left: 0, right: 0, child: topRegion),
+        Positioned(left: 0, right: 0, bottom: 0, child: bottomRegion),
       ],
     );
   }
@@ -2408,10 +2417,7 @@ class _ReaderPageState extends State<ReaderPage>
     );
   }
 
-  Widget _buildBodyArea({
-    required ReaderPageMode mode,
-    required bool compactLandscape,
-  }) {
+  Widget _buildBodyArea({required ReaderPageMode mode}) {
     final palette = _palette;
     final toc = _toc;
     final chapter = _chapter;
@@ -2533,12 +2539,7 @@ class _ReaderPageState extends State<ReaderPage>
     return LayoutBuilder(
       builder: (context, constraints) {
         if (mode == ReaderPageMode.scroll) {
-          return _buildScrollLayout(
-            constraints,
-            chapter,
-            palette,
-            compactLandscape: compactLandscape,
-          );
+          return _buildScrollLayout(constraints, chapter, palette);
         }
         return _buildPagedLayout(constraints, chapter, palette);
       },
@@ -2609,7 +2610,8 @@ class _ReaderPageState extends State<ReaderPage>
       1.0,
       math.min(availWidth - horizontalPadding * 2, 690.0),
     );
-    final verticalPadding = math.min(18.0, availHeight * 0.06);
+    // 菜单改为覆盖层后正文不再让位，上下只保留极小的呼吸间距。
+    const verticalPadding = 8.0;
     final contentHeight = math.max(1.0, availHeight - verticalPadding * 2);
     const columnGap = 36.0;
     final columns = contentWidth >= 660 ? 2 : 1;
@@ -2754,9 +2756,8 @@ class _ReaderPageState extends State<ReaderPage>
   Widget _buildScrollLayout(
     BoxConstraints constraints,
     ChapterText chapter,
-    ReaderThemePalette palette, {
-    required bool compactLandscape,
-  }) {
+    ReaderThemePalette palette,
+  ) {
     if (_scrollNeedRestore) {
       _scrollNeedRestore = false;
       WidgetsBinding.instance.addPostFrameCallback(
@@ -2797,13 +2798,9 @@ class _ReaderPageState extends State<ReaderPage>
           ),
           padding: EdgeInsets.fromLTRB(
             horizontalPadding,
-            compactLandscape
-                ? 28
-                : windowWidth < 600
-                ? 33
-                : 54,
+            12,
             horizontalPadding,
-            windowWidth < 600 ? 58 : 90,
+            16,
           ),
           child: Center(
             child: ConstrainedBox(
@@ -3015,7 +3012,7 @@ Widget _readerTextButton(
   );
 }
 
-/// 顶栏 / 底栏的显隐过渡（保留占位，避免正文区域尺寸变化引起重新分页）。
+/// 顶栏 / 底栏的显隐过渡：仅控制覆盖层的透明度与可交互性，不占正文尺寸。
 class _ChromeRegion extends StatelessWidget {
   const _ChromeRegion({required this.visible, required this.child});
 

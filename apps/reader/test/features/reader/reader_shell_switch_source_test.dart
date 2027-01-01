@@ -63,7 +63,16 @@ const _secondChapters = [
 
 const _firstOpening = '松窗书房正文';
 const _secondOpening = '白鹭书屋正文';
-const _firstContents = [
+
+/// 长章节填充段：让第 2 章在手机视口下超过一屏，
+/// 滚动模式恢复时才不会走「整章不足一屏视为已读完整章」的分支，字符偏移才能被断言保留。
+String _fillerParagraphs(int count) => List.generate(
+  count,
+  (index) =>
+      '第${index + 7}段：潮声退去后石阶上留着一层亮，守夜人把灯举高，照见远处归航的桅影。',
+).join('\n');
+
+final _firstContents = <String>[
   '$_firstOpening：开篇的灯塔在雾里明明灭灭，守夜人提着灯走上石阶。\n'
       '第二段：潮声一层层推上岸，把旧木牌打得发亮。\n'
       '第三段：她在门口停下，听见远处传来船笛。',
@@ -72,11 +81,12 @@ const _firstContents = [
       '第三段：她记下了退潮的时刻，又回头望了一眼灯塔。\n'
       '第四段：风从海面吹来，带着咸味和远处的钟声。\n'
       '第五段：她把纸条折好，放回外套的内袋。\n'
-      '第六段：夜色渐深，港口的灯一盏接一盏亮起。',
+      '第六段：夜色渐深，港口的灯一盏接一盏亮起。\n'
+      '${_fillerParagraphs(30)}',
   '$_firstOpening：雨夜里，油灯的光在窗上晃成一小团暖黄。\n'
       '第二段：她合上日志，听见屋檐滴水的声音。',
 ];
-const _secondContents = [
+final _secondContents = <String>[
   '$_secondOpening：清晨的渡船离岸，甲板上堆着几只旧木箱。\n'
       '第二段：远岸的灯塔在薄雾里只剩一个影子。',
   '$_secondOpening：清晨的潮沟里浮着一层薄雾，白鹭贴着水面飞过。\n'
@@ -84,7 +94,8 @@ const _secondContents = [
       '第三段：他检查了灯芯和透镜，确认每颗螺丝都紧着。\n'
       '第四段：远处的渔船拉响了汽笛，惊起一片水鸟。\n'
       '第五段：他在日志上写下日期，又添了一句今天的风向。\n'
-      '第六段：黄昏时分，灯塔的光束扫过整个港湾。',
+      '第六段：黄昏时分，灯塔的光束扫过整个港湾。\n'
+      '${_fillerParagraphs(30)}',
   '$_secondOpening：长夜将尽，灯室里的铜件泛着微光。\n'
       '第二段：他把最后一罐灯油放回木架。',
 ];
@@ -123,7 +134,7 @@ class _ShellContent extends ReaderContentRepository {
     Map<String, List<String>>? contents,
   }) : _contents =
            contents ??
-           const {
+           {
              'https://one.example': _firstContents,
              'https://two.example': _secondContents,
            },
