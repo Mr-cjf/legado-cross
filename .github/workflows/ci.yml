@@ -561,7 +561,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          # ci_restore_mtime.py 需要用 git 历史计算上次构建到 HEAD 的未变更文件。
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@v5
@@ -572,22 +571,8 @@ jobs:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
           cache: true
-      - name: 缓存 macOS 编译中间产物
-        uses: actions/cache@v4
-        with:
-          path: |
-            apps/reader/build/macos/Build/Intermediates.noindex
-            ~/Library/Caches/CocoaPods
-          key: xcode-macos-${{ runner.os }}-${{ hashFiles('apps/reader/pubspec.lock') }}-${{ github.sha }}
-          restore-keys: |
-            xcode-macos-${{ runner.os }}-${{ hashFiles('apps/reader/pubspec.lock') }}-
-      - name: 恢复未变更源文件的修改时间
-        run: python3 scripts/ci_restore_mtime.py --intermediates apps/reader/build/macos/Build/Intermediates.noindex
       - name: 构建 macOS release
         run: bash scripts/build.sh macos release
-      - name: 记录本次编译快照版本
-        if: success()
-        run: python3 scripts/ci_restore_mtime.py --intermediates apps/reader/build/macos/Build/Intermediates.noindex --mark
       - name: 签名与公证（凭据缺失时标记 unsigned）
         id: sign
         env:

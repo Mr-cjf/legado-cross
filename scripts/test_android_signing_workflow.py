@@ -623,16 +623,11 @@ class SigningWorkflowContractTest(unittest.TestCase):
         blocks = self._job_blocks()
         self.assertIn("timeout-minutes: 5", blocks["select-targets"])
         release = blocks["build-macos-release"]
-        self.assertIn("缓存 macOS 编译中间产物", release)
-        self.assertIn(
-            "key: xcode-macos-${{ runner.os }}-${{ hashFiles('apps/reader/pubspec.lock') }}-${{ github.sha }}",
-            release,
-        )
-        for step in (
-            "python3 scripts/ci_restore_mtime.py --intermediates apps/reader/build/macos/Build/Intermediates.noindex",
-            "python3 scripts/ci_restore_mtime.py --intermediates apps/reader/build/macos/Build/Intermediates.noindex --mark",
-        ):
-            self.assertIn(step, release)
+        self.assertNotIn("缓存 macOS 编译中间产物", release)
+        self.assertNotIn("xcode-macos-", release)
+        self.assertNotIn("Intermediates.noindex", release)
+        self.assertNotIn("ci_restore_mtime", release)
+        self.assertFalse((REPO / "scripts" / "ci_restore_mtime.py").exists())
         for name in ("build-macos-release", "build-macos", "build-ios"):
             block = blocks[name]
             self.assertNotIn("缓存 Swift Package Manager 依赖", block, name)
