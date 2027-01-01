@@ -1,9 +1,25 @@
-/// 正文里字面 Unicode 转义序列（`\uXXXX` / `\u{...}`）的有界解码。
+/// 正文里字面转义序列（Unicode `\uXXXX` / `\u{...}` 与 JSON 字符串转义）
+/// 的有界解码。
 ///
 /// 部分书源接口把正文以 JSON 字符串二次下发（或转义未还原），客户端拿到的
 /// 正文字面上就是 `\u53ea\u3002`、`\u003cbr\u003e` 这类**字面**转义序列。
-/// 本模块只把它们还原成字符，不做完整的 JSON 解码，也不改动其它反斜杠
-/// 转义，因此对正常正文是恒等变换、可安全地重复调用。
+/// 本模块只把它们还原成字符，不做完整的 JSON 解析。
+///
+/// 三个入口（幂等性不同，调用方注意）：
+/// - [decodeUnicodeEscapes]：只处理 `\uXXXX` / `\u{...}`（见下文）；有界
+///   多轮扫描，在默认 maxPasses=2 下，对嵌套深度不超过可解上限的输入
+///   **幂等**；更深嵌套再次调用会继续解码（调用链只调一次）；
+/// - [decodeJsonStringEscapes]：只处理 JSON 字符串转义（`\/`、`\"`、`\\`、
+///   `\n`、`\r`、`\t`、`\b`、`\f`），单趟扫描、不做多轮重复解码，**非幂等**
+///   （`\\n` 一次调用得字面 `\n`，再次调用才变换行）；
+/// - [normalizeEscapedBody]：组合入口，顺序固定为
+///   `decodeJsonStringEscapes → decodeUnicodeEscapes`，但**仅当文本含 JSON
+///   转义特征 `\/` 或 `\"` 时才执行 `decodeJsonStringEscapes`**，否则只做
+///   `decodeUnicodeEscapes`——这样 Windows 路径 `C:\new`、`D:\temp` 里的
+///   `\n`、`\t` 不会被当作 JSON 转义改坏；只应调用一次。已知取舍：同一段
+///   文本里若同时含 `\/`（或 `\"`）与 `C:\new`，JSON 转义解码会被触发，
+///   `C:` 后的 `\n` 会被解成真换行（路径文本在 JSON 片段里本就应写作
+///   `C:\\new`，此处不做上下文区分）。
 ///
 /// 处理范围（仅这两类）：
 /// - `\uXXXX`：4 位十六进制（大小写不限）。高/低代理对（如
@@ -25,7 +41,9 @@
 ///
 /// 有界与幂等：解码可能产生新的字面序列（如 `\u005cu0041` 第一轮得到
 /// `\u0041`，第二轮得到 `A`），所以最多迭代 [maxPasses] 轮（默认 2）；
-/// 某一轮输出与输入一致时立即停止。对同一输入再次调用结果不变。
+/// 某一轮输出与输入一致时立即停止。在默认 maxPasses=2 下，对嵌套深度不超过
+/// 可解上限的输入幂等；更深嵌套（如 `\u005cu005cu0041` 两轮后停在
+/// `\u0041`，再次调用才会得到 `A`）再次调用会继续解码（调用链只调一次）。
 library;
 
 /// 把正文中的字面 `\uXXXX` / `\u{...}` 序列解码为对应字符，其余文本原样保留。
@@ -42,6 +60,104 @@ String decodeUnicodeEscapes(String input, {int maxPasses = 2}) {
     current = next;
   }
   return current;
+}
+
+/// 把正文中的 JSON 字符串转义还原为对应字符，其余文本原样保留。
+///
+/// 处理范围（仅 JSON 字符串的 8 种转义）：
+/// - `\/` → `/`、`\"` → `"`、`\\` → `\`；
+/// - `\n` → 换行（0x0A）、`\r` → 回车（0x0D）、`\t` → 制表（0x09）、
+///   `\b` → 退格（0x08）、`\f` → 换页（0x0C）。
+///
+/// 单趟扫描、**不做多轮重复解码**：`\\n`（被转义的反斜杠后跟 `n`）只还原为
+/// 字面 `\n` 两个字符，不会继续变成换行；再次调用才会把字面 `\n` 变换行，
+/// 因此调用方只应执行一次（见 [normalizeEscapedBody]）。
+///
+/// 不处理（原样保留）：
+/// - `\uXXXX` / `\u{...}`：交给 [decodeUnicodeEscapes]；
+/// - 孤立反斜杠（如 `C:\path` 的 `\p`）与非 JSON 转义：保留反斜杠与下一字符；
+/// - 无 `\` 的普通文本：直接返回 [input] 本身（不分配、不扫描）。
+String decodeJsonStringEscapes(String input) {
+  if (input.isEmpty || !input.contains(_literalBackslash)) return input;
+  final out = StringBuffer();
+  var cursor = 0;
+  while (cursor < input.length) {
+    final slash = input.indexOf(_literalBackslash, cursor);
+    if (slash < 0) {
+      out.write(input.substring(cursor));
+      break;
+    }
+    if (slash > cursor) out.write(input.substring(cursor, slash));
+    if (slash + 1 >= input.length) {
+      // 末尾孤立反斜杠：原样保留。
+      out.write(_literalBackslash);
+      break;
+    }
+    final next = input.codeUnitAt(slash + 1);
+    final replacement = _jsonEscapeReplacement(next);
+    if (replacement == null) {
+      // 非 JSON 转义（含 `\u`）：反斜杠与下一字符原样保留并一起跳过，
+      // 避免把下一字符再当成转义起点。
+      out.write(input.substring(slash, slash + 2));
+      cursor = slash + 2;
+      continue;
+    }
+    out.write(replacement);
+    cursor = slash + 2;
+  }
+  return out.toString();
+}
+
+/// 正文转义规范化的组合入口：含 JSON 转义特征时先解 JSON 字符串转义，
+/// 再解字面 `\uXXXX`。
+///
+/// 触发条件：只有文本含 `\/` 或 `\"`（JSON 字符串转义特征）时才调用
+/// [decodeJsonStringEscapes]；否则跳过 JSON 转义解码，避免把 `C:\new`、
+/// `D:\temp` 这类 Windows 路径里的 `\n`、`\t` 误改成换行/制表。
+///
+/// 顺序不可颠倒：`\u005c\u006e` 若先解 `\u` 会得到字面 `\n`，再跑 JSON
+/// 转义解码就会被误变成换行；按本顺序则（即使触发）JSON 转义解码不命中
+/// （`\u` 不在其处理范围），再由 [decodeUnicodeEscapes] 得到字面 `\n` 两字符。
+///
+/// 非幂等：触发 JSON 转义解码时，`\\n` 一次调用得字面 `\n`，再次调用才会
+/// 变换行，因此调用方只应调用一次。
+///
+/// 已知取舍（副作用）：触发条件是整段文本含 `\/` 或 `\"`，判定是全局的。
+/// 同一段文本里既有 `\/` 又有 Windows 路径 `C:\new` 时，`C:` 后的 `\n`
+/// 也会被 `decodeJsonStringEscapes` 解成真换行（`D:\temp` 的 `\t` 同理变
+/// 制表符）；只有不含 JSON 转义特征的文本才保证路径原样保留。
+String normalizeEscapedBody(String input) {
+  final hasJsonEscapeSignature =
+      input.contains(_literalEscapedSlash) ||
+      input.contains(_literalEscapedQuote);
+  final unescaped = hasJsonEscapeSignature
+      ? decodeJsonStringEscapes(input)
+      : input;
+  return decodeUnicodeEscapes(unescaped);
+}
+
+/// 单个 JSON 转义字符对应的替换文本；不是 JSON 转义时返回 `null`。
+String? _jsonEscapeReplacement(int codeUnit) {
+  switch (codeUnit) {
+    case _quoteDouble:
+      return '"';
+    case _backslash:
+      return _literalBackslash;
+    case _slash:
+      return '/';
+    case _lowerN:
+      return '\n';
+    case _lowerR:
+      return '\r';
+    case _lowerT:
+      return '\t';
+    case _lowerB:
+      return '\b';
+    case _lowerF:
+      return '\f';
+    default:
+      return null;
+  }
 }
 
 /// 单轮扫描：只替换可解码的 `\uXXXX` / `\u{...}`；一轮无变化时返回 [input]
@@ -165,11 +281,24 @@ const String _literalDoubleBackslash = r'\\';
 /// 字面 `\u` 前缀（raw string：`r'\u'`）。
 const String _literalUnicodePrefix = r'\u';
 
+/// 字面转义斜杠 `\/`（JSON 字符串转义特征之一）。
+const String _literalEscapedSlash = r'\/';
+
+/// 字面转义引号 `\"`（JSON 字符串转义特征之一）。
+const String _literalEscapedQuote = r'\"';
+
 /// 字面 `}`（用于 `\u{...}` 收尾查找）。
 const String _literalCloseBrace = '}';
 
 const int _backslash = 0x5C;
 const int _lowerU = 0x75;
+const int _quoteDouble = 0x22;
+const int _slash = 0x2F;
+const int _lowerN = 0x6E;
+const int _lowerR = 0x72;
+const int _lowerT = 0x74;
+const int _lowerB = 0x62;
+const int _lowerF = 0x66;
 const int _openBrace = 0x7B;
 const int _maxCodePoint = 0x10FFFF;
 const int _planarCodePointBase = 0x10000;

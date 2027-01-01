@@ -16,9 +16,9 @@ import '../models/book_source.dart';
 import '../models/rules.dart';
 import 'browser_await_target.dart';
 import 'challenge_detector.dart';
+import 'body_text_normalizer.dart';
 import 'content_block_extractor.dart';
 import 'content_blocks.dart';
-import 'html_formatter.dart';
 import 'js_static.dart';
 import 'literal_image_array_rule.dart';
 import 'login_check_js.dart';
@@ -26,7 +26,6 @@ import 'offline_sample.dart';
 import 'parse_models.dart';
 import 'parser_exception.dart';
 import 'source_dispatch.dart';
-import 'unicode_escapes.dart';
 import 'url_utils.dart';
 
 /// 书源解析层：以 [RuleEngine] 与 [SourceHttpClient] 契约为依赖，
@@ -2191,19 +2190,20 @@ class SourceParser {
       if (visited.contains(nextUrl)) break;
       currentUrl = nextUrl;
     }
-    var rawContentText = segments.join('\n');
     // 识别到图片块时：blocks 承载有序图文流，content 保留清理后的文本部分
     // （纯图正文 content 可为空串）；纯文本正文 blocks 保持空列表，content
     // 维持原有文本语义。
     final hasImages =
         chapterBlocks.any((block) => block.isImage) &&
         (source.bookSourceType == bookSourceTypeImage || fullImageStyle);
-    // 文本路径：正文值若仍是 HTML（`@html` 取到的 outerHtml），先转成分段
-    // 纯文本再做 replaceRegex —— 顺序与 Legado 一致。图文块路径的文本由
-    // blocks 承载，保持原样。
-    if (!hasImages) {
-      rawContentText = _formatContentHtml(rawContentText);
-    }
+    // 文本路径：按页规范化后再合并（内联 JSON 片段逐页提取 + 转义解码 +
+    // HTML 清洗），再做 replaceRegex —— 顺序与 Legado 一致。对整章一次性
+    // 提取只会拿到第一个 `content`，后续页正文会被丢弃。图文块路径的文本
+    // 由 blocks 承载（块文本在 content_block_extractor 内同样规范化），
+    // rawContentText 保持原样供 sourceRegex 提取资源。
+    var rawContentText = hasImages
+        ? segments.join('\n')
+        : segments.map(_formatContentHtml).join('\n');
     final orderedPages = pages.isEmpty ? chapterUrl : pages.last;
     // `replaceRegex` 的脚本求值上下文：与规则求值同一套书源快照，页面
     // 地址取最后一页（与下方资源提取一致）。
@@ -2475,10 +2475,10 @@ class SourceParser {
         result.add(block);
         continue;
       }
-      // 字面 `\uXXXX` 转义先解码，再执行 replaceRegex（与文本路径的
-      // decode → format → replaceRegex 顺序一致）；块文本可能已解码过，
-      // 这里的解码幂等。
-      var text = decodeUnicodeEscapes(block.text);
+      // 块文本在 buildPageContentBlocks / _normalizeBlockText 里已单次规范化
+      // （JSON 字符串转义与 `\uXXXX`）；这里不再重复解码：`decodeJsonStringEscapes`
+      // 非幂等，`\\n` 二次解码会从字面 `\n` 变成真换行。
+      var text = block.text;
       if (pattern.isNotEmpty) {
         text = await _applyReplaceRegex(
           text,
@@ -4098,18 +4098,9 @@ class SourceParser {
     return (values: values, text: values.join('\n'), diagnostics: diagnostics);
   }
 
-  /// 文本路径的正文 HTML → 分段纯文本（Legado `HtmlFormatter.format` 的
-  /// 等价步骤）：只在文本呈现完整 HTML 标签形态时才转换（`a<b`、`x < y`
-  /// 这类纯文本比较符原样保留）；`<img>` 与其它标签一并删除。
-  ///
-  /// 转换前先解码正文里的字面 Unicode 转义（[decodeUnicodeEscapes]）：
-  /// `\u003cbr\u003e` 这类编码后的标签解码成真实标签后，才能被同一套
-  /// HTML 清洗处理；解码后仍是纯文本（含比较符）时原样返回。
-  static String _formatContentHtml(String text) {
-    final decoded = decodeUnicodeEscapes(text);
-    if (!HtmlFormatter.looksLikeHtml(decoded)) return decoded;
-    return HtmlFormatter.format(decoded);
-  }
+  /// 单页正文文本规范化：内联 JSON 片段提取 + 转义解码 + HTML 清洗，
+  /// 规则统一收敛在 [normalizeBodyText]（与图文块文本、旧缓存兜底共用）。
+  static String _formatContentHtml(String text) => normalizeBodyText(text);
 
   /// 是否含 `<img` 标签（大小写不敏感；`<image` 等标签名不同的不算）。
   static final RegExp _imageTagPattern = RegExp(

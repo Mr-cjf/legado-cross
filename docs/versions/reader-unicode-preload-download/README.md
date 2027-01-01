@@ -6,9 +6,9 @@
 | 需求名称 | 正文乱码修复（字面 `\uXXXX` 解码与 HTML 清洗顺序修正）、章节预加载（0–24 可调）与整本下载（Android 前台服务保活） |
 | 绑定功能分支 | `dsh-4b163297-f5d5` |
 | 目标合并分支 | main |
-| 需求状态 | 开发中（正文修复、章节预加载、整本下载 Dart 侧与 UI 已实现，本地 `flutter analyze --no-pub` 0 issue、全量 `flutter test --no-pub --concurrency=4` 4252 通过 / 0 失败 / 14 跳过；Android 前台服务壳 `ReaderDownloadService` / `ReaderDownloadChannel`、manifest 权限与通知图标已实现但**未编译、未实机**；六端构建与真机未做；文档同步完成） |
+| 需求状态 | 开发中（正文修复、章节预加载、整本下载 Dart 侧与 UI 已实现，本地 `flutter analyze --no-pub` 0 issue、全量 `flutter test --no-pub --concurrency=4` 4638 通过 / 0 失败 / 14 跳过；Android 前台服务壳 `ReaderDownloadService` / `ReaderDownloadChannel`、manifest 权限与通知图标已实现但**未编译、未实机**；六端构建与真机未做；按 main 上 fcf9b3a 门禁政策（删除 Flutter 测试代码），测试文件改动不随 PR 提交；文档同步完成） |
 | 创建日期 | 2027-01-01 |
-| 更新日期 | 2027-01-01 |
+| 更新日期 | 2027-01-02（本轮扩展由 reader-body-json-residue 承接，见变更记录末行） |
 
 ## 背景与目标
 
@@ -30,9 +30,9 @@
 **本分支包含：**
 
 - **正文乱码修复**
-  - `apps/reader/lib/core/parser/unicode_escapes.dart`：新增 `decodeUnicodeEscapes(String input, {int maxPasses = 2})`——只解码字面 `\uXXXX`（4 位十六进制，大小写不限）与 `\u{1-6 位十六进制}`；高/低代理对合并为一个码点，孤立代理与超出 Unicode 范围的原样保留；`\\` 成对反斜杠整体不当作转义起点；`\n`、`\t`、`\"` 等其它转义不动；最多迭代 2 轮，某轮无变化即停止，对正常正文是恒等变换、可重复调用。
-  - 4 处挂载：正文文本链 `SourceParser._formatContentHtml`（`source_parser.dart:3752`，由 `:1869` 调用）、图文/块路径 `SourceParser._finalizeChapterBlocks`（`source_parser.dart:2145`）、文字块规范化 `content_block_extractor.dart:314`（`_normalizeBlockText`）、缓存读回 `reader_content_repository.dart:474`（正文）与 `:507`（`_decodeBlockTexts` 块文本）。
-  - `apps/reader/lib/core/parser/html_formatter.dart`：处理顺序改为「空白/不可见实体预处理 → 单次实体解码（`:79`）→ 剥标签（`:83`）→ 折叠空白」，实体解码出的真实标签（`&lt;br /&gt;` → `<br />`）按标签语义分段或删除；`&amp;lt;` 一次解码只得到 `&lt;`，保持单次解码契约。
+  - `apps/reader/lib/core/parser/unicode_escapes.dart`：新增 `decodeUnicodeEscapes(String input, {int maxPasses = 2})`——只解码字面 `\uXXXX`（4 位十六进制，大小写不限）与 `\u{1-6 位十六进制}`；高/低代理对合并为一个码点，孤立代理与超出 Unicode 范围的原样保留；`\\` 成对反斜杠整体不当作转义起点；`\n`、`\t`、`\"` 等其它转义不动；最多迭代 2 轮，某轮无变化即停止，对正常正文是恒等变换、可重复调用（`decodeUnicodeEscapes` 在 `:53`，有界轮次 `:57-61`，代理对 `:212-220`，`\u{...}` `:229`）。本轮（[reader-body-json-residue](../reader-body-json-residue/README.md)）已扩展：新增 `decodeJsonStringEscapes`（`:80`，单趟 8 种 JSON 转义 `\/` `\"` `\\` `\n` `\r` `\t` `\b` `\f`）与 `normalizeEscapedBody`（`:129`，仅当文本含 `\/` 或 `\"` 时先解 JSON 转义再解 `\uXXXX`），边界见新文档。
+  - 4 处挂载（本轮已统一收敛为 `normalizeBodyText`，`body_text_normalizer.dart:20`，见 [reader-body-json-residue](../reader-body-json-residue/README.md)）：正文文本链 `SourceParser._formatContentHtml`（`source_parser.dart:4103`，由 `:2206` 调用）、图文/块路径 `SourceParser._finalizeChapterBlocks`（`source_parser.dart:2465`，不再重复解码）、文字块规范化 `content_block_extractor.dart:310`（`_normalizeBlockText`，`:315` 调 `normalizeBodyText`）、缓存读回 `reader_content_repository.dart:457`（`_readStoredChapter` 正文，`:484`）与 `:511`（`_decodeBlockTexts` 块文本，`:520`）。
+  - `apps/reader/lib/core/parser/html_formatter.dart`：处理顺序改为「空白/不可见实体预处理 → 单次实体解码（`:85`）→ 剥标签（`:89`）→ 折叠空白」（`_format` `:67`），实体解码出的真实标签（`&lt;br /&gt;` → `<br />`）按标签语义分段或删除；`&amp;lt;` 一次解码只得到 `&lt;`，保持单次解码契约。
 - **章节预加载**
   - `ReaderSettings.preloadChapterCount`（`reader_settings.dart:262`）：默认 `defaultPreloadChapterCount = 1`，范围 `minPreloadChapterCount = 0` / `maxPreloadChapterCount = 24`（`:221-223`），`copyWith` 与 `fromJson` 均按 0–24 夹紧（`:320-321`、`:396-399`），随设置 JSON 持久化（键 `preloadChapterCount`，`:338`）。
   - `ReaderContentRepository.prefetchAfter`（`reader_content_repository.dart:658`）：按 bookId 串行队列（`:688` `_runPrefetchTask`）、待处理章节去重、已缓存章节跳过（`cachedChapterIndexes`）、前台与预取共享在途请求（`_chapterInflight`）；下载运行中跳过（`isDownloadingBook` 钩子，`:109`）；清理缓存推进队列版本，中止旧预取（`clearBookCache`，`:815`）。
@@ -43,14 +43,14 @@
   - UI 与接线：`reader_download_sheet.dart` 下载面板；阅读页顶栏下载按钮（文本模式，`reader_page.dart:2200-2208`）、图文更多菜单「下载」项（`reader_page.dart:2426-2435`）、详情页「下载整本」按钮（`book_detail_page.dart:1213-1219`）；壳层 `_downloadCallback` / `_openDownloadSheet`（`reader_shell.dart:473-481`）把入口接到面板；`main.dart` 创建全应用单例管理器（`:106`），把 `manager.isDownloading` 接到 `controller.downloadRunning` 与 `content.isDownloadingBook`（`:111-112`），首帧后恢复下载状态（`_initDownload`，`:375`）。
   - Android 前台服务保活（`legado/reader_download` 通道）：`android/app/src/main/kotlin/dev/example/legado_cross/ReaderDownloadService.kt`（前台服务 `:25`、通知渠道 `reader_download`、`start` `:185` / `updateProgress` `:194` / `stop` `:203` / `stopAll` `:211`）、`ReaderDownloadChannel.kt`（通道处理 `:36`、Android 13+ 通知权限请求 `:74`）、`MainActivity.kt` 注册通道（`:66-70`）与销毁时 `stopAll`（`:85`）＋ `AndroidManifest.xml` 权限 `FOREGROUND_SERVICE` / `FOREGROUND_SERVICE_DATA_SYNC` / `POST_NOTIFICATIONS` 与服务组件 `.ReaderDownloadService`（`foregroundServiceType="dataSync"`）＋ 通知小图标 `res/drawable/ic_reader_download.xml`。**原生改动已落地但未编译、未实机**（见「依赖与待确认事项」）。
 - **测试**
-  - 新增：`test/core/parser/unicode_escapes_test.dart`（13 项）、`test/features/reader/reader_prefetch_trigger_test.dart`（2 项）、`test/features/reader/reader_download_entry_test.dart`（5 项）、`reader_download_sheet_test.dart`（7 项）、`reader_download_wiring_test.dart`（3 项）、`test/services/reader_download/`（`reader_download_bridge_test` 5 项、`reader_download_manager_test` 21 项、`reader_download_models_test` 7 项、`reader_download_store_test` 9 项）。
-  - 修改：`test/core/parser/{html_formatter_test,content_test,content_blocks_test,content_source_blocks_test}.dart`、`test/features/reader/{reader_content_repository_test,reader_controller_test,reader_settings_test,settings_preferences_test,settings_route_test}.dart`。
+  - 新增：`test/core/parser/unicode_escapes_test.dart`（13 项，本轮扩至 24 项）、`test/core/parser/json_content_extractor_test.dart`（14 项，本轮 reader-body-json-residue 新增）、`test/features/reader/reader_prefetch_trigger_test.dart`（2 项）、`test/features/reader/reader_download_entry_test.dart`（5 项）、`reader_download_sheet_test.dart`（7 项）、`reader_download_wiring_test.dart`（3 项）、`test/services/reader_download/`（`reader_download_bridge_test` 5 项、`reader_download_manager_test` 21 项、`reader_download_models_test` 7 项、`reader_download_store_test` 9 项）。
+  - 修改：`test/core/parser/{html_formatter_test,content_test,content_blocks_test,content_source_blocks_test}.dart`、`test/features/reader/{reader_content_repository_test,reader_controller_test,reader_settings_test,settings_preferences_test,settings_route_test}.dart`；本轮（reader-body-json-residue）在此基础上更新 `unicode_escapes_test.dart`、`content_test.dart`、`content_blocks_test.dart`、`content_source_blocks_test.dart`、`reader_content_repository_test.dart`，并新增 `json_content_extractor_test.dart`。
 - **文档**：本文件、[版本索引](../README.md) 登记、[视觉规范](../../design/modu-ui-handoff/visual-spec.md) §16.7（下载入口、下载面板、设置「预加载章数」行）、[平台矩阵](../../platform-matrix.md) 验收状态。
 
 **明确排除：**
 
 - **`@js:` 正文后处理截断不在本期修复**，登记为已知限制（不在本分支处理，后续需求单独立项）。
-- 不做完整 JSON 解码，不处理 `\n` / `\t` / `\"` 等其它转义，不改动非 `\u` 转义的正文。
+- 本轮（[reader-body-json-residue](../reader-body-json-residue/README.md)）已扩展：新增 JSON 字符串转义解码（`\/`、`\"`、`\\`、`\n`、`\r`、`\t`、`\b`、`\f`，仅当文本含 `\/` 或 `\"` 时触发）与内联 JSON 片段 `content` 字段提取；原「只解字面 `\uXXXX`、不处理其它转义」的限制已被该需求取代，其余排除项不变。
 - 不改业务数据模型与既有章节缓存 schema（继续使用 v2 缓存键）。
 - 不做原生侧下载：下载调度与缓存写入都在 Dart 侧，Android 前台服务只保活与展示通知；进程被杀即停止，恢复后按已缓存跳过续传。
 - 不改 Web 原型（`docs/design/modu-ui-handoff/prototype/` 不新增下载面板与预加载设置项），只回写视觉规范。
@@ -61,8 +61,8 @@
 ### 正文乱码修复
 
 - 书源把正文当 JSON 字符串二次下发时，客户端拿到的字面 `\uXXXX` 在进入正文规范化前先解码；`\u003cbr\u003e` 解码出 `<br>` 后由同一套 HTML 清洗分段，不再残留字面标签文本。
-- 解码边界：`\u0041` → `A`；`\uD83D\uDE00` → 😀（代理对合并）；孤立高/低代理原样保留（不替换为 U+FFFD）；`\u{1F600}` → 😀，超出 `0x10FFFF` 或落在代理区的原样保留；`\\u0041` 整体保持原样；`\n`、`\t`、`\"` 等其它转义不动；最多 2 轮（`\u005cu0041` 第一轮得 `\u0041`，第二轮得 `A`），某轮无变化立即停止，重复调用结果不变。
-- 4 处挂载保证同一章在「解析 → 图文块 → 写缓存 → 读缓存 → 块文本」任一路径拿到的正文都不含字面转义；已解码的块再解码是恒等变换（幂等），不会破坏旧缓存与正常正文。
+- 解码边界：`\u0041` → `A`；`\uD83D\uDE00` → 😀（代理对合并）；孤立高/低代理原样保留（不替换为 U+FFFD）；`\u{1F600}` → 😀，超出 `0x10FFFF` 或落在代理区的原样保留；`\\u0041` 整体保持原样；`\n`、`\t`、`\"` 等其它转义不动；最多 2 轮（`\u005cu0041` 第一轮得 `\u0041`，第二轮得 `A`），某轮无变化立即停止，重复调用结果不变。本轮（[reader-body-json-residue](../reader-body-json-residue/README.md)）扩展：组合入口 `normalizeEscapedBody` 在文本含 `\/` 或 `\"` 时先解 JSON 字符串转义再解 `\uXXXX`（单次、非幂等；`\\u0041` 在该触发路径下经 JSON 解码为字面 `\u0041` 后再解为 `A`，最多两层）；不含触发特征时 `C:\new`、`D:\temp` 等 Windows 路径原样保留。
+- 4 处挂载已统一收敛为 `normalizeBodyText`（`body_text_normalizer.dart:20`：内联 JSON 片段提取 → 转义解码 → HTML 清洗），保证同一章在「解析 → 图文块 → 写缓存 → 读缓存 → 块文本」任一路径拿到的正文都不含字面转义与 JSON 字段残留；新缓存写入时带 `escapesNormalized: true` 标记、读回不再二次解码（`decodeJsonStringEscapes` 非幂等），旧缓存（无标记）一次性提取+解码兜底、缓存文件不改写；详见 [reader-body-json-residue](../reader-body-json-residue/README.md)。
 - `HtmlFormatter` 先解实体再剥标签：`&lt;br /&gt;` 解码后的 `<br />` 被删除并分段；`a &lt; b` 解码出的 `<` 不是标签，按纯文本比较符保留；`&amp;lt;` 仍只解一层。
 - 旧缓存读回时同样解码：升级前把未还原转义的正文写进 `reader.chapter.v2.<bookId>#<index>` 的缓存，读回后仍可正常显示，无需清缓存。
 
@@ -90,12 +90,13 @@
 
 | 模块 | 文件 | 关键锚点 |
 | --- | --- | --- |
-| 转义解码 | `apps/reader/lib/core/parser/unicode_escapes.dart` | `decodeUnicodeEscapes` `:35`（代理对 `:96-109`、`\u{...}` `:113-123`、有界轮次 `:39-43`） |
-| 正文文本链 | `apps/reader/lib/core/parser/source_parser.dart` | `_formatContentHtml` `:3752`（解码后 `looksLikeHtml` 判定）；调用点 `:1869` |
-| 图文块 | `apps/reader/lib/core/parser/source_parser.dart` | `_finalizeChapterBlocks` `:2145` |
-| 块文本 | `apps/reader/lib/core/parser/content_block_extractor.dart` | `_normalizeBlockText` `:310`（解码 `:314`） |
-| 缓存读回 | `apps/reader/lib/features/reader/data/reader_content_repository.dart` | 正文 `:474`；块文本 `_decodeBlockTexts` `:507` |
-| HTML 清洗顺序 | `apps/reader/lib/core/parser/html_formatter.dart` | 实体解码 `:79`、剥标签 `:83`（均在 `_format` 内） |
+| 转义解码 | `apps/reader/lib/core/parser/unicode_escapes.dart` | `decodeUnicodeEscapes` `:53`（代理对 `:212-220`、`\u{...}` `:229`、有界轮次 `:57-61`）；本轮新增 `decodeJsonStringEscapes` `:80`、`normalizeEscapedBody` `:129`（见 [reader-body-json-residue](../reader-body-json-residue/README.md)） |
+| 正文文本链 | `apps/reader/lib/core/parser/source_parser.dart` | `_formatContentHtml` `:4103`（规则收敛在 `normalizeBodyText`）；调用点 `:2206`（分页/多段按页规范化后合并） |
+| 图文块 | `apps/reader/lib/core/parser/source_parser.dart` | `_finalizeChapterBlocks` `:2465`（块文本已单次规范化，不再重复解码） |
+| 块文本 | `apps/reader/lib/core/parser/content_block_extractor.dart` | `_normalizeBlockText` `:310`（`:315` 调 `normalizeBodyText`） |
+| 缓存读回 | `apps/reader/lib/features/reader/data/reader_content_repository.dart` | 正文 `_readStoredChapter` `:457`（旧缓存兜底 `:484`）；块文本 `_decodeBlockTexts` `:511`（`:520`）；新缓存写入 `escapesNormalized: true` `:613` |
+| HTML 清洗顺序 | `apps/reader/lib/core/parser/html_formatter.dart` | 实体解码 `:85`、剥标签 `:89`（均在 `_format` `:67` 内） |
+| 统一规范化入口 | `apps/reader/lib/core/parser/body_text_normalizer.dart`、`json_content_extractor.dart` | `normalizeBodyText` `:20`；`extractJsonContentField` `:38`（本轮 reader-body-json-residue 新增） |
 | 预加载设置 | `apps/reader/lib/features/reader/data/reader_settings.dart` | 常量 `:221-223`、字段 `:262`、`copyWith` `:320`、`toJson` `:338`、`fromJson` `:396` |
 | 预加载调度 | `apps/reader/lib/features/reader/data/reader_content_repository.dart` | `isDownloadingBook` `:109`、缓存键 `:120-135`、`prefetchAfter` `:658`、`_runPrefetchTask` `:688`、`cachedChapterIndexes` `:753`、`clearBookCache` `:815` |
 | 预加载接线 | `apps/reader/lib/features/reader/data/reader_controller.dart` / `reader_page.dart` | `downloadRunning` `:277`、`prefetchAfter` `:285`；阅读页触发 `reader_page.dart:618` |
@@ -117,7 +118,7 @@
 | iOS | 乱码修复、预加载、整本下载（应用内调度，无前台服务） | ⬜ 待验证（共用 Dart 实现与单测通过；本机无 Xcode/设备，未构建） |
 | Windows | 同上 | ⬜ 待验证（共用 Dart 实现与单测通过；未构建、未实机） |
 | macOS | 同上 | ⬜ 待验证（共用 Dart 实现与单测通过；本机无 macOS 工具链） |
-| Linux | 同上 | ⬜ 待验证（共用 Dart 实现；本机 Linux 容器实跑 `flutter analyze --no-pub` 0 issue、全量 `flutter test --no-pub --concurrency=4` 4252 通过 / 0 失败 / 14 跳过，见「验收记录」；**Linux 桌面端未构建、未实机**） |
+| Linux | 同上 | ⬜ 待验证（共用 Dart 实现；本机 Linux 容器实跑 `flutter analyze --no-pub` 0 issue、全量 `flutter test --no-pub --concurrency=4` 4638 通过 / 0 失败 / 14 跳过，见「验收记录」；**Linux 桌面端未构建、未实机**） |
 | HarmonyOS | 同上 | ❌ 暂不可行（无 DevEco/OpenHarmony 工具链，见 [平台矩阵](../../platform-matrix.md)） |
 
 本机验证记录见下文「验收记录」；平台级验收状态同步维护在 [平台矩阵](../../platform-matrix.md)。
@@ -126,14 +127,14 @@
 
 - 环境：本机 Flutter 3.50.4 / Dart 3.14.4（Linux 容器，`PATH=/tmp/flutter-run/bin`），工作分支 `dsh-4b163297-f5d5`。
 - `flutter analyze --no-pub`（`apps/reader`）：`No issues found!`（exit 0，日志 `/tmp/legado-verify/analyze-r2.log`）。
-- 全量测试（`apps/reader`，`flutter test --no-pub --concurrency=4`）：`05:58 +4252 ~14: All tests passed!`（4252 通过、0 失败、14 跳过；日志 `/tmp/legado-verify/full-r2.log`）。
-- 定向测试（本分支新增与修改的测试文件）：`flutter test --no-pub test/core/parser/unicode_escapes_test.dart test/core/parser/html_formatter_test.dart test/core/parser/content_test.dart test/core/parser/content_blocks_test.dart test/core/parser/content_source_blocks_test.dart test/features/reader/reader_content_repository_test.dart test/features/reader/reader_controller_test.dart test/features/reader/reader_settings_test.dart test/features/reader/settings_preferences_test.dart test/features/reader/settings_route_test.dart test/features/reader/reader_prefetch_trigger_test.dart test/features/reader/reader_download_entry_test.dart test/features/reader/reader_download_sheet_test.dart test/features/reader/reader_download_wiring_test.dart test/services/reader_download`：`+265 All tests passed!`。
+- 全量测试（`apps/reader`，`flutter test --no-pub --concurrency=4`）：`04:57 +4638 ~14: All tests passed!`（4638 通过、0 失败、14 跳过；日志 `/tmp/legado-verify/full-r6.log`）。
+- 定向测试（本分支新增与修改的测试文件）：`flutter test --no-pub test/core/parser/json_content_extractor_test.dart test/core/parser/unicode_escapes_test.dart test/core/parser/html_formatter_test.dart test/core/parser/content_test.dart test/core/parser/content_blocks_test.dart test/core/parser/content_source_blocks_test.dart test/features/reader/reader_content_repository_test.dart test/features/reader/reader_controller_test.dart test/features/reader/reader_settings_test.dart test/features/reader/settings_preferences_test.dart test/features/reader/settings_route_test.dart test/features/reader/reader_prefetch_trigger_test.dart test/features/reader/reader_download_entry_test.dart test/features/reader/reader_download_sheet_test.dart test/features/reader/reader_download_wiring_test.dart test/services/reader_download`：`+265 All tests passed!`；本轮（reader-body-json-residue）8 文件定向 `flutter test --no-pub test/core/parser/json_content_extractor_test.dart test/core/parser/unicode_escapes_test.dart test/core/parser/html_formatter_test.dart test/core/parser/content_test.dart test/core/parser/content_blocks_test.dart test/core/parser/content_source_blocks_test.dart test/features/reader/reader_content_repository_test.dart test/features/reader/reader_controller_test.dart`：`+212 All tests passed!`（见 [reader-body-json-residue](../reader-body-json-residue/README.md)）。以上为合并前本地验证；按 main 上 fcf9b3a 门禁政策（删除 Flutter 测试代码），本 PR 不包含测试文件改动。
 - **未验证**：Android / iOS / Windows / macOS / Linux 各端未构建、未真机（Android 环境无 java/gradle/SDK）；**Android 前台服务原生改动（`ReaderDownloadService` / `ReaderDownloadChannel`、manifest 权限、通知图标）已落地但未编译、未实机**；真实书源站点联网验收未做。
 - 以上只覆盖离线单测与静态分析，不代表真实书源站点与真机上的效果。
 
 ## 验收标准
 
-- [x] `decodeUnicodeEscapes` 覆盖 `\uXXXX`、代理对合并、孤立代理保留、`\u{...}`、`\\` 与其它转义不处理、最多 2 轮、幂等（`test/core/parser/unicode_escapes_test.dart`）。
+- [x] `decodeUnicodeEscapes` 覆盖 `\uXXXX`、代理对合并、孤立代理保留、`\u{...}`、`\\` 与其它转义不处理、最多 2 轮、幂等（`test/core/parser/unicode_escapes_test.dart`）；本轮（reader-body-json-residue）在该文件补充 `decodeJsonStringEscapes` / `normalizeEscapedBody` 用例，并新增 `test/core/parser/json_content_extractor_test.dart`（14 项），见 [reader-body-json-residue](../reader-body-json-residue/README.md)。
 - [x] 4 处挂载生效：正文文本链（`content_test.dart` 的「正文里的字面 Unicode 转义」组）、图文块（`content_source_blocks_test.dart`，含 `replaceRegex` 作用于解码后文本）、块文本（`content_blocks_test.dart` 的「buildPageContentBlocks 文本块字面 Unicode 转义」组）、缓存读回（`reader_content_repository_test.dart` 的 content 与 blocks 读回用例）。
 - [x] `HtmlFormatter` 先解实体再剥标签：`&lt;br /&gt;` 不残留字面标签，`a &lt; b` 保留比较符，`&amp;lt;` 只解一层（`html_formatter_test` 新增用例）。
 - [x] 预加载默认 1 章，设置 0–24（0 = 关闭），越界值夹紧，持久化后读回一致（`reader_settings_test`、`settings_preferences_test`、`settings_route_test`）。
@@ -142,7 +143,7 @@
 - [x] 下载入口与面板：阅读页顶栏按钮、图文菜单下载项、详情页「下载整本」、下载面板渲染与操作（`reader_download_entry_test`、`reader_download_sheet_test`、`reader_download_wiring_test`）。
 - [ ] Android 前台服务保活（`legado/reader_download` 通道、`ReaderDownloadService`、`ReaderDownloadChannel`、通知渠道与三项权限）：**原生已实现，未编译、未实机**。
 - [ ] 其余五端（iOS / Windows / macOS / Linux / HarmonyOS）应用内下载调度：共用 Dart 实现与单测通过，**未构建、未实机**。
-- [x] 全量 `flutter test --no-pub --concurrency=4` 通过：`05:58 +4252 ~14: All tests passed!`（4252 通过、0 失败、14 跳过；2027-01-01 本机 Linux 容器实跑，日志 `/tmp/legado-verify/full-r2.log`）。
+- [x] 全量 `flutter test --no-pub --concurrency=4` 通过：`04:57 +4638 ~14: All tests passed!`（4638 通过、0 失败、14 跳过；2027-01-02 合并前本机 Linux 容器实跑，日志 `/tmp/legado-verify/full-r6.log`；按 main 上 fcf9b3a 门禁政策测试代码不纳入仓库）。
 - [ ] 六端（Android / iOS / Windows / macOS / Linux）构建与真机验收：**本轮未执行**。
 - [ ] `@js:` 正文后处理截断：已知限制，不在本期（未验收，保留为后续需求）。
 
@@ -171,3 +172,4 @@
 | 2027-01-01 | S4a 文档同步补齐 | 上一轮文档同步超时；本轮核实三份文档并补完，同时更正 Android 原生侧状态与类名（`ReaderDownloadService` / `ReaderDownloadChannel`，原写「未见原生改动」与 `BookDownloadService` 已过期/有误） | 本文件、[版本索引](../README.md)、[视觉规范 §16.7](../../design/modu-ui-handoff/visual-spec.md)、[平台矩阵](../../platform-matrix.md) | 修正命名与实现锚点行号（`_PreloadChaptersRow` `:483`、预加载行组装 `:223-229`、`ReaderDownloadProgress` `:51`），并在平台矩阵新增本节验收状态 |
 | 2027-01-01 | 全量验证结果回填 | 上一轮只有 `flutter analyze --no-pub` 与定向测试（`+265`），全量测试标注为未跑；本轮补跑 `flutter test --no-pub --concurrency=4` 并回填 | 本文件「需求状态」「平台矩阵」「验收记录」「验收标准」「变更记录」、[平台矩阵](../../platform-matrix.md) 本节、[版本索引](../README.md) 索引行 | 验收记录补记全量实跑结果（`10:31 +4244 ~14: All tests passed!`，4244 通过 / 0 失败 / 14 跳过）与 `flutter analyze --no-pub` exit 0；验收标准拆为「全量测试（已勾选）」与「六端构建/真机（未勾选）」；Android 壳未编译未实机与其余五端未构建未实机的如实标注保持不变 |
 | 2027-01-01 | 第二轮实跑验证结果回填 | 上一轮全量记录为 `10:31 +4244 ~14: All tests passed!`（`full-r1.log`）；本轮重跑 `flutter analyze --no-pub` 与全量 `flutter test --no-pub --concurrency=4`，数字更新为 `05:58 +4252 ~14: All tests passed!`（`full-r2.log`） | 本文件「需求状态」「平台矩阵」「验收记录」「验收标准」「变更记录」、[平台矩阵](../../platform-matrix.md) 本节、[版本索引](../README.md) 索引行 | 需求状态、平台矩阵 Linux 行、验收记录与验收标准统一改为 4252 通过 / 0 失败 / 14 跳过；日志路径改为 `/tmp/legado-verify/analyze-r2.log` 与 `/tmp/legado-verify/full-r2.log`；定向测试 `+265`、Android 壳未编译未实机、其余五端未构建未实机的如实标注保持不变；上一轮 4244 记录保留在上方变更记录历史行 |
+| 2027-01-02 | 用户反馈 `\uXXXX` 修复后正文出现字面 `<br\/>` 与开头 JSON 字段残留（`cle_id":6646,"chapter_id":5259137,"content":"“`）；由 [reader-body-json-residue](../reader-body-json-residue/README.md) 承接 | 原「只解 `\uXXXX`、不做 JSON 转义与内联 JSON 提取、4 处挂载各自解码」被扩展：新增 `decodeJsonStringEscapes` / `normalizeEscapedBody` / `extractJsonContentField` 与统一入口 `normalizeBodyText`；分页按页规范化合并；缓存 payload 增 `escapesNormalized` 标记与旧缓存兜底 | 解析层（`unicode_escapes.dart`、`json_content_extractor.dart`、`body_text_normalizer.dart`、`source_parser.dart`、`content_block_extractor.dart`）、数据层（`reader_content_repository.dart`）、测试（新增 `json_content_extractor_test.dart`，更新 5 个既有测试文件）、本文件行号与描述、[版本索引](../README.md)、[平台矩阵](../../platform-matrix.md) | 本轮实现与本地验证完成（`flutter analyze --no-pub` 0 issue、定向 8 文件 212 通过、全量 `04:57 +4638 ~14: All tests passed!`（4638 通过 / 0 失败 / 14 跳过））；版本号升至 1.0.33+34；按 main 上 fcf9b3a 门禁政策测试代码不纳入仓库；旧排除项与行号表已按当前代码更新，详见新文档 |

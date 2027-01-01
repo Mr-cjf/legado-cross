@@ -9,9 +9,8 @@ import 'package:legado_cross/core/services/source_operation_log.dart';
 import '../../../core/engine/js_reading_context.dart';
 import '../../../core/legado_core.dart';
 import '../../../core/models/static_source.dart';
-import '../../../core/parser/html_formatter.dart';
+import '../../../core/parser/body_text_normalizer.dart';
 import '../../../core/parser/offline_sample.dart';
-import '../../../core/parser/unicode_escapes.dart';
 import 'demo_books.dart';
 import 'reader_models.dart';
 import 'reader_storage.dart';
@@ -465,17 +464,28 @@ class ReaderContentRepository {
       // 缓存视为未命中（重新下载），缺失时按当前版本兼容读取。
       final schema = decoded['schemaVersion'];
       if (schema != null && schema != chapterCacheSchemaVersion) return null;
-      // 读时幂等兜底：缺失 schemaVersion 的旧/遗留 payload 可能仍保存书源
-      // 解析出的原始 HTML 片段。交给上层前统一转成分段纯文本；
-      // `looksLikeHtml` 判定保守，正常纯文本（含 `a<b` 这类比较符）不会被
-      // 误改，已转换过的纯文本再次经过时结果不变（幂等）。
-      // 字面 `\uXXXX` 转义也在读侧幂等解码：旧缓存可能保存了未还原转义的
-      // 正文（如 `\u003cbr\u003e`），解码后 `looksLikeHtml` 才能识别为标签。
-      final rawContent = decodeUnicodeEscapes(jsonString(decoded['content']));
-      final content = HtmlFormatter.looksLikeHtml(rawContent)
-          ? HtmlFormatter.format(rawContent)
-          : rawContent;
-      final blocks = _decodeBlockTexts(parseContentBlocks(decoded['blocks']));
+      // 读时兜底：缺失 schemaVersion 的旧/遗留 payload 可能仍保存书源解析出
+      // 的原始 HTML 片段与未还原转义（如 `\u003cbr\u003e`、`<br\/>`），
+      // 交给上层前统一转成分段纯文本；`looksLikeHtml` 判定保守，正常纯文本
+      // （含 `a<b` 这类比较符）不会被误改，已转换过的纯文本再次经过时结果
+      // 不变（幂等）。内联 JSON 片段（`"content":"..."`）先取出纯正文；提取
+      // 成功时 content 值已解过 JSON 字符串转义，只再解字面 `\uXXXX`，避免
+      // 字面 `\n` 被二次解码成换行。
+      // 新缓存带 `escapesNormalized` 标记：写入前 parser 已单次规范化，
+      // 读回直接返回存储值，不再解码也不再 format（`decodeJsonStringEscapes`
+      // 非幂等，`\\n` 二次解码会从字面 `\n` 变成真换行；而存储值已包含
+      // `replaceRegex` 之后的最终文本，若读侧再 format，`replaceRegex` 引入
+      // 的标签/实体会在冷读时被再清洗一次，与热读的 `result.content` 不一致）。
+      // 清洗责任固定在写入侧（parser），读侧只对缺失标记的旧缓存兜底。
+      final escapesNormalized = decoded['escapesNormalized'] == true;
+      final storedContent = jsonString(decoded['content']);
+      final content = escapesNormalized
+          ? storedContent
+          : normalizeBodyText(storedContent);
+      final parsedBlocks = parseContentBlocks(decoded['blocks']);
+      final blocks = escapesNormalized
+          ? parsedBlocks
+          : _decodeBlockTexts(parsedBlocks);
       if (content.trim().isEmpty && blocks.isEmpty) return null;
       final title = jsonString(decoded['title']);
       final cachedAt = jsonInt(decoded['cachedAt'], fallback: 0);
@@ -493,8 +503,11 @@ class ReaderContentRepository {
     }
   }
 
-  /// 缓存里的文本块可能是旧版本写入的字面 `\uXXXX` 序列：读取侧幂等解码；
-  /// 无转义时返回同一个块对象与列表，图片块与其它字段原样保留。
+  /// 旧缓存里的文本块可能是旧版本写入的字面 `\uXXXX` / JSON 字符串转义序列：
+  /// 读取侧兜底走与正文相同的规范化（内联 JSON 片段提取 + 转义解码 + HTML
+  /// 清洗，见 [normalizeBodyText]）；新缓存（`escapesNormalized` 标记）写入
+  /// 前已规范化，不再经过这里。无变化时返回同一个块对象与列表，图片块与
+  /// 其它字段原样保留。
   static List<ContentBlock> _decodeBlockTexts(List<ContentBlock> blocks) {
     if (blocks.isEmpty) return blocks;
     var changed = false;
@@ -504,7 +517,7 @@ class ReaderContentRepository {
         decoded.add(block);
         continue;
       }
-      final text = decodeUnicodeEscapes(block.text);
+      final text = normalizeBodyText(block.text);
       if (text == block.text) {
         decoded.add(block);
         continue;
@@ -597,6 +610,7 @@ class ReaderContentRepository {
           chapterKey(ref.id, index),
           jsonEncode(<String, dynamic>{
             'schemaVersion': chapterCacheSchemaVersion,
+            'escapesNormalized': true,
             'title': title,
             'content': content,
             if (blocks.isNotEmpty)
