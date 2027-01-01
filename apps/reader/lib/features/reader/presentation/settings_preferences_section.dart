@@ -354,6 +354,7 @@ Widget? settingsPreferencesSection(
     ),
     SettingsGroupId.agent ||
     SettingsGroupId.appUpdate ||
+    SettingsGroupId.keepAlive ||
     SettingsGroupId.sources ||
     SettingsGroupId.about => null,
   };

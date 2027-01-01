@@ -4,17 +4,18 @@
  * 设置 · 统一设置页渲染与交互（最小可用版，配合 09a-settings-tasks.js 的状态模型）。
  *
  * 约束：
- *   1. 自包含 IIFE：不依赖其他脚本的全局工具函数，只读取 window.ModuSettingsTasks；
+ *   1. 只读取 window.ModuSettingsTasks 和 createKeepAliveDemo；
  *      任务模型缺失时只渲染静态说明，不抛错。
  *   2. 不联网：没有网络请求、轮询或系统调用；下载/校验的进度推进只发生在本地定时器里，用于离线演示。
  *   3. 不创建也不改动 #connection-panel，不改 09a 的任务状态模型。
- *   4. 六组面板用 hidden 显隐：桌面（≥1200）为目录 + 详情两栏，手机/平板先看目录再进入单组详情。
+ *   4. 各组面板用 hidden 显隐：桌面（≥1200）为目录 + 详情两栏，手机/平板先看目录再进入单组详情。
  */
 
 (function (global) {
   'use strict';
 
-  var GROUPS = ['appearance', 'nav', 'agent', 'app', 'data', 'about'];
+  var GROUPS = ['appearance', 'nav', 'agent', 'app', 'keep-alive', 'data', 'about'];
+  var keepAlive = null;
   var TASK_GROUPS = ['agent', 'app'];
   var BUSY_STATES = ['downloading', 'verifying', 'downloaded', 'complete', 'permission', 'installing'];
   var ADVANCE_STATES = ['downloading', 'verifying', 'permission', 'installing'];
@@ -392,6 +393,7 @@
     var appState = readState();
     if (group === 'appearance') return appState && appState.theme === 'dark' ? '已开启' : '未开启';
     if (group === 'nav') return handLabel();
+    if (group === 'keep-alive') return keepAlive.summary;
     if (group === 'agent') {
       var agentSnap = snapshotOf('agent');
       return agentSnap ? String(agentSnap.stateLabel || '') : '运行时演示';
@@ -574,9 +576,9 @@
     backButton.setAttribute('data-settings-back', '');
     backButton.innerHTML = svgIcon('back', 'small') + '<span>设置分组</span>';
 
-    GROUPS.forEach(function (group) {
-      if (TASK_GROUPS.indexOf(group) < 0) renderStatic(group);
-    });
+    keepAlive = createKeepAliveDemo(updateIndexStatus);
+    mountFor('keep-alive').appendChild(keepAlive.panel);
+    ['appearance', 'nav', 'data', 'about'].forEach(renderStatic);
     renderTask('agent');
     renderTask('app');
     bindTasks();

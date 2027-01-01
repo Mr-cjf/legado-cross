@@ -1,4 +1,4 @@
-/// 统一设置路由组装（S8）：把六组业务内容注入设置页骨架。
+/// 统一设置路由组装（S8）：把各分组业务内容注入设置页骨架。
 ///
 /// 本文件只做组装与入口封装，不复制任何业务面板：
 /// - 外观与阅读 → [SettingsAppearanceSection]、导航 → [SettingsNavigationSection]
@@ -6,6 +6,7 @@
 ///   写回）；
 /// - Agent 与运行时 → [SettingsAgentSection]（复用接入控制器与运行时更新区）；
 /// - 应用更新 → [SettingsAppUpdateSection]（复用应用级更新管理器）；
+/// - 后台保活 → [SettingsKeepAliveSection]（复用后台保活控制器）；
 /// - 书源与数据 → [SettingsSourcesSection]、关于 → [SettingsAboutSection]。
 ///
 /// 所有分组共用设置页骨架的三档外壳、返回规则与状态保持（见
@@ -18,20 +19,22 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../services/app_update/app_update_manager.dart';
 import '../../../services/app_update/app_update_models.dart' show AppVersion;
+import '../../../services/keep_alive/keep_alive_controller.dart';
 import '../application/agent_integration_controller.dart';
 import '../data/reader_settings.dart';
 import 'agent_integration_panel.dart';
 import 'reader_theme.dart';
 import 'settings_app_update_section.dart';
 import 'settings_data_about_section.dart';
+import 'settings_keep_alive_section.dart';
 import 'settings_page.dart';
 import 'settings_preferences_section.dart';
 
 /// 设置路由的依赖集合：由壳层持有并注入现有实例与回调。
 ///
 /// [settings] 与 [onSettingsChanged] 必填（外观与阅读、导航两组共享同一份
-/// 偏好）；[agentController]、[appUpdateManager] 与版本/计数/回调按实际
-/// 可用性注入，缺省分组显示未接入说明而不是新建实例。
+/// 偏好）；[agentController]、[appUpdateManager]、[keepAliveController] 与
+/// 版本/计数/回调按实际可用性注入，缺省分组显示未接入说明而不是新建实例。
 @immutable
 class SettingsRouteConfig {
   const SettingsRouteConfig({
@@ -39,6 +42,7 @@ class SettingsRouteConfig {
     required this.onSettingsChanged,
     this.agentController,
     this.appUpdateManager,
+    this.keepAliveController,
     this.appName = '墨读',
     this.version,
     this.sourceCount,
@@ -62,6 +66,9 @@ class SettingsRouteConfig {
 
   /// 现有应用更新管理器；为 null 时应用更新分组显示未接入说明。
   final AppUpdateManager? appUpdateManager;
+
+  /// 现有后台保活控制器；为 null 时后台保活分组显示未接入说明。
+  final KeepAliveController? keepAliveController;
 
   /// 应用名称（关于分组）。
   final String appName;
@@ -94,7 +101,7 @@ class SettingsRouteConfig {
   final VoidCallback? onOpenLicenses;
 }
 
-/// 按分组组装六组内容；未注入控制器的分组显示就地说明（不新建面板/实例）。
+/// 按分组组装内容；未注入控制器的分组显示就地说明（不新建面板/实例）。
 SettingsGroupContentBuilder buildSettingsGroupContent(SettingsRouteConfig config) {
   return (context, group) {
     switch (group) {
@@ -126,6 +133,15 @@ SettingsGroupContentBuilder buildSettingsGroupContent(SettingsRouteConfig config
           );
         }
         return SettingsAppUpdateSection(manager: manager);
+      case SettingsGroupId.keepAlive:
+        final keepAlive = config.keepAliveController;
+        if (keepAlive == null) {
+          return const SettingsGroupUnavailable(
+            key: ValueKey<String>('settings-keep-alive-unavailable'),
+            message: '后台保活未初始化：注入现有保活控制器后显示开关、状态与系统设置入口。',
+          );
+        }
+        return SettingsKeepAliveSection(controller: keepAlive);
       case SettingsGroupId.sources:
         return SettingsSourcesSection(
           controller: config.agentController,
@@ -168,6 +184,10 @@ SettingsGroupSummaryBuilder buildSettingsGroupSummary(
         return group.summary;
       case SettingsGroupId.appUpdate:
         return version == null ? group.summary : '当前版本 $version · 检查并安装更新';
+      case SettingsGroupId.keepAlive:
+        final keepAlive = config.keepAliveController;
+        if (keepAlive == null) return group.summary;
+        return '保活服务${keepAlive.nativeRunning ? '运行中' : '未运行'} · 通知与电池优化';
       case SettingsGroupId.sources:
         final sources = config.sourceCount;
         if (sources == null) return group.summary;

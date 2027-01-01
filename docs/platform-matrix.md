@@ -46,6 +46,17 @@
 > 能力描述为本分支（`feature/background-app-update`）实现范围；本地验证证据见 `docs/evidence/background-app-update/analyze-test.md`、`android-build.md`、`windows-release-build.md`，未实测项一律标「待验证」。更新行为与发行流程见 [background-app-update](versions/background-app-update/README.md)、[windows-install.md](windows-install.md)。当前公开试用预发布为 `preview-d0b1b26`（1.0.16+17，Android APK / Windows x64 ZIP 与 `SHA256SUMS.txt` 三资产）；前序 `preview-3356371`（5 资产含 macOS universal ZIP / Linux x64 tar.gz）与 `preview-b306b7d`（4 资产，macOS unsigned 未上传）的发布证据见 [release.md](evidence/background-app-update/release.md)。
 
 
+## 后台保活能力现状（background-keep-alive，2027-01-02）
+
+| 端 | 后台保活能力（本分支实现范围） | 本机验证状态 | 证据/备注 |
+| --- | --- | --- | --- |
+| Android | 可选前台服务常驻（`KeepAliveService`，`foregroundServiceType=specialUse`）+ 通知权限、电池优化豁免、厂商自启动入口引导；设置页「后台保活」手动开关，应用更新下载/校验/安装、内嵌 Agent 运行时安装与内嵌 Node 运行期间按运行期租约自动启停（`main.dart` 已装配租约来源 `app_update` / `agent_install` / `agent_host`） | ⬜ 待验证（Dart 离线验证通过：`flutter analyze --no-pub` 无 issue、全量 `flutter test --no-pub` 4 分片单实例逐片合计 4198 通过 / 14 跳过 / 0 失败、定向 75 通过（测试代码已于 2027-01-02 按用户要求删除，历史验证记录）；**APK 未构建、aapt2 合并后权限未核验、无真机/模拟器运行证据**） | 需求文档 [background-keep-alive](versions/background-keep-alive/README.md)；离线证据 [docs/evidence/background-keep-alive/README.md](evidence/background-keep-alive/README.md)；Dart 侧 `apps/reader/lib/services/keep_alive/`、`main.dart` 装配、设置页 `settings_keep_alive_section.dart`、路由 `settings_route.dart`、原生 `KeepAliveChannel.kt`/`KeepAliveService.kt` 与 `AndroidManifest.xml` 权限/服务声明；厂商 ROM 电池优化与自启动策略无真机记录 |
+| iOS | 仅系统允许的有限后台延长（`beginBackgroundTask`，`limitedBackground`），无前台服务、不提供常驻 | ⬜ 待验证（Dart 离线验证通过（全量 4198 通过 / 14 跳过 / 0 失败；测试代码已于 2027-01-02 按用户要求删除，历史验证记录）；本机无 Xcode/macOS，未构建、无真机证据；Swift 未编译，仅人工审查） | 原生 `apps/reader/ios/Runner/AppDelegate.swift` 的 `legado/keep_alive` 通道；后台时长由系统决定，不保证长时保活 |
+| 桌面（Windows/macOS/Linux）与 Web | 不适用：`UnsupportedKeepAliveService` 返回 `supported:false`，不显示设置入口 | 不适用（桌面端无保活实现；Dart 单测覆盖不支持分支，未在桌面端实机运行） | Dart 平台选择与降级见 `apps/reader/lib/services/keep_alive/keep_alive_service.dart`；桌面与 Web 无原生保活代码 |
+
+> 能力描述为本分支（`dsh-e8a92c28-408d`）已落地的代码范围（含 `main.dart` 装配与运行期租约来源）；验证仅限 Dart 离线验证（`flutter analyze --no-pub` 无 issue、全量 `flutter test --no-pub` 4 分片单实例逐片合计 4198 通过 / 14 跳过 / 0 失败、定向 `test/services/keep_alive` + `settings_keep_alive_section_test.dart` + `app_exit_test.dart` 75 通过、设计稿 `validate_flows.py` 0 失败（测试代码已于 2027-01-02 按用户要求删除，历史验证记录），证据 [evidence/background-keep-alive/README.md](evidence/background-keep-alive/README.md)），**APK 未构建、aapt2 合并后权限未核验、无真机证据**，不得据此认为后台保活或后台下载已可用，未实测项一律标「待验证」。Android 用户提示同步见 [android-dsh.md](android-dsh.md)，更新与调度限制见 [dsh-updates.md](dsh-updates.md)。
+
+
 ## 构建入口
 
 | 入口 | 说明 |

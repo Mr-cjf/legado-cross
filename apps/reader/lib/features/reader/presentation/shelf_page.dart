@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../core/models/book_source.dart';
 import '../../../services/app_update/app_update_manager.dart';
 import '../../../services/app_update/app_update_scheduler.dart';
+import '../../../services/keep_alive/keep_alive_controller.dart';
 import '../application/agent_integration_controller.dart';
 import '../data/reader_controller.dart';
 import '../data/reader_models.dart';
@@ -41,6 +42,7 @@ class ShelfPage extends StatefulWidget {
     this.agentController,
     this.appUpdateManager,
     this.appUpdateScheduler,
+    this.keepAliveController,
     this.onOpenDiscover,
     this.onOpenSearch,
     this.onOpenSources,
@@ -79,6 +81,9 @@ class ShelfPage extends StatefulWidget {
 
   /// 更新调度器；应用恢复时通知它检查是否到点自动检查（测试可不注入）。
   final AppUpdateScheduler? appUpdateScheduler;
+
+  /// 后台保活控制器；为 null 时设置页「后台保活」分组显示未接入说明。
+  final KeepAliveController? keepAliveController;
 
   @override
   State<ShelfPage> createState() => _ShelfPageState();
@@ -297,6 +302,7 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
         onSettingsChanged: (next) => unawaited(controller.updateSettings(next)),
         agentController: widget.agentController,
         appUpdateManager: widget.appUpdateManager,
+        keepAliveController: widget.keepAliveController,
       ),
       group: group,
       source: source,

@@ -15,6 +15,7 @@
   <link rel="stylesheet" href="css/reader.css">
   <link rel="stylesheet" href="css/assistant-connect.css">
   <link rel="stylesheet" href="css/assistant-session.css">
+  <link rel="stylesheet" href="css/keep-alive.css">
   <link rel="stylesheet" href="css/responsive.css">
 </head>
 <body>
@@ -46,6 +47,7 @@
     <symbol id="i-send" viewBox="0 0 24 24"><path d="M12 20V4m-6 6 6-6 6 6"/></symbol>
     <symbol id="i-connect" viewBox="0 0 24 24"><path d="m9 15 6-6M7.4 12.6l-2.8 2.8a3 3 0 0 0 4.2 4.2l3.8-3.8a3 3 0 0 0 0-4.2m4-1.2 2.8-2.8a3 3 0 0 0-4.2-4.2l-3.8 3.8a3 3 0 0 0 0 4.2"/></symbol>
     <symbol id="i-update" viewBox="0 0 24 24"><path d="M20 9a8 8 0 0 0-14-3L3 9m0-5v5h5m-4 6a8 8 0 0 0 14 3l3-3m0 5v-5h-5"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 3"/></symbol>
     <symbol id="i-type" viewBox="0 0 24 24"><path d="m3 20 6-16 6 16M5 15h8m3-2h6m-3-3v10"/></symbol>
     <symbol id="i-flower" viewBox="0 0 50 65"><path d="M24 61C24 42 32 20 28 5M24 48C13 44 8 37 8 29c10 1 16 7 16 19Zm2-13C36 30 42 23 40 16c-9 3-14 9-14 19Zm2-12C19 19 16 14 18 7c7 2 11 7 10 16ZM25 55c9-1 15-6 17-12-10-1-16 3-17 12Z"/></symbol>
     <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11m-4-4 4 4 4-4M5 19h14"/></symbol>
@@ -195,12 +197,13 @@
         </section>
         <section class="view" id="view-profile" aria-label="我的阅读设置" hidden>
           <div class="profile-head"><div class="profile-stamp" aria-hidden="true">读</div><div><h2>在书里，遇见自己。</h2><p>你的书架、偏好与阅读时光，都安放在这里。</p></div></div>
-          <!-- 统一设置：分组目录 + 六组详情。显隐与切换由 js/09b-settings.js 接管；手机/平板逐级进入，桌面为目录与详情两栏。 -->
+          <!-- 统一设置：分组目录 + 详情。显隐与切换由 js/09b-settings.js 接管；手机/平板逐级进入，桌面为目录与详情两栏。 -->
           <nav class="settings-index" id="settings-index" aria-label="设置分组">
             <button type="button" class="settings-row settings-index-item" id="settings-index-appearance" data-settings-group="appearance" aria-controls="settings-panel-appearance" aria-current="true"><svg class="icon" aria-hidden="true"><use href="#i-moon"/></svg><div><strong>外观与阅读</strong></div><span class="trailing" data-settings-status></span><svg class="icon small" aria-hidden="true"><use href="#i-right"/></svg></button>
             <button type="button" class="settings-row settings-index-item" id="settings-index-nav" data-settings-group="nav" aria-controls="settings-panel-nav"><svg class="icon" aria-hidden="true"><use href="#i-sidebar"/></svg><div><strong>导航</strong></div><span class="trailing" data-settings-status></span><svg class="icon small" aria-hidden="true"><use href="#i-right"/></svg></button>
             <button type="button" class="settings-row settings-index-item" id="settings-index-agent" data-settings-group="agent" aria-controls="settings-panel-agent"><svg class="icon" aria-hidden="true"><use href="#i-spark"/></svg><div><strong>Agent 与运行时</strong></div><span class="trailing" data-settings-status></span><svg class="icon small" aria-hidden="true"><use href="#i-right"/></svg></button>
             <button type="button" class="settings-row settings-index-item" id="settings-index-app" data-settings-group="app" aria-controls="settings-panel-app"><svg class="icon" aria-hidden="true"><use href="#i-update"/></svg><div><strong>应用更新</strong></div><span class="trailing" data-settings-status></span><svg class="icon small" aria-hidden="true"><use href="#i-right"/></svg></button>
+            <button type="button" class="settings-row settings-index-item" id="settings-index-keep-alive" data-settings-group="keep-alive" aria-controls="settings-panel-keep-alive"><svg class="icon" aria-hidden="true"><use href="#i-clock"/></svg><div><strong>后台保活</strong></div><span class="trailing" data-settings-status></span><svg class="icon small" aria-hidden="true"><use href="#i-right"/></svg></button>
             <button type="button" class="settings-row settings-index-item" id="settings-index-data" data-settings-group="data" aria-controls="settings-panel-data"><svg class="icon" aria-hidden="true"><use href="#i-source"/></svg><div><strong>书源与数据</strong></div><span class="trailing" data-settings-status></span><svg class="icon small" aria-hidden="true"><use href="#i-right"/></svg></button>
             <button type="button" class="settings-row settings-index-item" id="settings-index-about" data-settings-group="about" aria-controls="settings-panel-about"><svg class="icon" aria-hidden="true"><use href="#i-info"/></svg><div><strong>关于</strong></div><span class="trailing" data-settings-status></span><svg class="icon small" aria-hidden="true"><use href="#i-right"/></svg></button>
           </nav>
@@ -238,6 +241,10 @@
               <button type="button" class="settings-row" data-action="update"><svg class="icon" aria-hidden="true"><use href="#i-update"/></svg><div><strong>检查应用更新</strong><p>让每一次阅读，都比上一次更好。</p></div><svg class="icon small" aria-hidden="true"><use href="#i-right"/></svg></button>
               <button type="button" class="settings-row" id="settings-runtime-link" data-action="runtime-update"><svg class="icon" aria-hidden="true"><use href="#i-spark"/></svg><div><strong>运行时更新</strong><p>在 Agent 与运行时组单独管理内嵌运行时版本。</p></div><svg class="icon small" aria-hidden="true"><use href="#i-right"/></svg></button>
               <div class="settings-mount" id="settings-app-mount" data-settings-mount="app"></div>
+            </section>
+            <section class="settings-group" id="settings-panel-keep-alive" data-settings-panel="keep-alive" aria-labelledby="settings-heading-keep-alive">
+              <h3 id="settings-heading-keep-alive">后台保活</h3>
+              <div class="settings-mount" id="settings-keep-alive-mount" data-settings-mount="keep-alive"></div>
             </section>
             <section class="settings-group" id="settings-panel-data" data-settings-panel="data" aria-labelledby="settings-heading-data">
               <h3 id="settings-heading-data">书源与数据</h3>
@@ -295,6 +302,7 @@
   <script src="js/08-reader-image.js"></script>
   <script src="js/09-theme-connect.js"></script>
   <script src="js/09a-settings-tasks.js"></script>
+  <script src="js/09a-keep-alive.js"></script>
   <script src="js/09b-settings.js"></script>
   <script src="js/10-assistant.js"></script>
   <script src="js/10a-source-diagnostics.js"></script>

@@ -1,0 +1,25 @@
+/* 主原型与设置交互稿共用；只沿用各自的纸色、墨绿和焦点环。 */
+.keep-alive { --hint:var(--settings-muted,var(--muted)); overflow-wrap:anywhere; }
+.keep-alive [role="switch"] {
+  display:flex; justify-content:space-between; align-items:center; gap:16px; width:100%; min-height:44px;
+  padding:0 4px; font-size:15px; font-weight:600; text-align:left;
+}
+.keep-alive [role="switch"] span { flex:none; width:41px; height:24px; border-radius:20px; padding:3px; background:var(--hint); }
+.keep-alive [role="switch"] span::after { content:""; display:block; width:18px; height:18px; border-radius:50%; background:var(--on-green); transition:transform .18s; }
+.keep-alive [aria-checked=true] span { background:var(--green); }
+.keep-alive [aria-checked=true] span::after { transform:translateX(17px); }
+.keep-alive p { margin:8px 4px 0; color:var(--hint); font-size:13px; line-height:1.75; }
+.keep-alive p:empty { display:none; }
+.keep-alive .keep-error { color:var(--error-ink,var(--error)); }
+.keep-alive dl { margin:18px 0; border-top:1px solid var(--line); }
+.keep-alive dl div { display:flex; flex-wrap:wrap; gap:4px 16px; padding:16px 4px; border-bottom:1px solid var(--line); }
+.keep-alive dd { margin-inline-start:auto; color:var(--green); font-weight:600; }
+.keep-alive .keep-actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:16px; }
+.keep-alive .keep-actions button { padding:8px 14px; max-width:100%; white-space:normal; font-size:13px; }
+.keep-alive .outline { border:1px solid var(--line); border-radius:8px; color:var(--ink); background:var(--surface); }
+.keep-alive .outline:enabled:hover { background:var(--green-soft); }
+.keep-alive .keep-preview { display:flex; flex-wrap:wrap; align-items:center; gap:8px 16px; margin-top:28px; padding:12px 4px; border-top:1px solid var(--line); color:var(--hint); font-size:12px; }
+.keep-alive select { margin-inline-start:auto; min-height:44px; max-width:100%; padding:0 8px; border-radius:8px; border:1px solid var(--line); background:var(--surface); color:var(--ink); }
+.keep-alive dialog { width:min(408px,calc(100% - 32px)); padding:24px; }
+.keep-alive dialog h3 { font:600 21px/1.45 var(--serif); }
+.keep-alive dialog .keep-actions { justify-content:flex-end; }
