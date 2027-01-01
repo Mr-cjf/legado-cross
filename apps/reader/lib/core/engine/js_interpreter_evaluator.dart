@@ -43,10 +43,16 @@
 ///   （同样只按内部 `sourceKey` 分区，不使用 URL 回退）；
 /// - `source` 书源快照（见 [buildJsSourceBridge]，取自 [RuleContext] 的
 ///   `sourceUrl` / `sourceVariable` / `sourceHeaders` / `sourceLoginUrl` /
-///   `sourceEnabledCookieJar`）；除 `bookSourceUrl` 外还提供 Legado 属性别名
+///   `sourceEnabledCookieJar` / `sourceName` / `sourceLoginHeader` /
+///   `sourceLoginInfo`）；除 `bookSourceUrl` 外还提供 Legado 属性别名
 ///   `source.key`（同 `getKey()`，即真实书源 URL）、`source.loginUrl` 与
 ///   `source.enabledCookieJar`；显式注入 [JsSourceVariableStore] 时额外提供
-///   `source.setVariable(value)` 写回当前内部 `sourceKey`；
+///   `source.setVariable(value)` 写回当前内部 `sourceKey`；登录态成员
+///   `source.getLoginHeader()` / `getLoginInfo()` / `putLoginHeader()` /
+///   `removeLoginHeader()` / `putLoginInfo()` / `removeLoginInfo()` /
+///   `getHeaderMap(includeLogin)` / `getTag()` / `login()` 始终注入：显式注入
+///   [JsSourceLoginStore] 时写入落到当前内部 `sourceKey` 并在求值末等待落盘，
+///   `login()` 固定返回 `E_CAPABILITY_UNSUPPORTED`；
 /// - 书源内联库 `jsLib` 全局注入：仅当 [RuleContext.jsLib] 非空且通过
 ///   [JsLibraryScope.wrap] 的静态预检（只接受有名同步函数声明与受限字符串
 ///   常量绑定，有界长度/个数），且不声明宿主对象/危险属性/内建对象名时，
@@ -163,6 +169,7 @@ import 'js_rule_variables.dart';
 import 'js_sleep_bridge.dart';
 import 'js_source_bridge.dart';
 import 'js_source_form_actions.dart';
+import 'js_source_login_store.dart';
 import 'js_source_variable_store.dart';
 import 'js_sync_java_bridge.dart';
 import 'js_webview_bridge.dart';
@@ -175,6 +182,7 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
     this.jsHostCache,
     this.diskCache,
     this.variableStore,
+    this.loginStore,
     this.ruleVariables,
     this.httpClient,
     this.webView,
@@ -215,6 +223,13 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
   /// 为 null 时 `source` 保持纯只读快照（不注入 `setVariable`）；注入时
   /// 写回当前内部 `sourceKey`，并在求值结束的异步边界等待持久化落盘。
   final JsSourceVariableStore? variableStore;
+
+  /// `source.getLoginHeader` / `putLoginHeader` / `getLoginInfo` /
+  /// `putLoginInfo` 使用的书源登录态持久存储。
+  ///
+  /// 为 null 时登录态保持只读快照（写入按 `E_CAPABILITY_UNSUPPORTED` 上报）；
+  /// 注入时写入当前内部 `sourceKey`，并在求值结束的异步边界等待持久化落盘。
+  final JsSourceLoginStore? loginStore;
 
   /// `java.get` / `java.put` 使用的规则临时变量表。
   ///
@@ -700,7 +715,11 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
         sourceKey: context.sourceKey,
         enabledCookieJar: context.sourceEnabledCookieJar,
         headers: context.sourceHeaders,
+        sourceName: context.sourceName,
+        loginHeader: context.sourceLoginHeader,
+        loginInfo: context.sourceLoginInfo,
         variableStore: variableStore,
+        loginStore: loginStore,
         onHostError: onHostError,
       ),
     );
@@ -834,6 +853,14 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
     if (sourceVariables != null) {
       try {
         await execution.guard(sourceVariables.flush);
+      } catch (_) {
+        // 落盘错误已由 store 上报，保留其可重试的脏快照。
+      }
+    }
+    final sourceLogins = loginStore;
+    if (sourceLogins != null) {
+      try {
+        await execution.guard(sourceLogins.flush);
       } catch (_) {
         // 落盘错误已由 store 上报，保留其可重试的脏快照。
       }

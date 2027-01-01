@@ -16,6 +16,7 @@ import '../engine/js_evaluator.dart';
 import '../engine/js_execution_evaluator.dart';
 import '../engine/js_interpreter_evaluator.dart';
 import '../engine/js_rule_variables.dart';
+import '../engine/js_source_login_store.dart';
 import '../engine/js_source_variable_store.dart';
 import '../engine/source_rate_limiter.dart';
 import '../engine/system_proxy_provider.dart';
@@ -215,12 +216,13 @@ class AppServices {
 ///   [AppServices] 在 `close()` 中释放一次），调用方不得另行关闭。
 ///
 /// [diskCache] 与 [variableStore] 仅用于默认 JS 求值器；传入自定义
-/// [jsEvaluator] 时保持原样，不由本函数覆盖或管理其缓存、变量存储与
-/// HTTP 宿主。
+/// [jsEvaluator] 时保持原样，不由本函数覆盖或管理其缓存、变量存储、登录态
+/// 存储与 HTTP 宿主。
 /// 未显式传入时提供进程内默认实例：默认 [diskCache] 指向系统临时目录下的
 /// 固定子目录但不调用 `open()`（仅内存镜像，不读写磁盘）；默认
 /// [variableStore] 使用无落盘回调的存储（仅进程内）。需要跨重启持久化的
 /// 宿主（如 `AppRuntime`）应显式构造并注入，同时自行负责 flush/close。
+/// 默认 [loginStore] 同样使用无落盘回调的存储（仅进程内）。
 /// 默认路径另创建一份 [JsRuleVariables] 作为求值器的 `ruleVariables`
 /// 命名参数传入，并由返回的 [AppServices] 托管、在 [AppServices.close]
 /// 中关闭；传入自定义 [jsEvaluator] 时不创建、不注入。
@@ -235,6 +237,7 @@ AppServices createDefaultAppServices({
   JsEvaluator? jsEvaluator,
   JsDiskCache? diskCache,
   JsSourceVariableStore? variableStore,
+  JsSourceLoginStore? loginStore,
   CookieStore? cookieStore,
   HttpLogStore? httpLogStore,
   SourceWebView? webView,
@@ -291,6 +294,8 @@ AppServices createDefaultAppServices({
       );
   final effectiveVariableStore =
       variableStore ?? JsSourceVariableStore(save: (_) async {});
+  final effectiveLoginStore =
+      loginStore ?? JsSourceLoginStore(save: (_) async {});
   // 仅默认求值器路径创建并托管规则变量存储；自定义 evaluator 不注入、
   // 不共享，避免影响其自身行为。
   final effectiveRuleVariables = jsEvaluator == null ? JsRuleVariables() : null;
@@ -309,6 +314,7 @@ AppServices createDefaultAppServices({
       jsHostCache: effectiveJsHostCache,
       diskCache: effectiveDiskCache,
       variableStore: effectiveVariableStore,
+      loginStore: effectiveLoginStore,
       ruleVariables: effectiveRuleVariables,
       httpClient: httpClient,
       webView: webView,
@@ -321,6 +327,7 @@ AppServices createDefaultAppServices({
       jsHostCache: effectiveJsHostCache,
       diskCache: effectiveDiskCache,
       variableStore: effectiveVariableStore,
+      loginStore: effectiveLoginStore,
       ruleVariables: effectiveRuleVariables,
       httpClient: httpClient,
       webView: webView,

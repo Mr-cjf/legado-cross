@@ -36,11 +36,27 @@
 ///   `E_JS_EXCEPTION` 上报，超长/分区数超限按 `E_RESOURCE_LIMIT` 上报。
 ///   未传 store 时保持纯只读快照（成员集合与既有契约一致）。
 /// - `getKey()` / `getVariable()` 忽略多余实参（Legado 同名方法无参）。
+/// - 登录态成员（对应 Legado `source` 登录系列）：
+///   - `getLoginHeader()` / `getLoginInfo()` 返回当前内部 `sourceKey` 的登录
+///     请求头 / 登录信息文本（可为 null）；初始读取优先 [JsSourceLoginStore]
+///     的覆盖条目，无覆盖时回退 [loginHeader] / [loginInfo] 快照。
+///   - `putLoginHeader(value)` / `putLoginInfo(value)` 与 `removeLoginHeader()` /
+///     `removeLoginInfo()` 写回当前内部 `sourceKey`（`value` 为 null 等价清除
+///     覆盖）；同一脚本内后续 `getLoginHeader()` / `getLoginInfo()` /
+///     `getHeaderMap()` 立即可读。写入即时改内存、持久化由 store 异步合并落盘；
+///     未注入 store 时写入按 `E_CAPABILITY_UNSUPPORTED` 上报（不静默吞掉）。
+///   - `getHeaderMap(includeLogin)` 返回当前请求头映射：基础是构造期过滤后的
+///     公开头快照，`includeLogin` 非 false 时合并当前登录请求头（JSON 对象
+///     文本）中的字符串键值；非法 JSON 登录头不参与合并，不回显、不抛错。
+///   - `getTag()` 返回书源名称（[sourceName]），未提供时为空串。
+///   - `login()` 的登录管线与宿主通道尚未接入：始终按
+///     `E_CAPABILITY_UNSUPPORTED` 上报并返回 null，不发起任何登录流程。
 library;
 
 import 'dart:convert';
 
 import '../contracts/rule_engine.dart';
+import 'js_source_login_store.dart';
 import 'js_source_variable_store.dart';
 
 /// 敏感请求头名称（规范化后：小写、去掉 `-` 与 `_`）精确匹配集合。
@@ -105,24 +121,34 @@ Map<String, String> _sanitizeHeaders(Map<String, String> headers) {
 /// - [sourceKey]：内部书源主键；为 null 或空串时回退 [bookSourceUrl]。
 /// - [headers]：书源公开请求头快照；敏感头在构造期剔除，入参不会被保留。
 /// - [variableStore]：书源变量持久存储；为 null 时不注入 `setVariable`。
+/// - [sourceName]：书源名称快照，`getTag()` 原样返回（null 时返回空串）。
+/// - [loginHeader] / [loginInfo]：登录态初始快照（可为 null）。
+/// - [loginStore]：登录态持久存储；为 null 时登录态保持只读（写入按
+///   `E_CAPABILITY_UNSUPPORTED` 上报）。
 /// - [onHostError]：桥拒绝调用时的脱敏诊断回调：`(错误码, 成员名)`；
-///   成员名只固定为 `setVariable`。
+///   成员名只固定为 `setVariable` / `putLoginHeader` / `removeLoginHeader` /
+///   `putLoginInfo` / `removeLoginInfo` / `login`。
 Map<String, dynamic> buildJsSourceBridge({
   required String bookSourceUrl,
   String? variable,
   String? loginUrl,
+  String? sourceName,
+  String? loginHeader,
+  String? loginInfo,
   String baseUrl = '',
   String? sourceKey,
   bool enabledCookieJar = false,
   Map<String, String> headers = const <String, String>{},
   JsSourceVariableStore? variableStore,
+  JsSourceLoginStore? loginStore,
   void Function(String code, String member)? onHostError,
 }) {
   final resolvedKey = (sourceKey == null || sourceKey.isEmpty)
       ? bookSourceUrl
       : sourceKey;
   // 构造期一次性过滤并编码：不保留 headers 的可变引用，也不暴露可变容器。
-  final headerText = jsonEncode(_sanitizeHeaders(headers));
+  final sanitizedHeaders = _sanitizeHeaders(headers);
+  final headerText = jsonEncode(sanitizedHeaders);
 
   dynamic getKey([dynamic unused]) => bookSourceUrl;
   // 初始读取兼容书源快照（BookSource.extra['variable']）：store 有覆盖条目
@@ -158,6 +184,105 @@ Map<String, dynamic> buildJsSourceBridge({
     return null;
   }
 
+  dynamic getTag([dynamic unused]) => sourceName ?? '';
+
+  // 登录态初始读取：store 有覆盖条目时优先读覆盖值，否则回退快照。
+  dynamic currentLoginHeader = loginStore == null
+      ? loginHeader
+      : loginStore.getLoginHeader(resolvedKey, initialLoginHeader: loginHeader);
+  dynamic currentLoginInfo = loginStore == null
+      ? loginInfo
+      : loginStore.getLoginInfo(resolvedKey, initialLoginInfo: loginInfo);
+  dynamic getLoginHeader([dynamic unused]) => currentLoginHeader;
+  dynamic getLoginInfo([dynamic unused]) => currentLoginInfo;
+
+  void reportLoginWrite(JsSourceLoginWriteResult result, String member) {
+    switch (result) {
+      case JsSourceLoginWriteResult.written:
+        break;
+      case JsSourceLoginWriteResult.tooLong:
+      case JsSourceLoginWriteResult.tooManySources:
+        onHostError?.call(RuleDiagnosticCode.resourceLimit, member);
+      case JsSourceLoginWriteResult.invalidSourceKey:
+        onHostError?.call(RuleDiagnosticCode.jsException, member);
+    }
+  }
+
+  /// 登录态写入公共路径：规范化入参（null 清除覆盖）、写回 store 并同步内存。
+  dynamic writeLogin(
+    dynamic value, {
+    required bool header,
+    required String member,
+  }) {
+    final store = loginStore;
+    if (store == null) {
+      onHostError?.call(RuleDiagnosticCode.capabilityUnsupported, member);
+      return null;
+    }
+    if (resolvedKey.trim().isEmpty) {
+      onHostError?.call(RuleDiagnosticCode.jsException, member);
+      return null;
+    }
+    final normalized = _normalizeVariableValue(value);
+    if (identical(normalized, _invalidVariableValue)) {
+      onHostError?.call(RuleDiagnosticCode.jsException, member);
+      return null;
+    }
+    final text = normalized as String?;
+    final result = header
+        ? store.putLoginHeader(resolvedKey, text)
+        : store.putLoginInfo(resolvedKey, text);
+    reportLoginWrite(result, member);
+    if (result == JsSourceLoginWriteResult.written) {
+      if (header) {
+        currentLoginHeader = text;
+      } else {
+        currentLoginInfo = text;
+      }
+    }
+    return null;
+  }
+
+  dynamic putLoginHeader([dynamic value]) =>
+      writeLogin(value, header: true, member: 'putLoginHeader');
+  dynamic removeLoginHeader([dynamic unused]) =>
+      writeLogin(null, header: true, member: 'removeLoginHeader');
+  dynamic putLoginInfo([dynamic value]) =>
+      writeLogin(value, header: false, member: 'putLoginInfo');
+  dynamic removeLoginInfo([dynamic unused]) =>
+      writeLogin(null, header: false, member: 'removeLoginInfo');
+
+  /// 当前请求头映射：公开头快照 + 可选登录头合并（JSON 对象字符串）。
+  dynamic getHeaderMap([dynamic includeLoginArg]) {
+    final includeLogin = includeLoginArg is bool ? includeLoginArg : true;
+    final map = <String, String>{...sanitizedHeaders};
+    if (includeLogin) {
+      final header = currentLoginHeader;
+      if (header is String && header.trim().isNotEmpty) {
+        try {
+          final decoded = jsonDecode(header);
+          if (decoded is Map) {
+            for (final entry in decoded.entries) {
+              final name = entry.key;
+              final value = entry.value;
+              if (name is String && name.trim().isNotEmpty && value is String) {
+                map[name] = value;
+              }
+            }
+          }
+        } catch (_) {
+          // 非法 JSON 登录头不参与合并：返回基础公开头，不回显原文。
+        }
+      }
+    }
+    return map;
+  }
+
+  dynamic login([dynamic unused]) {
+    onHostError?.call(RuleDiagnosticCode.capabilityUnsupported, 'login');
+    return null;
+  }
+
   final bridge = <String, dynamic>{
     'getKey': getKey,
     // Legado `BookSource.getKey()` 的 Rhino 属性别名；与 `getKey()` 同值。
@@ -170,6 +295,15 @@ Map<String, dynamic> buildJsSourceBridge({
     'baseUrl': baseUrl,
     'sourceKey': resolvedKey,
     'header': headerText,
+    'getTag': getTag,
+    'getLoginHeader': getLoginHeader,
+    'getLoginInfo': getLoginInfo,
+    'putLoginHeader': putLoginHeader,
+    'removeLoginHeader': removeLoginHeader,
+    'putLoginInfo': putLoginInfo,
+    'removeLoginInfo': removeLoginInfo,
+    'getHeaderMap': getHeaderMap,
+    'login': login,
   };
   if (variableStore != null) {
     bridge['setVariable'] = setVariable;

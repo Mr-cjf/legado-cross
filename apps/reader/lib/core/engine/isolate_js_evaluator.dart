@@ -61,6 +61,7 @@ import 'js_execution_context.dart';
 import 'js_execution_evaluator.dart';
 import 'js_http_bridge.dart';
 import 'js_rule_variables.dart';
+import 'js_source_login_store.dart';
 import 'js_source_variable_store.dart';
 import 'js_worker_protocol.dart';
 
@@ -70,6 +71,7 @@ class IsolateJsEvaluator implements JsExecutionEvaluator {
     this.jsHostCache,
     this.diskCache,
     this.variableStore,
+    this.loginStore,
     this.ruleVariables,
     this.httpClient,
     this.webView,
@@ -91,6 +93,9 @@ class IsolateJsEvaluator implements JsExecutionEvaluator {
 
   /// `source.setVariable` 写回使用的书源变量存储。
   final JsSourceVariableStore? variableStore;
+
+  /// `source` 登录态写回使用的书源登录态存储（主 isolate 的真实存储）。
+  final JsSourceLoginStore? loginStore;
 
   /// `java.get` / `java.put` 使用的规则临时变量表。
   final JsRuleVariables? ruleVariables;
@@ -315,6 +320,9 @@ class IsolateJsEvaluator implements JsExecutionEvaluator {
         sourceKey: sourceKey.isEmpty ? null : sourceKey,
         sourceUrl: context.sourceUrl,
         sourceVariable: context.sourceVariable,
+        sourceName: context.sourceName,
+        sourceLoginHeader: context.sourceLoginHeader,
+        sourceLoginInfo: context.sourceLoginInfo,
         // 书源内联库必须随请求传到 worker：worker 内求值器只在 jsLib 非空
         // 时注入库函数，缺失会让依赖 jsLib 的规则（如字数格式化 towan）JS 失败。
         jsLib: context.jsLib,
@@ -354,6 +362,7 @@ class IsolateJsEvaluator implements JsExecutionEvaluator {
     diskCache: diskCache != null,
     ruleVariables: ruleVariables != null,
     variableStore: variableStore != null,
+    loginStore: loginStore != null,
     httpClient: httpClient != null,
     webView: webView != null,
     sourceFormToast: sourceFormToast != null,
@@ -436,6 +445,25 @@ class IsolateJsEvaluator implements JsExecutionEvaluator {
     );
   }
 
+  /// 主 isolate 已存在的登录请求头覆盖值；无覆盖时返回 null（worker 侧不
+  /// 播种，回放据此区分「清除覆盖」与「未写入」）。
+  String? _sourceLoginHeaderSeed(String? sourceKey, String? initialHeader) {
+    final store = loginStore;
+    final key = sourceKey?.trim() ?? '';
+    if (store == null || key.isEmpty) return null;
+    if (!store.hasLoginHeaderOverride(key)) return null;
+    return store.getLoginHeader(key, initialLoginHeader: initialHeader);
+  }
+
+  /// 主 isolate 已存在的登录信息覆盖值；无覆盖时返回 null。
+  String? _sourceLoginInfoSeed(String? sourceKey, String? initialInfo) {
+    final store = loginStore;
+    final key = sourceKey?.trim() ?? '';
+    if (store == null || key.isEmpty) return null;
+    if (!store.hasLoginInfoOverride(key)) return null;
+    return store.getLoginInfo(key, initialLoginInfo: initialInfo);
+  }
+
   // ------------------------------------------------------------- worker 生命周期
 
   Future<_EvalOutcome> _runOnWorker(
@@ -467,6 +495,14 @@ class IsolateJsEvaluator implements JsExecutionEvaluator {
         'sourceVariable': _sourceVariableSeed(
           request.context.sourceKey,
           request.context.sourceVariable,
+        ),
+        'sourceLoginHeader': _sourceLoginHeaderSeed(
+          request.context.sourceKey,
+          request.context.sourceLoginHeader,
+        ),
+        'sourceLoginInfo': _sourceLoginInfoSeed(
+          request.context.sourceKey,
+          request.context.sourceLoginInfo,
         ),
       });
     } catch (_) {
@@ -988,6 +1024,29 @@ class IsolateJsEvaluator implements JsExecutionEvaluator {
         diagnostics,
       );
     }
+    final logins = loginStore;
+    final loginHeaderDelta = partitions['sourceLoginHeader'];
+    if (logins != null && loginHeaderDelta is Map) {
+      await _replaySourceLogin(
+        logins,
+        sourceKey,
+        jsWorkerMessageMap(loginHeaderDelta),
+        execution,
+        diagnostics,
+        header: true,
+      );
+    }
+    final loginInfoDelta = partitions['sourceLoginInfo'];
+    if (logins != null && loginInfoDelta is Map) {
+      await _replaySourceLogin(
+        logins,
+        sourceKey,
+        jsWorkerMessageMap(loginInfoDelta),
+        execution,
+        diagnostics,
+        header: false,
+      );
+    }
     return diagnostics;
   }
 
@@ -1154,6 +1213,53 @@ class IsolateJsEvaluator implements JsExecutionEvaluator {
         diagnostics.add(_replayDiagnostic(RuleDiagnosticCode.resourceLimit));
         return;
       case JsSourceVariableWriteResult.invalidSourceKey:
+        diagnostics.add(_replayDiagnostic(RuleDiagnosticCode.jsException));
+        return;
+    }
+    try {
+      await execution.guard(store.flush);
+    } catch (error) {
+      if (error is JsExecutionStopped) return;
+      diagnostics.add(_replayDiagnostic(RuleDiagnosticCode.storage));
+    }
+  }
+
+  /// 登录态回放：差量里出现该分区即表示本次求值写过对应字段（值为 null
+  /// 表示清除覆盖）；与主侧当前状态比对后写回并等待落盘。
+  Future<void> _replaySourceLogin(
+    JsSourceLoginStore store,
+    String sourceKey,
+    Map<String, Object?> payload,
+    JsExecutionContext execution,
+    List<JsDiagnostic> diagnostics, {
+    required bool header,
+  }) async {
+    final rawValue = payload['value'];
+    if (rawValue != null && rawValue is! String) {
+      diagnostics.add(_replayDiagnostic(RuleDiagnosticCode.jsException));
+      return;
+    }
+    final target = rawValue as String?;
+    final hasOverride = header
+        ? store.hasLoginHeaderOverride(sourceKey)
+        : store.hasLoginInfoOverride(sourceKey);
+    final current = hasOverride
+        ? (header
+              ? store.getLoginHeader(sourceKey)
+              : store.getLoginInfo(sourceKey))
+        : null;
+    if (hasOverride == (target != null) && current == target) return;
+    final result = header
+        ? store.putLoginHeader(sourceKey, target)
+        : store.putLoginInfo(sourceKey, target);
+    switch (result) {
+      case JsSourceLoginWriteResult.written:
+        break;
+      case JsSourceLoginWriteResult.tooLong:
+      case JsSourceLoginWriteResult.tooManySources:
+        diagnostics.add(_replayDiagnostic(RuleDiagnosticCode.resourceLimit));
+        return;
+      case JsSourceLoginWriteResult.invalidSourceKey:
         diagnostics.add(_replayDiagnostic(RuleDiagnosticCode.jsException));
         return;
     }
