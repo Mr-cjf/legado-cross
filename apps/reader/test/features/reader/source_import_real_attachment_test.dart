@@ -6,10 +6,14 @@
 /// 离线核对过的真实内容（36,002,139 字节，JSON 数组 9,467 条）：
 /// - 1 条 `bookSourceUrl` 与 `bookSourceName` 都为空（index 2128）；
 /// - 82 条 `bookSourceUrl` 不是有效的 http/https 地址（如「听雪聚合」「moyue://rapid」）；
-/// - 745 条与同批次更早条目「规范化地址 + 去空白名称」相同（同址同名冲突，
-///   多数只差 URL 的 `#片段` 或结尾 `/`）；
-/// - 其余 8,638 条为合法新增书源（其中 5 条共享规范化地址 `https://xiyou.lfunv.com/`
-///   但名称不同，由变体键区分）。
+/// - 745 条与同批次更早条目「规范化地址 + 去空白名称」相同（多数只差 URL 的
+///   `#片段` 或结尾 `/`）；
+/// - 按 Legado 全量导入口径，以上都只是校验告警：空库预览 9,467 条全部为新增。
+///   判重身份为（导入原文地址去空白, 去空白名称），同址异名与同批重复条目由
+///   sourceKey 变体键区分（如 5 条共享规范化地址 `https://xiyou.lfunv.com/`
+///   但名称不同的书源、以及只差结尾 `/` 的 121/141 两条同名书源）；
+/// - 其中 7 组共 8 条与更早条目「原文地址 + 名称」完全相同，落盘后再次导入
+///   按输入顺序逐条配对为已存在。
 ///
 /// 流程：真实附件字节流 → `previewFromFile` 预览（不写盘）→ `confirmPreview`
 /// 原子落盘 → 重新 open 仓库读回并抽样比对 → 再次预览/确认的再导入语义。
@@ -38,19 +42,23 @@ const String _attachmentPath =
 /// 真实附件规模与离线核对后的预览分布。
 const int _expectedSourceCount = 9467;
 const int _expectedByteLength = 36002139;
-const int _expectedAddCount = 8638;
-const int _expectedConflictCount = 745;
-const int _expectedInvalidCount = 84;
-const int _expectedFailedCount = _expectedConflictCount + _expectedInvalidCount;
+const int _expectedAddCount = _expectedSourceCount;
 
 /// 附件中唯一一条 `bookSourceUrl` 与 `bookSourceName` 均为空串的条目。
 const int _emptySourceIndex = 2128;
+const String _emptySourceKey =
+    'legado-local-variant:'
+    'iCog5jeeuDrsuRb0uep5webAig2A9q0dyalCF1gkYAE';
 
-/// 同址同名冲突样本：index 121（`https://www.blzw.cc`）先到为新增，
-/// index 141（`https://www.blzw.cc/`）被判定为同批次重复。
-const int _conflictFirstIndex = 121;
-const int _conflictLaterIndex = 141;
-const String _conflictCanonicalUrl = 'https://www.blzw.cc/';
+/// 原文只差结尾 `/` 的同名样本：index 121（`https://www.blzw.cc`）占用主键，
+/// index 141（`https://www.blzw.cc/`）按原始地址判重为独立新增并分配变体键。
+const int _duplicateFirstIndex = 121;
+const int _duplicateLaterIndex = 141;
+const String _duplicateCanonicalUrl = 'https://www.blzw.cc/';
+const String _duplicateLaterKey =
+    'legado-local-variant:'
+    'aHR0cHM6Ly93d3cuYmx6dy5jYy8'
+    ':5Ly05L6j5Lit5paH572R';
 
 /// 同址异名的 5 条书源共享规范化地址 `https://xiyou.lfunv.com/`：
 /// index 3060（西柚耽美）占用主键，其余顺位分配变体键；
@@ -215,6 +223,48 @@ void _expectSample(BookSource actual, _Sample sample, String stage) {
   expect(actual.enabledExplore, isTrue, reason: '$reason enabledExplore');
 }
 
+/// 构造旧版本导入后的旧样式库：无 `rawBookSourceUrl`、`bookSourceUrl` 为
+/// 规范化形式，按（规范化地址, 去空白名称）去重，并跳过旧版校验拒绝的条目
+/// （`bookSourceUrl` 不是有效 http/https 或名称为空）。
+({List<BookSource> sources, Set<String> keys}) _buildLegacyStyleSources(
+  List<Object?> rawItems,
+) {
+  final sources = <BookSource>[];
+  final keys = <String>{};
+  final seenPairs = <String>{};
+  final occupiedKeys = <String>{};
+  for (final raw in rawItems) {
+    if (raw is! Map) continue;
+    final json = Map<String, dynamic>.from(raw);
+    final rawUrl = json['bookSourceUrl'];
+    final rawName = json['bookSourceName'];
+    if (rawUrl is! String || rawName is! String) continue;
+    final name = rawName.trim();
+    final trimmedUrl = rawUrl.trim();
+    if (name.isEmpty || trimmedUrl.isEmpty) continue;
+    final uri = Uri.tryParse(trimmedUrl);
+    if (uri == null ||
+        (uri.scheme != 'http' && uri.scheme != 'https') ||
+        uri.host.isEmpty) {
+      continue;
+    }
+    final canonical = canonicalSourceUrl(rawUrl);
+    if (!seenPairs.add('$canonical\u0000$name')) continue;
+    final source = BookSource.fromJson(<String, dynamic>{
+      ...json,
+      'bookSourceUrl': canonical,
+    });
+    final key = BookSource.allocateSourceKeyInto(
+      canonical,
+      name,
+      occupiedKeys,
+    );
+    sources.add(source.copyWith(sourceKey: key));
+    keys.add(key);
+  }
+  return (sources: sources, keys: keys);
+}
+
 void main() {
   final attachment = File(_attachmentPath);
   final skipReason = attachment.existsSync()
@@ -287,28 +337,24 @@ void main() {
         'add=${counts[SourceImportPreviewStatus.add]} '
         'update=${counts[SourceImportPreviewStatus.update]} '
         'existing=${counts[SourceImportPreviewStatus.existing]} '
-        'conflict=${counts[SourceImportPreviewStatus.conflict]} '
         'invalid=${counts[SourceImportPreviewStatus.invalid]}',
       );
       expect(preview.addCount, _expectedAddCount);
       expect(preview.updateCount, 0);
       expect(preview.existingCount, 0);
-      expect(preview.conflictCount, _expectedConflictCount);
-      expect(preview.invalidCount, _expectedInvalidCount);
+      expect(preview.conflictCount, 0);
+      expect(preview.invalidCount, 0);
       expect(preview.selectableCount, _expectedAddCount);
       expect(preview.defaultSelectedItems, hasLength(_expectedAddCount));
-      expect(preview.failures, hasLength(_expectedFailedCount));
+      expect(preview.failures, isEmpty);
       expect(preview.hasExisting, isFalse);
       expect(await repository.getAll(), isEmpty, reason: '预览不得写盘');
 
-      // 全量不变量：新增/冲突/无效三类的结构与可勾选性。
+      // 全量不变量：全部条目均为新增、可勾选且默认勾选，键唯一并保留导入原文。
       final addKeys = <String>{};
-      final invalidItems = <SourceImportPreviewItem>[];
       var addWithIssues = 0;
-      var conflictWithoutIssues = 0;
-      var invalidWithoutIssues = 0;
-      var conflictMissingSource = 0;
-      var invalidMissingIssues = 0;
+      var variantKeyCount = 0;
+      var rawMissing = 0;
       for (final item in items) {
         switch (item.status) {
           case SourceImportPreviewStatus.add:
@@ -316,79 +362,64 @@ void main() {
               fail('新增项缺少 source：index=${item.index}');
             }
             if (item.issues.isNotEmpty) addWithIssues++;
+            if (!item.isSelectable || !item.defaultSelected) {
+              fail('新增项应可勾选且默认勾选：index=${item.index}');
+            }
+            if (item.source!.rawBookSourceUrl == null) rawMissing++;
+            if (item.sourceKey != item.source!.bookSourceUrl) {
+              variantKeyCount++;
+            }
             addKeys.add(item.sourceKey!);
-          case SourceImportPreviewStatus.conflict:
-            if (item.source != null || item.isSelectable) {
-              conflictMissingSource++;
-            }
-            if (item.issues.isEmpty) conflictWithoutIssues++;
           case SourceImportPreviewStatus.invalid:
-            invalidItems.add(item);
-            if (item.source != null || item.isSelectable) {
-              invalidMissingIssues++;
-            }
-            if (item.issues.isEmpty) invalidWithoutIssues++;
+            fail('空库预览不应出现无效项：index=${item.index}');
           case SourceImportPreviewStatus.update:
           case SourceImportPreviewStatus.existing:
             fail('空库预览不应出现 ${item.status}：index=${item.index}');
         }
       }
       expect(addWithIssues, 0, reason: '新增项不应带校验问题');
-      expect(conflictWithoutIssues, 0, reason: '冲突项应说明重复原因');
-      expect(invalidWithoutIssues, 0, reason: '无效项应说明校验原因');
-      expect(conflictMissingSource, 0, reason: '冲突项不得带 source/可勾选');
-      expect(invalidMissingIssues, 0, reason: '无效项不得带 source/可勾选');
+      expect(rawMissing, 0, reason: '新增项应保留导入原文用于再次判重');
       expect(
         addKeys,
         hasLength(_expectedAddCount),
         reason: '新增项 sourceKey 应唯一',
       );
-      expect(invalidItems, hasLength(_expectedInvalidCount));
-      print('PERF invalid 数量: ${invalidItems.length}（首 10 条）');
-      for (final item in invalidItems.take(10)) {
-        print(
-          'PERF invalid[${item.index}] rawUrl=${item.rawUrl} '
-          'issues=${item.issues.map((issue) => '${issue.field}:${issue.message}').join(' | ')}',
-        );
-      }
+      // 同址异名与同批重复条目共享规范地址，各自分配不同的变体键。
+      print('PERF 变体键条目数: $variantKeyCount');
+      expect(variantKeyCount, greaterThan(0), reason: '同址条目应使用变体键');
 
-      // 空 url/name 那一项：期望 invalid、不可选、不进入 source。
+      // 空 url/name 那一项：按 Legado 全量口径仍为新增，使用摘要生成的本地键。
       final emptyItem = items[_emptySourceIndex];
-      expect(emptyItem.status, SourceImportPreviewStatus.invalid);
-      expect(emptyItem.source, isNull);
-      expect(emptyItem.isSelectable, isFalse);
-      expect(emptyItem.sourceKey, isNull);
+      expect(emptyItem.status, SourceImportPreviewStatus.add);
+      expect(emptyItem.source, isNotNull);
+      expect(emptyItem.isSelectable, isTrue);
+      expect(emptyItem.defaultSelected, isTrue);
+      expect(emptyItem.sourceKey, _emptySourceKey);
       expect(emptyItem.rawUrl, '');
-      final emptyIssueFields = emptyItem.issues.map((i) => i.field).toSet();
-      expect(
-        emptyIssueFields,
-        containsAll(<String>['bookSourceUrl', 'bookSourceName']),
-      );
-      expect(
-        emptyItem.issues.every((i) => i.severity == ValidationSeverity.error),
-        isTrue,
-      );
+      expect(emptyItem.source!.bookSourceUrl, '');
+      expect(emptyItem.source!.rawBookSourceUrl, '');
+      expect(emptyItem.source!.bookSourceName, '');
+      expect(emptyItem.issues, isEmpty);
       expect(
         preview.defaultSelectedItems.map((i) => i.index),
-        isNot(contains(_emptySourceIndex)),
+        contains(_emptySourceIndex),
       );
 
-      // 同批次冲突语义：先到（121）为新增，后到（141）为冲突并指向第 122 项。
-      final conflictFirst = items[_conflictFirstIndex];
-      expect(conflictFirst.status, SourceImportPreviewStatus.add);
-      expect(conflictFirst.source!.sourceKey, _conflictCanonicalUrl);
-      expect(conflictFirst.source!.bookSourceName, '伴侣中文网');
-      final conflictLater = items[_conflictLaterIndex];
-      expect(conflictLater.status, SourceImportPreviewStatus.conflict);
-      expect(conflictLater.source, isNull);
-      expect(conflictLater.isSelectable, isFalse);
-      expect(conflictLater.rawUrl, _conflictCanonicalUrl);
-      expect(conflictLater.issues.single.field, 'bookSourceUrl');
-      expect(conflictLater.issues.single.message, contains('第 122 项'));
-      expect(
-        conflictLater.issues.single.message,
-        contains(_conflictCanonicalUrl),
-      );
+      // 原文只差结尾 `/` 的同名条目（121/141）：按原始地址判重均为新增，
+      // 后到条目分配变体键并保留各自原文。
+      final duplicateFirst = items[_duplicateFirstIndex];
+      expect(duplicateFirst.status, SourceImportPreviewStatus.add);
+      expect(duplicateFirst.source!.sourceKey, _duplicateCanonicalUrl);
+      expect(duplicateFirst.source!.bookSourceName, '伴侣中文网');
+      expect(duplicateFirst.source!.rawBookSourceUrl, 'https://www.blzw.cc');
+      final duplicateLater = items[_duplicateLaterIndex];
+      expect(duplicateLater.status, SourceImportPreviewStatus.add);
+      expect(duplicateLater.isSelectable, isTrue);
+      expect(duplicateLater.defaultSelected, isTrue);
+      expect(duplicateLater.sourceKey, _duplicateLaterKey);
+      expect(duplicateLater.source!.bookSourceUrl, _duplicateCanonicalUrl);
+      expect(duplicateLater.source!.rawBookSourceUrl, 'https://www.blzw.cc/');
+      expect(duplicateLater.issues, isEmpty);
 
       // 同址异名：主键由首个条目占用，后续条目使用变体键。
       expect(items[_sharedFirstIndex].status, SourceImportPreviewStatus.add);
@@ -462,13 +493,11 @@ void main() {
       expect(outcome.addedCount, _expectedAddCount);
       expect(outcome.updatedCount, 0);
       expect(outcome.skippedCount, 0);
-      expect(outcome.failedCount, _expectedFailedCount);
+      expect(outcome.failedCount, 0);
       expect(outcome.totalCount, _expectedSourceCount);
-      expect(outcome.hasFailures, isTrue);
-      expect(outcome.summary, '成功导入 8638 个书源，另有 829 个未通过校验。');
-      expect(outcome.messages, hasLength(3));
-      expect(outcome.messages.first, startsWith('第 41 个：'));
-      expect(outcome.messages.first, contains('bookSourceUrl'));
+      expect(outcome.hasFailures, isFalse);
+      expect(outcome.summary, '成功导入 9467 个书源。');
+      expect(outcome.messages, isEmpty);
       expect(repository.revision, 1);
       expect(File(sourcesPath).existsSync(), isTrue);
 
@@ -511,23 +540,32 @@ void main() {
         expect(actual.ruleSearch.bookUrl, expected.ruleSearch.bookUrl);
         expect(actual.ruleSearch.name, expected.ruleSearch.name);
       }
-      // 冲突项与无效项不得写入仓库。
-      expect(
-        byKey.containsKey(_conflictCanonicalUrl),
-        isTrue,
-        reason: '先到条目应入库',
-      );
+      // 原文只差结尾 `/` 的两条同名书源都已入库：键不同、原文各自保留。
+      expect(byKey[_duplicateCanonicalUrl], isNotNull);
+      expect(byKey[_duplicateLaterKey], isNotNull);
       expect(
         all.where((source) => source.bookSourceName == '伴侣中文网'),
-        hasLength(1),
+        hasLength(2),
       );
+      expect(
+        byKey[_duplicateCanonicalUrl]!.rawBookSourceUrl,
+        'https://www.blzw.cc',
+      );
+      expect(
+        byKey[_duplicateLaterKey]!.rawBookSourceUrl,
+        'https://www.blzw.cc/',
+      );
+      // 空 url/name 条目也已落盘，读回后仍使用摘要生成的本地键。
+      expect(byKey[_emptySourceKey], isNotNull);
+      expect(byKey[_emptySourceKey]!.bookSourceUrl, '');
+      expect(byKey[_emptySourceKey]!.rawBookSourceUrl, '');
       expect(
         all.where((source) => source.bookSourceUrl == _sharedCanonicalUrl),
         hasLength(5),
         reason: '同址异名的 5 条书源应全部保留',
       );
 
-      // 阶段 d：再次预览同一文件 → 除冲突/无效外全部「已存在」。
+      // 阶段 d：再次预览同一文件 → 全部 9,467 条「已存在」（含同原文同名重复条目）。
       final secondServices = createDefaultAppServices(repository: reopened);
       addTearDown(secondServices.close);
       final secondService = SourceImportService(
@@ -545,27 +583,35 @@ void main() {
       expect(secondPreview!.items, hasLength(_expectedSourceCount));
       expect(secondPreview.addCount, 0);
       expect(secondPreview.updateCount, 0);
-      expect(secondPreview.existingCount, _expectedAddCount);
-      expect(secondPreview.conflictCount, _expectedConflictCount);
-      expect(secondPreview.invalidCount, _expectedInvalidCount);
-      expect(secondPreview.selectableCount, _expectedAddCount);
+      expect(secondPreview.existingCount, _expectedSourceCount);
+      expect(secondPreview.conflictCount, 0);
+      expect(secondPreview.invalidCount, 0);
+      expect(secondPreview.selectableCount, _expectedSourceCount);
       expect(secondPreview.defaultSelectedItems, isEmpty);
-      expect(secondPreview.failures, hasLength(_expectedFailedCount));
+      expect(secondPreview.failures, isEmpty);
       expect(
         secondPreview.items[_emptySourceIndex].status,
-        SourceImportPreviewStatus.invalid,
-      );
-      expect(
-        secondPreview.items[_conflictFirstIndex].status,
         SourceImportPreviewStatus.existing,
       );
       expect(
-        secondPreview.items[_conflictFirstIndex].existing!.sourceKey,
-        _conflictCanonicalUrl,
+        secondPreview.items[_emptySourceIndex].existing!.sourceKey,
+        _emptySourceKey,
       );
       expect(
-        secondPreview.items[_conflictLaterIndex].status,
-        SourceImportPreviewStatus.conflict,
+        secondPreview.items[_duplicateFirstIndex].status,
+        SourceImportPreviewStatus.existing,
+      );
+      expect(
+        secondPreview.items[_duplicateFirstIndex].existing!.sourceKey,
+        _duplicateCanonicalUrl,
+      );
+      expect(
+        secondPreview.items[_duplicateLaterIndex].status,
+        SourceImportPreviewStatus.existing,
+      );
+      expect(
+        secondPreview.items[_duplicateLaterIndex].existing!.sourceKey,
+        _duplicateLaterKey,
       );
       for (final sample in _samples) {
         final item = secondPreview.items[sample.index];
@@ -585,7 +631,7 @@ void main() {
         secondPreview,
         selectedIndexes: <int>[
           _samples.first.index,
-          _conflictFirstIndex,
+          _duplicateFirstIndex,
           _sharedSampleIndex,
           _samples.last.index,
         ],
@@ -595,24 +641,24 @@ void main() {
       expect(again.importedCount, 0);
       expect(again.addedCount, 0);
       expect(again.updatedCount, 0);
-      expect(again.skippedCount, _expectedAddCount);
-      expect(again.failedCount, _expectedFailedCount);
+      expect(again.skippedCount, _expectedSourceCount);
+      expect(again.failedCount, 0);
       expect(again.totalCount, _expectedSourceCount);
-      expect(again.summary, '失败 829 个，跳过 8638 个。');
-      expect(again.messages, hasLength(3));
+      expect(again.summary, '跳过 9467 个。');
+      expect(again.messages, isEmpty);
       expect(
         again.itemResults.map((item) => item.action).toList(),
         List<SourceImportItemAction>.filled(4, SourceImportItemAction.skipped),
       );
       expect(again.itemResults.map((item) => item.sourceKey).toList(), <String>[
         'https://www.wnacg.com/',
-        _conflictCanonicalUrl,
+        _duplicateCanonicalUrl,
         _sharedSampleVariantKey,
         'https://www.texasreadyblog.net/',
       ]);
-      // 无变化不写盘：revision 保持 1，仓库仍为 8,638 条。
+      // 无变化不写盘：revision 保持 1，仓库仍为 9,467 条。
       expect(reopened.revision, 1);
-      expect(await reopened.getAll(), hasLength(_expectedAddCount));
+      expect(await reopened.getAll(), hasLength(_expectedSourceCount));
 
       totalWatch.stop();
       print('PERF 全流程总耗时: ${totalWatch.elapsedMilliseconds} ms');
@@ -620,6 +666,198 @@ void main() {
         'PERF 结束 RSS=${_rssMiB()} MiB'
         '（currentRss=${_mib(ProcessInfo.currentRss)} MiB）',
       );
+    },
+    skip: skipReason,
+    timeout: const Timeout(Duration(minutes: 5)),
+  );
+
+  test(
+    '升级场景：旧样式库（无 rawBookSourceUrl）再次导入同一文件不重复',
+    () async {
+      final tempDir = await Directory.systemTemp.createTemp(
+        'legado_real_attachment_legacy_',
+      );
+      addTearDown(() async {
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      });
+      final sourcesPath =
+          '${tempDir.path}${Platform.pathSeparator}sources.v1.json';
+      final repository = await FileBookSourceRepository.open(
+        AtomicJsonStore(sourcesPath),
+      );
+      final services = createDefaultAppServices(repository: repository);
+      addTearDown(services.close);
+
+      // 旧版本导入后的旧样式库：bookSourceUrl 规范化、无 rawBookSourceUrl。
+      final parseWatch = Stopwatch()..start();
+      final rawItems = BookSourceCodec.decodeRawList(
+        await attachment.readAsString(),
+      );
+      final legacy = _buildLegacyStyleSources(rawItems);
+      rawItems.clear();
+      parseWatch.stop();
+      print(
+        'PERF 构造旧样式库: ${parseWatch.elapsedMilliseconds} ms，'
+        '条数=${legacy.sources.length}',
+      );
+      expect(legacy.sources.length, lessThan(_expectedSourceCount));
+      expect(
+        legacy.sources.every((source) => source.rawBookSourceUrl == null),
+        isTrue,
+        reason: '旧样式库记录不应携带导入原文',
+      );
+      final legacyKeys = legacy.keys;
+
+      final seedWatch = Stopwatch()..start();
+      await repository.commitBatch(upserts: legacy.sources);
+      seedWatch.stop();
+      _perf('写入旧样式库（${legacy.sources.length} 条）', seedWatch);
+      legacy.sources.clear();
+      expect((await repository.getAll()).length, legacyKeys.length);
+
+      // 新代码预览同一真实附件：每条旧记录被恰好一条 incoming 认领
+      // （existing/update），其余条目（同 canonical+name 变体与旧版校验拒绝
+      // 的条目）按 add 新增，不产生重复。
+      final service = SourceImportService(
+        services,
+        pickFile: () async => _AttachmentPlatformFile(attachment),
+      );
+      final preview = await service.previewFromFile();
+      expect(preview, isNotNull);
+      expect(preview!.items, hasLength(_expectedSourceCount));
+      expect(preview.invalidCount, 0);
+      final expectedAdd = _expectedSourceCount - legacyKeys.length;
+      print(
+        'PERF 升级预览: add=${preview.addCount} '
+        'update=${preview.updateCount} existing=${preview.existingCount} '
+        'invalid=${preview.invalidCount} 旧库=${legacyKeys.length}',
+      );
+      expect(preview.addCount, expectedAdd);
+      expect(preview.updateCount + preview.existingCount, legacyKeys.length);
+
+      final claimedKeys = <String>{};
+      for (final item in preview.items) {
+        if (item.status == SourceImportPreviewStatus.add) {
+          expect(item.existing, isNull, reason: 'index=${item.index}');
+          continue;
+        }
+        if (item.status == SourceImportPreviewStatus.invalid) continue;
+        final existing = item.existing;
+        expect(existing, isNotNull, reason: 'index=${item.index}');
+        expect(
+          existing!.rawBookSourceUrl,
+          isNull,
+          reason: 'index=${item.index} 应认领无原文旧记录',
+        );
+        expect(
+          item.sourceKey,
+          existing.sourceKey,
+          reason: 'index=${item.index} 应沿用旧记录键',
+        );
+        expect(
+          claimedKeys.add(existing.sourceKey),
+          isTrue,
+          reason: '旧记录被重复认领：${existing.sourceKey}',
+        );
+      }
+      expect(claimedKeys, legacyKeys);
+
+      // 样本：旧库中保留的抽样条目全部认领为已存在（时间不较新），键一致。
+      for (final sample in _samples) {
+        final item = preview.items[sample.index];
+        expect(
+          item.status,
+          SourceImportPreviewStatus.existing,
+          reason: 'index=${sample.index}',
+        );
+        expect(item.sourceKey, sample.sourceKey);
+        expect(item.existing!.sourceKey, sample.sourceKey);
+      }
+      // 同址异名的 5 条旧记录各自按原键认领。
+      expect(
+        preview.items[_sharedFirstIndex].existing!.sourceKey,
+        _sharedCanonicalUrl,
+      );
+      expect(
+        preview.items[_sharedSecondIndex].existing!.sourceKey,
+        _sharedBrotherVariantKey,
+      );
+      expect(
+        preview.items[_sharedSampleIndex].existing!.sourceKey,
+        _sharedSampleVariantKey,
+      );
+      // 同 canonical+name 的后续变体（index 141）认领不到旧记录，按变体键新增。
+      expect(
+        preview.items[_duplicateFirstIndex].status,
+        SourceImportPreviewStatus.existing,
+      );
+      expect(
+        preview.items[_duplicateFirstIndex].existing!.sourceKey,
+        _duplicateCanonicalUrl,
+      );
+      expect(
+        preview.items[_duplicateLaterIndex].status,
+        SourceImportPreviewStatus.add,
+      );
+      expect(preview.items[_duplicateLaterIndex].existing, isNull);
+      expect(preview.items[_duplicateLaterIndex].sourceKey, _duplicateLaterKey);
+      // 旧版校验拒绝的空 url/name 与非法 URL 条目：新代码按 add 新增。
+      expect(
+        preview.items[_emptySourceIndex].status,
+        SourceImportPreviewStatus.add,
+      );
+      expect(preview.items[_emptySourceIndex].sourceKey, _emptySourceKey);
+      expect(preview.items[40].status, SourceImportPreviewStatus.add);
+      expect(preview.items[40].existing, isNull);
+
+      // 确认全部可选项：旧记录被更新（补写导入原文）而不新增，其余按 add 落盘。
+      final confirmWatch = Stopwatch()..start();
+      final outcome = await service.confirmPreview(
+        preview,
+        selectedIndexes: preview.selectableItems.map((item) => item.index),
+      );
+      confirmWatch.stop();
+      _perf('升级确认（${preview.selectableCount} 条）', confirmWatch);
+      expect(outcome.failedCount, 0);
+      expect(outcome.addedCount, expectedAdd);
+      expect(outcome.updatedCount, legacyKeys.length);
+      expect(outcome.skippedCount, 0);
+      expect(outcome.importedCount, _expectedSourceCount);
+      expect(outcome.totalCount, _expectedSourceCount);
+
+      final all = await repository.getAll();
+      expect(all, hasLength(_expectedSourceCount));
+      final byKey = <String, BookSource>{
+        for (final source in all) source.sourceKey: source,
+      };
+      expect(byKey, hasLength(_expectedSourceCount));
+      for (final key in legacyKeys) {
+        expect(byKey[key], isNotNull, reason: '旧记录键丢失：$key');
+        expect(
+          byKey[key]!.rawBookSourceUrl,
+          isNotNull,
+          reason: '旧记录更新后应补写导入原文：$key',
+        );
+      }
+      // 原文只差结尾 `/` 的两条同名书源：旧记录 121 保留原键与原原文，141 为变体新增。
+      expect(
+        byKey[_duplicateCanonicalUrl]!.rawBookSourceUrl,
+        'https://www.blzw.cc',
+      );
+      expect(
+        byKey[_duplicateLaterKey]!.rawBookSourceUrl,
+        'https://www.blzw.cc/',
+      );
+
+      // 落盘后再次导入同一文件：全部 9,467 条均为已存在，不再新增。
+      final again = await service.previewFromFile();
+      expect(again, isNotNull);
+      expect(again!.addCount, 0);
+      expect(again.existingCount, _expectedSourceCount);
+      expect(again.invalidCount, 0);
+      expect(await repository.getAll(), hasLength(_expectedSourceCount));
     },
     skip: skipReason,
     timeout: const Timeout(Duration(minutes: 5)),

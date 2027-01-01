@@ -513,15 +513,15 @@ void main() {
     await _tap(tester, _nav(_ShellView.discover));
     expect(_sourceHeading('留白书局'), findsNothing);
 
-    // --- 路径二：混合批次 03，导入 3 条、无效 1 条，全程不加入书架 ---
+    // --- 路径二：混合批次 03，导入 4 条（缺名条目仅 warning 仍导入），全程不加入书架 ---
     await _tap(tester, _nav(_ShellView.sources));
     await _openBatchImport(tester, '03-mixed-batch.json');
-    expect(_dialogFinder(find.textContaining('新增 3')), findsWidgets);
-    expect(_dialogFinder(find.textContaining('无效 1')), findsWidgets);
+    expect(_dialogFinder(find.textContaining('新增 4')), findsWidgets);
+    expect(_dialogFinder(find.textContaining('无效 0')), findsWidgets);
 
     await _tap(tester, _dialogFinder(find.text('保存所选书源')));
     expect(_dialogFinder(find.text('搜索并加入书架')), findsOneWidget);
-    expect(_dialogFinder(find.text('成功导入 3 个书源，另有 1 个未通过校验。')), findsOneWidget);
+    expect(_dialogFinder(find.text('成功导入 4 个书源。')), findsOneWidget);
     expect(_dialogFinder(find.textContaining('已加入')), findsNothing);
     expect(harness.controller.books, isEmpty);
 
@@ -529,31 +529,31 @@ void main() {
     expect(find.byType(Dialog), findsNothing);
     expect(harness.recorder.lastAddedCount, 0);
 
-    // 仓库：同址更新 1 条 + 新增 3 条，缺名项未写入，无重复。
+    // 仓库：同址更新 1 条 + 新增 4 条（含缺名条目），无重复。
     all = await harness.services.repository.getAll();
-    expect(all, hasLength(4));
+    expect(all, hasLength(5));
     final urls = all.map((source) => source.bookSourceUrl).toList();
     expect(urls.toSet(), <String>{
       _liubaiUrl,
       '$_searchOnlyUrl/',
       '$_exploreOnlyUrl/',
       '$_missingRuleUrl/',
+      '$_missingNameUrl/',
     });
     expect(urls, hasLength(urls.toSet().length));
-    expect(urls, isNot(contains('$_missingNameUrl/')));
     saved = await _savedSource(harness, _liubaiUrl);
     expect(saved.bookSourceGroup, '随笔');
     expect(saved.enabled, isTrue);
     expect(saved.enabledExplore, isFalse);
     expect(saved.lastUpdateTime, 1735000000000);
 
-    // 书源页反映 4 条新数据。
-    expect(find.text('显示 4 / 4 个书源'), findsOneWidget);
+    // 书源页反映 5 条新数据。
+    expect(find.text('显示 5 / 5 个书源'), findsOneWidget);
     expect(find.text('留白书局'), findsOneWidget);
     expect(find.text('仅搜索测试源'), findsOneWidget);
     expect(find.text('仅发现测试源'), findsOneWidget);
     expect(find.text('有地址缺规则测试源'), findsOneWidget);
-    expect(find.text('未命名书源'), findsNothing);
+    expect(find.text('未命名书源'), findsOneWidget);
     expect(
       tester.widget<Switch>(_switchFor(_liubaiUrl, '开启发现')).value,
       isFalse,
@@ -612,28 +612,28 @@ void main() {
     await tester.pump();
     await _tap(tester, _dialogFinder(find.text('识别并预览')));
     expect(_dialogFinder(find.text('确认导入书源')), findsOneWidget);
-    expect(_dialogFinder(find.textContaining('新增 3')), findsWidgets);
-    expect(_dialogFinder(find.textContaining('无效 1')), findsWidgets);
+    expect(_dialogFinder(find.textContaining('新增 4')), findsWidgets);
+    expect(_dialogFinder(find.textContaining('无效 0')), findsWidgets);
 
     await _tap(tester, _dialogFinder(find.text('保存所选书源')));
     expect(_dialogFinder(find.text('搜索并加入书架')), findsOneWidget);
-    expect(_dialogFinder(find.text('成功导入 3 个书源，另有 1 个未通过校验。')), findsOneWidget);
+    expect(_dialogFinder(find.text('成功导入 4 个书源。')), findsOneWidget);
     expect(_dialogFinder(find.textContaining('已加入')), findsNothing);
     expect(controller.books, isEmpty);
 
     await _tap(tester, _dialogFinder(find.text('完成')));
     expect(find.byType(Dialog), findsNothing);
 
-    // 导入落库：3 条可导入源写入，缺名项不写入；全部为静态外部源。
+    // 导入落库：4 条全部写入（缺名条目仅 warning 仍导入）；全部为静态外部源。
     final all = await services.repository.getAll();
-    expect(all, hasLength(3));
+    expect(all, hasLength(4));
     final urls = all.map((source) => source.bookSourceUrl).toSet();
     expect(urls, <String>{
       '$_searchOnlyUrl/',
       '$_exploreOnlyUrl/',
       '$_missingRuleUrl/',
+      '$_missingNameUrl/',
     });
-    expect(urls, isNot(contains('$_missingNameUrl/')));
     for (final source in all) {
       expect(
         isStaticExternalSource(source),
@@ -662,15 +662,17 @@ void main() {
     expect(importService.requests, isEmpty);
     expect(client.requests, isEmpty);
 
-    // 书架底部导航 → 书源管理：3 张静态源卡片尚未连接；按能力展示搜索/发现入口。
+    // 书架底部导航 → 书源管理：4 张静态源卡片尚未连接；按能力展示搜索/发现入口。
     await _tapNavTab(tester, '书源');
     expect(find.byType(BookSourcesPage), findsOneWidget);
-    expect(find.text('显示 3 / 3 个书源'), findsOneWidget);
+    expect(find.text('显示 4 / 4 个书源'), findsOneWidget);
     expect(find.text('仅搜索测试源'), findsOneWidget);
     expect(find.text('仅发现测试源'), findsOneWidget);
     expect(find.text('有地址缺规则测试源'), findsOneWidget);
-    expect(find.text('文本 · 已启用 · 尚未连接'), findsNWidgets(3));
-    expect(find.widgetWithText(TextButton, '去搜书'), findsOneWidget);
+    expect(find.text('未命名书源'), findsOneWidget);
+    expect(find.text('文本 · 已启用 · 尚未连接'), findsNWidgets(4));
+    // 缺名条目也有搜索地址与列表规则，与仅搜索测试源各有一个「去搜书」。
+    expect(find.widgetWithText(TextButton, '去搜书'), findsNWidgets(2));
     expect(find.widgetWithText(TextButton, '去逛逛'), findsOneWidget);
     final searchOnlySearch = tester.widget<Switch>(
       _switchFor('$_searchOnlyUrl/', '参与搜书'),
@@ -720,8 +722,14 @@ void main() {
 
     // 回书源页 → 去搜书：仅搜索测试源为单源范围，静态提示且不出站、不生成书目。
     await _tapNavTab(tester, '书源');
-    expect(find.text('显示 3 / 3 个书源'), findsOneWidget);
-    await _tap(tester, find.text('去搜书'));
+    expect(find.text('显示 4 / 4 个书源'), findsOneWidget);
+    await _tap(
+      tester,
+      find.descendant(
+        of: find.byKey(const ValueKey('$_searchOnlyUrl/')),
+        matching: find.text('去搜书'),
+      ),
+    );
     expect(find.byType(BookSearchPage), findsOneWidget);
     expect(
       tester.widget<DropdownButton<String>>(_scope).value,
@@ -1285,7 +1293,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // --- 第一轮：空书架一次导入同址异名两条 + 同址同名重复项，新增 2、冲突 1 ---
+    // --- 第一轮：空书架一次导入同址异名两条，新增 2 ---
     expect(find.text('你的书架还是空的'), findsOneWidget);
     await _tap(tester, find.widgetWithText(OutlinedButton, '添加书源').first);
     expect(find.byType(Dialog), findsOneWidget);
@@ -1305,12 +1313,6 @@ void main() {
           path: 'beta',
           lastUpdateTime: 1700000001000,
         ),
-        twinSource(
-          name: '同址甲',
-          group: '重复组',
-          path: 'alpha-dup',
-          lastUpdateTime: 1700000002000,
-        ),
       ]),
     );
     await tester.pump();
@@ -1319,13 +1321,12 @@ void main() {
     expect(_dialogFinder(find.text('新增 2')), findsOneWidget);
     expect(_dialogFinder(find.text('可更新 0')), findsOneWidget);
     expect(_dialogFinder(find.text('已存在 0')), findsOneWidget);
-    expect(_dialogFinder(find.text('冲突 1')), findsOneWidget);
     expect(_dialogFinder(find.text('无效 0')), findsOneWidget);
     expect(_dialogFinder(find.text('已选：新增 2 个，替换 0 个')), findsOneWidget);
     expect(_dialogFinder(find.text('保留本地名称、分组及搜索 / 发现开关')), findsNothing);
     await _tap(tester, _dialogFinder(find.text('保存所选书源')));
     expect(_dialogFinder(find.text('搜索并加入书架')), findsOneWidget);
-    expect(_dialogFinder(find.text('成功导入 2 个书源，另有 1 个未通过校验。')), findsOneWidget);
+    expect(_dialogFinder(find.text('成功导入 2 个书源。')), findsOneWidget);
     expect(_dialogFinder(find.textContaining('已加入')), findsNothing);
     expect(controller.books, isEmpty);
     await _tap(tester, _dialogFinder(find.text('完成')));
@@ -1473,7 +1474,6 @@ void main() {
     expect(_dialogFinder(find.text('新增 1')), findsOneWidget);
     expect(_dialogFinder(find.text('可更新 0')), findsOneWidget);
     expect(_dialogFinder(find.text('已存在 0')), findsOneWidget);
-    expect(_dialogFinder(find.text('冲突 0')), findsOneWidget);
     expect(_dialogFinder(find.text('无效 0')), findsOneWidget);
     expect(_dialogFinder(find.text('已选：新增 1 个，替换 0 个')), findsOneWidget);
     await _tap(tester, _dialogFinder(find.text('保存所选书源')));
@@ -1527,7 +1527,6 @@ void main() {
     expect(_dialogFinder(find.text('可更新 1')), findsOneWidget);
     expect(_dialogFinder(find.text('新增 0')), findsOneWidget);
     expect(_dialogFinder(find.text('已存在 0')), findsOneWidget);
-    expect(_dialogFinder(find.text('冲突 0')), findsOneWidget);
     expect(_dialogFinder(find.text('无效 0')), findsOneWidget);
     expect(_dialogFinder(find.text('已选：新增 0 个，替换 1 个')), findsOneWidget);
     final preserve = find.ancestor(
@@ -1586,7 +1585,6 @@ void main() {
     expect(_dialogFinder(find.text('已存在 1')), findsOneWidget);
     expect(_dialogFinder(find.text('可更新 0')), findsOneWidget);
     expect(_dialogFinder(find.text('新增 0')), findsOneWidget);
-    expect(_dialogFinder(find.text('冲突 0')), findsOneWidget);
     expect(_dialogFinder(find.text('无效 0')), findsOneWidget);
     expect(_dialogFinder(find.text('已选：新增 0 个，替换 0 个')), findsOneWidget);
     expect(_dialogFinder(find.text('保留本地名称、分组及搜索 / 发现开关')), findsOneWidget);

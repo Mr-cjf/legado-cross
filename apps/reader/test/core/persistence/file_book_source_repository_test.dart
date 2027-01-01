@@ -342,13 +342,20 @@ void main() {
       final result = await repo.importJson(
         jsonEncode(<Object?>[
           fullSampleJson(),
-          <String, Object?>{'bookSourceUrl': 'bad-url', 'bookSourceName': '坏源'},
+          // 地址格式非法与空名称只是 warning（对齐 Legado 导入口径），
+          // 这里改用仍会判 error 的取值越界字段。
+          <String, Object?>{
+            'bookSourceUrl': 'https://example.test/bad-type',
+            'bookSourceName': '坏源',
+            'bookSourceType': 9,
+          },
           minimalSampleJson(),
         ]),
       );
       expect(result.importedCount, 2);
       expect(result.failureCount, 1);
       expect(repo.revision, 1);
+      expect(result.failures.single.issues.single.field, 'bookSourceType');
 
       final empty = await repo.importJson('[]');
       expect(empty.hasFailures, isFalse);
@@ -356,7 +363,11 @@ void main() {
 
       final allBad = await repo.importJson(
         jsonEncode(<Object?>[
-          <String, Object?>{'bookSourceUrl': 'bad-url', 'bookSourceName': ''},
+          <String, Object?>{
+            'bookSourceUrl': 'https://example.test/bad-type',
+            'bookSourceName': '',
+            'bookSourceType': 9,
+          },
         ]),
       );
       expect(allBad.importedCount, 0);
@@ -440,6 +451,7 @@ void main() {
           <String, Object?>{
             'bookSourceUrl': sampleSourceUrl,
             'bookSourceName': '  ',
+            'respondTime': -1,
           },
           // 1：同址同名（甲）→ 更新主条目，保留 url 键。
           <String, Object?>{
@@ -475,8 +487,8 @@ void main() {
 
       // 0：非法项仅报告校验问题。
       expect(result.failures[0].index, 0);
-      expect(result.failures[0].issues.single.field, 'bookSourceName');
-      expect(result.failures[0].issues.single.message, contains('必填字段'));
+      expect(result.failures[0].issues.single.field, 'respondTime');
+      expect(result.failures[0].issues.single.message, contains('不能为负数'));
       // 4：重复失败指向本批次第 4 项（index 3）。
       expect(result.failures[1].index, 4);
       expect(
@@ -519,6 +531,57 @@ void main() {
       );
       expect(repo.revision, 0);
       expect(File(sourcesPath).existsSync(), isFalse);
+    });
+
+    test('空 bookSourceUrl 条目都入库且 sourceKey 非空且互不相同', () async {
+      final repo = await openRepo();
+      final result = await repo.importJson(
+        jsonEncode(<Object?>[
+          <String, Object?>{'bookSourceUrl': '', 'bookSourceName': '空址甲'},
+          <String, Object?>{'bookSourceUrl': '', 'bookSourceName': '空址乙'},
+          <String, Object?>{'bookSourceUrl': '', 'bookSourceName': '空址甲'},
+          <String, Object?>{'bookSourceUrl': '', 'bookSourceName': ''},
+        ]),
+      );
+      expect(result.hasFailures, isFalse);
+      expect(result.importedCount, 4);
+      final keys = result.imported.map((s) => s.sourceKey).toList();
+      expect(keys.where((key) => key.isEmpty), isEmpty);
+      expect(keys.toSet(), hasLength(4));
+
+      // 落盘后重新打开仍保留各自键与条目数（同名空地址互不覆盖）。
+      final reopened = await openRepo();
+      final all = await reopened.getAll();
+      expect(all, hasLength(4));
+      expect(all.map((s) => s.sourceKey).toSet(), keys.toSet());
+      expect(all.where((s) => s.bookSourceName == '空址甲'), hasLength(2));
+    });
+
+    test('空 bookSourceUrl 条目不影响正常 URL 的原行为与判重', () async {
+      final repo = await openRepo();
+      final result = await repo.importJson(
+        jsonEncode(<Object?>[
+          fullSampleJson(),
+          <String, Object?>{'bookSourceUrl': '', 'bookSourceName': '空址'},
+          fullSampleJson(),
+        ]),
+      );
+      expect(result.importedCount, 2);
+      expect(result.failureCount, 1);
+      expect(result.failures.single.index, 2);
+      expect(
+        result.failures.single.issues.single.message,
+        contains('bookSourceUrl 重复'),
+      );
+      final keys = result.imported.map((s) => s.sourceKey).toList();
+      expect(keys[0], sampleSourceUrl);
+      expect(keys[1], isNotEmpty);
+      expect(keys[1], isNot(sampleSourceUrl));
+
+      final reopened = await openRepo();
+      final all = await reopened.getAll();
+      expect(all.map((s) => s.sourceKey).toList(), keys);
+      expect(all.first.sourceKey, sampleSourceUrl);
     });
   });
 
@@ -595,7 +658,14 @@ void main() {
     test('save 非法书源抛出校验异常且不写盘', () async {
       final repo = await openRepo();
       await expectLater(
-        repo.save(BookSource(bookSourceUrl: 'bad-url', bookSourceName: '')),
+        // 空地址与空名称只是 warning；用取值越界字段触发校验失败。
+        repo.save(
+          BookSource(
+            bookSourceUrl: 'https://example.test/save-bad',
+            bookSourceName: '',
+            bookSourceType: 9,
+          ),
+        ),
         throwsA(isA<BookSourceValidationException>()),
       );
       expect(repo.revision, 0);
@@ -637,9 +707,16 @@ void main() {
         )).isValid,
         isTrue,
       );
+      // 空地址与空名称只是 warning，结果仍合法。
       expect(
         (await repo.validate(BookSource(bookSourceUrl: '', bookSourceName: '')))
             .isValid,
+        isTrue,
+      );
+      expect(
+        (await repo.validate(
+          BookSource(bookSourceUrl: '', bookSourceName: '', bookSourceType: 9),
+        )).isValid,
         isFalse,
       );
     });
@@ -912,8 +989,9 @@ void main() {
         repo.commitBatch(
           upserts: <BookSource>[
             BookSource.fromJson(<String, dynamic>{
-              'bookSourceUrl': '',
-              'bookSourceName': '',
+              'bookSourceUrl': 'https://example.test/batch-bad',
+              'bookSourceName': '坏源',
+              'bookSourceType': 9,
             }),
           ],
         ),

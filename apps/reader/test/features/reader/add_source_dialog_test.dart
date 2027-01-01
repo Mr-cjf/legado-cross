@@ -23,8 +23,9 @@ const String _oldSourceJson =
     '"searchUrl":"https://example.test/old/s?q={{key}}",'
     '"ruleSearch":{"bookList":"books"}}';
 
+/// 新语义下空地址 / 空名称只是 warning 仍可导入，用字段类型错误构造无效条目。
 const String _invalidSourceJson =
-    '{"bookSourceUrl":"","bookSourceName":"无效书源"}';
+    '{"bookSourceUrl":123,"bookSourceName":"无效书源"}';
 
 const String _disabledSourceJson =
     '{"bookSourceUrl":"https://example.test/disabled",'
@@ -483,7 +484,7 @@ void main() {
       ]''');
 
       expect(find.text('确认导入书源'), findsOneWidget);
-      for (final unit in <String>['新增 1', '可更新 1', '已存在 1', '冲突 1', '无效 1']) {
+      for (final unit in <String>['新增 2', '可更新 1', '已存在 1', '无效 1']) {
         final finder = find.text(unit);
         expect(finder, findsOneWidget, reason: '摘要应保留完整类别单元：$unit');
         expect(tester.widget<Text>(finder).softWrap, isFalse);
@@ -775,7 +776,7 @@ void main() {
   });
 
   group('添加书源 · 预览与确认', () {
-    testWidgets('五种状态与默认勾选，空选择可恢复，确认只保存选中项', (tester) async {
+    testWidgets('四种状态与默认勾选，空选择可恢复，确认只保存选中项', (tester) async {
       const existing = BookSource(
         bookSourceUrl: 'https://example.test/existing',
         bookSourceName: '原有条目',
@@ -800,18 +801,18 @@ void main() {
         $_invalidSourceJson
       ]''');
 
-      for (final unit in <String>['新增 1', '可更新 1', '已存在 1', '冲突 1', '无效 1']) {
+      for (final unit in <String>['新增 2', '可更新 1', '已存在 1', '无效 1']) {
         expect(find.text(unit), findsOneWidget, reason: '摘要应保留完整类别单元：$unit');
       }
       expect(
         find.byWidgetPredicate(
           (widget) =>
               widget is Semantics &&
-              widget.properties.label == '新增 1 · 可更新 1 · 已存在 1 · 冲突 1 · 无效 1',
+              widget.properties.label == '新增 2 · 可更新 1 · 已存在 1 · 无效 1',
         ),
         findsOneWidget,
       );
-      expect(find.text('已选：新增 1 个，替换 1 个'), findsOneWidget);
+      expect(find.text('已选：新增 2 个，替换 1 个'), findsOneWidget);
       expect(_previewCheckbox(tester, 0).value, isTrue);
       expect(_previewCheckbox(tester, 1).value, isTrue);
       expect(_previewCheckbox(tester, 2).value, isFalse);
@@ -824,7 +825,9 @@ void main() {
         100,
         scrollable: previewScroll,
       );
-      expect(_previewCheckbox(tester, 3).onChanged, isNull);
+      // 同批同原文同名的重复条目按同站变体新增，默认勾选可保存。
+      expect(_previewCheckbox(tester, 3).value, isTrue);
+      expect(_previewCheckbox(tester, 3).onChanged, isNotNull);
       expect(_previewCheckbox(tester, 4).onChanged, isNull);
       expect(
         tester.widget<CheckboxListTile>(find.byType(CheckboxListTile)).value,
@@ -835,6 +838,8 @@ void main() {
 
       await _togglePreviewChoice(tester, 0);
       await _togglePreviewChoice(tester, 1);
+      expect(find.text('已选：新增 1 个，替换 0 个'), findsOneWidget);
+      await _togglePreviewChoice(tester, 3);
       expect(find.text('已选：新增 0 个，替换 0 个'), findsOneWidget);
       await _confirmPreview(tester);
       expect(find.text('请勾选至少一个需要保存的书源。'), findsOneWidget);
@@ -860,7 +865,7 @@ void main() {
         await repository.getByUrl('https://example.test/from-file'),
         isNull,
       );
-      expect(find.text('成功更新 1 个，失败 2 个，跳过 2 个。'), findsOneWidget);
+      expect(find.text('成功更新 1 个，失败 1 个，跳过 3 个。'), findsOneWidget);
     });
 
     testWidgets('链接生成预览，显式选中已有项并取消保留可替换本地配置', (tester) async {
@@ -1197,8 +1202,14 @@ void main() {
     });
 
     testWidgets('同址无变化显式勾选不通知书源提交且回报跳过', (tester) async {
+      // 新语义按（原始地址, 名称）判重：已有记录保留上次导入的原始地址，
+      // 再次导入同原文同内容才算「无变化」而跳过。
       final repository = _ControlledSourceRepository(
-        initialSources: [_localUpdateSource],
+        initialSources: [
+          _localUpdateSource.copyWith(
+            rawBookSourceUrl: _localUpdateSource.bookSourceUrl,
+          ),
+        ],
       );
       var committedCalls = 0;
       await _pumpHost(

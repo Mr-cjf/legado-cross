@@ -146,7 +146,12 @@ void main() {
           expectedRevision: 1,
           upserts: <BookSource>[
             BookSource.fromJson(minimalSampleJson()),
-            BookSource(bookSourceUrl: 'bad-url', bookSourceName: '坏源'),
+            // 地址格式非法只是 warning，这里用取值越界字段触发真正的校验失败。
+            BookSource(
+              bookSourceUrl: 'https://example.test/bad-type',
+              bookSourceName: '坏源',
+              bookSourceType: 9,
+            ),
           ],
           deleteUrls: <String>[sampleSourceUrl],
         ),

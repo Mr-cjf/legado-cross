@@ -15,6 +15,9 @@ class BookSource {
   /// 本地仓库内部携带 [sourceKey] 的字段名；不进入外部 Legado JSON。
   static const String internalSourceKeyField = '_sourceKey';
 
+  /// 本地仓库内部携带「导入时原始 URL 原文」的字段名；不进入外部 Legado JSON。
+  static const String internalRawBookSourceUrlField = '_rawBookSourceUrl';
+
   /// 外部输入可能携带的同名/保留字段，导入时剥离且不写入 extra。
   static const String externalSourceKeyField = 'sourceKey';
 
@@ -31,6 +34,7 @@ class BookSource {
   const BookSource({
     required this.bookSourceUrl,
     String? sourceKey,
+    String? rawBookSourceUrl,
     this.bookSourceName = '',
     this.bookSourceGroup,
     this.bookSourceType = 0,
@@ -64,16 +68,26 @@ class BookSource {
     this.eventListener = false,
     this.customButton = false,
     this.extra = const <String, dynamic>{},
-    // 公开命名参数 sourceKey 映射到内部字段，避免把内部字段暴露为可变 API。
+    // 公开命名参数 sourceKey / rawBookSourceUrl 映射到内部字段，避免把内部
+    // 字段暴露为可变 API。
     // ignore: prefer_initializing_formals
-  }) : _sourceKey = sourceKey;
+  }) : _sourceKey = sourceKey,
+       // ignore: prefer_initializing_formals
+       _rawBookSourceUrl = rawBookSourceUrl;
 
   final String? _sourceKey;
+  final String? _rawBookSourceUrl;
 
   /// 仓库内唯一标识。旧数据/未指定时等于 [bookSourceUrl]；
   /// 同址异名条目由 [allocateSourceKey] 分配独立键，并在编辑、排序、
   /// 序列化往返与重启后保持不变。
   String get sourceKey => _sourceKey ?? bookSourceUrl;
+
+  /// 导入时保留的原始 URL 原文（未规范化、未去空白）；旧数据或非导入来源为 null。
+  ///
+  /// 需要「原始地址」判重口径的调用方应使用
+  /// `source.rawBookSourceUrl ?? source.bookSourceUrl`，以便兼容旧记录。
+  String? get rawBookSourceUrl => _rawBookSourceUrl;
 
   /// 规范中 `respondTime` 默认 180000。
   static const int defaultRespondTime = 180000;
@@ -185,6 +199,8 @@ class BookSource {
   ///
   /// [canonicalUrl] 自身超过 [maxSourceKeyLength] 时，即使未占用也返回有界
   /// 的生成键（前缀仍标记为本地键），避免写出内部读取无法接受的长键。
+  /// 为空（含纯空白）或含控制字符时同样返回摘要生成键，避免写出空键或
+  /// 含控制字符的键。
   ///
   /// 传入的 [occupiedKeys] 只读，不会被写入新键；批量分配请改用
   /// [allocateSourceKeyInto]，复用同一个可变集合即可线性分配。
@@ -220,7 +236,9 @@ class BookSource {
     String name,
     bool Function(String key) isOccupied,
   ) {
-    final primaryKey = canonicalUrl.length <= maxSourceKeyLength
+    final needsDigest =
+        canonicalUrl.trim().isEmpty || _hasControlCharacters(canonicalUrl);
+    final primaryKey = !needsDigest && canonicalUrl.length <= maxSourceKeyLength
         ? canonicalUrl
         : '$_variantKeyPrefix${_shortDigest('p\u0000$canonicalUrl')}';
     if (!isOccupied(primaryKey)) return primaryKey;
@@ -243,12 +261,14 @@ class BookSource {
     Map<String, dynamic> extra,
   ) {
     if (!extra.containsKey(internalSourceKeyField) &&
-        !extra.containsKey(externalSourceKeyField)) {
+        !extra.containsKey(externalSourceKeyField) &&
+        !extra.containsKey(internalRawBookSourceUrlField)) {
       return extra;
     }
     return Map<String, dynamic>.from(extra)
       ..remove(internalSourceKeyField)
-      ..remove(externalSourceKeyField);
+      ..remove(externalSourceKeyField)
+      ..remove(internalRawBookSourceUrlField);
   }
 
   static String _encodeKeyPart(String value) =>
@@ -267,15 +287,23 @@ class BookSource {
     if (sourceKey != bookSourceUrl) {
       json[internalSourceKeyField] = sourceKey;
     }
+    if (_rawBookSourceUrl != null) {
+      json[internalRawBookSourceUrlField] = _rawBookSourceUrl;
+    }
     return json;
   }
 
   /// 内部持久化反序列化：不信任非法/异常的内部键，安全回退为 [bookSourceUrl]。
   factory BookSource.fromInternalJson(Map<String, dynamic> json) {
     final rawKey = json[internalSourceKeyField];
+    final rawBookSourceUrl = json[internalRawBookSourceUrlField];
     final stripped = Map<String, dynamic>.from(json)
-      ..remove(internalSourceKeyField);
-    final source = BookSource.fromJson(stripped);
+      ..remove(internalSourceKeyField)
+      ..remove(internalRawBookSourceUrlField);
+    var source = BookSource.fromJson(stripped);
+    if (rawBookSourceUrl is String) {
+      source = source.copyWith(rawBookSourceUrl: rawBookSourceUrl);
+    }
     if (rawKey is! String || rawKey.isEmpty) return source;
     if (rawKey == source.bookSourceUrl) return source;
     if (rawKey.length > maxSourceKeyLength || _hasControlCharacters(rawKey)) {
@@ -284,10 +312,12 @@ class BookSource {
     return source.copyWith(sourceKey: rawKey);
   }
 
-  /// 浅拷贝并替换指定字段；不传 [sourceKey] 时保留当前内部键。
+  /// 浅拷贝并替换指定字段；不传 [sourceKey] / [rawBookSourceUrl] 时保留当前
+  /// 内部字段。
   BookSource copyWith({
     String? bookSourceUrl,
     String? sourceKey,
+    String? rawBookSourceUrl,
     String? bookSourceName,
     String? bookSourceGroup,
     int? bookSourceType,
@@ -325,6 +355,7 @@ class BookSource {
     return BookSource(
       bookSourceUrl: bookSourceUrl ?? this.bookSourceUrl,
       sourceKey: sourceKey ?? _sourceKey,
+      rawBookSourceUrl: rawBookSourceUrl ?? _rawBookSourceUrl,
       bookSourceName: bookSourceName ?? this.bookSourceName,
       bookSourceGroup: bookSourceGroup ?? this.bookSourceGroup,
       bookSourceType: bookSourceType ?? this.bookSourceType,
@@ -364,7 +395,8 @@ class BookSource {
   Map<String, dynamic> toJson() => <String, dynamic>{
     for (final entry in extra.entries)
       if (entry.key != internalSourceKeyField &&
-          entry.key != externalSourceKeyField)
+          entry.key != externalSourceKeyField &&
+          entry.key != internalRawBookSourceUrlField)
         entry.key: entry.value,
     'bookSourceUrl': bookSourceUrl,
     'bookSourceName': bookSourceName,

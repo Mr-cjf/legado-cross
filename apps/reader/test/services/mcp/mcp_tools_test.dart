@@ -300,13 +300,28 @@ void main() {
       expect(jsNoUrl.isError, isTrue);
       expect(jsNoUrl.text, contains('bookSourceUrl'));
 
-      final invalidSource = await tools.call('save_source', <String, dynamic>{
+      // 地址格式非法/名称为空只是 warning：warning-only 源仍可创建草案。
+      final warningOnly = await tools.call('save_source', <String, dynamic>{
         'source': '{"bookSourceUrl":"not-a-url","bookSourceName":"坏书源"}',
+      });
+      expect(warningOnly.isError, isFalse);
+      final warningJson = jsonDecode(warningOnly.text) as Map<String, dynamic>;
+      final warningDraft =
+          await harness.draftService.get(warningJson['draftId'] as String);
+      expect(warningDraft, isNotNull);
+      expect(warningDraft!.candidate!.bookSourceUrl, 'not-a-url');
+      expect(await services.repository.getAll(), isEmpty);
+
+      // 真正 error 级别的问题（取值越界）仍拒绝保存且不创建草案。
+      final invalidSource = await tools.call('save_source', <String, dynamic>{
+        'source':
+            '{"bookSourceUrl":"https://example.test/bad",'
+            '"bookSourceName":"坏书源","bookSourceType":9}',
       });
       expect(invalidSource.isError, isTrue);
       expect(invalidSource.text, startsWith('书源校验失败：'));
       expect(await services.repository.getAll(), isEmpty);
-      expect(await harness.draftService.list(), isEmpty);
+      expect(await harness.draftService.list(), hasLength(1));
     });
 
     test('get_source 读取正式库书源；未找到返回错误', () async {

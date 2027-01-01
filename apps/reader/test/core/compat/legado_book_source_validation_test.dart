@@ -10,7 +10,7 @@
 /// - 这里只做静态字段/格式/取值校验，不执行任何规则或脚本、不发起任何网络
 ///   请求、不写入磁盘；
 /// - 本测试不断言 201 条书源全部合法或可以运行，只断言「201 条都被处理且没有
-///   未捕获异常」，并如实记录当前校验器的分类快照（3 条被拒、85 条带 warning）；
+///   未捕获异常」，并如实记录当前校验器的分类快照（0 条被拒、88 条带 warning）；
 /// - 分类快照与具体索引/字段是当前夹具 + 当前校验器行为的回归基线；若校验器
 ///   规则有意调整，需要同步更新这里的快照数字。
 library;
@@ -221,40 +221,57 @@ void main() {
         counts[record.verdict] = counts[record.verdict]! + 1;
       }
       expect(counts[_Verdict.accepted], 113);
-      expect(counts[_Verdict.acceptedWithWarnings], 85);
-      expect(counts[_Verdict.rejected], 3);
+      expect(counts[_Verdict.acceptedWithWarnings], 88);
+      expect(counts[_Verdict.rejected], 0);
       expect(counts[_Verdict.uncaughtError], 0);
 
-      // 被拒的 3 条：夹具原始 bookSourceUrl 不是合法 http/https URL。
-      final rejected = records
-          .where((record) => record.verdict == _Verdict.rejected)
-          .toList(growable: false);
-      expect(rejected.map((record) => record.index).toSet(), <int>{5, 34, 93});
-      for (final record in rejected) {
+      // 原先被拒的 3 条（夹具原始 bookSourceUrl 不是合法 http/https URL）：
+      // 地址校验放宽为 warning 后不再被拒，仅带 warning。
+      const relaxedUrlIndexes = <int>{5, 34, 93};
+      for (final index in relaxedUrlIndexes) {
+        final record = records[index];
         expect(
-          record.diagnostics.any((d) => d.startsWith('error:bookSourceUrl:')),
+          record.verdict,
+          _Verdict.acceptedWithWarnings,
+          reason: record.describe(),
+        );
+        expect(
+          record.diagnostics.any((d) => d.startsWith('warning:bookSourceUrl:')),
           isTrue,
           reason: record.describe(),
         );
       }
 
-      // 全部 warning 都来自未配置搜索/发现/纯 JS 入口的 searchUrl 提示。
+      // warning 由 searchUrl（未配置搜索/发现/纯 JS 入口）与放宽后的
+      // bookSourceUrl（3 条地址非法）组成。
       final warningDiagnostics = <String>[
         for (final record in records)
           for (final diagnostic in record.diagnostics)
             if (diagnostic.startsWith('warning:')) diagnostic,
       ];
-      expect(warningDiagnostics.length, 87);
+      expect(warningDiagnostics.length, 90);
       expect(
-        warningDiagnostics.every((d) => d.startsWith('warning:searchUrl:')),
+        warningDiagnostics.where((d) => d.startsWith('warning:bookSourceUrl:')),
+        hasLength(3),
+      );
+      expect(
+        warningDiagnostics.where((d) => d.startsWith('warning:searchUrl:')),
+        hasLength(87),
+      );
+      expect(
+        warningDiagnostics.every(
+          (d) =>
+              d.startsWith('warning:searchUrl:') ||
+              d.startsWith('warning:bookSourceUrl:'),
+        ),
         isTrue,
       );
 
       // 记录摘要（成功时也可见，便于人工核对分类分布）。
       debugPrint(
         '[legado-compat-201] total=201 accepted=113 '
-        'acceptedWithWarnings=85 rejected=3 uncaught=0 '
-        'rejectedIndexes={5, 34, 93}',
+        'acceptedWithWarnings=88 rejected=0 uncaught=0 '
+        'urlWarningIndexes={5, 34, 93}',
       );
     });
 
@@ -286,8 +303,8 @@ void main() {
           .expand((record) => record.diagnostics)
           .where((d) => d.startsWith('warning:'))
           .length;
-      expect(perItemErrors, 3);
-      expect(perItemWarnings, 87);
+      expect(perItemErrors, 0);
+      expect(perItemWarnings, 90);
 
       expect(allResult.errors.length, perItemErrors);
       expect(allResult.warnings.length, perItemWarnings);
@@ -321,39 +338,23 @@ void main() {
 
       // 201 条全部被导入流程处理：成功 + 失败 = 201。
       expect(result.importedCount + result.failureCount, 201);
-      expect(result.importedCount, 198);
-      expect(result.failureCount, 3);
+      expect(result.importedCount, 201);
+      expect(result.failureCount, 0);
+      expect(result.failures, isEmpty);
 
-      // 失败项与逐项静态校验的 rejected 分类完全一致。
+      // 逐项静态校验不再有 rejected 项。
       const validator = DefaultBookSourceValidator();
       final rejectedIndexes = <int>{
         for (var i = 0; i < rawItems.length; i++)
           if (_classify(validator, i, rawItems[i]).verdict == _Verdict.rejected)
             i,
       };
-      expect(rejectedIndexes, <int>{5, 34, 93});
-      expect(
-        result.failures.map((failure) => failure.index).toSet(),
-        rejectedIndexes,
-      );
+      expect(rejectedIndexes, isEmpty);
       expect(result.importedCount, 201 - rejectedIndexes.length);
 
-      // 每条失败项都带 bookSourceUrl 的 error 诊断。
-      for (final failure in result.failures) {
-        expect(
-          failure.issues.any(
-            (issue) =>
-                issue.field == 'bookSourceUrl' &&
-                issue.severity == ValidationSeverity.error,
-          ),
-          isTrue,
-          reason: failure.summary,
-        );
-      }
-
-      // warning 不影响导入：带 warning 的 85 条与无诊断的 113 条全部导入成功。
+      // warning 不影响导入：带 warning 的 88 条与无诊断的 113 条全部导入成功。
       final imported = await repository.getAll();
-      expect(imported.length, 198);
+      expect(imported.length, 201);
     });
   });
 }

@@ -4,7 +4,9 @@ import '../json_reader.dart';
 import '../models/book_source.dart';
 import '../models/rules.dart';
 
-/// 默认书源校验器：必填字段、bookSourceUrl 格式与唯一性、字段类型、取值约束。
+/// 默认书源校验器：字段类型、取值约束、bookSourceUrl 唯一性（error）；
+/// bookSourceUrl 为空/格式非法与 bookSourceName 为空仅给 warning（对齐 Legado
+/// 的全量导入口径，不阻止导入）。
 ///
 /// 未知字段（含规则对象内的未知字段）不做类型约束，以保持向前兼容。
 class DefaultBookSourceValidator implements BookSourceValidator {
@@ -143,7 +145,11 @@ class DefaultBookSourceValidator implements BookSourceValidator {
 
     if (source.bookSourceName.trim().isEmpty) {
       issues.add(
-        const ValidationIssue(field: 'bookSourceName', message: '必填字段，不能为空'),
+        const ValidationIssue(
+          field: 'bookSourceName',
+          message: '必填字段，不能为空',
+          severity: ValidationSeverity.warning,
+        ),
       );
     }
 
@@ -327,7 +333,11 @@ class DefaultBookSourceValidator implements BookSourceValidator {
     final trimmed = url.trim();
     if (trimmed.isEmpty) {
       issues.add(
-        const ValidationIssue(field: 'bookSourceUrl', message: '必填字段，不能为空'),
+        const ValidationIssue(
+          field: 'bookSourceUrl',
+          message: '必填字段，不能为空',
+          severity: ValidationSeverity.warning,
+        ),
       );
       return;
     }
@@ -339,6 +349,7 @@ class DefaultBookSourceValidator implements BookSourceValidator {
         ValidationIssue(
           field: 'bookSourceUrl',
           message: '必须是有效的 http/https URL（含协议与主机名），实际为 "$url"',
+          severity: ValidationSeverity.warning,
         ),
       );
     }

@@ -63,9 +63,20 @@ void main() {
       );
     });
 
-    test('缺少必填字段时给出校验失败提示', () async {
+    test('空地址与空名称按 Legado 全量口径仍可导入，字段取值错误才提示校验失败', () async {
+      final relaxed = await service.importFromInput(
+        '{"bookSourceUrl":"","bookSourceName":""}',
+      );
+      expect(relaxed.importedCount, 1);
+      expect(relaxed.failedCount, 0);
+      expect(relaxed.hasFailures, isFalse);
+      expect(relaxed.summary, '成功导入 1 个书源。');
+
       await expectLater(
-        service.importFromInput('{"bookSourceUrl":"","bookSourceName":""}'),
+        service.importFromInput(
+          '{"bookSourceUrl":"https://example.test/bad","bookSourceName":"书源",'
+          '"bookSourceType":9}',
+        ),
         throwsA(
           isA<SourceImportException>()
               .having((error) => error.canRetry, 'canRetry', isFalse)
