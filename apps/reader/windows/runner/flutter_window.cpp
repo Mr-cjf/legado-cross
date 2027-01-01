@@ -657,15 +657,11 @@ class AppUpdateNotifier {
       if (SUCCEEDED(manager_statics_.As(&statics2))) {
         ComPtr<IToastNotificationHistory> history;
         if (SUCCEEDED(statics2->get_History(history.GetAddressOf()))) {
-          HStringValue group;
           HStringValue tag;
-          HStringValue app_id;
-          if (SUCCEEDED(group.Set(kUpdateNotificationGroup)) &&
-              SUCCEEDED(tag.Set(kUpdateNotificationTag)) &&
-              SUCCEEDED(app_id.Set(kUpdateAppUserModelId))) {
-            // Remove(tag, group, applicationId) clears the toast from both the
-            // screen and Action Center.
-            history->Remove(tag.Get(), group.Get(), app_id.Get());
+          if (SUCCEEDED(tag.Set(kUpdateNotificationTag))) {
+            // Remove(tag) clears the toast from both the screen and Action
+            // Center; every update toast shares this one tag.
+            history->Remove(tag.Get());
           }
         }
       }
