@@ -1488,6 +1488,7 @@ class IpConnectionDialer {
     required this.onSuccessAttempt,
     this.attemptTimeout = defaultAttemptTimeout,
     this.affinity,
+    this.elapsedProvider,
   }) : assert(attemptTimeout > Duration.zero, 'attemptTimeout 必须为正');
 
   /// 已验证的公网 IP 名单（去重、按优先级）。
@@ -1508,6 +1509,12 @@ class IpConnectionDialer {
 
   /// 请求级单调计时器（与上层共用，不因重试重置）。
   final Stopwatch clock;
+
+  /// 可注入的时间源：返回请求已消耗的时间；null 时读取 [clock].elapsed。
+  ///
+  /// 生产默认使用共享的真实 [clock]；测试可注入可控时间源，避免墙钟
+  /// 调度抖动影响预算判定。
+  final Duration Function()? elapsedProvider;
 
   final Future<void> Function(Duration duration) wait;
   final int? Function(int max) randomInt;
@@ -1580,7 +1587,8 @@ class IpConnectionDialer {
     return Duration(milliseconds: (lowMs + offset).round());
   }
 
-  Duration get _remaining => timeout - clock.elapsed;
+  Duration get _remaining =>
+      timeout - (elapsedProvider?.call() ?? clock.elapsed);
 
   bool get _expired => _remaining <= Duration.zero;
 
