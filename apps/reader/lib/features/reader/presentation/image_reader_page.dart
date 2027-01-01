@@ -411,17 +411,9 @@ class _ReaderImageFlowState extends State<ReaderImageFlow> {
       key: _viewportKey,
       child: LayoutBuilder(
         builder: (context, constraints) {
-          final inset = settings.marginLevel == 1
-              ? 8.0
-              : settings.horizontalPadding(constraints.maxWidth) / 2;
-          final availableWidth = (constraints.maxWidth - inset * 2)
-              .clamp(0.0, constraints.maxWidth)
-              .toDouble();
-          final columnWidth = availableWidth.clamp(0.0, 560.0).toDouble();
-          final fittedWidth = (availableWidth * 0.89)
-              .clamp(0.0, columnWidth)
-              .toDouble();
-          final imageWidth = fittedWidth * widget.zoom;
+          // 漫画整列铺满：左右不再留额外边距，图片宽度 = 列宽 × 缩放倍数。
+          final columnWidth = constraints.maxWidth.clamp(0.0, 560.0).toDouble();
+          final imageWidth = columnWidth * widget.zoom;
           return Stack(
             children: [
               NotificationListener<ScrollMetricsNotification>(
@@ -437,7 +429,7 @@ class _ReaderImageFlowState extends State<ReaderImageFlow> {
                   child: SingleChildScrollView(
                     key: const ValueKey('reader-image-scroll'),
                     controller: widget.controller,
-                    padding: EdgeInsets.fromLTRB(inset, 12, inset, 20),
+                    padding: EdgeInsets.zero,
                     child: Center(
                       child: SizedBox(
                         width: columnWidth,
@@ -445,14 +437,11 @@ class _ReaderImageFlowState extends State<ReaderImageFlow> {
                           children: [
                             for (var i = 0; i < _blocks.length; i++)
                               if (_imagesByBlock[i] case final image?)
-                                Padding(
-                                  padding: const EdgeInsets.only(bottom: 12),
-                                  child: _imageTile(
-                                    image,
-                                    i,
-                                    columnWidth: columnWidth,
-                                    imageWidth: imageWidth,
-                                  ),
+                                _imageTile(
+                                  image,
+                                  i,
+                                  columnWidth: columnWidth,
+                                  imageWidth: imageWidth,
                                 )
                               else if (_blocks[i].isText &&
                                   _blocks[i].text.trim().isNotEmpty)
@@ -527,7 +516,15 @@ class _ReaderImageFlowState extends State<ReaderImageFlow> {
     final state = image.state;
     final frame = image.frame;
     final illustration = image.illustration;
-    final height = imageWidth * 430 / 300;
+    // 高度按真实图片比例自适应：相邻图片间距为 0，横图/矮图不再留下大块空白。
+    // 真实图片取 frame 的实际尺寸；本地示意图没有 frame，沿用它的图版比例 300:430。
+    final frameWidth = frame?.image.width ?? 0;
+    final frameHeight = frame?.image.height ?? 0;
+    const missingFrameAspect = 430 / 300;
+    final aspect = frameWidth > 0 && frameHeight > 0
+        ? frameHeight / frameWidth
+        : missingFrameAspect;
+    final height = imageWidth * aspect;
     final Widget contents;
     if (frame != null || illustration != null) {
       final Widget visual;
