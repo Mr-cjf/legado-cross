@@ -306,6 +306,35 @@ void main() {
       expect(outcome.error!.kind, ParserErrorKind.http);
       expect(outcome.error!.phase, 'search');
       expect(outcome.error!.cause, isA<TimeoutException>());
+      expect(outcome.error!.message, '解析超时（超过 20ms，phase=search）');
+    });
+
+    test('超时消息带 phase，phase 为空时省略阶段', () async {
+      const short = ParserRetryPolicy(
+        timeout: Duration(milliseconds: 20),
+        maxRetries: 0,
+        retryDelay: Duration.zero,
+      );
+
+      final explore = await runWithParserRetry<String>(
+        () async {
+          await Completer<void>().future;
+          return 'never';
+        },
+        policy: short,
+        phase: 'explore',
+      );
+      expect(explore.error!.message, '解析超时（超过 20ms，phase=explore）');
+
+      final noPhase = await runWithParserRetry<String>(
+        () async {
+          await Completer<void>().future;
+          return 'never';
+        },
+        policy: short,
+      );
+      expect(noPhase.error!.message, '解析超时（超过 20ms）');
+      expect(noPhase.error!.phase, '');
     });
 
     test('shouldRetry 返回 false 时立即停止重试', () async {

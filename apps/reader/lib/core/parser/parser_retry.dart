@@ -166,7 +166,9 @@ class ParserRetryOutcome<T> {
 /// 执行 [action]：单次尝试受 [policy] 超时约束，仅对可重试错误做有限重试。
 ///
 /// - 超时被转换为 `kind=http`、`cause=TimeoutException` 的 [ParserException]，
-///   归类为可重试；
+///   归类为可重试；其 message 带预算毫秒与 [phase]（如
+///   `解析超时（超过 30000ms，phase=explore）`），便于与 JS 执行预算超时
+///   （由 JS 引擎给出自己的文案）在日志里区分；
 /// - 非 [ParserException] 的异常（如 StateError）不重试，原样抛出给调用方；
 /// - [shouldRetry] 返回 false 时立即停止（用于加载代次 / 页面已销毁等竞态守卫），
 ///   此时返回已发生的失败结果；
@@ -194,7 +196,7 @@ Future<ParserRetryOutcome<T>> runWithParserRetry<T>(
       failure = ParserException(
         kind: ParserErrorKind.http,
         phase: phase,
-        message: '解析超时（超过 ${policy.timeout.inMilliseconds}ms）',
+        message: _timeoutMessage(policy.timeout, phase),
         cause: error,
       );
       failureStack = stack;
@@ -230,4 +232,13 @@ Future<ParserRetryOutcome<T>> runWithParserRetry<T>(
     }
     retries++;
   }
+}
+
+/// 逐源超时文案：带毫秒预算与阶段；[phase] 为空（未指定阶段）时省略阶段
+/// 片段，保持 `解析超时（超过 30000ms）` 的既有可读形态。
+String _timeoutMessage(Duration timeout, String phase) {
+  final budget = '超过 ${timeout.inMilliseconds}ms';
+  final label = phase.trim();
+  if (label.isEmpty) return '解析超时（$budget）';
+  return '解析超时（$budget，phase=$label）';
 }
