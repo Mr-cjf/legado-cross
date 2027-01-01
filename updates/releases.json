@@ -3,8 +3,8 @@
     "tag_name": "v1.0.26",
     "name": "映想 1.0.26",
     "html_url": "https://github.com/Mr-cjf/legado-cross/releases/tag/v1.0.26",
-    "published_at": "2027-01-01T11:36:24Z",
-    "body": "<!-- legado-cross-version: 1.0.26+27 -->\n\n# 映想 1.0.26\n\n本版由 `.github/workflows/release-auto.yml` 在 main 分支「自动构建」成功后自动创建（Latest Release）。\n\n## 本版更新\n\n- docs: 同步 1.0.24 正式版发布信息与下载入口\n- docs: 同步 1.0.24 正式版发布信息与下载入口（PR #64）\n- fix: 更新回退清单 preview.json 为 v1.0.24，并让 docs_sync 自动同步\n- docs: 同步 1.0.25 正式版发布信息、下载入口与更新清单\n- docs: 同步 1.0.25 正式版发布信息、下载入口与更新清单（PR #66）\n- fix: 更新回退清单 preview.json 为 v1.0.24，并让 docs_sync 自动同步（PR #65）\n- docs: 新增多端功能对比与缺口清单\n- docs: 新增多端功能对比与缺口清单（PR #67）\n- feat: 漫画阅读体验优化（布局、自动下一章、图片缓存、下载、侧栏收窄）\n- Merge remote-tracking branch 'origin/main' into dsh-7df910de-671d\n- chore: 将版本号升至 1.0.26+27\n\n## 下载资产\n\n| 资产 | 说明 |\n| --- | --- |\n| `legado-cross-android.apk` | Android（正式签名） |\n| `legado-cross-windows-x64.zip` | Windows x64（解压即用） |\n| `legado-cross-linux-x64.tar.gz` | Linux x64 |\n| `SHA256SUMS.txt` | 上述三端旧名资产的 SHA-256 |\n| `SHA256SUMS-1.0.26.txt` | 带版本号副本的 SHA-256 |\n\n带版本号副本（与旧名逐字节相同）：`legado-cross-android-1.0.26.apk`、`legado-cross-windows-x64-1.0.26.zip`、`legado-cross-linux-x64-1.0.26.tar.gz`。下载后可用 `sha256sum -c SHA256SUMS.txt` 校验。\n\n## 验证说明\n\n- 构建来源：自动构建运行 `53132144864`（https://github.com/Mr-cjf/legado-cross/actions/runs/53132144864），提交 `d301333941db8d53ebbe7af2bd61521ba8fd32d1`。\n- Android 资产来自 `android-signing` 环境的正式签名附件，不使用调试签名测试附件。\n- 校验：三端产物已用实际 SHA-256 核对自带 `SHA256SUMS.txt`；合并校验和 artifact 与三端产物逐条一致。\n- 校验不一致时工作流直接失败，不会创建 Release。\n\n## 已知限制\n\n- iOS 端 App 内更新检查只认 `preview-<7位提交>` tag，本正式版不作为 iOS 更新入口。\n- macOS 产物不随正式版自动发布（未签名/未公证产物不得作为正式发行，历史正式版只发布三端）。\n- 自动发布不修改 `updates/preview.json`；正式版下载入口与说明见仓库文档。\n",
+    "published_at": "2027-01-01T11:56:54Z",
+    "body": "<!-- legado-cross-version: 1.0.26+27 -->\n\n# 映想 1.0.26\n\n## 本次改进\n\n本版是 **1.0.26 正式版**，包含**发现分类与书源解析第二轮修复**——上一版 1.0.25 未包含这些修复。另含此前已合入 main 的其它变更。本轮共四处重点修复：\n\n1. **jsLib 静态预检放宽**：保留名从 46 缩到 22，不再误杀 `function Map(e)` 这类内建同名函数；允许顶层 `var` 字符串常量（漫蛙等）；外部 jsLib URL 改报专用诊断「外部 jsLib URL 不支持」。\n2. **exploreUrl 宽松解析**：严格 JSON 失败后再做「JS 字面量 → JSON」转换（单引号字符串、无引号 key、尾逗号）；旧式 `标题::地址` 支持无前导斜杠相对地址（汉化吧、黑岩等）；`@js` 返回 `[]` 改报「脚本返回空分类列表」。\n3. **java 成员补齐 + 诊断归类**：新增 `java.digestHex` / `java.randomUUID` / `java.aesBase64DecodeToString`；脚本报错时保留宿主诊断码；未知 java 成员报 `E_CAPABILITY_UNSUPPORTED` 并带成员名。\n4. **传输错误细分**：ajax 的 `transport_failed` 细分为 `dns` / `tls` / `connect` / `closed` / `timeout` / `unknown`（仍 `E_HTTP` 可重试）；操作日志白名单同步；超时消息带 phase。\n\n### jsLib 静态预检放宽\n\n- **误杀内建同名函数**：`js_library_scope.dart` 的保留名集合此前有 46 个，把 JS 内建对象名（`Object` / `Array` / `Map` / `Date` / `JSON` / `Math` 等）和 `toString` / `valueOf` 等原型方法名也列为禁止 → 书源 jsLib 里 `function Map(e)` 这类合法声明直接判为非法、整段 jsLib 不可用 → 现收缩为 **22 个**（16 个求值器宿主名 + 6 个危险/保留名 `eval` / `Function` / `arguments` / `__proto__` / `prototype` / `constructor`），内建同名函数由库作用域局部遮蔽内建。\n- **顶层 `var` 字符串常量**：此前只允许 `let` / `const` 的单标识符纯字符串常量 → 漫蛙等书源在 jsLib 顶层用 `var` 声明字符串常量即被拒 → 现允许 `var`（仍限纯字符串字面量、单声明，个数与长度上限不变）。\n- **外部 jsLib URL 专用诊断**：JSON 映射 `{\"名称\":\"https://…/jsLib.js\"}` 这类外部脚本 URL 此前只报笼统的「不是内联源码」→ 现报专用诊断**「外部 jsLib URL 不支持」**（不回显 URL 原文）。\n\n### exploreUrl 宽松解析\n\n- **JS 字面量写法**：严格 JSON 与既有轻量清洗都失败后，再做一次「JS 字面量 → JSON」转换——单引号字符串、无引号对象键、尾逗号、JS 行续接等（晋江文学、友爱等源）。\n- **旧式 `标题::地址` 相对地址**：此前只接受 `/` 开头的地址 → 现支持**无前导斜杠的相对地址**（汉化吧 `list/0/-{{page}}`、黑岩 `web/all/…`），并保留相对地址字符白名单，避免把 `javascript:` / `data:` 之类协议误当地址。\n- **`@js` 返回空数组**：脚本正常执行但返回 `[]` 时，此前报「exploreUrl 未配置任何分类」→ 现报**「@js 脚本返回空分类列表：脚本正常执行但未输出任何分类」**（戊戟武侠等），不再与真的「未配置分类」混淆。\n\n### java 成员补齐与诊断归类\n\n- **新增宿主成员**：`java.digestHex(algorithm, input)`（`md5` / `sha1` / `sha224` / `sha256` / `sha384` / `sha512`，算法名忽略大小写与 `-` / `_`）、`java.randomUUID()`（小写 RFC 4122 UUID v4）、`java.aesBase64DecodeToString(base64, key[, transformationOrIv[, iv]])`（纯 Dart AES 实现；ECB / CBC，PKCS5 / PKCS7 / NoPadding，AES-128/192/256；**只做本地解密**，不联网、不访问文件）。\n- **参数与错误码**：参数个数、算法或转换方式未确认接受时明确上报 `E_CAPABILITY_UNSUPPORTED`，不猜语义；输入 / 输出超限上报 `E_RESOURCE_LIMIT`。\n- **诊断归类**：脚本报错时若本次求值已有宿主诊断，**保留宿主诊断码**（如 `E_CAPABILITY_UNSUPPORTED` / `E_RESOURCE_LIMIT`），不再一律覆盖成 `E_JS_EXCEPTION`；调用未知 `java.<成员>()` 时归类 `E_CAPABILITY_UNSUPPORTED` 并带 ASCII 成员名，不回显异常原文。\n- 配套单测覆盖新增成员、宿主诊断保留与日志脱敏（见「验证结果」）。\n\n### 传输错误细分\n\n- **`transport_failed` 细分**：`js_http_bridge.dart` 把 ajax 传输层失败细分为 `dns` / `tls` / `connect` / `closed` / `timeout` / `unknown`——异常原文既不外传也不进入原因码，无法判定时归 `unknown`；对外诊断码仍是 `E_HTTP`（保持可重试）。\n- **操作日志白名单同步**：`source_operation_log.dart` 可显示原因码白名单由 17 个增至 22 个（新增 `dns` / `tls` / `connect` / `closed` / `unknown`），白名单外取值仍一律记 `unknown`。\n- **超时消息带 phase**：`parser_retry.dart` 的逐源超时文案带上预算毫秒与阶段（如 `解析超时（超过 30000ms，phase=explore）`），便于与 JS 执行预算超时（由 JS 引擎给出自己的文案）区分。\n\n## 验证结果\n\n- **自动化测试**：`04:40 +4159 ~14: All tests passed!`\n- **静态检查**：`No issues found!`\n- **CI**：run `53133055654`\n- **commit**：`6db9d2c`\n- **PR**：`68`\n- **版本号**：`1.0.26+27`；tag `v1.0.26`（正式版，prerelease=false）。\n- **四资产校验**：\n\n```text\n633d07ba97c25fdf13db6d9b791f2165cec151dd9ccaa687338376ab357de162  legado-cross-android.apk\n5a084404a29831d2a82c0e024d044409ab6e6c3f034d26f29cfeddb08859b771  legado-cross-windows-x64.zip\n79123cb749b2a44a61a6bd9fe0b23b1d2aa61ded992fa9c1a036781e06cfc51c  legado-cross-linux-x64.tar.gz\n9d9c9d1181523dfd81394ebd3cf281285c4a5fc135d8345b08b6ee6d0395ae55  SHA256SUMS.txt\n```\n\n## 怎么试（最短验证路径）\n\n1. 安装本 Release 的 Android APK，覆盖升级即可。\n2. 进入「发现」页；对比上一版，确认**可正常列出分类的书源数量更多**，此前报错的源恢复了分类。\n3. 查看操作日志 / 发现页报错，确认这些此前报错的源是否恢复：**小小阅读、闲看、繁星、9x、古风漫画、漫蛙、晋江、汉化吧、黑岩、戊戟武侠** 等（不限于此清单，以日志中实际报错为准）。\n4. 若仍有失败源，确认日志原因码是否已从笼统的 `transport_failed` 细分为 `dns` / `tls` / `connect` / `closed` / `timeout`；`@js` 返回空数组的源应提示「脚本返回空分类列表」而非「未配置任何分类」。\n\n## 已知限制\n\n- 本轮修的是**发现分类与书源解析第二轮已定位的缺陷**（jsLib 预检 / exploreUrl 解析 / java 宿主成员 / 传输错误细分）；其余失败源仍可能因源本身规则或站点变动而失败。\n- **真机验证尚未完成**：以上「怎么试」尚未在真机上逐项实测。\n- **iOS 端的 App 内更新检查只认 `preview-<7hex>` tag**，本版正式版 `v1.0.26` 在 iOS 上**不会**被更新检查识别为可更新。\n- **macOS 产物仍 unsigned，且本版未上传**。\n- 资产**同时保留旧名与带版本号副本**（App 内更新依赖旧名），下载校验以 `SHA256SUMS.txt` 为准。\n\n## 安装 / 升级\n\n- **Android 7.0+**；`legado-cross-android.apk` 与 1.0.6 及之后版本使用同一正式签名，可直接覆盖安装，数据不受影响。\n- `legado-cross-windows-x64.zip` 解压后运行 `legado_cross.exe`。\n- 下载地址：Release `v1.0.26` 下的四份资产 `legado-cross-android.apk`、`legado-cross-windows-x64.zip`、`legado-cross-linux-x64.tar.gz`、`SHA256SUMS.txt`；校验用 `sha256sum -c SHA256SUMS.txt`。\n- 本 Release 同时提供带版本号副本：`legado-cross-android-1.0.26.apk`、`legado-cross-windows-x64-1.0.26.zip`、`legado-cross-linux-x64-1.0.26.tar.gz`、`SHA256SUMS-1.0.26.txt`；它们与旧名资产**逐字节一致**（sha256 相同），旧名保留供 App 内「检查更新」使用；带版本号副本校验用 `sha256sum -c SHA256SUMS-1.0.26.txt`。\n\n---\n\n[![](https://img.shields.io/badge/powered_by-dsh-4D6BFE?style=flat-square&logo=deepseek&logoColor=white)](https://github.com/deepseek-ai/deepseek-harness)\n",
     "prerelease": false,
     "draft": false,
     "assets": [
@@ -13,56 +13,56 @@
         "size": 303,
         "state": "uploaded",
         "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/v1.0.26/SHA256SUMS-1.0.26.txt",
-        "digest": "sha256:74f93bcd3efcaa953c0591609bf9814b486a131bf47e05b1fbfda70e964c208c"
+        "digest": "sha256:48aa92458772d0b991619063a92d0605cf5d8f39f301d81aff86173a2ae0a6ef"
       },
       {
         "name": "SHA256SUMS.txt",
         "size": 282,
         "state": "uploaded",
         "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/v1.0.26/SHA256SUMS.txt",
-        "digest": "sha256:dbe83a4ff26ba892f90f157bed4b36ab23c1c9a351259a04d3529e24c2bdfa9b"
+        "digest": "sha256:9d9c9d1181523dfd81394ebd3cf281285c4a5fc135d8345b08b6ee6d0395ae55"
       },
       {
         "name": "legado-cross-android-1.0.26.apk",
-        "size": 106760932,
+        "size": 106818276,
         "state": "uploaded",
         "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/v1.0.26/legado-cross-android-1.0.26.apk",
-        "digest": "sha256:e8862b268eb2543c576cf90da393243072b8b72af9182bef6364b954032a5e6f"
+        "digest": "sha256:633d07ba97c25fdf13db6d9b791f2165cec151dd9ccaa687338376ab357de162"
       },
       {
         "name": "legado-cross-android.apk",
-        "size": 106760932,
+        "size": 106818276,
         "state": "uploaded",
         "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/v1.0.26/legado-cross-android.apk",
-        "digest": "sha256:e8862b268eb2543c576cf90da393243072b8b72af9182bef6364b954032a5e6f"
+        "digest": "sha256:633d07ba97c25fdf13db6d9b791f2165cec151dd9ccaa687338376ab357de162"
       },
       {
         "name": "legado-cross-linux-x64-1.0.26.tar.gz",
-        "size": 14506367,
+        "size": 14523541,
         "state": "uploaded",
         "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/v1.0.26/legado-cross-linux-x64-1.0.26.tar.gz",
-        "digest": "sha256:6679a4d8fc5d47e14ea3356e868f76069dae8ec1bb462b77cfe55731af1296a5"
+        "digest": "sha256:79123cb749b2a44a61a6bd9fe0b23b1d2aa61ded992fa9c1a036781e06cfc51c"
       },
       {
         "name": "legado-cross-linux-x64.tar.gz",
-        "size": 14506367,
+        "size": 14523541,
         "state": "uploaded",
         "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/v1.0.26/legado-cross-linux-x64.tar.gz",
-        "digest": "sha256:6679a4d8fc5d47e14ea3356e868f76069dae8ec1bb462b77cfe55731af1296a5"
+        "digest": "sha256:79123cb749b2a44a61a6bd9fe0b23b1d2aa61ded992fa9c1a036781e06cfc51c"
       },
       {
         "name": "legado-cross-windows-x64-1.0.26.zip",
-        "size": 17498475,
+        "size": 17510963,
         "state": "uploaded",
         "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/v1.0.26/legado-cross-windows-x64-1.0.26.zip",
-        "digest": "sha256:e57bf1b8e2b12145a32ec3d8fb4e9d4bcf369202000d3aeab4b9ec9e775d4064"
+        "digest": "sha256:5a084404a29831d2a82c0e024d044409ab6e6c3f034d26f29cfeddb08859b771"
       },
       {
         "name": "legado-cross-windows-x64.zip",
-        "size": 17498475,
+        "size": 17510963,
         "state": "uploaded",
         "browser_download_url": "https://github.com/Mr-cjf/legado-cross/releases/download/v1.0.26/legado-cross-windows-x64.zip",
-        "digest": "sha256:e57bf1b8e2b12145a32ec3d8fb4e9d4bcf369202000d3aeab4b9ec9e775d4064"
+        "digest": "sha256:5a084404a29831d2a82c0e024d044409ab6e6c3f034d26f29cfeddb08859b771"
       }
     ]
   }
