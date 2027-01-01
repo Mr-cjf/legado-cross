@@ -317,6 +317,8 @@ class RuleContext {
     this.headers,
     this.sourceUrl,
     this.sourceVariable,
+    this.bookKey,
+    this.bookVariable,
     this.sourceHeaders = const <String, String>{},
     this.sourceEnabledCookieJar = false,
     this.sourceLoginUrl,
@@ -364,6 +366,19 @@ class RuleContext {
   /// 仅来自真实书源持久字段；书源未配置（或配置为空）时为 null。单次规则
   /// 求值的临时 [variables] 不会填充到这里。
   final String? sourceVariable;
+
+  /// 书级变量分区键（`<内部 sourceKey>|<bookUrl>`）。
+  ///
+  /// 供 JS 桥 `book.putVariable` / `book.variableMap` 定位当前书的分区；
+  /// 书籍不存在或地址缺失时为 null。与 [sourceKey] 不同：书级变量按书隔离，
+  /// 同一书源下不同书各有分区。
+  final String? bookKey;
+
+  /// 书籍快照：书级变量持久列 `variable` 的 JSON 文本。
+  ///
+  /// 仅来自真实书籍持久字段；书籍未配置（或配置为空）时为 null。求值器
+  /// 从 `JsBookVariableStore` 覆盖注入时优先读覆盖值，无覆盖时回退本值。
+  final String? bookVariable;
 
   /// 书源快照：书源 `header` 中的公开请求头配置。
   ///
@@ -468,6 +483,8 @@ class RuleContext {
     headers: headers,
     sourceUrl: sourceUrl,
     sourceVariable: sourceVariable,
+    bookKey: bookKey,
+    bookVariable: bookVariable,
     sourceHeaders: sourceHeaders,
     sourceEnabledCookieJar: sourceEnabledCookieJar,
     sourceLoginUrl: sourceLoginUrl,
@@ -496,6 +513,8 @@ class RuleContext {
     headers: headers,
     sourceUrl: sourceUrl,
     sourceVariable: sourceVariable,
+    bookKey: bookKey,
+    bookVariable: bookVariable,
     sourceHeaders: sourceHeaders,
     sourceEnabledCookieJar: sourceEnabledCookieJar,
     sourceLoginUrl: sourceLoginUrl,
@@ -524,6 +543,8 @@ class RuleContext {
     headers: headers,
     sourceUrl: sourceUrl,
     sourceVariable: sourceVariable,
+    bookKey: bookKey,
+    bookVariable: bookVariable,
     sourceHeaders: sourceHeaders,
     sourceEnabledCookieJar: sourceEnabledCookieJar,
     sourceLoginUrl: sourceLoginUrl,
@@ -552,6 +573,8 @@ class RuleContext {
     headers: headers,
     sourceUrl: sourceUrl,
     sourceVariable: sourceVariable,
+    bookKey: bookKey,
+    bookVariable: bookVariable,
     sourceHeaders: sourceHeaders,
     sourceEnabledCookieJar: sourceEnabledCookieJar,
     sourceLoginUrl: sourceLoginUrl,
@@ -579,6 +602,8 @@ class RuleContext {
     headers: headers,
     sourceUrl: sourceUrl,
     sourceVariable: sourceVariable,
+    bookKey: bookKey,
+    bookVariable: bookVariable,
     sourceHeaders: sourceHeaders,
     sourceEnabledCookieJar: sourceEnabledCookieJar,
     sourceLoginUrl: sourceLoginUrl,
@@ -615,6 +640,8 @@ class RuleContext {
     headers: headers,
     sourceUrl: sourceUrl,
     sourceVariable: sourceVariable,
+    bookKey: bookKey,
+    bookVariable: bookVariable,
     sourceHeaders: sourceHeaders,
     sourceEnabledCookieJar: sourceEnabledCookieJar,
     sourceLoginUrl: sourceLoginUrl,

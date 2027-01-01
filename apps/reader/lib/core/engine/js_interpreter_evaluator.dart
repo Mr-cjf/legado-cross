@@ -53,6 +53,17 @@
 ///   `getHeaderMap(includeLogin)` / `getTag()` / `login()` 始终注入：显式注入
 ///   [JsSourceLoginStore] 时写入落到当前内部 `sourceKey` 并在求值末等待落盘，
 ///   `login()` 固定返回 `E_CAPABILITY_UNSUPPORTED`；
+/// - 书级变量桥 `book`（见 [buildJsBookGlobal] / `js_reading_context.dart`）：
+///   每次求值按 `RuleContext.book` 投影重建 `book` 全局（含 `name` /
+///   `bookUrl` / `tocUrl` / `coverUrl` 只读字段与 `variable` / `getVariable` /
+///   `putVariable` / `variableMap` / `readConfig` / `setUseReplaceRule`）。
+///   投影来自 `RuleContext.book`（求值前归一化，函数成员不随上下文传递，
+///   一律在本层重建）；`RuleContext.bookKey` 定位书级变量分区，
+///   `RuleContext.bookVariable` 为无覆盖时的回退快照。显式注入
+///   [JsBookVariableStore] 时 `putVariable` 写回当前书分区并在求值末等待
+///   落盘；未注入时写入只保留在本次求值的桥实例内。`readConfig` 固定
+///   null、`setUseReplaceRule` 固定按 `E_CAPABILITY_UNSUPPORTED` 上报
+///   （每书 ReadConfig 投影与写回尚未接入）；
 /// - 书源内联库 `jsLib` 全局注入：仅当 [RuleContext.jsLib] 非空且通过
 ///   [JsLibraryScope.wrap] 的静态预检（只接受有名同步函数声明与受限字符串
 ///   常量绑定，有界长度/个数），且不声明宿主对象/危险属性/内建对象名时，
@@ -155,6 +166,7 @@ import 'in_memory_js_host_cache.dart';
 import 'js_interpreter_cache.dart';
 import 'js_async_host.dart';
 import 'js_browser_await_bridge.dart';
+import 'js_book_variable_store.dart';
 import 'js_disk_cache.dart';
 import 'js_document_bridge.dart';
 import 'js_evaluator.dart';
@@ -183,6 +195,7 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
     this.diskCache,
     this.variableStore,
     this.loginStore,
+    this.bookVariableStore,
     this.ruleVariables,
     this.httpClient,
     this.webView,
@@ -230,6 +243,13 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
   /// 为 null 时登录态保持只读快照（写入按 `E_CAPABILITY_UNSUPPORTED` 上报）；
   /// 注入时写入当前内部 `sourceKey`，并在求值结束的异步边界等待持久化落盘。
   final JsSourceLoginStore? loginStore;
+
+  /// 书级变量（`book.putVariable` / `book.variableMap`）写回使用的持久存储。
+  ///
+  /// 为 null 时 `book.putVariable` 只改本次求值的桥内存映射（不跨求值持久
+  /// 化）；注入时写回 `RuleContext.bookKey` 分区，并在求值结束的异步边界
+  /// 等待持久化落盘。
+  final JsBookVariableStore? bookVariableStore;
 
   /// `java.get` / `java.put` 使用的规则临时变量表。
   ///
@@ -595,7 +615,16 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
     interpreter.setGlobal('chapters', _buildJsChaptersGlobal(context));
     // `book` / `chapter` 显式设置或清除：缓存命中的解释器可能带着上一次求值
     // 的值，不能沿用「非空才设置」，否则缺省上下文的求值会读到旧书 / 旧章节。
-    _setOptionalGlobal(interpreter, 'book', context.book);
+    // `book` 由求值器按当前上下文重建（含 getVariable / putVariable 等函数
+    // 成员）：worker 路径下 `RuleContext.book` 经 isolate 归一化后函数成员
+    // 只剩文本，不重建则 `book.getVariable()` 不可调用。上下文缺书时走
+    // 清除路径（旧缓存解释器不沿用上一次的书）。
+    final bookGlobal = _bookGlobalFor(context, onHostError);
+    if (bookGlobal == null) {
+      _setOptionalGlobal(interpreter, 'book', context.book);
+    } else {
+      interpreter.setGlobal('book', bookGlobal);
+    }
     _setOptionalGlobal(interpreter, 'chapter', context.chapter);
     final javaBridge = <String, dynamic>{
       'log': _logBridge(logs),
@@ -861,6 +890,14 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
     if (sourceLogins != null) {
       try {
         await execution.guard(sourceLogins.flush);
+      } catch (_) {
+        // 落盘错误已由 store 上报，保留其可重试的脏快照。
+      }
+    }
+    final bookVariables = bookVariableStore;
+    if (bookVariables != null) {
+      try {
+        await execution.guard(bookVariables.flush);
       } catch (_) {
         // 落盘错误已由 store 上报，保留其可重试的脏快照。
       }
@@ -1501,6 +1538,28 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
     } catch (_) {
       return null;
     }
+  }
+
+  /// 按当前规则上下文重建 `book` 全局对象；上下文没有书籍投影时返回 null。
+  ///
+  /// `RuleContext.book` 只携带可发送的书目数据（`name` / `bookUrl` / `tocUrl` /
+  /// `coverUrl` 等）与变量快照；`getVariable` / `putVariable` /
+  /// `setUseReplaceRule` 等函数成员一律在求值器一侧重建，保证 worker 路径
+  /// （函数成员在跨 isolate 归一化时会被转成文本）与进程内路径语义一致。
+  /// 注入 [bookVariableStore] 时写回 `RuleContext.bookKey` 分区。
+  Map<String, dynamic>? _bookGlobalFor(
+    RuleContext context,
+    void Function(String code, String member)? onHostError,
+  ) {
+    final book = context.book;
+    if (book == null) return null;
+    return buildJsBookGlobal(
+      projection: book,
+      variable: context.bookVariable,
+      bookKey: context.bookKey,
+      variableStore: bookVariableStore,
+      onHostError: onHostError,
+    );
   }
 
   /// 按当前规则上下文构造浏览器人机验证桥；来源不可校验时返回 null

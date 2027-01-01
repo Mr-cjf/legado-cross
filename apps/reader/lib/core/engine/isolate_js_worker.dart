@@ -42,6 +42,7 @@ import '../contracts/source_http_client.dart';
 import '../contracts/source_web_view.dart';
 import 'in_memory_cookie_store.dart';
 import 'in_memory_js_host_cache.dart';
+import 'js_book_variable_store.dart';
 import 'js_disk_cache.dart';
 import 'js_evaluator.dart';
 import 'js_execution_context.dart';
@@ -122,6 +123,8 @@ class JsWorkerConfig {
     this.browserAwait = false,
     this.variableMaxLength,
     this.variableMaxSources,
+    this.bookVariableMaxLength,
+    this.bookVariableMaxBooks,
   });
 
   /// 求值器选项（`enableToast` / `enableJsoup`）。
@@ -148,6 +151,14 @@ class JsWorkerConfig {
   /// 一致；null 表示用默认值）。
   final int? variableMaxSources;
 
+  /// 书级变量存储的单值长度上限（与主 isolate 的 `JsBookVariableStore`
+  /// 一致；null 表示用默认值）。
+  final int? bookVariableMaxLength;
+
+  /// 书级变量存储的书籍分区数上限（与主 isolate 的 `JsBookVariableStore`
+  /// 一致；null 表示用默认值）。
+  final int? bookVariableMaxBooks;
+
   /// 编码为可发送的 Map。
   Map<String, Object?> encode() => <String, Object?>{
     'options': options.encode(),
@@ -157,6 +168,10 @@ class JsWorkerConfig {
     'browserAwait': browserAwait,
     if (variableMaxLength != null) 'variableMaxLength': variableMaxLength,
     if (variableMaxSources != null) 'variableMaxSources': variableMaxSources,
+    if (bookVariableMaxLength != null)
+      'bookVariableMaxLength': bookVariableMaxLength,
+    if (bookVariableMaxBooks != null)
+      'bookVariableMaxBooks': bookVariableMaxBooks,
   };
 
   /// 解码；字段缺失按 false / 默认值处理。
@@ -165,6 +180,8 @@ class JsWorkerConfig {
     final capabilitiesRaw = map['capabilities'];
     final maxLength = map['variableMaxLength'];
     final maxSources = map['variableMaxSources'];
+    final bookMaxLength = map['bookVariableMaxLength'];
+    final bookMaxBooks = map['bookVariableMaxBooks'];
     return JsWorkerConfig(
       options: optionsRaw is Map
           ? JsWorkerOptions.fromMap(jsWorkerMessageMap(optionsRaw))
@@ -177,6 +194,12 @@ class JsWorkerConfig {
       browserAwait: map['browserAwait'] == true,
       variableMaxLength: maxLength is int && maxLength > 0 ? maxLength : null,
       variableMaxSources: maxSources is int && maxSources > 0 ? maxSources : null,
+      bookVariableMaxLength: bookMaxLength is int && bookMaxLength > 0
+          ? bookMaxLength
+          : null,
+      bookVariableMaxBooks: bookMaxBooks is int && bookMaxBooks > 0
+          ? bookMaxBooks
+          : null,
     );
   }
 }
@@ -362,6 +385,8 @@ class _ShadowSeed {
     required this.sourceLoginHeaderValue,
     required this.sourceLoginInfoOverride,
     required this.sourceLoginInfoValue,
+    required this.bookKey,
+    required this.bookVariableValues,
   });
 
   const _ShadowSeed.empty()
@@ -374,7 +399,9 @@ class _ShadowSeed {
       sourceLoginHeaderOverride = false,
       sourceLoginHeaderValue = null,
       sourceLoginInfoOverride = false,
-      sourceLoginInfoValue = null;
+      sourceLoginInfoValue = null,
+      bookKey = '',
+      bookVariableValues = null;
 
   /// 归一化（trim）后的内部书源键。
   final String sourceKey;
@@ -405,6 +432,12 @@ class _ShadowSeed {
 
   /// 播种的登录信息覆盖值（无覆盖时为 null）。
   final String? sourceLoginInfoValue;
+
+  /// 归一化（trim）后的书级变量分区键。
+  final String bookKey;
+
+  /// 播种的书级变量映射（主 isolate 无覆盖时为 null）。
+  final Map<String, String>? bookVariableValues;
 }
 
 /// 影子分区播种失败：本次求值必须失败，不得沿用残留的旧分区。
@@ -619,6 +652,24 @@ class _JsWorker {
             ),
           )
         : null;
+    // 书级变量影子：按 `RuleContext.bookKey` 分区，跨求值保留；每次求值前按
+    // 主 isolate 快照重新播种，差量在求值结束回放。
+    final bookKey = context.bookKey?.trim() ?? '';
+    final bookVariableStore =
+        _config.capabilities.bookVariableStore && bookKey.isNotEmpty
+        ? JsBookVariableStore(
+            save: (_) async {},
+            initial: _bookVariableSeedFor(
+              message['bookVariable'],
+              bookKey,
+            ),
+            maxVariableLength:
+                _config.bookVariableMaxLength ??
+                defaultJsBookVariableMaxLength,
+            maxBooks:
+                _config.bookVariableMaxBooks ?? defaultJsBookVariableMaxBooks,
+          )
+        : null;
     // 浏览器人机验证宿主：主 isolate 声明支持时（即使没有 WebView 渲染适配器，
     // 例如桌面统一宿主）也注入经 RPC 转发的宿主；与 WebView 复用同一个适配器
     // 实例。主 isolate 未声明支持时保持 null，脚本得到固定的
@@ -635,6 +686,7 @@ class _JsWorker {
       diskCache: _config.capabilities.diskCache ? _diskCacheFor() : null,
       variableStore: variableStore,
       loginStore: loginStore,
+      bookVariableStore: bookVariableStore,
       ruleVariables: _config.capabilities.ruleVariables ? _ruleVariables : null,
       httpClient: _config.capabilities.httpClient
           ? _RpcSourceHttpClient(this)
@@ -679,7 +731,12 @@ class _JsWorker {
     }
     return _WorkerOutcome(
       result: result,
-      partitions: _collectDeltas(seed, variableStore, loginStore),
+      partitions: _collectDeltas(
+        seed,
+        variableStore,
+        loginStore,
+        bookVariableStore,
+      ),
     );
   }
 
@@ -729,6 +786,8 @@ class _JsWorker {
     sourceKey: source.sourceKey,
     sourceUrl: source.sourceUrl,
     sourceVariable: source.sourceVariable,
+    bookKey: source.bookKey,
+    bookVariable: source.bookVariable,
     sourceName: source.sourceName,
     sourceLoginHeader: source.sourceLoginHeader,
     sourceLoginInfo: source.sourceLoginInfo,
@@ -793,6 +852,11 @@ class _JsWorker {
     final Object? sourceVariableSeed = message['sourceVariable'];
     final Object? sourceLoginHeaderSeed = message['sourceLoginHeader'];
     final Object? sourceLoginInfoSeed = message['sourceLoginInfo'];
+    final bookKey = request.context.bookKey?.trim() ?? '';
+    final bookVariableSeed = _bookVariableSeedFor(
+      message['bookVariable'],
+      bookKey,
+    );
     return _ShadowSeed(
       sourceKey: sourceKey,
       ruleVariables: ruleVariables,
@@ -810,6 +874,10 @@ class _JsWorker {
       sourceLoginInfoValue: sourceLoginInfoSeed is String
           ? sourceLoginInfoSeed
           : null,
+      bookKey: bookKey,
+      bookVariableValues: bookKey.isEmpty
+          ? null
+          : bookVariableSeed[bookKey],
     );
   }
 
@@ -878,6 +946,7 @@ class _JsWorker {
     _ShadowSeed seed,
     JsSourceVariableStore? variableStore,
     JsSourceLoginStore? loginStore,
+    JsBookVariableStore? bookVariableStore,
   ) {
     final sourceKey = seed.sourceKey;
     if (sourceKey.isEmpty) return const <String, Object?>{};
@@ -970,7 +1039,71 @@ class _JsWorker {
         };
       }
     }
+    final bookVariables = bookVariableStore;
+    if (bookVariables != null && seed.bookKey.isNotEmpty) {
+      final override = bookVariables.hasBook(seed.bookKey);
+      final values = bookVariables.variablesFor(seed.bookKey);
+      final target = override ? values : null;
+      final changed =
+          (target != null) != (seed.bookVariableValues != null) ||
+          (target != null &&
+              !_sameStringMap(target, seed.bookVariableValues));
+      if (changed) {
+        // 分区存在即表示「本次求值写过书级变量」：variables 为 null 表示该书
+        // 的变量已全部删除（主侧回放时整书清空）。
+        deltas['bookVariable'] = <String, Object?>{
+          'bookKey': seed.bookKey,
+          'variables': target == null
+              ? null
+              : <String, Object?>{
+                  for (final entry in target.entries)
+                    entry.key: entry.value,
+                },
+        };
+      }
+    }
     return deltas;
+  }
+
+  /// 主 isolate 播种的书级变量映射（`bookKey` → 变量映射）；无覆盖或形状
+  /// 非法时返回空映射（不播种，回放据此区分「无覆盖」与「变量全部删除」）。
+  static Map<String, Map<String, String>> _bookVariableSeedFor(
+    Object? raw,
+    String bookKey,
+  ) {
+    if (bookKey.isEmpty) return const <String, Map<String, String>>{};
+    final values = _bookVariableSeedValues(raw);
+    if (values == null || values.isEmpty) {
+      return const <String, Map<String, String>>{};
+    }
+    return <String, Map<String, String>>{bookKey: values};
+  }
+
+  /// 解析主 isolate 播种的变量映射；形状非法时返回 null。
+  static Map<String, String>? _bookVariableSeedValues(Object? raw) {
+    if (raw is! Map) return null;
+    final values = <String, String>{};
+    for (final entry in raw.entries) {
+      final name = entry.key;
+      final value = entry.value;
+      if (name is String && name.trim().isNotEmpty && value is String) {
+        values[name] = value;
+      }
+    }
+    return values;
+  }
+
+  /// 两个字符串映射是否完全一致（null 与空映射不视为相同）。
+  static bool _sameStringMap(
+    Map<String, String>? a,
+    Map<String, String>? b,
+  ) {
+    if (a == null || b == null) return false;
+    if (a.length != b.length) return false;
+    for (final entry in a.entries) {
+      if (b[entry.key] != entry.value) return false;
+    }
+    return true;
   }
 
   static Map<String, Object?> _changedValues(

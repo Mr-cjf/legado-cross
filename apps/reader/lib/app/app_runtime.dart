@@ -7,6 +7,7 @@ import 'package:path_provider/path_provider.dart';
 import '../core/contracts/rule_engine.dart';
 import '../core/contracts/source_web_view.dart';
 import '../core/engine/dart_io_source_http_client.dart';
+import '../core/engine/js_book_variable_store.dart';
 import '../core/engine/js_disk_cache.dart';
 import '../core/engine/js_source_login_store.dart';
 import '../core/engine/js_source_variable_store.dart';
@@ -71,6 +72,7 @@ class AppRuntime {
     this._jsDiskCache,
     this._jsSourceVariableStore,
     this._jsSourceLoginStore,
+    this._jsBookVariableStore,
     this._discoverCatalogCache,
     this._discoverCatalogStore,
     this._sourcesStore,
@@ -100,6 +102,9 @@ class AppRuntime {
   /// 书源登录态持久存储子目录名（位于数据目录下）。
   static const String jsSourceLoginDirectoryName = 'js_source_login';
 
+  /// 书级变量持久存储子目录名（位于数据目录下）。
+  static const String jsBookVariableDirectoryName = 'js_book_variables';
+
   /// 成功 IP 亲和缓存文件名（位于数据目录下）。
   static const String ipAffinityCacheFileName = 'ip_affinity.v1.json';
 
@@ -112,6 +117,7 @@ class AppRuntime {
   final JsDiskCache _jsDiskCache;
   final JsSourceVariableStore _jsSourceVariableStore;
   final JsSourceLoginStore _jsSourceLoginStore;
+  final JsBookVariableStore _jsBookVariableStore;
   final DiscoverCatalogCache _discoverCatalogCache;
   final AtomicJsonStore _discoverCatalogStore;
   final AtomicJsonStore _sourcesStore;
@@ -149,6 +155,9 @@ class AppRuntime {
 
   /// 书源登录态持久存储（由本运行时负责 flush）。
   JsSourceLoginStore get jsSourceLoginStore => _jsSourceLoginStore;
+
+  /// 书级变量持久存储（由本运行时负责 flush）。
+  JsBookVariableStore get jsBookVariableStore => _jsBookVariableStore;
 
   /// 发现目录缓存（本地优先展示，按需联网刷新）。
   DiscoverCatalogCache get discoverCatalogCache => _discoverCatalogCache;
@@ -306,6 +315,21 @@ class AppRuntime {
         onError: reportStorageDiagnostic,
       );
     }
+    JsBookVariableStore jsBookVariableStore;
+    try {
+      jsBookVariableStore = await loadJsBookVariableStoreFromDirectory(
+        _join(directory.path, jsBookVariableDirectoryName),
+        onError: reportStorageDiagnostic,
+      );
+    } catch (_) {
+      // 加载失败降级为进程内书级变量存储，不阻断启动；只补发脱敏诊断，
+      // 不输出可能含路径的原始异常。
+      reportStorageDiagnostic(RuleDiagnosticCode.storage, 'open');
+      jsBookVariableStore = JsBookVariableStore(
+        save: (_) async {},
+        onError: reportStorageDiagnostic,
+      );
+    }
 
     final targetPlatform = platformOverride ?? _detectPlatform();
     // 平台能力门禁统一读能力矩阵：生产路径直接读 [PlatformCapabilities.current]
@@ -348,6 +372,7 @@ class AppRuntime {
       diskCache: jsDiskCache,
       variableStore: jsSourceVariableStore,
       loginStore: jsSourceLoginStore,
+      bookVariableStore: jsBookVariableStore,
       webView: sourceWebView,
       browserAwaitHost: browserAwaitHost,
       staticExternalSources: true,
@@ -457,6 +482,7 @@ class AppRuntime {
       jsDiskCache,
       jsSourceVariableStore,
       jsSourceLoginStore,
+      jsBookVariableStore,
       discoverCatalogCache,
       discoverCatalogStore,
       sourcesStore,
@@ -507,6 +533,7 @@ class AppRuntime {
     await attempt(_jsDiskCache.close);
     await attempt(_jsSourceVariableStore.flush);
     await attempt(_jsSourceLoginStore.flush);
+    await attempt(_jsBookVariableStore.flush);
     await attempt(_discoverCatalogStore.close);
     await attempt(_agentHostConfigStore.close);
     await attempt(_modelCredentialsStore.close);

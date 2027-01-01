@@ -3785,6 +3785,27 @@ class SourceParser {
     return null;
   }
 
+  /// 书级变量分区键：`<内部 sourceKey>|<bookUrl>`；无书籍或缺书地址时为 null。
+  ///
+  /// 供 JS 桥 `book.putVariable` / `book.variableMap` 定位当前书的分区：同一
+  /// 书源下不同书各有分区，与书源级 `sourceKey` 分区互不替代。
+  String? _bookKeySnapshot(BookSource source, Map<String, dynamic>? book) {
+    final bookUrl = _snapshotText(book?['bookUrl']);
+    if (bookUrl == null) return null;
+    return '${source.sourceKey}|$bookUrl';
+  }
+
+  /// 书级变量快照：`book` 投影里的 `variable` JSON 文本。
+  ///
+  /// 书籍模型暂未持久 `variable` 列，投影缺失时为 null（读方回退到
+  /// `JsBookVariableStore` 的覆盖分区）；真实空串由存储侧按空映射处理，
+  /// 这里不 trim、不补默认值。
+  String? _bookVariableSnapshot(Map<String, dynamic>? book) {
+    final raw = book?['variable'];
+    if (raw is String && raw.trim().isNotEmpty) return raw;
+    return null;
+  }
+
   /// 书源快照：`header` 中的公开请求头配置（见 [_publicSourceHeaderNames]）。
   ///
   /// `@js:` / `<js>` 形式的 header 需要求值，且已在请求阶段解析，这里不重复
@@ -3848,6 +3869,9 @@ class SourceParser {
     // 只读书籍 / 章节快照：由调用方从真实解析产物传入，缺省为 null，
     // 不按 URL 推导伪造。
     book: book,
+    // 书级变量分区键与初始变量文本：由书桥投影推导，缺失为 null。
+    bookKey: _bookKeySnapshot(source, book),
+    bookVariable: _bookVariableSnapshot(book),
     chapter: chapter,
     // Legado 正文 / 目录隐式全局：只在当前阶段有真实数据时传值，缺失保持
     // null / 空列表（求值器注入空串 / 空数组），不按 URL 或字段名伪造。
