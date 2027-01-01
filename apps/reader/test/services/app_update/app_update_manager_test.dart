@@ -2129,4 +2129,59 @@ void main() {
       await disposeManager(manager);
     });
   });
+
+  group('更新检查服务受限', () {
+    test('全部元数据源不可用：显示受限提示与 serviceLimited 错误码，不误报已是最新', () async {
+      service.checkError = const AppUpdateException(
+        '更新服务暂时受限，请稍后重试',
+        code: appUpdateServiceLimitedCode,
+      );
+      final manager = createManager();
+      await manager.checkNow(manual: true);
+
+      // 不进入 upToDate（已是最新），而是失败态：等待自动重试并显示受限提示。
+      expect(manager.phase, AppUpdateManagerPhase.retryWaiting);
+      expect(manager.release, isNull);
+      expect(manager.errorMessage, '更新服务暂时受限，请稍后重试');
+      expect(manager.errorCode, appUpdateServiceLimitedCode);
+      expect(manager.isBusy, isFalse);
+      expect(timers.activeCount, 1);
+
+      await manager.flushPersistence();
+      final saved = (await persistedState())!;
+      expect(saved.errorCode, appUpdateServiceLimitedCode);
+      expect(saved.phase, 'retryWaiting');
+      expect(saved.operation, 'check');
+      await disposeManager(manager);
+    });
+
+    test('自动重试耗尽后进入 failed，保留受限提示供用户重试', () async {
+      service.checkError = const AppUpdateException(
+        '更新服务暂时受限，请稍后重试',
+        code: appUpdateServiceLimitedCode,
+      );
+      final manager = createManager();
+      await manager.checkNow(manual: true);
+      expect(manager.phase, AppUpdateManagerPhase.retryWaiting);
+
+      for (var attempt = 2; attempt <= 3; attempt++) {
+        clock.advance(timers.lastActive.delay);
+        timers.lastActive.fire();
+        await pumpEventQueue();
+        expect(manager.phase, AppUpdateManagerPhase.retryWaiting);
+      }
+      clock.advance(timers.lastActive.delay);
+      timers.lastActive.fire();
+      await pumpEventQueue();
+
+      expect(service.checkCalls, 4);
+      expect(manager.phase, AppUpdateManagerPhase.failed);
+      expect(manager.errorMessage, '更新服务暂时受限，请稍后重试');
+      expect(manager.errorCode, appUpdateServiceLimitedCode);
+      expect(manager.pendingOperation, AppUpdateOperation.check);
+      expect(manager.retryCount, 3);
+      expect(timers.activeCount, 0);
+      await disposeManager(manager);
+    });
+  });
 }

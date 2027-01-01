@@ -544,7 +544,7 @@ class SigningWorkflowContractTest(unittest.TestCase):
         shards = blocks["test-shards"]
         self.assertIn("--total-shards=4", shards)
         self.assertIn("--shard-index=${{ matrix.shard }}", shards)
-        self.assertIn("--concurrency=4", shards)
+        self.assertIn("--concurrency=2", shards)
         self.assertNotIn("- run: flutter test", blocks["analyze-test"])
         self.assertLess(self.ci_text.index("  test-shards:"), self.ci_text.index("  build-summary:"))
         summary = blocks["build-summary"]

@@ -40,6 +40,13 @@ final Uri appUpdateReleasesUri = Uri.parse(
   'https://api.github.com/repos/$appUpdateRepoOwner/$appUpdateRepoName/releases?per_page=30',
 );
 
+/// 更新元数据静态清单（主源）：由发布流程在正式版发布后自动维护，与 GitHub
+/// Releases API 数组同构（裁剪版）。`raw.githubusercontent.com` 不消耗 GitHub
+/// API 匿名额度，避免 60 次/小时/IP 的限流（403）。
+final Uri appUpdateReleasesManifestUri = Uri.parse(
+  'https://raw.githubusercontent.com/$appUpdateRepoOwner/$appUpdateRepoName/main/updates/releases.json',
+);
+
 /// 公开 API 限流/不可达时的只读回退源（与 API 完全相同的 JSON 数组格式）。
 final Uri appUpdatePreviewFallbackUri = Uri.parse(
   'https://raw.githubusercontent.com/$appUpdateRepoOwner/$appUpdateRepoName/main/updates/preview.json',
@@ -106,7 +113,7 @@ abstract interface class AppUpdateRangeResponse {
   Future<void> close();
 }
 
-/// 传输失败的分类：仅 [network]/[timeout] 允许触发 preview.json 回退。
+/// 传输失败的分类：[network]/[timeout] 允许继续尝试下一个元数据源。
 enum AppUpdateTransportErrorKind {
   network,
   timeout,
@@ -129,9 +136,10 @@ class AppUpdateTransportException implements Exception {
 abstract interface class AppUpdateTransport {
   /// 获取元数据文本。
   ///
-  /// 仅支持 API、preview 回退与 SHA256SUMS.txt 官方地址；非 200 状态码以
-  /// [AppUpdateMetadataResult.statusCode] 返回。网络/超时/超限/非法重定向
-  /// 抛 [AppUpdateTransportException]；响应体非 UTF-8 抛 [AppUpdateException]。
+  /// 仅支持静态清单、API、preview 回退与 SHA256SUMS.txt 官方地址；非 200
+  /// 状态码以 [AppUpdateMetadataResult.statusCode] 返回。网络/超时/超限/非法
+  /// 重定向抛 [AppUpdateTransportException]；响应体非 UTF-8 抛
+  /// [AppUpdateException]。
   Future<AppUpdateMetadataResult> fetchMetadata(Uri uri);
 
   /// 发起下载并返回最终响应（默认实现仅允许官方资产地址及限定跳转）。
@@ -241,10 +249,11 @@ bool isAllowedAppUpdateReleasePageUri(Uri uri) {
   return uri.toString() == appUpdateReleasePageUrl(tag);
 }
 
-/// 允许的元数据地址：API、preview 回退、官方 SHA256SUMS.txt release 资产。
+/// 允许的元数据地址：静态清单、API、preview 回退、官方 SHA256SUMS.txt release 资产。
 bool isAllowedAppUpdateMetadataUri(Uri uri) {
   final text = uri.toString();
-  if (text == appUpdateReleasesUri.toString() ||
+  if (text == appUpdateReleasesManifestUri.toString() ||
+      text == appUpdateReleasesUri.toString() ||
       text == appUpdatePreviewFallbackUri.toString()) {
     return true;
   }
@@ -357,7 +366,8 @@ String? _validatedIfRange(String? ifRange) {
 
 bool _isFixedMetadataUri(Uri uri) {
   final text = uri.toString();
-  return text == appUpdateReleasesUri.toString() ||
+  return text == appUpdateReleasesManifestUri.toString() ||
+      text == appUpdateReleasesUri.toString() ||
       text == appUpdatePreviewFallbackUri.toString();
 }
 

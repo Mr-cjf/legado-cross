@@ -88,6 +88,33 @@ void main() {
     expect(client.closeForce, <bool>[true]);
   });
 
+  test('静态清单元数据请求被允许：不重定向、带 User-Agent 并关闭 client', () async {
+    final body = utf8.encode('[]');
+    final requests = <_FakeHttpClientRequest>[];
+    final client = _FakeHttpClient((uri) async {
+      final request = _FakeHttpClientRequest(
+        uri,
+        _FakeHttpClientResponse(
+          statusCode: HttpStatus.ok,
+          contentLength: body.length,
+          body: body,
+        ),
+      );
+      requests.add(request);
+      return request;
+    });
+    final transport = HttpAppUpdateTransport(clientFactory: () => client);
+
+    final result = await transport.fetchMetadata(
+      appUpdateReleasesManifestUri,
+    );
+    expect(result.statusCode, HttpStatus.ok);
+    expect(result.body, '[]');
+    expect(requests.single.uri, appUpdateReleasesManifestUri);
+    expect(requests.single.followRedirects, isFalse);
+    expect(client.closeForce, <bool>[true]);
+  });
+
   group('openDownloadRange', () {
     test('206：透传 Range/If-Range 请求头并解析 Content-Range 与 ETag', () async {
       final payload = utf8.encode('range-bytes');
@@ -364,6 +391,32 @@ void main() {
   });
 
   group('URL 白名单（五端）', () {
+    test('静态清单元数据地址白名单：仅允许官方仓库 main 上的 releases.json', () {
+      expect(
+        appUpdateReleasesManifestUri.toString(),
+        'https://raw.githubusercontent.com/Mr-cjf/legado-cross/main/updates/releases.json',
+      );
+      expect(
+        isAllowedAppUpdateMetadataUri(appUpdateReleasesManifestUri),
+        isTrue,
+      );
+      for (final url in <String>[
+        'https://raw.githubusercontent.com/other/legado-cross/main/updates/releases.json',
+        'https://raw.githubusercontent.com/Mr-cjf/other/main/updates/releases.json',
+        'https://raw.githubusercontent.com/Mr-cjf/legado-cross/dev/updates/releases.json',
+        'https://raw.githubusercontent.com/Mr-cjf/legado-cross/main/updates/other.json',
+        'http://raw.githubusercontent.com/Mr-cjf/legado-cross/main/updates/releases.json',
+        'https://raw.githubusercontent.com/Mr-cjf/legado-cross/main/updates/releases.json?x=1',
+        'https://raw.githubusercontent.com/Mr-cjf/legado-cross/main/updates/releases.json#frag',
+      ]) {
+        expect(
+          isAllowedAppUpdateMetadataUri(Uri.parse(url)),
+          isFalse,
+          reason: url,
+        );
+      }
+    });
+
     test('四个应用内资产起始地址允许，其它资产名拒绝', () {
       for (final name in <String>[
         appUpdateAndroidAssetName,

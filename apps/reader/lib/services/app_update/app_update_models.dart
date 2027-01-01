@@ -274,6 +274,12 @@ const String appUpdateHashMismatchCode = 'hashMismatch';
 /// 平台错误码：安装包不可用 / 无法校验（文件缺失、不可读、格式无效等）。
 const String appUpdateInvalidPackageCode = 'invalidPackage';
 
+/// 错误码：更新检查的全部元数据源都不可用（403/429 限流、网络失败等），
+/// 或最后回退源（可能陈旧）无法确认是否已是最新。
+///
+/// 上层据此显示「更新服务暂时受限，请稍后重试」，不会误报「已是最新」。
+const String appUpdateServiceLimitedCode = 'serviceLimited';
+
 /// 面向 UI 的更新异常；[message] 为简明中文，不包含原始异常、路径或密钥。
 class AppUpdateException implements Exception {
   const AppUpdateException(this.message, {this.code});

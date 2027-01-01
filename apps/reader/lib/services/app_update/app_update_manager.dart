@@ -1283,6 +1283,9 @@ class AppUpdateManager extends ChangeNotifier {
 
   String _errorCodeFor(AppUpdateOperation operation, Object error) {
     if (error is AppUpdateException) {
+      if (error.code == appUpdateServiceLimitedCode) {
+        return appUpdateServiceLimitedCode;
+      }
       final message = error.message;
       if (message.contains('校验')) return 'verifyFailed';
       if (message.contains('超时')) return 'timeout';

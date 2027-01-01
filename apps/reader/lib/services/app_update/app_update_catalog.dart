@@ -1,4 +1,4 @@
-/// GitHub Releases 发行发现与校验（含 preview.json 回退）。
+/// GitHub Releases 发行发现与校验（静态清单主源 + API + preview.json 回退）。
 ///
 /// 仅接受官方仓库 `Mr-cjf/legado-cross` 的公开 release 元数据；所有相对
 /// 当前版本更高的发行版都必须具备本平台资产与可验证的 SHA-256。
@@ -155,6 +155,31 @@ final class _ReleaseCandidate {
   final _ReleaseVersion version;
 }
 
+/// 元数据源失败原因；用于在所有源都不可用时给出准确提示。
+enum _SourceFailureKind {
+  /// 403/429 限流或配额受限。
+  limited,
+
+  /// 网络不可达。
+  network,
+
+  /// 请求超时。
+  timeout,
+
+  /// 其他非 200 状态码（404/5xx 等）。
+  unavailable,
+}
+
+/// 一次元数据获取的结果：响应体与是否来自最后回退源（preview.json）。
+final class _ReleasesBody {
+  const _ReleasesBody(this.body, {required this.lastResort});
+
+  final String body;
+
+  /// 是否来自最后回退源（`updates/preview.json`，内容可能陈旧）。
+  final bool lastResort;
+}
+
 _ReleaseVersion? _versionFromMatch(RegExpMatch match) {
   final major = int.tryParse(match.group(1)!);
   final minor = int.tryParse(match.group(2)!);
@@ -195,8 +220,9 @@ _ReleaseVersion? _resolveVersion(_GithubRelease release) {
   return null;
 }
 
-/// 发行发现与校验。每次 [check] 只读取一个元数据源（API，或 API 限流/不可达
-/// 时回退到 `updates/preview.json`）。
+/// 发行发现与校验。每次 [check] 按顺序读取元数据源：仓库静态清单
+/// `updates/releases.json`（主源，不消耗 GitHub API 额度）→ GitHub Releases
+/// API → `updates/preview.json` 只读回退。
 final class AppUpdateCatalog {
   AppUpdateCatalog({required this.platform, required this.transport});
 
@@ -206,15 +232,26 @@ final class AppUpdateCatalog {
   /// 检查是否有高于 [current] 的官方发行版。
   ///
   /// - 无更新（或元数据为空）返回 `null`；
-  /// - 解析/验证错误抛 [AppUpdateException]（不被 preview 回退吞掉）；
-  /// - API 403/429、超时或连接失败时回退 preview.json，两者都不可用抛错。
+  /// - 解析/验证错误抛 [AppUpdateException]（不被回退吞掉）；
+  /// - 全部元数据源都不可用（403/429、超时、网络失败等）时抛
+  ///   [AppUpdateException]（`code` 为 [appUpdateServiceLimitedCode] 表示更新
+  ///   服务暂时受限），不返回 `null`，避免误报「已是最新」；
+  /// - 仅最后回退源（`updates/preview.json`，内容可能陈旧）可用且判定无更新时
+  ///   同样抛受限错误：回退源只用于发现新版本，不用于确认已是最新。
   Future<AppRelease?> check(AppVersion current) async {
     final currentTriple = _parseCurrent(current);
     if (currentTriple == null) {
       throw const AppUpdateException('当前版本信息无效');
     }
-    final body = await _fetchReleasesBody();
-    return _selectRelease(body, current);
+    final fetched = await _fetchReleasesBody();
+    final release = await _selectRelease(fetched.body, current);
+    if (release == null && fetched.lastResort) {
+      throw const AppUpdateException(
+        '更新服务暂时受限，请稍后重试',
+        code: appUpdateServiceLimitedCode,
+      );
+    }
+    return release;
   }
 
   _Triple? _parseCurrent(AppVersion current) {
@@ -223,56 +260,107 @@ final class AppUpdateCatalog {
     return _Triple.tryParse(current.version);
   }
 
-  Future<String> _fetchReleasesBody() async {
-    AppUpdateMetadataResult? primary;
-    var useFallback = false;
-    try {
-      primary = await transport.fetchMetadata(appUpdateReleasesUri);
-    } on AppUpdateTransportException catch (error) {
-      if (error.kind == AppUpdateTransportErrorKind.network ||
-          error.kind == AppUpdateTransportErrorKind.timeout) {
-        useFallback = true;
-      } else {
-        // 重定向/协议/超限属于数据或协议问题，不回退也不吞掉。
-        throw const AppUpdateException('检查更新失败，请稍后重试');
-      }
-    } on AppUpdateException {
-      rethrow;
-    } catch (_) {
-      useFallback = true;
-    }
-    if (!useFallback) {
-      final result = primary!;
-      if (result.statusCode == 403 || result.statusCode == 429) {
-        useFallback = true;
-      } else if (result.statusCode == 200) {
-        return result.body;
-      } else {
-        throw const AppUpdateException('检查更新失败，更新服务暂时不可用，请稍后重试');
-      }
-    }
-    final fallback = await _fetchFallback();
-    if (fallback.statusCode != 200) {
-      throw const AppUpdateException('检查更新失败，更新服务暂时不可用，请稍后重试');
-    }
-    return fallback.body;
+  Future<_ReleasesBody> _fetchReleasesBody() async {
+    final failures = <_SourceFailureKind>[];
+    // 1) 仓库静态清单：发布流程自动维护，raw.githubusercontent.com 不消耗
+    //    GitHub API 匿名额度，是主源。
+    final manifest = await _fetchSource(
+      appUpdateReleasesManifestUri,
+      failures,
+      skipEmptyList: true,
+    );
+    if (manifest != null) return _ReleasesBody(manifest, lastResort: false);
+    // 2) GitHub Releases API：静态清单不可用时保留为第二源。
+    final api = await _fetchSource(appUpdateReleasesUri, failures);
+    if (api != null) return _ReleasesBody(api, lastResort: false);
+    // 3) preview.json 只读回退：仅用于发现新版本，不用于确认已是最新。
+    final preview = await _fetchSource(
+      appUpdatePreviewFallbackUri,
+      failures,
+    );
+    if (preview != null) return _ReleasesBody(preview, lastResort: true);
+    throw _sourceUnavailable(failures);
   }
 
-  Future<AppUpdateMetadataResult> _fetchFallback() async {
+  /// 读取单个元数据源：成功（200 且有可用内容）返回响应体，否则记录失败原因
+  /// 并返回 `null`，由调用方继续尝试下一个源。
+  ///
+  /// 重定向/协议/超限属于数据或协议问题，不回退也不吞掉。
+  Future<String?> _fetchSource(
+    Uri uri,
+    List<_SourceFailureKind> failures, {
+    bool skipEmptyList = false,
+  }) async {
+    final AppUpdateMetadataResult result;
     try {
-      return await transport.fetchMetadata(appUpdatePreviewFallbackUri);
+      result = await transport.fetchMetadata(uri);
     } on AppUpdateTransportException catch (error) {
       if (error.kind == AppUpdateTransportErrorKind.network) {
-        throw const AppUpdateException('检查更新失败，请检查网络后重试');
+        failures.add(_SourceFailureKind.network);
+        return null;
       }
       if (error.kind == AppUpdateTransportErrorKind.timeout) {
-        throw const AppUpdateException('检查更新超时，请稍后重试');
+        failures.add(_SourceFailureKind.timeout);
+        return null;
       }
-      throw const AppUpdateException('检查更新失败，更新服务暂时不可用，请稍后重试');
+      // 重定向/协议/超限属于数据或协议问题，不回退也不吞掉。
+      throw const AppUpdateException('检查更新失败，请稍后重试');
     } on AppUpdateException {
       rethrow;
     } catch (_) {
-      throw const AppUpdateException('检查更新失败，更新服务暂时不可用，请稍后重试');
+      failures.add(_SourceFailureKind.network);
+      return null;
+    }
+    if (result.statusCode == 200) {
+      if (skipEmptyList && _isEmptyReleaseList(result.body)) {
+        // 空清单（发布流程尚未写入）不算有效数据，继续尝试下一个源。
+        failures.add(_SourceFailureKind.unavailable);
+        return null;
+      }
+      return result.body;
+    }
+    if (result.statusCode == 403 || result.statusCode == 429) {
+      failures.add(_SourceFailureKind.limited);
+      return null;
+    }
+    failures.add(_SourceFailureKind.unavailable);
+    return null;
+  }
+
+  /// 响应体是否为合法 JSON 空数组（`[]`）；格式错误按非空处理（交给解析报错）。
+  bool _isEmptyReleaseList(String body) {
+    try {
+      final decoded = jsonDecode(body);
+      return decoded is List && decoded.isEmpty;
+    } on FormatException {
+      return false;
+    }
+  }
+
+  /// 全部元数据源都不可用时的中文错误：只要出现过 403/429 即视为「更新服务
+  /// 暂时受限」，其余按最后一次失败原因给出网络/超时/不可用提示。
+  AppUpdateException _sourceUnavailable(List<_SourceFailureKind> failures) {
+    if (failures.contains(_SourceFailureKind.limited)) {
+      return const AppUpdateException(
+        '更新服务暂时受限，请稍后重试',
+        code: appUpdateServiceLimitedCode,
+      );
+    }
+    final last = failures.isEmpty
+        ? _SourceFailureKind.unavailable
+        : failures.last;
+    switch (last) {
+      case _SourceFailureKind.network:
+        return const AppUpdateException('检查更新失败，请检查网络后重试');
+      case _SourceFailureKind.timeout:
+        return const AppUpdateException('检查更新超时，请稍后重试');
+      case _SourceFailureKind.limited:
+        return const AppUpdateException(
+          '更新服务暂时受限，请稍后重试',
+          code: appUpdateServiceLimitedCode,
+        );
+      case _SourceFailureKind.unavailable:
+        return const AppUpdateException('检查更新失败，更新服务暂时不可用，请稍后重试');
     }
   }
 

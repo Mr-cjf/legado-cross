@@ -38,6 +38,10 @@ LEGACY_DEBUG_SHA256 = "b93f6fbe5181e133e1bc8e0b7fa31be71691c69e0e440096c11b97931
 
 HEX_DIGEST = re.compile(r"[0-9a-fA-F]{64}")
 SIGNER_CERT = re.compile(r"Signer #[1-9][0-9]* certificate SHA-256 digest:\s*(.*)")
+# 回退清单（updates/preview.json）首条允许的已发布 tag：正式版 `vX.Y.Z` 或试用版
+# `preview-<7 位小写十六进制提交>`；两者都必须是公开（draft=false）发布。
+RELEASE_TAG = re.compile(r"v[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}")
+PREVIEW_TAG = re.compile(r"preview-[0-9a-f]{7}")
 
 
 class VerificationError(Exception):
@@ -53,36 +57,43 @@ class ReleaseAsset:
 
 
 def read_release_asset(manifest: Path) -> ReleaseAsset:
+    """读取回退清单首条已发布版本的 Android APK 作为签名基线。
+
+    清单（`updates/preview.json`）随每次正式版/试用版发布同步为最新已发布版本，
+    首条记录可以是正式版（`v<版本>`）或试用版（`preview-<7 位提交>`），但必须是
+    公开（`draft=false`）发布，且 APK 唯一、已上传、地址/大小/SHA-256 有效。
+    """
     try:
         releases = json.loads(manifest.read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
-        raise VerificationError(f"读取预览清单失败（{type(error).__name__}）") from error
+        raise VerificationError(f"读取更新回退清单失败（{type(error).__name__}）") from error
 
     if not isinstance(releases, list) or not releases or not isinstance(releases[0], dict):
-        raise VerificationError("预览清单缺少首条发布记录")
+        raise VerificationError("更新回退清单缺少首条发布记录")
     release = releases[0]
     tag = release.get("tag_name")
+    prerelease = release.get("prerelease")
     if (
         release.get("draft") is not False
-        or release.get("prerelease") is not True
+        or (prerelease is not None and not isinstance(prerelease, bool))
         or not isinstance(tag, str)
-        or not re.fullmatch(r"preview-[0-9a-f]{7}", tag)
+        or not (RELEASE_TAG.fullmatch(tag) or PREVIEW_TAG.fullmatch(tag))
     ):
-        raise VerificationError("预览清单首条记录不是已公开的试用版")
+        raise VerificationError("更新回退清单首条记录不是已公开的正式版或试用版")
 
     assets = release.get("assets")
     if not isinstance(assets, list):
-        raise VerificationError("预览清单缺少资产列表")
+        raise VerificationError("更新回退清单缺少资产列表")
     android_assets = [
         asset for asset in assets if isinstance(asset, dict) and asset.get("name") == APK_NAME
     ]
     if len(android_assets) != 1 or android_assets[0].get("state") != "uploaded":
-        raise VerificationError("预览清单必须包含唯一已上传的 Android APK")
+        raise VerificationError("更新回退清单必须包含唯一已上传的 Android APK")
 
     asset = android_assets[0]
     url = f"{RELEASE_URL}{tag}/{APK_NAME}"
     if asset.get("browser_download_url") != url:
-        raise VerificationError("旧 APK 地址不是该试用版的官方 GitHub HTTPS 下载地址")
+        raise VerificationError("旧 APK 地址不是该已发布版本的官方 GitHub HTTPS 下载地址")
     size = asset.get("size")
     if type(size) is not int or not 0 < size <= MAX_APK_BYTES:
         raise VerificationError(f"旧 APK 声明大小无效或超过 {MAX_APK_BYTES} 字节")
@@ -181,7 +192,7 @@ def read_signers(apk: Path, label: str) -> set[str]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="比较官方旧 APK 与新 APK 的签名证书集合。")
     parser.add_argument("--apk", type=Path, required=True, help="新 APK 文件")
-    parser.add_argument("--manifest", type=Path, required=True, help="已发布试用版清单")
+    parser.add_argument("--manifest", type=Path, required=True, help="已发布版本回退清单（updates/preview.json）")
     parser.add_argument(
         "--allow-debug-migration-from",
         default=None,
