@@ -124,9 +124,13 @@ class SourceParser {
         field: 'ruleSearch.bookList',
       );
     }
+    // 搜索关键词与页码写入 [RuleContext.variables]，供 JS 规则全局 `key` /
+    // `page` 取值（Legado 语义）；同一份变量也传给书单解析。
+    final variables = <String, Object?>{'key': key, 'page': page};
     final context = _sourceContext(
       source: source,
       pageUrl: source.bookSourceUrl,
+      variables: variables,
     );
     final localFunctionValues = await _resolveSearchLocalFunctionValues(
       source: source,
@@ -161,6 +165,7 @@ class SourceParser {
       pageUrl: pageUrl,
       body: response.body,
       applyCheckKeyWord: true,
+      variables: variables,
     );
   }
 
@@ -1378,6 +1383,8 @@ class SourceParser {
       // Legado 语义：checkKeyWord 仅用于搜索校验；发现阶段即使整条回退
       // ruleSearch，也不执行该过滤（Icu 等发现源据此正常返回书单）。
       applyCheckKeyWord: false,
+      // 发现阶段没有搜索关键词，仅页码进入 JS 全局 `page`。
+      variables: <String, Object?>{'page': page},
     );
   }
 
@@ -3770,9 +3777,12 @@ class SourceParser {
     required String pageUrl,
     Map<String, dynamic>? book,
     Map<String, dynamic>? chapter,
+    Map<String, Object?> variables = const <String, Object?>{},
   }) => RuleContext(
     baseUrl: pageUrl,
     sourceKey: source.sourceKey,
+    // 当前阶段变量（搜索 / 发现的 `key` / `page`）：JS 全局同名取值来源。
+    variables: variables,
     sourceUrl: source.bookSourceUrl,
     sourceVariable: _sourceVariableSnapshot(source),
     sourceHeaders: _sourceHeaderSnapshot(source.header),
@@ -3796,9 +3806,14 @@ class SourceParser {
     required String pageUrl,
     required String body,
     required bool applyCheckKeyWord,
+    Map<String, Object?> variables = const <String, Object?>{},
   }) async {
     SourceOperationLog.mark('$phase 书单解析 开始');
-    final context = _sourceContext(source: source, pageUrl: pageUrl);
+    final context = _sourceContext(
+      source: source,
+      pageUrl: pageUrl,
+      variables: variables,
+    );
     final listResponse = await _eval(
       phase: phase,
       field: '$fieldPrefix.bookList',

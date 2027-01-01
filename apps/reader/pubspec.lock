@@ -336,10 +336,9 @@ packages:
   js_interpreter:
     dependency: "direct main"
     description:
-      name: js_interpreter
-      sha256: c5d46cc313a34d448dbc1fce3fe5898727c7105abbbbb655302d20f5ee929fe6
-      url: "https://pub.dev"
-    source: hosted
+      path: "third_party/js_interpreter"
+      relative: true
+    source: path
     version: "0.0.5"
   leak_tracker:
     dependency: transitive

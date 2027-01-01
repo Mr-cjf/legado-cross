@@ -77,7 +77,10 @@ class ChapterPagination {
   /// 规范化正文总字符数。
   final int totalChars;
 
-  /// 分页时的内容区宽度与高度（渲染时复用同一尺寸）。
+  /// 分页时的内容区宽度与页框高度（渲染时复用同一尺寸）。
+  ///
+  /// 页内块的实际可用高度还要再扣掉 [readerPageBottomSafety]：`maxHeight` 始终
+  /// 等于渲染页框高度，页底留白只体现在「可放下的内容」少一点。
   final double maxWidth;
   final double maxHeight;
 
@@ -117,12 +120,26 @@ class ChapterPagination {
 /// 标题与正文之间的留白（像素）。
 double readerTitleGap(ReaderSettings settings) => settings.fontSize * 0.9;
 
+/// 页底安全余量（像素）：分页给最后一行的字形下缘（descent）与行距取整留白。
+///
+/// 行距设到 [ReaderSettings.minLineHeight]（1.2）时，行框比中文衬线字族的自然
+/// 行高更矮，字形下缘会溢出最后一行行框；页底若零余量直排，这截下缘就会被页框
+/// 裁掉。预留半个字号即可覆盖常见字族的下缘溢出。
+double readerPageBottomSafety(ReaderSettings settings) => settings.fontSize * 0.5;
+
+/// 判定「放得下」时允许的浮点噪声（像素），远小于页底安全余量。
+const double _fitEpsilon = 0.01;
+
 /// 构造分页签名：任一影响排版的设置变化都会改变签名。
+///
+/// 宽高保留三位小数：视口出现亚像素变化（如分隔条、系统栏高度微调）时也必须
+/// 重新分页，否则旧分页配新页高，末行会被页底裁掉。
 String readerLayoutSignature({
   required ReaderSettings settings,
   required double maxWidth,
   required double maxHeight,
   required bool showTitle,
+  Locale? locale,
 }) {
   return <Object>[
     settings.fontSize.toStringAsFixed(2),
@@ -132,9 +149,10 @@ String readerLayoutSignature({
     settings.align.name,
     settings.fontFamily.name,
     settings.marginLevel,
-    maxWidth.toStringAsFixed(1),
-    maxHeight.toStringAsFixed(1),
+    maxWidth.toStringAsFixed(3),
+    maxHeight.toStringAsFixed(3),
     showTitle ? 1 : 0,
+    locale?.toLanguageTag() ?? '',
   ].join('|');
 }
 
@@ -144,6 +162,12 @@ String readerLayoutSignature({
 /// - [paragraphs] 已拆分的段落；规范化正文 = 段落以单个换行连接，
 ///   与 [ChapterText.normalizedContent] 的偏移一致。
 /// - [maxWidth]/[maxHeight] 内容区可用尺寸（必须与渲染时完全一致）。
+/// - [locale] 断行与字形回退用的语言环境，必须与渲染的 `Text.locale` 一致。
+///
+/// 测量用 [TextPainter] 与渲染的 `Text` 共用同一份完整文字样式
+/// （[readerBodyTextStyle] / [readerPageTitleStyle]，带 `inherit: false`）、
+/// 同一对齐方式、同一 [TextScaler.noScaling] 与同一 locale；排版后每页正文之外
+/// 还留出 [readerPageBottomSafety] 的页底余量。
 ChapterPagination paginateChapter({
   required String title,
   required List<String> paragraphs,
@@ -151,24 +175,34 @@ ChapterPagination paginateChapter({
   required double maxWidth,
   required double maxHeight,
   bool showTitle = true,
+  Locale? locale,
 }) {
   final safeWidth = maxWidth <= 1 ? 1.0 : maxWidth;
   final safeHeight = maxHeight <= 1 ? 1.0 : maxHeight;
   final bodyStyle = readerBodyTextStyle(settings);
   final titleStyle = readerPageTitleStyle(settings);
+  final align = readerTextAlignFor(settings.align);
   final paragraphGap = settings.paragraphGapPixels();
   final titleGap = readerTitleGap(settings);
   final indentPrefix = settings.firstLineIndent ? ReaderSettings.indentPrefix : '';
   final minLineHeight = settings.fontSize * settings.lineHeight;
+  final bottomSafety = readerPageBottomSafety(settings);
+  // 分页可用的实际高度：页高先扣掉页底安全余量（页高本身仍等于渲染页框）。
+  final fitHeight = safeHeight - bottomSafety <= 1
+      ? 1.0
+      : safeHeight - bottomSafety;
 
   final pages = <PageSlice>[];
   var blocks = <PageBlock>[];
   var used = 0.0;
 
-  double measureHeight(String text, TextStyle style) {
+  double measureHeight(String text, TextStyle style, TextAlign textAlign) {
     final painter = TextPainter(
       text: TextSpan(text: text, style: style),
       textDirection: TextDirection.ltr,
+      textAlign: textAlign,
+      textScaler: TextScaler.noScaling,
+      locale: locale,
       maxLines: null,
     )..layout(maxWidth: safeWidth);
     final height = painter.height;
@@ -208,8 +242,8 @@ ChapterPagination paginateChapter({
   // 标题块
   final trimmedTitle = title.trim();
   if (showTitle && trimmedTitle.isNotEmpty) {
-    final titleHeight = measureHeight(trimmedTitle, titleStyle);
-    if (titleHeight + titleGap + minLineHeight > safeHeight) {
+    final titleHeight = measureHeight(trimmedTitle, titleStyle, TextAlign.start);
+    if (titleHeight + titleGap + minLineHeight > fitHeight) {
       // 视口极小：标题单独一页。
       blocks.add(
         PageBlock(
@@ -254,14 +288,14 @@ ChapterPagination paginateChapter({
       final gap = blocks.isEmpty ? 0.0 : paragraphGap;
 
       // 页面剩余空间不足一行时先换页（避免页末只剩半行高度）。
-      if (blocks.isNotEmpty && safeHeight - used - gap < minLineHeight) {
+      if (blocks.isNotEmpty && fitHeight - used - gap < minLineHeight) {
         flush();
         continue;
       }
 
-      final available = safeHeight - used - gap;
-      final displayHeight = measureHeight(display, bodyStyle);
-      if (displayHeight <= available + 0.01) {
+      final available = fitHeight - used - gap;
+      final displayHeight = measureHeight(display, bodyStyle, align);
+      if (displayHeight <= available + _fitEpsilon) {
         // 整段（或剩余部分）可以完整放入本页。
         blocks.add(
           PageBlock(
@@ -287,8 +321,12 @@ ChapterPagination paginateChapter({
             hi = mid - 1;
             continue;
           }
-          final height = measureHeight(display.substring(0, cut), bodyStyle);
-          if (height <= available + 0.01) {
+          final height = measureHeight(
+            display.substring(0, cut),
+            bodyStyle,
+            align,
+          );
+          if (height <= available + _fitEpsilon) {
             best = cut;
             lo = mid + 1;
           } else {
@@ -303,7 +341,7 @@ ChapterPagination paginateChapter({
             continue;
           }
           // 视口比一行还矮（异常情况）：强制整段放入并立刻换页，避免死循环。
-          final forcedHeight = measureHeight(display, bodyStyle);
+          final forcedHeight = measureHeight(display, bodyStyle, align);
           blocks.add(
             PageBlock(
               text: display,
@@ -322,7 +360,7 @@ ChapterPagination paginateChapter({
 
         final chunk = display.substring(0, best);
         final originalLength = (chunk.length - prefix.length).clamp(0, rest.length);
-        final height = measureHeight(chunk, bodyStyle);
+        final height = measureHeight(chunk, bodyStyle, align);
         blocks.add(
           PageBlock(
             text: chunk,
@@ -363,6 +401,7 @@ ChapterPagination paginateChapter({
       maxWidth: maxWidth,
       maxHeight: maxHeight,
       showTitle: showTitle,
+      locale: locale,
     ),
   );
 }

@@ -92,7 +92,7 @@
 候选标识 / 整轮预算 / 工具探测预算 / 检查项 / 工程目录 / 命令 / 来源位置 / 适用阶段 / 必需性 / 单项超时 / 结果
 ```
 
-- 项目配置声明的统一验证命令为 `pwsh -NoProfile -Command 'Set-Location -LiteralPath apps/reader && flutter analyze --no-pub && flutter test --no-pub'`，整轮预算为 `300` 秒；检查命令仍在候选验证前按第 4 节核对其适用工程与阶段，不执行部署、发布或付费调用。
+- 项目配置声明的统一验证命令为 `pwsh -NoProfile -Command 'Set-Location -LiteralPath apps/reader && flutter analyze --no-pub'`，整轮预算为 `300` 秒；检查命令仍在候选验证前按第 4 节核对其适用工程与阶段，不执行部署、发布或付费调用。
 - **适用阶段**决定是否前置：仅 PR 或合并阶段的 CI 不自动成为本地提交条件。
 - **必需性**分为必需、建议、可选；必需项未完成时停在预览。
 - **单项超时**来自规范或工具自身配置；轻量离线检查通常设总上限，真实长构建按其自身超时。

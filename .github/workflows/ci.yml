@@ -246,8 +246,10 @@ jobs:
         working-directory: .
         shell: pwsh
     steps:
+      # ci_restore_mtime.py 需要用 git 历史计算上次构建到 HEAD 的未变更文件。
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
@@ -257,10 +259,36 @@ jobs:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
           cache: true
+      # Windows 增量构建缓存：复用 apps/reader/build/windows/x64 下 CMake/Ninja 已编译对象，
+      # 缩短 release 构建时间；最终产物仍由后续打包步骤重新校验 ZIP 结构与 SHA-256。
+      # actions/checkout 会把源码 mtime 刷新为当前时间，而缓存中的编译产物 mtime 来自上次构建，
+      # 因此缓存恢复后需用 ci_restore_mtime.py 回拨未变更源码的 mtime，否则 MSBuild/CMake 会全量重编。
+      # 回退方法：删除「缓存 Windows 增量构建产物」「恢复未变更源文件的修改时间」「记录本次 Windows 构建快照」
+      # 三个步骤，并把 checkout 的 fetch-depth 改回 1 即可恢复每次冷构建（不影响其它步骤）。
+      - name: 缓存 Windows 增量构建产物
+        uses: actions/cache@v4
+        with:
+          path: apps/reader/build/windows/x64
+          key: windows-release-build-${{ hashFiles('apps/reader/pubspec.lock', 'apps/reader/windows/**') }}
+          restore-keys: |
+            windows-release-build-
+      # 将上次构建后未变更的跟踪文件 mtime 回拨到 2000-01-01（早于缓存中的编译产物），
+      # 本次变更的文件保持 checkout 的当前 mtime，确保增量重编且复用其余目标。
+      # GitHub Windows runner 的 stdout 为 cp1252：两处 Python 步骤都设 PYTHONUTF8=1，脚本自身也会重配置标准流为 UTF-8。
+      # 回退方法：删除本步骤与「记录本次 Windows 构建快照」步骤，并删除上方缓存步骤、将 checkout 的 fetch-depth 改回 1。
+      - name: 恢复未变更源文件的修改时间
+        env:
+          PYTHONUTF8: '1'
+        run: python scripts/ci_restore_mtime.py --intermediates apps/reader/build/windows/x64
       - name: 构建 Windows release
         run: |
           pwsh -NoProfile -File scripts/build.ps1 -Platform windows -Mode release
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: 记录本次 Windows 构建快照
+        if: success()
+        env:
+          PYTHONUTF8: '1'
+        run: python scripts/ci_restore_mtime.py --intermediates apps/reader/build/windows/x64 --mark
       - name: 打包并校验 Windows 附件
         id: package
         run: |
@@ -394,13 +422,12 @@ jobs:
         working-directory: .
         shell: bash
     steps:
+      # build.sh、package_macos.py 与签名/公证步骤均不读取 git 历史、tag 或 describe，浅检出即可。
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          fetch-depth: 1
           persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
+      # package_macos.py 与内联脚本仅用 Python 标准库（要求 3.10+），直接使用 runner 预装的 python3。
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
@@ -465,9 +492,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
+      # package_ios.py 与 ExportOptions.plist 生成脚本仅用 Python 标准库（要求 3.10+），直接使用 runner 预装的 python3。
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}

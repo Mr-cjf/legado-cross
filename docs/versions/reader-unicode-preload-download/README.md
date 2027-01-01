@@ -36,16 +36,16 @@
 - **章节预加载**
   - `ReaderSettings.preloadChapterCount`（`reader_settings.dart:262`）：默认 `defaultPreloadChapterCount = 1`，范围 `minPreloadChapterCount = 0` / `maxPreloadChapterCount = 24`（`:221-223`），`copyWith` 与 `fromJson` 均按 0–24 夹紧（`:320-321`、`:396-399`），随设置 JSON 持久化（键 `preloadChapterCount`，`:338`）。
   - `ReaderContentRepository.prefetchAfter`（`reader_content_repository.dart:658`）：按 bookId 串行队列（`:688` `_runPrefetchTask`）、待处理章节去重、已缓存章节跳过（`cachedChapterIndexes`）、前台与预取共享在途请求（`_chapterInflight`）；下载运行中跳过（`isDownloadingBook` 钩子，`:109`）；清理缓存推进队列版本，中止旧预取（`clearBookCache`，`:815`）。
-  - `ReaderController.prefetchAfter`（`reader_controller.dart:285`）：读取 `preloadChapterCount`（0 = 关闭），跳过下载中的书；阅读页在章节加载成功后以 `unawaited` 触发（`reader_page.dart:567`）。
-  - 设置页「外观与阅读」新增「预加载章数」行（-/+ 步进，0 显示「关闭」），见 [视觉规范](../../design/modu-ui-handoff/visual-spec.md) §16.5。
+  - `ReaderController.prefetchAfter`（`reader_controller.dart:285`）：读取 `preloadChapterCount`（0 = 关闭），跳过下载中的书；阅读页在章节加载成功后以 `unawaited` 触发（`reader_page.dart:618`）。
+  - 设置页「外观与阅读」新增「预加载章数」行（-/+ 步进，0 显示「关闭」），见 [视觉规范](../../design/modu-ui-handoff/visual-spec.md) §16.7。
 - **整本下载**
   - 新增 `apps/reader/lib/services/reader_download/`：`reader_download_models.dart`（状态 `idle / running / paused / completed / completedWithErrors / cancelled / failed`、进度 `total / done / currentIndex / errorCount`、`normalizedForRestore` 把 `running → paused`）、`reader_download_store.dart`（每本书一个键 `reader.download.state.v1.<bookId>`，损坏容忍）、`reader_download_manager.dart`（`start / pause / resume / cancel / restore`，按书串行逐章，已缓存跳过，单章失败计数继续）、`reader_download_bridge.dart`（`MethodChannel('legado/reader_download')`：`startForeground` / `updateProgress` / `stop`，仅 Android 生效、错误吞掉不影响下载）。
-  - UI 与接线：`reader_download_sheet.dart` 下载面板；阅读页顶栏下载按钮（文本模式，`reader_page.dart:1806-1815`）、图文更多菜单「下载」项（`reader_page.dart:2074-2078`）、详情页「下载整本」按钮（`book_detail_page.dart:1213-1219`）；壳层 `_downloadCallback` / `_openDownloadSheet`（`reader_shell.dart:473-481`）把入口接到面板；`main.dart` 创建全应用单例管理器（`:106`），把 `manager.isDownloading` 接到 `controller.downloadRunning` 与 `content.isDownloadingBook`（`:111-112`），首帧后恢复下载状态（`_initDownload`，`:375`）。
+  - UI 与接线：`reader_download_sheet.dart` 下载面板；阅读页顶栏下载按钮（文本模式，`reader_page.dart:2200-2208`）、图文更多菜单「下载」项（`reader_page.dart:2426-2435`）、详情页「下载整本」按钮（`book_detail_page.dart:1213-1219`）；壳层 `_downloadCallback` / `_openDownloadSheet`（`reader_shell.dart:473-481`）把入口接到面板；`main.dart` 创建全应用单例管理器（`:106`），把 `manager.isDownloading` 接到 `controller.downloadRunning` 与 `content.isDownloadingBook`（`:111-112`），首帧后恢复下载状态（`_initDownload`，`:375`）。
   - Android 前台服务保活（`legado/reader_download` 通道）：`android/app/src/main/kotlin/dev/example/legado_cross/ReaderDownloadService.kt`（前台服务 `:25`、通知渠道 `reader_download`、`start` `:185` / `updateProgress` `:194` / `stop` `:203` / `stopAll` `:211`）、`ReaderDownloadChannel.kt`（通道处理 `:36`、Android 13+ 通知权限请求 `:74`）、`MainActivity.kt` 注册通道（`:66-70`）与销毁时 `stopAll`（`:85`）＋ `AndroidManifest.xml` 权限 `FOREGROUND_SERVICE` / `FOREGROUND_SERVICE_DATA_SYNC` / `POST_NOTIFICATIONS` 与服务组件 `.ReaderDownloadService`（`foregroundServiceType="dataSync"`）＋ 通知小图标 `res/drawable/ic_reader_download.xml`。**原生改动已落地但未编译、未实机**（见「依赖与待确认事项」）。
 - **测试**
   - 新增：`test/core/parser/unicode_escapes_test.dart`（13 项）、`test/features/reader/reader_prefetch_trigger_test.dart`（2 项）、`test/features/reader/reader_download_entry_test.dart`（5 项）、`reader_download_sheet_test.dart`（7 项）、`reader_download_wiring_test.dart`（3 项）、`test/services/reader_download/`（`reader_download_bridge_test` 5 项、`reader_download_manager_test` 21 项、`reader_download_models_test` 7 项、`reader_download_store_test` 9 项）。
   - 修改：`test/core/parser/{html_formatter_test,content_test,content_blocks_test,content_source_blocks_test}.dart`、`test/features/reader/{reader_content_repository_test,reader_controller_test,reader_settings_test,settings_preferences_test,settings_route_test}.dart`。
-- **文档**：本文件、[版本索引](../README.md) 登记、[视觉规范](../../design/modu-ui-handoff/visual-spec.md) §16.5（下载入口、下载面板、设置「预加载章数」行）、[平台矩阵](../../platform-matrix.md) 验收状态。
+- **文档**：本文件、[版本索引](../README.md) 登记、[视觉规范](../../design/modu-ui-handoff/visual-spec.md) §16.7（下载入口、下载面板、设置「预加载章数」行）、[平台矩阵](../../platform-matrix.md) 验收状态。
 
 **明确排除：**
 
@@ -98,7 +98,7 @@
 | HTML 清洗顺序 | `apps/reader/lib/core/parser/html_formatter.dart` | 实体解码 `:79`、剥标签 `:83`（均在 `_format` 内） |
 | 预加载设置 | `apps/reader/lib/features/reader/data/reader_settings.dart` | 常量 `:221-223`、字段 `:262`、`copyWith` `:320`、`toJson` `:338`、`fromJson` `:396` |
 | 预加载调度 | `apps/reader/lib/features/reader/data/reader_content_repository.dart` | `isDownloadingBook` `:109`、缓存键 `:120-135`、`prefetchAfter` `:658`、`_runPrefetchTask` `:688`、`cachedChapterIndexes` `:753`、`clearBookCache` `:815` |
-| 预加载接线 | `apps/reader/lib/features/reader/data/reader_controller.dart` / `reader_page.dart` | `downloadRunning` `:277`、`prefetchAfter` `:285`；阅读页触发 `reader_page.dart:567` |
+| 预加载接线 | `apps/reader/lib/features/reader/data/reader_controller.dart` / `reader_page.dart` | `downloadRunning` `:277`、`prefetchAfter` `:285`；阅读页触发 `reader_page.dart:618` |
 | 预加载设置行 | `apps/reader/lib/features/reader/presentation/settings_preferences_section.dart` | `_PreloadChaptersRow` `:479`（行内组装 `:224-236`） |
 | 下载模型 | `apps/reader/lib/services/reader_download/reader_download_models.dart` | 状态枚举 `:8`、`ReaderDownloadProgress` `:51`、`normalizedForRestore` `:103` |
 | 下载存储 | `apps/reader/lib/services/reader_download/reader_download_store.dart` | `keyPrefix` `:20`、`load/save/remove` |
@@ -106,7 +106,7 @@
 | 平台桥 | `apps/reader/lib/services/reader_download/reader_download_bridge.dart` | 通道 `kReaderDownloadChannelName` `:12`、`isSupported` `:36`、`startForeground` `:39` / `updateProgress` `:52` / `stop` `:67` |
 | Android 原生保活 | `android/app/src/main/kotlin/dev/example/legado_cross/ReaderDownloadService.kt`、`ReaderDownloadChannel.kt`、`MainActivity.kt`、`AndroidManifest.xml` | 服务类 `:25`、任务表与 `start/updateProgress/stop/stopAll` `:185/:194/:203/:211`；通道处理 `:36`；通道注册 `MainActivity.kt:66-70`；服务声明与三项权限 `AndroidManifest.xml:5-9`、`:47-51` |
 | 下载面板 | `apps/reader/lib/features/reader/presentation/reader_download_sheet.dart` | `showReaderDownloadSheet` `:18`、`ReaderDownloadSheet` `:44` |
-| 下载入口 | `reader_page.dart` / `book_detail_page.dart` / `reader_shell.dart` | 顶栏按钮 `reader_page.dart:1806-1815`、图文菜单 `:2074-2078`、详情页按钮 `book_detail_page.dart:1213-1219`；壳层回调 `reader_shell.dart:473-481` |
+| 下载入口 | `reader_page.dart` / `book_detail_page.dart` / `reader_shell.dart` | 顶栏按钮 `reader_page.dart:2200-2208`、图文菜单 `:2426-2435`、详情页按钮 `book_detail_page.dart:1213-1219`；壳层回调 `reader_shell.dart:473-481` |
 | 启动接线与恢复 | `apps/reader/lib/main.dart` | 管理器创建 `:106`、互斥标记 `:111-112`、首帧恢复 `_initDownload` `:375` |
 
 ## 平台矩阵（乱码修复 / 预加载 / 整本下载）
@@ -152,13 +152,13 @@
 - **在飞请求不可中止**：`SourceHttpClient` 无 cancel/abort，暂停 / 取消只能停在下一章之前；已缓存章节保留，续传按已缓存跳过。
 - **并发写缓存**：预加载按 bookId 串行并在途共享，`FileReaderStorage` 按 key 串行写；缓存清理会推进版本号避免旧结果回写。
 - **已知限制**：`@js:` 正文后处理截断不在本期修复。
-- **待确认**：预加载章数上限 24、设置行用 -/+ 步进而非滑块的交互口径（见视觉规范 §16.5），是否需要真机确认触控与读屏体验；真实书源站点上的乱码修复覆盖率（仅离线样本验证）。
+- **待确认**：预加载章数上限 24、设置行用 -/+ 步进而非滑块的交互口径（见视觉规范 §16.7），是否需要真机确认触控与读屏体验；真实书源站点上的乱码修复覆盖率（仅离线样本验证）。
 - **真机与联网**：六端真机、Android 壳构建、真实站点联网验收均未做，需在具备设备/工具链的环境补齐并回写本文档与平台矩阵。
 
 ## 关联文档
 
 - [版本与功能分支规范](../README.md)
-- [视觉规范 §16.5 整本下载与章节预加载](../../design/modu-ui-handoff/visual-spec.md)
+- [视觉规范 §16.7 整本下载与章节预加载](../../design/modu-ui-handoff/visual-spec.md)
 - [六端平台矩阵](../../platform-matrix.md)
 - [source-compat-fix 需求文档](../source-compat-fix/README.md)（同属正文解析兼容修复，`replaceRegex` / `@js:` 能力边界参考）
 - [background-app-update 需求文档](../background-app-update/README.md)（同为后台任务与状态持久化，可对照其恢复与重试口径）
@@ -168,6 +168,6 @@
 | 日期 | 来源或原因 | 原要求与新要求的差异 | 受影响范围 | 处理结果 |
 | --- | --- | --- | --- | --- |
 | 2027-01-01 | 新需求立项：正文乱码修复 + 全平台章节预加载 + 整本后台下载 | 新增字面 `\uXXXX` 解码与 4 处挂载、`HtmlFormatter` 处理顺序修正、章节预加载（默认 1 章，0–24 可调，复用章节缓存）、整本下载（状态机、进度、持久化、Android 前台服务保活）；原「仅加载当前章、无整本下载、无预加载设置」的现状被取代 | 解析层（`unicode_escapes.dart`、`source_parser.dart`、`content_block_extractor.dart`、`html_formatter.dart`）、数据层（`reader_content_repository.dart`、`settings.dart`、`controller.dart`）、服务层（`services/reader_download/`）、UI（`reader_page.dart`、`book_detail_page.dart`、`reader_shell.dart`、`settings_preferences_section.dart`、`reader_download_sheet.dart`、`main.dart`）、Android 原生（`ReaderDownloadService.kt`、`ReaderDownloadChannel.kt`、`MainActivity.kt`、`AndroidManifest.xml`、`ic_reader_download.xml`）、本文件与版本索引、视觉规范、平台矩阵 | 建立本需求文档并登记索引；S1/S2/S3a/S3b 实现与本地验证完成；S3c Android 壳（`ReaderDownloadService` / `ReaderDownloadChannel`、manifest 三项权限与服务组件、通知图标）已落地但未编译、未实机，相关验收项保持未勾选；`@js:` 正文后处理截断登记为已知限制 |
-| 2027-01-01 | S4a 文档同步补齐 | 上一轮文档同步超时；本轮核实三份文档并补完，同时更正 Android 原生侧状态与类名（`ReaderDownloadService` / `ReaderDownloadChannel`，原写「未见原生改动」与 `BookDownloadService` 已过期/有误） | 本文件、[版本索引](../README.md)、[视觉规范 §16.5](../../design/modu-ui-handoff/visual-spec.md)、[平台矩阵](../../platform-matrix.md) | 修正命名与实现锚点行号（`_PreloadChaptersRow` `:483`、预加载行组装 `:223-229`、`ReaderDownloadProgress` `:51`），并在平台矩阵新增本节验收状态 |
+| 2027-01-01 | S4a 文档同步补齐 | 上一轮文档同步超时；本轮核实三份文档并补完，同时更正 Android 原生侧状态与类名（`ReaderDownloadService` / `ReaderDownloadChannel`，原写「未见原生改动」与 `BookDownloadService` 已过期/有误） | 本文件、[版本索引](../README.md)、[视觉规范 §16.7](../../design/modu-ui-handoff/visual-spec.md)、[平台矩阵](../../platform-matrix.md) | 修正命名与实现锚点行号（`_PreloadChaptersRow` `:483`、预加载行组装 `:223-229`、`ReaderDownloadProgress` `:51`），并在平台矩阵新增本节验收状态 |
 | 2027-01-01 | 全量验证结果回填 | 上一轮只有 `flutter analyze --no-pub` 与定向测试（`+265`），全量测试标注为未跑；本轮补跑 `flutter test --no-pub --concurrency=4` 并回填 | 本文件「需求状态」「平台矩阵」「验收记录」「验收标准」「变更记录」、[平台矩阵](../../platform-matrix.md) 本节、[版本索引](../README.md) 索引行 | 验收记录补记全量实跑结果（`10:31 +4244 ~14: All tests passed!`，4244 通过 / 0 失败 / 14 跳过）与 `flutter analyze --no-pub` exit 0；验收标准拆为「全量测试（已勾选）」与「六端构建/真机（未勾选）」；Android 壳未编译未实机与其余五端未构建未实机的如实标注保持不变 |
 | 2027-01-01 | 第二轮实跑验证结果回填 | 上一轮全量记录为 `10:31 +4244 ~14: All tests passed!`（`full-r1.log`）；本轮重跑 `flutter analyze --no-pub` 与全量 `flutter test --no-pub --concurrency=4`，数字更新为 `05:58 +4252 ~14: All tests passed!`（`full-r2.log`） | 本文件「需求状态」「平台矩阵」「验收记录」「验收标准」「变更记录」、[平台矩阵](../../platform-matrix.md) 本节、[版本索引](../README.md) 索引行 | 需求状态、平台矩阵 Linux 行、验收记录与验收标准统一改为 4252 通过 / 0 失败 / 14 跳过；日志路径改为 `/tmp/legado-verify/analyze-r2.log` 与 `/tmp/legado-verify/full-r2.log`；定向测试 `+265`、Android 壳未编译未实机、其余五端未构建未实机的如实标注保持不变；上一轮 4244 记录保留在上方变更记录历史行 |

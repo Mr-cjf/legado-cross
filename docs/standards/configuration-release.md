@@ -28,7 +28,7 @@
 ## 发布与回滚
 
 - 发布入口、目标环境、发布参数和发布命令必须由目标项目配置声明（如项目配置文件或发布脚本）；未声明时停在预览或要求确认，不根据目录名或分支名猜测。
-- 发布前核对：配置校验通过、项目验证命令（`pwsh -NoProfile -Command 'Set-Location -LiteralPath apps/reader && flutter analyze --no-pub && flutter test --no-pub'`）通过、Secret 已注入、数据变更兼容。
+- 发布前核对：配置校验通过、项目验证命令（`pwsh -NoProfile -Command 'Set-Location -LiteralPath apps/reader && flutter analyze --no-pub'`；原 `flutter test --no-pub` 已不适用：Flutter 测试代码已于 2027-01-02 按用户要求删除）通过、Secret 已注入、数据变更兼容。
 - 回滚按项目自有脚本或流程执行，保留数据卷、数据库数据与现有 Secret；不在通用规范中写死某一平台或环境的具体路径。
 - 发布与回滚的实际结果（版本、时间、验证证据）按项目约定记录；文档中的发布说明与真实状态保持一致。
 - 可自动判定的配置项（schema、渲染、占位检查）应接入项目 CI；无法自动化的发布检查由发布执行者与评审确认。
@@ -36,5 +36,5 @@
 ## 检查方式
 
 - 配置只含占位值和非敏感默认值：人工检查结合项目脚本或 CI 扫描。
-- 配置结构与渲染：执行项目配置的 schema/渲染校验命令（如 `pwsh -NoProfile -Command 'Set-Location -LiteralPath apps/reader && flutter analyze --no-pub && flutter test --no-pub'` 中的配置检查步骤），确认无错误且未输出敏感值。
+- 配置结构与渲染：执行项目配置的 schema/渲染校验命令（如 `pwsh -NoProfile -Command 'Set-Location -LiteralPath apps/reader && flutter analyze --no-pub'` 中的配置检查步骤；Flutter 测试代码已按用户要求删除，不再运行 `flutter test`），确认无错误且未输出敏感值。
 - 发布前验证见[验证与交付规范](verification.md)；回滚能力须在预发或隔离环境实际演练，不能只凭脚本文本宣称可回滚。

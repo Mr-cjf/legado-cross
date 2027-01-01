@@ -28,8 +28,8 @@
 | 内嵌 dsh Agent 运行时 | ✅ APK 内嵌 node | ❌ | ✅ 仅 Win x64 | ❌ | ❌ | `app_runtime.dart:369-410`、`runtime-manifest.json` |
 | AI 助手内嵌 WebView | ✅ | ✅ | ✅ WebView2 | ✅ | ❌ 占位 | `ai_assistant_tab.dart:52-54`、`ai_assistant_web_view.dart:50-62,121-123` |
 | 应用内更新 | ✅ APK 安装 | ❌ 仅打开发布页 | ✅ 解包替换 | ✅ 解包替换 | ✅ 解包替换 | `app_update_models.dart:54-59`、`app_update_service.dart:35-101` |
-| 桌面键盘快捷键/右键菜单 | ◐ 外设键盘可用 | ◐ | ✅ | ✅ | ✅ | `reader_page.dart:1232-1302`、`book_sources_page.dart:1250-1252` |
-| 宽屏常驻侧栏 | 宽度断点 ≥1200（非平台判断） | 同 | 同 | 同 | 同 | `reader_page.dart:1306` |
+| 桌面键盘快捷键/右键菜单 | ◐ 外设键盘可用 | ◐ | ✅ | ✅ | ✅ | `reader_page.dart:1532-1604`、`book_sources_page.dart:1250-1252` |
+| 宽屏常驻侧栏 | 宽度断点 ≥1200（非平台判断） | 同 | 同 | 同 | 同 | `reader_page.dart:1606` |
 | Android 本机伴侣（Termux 桥接） | ✅ | ❌ | ❌ | ❌ | ❌ | `mobile_runtime_backend.dart:111` |
 
 ## 4. 各端缺口清单

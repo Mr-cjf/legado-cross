@@ -124,20 +124,24 @@ class JsLibraryScopeResult {
 class JsLibraryScope {
   JsLibraryScope._();
 
-  /// 输入源码的最大长度（字符），与受限求值器的单条脚本长度上限一致。
-  static const int maxLibraryLength = 65536;
+  /// 输入源码的最大长度（字符）。
+  ///
+  /// 按 256KB 放宽以容纳较大的第三方书源 jsLib；与受限求值器自身的单条
+  /// 脚本长度上限（`JsInterpreterEvaluator.maxScriptLength`）解耦：预检只
+  /// 保证包装后的零参调用表达式不超过本上限，求值器侧仍有独立长度检查。
+  static const int maxLibraryLength = 262144;
 
-  /// 顶层函数声明的最大个数。
-  static const int maxFunctions = 128;
+  /// 顶层函数声明的最大个数（按 512 放宽以容纳较大的第三方书源 jsLib）。
+  static const int maxFunctions = 512;
 
-  /// 顶层允许的单标识符字面量绑定（`let`/`const`/`var`）最大个数。
-  static const int maxStringBindings = 8;
+  /// 顶层允许的单标识符字面量绑定（`let`/`const`/`var`）最大个数（按 64 放宽）。
+  static const int maxStringBindings = 64;
 
-  /// 单个顶层字面量绑定中单个字符串值的最大长度（字符）。
-  static const int maxBindingValueLength = 512;
+  /// 单个顶层字面量绑定中单个字符串值的最大长度（字符，按 2048 放宽）。
+  static const int maxBindingValueLength = 2048;
 
-  /// 全部顶层字面量绑定中字符串值的总长度上限（字符）。
-  static const int maxBindingTotalLength = 2048;
+  /// 全部顶层字面量绑定中字符串值的总长度上限（字符，按 16384 放宽）。
+  static const int maxBindingTotalLength = 16384;
 
   /// 单次模板解析最多求值的库函数个数。
   static const int maxTemplateFunctionResolutions = 16;
@@ -169,17 +173,22 @@ class JsLibraryScope {
   /// 只保留真正会破坏求值器或原型链的名字；内建对象名（`Object`/`Array`/
   /// `Map`/`Date`/`JSON`/`Math` 等）不再禁止，库函数局部遮蔽内建即可。
   static const Set<String> _reservedFunctionNames = <String>{
-    // 求值器注入的宿主对象/全局变量。
+    // 求值器注入的宿主对象/全局变量（含搜索 / 发现全局 `key` / `page` 与
+    // Legado 环境对象 `Env`）。
     'result',
     'baseUrl',
     'sourceKey',
+    'key',
+    'page',
     'book',
     'chapter',
+    'Env',
     'java',
     'Packages',
     'cache',
     'source',
     'cookie',
+    'getCookie',
     'console',
     'window',
     'document',

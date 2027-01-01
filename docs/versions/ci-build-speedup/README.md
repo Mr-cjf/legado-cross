@@ -8,7 +8,7 @@
 | 目标合并分支 | main |
 | 需求状态 | 开发中（部分范围已被后续变更替代，见「后续变更」） |
 | 创建日期 | 2027-01-01 |
-| 更新日期 | 2027-01-01 |
+| 更新日期 | 2027-01-02 |
 
 ## 背景与目标
 
@@ -24,7 +24,7 @@
 
 本需求之后又有一次范围调整（下方原文保留为历史记录，不回改）：
 
-- **测试移出 CI**：`analyze-test`、`test-shards` 已从 `ci.yml` 删除，CI 不再运行 `flutter analyze`、`flutter test` 与 Python 离线测试；测试仍在仓库中，需本地手动运行（`flutter analyze`、`flutter test`、`python3 -m unittest discover -s scripts -p 'test_*.py'`、`python3 -m unittest discover -s scripts/dsh -p 'test_mobile*.py'`）。
+- **测试移出 CI**：`analyze-test`、`test-shards` 已从 `ci.yml` 删除，CI 不再运行 `flutter analyze`、`flutter test` 与 Python 离线测试；测试仍在仓库中，需本地手动运行（`flutter analyze`、`python3 -m unittest discover -s scripts -p 'test_*.py'`、`python3 -m unittest discover -s scripts/dsh -p 'test_mobile*.py'`；Flutter 测试代码已于 2027-01-02 按用户要求删除，`flutter test` 不可用）。
 - **PR 调试构建删除**：`on` 中移除 `pull_request`，5 个 PR debug job 与 `pr-targets` 已删除；`ci.yml` 只在 push `main` 与手动 `workflow_dispatch` 触发发行构建，`concurrency` 改为 `cancel-in-progress: false`；`build-summary` 的 `needs` 缩为 8 项（`select-targets`、`build-android-test-artifact`、`sign-android`、`build-windows-release`、`build-linux-release`、`build-macos-release`、`build-ios-release`、`merge-checksums`）。
 - **macOS 公证迁至 `release-auto`**：`ci.yml` 的 `build-macos-release` 不再做签名/公证，只产出 unsigned 包（artifact 名带 `-unsigned`）；`release-auto.yml` 新增 `notarize-macos` job 做 `codesign` + `notarytool` + `stapling` + 重打包，并把已公证产物与更新后的合并校验和交给 `release` job，`release` job 通过 `auto_release.py --extra-run-id` 使用已公证产物。
 
@@ -105,3 +105,28 @@
 | 2027-01-01 | 用户提出缩短自动化构建耗时（PR 与 push main 两条路径） | 初版需求，无前后差异 | `.github/workflows/ci.yml`、`scripts/test_android_signing_workflow.py`、`AGENTS.md`、`docs/versions/README.md`、`apps/reader/windows/CMakeLists.txt`、`apps/reader/android/gradle.properties`、`apps/reader/android/app/build.gradle.kts` | 建立本文档与索引行；`ci.yml`、契约测试与 `AGENTS.md` 改动完成，PR 与 main 实测待执行 |
 | 2027-01-01 | 审查发现正式签名只门控 `analyze-test` 与测试附件，未门控 `test-shards` | 验收标准新增「`test-shards` 任一分片失败时，`sign-android` 必须为 skipped，绝不产出正式签名附件」；补充 `select-targets` 超时、SPM 缓存 key 简化与 `build-ios` SPM 缓存、`analyze-test` 文案 | `.github/workflows/ci.yml`、`scripts/test_android_signing_workflow.py`、本需求文档、`docs/versions/README.md` 索引行 | `sign-android` 的 `needs`/`if` 与 `build-summary` 门禁加入 `test-shards`，新增两个契约测试方法，本地全量测试通过 |
 | 2027-01-01 | 后续范围调整：测试移出 CI、PR 调试构建删除、macOS 签名/公证迁至 `release-auto` | 新增「后续变更」节；`analyze-test`/`test-shards`/`pr-targets`/5 个 PR debug job 从 `ci.yml` 删除，`build-macos-release` 只产出 unsigned 包，`release-auto.yml` 新增 `notarize-macos`；本文档中与新行为冲突的验收与阶段条目标注为已过时/被替代（不改写原文） | `.github/workflows/ci.yml`、`.github/workflows/release-auto.yml`、`AGENTS.md`、`docs/versions/README.md` 索引行、`docs/design/platform-adaptation-layer.md`、`docs/platform-matrix.md`、本需求文档 | 文档同步到新行为；历史条目加注保留 |
+| 2027-01-02 | 用户要求把「自动构建」执行时长压到约 5 分钟 | 在既有优化上追加：`test-shards` 并发 4、main push 取消旧 run、macOS/iOS 移除 `setup-python`、macOS release 浅检出、Windows 增量构建缓存（含恢复 `ci_restore_mtime.py` 修复 checkout 刷新源码 mtime 导致缓存失效）、`android-signing` job 超时；不改业务代码/依赖版本/产物与校验逻辑 | `.github/workflows/ci.yml`、`.github/workflows/android-signing.yml`、`scripts/test_android_signing_workflow.py`、`scripts/ci_restore_mtime.py`、`scripts/test_release_packaging.py`、`AGENTS.md`、本需求文档 | 已完成，本地契约测试通过；真实 CI 耗时与缓存命中率待实测 |
+| 2027-01-02 | 线上实测 run `53176477266`：Windows「恢复未变更源文件的修改时间」在无上次构建记录（首次冷启动、缓存未命中）分支因 GitHub Windows runner stdout 为 cp1252 打印中文抛 `UnicodeEncodeError` 失败（0.02min） | 两个 mtime 步骤增加 `env: PYTHONUTF8: '1'`；`scripts/ci_restore_mtime.py` 的 `main()` 开头将 stdout/stderr 重配置为 UTF-8（`errors='replace'`），覆盖无 marker、有 marker、`--mark`、告警全部打印路径；新增 cp1252 控制台契约测试与步骤 env 断言 | `.github/workflows/ci.yml`、`scripts/ci_restore_mtime.py`、`scripts/test_release_packaging.py`、`scripts/test_android_signing_workflow.py`、本需求文档 | 已完成，本地测试通过；重新推送后真实 CI 待复验 |
+| 2027-01-02 | 合并 `main`（PR #100 等）到 CI 改造分支 `dsh-a12ac55f-0b1d` | 两边范围并存：以本分支的「测试移出 CI、无 PR 触发、公证在 `release-auto`」为准，保留 main 的 Windows 增量缓存（`ci_restore_mtime.py` 恢复/标记两步与 `PYTHONUTF8: '1'`）、macOS/iOS 预装 python3 与 macOS 浅检出、`android-signing` 超时；main 的 `test-shards` 并发与 main push 取消旧 run 两项随本分支删除 `test-shards`、`cancel-in-progress: false` 而失效 | `.github/workflows/ci.yml`、`scripts/test_android_signing_workflow.py`、`AGENTS.md`、`docs/standards/git-workflow.md`、本需求文档 | 5 个冲突文件按「本分支 CI 形态 + main 非测试优化」解决，本地契约测试与 Python 离线测试通过 |
+
+## 2027-01-02 构建时长压缩优化
+
+> 合并说明：本节为 main 侧 2027-01-02 的优化记录，已随 `main` 合入本分支（提交 1be5ab9 之后）。其中「单元测试分片并发」与「main push 取消旧 run」两项已过时（分支 1be5ab9 删除 test-shards、`cancel-in-progress: false` 且无 PR 触发），原文保留为历史记录；其余优化项（macOS/iOS 预装 python3、macOS 浅检出、Windows 增量缓存与 `ci_restore_mtime.py`、`android-signing` 超时）已保留。
+
+基线：全量五端 push 端到端 13–16 分钟，其中排队 1–11.6 分钟（中位约 5.6 分钟）、执行约 7.5 分钟；最慢 job 为 `build-windows-release` 6.4–6.9 分钟（`flutter-action` 1.28 分钟 + 构建 step 4.77 分钟 + 打包上传 0.2 分钟），`test-shards` 每片 `--concurrency=2` 耗时 4.4–4.9 分钟。本轮仅调整 CI 编排，不改业务代码、依赖版本、产物结构与校验逻辑；下列各项均可在对应步骤原地回退。
+
+| 优化项 | 改动 | 预期收益 | 回退方式 |
+| --- | --- | --- | --- |
+| 单元测试分片并发（**已过时（分支 1be5ab9 删除 test-shards）**） | `test-shards` 的 `flutter test` 由 `--concurrency=2` 改为 `--concurrency=4` | 用满 4 vCPU runner；单分片由 4.4–4.9 分钟降至约 3 分钟级 | 改回 `--concurrency=2`（含契约测试断言）；`test-shards` 与 `flutter test` 已删除，无需回退 |
+| main push 取消旧 run（**已过时（分支 1be5ab9 删除 test-shards）**：本分支已无 `pull_request` 触发，`cancel-in-progress` 为 `false`） | 顶层 `concurrency.cancel-in-progress` 改为 `pull_request` 或 `push` 时为真，`workflow_dispatch` 仍不取消；group 保持 `ci-<event>-<ref>` | 连续推送只保留最新 run，消除旧 run 占 runner 造成的排队（实测排队中位约 5.6 分钟） | 条件改回 `github.event_name == 'pull_request'`；本分支保持 `cancel-in-progress: false` |
+| macOS/iOS 移除 `setup-python` | `build-macos-release`、`build-ios-release` 删除 `actions/setup-python@v5`，直接使用 runner 预装 `python3`（`package_macos.py`、`package_ios.py`、内联 plistlib/zipfile 脚本仅用标准库，要求 Python 3.10+；runner 镜像预装 3.12，见交付范围第 3 条） | 去掉两步 Python 环境准备与 toolcache 校验开销 | 恢复两处 `uses: actions/setup-python@v5` + `with: python-version: '3.12'` |
+| macOS release 浅检出 | `build-macos-release` 的 `actions/checkout` 由 `fetch-depth: 0` 改为 `1` | 减少历史拉取；`build.sh`、`package_macos.py` 与签名/公证步骤均不依赖 git 历史、tag 或 describe，macOS 不使用 mtime 恢复（`ci_restore_mtime.py` 仅由 Windows 增量缓存调用，git 历史依赖随之移到 `build-windows-release`） | 改回 `fetch-depth: 0` |
+| Windows 增量构建缓存 | `build-windows-release` 在构建前新增 `actions/cache@v4`，缓存实际输出根目录 `apps/reader/build/windows/x64`（由 `scripts/build.ps1` 在 `apps/reader` 下执行 `flutter build windows --release` 产生，打包读取其下 `runner/Release`），key 含 `apps/reader/pubspec.lock` 与 `apps/reader/windows/**` 的 hash，`restore-keys` 前缀 `windows-release-build-`；因 `actions/checkout` 会把源码 mtime 刷新为当前时间（比缓存中的编译产物新），恢复缓存后、构建前调用从 git 历史恢复的 `scripts/ci_restore_mtime.py` 回拨未变更跟踪文件 mtime 到 2000-01-01，构建成功后 `--mark` 在当前缓存目录记录本次 HEAD；该 job checkout 设 `fetch-depth: 0` 供 `git diff <上次构建 sha>..HEAD` 计算变更文件。两处 Python 步骤设 `env: PYTHONUTF8: '1'`，脚本 `main()` 开头将 stdout/stderr 重配置为 UTF-8（`errors='replace'`），避免 cp1252 控制台打印中文抛 `UnicodeEncodeError`（首次冷启动 run `53176477266` 实测问题）；步骤旁注释写明回退方法 | 稳态命中时复用 CMake/Ninja 已编译对象，避免 checkout 刷新 mtime 造成全量重编，压缩 Windows 构建 step 的 4.77 分钟；首次为冷缓存无收益，且任何控制台编码下都不再因中文输出失败 | 删除「缓存 Windows 增量构建产物」「恢复未变更源文件的修改时间」「记录本次 Windows 构建快照」三个步骤，并把 checkout 的 `fetch-depth` 改回 `1`（不影响其它步骤与产物校验）；编码修复本身无需单独回退 |
+| 正式签名 job 超时 | `android-signing.yml` 的 `sign-android` job 增加 `timeout-minutes: 20`（调用方 `sign-android` 是可复用工作流调用 job，GitHub 不支持在调用 job 上设 `timeout-minutes`） | 签名配置缺失、下载或校验异常时 20 分钟自动收敛，避免失败取消拖尾 | 删除该行 |
+| 契约测试 | `scripts/test_android_signing_workflow.py`：`--concurrency` 断言改为 4（**已过时（分支 1be5ab9 删除 test-shards）**，合并后移除），原「`ci_restore_mtime.py` 不存在」断言改为存在且仅 Windows 缓存使用（合并后为 `is_file()` 且仅 Windows 缓存使用）；新增 `test_concurrency_cancels_superseded_pr_and_main_push_runs`（合并后改写为 `test_concurrency_does_not_cancel_runs`：无 `pull_request`、`cancel-in-progress: false`）、`test_macos_jobs_use_preinstalled_python_and_shallow_checkout`、`test_windows_release_caches_incremental_build_directory`（含 fetch-depth 0 与 mtime 恢复/标记顺序）、`test_android_signing_job_has_timeout`、`test_flutter_test_shards_removed`（合并后按新形态改写）；`scripts/test_release_packaging.py` 恢复 `RestoreMtimeTest`（新增同一提交重跑回拨测试）与 `OLD_MTIME` 常量断言 | 锁住上述契约，防止回退或误删约束 | 删除新增测试方法并改回断言 |
+
+说明与风险：
+
+- `release-auto.yml` 在 `workflow_run` 自动发布时传 `--require-latest-main`，`scripts/auto_release.py` 会跳过 head 不是当前 main 最新提交的构建（`SkipRelease`），因此 main push 取消旧 run 不会丢失发版（**已过时（分支 1be5ab9 删除 test-shards）**：本分支 `cancel-in-progress: false` 不取消任何 run，`--require-latest-main` 契约仍保留）；`workflow_dispatch` 不取消，避免打断手动全量构建（含 `target=all` 采集）。
+- Windows 缓存依赖托管 runner 工作区路径稳定（`D:\a\<repo>\<repo>`）与 runner 镜像工具链一致；若出现 CMake 缓存路径、mtime 恢复或编译器版本不兼容导致构建失败或仍全量重编，按上表回退三处步骤与 `fetch-depth: 1`。缓存只含构建中间目录（含 `.last-build-sha` 标记），不改变打包、校验和与上传逻辑；命中率与冷/热耗时须在真实 CI 中分别采集，不虚报收益。脚本回拨的是未变更跟踪文件的 mtime（`OLD_MTIME=946684800`）而非逐个取 git 提交时间；git 历史不可用（浅检出）或 marker 缺失时脚本告警并跳过，退化为全量重编，不阻断构建。
+- 时序状态：本轮改动完成后本地契约测试通过，真实 CI 端到端耗时（目标约 5 分钟）待下一次 main 全量 push 实测回填。

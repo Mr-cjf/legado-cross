@@ -94,6 +94,8 @@ status, fields, hint}], summary:{total, supported, partial, unsupported, risk}}`
 
 ## 测试
 
+> **测试代码已按用户要求删除（2027-01-02）**：`apps/reader/test` 不再存在，下述 `flutter test` 命令与用例清单均为删除前的历史记录，不再可执行；源码静态检查改用 `flutter analyze --no-pub`。
+
 ```bash
 cd apps/reader
 flutter test test/tool/source_audit_test.dart

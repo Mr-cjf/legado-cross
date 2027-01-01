@@ -916,7 +916,7 @@ def icu_record_block(ctx: Ctx) -> str:
     )
     lines.append(
         f"- 本版内容与验证：{ctx.summary}；构建来源 CI run `{ctx.run_id}` success"
-        "（本地 `flutter test` / `flutter analyze` 明细见 CI 日志与 Release 说明，自动同步未写入）。"
+        "（本地 `flutter analyze` 明细见 CI 日志与 Release 说明，自动同步未写入）。"
     )
     lines.append(
         "- 发版后回写已同步："

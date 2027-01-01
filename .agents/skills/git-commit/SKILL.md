@@ -58,7 +58,7 @@ git rev-parse --is-shallow-repository
 
 ## 4. 项目与验证命令探测
 
-先定位受影响工程，再决定命令。项目配置声明了统一验证命令 `pwsh -NoProfile -Command 'Set-Location -LiteralPath apps/reader && flutter analyze --no-pub && flutter test --no-pub'` 时，先核对其适用工程与阶段；未覆盖的部分按以下顺序识别：**项目规范 → 受影响工程的既有脚本或任务 → 同阶段 CI 证据 → 生态惯例候选命令**。最后一类必须先核实（读脚本、查 CI、确认文件存在），不能因为出现某个扩展名就执行。
+先定位受影响工程，再决定命令。项目配置声明了统一验证命令 `pwsh -NoProfile -Command 'Set-Location -LiteralPath apps/reader && flutter analyze --no-pub'` 时，先核对其适用工程与阶段；未覆盖的部分按以下顺序识别：**项目规范 → 受影响工程的既有脚本或任务 → 同阶段 CI 证据 → 生态惯例候选命令**。最后一类必须先核实（读脚本、查 CI、确认文件存在），不能因为出现某个扩展名就执行。
 
 | 工程 | 识别依据 | 命令选择 |
 | --- | --- | --- |
@@ -118,7 +118,7 @@ git diff --stat <比较基点>..HEAD
 
 ## 8. 最终候选验证
 
-先按实际工程与影响范围制定验证计划，每条包含：检查项、工程目录、命令、来源位置、适用阶段、必需性、单项超时、结果；计划头另记候选标识、整轮预算与工具探测预算及其来源。命令来源必须是第 4 节确认过的入口；`pwsh -NoProfile -Command 'Set-Location -LiteralPath apps/reader && flutter analyze --no-pub && flutter test --no-pub'` 只作为项目声明的统一验证入口，执行前仍须确认其适用工程与阶段；CI 里的部署、发布或付费调用不会因为是“已有命令”就自动执行。
+先按实际工程与影响范围制定验证计划，每条包含：检查项、工程目录、命令、来源位置、适用阶段、必需性、单项超时、结果；计划头另记候选标识、整轮预算与工具探测预算及其来源。命令来源必须是第 4 节确认过的入口；`pwsh -NoProfile -Command 'Set-Location -LiteralPath apps/reader && flutter analyze --no-pub'` 只作为项目声明的统一验证入口，执行前仍须确认其适用工程与阶段；CI 里的部署、发布或付费调用不会因为是“已有命令”就自动执行。
 
 | 改动范围 | 候选检查 |
 | --- | --- |

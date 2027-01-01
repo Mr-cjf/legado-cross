@@ -16,7 +16,7 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
 # In Windows, build-name is used as the major, minor, and patch parts
 # of the product and file versions while build-number is used as the build suffix.
-version: 1.0.30+31
+version: 1.0.32+33
 
 environment:
   sdk: ^3.14.0
@@ -63,6 +63,12 @@ dev_dependencies:
   # package. See that file for information about deactivating specific lint
   # rules and activating additional ones.
   flutter_lints: ^6.0.0
+
+# 上游 js_interpreter 0.0.5 把上下文关键字 'as' 当作保留字词法标记，
+# 导致 `k < as.size()` 这类书源 jsLib 写法报语法错误；用 vendored 补丁版覆盖。
+dependency_overrides:
+  js_interpreter:
+    path: third_party/js_interpreter
 
 # For information on the generic Dart part of this file, see the
 # following page: https://dart.dev/tools/pub/pubspec

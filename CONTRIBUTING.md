@@ -19,7 +19,7 @@
 
 ## 验证与交付
 
-- 按[验证与交付规范](docs/standards/verification.md)选择与实际改动相关的检查；项目声明的验证命令为 `pwsh -NoProfile -Command 'Set-Location -LiteralPath apps/reader && flutter analyze --no-pub && flutter test --no-pub'`，执行时遵守授权与预算。
+- 按[验证与交付规范](docs/standards/verification.md)选择与实际改动相关的检查；项目声明的验证命令为 `pwsh -NoProfile -Command 'Set-Location -LiteralPath apps/reader && flutter analyze --no-pub'`（原 `flutter test --no-pub` 已不适用：Flutter 测试代码已于 2027-01-02 按用户要求删除），执行时遵守授权与预算。
 - 交付时说明实际改动、验证结果、未执行项和剩余阻塞；未执行的检查不得写成通过。
 - 凭据、`.env`、日志、数据卷和未脱敏业务数据不得提交；示例只使用安全占位符。
 - 修改规范或流程时，同步更新受影响的入口、索引与引用，不复制多份正文。

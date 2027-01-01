@@ -404,9 +404,10 @@ class SidebarActionButton extends StatelessWidget {
 /// 悬浮抽屉（设计稿 `docs/design/modu-ui-handoff/sidebar-overlay/README.md`）：
 /// 手机与平板把导航叠加在正文之上，三态都占 0px；桌面保持常驻侧栏。
 ///
-/// 抽屉宽度 `min(78vw, 288px)`，内侧圆角 18px。
-const double kSidebarDrawerWidthFactor = 0.78;
-const double kSidebarDrawerMaxWidth = 288;
+/// 抽屉宽度 `min(64vw, 240px)`，内侧圆角 18px；收起后不显示边缘把手，
+/// 呼出入口保留内容区任意位置横滑（主）与顶栏菜单按钮（辅）。
+const double kSidebarDrawerWidthFactor = 0.64;
+const double kSidebarDrawerMaxWidth = 240;
 const double kSidebarDrawerRadius = 18;
 
 /// 跟手接管阈值：横移必须大于纵移的 1.5 倍才接管，先过滤 5px 抖动。
@@ -420,13 +421,7 @@ const double kSidebarDrawerCommitVelocity = 0.35;
 /// 遮罩色 `#10251c55`：保留背景清晰度，只隔离背景。
 const Color kSidebarDrawerVeil = Color(0x5510251C);
 
-/// 边缘把手：约 20×56px 胶囊、44×56px 热区、中心位于高度 58%。
-const double kSidebarHandleWidth = 20;
-const double kSidebarHandleHitWidth = 44;
-const double kSidebarHandleHeight = 56;
-const double kSidebarHandleHeightFraction = 0.58;
-
-/// 移动档悬浮抽屉宽度：`min(78vw, 288px)`。
+/// 移动档悬浮抽屉宽度：`min(64vw, 240px)`。
 double sidebarDrawerWidthFor(double viewportWidth) =>
     math.min(viewportWidth * kSidebarDrawerWidthFactor, kSidebarDrawerMaxWidth);
 
@@ -434,7 +429,7 @@ double sidebarDrawerWidthFor(double viewportWidth) =>
 ///
 /// - 手机 / 平板：悬浮抽屉，占 0px，正文保持满宽；按进度 0..1 平移整套抽屉，
 ///   遮罩随进度变深，拖动或展开期间背景 `inert`（点击与语义都隔离）。
-/// - 桌面：常驻侧栏（展开 232px / 收起 80px），正文让位，无遮罩、把手与边缘手势。
+/// - 桌面：常驻侧栏（展开 232px / 收起 80px），正文让位，无遮罩与抽屉开合手势。
 /// - 跨断点时使用新宽度的初始形态；正文子树保持同一位置，页面实例与滚动不重建。
 class ModuSidebarFrame extends StatefulWidget {
   const ModuSidebarFrame({
@@ -444,6 +439,7 @@ class ModuSidebarFrame extends StatefulWidget {
     required this.child,
     this.sidebarVisible = true,
     this.controller,
+    this.returnFocusNode,
   });
 
   /// 当前手别；整套位置与开合方向随之镜像。
@@ -460,6 +456,12 @@ class ModuSidebarFrame extends StatefulWidget {
 
   /// 公开开关接口（可选）：外层传入同一实例即可打开 / 收起抽屉并读取进度。
   final ModuSidebarController? controller;
+
+  /// 收起后焦点归还的顶栏菜单按钮（可选）。
+  ///
+  /// 设计稿：无论通过菜单还是横滑打开，关闭后焦点都返回顶栏菜单。传入该节点
+  /// 即优先归还到它；未传入时回退到打开前记录的焦点。
+  final FocusNode? returnFocusNode;
 
   @override
   State<ModuSidebarFrame> createState() => _ModuSidebarFrameState();
@@ -529,7 +531,7 @@ class ModuSidebarController extends ChangeNotifier {
   /// 当前抽屉进度：0 收起、1 展开。
   double get progress => _state?._progressValue ?? 0;
 
-  /// 展开抽屉（阅读页的菜单按钮 / 边缘把手 / 横滑等效入口）。
+  /// 展开抽屉（顶栏菜单按钮 / 内容区横滑等效入口）。
   void open() => _state?._openDrawer();
 
   /// 收起抽屉（抽屉内固定「收起」、选中导航项、Esc、返回键）。
@@ -687,8 +689,17 @@ class _ModuSidebarFrameState extends State<ModuSidebarFrame>
 
   void _captureReturnFocus() {
     final primary = FocusManager.instance.primaryFocus;
-    if (primary == null || identical(primary, _drawerScope)) return;
-    _returnFocus = primary;
+    if (primary != null && !identical(primary, _drawerScope)) {
+      _returnFocus = primary;
+    }
+    // 点按顶栏菜单按钮时 ModuAction 先 requestFocus、焦点变更在微任务后才生效：
+    // 帧后再读一次，保证收起后焦点归还顶栏菜单按钮。
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_expanded) return;
+      final next = FocusManager.instance.primaryFocus;
+      if (next == null || identical(next, _drawerScope)) return;
+      _returnFocus = next;
+    });
   }
 
   /// 展开时焦点进入抽屉（`role="dialog"` 的等效落点），Tab 在抽屉内循环。
@@ -699,15 +710,20 @@ class _ModuSidebarFrameState extends State<ModuSidebarFrame>
     });
   }
 
-  /// 关闭后归还焦点到打开前的触发控件（横滑 / 拖动打开时归还把手）。
+  /// 关闭后归还焦点到顶栏菜单按钮；未指定时回退到打开前记录的焦点。
   void _restoreFocus() {
     final previous = _returnFocus;
     _returnFocus = null;
-    if (previous == null) return;
+    final menuFocus = widget.returnFocusNode;
+    final preferMenu = menuFocus != null && menuFocus.context != null;
+    final target = preferMenu ? menuFocus : previous;
+    if (target == null) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || _expanded) return;
-      if (previous.context == null) return;
-      previous.requestFocus();
+      final resolved = preferMenu && menuFocus.context != null
+          ? menuFocus
+          : (previous?.context != null ? previous : null);
+      resolved?.requestFocus();
     });
   }
 
@@ -1096,36 +1112,6 @@ class _ModuSidebarFrameState extends State<ModuSidebarFrame>
                       : const SizedBox.shrink(),
                 ),
               ),
-              // 边缘把手：仅移动档收起时显示，点击直接展开，或按住向内拖动。
-              Positioned(
-                left: onRight ? null : 0,
-                right: onRight ? 0 : null,
-                top: math.max(
-                  0.0,
-                  constraints.maxHeight * kSidebarHandleHeightFraction -
-                      kSidebarHandleHeight / 2,
-                ),
-                child: Offstage(
-                  offstage: !overlayVisible,
-                  child: IgnorePointer(
-                    ignoring: progress > 0,
-                    child: Opacity(
-                      opacity: closedFraction,
-                      child: _SidebarEdgeHandle(
-                        hand: hand,
-                        onTap: _openDrawer,
-                        onDragStart: _onDragStart,
-                        onDragUpdate: _onDragUpdate,
-                        onDragEnd: _onDragEnd,
-                        onDragCancel: _onDragCancel,
-                        onPointerDown: _onPointerDown,
-                        onPointerMove: _onPointerMove,
-                        onPointerEnd: _onPointerEnd,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
             ],
           ),
         );
@@ -1139,85 +1125,6 @@ class _ModuSidebarFrameState extends State<ModuSidebarFrame>
     } else {
       _openDrawer();
     }
-  }
-}
-
-/// 边缘把手：约 20×56px 圆角胶囊，44×56px 热区，中心位于高度 58%。
-class _SidebarEdgeHandle extends StatelessWidget {
-  const _SidebarEdgeHandle({
-    required this.hand,
-    required this.onTap,
-    required this.onDragStart,
-    required this.onDragUpdate,
-    required this.onDragEnd,
-    required this.onDragCancel,
-    required this.onPointerDown,
-    required this.onPointerMove,
-    required this.onPointerEnd,
-  });
-
-  final SidebarHand hand;
-  final VoidCallback onTap;
-  final GestureDragStartCallback onDragStart;
-  final GestureDragUpdateCallback onDragUpdate;
-  final GestureDragEndCallback onDragEnd;
-  final GestureDragCancelCallback onDragCancel;
-  final PointerDownEventListener onPointerDown;
-  final PointerMoveEventListener onPointerMove;
-  final void Function(PointerEvent event) onPointerEnd;
-
-  @override
-  Widget build(BuildContext context) {
-    final palette = ModuPalette.of(context);
-    final onRight = hand.isRight;
-    return Semantics(
-      button: true,
-      label: '打开导航',
-      child: GestureDetector(
-        key: const ValueKey<String>('sidebar-edge-handle'),
-        behavior: HitTestBehavior.opaque,
-        dragStartBehavior: DragStartBehavior.down,
-        onTap: onTap,
-        onHorizontalDragStart: onDragStart,
-        onHorizontalDragUpdate: onDragUpdate,
-        onHorizontalDragEnd: onDragEnd,
-        onHorizontalDragCancel: onDragCancel,
-        child: Listener(
-          onPointerDown: onPointerDown,
-          onPointerMove: onPointerMove,
-          onPointerUp: onPointerEnd,
-          onPointerCancel: onPointerEnd,
-          child: SizedBox(
-            width: kSidebarHandleHitWidth,
-            height: kSidebarHandleHeight,
-            child: Align(
-              alignment: onRight ? Alignment.centerRight : Alignment.centerLeft,
-              child: ExcludeSemantics(
-                child: Container(
-                  width: kSidebarHandleWidth,
-                  height: kSidebarHandleHeight,
-                  decoration: BoxDecoration(
-                    color: palette.green,
-                    borderRadius: onRight
-                        ? const BorderRadius.horizontal(
-                            left: Radius.circular(kSidebarHandleWidth),
-                          )
-                        : const BorderRadius.horizontal(
-                            right: Radius.circular(kSidebarHandleWidth),
-                          ),
-                  ),
-                  child: Icon(
-                    onRight ? Icons.chevron_left : Icons.chevron_right,
-                    size: 16,
-                    color: palette.onGreen,
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
   }
 }
 

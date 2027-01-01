@@ -686,10 +686,13 @@ class _JsWorker {
       );
 
   /// [JsWorkerContext] → 供 worker 内求值器使用的 [RuleContext]（只含可直接
-  /// 还原的字段；`variables` / `headers` / `charset` 等不参与 JS 求值）。
+  /// 还原的字段；`headers` / `charset` 等不参与 JS 求值）。
   ///
   /// `jsLib` 必须原样还原：worker 内 `JsInterpreterEvaluator` 只在
   /// `context.jsLib` 非空时把书源内联库注入全局作用域。
+  ///
+  /// `variables` 必须原样还原：搜索 / 发现阶段的 JS 全局 `key` / `page` 取自
+  /// `RuleContext.variables` 的同名键，缺失只能回落到缺省值（空串 / "1"）。
   static RuleContext _contextFrom(JsWorkerContext source) => RuleContext(
     baseUrl: source.baseUrl,
     sourceKey: source.sourceKey,
@@ -700,6 +703,7 @@ class _JsWorker {
     sourceEnabledCookieJar: source.sourceEnabledCookieJar,
     book: source.book,
     chapter: source.chapter,
+    variables: source.variables,
   );
 
   /// 用请求快照播种影子存储：每次求值前对齐，避免跨求值残留与主 isolate 不一致。

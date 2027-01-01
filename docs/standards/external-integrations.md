@@ -136,6 +136,6 @@
 
 ## 检查方式
 
-- **命令与自动检查**：`git diff --check`；项目验证命令 `pwsh -NoProfile -Command 'Set-Location -LiteralPath apps/reader && flutter analyze --no-pub && flutter test --no-pub'`；脱敏与泄漏扫描（如模板验证脚本的泄漏规则）；契约与配置一致性检查由项目脚本或人工完成。
+- **命令与自动检查**：`git diff --check`；项目验证命令 `pwsh -NoProfile -Command 'Set-Location -LiteralPath apps/reader && flutter analyze --no-pub'`（原 `flutter test --no-pub` 已不适用：Flutter 测试代码已于 2027-01-02 按用户要求删除）；脱敏与泄漏扫描（如模板验证脚本的泄漏规则）；契约与配置一致性检查由项目脚本或人工完成。
 - **人工验收**：沙箱最小调用与失败场景记录；测试 / 生产配置分别回读；接入记录字段完整；回滚演练或回读一致。
 - **评审**：合入与发布前按[验证与交付规范](verification.md)核对证据；本规范新增字段或流程时同步更新根 `AGENTS.md` 入口与[规范索引](README.md)。

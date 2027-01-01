@@ -556,6 +556,23 @@ class SigningWorkflowContractTest(unittest.TestCase):
         for removed in ("test-shards", "analyze-test", "pr-targets", "E_DEBUG_"):
             self.assertNotIn(removed, summary)
 
+    def test_flutter_test_shards_removed(self):
+        # 2027-01-02 用户要求：Flutter 测试代码已删除，不再运行 flutter test（原 test-shards job 已移除）。
+        blocks = self._job_blocks()
+        self.assertNotIn("test-shards", blocks)
+        self.assertNotIn("analyze-test", blocks)
+        self.assertNotIn("- run: flutter test", self.ci_text)
+        self.assertNotIn("--total-shards", self.ci_text)
+        self.assertNotIn("--shard-index", self.ci_text)
+        self.assertNotIn("flutter test", self.ci_text)
+        self.assertNotIn("flutter analyze", self.ci_text)
+        summary = blocks["build-summary"]
+        needs = summary.split("needs:", 1)[1].split("if:", 1)[0]
+        self.assertNotIn("- test-shards", needs)
+        self.assertNotIn("test-shards", summary)
+        self.assertNotIn("R_TEST_SHARDS", summary)
+        self.assertNotIn("Flutter 单元测试", summary)
+
     def test_ci_python_version_uses_preinstalled_312(self):
         self.assertNotIn("python-version: '3.10'", self.ci_text)
         for version in re.findall(r"python-version: '([^']*)'", self.ci_text):
@@ -608,9 +625,12 @@ class SigningWorkflowContractTest(unittest.TestCase):
         self.assertNotIn("xcode-macos-", release)
         self.assertNotIn("Intermediates.noindex", release)
         self.assertNotIn("ci_restore_mtime", release)
-        self.assertFalse((REPO / "scripts" / "ci_restore_mtime.py").exists())
-        self.assertNotIn("缓存 Swift Package Manager 依赖", release)
-        self.assertNotIn("org.swift.swiftpm", release)
+        # main 新增 ci_restore_mtime.py（Windows 增量缓存使用）；本分支 macOS 仍不使用它。
+        self.assertTrue((REPO / "scripts" / "ci_restore_mtime.py").is_file())
+        for name in ("build-macos-release", "build-ios-release"):
+            block = blocks[name]
+            self.assertNotIn("缓存 Swift Package Manager 依赖", block, name)
+            self.assertNotIn("org.swift.swiftpm", block, name)
 
     def test_macos_release_is_unsigned_only_and_notarized_in_release_auto(self):
         """macOS 签名/公证已迁到 release-auto.yml：自动构建只出 unsigned 产物。"""
@@ -734,6 +754,73 @@ class SigningWorkflowContractTest(unittest.TestCase):
             "build-ios-release",
         ):
             self.assertIn(f"if: needs.{name}.result == 'success'", merge)
+
+    # ---- 构建时长压缩契约：并发、预装 Python、浅检出、Windows 增量缓存与签名超时 ----
+
+    def test_concurrency_does_not_cancel_runs(self):
+        # 本分支已删除 pull_request 触发：不再按事件取消旧 run，`cancel-in-progress` 固定为 false。
+        blocks = self._job_blocks()
+        header = self.ci_text.split("\njobs:\n", 1)[0]
+        self.assertIn("group: ci-${{ github.event_name }}-${{ github.ref }}", header)
+        self.assertIn("cancel-in-progress: false", header)
+        self.assertNotIn("cancel-in-progress: ${{", header)
+        self.assertNotIn("pull_request", header)
+        self.assertNotIn("pull_request", self.ci_text)
+        self.assertIn("sign-android", blocks)
+        # 自动发版只发布 head 等于当前 main 最新提交的构建（main 保留 --require-latest-main 契约）。
+        release_auto = (REPO / ".github" / "workflows" / "release-auto.yml").read_text(encoding="utf-8")
+        self.assertIn("--require-latest-main", release_auto)
+
+    def test_macos_jobs_use_preinstalled_python_and_shallow_checkout(self):
+        blocks = self._job_blocks()
+        for name in ("build-macos-release", "build-ios-release"):
+            self.assertIn(name, blocks)
+            self.assertNotIn("actions/setup-python", blocks[name], name)
+            self.assertIn("python3", blocks[name], name)
+        macos = blocks["build-macos-release"]
+        self.assertIn("fetch-depth: 1", macos)
+        self.assertNotIn("fetch-depth: 0", macos)
+        self.assertNotIn("ci_restore_mtime", macos)
+
+    def test_windows_release_caches_incremental_build_directory(self):
+        windows = self._job_blocks()["build-windows-release"]
+        self.assertIn("uses: actions/cache@v4", windows)
+        self.assertIn("path: apps/reader/build/windows/x64", windows)
+        self.assertIn("apps/reader/pubspec.lock", windows)
+        self.assertIn("apps/reader/windows/**", windows)
+        self.assertIn("restore-keys: |", windows)
+        self.assertIn("windows-release-build-", windows)
+        self.assertIn("回退方法", windows)
+        self.assertIn("fetch-depth: 0", windows)
+        self.assertIn(
+            "python scripts/ci_restore_mtime.py --intermediates apps/reader/build/windows/x64",
+            windows,
+        )
+        self.assertIn(
+            "python scripts/ci_restore_mtime.py --intermediates apps/reader/build/windows/x64 --mark",
+            windows,
+        )
+        for step_name in ("恢复未变更源文件的修改时间", "记录本次 Windows 构建快照"):
+            step = windows.split(f"- name: {step_name}", 1)[1].split("- name:", 1)[0]
+            self.assertIn("PYTHONUTF8: '1'", step, step_name)
+        self.assertLess(
+            windows.index("- name: 缓存 Windows 增量构建产物"),
+            windows.index("- name: 恢复未变更源文件的修改时间"),
+        )
+        self.assertLess(
+            windows.index("- name: 恢复未变更源文件的修改时间"),
+            windows.index("- name: 构建 Windows release"),
+        )
+        self.assertLess(
+            windows.index("- name: 构建 Windows release"),
+            windows.index("- name: 记录本次 Windows 构建快照"),
+        )
+
+    def test_android_signing_job_has_timeout(self):
+        signing_jobs = self.signing_text.split("\njobs:\n", 1)[1]
+        self.assertIn("  sign-android:\n", signing_jobs)
+        self.assertIn("    timeout-minutes: 20\n", signing_jobs)
+        self.assertIn("    environment: android-signing\n", signing_jobs)
 
 
 if __name__ == "__main__":

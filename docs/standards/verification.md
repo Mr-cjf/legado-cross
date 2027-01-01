@@ -3,7 +3,7 @@
 
 ## 适用范围
 
-检查改动、报告任务完成、提交评审或验证发布结果时适用。只执行与实际改动相关的检查；命令以目标项目配置的 `pwsh -NoProfile -Command 'Set-Location -LiteralPath apps/reader && flutter analyze --no-pub && flutter test --no-pub'` 和实际脚本为准，新增工程后按真实脚本维护命令。
+检查改动、报告任务完成、提交评审或验证发布结果时适用。只执行与实际改动相关的检查；命令以目标项目配置的 `pwsh -NoProfile -Command 'Set-Location -LiteralPath apps/reader && flutter analyze --no-pub'` 和实际脚本为准，新增工程后按真实脚本维护命令。验证命令中原有的 `flutter test --no-pub` 已不适用：Flutter 测试代码已于 2027-01-02 按用户要求删除，属历史记录；`flutter analyze --no-pub` 仍为静态门禁，Python 离线测试不受影响。
 
 ## 按改动选择检查
 
@@ -25,7 +25,7 @@
 - 工具缺失或版本不符时，只在已约定的工具目录定位，总时长不超过 2 分钟；禁止全盘扫描用户目录或系统盘。
 - 使用固定版本的临时/便携工具须先经官方发布渠道校验（如核对官方 SHA256）再使用；不修改系统安装或项目依赖，通用命令中不写个人工具路径。
 - 轻量离线回归设 `300` 秒总上限（默认 180 秒）；真实长构建、镜像导出或部署不套用该上限，按其自身超时配置执行。
-- 目标项目的验证命令记录在项目配置的 `pwsh -NoProfile -Command 'Set-Location -LiteralPath apps/reader && flutter analyze --no-pub && flutter test --no-pub'` 字段中，只记录命令，不在模板替换或初始化阶段执行；执行时按用户授权与项目规范。
+- 目标项目的验证命令记录在项目配置的 `pwsh -NoProfile -Command 'Set-Location -LiteralPath apps/reader && flutter analyze --no-pub'` 字段中（原 `flutter test --no-pub` 已不适用：Flutter 测试代码已于 2027-01-02 按用户要求删除，属历史记录），只记录命令，不在模板替换或初始化阶段执行；执行时按用户授权与项目规范。
 
 ## 需求变化后的复验
 
