@@ -2,6 +2,10 @@
 cmake_minimum_required(VERSION 3.14)
 project(legado_cross LANGUAGES CXX)
 
+if(MSVC)
+  add_compile_options(/MP)
+endif()
+
 # The name of the executable created for the application. Change this to change
 # the on-disk name of your application.
 set(BINARY_NAME "legado_cross")
