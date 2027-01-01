@@ -376,7 +376,7 @@ void main() {
       expect(find.text('从文件导入'), findsOneWidget);
       expect(find.byIcon(Icons.folder_open_rounded), findsOneWidget);
       expect(
-        find.text('支持 UTF-8 编码的 .json 或 .txt 书源，最大 16 MiB。'),
+        find.text('支持 UTF-8 编码的 .json 或 .txt 书源，最大 64 MiB。'),
         findsOneWidget,
       );
       expect(find.text('或'), findsOneWidget);
@@ -1868,6 +1868,142 @@ void main() {
       expect(find.text('成功导入 1 个书源。'), findsOneWidget);
       expect(find.text('选择要搜索的书源'), findsOneWidget);
       expect(_selectedDropdownValue(tester), 'https://example.test/from-file');
+      expect(tester.takeException(), isNull);
+    });
+  });
+
+  group('添加书源 · 大量书源选择器', () {
+    List<BookSource> bulkSources(int count) => <BookSource>[
+      for (var i = 0; i < count; i++)
+        BookSource(
+          bookSourceUrl: 'https://bulk.example.test/source-$i',
+          bookSourceName: '批量书源${i.toString().padLeft(3, '0')}',
+          searchUrl: '/bulk/$i?q={{key}}',
+          ruleSearch: const BookListRule(bookList: 'books'),
+        ),
+    ];
+
+    Future<void> openPicker(WidgetTester tester, int total) async {
+      await tester.tap(find.byType(DropdownButton<String>));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.tap(find.text('搜索全部 $total 个书源…').last);
+      await tester.pumpAndSettle();
+      expect(find.text('选择书源'), findsOneWidget);
+    }
+
+    testWidgets('书源超过 12 个时下拉截断，并可打开弹窗搜索全部书源', (tester) async {
+      final sources = bulkSources(25);
+      await _pumpHost(
+        tester,
+        repository: _ControlledSourceRepository(initialSources: sources),
+      );
+      await _openAddSourceDialog(tester);
+
+      // 下拉只保留当前选中项 + 少量候选，再加一个哨兵项，不会为 25 条全建菜单。
+      final dropdown = tester.widget<DropdownButton<String>>(
+        find.byType(DropdownButton<String>),
+      );
+      expect(dropdown.items, hasLength(13));
+      expect((dropdown.items!.first.child as Text).data, '搜索全部 25 个书源…');
+      expect(
+        dropdown.items!.map((item) => item.value),
+        contains(sources.first.sourceKey),
+      );
+      expect(_selectedDropdownValue(tester), sources.first.sourceKey);
+
+      await openPicker(tester, 25);
+      // 打开弹窗不改变当前选中源。
+      expect(_selectedDropdownValue(tester), sources.first.sourceKey);
+      expect(find.text('共 25 个书源，匹配 25 个，已显示 25 个'), findsOneWidget);
+
+      final query = find.byKey(const ValueKey('source-picker-query'));
+      await tester.enterText(query, '批量书源023');
+      await tester.pump();
+      expect(find.text('共 25 个书源，匹配 1 个，已显示 1 个'), findsOneWidget);
+      final tile = find.byKey(
+        const ValueKey('source-picker-https://bulk.example.test/source-23'),
+      );
+      expect(tile, findsOneWidget);
+      await tester.tap(tile);
+      await tester.pumpAndSettle();
+
+      expect(find.text('选择书源'), findsNothing);
+      expect(_selectedDropdownValue(tester), sources[23].sourceKey);
+      expect(find.text('批量书源023'), findsWidgets);
+      // 选中的源即使不在前 12 个候选里，也会补进截断后的下拉，避免断言失败。
+      final refreshed = tester.widget<DropdownButton<String>>(
+        find.byType(DropdownButton<String>),
+      );
+      expect(
+        refreshed.items!.map((item) => item.value),
+        contains(sources[23].sourceKey),
+      );
+      expect(refreshed.items, hasLength(13));
+
+      // 再次打开弹窗：当前选中项置顶展示。
+      await openPicker(tester, 25);
+      final firstTile = tester.widget<ListTile>(find.byType(ListTile).first);
+      expect((firstTile.title! as Text).data, '批量书源023');
+      await tester.tap(find.widgetWithText(TextButton, '取消'));
+      await tester.pumpAndSettle();
+      expect(find.text('选择书源'), findsNothing);
+      expect(_selectedDropdownValue(tester), sources[23].sourceKey);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('弹窗按页渲染候选，搜索与空态都不会一次建满全部菜单项', (tester) async {
+      final sources = bulkSources(120);
+      await _pumpHost(
+        tester,
+        repository: _ControlledSourceRepository(initialSources: sources),
+      );
+      await _openAddSourceDialog(tester);
+      await openPicker(tester, 120);
+
+      expect(find.text('共 120 个书源，匹配 120 个，已显示 50 个'), findsOneWidget);
+      final results = find.byKey(const PageStorageKey('source-picker-results'));
+      expect(
+        tester.widget<ListView>(results).childrenDelegate.estimatedChildCount,
+        50,
+      );
+      expect(
+        tester.widgetList<ListTile>(find.byType(ListTile)).length,
+        lessThan(120),
+      );
+
+      await tester.tap(find.byKey(const ValueKey('source-picker-more')));
+      await tester.pump();
+      expect(find.text('共 120 个书源，匹配 120 个，已显示 100 个'), findsOneWidget);
+      expect(
+        tester.widget<ListView>(results).childrenDelegate.estimatedChildCount,
+        100,
+      );
+
+      await tester.tap(find.byKey(const ValueKey('source-picker-more')));
+      await tester.pump();
+      expect(find.text('共 120 个书源，匹配 120 个，已显示 120 个'), findsOneWidget);
+      expect(find.byKey(const ValueKey('source-picker-more')), findsNothing);
+
+      final query = find.byKey(const ValueKey('source-picker-query'));
+      await tester.enterText(query, '批量书源119');
+      await tester.pump();
+      // 换关键词后回到第一页，只渲染命中项。
+      expect(find.text('共 120 个书源，匹配 1 个，已显示 1 个'), findsOneWidget);
+      expect(
+        tester.widget<ListView>(results).childrenDelegate.estimatedChildCount,
+        1,
+      );
+
+      await tester.enterText(query, '无此源');
+      await tester.pump();
+      expect(find.text('共 120 个书源，匹配 0 个，已显示 0 个'), findsOneWidget);
+      expect(find.text('没有匹配的书源，换个关键词试试。'), findsOneWidget);
+
+      await tester.tap(find.widgetWithText(TextButton, '取消'));
+      await tester.pumpAndSettle();
+      expect(find.text('选择书源'), findsNothing);
+      expect(_selectedDropdownValue(tester), sources.first.sourceKey);
       expect(tester.takeException(), isNull);
     });
   });

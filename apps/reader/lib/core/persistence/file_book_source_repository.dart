@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:collection';
-import 'dart:convert';
 import 'dart:io';
 
 import '../codec/book_source_codec.dart';
@@ -84,7 +83,16 @@ class BookSourceCommitResult {
 /// [exportJson] 仍输出 Legado 兼容的纯书源数组（不含 envelope）。
 ///
 /// 提交语义：每次成功写盘后 `revision` 递增 1；写盘失败时内存状态不提前提交。
-/// 读取接口返回防御性深拷贝，调用方修改返回值不会影响仓库内存态。
+///
+/// 内存隔离边界（大数据量下不逐条深拷贝）：
+/// - 写入侧（[save] / [saveConditional] / [commitConditional] / [commitBatch] /
+///   [importJson] 的入参及其返回的导入条目）保存的是独立副本，调用方之后修改
+///   传入对象不会影响仓库内存态与磁盘；
+/// - 读取侧（[getByUrl] / [getBySourceKey] / [getAll]）**不做深拷贝**，直接返回
+///   仓库内部共享的 [BookSource] 实例；[getAll] 只是每次新建一个只读列表。
+///   调用方必须把读到的书源视为只读：`BookSource` 的字段不可写，但 `extra` 与
+///   规则 `extra` 里的嵌套 Map/List 仍是可变对象，修改它们会污染仓库内存态
+///   （重新提交前不会落盘）。
 class FileBookSourceRepository
     implements
         BookSourceRepository,
@@ -335,20 +343,17 @@ class FileBookSourceRepository
   @override
   Future<BookSource?> getByUrl(String bookSourceUrl) async {
     final key = resolveSourceSelectorKey(_sources.values, bookSourceUrl);
-    final source = key == null ? null : _sources[key];
-    return source == null ? null : _copy(source);
+    return key == null ? null : _sources[key];
   }
 
   @override
-  Future<BookSource?> getBySourceKey(String sourceKey) async {
-    final source = _sources[sourceKey];
-    return source == null ? null : _copy(source);
-  }
+  Future<BookSource?> getBySourceKey(String sourceKey) async =>
+      _sources[sourceKey];
 
+  /// 返回新建的只读列表；元素为仓库内部共享实例（不逐条深拷贝，见类文档）。
   @override
-  Future<List<BookSource>> getAll() async => List<BookSource>.unmodifiable(
-    _sources.values.map(_copy).toList(growable: false),
-  );
+  Future<List<BookSource>> getAll() async =>
+      List<BookSource>.unmodifiable(_sources.values);
 
   @override
   Future<void> save(BookSource source) => _serialized(() async {
@@ -442,7 +447,7 @@ class FileBookSourceRepository
     // 同批次重复 sourceKey 后者生效（保持首次出现顺序）。
     final upsertFinal = <String, BookSource>{};
     for (final source in upserts) {
-      upsertFinal[source.sourceKey] = _copy(source);
+      upsertFinal[source.sourceKey] = source;
     }
 
     final next = LinkedHashMap<String, BookSource>.from(_sources);
@@ -454,15 +459,20 @@ class FileBookSourceRepository
     var changed = deleted > 0;
     for (final entry in upsertFinal.entries) {
       final existing = next[entry.key];
+      // 内容一致判定按 JSON 值树直接比较（键顺序不敏感），避免对每条 upsert
+      // 重复 jsonEncode 两段文本再比字符串；语义见 [_jsonContentEquals]。
       final differs =
           existing == null ||
-          jsonEncode(existing.toInternalJson()) !=
-              jsonEncode(entry.value.toInternalJson());
+          !_jsonContentEquals(
+            existing.toInternalJson(),
+            entry.value.toInternalJson(),
+          );
       if (differs) {
         upserted++;
         changed = true;
+        // 仅在确实写入时复制入参，隔离调用方后续对传入对象的修改。
+        next[entry.key] = _copy(entry.value);
       }
-      next[entry.key] = entry.value;
     }
 
     if (!changed && !forceWrite) {
@@ -545,7 +555,13 @@ class FileBookSourceRepository
       final next = LinkedHashMap<String, BookSource>.from(_sources);
       final imported = <BookSource>[];
       final failures = <ImportFailure>[];
-      final seenKeys = <String, int>{};
+      // 本批次已成功导入条目的（地址, 去空白名称）→ 首次成功导入下标。
+      // 「同址同名解析出相同 sourceKey」在本批内等价于同名对重复（每个
+      // sourceKey 唯一对应一个同名对），因此用同名对 O(1) 判定重复。
+      final seenPairs = <(String, String), int>{};
+      // 索引只建一次：每条只做常数次哈希查找与登记，整体线性（旧实现在循环内
+      // 逐条重建索引，是 O(N²)）。
+      final keyIndex = ImportedSourceKeyIndex(next.values);
 
       for (var i = 0; i < rawItems.length; i++) {
         final raw = rawItems[i];
@@ -570,32 +586,30 @@ class FileBookSourceRepository
         final rawName = json['bookSourceName'];
         final name = rawName is String ? rawName : '';
 
-        String? candidateKey;
-        if (urlKey != null) {
-          candidateKey = resolveImportedSourceKey(
-            canonicalUrl: urlKey,
-            name: name,
-            existingSources: next.values,
+        final pair = urlKey == null ? null : (urlKey, name.trim());
+        // 重复判定保持在校验之前（与旧实现逐条重算索引时的失败原因口径一致）。
+        // 未通过校验的条目不会调用 resolve，避免为最终不入库的条目分配并占用
+        // 新键而影响后续条目的键分配。
+        final firstIndex = pair == null ? null : seenPairs[pair];
+        if (firstIndex != null) {
+          failures.add(
+            ImportFailure(
+              index: i,
+              bookSourceUrl: urlKey,
+              issues: <ValidationIssue>[
+                ValidationIssue(
+                  field: 'bookSourceUrl',
+                  message:
+                      'bookSourceUrl 重复（与本批次第 ${firstIndex + 1} 项相同：$urlKey）',
+                ),
+              ],
+            ),
           );
-          final firstIndex = seenKeys[candidateKey];
-          if (firstIndex != null) {
-            failures.add(
-              ImportFailure(
-                index: i,
-                bookSourceUrl: urlKey,
-                issues: <ValidationIssue>[
-                  ValidationIssue(
-                    field: 'bookSourceUrl',
-                    message:
-                        'bookSourceUrl 重复（与本批次第 ${firstIndex + 1} 项相同：$urlKey）',
-                  ),
-                ],
-              ),
-            );
-            continue;
-          }
+          continue;
         }
 
+        // 先校验再解析 sourceKey：未通过校验的条目不会占用索引里的键，结果与
+        // 「每轮按仓库状态重建索引」的逐条口径一致。
         final validation = _validator.validateJson(json);
         if (!validation.isValid) {
           failures.add(
@@ -608,14 +622,20 @@ class FileBookSourceRepository
           continue;
         }
 
+        String? candidateKey;
+        if (urlKey != null) {
+          candidateKey = keyIndex.resolve(canonicalUrl: urlKey, name: name);
+        }
+
         final parsed = BookSource.fromJson(json);
         final source = candidateKey == null || candidateKey == parsed.sourceKey
             ? parsed
             : parsed.copyWith(sourceKey: candidateKey);
         next[source.sourceKey] = source;
+        keyIndex.register(source);
         // 返回给调用方的是副本，避免其修改影响仓库内部状态。
         imported.add(_copy(source));
-        if (candidateKey != null) seenKeys[candidateKey] = i;
+        if (pair != null) seenPairs[pair] = i;
       }
 
       // 只有实际导入条目时才落盘并递增 revision（全失败/空数组不写盘）。
@@ -655,11 +675,62 @@ class FileBookSourceRepository
   Future<ValidationResult> validate(BookSource source) async =>
       _validator.validate(source);
 
-  /// 深拷贝（尤其 [BookSource.extra] 内嵌套 Map/List），隔离调用方与仓库内存态。
-  static BookSource _copy(BookSource source) => BookSource.fromInternalJson(
-    (jsonDecode(jsonEncode(source.toInternalJson())) as Map)
-        .cast<String, dynamic>(),
-  );
+  /// 深拷贝（尤其 `extra` 与规则 `extra` 内嵌套 Map/List），隔离调用方与仓库
+  /// 内存态。
+  ///
+  /// 旧实现是 `jsonEncode + jsonDecode + fromInternalJson` 往返：批量提交时每条
+  /// 都要把整条书源编码成 JSON 文本再解析回来。这里直接在已构建的 JSON 值树上
+  /// 递归复制（不生成/解析文本），字段归一化与未知字段保留结果与旧往返一致。
+  static BookSource _copy(BookSource source) =>
+      BookSource.fromInternalJson(_copyJsonMap(source.toInternalJson()));
+
+  static Map<String, dynamic> _copyJsonMap(Map<String, dynamic> source) {
+    final copy = <String, dynamic>{};
+    for (final entry in source.entries) {
+      copy[entry.key] = _copyJsonValue(entry.value);
+    }
+    return copy;
+  }
+
+  static Object? _copyJsonValue(Object? value) {
+    if (value is Map) {
+      final copy = <String, dynamic>{};
+      for (final entry in value.entries) {
+        final key = entry.key;
+        copy[key is String ? key : '$key'] = _copyJsonValue(entry.value);
+      }
+      return copy;
+    }
+    if (value is List) {
+      return <Object?>[for (final item in value) _copyJsonValue(item)];
+    }
+    return value;
+  }
+
+  /// 比较两份 JSON 值树的内容是否一致：Map 键顺序不敏感、List 顺序敏感；
+  /// 数值区分 int 与 double（与 `jsonEncode` 文本比较的差异口径一致）。
+  static bool _jsonContentEquals(Object? a, Object? b) {
+    if (identical(a, b)) return true;
+    if (a is Map && b is Map) {
+      if (a.length != b.length) return false;
+      for (final entry in a.entries) {
+        if (!b.containsKey(entry.key)) return false;
+        if (!_jsonContentEquals(entry.value, b[entry.key])) return false;
+      }
+      return true;
+    }
+    if (a is List && b is List) {
+      if (a.length != b.length) return false;
+      for (var i = 0; i < a.length; i++) {
+        if (!_jsonContentEquals(a[i], b[i])) return false;
+      }
+      return true;
+    }
+    if (a is num && b is num) {
+      return a.runtimeType == b.runtimeType && a == b;
+    }
+    return a == b;
+  }
 
   void _validateOrThrow(BookSource source) {
     final result = _validator.validate(source);

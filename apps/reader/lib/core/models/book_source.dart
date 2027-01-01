@@ -185,22 +185,50 @@ class BookSource {
   ///
   /// [canonicalUrl] 自身超过 [maxSourceKeyLength] 时，即使未占用也返回有界
   /// 的生成键（前缀仍标记为本地键），避免写出内部读取无法接受的长键。
+  ///
+  /// 传入的 [occupiedKeys] 只读，不会被写入新键；批量分配请改用
+  /// [allocateSourceKeyInto]，复用同一个可变集合即可线性分配。
   static String allocateSourceKey(
     String canonicalUrl,
     String name,
     Iterable<String> occupiedKeys,
   ) {
-    final occupied = occupiedKeys.toSet();
+    // 已是集合时无需再复制整份已占用键。
+    final isOccupied = occupiedKeys is Set<String>
+        ? occupiedKeys.contains
+        : occupiedKeys.toSet().contains;
+    return _pickSourceKey(canonicalUrl, name, isOccupied);
+  }
+
+  /// 与 [allocateSourceKey] 规则完全一致，但把分配出的键直接加入可变的
+  /// [occupiedKeys]。
+  ///
+  /// 批量导入时循环持有同一个集合即可完成线性分配，不必每条都复制全部
+  /// 已占用键（旧实现每次 `toSet()` 复制，整体是 O(N²)）。
+  static String allocateSourceKeyInto(
+    String canonicalUrl,
+    String name,
+    Set<String> occupiedKeys,
+  ) {
+    final key = _pickSourceKey(canonicalUrl, name, occupiedKeys.contains);
+    occupiedKeys.add(key);
+    return key;
+  }
+
+  static String _pickSourceKey(
+    String canonicalUrl,
+    String name,
+    bool Function(String key) isOccupied,
+  ) {
     final primaryKey = canonicalUrl.length <= maxSourceKeyLength
         ? canonicalUrl
         : '$_variantKeyPrefix${_shortDigest('p\u0000$canonicalUrl')}';
-    if (!occupied.contains(primaryKey)) return primaryKey;
+    if (!isOccupied(primaryKey)) return primaryKey;
     final base = variantKey(canonicalUrl, name);
-    if (!occupied.contains(base)) return base;
+    if (!isOccupied(base)) return base;
     for (var attempt = 2; ; attempt++) {
       final candidate = '$base~$attempt';
-      if (candidate.length <= maxSourceKeyLength &&
-          !occupied.contains(candidate)) {
+      if (candidate.length <= maxSourceKeyLength && !isOccupied(candidate)) {
         return candidate;
       }
     }

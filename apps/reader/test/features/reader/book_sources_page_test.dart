@@ -1375,4 +1375,85 @@ void main() {
     expect(importCalls, 1);
     expect(repository.getAllCalls - readsBefore, 1);
   });
+
+  testWidgets('书源超过 200 条时筛选输入防抖，200ms 后才应用查询', (tester) async {
+    final sources = [
+      for (var i = 0; i < 260; i++)
+        BookSource(
+          bookSourceUrl: 'https://bulk.example.test/source-$i',
+          bookSourceName: '批量书源$i',
+          bookSourceGroup: '批量',
+          searchUrl: '/bulk/$i?q={{key}}',
+          ruleSearch: const BookListRule(bookList: 'books'),
+        ),
+    ];
+    final repository = _Repository(initialSources: sources);
+    await _pumpPage(tester, repository);
+    await tester.pumpAndSettle();
+    expect(find.text('显示 260 / 260 个书源'), findsOneWidget);
+
+    await tester.enterText(find.byType(TextField), '书源259');
+    await tester.pump();
+    // 未到 200ms：仍展示全部，避免每次按键都做全量过滤。
+    expect(find.text('显示 260 / 260 个书源'), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 190));
+    expect(find.text('显示 260 / 260 个书源'), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 20));
+    expect(find.text('显示 1 / 260 个书源'), findsOneWidget);
+    expect(find.text('批量书源259'), findsOneWidget);
+  });
+
+  testWidgets('列表非空时筛选条件也提供行内清除入口', (tester) async {
+    final repository = _Repository(initialSources: [_textSource, _imageSource]);
+    await _pumpPage(tester, repository);
+    await tester.pumpAndSettle();
+    expect(find.text('清除筛选'), findsNothing);
+    final filter = find.byType(TextField);
+
+    await tester.enterText(filter, '留白');
+    await tester.pumpAndSettle();
+    expect(find.text('显示 1 / 2 个书源'), findsOneWidget);
+    expect(find.text('清除筛选'), findsOneWidget);
+
+    await _tap(tester, '清除筛选');
+    expect(find.text('显示 2 / 2 个书源'), findsOneWidget);
+    expect(find.text('清除筛选'), findsNothing);
+    expect(tester.widget<TextField>(filter).controller!.text, isEmpty);
+    _expectUsableFocus(tester);
+  });
+
+  testWidgets('连续输入只应用最后一次查询，清除筛选取消挂起的防抖', (tester) async {
+    final sources = [
+      for (var i = 0; i < 260; i++)
+        BookSource(
+          bookSourceUrl: 'https://bulk.example.test/source-$i',
+          bookSourceName: '批量书源$i',
+          bookSourceGroup: '批量',
+          searchUrl: '/bulk/$i?q={{key}}',
+          ruleSearch: const BookListRule(bookList: 'books'),
+        ),
+    ];
+    final repository = _Repository(initialSources: sources);
+    await _pumpPage(tester, repository);
+    await tester.pumpAndSettle();
+    final filter = find.byType(TextField);
+
+    await tester.enterText(filter, '书源25');
+    await tester.pump(const Duration(milliseconds: 150));
+    expect(find.text('显示 260 / 260 个书源'), findsOneWidget);
+    // 第二次输入重置 200ms 计时，第一次输入不会单独触发过滤。
+    await tester.enterText(filter, '书源259');
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.text('显示 260 / 260 个书源'), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 120));
+    expect(find.text('显示 1 / 260 个书源'), findsOneWidget);
+
+    // 防抖期间点「清除筛选」会取消挂起的计时，不套用过期查询。
+    await tester.enterText(filter, '书源25');
+    await tester.pump(const Duration(milliseconds: 50));
+    await _tap(tester, '清除筛选');
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('显示 260 / 260 个书源'), findsOneWidget);
+    expect(find.text('批量书源0'), findsOneWidget);
+  });
 }

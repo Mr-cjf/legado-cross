@@ -1,3 +1,4 @@
+import 'dart:async' show Timer;
 import 'dart:collection' show IterableExtensions;
 
 import 'package:flutter/services.dart';
@@ -89,6 +90,30 @@ class _BookSourcesPageState extends State<BookSourcesPage> {
   List<BookSource>? _sources;
   String? _group;
   _SourceFilter _enabled = _SourceFilter.all;
+
+  /// 已应用的查询词（小写）。文本框内容经防抖后才同步到这里。
+  String _query = '';
+
+  /// 输入防抖计时器：书源规模较大时合并连续输入，避免每次按键都全量过滤。
+  Timer? _filterTimer;
+
+  /// 书源数不超过该值时立即应用输入；小数据集不需要为防抖引入延迟。
+  static const int _filterInstantThreshold = 200;
+
+  static const Duration _filterDebounce = Duration(milliseconds: 200);
+
+  /// 可见列表与索引缓存，键为（sources 列表身份, 查询词, 分组, 启用筛选）。
+  List<BookSource> _visibleCache = const <BookSource>[];
+  Map<String, int> _indexCache = const <String, int>{};
+  List<BookSource>? _visibleCacheSource;
+  String? _visibleCacheQuery;
+  String? _visibleCacheGroup;
+  _SourceFilter? _visibleCacheEnabled;
+  bool _visibleCacheValid = false;
+
+  /// 分组下拉候选缓存，只随 sources 列表身份失效。
+  List<String> _groupCache = const <String>[];
+  List<BookSource>? _groupCacheSource;
   bool _selecting = false;
   bool _loading = true;
   bool _loadFailed = false;
@@ -125,6 +150,7 @@ class _BookSourcesPageState extends State<BookSourcesPage> {
 
   @override
   void dispose() {
+    _filterTimer?.cancel();
     _log.dispose();
     _filter.dispose();
     _filterFocus.dispose();
@@ -142,7 +168,7 @@ class _BookSourcesPageState extends State<BookSourcesPage> {
       final sources = await _log.run('书源读取', () => widget.repository.getAll());
       if (!mounted || request != _loadRequest) return;
       final urls = sources.map((source) => source.sourceKey).toSet();
-      final groups = sources.expand(_groups).toSet();
+      final groups = _groupsFor(sources);
       setState(() {
         _sources = sources;
         _loading = false;
@@ -597,15 +623,59 @@ class _BookSourcesPageState extends State<BookSourcesPage> {
   }
 
   void _resetFilters() {
+    _filterTimer?.cancel();
+    _filterTimer = null;
     setState(() {
       _filter.clear();
+      _query = '';
       _group = null;
       _enabled = _SourceFilter.all;
     });
+    // 行内「清除筛选」在筛选条件清空后自身也会消失，把焦点还给筛选输入框。
+    _restoreFocus(_filterFocus);
   }
 
+  /// 搜索输入处理：大规模书源下按 [_filterDebounce] 合并连续输入。
+  void _onFilterChanged(String value) {
+    final query = value.trim().toLowerCase();
+    _filterTimer?.cancel();
+    _filterTimer = null;
+    if (query == _query) return;
+    if ((_sources?.length ?? 0) <= _filterInstantThreshold) {
+      setState(() => _query = query);
+      return;
+    }
+    _filterTimer = Timer(_filterDebounce, () {
+      if (!mounted) return;
+      final latest = _filter.text.trim().toLowerCase();
+      if (latest == _query) return;
+      setState(() => _query = latest);
+    });
+  }
+
+  /// 全部书源的分组候选（排序后）；按 sources 身份缓存，避免每次 build 重算。
+  List<String> _groupsFor(List<BookSource> all) {
+    if (identical(_groupCacheSource, all)) return _groupCache;
+    final groups = <String>{};
+    for (final source in all) {
+      groups.addAll(_groups(source));
+    }
+    final sorted = groups.toList()..sort();
+    _groupCacheSource = all;
+    _groupCache = sorted;
+    return sorted;
+  }
+
+  /// 可见列表随（sources 身份, 查询词, 分组, 启用筛选）缓存，索引随列表一起更新。
   List<BookSource> _visibleSources(List<BookSource> all) {
-    final query = _filter.text.trim().toLowerCase();
+    if (_visibleCacheValid &&
+        identical(_visibleCacheSource, all) &&
+        _visibleCacheQuery == _query &&
+        _visibleCacheGroup == _group &&
+        _visibleCacheEnabled == _enabled) {
+      return _visibleCache;
+    }
+    final query = _query;
     final group = _group;
     final visible = <BookSource>[];
     for (final source in all) {
@@ -632,18 +702,28 @@ class _BookSourcesPageState extends State<BookSourcesPage> {
     final insertionOrder = {
       for (var i = 0; i < all.length; i++) all[i].sourceKey: i,
     };
-    return visible..sort((first, second) {
+    visible.sort((first, second) {
       final order = first.customOrder.compareTo(second.customOrder);
       if (order != 0) return order;
       return insertionOrder[first.sourceKey]!.compareTo(
         insertionOrder[second.sourceKey]!,
       );
     });
+    _visibleCache = visible;
+    _indexCache = <String, int>{
+      for (var i = 0; i < visible.length; i++) visible[i].sourceKey: i,
+    };
+    _visibleCacheSource = all;
+    _visibleCacheQuery = query;
+    _visibleCacheGroup = group;
+    _visibleCacheEnabled = _enabled;
+    _visibleCacheValid = true;
+    return visible;
   }
 
   Widget _controls(List<BookSource> all, int visibleCount) {
     final palette = ModuPalette.of(context);
-    final groups = all.expand(_groups).toSet().toList()..sort();
+    final groups = _groupsFor(all);
     final canRemove =
         _selected.isNotEmpty &&
         (_selected.length == 1 ||
@@ -704,7 +784,7 @@ class _BookSourcesPageState extends State<BookSourcesPage> {
                   labelText: '筛选书源名',
                   constraints: BoxConstraints(minHeight: kModuMinTapTarget),
                 ),
-                onChanged: (_) => setState(() {}),
+                onChanged: _onFilterChanged,
               ),
             ),
             ConstrainedBox(
@@ -744,6 +824,23 @@ class _BookSourcesPageState extends State<BookSourcesPage> {
               Text(
                 '显示 $visibleCount / ${all.length} 个书源',
                 style: TextStyle(color: palette.muted),
+              ),
+            // 列表非空时也保留一键清除入口；空态由状态区提供同名按钮，避免重复。
+            if (visibleCount > 0)
+              ValueListenableBuilder<TextEditingValue>(
+                valueListenable: _filter,
+                builder: (context, value, _) {
+                  final filtering =
+                      value.text.trim().isNotEmpty ||
+                      _group != null ||
+                      _enabled != _SourceFilter.all;
+                  if (!filtering) return const SizedBox.shrink();
+                  return TextButton(
+                    style: TextButton.styleFrom(minimumSize: _tapSize),
+                    onPressed: _resetFilters,
+                    child: const Text('清除筛选'),
+                  );
+                },
               ),
           ],
         ),
@@ -862,9 +959,7 @@ class _BookSourcesPageState extends State<BookSourcesPage> {
   Widget build(BuildContext context) {
     final all = _sources ?? const <BookSource>[];
     final visible = _visibleSources(all);
-    final indexes = {
-      for (var i = 0; i < visible.length; i++) visible[i].sourceKey: i,
-    };
+    final indexes = _indexCache;
     final viewport = MediaQuery.sizeOf(context);
     final width = viewport.width;
     final phone = width < 600;
