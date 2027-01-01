@@ -15,9 +15,9 @@ import 'dart:convert';
 import 'package:html/dom.dart' as dom;
 
 import '../engine/html_document_cache.dart';
+import 'body_text_normalizer.dart';
 import 'content_blocks.dart';
 import 'literal_image_array_rule.dart';
-import 'unicode_escapes.dart';
 import 'url_utils.dart';
 
 /// 图片 `src` 的懒加载/真实地址候选属性，按优先级读取第一个非空值。
@@ -309,9 +309,10 @@ String _resolveImageSrc(String pageUrl, String rawSrc) {
 
 String _normalizeBlockText(String raw) {
   final lines = <String>[];
-  // 文字块里的字面 `\uXXXX` 转义先解码，再按行折叠空白；`\u000a` 解码出的
-  // 换行与原文换行一样参与分段。
-  for (final line in decodeUnicodeEscapes(raw).split('\n')) {
+  // 文字块走与纯文本正文同一套规范化（内联 JSON 片段提取 + 转义解码 +
+  // HTML 清洗），再按行折叠空白；`\u000a` 与 `<br\/>` 解码出的换行与原文
+  // 换行一样参与分段。图片块不经过本函数。
+  for (final line in normalizeBodyText(raw).split('\n')) {
     final collapsed = line.replaceAll(_inlineWhitespacePattern, ' ').trim();
     if (collapsed.isNotEmpty) lines.add(collapsed);
   }
