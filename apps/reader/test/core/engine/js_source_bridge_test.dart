@@ -3,6 +3,8 @@
 /// 覆盖：
 /// - `getKey()` / `bookSourceUrl` 返回真实书源 URL；页面 `baseUrl` 与内部
 ///   `sourceKey` 是独立字段，不互相替代；
+/// - Legado 属性别名 `key`（同 `getKey()`）、`loginUrl`、`enabledCookieJar`
+///   可读，缺省时键仍存在（`loginUrl` 为 null、`enabledCookieJar` 为 false）；
 /// - `getVariable()` 返回真实可空变量：null 保持 null、空串保持空串、不 trim；
 /// - 敏感头（Cookie / Authorization / Proxy-Authorization / API key 等）被过滤，
 ///   公开头保留，头名大小写与 `-`/`_` 差异等价；
@@ -22,7 +24,10 @@ import 'package:legado_cross/core/engine/js_source_bridge.dart';
 /// 桥的只读成员全集（新增成员必须同步此断言，避免写入成员混入）。
 const Set<String> _expectedMembers = <String>{
   'getKey',
+  'key',
   'bookSourceUrl',
+  'loginUrl',
+  'enabledCookieJar',
   'getVariable',
   'variable',
   'baseUrl',
@@ -175,6 +180,31 @@ void main() {
       expect(emptyKey['header'], '{}');
     });
 
+    test('Legado 属性别名 key/loginUrl/enabledCookieJar 可读且缺省键仍存在', () {
+      final defaults = buildJsSourceBridge(
+        bookSourceUrl: 'https://example.com/source.json',
+        sourceKey: 'internal-key-7',
+      );
+      // `key` 与 `getKey()` / `bookSourceUrl` 同值（Legado getKey() 别名），
+      // 与内部 `sourceKey` 互不替代。
+      expect(defaults['key'], 'https://example.com/source.json');
+      expect(defaults['key'], defaults['getKey']());
+      expect(defaults['key'], defaults['bookSourceUrl']);
+      expect(defaults['key'], isNot(defaults['sourceKey']));
+      // 缺省时键存在、值为 null / false：脚本读取不抛 ReferenceError。
+      expect(defaults.containsKey('loginUrl'), isTrue);
+      expect(defaults['loginUrl'], isNull);
+      expect(defaults['enabledCookieJar'], isFalse);
+
+      final configured = buildJsSourceBridge(
+        bookSourceUrl: 'https://example.com/source.json',
+        loginUrl: 'https://example.com/login.js',
+        enabledCookieJar: true,
+      );
+      expect(configured['loginUrl'], 'https://example.com/login.js');
+      expect(configured['enabledCookieJar'], isTrue);
+    });
+
     test('JS 往返：source 全局读取真实 URL/变量/页面地址/内部键/过滤后头', () {
       final interpreter = JSInterpreter();
       final source = buildJsSourceBridge(
@@ -182,6 +212,8 @@ void main() {
         sourceKey: 'internal-1',
         baseUrl: 'https://example.com/page',
         variable: '{"k":1}',
+        loginUrl: 'https://example.com/login.js',
+        enabledCookieJar: true,
         headers: <String, String>{
           'User-Agent': 'UA',
           'Authorization': 'Bearer leaked',
@@ -201,6 +233,15 @@ void main() {
       expect(interpreter.evalToDart('source.variable'), '{"k":1}');
       expect(interpreter.evalToDart('source.baseUrl'), 'https://example.com/page');
       expect(interpreter.evalToDart('source.sourceKey'), 'internal-1');
+      expect(
+        interpreter.evalToDart('source.key'),
+        'https://example.com/source.json',
+      );
+      expect(
+        interpreter.evalToDart('source.loginUrl'),
+        'https://example.com/login.js',
+      );
+      expect(interpreter.evalToDart('source.enabledCookieJar'), isTrue);
       expect(
         interpreter.evalToDart('source.header'),
         '{"User-Agent":"UA"}',

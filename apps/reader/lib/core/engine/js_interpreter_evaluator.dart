@@ -3,6 +3,12 @@
 /// 只提供 Legado JS 规则的最小执行能力：
 /// - 全局 `result`（当前规则内容）、`baseUrl`、`sourceKey`；上下文提供时另有
 ///   `book`、`chapter`；
+/// - Legado 临时对象全局 `$$$`：每次求值注入一个新的空 JS 对象（可自由读写
+///   属性），脚本 `$$$.url = ...` 不再因全局缺失抛 ReferenceError；写入只在
+///   本次求值内可见，不跨求值保留；
+/// - Legado 书详页全局 `infoMap`：每次求值注入一个新的可读写 JS 对象，并带
+///   no-op `save()`（部分书源脚本写 `infoMap["频道"] = ...; infoMap.save()`），
+///   属性读写只作用于本次求值内的对象，不写入任何持久存储；
 /// - `java.log(...)` 日志桥，写入 [JsEvaluationResult.logs]；
 /// - `java.toast(message)` 受限消息桥：只在显式注入 [sourceFormToast] 的
 ///   表单本地求值会话中注入（见 [JsSourceFormActions] 与
@@ -24,9 +30,11 @@
 ///   [JsDiskCache] 时叠加磁盘桥 `cache.get` / `cache.put` / `cache.delete`
 ///   （同样只按内部 `sourceKey` 分区，不使用 URL 回退）；
 /// - `source` 书源快照（见 [buildJsSourceBridge]，取自 [RuleContext] 的
-///   `sourceUrl` / `sourceVariable` / `sourceHeaders`）；显式注入
-///   [JsSourceVariableStore] 时额外提供 `source.setVariable(value)` 写回
-///   当前内部 `sourceKey`；
+///   `sourceUrl` / `sourceVariable` / `sourceHeaders` / `sourceLoginUrl` /
+///   `sourceEnabledCookieJar`）；除 `bookSourceUrl` 外还提供 Legado 属性别名
+///   `source.key`（同 `getKey()`，即真实书源 URL）、`source.loginUrl` 与
+///   `source.enabledCookieJar`；显式注入 [JsSourceVariableStore] 时额外提供
+///   `source.setVariable(value)` 写回当前内部 `sourceKey`；
 /// - 书源内联库 `jsLib` 全局注入：仅当 [RuleContext.jsLib] 非空且通过
 ///   [JsLibraryScope.wrap] 的静态预检（只接受有名同步函数声明与受限字符串
 ///   常量绑定，有界长度/个数），且不声明宿主对象/危险属性/内建对象名时，
@@ -637,13 +645,21 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
       buildJsSourceBridge(
         bookSourceUrl: context.sourceUrl ?? context.sourceKey ?? '',
         variable: context.sourceVariable,
+        loginUrl: context.sourceLoginUrl,
         baseUrl: context.baseUrl,
         sourceKey: context.sourceKey,
+        enabledCookieJar: context.sourceEnabledCookieJar,
         headers: context.sourceHeaders,
         variableStore: variableStore,
         onHostError: onHostError,
       ),
     );
+    // Legado 书详页全局 `infoMap` 与临时对象全局 `$$$`：每次求值各注入一个
+    // 全新的可读写 JS 对象（`Map` 经 js_interpreter 转成独立 JS 对象，写入
+    // 不回写宿主、也不跨求值残留），避免真实书源脚本因全局缺失抛
+    // ReferenceError。`infoMap.save()` 是 no-op：不写任何持久存储。
+    interpreter.setGlobal('infoMap', _buildJsInfoMapGlobal());
+    interpreter.setGlobal(r'$$$', <String, dynamic>{});
     final store = cookieStore;
     if (store != null) {
       interpreter.setGlobal(
@@ -913,6 +929,8 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
     'cache',
     'source',
     'cookie',
+    'infoMap',
+    r'$$$',
   };
 
   /// 取本次求值可用的解释器条目（命中缓存复用 / 未命中新建），并登记到本次
@@ -1929,6 +1947,27 @@ class _CookieOrigin {
   final String scheme;
   final String host;
   final int port;
+}
+
+/// 构造 Legado 书详页全局 `infoMap`：一个可读写属性的 JS 对象，附带 no-op
+/// `save()`。
+///
+/// 每次求值传入一个新的 `Map`，由 JS 宿主转成独立的 JS 对象：属性写入只作用
+/// 于本次求值内的那个对象，不回写宿主、也不跨求值保留。`save()` 接受至多
+/// 8 个任意实参并返回 null（Legado 同名成员用于持久化，本层不写任何存储），
+/// 不抛异常、不上报诊断、不回显参数原文。
+Map<String, dynamic> _buildJsInfoMapGlobal() {
+  dynamic save([
+    dynamic a,
+    dynamic b,
+    dynamic c,
+    dynamic d,
+    dynamic e,
+    dynamic f,
+    dynamic g,
+    dynamic h,
+  ]) => null;
+  return <String, dynamic>{'save': save};
 }
 
 /// 构造通用 `java.toast(message)` / `java.longToast(message)` 桥。
