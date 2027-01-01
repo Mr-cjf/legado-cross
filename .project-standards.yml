@@ -6,6 +6,7 @@ default_branch: "main"
 protected_branches: ["main"]
 integration_branch: ""
 compare_baseline: "origin/main"
-verify_command: "pwsh -NoProfile -Command 'Set-Location -LiteralPath apps/reader && flutter analyze --no-pub && flutter test --no-pub'"
+# 2027-01-02 用户要求：Flutter 测试代码（apps/reader/test、apps/reader/test_driver）已删除，验证命令不再包含 flutter test --no-pub；flutter analyze --no-pub 保留为静态门禁。
+verify_command: "pwsh -NoProfile -Command 'Set-Location -LiteralPath apps/reader && flutter analyze --no-pub'"
 verify_budget_seconds: 300
 docs_root: "docs"

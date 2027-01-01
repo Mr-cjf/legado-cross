@@ -98,11 +98,12 @@ legado-cross/
 
 ## 启动步骤
 
+> Flutter 测试代码（`apps/reader/test`、`apps/reader/test_driver`）已于 2027-01-02 按用户要求删除，不再运行 `flutter test`；`flutter analyze` 保留为静态门禁。
+
 ```powershell
 cd apps\reader
 flutter pub get
 flutter analyze
-flutter test
 flutter run -d windows
 ```
 

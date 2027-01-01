@@ -19,7 +19,7 @@
 
 ## 项目配置
 
-分支角色、目标分支、保护名单、PR 对比基线、验证命令和发布命令必须由目标项目配置声明（见 `.project-standards.yml`）；没有声明时停在预览或要求确认，不得根据分支名称或目录名猜测。默认分支 `main` 是功能分支拉出与同步的基线；保护分支名单 `main` 中的分支受保护，命中时停止写操作，除非项目规范和用户授权都明确允许。验证命令 `pwsh -NoProfile -Command 'Set-Location -LiteralPath apps/reader && flutter analyze --no-pub && flutter test --no-pub'` 只记录在配置中，不在初始化或模板替换阶段执行，执行时按用户授权与项目规范。项目配置文件只允许非敏感的项目元数据和命令。
+分支角色、目标分支、保护名单、PR 对比基线、验证命令和发布命令必须由目标项目配置声明（见 `.project-standards.yml`）；没有声明时停在预览或要求确认，不得根据分支名称或目录名猜测。默认分支 `main` 是功能分支拉出与同步的基线；保护分支名单 `main` 中的分支受保护，命中时停止写操作，除非项目规范和用户授权都明确允许。验证命令 `pwsh -NoProfile -Command 'Set-Location -LiteralPath apps/reader && flutter analyze --no-pub'` 只记录在配置中（原 `flutter test --no-pub` 已不适用：Flutter 测试代码已于 2027-01-02 按用户要求删除，属历史记录），不在初始化或模板替换阶段执行，执行时按用户授权与项目规范。项目配置文件只允许非敏感的项目元数据和命令。
 
 ## 执行工作流
 
@@ -67,26 +67,26 @@
 ```powershell
 flutter pub get
 flutter analyze
-flutter test
 flutter run -d windows
 ```
+- **Flutter 测试代码已按用户要求删除（2027-01-02）**：`apps/reader/test`、`apps/reader/test_driver` 不再存在，不再运行 `flutter test`；`flutter analyze`（`flutter analyze --no-pub`）仍是静态门禁。Python 测试（仓库根 `test/`、`scripts/` 下，如 `python3 -m unittest discover -s scripts/dsh -p 'test_mobile*.py' -v`）不受影响，按下方命令运行。
 - 本机 Flutter：PowerShell 下为 `$env:USERPROFILE\sdk\flutter-3.50.1\bin\flutter.bat`（cmd 为 `%USERPROFILE%\sdk\flutter-3.50.1\bin\flutter.bat`），PATH 可用；scoop 侧另有旧版 3.44.7，默认使用 3.50.1。
 - 构建锁被占用时不要删除锁文件或并发硬跑；等待 30–60 秒重试一次，仍失败则报告。
-- 默认 `flutter test` 与离线 Python 测试不联网、不调用模型：以下可选验收各自有独立开关、默认 skip，不要在任何命令或文件中填写真实密钥：
-  - stub 验收 `apps/reader/test/integration/embedded_agent_acceptance_test.dart`：仅 `LEGADO_ACCEPTANCE=1` 时运行（会联网从官方 PyPI 下载 runtime，用本地 stub 模型，不触碰真实数据目录）。
-  - 真实模型验收 `apps/reader/test/integration/embedded_agent_real_model_test.dart`：后续新版脚本**必须显式 `LEGADO_REAL_ACCEPTANCE=1` 且由进程环境注入 `LEGADO_REAL_API_KEY`**（缺失直接失败，不读取任何本机凭据文件，也已移除 `LEGADO_REAL_CREDENTIALS_FILE` 路径开关）；测试内存 store 只读、经 dsh 子进程 `DEEPSEEK_API_KEY` 使用，正式 App 凭据流程不变。2026-12-23 的 7M 历史实测为旧版脚本行为（从 dsh 的 `~/.dsh/.credentials.yaml` 只读进测试进程内存，属当次执行事实，未证明来自 CC Switch），与后续运行方式不同。
-  - Windows 双版本验收 `apps/reader/test/integration/runtime_update_acceptance_test.dart`：仅 `LEGADO_RUNTIME_UPDATE_ACCEPTANCE=1` 时运行（在 `apps/reader` 下执行 `flutter test test/integration/runtime_update_acceptance_test.dart`）；用临时旧版 `0.2.2rc2` 夹具与真实官方新版 `0.3.0rc2` wheel 覆盖 stage/activate/回退，会访问官方 PyPI 并真实启动 runtime，只做 `--version` 与 `initialize`→`shutdown`，不发送 session/query、不调用模型；可用 `LEGADO_RUNTIME_UPDATE_WORK`、`LEGADO_RUNTIME_UPDATE_CACHE`、`LEGADO_RUNTIME_UPDATE_EVIDENCE_DIR` 指定独占工作目录、已验证 wheel 缓存与报告目录。已通过两版受管更新独立测试（证据 `docs/evidence/wave-7/windows-update-smoke.md`，旧版仅测试夹具，不代表 App 已发布更新）。
-  - 旧伴侣互通验收（历史存档，非 Android 单 APK 路线）`apps/reader/test/integration/mobile_bridge_interop_test.dart`：默认 skip；由仓库根执行 `python3 scripts/dsh/mobile_interop_smoke.py --run-dart` 创建独立沙箱并设置 `LEGADO_MOBILE_INTEROP=1`、`LEGADO_MOBILE_INTEROP_SANDBOX` 后触发。使用真实 `mobile_bridge.py` + 假 runtime 验证 Flutter 与 Python 伴侣的 TLS/配对/启动/更新回退互通，不联网、不调用模型、不读取用户数据或真实密钥；Android 单 APK 路线无需配对（旧伴侣证据 `docs/evidence/wave-7/legacy-mobile-bridge.md`、`mobile-runtime-update-smoke.md` 仅作历史存档）。
+- 默认离线 Python 测试不联网、不调用模型；下列 Flutter 验收测试文件与命令均为历史记录（Flutter 测试代码已于 2027-01-02 按用户要求删除，不再运行）：各自有独立开关、默认 skip，不要在任何命令或文件中填写真实密钥：
+  - stub 验收 `apps/reader/test/integration/embedded_agent_acceptance_test.dart`（测试文件已删除，历史记录）：仅 `LEGADO_ACCEPTANCE=1` 时运行（会联网从官方 PyPI 下载 runtime，用本地 stub 模型，不触碰真实数据目录）。
+  - 真实模型验收 `apps/reader/test/integration/embedded_agent_real_model_test.dart`（测试文件已删除，历史记录）：后续新版脚本**必须显式 `LEGADO_REAL_ACCEPTANCE=1` 且由进程环境注入 `LEGADO_REAL_API_KEY`**（缺失直接失败，不读取任何本机凭据文件，也已移除 `LEGADO_REAL_CREDENTIALS_FILE` 路径开关）；测试内存 store 只读、经 dsh 子进程 `DEEPSEEK_API_KEY` 使用，正式 App 凭据流程不变。2026-12-23 的 7M 历史实测为旧版脚本行为（从 dsh 的 `~/.dsh/.credentials.yaml` 只读进测试进程内存，属当次执行事实，未证明来自 CC Switch），与后续运行方式不同。
+  - Windows 双版本验收 `apps/reader/test/integration/runtime_update_acceptance_test.dart`（测试文件已删除，历史记录）：仅 `LEGADO_RUNTIME_UPDATE_ACCEPTANCE=1` 时运行（原在 `apps/reader` 下执行 `flutter test test/integration/runtime_update_acceptance_test.dart`，现已不再执行）；用临时旧版 `0.2.2rc2` 夹具与真实官方新版 `0.3.0rc2` wheel 覆盖 stage/activate/回退，会访问官方 PyPI 并真实启动 runtime，只做 `--version` 与 `initialize`→`shutdown`，不发送 session/query、不调用模型；可用 `LEGADO_RUNTIME_UPDATE_WORK`、`LEGADO_RUNTIME_UPDATE_CACHE`、`LEGADO_RUNTIME_UPDATE_EVIDENCE_DIR` 指定独占工作目录、已验证 wheel 缓存与报告目录。已通过两版受管更新独立测试（证据 `docs/evidence/wave-7/windows-update-smoke.md`，旧版仅测试夹具，不代表 App 已发布更新）。
+  - 旧伴侣互通验收（历史存档，非 Android 单 APK 路线）`apps/reader/test/integration/mobile_bridge_interop_test.dart`（测试文件已删除，历史记录）：默认 skip；由仓库根执行 `python3 scripts/dsh/mobile_interop_smoke.py --run-dart` 创建独立沙箱并设置 `LEGADO_MOBILE_INTEROP=1`、`LEGADO_MOBILE_INTEROP_SANDBOX` 后触发。使用真实 `mobile_bridge.py` + 假 runtime 验证 Flutter 与 Python 伴侣的 TLS/配对/启动/更新回退互通，不联网、不调用模型、不读取用户数据或真实密钥；Android 单 APK 路线无需配对（旧伴侣证据 `docs/evidence/wave-7/legacy-mobile-bridge.md`、`mobile-runtime-update-smoke.md` 仅作历史存档）。
   - Python 手机脚本测试（Ubuntu/仓库根）：`python3 -m unittest discover -s scripts/dsh -p 'test_mobile*.py' -v`；默认全部离线（假 wheel，网络与版本探测由 mock 注入），桥测试需要 `openssl`。在线核对官方 PyPI 仅在显式开关下运行：`LEGADO_TEST_PYPI=1 python3 -m unittest scripts/dsh/test_mobile_runtime.py -v`。
   - 详见 `docs/agent-integration.md` §11.6、`docs/dsh-updates.md` §7.1；证据 `docs/evidence/wave-7/acceptance-k.md`、`acceptance-real-model.md`、`mobile-linux-smoke.md`。
-- Android 单 APK 内嵌 dsh 的离线单元测试（不联网、不调用模型、不启动 Node）：`android_dsh_catalog_test.dart`、`android_dsh_dependencies_test.dart`、`android_dsh_lock_test.dart`、`android_dsh_tree_test.dart`、`android_node_launcher_test.dart`、`android_npm_archive_test.dart`、`android_npm_dsh_packages_test.dart`，随默认 `flutter test` 运行；真机端到端与真实 npm 下载/更新/回退未纳入默认测试。构建脚本 `scripts/dsh/android_node/build_android_node.py` 只依赖 Python 标准库。
-- `apps/reader/assets/dsh/runtime-manifest.json` 与 `scripts/dsh/runtime-manifest.json` 须保持逐字节一致（测试校验）；桌面内嵌 runtime 不随仓库/安装包分发。Android 不读取该清单，改用 APK 内置 Node v24.24.0 与官方 npm `@deepseek-ai/dsh`（`sdk-minimal`）；rc.3 锁清单 `apps/reader/assets/dsh/android-dsh-lock.json` 已落盘（基线 `0.3.0-rc.3`，当前权威清单与依赖表见 `docs/evidence/wave-7/android-js-dependencies.md`，含 `sdk-minimal`、`undici`，`node-addon-*` 不安装）；阶段 4（最终锁）已在 Windows 临时副本通过 Android 安装/更新代码验证（非手机设备结果，见 `docs/evidence/wave-7/android-npm-install-smoke.md` 阶段 4；早期阶段 3 作为历史保留）；规则见 `docs/dsh-updates.md` §7，证据 `docs/evidence/wave-7/android-js-dependencies.md`）。
+- Android 单 APK 内嵌 dsh 的离线单元测试（历史记录；Flutter 测试代码已于 2027-01-02 按用户要求删除，不再运行 `flutter test`）：原 `android_dsh_catalog_test.dart`、`android_dsh_dependencies_test.dart`、`android_dsh_lock_test.dart`、`android_dsh_tree_test.dart`、`android_node_launcher_test.dart`、`android_npm_archive_test.dart`、`android_npm_dsh_packages_test.dart` 覆盖范围不联网、不调用模型、不启动 Node；真机端到端与真实 npm 下载/更新/回退未纳入默认测试。构建脚本 `scripts/dsh/android_node/build_android_node.py` 只依赖 Python 标准库。
+- `apps/reader/assets/dsh/runtime-manifest.json` 与 `scripts/dsh/runtime-manifest.json` 须保持逐字节一致（原由测试校验；测试代码已于 2027-01-02 按用户要求删除，改人工核对）；桌面内嵌 runtime 不随仓库/安装包分发。Android 不读取该清单，改用 APK 内置 Node v24.24.0 与官方 npm `@deepseek-ai/dsh`（`sdk-minimal`）；rc.3 锁清单 `apps/reader/assets/dsh/android-dsh-lock.json` 已落盘（基线 `0.3.0-rc.3`，当前权威清单与依赖表见 `docs/evidence/wave-7/android-js-dependencies.md`，含 `sdk-minimal`、`undici`，`node-addon-*` 不安装）；阶段 4（最终锁）已在 Windows 临时副本通过 Android 安装/更新代码验证（非手机设备结果，见 `docs/evidence/wave-7/android-npm-install-smoke.md` 阶段 4；早期阶段 3 作为历史保留）；规则见 `docs/dsh-updates.md` §7，证据 `docs/evidence/wave-7/android-js-dependencies.md`）。
 
 ## 文件归属
 - `apps/reader/`：Flutter 客户端工程（UI、平台壳、本地服务接入）。
 - `docs/`：架构、许可、平台矩阵、路线图等设计文档；`docs/standards/` 协作规范；`docs/versions/` 版本与功能分支需求文档；`docs/evidence/` 验收证据。
 - `scripts/`：六端构建入口（`build.ps1` Windows/PowerShell、`build.sh` macOS/Linux/Git Bash）。
-- `.github/workflows/`：CI 定义（`ci.yml`：push `main` 与手动触发发行构建、Android 正式签名复用 `android-signing.yml`；`pull_request` 触发五端 debug 构建与 `test-shards` 四路并行 Flutter 单元测试）。
+- `.github/workflows/`：CI 定义（`ci.yml`：push `main` 与手动触发发行构建、Android 正式签名复用 `android-signing.yml`；`pull_request` 触发五端 debug 构建与静态检查、Python 离线测试；原 `test-shards` 四路并行 Flutter 单元测试 job 已于 2027-01-02 按用户要求删除，不再运行 `flutter test`）。
 - `docs/standards/`、`docs/versions/`、`.agents/skills/git-commit/`、`CONTRIBUTING.md`、`.project-standards.yml`、工具入口 `CLAUDE.md`/`GEMINI.md`/`CODEX.md`/`OPENCODE.md`：引入自 `project-standards-template` 的协作规范、需求规范、提交技能与配置（详见 `THIRD_PARTY_NOTICES.md`）。带上游托管标记（`managed-by` 为 `project-standards-template`）的文件按上游版本维护；根 `AGENTS.md`、`README.md`、`.gitignore` 为项目融合改写、不带该标记。
 - 根目录：`LICENSE`、`README.md`、`THIRD_PARTY_NOTICES.md`、`AGENTS.md`、`CONTRIBUTING.md`、`.project-standards.yml`、`.gitignore`、`.editorconfig`、`.gitattributes`。
 - 后续引擎代码建议放在 `packages/`（纯 Dart），与 UI 解耦；新增顶层目录需同步更新 README 与本文件。
@@ -119,12 +119,12 @@ pwsh scripts/build.ps1 -Platform windows   # Windows debug
 - **CI 触发与产物**（`.github/workflows/ci.yml`，仅 `refs/heads/main` 允许打包）：
   - push 到 `main`：由 `python3 scripts/ci_changed_targets.py "$BEFORE" "$AFTER"` 按改动选择 `android`/`windows`/`linux`/`macos` 四端（共享文件或 `apps/reader/lib/`、`packages/` 等变更时四端全选；文档与测试文件不触发打包）。
   - 调试构建（`build-android`、`build-windows`、`build-linux`、`build-macos`、`build-ios`）仅在 `pull_request` 触发并上传调试附件（保留 7 天）；push 到 `main` 与手动打包不运行 debug job，debug job 在汇总表中按「已按条件跳过」判定。
-  - `analyze-test` 运行 `flutter pub get`、`flutter analyze` 与两组 Python 离线测试；Flutter 单元测试由 `test-shards` 按 `--total-shards=4` 四路并行执行（`--concurrency=4`），覆盖不减少。
+  - `analyze-test` 运行 `flutter pub get`、`flutter analyze` 与两组 Python 离线测试；原 `test-shards` Flutter 单元测试（按 `--total-shards=4` 四路并行）已随 Flutter 测试代码于 2027-01-02 按用户要求删除，不再运行 `flutter test`（历史记录）。
   - 手动 `workflow_dispatch`：`target` 取 `both`（`android`+`windows`，默认）、`android`、`windows`、`linux`、`macos`、`desktop`（`linux`+`macos`）、`all`（四端）。
   - `build-windows-release`：`pwsh -NoProfile -File scripts/build.ps1 -Platform windows -Mode release` 后 `python scripts/package_windows.py --release-dir apps/reader/build/windows/x64/runner/Release --output build/windows-artifact`，artifact `legado-cross-windows-<版本>-<sha>`。
   - `build-linux-release`：`bash scripts/build.sh linux release` 后 `python3 scripts/package_linux.py --release-dir apps/reader/build/linux/x64/release/bundle --output build/linux-artifact`，artifact `legado-cross-linux-<版本>-<sha>`。
   - `build-macos-release`：`bash scripts/build.sh macos release`（产物 `apps/reader/build/macos/Build/Products/Release/legado_cross.app`），签名/公证后 `python3 scripts/package_macos.py --release-dir apps/reader/build/macos/Build/Products/Release --output build/macos-artifact`，artifact `legado-cross-macos-<版本>-<sha>`；缺凭据时 artifact 名追加 `-unsigned`。
-  - `build-summary` 汇总平台选择、静态检查与 Python 离线测试、`test-shards` 四路并行 Flutter 单元测试及各端 release 产物结果。
+  - `build-summary` 汇总平台选择、静态检查与 Python 离线测试及各端 release 产物结果（原 `test-shards` Flutter 单元测试汇总行已于 2027-01-02 按用户要求删除）。
 - **macOS 签名/公证凭据**（GitHub Actions secrets/vars，不入库；CI 依次执行 `codesign`、`xcrun notarytool submit --wait --timeout 30m`、`xcrun stapler staple` 与 `spctl --assess`）：
   - secrets：`LEGADO_MACOS_CERTIFICATE_BASE64`、`LEGADO_MACOS_CERTIFICATE_PASSWORD`、`LEGADO_MACOS_KEYCHAIN_PASSWORD`、`LEGADO_MACOS_NOTARY_APPLE_ID`、`LEGADO_MACOS_NOTARY_PASSWORD`、`LEGADO_MACOS_NOTARY_TEAM_ID`；
   - vars：`LEGADO_MACOS_SIGNING_IDENTITY`；

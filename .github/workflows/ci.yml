@@ -318,13 +318,12 @@ jobs:
 
   sign-android:
     name: Android APK 正式签名
-    needs: [analyze-test, test-shards, build-android-test-artifact]
+    needs: [analyze-test, build-android-test-artifact]
     if: >-
       github.repository == 'Mr-cjf/legado-cross' &&
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
       needs.analyze-test.result == 'success' &&
-      needs.test-shards.result == 'success' &&
       needs.build-android-test-artifact.result == 'success'
     uses: ./.github/workflows/android-signing.yml
     with:
@@ -916,27 +915,14 @@ jobs:
           path: apps/reader/build/ios/iphoneos/Runner.app
           retention-days: 7
 
-  test-shards:
-    name: 单元测试分片 ${{ matrix.shard }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [0, 1, 2, 3]
-    steps:
-      - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
-        with:
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          channel: stable
-          cache: true
-      - run: flutter pub get
-      - run: flutter test --total-shards=4 --shard-index=${{ matrix.shard }} --concurrency=2
+  # 2027-01-02 用户要求：Flutter 测试代码（apps/reader/test、test_driver）已删除，不再运行 flutter test。
+  # 原 test-shards job（Flutter 单元测试 4 分片：flutter test --total-shards=4 --shard-index=... --concurrency=2）已删除；
+  # 保留 analyze-test 的 flutter analyze 与两组 Python 离线测试，以及各端 debug/release 构建。
+  # 相关引用（sign-android 门控、build-summary 的 needs/失败项汇总/结果表行）已同步移除。
 
   build-summary:
     name: >-
-      ${{ contains(needs.*.result, 'failure') && format('失败项汇总{0}{1}{2}{3}{4}{5}{6}{7}{8}{9}{10}{11}{12}{13}',
+      ${{ contains(needs.*.result, 'failure') && format('失败项汇总{0}{1}{2}{3}{4}{5}{6}{7}{8}{9}{10}{11}{12}',
       needs.select-targets.result == 'failure' && ' · 平台选择' || '',
       needs.analyze-test.result == 'failure' && ' · 静态与离线测试' || '',
       needs.build-android.result == 'failure' && ' · Android APK' || '',
@@ -949,10 +935,9 @@ jobs:
       needs.build-windows-release.result == 'failure' && ' · Windows release ZIP' || '',
       needs.build-linux-release.result == 'failure' && ' · Linux release tar.gz' || '',
       needs.build-macos-release.result == 'failure' && ' · macOS release ZIP' || '',
-      needs.merge-checksums.result == 'failure' && ' · 发行校验和' || '',
-      needs.test-shards.result == 'failure' && ' · 单元测试分片' || '')
+      needs.merge-checksums.result == 'failure' && ' · 发行校验和' || '')
       || contains(needs.*.result, 'cancelled') && '结果汇总 · 有任务取消'
-      || (needs.analyze-test.result != 'success' || needs.test-shards.result != 'success' || (needs.build-linux.result == 'success') != (github.event_name == 'pull_request')
+      || (needs.analyze-test.result != 'success' || (needs.build-linux.result == 'success') != (github.event_name == 'pull_request')
       || (needs.build-macos.result == 'success') != (github.event_name == 'pull_request') || (needs.build-ios.result == 'success') != (github.event_name == 'pull_request')
       || (needs.select-targets.result == 'success') != (github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch'))
       || (needs.build-android.result == 'success') != (github.event_name == 'pull_request')
@@ -967,7 +952,7 @@ jobs:
       || (needs.build-windows-release.result == 'success') != (needs.select-targets.outputs.windows == 'true')
       || (needs.build-linux-release.result == 'success') != (needs.select-targets.outputs.linux == 'true')
       || (needs.build-macos-release.result == 'success') != (needs.select-targets.outputs.macos == 'true')
-      || (needs.sign-android.result == 'success') != (github.repository == 'Mr-cjf/legado-cross' && needs.select-targets.outputs.android == 'true' && needs.analyze-test.result == 'success' && needs.test-shards.result == 'success')
+      || (needs.sign-android.result == 'success') != (github.repository == 'Mr-cjf/legado-cross' && needs.select-targets.outputs.android == 'true' && needs.analyze-test.result == 'success')
       || (needs.merge-checksums.result == 'success') != (needs.select-targets.result == 'success' && (needs.sign-android.result == 'success' || needs.build-windows-release.result == 'success' || needs.build-linux-release.result == 'success' || needs.build-macos-release.result == 'success')))
       && '结果汇总 · 部分任务未完成'
       || '结果汇总 · 全部通过' }}
@@ -985,7 +970,6 @@ jobs:
       - build-linux-release
       - build-macos-release
       - merge-checksums
-      - test-shards
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
@@ -996,7 +980,6 @@ jobs:
         env:
           R_SELECT: ${{ needs.select-targets.result }}
           R_CHECK: ${{ needs.analyze-test.result }}
-          R_TEST_SHARDS: ${{ needs.test-shards.result }}
           R_ANDROID: ${{ needs.build-android.result }}
           R_WINDOWS: ${{ needs.build-windows.result }}
           R_LINUX: ${{ needs.build-linux.result }}
@@ -1014,7 +997,7 @@ jobs:
           E_WINDOWS_RELEASE: ${{ needs.select-targets.outputs.windows }}
           E_LINUX_RELEASE: ${{ needs.select-targets.outputs.linux }}
           E_MACOS_RELEASE: ${{ needs.select-targets.outputs.macos }}
-          E_ANDROID_SIGN: ${{ github.repository == 'Mr-cjf/legado-cross' && needs.analyze-test.result == 'success' && needs.test-shards.result == 'success' && needs.build-android-test-artifact.result == 'success' }}
+          E_ANDROID_SIGN: ${{ github.repository == 'Mr-cjf/legado-cross' && needs.analyze-test.result == 'success' && needs.build-android-test-artifact.result == 'success' }}
           E_MERGE: ${{ needs.select-targets.result == 'success' && needs.sign-android.result != 'failure' && needs.sign-android.result != 'cancelled' && needs.build-windows-release.result != 'failure' && needs.build-windows-release.result != 'cancelled' && needs.build-linux-release.result != 'failure' && needs.build-linux-release.result != 'cancelled' && needs.build-macos-release.result != 'failure' && needs.build-macos-release.result != 'cancelled' && (needs.sign-android.result == 'success' || needs.build-windows-release.result == 'success' || needs.build-linux-release.result == 'success' || needs.build-macos-release.result == 'success') }}
         run: |
           failed=0
@@ -1036,7 +1019,6 @@ jobs:
             printf '| --- | --- |\n'
             row '平台选择' "$R_SELECT" "$E_SELECT"
             row '静态检查与离线测试' "$R_CHECK" true
-            row 'Flutter 单元测试（4 分片）' "$R_TEST_SHARDS" true
             row 'Android APK 调试版' "$R_ANDROID" "$E_DEBUG"
             row 'Windows 调试版' "$R_WINDOWS" "$E_DEBUG"
             row 'Linux' "$R_LINUX" "$E_DEBUG"
