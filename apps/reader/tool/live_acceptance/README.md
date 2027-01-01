@@ -49,12 +49,11 @@ JS 缓存与书源变量默认落在系统临时目录下的 `legado_acceptance_
 
 ## 用法
 
-推荐用 **`flutter test` 形态**（见下节）：本包是 Flutter 包，仓库环境里没有
-独立的 Dart SDK，`flutter test` 才是稳定的执行基线。
+> **测试代码已按用户要求删除（2027-01-02）**：`apps/reader/test` 不再存在，`flutter test` 形态的 `test/live_acceptance/live_acceptance_test.dart` 已删除，「方式 A」仅作历史记录；现行可用方式是「方式 B：命令行 harness」。
 
-### 方式 A：flutter test（推荐）
+### 方式 A：flutter test（测试代码已删除，历史记录）
 
-测试入口 `test/live_acceptance/live_acceptance_test.dart`，默认**跳过**，
+原测试入口 `test/live_acceptance/live_acceptance_test.dart`（已删除），默认**跳过**，
 只有同时设置门控与书源路径才会真正联网：
 
 ```bash
@@ -68,7 +67,7 @@ LEGADO_LIVE_ACCEPTANCE=1 LEGADO_ACCEPTANCE_SOURCE=/tmp/icu-source.json \
 - 摘要写到系统临时目录 `legado_live_acceptance.json`。
 - 每条阈值各有一条 `expect`，失败时直接看出是哪条断言没过。
 
-### 方式 B：命令行 harness（可选）
+### 方式 B：命令行 harness（现行方式）
 
 ```bash
 # 环境变量方式

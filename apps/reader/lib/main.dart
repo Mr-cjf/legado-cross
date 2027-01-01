@@ -21,6 +21,9 @@ import 'services/app_update/app_update_manager.dart';
 import 'services/app_update/app_update_scheduler.dart';
 import 'services/app_update/app_update_service.dart';
 import 'services/app_update/app_update_store.dart';
+import 'services/keep_alive/keep_alive_bindings.dart';
+import 'services/keep_alive/keep_alive_controller.dart';
+import 'services/keep_alive/keep_alive_service.dart';
 import 'services/reader_download/reader_download_bridge.dart';
 import 'services/reader_download/reader_download_manager.dart';
 import 'services/reader_download/reader_download_store.dart';
@@ -62,6 +65,7 @@ class _BootstrapAppState extends State<_BootstrapApp> {
   SourceImportService? _importService;
   AgentIntegrationController? _agentController;
   AppUpdateRuntime? _appUpdateRuntime;
+  KeepAliveController? _keepAliveController;
   ReaderDownloadManager? _downloadManager;
 
   @override
@@ -82,6 +86,7 @@ class _BootstrapAppState extends State<_BootstrapApp> {
     }
     AppRuntime? runtime;
     AppUpdateRuntime? appUpdateRuntime;
+    KeepAliveController? keepAliveController;
     ReaderDownloadManager? downloadManager;
     try {
       // Android 使用随 APK 的内嵌运行时，不加载 Windows 运行时清单。
@@ -128,9 +133,16 @@ class _BootstrapAppState extends State<_BootstrapApp> {
         modelCredentialsStore: runtime.modelCredentialsStore,
         agentHostLayout: runtime.agentHostLayout,
       );
+      // 后台保活控制器：原生服务按平台选择，手动开关复用阅读端本地存储。
+      final keepAlive = KeepAliveController(
+        service: createKeepAliveService(),
+        storage: storage,
+      );
+      keepAliveController = keepAlive;
       appUpdateRuntime = await AppUpdateRuntime.create();
       if (!mounted) {
         appUpdateRuntime?.dispose();
+        keepAlive.dispose();
         downloadManager.dispose();
         agentController.dispose();
         controller.dispose();
@@ -143,13 +155,17 @@ class _BootstrapAppState extends State<_BootstrapApp> {
         _importService = importService;
         _agentController = agentController;
         _appUpdateRuntime = appUpdateRuntime;
+        _keepAliveController = keepAlive;
         _downloadManager = downloadManager;
         _loading = false;
         _error = null;
       });
+      // 恢复保活开关与原生状态不阻塞首帧。
+      unawaited(_loadKeepAlive(keepAlive));
     } catch (error, stack) {
       debugPrint('启动失败: $error\n$stack');
       appUpdateRuntime?.dispose();
+      keepAliveController?.dispose();
       downloadManager?.dispose();
       // runtime 已创建但后续步骤失败：先关闭已建运行时，避免泄漏。
       if (runtime != null) {
@@ -160,8 +176,18 @@ class _BootstrapAppState extends State<_BootstrapApp> {
           _loading = false;
           _error = error;
           _appUpdateRuntime = null;
+          _keepAliveController = null;
         });
       }
+    }
+  }
+
+  /// 启动后恢复后台保活状态；任何失败只记录，不影响应用启动。
+  static Future<void> _loadKeepAlive(KeepAliveController controller) async {
+    try {
+      await controller.load();
+    } catch (error, stack) {
+      debugPrint('恢复后台保活状态失败: $error\n$stack');
     }
   }
 
@@ -218,6 +244,7 @@ class _BootstrapAppState extends State<_BootstrapApp> {
       downloadManager: _downloadManager,
       agentController: agentController,
       appUpdateRuntime: _appUpdateRuntime,
+      keepAliveController: _keepAliveController,
       child: ReaderApp(
         controller: controller,
         importService: importService,
@@ -226,6 +253,7 @@ class _BootstrapAppState extends State<_BootstrapApp> {
         appUpdateManager: _appUpdateRuntime?.manager,
         appUpdateScheduler: _appUpdateRuntime?.scheduler,
         downloadManager: _downloadManager,
+        keepAliveController: _keepAliveController,
       ),
     );
   }
@@ -306,6 +334,7 @@ class _ReaderRoot extends StatefulWidget {
     required this.child,
     this.agentController,
     this.appUpdateRuntime,
+    this.keepAliveController,
   });
 
   final AppRuntime runtime;
@@ -317,6 +346,7 @@ class _ReaderRoot extends StatefulWidget {
   final ReaderDownloadManager? downloadManager;
   final AgentIntegrationController? agentController;
   final AppUpdateRuntime? appUpdateRuntime;
+  final KeepAliveController? keepAliveController;
   final Widget child;
 
   @override
@@ -326,6 +356,7 @@ class _ReaderRoot extends StatefulWidget {
 class _ReaderRootState extends State<_ReaderRoot> {
   late final AppLifecycleListener _lifecycle;
   late final ReaderRuntimeShutdown _shutdown;
+  KeepAliveBindings? _keepAliveBindings;
 
   @override
   void initState() {
@@ -334,6 +365,7 @@ class _ReaderRootState extends State<_ReaderRoot> {
       closeRuntime: widget.runtime.close,
       agentController: widget.agentController,
     );
+    _keepAliveBindings = _buildKeepAliveBindings();
     _lifecycle = AppLifecycleListener(
       onExitRequested: _handleExitRequested,
       onResume: _handleResume,
@@ -343,8 +375,42 @@ class _ReaderRootState extends State<_ReaderRoot> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       unawaited(_initAgent());
       unawaited(_initAppUpdate());
+      _keepAliveBindings?.attach();
       unawaited(_initDownload());
     });
+  }
+
+  /// 建立后台保活租约绑定：应用更新、Agent 安装与 Agent 宿主运行期活动。
+  KeepAliveBindings? _buildKeepAliveBindings() {
+    final controller = widget.keepAliveController;
+    if (controller == null) return null;
+    final manager = widget.appUpdateRuntime?.manager;
+    final agent = widget.agentController;
+    final sources = <KeepAliveLeaseSource>[
+      if (manager != null)
+        KeepAliveLeaseSource(
+          lease: 'app_update',
+          listenable: manager,
+          isActive: () =>
+              manager.isBusy ||
+              (manager.isRetryWaiting && manager.hasDownloadedRelease),
+        ),
+      if (agent != null) ...<KeepAliveLeaseSource>[
+        KeepAliveLeaseSource(
+          lease: 'agent_install',
+          listenable: agent,
+          isActive: () => agent.installingRuntime || agent.updateBusy,
+        ),
+        KeepAliveLeaseSource(
+          lease: 'agent_host',
+          listenable: agent,
+          isActive: () =>
+              agent.embeddedReady || agent.mcpRunning || agent.debugWsRunning,
+        ),
+      ],
+    ];
+    if (sources.isEmpty) return null;
+    return KeepAliveBindings(controller: controller, sources: sources);
   }
 
   Future<void> _initAgent() async {
@@ -388,9 +454,32 @@ class _ReaderRootState extends State<_ReaderRoot> {
   /// 应用回到前台：通知调度器按需自动检查（内部有 24h 节流与忙碌跳过）。
   void _handleResume() {
     widget.appUpdateRuntime?.scheduler.onAppResumed();
+    unawaited(_refreshKeepAlive());
+  }
+
+  /// 回到前台时先查原生状态再对齐启停，避免本地状态过期。
+  Future<void> _refreshKeepAlive() async {
+    final controller = widget.keepAliveController;
+    if (controller == null) return;
+    await controller.refreshStatus();
+    await controller.reconcile();
   }
 
   Future<AppExitResponse> _handleExitRequested() async {
+    // 退出前先释放运行期租约，再 await 对齐一次启停，确保原生保活服务
+    // 收到 stop 而不是随进程一起被回收。
+    _keepAliveBindings?.detach();
+    final keepAlive = widget.keepAliveController;
+    if (keepAlive != null) {
+      try {
+        // 退出路径不能被原生通道阻塞：超时后继续关闭运行时。
+        await keepAlive
+            .reconcile()
+            .timeout(const Duration(seconds: 2), onTimeout: () {});
+      } catch (error, stack) {
+        debugPrint('退出前同步后台保活失败: $error\n$stack');
+      }
+    }
     await _shutdown.close();
     return AppExitResponse.exit;
   }
@@ -399,9 +488,11 @@ class _ReaderRootState extends State<_ReaderRoot> {
   void dispose() {
     _lifecycle.dispose();
     unawaited(_shutdown.close());
+    _keepAliveBindings?.detach();
     widget.agentController?.dispose();
     widget.appUpdateRuntime?.dispose();
     widget.downloadManager?.dispose();
+    widget.keepAliveController?.dispose();
     super.dispose();
   }
 

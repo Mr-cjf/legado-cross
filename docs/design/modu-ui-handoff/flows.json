@@ -515,6 +515,16 @@
           }
         ]
       },
+      "keepAlive": {
+        "type": "离线演示（场景、手动开关、通知权限、电池优化）",
+        "notes": "仅本页内存，服务状态与手动开关分开显示；切换演示场景重置模拟结果。",
+        "sourceAnchors": {
+          "prototype/js/09a-keep-alive.js": [
+            "function createKeepAliveDemo(onChange)",
+            "let manual = false, permission = '未授权', ignored = false;"
+          ]
+        }
+      },
       "readerOrigin": {
         "type": "Element | null",
         "notes": "进入阅读器前的焦点元素，退出后恢复焦点。",
@@ -2960,6 +2970,59 @@
           ]
         }
       ]
+    },
+    {
+      "id": "flow-settings-keep-alive",
+      "title": "设置 · 后台保活",
+      "goal": "从书架经「我的」进入现有 #profile 下的后台保活分组，再回书架。沿用导航设置的 VIEW-SHELF 索引，不新增视图或路由。独立设置稿 settings-module/index.html 复用同一离线演示。",
+      "transitions": [
+        {
+          "id": "t-settings-keep-alive-toggle",
+          "from": "VIEW-SHELF",
+          "to": "VIEW-SHELF",
+          "action": "在「我的 → 后台保活」切换 Android 手动开关，查看目录摘要与服务状态。",
+          "precondition": "默认 Android 场景，手动开关关闭。",
+          "expect": "开启后显示「运行中」，关闭后显示「未运行」；任务进行中即使关闭仍显示「运行中（任务需要）」；启动受限时保留开启意愿，但状态仍为「未运行」并说明原因。",
+          "stateWrite": "仅改变 keepAlive 演示状态，目录摘要取保活服务状态。",
+          "recovery": "切回 Android 场景或刷新复位；通过主导航返回书架。",
+          "anchors": [
+            "data-settings-group=\"keep-alive\"",
+            "id=\"settings-panel-keep-alive\"",
+            "data-settings-mount=\"keep-alive\""
+          ],
+          "sourceAnchors": {
+            "prototype/js/09b-settings.js": ["createKeepAliveDemo(updateIndexStatus)", "mountFor('keep-alive').appendChild(keepAlive.panel)"],
+            "settings-module/index.html": ["createKeepAliveDemo(refreshMenu)", "panel.appendChild(keepAlive.panel)"],
+            "prototype/js/09a-keep-alive.js": ["id=\"keep-service\"", "运行中（任务需要）", "系统限制了服务启动"]
+          }
+        },
+        {
+          "id": "t-settings-keep-alive-permissions",
+          "from": "VIEW-SHELF",
+          "to": "VIEW-SHELF",
+          "action": "在后台保活组申请通知权限、请求忽略电池优化，分别模拟拒绝与允许，并试用应用设置和自启动设置。",
+          "precondition": "选中 Android 场景，未授权通知、未忽略电池优化。",
+          "expect": "通知拒绝后显示「打开通知设置」，提示通知可能不可见，不改变服务状态。电池优化先提示可能增加耗电，拒绝后可重试，允许后才显示「已忽略」。无法打开自启动设置时给出手动查找方法。",
+          "stateWrite": "仅按模拟返回值更新权限和电池状态，不调用系统设置。",
+          "recovery": "Esc 取消弹窗不改状态；拒绝后可再次操作。",
+          "sourceAnchors": {
+            "prototype/js/09a-keep-alive.js": ["id=\"keep-permission\"", "id=\"keep-battery\"", "打开通知设置", "仍在使用电池优化，可稍后再试。", "无法打开自启动设置"]
+          }
+        },
+        {
+          "id": "t-settings-keep-alive-platform",
+          "from": "VIEW-SHELF",
+          "to": "VIEW-SHELF",
+          "action": "在分组底部「离线演示」依次选择 iOS、桌面。",
+          "precondition": "已打开后台保活分组，不依赖预览宽度。",
+          "expect": "iOS 显示「仅有限后台时间」，桌面显示「不支持」。两者均禁用长期开关，权限和电池优化标为「不适用」，隐藏 Android 操作。",
+          "stateWrite": "重置共享组件内的临时场景状态，不写浏览器存储。",
+          "recovery": "切回 Android 恢复可操作状态。",
+          "sourceAnchors": {
+            "prototype/js/09a-keep-alive.js": ["id=\"keep-scene\"", "toggle.disabled = ios || desktop", "find('.keep-actions').hidden = toggle.disabled"]
+          }
+        }
+      ]
     }
   ],
   "cases": [
@@ -3626,6 +3689,32 @@
           "anchor": "id=\"handle\"",
           "reason": "边缘把手 #handle / .sidebar-handle 已确认移除（2027-01-02）：呼出入口只保留内容区横滑（非阅读页启用，左手向右 / 右手向左）与顶栏菜单按钮 #menu；关闭方式不变（#close / 反向横滑 / 选中导航项 / Esc）；DOM 中不再有 #handle 与 .sidebar-handle，抽屉宽同步为 min(64vw,240px)"
         }
+      ]
+    },
+    {
+      "id": "CASE-SETTINGS-KEEP-ALIVE",
+      "title": "后台保活的开关、系统限制与平台差异",
+      "views": ["VIEW-SHELF"],
+      "flows": ["flow-settings-keep-alive"],
+      "transitions": ["t-settings-keep-alive-toggle", "t-settings-keep-alive-permissions", "t-settings-keep-alive-platform"],
+      "precondition": "主稿从书架打开「我的」，独立稿从设置目录进入；两稿分别走查。",
+      "steps": [
+        "开启「后台保活」，先拒绝通知权限和电池优化豁免，再分别允许。",
+        "选择「Android · 任务进行中」后先开再关，再选「Android · 启动受限」并开启开关。",
+        "切至 iOS、桌面，核对状态与可用操作；返回目录核对摘要。"
+      ],
+      "expect": [
+        "权限结果与实际服务状态分列；拒绝有提示与重试路径，允许忽略电池优化后对应按钮禁用。",
+        "有任务需要时，关闭手动开关后服务仍在运行；启动受限时，开关已开启但服务未运行。",
+        "iOS 仅有系统允许的有限后台时间，桌面不支持，均不显示 Android 操作；摘要与服务状态一致。"
+      ],
+      "recovery": "切回 Android 或刷新页面；主稿通过导航回书架。",
+      "boundary": "仅演示，不申请真实权限或启动服务；正式桌面端和 Web 不显示入口。",
+      "anchors": [
+        "href=\"css/keep-alive.css\"",
+        "src=\"js/09a-keep-alive.js\"",
+        "href=\"../prototype/css/keep-alive.css\"",
+        "src=\"../prototype/js/09a-keep-alive.js\""
       ]
     }
   ],
