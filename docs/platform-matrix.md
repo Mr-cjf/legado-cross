@@ -48,7 +48,7 @@
 
 ## 整本下载与章节预加载验收（reader-unicode-preload-download，2027-01-01）
 
-> 需求文档：[reader-unicode-preload-download](versions/reader-unicode-preload-download/README.md)；视觉口径：[视觉规范 §16.5](design/modu-ui-handoff/visual-spec.md)。本需求只改 Flutter 单工程 `apps/reader`（共用 Dart 代码）＋ Android 原生壳；**没有任何一端的构建或真机验收证据**，下表「验证状态」仅为本地静态分析与离线测试事实（本机 Linux 容器：`flutter analyze --no-pub` 0 issue（exit 0）、全量 `flutter test --no-pub --concurrency=4` 4252 通过 / 0 失败 / 14 跳过，Flutter 3.50.4 / Dart 3.14.4）。
+> 需求文档：[reader-unicode-preload-download](versions/reader-unicode-preload-download/README.md)；视觉口径：[视觉规范 §16.7](design/modu-ui-handoff/visual-spec.md)。本需求只改 Flutter 单工程 `apps/reader`（共用 Dart 代码）＋ Android 原生壳；**没有任何一端的构建或真机验收证据**，下表「验证状态」仅为本地静态分析与离线测试事实（本机 Linux 容器：`flutter analyze --no-pub` 0 issue（exit 0）、全量 `flutter test --no-pub --concurrency=4` 4252 通过 / 0 失败 / 14 跳过，Flutter 3.50.4 / Dart 3.14.4）。
 
 | 端 | 本次改动范围 | 验证状态 | 证据/备注 |
 | --- | --- | --- | --- |
@@ -59,7 +59,7 @@
 | macOS | 同上 | ⬜ 待验证 | 本机无 macOS 工具链，未构建、未实机 |
 | HarmonyOS | 同上 | ❌ 暂不可行 | 无 DevEco/OpenHarmony 工具链（见上「HarmonyOS 可行性评估」），未涉及 |
 
-> 已知限制与未完成点：`@js:` 正文后处理截断不在本期；在飞章节请求无法中止（暂停/取消停在下一章之前）；六端真机、真实书源站点联网均未做（全量 `flutter test --no-pub --concurrency=4` 已于 2027-01-01 在本机 Linux 容器实跑通过：4252 通过 / 0 失败 / 14 跳过）；Android 前台服务壳未编译、未实机。预加载章数上限 24 与 `-`/`+` 步进、下载面板状态文案与进度条规格、下载入口图标与摆放顺序为「已落地 · 参数待确认」（U-38）。
+> 已知限制与未完成点：`@js:` 正文后处理截断不在本期；在飞章节请求无法中止（暂停/取消停在下一章之前）；六端真机、真实书源站点联网均未做（全量 `flutter test --no-pub --concurrency=4` 已于 2027-01-01 在本机 Linux 容器实跑通过：4252 通过 / 0 失败 / 14 跳过）；Android 前台服务壳未编译、未实机。预加载章数上限 24 与 `-`/`+` 步进、下载面板状态文案与进度条规格、下载入口图标与摆放顺序为「已落地 · 参数待确认」（U-44）。
 
 ## 构建入口
 

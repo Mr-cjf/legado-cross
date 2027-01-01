@@ -542,6 +542,76 @@ void main() {
     expect(_spreadFinder(), findsOneWidget);
   });
 
+  testWidgets('cover：重排（排版签名变化）直切，不播覆盖动画', (tester) async {
+    final controller = await _pumpReader(tester);
+
+    // 触发入口：样式面板的字号步进。改字号会改分页签名 → 重排（不换章）。
+    await tester.tap(find.byTooltip('样式设置'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.byTooltip('增大字号'));
+    await tester.pumpAndSettle();
+
+    final chapterBefore = _parsePagedLabel(_pagedLabel(tester)).$3;
+    final spreadKeyBefore = _spreadKey(tester);
+    final fontSizeBefore = controller.settings.fontSize;
+
+    await tester.tap(find.byTooltip('增大字号'));
+    await tester.pump();
+
+    expect(
+      controller.settings.fontSize,
+      greaterThan(fontSizeBefore),
+      reason: '字号步进应写回控制器',
+    );
+    expect(
+      _spreadKey(tester),
+      isNot(spreadKeyBefore),
+      reason: '改字号应换掉分页键（确实发生了重排）',
+    );
+    expect(
+      find.byKey(_underlayKey),
+      findsNothing,
+      reason: '重排直切不得保留旧页底层',
+    );
+    expect(
+      _foregroundDx(tester),
+      closeTo(0.0, 1e-6),
+      reason: '重排直切：新跨页直接到位，不从整页外滑入',
+    );
+    expect(
+      _spreadFinder(),
+      findsOneWidget,
+      reason: '重排直切：树上只有重排后的这一层跨页',
+    );
+    expect(
+      find.byKey(_foregroundKey),
+      findsOneWidget,
+      reason: '仍是 cover 形态，只是重排时不播过渡',
+    );
+
+    // 再推进一段，确认不会补播覆盖动画。
+    await tester.pump(const Duration(milliseconds: 60));
+    expect(
+      find.byKey(_underlayKey),
+      findsNothing,
+      reason: '重排后不得补播覆盖动画',
+    );
+    expect(_foregroundDx(tester), closeTo(0.0, 1e-6));
+    await tester.pumpAndSettle();
+
+    // 关闭样式面板回到正文，确认重排结果与「不换章」。
+    await tester.tapAt(const Offset(195, 8));
+    await tester.pumpAndSettle();
+    expect(find.text('翻页动画'), findsNothing, reason: '样式面板应已关闭');
+    expect(
+      _parsePagedLabel(_pagedLabel(tester)).$3,
+      chapterBefore,
+      reason: '这里是排版重排，不是换章',
+    );
+    expect(_spreadFinder(), findsOneWidget);
+    expect(find.byKey(_underlayKey), findsNothing);
+  });
+
   testWidgets('reduce motion：直切，不创建过渡层', (tester) async {
     await _pumpReader(tester, reduceMotion: true);
     final before = _parsePagedLabel(_pagedLabel(tester));
