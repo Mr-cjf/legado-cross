@@ -9,6 +9,7 @@ import '../../../core/parser/search_merger.dart';
 import '../../../core/parser/source_dispatch.dart';
 import '../../../services/app_update/app_update_manager.dart';
 import '../../../services/app_update/app_update_scheduler.dart';
+import '../../../services/reader_download/reader_download_manager.dart';
 import '../application/agent_integration_controller.dart';
 import '../data/reader_controller.dart';
 import '../data/reader_models.dart';
@@ -20,6 +21,7 @@ import 'book_search_page.dart';
 import 'book_sources_page.dart';
 import 'discover_page.dart';
 import 'image_reader_page.dart';
+import 'reader_download_sheet.dart';
 import 'reader_page.dart';
 import 'reader_theme.dart';
 import 'settings_page.dart';
@@ -40,6 +42,7 @@ class ReaderApp extends StatelessWidget {
     this.navigatorKey,
     this.appUpdateManager,
     this.appUpdateScheduler,
+    this.downloadManager,
   });
 
   final ReaderController controller;
@@ -57,6 +60,9 @@ class ReaderApp extends StatelessWidget {
   /// 阅读 App 自身更新调度器；应用恢复时通知它按需自动检查。
   final AppUpdateScheduler? appUpdateScheduler;
 
+  /// 整本下载管理器；为 null 时不显示下载入口（保持兼容）。
+  final ReaderDownloadManager? downloadManager;
+
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
@@ -70,6 +76,7 @@ class ReaderApp extends StatelessWidget {
         agentController: agentController,
         appUpdateManager: appUpdateManager,
         appUpdateScheduler: appUpdateScheduler,
+        downloadManager: downloadManager,
       ),
     );
   }
@@ -97,6 +104,7 @@ class ReaderShell extends StatefulWidget {
     this.agentController,
     this.appUpdateManager,
     this.appUpdateScheduler,
+    this.downloadManager,
   });
 
   final ReaderController controller;
@@ -108,6 +116,9 @@ class ReaderShell extends StatefulWidget {
 
   /// 阅读 App 自身更新调度器；应用恢复时通知它按需自动检查。
   final AppUpdateScheduler? appUpdateScheduler;
+
+  /// 整本下载管理器；为 null 时不显示下载入口（保持兼容）。
+  final ReaderDownloadManager? downloadManager;
 
   @override
   State<ReaderShell> createState() => _ReaderShellState();
@@ -257,6 +268,10 @@ class _ReaderShellState extends State<ReaderShell> {
       config: SettingsRouteConfig(
         settings: controller.settings,
         onSettingsChanged: (next) => unawaited(controller.updateSettings(next)),
+        // 设置页路由不随壳层重建：直接监听控制器并读取最新设置，保证设置项
+        // （如预加载章数、夜间模式）改完即在页内显示新值。
+        settingsListenable: controller,
+        settingsReader: () => controller.settings,
         agentController: widget.agentController,
         appUpdateManager: widget.appUpdateManager,
       ),
@@ -454,6 +469,17 @@ class _ReaderShellState extends State<ReaderShell> {
     unawaited(_pushDetail(shelfBook: book, openSourcePicker: openSourcePicker));
   }
 
+  /// 整本下载入口回调；未注入管理器时为 null，各页面据此隐藏下载入口。
+  ValueChanged<BookshelfBook>? get _downloadCallback =>
+      widget.downloadManager == null ? null : _openDownloadSheet;
+
+  /// 打开整本下载面板（底部弹层）；面板自身监听管理器刷新进度。
+  void _openDownloadSheet(BookshelfBook book) {
+    final manager = widget.downloadManager;
+    if (manager == null || !mounted) return;
+    unawaited(showReaderDownloadSheet(context, manager: manager, book: book));
+  }
+
   Future<void> _pushDetail({
     SearchBook? searchBook,
     BookshelfBook? shelfBook,
@@ -476,6 +502,7 @@ class _ReaderShellState extends State<ReaderShell> {
           onOpenBook: (target, {chapterIndex, chapter}) {
             unawaited(_openReader(target, initialChapterIndex: chapterIndex));
           },
+          onDownload: _downloadCallback,
         ),
       ),
     );
@@ -570,6 +597,7 @@ class _ReaderShellState extends State<ReaderShell> {
               onChapterSelected: instructChapter,
             ),
           ),
+          onDownload: _downloadCallback,
         ),
       ),
     );
@@ -595,6 +623,7 @@ class _ReaderShellState extends State<ReaderShell> {
             if (chapterIndex != null) onChapterSelected?.call(chapterIndex);
             _popNavigator(navigator);
           },
+          onDownload: _downloadCallback,
         ),
       ),
     );
@@ -691,6 +720,7 @@ class _ReaderRoute extends StatefulWidget {
     required this.onExit,
     required this.onOpenDetails,
     required this.onSwitchSource,
+    this.onDownload,
     this.initialChapterIndex,
   });
 
@@ -701,6 +731,7 @@ class _ReaderRoute extends StatefulWidget {
   final VoidCallback onExit;
   final ValueChanged<BookshelfBook> onOpenDetails;
   final ValueChanged<BookshelfBook> onSwitchSource;
+  final ValueChanged<BookshelfBook>? onDownload;
 
   @override
   State<_ReaderRoute> createState() => _ReaderRouteState();
@@ -796,6 +827,7 @@ class _ReaderRouteState extends State<_ReaderRoute> {
         onBack: widget.onExit,
         onOpenDetails: widget.onOpenDetails,
         onSwitchSource: widget.onSwitchSource,
+        onDownload: widget.onDownload,
       );
     }
     return ReaderPage(
@@ -808,6 +840,7 @@ class _ReaderRouteState extends State<_ReaderRoute> {
       onBack: widget.onExit,
       onOpenDetails: widget.onOpenDetails,
       onSwitchSource: widget.onSwitchSource,
+      onDownload: widget.onDownload,
     );
   }
 }

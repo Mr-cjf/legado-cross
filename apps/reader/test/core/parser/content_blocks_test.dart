@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:legado_cross/core/parser/content_block_extractor.dart';
 import 'package:legado_cross/core/parser/parser.dart';
 
 import '../../support/modu_fixtures.dart';
@@ -180,6 +181,48 @@ void main() {
       expect(broken, hasLength(1));
       expect(broken.single.isImage, isTrue);
       expect(broken.single.src, isNotEmpty);
+    });
+  });
+
+  group('buildPageContentBlocks 文本块字面 Unicode 转义', () {
+    List<ContentBlock> build(List<String> values) => buildPageContentBlocks(
+      values: values,
+      pageUrl: 'https://comic.test/c/1',
+      referer: 'https://comic.test/',
+      selector: '#content@html',
+      imageSourceHint: ContentBlockSources.domHtml,
+      seenImageSrcs: <String>{},
+    );
+
+    test('普通文本值里的字面 \\uXXXX 解码，其它转义原样保留', () {
+      final blocks = build(const <String>[
+        r'\u53ea\u3002\n\u7b2c\u4e8c\u6bb5\u3002',
+      ]);
+      expect(blocks, hasLength(1));
+      expect(blocks.single.isText, isTrue);
+      expect(blocks.single.text, r'只。\n第二段。');
+    });
+
+    test('HTML 片段里的文本节点含字面 \\uXXXX 时同样解码', () {
+      final blocks = build(const <String>[
+        r'<p>\u7b2c\u4e00\u6bb5\u3002</p>'
+            r'<img src="https://img.test/1.jpg">'
+            r'<p>\u7b2c\u4e8c\u6bb5\u3002</p>',
+      ]);
+      expect(blocks.map((block) => block.type).toList(), <String>[
+        ContentBlock.typeText,
+        ContentBlock.typeImage,
+        ContentBlock.typeText,
+      ]);
+      expect(blocks[0].text, '第一段。');
+      expect(blocks[1].src, 'https://img.test/1.jpg');
+      expect(blocks[2].text, '第二段。');
+    });
+
+    test('已解码文本与双反斜杠文本保持幂等', () {
+      final blocks = build(const <String>['正常正文。', r'\\u0041']);
+      expect(blocks, hasLength(1), reason: '相邻文本块合并为一个文本块');
+      expect(blocks.single.text, '正常正文。\n\\\\u0041');
     });
   });
 }

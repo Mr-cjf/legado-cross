@@ -35,6 +35,7 @@ class BookDetailPage extends StatefulWidget {
     super.key,
     required this.controller,
     required this.onOpenBook,
+    this.onDownload,
     this.searchBook,
     this.shelfBook,
     this.candidates = const [],
@@ -47,6 +48,9 @@ class BookDetailPage extends StatefulWidget {
 
   final ReaderController controller;
   final DetailOpenBookCallback onOpenBook;
+
+  /// 整本下载入口；为 null 时不显示「下载整本」按钮（保持兼容）。
+  final ValueChanged<BookshelfBook>? onDownload;
   final SearchBook? searchBook;
   final BookshelfBook? shelfBook;
   final List<SearchBook> candidates;
@@ -845,6 +849,13 @@ class _BookDetailPageState extends State<BookDetailPage> {
     }
   }
 
+  /// 打开整本下载面板：优先传入书架上最新的书籍快照（含目录地址与来源名称），
+  /// 未入架时用详情页当前拼装的书目信息。
+  void _downloadBook() {
+    if (_busy || _pickingSource) return;
+    widget.onDownload?.call(_controller.findBook(_book.id) ?? _bookForShelf);
+  }
+
   static String _firstText(String? first, [String? second, String? third]) {
     for (final text in [first, second, third]) {
       if (text != null && text.trim().isNotEmpty) return text.trim();
@@ -1198,6 +1209,13 @@ class _BookDetailPageState extends State<BookDetailPage> {
               OutlinedButton(
                 onPressed: locked ? null : _addToShelf,
                 child: const Text('放入书架'),
+              ),
+            if (widget.onDownload != null)
+              OutlinedButton.icon(
+                key: const ValueKey<String>('book-detail-download'),
+                onPressed: locked ? null : _downloadBook,
+                icon: const Icon(Icons.download_rounded, size: 18),
+                label: const Text('下载整本'),
               ),
             FilledButton(
               focusNode: _readFocus,

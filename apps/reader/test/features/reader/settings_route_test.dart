@@ -245,4 +245,51 @@ void main() {
       expect(tester.takeException(), isNull);
     });
   });
+
+  group('设置来源实时刷新', () {
+    testWidgets('注入 settingsListenable 后分组跟随最新设置重建', (tester) async {
+      final notifier = ValueNotifier<ReaderSettings>(
+        ReaderSettings.moduDefaults,
+      );
+      addTearDown(notifier.dispose);
+      final config = SettingsRouteConfig(
+        settings: notifier.value,
+        onSettingsChanged: (next) => notifier.value = next,
+        settingsListenable: notifier,
+        settingsReader: () => notifier.value,
+        version: const AppVersion('1.2.0', 120),
+      );
+      await _pump(tester, buildSettingsRoute(config: config));
+
+      await _openGroup(tester, SettingsGroupId.appearance);
+      expect(find.text('未开启'), findsOneWidget);
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(SettingsAppearanceSection.preloadValueKey),
+            )
+            .data,
+        '1 章',
+      );
+
+      // 设置页路由不重建：值由 settingsReader 读最新设置、由监听驱动重建。
+      await tester.tap(find.byKey(SettingsAppearanceSection.nightModeRowKey));
+      await tester.pumpAndSettle();
+      expect(notifier.value.themeId, ReaderThemeId.night);
+      expect(find.text('已开启'), findsOneWidget);
+
+      await tester.tap(find.byKey(SettingsAppearanceSection.preloadIncreaseKey));
+      await tester.pumpAndSettle();
+      expect(notifier.value.preloadChapterCount, 2);
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(SettingsAppearanceSection.preloadValueKey),
+            )
+            .data,
+        '2 章',
+      );
+      expect(tester.takeException(), isNull);
+    });
+  });
 }

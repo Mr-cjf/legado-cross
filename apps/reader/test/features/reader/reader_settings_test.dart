@@ -293,4 +293,114 @@ void main() {
       expect(base == defaults, isFalse);
     });
   });
+
+  group('预加载章数 preloadChapterCount', () {
+    const defaults = ReaderSettings.defaults;
+
+    test('默认 1 章，区间 0..24，0 表示关闭', () {
+      expect(defaults.preloadChapterCount, 1);
+      expect(const ReaderSettings().preloadChapterCount, 1);
+      expect(ReaderSettings.defaultPreloadChapterCount, 1);
+      expect(ReaderSettings.minPreloadChapterCount, 0);
+      expect(ReaderSettings.maxPreloadChapterCount, 24);
+      expect(
+        const ReaderSettings(preloadChapterCount: 0).preloadChapterCount,
+        0,
+      );
+      expect(
+        const ReaderSettings(preloadChapterCount: 24).preloadChapterCount,
+        24,
+      );
+    });
+
+    test('copyWith 越界值收敛到 0..24', () {
+      expect(defaults.copyWith(preloadChapterCount: -1).preloadChapterCount, 0);
+      expect(defaults.copyWith(preloadChapterCount: -99).preloadChapterCount, 0);
+      expect(
+        defaults.copyWith(preloadChapterCount: 25).preloadChapterCount,
+        ReaderSettings.maxPreloadChapterCount,
+      );
+      expect(
+        defaults.copyWith(preloadChapterCount: 999).preloadChapterCount,
+        ReaderSettings.maxPreloadChapterCount,
+      );
+      expect(defaults.copyWith(preloadChapterCount: 0).preloadChapterCount, 0);
+      expect(defaults.copyWith(preloadChapterCount: 8).preloadChapterCount, 8);
+    });
+
+    test('copyWith 未指定时保持原值', () {
+      final eight = defaults.copyWith(preloadChapterCount: 8);
+      final styled = eight.copyWith(fontSize: 24);
+      expect(styled.preloadChapterCount, 8);
+      expect(styled.fontSize, 24);
+    });
+
+    test('JSON 往返保留预加载章数且完全相等', () {
+      final custom = defaults.copyWith(preloadChapterCount: 6);
+      final encoded = custom.toJson();
+      expect(encoded['preloadChapterCount'], 6);
+      final restored = ReaderSettings.fromJson(jsonDecode(jsonEncode(encoded)));
+      expect(restored.preloadChapterCount, 6);
+      expect(restored, custom);
+      expect(restored.hashCode, custom.hashCode);
+    });
+
+    test('旧数据缺字段时默认 1 章', () {
+      final legacy = <String, dynamic>{'fontSize': 22, 'themeId': 'night'};
+      expect(legacy.containsKey('preloadChapterCount'), isFalse);
+      final parsed = ReaderSettings.fromJson(legacy);
+      expect(parsed.preloadChapterCount, ReaderSettings.defaultPreloadChapterCount);
+      expect(parsed.fontSize, 22);
+      expect(parsed.themeId, ReaderThemeId.night);
+    });
+
+    test('非法与越界值归一化到 0..24', () {
+      expect(
+        ReaderSettings.fromJson(<String, dynamic>{
+          'preloadChapterCount': '不是数字',
+        }).preloadChapterCount,
+        ReaderSettings.defaultPreloadChapterCount,
+      );
+      expect(
+        ReaderSettings.fromJson(<String, dynamic>{'preloadChapterCount': true})
+            .preloadChapterCount,
+        ReaderSettings.defaultPreloadChapterCount,
+      );
+      expect(
+        ReaderSettings.fromJson(<String, dynamic>{'preloadChapterCount': null})
+            .preloadChapterCount,
+        ReaderSettings.defaultPreloadChapterCount,
+      );
+      expect(
+        ReaderSettings.fromJson(<String, dynamic>{'preloadChapterCount': 99})
+            .preloadChapterCount,
+        ReaderSettings.maxPreloadChapterCount,
+      );
+      expect(
+        ReaderSettings.fromJson(<String, dynamic>{'preloadChapterCount': -5})
+            .preloadChapterCount,
+        ReaderSettings.minPreloadChapterCount,
+      );
+      expect(
+        ReaderSettings.fromJson(<String, dynamic>{'preloadChapterCount': '3'})
+            .preloadChapterCount,
+        3,
+      );
+      expect(
+        ReaderSettings.fromJson(<String, dynamic>{'preloadChapterCount': 0})
+            .preloadChapterCount,
+        0,
+      );
+    });
+
+    test('相等性与哈希包含预加载章数', () {
+      final base = defaults.copyWith(preloadChapterCount: 4);
+      final same = defaults.copyWith(preloadChapterCount: 4);
+      final other = defaults.copyWith(preloadChapterCount: 5);
+      expect(base, same);
+      expect(base.hashCode, same.hashCode);
+      expect(base == other, isFalse);
+      expect(base == defaults, isFalse);
+    });
+  });
 }
