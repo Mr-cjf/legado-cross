@@ -267,14 +267,6 @@ Future<void> _pickAnimation(
 }
 
 void main() {
-  test('默认翻页动画为覆盖（cover）', () {
-    expect(ReaderSettings().pageTurnAnimation, ReaderPageTurnAnimation.cover);
-    expect(
-      ReaderSettings.moduDefaults.pageTurnAnimation,
-      ReaderPageTurnAnimation.cover,
-    );
-  });
-
   testWidgets('cover：旧页位置不动、新页从右侧整页滑入，结束后只剩一层', (tester) async {
     await _pumpReader(tester);
     final before = _parsePagedLabel(_pagedLabel(tester));

@@ -60,13 +60,13 @@
 ### 翻页动画（已落地，默认 cover）
 
 - 设置项「界面 → 翻页动画」：滑淡（`slideFade`）/ 覆盖（`cover`，**已确认默认**）/ 无动画（`none`）。cover：旧页位置与透明度不变，下一页从右侧、上一页从左侧整页滑入（`easeOutCubic`），前缘淡阴影，280 ms 后移除旧页（`_CoverPageTurn.duration`，`reader_page.dart:4018–4150`）；滑淡沿用 210 ms 淡变（`switchInCurve: easeOutCubic` 入 / `switchOutCurve: easeInCubic` 出）与 4.5% 短距离滑入（`easeOutCubic`）；无动画与减少动效直接替换。仅文字分页模式播放，滚动与图片阅读保留各自手势。
-- 实现：`ReaderSettings.pageTurnAnimation` 默认 `ReaderPageTurnAnimation.cover`，`toJson` 键 `pageTurnAnimation`，缺字段或非法值回退 `cover`（`reader_settings.dart:145–153、203、276–277、344、364、425–429`）；设置项分段选择在 `reader_style_panel.dart:275–283`；渲染分支 `_buildPagedBody`（`reader_page.dart:3478–3507`）与 `_CoverPageTurn`（`:4018–4150`）。定向测试 `reader_page_turn_animation_test.dart` 14 条通过，`flutter analyze` 零 issue。
+- 实现：`ReaderSettings.pageTurnAnimation` 默认 `ReaderPageTurnAnimation.cover`，`toJson` 键 `pageTurnAnimation`，缺字段或非法值回退 `cover`（`reader_settings.dart:145–153、203、276–277、344、364、425–429`）；设置项分段选择在 `reader_style_panel.dart:275–283`；渲染分支 `_buildPagedBody`（`reader_page.dart:3478–3507`）与 `_CoverPageTurn`（`:4018–4150`）。定向测试 `reader_page_turn_animation_test.dart` 13 条通过，`flutter analyze` 零 issue。
 
 ## 阶段成果
 
 - **阶段一（文档口径统一）**：已落地。修正 [视觉规范](../../design/modu-ui-handoff/visual-spec.md) 与交接文档中已过期的「待同步 / 待落地」双口径（侧边栏 0.64 / 240、去把手、沉浸浮层与小进度、`hideStatusBar`），清理旧「边缘把手」文案；`pageTurnAnimation` 随后在阶段三落地并统一为「已落地」。
 - **阶段二（已落地能力核实）**：已落地。仅通过源码阅读核实上述锚点，本轮修复器未运行 `flutter test` / `flutter analyze`（不属本文档任务范围）。
-- **阶段三（翻页动画实现）**：已落地。`pageTurnAnimation` 的存储、设置项与 cover 过渡已实现并通过定向测试（`reader_page_turn_animation_test.dart` 14 条；`flutter analyze` 零 issue）。
+- **阶段三（翻页动画实现）**：已落地。`pageTurnAnimation` 的存储、设置项与 cover 过渡已实现并通过定向测试（`reader_page_turn_animation_test.dart` 13 条；`flutter analyze` 零 issue）。
 - **静态校验**：`python3 docs/design/modu-ui-handoff/validate_flows.py` 退出码 0（views=8 flows=11 transitions=68 cases=12 fixtures=4；真实 DOM 锚点 115/115、源码定位 444/444、失败 0；动态 91 条待浏览器验证；合计 673）。该脚本只证明结构与锚点一致，不判 UI 或交互验收。
 - **未验证**：真机触控与系统返回手势冲突、读屏（VoiceOver / TalkBack）、隐藏状态栏的平台授权与恢复、跨断点与紧凑横屏实机表现。
 
@@ -75,7 +75,7 @@
 - [x] 移动档抽屉宽度 `min(64vw, 240px)`、圆角 18，边缘把手在 Web 原型与 Flutter 均已移除。依据：Web 原型 `responsive.css` / `02-nav.js` 与 `sidebar_navigation.dart:407–411`。
 - [x] 文字阅读菜单显隐不改变正文约束、分页键与滚动偏移（同一 `Stack`），底部小进度 36px 高。依据：`reader_page.dart:2006–2030、3809–3853`（源码核实，未跑 Flutter 测试）。
 - [x] 「隐藏状态栏」开关默认关闭、桌面禁用并说明仅移动端。依据：`reader_settings.dart:202、271–274`、`reader_style_panel.dart:287–318`、`reader_page.dart:430、1088`。
-- [x] 翻页动画 `pageTurnAnimation` 设置与 cover 过渡实现并通过测试。依据：`reader_settings.dart:145–153、203、276–277、344、364、425–429`、`reader_style_panel.dart:275–283`、`reader_page.dart:3478–3507、4018–4150`；`reader_page_turn_animation_test.dart` 14 条通过、`flutter analyze` 零 issue。
+- [x] 翻页动画 `pageTurnAnimation` 设置与 cover 过渡实现并通过测试。依据：`reader_settings.dart:145–153、203、276–277、344、364、425–429`、`reader_style_panel.dart:275–283`、`reader_page.dart:3478–3507、4018–4150`；`reader_page_turn_animation_test.dart` 13 条通过、`flutter analyze` 零 issue。
 - [ ] 真机触控、系统返回手势冲突、读屏与隐藏状态栏平台行为验证。本轮未验证。
 - [x] `validate_flows.py` 退出码 0（见阶段成果，静态检查不判 UI 验收）。
 - [x] 视觉规范、设计稿 README、原型文案与本文档口径一致（`pageTurnAnimation` 统一为「已落地」）。
@@ -85,7 +85,7 @@
 - U-17（抽屉宽度 `min(64vw, 240px)`）、U-18（移除边缘把手）、U-33（呼出 / 关闭方式与中间横滑适用范围）已确认并落地。
 - U-41（浮层显隐 ~200 ms、顶栏距上 14px / 底栏距下 18px、小进度样式、点按区域 27%–73%）按「已落地 · 参数待确认」登记；实现复用 `ReaderMotion.fast` 180 ms。
 - U-42（隐藏状态栏平台限制与系统授权）按「已落地 · 参数待确认」登记，真机行为待验证。
-- U-43（翻页动画选项与默认值）已确认默认 `cover`，已落地（`reader_page_turn_animation_test.dart` 14 条通过）。
+- U-43（翻页动画选项与默认值）已确认默认 `cover`，已落地（`reader_page_turn_animation_test.dart` 13 条通过）。
 - 其余待确认（U-19～U-21 圆角 / 阈值 / 遮罩参数）沿用 [视觉规范](../../design/modu-ui-handoff/visual-spec.md) §15。
 
 ## 关联文档
