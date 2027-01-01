@@ -932,7 +932,7 @@ jobs:
           channel: stable
           cache: true
       - run: flutter pub get
-      - run: flutter test --total-shards=4 --shard-index=${{ matrix.shard }} --concurrency=4
+      - run: flutter test --total-shards=4 --shard-index=${{ matrix.shard }} --concurrency=2
 
   build-summary:
     name: >-
