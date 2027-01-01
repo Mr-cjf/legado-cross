@@ -135,13 +135,17 @@ Finder _metaText(String text) => find.byElementPredicate(
 
 Finder _title(String text) => _metaText(text);
 
-/// 展开移动档悬浮抽屉：抽屉默认收起在屏外，点击屏内边缘把手展开后再点导航。
+/// 展开移动档悬浮抽屉：抽屉默认收起在屏外，点击顶栏菜单按钮展开后再点导航。
 Future<void> _openDrawer(WidgetTester tester) async {
-  final handle = find
-      .byKey(const ValueKey<String>('sidebar-edge-handle'))
+  final menu = find
+      .byWidgetPredicate(
+        (widget) =>
+            widget.key is ValueKey<String> &&
+            (widget.key! as ValueKey<String>).value.endsWith('-menu-button'),
+      )
       .hitTestable();
-  expect(handle, findsOneWidget, reason: '移动档收起时应在屏内提供边缘把手');
-  await tester.tap(handle);
+  expect(menu, findsOneWidget, reason: '移动档收起时由顶栏菜单按钮呼出抽屉');
+  await tester.tap(menu);
   await tester.pumpAndSettle();
 }
 
@@ -258,17 +262,17 @@ void main() {
     await tester.tap(addButton);
     expect(actions, ['search', 'import']);
 
-    // 手机悬浮抽屉（宽 min(78vw,288)=249.6）默认收起在屏外，正文满宽零占位；
+    // 手机悬浮抽屉（宽 min(64vw,240)=204.8）默认收起在屏外，正文满宽零占位；
     // 展开后主要入口可见并触发回调。
     expect(find.byType(NavigationBar), findsNothing);
     expect(find.byType(ShelfSidebar), findsOneWidget);
     expect(
       tester.getSize(find.byType(ShelfSidebar)).width,
-      closeTo(249.6, 0.01),
+      closeTo(204.8, 0.01),
     );
     expect(
       tester.getTopLeft(find.byType(ShelfSidebar)).dx,
-      closeTo(-249.6, 0.01),
+      closeTo(-204.8, 0.01),
     );
     final workspace = tester.getRect(
       find.byKey(const ValueKey('shelf-workspace')),
@@ -308,7 +312,7 @@ void main() {
           .first,
     );
     await tester.pumpAndSettle();
-    // 屏左缘 44px 边缘把手可能盖住首列卡片书名中心；书名本身仍在视口内，
+    // 收起态无边缘把手；书名本身仍在视口内，
     // 点击卡片本体打开阅读。
     final titleRect = tester.getRect(_title('看潮'));
     expect(titleRect.top, greaterThanOrEqualTo(0));
@@ -424,7 +428,7 @@ void main() {
   testWidgets('紧凑横屏短高下书架、搜书与详情页无布局错误且主要操作可见', (tester) async {
     const landscape = Size(644, 360);
 
-    // 书架：平板档悬浮抽屉（宽 min(78vw,288)=288）收起在屏外，正文满宽 + 顶栏隐藏副标题。
+    // 书架：平板档悬浮抽屉（宽 min(64vw,240)=240）收起在屏外，正文满宽 + 顶栏隐藏副标题。
     final services = createDefaultAppServices(
       initialSources: [_source, _second],
     );
@@ -450,8 +454,8 @@ void main() {
     );
     expect(tester.takeException(), isNull);
     expect(find.byType(ShelfSidebar), findsOneWidget);
-    expect(tester.getSize(find.byType(ShelfSidebar)).width, 288);
-    expect(tester.getTopLeft(find.byType(ShelfSidebar)).dx, -288);
+    expect(tester.getSize(find.byType(ShelfSidebar)).width, 240);
+    expect(tester.getTopLeft(find.byType(ShelfSidebar)).dx, -240);
     final shelfWorkspace = tester.getRect(
       find.byKey(const ValueKey('shelf-workspace')),
     );
@@ -591,7 +595,7 @@ void main() {
   testWidgets('书架同一 State 跨 360/600 与 1199/1200 切换保留查找词与结果，抽屉与 232 侧栏对应', (
     tester,
   ) async {
-    // 手机 / 平板为宽 min(78vw,288) 的悬浮抽屉（默认收起在屏外、正文满宽），
+    // 手机 / 平板为宽 min(64vw,240) 的悬浮抽屉（默认收起在屏外、正文满宽），
     // 桌面 ≥1200 常驻 232px；360 宽保留手机路径，599/600 边界由下方专门用例覆盖。
     final services = createDefaultAppServices(
       initialSources: [_source, _second],
@@ -620,12 +624,12 @@ void main() {
       size: const Size(360, 700),
     );
 
-    // 360 宽（<600 手机档）：无底部标签栏，悬浮抽屉宽 min(78vw,288)=280.8 且收起在屏外，正文满宽。
+    // 360 宽（<600 手机档）：无底部标签栏，悬浮抽屉宽 min(64vw,240)=230.4 且收起在屏外，正文满宽。
     expect(tester.takeException(), isNull);
     expect(find.byType(NavigationBar), findsNothing);
     expect(find.byType(ShelfSidebar), findsOneWidget);
-    expect(tester.getSize(find.byType(ShelfSidebar)).width, 280.8);
-    expect(tester.getTopLeft(find.byType(ShelfSidebar)).dx, -280.8);
+    expect(tester.getSize(find.byType(ShelfSidebar)).width, 230.4);
+    expect(tester.getTopLeft(find.byType(ShelfSidebar)).dx, -230.4);
     final phoneWorkspace = tester.getRect(
       find.byKey(const ValueKey('shelf-workspace')),
     );
@@ -655,13 +659,13 @@ void main() {
     expect(_title('看潮'), findsOneWidget);
     expect(_title('退潮'), findsNothing);
 
-    // 600 宽（平板起始）：无底部标签栏，悬浮抽屉宽 288 且收起在屏外、正文满宽，查找词与匹配结果保留。
+    // 600 宽（平板起始）：无底部标签栏，悬浮抽屉宽 240 且收起在屏外、正文满宽，查找词与匹配结果保留。
     tester.view.physicalSize = const Size(600, 700);
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
     expect(find.byType(NavigationBar), findsNothing);
-    expect(tester.getSize(find.byType(ShelfSidebar)).width, 288);
-    expect(tester.getTopLeft(find.byType(ShelfSidebar)).dx, -288);
+    expect(tester.getSize(find.byType(ShelfSidebar)).width, 240);
+    expect(tester.getTopLeft(find.byType(ShelfSidebar)).dx, -240);
     expect(
       tester.getRect(find.byKey(const ValueKey('shelf-workspace'))).left,
       0,
@@ -673,12 +677,12 @@ void main() {
     expect(_title('退潮'), findsNothing);
     expect(_title('看潮').hitTestable(), findsOneWidget);
 
-    // 1199 宽仍为平板悬浮抽屉（宽 288，收起在屏外），查找词保持。
+    // 1199 宽仍为平板悬浮抽屉（宽 240，收起在屏外），查找词保持。
     tester.view.physicalSize = const Size(1199, 700);
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
-    expect(tester.getSize(find.byType(ShelfSidebar)).width, 288);
-    expect(tester.getTopLeft(find.byType(ShelfSidebar)).dx, -288);
+    expect(tester.getSize(find.byType(ShelfSidebar)).width, 240);
+    expect(tester.getTopLeft(find.byType(ShelfSidebar)).dx, -240);
     expect(
       tester.widget<TextField>(find.byType(TextField)).controller!.text,
       '看潮',
@@ -719,8 +723,8 @@ void main() {
     await tester.tap(find.byTooltip('关闭书架内查找'));
     await tester.pumpAndSettle();
     expect(find.byType(ShelfSidebar), findsOneWidget);
-    expect(tester.getSize(find.byType(ShelfSidebar)).width, 280.8);
-    expect(tester.getTopLeft(find.byType(ShelfSidebar)).dx, -280.8);
+    expect(tester.getSize(find.byType(ShelfSidebar)).width, 230.4);
+    expect(tester.getTopLeft(find.byType(ShelfSidebar)).dx, -230.4);
     expect(_title('退潮').hitTestable(), findsOneWidget);
     await _openDrawer(tester);
     await tester.tap(find.byKey(const ValueKey<String>('shelf-nav-discover')));
@@ -756,11 +760,11 @@ void main() {
     );
 
     // 599 宽（<600，紧凑 3 列网格）：网络书卡片完整显示作者与书源，无底部溢出；
-    // 手机悬浮抽屉宽 min(78vw,288)=288 且收起在屏外，正文满宽。
+    // 手机悬浮抽屉宽 min(64vw,240)=240 且收起在屏外，正文满宽。
     expect(tester.takeException(), isNull);
     expect(find.byType(ShelfSidebar), findsOneWidget);
-    expect(tester.getSize(find.byType(ShelfSidebar)).width, 288);
-    expect(tester.getTopLeft(find.byType(ShelfSidebar)).dx, -288);
+    expect(tester.getSize(find.byType(ShelfSidebar)).width, 240);
+    expect(tester.getTopLeft(find.byType(ShelfSidebar)).dx, -240);
     expect(
       tester.getRect(find.byKey(const ValueKey('shelf-workspace'))).width,
       599,
@@ -788,12 +792,12 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('1 本书'), findsOneWidget);
 
-    // 600 宽（平板起始）：悬浮抽屉宽 288 仍收起在屏外，查找词保持，网格仍展示作者与来源。
+    // 600 宽（平板起始）：悬浮抽屉宽 240 仍收起在屏外，查找词保持，网格仍展示作者与来源。
     tester.view.physicalSize = const Size(600, 700);
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
-    expect(tester.getSize(find.byType(ShelfSidebar)).width, 288);
-    expect(tester.getTopLeft(find.byType(ShelfSidebar)).dx, -288);
+    expect(tester.getSize(find.byType(ShelfSidebar)).width, 240);
+    expect(tester.getTopLeft(find.byType(ShelfSidebar)).dx, -240);
     expect(
       tester.widget<TextField>(find.byType(TextField)).controller!.text,
       '看潮',

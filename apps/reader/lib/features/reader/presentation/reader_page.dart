@@ -5,7 +5,8 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
-import 'package:flutter/services.dart' show KeyDownEvent, LogicalKeyboardKey;
+import 'package:flutter/services.dart'
+    show KeyDownEvent, LogicalKeyboardKey, SystemChrome, SystemUiMode;
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/parser/offline_sample.dart';
@@ -88,6 +89,9 @@ class _ReaderPageState extends State<ReaderPage>
     with WidgetsBindingObserver, SingleTickerProviderStateMixin {
   static final _sessionPapers = Expando<ReaderPaperPreferences>();
   static const _imageProgressUnits = 10000;
+  /// 菜单收起时底部小进度行的高度：文字阅读在两种菜单状态下都留出同样的
+  /// 页脚，末行不会被小进度压住，菜单显隐也不改正文约束与分页键。
+  static const double _smallProgressHeight = 36.0;
 
   // ---- 样式 ----
   late ReaderSettings _settings;
@@ -191,8 +195,15 @@ class _ReaderPageState extends State<ReaderPage>
 
   // ---- 界面状态 ----
   bool _chromeVisible = true;
-  /// 正文子树宿主：菜单显隐会在 Column / Stack 之间换结构，用 GlobalKey 保留
-  /// 子树，滚动位置与已排版内容不会因切换菜单被重建。
+
+  /// 是否已按偏好隐藏系统状态栏（只在移动端阅读期间生效，离开或关闭即恢复）。
+  bool _statusBarHidden = false;
+
+  /// 回到前台时阅读路由被自己的弹层盖住，系统栏重设推迟到弹层关闭后补做。
+  bool _statusBarReapplyPending = false;
+
+  /// 正文子树宿主：菜单显隐只改浮层可见性（图文流仍会换 Column / Stack），
+  /// 用 GlobalKey 保留子树，滚动位置与已排版内容不会因切换菜单被重建。
   final _bodyHostKey = GlobalKey(debugLabel: '阅读正文宿主');
   bool? _tocSideOpen;
   bool? _styleSideOpen;
@@ -260,6 +271,7 @@ class _ReaderPageState extends State<ReaderPage>
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       ScaffoldMessenger.maybeOf(context)?.hideCurrentSnackBar();
+      unawaited(_applyStatusBarPreference());
     });
     unawaited(_loadInitial());
   }
@@ -378,11 +390,17 @@ class _ReaderPageState extends State<ReaderPage>
     if (MediaQuery.disableAnimationsOf(context) || viewportChanged) {
       _skipThemeReveal();
     }
+    // 阅读路由重新成为前台（自己的弹层关闭）时补做被推迟的系统栏重设。
+    if (_statusBarReapplyPending && ModalRoute.of(context)?.isCurrent == true) {
+      _statusBarReapplyPending = false;
+      unawaited(_applyStatusBarPreference(force: true));
+    }
   }
 
   @override
   void dispose() {
     _dismissStyleSheetRoute();
+    _restoreStatusBar();
     WidgetsBinding.instance.removeObserver(this);
     if (!_leaving) unawaited(_persistProgress(immediate: true));
     unawaited(widget.controller.flush());
@@ -407,6 +425,13 @@ class _ReaderPageState extends State<ReaderPage>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      // 前后台切换只在阅读路由仍处于前台时重设系统栏偏好。
+      if (_statusBarHidden || _settings.hideStatusBar) {
+        unawaited(_applyStatusBarPreference(force: true));
+      }
+      return;
+    }
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.inactive ||
         state == AppLifecycleState.hidden) {
@@ -824,13 +849,23 @@ class _ReaderPageState extends State<ReaderPage>
   void _applySettings(ReaderSettings next) {
     if (next == _settings) return;
     if (!mounted) return;
+    // 只改动画 / 状态栏偏好不触碰排版：滚动模式不必走滚动位置恢复。
+    final layoutChanged =
+        _settings.copyWith(
+          pageTurnAnimation: next.pageTurnAnimation,
+          hideStatusBar: next.hideStatusBar,
+        ) !=
+        next;
     setState(() {
-      if (_activeMode == ReaderPageMode.scroll && !_imageMode) {
+      if (layoutChanged &&
+          _activeMode == ReaderPageMode.scroll &&
+          !_imageMode) {
         _scrollRestoreFraction = _scrollFraction;
         _scrollNeedRestore = true;
       }
       _settings = next;
     });
+    unawaited(_applyStatusBarPreference());
     unawaited(widget.controller.updateSettings(next));
   }
 
@@ -1036,6 +1071,59 @@ class _ReaderPageState extends State<ReaderPage>
     });
   }
 
+  /// 隐藏状态栏只在移动端阅读期间生效；桌面保持系统窗口标题栏与任务栏原状
+  /// （iOS 宿主视图控制器对状态栏可见性的支持仍待真机核验）。
+  bool get _supportsSystemStatusBar {
+    final platform = Theme.of(context).platform;
+    return platform == TargetPlatform.android || platform == TargetPlatform.iOS;
+  }
+
+  /// 按当前偏好与阅读路由前台状态应用系统栏模式。
+  ///
+  /// 普通菜单显隐不调用系统栏 API：只有开启或关闭「隐藏状态栏」、退出阅读
+  /// 或回到前台时才会调用。系统拒绝隐藏时吞掉异常，阅读页继续按安全区避让。
+  Future<void> _applyStatusBarPreference({bool force = false}) async {
+    if (!mounted) return;
+    // 桌面平台永不触碰系统栏 API（系统窗口标题栏与任务栏保持原状），
+    // 也从未隐藏过系统栏，因此无需恢复调用。
+    if (!_supportsSystemStatusBar) {
+      _statusBarReapplyPending = false;
+      _statusBarHidden = false;
+      return;
+    }
+    final desired = _settings.hideStatusBar;
+    if (!force && desired == _statusBarHidden) return;
+    // 回到前台重设时只在阅读路由仍处于前台时执行；用户在界面面板里切换开关
+    // 时即使面板弹层盖在阅读页上也要立即按新偏好生效。
+    if (force && desired && ModalRoute.of(context)?.isCurrent == false) {
+      // 弹层（样式面板）盖在阅读页上：等它关闭后在 _openStyle 里补做。
+      _statusBarReapplyPending = true;
+      return;
+    }
+    _statusBarReapplyPending = false;
+    _statusBarHidden = desired;
+    await _setSystemUiMode(
+      desired ? SystemUiMode.immersiveSticky : SystemUiMode.edgeToEdge,
+    );
+  }
+
+  /// 退出阅读或卸载阅读页时恢复系统栏（Android 为 edge-to-edge 全栏可见，
+  /// iOS 恢复状态栏与底部指示条），再次进入时重新应用偏好。
+  void _restoreStatusBar() {
+    _statusBarReapplyPending = false;
+    if (!_statusBarHidden) return;
+    _statusBarHidden = false;
+    unawaited(_setSystemUiMode(SystemUiMode.edgeToEdge));
+  }
+
+  Future<void> _setSystemUiMode(SystemUiMode mode) async {
+    try {
+      await SystemChrome.setEnabledSystemUIMode(mode);
+    } catch (_) {
+      // 平台不支持或被系统拒绝时忽略：阅读页继续按安全区避让系统栏。
+    }
+  }
+
   void _turnPage(int delta) {
     final pagination = _pagination;
     if (pagination == null || _chapter == null || _chapterLoading) return;
@@ -1169,6 +1257,7 @@ class _ReaderPageState extends State<ReaderPage>
         }
       }
       _leaving = true;
+      _restoreStatusBar();
       _rotation.clearOnExit();
       _rotationTarget = null;
       unawaited(widget.controller.flush());
@@ -1868,6 +1957,7 @@ class _ReaderPageState extends State<ReaderPage>
     final topRegion = _ChromeRegion(
       key: const ValueKey('reader-top-chrome'),
       visible: chromeVisible,
+      slideOffset: const Offset(0, -0.19),
       child: _imageMode
           ? _buildImageHeader(palette)
           : _buildTopBar(palette, compactLandscape: compactLandscape),
@@ -1875,12 +1965,12 @@ class _ReaderPageState extends State<ReaderPage>
     final bottomRegion = _ChromeRegion(
       key: const ValueKey('reader-bottom-dock'),
       visible: chromeVisible,
+      slideOffset: const Offset(0, 0.18),
       child: _imageMode
           ? _buildImageControls(palette, bottom)
           : _buildTextDock(palette, bottom, compactLandscape: compactLandscape),
     );
-    // 菜单显隐会切换 Column / Stack 结构：正文子树挂 GlobalKey 保留，
-    // 滚动位置与已排版内容不因切换菜单重建。
+    // 正文子树挂 GlobalKey：菜单显隐只改浮层可见性，不重建正文、不换结构。
     final body = KeyedSubtree(
       key: _bodyHostKey,
       child: RefreshIndicator(
@@ -1891,24 +1981,134 @@ class _ReaderPageState extends State<ReaderPage>
         child: _buildBodyArea(mode: mode),
       ),
     );
-    if (chromeVisible) {
-      // 菜单可见时正文让出顶/底栏的真实高度：分页按避让后的高度排版、
-      // 滚动按避让后的视口滚动，底栏不再盖住正文末行。
-      return Column(
+    if (_imageMode) {
+      // 图文阅读维持原有分层：菜单可见时让出顶/底栏高度，隐藏时图片铺满整屏。
+      if (chromeVisible) {
+        return Column(
+          children: [
+            topRegion,
+            Expanded(child: body),
+            bottomRegion,
+          ],
+        );
+      }
+      return Stack(
         children: [
-          topRegion,
-          Expanded(child: body),
-          bottomRegion,
+          Positioned.fill(child: body),
+          Positioned(top: 0, left: 0, right: 0, child: topRegion),
+          Positioned(left: 0, right: 0, bottom: 0, child: bottomRegion),
         ],
       );
     }
-    // 菜单隐藏时正文铺满整屏；菜单只作为不可交互的覆盖层保留淡出过渡。
+    // 文字阅读始终用同一个 Stack：正文只让出固定的一行小进度高度，顶栏、
+    // 底栏与小进度都是浮层。菜单显隐只改透明度与位移，正文约束、分页键、
+    // 字符锚点与滚动偏移都不变（分页不再因菜单显隐重新分页）。
     return Stack(
       children: [
-        Positioned.fill(child: body),
+        Positioned.fill(
+          child: Padding(
+            padding: const EdgeInsets.only(bottom: _smallProgressHeight),
+            child: body,
+          ),
+        ),
+        Positioned(
+          left: 0,
+          right: 0,
+          bottom: 0,
+          child: _buildSmallProgress(
+            palette,
+            mode: mode,
+            visible: !chromeVisible,
+          ),
+        ),
         Positioned(top: 0, left: 0, right: 0, child: topRegion),
         Positioned(left: 0, right: 0, bottom: 0, child: bottomRegion),
       ],
+    );
+  }
+
+  /// 菜单收起时底部一行小进度：左章节名、右章内页码与全书百分比。
+  ///
+  /// 与菜单交替淡入：菜单展开时不显示，内容不响应点击。
+  Widget _buildSmallProgress(
+    ReaderThemePalette palette, {
+    required ReaderPageMode mode,
+    required bool visible,
+  }) {
+    final toc = _toc ?? const <ChapterInfo>[];
+    final total = toc.length;
+    final chapterTitle = _chapterTitle;
+    final Widget content;
+    if (mode == ReaderPageMode.scroll) {
+      // 滚动模式没有稳定页号：只显示章名与全书百分比。
+      content = ValueListenableBuilder<double>(
+        valueListenable: _scrollFractionNotifier,
+        builder: (context, fraction, _) {
+          final bookFraction = total > 0
+              ? ((_chapterIndex + fraction) / total)
+                    .clamp(0.0, 1.0)
+                    .toDouble()
+              : null;
+          return _SmallProgressRow(
+            palette: palette,
+            chapterTitle: chapterTitle,
+            progressText: bookFraction == null
+                ? ''
+                : _percentWithDecimal(bookFraction),
+          );
+        },
+      );
+    } else {
+      final pagination = _pagination;
+      final columns = _layoutColumns;
+      final pageCount = pagination?.pageCount ?? 0;
+      final current = pageCount > 0 ? _pageIndex.clamp(0, pageCount - 1) : 0;
+      final String pageText;
+      if (pagination == null || pageCount == 0) {
+        pageText = '';
+      } else if (columns == 2) {
+        final first = (current ~/ 2) * 2;
+        final last = math.min(first + 1, pageCount - 1);
+        pageText = first == last
+            ? '${first + 1}/$pageCount'
+            : '${first + 1}–${last + 1}/$pageCount';
+      } else {
+        pageText = '${current + 1}/$pageCount';
+      }
+      // 分页在布局阶段完成，首帧可能还没有 _pagination：与底栏一致按当前
+      // 章节与字符偏移估算全书进度，避免误显示 0%。
+      final double? fraction;
+      if (pagination != null && total > 0) {
+        fraction =
+            ((_chapterIndex + pagination.fractionForPage(current)) / total)
+                .clamp(0.0, 1.0)
+                .toDouble();
+      } else if (total > 0) {
+        final chapterLength = _chapter?.charLength ?? 0;
+        final chapterFraction = chapterLength > 0
+            ? (_pendingOffset / chapterLength).clamp(0.0, 1.0).toDouble()
+            : 0.0;
+        fraction = ((_chapterIndex + chapterFraction) / total)
+            .clamp(0.0, 1.0)
+            .toDouble();
+      } else {
+        fraction = null;
+      }
+      content = _SmallProgressRow(
+        palette: palette,
+        chapterTitle: chapterTitle,
+        progressText: <String>[
+          if (pageText.isNotEmpty) pageText,
+          if (fraction != null) _percentWithDecimal(fraction),
+        ].join(' '),
+      );
+    }
+    return _ChromeRegion(
+      key: const ValueKey('reader-small-progress'),
+      visible: visible,
+      slideOffset: const Offset(0, 0.25),
+      acceptInput: false,
+      child: SizedBox(height: _smallProgressHeight, child: content),
     );
   }
 
@@ -3227,20 +3427,47 @@ class _ReaderPageState extends State<ReaderPage>
           child: Center(
             child: Padding(
               padding: EdgeInsets.symmetric(vertical: verticalPadding),
-              child: MediaQuery.disableAnimationsOf(context)
-                  ? spreadContent
-                  : AnimatedSwitcher(
-                      duration: const Duration(milliseconds: 210),
-                      switchInCurve: Curves.easeOutCubic,
-                      switchOutCurve: Curves.easeInCubic,
-                      transitionBuilder: _pageTransition,
-                      child: spreadContent,
-                    ),
+              child: _buildPagedBody(
+                spreadContent: spreadContent,
+                layoutKey: layoutKey,
+                paper: palette.background,
+              ),
             ),
           ),
         ),
       ),
     );
+  }
+
+  /// 翻页动画分支：滑淡沿用 210 ms 淡变与 4.5% 短距离滑入；覆盖为 280 ms
+  /// 整页滑入；无动画与减少动效直接替换且不创建过渡层。仅文字分页走这里。
+  Widget _buildPagedBody({
+    required Widget spreadContent,
+    required String layoutKey,
+    required Color paper,
+  }) {
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    switch (_settings.pageTurnAnimation) {
+      case ReaderPageTurnAnimation.none:
+        return spreadContent;
+      case ReaderPageTurnAnimation.slideFade:
+        if (reduceMotion) return spreadContent;
+        return AnimatedSwitcher(
+          duration: const Duration(milliseconds: 210),
+          switchInCurve: Curves.easeOutCubic,
+          switchOutCurve: Curves.easeInCubic,
+          transitionBuilder: _pageTransition,
+          child: spreadContent,
+        );
+      case ReaderPageTurnAnimation.cover:
+        if (reduceMotion) return spreadContent;
+        return _CoverPageTurn(
+          scope: layoutKey,
+          direction: _turnDirection,
+          paper: paper,
+          child: spreadContent,
+        );
+    }
   }
 
   Widget _pageTransition(Widget child, Animation<double> animation) {
@@ -3541,39 +3768,109 @@ Widget _readerTextButton(
   );
 }
 
-/// 顶栏 / 底栏的显隐过渡：只控制透明度与可交互性，占不占正文尺寸由
-/// `_buildReaderColumn` 选用的 Column / Stack 决定。
+/// 顶栏 / 底栏 / 小进度的显隐过渡：只控制透明度与位移，不参与布局。
+/// 文字阅读里三者都是浮层，显隐不改变正文约束、分页键与滚动偏移。
 class _ChromeRegion extends StatelessWidget {
   const _ChromeRegion({
     super.key,
     required this.visible,
     required this.child,
+    this.slideOffset = Offset.zero,
+    this.acceptInput = true,
   });
 
   final bool visible;
   final Widget child;
 
+  /// 隐藏时的位移（相对自身尺寸的比例）：顶栏向上、底栏向下淡出滑出。
+  final Offset slideOffset;
+
+  /// 可见时是否接收指针与焦点；小进度这类只读浮层恒为 false。
+  final bool acceptInput;
+
   @override
   Widget build(BuildContext context) {
+    final duration = MediaQuery.disableAnimationsOf(context)
+        ? Duration.zero
+        : ReaderMotion.fast;
     return IgnorePointer(
-      ignoring: !visible,
+      ignoring: !visible || !acceptInput,
       child: ExcludeFocus(
         excluding: !visible,
         child: ExcludeSemantics(
           excluding: !visible,
-          child: AnimatedOpacity(
-            opacity: visible ? 1 : 0,
-            duration: MediaQuery.disableAnimationsOf(context)
-                ? Duration.zero
-                : ReaderMotion.fast,
+          child: AnimatedSlide(
+            offset: visible ? Offset.zero : slideOffset,
+            duration: duration,
             curve: ReaderMotion.enter,
-            child: child,
+            child: AnimatedOpacity(
+              opacity: visible ? 1 : 0,
+              duration: duration,
+              curve: ReaderMotion.enter,
+              child: child,
+            ),
           ),
         ),
       ),
     );
   }
 }
+
+/// 菜单收起时底部一行小进度：左侧章节名（过长省略），右侧章内页码与全书
+/// 百分比（保留一位小数，数字不省略）。
+class _SmallProgressRow extends StatelessWidget {
+  const _SmallProgressRow({
+    required this.palette,
+    required this.chapterTitle,
+    required this.progressText,
+  });
+
+  final ReaderThemePalette palette;
+  final String chapterTitle;
+  final String progressText;
+
+  @override
+  Widget build(BuildContext context) {
+    final style = TextStyle(
+      fontSize: 12,
+      color: palette.secondaryText,
+      fontFamilyFallback: kShelfSansFallback,
+    );
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 20),
+      child: Row(
+        children: <Widget>[
+          Expanded(
+            child: Text(
+              chapterTitle,
+              key: const ValueKey('reader-small-progress-title'),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: style,
+            ),
+          ),
+          if (progressText.isNotEmpty) ...<Widget>[
+            const SizedBox(width: 12),
+            Text(
+              progressText,
+              key: const ValueKey('reader-small-progress-label'),
+              maxLines: 1,
+              style: style.copyWith(
+                fontFeatures: const <FontFeature>[
+                  FontFeature.tabularFigures(),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// 全书百分比（保留一位小数）：如 `99.9%`，末页前最多到 99.9%。
+String _percentWithDecimal(double fraction) =>
+    '${(fraction.clamp(0.0, 1.0) * 100).toStringAsFixed(1)}%';
 
 class _ChromeButton extends StatelessWidget {
   const _ChromeButton({
@@ -3678,6 +3975,140 @@ class _ProgressText extends StatelessWidget {
           ),
         ),
       ],
+    );
+  }
+}
+
+/// 覆盖翻页（cover）：旧跨页留在底层原位与不透明度不变，只对新跨页做整页滑入。
+/// 旧页最多保留一层，且不接受触摸与读屏焦点；换章、重排或减少动效时直切。
+class _CoverPageTurn extends StatefulWidget {
+  const _CoverPageTurn({
+    required this.child,
+    required this.scope,
+    required this.direction,
+    required this.paper,
+  });
+
+  /// 当前跨页内容（带 spreadKey 的 KeyedSubtree）。
+  final Widget child;
+
+  /// 章与排版标识（当前 layoutKey）：变化说明换章或重排，直切不播动画。
+  final String scope;
+
+  /// 翻页方向：1 向前（下一页从右侧滑入），-1 向后（上一页从左侧滑入）。
+  final int direction;
+
+  /// 覆盖层的纸色。
+  final Color paper;
+
+  static const Duration duration = Duration(milliseconds: 280);
+  static const ValueKey<String> underlayKey = ValueKey(
+    'reader-page-turn-underlay',
+  );
+  static const ValueKey<String> foregroundKey = ValueKey(
+    'reader-page-turn-foreground',
+  );
+
+  @override
+  State<_CoverPageTurn> createState() => _CoverPageTurnState();
+}
+
+class _CoverPageTurnState extends State<_CoverPageTurn>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller;
+
+  /// 正在退出的旧跨页；静止时为 null。
+  Widget? _underlay;
+  int _direction = 1;
+
+  @override
+  void initState() {
+    super.initState();
+    _direction = widget.direction;
+    // 静止时停在终点：新页位于原位，不出现过渡。
+    _controller = AnimationController(
+      vsync: this,
+      duration: _CoverPageTurn.duration,
+      value: 1,
+    )..addStatusListener(_handleStatus);
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  /// 过渡结束即移除旧页，始终只保留一层；由帧驱动，不用定时器。
+  void _handleStatus(AnimationStatus status) {
+    if (status == AnimationStatus.completed && _underlay != null) {
+      setState(() => _underlay = null);
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant _CoverPageTurn oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.child.key == oldWidget.child.key) {
+      // 同一跨页：菜单显隐等重建不重启过渡。
+      return;
+    }
+    if (widget.scope != oldWidget.scope) {
+      // 换章或排版变化：直切，丢弃旧页与进行中的过渡。
+      _direction = widget.direction;
+      _underlay = null;
+      _controller.value = 1;
+      return;
+    }
+    // 同章内翻页：快速连翻先结束上一段过渡，旧页只留上一帧的当前页。
+    _controller.stop();
+    _direction = widget.direction;
+    _underlay = oldWidget.child;
+    _controller.forward(from: 0);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final underlay = _underlay;
+    final slide = Tween<Offset>(
+      begin: Offset(_direction.toDouble(), 0),
+      end: Offset.zero,
+    ).chain(CurveTween(curve: Curves.easeOutCubic)).animate(_controller);
+    final foreground = SlideTransition(
+      key: _CoverPageTurn.foregroundKey,
+      position: slide,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: widget.paper,
+          // 前缘淡阴影只在覆盖进行时出现，落向旧页一侧。
+          boxShadow: underlay == null
+              ? null
+              : <BoxShadow>[
+                  BoxShadow(
+                    color: const Color(0x24000000),
+                    offset: Offset(-4.0 * _direction, 0),
+                    blurRadius: 12,
+                  ),
+                ],
+        ),
+        child: widget.child,
+      ),
+    );
+    // 两层跨页都裁在跨页区域内：滑入的新页不越过正文留白，只做整页覆盖。
+    return ClipRect(
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: <Widget>[
+          if (underlay != null)
+            IgnorePointer(
+              key: _CoverPageTurn.underlayKey,
+              child: ExcludeSemantics(
+                child: ExcludeFocus(child: underlay),
+              ),
+            ),
+          foreground,
+        ],
+      ),
     );
   }
 }

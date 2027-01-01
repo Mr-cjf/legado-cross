@@ -97,28 +97,19 @@
     @media (width < 1200px) {
       html { scrollbar-gutter:stable; }
       .shell {
-        --sidebar-space:0px; --sidebar-width:min(78vw,288px); --sidebar-size:var(--sidebar-width);
+        --sidebar-space:0px; --sidebar-width:min(64vw,240px); --sidebar-size:var(--sidebar-width);
         --sidebar-outer:22px; --sidebar-inner:16px; --sidebar-target:0;
         --drawer-progress:clamp(0,var(--sidebar-progress,var(--p,var(--sidebar-target))),1);
         overflow-x:clip; transition:none;
       }
       html[data-sidebar="expanded"] .shell { --sidebar-target:1; }
       /* 浏览器只合并触点到最近滚动容器的 touch-action，导航列表也需要单独声明。 */
-      .shell,.workspace,.page-wrap,.navigation,.sidebar-handle,.sidebar-veil { touch-action:pan-y pinch-zoom; }
+      .shell,.workspace,.page-wrap,.navigation,.sidebar-veil { touch-action:pan-y pinch-zoom; }
       .page-wrap { padding-inline:calc(var(--page-gutter) + env(safe-area-inset-left)) calc(var(--page-gutter) + env(safe-area-inset-right)); }
       .appbar { flex-direction:var(--sidebar-row); gap:8px; padding-top:env(safe-area-inset-top); }
       .appbar-menu { display:inline-flex; width:44px; height:44px; color:var(--green); }
       .appbar-title,.mobile-brand { flex:1; min-width:0; }
       html[data-hand="right"] .appbar-title { text-align:right; }
-      .sidebar-handle {
-        position:fixed; z-index:18; left:var(--sidebar-safe); top:58%; transform:translateY(-50%);
-        display:flex; flex-direction:var(--sidebar-row); width:44px; height:56px; padding:0; outline-offset:-4px;
-      }
-      html[data-hand="right"] .sidebar-handle { left:auto; right:var(--sidebar-safe); }
-      .sidebar-handle .icon {
-        width:20px; height:56px; padding-inline:1px 2px; color:var(--on-green); background:var(--green);
-        border-radius:0 14px 14px 0; box-shadow:var(--shadow); transform:scaleX(var(--sidebar-sign));
-      }
       .sidebar-veil {
         display:block; position:fixed; inset:0; z-index:19; width:100%; height:100%; padding:0;
         background:#10251c55; opacity:var(--drawer-progress); transition:opacity 200ms linear; pointer-events:none;
@@ -133,7 +124,6 @@
       html:is([data-sidebar="expanded"],[data-sidebar-dragging]) { overflow:hidden; }
       html:is([data-sidebar="expanded"],[data-sidebar-dragging]) .sidebar { visibility:visible; transition-delay:0s; box-shadow:var(--shadow); }
       html:is([data-sidebar="expanded"],[data-sidebar-dragging]) .sidebar-veil { pointer-events:auto; }
-      html:is([data-sidebar="expanded"],[data-sidebar-dragging]) .sidebar-handle { visibility:hidden; }
       html[data-sidebar-dragging] :is(.sidebar,.sidebar-veil) { transition:none; }
       .sidebar .sidebar-toggle,.sidebar-flyout,.nav-arrow,.nav-label,.sidebar-footer .local-state,.sidebar-note :is(.twig,small) { display:none; }
       .sidebar .brand { height:auto; min-height:54px; padding-block-end:12px; margin-bottom:16px; border-bottom:1px solid var(--line); }

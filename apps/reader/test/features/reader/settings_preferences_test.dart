@@ -311,7 +311,8 @@ void main() {
         findsOneWidget,
       );
       expect(find.textContaining('横向滑动'), findsOneWidget);
-      expect(find.textContaining('边缘把手'), findsOneWidget);
+      expect(find.textContaining('顶栏菜单按钮'), findsOneWidget);
+      expect(find.textContaining('边缘把手'), findsNothing);
       expect(find.textContaining('反向滑动'), findsOneWidget);
       expect(find.textContaining('点遮罩不关闭'), findsOneWidget);
 

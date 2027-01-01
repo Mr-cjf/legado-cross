@@ -167,6 +167,7 @@ void main() {
       expect(settings.pageMode, ReaderPageMode.auto);
       expect(settings.marginLevel, 1);
       expect(settings.fontFamily, ReaderFontFamily.serif);
+      expect(settings.pageTurnAnimation, ReaderPageTurnAnimation.cover);
     });
 
     test('新格式（黑体、2.40 行高）持久化后原样恢复', () async {
@@ -315,6 +316,72 @@ void main() {
         tester.widgetList<Slider>(find.byType(Slider)).first.value,
         closeTo(1.4, 1e-9),
       );
+    });
+
+    testWidgets('翻页动画三选项、默认选中覆盖、点选写回设置', (tester) async {
+      var current = ReaderSettings.moduDefaults;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildModuTheme(),
+          home: Scaffold(
+            body: StatefulBuilder(
+              builder: (context, setState) => SingleChildScrollView(
+                child: ReaderStylePanel(
+                  settings: current,
+                  palette: current.palette,
+                  onChanged: (next) => setState(() => current = next),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('翻页动画'), findsOneWidget);
+      expect(find.text('滑淡'), findsOneWidget);
+      expect(find.text('覆盖'), findsOneWidget);
+      expect(find.text('无动画'), findsOneWidget);
+
+      SegmentedButton<ReaderPageTurnAnimation> selector() =>
+          tester.widget<SegmentedButton<ReaderPageTurnAnimation>>(
+            find.byType(SegmentedButton<ReaderPageTurnAnimation>),
+          );
+      expect(selector().selected, <ReaderPageTurnAnimation>{
+        ReaderPageTurnAnimation.cover,
+      });
+      expect(selector().segments.map((s) => s.value), [
+        ReaderPageTurnAnimation.slideFade,
+        ReaderPageTurnAnimation.cover,
+        ReaderPageTurnAnimation.none,
+      ]);
+
+      await tester.ensureVisible(find.text('无动画'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('无动画'));
+      await tester.pumpAndSettle();
+      expect(current.pageTurnAnimation, ReaderPageTurnAnimation.none);
+      expect(selector().selected, <ReaderPageTurnAnimation>{
+        ReaderPageTurnAnimation.none,
+      });
+
+      await tester.ensureVisible(find.text('滑淡'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('滑淡'));
+      await tester.pumpAndSettle();
+      expect(current.pageTurnAnimation, ReaderPageTurnAnimation.slideFade);
+      expect(selector().selected, <ReaderPageTurnAnimation>{
+        ReaderPageTurnAnimation.slideFade,
+      });
+
+      await tester.ensureVisible(find.text('覆盖'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('覆盖'));
+      await tester.pumpAndSettle();
+      expect(current.pageTurnAnimation, ReaderPageTurnAnimation.cover);
+      expect(selector().selected, <ReaderPageTurnAnimation>{
+        ReaderPageTurnAnimation.cover,
+      });
     });
 
     test('正文样式按字族切换回退，绘制与分页签名一致响应字族与 2.40 行高', () {

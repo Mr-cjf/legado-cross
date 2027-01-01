@@ -1,6 +1,7 @@
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:legado_cross/features/reader/data/reader_settings.dart';
+import 'package:legado_cross/features/reader/presentation/reader_theme.dart';
 import 'package:legado_cross/features/reader/presentation/sidebar_navigation.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -129,7 +130,7 @@ Finder _byKey(String key) => find.byKey(ValueKey<String>(key));
 
 void main() {
   group('sidebar overlay drawer', () {
-    testWidgets('手机：正文满宽零占位，抽屉默认收起，抽屉宽 min(78vw,288)', (
+    testWidgets('手机：正文满宽零占位，抽屉默认收起，抽屉宽 min(64vw,240)', (
       tester,
     ) async {
       final taps = _BodyTaps();
@@ -137,34 +138,41 @@ void main() {
       expect(state.tier, SidebarTier.phone);
       expect(state.expanded, isFalse);
       expect(state.progress, 0);
-      expect(state.width, 288); // min(0.78 * 400, 288)
+      expect(state.width, 240); // min(0.64 * 400, 240)
       expect(tester.getRect(_byKey('body')).width, 400);
       expect(tester.getRect(_byKey('body')).left, 0);
-      // 收起态把手在屏内、抽屉在屏外、遮罩不拦截正文点击。
-      expect(_byKey('sidebar-edge-handle'), findsOneWidget);
-      expect(tester.getRect(_byKey('sidebar-drawer')).left, -288);
+      // 收起态无边缘把手、抽屉在屏外、遮罩不拦截正文点击。
+      expect(_byKey('sidebar-edge-handle'), findsNothing);
+      expect(tester.getRect(_byKey('sidebar-drawer')).left, -240);
       await tester.tapAt(const Offset(200, 400));
       expect(taps.count, 1);
     });
 
-    testWidgets('平板：同样零占位且抽屉宽度封顶 288', (tester) async {
+    testWidgets('平板：同样零占位且抽屉宽度封顶 240', (tester) async {
       final state = await _pumpFrame(tester, size: const Size(800, 1000));
       expect(state.tier, SidebarTier.tablet);
-      expect(state.width, 288); // min(0.78 * 800, 288)
+      expect(state.width, 240); // min(0.64 * 800, 240)
       expect(tester.getRect(_byKey('body')).width, 800);
       expect(tester.getRect(_byKey('body')).left, 0);
       expect(state.progress, 0);
     });
 
-    testWidgets('把手点击打开，遮罩点按不关闭，Esc 关闭并复位', (tester) async {
+    testWidgets('顶栏菜单按钮打开，遮罩点按不关闭，Esc 关闭并复位', (tester) async {
       final taps = _BodyTaps();
-      final state = await _pumpFrame(tester, bodyTaps: taps);
-      await tester.tap(_byKey('sidebar-edge-handle'));
+      final controller = ModuSidebarController();
+      addTearDown(controller.dispose);
+      final state = await _pumpFrame(
+        tester,
+        bodyTaps: taps,
+        controller: controller,
+      );
+      expect(_byKey('sidebar-edge-handle'), findsNothing);
+      controller.open();
       await tester.pumpAndSettle();
       expect(state.expanded, isTrue);
       expect(state.progress, 1);
       expect(tester.getRect(_byKey('sidebar-drawer')).left, 0);
-      expect(tester.getRect(_byKey('sidebar-drawer')).width, 288);
+      expect(tester.getRect(_byKey('sidebar-drawer')).width, 240);
       // 展开时焦点进入抽屉（role="dialog" 等效落点）。
       expect(FocusManager.instance.primaryFocus?.debugLabel, 'ModuSidebarDrawer');
       // 点遮罩不关闭，也不触发底下的控件。
@@ -191,7 +199,7 @@ void main() {
       expect(state.dragging, isTrue);
       expect(state.progress, greaterThan(0.15));
       expect(state.progress, lessThan(1));
-      expect(tester.getRect(_byKey('sidebar-drawer')).left, greaterThan(-288));
+      expect(tester.getRect(_byKey('sidebar-drawer')).left, greaterThan(-240));
       await gesture.up();
       await tester.pumpAndSettle();
       expect(state.expanded, isTrue);
@@ -234,8 +242,8 @@ void main() {
 
     testWidgets('右手：向左横滑打开右侧抽屉，反向滑动不打开', (tester) async {
       final state = await _pumpFrame(tester, hand: SidebarHand.right);
-      // 把手贴右缘。
-      expect(tester.getRect(_byKey('sidebar-edge-handle')).right, 400);
+      // 收起态不显示边缘把手，呼出只靠横滑与顶栏菜单。
+      expect(_byKey('sidebar-edge-handle'), findsNothing);
       // 朝外（向右）滑动不打开。
       var gesture = await tester.startGesture(const Offset(200, 300));
       await gesture.moveBy(const Offset(80, 0));
@@ -254,16 +262,18 @@ void main() {
       expect(state.expanded, isTrue);
       final drawer = tester.getRect(_byKey('sidebar-drawer'));
       expect(drawer.right, 400);
-      expect(drawer.left, 112);
-      expect(drawer.width, 288);
+      expect(drawer.left, 160);
+      expect(drawer.width, 240);
     });
 
     testWidgets('抽屉内反向滑动关闭', (tester) async {
-      final state = await _pumpFrame(tester);
-      await tester.tap(_byKey('sidebar-edge-handle'));
+      final controller = ModuSidebarController();
+      addTearDown(controller.dispose);
+      final state = await _pumpFrame(tester, controller: controller);
+      controller.open();
       await tester.pumpAndSettle();
       expect(state.progress, 1);
-      final gesture = await tester.startGesture(const Offset(280, 500));
+      final gesture = await tester.startGesture(const Offset(200, 500));
       await gesture.moveBy(const Offset(-80, 0));
       await tester.pump();
       expect(state.progress, lessThan(1));
@@ -316,17 +326,81 @@ void main() {
     });
 
     testWidgets('减少动效：点击开合直接到位，无过渡帧', (tester) async {
-      final state = await _pumpFrame(tester, disableAnimations: true);
-      await tester.tap(_byKey('sidebar-edge-handle'));
+      final controller = ModuSidebarController();
+      addTearDown(controller.dispose);
+      final state = await _pumpFrame(
+        tester,
+        disableAnimations: true,
+        controller: controller,
+      );
+      controller.open();
       await tester.pump();
       expect(state.expanded, isTrue);
       expect(state.progress, 1);
-      // 点遮罩不关闭（见「把手点击打开，遮罩点按不关闭」用例），
+      // 点遮罩不关闭（见「顶栏菜单按钮打开，遮罩点按不关闭」用例），
       // 关闭走抽屉内固定「收起」入口；减少动效时同样一帧到位。
       await tester.tap(_byKey('drawer-collapse'));
       await tester.pump();
       expect(state.expanded, isFalse);
       expect(state.progress, 0);
+    });
+
+    testWidgets('顶栏菜单按钮呼出：收起后焦点归还菜单按钮，且不出现边缘把手', (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(400, 800);
+      addTearDown(tester.view.reset);
+      final controller = ModuSidebarController();
+      addTearDown(controller.dispose);
+      final menuFocus = FocusNode(debugLabel: '顶栏菜单入口');
+      addTearDown(menuFocus.dispose);
+      final state = _SlotState();
+      await tester.pumpWidget(
+        MaterialApp(
+          debugShowCheckedModeBanner: false,
+          home: Scaffold(
+            body: Column(
+              children: [
+                ModuAction(
+                  key: const ValueKey<String>('menu-button'),
+                  label: '打开导航菜单',
+                  focusNode: menuFocus,
+                  onPressed: controller.open,
+                  child: const Icon(Icons.menu_rounded),
+                ),
+                Expanded(
+                  child: ModuSidebarFrame(
+                    hand: SidebarHand.left,
+                    controller: controller,
+                    sidebarBuilder: (context, slot) {
+                      state.record(slot);
+                      return Center(
+                        child: TextButton(
+                          key: const ValueKey<String>('drawer-collapse'),
+                          onPressed: slot.collapse,
+                          child: const Text('收起'),
+                        ),
+                      );
+                    },
+                    child: const ColoredBox(
+                      color: Color(0xFFFFFFFF),
+                      child: SizedBox.expand(),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(_byKey('sidebar-edge-handle'), findsNothing);
+      await tester.tap(_byKey('menu-button'));
+      await tester.pumpAndSettle();
+      expect(state.expanded, isTrue);
+      await tester.tap(_byKey('drawer-collapse'));
+      await tester.pumpAndSettle();
+      expect(state.expanded, isFalse);
+      expect(FocusManager.instance.primaryFocus, menuFocus);
     });
   });
 }

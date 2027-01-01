@@ -113,7 +113,7 @@
     if (group === 'nav') {
       return (
         infoRow('sidebar', '当前手别', '左右手模式决定侧栏与返回方向。', handLabel()) +
-        infoRow('info', '悬浮抽屉', '菜单、边缘把手与横滑三种呼出方式。', '边缘 24 px')
+        infoRow('info', '悬浮抽屉', '菜单与内容区横滑两种呼出方式。', '菜单 + 横滑')
       );
     }
 

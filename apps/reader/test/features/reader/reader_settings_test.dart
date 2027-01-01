@@ -17,6 +17,7 @@ void main() {
       expect(settings.pageMode, ReaderPageMode.auto);
       expect(settings.marginLevel, 1);
       expect(settings.palette.id, ReaderThemeId.paper);
+      expect(settings.pageTurnAnimation, ReaderPageTurnAnimation.cover);
     });
   });
 
@@ -78,6 +79,7 @@ void main() {
       themeId: ReaderThemeId.green,
       pageMode: ReaderPageMode.scroll,
       marginLevel: 2,
+      pageTurnAnimation: ReaderPageTurnAnimation.slideFade,
     );
 
     test('往返后完全相等', () {
@@ -86,6 +88,7 @@ void main() {
       );
       expect(restored, custom);
       expect(restored.hashCode, custom.hashCode);
+      expect(restored.pageTurnAnimation, ReaderPageTurnAnimation.slideFade);
     });
 
     test('缺失或非法数据回退默认值', () {
@@ -113,6 +116,7 @@ void main() {
         'themeId': 'night',
         'pageMode': 'paged',
         'marginLevel': 99,
+        'pageTurnAnimation': 'none',
       });
       expect(parsed.fontSize, 22);
       expect(parsed.lineHeight, ReaderSettings.maxLineHeight);
@@ -122,6 +126,7 @@ void main() {
       expect(parsed.themeId, ReaderThemeId.night);
       expect(parsed.pageMode, ReaderPageMode.paged);
       expect(parsed.marginLevel, ReaderSettings.maxMarginLevel);
+      expect(parsed.pageTurnAnimation, ReaderPageTurnAnimation.none);
     });
   });
 
@@ -184,6 +189,9 @@ void main() {
       expect(ReaderPageMode.auto.label, '自动');
       expect(ReaderPageMode.paged.label, '翻页');
       expect(ReaderPageMode.scroll.label, '滚动');
+      expect(ReaderPageTurnAnimation.slideFade.label, '滑淡');
+      expect(ReaderPageTurnAnimation.cover.label, '覆盖');
+      expect(ReaderPageTurnAnimation.none.label, '无动画');
       expect(ReaderAlign.justify.label, '两端');
       expect(ReaderAlign.start.label, '左对齐');
       expect(ReaderAlign.center.label, '居中');
@@ -291,6 +299,169 @@ void main() {
       expect(base.hashCode, same.hashCode);
       expect(base == other, isFalse);
       expect(base == defaults, isFalse);
+    });
+  });
+
+  group('隐藏状态栏 hideStatusBar', () {
+    const defaults = ReaderSettings.defaults;
+
+    test('默认关闭，可开启且未指定时保持原值', () {
+      expect(defaults.hideStatusBar, isFalse);
+      expect(const ReaderSettings().hideStatusBar, isFalse);
+      final hidden = defaults.copyWith(hideStatusBar: true);
+      expect(hidden.hideStatusBar, isTrue);
+      expect(hidden.copyWith(fontSize: 24).hideStatusBar, isTrue);
+      expect(hidden.copyWith(hideStatusBar: false).hideStatusBar, isFalse);
+    });
+
+    test('JSON 往返保留开关且完全相等', () {
+      final hidden = defaults.copyWith(hideStatusBar: true);
+      final encoded = hidden.toJson();
+      expect(encoded['hideStatusBar'], isTrue);
+      final restored = ReaderSettings.fromJson(jsonDecode(jsonEncode(encoded)));
+      expect(restored.hideStatusBar, isTrue);
+      expect(restored, hidden);
+      expect(restored.hashCode, hidden.hashCode);
+    });
+
+    test('旧配置缺字段或非法值回退 false', () {
+      final legacy = <String, dynamic>{'fontSize': 22, 'themeId': 'night'};
+      expect(legacy.containsKey('hideStatusBar'), isFalse);
+      final parsed = ReaderSettings.fromJson(legacy);
+      expect(parsed.hideStatusBar, isFalse);
+      expect(parsed.fontSize, 22);
+      expect(
+        ReaderSettings.fromJson(<String, dynamic>{
+          'hideStatusBar': 'yes',
+        }).hideStatusBar,
+        isFalse,
+      );
+      expect(
+        ReaderSettings.fromJson(<String, dynamic>{
+          'hideStatusBar': null,
+        }).hideStatusBar,
+        isFalse,
+      );
+    });
+
+    test('相等性与哈希包含开关', () {
+      final hidden = defaults.copyWith(hideStatusBar: true);
+      final same = defaults.copyWith(hideStatusBar: true);
+      expect(hidden, same);
+      expect(hidden.hashCode, same.hashCode);
+      expect(hidden == defaults, isFalse);
+    });
+  });
+
+  group('翻页动画 pageTurnAnimation', () {
+    const defaults = ReaderSettings.defaults;
+
+    test('默认覆盖且枚举序列化名为 slideFade / cover / none', () {
+      expect(defaults.pageTurnAnimation, ReaderPageTurnAnimation.cover);
+      expect(
+        const ReaderSettings().pageTurnAnimation,
+        ReaderPageTurnAnimation.cover,
+      );
+      expect(ReaderPageTurnAnimation.values.map((v) => v.name), [
+        'slideFade',
+        'cover',
+        'none',
+      ]);
+      expect(ReaderPageTurnAnimation.values.map((v) => v.label), [
+        '滑淡',
+        '覆盖',
+        '无动画',
+      ]);
+    });
+
+    test('copyWith 可设置三档，未指定时保持原值', () {
+      for (final animation in ReaderPageTurnAnimation.values) {
+        final next = defaults.copyWith(pageTurnAnimation: animation);
+        expect(next.pageTurnAnimation, animation);
+        expect(next.copyWith(fontSize: 24).pageTurnAnimation, animation);
+      }
+      expect(
+        defaults
+            .copyWith(pageTurnAnimation: ReaderPageTurnAnimation.slideFade)
+            .copyWith(pageTurnAnimation: ReaderPageTurnAnimation.cover)
+            .pageTurnAnimation,
+        ReaderPageTurnAnimation.cover,
+      );
+    });
+
+    test('JSON 写入并往返保留动画且完全相等', () {
+      for (final animation in ReaderPageTurnAnimation.values) {
+        final custom = defaults.copyWith(pageTurnAnimation: animation);
+        final encoded = custom.toJson();
+        expect(encoded['pageTurnAnimation'], animation.name);
+        final restored = ReaderSettings.fromJson(
+          jsonDecode(jsonEncode(encoded)),
+        );
+        expect(restored.pageTurnAnimation, animation);
+        expect(restored, custom);
+        expect(restored.hashCode, custom.hashCode);
+      }
+      expect(
+        defaults.toJson().keys.toSet(),
+        <String>{
+          'fontSize',
+          'lineHeight',
+          'paragraphSpacing',
+          'firstLineIndent',
+          'align',
+          'themeId',
+          'pageMode',
+          'marginLevel',
+          'fontFamily',
+          'sidebarHand',
+          'imageQuarterTurns',
+          'hideStatusBar',
+          'pageTurnAnimation',
+        },
+      );
+    });
+
+    test('缺字段或非法值回退 cover', () {
+      final legacy = <String, dynamic>{'fontSize': 22, 'themeId': 'night'};
+      expect(legacy.containsKey('pageTurnAnimation'), isFalse);
+      final parsed = ReaderSettings.fromJson(legacy);
+      expect(parsed.pageTurnAnimation, ReaderPageTurnAnimation.cover);
+      expect(parsed.fontSize, 22);
+      expect(parsed.themeId, ReaderThemeId.night);
+
+      for (final invalid in <Object?>[
+        'flip',
+        'Cover',
+        '',
+        null,
+        1,
+        true,
+      ]) {
+        expect(
+          ReaderSettings.fromJson(<String, dynamic>{
+            'pageTurnAnimation': invalid,
+          }).pageTurnAnimation,
+          ReaderPageTurnAnimation.cover,
+          reason: '非法值 $invalid 应回退 cover',
+        );
+      }
+    });
+
+    test('相等性与哈希包含动画', () {
+      final slideFade = defaults.copyWith(
+        pageTurnAnimation: ReaderPageTurnAnimation.slideFade,
+      );
+      final same = defaults.copyWith(
+        pageTurnAnimation: ReaderPageTurnAnimation.slideFade,
+      );
+      final none = defaults.copyWith(
+        pageTurnAnimation: ReaderPageTurnAnimation.none,
+      );
+      expect(slideFade, same);
+      expect(slideFade.hashCode, same.hashCode);
+      expect(slideFade == none, isFalse);
+      expect(slideFade == defaults, isFalse);
+      expect(defaults == none, isFalse);
     });
   });
 }

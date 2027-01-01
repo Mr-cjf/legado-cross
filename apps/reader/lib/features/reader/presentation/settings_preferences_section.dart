@@ -220,9 +220,9 @@ class _SettingsAppearanceSectionState extends State<SettingsAppearanceSection> {
 ///   [showSidebarHandDialog]，选择后把 `sidebarHand` 写回共享设置，由调用方
 ///   持久化后让书架、壳层与设置面板一并镜像；
 /// - 悬浮抽屉行展开说明：内容区任意位置横向滑动为主入口（左手向右、右手
-///   向左，阅读页不启用中间横滑），顶栏菜单按钮与边缘把手（点击 / 向内拖动）
-///   为辅助入口；关闭走抽屉内收起、反向滑动、选中后自动收起与桌面 Esc，
-///   点遮罩只隔离背景、不关闭抽屉。
+///   向左，阅读页不启用中间横滑），顶栏菜单按钮为辅助入口；关闭走抽屉内
+///   收起、反向滑动、选中后自动收起与桌面 Esc，点遮罩只隔离背景、不关闭
+///   抽屉。
 class SettingsNavigationSection extends StatefulWidget {
   const SettingsNavigationSection({
     super.key,
@@ -309,8 +309,7 @@ class _SettingsNavigationSectionState extends State<SettingsNavigationSection> {
             ),
             child: Text(
               '手机和平板在内容区任意位置横向滑动即可呼出抽屉：左手向右滑、'
-              '右手向左滑，阅读页不启用中间横滑。也可点顶栏菜单按钮，'
-              '或点击 / 向内拖动侧边缘把手。'
+              '右手向左滑，阅读页不启用中间横滑。也可点顶栏菜单按钮。'
               '关闭：抽屉内收起按钮、反向滑动、选中条目后自动收起，桌面还可用 Esc；'
               '点遮罩不关闭。桌面保留常驻侧栏。',
               style: _sans(

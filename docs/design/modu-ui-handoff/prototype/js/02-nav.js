@@ -22,18 +22,18 @@
     // ===== 悬浮导航抽屉与左右手（C1/C2）：只改布局状态，不调用 go()，当前视图、分组与滚动位置保持不变 =====
     // DOM 契约：html 上 data-hand="left|right"、data-side="同值"、data-sidebar="expanded|collapsed"；
     // 拖动中 html[data-sidebar-dragging] 与 --sidebar-progress（0–1）；≥1200 为常驻/收展侧栏，<1200 为悬浮抽屉。
-    // 入口：#menu、#handle、桌面收展键 #sidebar-toggle（兼容 [data-action="sidebar-toggle"] 与 #fold）、抽屉内 #close；
+    // 入口：#menu、桌面收展键 #sidebar-toggle（兼容 [data-action="sidebar-toggle"] 与 #fold）、抽屉内 #close；
     // 遮罩 #sidebar-veil 只隔离背景、不关闭抽屉；手别按钮 button[data-hand="left|right"] 与可见标签 [data-sidebar-label] 沿用。
     const sidebarDesktop = window.matchMedia('(min-width:1200px)');
     const sidebarToggleSelector = '#sidebar-toggle,[data-action="sidebar-toggle"],#fold';
-    const sidebarEntrySelector = '#menu,#handle,#close,#sidebar-toggle,#fold,[data-action="sidebar-toggle"]';
+    const sidebarEntrySelector = '#menu,#close,#sidebar-toggle,#fold,[data-action="sidebar-toggle"]';
     const sidebarLabelSelector = '#sidebar-toggle,#fold';
     const sidebarDrawer = () => $('#drawer') || $('.sidebar');
     const sidebarIsOverlay = () => !sidebarDesktop.matches;
     const sidebarInward = () => (sidebarHand === 'right' ? -1 : 1); // 左手向右(+)、右手向左(-)为向内
     const sidebarVisible = node => !!node && node.isConnected && node.getClientRects().length > 0;
-    const sidebarDrawerWidth = () => { const drawer = sidebarDrawer(); return drawer?.getBoundingClientRect().width || Math.min(window.innerWidth * .78, 288); };
-    const sidebarSideEntry = () => [$('#handle'), $('.sidebar-handle'), $('#menu')].find(sidebarVisible) || null;
+    const sidebarDrawerWidth = () => { const drawer = sidebarDrawer(); return drawer?.getBoundingClientRect().width || Math.min(window.innerWidth * .64, 240); };
+    const sidebarSideEntry = () => [$('#menu')].find(sidebarVisible) || null;
     const sidebarToggleButton = () => (sidebarIsOverlay() ? sidebarSideEntry() : $('#sidebar-toggle')) || sidebarSideEntry() || $('#sidebar-toggle');
     let sidebarHand = getHand();
     let sidebarExpanded = sidebarDesktop.matches;
@@ -64,7 +64,7 @@
       }
       const main = $('#main-content');
       if (main) main.inert = open;
-      // 桌面收展键同步可见标签；菜单/把手/收起按钮保留各自固定 aria-label，只同步 aria-expanded。
+      // 桌面收展键同步可见标签；菜单/收起按钮保留各自固定 aria-label，只同步 aria-expanded。
       const label = sidebarExpanded ? '收起侧边栏' : '展开侧边栏';
       $$(sidebarLabelSelector).forEach(button => {
         button.setAttribute('aria-expanded', String(sidebarExpanded));
@@ -74,7 +74,7 @@
         if (caption) caption.textContent = label;
       });
       $$(sidebarEntrySelector).forEach(button => button.setAttribute('aria-expanded', String(sidebarExpanded)));
-      // 展开时焦点落在当前项；关闭时归还打开触发按钮（横滑或拖动打开则归还把手）。
+      // 展开时焦点落在当前项；关闭时归还打开触发按钮（横滑打开则归还顶栏菜单）。
       if (open && !sidebarWasOpen) {
         const current = drawer?.querySelector('.nav-item[aria-current="page"]') || drawer?.querySelector('.nav-item');
         current?.focus({ preventScroll: true });
@@ -220,7 +220,7 @@
       if (query.addEventListener) query.addEventListener('change', syncSidebarForViewport);
       else if (query.addListener) query.addListener(syncSidebarForViewport);
     }
-    // ===== 抽屉手势：中间横滑呼出（非阅读页）、抽屉上反向滑收起、边缘把手拖动；<1200 悬浮抽屉专用 =====
+    // ===== 抽屉手势：中间横滑呼出（非阅读页）、抽屉上反向滑收起；<1200 悬浮抽屉专用 =====
     // 拖动跟手写 --sidebar-progress 与 data-sidebar-dragging；横移 > 纵移 1.5 倍才接管，5px 抖动过滤；
     // 松手时沿动作方向位移 ≥36px 或速度 ≥0.35px/ms 完成动作，否则回弹；指针取消或失去捕获恢复原态。
     const SIDEBAR_DRAG_DISTANCE = 36, SIDEBAR_DRAG_SPEED = .35, SIDEBAR_DRAG_SLOP = 5;
@@ -278,13 +278,9 @@
       if (reader && !reader.hidden) return; // 阅读页保留横滑翻页，不启用抽屉横滑
       const target = event.target instanceof Element ? event.target : null;
       if (!target || target.closest('#sidebar-veil,#source-menu')) return; // 遮罩只隔离背景，点按/滑动都不关闭
-      const handle = target.closest('#handle,.sidebar-handle');
       const drawer = target.closest('#drawer,.sidebar');
       let mode = '', source = '';
-      if (handle) {
-        if (sidebarExpanded) return;
-        mode = 'open'; source = 'handle';
-      } else if (drawer) {
+      if (drawer) {
         if (!sidebarExpanded) return;
         if (target.closest('input,textarea,select,[contenteditable="true"],[type="range"]')) return;
         mode = 'close'; source = 'drawer';
@@ -324,7 +320,7 @@
       event.stopPropagation();
       event.preventDefault();
     }, true);
-    // 点击委托：手别设置、菜单/把手/收起按钮/桌面收展键与选中导航项收起；遮罩只隔离背景不关闭；HTML 节点稍后出现同样生效。
+    // 点击委托：手别设置、菜单/收起按钮/桌面收展键与选中导航项收起；遮罩只隔离背景不关闭；HTML 节点稍后出现同样生效。
     document.addEventListener('click', event => {
       const target = event.target instanceof Element ? event.target : null;
       if (!target) return;

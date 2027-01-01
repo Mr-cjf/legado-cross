@@ -41,6 +41,10 @@ class ReaderStylePanel extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = this.palette ?? settings.palette;
     final brightness = this.brightness ?? Theme.of(context).brightness;
+    // 隐藏状态栏只在移动端（Android / iOS）可用；桌面禁用并说明原因。
+    final platform = Theme.of(context).platform;
+    final hideStatusBarSupported =
+        platform == TargetPlatform.android || platform == TargetPlatform.iOS;
     final preferences = paperPreferences;
     final selectedPaper = preferences?.forBrightness(brightness) ??
         ReaderPaper.fromThemeId(settings.themeId);
@@ -267,7 +271,51 @@ class ReaderStylePanel extends StatelessWidget {
                 palette: palette,
                 onSelected: (v) => onChanged(settings.copyWith(pageMode: v)),
               ),
+              const SizedBox(height: 14),
+              _sectionLabel('翻页动画', palette),
+              _segmented<ReaderPageTurnAnimation>(
+                values: ReaderPageTurnAnimation.values,
+                selected: settings.pageTurnAnimation,
+                labelOf: (v) => v.label,
+                palette: palette,
+                onSelected: (v) =>
+                    onChanged(settings.copyWith(pageTurnAnimation: v)),
+              ),
             ],
+            const SizedBox(height: 18),
+            _sectionLabel('界面', palette),
+            Row(
+              children: <Widget>[
+                SizedBox(width: 56, child: Text('状态栏', style: labelStyle)),
+                const SizedBox(width: 4),
+                Expanded(
+                  child: Text(
+                    hideStatusBarSupported
+                        ? (settings.hideStatusBar
+                            ? '阅读时隐藏顶部状态栏'
+                            : '阅读时保留系统状态栏')
+                        : '仅移动端可用，桌面保持系统栏原状',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: palette.secondaryText,
+                      fontFamilyFallback: kShelfSansFallback,
+                    ),
+                  ),
+                ),
+                SwitchTheme(
+                  data: SwitchThemeData(
+                    thumbColor: WidgetStateProperty.resolveWith((states) => states.contains(WidgetState.selected) ? palette.accent : palette.secondaryText),
+                    trackColor: WidgetStateProperty.resolveWith((states) => states.contains(WidgetState.selected) ? palette.accent.withValues(alpha: 0.38) : palette.divider),
+                    trackOutlineColor: const WidgetStatePropertyAll(Colors.transparent),
+                  ),
+                  child: Switch(
+                    key: const ValueKey('reader-hide-status-bar'),
+                    value: settings.hideStatusBar,
+                    onChanged: hideStatusBarSupported ? (value) => onChanged(settings.copyWith(hideStatusBar: value)) : null,
+                  ),
+                ),
+              ],
+            ),
           ],
         ),
       ),

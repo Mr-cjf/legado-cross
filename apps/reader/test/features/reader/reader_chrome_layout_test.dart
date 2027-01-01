@@ -11,8 +11,9 @@ import 'package:legado_cross/features/reader/presentation/reader_page.dart';
 import 'package:legado_cross/features/reader/presentation/reader_theme.dart';
 import 'package:material_ui/material_ui.dart';
 
-// 阅读页菜单与正文的分层回归：菜单可见时正文让出顶/底栏的真实高度（分页按避让后的
-// 高度排版，底栏不再盖住正文末行），菜单隐藏时正文铺满整屏且阅读位置不丢。
+// 阅读页沉浸浮层的分层回归：文字阅读的正文始终占满同一块区域（只固定留出一行
+// 小进度的高度），顶栏、底栏与小进度都是不参与布局的浮层。菜单显隐只改浮层的
+// 透明度与位移，不改正文矩形、分页页高与页号、字符锚点与滚动偏移。
 // 正文由测试自带的超长章节给出，全程离线，不触网、不读写用户数据。
 
 const Size _phoneSize = Size(390, 844);
@@ -21,6 +22,16 @@ const Size _desktopSize = Size(1280, 800);
 const ValueKey<String> _topChromeKey = ValueKey('reader-top-chrome');
 const ValueKey<String> _bottomDockKey = ValueKey('reader-bottom-dock');
 const ValueKey<String> _contentRefreshKey = ValueKey('reader-content-refresh');
+const ValueKey<String> _smallProgressKey = ValueKey('reader-small-progress');
+const ValueKey<String> _smallProgressTitleKey = ValueKey(
+  'reader-small-progress-title',
+);
+const ValueKey<String> _smallProgressLabelKey = ValueKey(
+  'reader-small-progress-label',
+);
+
+/// 菜单收起时的底部小进度行高度：正文在两种菜单状态下都留出这段页脚。
+const double _smallProgressHeight = 36;
 
 final RegExp _pagedLabelPattern = RegExp(
   r'^第 (\d+)/(\d+) 页 · 第 (\d+)/(\d+) 章$',
@@ -185,7 +196,7 @@ String _pagedLabel(WidgetTester tester) {
   );
 }
 
-/// 当前这一屏排出来的分页内容（含真实文字布局，用来验证末行有没有被底栏裁掉）。
+/// 当前这一屏排出来的分页内容（含真实文字布局，用来验证是否被重新分页）。
 Finder _spreadFinder() => find.byWidgetPredicate(
   (widget) =>
       widget.key is ValueKey<String> &&
@@ -221,6 +232,26 @@ bool _ignoringIn(WidgetTester tester, Key key) {
       .ignoring;
 }
 
+double _opacityIn(WidgetTester tester, Key key) {
+  return tester
+      .widget<AnimatedOpacity>(
+        find
+            .descendant(
+              of: find.byKey(key),
+              matching: find.byType(AnimatedOpacity),
+            )
+            .first,
+      )
+      .opacity;
+}
+
+void _expectRectClose(Rect actual, Rect expected, String reason) {
+  expect(actual.top, closeTo(expected.top, 0.01), reason: '$reason（上沿）');
+  expect(actual.left, closeTo(expected.left, 0.01), reason: '$reason（左沿）');
+  expect(actual.right, closeTo(expected.right, 0.01), reason: '$reason（右沿）');
+  expect(actual.bottom, closeTo(expected.bottom, 0.01), reason: '$reason（下沿）');
+}
+
 ScrollPosition _bodyScroll(WidgetTester tester) {
   final scrollable = find.descendant(
     of: find.byKey(_contentRefreshKey),
@@ -231,7 +262,7 @@ ScrollPosition _bodyScroll(WidgetTester tester) {
 }
 
 void main() {
-  testWidgets('手机分页：菜单可见时正文让出底栏高度，隐藏菜单后铺满且不丢阅读位置', (tester) async {
+  testWidgets('手机分页：菜单显隐不改正文矩形与页码，小进度交替显示', (tester) async {
     await _pumpReader(tester, size: _phoneSize);
 
     final initial = _parsePagedLabel(_pagedLabel(tester));
@@ -239,65 +270,57 @@ void main() {
     expect(initial.$4, _chapters.length);
     expect(initial.$2, greaterThan(1), reason: '长章应超过一页以验证页内排版');
 
-    // 菜单默认可见：正文让出顶栏与底栏的真实高度，底栏不再压在正文上。
+    // 菜单展开时顶/底栏是浮层：正文从屏幕顶端铺到固定页脚上沿，不被顶栏推开。
     final bodyRect = _rect(tester, _contentRefreshKey);
-    final topRect = _rect(tester, _topChromeKey);
-    final dockRect = _rect(tester, _bottomDockKey);
-    expect(
-      bodyRect.top,
-      greaterThanOrEqualTo(topRect.bottom),
-      reason: '菜单可见时正文应让出顶栏高度',
-    );
+    expect(bodyRect.top, closeTo(0, 0.01), reason: '正文从视口顶端开始（顶栏浮在上面）');
     expect(
       bodyRect.bottom,
-      lessThanOrEqualTo(dockRect.top),
-      reason: '菜单可见时正文不得进入底栏区域，否则末行会被底栏裁掉',
+      closeTo(_phoneSize.height - _smallProgressHeight, 0.01),
+      reason: '正文在两种菜单状态下都只让出固定的一行小进度高度',
     );
     expect(
-      dockRect.top,
-      lessThan(_phoneSize.height),
-      reason: '底栏应可见地停在视口内',
+      _rect(tester, _topChromeKey).top,
+      closeTo(bodyRect.top, 0.01),
+      reason: '顶栏贴在视口顶端，覆盖正文而不推开它',
     );
     expect(
-      dockRect.height,
+      _rect(tester, _bottomDockKey).bottom,
+      closeTo(_phoneSize.height, 0.01),
+      reason: '底栏贴底浮在正文之上',
+    );
+    expect(
+      _rect(tester, _bottomDockKey).height,
       greaterThanOrEqualTo(87),
-      reason: '手机底栏最小高度 87',
+      reason: '手机底栏最小高度 87（浮层化不改变底栏自身高度与触区）',
     );
-    // 真正排出来的分页内容（含真实文字）也不越过底栏上沿。
-    final spreadRect = tester.getRect(_spreadFinder());
-    expect(
-      spreadRect.bottom,
-      lessThanOrEqualTo(dockRect.top),
-      reason: '排出来的正文末行不得越过底栏上沿',
-    );
+    expect(_opacityIn(tester, _smallProgressKey), 0, reason: '菜单展开时小进度隐藏');
     final probe = _pageProbe(tester);
     expect(find.textContaining(probe, findRichText: true), findsWidgets);
 
-    // 点中间隐藏菜单：正文铺满整屏，底栏降为不可交互的透明覆盖层。
+    // 点中间收起菜单：正文矩形不变、页码与总页数不变（不重新分页），小进度淡入。
     await tester.tapAt(bodyRect.center);
     await tester.pumpAndSettle();
     final hiddenBody = _rect(tester, _contentRefreshKey);
-    expect(
-      hiddenBody.height,
-      greaterThan(bodyRect.height),
-      reason: '隐藏菜单后正文区域应变大（不再让位）',
-    );
-    expect(
-      hiddenBody.bottom,
-      greaterThan(dockRect.top),
-      reason: '隐藏菜单后正文应铺满整屏，不再留占位空白',
-    );
-    expect(
-      _ignoringIn(tester, _bottomDockKey),
-      isTrue,
-      reason: '隐藏后的底栏必须不可交互',
-    );
+    _expectRectClose(hiddenBody, bodyRect, '菜单显隐不得改变正文矩形');
+    expect(_ignoringIn(tester, _bottomDockKey), isTrue, reason: '隐藏后的底栏必须不可交互');
     final hidden = _parsePagedLabel(_pagedLabel(tester));
-    expect(hidden.$3, 0, reason: '隐藏菜单不得跳章');
+    expect(hidden.$1, initial.$1, reason: '菜单显隐不得换页');
+    expect(hidden.$2, initial.$2, reason: '正文区域不变，菜单显隐不得重新分页');
+    expect(_opacityIn(tester, _smallProgressKey), 1, reason: '菜单收起后小进度淡入');
     expect(
-      hidden.$2,
-      lessThanOrEqualTo(initial.$2),
-      reason: '正文区域变大后每页应能容纳更多行，总页数不应变多',
+      tester.widget<Text>(find.byKey(_smallProgressTitleKey)).data,
+      _chapters[0].title,
+      reason: '小进度左侧显示章节名',
+    );
+    expect(
+      tester.widget<Text>(find.byKey(_smallProgressLabelKey)).data,
+      matches(RegExp(r'^\d+/\d+ \d+\.\d+%$')),
+      reason: '小进度右侧显示章内页码与全书百分比（如 6/6 99.9%）',
+    );
+    expect(
+      _rect(tester, _smallProgressKey).bottom,
+      closeTo(_phoneSize.height, 0.01),
+      reason: '小进度贴底，正文末行不被它压住',
     );
     expect(
       find.textContaining(probe, findRichText: true),
@@ -305,80 +328,66 @@ void main() {
       reason: '隐藏菜单后应仍停在原来的阅读位置，而不是回到章首',
     );
 
-    // 再点中间恢复菜单：正文重新让位，阅读位置仍锚在原处。
+    // 再点中间恢复菜单：正文矩形与页码仍不变，小进度隐藏。
     await tester.tapAt(hiddenBody.center);
     await tester.pumpAndSettle();
-    final shownBody = _rect(tester, _contentRefreshKey);
-    final shownDock = _rect(tester, _bottomDockKey);
-    expect(
-      shownBody.height,
-      closeTo(bodyRect.height, 0.5),
-      reason: '恢复菜单后正文区域回到让位后的高度',
+    _expectRectClose(
+      _rect(tester, _contentRefreshKey),
+      bodyRect,
+      '恢复菜单后正文矩形不变',
     );
-    expect(
-      shownBody.bottom,
-      lessThanOrEqualTo(shownDock.top),
-      reason: '恢复菜单后正文仍不得进入底栏区域',
-    );
-    expect(
-      _ignoringIn(tester, _bottomDockKey),
-      isFalse,
-      reason: '恢复后底栏应可交互',
-    );
+    expect(_ignoringIn(tester, _bottomDockKey), isFalse, reason: '恢复后底栏应可交互');
     final restored = _parsePagedLabel(_pagedLabel(tester));
-    expect(restored.$3, 0, reason: '恢复菜单不得跳章');
-    expect(
-      restored.$1,
-      initial.$1,
-      reason: '菜单显隐往返后应回到原来的那一页（锚点留在原字符偏移）',
-    );
+    expect(restored.$1, initial.$1, reason: '菜单显隐往返后应仍在原来的那一页');
+    expect(restored.$2, initial.$2, reason: '菜单显隐往返后总页数不变');
+    expect(_opacityIn(tester, _smallProgressKey), 0, reason: '恢复菜单后小进度隐藏');
     expect(find.textContaining(probe, findRichText: true), findsWidgets);
   });
 
-  testWidgets('桌面滚动：滚到底时章末内容不越过底栏，切换菜单保持滚动位置', (tester) async {
+  testWidgets('桌面滚动：切换菜单不改正文矩形与滚动位置，小进度显示章名与百分比', (tester) async {
     // 从最后一章开始：章末会渲染「已读到最后一章」提示，作为最后一块正文。
     await _pumpReader(tester, size: _desktopSize, chapterIndex: 2);
 
     final bodyRect = _rect(tester, _contentRefreshKey);
-    final dockRect = _rect(tester, _bottomDockKey);
     expect(
       bodyRect.bottom,
-      lessThanOrEqualTo(dockRect.top),
-      reason: '菜单可见时滚动视口应让出底栏高度',
+      closeTo(_desktopSize.height - _smallProgressHeight, 0.01),
+      reason: '滚动视口也只让出固定的一行小进度高度',
     );
-
     final position = _bodyScroll(tester);
     expect(position.maxScrollExtent, greaterThan(0), reason: '长章应可滚动');
-    position.jumpTo(position.maxScrollExtent);
-    await tester.pumpAndSettle();
-
     final footer = find.textContaining('已读到最后一章');
     expect(footer, findsOneWidget, reason: '最后一章章末应有读完了提示');
-    expect(
-      tester.getRect(footer).bottom,
-      lessThanOrEqualTo(_rect(tester, _bottomDockKey).top),
-      reason: '滚到底后最后一块正文不得被底栏遮住',
-    );
 
     // 停在中段再切换菜单：字符偏移错位会立刻暴露成滚动跳变。
-    _bodyScroll(tester).jumpTo(240);
+    position.jumpTo(240);
     await tester.pumpAndSettle();
     final scrolled = _bodyScroll(tester).pixels;
     expect(scrolled, 240);
+    expect(_opacityIn(tester, _smallProgressKey), 0, reason: '菜单展开时小进度隐藏');
 
-    final beforeToggle = _rect(tester, _contentRefreshKey);
-    await tester.tapAt(beforeToggle.center);
+    await tester.tapAt(bodyRect.center);
     await tester.pumpAndSettle();
-    final hiddenBody = _rect(tester, _contentRefreshKey);
-    expect(
-      hiddenBody.height,
-      greaterThan(beforeToggle.height),
-      reason: '隐藏菜单后滚动视口应铺满整屏',
+    _expectRectClose(
+      _rect(tester, _contentRefreshKey),
+      bodyRect,
+      '切换菜单不得改变滚动视口的矩形',
     );
     expect(
       _bodyScroll(tester).pixels,
       closeTo(scrolled, 0.5),
       reason: '切换菜单不得让滚动正文跳回章首或错位',
     );
+    expect(
+      tester.widget<Text>(find.byKey(_smallProgressTitleKey)).data,
+      _chapters[2].title,
+      reason: '滚动模式小进度左侧显示章节名',
+    );
+    expect(
+      tester.widget<Text>(find.byKey(_smallProgressLabelKey)).data,
+      matches(RegExp(r'^\d+\.\d+%$')),
+      reason: '滚动模式小进度只显示全书百分比，不显示页号',
+    );
+    expect(_opacityIn(tester, _smallProgressKey), 1, reason: '菜单收起后小进度淡入');
   });
 }

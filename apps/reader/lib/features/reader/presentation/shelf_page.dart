@@ -92,6 +92,7 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
   final _shelfSearch = TextEditingController();
   final _shelfSearchFocus = FocusNode(debugLabel: '书架内查找');
   final _shelfSearchButtonFocus = FocusNode(debugLabel: '书架内查找入口');
+  final _shelfMenuFocus = FocusNode(debugLabel: '书架顶栏菜单入口');
   bool _showShelfSearch = false;
   bool _listLayout = false;
   bool _busy = false;
@@ -108,7 +109,7 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
   /// 上一次的书架签名，用于只在书架变化时刷新离线统计。
   String? _shelfSignature;
 
-  /// 书架悬浮抽屉控制器：顶栏菜单按钮与边缘把手、抽屉内「收起」共用。
+  /// 书架悬浮抽屉控制器：顶栏菜单按钮与抽屉内「收起」共用。
   final ModuSidebarController _sidebarController = ModuSidebarController();
 
   @override
@@ -153,6 +154,7 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
     _shelfSearch.dispose();
     _shelfSearchFocus.dispose();
     _shelfSearchButtonFocus.dispose();
+    _shelfMenuFocus.dispose();
     _log.dispose();
     _sidebarController.dispose();
     super.dispose();
@@ -482,6 +484,7 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
                     return ModuSidebarFrame(
                       hand: hand,
                       controller: _sidebarController,
+                      returnFocusNode: _shelfMenuFocus,
                       sidebarBuilder: (context, slot) => ShelfSidebar(
                         controller: controller,
                         filter: _filter,
@@ -668,10 +671,13 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
     final hand = controller.settings.sidebarHand;
     final largeText = MediaQuery.textScalerOf(context).scale(14) > 18.2;
     final compact = formFactor.isCompact;
-    // 移动档（手机 / 平板）顶栏菜单按钮：打开与边缘把手共用的悬浮抽屉。
+    // 移动档（手机 / 平板）顶栏菜单按钮：悬浮抽屉的辅助呼出入口。
     final menu = formFactor.isExpanded
         ? null
-        : _ShelfMenuButton(controller: _sidebarController);
+        : _ShelfMenuButton(
+            controller: _sidebarController,
+            focusNode: _shelfMenuFocus,
+          );
     final searchIconOnly = compact
         ? viewportWidth < 360 || largeText
         : workspaceWidth <= 600 || largeText;
@@ -1162,12 +1168,13 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
 
 /// 书架顶栏菜单按钮（移动档）：点击立即展开悬浮导航抽屉。
 ///
-/// 与抽屉底部「收起」、边缘把手共用同一个 [ModuSidebarController]；
+/// 与抽屉底部「收起」共用同一个 [ModuSidebarController]；
 /// 左手模式靠左（顶栏开头），右手模式镜像到顶栏末尾。
 class _ShelfMenuButton extends StatelessWidget {
-  const _ShelfMenuButton({required this.controller});
+  const _ShelfMenuButton({required this.controller, this.focusNode});
 
   final ModuSidebarController controller;
+  final FocusNode? focusNode;
 
   @override
   Widget build(BuildContext context) {
@@ -1179,6 +1186,7 @@ class _ShelfMenuButton extends StatelessWidget {
         key: const ValueKey<String>('shelf-menu-button'),
         label: '打开导航菜单',
         onPressed: controller.open,
+        focusNode: focusNode,
         child: SizedBox(
           width: kModuMinTapTarget,
           height: kModuMinTapTarget,
