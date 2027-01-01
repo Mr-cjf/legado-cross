@@ -2,6 +2,27 @@
 class RegexRule {
   RegexRule._();
 
+  /// 已编译正则缓存上限：超限即整体清空后重新缓存（单个书源的规则 pattern
+  /// 数量有限，64 条足以覆盖一轮解析）。
+  static const int _maxCacheSize = 64;
+
+  /// 已编译正则缓存（pattern → `dotAll` 正则）。`RegExp` 不可变，同一
+  /// isolate 内可安全复用，避免每个条目重复编译规则带来的主线程开销。
+  static final Map<String, RegExp> _cache = <String, RegExp>{};
+
+  /// 替换串中的捕获组引用（`$1` 与 `${1}`）。
+  static final RegExp _replacementGroupRef = RegExp(r'\$(\d+)|\$\{(\d+)\}');
+
+  /// 取（必要时编译并缓存）[pattern] 对应的正则，语法错误时抛出。
+  static RegExp _compiled(String pattern) {
+    final cached = _cache[pattern];
+    if (cached != null) return cached;
+    final reg = RegExp(pattern, dotAll: true);
+    if (_cache.length >= _maxCacheSize) _cache.clear();
+    _cache[pattern] = reg;
+    return reg;
+  }
+
   /// 执行 `:pattern` 正则规则。
   ///
   /// 有捕获组时取第 1 组，否则取整个匹配；[all] 为 false 时只取第一个匹配。
@@ -16,7 +37,7 @@ class RegexRule {
     if (pattern.isEmpty) return const <String>[];
     final RegExp reg;
     try {
-      reg = RegExp(pattern, dotAll: true);
+      reg = _compiled(pattern);
     } catch (e) {
       logs.add('[regex] 正则语法错误: $pattern -> $e');
       return const <String>[];
@@ -48,7 +69,7 @@ class RegexRule {
     if (pattern.isEmpty) return input;
     final RegExp reg;
     try {
-      reg = RegExp(pattern, dotAll: true);
+      reg = _compiled(pattern);
     } catch (e) {
       logs.add('[replace] 正则语法错误: $pattern -> $e');
       return input;
@@ -56,7 +77,7 @@ class RegexRule {
     String expand(Match match) {
       if (!replacement.contains(r'$')) return replacement;
       return replacement.replaceAllMapped(
-        RegExp(r'\$(\d+)|\$\{(\d+)\}'),
+        _replacementGroupRef,
         (m) {
           final idx = int.tryParse(m.group(1) ?? m.group(2) ?? '');
           if (idx == null || idx < 0 || idx > match.groupCount) return '';

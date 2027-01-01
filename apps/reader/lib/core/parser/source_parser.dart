@@ -3319,6 +3319,7 @@ class SourceParser {
     required String body,
     required bool applyCheckKeyWord,
   }) async {
+    SourceOperationLog.mark('$phase 书单解析 开始');
     final context = _sourceContext(source: source, pageUrl: pageUrl);
     final listResponse = await _eval(
       phase: phase,
@@ -3348,6 +3349,9 @@ class SourceParser {
     // 空项并继续解析后续真实条目；配置缺失、脚本错误、资源上限等仍直接透出。
     // 整页无有效条目时优先上报已取到书名的地址跳过诊断，否则以首条书名诊断
     // 失败，不伪造书名或地址。
+    //
+    // 每个条目处理完让出一次事件循环：整页数十条目的同步求值会把主 isolate
+    // 连续占住数百毫秒，期间界面无法响应（网络请求期间也要求可操作）。
     ParserException? firstSkippedNameEntry;
     ParserException? firstSkippedBookUrlEntry;
     for (var i = 0; i < items.length; i++) {
@@ -3367,6 +3371,7 @@ class SourceParser {
         if (phase != 'explore' || error.outcome != RuleOutcome.noMatch) rethrow;
         // 发现列表可能混有分隔等非书籍元素。整页无书名时保留首条错误。
         firstSkippedNameEntry ??= error;
+        await Future<void>.delayed(Duration.zero);
         continue;
       }
       final author = await _scalar(
@@ -3420,6 +3425,7 @@ class SourceParser {
         // 诊断，否则回落到首条书名诊断，不伪造地址。
         if (phase != 'explore' || error.outcome != RuleOutcome.noMatch) rethrow;
         firstSkippedBookUrlEntry ??= error;
+        await Future<void>.delayed(Duration.zero);
         continue;
       }
       final coverRaw = await _scalar(
@@ -3451,6 +3457,7 @@ class SourceParser {
           originName: source.bookSourceName,
         ),
       );
+      await Future<void>.delayed(Duration.zero);
     }
     SourceOperationLog.mark('$phase 字段解析', count: books.length);
     if (books.isEmpty) {

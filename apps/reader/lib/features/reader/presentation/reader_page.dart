@@ -168,9 +168,13 @@ class _ReaderPageState extends State<ReaderPage>
   ModalRoute<dynamic>? _styleSheetRoute;
 
   bool get _imageMode {
-    // 有明确来源类型（bookSourceType / 外部 readingKind）时只按来源类型分派；
-    // 仅在来源元数据缺失的离线回读时才借助缓存章节的图文块兜底。
-    if (_readingKindExplicit) return _readingKind == SourceReadingKind.image;
+    // 图文流来源按来源类型分派；文字来源仅在章节带图文块（ruleContent
+    // imageStyle=FULL）时走图文流，其余保持文字排版；来源元数据缺失的离线
+    // 回读同样借助缓存章节的图文块兜底。
+    if (_readingKindExplicit) {
+      return _readingKind == SourceReadingKind.image ||
+          (_chapter?.hasBlocks ?? false);
+    }
     return _readingKind == SourceReadingKind.image ||
         (_chapter?.hasBlocks ?? false);
   }
