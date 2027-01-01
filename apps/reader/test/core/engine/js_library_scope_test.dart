@@ -260,7 +260,9 @@ var a = [1];
     });
 
     test('data: URL 报专用原因', () {
-      final result = JsLibraryScope.wrap('data:text/javascript,function%20f(){}');
+      final result = JsLibraryScope.wrap(
+        'data:text/javascript,function%20f(){}',
+      );
       expect(result.ok, isFalse);
       expect(result.error, JsLibraryScopeError.scriptUrl);
       expect(JsLibraryScope.isExternalScriptUrl(result), isTrue);
@@ -276,12 +278,63 @@ var a = [1];
     });
   });
 
+  group('externalJsLibUrls 解析 JSON 映射 URL', () {
+    test('对象映射与数组中的 http(s) URL 按出现顺序去重返回', () {
+      final map = JsLibraryScope.externalJsLibUrls(
+        '{"a":"https://a.example.com/lib.js",'
+        '"b":"https://b.example.com/lib.js"}',
+      );
+      expect(map, isNotNull);
+      expect(map!.unsupported, isFalse);
+      expect(map.urls, <String>[
+        'https://a.example.com/lib.js',
+        'https://b.example.com/lib.js',
+      ]);
+
+      final list = JsLibraryScope.externalJsLibUrls(
+        '["http://a.example.com/lib.js",'
+        '"https://a.example.com/lib.js",'
+        '"http://a.example.com/lib.js"]',
+      );
+      expect(list, isNotNull);
+      expect(list!.unsupported, isFalse);
+      expect(list.urls, <String>[
+        'http://a.example.com/lib.js',
+        'https://a.example.com/lib.js',
+      ]);
+    });
+
+    test('含非 http(s) 外部 URL 时标记 unsupported', () {
+      for (final source in <String>[
+        '{"a":"https://a.example.com/lib.js","b":"file:///etc/passwd"}',
+        '{"a":"data:text/javascript,function%20f(){}"}',
+        '{"a":"//cdn.example.com/lib.js"}',
+      ]) {
+        final parsed = JsLibraryScope.externalJsLibUrls(source);
+        expect(parsed, isNotNull, reason: source);
+        expect(parsed!.unsupported, isTrue, reason: source);
+      }
+    });
+
+    test('非外部 URL 的 JSON 映射、内联源码、纯 URL 与 data: 返回 null', () {
+      for (final source in <String>[
+        'function f(){return 1;}',
+        'https://example.com/lib.js',
+        'data:text/javascript,function f(){}',
+        '{"a":"b"}',
+      ]) {
+        expect(
+          JsLibraryScope.externalJsLibUrls(source),
+          isNull,
+          reason: source,
+        );
+      }
+    });
+  });
+
   group('其他拒绝条件保持不变', () {
     test('空、语法错误、异步/类声明、超限与非法绑定仍被拒绝', () {
-      expect(
-        JsLibraryScope.wrap('   ').error,
-        JsLibraryScopeError.empty,
-      );
+      expect(JsLibraryScope.wrap('   ').error, JsLibraryScopeError.empty);
       expect(
         JsLibraryScope.wrap('function f( {').error,
         JsLibraryScopeError.syntaxError,
@@ -294,10 +347,7 @@ var a = [1];
         JsLibraryScope.wrap('class A {}').error,
         JsLibraryScopeError.unsupportedDeclaration,
       );
-      expect(
-        JsLibraryScope.wrap("let a = 'x';").ok,
-        isTrue,
-      );
+      expect(JsLibraryScope.wrap("let a = 'x';").ok, isTrue);
       final tooMany = StringBuffer();
       for (var i = 0; i < JsLibraryScope.maxFunctions + 1; i++) {
         tooMany.writeln('function f$i(e) { return e; }');
@@ -320,7 +370,9 @@ var a = [1];
   });
 
   group('jsLib 注入（端到端）', () {
-    final engine = DefaultRuleEngine(jsEvaluator: const JsInterpreterEvaluator());
+    final engine = DefaultRuleEngine(
+      jsEvaluator: const JsInterpreterEvaluator(),
+    );
 
     Future<RuleResponse> run(String rule, String jsLib) {
       return engine.evaluate(
@@ -346,10 +398,7 @@ function Map(e) {
     });
 
     test('危险名 jsLib 仍不注入并给出保留名诊断', () async {
-      final res = await run(
-        "@js:\n'ok'",
-        'function eval(e) { return e; }',
-      );
+      final res = await run("@js:\n'ok'", 'function eval(e) { return e; }');
       expect(res.values, <String>['ok']);
       expect(
         res.diagnostics.map((d) => d.message),
