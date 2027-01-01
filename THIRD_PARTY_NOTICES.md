@@ -28,6 +28,16 @@
 > - csslib 1.0.2（html 依赖）：BSD-3-Clause
 > - petitparser 7.3.0（xml 依赖）：MIT
 
+## 书源引擎 JS 运行时依赖（js_interpreter，已 vendored 到 `apps/reader/third_party/js_interpreter`）
+
+| 名称 | 解析版本 | 用途 | 许可 |
+|---|---|---|---|
+| js_interpreter | 0.0.5（上游 pub.dev 版本；本仓库改用 **vendored 补丁版**——`apps/reader/pubspec.yaml:47` 仍声明 `js_interpreter: ^0.0.5`，经 `dependency_overrides`（`apps/reader/pubspec.yaml:67-71`）指向 `apps/reader/third_party/js_interpreter`） | 纯 Dart JavaScript 解释器，作为 `JsInterpreterEvaluator` 的 JS 词法/语法/执行内核（书源 `@js:` / `<js>` / `{{}}` / `jsLib` 等脚本求值） | MIT（`Copyright (c) 2026 Moustapha Kodjo Amadou`） |
+
+- 来源与出处：pub.dev https://pub.dev/packages/js_interpreter ，上游 GitHub https://github.com/kodjodevf/js_interpreter 。许可全文随 vendored 目录原样保留在 `apps/reader/third_party/js_interpreter/LICENSE`（MIT 条文与本仓库根 `LICENSE` 相同，版权人不同）。
+- **本地修改声明（MIT 允许修改）**：本仓库把上游 0.0.5 复制到 `apps/reader/third_party/js_interpreter`（47 个文件，LICENSE / README / CHANGELOG 原样保留）并修改 `lib/src/lexer/lexer.dart` 与 `lib/src/parser/parser.dart`，使上下文关键字 `as` 可作普通标识符（`var as = {...}`、`as.size()`、`o.as`），同时保持 `import` / `export` 语句中 `as` 的原语义；其余文件为上游原样。`apps/reader/analysis_options.yaml:20-22` 把 `third_party/**` 排除在本项目 lint 之外。
+- 登记说明：`js_interpreter` 长期为直接依赖但未在本文件登记（既有缺口，见 `docs/licensing.md` 第 7 节），本次随 vendored 补丁一并补登；`apps/reader/pubspec.lock` 的解析条目随 vendored 路径更新。
+
 ## 阅读器本地存储依赖（Wave 4，`apps/reader/pubspec.yaml`）
 
 | 名称 | 解析版本 | 用途 | 许可 |
