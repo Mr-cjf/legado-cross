@@ -19,12 +19,17 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 defaults:
   run:
     working-directory: apps/reader
 
 env:
   FLUTTER_VERSION: '3.50.1'
+  CMAKE_BUILD_PARALLEL_LEVEL: '4'
 
 jobs:
   select-targets:
@@ -32,6 +37,7 @@ jobs:
     # 保证非 main 的手动运行也进入 job，由首步明确失败，而不是静默跳过。
     if: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     defaults:
       run:
         working-directory: .
@@ -79,8 +85,9 @@ jobs:
           esac >> "$GITHUB_OUTPUT"
 
   analyze-test:
-    name: 静态检查与单元测试
+    name: 静态检查与离线测试
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
@@ -90,7 +97,6 @@ jobs:
           cache: true
       - run: flutter pub get
       - run: flutter analyze
-      - run: flutter test
       # 仅运行手机伴侣离线测试（无第三方依赖：Python 3.10+ 标准库 + 系统 openssl）
       - name: 手机伴侣离线测试预检（Python 3.10+ / openssl）
         working-directory: ${{ github.workspace }}
@@ -116,28 +122,49 @@ jobs:
     name: Android APK 调试版
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     env:
       # Gradle buildEmbeddedNode 任务调用的 Python：需要 Python 3.10+（仅标准库，无第三方依赖）
       LEGADO_PYTHON: python
       # 内嵌 Node CLI 的 nodejs-mobile 发行包缓存目录（可复用；由 actions/cache 缓存）
       LEGADO_NODEJS_MOBILE_CACHE: ${{ github.workspace }}/.cache/legado-nodejs-mobile
+      # 托管 runner 预装的 Android SDK 路径：写入 YAML env 才能被 ${{ env.* }} 表达式读取
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.10'
+          python-version: '3.12'
+      - name: 缓存 Android NDK 与 CMake
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ env.ANDROID_HOME }}/ndk/28.2.13676358
+            ${{ env.ANDROID_HOME }}/cmake/3.22.1
+          key: ndk-cmake-android-28.2.13676358-3.22.1-${{ runner.os }}-${{ runner.arch }}-v1
       - name: 校验 Python 3.10+
         run: |
           python -c 'import sys; v = sys.version_info; print("python", sys.version.split()[0]); sys.exit(0 if v >= (3, 10) else 1)'
-      - name: 安装 Android NDK 28.2.13676358
+      - name: 按需安装 Android NDK 与 CMake
         run: |
-          SDKMANAGER="${ANDROID_SDK_ROOT:-$ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
-          yes | "$SDKMANAGER" --licenses > /dev/null || true
-          "$SDKMANAGER" "ndk;28.2.13676358"
+          set -euo pipefail
+          sdk_root="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?runner 未配置 Android SDK}}"
+          sdkmanager="$sdk_root/cmdline-tools/latest/bin/sdkmanager"
+          pkgs=()
+          [ -f "$sdk_root/ndk/28.2.13676358/source.properties" ] || pkgs+=("ndk;28.2.13676358")
+          [ -d "$sdk_root/cmake/3.22.1" ] || pkgs+=("cmake;3.22.1")
+          if [ "${#pkgs[@]}" -gt 0 ]; then
+            { yes || true; } | "$sdkmanager" --licenses > /dev/null
+            "$sdkmanager" "${pkgs[@]}"
+          else
+            echo "Android NDK/CMake 均已就绪，跳过 sdkmanager 下载"
+          fi
       - name: 缓存 nodejs-mobile 发行包
         uses: actions/cache@v4
         with:
@@ -155,12 +182,14 @@ jobs:
         with:
           name: android-apk-debug
           path: apps/reader/build/app/outputs/flutter-apk/app-debug.apk
+          retention-days: 7
 
   build-android-test-artifact:
     name: Android release 模式 APK（仅测试）
     needs: select-targets
     if: needs.select-targets.outputs.android == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     outputs:
       artifact-id: ${{ steps.upload.outputs.artifact-id }}
       version: ${{ steps.package.outputs.version }}
@@ -171,6 +200,9 @@ jobs:
     env:
       LEGADO_PYTHON: python3
       LEGADO_NODEJS_MOBILE_CACHE: ${{ github.workspace }}/.cache/legado-nodejs-mobile
+      # 托管 runner 预装的 Android SDK 路径：写入 YAML env 才能被 ${{ env.* }} 表达式读取
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
     steps:
       - uses: actions/checkout@v4
         with:
@@ -179,16 +211,34 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.10'
+          python-version: '3.12'
+      - name: 缓存 Android NDK 与 CMake
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ env.ANDROID_HOME }}/ndk/28.2.13676358
+            ${{ env.ANDROID_HOME }}/cmake/3.22.1
+          key: ndk-cmake-android-28.2.13676358-3.22.1-${{ runner.os }}-${{ runner.arch }}-v1
       - name: 准备 Android SDK、NDK 与 APK 校验工具
         run: |
+          set -euo pipefail
           sdk_root="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?runner 未配置 Android SDK}}"
           sdkmanager="$sdk_root/cmdline-tools/latest/bin/sdkmanager"
           build_tools="$sdk_root/build-tools/36.0.0"
-          { yes || true; } | "$sdkmanager" --licenses > /dev/null
-          "$sdkmanager" "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358"
+          pkgs=()
+          [ -d "$sdk_root/platforms/android-36" ] || pkgs+=("platforms;android-36")
+          [ -d "$build_tools" ] || pkgs+=("build-tools;36.0.0")
+          [ -f "$sdk_root/ndk/28.2.13676358/source.properties" ] || pkgs+=("ndk;28.2.13676358")
+          [ -d "$sdk_root/cmake/3.22.1" ] || pkgs+=("cmake;3.22.1")
+          if [ "${#pkgs[@]}" -gt 0 ]; then
+            { yes || true; } | "$sdkmanager" --licenses > /dev/null
+            "$sdkmanager" "${pkgs[@]}"
+          else
+            echo "Android SDK/NDK/CMake 均已就绪，跳过 sdkmanager 下载"
+          fi
           "$build_tools/aapt" version
           "$build_tools/apksigner" version
           echo "$build_tools" >> "$GITHUB_PATH"
@@ -268,12 +318,13 @@ jobs:
 
   sign-android:
     name: Android APK 正式签名
-    needs: [analyze-test, build-android-test-artifact]
+    needs: [analyze-test, test-shards, build-android-test-artifact]
     if: >-
       github.repository == 'Mr-cjf/legado-cross' &&
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
       needs.analyze-test.result == 'success' &&
+      needs.test-shards.result == 'success' &&
       needs.build-android-test-artifact.result == 'success'
     uses: ./.github/workflows/android-signing.yml
     with:
@@ -289,6 +340,7 @@ jobs:
     name: Windows 调试版
     if: github.event_name == 'pull_request'
     runs-on: windows-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
@@ -302,12 +354,14 @@ jobs:
         with:
           name: windows-debug
           path: apps/reader/build/windows/x64/runner/Debug/
+          retention-days: 7
 
   build-windows-release:
     name: Windows release ZIP
     needs: select-targets
     if: needs.select-targets.outputs.windows == 'true'
     runs-on: windows-latest
+    timeout-minutes: 25
     defaults:
       run:
         working-directory: .
@@ -318,7 +372,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.10'
+          python-version: '3.12'
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
@@ -371,6 +425,7 @@ jobs:
     needs: select-targets
     if: needs.select-targets.outputs.linux == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: .
@@ -381,11 +436,19 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.10'
+          python-version: '3.12'
       - name: 安装 Linux 桌面构建依赖
         run: |
-          sudo apt-get update
-          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev
+          missing=()
+          for pkg in clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev; do
+            dpkg -s "$pkg" >/dev/null 2>&1 || missing+=("$pkg")
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            sudo apt-get update
+            sudo apt-get install -y "${missing[@]}"
+          else
+            echo "Linux 桌面构建依赖均已预装，跳过 apt-get"
+          fi
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
@@ -448,6 +511,7 @@ jobs:
     outputs:
       unsigned: ${{ steps.sign.outputs.unsigned }}
     runs-on: macos-latest
+    timeout-minutes: 40
     defaults:
       run:
         working-directory: .
@@ -458,12 +522,19 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.10'
+          python-version: '3.12'
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
           cache: true
+      - name: 缓存 Swift Package Manager 依赖
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/org.swift.swiftpm
+          key: spm-${{ runner.os }}-${{ hashFiles('apps/reader/pubspec.lock') }}
+          restore-keys: |
+            spm-${{ runner.os }}-
       - name: 构建 macOS release
         run: bash scripts/build.sh macos release
       - name: 签名与公证（凭据缺失时标记 unsigned）
@@ -626,6 +697,7 @@ jobs:
       needs.build-linux-release.result == 'success' ||
       needs.build-macos-release.result == 'success')
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     defaults:
       run:
         working-directory: .
@@ -634,9 +706,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.10'
       - name: 读取应用版本
         id: meta
         run: |
@@ -760,13 +829,23 @@ jobs:
 
   build-linux:
     name: Linux 调试版
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - name: 安装 Linux 桌面构建依赖
         run: |
-          sudo apt-get update
-          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev
+          missing=()
+          for pkg in clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev; do
+            dpkg -s "$pkg" >/dev/null 2>&1 || missing+=("$pkg")
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            sudo apt-get update
+            sudo apt-get install -y "${missing[@]}"
+          else
+            echo "Linux 桌面构建依赖均已预装，跳过 apt-get"
+          fi
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
@@ -779,10 +858,13 @@ jobs:
         with:
           name: linux-debug
           path: apps/reader/build/linux/x64/debug/bundle/
+          retention-days: 7
 
   build-macos:
     name: macOS 调试版
+    if: github.event_name == 'pull_request'
     runs-on: macos-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
@@ -790,6 +872,13 @@ jobs:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
           cache: true
+      - name: 缓存 Swift Package Manager 依赖
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/org.swift.swiftpm
+          key: spm-${{ runner.os }}-${{ hashFiles('apps/reader/pubspec.lock') }}
+          restore-keys: |
+            spm-${{ runner.os }}-
       - run: flutter pub get
       - run: flutter build macos --debug
       - uses: actions/upload-artifact@v4
@@ -797,10 +886,44 @@ jobs:
         with:
           name: macos-debug
           path: apps/reader/build/macos/Build/Products/Debug/
+          retention-days: 7
 
   build-ios:
     name: iOS 调试版（不签名）
+    if: github.event_name == 'pull_request'
     runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      - name: 缓存 Swift Package Manager 依赖
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/org.swift.swiftpm
+          key: spm-${{ runner.os }}-${{ hashFiles('apps/reader/pubspec.lock') }}
+          restore-keys: |
+            spm-${{ runner.os }}-
+      - run: flutter pub get
+      - run: flutter build ios --debug --no-codesign
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'pull_request'
+        with:
+          name: ios-debug
+          path: apps/reader/build/ios/iphoneos/Runner.app
+          retention-days: 7
+
+  test-shards:
+    name: 单元测试分片 ${{ matrix.shard }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
@@ -809,18 +932,13 @@ jobs:
           channel: stable
           cache: true
       - run: flutter pub get
-      - run: flutter build ios --debug --no-codesign
-      - uses: actions/upload-artifact@v4
-        if: github.event_name == 'pull_request'
-        with:
-          name: ios-debug
-          path: apps/reader/build/ios/iphoneos/Runner.app
+      - run: flutter test --total-shards=4 --shard-index=${{ matrix.shard }} --concurrency=4
 
   build-summary:
     name: >-
-      ${{ contains(needs.*.result, 'failure') && format('失败项汇总{0}{1}{2}{3}{4}{5}{6}{7}{8}{9}{10}{11}{12}',
+      ${{ contains(needs.*.result, 'failure') && format('失败项汇总{0}{1}{2}{3}{4}{5}{6}{7}{8}{9}{10}{11}{12}{13}',
       needs.select-targets.result == 'failure' && ' · 平台选择' || '',
-      needs.analyze-test.result == 'failure' && ' · 检查与测试' || '',
+      needs.analyze-test.result == 'failure' && ' · 静态与离线测试' || '',
       needs.build-android.result == 'failure' && ' · Android APK' || '',
       needs.build-windows.result == 'failure' && ' · Windows' || '',
       needs.build-linux.result == 'failure' && ' · Linux' || '',
@@ -831,10 +949,11 @@ jobs:
       needs.build-windows-release.result == 'failure' && ' · Windows release ZIP' || '',
       needs.build-linux-release.result == 'failure' && ' · Linux release tar.gz' || '',
       needs.build-macos-release.result == 'failure' && ' · macOS release ZIP' || '',
-      needs.merge-checksums.result == 'failure' && ' · 发行校验和' || '')
+      needs.merge-checksums.result == 'failure' && ' · 发行校验和' || '',
+      needs.test-shards.result == 'failure' && ' · 单元测试分片' || '')
       || contains(needs.*.result, 'cancelled') && '结果汇总 · 有任务取消'
-      || (needs.analyze-test.result != 'success' || needs.build-linux.result != 'success'
-      || needs.build-macos.result != 'success' || needs.build-ios.result != 'success'
+      || (needs.analyze-test.result != 'success' || needs.test-shards.result != 'success' || (needs.build-linux.result == 'success') != (github.event_name == 'pull_request')
+      || (needs.build-macos.result == 'success') != (github.event_name == 'pull_request') || (needs.build-ios.result == 'success') != (github.event_name == 'pull_request')
       || (needs.select-targets.result == 'success') != (github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch'))
       || (needs.build-android.result == 'success') != (github.event_name == 'pull_request')
       || (needs.build-windows.result == 'success') != (github.event_name == 'pull_request')
@@ -848,7 +967,7 @@ jobs:
       || (needs.build-windows-release.result == 'success') != (needs.select-targets.outputs.windows == 'true')
       || (needs.build-linux-release.result == 'success') != (needs.select-targets.outputs.linux == 'true')
       || (needs.build-macos-release.result == 'success') != (needs.select-targets.outputs.macos == 'true')
-      || (needs.sign-android.result == 'success') != (github.repository == 'Mr-cjf/legado-cross' && needs.select-targets.outputs.android == 'true')
+      || (needs.sign-android.result == 'success') != (github.repository == 'Mr-cjf/legado-cross' && needs.select-targets.outputs.android == 'true' && needs.analyze-test.result == 'success' && needs.test-shards.result == 'success')
       || (needs.merge-checksums.result == 'success') != (needs.select-targets.result == 'success' && (needs.sign-android.result == 'success' || needs.build-windows-release.result == 'success' || needs.build-linux-release.result == 'success' || needs.build-macos-release.result == 'success')))
       && '结果汇总 · 部分任务未完成'
       || '结果汇总 · 全部通过' }}
@@ -866,6 +985,7 @@ jobs:
       - build-linux-release
       - build-macos-release
       - merge-checksums
+      - test-shards
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
@@ -876,6 +996,7 @@ jobs:
         env:
           R_SELECT: ${{ needs.select-targets.result }}
           R_CHECK: ${{ needs.analyze-test.result }}
+          R_TEST_SHARDS: ${{ needs.test-shards.result }}
           R_ANDROID: ${{ needs.build-android.result }}
           R_WINDOWS: ${{ needs.build-windows.result }}
           R_LINUX: ${{ needs.build-linux.result }}
@@ -893,7 +1014,7 @@ jobs:
           E_WINDOWS_RELEASE: ${{ needs.select-targets.outputs.windows }}
           E_LINUX_RELEASE: ${{ needs.select-targets.outputs.linux }}
           E_MACOS_RELEASE: ${{ needs.select-targets.outputs.macos }}
-          E_ANDROID_SIGN: ${{ github.repository == 'Mr-cjf/legado-cross' && needs.analyze-test.result == 'success' && needs.build-android-test-artifact.result == 'success' }}
+          E_ANDROID_SIGN: ${{ github.repository == 'Mr-cjf/legado-cross' && needs.analyze-test.result == 'success' && needs.test-shards.result == 'success' && needs.build-android-test-artifact.result == 'success' }}
           E_MERGE: ${{ needs.select-targets.result == 'success' && needs.sign-android.result != 'failure' && needs.sign-android.result != 'cancelled' && needs.build-windows-release.result != 'failure' && needs.build-windows-release.result != 'cancelled' && needs.build-linux-release.result != 'failure' && needs.build-linux-release.result != 'cancelled' && needs.build-macos-release.result != 'failure' && needs.build-macos-release.result != 'cancelled' && (needs.sign-android.result == 'success' || needs.build-windows-release.result == 'success' || needs.build-linux-release.result == 'success' || needs.build-macos-release.result == 'success') }}
         run: |
           failed=0
@@ -914,12 +1035,13 @@ jobs:
             printf '| 任务 | 结果 |\n'
             printf '| --- | --- |\n'
             row '平台选择' "$R_SELECT" "$E_SELECT"
-            row '检查与测试' "$R_CHECK" true
+            row '静态检查与离线测试' "$R_CHECK" true
+            row 'Flutter 单元测试（4 分片）' "$R_TEST_SHARDS" true
             row 'Android APK 调试版' "$R_ANDROID" "$E_DEBUG"
             row 'Windows 调试版' "$R_WINDOWS" "$E_DEBUG"
-            row 'Linux' "$R_LINUX" true
-            row 'macOS' "$R_MACOS" true
-            row 'iOS' "$R_IOS" true
+            row 'Linux' "$R_LINUX" "$E_DEBUG"
+            row 'macOS' "$R_MACOS" "$E_DEBUG"
+            row 'iOS' "$R_IOS" "$E_DEBUG"
             row 'Android 测试附件' "$R_ANDROID_TEST" "${E_ANDROID_TEST:-false}"
             row 'Android 正式签名' "$R_ANDROID_SIGN" "$E_ANDROID_SIGN"
             row 'Windows release ZIP' "$R_WINDOWS_RELEASE" "${E_WINDOWS_RELEASE:-false}"

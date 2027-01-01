@@ -86,7 +86,7 @@ flutter run -d windows
 - `apps/reader/`：Flutter 客户端工程（UI、平台壳、本地服务接入）。
 - `docs/`：架构、许可、平台矩阵、路线图等设计文档；`docs/standards/` 协作规范；`docs/versions/` 版本与功能分支需求文档；`docs/evidence/` 验收证据。
 - `scripts/`：六端构建入口（`build.ps1` Windows/PowerShell、`build.sh` macOS/Linux/Git Bash）。
-- `.github/workflows/`：CI 定义（`ci.yml`，六端构建矩阵，未实测）。
+- `.github/workflows/`：CI 定义（`ci.yml`：push `main` 与手动触发发行构建、Android 正式签名复用 `android-signing.yml`；`pull_request` 触发五端 debug 构建与 `test-shards` 四路并行 Flutter 单元测试）。
 - `docs/standards/`、`docs/versions/`、`.agents/skills/git-commit/`、`CONTRIBUTING.md`、`.project-standards.yml`、工具入口 `CLAUDE.md`/`GEMINI.md`/`CODEX.md`/`OPENCODE.md`：引入自 `project-standards-template` 的协作规范、需求规范、提交技能与配置（详见 `THIRD_PARTY_NOTICES.md`）。带上游托管标记（`managed-by` 为 `project-standards-template`）的文件按上游版本维护；根 `AGENTS.md`、`README.md`、`.gitignore` 为项目融合改写、不带该标记。
 - 根目录：`LICENSE`、`README.md`、`THIRD_PARTY_NOTICES.md`、`AGENTS.md`、`CONTRIBUTING.md`、`.project-standards.yml`、`.gitignore`、`.editorconfig`、`.gitattributes`。
 - 后续引擎代码建议放在 `packages/`（纯 Dart），与 UI 解耦；新增顶层目录需同步更新 README 与本文件。
@@ -118,11 +118,13 @@ pwsh scripts/build.ps1 -Platform windows   # Windows debug
   - `SHA256SUMS.txt`（覆盖全部已发布资产）。
 - **CI 触发与产物**（`.github/workflows/ci.yml`，仅 `refs/heads/main` 允许打包）：
   - push 到 `main`：由 `python3 scripts/ci_changed_targets.py "$BEFORE" "$AFTER"` 按改动选择 `android`/`windows`/`linux`/`macos` 四端（共享文件或 `apps/reader/lib/`、`packages/` 等变更时四端全选；文档与测试文件不触发打包）。
+  - 调试构建（`build-android`、`build-windows`、`build-linux`、`build-macos`、`build-ios`）仅在 `pull_request` 触发并上传调试附件（保留 7 天）；push 到 `main` 与手动打包不运行 debug job，debug job 在汇总表中按「已按条件跳过」判定。
+  - `analyze-test` 运行 `flutter pub get`、`flutter analyze` 与两组 Python 离线测试；Flutter 单元测试由 `test-shards` 按 `--total-shards=4` 四路并行执行（`--concurrency=4`），覆盖不减少。
   - 手动 `workflow_dispatch`：`target` 取 `both`（`android`+`windows`，默认）、`android`、`windows`、`linux`、`macos`、`desktop`（`linux`+`macos`）、`all`（四端）。
   - `build-windows-release`：`pwsh -NoProfile -File scripts/build.ps1 -Platform windows -Mode release` 后 `python scripts/package_windows.py --release-dir apps/reader/build/windows/x64/runner/Release --output build/windows-artifact`，artifact `legado-cross-windows-<版本>-<sha>`。
   - `build-linux-release`：`bash scripts/build.sh linux release` 后 `python3 scripts/package_linux.py --release-dir apps/reader/build/linux/x64/release/bundle --output build/linux-artifact`，artifact `legado-cross-linux-<版本>-<sha>`。
   - `build-macos-release`：`bash scripts/build.sh macos release`（产物 `apps/reader/build/macos/Build/Products/Release/legado_cross.app`），签名/公证后 `python3 scripts/package_macos.py --release-dir apps/reader/build/macos/Build/Products/Release --output build/macos-artifact`，artifact `legado-cross-macos-<版本>-<sha>`；缺凭据时 artifact 名追加 `-unsigned`。
-  - `build-summary` 汇总平台选择、检查与测试及各端 release 产物结果。
+  - `build-summary` 汇总平台选择、静态检查与 Python 离线测试、`test-shards` 四路并行 Flutter 单元测试及各端 release 产物结果。
 - **macOS 签名/公证凭据**（GitHub Actions secrets/vars，不入库；CI 依次执行 `codesign`、`xcrun notarytool submit --wait --timeout 30m`、`xcrun stapler staple` 与 `spctl --assess`）：
   - secrets：`LEGADO_MACOS_CERTIFICATE_BASE64`、`LEGADO_MACOS_CERTIFICATE_PASSWORD`、`LEGADO_MACOS_KEYCHAIN_PASSWORD`、`LEGADO_MACOS_NOTARY_APPLE_ID`、`LEGADO_MACOS_NOTARY_PASSWORD`、`LEGADO_MACOS_NOTARY_TEAM_ID`；
   - vars：`LEGADO_MACOS_SIGNING_IDENTITY`；
