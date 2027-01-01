@@ -27,6 +27,10 @@
 ///   isolate 的超时宽限）；主 isolate 之后可直接 kill 本 isolate。
 /// - 失败不外传原文：协议解码失败回 `ok: false` + 固定 `error` 码；未预期异常
 ///   同样只回固定码，不携带脚本、URL、Cookie 或异常文本。
+/// - JS 解释器复用：worker 持有一份 `JsInterpreterCache` 并传给每次求值新建的
+///   `JsInterpreterEvaluator`，同一书源的多次求值复用同一个 `JSInterpreter`
+///   （BytecodeVM、内建 globals 与 jsLib 只准备一次）；worker 串行求值，缓存
+///   条目不会并发使用。宿主桥、异步宿主、诊断收集与 cleanup 仍按每次求值重建。
 library;
 
 import 'dart:async';
@@ -41,6 +45,7 @@ import 'in_memory_js_host_cache.dart';
 import 'js_disk_cache.dart';
 import 'js_evaluator.dart';
 import 'js_execution_context.dart';
+import 'js_interpreter_cache.dart';
 import 'js_interpreter_evaluator.dart';
 import 'js_rule_variables.dart';
 import 'js_source_variable_store.dart';
@@ -409,6 +414,14 @@ class _JsWorker {
   late final _RecordingHostCache _hostCache = _RecordingHostCache(_tracking);
   _RecordingDiskCache? _diskCache;
 
+  /// worker 级 JS 解释器复用缓存。
+  ///
+  /// worker 内每次求值都新建 [JsInterpreterEvaluator]（宿主桥与会话状态按求值
+  /// 隔离），这里把缓存提升到 worker 级传进去，让同一书源的多次求值复用同一个
+  /// `JSInterpreter`（BytecodeVM、内建 globals 与 jsLib 只需准备一次）——worker
+  /// 串行求值（同一时刻只有一个在途 `eval`），缓存条目不会并发使用。
+  final JsInterpreterCache _interpreterCache = JsInterpreterCache();
+
   /// 上一次求值使用的（trim 后）书源键，用于回收其它影子分区。
   String? _shadowSourceKey;
   String? _activeEvalId;
@@ -472,6 +485,8 @@ class _JsWorker {
     if (_stopped) return;
     _stopped = true;
     _handleCancel(null);
+    // 关闭时释放缓存的解释器（VM + 库函数），不再跨求值保留。
+    _interpreterCache.clear();
     // 关闭接收端口：不再处理新消息。在途求值在 cancel 后由主 isolate 直接
     // kill，本 isolate 不再自行退出（退出句柄由主 isolate 持有）。
     _receivePort.close();
@@ -604,6 +619,9 @@ class _JsWorker {
           : null,
       enableToast: request.options.enableToast,
       enableJsoup: request.options.enableJsoup,
+      // worker 级缓存：每次求值新建的求值器共用它，同一书源跨求值复用同一个
+      // JS 解释器；求值器的 cleanup（宿主桥、异步宿主）仍按本次求值重建。
+      interpreterCache: _interpreterCache,
     );
     final budgetMs = request.budgetMs > 0 ? request.budgetMs : 1;
     final execution = evaluator.beginExecution(

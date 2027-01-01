@@ -290,6 +290,29 @@ void main() {
       expect(evaluator.calls.single.script, 'buildCategories()');
     });
 
+    test('@js 返回空分类数组时报「脚本返回空分类列表」而非未配置', () async {
+      final evaluator = _FakeJsEvaluator(
+        (script, content, context) =>
+            const JsEvaluationResult(values: <String>['[]']),
+      );
+      final parser = _parser(evaluator);
+
+      await expectLater(
+        parser.parseExploreUrlAsync(_source('@js:buildCategories()')),
+        throwsA(
+          isA<ParserException>()
+              .having(
+                (e) => e.diagnostic?.code,
+                'code',
+                RuleDiagnosticCode.noMatch,
+              )
+              .having((e) => e.field, 'field', 'exploreUrl')
+              .having((e) => e.message, 'message', contains('返回空分类列表'))
+              .having((e) => e.message, 'message', isNot(contains('未配置任何分类'))),
+        ),
+      );
+    });
+
     test('默认装配的求值器已开启 enableJsoup 与 enableToast', () async {
       final services = createDefaultAppServices();
       addTearDown(services.close);

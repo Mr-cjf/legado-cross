@@ -229,4 +229,79 @@ void main() {
       expect(variables.snapshotFor('source-a'), isEmpty);
     });
   });
+
+  group('诊断归类', () {
+    test('未知 java 成员归类为 E_CAPABILITY_UNSUPPORTED 并带成员名', () async {
+      final result = await evaluator.evaluate(
+        'java.nope(1)',
+        context: const RuleContext(),
+      );
+      expect(result.values, isEmpty);
+      final diagnostic = result.diagnostics.last;
+      expect(diagnostic.code, RuleDiagnosticCode.capabilityUnsupported);
+      expect(diagnostic.member, 'nope');
+      expect(diagnostic.message, contains('nope'));
+      expect(diagnostic.errorType, 'TypeError');
+      expect(result.outcome, RuleOutcome.capabilityUnsupported);
+    });
+
+    test('已有宿主诊断时保留宿主码，不被 E_JS_EXCEPTION 覆盖', () async {
+      final result = await evaluator.evaluate(
+        'java.base64Encode("x", "UTF-8"); throw new Error("boom");',
+        context: const RuleContext(),
+      );
+      final codes = result.diagnostics.map((d) => d.code).toList();
+      expect(codes, isNotEmpty);
+      expect(
+        codes.every(
+          (code) => code == RuleDiagnosticCode.capabilityUnsupported,
+        ),
+        isTrue,
+        reason: '$codes',
+      );
+      expect(codes, isNot(contains(RuleDiagnosticCode.jsException)));
+    });
+
+    test('已有宿主诊断时未知 java 成员不覆盖宿主归类', () async {
+      final result = await evaluator.evaluate(
+        'java.base64Encode("x", "UTF-8"); java.nope()',
+        context: const RuleContext(),
+      );
+      final diagnostic = result.diagnostics.last;
+      expect(diagnostic.code, RuleDiagnosticCode.capabilityUnsupported);
+      expect(diagnostic.member, isNull);
+      expect(
+        result.diagnostics.map((d) => d.member),
+        isNot(contains('nope')),
+      );
+    });
+
+    test('外部 jsLib URL 透出专用诊断文案', () async {
+      final result = await evaluator.evaluate(
+        '"ok"',
+        context: const RuleContext(jsLib: 'https://example.com/jsLib.js'),
+      );
+      expect(result.values, <String>['ok']);
+      final diagnostic = result.diagnostics.single;
+      expect(diagnostic.code, RuleDiagnosticCode.capabilityUnsupported);
+      expect(
+        diagnostic.message,
+        startsWith('[js] 书源 jsLib 外部 jsLib URL 不支持：'),
+      );
+      expect(diagnostic.message, contains('未注入全局函数库'));
+      expect(diagnostic.message, isNot(contains('未通过静态预检')));
+      expect(diagnostic.message, isNot(contains('example.com')));
+    });
+
+    test('非外部 URL 的 jsLib 预检失败仍报通用文案', () async {
+      final result = await evaluator.evaluate(
+        '"ok"',
+        context: const RuleContext(jsLib: 'var x = 1;'),
+      );
+      expect(
+        result.diagnostics.map((d) => d.message),
+        contains('[js] 书源 jsLib 未通过静态预检，未注入全局函数库'),
+      );
+    });
+  });
 }

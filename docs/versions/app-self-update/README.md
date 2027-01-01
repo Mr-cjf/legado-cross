@@ -52,10 +52,10 @@
   - 双端包齐全：`legado-cross-android.apk`、`legado-cross-windows-x64.zip` 与 `SHA256SUMS.txt` 一致。
   - 发布后实测公开下载链接可访问，并同步更新 `updates/preview.json` 与下载入口。
 
-- **正式版 `v1.0.25` 的检查更新行为**：版本检查不按 `prerelease` 过滤，只在全部非 draft 发布中按版本标记取版本号最大者（`app_update_catalog.dart:299-312`）。Android / Windows / macOS / Linux 接受 `v1.0.25` 这类 semver tag（`app_update_transport.dart:174`：ASCII 字母数字与 `.-_+`，首字符为字母数字，不含 `..`）；iOS 只认 `preview-[0-9a-f]{7}`（`app_update_transport.dart:155,192`），选中 `v1.0.25` 时报「新版本标签信息无效」（`app_update_catalog.dart:383-384`），不视为可更新版本。
+- **正式版 `v1.0.26` 的检查更新行为**：版本检查不按 `prerelease` 过滤，只在全部非 draft 发布中按版本标记取版本号最大者（`app_update_catalog.dart:299-312`）。Android / Windows / macOS / Linux 接受 `v1.0.26` 这类 semver tag（`app_update_transport.dart:174`：ASCII 字母数字与 `.-_+`，首字符为字母数字，不含 `..`）；iOS 只认 `preview-[0-9a-f]{7}`（`app_update_transport.dart:155,192`），选中 `v1.0.26` 时报「新版本标签信息无效」（`app_update_catalog.dart:383-384`），不视为可更新版本。
 - **正式版仍需备齐各端资产**：判定版本更高后，Android 要求 `legado-cross-android.apk`、Windows 要求 `legado-cross-windows-x64.zip`、macOS 要求 `legado-cross-macos-universal.zip`、Linux 要求 `legado-cross-linux-x64.tar.gz`，各唯一且状态为已上传（`app_update_catalog.dart:344`、`401-403`）；正式版只上传 Android/Windows 两个包时，macOS / Linux 端检查更新报「新版本缺少 …」，不是「已是最新」。
 - **回退清单现状：`updates/preview.json` 首条仍为最新正式版 `v1.0.23`（1.0.23+24），尚未随 1.0.24 正式版同步（应更新为 `v1.0.24` / 1.0.24+25，8 资产）**（2027-01-01 调整）：该清单只在公开 API 返回 403/429、超时或连接失败时兜底使用（`app_update_catalog.dart:263`）。此前它停在 `preview-d21be94`（1.0.18+19），且原规则「正式版不改 `updates/preview.json`」（`scripts/compare_android_signers.py` 原要求首条 `prerelease=true` + `preview-[0-9a-f]{7}`）使限流回退时最高候选低于当前 `1.0.22+23`，误报「已是最新版本」。现清单首条为最新正式版条目（`tag_name=v1.0.23`、`draft=false`、`prerelease=false`、body 首行 `<!-- legado-cross-version: 1.0.23+24 -->`、8 个 `state=uploaded` 资产），回退时与 API 主源选出同一版本；`scripts/compare_android_signers.py` 的首条校验相应放宽为允许 `vX.Y.Z` 正式版或 `preview-[0-9a-f]{7}` 试用版（仍要求 `draft=false`、`legado-cross-android.apk` 唯一且已上传、官方下载地址/大小/SHA-256 有效），以首条旧 APK 作为签名基线。
-- **正式版发布说明仍用独占一行版本标记**：`<!-- legado-cross-version: 1.0.25+<build> -->`（构建号按实际填写）。带标记前缀但格式非法（行内混排、跨行）时直接报「更新信息格式错误」（`app_update_catalog.dart:174-179`），不回退 tag 或标题；只有整份说明完全没有标记时才会退回按 tag（`v1.0.25`，不带构建号，Android 端的构建号递增校验因此跳过）或标题解析（`app_update_catalog.dart:182-194`、`app_update_models.dart:190-196`）。
+- **正式版发布说明仍用独占一行版本标记**：`<!-- legado-cross-version: 1.0.26+<build> -->`（构建号按实际填写）。带标记前缀但格式非法（行内混排、跨行）时直接报「更新信息格式错误」（`app_update_catalog.dart:174-179`），不回退 tag 或标题；只有整份说明完全没有标记时才会退回按 tag（`v1.0.26`，不带构建号，Android 端的构建号递增校验因此跳过）或标题解析（`app_update_catalog.dart:182-194`、`app_update_models.dart:190-196`）。
 
 ## 阶段成果
 
