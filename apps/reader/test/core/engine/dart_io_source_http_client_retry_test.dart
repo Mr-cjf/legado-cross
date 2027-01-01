@@ -296,7 +296,10 @@ void main() {
         failingIps: <String>{'93.184.216.34', '93.184.216.35'},
       );
       final attempts = <ConnectionAttemptRecord>[];
-      final clock = Stopwatch()..start();
+      // 可控时间源：预算耗尽由测试显式推进，不再依赖真实墙钟与 1ms 超时，
+      // 避免调度抖动导致首个 IP 之前就被判定超时。
+      var elapsed = Duration.zero;
+      const budget = Duration(seconds: 10);
       final dialer = IpConnectionDialer(
         addresses: <InternetAddress>[
           InternetAddress('93.184.216.34'),
@@ -304,11 +307,12 @@ void main() {
           InternetAddress('93.184.216.36'),
         ],
         maxAttempts: 10,
-        timeout: const Duration(milliseconds: 1),
-        clock: clock,
+        timeout: budget,
+        clock: Stopwatch()..start(),
+        elapsedProvider: () => elapsed,
         wait: (d) async {
-          // 模拟退避期间预算耗尽。
-          await Future<void>.delayed(const Duration(milliseconds: 5));
+          // 模拟退避期间预算耗尽：可控时间源直接越过截止时间。
+          elapsed = budget + const Duration(milliseconds: 1);
         },
         randomInt: (_) => 0,
         connector: connector.call,
