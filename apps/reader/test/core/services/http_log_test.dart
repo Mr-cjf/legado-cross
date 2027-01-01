@@ -148,6 +148,49 @@ void main() {
       expect(small.responseBody, '小响应');
     });
 
+    test('1MB HTML body 构造耗时可接受，且截断后 ≤ 8KiB', () {
+      final buffer = StringBuffer('<html><body>\n');
+      var i = 0;
+      while (buffer.length < 1024 * 1024) {
+        buffer.write(
+          '<a href="https://example.com/api/item?id=$i&token=tok$i'
+          '&page=$i">条目 $i</a>\n',
+        );
+        i++;
+      }
+      buffer.write('</body></html>');
+      final html = buffer.toString();
+
+      final stopwatch = Stopwatch()..start();
+      final entry = HttpLogEntry(
+        id: 1,
+        time: DateTime(2026, 1, 1),
+        method: 'GET',
+        url: 'https://example.com/page?token=tok&page=1',
+        statusCode: 200,
+        durationMs: 1,
+        responseBody: html,
+      );
+      stopwatch.stop();
+
+      // 先截断再脱敏后应远低于 500ms；阈值故意放宽，避免机器抖动 flaky。
+      expect(stopwatch.elapsedMilliseconds, lessThan(500));
+      final body = entry.responseBody!;
+      expect(
+        utf8.encode(body).length,
+        lessThanOrEqualTo(HttpLogEntry.maxBodyBytes),
+      );
+      expect(body, contains('[已截断]'));
+      expect(body, contains('token=***'));
+      expect(body, isNot(contains('token=tok0')));
+      expect(body, isNot(contains('token=tok1')));
+      // ignore: avoid_print
+      print(
+        'PERF 1MB_HTML_ENTRY_MS=${stopwatch.elapsedMilliseconds} '
+        'OUT_BYTES=${utf8.encode(body).length}',
+      );
+    });
+
     test('URL 查询敏感参数脱敏，摘要与详情统一使用脱敏后 URL', () {
       const rawUrl =
           'https://a.test/api?token=tok123&sign=sig456&accessKey=ak1'

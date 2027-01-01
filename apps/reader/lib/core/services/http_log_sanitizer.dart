@@ -69,6 +69,9 @@ class HttpLogSanitizer {
     r'''([A-Za-z][A-Za-z0-9_.\-]*)(\s*:\s*)(?!\*\*\*)([^\r\n,;}"']+)''',
   );
 
+  /// 归一化时移除的分隔符：`_`、`-` 与空白。
+  static final RegExp _separators = RegExp(r'[_\-\s]');
+
   /// 归一化字段名：解码 query 百分号编码（非法编码容错保留原文），转小写并去除
   /// `_`、`-` 与空白，使 `access_token` / `accessToken` / `access-token` 等价。
   static String _normalizeName(String name) {
@@ -78,11 +81,26 @@ class HttpLogSanitizer {
     } catch (_) {
       // 非法百分号编码：按原文归一化。
     }
-    return decoded.trim().toLowerCase().replaceAll(RegExp(r'[_\-\s]'), '');
+    return decoded.trim().toLowerCase().replaceAll(_separators, '');
   }
 
-  static bool _isSensitiveName(String name) =>
-      _sensitiveNames.contains(_normalizeName(name));
+  /// 归一化是否会改写字段名：纯小写字母数字时归一化结果与原串一致。
+  static bool _needsNormalization(String name) {
+    for (var i = 0; i < name.length; i++) {
+      final unit = name.codeUnitAt(i);
+      final isLower = unit >= 0x61 && unit <= 0x7A;
+      final isDigit = unit >= 0x30 && unit <= 0x39;
+      if (!isLower && !isDigit) return true;
+    }
+    return false;
+  }
+
+  /// 便宜剪枝：纯小写字母数字字段名直接查表，其余再走百分号解码与归一化。
+  static bool _isSensitiveName(String name) {
+    if (name.isEmpty) return false;
+    if (!_needsNormalization(name)) return _sensitiveNames.contains(name);
+    return _sensitiveNames.contains(_normalizeName(name));
+  }
 
   /// 脱敏请求/响应头：敏感头值替换为 [redacted]，键名保持原样。
   static Map<String, String> sanitizeHeaders(Map<String, String> headers) {
@@ -109,9 +127,13 @@ class HttpLogSanitizer {
   }
 
   /// 脱敏并截断请求/响应体（UTF-8 字节数 ≤ [maxBodyBytes]）。
+  ///
+  /// 先截断再脱敏：正则只扫描有界前缀，避免超大响应体（如 1MB HTML）长时间
+  /// 阻塞 UI 线程；超出 [maxBodyBytes] 的后缀本就会被截掉，不影响脱敏结果。
   static String? sanitizeBody(String? body) {
     if (body == null) return null;
-    return truncateUtf8(redactBody(body), maxBodyBytes);
+    final bounded = truncateUtf8(body, maxBodyBytes * 4);
+    return truncateUtf8(redactBody(bounded), maxBodyBytes);
   }
 
   /// 脱敏 URL 查询串中的敏感参数值（如 `token=secret` → `token=***`）。
