@@ -11,25 +11,35 @@
 ///
 /// 暴露的成员：
 /// - `org.jsoup.Jsoup.parse(html)` → Document 包装对象；
-/// - Document / Element 包装：`select(css)`（→ Elements）、
-///   `selectFirst(css)`（→ Element 或 null）、`text()`、`attr(name)`（缺失返回
-///   空字符串）、`hasClass(class)`、`nextElementSibling()`（无则 null）、
-///   `html()`（见下方语义）、`equals(other)`；
-/// - Elements 集合包装：`size()`、`get(index)`（越界返回 null）、`length` 属性
-///   与数字索引 `A[i]`（越界 / 负索引得到 undefined）、`html()`、`toArray()`
-///   （每次调用新建的 JS 数组，元素与 `get(i)` 同为 Element 包装）、
-///   `select(css)`（对各元素的后代做 CSS 选择，返回新的 Elements 包装）、
-///   `text()`、`attr(name)`、`hasClass(class)`、`equals(other)`。所有成员方法
-///   不可枚举，数值索引可枚举，因此 `for..in` 只枚举数字索引 `"0"`…`"n-1"`。
+/// - Document 包装：`select(css)`（→ Elements）、`selectFirst(css)`（→ Element
+///   或 null）、`text()`、`attr(name)`（恒为空字符串）、`hasClass(class)`（恒
+///   false）、`nextElementSibling()`（恒 null）、`equals(other)`；
+/// - Element 包装：`select(css)`（→ Elements）、`selectFirst(css)`（→ Element
+///   或 null）、`text()`、`ownText()`（只取直接文本节点）、`attr(name)`（缺失
+///   返回空字符串）、`hasAttr(name)`、`hasClass(class)`、`tagName()`（小写标签
+///   名）、`id()`（缺失返回空字符串）、`children()`（直接子元素，→ Elements）、
+///   `nextElementSibling()`（无则 null）、`html()` / `outerHtml()`（见下方语
+///   义）、`equals(other)`；
+/// - Elements 集合包装：`size()`、`get(index)`（越界返回 null）、`first()` /
+///   `last()`（空集合返回 null）、`length` 属性与数字索引 `A[i]`（越界 / 负索
+///   引得到 undefined）、`select(css)`（对各元素的后代做 CSS 选择，返回新的
+///   Elements 包装）、`selectFirst(css)`（→ 首个匹配 Element 或 null）、
+///   `html()` / `outerHtml()`、`toArray()`（每次调用新建的 JS 数组，元素与
+///   `get(i)` 同为 Element 包装）、`text()`、`eachText()`（各元素文本的 JS 数
+///   组，跳过空文本）、`attr(name)`、`eachAttr(name)`（各元素属性值的 JS 数
+///   组，缺失为空字符串）、`hasAttr(name)`、`hasClass(class)`、`equals(other)`。
+///   所有成员方法不可枚举，数值索引可枚举，因此 `for..in` 只枚举数字索引
+///   `"0"`…`"n-1"`。
 ///
 /// 复用入口：[buildJsoupElementsObject] 把已解析的 `dom.Element` 列表包装为
 /// 同样的 Elements 对象，供 `java.getElement` 等本地文档桥共用同一套只读
 /// 包装（不重复实现包装逻辑，也不暴露底层节点）。
 ///
-/// `html()` 的取值口径：Element 返回底层 `dom.Element.outerHtml`（与本仓库
-/// `CssRule` 把 `html` 字段取 outerHtml 的既有语义一致）；Elements 把各元素的
-/// outerHtml 以换行 `\n` 连接（空集合返回空字符串）。**与 Jsoup 的
-/// `Element.html()`（innerHtml）不同**，此处选择 outerHtml 并锁定。
+/// `html()` 与 `outerHtml()` 的取值口径：Element 返回底层
+/// `dom.Element.outerHtml`（与本仓库 `CssRule` 把 `html` 字段取 outerHtml 的
+/// 既有语义一致）；Elements 把各元素的 outerHtml 以换行 `\n` 连接（空集合返回
+/// 空字符串）。**与 Jsoup 的 `Element.html()`（innerHtml）不同**，此处选择
+/// outerHtml 并锁定；`outerHtml()` 与 `html()` 同口径。
 ///
 /// 包装对象不做身份缓存：每次调用都新建包装，`equals` 比较的是底层 DOM 节点
 /// 引用（同一解析文档内同一节点实例相同），因此
@@ -237,6 +247,45 @@ class JsJsoupBridge {
       0,
       (args) => JSValueFactory.string(element.outerHtml),
     );
+    _defineMethod(
+      object,
+      'ownText',
+      0,
+      (args) => JSValueFactory.string(_elementOwnText(element)),
+    );
+    _defineMethod(
+      object,
+      'outerHtml',
+      0,
+      (args) => JSValueFactory.string(element.outerHtml),
+    );
+    _defineMethod(object, 'hasAttr', 1, (args) {
+      final name = _stringArg(args);
+      if (name == null || name.isEmpty) return JSValueFactory.boolean(false);
+      return JSValueFactory.boolean(element.attributes.containsKey(name));
+    });
+    _defineMethod(
+      object,
+      'tagName',
+      0,
+      // 与 Jsoup 一致返回小写标签名。
+      (args) => JSValueFactory.string(
+        (element.localName ?? '').toLowerCase(),
+      ),
+    );
+    _defineMethod(
+      object,
+      'id',
+      0,
+      (args) => JSValueFactory.string(element.id),
+    );
+    _defineMethod(
+      object,
+      'children',
+      0,
+      // 直接子元素，返回新的 Elements 包装。
+      (args) => _elementsObject(element.children, parseToken),
+    );
     _defineMethod(object, 'equals', 1, (args) {
       final target = _argObjectWithSlot(args, _slotElement);
       return JSValueFactory.boolean(
@@ -270,6 +319,14 @@ class JsJsoupBridge {
       }
       return _elementObject(list[index], parseToken);
     });
+    _defineMethod(object, 'first', 0, (args) {
+      if (list.isEmpty) return JSValueFactory.nullValue();
+      return _elementObject(list.first, parseToken);
+    });
+    _defineMethod(object, 'last', 0, (args) {
+      if (list.isEmpty) return JSValueFactory.nullValue();
+      return _elementObject(list.last, parseToken);
+    });
     _defineMethod(object, 'select', 1, (args) {
       final css = _stringArg(args);
       if (css == null || css.trim().isEmpty) {
@@ -291,6 +348,23 @@ class JsJsoupBridge {
       }
       return _elementsObject(found, parseToken);
     });
+    _defineMethod(object, 'selectFirst', 1, (args) {
+      final css = _stringArg(args);
+      if (css == null || css.trim().isEmpty) {
+        return JSValueFactory.nullValue();
+      }
+      for (final element in list) {
+        dom.Element? found;
+        try {
+          found = element.querySelector(css);
+        } catch (_) {
+          // 选择器非法或解释器未实现：按无匹配处理。
+          found = null;
+        }
+        if (found != null) return _elementObject(found, parseToken);
+      }
+      return JSValueFactory.nullValue();
+    });
     _defineMethod(object, 'html', 0, (args) {
       final parts = <String>[];
       for (final element in list) {
@@ -298,6 +372,14 @@ class JsJsoupBridge {
       }
       return JSValueFactory.string(parts.join('\n'));
     });
+    _defineMethod(
+      object,
+      'outerHtml',
+      0,
+      (args) => JSValueFactory.string(
+        list.map((element) => element.outerHtml).join('\n'),
+      ),
+    );
     _defineMethod(
       object,
       'toArray',
@@ -314,6 +396,14 @@ class JsJsoupBridge {
       }
       return JSValueFactory.string(parts.join(' '));
     });
+    _defineMethod(object, 'eachText', 0, (args) {
+      final texts = <JSValue>[];
+      for (final element in list) {
+        final text = element.text.trim();
+        if (text.isNotEmpty) texts.add(JSValueFactory.string(text));
+      }
+      return JSValueFactory.array(texts);
+    });
     _defineMethod(object, 'attr', 1, (args) {
       final name = _stringArg(args);
       if (name == null || name.isEmpty || list.isEmpty) {
@@ -321,11 +411,29 @@ class JsJsoupBridge {
       }
       return JSValueFactory.string(list.first.attributes[name] ?? '');
     });
+    _defineMethod(object, 'eachAttr', 1, (args) {
+      final name = _stringArg(args);
+      if (name == null) return JSValueFactory.array(<JSValue>[]);
+      return JSValueFactory.array(<JSValue>[
+        for (final element in list)
+          JSValueFactory.string(element.attributes[name] ?? ''),
+      ]);
+    });
     _defineMethod(object, 'hasClass', 1, (args) {
       final name = _stringArg(args);
       if (name == null || name.isEmpty) return JSValueFactory.boolean(false);
       for (final element in list) {
         if (element.classes.contains(name)) {
+          return JSValueFactory.boolean(true);
+        }
+      }
+      return JSValueFactory.boolean(false);
+    });
+    _defineMethod(object, 'hasAttr', 1, (args) {
+      final name = _stringArg(args);
+      if (name == null || name.isEmpty) return JSValueFactory.boolean(false);
+      for (final element in list) {
+        if (element.attributes.containsKey(name)) {
           return JSValueFactory.boolean(true);
         }
       }
@@ -437,6 +545,15 @@ String _documentText(dom.Document document) {
   final root = document.body ?? document.documentElement;
   if (root == null) return '';
   return root.text.trim();
+}
+
+/// Element 的 `ownText()`：只取直接文本节点（不含子元素文本），去首尾空白。
+String _elementOwnText(dom.Element element) {
+  final buffer = StringBuffer();
+  for (final node in element.nodes) {
+    if (node is dom.Text) buffer.write(node.data);
+  }
+  return buffer.toString().trim();
 }
 
 /// 取第一个字符串实参；对象实参视为解释器可能前置的 this 绑定并跳过，
