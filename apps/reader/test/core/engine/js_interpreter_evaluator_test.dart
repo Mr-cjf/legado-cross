@@ -81,19 +81,35 @@ void main() {
   });
 
   test('execution 预算到期映射为 E_TIMEOUT（可重试）并保留宿主诊断', () async {
-    const timeoutEvaluator = JsInterpreterEvaluator();
-    final execution = timeoutEvaluator.beginExecution(
-      budget: const Duration(milliseconds: 50),
+    // 预算到期在 JsExecutionContext 里等价于 `cancel(deadlineExceeded)`
+    // （预算 Timer 到期时正是 cancel 该原因）。这里在脚本内用宿主回调同步
+    // 触发同一次停止，而不依赖墙钟预算：预算计时从 `beginExecution` 起算，
+    // 而解释器与宿主桥的首次构建（冷启动实测可达上百毫秒，CI 上更久）会先
+    // 吃掉预算；预算在脚本主体执行前到期时 `java.base64Encode(123)` 根本
+    // 不会运行，宿主诊断自然无从产生（CI 偶发 Actual: ['E_TIMEOUT'] 即此）。
+    late JsExecutionContext execution;
+    var stopRequested = false;
+    final timeoutEvaluator = JsInterpreterEvaluator(
+      onToast: (message, {bool? long}) {
+        stopRequested = true;
+        execution.cancel(JsStopReason.deadlineExceeded);
+      },
+    );
+    execution = timeoutEvaluator.beginExecution(
+      budget: const Duration(seconds: 5),
     );
     addTearDown(execution.dispose);
     final result = await timeoutEvaluator.evaluateWithExecution(
       '(async () => {'
+      // 非法实参（数字）→ 宿主侧 E_JS_EXCEPTION 诊断，由同步 java 桥上报。
       '  java.base64Encode(123);'
+      '  java.toast("stop");'
       '  await new Promise(() => {});'
       '})()',
       context: const RuleContext(baseUrl: 'https://example.test/'),
       execution: execution,
     );
+    expect(stopRequested, isTrue, reason: '宿主回调应触发本次 execution 停止');
     final codes = result.diagnostics.map((d) => d.code).toList();
     expect(codes, contains(RuleDiagnosticCode.timeout));
     // 已收集的宿主诊断（base64Encode 非法实参）不因 execution 停止而丢失。
