@@ -901,7 +901,12 @@ class _Event {
   final String? detail;
   final String? stack;
 
-  bool get isHttp => stage.startsWith('HTTP');
+  /// 是否 HTTP 事件：只认 `LoggingSourceHttpClient` 写入的两种固定阶段
+  /// （`HTTP 记录#<编号>` 与 `HTTP 记录关闭`）。记录耗时用的
+  /// `HTTP 记录 开始` / `HTTP 记录 完成` 同样以 `HTTP` 开头，但它们是
+  /// 普通阶段事件，不计入 attempts / 未响应 / 记录关闭的统计。
+  bool get isHttp =>
+      stage == 'HTTP 记录关闭' || stage.startsWith('HTTP 记录#');
 
   bool get httpClosed => isHttp && stage.contains('记录关闭');
 
