@@ -28,11 +28,11 @@
 ///   ReferenceError；默认规则执行不注入，注入表保持既有行为；
 /// - `java.base64Encode` / `java.base64Decode` / `java.encodeURI` 同步桥
 ///   （见 [buildJsSyncJavaBridge]）；
-/// - `java.getString(rule)` / `java.getElements(rule)` / `java.setContent(text)`
-///   本地文档桥（见 [buildJsDocumentBridge]）：每次求值用本次实际初始内容
-///   （与全局 `result` 同源）新建一个隔离实例，只做本地选择器匹配，拒绝
-///   `@js:` / `<js>` / `{{}}` / 正则 / XPath / JSONPath 等未支持能力，拒绝
-///   一律复用 [onHostError] 上报脱敏诊断；
+/// - `java.getString(rule)` / `java.getElements(rule)` / `java.getElement(rule)` /
+///   `java.setContent(text)` 本地文档桥（见 [buildJsDocumentBridge]）：每次
+///   求值用本次实际初始内容（与全局 `result` 同源）新建一个隔离实例，只做
+///   本地选择器匹配，拒绝 `@js:` / `<js>` / `{{}}` / 正则 / XPath / JSONPath
+///   等未支持能力，拒绝一律复用 [onHostError] 上报脱敏诊断；
 /// - `cache.getFromMemory` / `cache.putMemory` / `cache.deleteMemory` 内存桥
 ///   （见 [InMemoryJsHostCache]，按内部 `sourceKey` 分区）；显式注入
 ///   [JsDiskCache] 时叠加磁盘桥 `cache.get` / `cache.put` / `cache.delete`

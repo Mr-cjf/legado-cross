@@ -17,9 +17,14 @@
 ///   `html()`（见下方语义）、`equals(other)`；
 /// - Elements 集合包装：`size()`、`get(index)`（越界返回 null）、`length` 属性
 ///   与数字索引 `A[i]`（越界 / 负索引得到 undefined）、`html()`、`toArray()`
-///   （每次调用新建的 JS 数组，元素与 `get(i)` 同为 Element 包装）、`text()`、
-///   `attr(name)`、`hasClass(class)`、`equals(other)`。所有成员方法不可枚举，
-///   数值索引可枚举，因此 `for..in` 只枚举数字索引 `"0"`…`"n-1"`。
+///   （每次调用新建的 JS 数组，元素与 `get(i)` 同为 Element 包装）、
+///   `select(css)`（对各元素的后代做 CSS 选择，返回新的 Elements 包装）、
+///   `text()`、`attr(name)`、`hasClass(class)`、`equals(other)`。所有成员方法
+///   不可枚举，数值索引可枚举，因此 `for..in` 只枚举数字索引 `"0"`…`"n-1"`。
+///
+/// 复用入口：[buildJsoupElementsObject] 把已解析的 `dom.Element` 列表包装为
+/// 同样的 Elements 对象，供 `java.getElement` 等本地文档桥共用同一套只读
+/// 包装（不重复实现包装逻辑，也不暴露底层节点）。
 ///
 /// `html()` 的取值口径：Element 返回底层 `dom.Element.outerHtml`（与本仓库
 /// `CssRule` 把 `html` 字段取 outerHtml 的既有语义一致）；Elements 把各元素的
@@ -82,6 +87,16 @@ class JsJsoupBridge {
     org.setProperty('jsoup', jsoup);
     return org;
   }
+
+  /// 把已解析的 [elements] 包装为 Elements 对象，供本地文档桥复用。
+  ///
+  /// 每次调用使用独立解析标识（[parseToken] 可传入调用方持有的标识）；
+  /// 与 [buildGlobal] 的 `select` 结果共享同一套 `size` / `get` / `select` /
+  /// `text` / 数字索引等只读包装，不暴露底层 `dom.Element`。
+  JSObject buildElementsObject(
+    List<dom.Element> elements, {
+    Object? parseToken,
+  }) => _elementsObject(elements, parseToken ?? Object());
 
   JSValue _parse(List<JSValue> args) {
     final html = _stringArg(args) ?? '';
@@ -255,6 +270,27 @@ class JsJsoupBridge {
       }
       return _elementObject(list[index], parseToken);
     });
+    _defineMethod(object, 'select', 1, (args) {
+      final css = _stringArg(args);
+      if (css == null || css.trim().isEmpty) {
+        return _elementsObject(const <dom.Element>[], parseToken);
+      }
+      final found = <dom.Element>[];
+      final seen = Set<dom.Element>.identity();
+      for (final element in list) {
+        List<dom.Element> children;
+        try {
+          children = element.querySelectorAll(css);
+        } catch (_) {
+          // 选择器非法或解释器未实现：按无匹配处理。
+          children = const <dom.Element>[];
+        }
+        for (final child in children) {
+          if (seen.add(child)) found.add(child);
+        }
+      }
+      return _elementsObject(found, parseToken);
+    });
     _defineMethod(object, 'html', 0, (args) {
       final parts = <String>[];
       for (final element in list) {
@@ -383,6 +419,18 @@ JSObject buildJsJsoupBridge({
   maxHtmlLength: maxHtmlLength,
   maxSelectResults: maxSelectResults,
 ).buildGlobal();
+
+/// 构造 Elements 包装对象（复用 [JsJsoupBridge] 的只读包装）。
+///
+/// 供本地文档桥（如 `java.getElement`）把已解析的元素列表交给脚本；只暴露
+/// 包装对象方法（`size` / `get` / `select` / `text` / 数字索引等），不暴露
+/// 底层 `dom.Element`。
+JSObject buildJsoupElementsObject(
+  List<dom.Element> elements, {
+  int maxSelectResults = jsJsoupMaxSelectResults,
+}) => JsJsoupBridge(
+  maxSelectResults: maxSelectResults,
+).buildElementsObject(elements);
 
 /// Document 的 `text()`：正文元素（无 body 时退回根元素）的文本，去首尾空白。
 String _documentText(dom.Document document) {
