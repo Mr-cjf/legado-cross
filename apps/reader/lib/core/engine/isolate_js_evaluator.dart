@@ -36,8 +36,8 @@
 ///   - Cookie 写不经过回放：worker 在写入时立刻发无回复 RPC（同一端口上的
 ///     消息先于 `done` 到达），由主 isolate 直接应用到真实 [CookieStore]。
 /// - 主 isolate 对 worker 的 RPC 做二次校验：非当前求值/已取消求值的 RPC
-///   一律丢弃（有 `rpcId` 的回 `rpcError`）；HTTP RPC 复验同源 + 静态公网
-///   主机并拒绝传入 `proxy` / `dnsIp` / `dnsIps`。
+///   一律丢弃（有 `rpcId` 的回 `rpcError`）；HTTP RPC 允许公网跨源，但目标
+///   必须是静态公网主机，并拒绝传入 `proxy` / `dnsIp` / `dnsIps`。
 /// - 已知限制（M5 前）：worker 内的影子存储读到的只是本次求值前的主 isolate
 ///   快照；`java.ajax` 等在 worker 内进行期间，主 isolate 侧由 HTTP 客户端写入
 ///   的 Cookie 不会回灌 worker 镜像。
@@ -315,6 +315,9 @@ class IsolateJsEvaluator implements JsExecutionEvaluator {
         sourceKey: sourceKey.isEmpty ? null : sourceKey,
         sourceUrl: context.sourceUrl,
         sourceVariable: context.sourceVariable,
+        // 书源内联库必须随请求传到 worker：worker 内求值器只在 jsLib 非空
+        // 时注入库函数，缺失会让依赖 jsLib 的规则（如字数格式化 towan）JS 失败。
+        jsLib: context.jsLib,
         sourceHeaders: context.sourceHeaders,
         sourceEnabledCookieJar: context.sourceEnabledCookieJar,
         book: _normalizedDataMap(context.book),
@@ -760,7 +763,7 @@ class IsolateJsEvaluator implements JsExecutionEvaluator {
   /// 仅供测试：直接驱动 [_handleHttpRpc] 的主侧二次校验。
   ///
   /// 生产路径由 [_handleWorkerRpc] 在 `_isActiveEval` 判定通过后调用；畸形
-  /// payload（`proxy` / `dnsIp` / `dnsIps`、跨源或私网目标）在该路径上正常
+  /// payload（`proxy` / `dnsIp` / `dnsIps`、私网/本机目标）在该路径上正常
   /// 不可达，测试用它精确覆盖这些校验分支。
   @visibleForTesting
   Future<Object?> debugHandleHttpRpc(
@@ -771,8 +774,9 @@ class IsolateJsEvaluator implements JsExecutionEvaluator {
   /// 主侧 HTTP RPC 二次校验并发起请求。
   ///
   /// 除 worker 侧 `JsHttpBridge` 的校验外，主 isolate 再复验一次：目标必须与
-  /// 本次求值的书源同源且通过静态公网主机校验；同时拒绝 RPC 传入的
-  /// `proxy` / `dnsIp` / `dnsIps`（禁止绕过出口约束或指定解析目的地）。
+  /// 本次求值的书源同源或为公网跨源（公网跨源允许），且通过静态公网主机
+  /// 校验（私网/本机仍拒）；同时拒绝 RPC 传入的 `proxy` / `dnsIp` /
+  /// `dnsIps`（禁止绕过出口约束或指定解析目的地）。
   Future<Object?> _handleHttpRpc(
     Map<String, Object?> payload,
     String? originSourceUrl,
@@ -791,7 +795,8 @@ class IsolateJsEvaluator implements JsExecutionEvaluator {
   }
 
   /// 复验 HTTP RPC 的目标 URL：与 worker 侧用同一套 [JsHttpBridge] 规则
-  /// （同源 + 静态公网主机），基准取本次求值书源的 `sourceUrl`。
+  /// （公网跨源允许 + 静态公网主机，私网/本机拒绝），书源 `sourceUrl` 仅作
+  /// 书源上下文基准。
   void _validateRpcHttpTarget(String url, String? originSourceUrl) {
     final client = httpClient;
     if (client == null) throw const _RpcRejectedException();
@@ -1220,7 +1225,8 @@ class _EvalChannel {
   /// 本次求值所在 worker 的代号（用于识别迟到/串号的 onError / onExit）。
   final int generation;
 
-  /// 本次求值的书源 URL（HTTP RPC 同源校验基准，与 worker 侧一致）。
+  /// 本次求值的书源 URL（HTTP RPC 的书源上下文基准，与 worker 侧一致；目标
+  /// 允许公网跨源）。
   final String? sourceUrl;
   final Completer<_EvalOutcome> _done = Completer<_EvalOutcome>();
 

@@ -12,8 +12,10 @@
 /// - 书源 `enabledCookieJar` 透传到每一跳：`true` 保存 `Set-Cookie` 且下一跳
 ///   可见，`false` 不保存新 Cookie 但仍附带已有 Cookie；
 /// - 3xx 由桥接层逐跳处理（最多 5 跳）：相对/绝对 Location、循环拒绝、
-///   304/无 Location 拒绝、跨协议/主机/端口/userinfo/私网拒绝、每跳不固定
-///   DNS IP、超时与请求预算不重置、响应体上限。
+///   304/无 Location 拒绝、跨主机/协议/端口跟随、userinfo 与私网拒绝、每跳
+///   不固定 DNS IP、超时与请求预算不重置、响应体上限；
+/// - 跨源请求与跨主机重定向放开（与 Legado `java.ajax` 一致），私网/本机
+///   目标仍以 `private_network_denied` 拒绝。
 library;
 
 import 'dart:io';
@@ -679,15 +681,41 @@ void main() {
       expect(noLocation.requests, hasLength(1));
     });
 
-    test('跨协议/主机/端口/userinfo/私网/scheme 的跳转目标一律拒绝', () async {
+    test('跨主机/协议/端口的跳转目标按正常重定向跟随', () async {
+      const cases = <String, String>{
+        'https://other.com/x': 'https://other.com/x',
+        'http://example.com/x': 'http://example.com/x',
+        'https://example.com:8443/x': 'https://example.com:8443/x',
+        '//cdn.example.net/x': 'https://cdn.example.net/x',
+      };
+      for (final entry in cases.entries) {
+        final client = _StubHttpClient(
+          routes: <String, Object>{
+            'https://example.com/a': _redirect(entry.key),
+            entry.value: 'cross-origin-body',
+          },
+        );
+        expect(
+          await _ajax(_clientBridge(client: client), 'https://example.com/a'),
+          'cross-origin-body',
+          reason: entry.key,
+        );
+        expect(
+          client.requests.map((request) => request.url).toList(),
+          <String>['https://example.com/a', entry.value],
+          reason: entry.key,
+        );
+      }
+    });
+
+    test('userinfo/私网/scheme 的跳转目标一律拒绝', () async {
       const locations = <String>[
-        'https://other.com/x',
-        'http://example.com/x',
-        'https://example.com:8443/x',
         'https://user:pass@example.com/x',
         'https://127.0.0.1/x',
-        '//evil.com/x',
+        'https://10.0.0.5/x',
+        'http://localhost/x',
         'javascript:alert(1)',
+        'ftp://example.com/x',
       ];
       for (final location in locations) {
         final client = _StubHttpClient(
@@ -702,6 +730,21 @@ void main() {
         );
         expect(client.requests, hasLength(1), reason: location);
       }
+    });
+
+    test('跨主机循环重定向仍拒绝，不会无限跟随', () async {
+      final client = _StubHttpClient(
+        routes: <String, Object>{
+          'https://example.com/a': _redirect('https://other.com/b'),
+          'https://other.com/b': _redirect('https://example.com/a'),
+        },
+      );
+
+      await expectLater(
+        _ajax(_clientBridge(client: client), 'https://example.com/a'),
+        _bridgeError('redirect_denied'),
+      );
+      expect(client.requests, hasLength(2));
     });
 
     test('重定向不调用注入解析器：后续私网结果不拦截且不固定 IP', () async {
@@ -908,21 +951,31 @@ void main() {
       expect(client.requests.single.dnsIps, isNull);
     });
 
-    test('跨源目标：origin_denied → E_PERMISSION_DENIED', () async {
-      final client = _StubHttpClient();
-      final bridge = _clientBridge(client: client);
+    test('私网/本机目标仍拒绝：private_network_denied → E_PERMISSION_DENIED', () async {
+      const targets = <String>[
+        'http://127.0.0.1/a',
+        'http://localhost/a',
+        'http://10.0.0.5/a',
+        'http://192.168.1.1/a',
+        'http://[::1]/a',
+      ];
+      for (final target in targets) {
+        final client = _StubHttpClient();
+        final bridge = _clientBridge(client: client);
 
-      await expectLater(
-        _ajax(bridge, 'https://other.example/a'),
-        denied('origin_denied', RuleDiagnosticCode.permissionDenied),
-      );
-      expect(client.requests, isEmpty);
+        await expectLater(
+          _ajax(bridge, target),
+          denied('private_network_denied', RuleDiagnosticCode.permissionDenied),
+          reason: target,
+        );
+        expect(client.requests, isEmpty, reason: target);
+      }
     });
 
-    test('跨源重定向：redirect_denied → E_PERMISSION_DENIED', () async {
+    test('重定向到私网目标仍拒绝：redirect_denied → E_PERMISSION_DENIED', () async {
       final client = _StubHttpClient(
         routes: <String, Object>{
-          'https://example.com/a': _redirect('https://other.example/b'),
+          'https://example.com/a': _redirect('https://127.0.0.1/b'),
         },
       );
       final bridge = _clientBridge(client: client);
@@ -953,7 +1006,7 @@ void main() {
     test('evaluator 收集的拒绝诊断携带 reasonCode（redirect_denied）', () async {
       final http = _StubHttpClient(
         routes: <String, Object>{
-          '$_host/a': _redirect('https://other.example/b'),
+          '$_host/a': _redirect('https://127.0.0.1/b'),
         },
       );
       final evaluator = JsInterpreterEvaluator(httpClient: http);
@@ -998,6 +1051,44 @@ void main() {
       expect(result.diagnostics, isEmpty);
       expect(result.values, <String>['final-body|200|$_host/dir/final']);
       expect(http.requests, hasLength(2));
+    });
+
+    test('java.ajax 跨源请求成功（不再因主机不同拒绝）', () async {
+      const target = 'https://cdn.example.net/api/chapters';
+      final http = _StubHttpClient(
+        routes: <String, Object>{target: 'cross-origin-body'},
+      );
+      final evaluator = JsInterpreterEvaluator(httpClient: http);
+      final result = await evaluator.evaluate(
+        '(async () => java.ajax("$target"))()',
+        context: const RuleContext(baseUrl: _host, sourceUrl: _host),
+      );
+
+      expect(result.diagnostics, isEmpty);
+      expect(result.values, <String>['cross-origin-body']);
+      expect(http.requests.single.url, target);
+    });
+
+    test('java.ajax 跨主机 302 重定向成功并返回最终正文', () async {
+      const finalUrl = 'https://cdn.example.net/final';
+      final http = _StubHttpClient(
+        routes: <String, Object>{
+          '$_host/start': _redirect(finalUrl),
+          finalUrl: 'redirected-body',
+        },
+      );
+      final evaluator = JsInterpreterEvaluator(httpClient: http);
+      final result = await evaluator.evaluate(
+        '(async () => java.ajax("/start"))()',
+        context: const RuleContext(baseUrl: _host, sourceUrl: _host),
+      );
+
+      expect(result.diagnostics, isEmpty);
+      expect(result.values, <String>['redirected-body']);
+      expect(http.requests.map((request) => request.url).toList(), <String>[
+        '$_host/start',
+        finalUrl,
+      ]);
     });
 
     test(

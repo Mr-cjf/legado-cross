@@ -138,6 +138,90 @@ void main() {
       );
     });
 
+    test('exploreUrl 含尾部多余逗号时容错解析成功（数组与对象尾部）', () {
+      final parser = SourceParser(
+        ruleEngine: FakeRuleEngine(keyedRules(<String, Object>{})),
+        httpClient: FakeSourceHttpClient(<String, Object>{}),
+      );
+      // 真实书源形态：对象 / 数组末尾多一个逗号。
+      final source = _sourceWithExploreUrl(
+        '[{"title":"最近更新","url":"/","style":{"layout_flexGrow":1,}},'
+        '{"title":"玄幻","url":"/list/xuanhuan/{{page}}.html"},'
+        '\n]',
+      );
+
+      final categories = parser.parseExploreUrl(source);
+
+      expect(categories, hasLength(2));
+      expect(categories[0].title, '最近更新');
+      expect(categories[0].url, '/');
+      expect(categories[0].style, <String, dynamic>{'layout_flexGrow': 1});
+      expect(categories[1].title, '玄幻');
+      expect(categories[1].pageUrl(2), '/list/xuanhuan/2.html');
+    });
+
+    test('exploreUrl 字符串内裸换行按折行续写清洗后解析成功', () {
+      final parser = SourceParser(
+        ruleEngine: FakeRuleEngine(keyedRules(<String, Object>{})),
+        httpClient: FakeSourceHttpClient(<String, Object>{}),
+      );
+      final source = _sourceWithExploreUrl(
+        '[{"title":"最近更\n新","url":"/api/listBookRepository\n'
+        'first_type_id=1"},'
+        '{"title":"CRLF","url":"/a\r\n/b"}]',
+      );
+
+      final categories = parser.parseExploreUrl(source);
+
+      expect(categories, hasLength(2));
+      expect(categories[0].title, '最近更新');
+      // 裸换行按折行续写删掉：不会把换行留在 URL 里被编码成 %0A。
+      expect(categories[0].url, '/api/listBookRepositoryfirst_type_id=1');
+      expect(categories[1].url, '/a/b');
+    });
+
+    test('空占位项与非对象项跳过，其余有效分类保留', () {
+      final parser = SourceParser(
+        ruleEngine: FakeRuleEngine(keyedRules(<String, Object>{})),
+        httpClient: FakeSourceHttpClient(<String, Object>{}),
+      );
+      // 源作者用 {"title":"","url":""} 做区间分隔，并混入非对象占位项。
+      final source = _sourceWithExploreUrl(
+        '[{"title":"","url":"","style":{"layout_flexGrow":1}},'
+        '1,'
+        '{"title":"玄幻","url":"/list/xuanhuan/{{page}}.html"},'
+        '{"title":"","url":""},'
+        '{"title":"都市","url":"/list/dushi/{{page}}.html"}]',
+      );
+
+      final categories = parser.parseExploreUrl(source);
+
+      expect(categories.map((c) => c.title), <String>['玄幻', '都市']);
+      expect(categories[0].url, '/list/xuanhuan/{{page}}.html');
+      expect(categories[1].url, '/list/dushi/{{page}}.html');
+    });
+
+    test('全部为占位项时仍抛 invalidFormat（定位首个无效项）', () {
+      final parser = SourceParser(
+        ruleEngine: FakeRuleEngine(keyedRules(<String, Object>{})),
+        httpClient: FakeSourceHttpClient(<String, Object>{}),
+      );
+
+      expect(
+        () => parser.parseExploreUrl(
+          _sourceWithExploreUrl(
+            '[{"title":"","url":""},{"title":"","url":""}]',
+          ),
+        ),
+        throwsA(
+          isA<ParserException>()
+              .having((e) => e.kind, 'kind', ParserErrorKind.invalidFormat)
+              .having((e) => e.field, 'field', 'exploreUrl[0]')
+              .having((e) => e.message, 'message', contains('缺少 title 与 url')),
+        ),
+      );
+    });
+
     test('JSON 条目支持 type / action（button 保留 action 且不视为分组标题）', () {
       final parser = SourceParser(
         ruleEngine: FakeRuleEngine(keyedRules(<String, Object>{})),

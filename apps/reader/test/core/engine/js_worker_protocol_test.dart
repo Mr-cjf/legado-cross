@@ -431,6 +431,7 @@ void main() {
           sourceKey: 'internal-source-key',
           sourceUrl: 'https://source.test',
           sourceVariable: '{"token":"x"}',
+          jsLib: 'function towan(e) { return e + "字"; }',
           sourceHeaders: <String, String>{'User-Agent': 'ua'},
           sourceEnabledCookieJar: true,
           book: <String, Object?>{'name': '示例书籍'},
@@ -478,6 +479,7 @@ void main() {
       expect(decoded.context.sourceKey, 'internal-source-key');
       expect(decoded.context.sourceUrl, 'https://source.test');
       expect(decoded.context.sourceVariable, '{"token":"x"}');
+      expect(decoded.context.jsLib, 'function towan(e) { return e + "字"; }');
       expect(decoded.context.sourceHeaders, <String, String>{
         'User-Agent': 'ua',
       });
@@ -534,6 +536,7 @@ void main() {
       expect(decoded.content, isNull);
       expect(decoded.context.baseUrl, '');
       expect(decoded.context.sourceKey, isNull);
+      expect(decoded.context.jsLib, isNull);
       expect(decoded.context.sourceHeaders, isEmpty);
       expect(decoded.context.sourceEnabledCookieJar, isFalse);
       expect(decoded.context.book, isNull);
@@ -559,6 +562,22 @@ void main() {
       expect(book['getVariable'], getVariable.toString());
       final decoded = JsWorkerContext.fromMap(encoded);
       expect(decoded.book!['getVariable'], book['getVariable']);
+    });
+
+    test('jsLib 未配置时编码省略、旧 payload 解码为 null、非法类型抛协议异常', () {
+      const context = JsWorkerContext();
+      expect(context.encode().containsKey('jsLib'), isFalse);
+      expect(JsWorkerContext.fromMap(const <String, Object?>{}).jsLib, isNull);
+      expect(
+        JsWorkerContext.fromMap(const <String, Object?>{
+          'jsLib': 'function towan(e) { return e; }',
+        }).jsLib,
+        'function towan(e) { return e; }',
+      );
+      expect(
+        () => JsWorkerContext.fromMap(const <String, Object?>{'jsLib': 1}),
+        throwsA(isA<JsWorkerProtocolException>()),
+      );
     });
 
     test('协议版本不匹配、必填字段缺失或非法类型抛协议异常', () {

@@ -377,13 +377,15 @@ class SourceParser {
             field: 'exploreUrl',
             rule: raw,
           );
-        } else {
-          for (final value in result.values) {
-            final candidate = value.trim();
-            if (candidate.isNotEmpty) {
-              evaluated = candidate;
-              break;
-            }
+        }
+        // 结果优先：即使伴随宿主诊断（`java.put` / `java.ajax` 被拒等）也继续
+        // 取结果值——真实书源脚本常在触发宿主拒绝后仍返回合法分类 JSON。诊断
+        // 不否决结果，只保留为回退失败时的错误来源（见下方 `jsError`）。
+        for (final value in result.values) {
+          final candidate = value.trim();
+          if (candidate.isNotEmpty) {
+            evaluated = candidate;
+            break;
           }
         }
       } on ParserException catch (error) {
@@ -401,7 +403,18 @@ class SourceParser {
     }
     if (evaluated.isNotEmpty) {
       try {
-        return parseExploreCategories(evaluated, phase: phase);
+        final categories = parseExploreCategories(evaluated, phase: phase);
+        final diagnosticError = jsError;
+        if (diagnosticError != null) {
+          // 有宿主诊断但仍拿到可用分类：诊断降级为操作日志，不否决结果。
+          SourceOperationLog.mark(
+            '$phase 脚本结果优先',
+            code: diagnosticError.diagnostic?.code,
+            field: 'exploreUrl',
+            count: categories.length,
+          );
+        }
+        return categories;
       } on ParserException catch (parseError) {
         // 脚本返回内容不是合法分类数据：仍尝试静态提取（G/B/W 兼容）。
         try {
@@ -479,10 +492,27 @@ class SourceParser {
         noMatchMessage: '动态 exploreUrl 未静态提取到任何分类',
       );
     }
-    final Object? decoded;
+    Object? decoded;
+    Object? decodeError;
+    var decodeSucceeded = false;
     try {
       decoded = jsonDecode(raw);
+      decodeSucceeded = true;
     } catch (e) {
+      decodeError = e;
+      // 真实书源里存在轻微畸形 JSON（数组 / 对象尾逗号、字符串内裸换行）：
+      // 只做不会误伤合法数据的清洗后重试一次，仍失败才走旧式列表或报错。
+      final sanitized = _sanitizeExploreJson(raw);
+      if (sanitized != raw) {
+        try {
+          decoded = jsonDecode(sanitized);
+          decodeSucceeded = true;
+        } catch (_) {
+          // 保留原文的首次错误文案，报错信息不因重试而改变。
+        }
+      }
+    }
+    if (!decodeSucceeded) {
       // 旧式书源把发现分类写成逐行「标题::地址」文本（部分源还会在同一行
       // 末尾再跟一段选项，如 `::aa`）。只在文本确实能解析出有效分类时采用
       // 该格式；否则仍按 JSON 报错，避免把任意文本当成地址。
@@ -498,10 +528,10 @@ class SourceParser {
       throw ParserException(
         kind: ParserErrorKind.invalidFormat,
         phase: phase,
-        message: 'exploreUrl 不是合法 JSON: $e',
+        message: 'exploreUrl 不是合法 JSON: $decodeError',
         field: 'exploreUrl',
         rule: raw,
-        cause: e,
+        cause: decodeError,
       );
     }
     if (decoded is! List) {
@@ -514,26 +544,34 @@ class SourceParser {
       );
     }
     final categories = <ExploreCategory>[];
+    ParserException? firstInvalid;
+    var skipped = 0;
     for (var i = 0; i < decoded.length; i++) {
       final entry = decoded[i];
+      // 源作者会用 `{"title":"","url":""}` 这类空占位项做区间分隔，也会混入
+      // 非对象项：一律跳过，只有整份数据没有任何有效分类时才报错。
       if (entry is! Map) {
-        throw ParserException(
+        skipped++;
+        firstInvalid ??= ParserException(
           kind: ParserErrorKind.invalidFormat,
           phase: phase,
           message: 'exploreUrl 第 ${i + 1} 项不是 JSON 对象',
           field: 'exploreUrl[$i]',
         );
+        continue;
       }
       final map = Map<String, dynamic>.from(entry);
       final title = (map['title'] as Object?)?.toString().trim() ?? '';
       final url = (map['url'] as Object?)?.toString().trim() ?? '';
       if (title.isEmpty && url.isEmpty) {
-        throw ParserException(
+        skipped++;
+        firstInvalid ??= ParserException(
           kind: ParserErrorKind.invalidFormat,
           phase: phase,
           message: 'exploreUrl 第 ${i + 1} 项缺少 title 与 url',
           field: 'exploreUrl[$i]',
         );
+        continue;
       }
       final action = map['action']?.toString().trim() ?? '';
       categories.add(
@@ -549,6 +587,16 @@ class SourceParser {
         ),
       );
     }
+    if (skipped > 0) {
+      SourceOperationLog.mark(
+        '$phase 跳过无效分类项',
+        field: 'exploreUrl',
+        count: skipped,
+      );
+    }
+    if (categories.isEmpty && firstInvalid != null) {
+      throw firstInvalid;
+    }
     return _ensureExploreCategories(
       categories,
       raw: raw,
@@ -556,6 +604,78 @@ class SourceParser {
       noMatchMessage: 'exploreUrl 未配置任何分类',
     );
   }
+
+  /// 对 `exploreUrl` 的轻微畸形 JSON 做容错清洗，供 [parseExploreCategories]
+  /// 在严格 `jsonDecode` 失败后重试一次。
+  ///
+  /// 只处理真实书源里出现过、且不会误伤合法数据的两种问题：
+  /// - **字符串内的裸换行**（`\n` / `\r`）：JSON 不允许串内裸控制字符，这里
+  ///   按「折行续写」处理直接删掉——真实源把一条 URL 折成两行书写，若改成
+  ///   转义保留换行，后续 `Uri.parse` 会把它编码成 `%0A` 而请求到错误地址；
+  /// - **数组 / 对象尾部多余逗号**（`,]`、`,}`，允许中间有空白）。
+  ///
+  /// 刻意不处理 `//` 与 `/* */` 注释：`https://` 形式的 URL 会被误删。
+  /// 串内其它裸控制字符（如制表符）按转义写回，保持数据不变。
+  static String _sanitizeExploreJson(String input) {
+    final buffer = StringBuffer();
+    var inString = false;
+    var escaped = false;
+    for (var i = 0; i < input.length; i++) {
+      final char = input[i];
+      if (inString) {
+        if (escaped) {
+          buffer.write(char);
+          escaped = false;
+          continue;
+        }
+        if (char == '\\') {
+          buffer.write(char);
+          escaped = true;
+          continue;
+        }
+        if (char == '"') {
+          buffer.write(char);
+          inString = false;
+          continue;
+        }
+        if (char == '\n' || char == '\r') {
+          continue; // 折行续写：删掉字符串内的裸换行
+        }
+        if (char == '\t') {
+          buffer.write(r'\t');
+          continue;
+        }
+        buffer.write(char);
+        continue;
+      }
+      if (char == '"') {
+        buffer.write(char);
+        inString = true;
+        continue;
+      }
+      if (char == ',') {
+        var next = i + 1;
+        while (next < input.length &&
+            _isJsonWhitespace(input.codeUnitAt(next))) {
+          next++;
+        }
+        if (next < input.length) {
+          final lookahead = input[next];
+          if (lookahead == ']' || lookahead == '}') {
+            continue; // 丢弃尾部多余逗号
+          }
+        }
+      }
+      buffer.write(char);
+    }
+    return buffer.toString();
+  }
+
+  static bool _isJsonWhitespace(int codeUnit) =>
+      codeUnit == 0x20 ||
+      codeUnit == 0x09 ||
+      codeUnit == 0x0A ||
+      codeUnit == 0x0D;
 
   List<ExploreCategory> _ensureExploreCategories(
     List<ExploreCategory> categories, {

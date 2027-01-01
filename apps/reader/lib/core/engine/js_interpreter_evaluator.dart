@@ -36,7 +36,10 @@
 ///   的书源行为不变；
 /// - 规则临时变量桥 `java.put(key, value)` / `java.get(key)`：每次求值只
 ///   绑定一次 [JsRuleVariablesView]（未注入 [ruleVariables] 时使用单次临时
-///   表，仅本次求值内可见）。`java.put` 同步写入且只接受两个字符串实参；
+///   表，仅本次求值内可见）。`java.put` 同步写入，实参按 JS 语义 `String()`
+///   字符串化（数组逗号拼接、对象 `[object Object]`、数字/布尔字面量），
+///   与 Legado 允许任意类型值的行为一致；写入失败一律降级为日志并忽略，
+///   不上报宿主诊断、不把整个求值结果拖成失败。
 ///   `java.get` 单参普通键只读该视图（未命中返回 null，绝不回退到网络），
 ///   明确 `http(s)://` 地址、显式路径（`/`、`./`、`../` 开头）或多参调用
 ///   委托现有受限网络 get 的 [JSNativeFunction]（不重复执行）；缺少安全
@@ -48,9 +51,10 @@
 ///   userinfo 与不可信来源并脱敏诊断）；
 /// - 异步 HTTP 宿主桥 `java.ajax(url)` / `java.connect(url)`：仅在同时注入
 ///   [httpClient] 且当前规则具备可校验的安全上下文（`sourceUrl` / `sourceKey`
-///   可解析为同源公网 HTTP(S) 基址）时开放，见 [JsHttpBridge.forClient] 与
-///   [JsAsyncHost.bindAll]；缺少安全上下文时不注入这两个成员（脚本引用即
-///   `E_JS_EXCEPTION`），不降级为无校验网络访问；
+///   可解析为公网 HTTP(S) 基址）时开放，见 [JsHttpBridge.forClient] 与
+///   [JsAsyncHost.bindAll]；目标允许跨源（与 Legado `java.ajax` 一致），
+///   私网/本机地址仍以 `private_network_denied` 拒绝；缺少安全上下文时不
+///   注入这两个成员（脚本引用即 `E_JS_EXCEPTION`），不降级为无校验网络访问；
 /// - 同一安全上下文下同时开放 `java.get(url[, headers])` 与
 ///   `java.post(url, body[, headers])`（只接受白名单非敏感请求头与有界
 ///   UTF-8 文本请求体）；两者返回只读响应对象（`body()` / `header(name)` /
@@ -487,7 +491,7 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
       networkGet: networkGet,
       onHostError: onHostError,
     );
-    javaBridge['put'] = _rulePutBridge(ruleVariableView, onHostError);
+    javaBridge['put'] = _rulePutBridge(ruleVariableView, logs);
     // 受限 WebView 桥：只在显式注入适配器且书源基址可校验时开放。每次调用只
     // 渲染一次，失败按稳定错误码脱敏拒绝，不联网、不重放脚本。
     final webViewBridge = _webViewBridgeFor(context, onHostError);
@@ -1031,13 +1035,13 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
         target.startsWith('../');
   }
 
-  /// `java.put(key, value)` 同步桥：只接受两个字符串实参并写入本次求值的
-  /// 变量视图，不把其它类型字符串化；参数个数/类型非法、变量表拒绝写入或
-  /// 超限时只上报脱敏诊断并返回 null。
-  static dynamic _rulePutBridge(
-    JsRuleVariablesView view,
-    void Function(String code, String member) onHostError,
-  ) {
+  /// `java.put(key, value)` 同步桥：按 JS 语义 `String()` 字符串化实参后写入
+  /// 本次求值的变量视图（Legado 的 `java.put` 接受任意类型值：数组按
+  /// `join(',')` 拼接、对象为 `[object Object]`、数字/布尔按字面量），多余
+  /// 实参静默忽略。参数缺失、变量表拒绝写入（非法键 / 超限 / 已关闭）等
+  /// 失败一律降级为日志并返回 null：不上报宿主诊断、也不抛出异常，避免
+  /// 因一次 `put` 失败把整个求值结果拖成解析失败。
+  static dynamic _rulePutBridge(JsRuleVariablesView view, List<String> logs) {
     dynamic put([
       dynamic key = _unset,
       dynamic value = _unset,
@@ -1048,29 +1052,31 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
       dynamic g = _unset,
       dynamic h = _unset,
     ]) {
-      if (!identical(c, _unset) ||
-          !identical(d, _unset) ||
-          !identical(e, _unset) ||
-          !identical(f, _unset) ||
-          !identical(g, _unset) ||
-          !identical(h, _unset)) {
-        onHostError(RuleDiagnosticCode.capabilityUnsupported, 'put');
+      if (identical(key, _unset) ||
+          key == null ||
+          identical(value, _unset)) {
+        logs.add('[js] java.put 实参缺失，已忽略本次写入');
         return null;
       }
-      if (key is! String || value is! String) {
-        onHostError(RuleDiagnosticCode.jsException, 'put');
+      final String keyText;
+      final String valueText;
+      try {
+        keyText = _jsStringOf(key);
+        valueText = _jsStringOf(value);
+      } catch (_) {
+        logs.add('[js] java.put 实参无法字符串化，已忽略本次写入');
         return null;
       }
-      switch (view.put(key, value)) {
+      switch (view.put(keyText, valueText)) {
         case JsRuleVariableWriteResult.written:
           return null;
         case JsRuleVariableWriteResult.resourceLimit:
-          onHostError(RuleDiagnosticCode.resourceLimit, 'put');
+          logs.add('[js] java.put 变量超出容量上限，已忽略本次写入');
           return null;
         case JsRuleVariableWriteResult.invalidKey:
         case JsRuleVariableWriteResult.invalidValue:
         case JsRuleVariableWriteResult.closed:
-          onHostError(RuleDiagnosticCode.jsException, 'put');
+          logs.add('[js] java.put 变量键无效或变量表已关闭，已忽略本次写入');
           return null;
       }
     }
@@ -1318,6 +1324,35 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
         return value.toString();
       }
     }
+    return value.toString();
+  }
+
+  /// 宿主成员实参的 JS 语义字符串化（对应 JS `String(value)`）。
+  ///
+  /// - `null` → `null`；数字 / 布尔按 JS 字面量（`1.0` → `1`）；
+  /// - JS 数组（桥转换为 `List<JSValue>`）按 `Array.prototype.toString` 的
+  ///   逗号拼接，`null` / `undefined` 元素记为空串；
+  /// - JS 对象（桥转换后仍为 [JSValue]）取自身 `toString()`，普通对象即
+  ///   `[object Object]`；Dart `Map` 同样按普通对象处理。
+  static String _jsStringOf(dynamic value) {
+    if (value == null) return 'null';
+    if (value is String) return value;
+    if (value is bool) return value ? 'true' : 'false';
+    if (value is num) return _formatNumber(value);
+    if (value is JSValue) return value.toString();
+    if (value is List) {
+      final parts = <String>[];
+      for (final item in value) {
+        if (item == null ||
+            (item is JSValue && (item.isNull || item.isUndefined))) {
+          parts.add('');
+        } else {
+          parts.add(_jsStringOf(item));
+        }
+      }
+      return parts.join(',');
+    }
+    if (value is Map) return '[object Object]';
     return value.toString();
   }
 

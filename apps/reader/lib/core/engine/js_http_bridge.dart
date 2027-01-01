@@ -16,17 +16,20 @@ import 'js_source_response.dart';
 /// 因此注入的解析器不会被调用。
 typedef JsHttpHostResolver = Future<List<String>> Function(String host);
 
-/// 独立 JS HTTP 适配器：同源校验、网络目的地校验、限长、超时与脱敏。
+/// 独立 JS HTTP 适配器：网络目的地校验、限长、超时与脱敏。
 ///
 /// 通过 [JsHttpBridge.forClient] 构造的真实客户端路径执行以下策略：
-/// - 仅允许与 [baseUri] 同源的普通 GET，禁止 URL userinfo；
+/// - 允许任意公网 HTTP(S) 目标，包含跨源（CDN、图床、独立 API），与 Legado
+///   的 `java.ajax` 行为一致；书源同源不再是硬约束；禁止 URL userinfo；
 /// - 目标主机必须通过静态公网校验：IP 字面量直接校验是否公网，拒绝歧义
-///   数字主机与受限后缀；不 pin，DNS 解析交给系统，Host 头与 TLS 证书
-///   校验仍使用原域名；
+///   数字主机与受限后缀；私网/本机地址（`localhost`、`127.0.0.1` 与私有
+///   网段等）一律以 `private_network_denied` 拒绝；不 pin，DNS 解析交给
+///   系统，Host 头与 TLS 证书校验仍使用原域名；
 /// - 底层强制 `followRedirects: false`，重定向由桥接层逐跳处理：仅
 ///   301/302/303/307/308 且带合法 `Location` 时跟随（最多 5 跳）；每跳重新
-///   做同源与静态公网校验，共用同一超时与请求预算；循环、304、无 Location、
-///   跨协议/主机/端口、userinfo 与私网字面量跳转一律拒绝；
+///   做目标合法性与静态公网校验，共用同一超时与请求预算；循环、304、无
+///   Location、userinfo 与非 HTTP(S) 跳转一律拒绝；跨主机/协议/端口的跳转
+///   按正常重定向跟随（私网/本机目标仍拒绝）；
 /// - 不设置代理；所有入口（`ajax` / `connect` / `get` / `post`）继承书源
 ///   静态请求头（[RuleContext.sourceHeaders]），与允许白名单取交集：白名单
 ///   之外的项（如 Accept-Encoding）、敏感头（Cookie、Authorization、
@@ -114,7 +117,6 @@ class JsHttpBridge {
     }
     final sender = _ClientSender(
       client: client,
-      baseUri: baseUri,
       timeout: timeout,
       maxResponseBytes: maxResponseBytes,
       enabledCookieJar: enabledCookieJar,
@@ -265,7 +267,8 @@ class JsHttpBridge {
     _onClose?.call();
   }
 
-  /// 解析并校验目标：只允许同源相对路径或同源 HTTP(S) 绝对地址，禁止用户信息。
+  /// 解析并校验目标：允许相对路径（按 [baseUri] 解析）或任意 HTTP(S) 绝对
+  /// 地址，禁止用户信息，并保留静态公网校验（私网/本机拒绝）。
   Uri resolve(Object? raw) {
     if (raw is! String ||
         raw.isEmpty ||
@@ -278,11 +281,7 @@ class JsHttpBridge {
       throw const JsHttpBridgeException('invalid_request');
     }
     final target = baseUri.resolveUri(parsed);
-    _validateTargetUri(
-      target,
-      baseUri,
-      requirePublicHost: _enforcePublicNetwork,
-    );
+    _validateTargetUri(target, requirePublicHost: _enforcePublicNetwork);
     return target;
   }
 
@@ -294,11 +293,7 @@ class JsHttpBridge {
     if (_closed) {
       throw const JsHttpBridgeException('cancelled');
     }
-    _validateTargetUri(
-      target,
-      baseUri,
-      requirePublicHost: _enforcePublicNetwork,
-    );
+    _validateTargetUri(target, requirePublicHost: _enforcePublicNetwork);
     if (_requestsUsed >= maxRequestsPerEvaluation) {
       throw const JsHttpBridgeException('request_limit');
     }
@@ -378,8 +373,9 @@ class JsHttpBridge {
   /// 映射 `java.ajax(url,{json})`、`java.connect(url)`、`java.get(url[, headers])`
   /// 与 `java.post(url, body[, headers])` 到 JS 可调用回调。
   ///
-  /// 四个入口共用同一份 [_fetch] 校验（同源、静态公网校验、超时、请求预算、
-  /// 响应体上限、3xx 逐跳跟随/拒绝）；所有入口继承书源静态请求头，`get` /
+  /// 四个入口共用同一份 [_fetch] 校验（目标合法性、静态公网校验、超时、
+  /// 请求预算、响应体上限、3xx 逐跳跟随/拒绝；允许跨源目标，私网/本机仍
+  /// 拒绝）；所有入口继承书源静态请求头，`get` /
   /// `post` 的显式头经白名单校验后覆盖同名书源头，`post` 必须显式传入有界
   /// UTF-8 文本请求体。`ajax` 额外解析 Legado 的 `url,{json}` 尾随选项串，
   /// 只取其中 `headers` 并沿用同一白名单/敏感头过滤（见 [_fetchAjax]）。
@@ -418,8 +414,9 @@ class JsHttpBridge {
   }
 
   /// 执行 `java.ajax(url)`：解析 Legado 的 `url,{json}` 尾随选项串后按既有
-  /// [resolve] 与 [_fetch] 校验发送（同源 / 公网 / 无 userinfo / 重定向 /
-  /// 请求预算 / 响应体上限 / Cookie 开关透传均与其它入口一致）。
+  /// [resolve] 与 [_fetch] 校验发送（目标合法性 / 静态公网 / 无 userinfo /
+  /// 跨源与重定向 / 请求预算 / 响应体上限 / Cookie 开关透传均与其它入口
+  /// 一致；私网/本机仍拒绝）。
   ///
   /// 选项串只取 `headers` 对象，经 [_sanitizeOptionHeaders] 与书源静态头同一
   /// 套白名单/敏感头/长度/控制字符过滤后作为本次请求头（大小写不敏感覆盖
@@ -547,8 +544,8 @@ class JsHttpBridge {
   /// 构造 `get` / `post` 的只读 JS 响应对象：`body()` / `header(name)` /
   /// `code()`（见 [buildJsSourceResponseObject]）。
   ///
-  /// 入参响应已由 [_fetch] 完成同源来源校验、3xx 拒绝、请求预算与响应体
-  /// 上限检查；本方法再做一次可公开性判定与白名单头过滤，无法确认可公开时
+  /// 入参响应已由 [_fetch] 完成目标与静态公网校验、3xx 拒绝、请求预算与
+  /// 响应体上限检查；本方法再做一次可公开性判定与白名单头过滤，无法确认可公开时
   /// 以脱敏错误码拒绝，不返回部分对象，也不回传 URL、头或正文片段。
   static Object _responseObject(
     SourceResponse response,
@@ -764,9 +761,13 @@ class JsHttpBridge {
     if (finalUri == null ||
         finalUri.userInfo.isNotEmpty ||
         finalUri.host.isEmpty ||
-        !_isHttpScheme(finalUri.scheme) ||
-        !_sameOrigin(finalUri, baseUri)) {
+        !_isHttpScheme(finalUri.scheme)) {
       throw const JsHttpBridgeException('redirect_denied');
+    }
+    // 最终响应地址允许跨源（与请求目标一致，见 [_validateTargetUri]），但仍
+    // 保留静态公网校验：私网/本机地址照旧拒绝，不放宽安全基线。
+    if (_enforcePublicNetwork) {
+      _ensurePublicHost(finalUri.host);
     }
     final bodyBytes = response.bodyBytes;
     if (bodyBytes != null && bodyBytes.length > maxResponseBytes) {
@@ -793,16 +794,17 @@ class JsHttpBridge {
     }
   }
 
-  static void _validateTargetUri(
-    Uri target,
-    Uri baseUri, {
-    required bool requirePublicHost,
-  }) {
+  /// 目标地址校验：只允许 http(s)、必须有主机、禁止 userinfo 与 0 端口；
+  /// [requirePublicHost] 为 true 时再做静态公网校验（私网/本机直接拒绝）。
+  ///
+  /// 不再要求与书源基址同源：Legado 的 `java.ajax` 允许脚本请求任意公网
+  /// 地址（CDN、图床、独立 API 等），同源硬约束会让真实书源直接失败；
+  /// 私网/本机拒绝这一安全基线保持不变。
+  static void _validateTargetUri(Uri target, {required bool requirePublicHost}) {
     if (!_isHttpScheme(target.scheme) ||
         target.host.isEmpty ||
         target.userInfo.isNotEmpty ||
-        (target.hasPort && target.port == 0) ||
-        !_sameOrigin(target, baseUri)) {
+        (target.hasPort && target.port == 0)) {
       throw const JsHttpBridgeException('origin_denied');
     }
     if (requirePublicHost) {
@@ -813,19 +815,6 @@ class JsHttpBridge {
   static bool _isHttpScheme(String scheme) {
     final lower = scheme.toLowerCase();
     return lower == 'http' || lower == 'https';
-  }
-
-  static bool _sameOrigin(Uri a, Uri b) {
-    final aScheme = a.scheme.toLowerCase();
-    final bScheme = b.scheme.toLowerCase();
-    if (aScheme != bScheme) return false;
-    if (_normalizeHost(a.host) != _normalizeHost(b.host)) return false;
-    return _effectivePort(a) == _effectivePort(b);
-  }
-
-  static int _effectivePort(Uri uri) {
-    if (uri.hasPort) return uri.port;
-    return uri.scheme.toLowerCase() == 'https' ? 443 : 80;
   }
 
   static String _normalizeHost(String rawHost) {
@@ -1015,14 +1004,12 @@ class _BridgeRequest {
 class _ClientSender {
   _ClientSender({
     required this.client,
-    required this.baseUri,
     required this.timeout,
     required this.maxResponseBytes,
     required this.enabledCookieJar,
   });
 
   final SourceHttpClient client;
-  final Uri baseUri;
   final Duration timeout;
   final int maxResponseBytes;
 
@@ -1058,7 +1045,9 @@ class _ClientSender {
   }
 
   /// 逐跳跟随重定向：底层始终 `followRedirects: false`，每跳由本方法显式
-  /// 校验 `Location`、同源与静态公网校验，最多 [_maxRedirectHops] 跳。
+  /// 校验 `Location` 与静态公网校验（跨主机/协议/端口的跳转按正常重定向
+  /// 跟随，私网/本机目标仍拒绝），最多 [_maxRedirectHops] 跳；循环与超限
+  /// 一律拒绝。
   Future<SourceResponse> _sendFollowingRedirects(
     Uri target,
     _BridgeRequest spec,
@@ -1093,7 +1082,8 @@ class _ClientSender {
   }
 
   /// 校验并解析 `Location`：仅 301/302/303/307/308 可跟随；304、无 Location
-  /// 或非法值一律拒绝；目标必须与书源同源且通过静态公网校验。
+  /// 或非法值一律拒绝；目标必须是合法 HTTP(S) 地址并通过静态公网校验
+  /// （跨主机/协议/端口允许，userinfo 与私网/本机拒绝）。
   Uri _redirectTarget(Uri currentUri, SourceResponse response) {
     if (!_isFollowableRedirectStatus(response.statusCode)) {
       throw const JsHttpBridgeException('redirect_denied');
@@ -1114,13 +1104,9 @@ class _ClientSender {
     }
     final nextUri = currentUri.resolveUri(parsed);
     try {
-      JsHttpBridge._validateTargetUri(
-        nextUri,
-        baseUri,
-        requirePublicHost: true,
-      );
+      JsHttpBridge._validateTargetUri(nextUri, requirePublicHost: true);
     } on JsHttpBridgeException {
-      // 跨协议/主机/端口、userinfo、私网字面量等跳转目标统一按重定向拒绝。
+      // userinfo、非 HTTP(S)、私网/本机等非法跳转目标统一按重定向拒绝。
       throw const JsHttpBridgeException('redirect_denied');
     }
     return nextUri;
@@ -1154,14 +1140,14 @@ class _ClientSender {
     return _BridgeRequest(method: method, headers: spec.headers, body: body);
   }
 
-  /// 单跳发送：只做同源与静态公网校验，不 pin，DNS 解析交给系统。
+  /// 单跳发送：只做目标合法性与静态公网校验，不 pin，DNS 解析交给系统。
   Future<SourceResponse> _sendHop(
     Uri target,
     _BridgeRequest spec,
     Stopwatch clock,
   ) async {
     _ensureActive();
-    JsHttpBridge._validateTargetUri(target, baseUri, requirePublicHost: true);
+    JsHttpBridge._validateTargetUri(target, requirePublicHost: true);
     // 发送前再检查一次取消状态。
     _ensureActive();
     final remaining = _remaining(clock);

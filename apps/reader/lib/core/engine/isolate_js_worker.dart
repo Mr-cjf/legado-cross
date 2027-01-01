@@ -669,11 +669,15 @@ class _JsWorker {
 
   /// [JsWorkerContext] → 供 worker 内求值器使用的 [RuleContext]（只含可直接
   /// 还原的字段；`variables` / `headers` / `charset` 等不参与 JS 求值）。
+  ///
+  /// `jsLib` 必须原样还原：worker 内 `JsInterpreterEvaluator` 只在
+  /// `context.jsLib` 非空时把书源内联库注入全局作用域。
   static RuleContext _contextFrom(JsWorkerContext source) => RuleContext(
     baseUrl: source.baseUrl,
     sourceKey: source.sourceKey,
     sourceUrl: source.sourceUrl,
     sourceVariable: source.sourceVariable,
+    jsLib: source.jsLib,
     sourceHeaders: source.sourceHeaders,
     sourceEnabledCookieJar: source.sourceEnabledCookieJar,
     book: source.book,

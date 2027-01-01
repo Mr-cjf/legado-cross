@@ -14,8 +14,9 @@
 ///   重建后继续求值；
 /// - WebView / 浏览器验证 RPC：主侧超时按 `kind: timeout` 回传后降级为
 ///   `E_TIMEOUT`（不落成普通脚本异常）；
-/// - 主侧 HTTP RPC 二次校验：跨源 / 私网目标与 payload 内的
-///   `proxy` / `dnsIp` / `dnsIps` 一律拒绝，且不发往真实 HTTP 客户端；
+/// - 主侧 HTTP RPC 二次校验：跨源 / 同源公网目标放行；私网 / 本机目标与
+///   payload 内的 `proxy` / `dnsIp` / `dnsIps` 一律拒绝，且不发往真实 HTTP
+///   客户端；
 /// - RPC 归属：已取消求值的迟到结果不得回传给下一次求值；
 /// - `close`：关闭后求值返回已取消诊断、幂等且不悬挂。
 library;
@@ -27,6 +28,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:legado_cross/core/contracts/rule_engine.dart';
 import 'package:legado_cross/core/contracts/source_http_client.dart';
 import 'package:legado_cross/core/contracts/source_web_view.dart';
+import 'package:legado_cross/core/engine/default_rule_engine.dart';
 import 'package:legado_cross/core/engine/in_memory_cookie_store.dart';
 import 'package:legado_cross/core/engine/in_memory_js_host_cache.dart';
 import 'package:legado_cross/core/engine/isolate_js_evaluator.dart';
@@ -39,6 +41,32 @@ import '../parser/parser_test_support.dart';
 /// 公网 IP 字面量：HTTP 桥静态校验通过且不下发 DNS 解析。
 const String _host = 'https://93.184.216.34';
 const String _apiUrl = '$_host/api';
+
+/// 得奇小说书源 `jsLib` 的 `towan` 字数格式化函数（与
+/// `legado_js_library_rule_test.dart` 的同名用例保持一致）。
+const String _jsLib = r'''function towan(e) {
+    if(!e) return;
+    if (e < 1e4) {
+        return e + "字";
+    } else {
+        return (e / 1e4).toFixed(1) + "万字";
+    }
+}''';
+
+/// 列表条目 HTML：与站点 bookbox 结构一致，`字数：<script>towan('…')</script>万字`。
+const String _item548 = '''
+<div class="bookbox"><div class="bookinfo">
+  <h4 class="bookname"><a href="https://www.deqixss.com/books/8418/">书甲</a></h4>
+  <div class="author">作者：甲</div>
+  <div class="author">字数：<script>towan('5487533')</script>万字</div>
+  <div class="update"><span>简介：</span>第一段
+第二段</div>
+</div></div>
+''';
+
+/// 列表条目字数规则（`ruleExplore.wordCount`）：对条目内 `//script/text()` 的结果做 `eval`。
+const String _listWordCountRule =
+    "//script/text()@js:\nif(result){\n\t eval(result)\n}";
 
 void main() {
   group('worker 内纯计算', () {
@@ -162,6 +190,52 @@ void main() {
 
       expect(result.diagnostics, isEmpty);
       expect(result.values, <String>['hi']);
+    });
+  });
+
+  group('jsLib 全局注入（worker isolate）', () {
+    test('jsLib 随 JsWorkerContext 传入 worker：towan 可直接调用', () async {
+      final evaluator = IsolateJsEvaluator();
+      addTearDown(evaluator.close);
+
+      final result = await evaluator.evaluate(
+        "towan('5487533')",
+        context: const RuleContext(jsLib: _jsLib),
+      );
+
+      expect(result.diagnostics, isEmpty);
+      expect(result.values, <String>['548.8万字']);
+    });
+
+    test('未配置 jsLib 时 worker 不注入：towan 未定义', () async {
+      final evaluator = IsolateJsEvaluator();
+      addTearDown(evaluator.close);
+
+      final result = await evaluator.evaluate(
+        'typeof towan',
+        context: const RuleContext(),
+      );
+
+      expect(result.diagnostics, isEmpty);
+      expect(result.values, <String>['undefined']);
+    });
+
+    test('端到端 wordCount 规则经 worker 的 jsLib 解析出 548.8万字', () async {
+      final evaluator = IsolateJsEvaluator();
+      addTearDown(evaluator.close);
+      final engine = DefaultRuleEngine(jsEvaluator: evaluator);
+
+      final res = await engine.evaluate(
+        RuleRequest(
+          rule: _listWordCountRule,
+          content: _item548,
+          mode: RuleResultMode.first,
+          context: const RuleContext(jsLib: _jsLib),
+        ),
+      );
+
+      expect(res.diagnostics, isEmpty);
+      expect(res.values, <String>['548.8万字']);
     });
   });
 
@@ -595,8 +669,12 @@ void main() {
   });
 
   group('主侧 HTTP RPC 二次校验', () {
-    test('拒绝跨源 / 私网目标与 proxy、dnsIp、dnsIps，同源公网目标放行', () async {
-      final http = FakeSourceHttpClient(<String, Object>{'$_host/api': 'ok'});
+    test('拒绝私网 / 本机目标与 proxy、dnsIp、dnsIps，跨源与同源公网目标放行', () async {
+      final http = FakeSourceHttpClient(<String, Object>{
+        '$_host/api': 'ok',
+        'https://93.184.216.35/api': 'cross-origin-ip-ok',
+        'https://cdn.example.net/api': 'cross-origin-host-ok',
+      });
       final evaluator = IsolateJsEvaluator(httpClient: http);
       addTearDown(evaluator.close);
 
@@ -604,25 +682,34 @@ void main() {
         Map<String, Object?> payload, {
         required String? origin,
       }) async {
+        final before = http.requests.length;
         await expectLater(
           evaluator.debugHandleHttpRpc(payload, originSourceUrl: origin),
           throwsA(isA<Exception>()),
         );
         // 被拒绝的 RPC 绝不允许落到真实 HTTP 客户端。
-        expect(http.requests, isEmpty);
+        expect(http.requests, hasLength(before));
       }
 
       const Map<String, Object?> sameOrigin = <String, Object?>{
         'url': '$_host/api',
       };
-      // 跨源绝对地址。
+      // 私网 / 本机目标：静态公网主机校验拒绝。
       await expectRejected(
-        const <String, Object?>{'url': 'https://93.184.216.35/api'},
+        const <String, Object?>{'url': 'http://127.0.0.1/api'},
         origin: _host,
       );
-      // 私网基址：静态公网主机校验拒绝。
+      await expectRejected(
+        const <String, Object?>{'url': 'https://10.0.0.1/api'},
+        origin: _host,
+      );
+      await expectRejected(
+        const <String, Object?>{'url': 'http://localhost/api'},
+        origin: _host,
+      );
+      // 私网基址：基准本身不通过静态公网主机校验。
       await expectRejected(sameOrigin, origin: 'http://127.0.0.1');
-      // 缺基准（无 sourceUrl）：无法校验同源，一律拒绝。
+      // 缺基准（无 sourceUrl）：无法解析相对地址 / 构造桥，一律拒绝。
       await expectRejected(sameOrigin, origin: null);
       await expectRejected(sameOrigin, origin: '');
       // 出口覆盖 / 指定解析目的地：payload 里出现即拒绝。
@@ -645,13 +732,32 @@ void main() {
         origin: _host,
       );
 
+      // 跨源公网目标（公网 IP 字面量）：放行并真正发出请求。
+      final crossOriginIp = await evaluator.debugHandleHttpRpc(
+        const <String, Object?>{'url': 'https://93.184.216.35/api'},
+        originSourceUrl: _host,
+      );
+      expect(crossOriginIp, isA<Map<String, Object?>>());
+      expect(http.requests, hasLength(1));
+      expect(http.requests.last.url, 'https://93.184.216.35/api');
+
+      // 跨源公网域名：同样放行并真正发出请求。
+      final crossOriginHost = await evaluator.debugHandleHttpRpc(
+        const <String, Object?>{'url': 'https://cdn.example.net/api'},
+        originSourceUrl: _host,
+      );
+      expect(crossOriginHost, isA<Map<String, Object?>>());
+      expect(http.requests, hasLength(2));
+      expect(http.requests.last.url, 'https://cdn.example.net/api');
+
       // 同源 + 公网主机：放行并真正发出请求。
       final ok = await evaluator.debugHandleHttpRpc(
         sameOrigin,
         originSourceUrl: _host,
       );
       expect(ok, isA<Map<String, Object?>>());
-      expect(http.requests, hasLength(1));
+      expect(http.requests, hasLength(3));
+      expect(http.requests.last.url, '$_host/api');
     });
   });
 

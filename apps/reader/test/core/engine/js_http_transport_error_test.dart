@@ -4,7 +4,8 @@
 /// - 15 个桥内部原因码到对外诊断码（[RuleDiagnosticCode]）的固定映射，
 ///   以及 `reasonCode`（内部原因码）透传；
 /// - 传输层失败 / 超时归为可重试的 E_HTTP，而不是 E_JS_EXCEPTION；
-/// - 同源 / 重定向 / 请求头等安全拒绝归为 E_PERMISSION_DENIED（不可重试）；
+/// - 私网 / 重定向 / 请求头等安全拒绝归为 E_PERMISSION_DENIED（不可重试）；
+///   跨源请求与跨主机重定向放开（与 Legado `java.ajax` 一致）；
 ///   DNS 解析失败或私网不再拦截；非法请求仍归为 E_JS_EXCEPTION；
 /// - 桥内部错误码（timeout / transport_failed）保持不变。
 library;
@@ -230,17 +231,17 @@ void main() {
 
   group('HTTP 桥安全校验拒绝归类', () {
     test(
-      '跨源拒绝归类为 E_PERMISSION_DENIED，reasonCode=origin_denied 且不可重试',
+      '私网拒绝归类为 E_PERMISSION_DENIED，reasonCode=private_network_denied 且不可重试',
       () async {
         final http = FakeSourceHttpClient(<String, Object>{
-          'https://93.184.216.35/so': 'cross-origin',
+          'http://127.0.0.1/so': 'private',
         });
         final evaluator = JsInterpreterEvaluator(httpClient: http);
 
         final result = await evaluator.evaluate(
           '(async () => {'
           '  try {'
-          '    await java.connect("https://93.184.216.35/so");'
+          '    await java.connect("http://127.0.0.1/so");'
           '    return "ok";'
           '  } catch (e) {'
           '    return "err:" + e.code;'
@@ -261,8 +262,9 @@ void main() {
         final denied = result.diagnostics.firstWhere(
           (d) => d.code == RuleDiagnosticCode.permissionDenied,
         );
-        expect(denied.reasonCode, 'origin_denied');
+        expect(denied.reasonCode, 'private_network_denied');
         expect(denied.member, 'connect');
+        expect(http.requests, isEmpty);
 
         final parser = SourceParser(
           ruleEngine: FakeRuleEngine(keyedRules(<String, Object>{})),
@@ -273,7 +275,7 @@ void main() {
           'bookSourceUrl': _host,
           'bookSourceName': '占位测试源',
           'exploreUrl':
-              '<js>java.connect("https://93.184.216.35/so").getBody();</js>',
+              '<js>java.connect("http://127.0.0.1/so").getBody();</js>',
         });
 
         final error = await captureParserException(
@@ -282,7 +284,7 @@ void main() {
 
         expect(error.kind, ParserErrorKind.ruleEvaluation);
         expect(error.diagnostic?.code, RuleDiagnosticCode.permissionDenied);
-        expect(error.diagnostic?.reasonCode, 'origin_denied');
+        expect(error.diagnostic?.reasonCode, 'private_network_denied');
         expect(isRetryableParserError(error), isFalse);
       },
     );
