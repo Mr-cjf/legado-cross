@@ -137,13 +137,22 @@ pwsh scripts/build.ps1 -Platform windows   # Windows debug
 - 每个试用版反馈给用户时包含：直接下载入口、本次更新点、最短验证路径；不改动已发布版本与历史标记。
 
 ## 正式版发布
-- 通过全部验证的版本可发 GitHub 正式版（Latest Release）：tag 用 `v<版本>`（如 `v1.0.19`），标题用 `<应用名> <版本>`（如「映想 1.0.19」），人工执行 `gh release create v<版本> --latest …`，**不带 `--prerelease`**；发版仍按现有流程与授权人工执行，不自动发版（`ci.yml` 只产出 CI artifact，不含 `gh release` 步骤）。
+- 通过全部验证的版本可发 GitHub 正式版（Latest Release）：tag 用 `v<版本>`（如 `v1.0.19`），标题用 `<应用名> <版本>`（如「映想 1.0.19」），**不带 `--prerelease`**；可由下方「自动发布（release-auto workflow）」在「自动构建」成功后自动创建，也可人工执行 `gh release create v<版本> --latest …` 补发或回退。
 - release body 首行仍写独占一行的版本标记 `<!-- legado-cross-version: X.Y.Z+build -->`（如 `<!-- legado-cross-version: 1.0.19+20 -->`，构建号按实际填写）：App 内更新检查按该标记解析版本号；标记带前缀但格式非法（行内混排、跨行、版本非法）时报「更新信息格式错误」（`app_update_catalog.dart:174-179`）。
 - **`updates/preview.json` 不因正式版而改**：该文件是公开 API 403/429、超时或连接失败时的回退清单，`scripts/compare_android_signers.py:64-71` 强校验其首条必须是 `draft=false` + `prerelease=true` + `preview-[0-9a-f]{7}` tag，改成正式版条目会直接断 CI 签名基线；正式版的条目、下载入口与校验记录写在 `README.md` 与对应文档里。
 - 资产命名不变：`legado-cross-android.apk`、`legado-cross-windows-x64.zip`、`SHA256SUMS.txt`（与试用版同名，下载链接按 `releases/download/v<版本>/<资产名>` 区分）。可另提供带版本号副本（`legado-cross-android-<版本>.apk`、`legado-cross-windows-x64-<版本>.zip`、`legado-cross-linux-x64-<版本>.tar.gz`、`SHA256SUMS-<版本>.txt`）；旧名保留，App 内更新仍按旧名取资产。
 - 检查更新行为：版本检查只在非 draft 发布中按解析出的版本号取最大者（`app_update_catalog.dart:299-312`），正式版版本号高于既有试用版时会被优先选中；Android/Windows/macOS/Linux 接受 `v1.0.19` 这类 semver tag（`app_update_transport.dart:174`），但各自仍要求该 release 内含唯一、状态为已上传的对应平台资产（`app_update_catalog.dart:344`、`401-403`），缺资产时报「新版本缺少 …」。
 - 已知限制：**iOS 端 App 内更新检查只认 `preview-[0-9a-f]{7}` tag**（`app_update_transport.dart:155,192`），`v1.0.19` 在 iOS 上不会被视为可更新版本——iOS 选中该候选后因 tag 不合规报「新版本标签信息无效」（`app_update_catalog.dart:383-384`），发布正式版时不要把它当作 iOS 端更新入口。
 - 发布后同步文档：`README.md`、`docs/windows-install.md`、`docs/versions/icu-live-acceptance/README.md`、`docs/versions/README.md`；检查更新行为的变化回写 [app-self-update 发布与维护说明](docs/versions/app-self-update/README.md)。
+
+### 自动发布（release-auto workflow）
+
+- **触发**：`.github/workflows/release-auto.yml` 通过 `workflow_run` 监听「自动构建」完成事件；只有 `conclusion == 'success'`、`event == 'push'`、`head_branch == 'main'` 才进入 `release` job。`scripts/auto_release.py` 读取该次构建提交的 `apps/reader/pubspec.yaml` 版本（`X.Y.Z+B` → tag `vX.Y.Z`），下载该运行的 Actions 产物、校验后创建 GitHub Release（`--latest`、标题「映想 X.Y.Z」、正文首行独占 `<!-- legado-cross-version: X.Y.Z+B -->`、`--target` 指向该提交）。
+- **跳过规则**：`vX.Y.Z` 的 Release 或 tag 已存在（版本号未变化）→ 跳过；本次构建没有三端完整产物（只跑检查或未选打包平台）→ 跳过；Android 只有调试签名测试附件或缺少任一三端产物 → 跳过；任一产物与自带 `SHA256SUMS.txt` 或合并校验和不一致 → 失败退出且不创建 Release。macOS 的 unsigned 产物不随正式版自动发布（历史正式版只发布三端）。
+- **发布资产**（8 个）：固定旧名 `legado-cross-android.apk`、`legado-cross-windows-x64.zip`、`legado-cross-linux-x64.tar.gz`，带版本号副本 `legado-cross-android-<版本>.apk`、`legado-cross-windows-x64-<版本>.zip`、`legado-cross-linux-x64-<版本>.tar.gz`，`SHA256SUMS.txt`（旧名 3 行）与 `SHA256SUMS-<版本>.txt`（副本 3 行）；旧名不变，App 内更新仍按旧名取资产。`updates/preview.json` 不改。
+- **手动补发 / 重试**：Actions 页运行「自动发布」→ `workflow_dispatch` → 填「自动构建」的运行 ID；脚本会重新校验该运行是成功的 main push 构建，再走同一套校验与发布逻辑（已发布则跳过）。也可对失败的「自动发布」运行点 Re-run。
+- **禁用 / 回退到人工**：删除 `.github/workflows/release-auto.yml`、把 `release` job 的 `if` 设为 `false`，或执行 `gh workflow disable "自动发布"`，即回到「正式版发布」的人工顺序；已发布的 Release 不受影响。
+- **权限**：该工作流声明 `permissions: { actions: read, contents: write }`，只使用仓库自带的 `GITHUB_TOKEN`（`secrets.GITHUB_TOKEN`）读取本仓库运行产物并创建 Release；不读取其它 secret，不修改仓库文件。
 
 ## 许可与合规红线
 - 自有代码 MIT。
