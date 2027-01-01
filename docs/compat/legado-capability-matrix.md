@@ -2,6 +2,8 @@
 
 > 静态代码盘点，基于 2026-12-24 当前工作区（`git HEAD 929891f`，含当时未提交改动：`url_utils.dart`、`source_parser.dart`、`default_rule_engine.dart`、`json_path.dart`、`dart_io_source_http_client.dart`、`js_evaluator.dart`、`default_book_source_validator.dart`、`rules.dart`、`parse_models.dart`、`parser_exception.dart`、`core/contracts/rule_engine.dart`、`core/contracts/source_http_client.dart`，以及新增 `core/engine/source_rate_limiter.dart`）。本文件只记录「规范条目 → 实现状态」，不复制任何第三方项目的兼容矩阵。
 
+> 宿主 API（全局绑定、`java.*`、`cookie`、`cache`、`source`、`book`、`chapter` 等）的逐项缺口清单见 [宿主 API 缺口清单](./host-api-gap.md)。
+
 ## 口径
 
 - **行来源**：`docs/compat/legado-compat-spec.md`（§1 书源规范 :13-30、§2 MCP :32-52、§3 调试 WebSocket :53-59、§4 Web 服务 API :61-65）。每条规范条目按实现状态落一行；同一能力的跨节聚合（如 §7 流水线、§8 协议）会再次出现，统计按表格行计。
