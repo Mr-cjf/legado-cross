@@ -526,7 +526,7 @@ class SigningWorkflowContractTest(unittest.TestCase):
 
     def test_build_summary_needs_and_failure_placeholders(self):
         blocks = self._job_blocks()
-        for removed in ("test-shards", "analyze-test", "pr-targets"):
+        for removed in ("test-shards", "analyze-test", "pr-targets", "merge-checksums"):
             self.assertNotIn(removed, blocks)
         summary = blocks["build-summary"]
         needs = summary.split("needs:", 1)[1].split("if:", 1)[0]
@@ -538,12 +538,13 @@ class SigningWorkflowContractTest(unittest.TestCase):
             "build-linux-release",
             "build-macos-release",
             "build-ios-release",
-            "merge-checksums",
         )
         self.assertEqual(
             re.findall(r"(?m)^      - ([a-z0-9-]+)$", needs),
             list(expected_needs),
         )
+        self.assertIn("timeout-minutes: 15", summary)
+        self.assertIn("if: ${{ !cancelled() }}", summary)
         template = re.search(r"format\('失败项汇总([^']*)'", summary)
         self.assertIsNotNone(template)
         placeholders = re.findall(r"\{\d+\}", template.group(1))
@@ -552,7 +553,9 @@ class SigningWorkflowContractTest(unittest.TestCase):
             summary,
         )
         self.assertEqual(len(placeholders), 8)
-        self.assertEqual(len(placeholders), len(arguments))
+        # 第 8 项为合并后的发行校验和阶段保留槽；job 级 name 不能读取 steps 上下文，只列 7 个 needs 失败项。
+        self.assertEqual(len(arguments), 7)
+        self.assertNotIn("needs.merge-checksums", self.ci_text)
         for removed in ("test-shards", "analyze-test", "pr-targets", "E_DEBUG_"):
             self.assertNotIn(removed, summary)
 
@@ -653,7 +656,7 @@ class SigningWorkflowContractTest(unittest.TestCase):
         )
         self.assertIn("python3 scripts/package_macos.py --release-dir", release)
         self.assertNotIn("needs.build-macos-release.outputs.unsigned", self.ci_text)
-        merge = blocks["merge-checksums"]
+        merge = blocks["build-summary"]
         self.assertIn(
             "name: legado-cross-macos-${{ steps.meta.outputs.version }}-"
             "${{ github.sha }}-unsigned",
@@ -684,7 +687,7 @@ class SigningWorkflowContractTest(unittest.TestCase):
         )
         self.assertLess(
             self.ci_text.index("  build-ios-release:\n"),
-            self.ci_text.index("  merge-checksums:\n"),
+            self.ci_text.index("  build-summary:\n"),
         )
         release = blocks["build-ios-release"]
         self.assertIn(
@@ -703,10 +706,9 @@ class SigningWorkflowContractTest(unittest.TestCase):
         self.assertIn("needs.build-ios-release.result", summary)
         self.assertIn("E_IOS_RELEASE", summary)
         self.assertIn("row 'iOS 安装包' \"$R_IOS_RELEASE\" \"${E_IOS_RELEASE:-false}\"", summary)
-        merge = blocks["merge-checksums"]
-        self.assertIn("build-ios-release", merge)
-        self.assertIn("needs.build-ios-release.result != 'failure'", merge)
-        self.assertIn("build-ios-release", merge.split("needs:", 1)[1].split("if:", 1)[0])
+        self.assertIn("build-ios-release", summary)
+        self.assertIn("needs.build-ios-release.result != 'failure'", summary)
+        self.assertIn("build-ios-release", summary.split("needs:", 1)[1].split("if:", 1)[0])
 
     # ---- 按平台路径选端与单平台发版契约 ----
 
@@ -740,11 +742,10 @@ class SigningWorkflowContractTest(unittest.TestCase):
         self.assertIn("E_ANDROID_SIGN: ${{", summary)
         self.assertIn("E_MERGE: ${{", summary)
         # 合并校验和按实际成功平台动态收集 SHA256SUMS.txt，无硬编码多端清单。
-        merge = self._job_blocks()["merge-checksums"]
         self.assertIn(
             "mapfile -t sums < <(find build/release-artifacts -mindepth 2 "
             "-maxdepth 2 -name SHA256SUMS.txt | sort)",
-            merge,
+            summary,
         )
         for name in (
             "sign-android",
@@ -753,7 +754,158 @@ class SigningWorkflowContractTest(unittest.TestCase):
             "build-macos-release",
             "build-ios-release",
         ):
-            self.assertIn(f"if: needs.{name}.result == 'success'", merge)
+            self.assertIn(f"needs.{name}.result == 'success'", summary)
+
+    def test_build_summary_merges_merge_checksums_with_gating(self):
+        blocks = self._job_blocks()
+        self.assertNotIn("merge-checksums", blocks)
+        self.assertNotIn("  merge-checksums:\n", self.ci_text)
+        self.assertNotIn("needs.merge-checksums", self.ci_text)
+        summary = blocks["build-summary"]
+        self.assertIn(
+            "permissions:\n      contents: read",
+            summary,
+        )
+        self.assertIn(
+            "defaults:\n      run:\n        working-directory: .\n        shell: bash",
+            summary,
+        )
+        chunks = re.split(r"(?m)^      - ", summary.split("    steps:\n", 1)[1])[1:]
+        expected_steps = [
+            "uses: actions/checkout@v4",
+            "name: 读取应用版本",
+            "name: 下载 Android 正式签名附件",
+            "name: 下载 Windows release 附件",
+            "name: 下载 Linux release 附件",
+            "name: 下载 macOS release 附件",
+            "name: 下载 iOS 安装包附件",
+            "name: 合并并逐条校验发行校验和",
+            "name: 回显合并后的 SHA256SUMS.txt",
+            "name: 上传合并后的发行校验和",
+            "name: 生成结果汇总表",
+        ]
+        self.assertEqual([chunk.splitlines()[0] for chunk in chunks], expected_steps)
+        by_prefix = {chunk.splitlines()[0]: chunk for chunk in chunks}
+        gate_terms = (
+            "success() && !cancelled()",
+            "needs.select-targets.result == 'success'",
+            "needs.sign-android.result != 'failure'",
+            "needs.sign-android.result != 'cancelled'",
+            "needs.build-windows-release.result != 'failure'",
+            "needs.build-windows-release.result != 'cancelled'",
+            "needs.build-linux-release.result != 'failure'",
+            "needs.build-linux-release.result != 'cancelled'",
+            "needs.build-macos-release.result != 'failure'",
+            "needs.build-macos-release.result != 'cancelled'",
+            "needs.build-ios-release.result != 'failure'",
+            "needs.build-ios-release.result != 'cancelled'",
+            "(needs.sign-android.result == 'success' ||",
+        )
+        downloads = {
+            "name: 下载 Android 正式签名附件": "sign-android",
+            "name: 下载 Windows release 附件": "build-windows-release",
+            "name: 下载 Linux release 附件": "build-linux-release",
+            "name: 下载 macOS release 附件": "build-macos-release",
+            "name: 下载 iOS 安装包附件": "build-ios-release",
+        }
+        for chunk in chunks[:-1]:
+            key = chunk.splitlines()[0]
+            for term in gate_terms:
+                self.assertIn(term, chunk, key)
+        for key, platform in downloads.items():
+            self.assertIn(
+                f") &&\n          needs.{platform}.result == 'success'\n",
+                by_prefix[key],
+                key,
+            )
+        merge = by_prefix["name: 合并并逐条校验发行校验和"]
+        self.assertIn("id: merge_checksums", merge)
+        self.assertIn(
+            'python3 scripts/merge_checksums.py --output build/release-checksums/SHA256SUMS.txt "${sums[@]}"',
+            summary,
+        )
+        for key in ("name: 回显合并后的 SHA256SUMS.txt", "name: 上传合并后的发行校验和"):
+            self.assertIn(
+                "steps.merge_checksums.outcome == 'success'",
+                by_prefix[key],
+                key,
+            )
+        upload = by_prefix["name: 上传合并后的发行校验和"]
+        self.assertIn("uses: actions/upload-artifact@v4", upload)
+        self.assertIn(
+            "name: legado-cross-release-checksums-${{ steps.meta.outputs.version }}-${{ github.sha }}",
+            upload,
+        )
+        self.assertIn("path: build/release-checksums/SHA256SUMS.txt", upload)
+        self.assertIn("if-no-files-found: error", upload)
+        summary_step = by_prefix["name: 生成结果汇总表"]
+        self.assertIn("if: ${{ !cancelled() }}", summary_step)
+        self.assertIn("R_MERGE: ${{ steps.merge_checksums.outcome }}", summary_step)
+        self.assertIn("E_MERGE: ${{ needs.select-targets.result == 'success' &&", summary_step)
+        self.assertIn(
+            "M_MERGE_MISMATCH: ${{ (steps.merge_checksums.outcome == 'success') != (needs.select-targets.result == 'success' &&",
+            summary_step,
+        )
+        self.assertIn("row '发行校验和合并' \"$R_MERGE\" \"$E_MERGE\"", summary_step)
+        self.assertIn('if [[ "$M_MERGE_MISMATCH" == true ]]; then', summary_step)
+
+    def test_xcode_compilation_cache_for_ios_and_macos(self):
+        blocks = self._job_blocks()
+        expectations = {
+            "build-ios-release": {
+                "prefix": "ios-xcode-compilation-cache-",
+                "prepare": "准备 iOS Xcode 编译缓存目录",
+                "cache": "缓存 iOS Xcode 编译缓存",
+                "build": "构建 iOS release（无证书凭据时不签名）",
+                "hash_inputs": (
+                    "apps/reader/ios/Podfile.lock",
+                    "apps/reader/pubspec.lock",
+                    "apps/reader/ios/Runner.xcodeproj/project.pbxproj",
+                ),
+            },
+            "build-macos-release": {
+                "prefix": "macos-xcode-compilation-cache-",
+                "prepare": "准备 macOS Xcode 编译缓存目录",
+                "cache": "缓存 macOS Xcode 编译缓存",
+                "build": "构建 macOS release",
+                "hash_inputs": (
+                    "apps/reader/macos/Podfile.lock",
+                    "apps/reader/pubspec.lock",
+                    "apps/reader/macos/Runner.xcodeproj/project.pbxproj",
+                ),
+            },
+        }
+        for job, expected in expectations.items():
+            block = blocks[job]
+            self.assertIn(f"- name: {expected['prepare']}", block)
+            self.assertIn('run: mkdir -p "$RUNNER_TEMP/xcode-compilation-cache"', block)
+            self.assertIn(f"- name: {expected['cache']}", block)
+            self.assertIn("uses: actions/cache@v4", block)
+            self.assertIn("path: ${{ runner.temp }}/xcode-compilation-cache", block)
+            self.assertIn(
+                f"key: {expected['prefix']}${{{{ runner.os }}}}-${{{{ hashFiles(",
+                block,
+            )
+            for pattern in expected["hash_inputs"]:
+                self.assertIn(f"'{pattern}'", block)
+            self.assertIn(
+                f"restore-keys: |\n            {expected['prefix']}",
+                block,
+            )
+            self.assertIn("COMPILATION_CACHE_ENABLE_CACHING: 'YES'", block)
+            self.assertIn(
+                "COMPILATION_CACHE_CAS_PATH: ${{ runner.temp }}/xcode-compilation-cache",
+                block,
+            )
+            self.assertIn("回退方法", block)
+            self.assertLess(
+                block.index(f"- name: {expected['prepare']}"),
+                block.index(f"- name: {expected['cache']}"),
+            )
+            self.assertLess(
+                block.index(f"- name: {expected['cache']}"),
+                block.index(f"- name: {expected['build']}"),
+            )
 
     # ---- 构建时长压缩契约：并发、预装 Python、浅检出、Windows 增量缓存与签名超时 ----
 

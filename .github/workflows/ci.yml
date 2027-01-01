@@ -433,7 +433,23 @@ jobs:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
           cache: true
+      # Xcode 内容寻址 compilation cache（CAS）：与历史上实测无提速并已回退的 Xcode 中间产物目录缓存不同，
+      # 这里缓存 Xcode 26 原生 compilation cache 目录；macOS Podfile.lock 不存在时 hashFiles 仅按已存在文件计算。
+      # 回退方法：删除「准备 macOS Xcode 编译缓存目录」「缓存 macOS Xcode 编译缓存」两个步骤，
+      # 并删除「构建 macOS release」步骤 env 中的 COMPILATION_CACHE_ENABLE_CACHING 与 COMPILATION_CACHE_CAS_PATH。
+      - name: 准备 macOS Xcode 编译缓存目录
+        run: mkdir -p "$RUNNER_TEMP/xcode-compilation-cache"
+      - name: 缓存 macOS Xcode 编译缓存
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/xcode-compilation-cache
+          key: macos-xcode-compilation-cache-${{ runner.os }}-${{ hashFiles('apps/reader/macos/Podfile.lock', 'apps/reader/pubspec.lock', 'apps/reader/macos/Runner.xcodeproj/project.pbxproj') }}
+          restore-keys: |
+            macos-xcode-compilation-cache-
       - name: 构建 macOS release
+        env:
+          COMPILATION_CACHE_ENABLE_CACHING: 'YES'
+          COMPILATION_CACHE_CAS_PATH: ${{ runner.temp }}/xcode-compilation-cache
         run: bash scripts/build.sh macos release
       - name: 打包并校验 macOS 附件
         id: package
@@ -498,6 +514,19 @@ jobs:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
           cache: true
+      # Xcode 内容寻址 compilation cache（CAS）：仅 build-ios-release 启用，不涉及 macOS release。
+      # iOS Podfile.lock 当前不存在时 hashFiles 仅按已存在文件计算。
+      # 回退方法：删除「准备 iOS Xcode 编译缓存目录」「缓存 iOS Xcode 编译缓存」两个步骤，
+      # 并删除「构建 iOS release（无证书凭据时不签名）」步骤 env 中的 COMPILATION_CACHE_ENABLE_CACHING 与 COMPILATION_CACHE_CAS_PATH。
+      - name: 准备 iOS Xcode 编译缓存目录
+        run: mkdir -p "$RUNNER_TEMP/xcode-compilation-cache"
+      - name: 缓存 iOS Xcode 编译缓存
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/xcode-compilation-cache
+          key: ios-xcode-compilation-cache-${{ runner.os }}-${{ hashFiles('apps/reader/ios/Podfile.lock', 'apps/reader/pubspec.lock', 'apps/reader/ios/Runner.xcodeproj/project.pbxproj') }}
+          restore-keys: |
+            ios-xcode-compilation-cache-
       - name: 读取应用版本
         id: meta
         run: |
@@ -510,6 +539,8 @@ jobs:
       - name: 构建 iOS release（无证书凭据时不签名）
         id: build_ios
         env:
+          COMPILATION_CACHE_ENABLE_CACHING: 'YES'
+          COMPILATION_CACHE_CAS_PATH: ${{ runner.temp }}/xcode-compilation-cache
           IOS_CERTIFICATE_BASE64: ${{ secrets.LEGADO_IOS_CERTIFICATE_BASE64 }}
           IOS_CERTIFICATE_PASSWORD: ${{ secrets.LEGADO_IOS_CERTIFICATE_PASSWORD }}
           IOS_PROVISIONING_PROFILE_BASE64: ${{ secrets.LEGADO_IOS_PROVISIONING_PROFILE_BASE64 }}
@@ -617,45 +648,85 @@ jobs:
           path: build/ios-artifact
           if-no-files-found: error
 
-  merge-checksums:
-    name: 合并发行校验和
+  build-summary:
+    # 失败项模板保持 8 个占位符：前 7 项为上游 needs 失败项，第 8 项预留给合并后的发行校验和阶段。
+    # job 级 name 无法读取 steps 上下文，合并校验和内部步骤失败由汇总步骤结果表与退出码反映。
+    name: >-
+      ${{ contains(needs.*.result, 'failure') && format('失败项汇总{0}{1}{2}{3}{4}{5}{6}{7}',
+      needs.select-targets.result == 'failure' && ' · 平台选择' || '',
+      needs.build-android-test-artifact.result == 'failure' && ' · Android 测试附件' || '',
+      needs.sign-android.result == 'failure' && ' · Android 正式签名' || '',
+      needs.build-windows-release.result == 'failure' && ' · Windows release ZIP' || '',
+      needs.build-linux-release.result == 'failure' && ' · Linux release tar.gz' || '',
+      needs.build-macos-release.result == 'failure' && ' · macOS release ZIP' || '',
+      needs.build-ios-release.result == 'failure' && ' · iOS 安装包' || '',
+      '')
+      || contains(needs.*.result, 'cancelled') && '结果汇总 · 有任务取消'
+      || (needs.select-targets.result == 'success') != (github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch'))
+      || (needs.select-targets.result == 'success' &&
+      ((needs.select-targets.outputs.android != 'true' && needs.select-targets.outputs.android != 'false') ||
+      (needs.select-targets.outputs.windows != 'true' && needs.select-targets.outputs.windows != 'false')))
+      || (needs.select-targets.result == 'success' &&
+      ((needs.select-targets.outputs.linux != 'true' && needs.select-targets.outputs.linux != 'false') ||
+      (needs.select-targets.outputs.macos != 'true' && needs.select-targets.outputs.macos != 'false') ||
+      (needs.select-targets.outputs.ios != 'true' && needs.select-targets.outputs.ios != 'false')))
+      || (needs.build-android-test-artifact.result == 'success') != (needs.select-targets.outputs.android == 'true')
+      || (needs.build-windows-release.result == 'success') != (needs.select-targets.outputs.windows == 'true')
+      || (needs.build-linux-release.result == 'success') != (needs.select-targets.outputs.linux == 'true')
+      || (needs.build-macos-release.result == 'success') != (needs.select-targets.outputs.macos == 'true')
+      || (needs.build-ios-release.result == 'success') != (needs.select-targets.outputs.ios == 'true')
+      || (needs.sign-android.result == 'success') != (github.repository == 'Mr-cjf/legado-cross' && needs.select-targets.outputs.android == 'true' && needs.build-android-test-artifact.result == 'success')
+      && '结果汇总 · 部分任务未完成'
+      || '结果汇总 · 全部通过' }}
     needs:
       - select-targets
+      - build-android-test-artifact
       - sign-android
       - build-windows-release
       - build-linux-release
       - build-macos-release
       - build-ios-release
-    if: >-
-      !cancelled() &&
-      needs.select-targets.result == 'success' &&
-      needs.sign-android.result != 'failure' &&
-      needs.sign-android.result != 'cancelled' &&
-      needs.build-windows-release.result != 'failure' &&
-      needs.build-windows-release.result != 'cancelled' &&
-      needs.build-linux-release.result != 'failure' &&
-      needs.build-linux-release.result != 'cancelled' &&
-      needs.build-macos-release.result != 'failure' &&
-      needs.build-macos-release.result != 'cancelled' &&
-      needs.build-ios-release.result != 'failure' &&
-      needs.build-ios-release.result != 'cancelled' &&
-      (needs.sign-android.result == 'success' ||
-      needs.build-windows-release.result == 'success' ||
-      needs.build-linux-release.result == 'success' ||
-      needs.build-macos-release.result == 'success' ||
-      needs.build-ios-release.result == 'success')
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
+    # 合并发行校验和需要读取仓库，沿用 workflow 级 contents: read。
+    permissions:
+      contents: read
     defaults:
       run:
         working-directory: .
         shell: bash
     steps:
+      # 以下为原 merge-checksums job 的步骤：原 job 级 if 转为每步 gating。
+      # 含 !cancelled() 的 if 不再隐式 success()，后续步骤显式写 success()，避免前一步失败后继续执行。
+      # 失败项汇总占位符 8：第 8 项为保留槽（job 级 name 不能读取 steps），合并失败由下方汇总步骤报告。
       - uses: actions/checkout@v4
+        if: >-
+          success() && !cancelled() &&
+          needs.select-targets.result == 'success' &&
+          needs.sign-android.result != 'failure' && needs.sign-android.result != 'cancelled' &&
+          needs.build-windows-release.result != 'failure' && needs.build-windows-release.result != 'cancelled' &&
+          needs.build-linux-release.result != 'failure' && needs.build-linux-release.result != 'cancelled' &&
+          needs.build-macos-release.result != 'failure' && needs.build-macos-release.result != 'cancelled' &&
+          needs.build-ios-release.result != 'failure' && needs.build-ios-release.result != 'cancelled' &&
+          (needs.sign-android.result == 'success' || needs.build-windows-release.result == 'success' ||
+          needs.build-linux-release.result == 'success' || needs.build-macos-release.result == 'success' ||
+          needs.build-ios-release.result == 'success')
         with:
           persist-credentials: false
       - name: 读取应用版本
         id: meta
+        if: >-
+          success() && !cancelled() &&
+          needs.select-targets.result == 'success' &&
+          needs.sign-android.result != 'failure' && needs.sign-android.result != 'cancelled' &&
+          needs.build-windows-release.result != 'failure' && needs.build-windows-release.result != 'cancelled' &&
+          needs.build-linux-release.result != 'failure' && needs.build-linux-release.result != 'cancelled' &&
+          needs.build-macos-release.result != 'failure' && needs.build-macos-release.result != 'cancelled' &&
+          needs.build-ios-release.result != 'failure' && needs.build-ios-release.result != 'cancelled' &&
+          (needs.sign-android.result == 'success' || needs.build-windows-release.result == 'success' ||
+          needs.build-linux-release.result == 'success' || needs.build-macos-release.result == 'success' ||
+          needs.build-ios-release.result == 'success')
         run: |
           version="$(awk '/^version:[[:space:]]/ {print $2; exit}' apps/reader/pubspec.yaml)"
           if [[ ! "$version" =~ ^[0-9][0-9A-Za-z.+-]*$ ]]; then
@@ -664,36 +735,103 @@ jobs:
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: 下载 Android 正式签名附件
-        if: needs.sign-android.result == 'success'
+        if: >-
+          success() && !cancelled() &&
+          needs.select-targets.result == 'success' &&
+          needs.sign-android.result != 'failure' && needs.sign-android.result != 'cancelled' &&
+          needs.build-windows-release.result != 'failure' && needs.build-windows-release.result != 'cancelled' &&
+          needs.build-linux-release.result != 'failure' && needs.build-linux-release.result != 'cancelled' &&
+          needs.build-macos-release.result != 'failure' && needs.build-macos-release.result != 'cancelled' &&
+          needs.build-ios-release.result != 'failure' && needs.build-ios-release.result != 'cancelled' &&
+          (needs.sign-android.result == 'success' || needs.build-windows-release.result == 'success' ||
+          needs.build-linux-release.result == 'success' || needs.build-macos-release.result == 'success' ||
+          needs.build-ios-release.result == 'success') &&
+          needs.sign-android.result == 'success'
         uses: actions/download-artifact@v4
         with:
           name: legado-cross-android-${{ steps.meta.outputs.version }}-${{ github.sha }}-signed
           path: build/release-artifacts/android
       - name: 下载 Windows release 附件
-        if: needs.build-windows-release.result == 'success'
+        if: >-
+          success() && !cancelled() &&
+          needs.select-targets.result == 'success' &&
+          needs.sign-android.result != 'failure' && needs.sign-android.result != 'cancelled' &&
+          needs.build-windows-release.result != 'failure' && needs.build-windows-release.result != 'cancelled' &&
+          needs.build-linux-release.result != 'failure' && needs.build-linux-release.result != 'cancelled' &&
+          needs.build-macos-release.result != 'failure' && needs.build-macos-release.result != 'cancelled' &&
+          needs.build-ios-release.result != 'failure' && needs.build-ios-release.result != 'cancelled' &&
+          (needs.sign-android.result == 'success' || needs.build-windows-release.result == 'success' ||
+          needs.build-linux-release.result == 'success' || needs.build-macos-release.result == 'success' ||
+          needs.build-ios-release.result == 'success') &&
+          needs.build-windows-release.result == 'success'
         uses: actions/download-artifact@v4
         with:
           name: legado-cross-windows-${{ steps.meta.outputs.version }}-${{ github.sha }}
           path: build/release-artifacts/windows
       - name: 下载 Linux release 附件
-        if: needs.build-linux-release.result == 'success'
+        if: >-
+          success() && !cancelled() &&
+          needs.select-targets.result == 'success' &&
+          needs.sign-android.result != 'failure' && needs.sign-android.result != 'cancelled' &&
+          needs.build-windows-release.result != 'failure' && needs.build-windows-release.result != 'cancelled' &&
+          needs.build-linux-release.result != 'failure' && needs.build-linux-release.result != 'cancelled' &&
+          needs.build-macos-release.result != 'failure' && needs.build-macos-release.result != 'cancelled' &&
+          needs.build-ios-release.result != 'failure' && needs.build-ios-release.result != 'cancelled' &&
+          (needs.sign-android.result == 'success' || needs.build-windows-release.result == 'success' ||
+          needs.build-linux-release.result == 'success' || needs.build-macos-release.result == 'success' ||
+          needs.build-ios-release.result == 'success') &&
+          needs.build-linux-release.result == 'success'
         uses: actions/download-artifact@v4
         with:
           name: legado-cross-linux-${{ steps.meta.outputs.version }}-${{ github.sha }}
           path: build/release-artifacts/linux
       - name: 下载 macOS release 附件
-        if: needs.build-macos-release.result == 'success'
+        if: >-
+          success() && !cancelled() &&
+          needs.select-targets.result == 'success' &&
+          needs.sign-android.result != 'failure' && needs.sign-android.result != 'cancelled' &&
+          needs.build-windows-release.result != 'failure' && needs.build-windows-release.result != 'cancelled' &&
+          needs.build-linux-release.result != 'failure' && needs.build-linux-release.result != 'cancelled' &&
+          needs.build-macos-release.result != 'failure' && needs.build-macos-release.result != 'cancelled' &&
+          needs.build-ios-release.result != 'failure' && needs.build-ios-release.result != 'cancelled' &&
+          (needs.sign-android.result == 'success' || needs.build-windows-release.result == 'success' ||
+          needs.build-linux-release.result == 'success' || needs.build-macos-release.result == 'success' ||
+          needs.build-ios-release.result == 'success') &&
+          needs.build-macos-release.result == 'success'
         uses: actions/download-artifact@v4
         with:
           name: legado-cross-macos-${{ steps.meta.outputs.version }}-${{ github.sha }}-unsigned
           path: build/release-artifacts/macos
       - name: 下载 iOS 安装包附件
-        if: needs.build-ios-release.result == 'success'
+        if: >-
+          success() && !cancelled() &&
+          needs.select-targets.result == 'success' &&
+          needs.sign-android.result != 'failure' && needs.sign-android.result != 'cancelled' &&
+          needs.build-windows-release.result != 'failure' && needs.build-windows-release.result != 'cancelled' &&
+          needs.build-linux-release.result != 'failure' && needs.build-linux-release.result != 'cancelled' &&
+          needs.build-macos-release.result != 'failure' && needs.build-macos-release.result != 'cancelled' &&
+          needs.build-ios-release.result != 'failure' && needs.build-ios-release.result != 'cancelled' &&
+          (needs.sign-android.result == 'success' || needs.build-windows-release.result == 'success' ||
+          needs.build-linux-release.result == 'success' || needs.build-macos-release.result == 'success' ||
+          needs.build-ios-release.result == 'success') &&
+          needs.build-ios-release.result == 'success'
         uses: actions/download-artifact@v4
         with:
           name: legado-cross-ios-${{ steps.meta.outputs.version }}-${{ github.sha }}${{ needs.build-ios-release.outputs.unsigned == 'true' && '-unsigned' || '' }}
           path: build/release-artifacts/ios
       - name: 合并并逐条校验发行校验和
+        id: merge_checksums
+        if: >-
+          success() && !cancelled() &&
+          needs.select-targets.result == 'success' &&
+          needs.sign-android.result != 'failure' && needs.sign-android.result != 'cancelled' &&
+          needs.build-windows-release.result != 'failure' && needs.build-windows-release.result != 'cancelled' &&
+          needs.build-linux-release.result != 'failure' && needs.build-linux-release.result != 'cancelled' &&
+          needs.build-macos-release.result != 'failure' && needs.build-macos-release.result != 'cancelled' &&
+          needs.build-ios-release.result != 'failure' && needs.build-ios-release.result != 'cancelled' &&
+          (needs.sign-android.result == 'success' || needs.build-windows-release.result == 'success' ||
+          needs.build-linux-release.result == 'success' || needs.build-macos-release.result == 'success' ||
+          needs.build-ios-release.result == 'success')
         run: |
           set -euo pipefail
           if [[ ! -d build/release-artifacts ]]; then
@@ -764,6 +902,18 @@ jobs:
           print(f"合并校验和逐条校验通过：{len(merged_entries)} 项资产。")
           PY
       - name: 回显合并后的 SHA256SUMS.txt
+        if: >-
+          success() && !cancelled() &&
+          needs.select-targets.result == 'success' &&
+          needs.sign-android.result != 'failure' && needs.sign-android.result != 'cancelled' &&
+          needs.build-windows-release.result != 'failure' && needs.build-windows-release.result != 'cancelled' &&
+          needs.build-linux-release.result != 'failure' && needs.build-linux-release.result != 'cancelled' &&
+          needs.build-macos-release.result != 'failure' && needs.build-macos-release.result != 'cancelled' &&
+          needs.build-ios-release.result != 'failure' && needs.build-ios-release.result != 'cancelled' &&
+          (needs.sign-android.result == 'success' || needs.build-windows-release.result == 'success' ||
+          needs.build-linux-release.result == 'success' || needs.build-macos-release.result == 'success' ||
+          needs.build-ios-release.result == 'success') &&
+          steps.merge_checksums.outcome == 'success'
         run: |
           cat build/release-checksums/SHA256SUMS.txt
           {
@@ -775,57 +925,26 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
       - name: 上传合并后的发行校验和
+        if: >-
+          success() && !cancelled() &&
+          needs.select-targets.result == 'success' &&
+          needs.sign-android.result != 'failure' && needs.sign-android.result != 'cancelled' &&
+          needs.build-windows-release.result != 'failure' && needs.build-windows-release.result != 'cancelled' &&
+          needs.build-linux-release.result != 'failure' && needs.build-linux-release.result != 'cancelled' &&
+          needs.build-macos-release.result != 'failure' && needs.build-macos-release.result != 'cancelled' &&
+          needs.build-ios-release.result != 'failure' && needs.build-ios-release.result != 'cancelled' &&
+          (needs.sign-android.result == 'success' || needs.build-windows-release.result == 'success' ||
+          needs.build-linux-release.result == 'success' || needs.build-macos-release.result == 'success' ||
+          needs.build-ios-release.result == 'success') &&
+          steps.merge_checksums.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: legado-cross-release-checksums-${{ steps.meta.outputs.version }}-${{ github.sha }}
           path: build/release-checksums/SHA256SUMS.txt
           if-no-files-found: error
-
-  build-summary:
-    name: >-
-      ${{ contains(needs.*.result, 'failure') && format('失败项汇总{0}{1}{2}{3}{4}{5}{6}{7}',
-      needs.select-targets.result == 'failure' && ' · 平台选择' || '',
-      needs.build-android-test-artifact.result == 'failure' && ' · Android 测试附件' || '',
-      needs.sign-android.result == 'failure' && ' · Android 正式签名' || '',
-      needs.build-windows-release.result == 'failure' && ' · Windows release ZIP' || '',
-      needs.build-linux-release.result == 'failure' && ' · Linux release tar.gz' || '',
-      needs.build-macos-release.result == 'failure' && ' · macOS release ZIP' || '',
-      needs.build-ios-release.result == 'failure' && ' · iOS 安装包' || '',
-      needs.merge-checksums.result == 'failure' && ' · 发行校验和' || '')
-      || contains(needs.*.result, 'cancelled') && '结果汇总 · 有任务取消'
-      || (needs.select-targets.result == 'success') != (github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch'))
-      || (needs.select-targets.result == 'success' &&
-      ((needs.select-targets.outputs.android != 'true' && needs.select-targets.outputs.android != 'false') ||
-      (needs.select-targets.outputs.windows != 'true' && needs.select-targets.outputs.windows != 'false')))
-      || (needs.select-targets.result == 'success' &&
-      ((needs.select-targets.outputs.linux != 'true' && needs.select-targets.outputs.linux != 'false') ||
-      (needs.select-targets.outputs.macos != 'true' && needs.select-targets.outputs.macos != 'false') ||
-      (needs.select-targets.outputs.ios != 'true' && needs.select-targets.outputs.ios != 'false')))
-      || (needs.build-android-test-artifact.result == 'success') != (needs.select-targets.outputs.android == 'true')
-      || (needs.build-windows-release.result == 'success') != (needs.select-targets.outputs.windows == 'true')
-      || (needs.build-linux-release.result == 'success') != (needs.select-targets.outputs.linux == 'true')
-      || (needs.build-macos-release.result == 'success') != (needs.select-targets.outputs.macos == 'true')
-      || (needs.build-ios-release.result == 'success') != (needs.select-targets.outputs.ios == 'true')
-      || (needs.sign-android.result == 'success') != (github.repository == 'Mr-cjf/legado-cross' && needs.select-targets.outputs.android == 'true' && needs.build-android-test-artifact.result == 'success')
-      || (needs.merge-checksums.result == 'success') != (needs.select-targets.result == 'success' && (needs.sign-android.result == 'success' || needs.build-windows-release.result == 'success' || needs.build-linux-release.result == 'success' || needs.build-macos-release.result == 'success' || needs.build-ios-release.result == 'success'))
-      && '结果汇总 · 部分任务未完成'
-      || '结果汇总 · 全部通过' }}
-    needs:
-      - select-targets
-      - build-android-test-artifact
-      - sign-android
-      - build-windows-release
-      - build-linux-release
-      - build-macos-release
-      - build-ios-release
-      - merge-checksums
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 2
-    permissions: {}
-    steps:
       - name: 生成结果汇总表
         working-directory: ${{ github.workspace }}
+        if: ${{ !cancelled() }}
         env:
           R_SELECT: ${{ needs.select-targets.result }}
           R_ANDROID_TEST: ${{ needs.build-android-test-artifact.result }}
@@ -834,7 +953,7 @@ jobs:
           R_LINUX_RELEASE: ${{ needs.build-linux-release.result }}
           R_MACOS_RELEASE: ${{ needs.build-macos-release.result }}
           R_IOS_RELEASE: ${{ needs.build-ios-release.result }}
-          R_MERGE: ${{ needs.merge-checksums.result }}
+          R_MERGE: ${{ steps.merge_checksums.outcome }}
           E_SELECT: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
           E_ANDROID_TEST: ${{ needs.select-targets.outputs.android }}
           E_WINDOWS_RELEASE: ${{ needs.select-targets.outputs.windows }}
@@ -843,6 +962,7 @@ jobs:
           E_IOS_RELEASE: ${{ needs.select-targets.outputs.ios }}
           E_ANDROID_SIGN: ${{ github.repository == 'Mr-cjf/legado-cross' && needs.build-android-test-artifact.result == 'success' }}
           E_MERGE: ${{ needs.select-targets.result == 'success' && needs.sign-android.result != 'failure' && needs.sign-android.result != 'cancelled' && needs.build-windows-release.result != 'failure' && needs.build-windows-release.result != 'cancelled' && needs.build-linux-release.result != 'failure' && needs.build-linux-release.result != 'cancelled' && needs.build-macos-release.result != 'failure' && needs.build-macos-release.result != 'cancelled' && needs.build-ios-release.result != 'failure' && needs.build-ios-release.result != 'cancelled' && (needs.sign-android.result == 'success' || needs.build-windows-release.result == 'success' || needs.build-linux-release.result == 'success' || needs.build-macos-release.result == 'success' || needs.build-ios-release.result == 'success') }}
+          M_MERGE_MISMATCH: ${{ (steps.merge_checksums.outcome == 'success') != (needs.select-targets.result == 'success' && needs.sign-android.result != 'failure' && needs.sign-android.result != 'cancelled' && needs.build-windows-release.result != 'failure' && needs.build-windows-release.result != 'cancelled' && needs.build-linux-release.result != 'failure' && needs.build-linux-release.result != 'cancelled' && needs.build-macos-release.result != 'failure' && needs.build-macos-release.result != 'cancelled' && needs.build-ios-release.result != 'failure' && needs.build-ios-release.result != 'cancelled' && (needs.sign-android.result == 'success' || needs.build-windows-release.result == 'success' || needs.build-linux-release.result == 'success' || needs.build-macos-release.result == 'success' || needs.build-ios-release.result == 'success')) }}
         run: |
           failed=0
           row() {
@@ -869,6 +989,10 @@ jobs:
             row 'macOS release ZIP' "$R_MACOS_RELEASE" "${E_MACOS_RELEASE:-false}"
             row 'iOS 安装包' "$R_IOS_RELEASE" "${E_IOS_RELEASE:-false}"
             row '发行校验和合并' "$R_MERGE" "$E_MERGE"
+            if [[ "$M_MERGE_MISMATCH" == true ]]; then
+              printf '| 校验和阶段期望判定 | ❌ 不一致 |\n'
+              failed=1
+            fi
             if [[ "$R_SELECT" == success ]] &&
                [[ ! "$E_ANDROID_TEST" =~ ^(true|false)$ || ! "$E_WINDOWS_RELEASE" =~ ^(true|false)$ ||
                   ! "$E_LINUX_RELEASE" =~ ^(true|false)$ || ! "$E_MACOS_RELEASE" =~ ^(true|false)$ ||
@@ -878,7 +1002,6 @@ jobs:
             fi
           } >> "$GITHUB_STEP_SUMMARY"
           exit "$failed"
-
   # HarmonyOS 构建未启用：
   # - 需要 Flutter-OH SDK（CPF-Flutter/flutter_flutter，最新稳定 3.44.9+ohos-1.0.0，落后当前 3.50.1）
   # - 需要 HarmonyOS 工具链（DevEco Studio / Command Line Tools：hvigorw、ohpm、hdc、HarmonyOS SDK），
