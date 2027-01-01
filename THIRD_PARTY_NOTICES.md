@@ -132,7 +132,8 @@ Android 单 APK 已改用 `digidem/nodejs-mobile` 内置 Node 运行时；下列
 - 本仓库与安装包**不含** DSH 包、Ubuntu rootfs、PRoot、Termux 等 Android 内置资源（APK 随附的是上一节的原生 Node 运行时；DSH 纯 JS 包在用户启用内嵌模式后才从官方 npm 下载）；原 Android 伴侣路径（用户自装 Termux + proot-distro Ubuntu）与内置 PRoot 实验仅作历史记录，不是官方 Android 支持。Android 单 APK 内置 Node 方案的分发核实与待核实项见 `docs/evidence/wave-7/android-node-distribution.md`；Android 端到端尚未验证。
 
 ## 素材
-- 当前无第三方素材（Flutter 模板默认资源仅占位）。
+- OpenCC 繁简转换字典：`TSCharacters`/`TSPhrases`/`STCharacters`/`STPhrases`，来源 https://github.com/BYVoid/OpenCC ，许可 Apache-2.0；仅保留每行首个候选值后 gzip + base64 内嵌为 Dart 常量（`apps/reader/lib/core/engine/opencc_data_ts.dart`、`apps/reader/lib/core/engine/opencc_data_st.dart`），用于 `java.t2s` / `java.s2t`。
+- Flutter 模板默认资源仅占位，无其它第三方素材。
 
 ## 项目规范模板（project-standards-template，实际引入的规范文本与脚本）
 

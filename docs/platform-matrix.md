@@ -46,6 +46,21 @@
 > 能力描述为本分支（`feature/background-app-update`）实现范围；本地验证证据见 `docs/evidence/background-app-update/analyze-test.md`、`android-build.md`、`windows-release-build.md`，未实测项一律标「待验证」。更新行为与发行流程见 [background-app-update](versions/background-app-update/README.md)、[windows-install.md](windows-install.md)。当前公开试用预发布为 `preview-d0b1b26`（1.0.16+17，Android APK / Windows x64 ZIP 与 `SHA256SUMS.txt` 三资产）；前序 `preview-3356371`（5 资产含 macOS universal ZIP / Linux x64 tar.gz）与 `preview-b306b7d`（4 资产，macOS unsigned 未上传）的发布证据见 [release.md](evidence/background-app-update/release.md)。
 
 
+## 整本下载与章节预加载验收（reader-unicode-preload-download，2027-01-01）
+
+> 需求文档：[reader-unicode-preload-download](versions/reader-unicode-preload-download/README.md)；视觉口径：[视觉规范 §16.5](design/modu-ui-handoff/visual-spec.md)。本需求只改 Flutter 单工程 `apps/reader`（共用 Dart 代码）＋ Android 原生壳；**没有任何一端的构建或真机验收证据**，下表「验证状态」仅为本地静态分析与离线测试事实（本机 Linux 容器：`flutter analyze --no-pub` 0 issue（exit 0）、全量 `flutter test --no-pub --concurrency=4` 4252 通过 / 0 失败 / 14 跳过，Flutter 3.50.4 / Dart 3.14.4）。
+
+| 端 | 本次改动范围 | 验证状态 | 证据/备注 |
+| --- | --- | --- | --- |
+| Linux（本机测试环境） | 共用 Dart 侧：`unicode_escapes.dart`、`html_formatter.dart`、`source_parser.dart`、`content_block_extractor.dart`、`reader_content_repository.dart`、`reader_controller.dart`、`reader_settings.dart`、`services/reader_download/`、`reader_download_sheet.dart` 与各入口 | ⚠️ 部分验证（**仅本机（Linux 容器）分析与测试实跑**：`flutter analyze --no-pub` 0 issue（exit 0）、全量 `flutter test --no-pub --concurrency=4` `05:58 +4252 ~14: All tests passed!`（4252 通过 / 0 失败 / 14 跳过）、定向测试 `+265 All tests passed!`（Flutter 3.50.4 / Dart 3.14.4，`PATH=/tmp/flutter-run/bin`）；**未做过 Linux 端构建与运行**） | 测试命令与结果见需求文档「验收记录」（日志 `/tmp/legado-verify/analyze-r2.log`、`/tmp/legado-verify/full-r2.log`）；Linux 构建（`scripts/build.sh linux`）与实机运行**未执行** |
+| Android | 共用 Dart 侧 ＋ 原生壳：`ReaderDownloadService.kt`（前台服务与通知渠道 `reader_download`）、`ReaderDownloadChannel.kt`（通道 `legado/reader_download`）、`MainActivity.kt` 通道注册与销毁 `stopAll`、`AndroidManifest.xml` 三项权限（`FOREGROUND_SERVICE` / `FOREGROUND_SERVICE_DATA_SYNC` / `POST_NOTIFICATIONS`）与 `.ReaderDownloadService` 组件、`res/drawable/ic_reader_download.xml` | ⚠️ 部分验证（Dart 侧实现与 widget/单元测试在本机通过；**原生壳已实现但未编译、未实机——本端验收标待验证**） | **无 Android 构建产物与设备证据**；前台服务 `dataSync` 类型在 Android 14+ 的限制、通知权限拒绝、切后台保活、通知点击回应用均未验证；Dart 桥对通道不可用/报错静默容错，缺原生侧不影响下载调度 |
+| iOS | 共用 Dart 侧（应用内调度，`ReaderDownloadBridge.isSupported` 为假、平台桥空操作） | ⬜ 待验证 | 本机无 Xcode/设备，未构建、未实机 |
+| Windows | 同上 | ⬜ 待验证 | 未构建、未实机 |
+| macOS | 同上 | ⬜ 待验证 | 本机无 macOS 工具链，未构建、未实机 |
+| HarmonyOS | 同上 | ❌ 暂不可行 | 无 DevEco/OpenHarmony 工具链（见上「HarmonyOS 可行性评估」），未涉及 |
+
+> 已知限制与未完成点：`@js:` 正文后处理截断不在本期；在飞章节请求无法中止（暂停/取消停在下一章之前）；六端真机、真实书源站点联网均未做（全量 `flutter test --no-pub --concurrency=4` 已于 2027-01-01 在本机 Linux 容器实跑通过：4252 通过 / 0 失败 / 14 跳过）；Android 前台服务壳未编译、未实机。预加载章数上限 24 与 `-`/`+` 步进、下载面板状态文案与进度条规格、下载入口图标与摆放顺序为「已落地 · 参数待确认」（U-38）。
+
 ## 构建入口
 
 | 入口 | 说明 |

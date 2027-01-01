@@ -112,6 +112,35 @@ void main() {
       );
     });
 
+    test('多声明 var 只对含 java.ajax 的声明器注入 await', () {
+      // 真机 `#87 折趣书屋@游客` 形态：source.key 与 java.ajax 写在同一条
+      // 多声明 var 里，逐声明器注入 await。
+      expect(
+        adaptLegacyHostExpression(
+          'var su = source.key, url = su + "/menu.html", '
+          'html = java.ajax(url);\nhtml;',
+        ),
+        'var su = source.key, url = su + "/menu.html", '
+        'html = await java.ajax(url);\nhtml;',
+      );
+      // 一条语句里多个含 java.ajax 的声明器各自注入。
+      expect(
+        adaptLegacyHostExpression(
+          'var a = java.ajax(u1), b = java.ajax(u2);\n'
+          'JSON.stringify([a, b])',
+        ),
+        'var a = await java.ajax(u1), b = await java.ajax(u2);\n'
+        'JSON.stringify([a, b])',
+      );
+      // 没有宿主调用的多声明 var 原样保留。
+      const plain = 'var su = source.key, url = su + "/menu.html";\nurl;';
+      expect(adaptLegacyHostExpression(plain), plain);
+      // 已有显式 await 的多声明 var 不重复注入。
+      const explicit =
+          'var a = 1, b = await java.ajax(u);\nJSON.stringify([a, b])';
+      expect(adaptLegacyHostExpression(explicit), explicit);
+    });
+
     test('字符串与注释中的同名文本不被改写', () {
       const source =
           '// java.connect(url).getBody()\n'
@@ -242,6 +271,23 @@ void main() {
 
       expect(result.diagnostics, isEmpty);
       expect(result.values, <String>['ajax-ok']);
+    });
+
+    test('多声明 var 中的 java.ajax 得到 HTML 文本而不是 Promise', () async {
+      final http = FakeSourceHttpClient(<String, Object>{
+        '$_host/menu.html': '<html>menu</html>',
+      });
+      final evaluator = JsInterpreterEvaluator(httpClient: http);
+
+      final result = await evaluator.evaluate(
+        'var su = source.key, url = su + "/menu.html", '
+        'html = java.ajax(url), tail = html + "!";\n'
+        'tail;',
+        context: const RuleContext(baseUrl: _host, sourceUrl: _host),
+      );
+
+      expect(result.diagnostics, isEmpty);
+      expect(result.values, <String>['<html>menu</html>!']);
     });
 
     test('前置 longToast 语句 + 同步 IIFE 经自动 await 取值', () async {

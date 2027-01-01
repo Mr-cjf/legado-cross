@@ -1,4 +1,4 @@
-"""离线单元测试：iOS 打包、mtime 缓存复用、自动发布与文档同步扩展。
+"""离线单元测试：iOS 打包、自动发布与文档同步扩展。
 
 不联网、不调用真实 gh/git 远端，全部使用临时目录与 mock。
 """
@@ -7,12 +7,15 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import io
 import json
 import os
+import signal
 import shutil
 import subprocess
 import sys
 import tempfile
+import urllib.error
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -20,16 +23,20 @@ from unittest import mock
 from zipfile import ZipFile
 
 if __package__:
-    from . import auto_release, ci_restore_mtime, docs_sync, package_ios
+    from . import (
+        auto_release,
+        compare_android_signers,
+        docs_sync,
+        package_ios,
+    )
 else:
     import auto_release
-    import ci_restore_mtime
+    import compare_android_signers
     import docs_sync
     import package_ios
 
 SCRIPTS = Path(__file__).resolve().parent
 PACKAGE_IOS_SCRIPT = SCRIPTS / "package_ios.py"
-RESTORE_MTIME_SCRIPT = SCRIPTS / "ci_restore_mtime.py"
 HEAD_SHA = "a" * 40
 VERSION_FULL = "1.0.1+2"
 SEMVER = "1.0.1"
@@ -224,104 +231,6 @@ class PackageIosTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
 
 
-class RestoreMtimeTest(unittest.TestCase):
-    def setUp(self):
-        temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
-        self.repo = self.root / "repo"
-        self.repo.mkdir()
-        self.intermediates = self.root / "intermediates"
-        self.env = {
-            **os.environ,
-            "GIT_CONFIG_GLOBAL": os.devnull,
-            "GIT_CONFIG_NOSYSTEM": "1",
-        }
-
-    def git(self, *args: str) -> str:
-        result = subprocess.run(
-            ["git", *args],
-            cwd=self.repo,
-            env=self.env,
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        return result.stdout.strip()
-
-    def commit(self, message: str) -> str:
-        self.git("-c", "user.email=test@example.com", "-c", "user.name=Test", "commit", "-q", "-m", message)
-        return self.git("rev-parse", "HEAD")
-
-    def run_script(self, *args: str):
-        return subprocess.run(
-            [sys.executable, str(RESTORE_MTIME_SCRIPT), *args],
-            cwd=self.repo,
-            env=self.env,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-
-    def test_回拨未变更文件_mtime_且_mark_写入_HEAD(self):
-        self.git("init", "-q")
-        (self.repo / "unchanged.txt").write_text("same\n", encoding="utf-8")
-        (self.repo / "changed.txt").write_text("v1\n", encoding="utf-8")
-        self.git("add", "--", "unchanged.txt", "changed.txt")
-        first_sha = self.commit("first")
-        (self.repo / "changed.txt").write_text("v2\n", encoding="utf-8")
-        self.git("add", "--", "changed.txt")
-        head_sha = self.commit("second")
-        self.assertNotEqual(first_sha, head_sha)
-
-        self.intermediates.mkdir(parents=True)
-        (self.intermediates / ".last-build-sha").write_text(
-            f"{first_sha}\n", encoding="utf-8"
-        )
-        changed_path = self.repo / "changed.txt"
-        before_mtime_ns = changed_path.stat().st_mtime_ns
-        result = self.run_script("--intermediates", str(self.intermediates))
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(
-            int((self.repo / "unchanged.txt").stat().st_mtime), 946684800
-        )
-        self.assertEqual(changed_path.stat().st_mtime_ns, before_mtime_ns)
-        self.assertIn("本次变更文件数 1", result.stdout)
-
-        result = self.run_script("--intermediates", str(self.intermediates), "--mark")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        marker = self.intermediates / ".last-build-sha"
-        self.assertEqual(marker.read_text(encoding="utf-8").strip(), head_sha)
-
-    def test_无上次构建记录时跳过且不报错(self):
-        self.git("init", "-q")
-        (self.repo / "file.txt").write_text("x\n", encoding="utf-8")
-        self.git("add", "--", "file.txt")
-        self.commit("first")
-        result = self.run_script("--intermediates", str(self.intermediates))
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("无上次构建记录", result.stdout)
-        self.assertNotEqual(
-            int((self.repo / "file.txt").stat().st_mtime), 946684800
-        )
-
-    def test_git_diff_失败时不改_mtime_且返回_0(self):
-        self.git("init", "-q")
-        (self.repo / "file.txt").write_text("x\n", encoding="utf-8")
-        self.git("add", "--", "file.txt")
-        self.commit("first")
-        self.intermediates.mkdir(parents=True)
-        (self.intermediates / ".last-build-sha").write_text(
-            f"{'b' * 40}\n", encoding="utf-8"
-        )
-        result = self.run_script("--intermediates", str(self.intermediates))
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("::warning::", result.stdout)
-        self.assertNotEqual(
-            int((self.repo / "file.txt").stat().st_mtime), 946684800
-        )
-
-
 class ValidateRunTest(unittest.TestCase):
     def make_run(self, **overrides) -> dict:
         run = {
@@ -453,7 +362,9 @@ class ReleaseArtifactsTest(unittest.TestCase):
         selected, missing = auto_release.select_release_artifacts(
             groups, VERSION_FULL
         )
-        self.assertEqual(missing, [])
+        # missing 仅作提示（缺 macOS/iOS），不再阻断发布。
+        self.assertEqual(len(missing), 2)
+        self.assertTrue(all("macos" in item or "ios" in item for item in missing))
         self.assertEqual(set(selected), {"android", "windows", "linux"})
         verified = {
             platform.key: auto_release.verify_platform_artifact(
@@ -811,7 +722,6 @@ class ConstantsTest(unittest.TestCase):
         self.assertEqual(package_ios.ARCHIVE_NAME, auto_release.IOS_ASSET)
         self.assertEqual(package_ios.ARCHIVE_NAME, docs_sync.IOS_ASSET)
         self.assertEqual(auto_release.MACOS_ASSET, docs_sync.MACOS_ASSET)
-        self.assertEqual(ci_restore_mtime.OLD_MTIME, 946684800)
         self.assertEqual(auto_release.CN_COUNT[3], "三")
         self.assertEqual(len(auto_release.ALL_PLATFORMS), 5)
 
@@ -852,10 +762,519 @@ class AutoReleaseLatestMainTests(unittest.TestCase):
                  mod, "fetch_pubspec", return_value="version: 1.2.3+4"
              ), \
              mock.patch.object(mod, "release_exists", return_value=True), \
-             mock.patch.object(mod, "gh_json") as gh:
+             mock.patch.object(
+                 mod, "gh_json", return_value={"assets": [], "body": ""}
+             ) as gh:
             with self.assertRaises(mod.SkipRelease):
                 mod.release("o/r", "123", require_latest_main=False)
-            gh.assert_not_called()
+            # Release 已存在时会读取 Release/产物判断能否补齐，但绝不查询 main 分支。
+            for call in gh.call_args_list:
+                self.assertNotIn(
+                    "branches/main", " ".join(str(arg) for arg in call.args)
+                )
+
+
+class _PortableSignal:
+    """缺少 SIGALRM 的平台把 alarm 当空操作，测试才能在非 POSIX 环境跑。"""
+
+    def __init__(self, real):
+        self._real = real
+        self.SIGALRM = getattr(real, "SIGALRM", None)
+
+    def signal(self, _signum, handler):
+        if self.SIGALRM is None:
+            return None
+        return self._real.signal(self.SIGALRM, handler)
+
+    def alarm(self, seconds):
+        if self.SIGALRM is None:
+            return 0
+        return self._real.alarm(seconds)
+
+
+class _FakeApkResponse(io.BytesIO):
+    status = 200
+
+
+class CompareAndroidSignersDownloadRetryTest(unittest.TestCase):
+    """旧 APK 下载只在传输类失败时重试；SHA-256 不匹配必须立即失败且不重试。"""
+
+    OLD_APK = b"synthetic old APK"
+    ASSET_URL = (
+        "https://github.com/Mr-cjf/legado-cross/releases/download/"
+        "preview-123abcd/legado-cross-android.apk"
+    )
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.destination = Path(temporary.name) / "legado-cross-android.apk"
+        for patcher in (
+            mock.patch.object(
+                compare_android_signers, "signal", _PortableSignal(signal)
+            ),
+            mock.patch.object(compare_android_signers, "time"),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.time = compare_android_signers.time
+
+    def make_asset(self, *, sha256=None):
+        return compare_android_signers.ReleaseAsset(
+            self.ASSET_URL,
+            len(self.OLD_APK),
+            hashlib.sha256(self.OLD_APK).hexdigest() if sha256 is None else sha256,
+            "preview-123abcd",
+        )
+
+    def patch_opener(self, *results):
+        queue = list(results)
+        opener = mock.Mock()
+
+        def fake_open(*_args, **_kwargs):
+            item = queue.pop(0)
+            if isinstance(item, BaseException):
+                raise item
+            return item
+
+        opener.open.side_effect = fake_open
+        patcher = mock.patch.object(
+            compare_android_signers.urllib.request, "build_opener", return_value=opener
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return opener
+
+    def test_首次传输失败后重试成功(self):
+        opener = self.patch_opener(
+            urllib.error.URLError("connection reset"),
+            _FakeApkResponse(self.OLD_APK),
+        )
+        compare_android_signers.download_verified_apk(
+            self.make_asset(), self.destination
+        )
+        self.assertEqual(self.destination.read_bytes(), self.OLD_APK)
+        self.assertEqual(opener.open.call_count, 2)
+        self.time.sleep.assert_called_once_with(
+            compare_android_signers.DOWNLOAD_RETRY_DELAY_SECONDS
+        )
+        self.assertFalse(
+            self.destination.with_name(self.destination.name + ".part").exists()
+        )
+
+    def test_一次成功时行为与原来一致(self):
+        opener = self.patch_opener(_FakeApkResponse(self.OLD_APK))
+        compare_android_signers.download_verified_apk(
+            self.make_asset(), self.destination
+        )
+        self.assertEqual(self.destination.read_bytes(), self.OLD_APK)
+        self.assertEqual(opener.open.call_count, 1)
+        self.time.sleep.assert_not_called()
+
+    def test_SHA256_不匹配时不重试(self):
+        opener = self.patch_opener(_FakeApkResponse(self.OLD_APK))
+        with self.assertRaises(compare_android_signers.VerificationError) as caught:
+            compare_android_signers.download_verified_apk(
+                self.make_asset(sha256="0" * 64), self.destination
+            )
+        self.assertIn("SHA-256 校验不符", str(caught.exception))
+        self.assertEqual(opener.open.call_count, 1)
+        self.time.sleep.assert_not_called()
+        self.assertFalse(self.destination.exists())
+
+
+class BackfillExtraAssetsTest(unittest.TestCase):
+    """Release 已存在时用本次构建产物覆盖上传（--clobber），不重建 Release。"""
+
+    RUN_ID = "12345"
+    TAG = "v1.0.1"
+    CORE_ASSET_NAMES = (
+        "legado-cross-android.apk",
+        "legado-cross-android-1.0.1.apk",
+        "legado-cross-windows-x64.zip",
+        "legado-cross-windows-x64-1.0.1.zip",
+        "legado-cross-linux-x64.tar.gz",
+        "legado-cross-linux-x64-1.0.1.tar.gz",
+        "SHA256SUMS.txt",
+        "SHA256SUMS-1.0.1.txt",
+    )
+    EXTRA_ASSET_NAMES = (
+        "legado-cross-macos-universal.zip",
+        "legado-cross-macos-universal-1.0.1.zip",
+        "legado-cross-ios.ipa",
+        "legado-cross-ios-1.0.1.ipa",
+    )
+    EXISTING_BODY = "# 映想 1.0.1\n\n已有说明正文\n"
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.source = Path(temporary.name) / "downloaded"
+        self.source.mkdir()
+        self.digests = {
+            **build_core_artifacts(self.source),
+            **build_macos_ios_artifacts(self.source),
+        }
+        build_merged_checksums(self.source, self.digests)
+
+    def fake_download(self, repo, run_id, destination):
+        for child in self.source.iterdir():
+            shutil.copytree(child, destination / child.name)
+
+    def artifact_entries(self):
+        return [
+            {"name": path.name}
+            for path in sorted(self.source.iterdir())
+            if path.is_dir()
+        ]
+
+    def release_payload(self, names):
+        return {
+            "id": 1,
+            "tag_name": self.TAG,
+            "body": self.EXISTING_BODY,
+            "assets": [{"name": name} for name in names],
+        }
+
+    def existing_sums_text(self):
+        return auto_release.render_checksums(
+            {
+                "legado-cross-android.apk": self.digests["android"],
+                "legado-cross-windows-x64.zip": self.digests["windows"],
+                "legado-cross-linux-x64.tar.gz": self.digests["linux"],
+            }
+        )
+
+    def upload_commands(self):
+        return [
+            command
+            for command in self.commands
+            if command[:3] == ["gh", "release", "upload"]
+        ]
+
+    def uploaded_names(self, command):
+        return sorted(
+            Path(argument).name for argument in command if os.path.isabs(argument)
+        )
+
+    def run_release(self, payload):
+        self.commands = []
+        self.uploaded_sums_text = None
+        self.notes_edit_text = None
+
+        def fake_run_command(command, *, check=True):
+            self.commands.append(list(command))
+            if command[:3] == ["gh", "release", "download"]:
+                directory = Path(command[command.index("--dir") + 1])
+                directory.mkdir(parents=True, exist_ok=True)
+                (directory / "SHA256SUMS.txt").write_text(
+                    self.existing_sums_text(), encoding="utf-8"
+                )
+                return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+            if command[:3] == ["gh", "release", "upload"]:
+                for argument in command:
+                    path = Path(argument)
+                    if path.name == "SHA256SUMS.txt" and path.is_file():
+                        self.uploaded_sums_text = path.read_text(encoding="utf-8")
+                return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+            if command[:3] == ["gh", "release", "edit"]:
+                notes_file = Path(command[command.index("--notes-file") + 1])
+                self.notes_edit_text = notes_file.read_text(encoding="utf-8")
+                return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+            raise AssertionError(f"未预期的命令：{command}")
+
+        def fake_gh_json(*args):
+            query = " ".join(args)
+            if "/releases/tags/" in query:
+                return payload
+            if query.endswith("/artifacts?per_page=100"):
+                return {"artifacts": self.artifact_entries()}
+            raise AssertionError(f"未预期的 gh_json：{query}")
+
+        run = {
+            "workflowName": auto_release.WORKFLOW_NAME,
+            "conclusion": "success",
+            "event": "push",
+            "headBranch": "main",
+            "headSha": HEAD_SHA,
+            "url": f"https://github.com/{REPO}/actions/runs/{self.RUN_ID}",
+        }
+        self.download = mock.patch.object(
+            auto_release, "download_artifacts", side_effect=self.fake_download
+        )
+        self.download_mock = self.download.start()
+        self.addCleanup(self.download.stop)
+        with mock.patch.object(
+            auto_release, "fetch_run_info", return_value=run
+        ), mock.patch.object(
+            auto_release, "fetch_pubspec", return_value="version: 1.0.1+2\n"
+        ), mock.patch.object(
+            auto_release, "release_exists", return_value=True
+        ), mock.patch.object(
+            auto_release, "gh_json", side_effect=fake_gh_json
+        ), mock.patch.object(
+            auto_release, "run_command", side_effect=fake_run_command
+        ):
+            return auto_release.release(REPO, self.RUN_ID)
+
+    def test_已存在_Release_时按本次产物覆盖上传并合并校验和(self):
+        tag, count, verification = self.run_release(
+            self.release_payload(self.CORE_ASSET_NAMES)
+        )
+
+        self.assertEqual(tag, self.TAG)
+        self.assertEqual(count, 12)
+        self.assertIn("五端", verification)
+        self.assertFalse(
+            any(
+                command[:3] == ["gh", "release", "create"]
+                for command in self.commands
+            )
+        )
+        uploads = self.upload_commands()
+        self.assertEqual(len(uploads), 1)
+        upload = uploads[0]
+        self.assertIn("--clobber", upload)
+        self.assertEqual(
+            self.uploaded_names(upload),
+            sorted(
+                [
+                    "legado-cross-android.apk",
+                    "legado-cross-android-1.0.1.apk",
+                    "legado-cross-windows-x64.zip",
+                    "legado-cross-windows-x64-1.0.1.zip",
+                    "legado-cross-linux-x64.tar.gz",
+                    "legado-cross-linux-x64-1.0.1.tar.gz",
+                    "legado-cross-macos-universal.zip",
+                    "legado-cross-macos-universal-1.0.1.zip",
+                    "legado-cross-ios.ipa",
+                    "legado-cross-ios-1.0.1.ipa",
+                    "SHA256SUMS.txt",
+                ]
+            ),
+        )
+        merged = parse_checksum_text(self.uploaded_sums_text)
+        self.assertEqual(len(merged), 10)
+        self.assertEqual(merged["legado-cross-android.apk"], self.digests["android"])
+        self.assertEqual(
+            merged["legado-cross-macos-universal.zip"], self.digests["macos"]
+        )
+        self.assertEqual(merged["legado-cross-ios.ipa"], self.digests["ios"])
+        edits = [
+            command
+            for command in self.commands
+            if command[:3] == ["gh", "release", "edit"]
+        ]
+        self.assertEqual(len(edits), 1)
+        self.assertIn(self.TAG, edits[0])
+        self.assertIn("已有说明正文", self.notes_edit_text)
+        self.assertIn("本次更新平台", self.notes_edit_text)
+        self.assertIn("xattr -cr", self.notes_edit_text)
+        self.assertIn("AltStore", self.notes_edit_text)
+
+
+class SinglePlatformReleaseTest(unittest.TestCase):
+    """单平台改动构建后只发布该平台；已存在 Release 时只覆盖该平台文件。"""
+
+    RUN_ID = "12345"
+    TAG = "v1.0.1"
+    ANDROID_DIR = f"legado-cross-android-{VERSION_FULL}-{HEAD_SHA}-signed"
+    TEST_ONLY_DIR = f"legado-cross-android-{VERSION_FULL}-{HEAD_SHA}-test-only"
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+
+    def make_android_source(self, name: str, directory: str = "") -> tuple[Path, str]:
+        source = self.root / name
+        source.mkdir(parents=True, exist_ok=True)
+        digest = write_artifact(
+            source,
+            directory or self.ANDROID_DIR,
+            "legado-cross-android.apk",
+            b"android-apk-bytes",
+        )
+        return source, digest
+
+    def test_仅_android_signed_产物可单独选择(self):
+        source, _ = self.make_android_source("android-only")
+        groups = auto_release.scan_artifact_dirs(source)
+        selected, missing = auto_release.select_release_artifacts(groups, VERSION_FULL)
+        self.assertEqual(set(selected), {"android"})
+        self.assertEqual(selected["android"].name, self.ANDROID_DIR)
+        self.assertTrue(missing)  # 缺其它平台仅作提示，不再阻断发布
+
+    def test_仅_windows_产物可单独选择(self):
+        source = self.root / "windows-only"
+        source.mkdir(parents=True)
+        write_artifact(
+            source,
+            f"legado-cross-windows-{VERSION_FULL}-{HEAD_SHA}",
+            "legado-cross-windows-x64.zip",
+            b"windows-zip-bytes",
+        )
+        groups = auto_release.scan_artifact_dirs(source)
+        selected, missing = auto_release.select_release_artifacts(groups, VERSION_FULL)
+        self.assertEqual(set(selected), {"windows"})
+        self.assertNotIn("android", selected)
+        self.assertTrue(missing)
+
+    def test_没有任何产物时选中为空且不报错(self):
+        selected, missing = auto_release.select_release_artifacts({}, VERSION_FULL)
+        self.assertEqual(selected, {})
+        self.assertEqual(len(missing), 5)
+
+    def test_仅有测试附件时不选_android(self):
+        source, _ = self.make_android_source("test-only", self.TEST_ONLY_DIR)
+        groups = auto_release.scan_artifact_dirs(source)
+        selected, missing = auto_release.select_release_artifacts(groups, VERSION_FULL)
+        self.assertEqual(selected, {})
+        self.assertIn("Android", "；".join(missing))
+
+    def test_render_notes_仅_android_时标注本次发布平台(self):
+        notes = auto_release.render_notes(
+            semver=SEMVER,
+            version_full=VERSION_FULL,
+            run_id="1",
+            run_url=f"https://github.com/{REPO}/actions/runs/1",
+            head_sha=HEAD_SHA,
+            changes=["修复若干问题"],
+            verification="已核对各端自带 SHA256SUMS.txt",
+            selected_platforms=("android",),
+        )
+        self.assertIn("本次发布平台：**Android**", notes)
+        self.assertIn("其余平台本次未改动、未重发（可通过对应已有版本获取）。", notes)
+        self.assertIn("legado-cross-android.apk", notes)
+        self.assertNotIn("legado-cross-windows-x64.zip", notes)
+        self.assertNotIn("**macOS 安装包（未签名）**", notes)
+        self.assertNotIn("**iOS 安装包（未签名 IPA，需重签安装）**", notes)
+        self.assertNotIn("## 安装提示", notes)
+
+    def run_partial_release(self, source: Path, payload: dict):
+        commands: list[list[str]] = []
+        captured: dict = {}
+
+        def fake_download(repo, run_id, destination):
+            for child in source.iterdir():
+                shutil.copytree(child, destination / child.name)
+
+        def fake_run_command(command, *, check=True):
+            commands.append(list(command))
+            if command[:3] == ["gh", "release", "download"]:
+                directory = Path(command[command.index("--dir") + 1])
+                directory.mkdir(parents=True, exist_ok=True)
+                (directory / "SHA256SUMS.txt").write_text(
+                    auto_release.render_checksums(
+                        {
+                            "legado-cross-windows-x64.zip": "b" * 64,
+                            "legado-cross-linux-x64.tar.gz": "c" * 64,
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+            if command[:3] == ["gh", "release", "upload"]:
+                for argument in command:
+                    path = Path(argument)
+                    if path.name == "SHA256SUMS.txt" and path.is_file():
+                        captured["sums"] = path.read_text(encoding="utf-8")
+                return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+            if command[:3] == ["gh", "release", "edit"]:
+                notes_file = Path(command[command.index("--notes-file") + 1])
+                captured["notes"] = notes_file.read_text(encoding="utf-8")
+                return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+            raise AssertionError(f"未预期的命令：{command}")
+
+        def fake_gh_json(*args):
+            query = " ".join(args)
+            if "/releases/tags/" in query:
+                return payload
+            if query.endswith("/artifacts?per_page=100"):
+                return {
+                    "artifacts": [
+                        {"name": path.name}
+                        for path in sorted(source.iterdir())
+                        if path.is_dir()
+                    ]
+                }
+            raise AssertionError(f"未预期的 gh_json：{query}")
+
+        run = {
+            "workflowName": auto_release.WORKFLOW_NAME,
+            "conclusion": "success",
+            "event": "push",
+            "headBranch": "main",
+            "headSha": HEAD_SHA,
+            "url": f"https://github.com/{REPO}/actions/runs/{self.RUN_ID}",
+        }
+        with mock.patch.object(
+            auto_release, "fetch_run_info", return_value=run
+        ), mock.patch.object(
+            auto_release, "fetch_pubspec", return_value="version: 1.0.1+2\n"
+        ), mock.patch.object(
+            auto_release, "release_exists", return_value=True
+        ), mock.patch.object(
+            auto_release, "gh_json", side_effect=fake_gh_json
+        ), mock.patch.object(
+            auto_release, "download_artifacts", side_effect=fake_download
+        ), mock.patch.object(
+            auto_release, "run_command", side_effect=fake_run_command
+        ):
+            result = auto_release.release(REPO, self.RUN_ID)
+        return result, commands, captured
+
+    def test_已存在_Release_时只覆盖_android_资产(self):
+        source, digest = self.make_android_source("android-only")
+        payload = {
+            "id": 1,
+            "tag_name": self.TAG,
+            "body": "# 映想 1.0.1\n\n已有说明正文\n",
+            "assets": [
+                {"name": "legado-cross-windows-x64.zip"},
+                {"name": "legado-cross-linux-x64.tar.gz"},
+            ],
+        }
+        (tag, _, _), commands, captured = self.run_partial_release(source, payload)
+
+        self.assertEqual(tag, self.TAG)
+        uploads = [
+            command
+            for command in commands
+            if command[:3] == ["gh", "release", "upload"]
+        ]
+        self.assertEqual(len(uploads), 1)
+        upload = uploads[0]
+        self.assertIn("--clobber", upload)
+        self.assertEqual(
+            sorted(Path(argument).name for argument in upload if os.path.isabs(argument)),
+            [
+                "SHA256SUMS.txt",
+                "legado-cross-android-1.0.1.apk",
+                "legado-cross-android.apk",
+            ],
+        )
+        self.assertNotIn("legado-cross-windows-x64.zip", upload)
+        self.assertNotIn("legado-cross-linux-x64.tar.gz", upload)
+        merged = parse_checksum_text(captured["sums"])
+        self.assertEqual(merged["legado-cross-windows-x64.zip"], "b" * 64)
+        self.assertEqual(merged["legado-cross-linux-x64.tar.gz"], "c" * 64)
+        self.assertEqual(merged["legado-cross-android.apk"], digest)
+        self.assertEqual(merged["legado-cross-android-1.0.1.apk"], digest)
+        self.assertIn("本次更新平台：Android", captured["notes"])
+        self.assertIn("已有说明正文", captured["notes"])
+
+    def test_Release_已存在且本次无可更新平台时跳过(self):
+        source, _ = self.make_android_source("test-only", self.TEST_ONLY_DIR)
+        payload = {
+            "id": 1,
+            "tag_name": self.TAG,
+            "body": "# 映想 1.0.1\n\n已有说明正文\n",
+            "assets": [{"name": "legado-cross-windows-x64.zip"}],
+        }
+        with self.assertRaises(auto_release.SkipRelease) as caught:
+            self.run_partial_release(source, payload)
+        self.assertIn("本次无新构建平台可更新", str(caught.exception))
 
 
 if __name__ == "__main__":

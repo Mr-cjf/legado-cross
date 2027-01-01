@@ -21,6 +21,9 @@ import 'services/app_update/app_update_manager.dart';
 import 'services/app_update/app_update_scheduler.dart';
 import 'services/app_update/app_update_service.dart';
 import 'services/app_update/app_update_store.dart';
+import 'services/reader_download/reader_download_bridge.dart';
+import 'services/reader_download/reader_download_manager.dart';
+import 'services/reader_download/reader_download_store.dart';
 
 /// 应用级导航键：书源人机验证宿主通过它在全局 Navigator 上弹出验证窗口。
 ///
@@ -59,6 +62,7 @@ class _BootstrapAppState extends State<_BootstrapApp> {
   SourceImportService? _importService;
   AgentIntegrationController? _agentController;
   AppUpdateRuntime? _appUpdateRuntime;
+  ReaderDownloadManager? _downloadManager;
 
   @override
   void initState() {
@@ -78,6 +82,7 @@ class _BootstrapAppState extends State<_BootstrapApp> {
     }
     AppRuntime? runtime;
     AppUpdateRuntime? appUpdateRuntime;
+    ReaderDownloadManager? downloadManager;
     try {
       // Android 使用随 APK 的内嵌运行时，不加载 Windows 运行时清单。
       final manifest = Platform.isAndroid ? null : await _loadRuntimeManifest();
@@ -96,6 +101,16 @@ class _BootstrapAppState extends State<_BootstrapApp> {
         storage: storage,
         services: runtime.services,
       );
+      // 整本下载管理器（全应用单例）：与阅读器共用同一存储与内容仓库，
+      // 并把「正在下载」标记接到控制器，下载期间跳过该书的章节预加载。
+      final manager = ReaderDownloadManager(
+        content: controller.content,
+        store: ReaderDownloadStore(storage: storage),
+        bridge: ReaderDownloadBridge(),
+      );
+      controller.downloadRunning = manager.isDownloading;
+      controller.content.isDownloadingBook = manager.isDownloading;
+      downloadManager = manager;
       final importService = SourceImportService(runtime.services);
       final agentController = AgentIntegrationController(
         host: ServiceHostAgentHost(runtime.host),
@@ -116,6 +131,7 @@ class _BootstrapAppState extends State<_BootstrapApp> {
       appUpdateRuntime = await AppUpdateRuntime.create();
       if (!mounted) {
         appUpdateRuntime?.dispose();
+        downloadManager.dispose();
         agentController.dispose();
         controller.dispose();
         await _closeQuietly(runtime);
@@ -127,12 +143,14 @@ class _BootstrapAppState extends State<_BootstrapApp> {
         _importService = importService;
         _agentController = agentController;
         _appUpdateRuntime = appUpdateRuntime;
+        _downloadManager = downloadManager;
         _loading = false;
         _error = null;
       });
     } catch (error, stack) {
       debugPrint('启动失败: $error\n$stack');
       appUpdateRuntime?.dispose();
+      downloadManager?.dispose();
       // runtime 已创建但后续步骤失败：先关闭已建运行时，避免泄漏。
       if (runtime != null) {
         await _closeQuietly(runtime);
@@ -196,6 +214,8 @@ class _BootstrapAppState extends State<_BootstrapApp> {
     }
     return _ReaderRoot(
       runtime: runtime,
+      controller: controller,
+      downloadManager: _downloadManager,
       agentController: agentController,
       appUpdateRuntime: _appUpdateRuntime,
       child: ReaderApp(
@@ -205,6 +225,7 @@ class _BootstrapAppState extends State<_BootstrapApp> {
         navigatorKey: appNavigatorKey,
         appUpdateManager: _appUpdateRuntime?.manager,
         appUpdateScheduler: _appUpdateRuntime?.scheduler,
+        downloadManager: _downloadManager,
       ),
     );
   }
@@ -280,12 +301,20 @@ class ReaderRuntimeShutdown {
 class _ReaderRoot extends StatefulWidget {
   const _ReaderRoot({
     required this.runtime,
+    this.controller,
+    this.downloadManager,
     required this.child,
     this.agentController,
     this.appUpdateRuntime,
   });
 
   final AppRuntime runtime;
+
+  /// 阅读器状态控制器：用于启动后恢复整本下载状态（不会重复加载）。
+  final ReaderController? controller;
+
+  /// 整本下载管理器（随本节点释放）。
+  final ReaderDownloadManager? downloadManager;
   final AgentIntegrationController? agentController;
   final AppUpdateRuntime? appUpdateRuntime;
   final Widget child;
@@ -314,6 +343,7 @@ class _ReaderRootState extends State<_ReaderRoot> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       unawaited(_initAgent());
       unawaited(_initAppUpdate());
+      unawaited(_initDownload());
     });
   }
 
@@ -340,6 +370,21 @@ class _ReaderRootState extends State<_ReaderRoot> {
     }
   }
 
+  /// 首帧后异步恢复整本下载状态：上次退出时仍在运行的任务降级为暂停，
+  /// 等用户手动继续（不自动联网抓取）。
+  Future<void> _initDownload() async {
+    final manager = widget.downloadManager;
+    final controller = widget.controller;
+    if (manager == null || controller == null || !mounted) return;
+    try {
+      await controller.load();
+      if (!mounted) return;
+      await manager.restore(controller.books);
+    } catch (error, stack) {
+      debugPrint('恢复整本下载状态失败: $error\n$stack');
+    }
+  }
+
   /// 应用回到前台：通知调度器按需自动检查（内部有 24h 节流与忙碌跳过）。
   void _handleResume() {
     widget.appUpdateRuntime?.scheduler.onAppResumed();
@@ -356,6 +401,7 @@ class _ReaderRootState extends State<_ReaderRoot> {
     unawaited(_shutdown.close());
     widget.agentController?.dispose();
     widget.appUpdateRuntime?.dispose();
+    widget.downloadManager?.dispose();
     super.dispose();
   }
 

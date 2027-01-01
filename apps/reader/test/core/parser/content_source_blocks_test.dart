@@ -256,6 +256,35 @@ void main() {
       expect(serialized, isNot(contains('secret-cookie')));
     });
 
+    test('图文块文本里的字面 \\uXXXX 转义被解码，replaceRegex 作用于解码后文本', () async {
+      const html =
+          '<html><body><div id="content">'
+          '<p>\\u7b2c\\u4e00\\u6bb5\\u5e7f\\u544a\\u3002</p>'
+          '<img src="/pic/1.jpg">'
+          '<p>\\u7b2c\\u4e8c\\u6bb5\\u3002</p>'
+          '</div></body></html>';
+      final http = FakeSourceHttpClient(<String, Object>{_chapterUrl: html});
+      final parser = SourceParser(
+        ruleEngine: DefaultRuleEngine(),
+        httpClient: http,
+      );
+
+      final result = await parser.content(
+        _imageSource(content: '#content@html', replaceRegex: '##广告##'),
+        _chapterUrl,
+      );
+
+      expect(result.blocks.map((b) => b.type).toList(), <String>[
+        ContentBlock.typeText,
+        ContentBlock.typeImage,
+        ContentBlock.typeText,
+      ]);
+      expect(result.blocks[0].text, '第一段。');
+      expect(result.blocks[2].text, '第二段。');
+      expect(result.content, '第一段。\n第二段。');
+      expect(result.content, isNot(contains(r'\u')));
+    });
+
     test('跨页图文：页内与跨页顺序、相对路径按所在页 URL 解析、跨页去重', () async {
       const page1Url = 'https://comic.example/chapter/1';
       const page2Url = 'https://comic.example/chapter/2';

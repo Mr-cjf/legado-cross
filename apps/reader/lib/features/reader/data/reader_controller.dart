@@ -269,6 +269,34 @@ class ReaderController extends ChangeNotifier {
   }
 
   // -------------------------------------------------------------------------
+  // 后台预加载
+  // -------------------------------------------------------------------------
+
+  /// 整本下载运行标记（S3 接入点）：返回 true 时跳过该书的后台预加载，
+  /// 由下载任务负责后续章节；未接入时保持 null。
+  bool Function(String bookId)? downloadRunning;
+
+  /// 读完当前章后后台预加载后续章节：读取 [ReaderSettings.preloadChapterCount]
+  /// （默认 1，0 表示关闭），把实际抓取交给
+  /// [ReaderContentRepository.prefetchAfter]。
+  ///
+  /// 不阻塞界面、不抛出；整本下载运行期间跳过。返回的 Future 在本次登记
+  /// 的章节处理完时完成（阅读页以 unawaited 触发）。
+  Future<void> prefetchAfter(BookshelfBook book, int chapterIndex) {
+    final count = _settings.preloadChapterCount;
+    if (count <= 0) return Future<void>.value();
+    if (downloadRunning?.call(book.id) ?? false) return Future<void>.value();
+    // 预取任务执行期间若下载开始，仓库会在下一章前检查 isDownloadingBook 并
+    // 让出；该钩子只在装配处接线一次（main.dart 启动装配与测试夹具），这里
+    // 不再每次预取重写，避免覆盖装配方设置的钩子。
+    return content.prefetchAfter(
+      ContentBookRef.fromShelfBook(book),
+      chapterIndex,
+      count: count,
+    );
+  }
+
+  // -------------------------------------------------------------------------
   // 加载与持久化
   // -------------------------------------------------------------------------
 

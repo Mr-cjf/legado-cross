@@ -11,6 +11,7 @@ import '../../../core/legado_core.dart';
 import '../../../core/models/static_source.dart';
 import '../../../core/parser/html_formatter.dart';
 import '../../../core/parser/offline_sample.dart';
+import '../../../core/parser/unicode_escapes.dart';
 import 'demo_books.dart';
 import 'reader_models.dart';
 import 'reader_storage.dart';
@@ -103,6 +104,10 @@ class ReaderContentRepository {
   final ReaderStorage _storage;
   final AppServices? _services;
 
+  /// 整本下载运行标记（S3 接入点）：返回 true 时跳过该书的预取，把后续
+  /// 章节留给下载任务，避免与下载重复抓取；未接入时保持 null。
+  bool Function(String bookId)? isDownloadingBook;
+
   /// 章节正文缓存 schema 版本。
   ///
   /// v1 缓存保存的是书源解析出的原始 HTML 片段，阅读时会把标签直接显示
@@ -133,6 +138,20 @@ class ReaderContentRepository {
   final Map<String, bool> _tocCompleteMemo = <String, bool>{};
   final Map<String, ChapterText> _chapterMemo = <String, ChapterText>{};
   final Map<String, Set<int>> _cacheIndexMemo = <String, Set<int>>{};
+
+  /// 在途的章节抓取：按章节缓存 key 共享同一个 Future，前台加载与后台
+  /// 预取不会对同一章重复发请求；结束（成功或失败）后只移除本次登记。
+  final Map<String, Future<ChapterText>> _chapterInflight =
+      <String, Future<ChapterText>>{};
+
+  /// 每本书的缓存版本号：清理缓存时递增，使清理前发起的在途抓取无法把
+  /// 过期正文/索引写回缓存。
+  final Map<String, int> _cacheGeneration = <String, int>{};
+
+  /// 按书籍 id 的后台预取队列：同一本书一次只跑一个预取任务，新任务排在
+  /// 队尾；队列内 `pending` 记录已排队/进行中的章节用于去重。
+  final Map<String, _ChapterPrefetchQueue> _prefetchQueues =
+      <String, _ChapterPrefetchQueue>{};
 
   /// 已真实解析到的书籍详情快照（仅来自 [SourceParser.bookInfo] 成功结果）。
   ///
@@ -421,7 +440,7 @@ class ReaderContentRepository {
       return cached;
     }
 
-    return _fetchChapter(ref, index);
+    return _loadChapterFromNetwork(ref, index);
   }
 
   /// 从搜索结果/详情条目加载章节正文（按条目所属来源缓存）。
@@ -450,11 +469,13 @@ class ReaderContentRepository {
       // 解析出的原始 HTML 片段。交给上层前统一转成分段纯文本；
       // `looksLikeHtml` 判定保守，正常纯文本（含 `a<b` 这类比较符）不会被
       // 误改，已转换过的纯文本再次经过时结果不变（幂等）。
-      final rawContent = jsonString(decoded['content']);
+      // 字面 `\uXXXX` 转义也在读侧幂等解码：旧缓存可能保存了未还原转义的
+      // 正文（如 `\u003cbr\u003e`），解码后 `looksLikeHtml` 才能识别为标签。
+      final rawContent = decodeUnicodeEscapes(jsonString(decoded['content']));
       final content = HtmlFormatter.looksLikeHtml(rawContent)
           ? HtmlFormatter.format(rawContent)
           : rawContent;
-      final blocks = parseContentBlocks(decoded['blocks']);
+      final blocks = _decodeBlockTexts(parseContentBlocks(decoded['blocks']));
       if (content.trim().isEmpty && blocks.isEmpty) return null;
       final title = jsonString(decoded['title']);
       final cachedAt = jsonInt(decoded['cachedAt'], fallback: 0);
@@ -472,7 +493,44 @@ class ReaderContentRepository {
     }
   }
 
+  /// 缓存里的文本块可能是旧版本写入的字面 `\uXXXX` 序列：读取侧幂等解码；
+  /// 无转义时返回同一个块对象与列表，图片块与其它字段原样保留。
+  static List<ContentBlock> _decodeBlockTexts(List<ContentBlock> blocks) {
+    if (blocks.isEmpty) return blocks;
+    var changed = false;
+    final decoded = <ContentBlock>[];
+    for (final block in blocks) {
+      if (!block.isText) {
+        decoded.add(block);
+        continue;
+      }
+      final text = decodeUnicodeEscapes(block.text);
+      if (text == block.text) {
+        decoded.add(block);
+        continue;
+      }
+      changed = true;
+      decoded.add(
+        ContentBlock(
+          type: block.type,
+          text: text,
+          src: block.src,
+          source: block.source,
+          selector: block.selector,
+          sample: block.sample,
+          referer: block.referer,
+          encoding: block.encoding,
+          note: block.note,
+          alt: block.alt,
+          intendedError: block.intendedError,
+        ),
+      );
+    }
+    return changed ? List<ContentBlock>.unmodifiable(decoded) : blocks;
+  }
+
   Future<ChapterText> _fetchChapter(ContentBookRef ref, int index) async {
+    final generation = _cacheGeneration[ref.id] ?? 0;
     final services = _requireServices();
     final source = await _requireSource(ref.sourceUrl);
     _ensureConnectableSource(services, source);
@@ -532,21 +590,30 @@ class ReaderContentRepository {
         fromCache: false,
         updatedAt: DateTime.now(),
       );
-      await _storage.writeString(
-        chapterKey(ref.id, index),
-        jsonEncode(<String, dynamic>{
-          'schemaVersion': chapterCacheSchemaVersion,
-          'title': title,
-          'content': content,
-          if (blocks.isNotEmpty)
-            'blocks': <Map<String, dynamic>>[
-              for (final block in blocks) block.toJson(),
-            ],
-          'cachedAt': text.updatedAt!.millisecondsSinceEpoch,
-        }),
-      );
-      await _markCachedChapter(ref.id, index);
-      _chapterMemo[chapterKey(ref.id, index)] = text;
+      // 清理缓存会推进版本号：清理前发起的抓取不能把过期正文写回缓存。
+      bool stillFresh() => (_cacheGeneration[ref.id] ?? 0) == generation;
+      if (stillFresh()) {
+        await _storage.writeString(
+          chapterKey(ref.id, index),
+          jsonEncode(<String, dynamic>{
+            'schemaVersion': chapterCacheSchemaVersion,
+            'title': title,
+            'content': content,
+            if (blocks.isNotEmpty)
+              'blocks': <Map<String, dynamic>>[
+                for (final block in blocks) block.toJson(),
+              ],
+            'cachedAt': text.updatedAt!.millisecondsSinceEpoch,
+          }),
+        );
+      }
+      if (stillFresh()) {
+        await _markCachedChapter(ref.id, index, stillFresh: stillFresh);
+      }
+      // 等待索引写入期间缓存也可能被清理：清理后不再把正文登记进内存副本。
+      if (stillFresh()) {
+        _chapterMemo[chapterKey(ref.id, index)] = text;
+      }
       return text;
     } on ReaderLoadException {
       rethrow;
@@ -559,11 +626,151 @@ class ReaderContentRepository {
   // 缓存索引与清理
   // -------------------------------------------------------------------------
 
+  /// 发起（或复用）章节网络抓取：同一章在途时共享同一个 Future。
+  ///
+  /// 前台 [loadChapterFor] 与后台 [prefetchAfter] 走同一入口，同一章同时
+  /// 被两边请求时只会发出一次抓取；结束（成功或失败）只移除本次登记。
+  Future<ChapterText> _loadChapterFromNetwork(ContentBookRef ref, int index) {
+    final key = chapterKey(ref.id, index);
+    final pending = _chapterInflight[key];
+    if (pending != null) return pending;
+    late final Future<ChapterText> future;
+    future = _fetchChapter(ref, index).whenComplete(() {
+      if (identical(_chapterInflight[key], future)) {
+        _chapterInflight.remove(key);
+      }
+    });
+    _chapterInflight[key] = future;
+    return future;
+  }
+
+  // -------------------------------------------------------------------------
+  // 后台预取
+  // -------------------------------------------------------------------------
+
+  /// 后台预取 [currentIndex] 之后的 [count] 章并写入章节缓存。
+  ///
+  /// - [count] <= 0、当前章序号为负或演示书籍（正文内置）时直接返回；
+  /// - 按书籍 id 串行：同一本书同一时间只跑一个预取任务，新任务排到队尾；
+  /// - 去重：已排队/进行中的章节不重复登记；前台加载与预取共享在途请求，
+  ///   同一章不会重复抓取；
+  /// - 已缓存章节（[cachedChapterIndexes]）直接跳过；
+  /// - 整本下载运行中（[isDownloadingBook] 为 true）时跳过，后续章节留给
+  ///   下载任务（S3 接入）；
+  /// - 不触碰界面状态；单章失败静默跳过并继续后续章节，不会向外抛出。
+  Future<void> prefetchAfter(
+    ContentBookRef ref,
+    int currentIndex, {
+    required int count,
+  }) {
+    if (count <= 0 || currentIndex < 0) return Future<void>.value();
+    if (ref.isDemo) return Future<void>.value();
+    if (isDownloadingBook?.call(ref.id) ?? false) return Future<void>.value();
+
+    final queue = _prefetchQueues.putIfAbsent(
+      ref.id,
+      _ChapterPrefetchQueue.new,
+    );
+    final generation = queue.generation;
+    final indexes = <int>[];
+    for (var offset = 1; offset <= count; offset++) {
+      final index = currentIndex + offset;
+      if (!queue.pending.containsKey(index)) {
+        queue.pending[index] = generation;
+        indexes.add(index);
+      }
+    }
+    if (indexes.isEmpty) return queue.tail;
+    final task = queue.tail.then<void>(
+      (_) => _runPrefetchTask(ref, queue, indexes, generation),
+    );
+    queue.tail = task;
+    return task;
+  }
+
+  Future<void> _runPrefetchTask(
+    ContentBookRef ref,
+    _ChapterPrefetchQueue queue,
+    List<int> indexes,
+    int generation,
+  ) async {
+    try {
+      for (final index in indexes) {
+        try {
+          // 缓存被清理后放弃本次剩余预取，避免把旧内容写回新缓存。
+          if (queue.generation != generation) break;
+          // 下载任务已接管这本书：剩余章节留给下载，不再重复抓取。
+          if (isDownloadingBook?.call(ref.id) ?? false) break;
+          final cached = await cachedChapterIndexes(ref.id);
+          if (cached.contains(index)) continue;
+          final chapter = await _loadChapterFromPrefetch(ref, index);
+          // 抓取期间缓存被清理：放弃本次剩余预取，不把过期缓存登记进索引
+          // （正文写入侧已有同样的版本守卫）。
+          if (queue.generation != generation) break;
+          if (chapter.content.isEmpty && !chapter.hasBlocks) continue;
+          await _markCachedChapter(
+            ref.id,
+            index,
+            stillFresh: () => queue.generation == generation,
+          );
+        } catch (_) {
+          // 单章预取失败静默跳过，继续后续章节。
+        } finally {
+          _releasePending(queue, index, generation);
+        }
+      }
+    } finally {
+      _releasePendingAll(queue, indexes, generation);
+    }
+  }
+
+  /// 预取专用的正文读取：复用内存 / 磁盘缓存与网络抓取（共享在途请求），
+  /// 但不经过可被测试替身重写的公开 [loadChapterFor] 入口。
+  Future<ChapterText> _loadChapterFromPrefetch(
+    ContentBookRef ref,
+    int index,
+  ) async {
+    final key = chapterKey(ref.id, index);
+    final memo = _chapterMemo[key];
+    if (memo != null && (memo.content.isNotEmpty || memo.hasBlocks)) return memo;
+    final cached = await _readStoredChapter(ref.id, index);
+    if (cached != null) {
+      _chapterMemo[key] = cached;
+      return cached;
+    }
+    return _loadChapterFromNetwork(ref, index);
+  }
+
+  void _releasePending(
+    _ChapterPrefetchQueue queue,
+    int index,
+    int generation,
+  ) {
+    if (queue.pending[index] == generation) queue.pending.remove(index);
+  }
+
+  void _releasePendingAll(
+    _ChapterPrefetchQueue queue,
+    Iterable<int> indexes,
+    int generation,
+  ) {
+    for (final index in indexes) {
+      _releasePending(queue, index, generation);
+    }
+  }
+
   /// 已缓存正文的章节序号集合。
   Future<Set<int>> cachedChapterIndexes(String bookId) async {
     final memo = _cacheIndexMemo[bookId];
     if (memo != null) return memo;
     final set = await _readCachedIndex(cacheIndexKey(bookId));
+    final current = _cacheIndexMemo[bookId];
+    if (current != null) {
+      // 并发的首次读取：合并两边结果并复用已登记的集合实例，避免后续
+      // 写入索引时丢失对方刚登记的章节。
+      current.addAll(set);
+      return current;
+    }
     _cacheIndexMemo[bookId] = set;
     return set;
   }
@@ -599,8 +806,18 @@ class ReaderContentRepository {
     return (await cachedChapterIndexes(ref.id)).length;
   }
 
-  Future<void> _markCachedChapter(String bookId, int index) async {
+  /// 把章节序号登记进缓存索引。
+  ///
+  /// 内部先等待 [cachedChapterIndexes]（首次可能读盘），因此调用方在 await
+  /// 之前做的版本校验可能已经过期：写入索引前用 [stillFresh] 再校验一次，
+  /// 避免清理缓存前发起的抓取把过期索引写回（索引复活）。
+  Future<void> _markCachedChapter(
+    String bookId,
+    int index, {
+    bool Function()? stillFresh,
+  }) async {
     final set = await cachedChapterIndexes(bookId);
+    if (stillFresh != null && !stillFresh()) return;
     if (!set.add(index)) return;
     await _storage.writeString(
       cacheIndexKey(bookId),
@@ -616,6 +833,17 @@ class ReaderContentRepository {
   /// 强制重拉。清理同时推进详情快照序号并丢弃在途详情登记，使清理前发起
   /// 的请求无法把旧结果写回。
   Future<void> clearBookCache(String bookId) async {
+    // 推进缓存版本并中止仍在排队/在途的预取：清理前发起的抓取不能把过期
+    // 正文与索引写回缓存，排队中的预取也不再继续请求后续章节。
+    _cacheGeneration[bookId] = (_cacheGeneration[bookId] ?? 0) + 1;
+    _chapterInflight.removeWhere(
+      (key, _) => key.startsWith('$_chapterPrefix$bookId#'),
+    );
+    final prefetch = _prefetchQueues[bookId];
+    if (prefetch != null) {
+      prefetch.generation += 1;
+      prefetch.pending.clear();
+    }
     final indexes = await cachedChapterIndexes(bookId);
     for (final index in indexes) {
       await _storage.remove(chapterKey(bookId, index));
@@ -931,4 +1159,15 @@ class ReaderContentRepository {
 /// 在途详情请求的占位：保存共享 Future，并以对象身份判断是否仍是当前登记。
 class _BookInfoInflight {
   late Future<BookInfo> future;
+}
+
+/// 单本书的后台预取队列：`tail` 串行化预取任务，`pending` 去重。
+class _ChapterPrefetchQueue {
+  Future<void> tail = Future<void>.value();
+
+  /// 已排队/进行中的章节序号 → 登记时的队列版本（[generation]）。
+  final Map<int, int> pending = <int, int>{};
+
+  /// 队列版本：清理缓存时递增，之前的任务放弃剩余章节。
+  int generation = 0;
 }

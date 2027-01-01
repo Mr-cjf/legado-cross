@@ -1,12 +1,15 @@
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:legado_cross/core/legado_core.dart';
 import 'package:legado_cross/features/reader/data/demo_books.dart';
 import 'package:legado_cross/features/reader/data/reader_content_repository.dart';
 import 'package:legado_cross/features/reader/data/reader_controller.dart';
 import 'package:legado_cross/features/reader/data/reader_models.dart';
 import 'package:legado_cross/features/reader/data/reader_settings.dart';
 import 'package:legado_cross/features/reader/data/reader_storage.dart';
+
+import '../../core/parser/parser_test_support.dart';
 
 void main() {
   final now = DateTime.fromMillisecondsSinceEpoch(1700000000000);
@@ -320,4 +323,201 @@ void main() {
     expect(controller.countFor(ShelfFilter.reading), 0);
     controller.dispose();
   });
+
+  group('章节预加载', () {
+    final networkBook = BookshelfBook(
+      id: BookshelfBook.networkId(
+        'https://text.test',
+        'https://text.test/book/1',
+      ),
+      title: '网络书',
+      author: '作者',
+      intro: '简介',
+      origin: BookOrigin.network,
+      sourceUrl: 'https://text.test',
+      bookUrl: 'https://text.test/book/1',
+      addedAt: now,
+    );
+
+    ({AppServices services, _CountingParser parser}) buildServices() {
+      final parser = _CountingParser(
+        ruleEngine: FakeRuleEngine(keyedRules(const <String, Object>{})),
+        httpClient: FakeSourceHttpClient(const <String, Object>{}),
+        tocResult: TocResult(
+          chapters: <Chapter>[
+            for (var index = 0; index < 8; index++)
+              Chapter(
+                index: index,
+                title: '第 ${index + 1} 章',
+                url: 'https://text.test/c/$index',
+              ),
+          ],
+        ),
+      );
+      final seed = createDefaultAppServices(
+        initialSources: <BookSource>[_prefetchSource],
+        innerHttpClient: FakeSourceHttpClient(const <String, Object>{}),
+      );
+      return (
+        services: AppServices(
+          repository: seed.repository,
+          validator: seed.validator,
+          ruleEngine: seed.ruleEngine,
+          cookieStore: seed.cookieStore,
+          httpLogStore: seed.httpLogStore,
+          httpClient: seed.httpClient,
+          parser: parser,
+          debugger: seed.debugger,
+          checker: seed.checker,
+          staticExternalSources: false,
+        ),
+        parser: parser,
+      );
+    }
+
+    test('默认预加载下一章（设置默认 1 章）', () async {
+      final built = buildServices();
+      addTearDown(built.services.close);
+      final controller = ReaderController(
+        storage: InMemoryReaderStorage(),
+        services: built.services,
+        progressSaveDebounce: Duration.zero,
+      );
+      addTearDown(controller.dispose);
+      await controller.load();
+      expect(controller.settings.preloadChapterCount, 1);
+
+      await controller.prefetchAfter(networkBook, 0);
+
+      expect(built.parser.contentCalls, 1);
+      expect(
+        await controller.content.cachedChapterIndexes(networkBook.id),
+        <int>{1},
+      );
+    });
+
+    test('设置改为 0 章（关闭）后不再预取任何章节', () async {
+      final built = buildServices();
+      addTearDown(built.services.close);
+      final controller = ReaderController(
+        storage: InMemoryReaderStorage(),
+        services: built.services,
+        progressSaveDebounce: Duration.zero,
+      );
+      addTearDown(controller.dispose);
+      await controller.load();
+      await controller.updateSettings(
+        controller.settings.copyWith(preloadChapterCount: 0),
+      );
+      expect(controller.settings.preloadChapterCount, 0);
+
+      await controller.prefetchAfter(networkBook, 0);
+
+      expect(built.parser.contentCalls, 0);
+      expect(
+        await controller.content.cachedChapterIndexes(networkBook.id),
+        isEmpty,
+      );
+    });
+
+    test('设置改为 5 章后按新值预取后续章节', () async {
+      final built = buildServices();
+      addTearDown(built.services.close);
+      final controller = ReaderController(
+        storage: InMemoryReaderStorage(),
+        services: built.services,
+        progressSaveDebounce: Duration.zero,
+      );
+      addTearDown(controller.dispose);
+      await controller.load();
+      await controller.updateSettings(
+        controller.settings.copyWith(preloadChapterCount: 5),
+      );
+
+      await controller.prefetchAfter(networkBook, 0);
+
+      expect(built.parser.contentCalls, 5);
+      expect(
+        await controller.content.cachedChapterIndexes(networkBook.id),
+        <int>{1, 2, 3, 4, 5},
+      );
+    });
+
+    test('整本下载运行中跳过预取（S3 互斥预留）', () async {
+      final built = buildServices();
+      addTearDown(built.services.close);
+      final controller = ReaderController(
+        storage: InMemoryReaderStorage(),
+        services: built.services,
+        progressSaveDebounce: Duration.zero,
+      );
+      addTearDown(controller.dispose);
+      await controller.load();
+      controller.downloadRunning = (bookId) => bookId == networkBook.id;
+
+      await controller.prefetchAfter(networkBook, 0);
+
+      expect(built.parser.contentCalls, 0);
+      expect(
+        await controller.content.cachedChapterIndexes(networkBook.id),
+        isEmpty,
+      );
+    });
+
+    test('预加载章数设置立即持久化并在重启后恢复', () async {
+      final storage = InMemoryReaderStorage();
+      final first = makeController(storage);
+      await first.load();
+      await first.updateSettings(
+        first.settings.copyWith(preloadChapterCount: 5),
+      );
+      expect(first.settings.preloadChapterCount, 5);
+      first.dispose();
+
+      final second = makeController(storage);
+      await second.load();
+      expect(second.settings.preloadChapterCount, 5);
+      second.dispose();
+    });
+  });
+}
+
+const BookSource _prefetchSource = BookSource(
+  bookSourceUrl: 'https://text.test',
+  bookSourceName: '文字源',
+);
+
+/// 只实现目录与正文的 parser 替身：记录正文抓取次数，供预取用例断言。
+class _CountingParser extends SourceParser {
+  _CountingParser({
+    required super.ruleEngine,
+    required super.httpClient,
+    required this.tocResult,
+  });
+
+  final TocResult tocResult;
+  final List<String> contentUrls = <String>[];
+  int contentCalls = 0;
+
+  @override
+  Future<TocResult> toc(
+    BookSource source,
+    String tocUrl, {
+    Map<String, dynamic>? book,
+    Map<String, dynamic>? chapter,
+  }) async {
+    return tocResult;
+  }
+
+  @override
+  Future<ContentResult> content(
+    BookSource source,
+    String chapterUrl, {
+    Map<String, dynamic>? book,
+    Map<String, dynamic>? chapter,
+  }) async {
+    contentCalls += 1;
+    contentUrls.add(chapterUrl);
+    return ContentResult(title: '章', content: '正文:$chapterUrl');
+  }
 }

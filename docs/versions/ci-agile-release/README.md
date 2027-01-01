@@ -6,9 +6,9 @@
 | 需求名称 | 五端自动发版与 iOS/Mac 安装包及构建加速 |
 | 绑定功能分支 | `ci/auto-release-macos-ios` |
 | 目标合并分支 | main |
-| 需求状态 | 开发中 |
+| 需求状态 | 已合并|
 | 创建日期 | 2027-01-01 |
-| 更新日期 | 2027-01-01 |
+| 更新日期 | 2027-01-01|
 
 ## 背景与目标
 
@@ -111,3 +111,16 @@
 | --- | --- | --- | --- | --- |
 | 2027-01-01 | 用户提出打通自动发版并优化 macOS 与 PR 排队 | 初版需求：在无 Apple 账号前提下增加 iOS 未签名 IPA 与 macOS 未签名 ZIP，push main 非文档改动全量打五端，PR 按路径选择调试平台，优化 macOS 编译缓存并移除 SPM 缓存 | `.github/workflows/ci.yml`、`scripts/test_android_signing_workflow.py`、`AGENTS.md`、`docs/versions/README.md`、本文件及并行任务的发布/打包脚本 | 建立本文档与索引行；CI、契约测试与文档改动完成，本地契约测试 28 项通过、actionlint 0 error 0 warning，真实 CI 与真机验收待执行 |
 - 自动发布补充约束：`workflow_run` 自动触发的正式版发布，要求被发布 run 的提交等于当前 `main` 最新提交（`--require-latest-main`），若旧 run 晚完成则跳过，保证正式版始终基于主分支最新代码；手动填 `run_id` 补发不受此限。
+
+- 自动发布与签名校验增强：Release 已存在时自动补齐缺失的 macOS/iOS 资产并合并更新 `SHA256SUMS`；Android 旧版签名 APK 下载增加最多 3 次网络重试（仍严格校验文件大小与 SHA256）。
+
+
+## 合并与实测结果（2027-01-01）
+
+- 合并 PR：PR #70（五端发版与 iOS 安装包主体，merge commit `594b1bae`）、PR #75（已发版本补全与下载重试，merge commit `f87fd26c`），均已合并到 `main`。
+- 实测结果：
+  - 手动五端全量构建（workflow_dispatch `target=all`，run `53143053346`）全绿 success（总耗时 436s），其中 `iOS 安装包（IPA）` 构建 job 136s（编译 99s）即成功产出 IPA，Android 签名校验 18s 通过，Windows/Linux/macOS 全部成功。
+  - 自动发布 Release：`release-auto.yml` 成功自动创建正式版 Release `v1.0.27`，包含 **12 个资产**（Android/iOS/Linux/macOS/Windows 五端各固定名+带版本号副本 + 两份 SHA256SUMS），包含 `legado-cross-ios.ipa`（12.4MB）与 `legado-cross-macos-universal.zip`（27.8MB）。
+  - PR #70/#75 审查与补丁验证 CI（run `53134534239`）全绿耗时 294s（基线 475s）。
+  - 缓存取舍验证：实测 macOS `Intermediates.noindex` Xcode 增量缓存未带来提速（本轮 367s vs 无该缓存时约 300s），反而增加缓存传输与解包开销，按计划回退该缓存步骤（保留删除原 13KB 无效 SPM 缓存的优化）。
+  - 原始 Xcode 编译中间缓存相关辅助脚本（`ci_restore_mtime.py`）随回退一并移除。

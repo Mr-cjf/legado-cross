@@ -80,6 +80,24 @@ void main() {
     expect(result.diagnostics, isNotEmpty);
   });
 
+  test('java.t2s / java.s2t 可用且不再报未知成员', () async {
+    final result = await evaluator.evaluate(
+      'java.t2s("繁體字")',
+      context: const RuleContext(),
+    );
+    expect(result.values, <String>['繁体字']);
+    expect(result.diagnostics, isEmpty);
+    expect(result.outcome, RuleOutcome.matched);
+
+    final traditional = await evaluator.evaluate(
+      'java.s2t("汉字")',
+      context: const RuleContext(),
+    );
+    expect(traditional.values, <String>['漢字']);
+    expect(traditional.diagnostics, isEmpty);
+    expect(traditional.outcome, RuleOutcome.matched);
+  });
+
   test('execution 预算到期映射为 E_TIMEOUT（可重试）并保留宿主诊断', () async {
     // 预算到期在 JsExecutionContext 里等价于 `cancel(deadlineExceeded)`
     // （预算 Timer 到期时正是 cancel 该原因）。这里在脚本内用宿主回调同步
@@ -296,12 +314,86 @@ void main() {
     test('非外部 URL 的 jsLib 预检失败仍报通用文案', () async {
       final result = await evaluator.evaluate(
         '"ok"',
-        context: const RuleContext(jsLib: 'var x = 1;'),
+        context: const RuleContext(jsLib: 'var x = compute();'),
       );
       expect(
         result.diagnostics.map((d) => d.message),
         contains('[js] 书源 jsLib 未通过静态预检，未注入全局函数库'),
       );
+    });
+  });
+
+  group('Legado 全局：source 别名 / infoMap / \$\$\$', () {
+    test('source.key / source.loginUrl / source.enabledCookieJar 可读', () async {
+      final result = await evaluator.evaluate(
+        'var s = source;\n'
+        's.key + "|" + s.getKey() + "|" + s.loginUrl + "|" + s.enabledCookieJar;',
+        context: const RuleContext(
+          baseUrl: 'https://example.test/explore',
+          sourceKey: 'internal-9',
+          sourceUrl: 'https://example.test/source.json',
+          sourceLoginUrl: 'https://example.test/login.js',
+          sourceEnabledCookieJar: true,
+        ),
+      );
+      expect(result.diagnostics, isEmpty);
+      expect(result.values, <String>[
+        'https://example.test/source.json|'
+            'https://example.test/source.json|'
+            'https://example.test/login.js|true',
+      ]);
+    });
+
+    test('source.loginUrl 缺省仍可读（键存在、值为 null，不抛 ReferenceError）', () async {
+      final result = await evaluator.evaluate(
+        'String(source.loginUrl) + "/" + typeof source.loginUrl;',
+        context: const RuleContext(
+          sourceUrl: 'https://example.test/source.json',
+        ),
+      );
+      expect(result.diagnostics, isEmpty);
+      expect(result.values, <String>['null/object']);
+    });
+
+    test('infoMap 属性可读写且 infoMap.save() 不报错', () async {
+      final result = await evaluator.evaluate(
+        'infoMap["频道"] = "玄幻";\n'
+        'infoMap.count = 2;\n'
+        'infoMap.save();\n'
+        'infoMap["频道"] + "/" + infoMap.count;',
+        context: const RuleContext(),
+      );
+      expect(result.diagnostics, isEmpty);
+      expect(result.values, <String>['玄幻/2']);
+    });
+
+    test('\$\$\$ 对象可读写属性', () async {
+      final result = await evaluator.evaluate(
+        r'$$$.url = "https://example.test/api";' '\n'
+        r'$$$.n = 1;' '\n'
+        r'$$$.url + "/" + $$$.n;',
+        context: const RuleContext(),
+      );
+      expect(result.diagnostics, isEmpty);
+      expect(result.values, <String>['https://example.test/api/1']);
+    });
+
+    test('infoMap / \$\$\$ 每次求值隔离，不跨求值残留', () async {
+      final first = await evaluator.evaluate(
+        'infoMap["频道"] = "玄幻";\n'
+        r'$$$.url = "u";' '\n'
+        r'infoMap["频道"] + $$$.url;',
+        context: const RuleContext(),
+      );
+      expect(first.diagnostics, isEmpty);
+      expect(first.values, <String>['玄幻u']);
+
+      final second = await evaluator.evaluate(
+        'typeof infoMap["频道"] + "/" + typeof \$\$\$.url;',
+        context: const RuleContext(),
+      );
+      expect(second.diagnostics, isEmpty);
+      expect(second.values, <String>['undefined/undefined']);
     });
   });
 }

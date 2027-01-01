@@ -365,6 +365,24 @@ void main() {
       expect(categories[1].style, <String, dynamic>{'layout_flexGrow': 1});
     });
 
+    test('exploreUrl 支持未加引号的裸字符串值（#86 番茄小说）', () {
+      final parser = SourceParser(
+        ruleEngine: FakeRuleEngine(keyedRules(<String, Object>{})),
+        httpClient: FakeSourceHttpClient(<String, Object>{}),
+      );
+      // 真实书源形态：title 的值是未加引号的符号串（含反引号与结尾双引号）。
+      final source = _sourceWithExploreUrl(
+        '[{title: ༺ˇ»`ʚ女生ɞ´«ˇ༻", url: "", style: {}}]',
+      );
+
+      final categories = parser.parseExploreUrl(source);
+
+      expect(categories, hasLength(1));
+      expect(categories.single.title, '༺ˇ»`ʚ女生ɞ´«ˇ༻"');
+      expect(categories.single.url, '');
+      expect(categories.single.style, <String, dynamic>{});
+    });
+
     test('旧式 exploreUrl 支持无前导斜杠的相对地址（#465 汉化吧 / #419 黑岩）', () {
       final parser = SourceParser(
         ruleEngine: FakeRuleEngine(keyedRules(<String, Object>{})),
@@ -383,6 +401,38 @@ void main() {
       expect(categories[1].url, 'web/all/-1/-1/-1/-1/0/{{page}}/100');
       expect(categories[1].pageUrl(3), 'web/all/-1/-1/-1/-1/0/3/100');
       expect(categories.every((c) => c.type == ExploreEntryType.link), isTrue);
+    });
+
+    test('旧式 exploreUrl 剥离地址尾部 ,{...} 选项对象（#81 轻小说机翻机器人）', () {
+      final parser = SourceParser(
+        ruleEngine: FakeRuleEngine(keyedRules(<String, Object>{})),
+        httpClient: FakeSourceHttpClient(<String, Object>{}),
+      );
+      final source = _sourceWithExploreUrl(
+        "魔法::novel-list?page={{page-1}}&query=魔法\$,{'webView': true}",
+      );
+
+      final categories = parser.parseExploreUrl(source);
+
+      expect(categories, hasLength(1));
+      expect(categories.single.title, '魔法');
+      expect(categories.single.url, 'novel-list?page={{page-1}}&query=魔法\$');
+    });
+
+    test('旧式 exploreUrl 含逗号的 query 地址不被误剥', () {
+      final parser = SourceParser(
+        ruleEngine: FakeRuleEngine(keyedRules(<String, Object>{})),
+        httpClient: FakeSourceHttpClient(<String, Object>{}),
+      );
+      final source = _sourceWithExploreUrl(
+        '搜索::search?q=魔法,少年\n列表::list?a=1,2',
+      );
+
+      final categories = parser.parseExploreUrl(source);
+
+      expect(categories, hasLength(2));
+      expect(categories[0].url, 'search?q=魔法,少年');
+      expect(categories[1].url, 'list?a=1,2');
     });
 
     test('旧式 exploreUrl 仍拒绝其它协议与纯文本地址', () {
