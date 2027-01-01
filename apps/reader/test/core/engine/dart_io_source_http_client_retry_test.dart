@@ -296,10 +296,8 @@ void main() {
         failingIps: <String>{'93.184.216.34', '93.184.216.35'},
       );
       final attempts = <ConnectionAttemptRecord>[];
-      // 可控时间源：预算耗尽由测试显式推进，不再依赖真实墙钟与 1ms 超时，
-      // 避免调度抖动导致首个 IP 之前就被判定超时。
-      var elapsed = Duration.zero;
-      const budget = Duration(seconds: 10);
+      // 可控时钟：只在显式推进时消耗预算，避免真实计时竞态。
+      final clock = _FakeStopwatch();
       final dialer = IpConnectionDialer(
         addresses: <InternetAddress>[
           InternetAddress('93.184.216.34'),
@@ -307,12 +305,11 @@ void main() {
           InternetAddress('93.184.216.36'),
         ],
         maxAttempts: 10,
-        timeout: budget,
-        clock: Stopwatch()..start(),
-        elapsedProvider: () => elapsed,
+        timeout: const Duration(milliseconds: 100),
+        clock: clock,
         wait: (d) async {
-          // 模拟退避期间预算耗尽：可控时间源直接越过截止时间。
-          elapsed = budget + const Duration(milliseconds: 1);
+          // 模拟退避期间预算耗尽：确定性地推进时钟，不依赖真实调度顺序。
+          clock.advance(const Duration(milliseconds: 200));
         },
         randomInt: (_) => 0,
         connector: connector.call,
@@ -326,6 +323,7 @@ void main() {
       );
       // 只拨了第一个 IP，退避后已超时，不再尝试后续 IP。
       expect(connector.dialed, <String>['93.184.216.34']);
+      expect(attempts, hasLength(1));
     });
 
     test('取消后不再继续拨号', () async {
@@ -639,4 +637,34 @@ class _RecordingHttpClient implements SourceHttpClient {
 
   @override
   void close() {}
+}
+
+/// 可控时钟：只在显式推进时消耗预算，避免真实计时导致的用例竞态。
+class _FakeStopwatch extends Stopwatch {
+  Duration _elapsed = Duration.zero;
+
+  /// 显式推进已流逝时间。
+  void advance(Duration duration) {
+    _elapsed += duration;
+  }
+
+  @override
+  Duration get elapsed => _elapsed;
+
+  @override
+  int get elapsedMicroseconds => _elapsed.inMicroseconds;
+
+  @override
+  int get elapsedMilliseconds => _elapsed.inMilliseconds;
+
+  @override
+  int get elapsedTicks => _elapsed.inMicroseconds;
+
+  @override
+  int get frequency => Duration.microsecondsPerSecond;
+
+  @override
+  void reset() {
+    _elapsed = Duration.zero;
+  }
 }
