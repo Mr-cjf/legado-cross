@@ -1,0 +1,496 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light" data-hand="left">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file: data:; style-src 'self' file: 'unsafe-inline'; script-src 'self' file: 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>墨读 · 漫画图片旋转交互稿</title>
+  <style>
+    :root {
+      --paper:#f8f7f3; --surface:#fffefa; --soft:#eeeee7; --ink:#263e35; --text:#29382f;
+      --line:#e4e5dc; --accent:#b47d4f; --green-soft:#e4ece4; --green:#2a5142; --on-green:#fbfaf2;
+      --shadow:0 18px 60px #233a2914; --sub:#58685e;
+      --serif:"Noto Serif SC","Source Han Serif SC","Songti SC","STSong","SimSun",serif;
+      --sans:"PingFang SC","Microsoft YaHei UI","Microsoft YaHei","Noto Sans SC",sans-serif;
+      --left:max(12px,env(safe-area-inset-left)); --right:max(12px,env(safe-area-inset-right));
+      color-scheme:light;
+    }
+    [data-theme="dark"] {
+      --paper:#13201b; --surface:#1b2b23; --soft:#22342a; --ink:#e0e8da; --text:#d6dfd1;
+      --line:#304034; --accent:#d6a475; --green-soft:#2c4335; --green:#abc7ab; --on-green:#14281b;
+      --shadow:0 20px 70px #0004; --sub:#a8b6a7; color-scheme:dark;
+    }
+    * { box-sizing:border-box }
+    [hidden] { display:none!important }
+    body { margin:0; height:100vh; height:100dvh; display:grid; grid-template-columns:minmax(0,1fr);
+      grid-template-rows:auto minmax(100px,1fr) auto;
+      background:var(--paper); color:var(--text); font:14px/1.5 var(--sans); font-variant-numeric:tabular-nums }
+    button { display:inline-flex; align-items:center; justify-content:center; gap:6px; padding:0 10px;
+      min-width:44px; min-height:44px; border:0; border-radius:9px; cursor:pointer; background:none;
+      color:inherit; font:inherit; touch-action:manipulation; transition:background .18s,color .18s }
+    button:disabled { opacity:.38; cursor:default }
+    button:active:enabled { transform:translateY(1px) }
+    button[aria-pressed="true"] { color:var(--green); background:var(--green-soft) }
+    @media (hover:hover) { button:enabled:hover { background:var(--soft) } }
+    :focus-visible { outline:2px solid var(--accent); outline-offset:4px }
+    .icon { flex:none; width:21px; height:21px; fill:none; stroke:currentColor; stroke-width:1.7;
+      stroke-linecap:round; stroke-linejoin:round }
+    .reverse { transform:scaleX(-1) }
+    .defs,.sr { position:absolute; top:0; left:0; width:1px; height:1px; overflow:hidden; clip-path:inset(50%) }
+    header,footer { background:var(--surface); padding-inline:var(--left) var(--right); z-index:1 }
+    header { border-bottom:1px solid var(--line); padding-top:env(safe-area-inset-top) }
+    .bar,.group,.tools,.steps,.split { display:flex; align-items:center }
+    .bar { max-width:1416px; margin:auto; justify-content:space-between; gap:12px; padding:8px 20px }
+    .group { gap:8px }
+    .brand { color:var(--ink); font:700 20px var(--serif); letter-spacing:2px; white-space:nowrap }
+    .brand svg { width:30px; height:30px }
+    h1 { min-width:0; font:600 17px/1.6 var(--serif); color:var(--ink); margin:0; white-space:nowrap;
+      overflow:hidden; text-overflow:ellipsis }
+    h1 span { color:var(--sub); font:400 13px var(--sans); margin-left:10px }
+    .prefs { gap:4px; color:var(--green) }
+    .prefs button { font-size:13px; white-space:nowrap }
+    [data-theme="light"] .sun,[data-theme="dark"] .moon { display:none }
+    main { position:relative; min-width:0; min-height:0 }
+    #flow { height:100%; overflow-y:auto; overflow-x:hidden; overflow-anchor:none; outline-offset:-5px;
+      padding-inline:max(8px,env(safe-area-inset-left)) max(8px,env(safe-area-inset-right)); scrollbar-width:thin;
+      scrollbar-color:var(--sub) transparent }
+    .tile { margin:auto; max-width:560px; overflow-x:auto; overflow-y:hidden; overscroll-behavior-x:contain;
+      scrollbar-width:thin; scrollbar-color:var(--accent) var(--soft); outline-offset:-3px }
+    .tile + .tile { margin-top:28px }
+    .art { display:block; margin:auto; flex:none; max-width:none; color:#122d30; background:#fffae9 }
+    .caption { font:bold 11px var(--serif); fill:currentColor; text-anchor:middle }
+    .notice { position:absolute; bottom:14px; left:50%; transform:translateX(-50%); width:max-content;
+      max-width:90%; padding:8px 16px; background:var(--ink); color:var(--surface); pointer-events:none;
+      border-radius:24px; font-size:13px; box-shadow:var(--shadow) }
+    footer { border-top:1px solid var(--line); padding-bottom:env(safe-area-inset-bottom) }
+    footer .bar { max-width:1040px; padding-block:12px; flex-wrap:wrap; gap:10px }
+    .tools,.steps,.split { gap:4px; justify-content:center }
+    .tools { flex-wrap:wrap; max-width:100% }
+    .split { flex:none; gap:0; background:var(--green); color:var(--on-green); border-radius:11px }
+    .split button { min-height:48px; color:inherit }
+    .split button:enabled:hover { background:color-mix(in srgb,var(--on-green) 12%,transparent) }
+    .split .rule { height:22px; background:currentColor; opacity:.35; width:1px }
+    #rotate { font-weight:600; padding-inline:13px }
+    #options .icon { width:17px; height:17px }
+    #badge { font-size:12px; font-weight:600; background:var(--on-green); color:var(--green);
+      min-width:3.3em; padding:1px 4px; border-radius:6px; white-space:nowrap }
+    #fit { min-height:48px; padding:2px 6px; gap:1px; flex-direction:column }
+    #fit:disabled { opacity:1; color:var(--sub) }
+    #fit:disabled .icon { opacity:.6 }
+    #zoom { min-width:36px; font-size:12px; line-height:15px }
+    #bookmark[aria-pressed="true"] .icon { fill:currentColor }
+    .steps { gap:8px; font-size:13px }
+    .steps b { color:var(--ink); font:600 21px var(--serif) }
+    .steps span { color:var(--sub); white-space:nowrap }
+    .steps span span { margin-inline:6px }
+    .hint { text-align:center; color:var(--sub); margin:0; font-size:13px }
+    dialog { inset:auto auto 0 0; margin:0; border:1px solid var(--line); border-radius:18px;
+      width:min(364px,calc(100vw - var(--left) - var(--right))); box-shadow:var(--shadow);
+      padding:16px 18px 18px; background:var(--surface); color:var(--text); overflow-y:auto;
+      max-height:calc(100dvh - 24px - env(safe-area-inset-bottom) - env(safe-area-inset-top)) }
+    dialog::backdrop { background:#10291f38 }
+    dialog .group { justify-content:space-between }
+    dialog h2 { font:600 18px/1.5 var(--serif); color:var(--ink); margin:0 }
+    dialog p { margin:0 0 14px; font-size:13px; color:var(--sub) }
+    .choices { display:grid; gap:8px; grid-template-columns:repeat(3,minmax(0,1fr)); font-size:13px }
+    .choices button { padding:10px 2px; flex-direction:column; background:var(--soft); min-height:76px }
+    .choices button:enabled:hover { background:var(--green-soft); color:var(--green) }
+    #apply,#saveDefault { width:100%; min-height:48px; color:var(--green); font-weight:600 }
+    #apply { background:var(--green-soft); margin-top:12px }
+    #saveDefault { margin-top:4px; border:1px solid var(--line) }
+    dialog small { display:block; font-size:12px; margin-top:10px; color:var(--sub) }
+    @media (max-width:1199px) {
+      .bar { padding-inline:0 }
+      .hint { display:none }
+      footer .bar { justify-content:space-evenly }
+    }
+    @media (max-width:599px) {
+      .bar { gap:6px; padding-block:6px }
+      .brand,.prefs span { display:none }
+      h1 { flex:1; font-size:16px }
+      h1 span { display:block; margin:0; font-size:12px; overflow:hidden; text-overflow:ellipsis }
+      footer .bar { gap:0; padding-block:8px 20px; justify-content:center }
+      .tools { width:100%; gap:0; justify-content:space-between }
+      .steps { gap:0; font-size:12px }
+      .steps b { font:600 15px var(--sans) }
+      .steps span span { margin-inline:3px }
+      #rotate { min-width:48px; padding:2px; flex-direction:column; gap:1px }
+      #badge { line-height:15px; padding:0 3px }
+      #rotate .label { display:none }
+      dialog { border-radius:18px 18px 0 0; width:100%; max-width:none; padding:12px var(--right) calc(20px + env(safe-area-inset-bottom)) var(--left) }
+    }
+    @media (max-width:359px) {
+      header .bar,.prefs { gap:2px }
+      h1 { font-size:15px }
+      h1 .chapter-name { display:none }
+    }
+    @media (min-width:600px) and (max-height:560px) {
+      header .bar { padding-block:5px }
+      footer .bar { padding-block:5px; min-height:58px }
+    }
+    @media (prefers-reduced-motion:reduce) { * { transition:none!important; animation:none!important } }
+  </style>
+</head>
+<body>
+  <svg class="defs" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <symbol id="turn" viewBox="0 0 24 24"><path d="M20.5 9a8.8 8.8 0 1 0 .2 5M21 3.8V9h-5.2"/><path d="M9 9h6v6H9z"/></symbol>
+      <symbol id="down" viewBox="0 0 24 24"><path d="m5 9 7 7 7-7"/></symbol>
+      <symbol id="back" viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></symbol>
+      <symbol id="fitIcon" viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5M9 20H4v-5M8 8h8v8H8z"/></symbol>
+      <symbol id="flag" viewBox="0 0 24 24"><path d="M6 5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v16l-6-4-6 4z"/></symbol>
+      <symbol id="restore" viewBox="0 0 24 24"><path d="M4 10a8.5 8.5 0 1 1 1 7M4 4v6h6M12 8v5l3 2"/></symbol>
+      <!-- 原创分镜。漫画纸色固定，阅读器主题仅改变界面。 -->
+      <pattern id="dots" width="3.3" height="3.3" patternUnits="userSpaceOnUse" patternTransform="rotate(30)">
+        <circle cx="1" cy="1" r=".75" fill="#183537" opacity=".45"/>
+      </pattern>
+      <pattern id="waves" width="76" height="18" patternUnits="userSpaceOnUse">
+        <path d="M0 3h31m4 0h8m9 12h24M20 9h13m6 0h21M3 15h19" fill="none" stroke="#fff7dd" stroke-width="1.1"/>
+      </pattern>
+      <g id="gull" fill="currentColor"><path d="M-20-6Q-5-5 0 2Q9-6 22-5Q6 0 1 7L-2 6Q-8-2-20-6"/></g>
+      <g id="tower" stroke="currentColor" stroke-width="2" stroke-linejoin="round">
+        <path d="M-18 0-10-81H10L18 0Z" fill="#fff8e3"/>
+        <path d="m-12-62 23-12 2 19-27 12zM-16-24l31-14 2 18-35 15z" fill="#dc5c39"/>
+        <path d="M0-81H10L18 0H0" fill="url(#dots)" stroke="none"/>
+        <path d="M-14-84h28v5h-28zM-10-101h20L0-110zM0-110v-7M-4 0v-12q4-6 8 0V0" fill="currentColor"/>
+        <path d="M-8-101h16v16H-8z" fill="#ffc267"/><path d="M-3-101v16m6-16v16M-14-84v-6h28v6" fill="none"/>
+      </g>
+      <g id="cat" fill="currentColor" stroke="currentColor" stroke-linejoin="round" stroke-width="2">
+        <path d="M-31 38q-4-33 18-43Q-34-13-24-35l-2-21 16 13q10-4 22-1l16-14-2 23Q35-14 15-5q21 18 17 43Z"/>
+        <path d="M15 33q55 12 42-20Q50 2 45 13" fill="none" stroke-width="9" stroke-linecap="round"/>
+        <path d="M-20-8q17 8 38 0l3 8q-18 9-42 0zM-20-6q-13 5-23-6l-25 6 9 6-12 6q27-6 31 0 16 7 24-4Z" fill="#e4613e"/>
+        <path d="M-23 6q15 9 40 12" stroke="#efb472" stroke-width="4" fill="none"/>
+        <path d="M-19 16h32v22h-32z" fill="#eab170"/><path d="m-19 17 16 12 16-12" fill="none"/>
+        <circle cx="-3" cy="29" r="2" fill="#d65734" stroke="none"/>
+      </g>
+      <g id="letter" stroke="currentColor" stroke-width="2" fill="#fffbec">
+        <path d="M-28-18h56v36h-56z"/><path d="M-28 18 0-3l28 21M-28-18 0 5l28-23"/>
+        <circle r="5" cy="4" fill="#d95736"/>
+      </g>
+      <g id="coast">
+        <path fill="#94c0b5" d="M0 0h300v270H0z"/>
+        <circle cx="170" cy="109" r="77" fill="#ffcc86"/><circle cx="170" cy="109" r="65" fill="#e26540"/>
+        <path fill="#fff3d8" d="M0 40q35-10 55 16 22-6 33 8h31l18 6H0zm300-10q-19-1-29 18-22-3-33 11h-27l-17 4h106zM0 117l55-4 23 4h58l18 5H0zm300-30-48 3h-56l-13 4h117z"/>
+        <path fill="url(#dots)" d="M0 0h300v30L0 69zm0 140 153-8 147-22v70H0z"/>
+        <use href="#gull" transform="translate(118 83) rotate(-12) scale(.63)"/><use href="#gull" transform="translate(77 98) rotate(10) scale(.4)"/>
+        <path fill="#4d8179" d="M0 133 44 144 65 162 79 155 96 169l12-6 37 17 155-19v92H0z"/>
+        <path fill="#387373" d="M0 178h300v92H0z"/><path fill="url(#waves)" d="M0 178h300v92H0z"/>
+        <path stroke="#ffcc86" stroke-width="3" d="M145 183h46m-51 6h31m-15 8h33m-46 7h20m-11 8h31m-13 9h17m-35 5h20m-35 12h25"/>
+        <use href="#tower" transform="translate(225 156) scale(.84)"/>
+        <path fill="currentColor" d="m300 104-27 22-4 9-14 8-9-5-20 12-17-2-10 8-6 13-14 8 14 4 25 4 22 13 60 8z"/>
+        <path fill="#729282" d="m300 130-32 21-30 3-20-1-13 8 37-3 20 11 16-6 22 10z"/>
+        <path fill="currentColor" d="M0 189q26 1 48 25l23-6 31 11 6 15 44 13 5 10 20 13H0z"/>
+        <path fill="url(#dots)" d="M0 215h124v55H0z"/>
+        <use href="#cat" transform="translate(80 194) scale(.79)"/>
+      </g>
+      <g id="eyes">
+        <rect width="300" height="144" fill="#e7ac64"/>
+        <path fill="url(#dots)" d="M0 0h300v144H0z"/>
+        <path fill="currentColor" d="M-5 5 46 34Q88 9 127 28l48-29-3 41 24 12-16 1q27 27 23 61l12-2-16 16 13 9-32 10H0Z"/>
+        <g fill="#fff0bf"><path d="M28 72q29-9 50 15-38 15-50-15M116 86q17-24 47-24-11 34-47 24"/></g>
+        <path d="M57 70q10 12 1 24-6-10-1-24m86-8q9 11 1 27-7-12-1-27" fill="currentColor"/>
+        <path d="m90 101 12-1-5 6z" fill="#eb8659"/>
+        <path d="m97 106q-2 9-13 5m13-5q5 9 12 3M42 101l-41-8m44 16-41 5m148-14 50-10m-44 17 52 3" stroke="#fff5d7" fill="none"/>
+        <path d="M0 119q98 30 192 0l23 25H0z" fill="#db5b39"/>
+      </g>
+      <clipPath id="upper"><path d="M7 7h286v254H7z"/></clipPath>
+      <clipPath id="lower"><path d="M7 268h286v155H7z"/></clipPath>
+      <path id="frame" d="M7 7h286v254H7zM7 268h286v155H7z" fill="none" stroke="currentColor" stroke-width="2.5"/>
+      <g id="page1">
+        <g clip-path="url(#upper)"><use href="#coast"/>
+          <path fill="#fffae9" stroke="currentColor" d="M20 19h26v94H20z"/>
+          <text class="caption" x="33" y="34"><tspan>风</tspan><tspan x="33" dy="14">从</tspan><tspan x="33" dy="14">海</tspan><tspan x="33" dy="14">上</tspan><tspan x="33" dy="14">来</tspan><tspan x="33" dy="11">。</tspan></text>
+        </g>
+        <g clip-path="url(#lower)"><use href="#eyes" transform="translate(0 268) scale(1 1.1)"/>
+          <path fill="#fffbed" stroke="currentColor" stroke-width="1.6" d="M215 352q-10-13-10-38c0-50 70-50 70 7q0 65-56 38l-16 7Z"/>
+          <text class="caption" x="240" y="316">是灯塔<tspan x="240" dy="17">的信！</tspan></text>
+        </g><use href="#frame"/>
+      </g>
+      <g id="page2">
+        <g clip-path="url(#upper)">
+          <rect width="300" height="270" fill="#e7af67"/><rect width="300" height="270" fill="url(#dots)"/>
+          <path d="M-4 7 123 99 36 0l107 83L160 0l6 89L297 5l-90 118 100-10-109 31 104 91-131-53-11 90-31-80L9 273l98-129L0 122l96-6z" fill="#ffebc1"/>
+          <use href="#letter" transform="translate(150 131) rotate(-17) scale(3.3)"/>
+          <path d="M14 207h107v34H14z" fill="#fffae9" stroke="currentColor"/>
+          <text class="caption" x="67" y="228">收件人是……</text>
+        </g>
+        <g clip-path="url(#lower)"><use href="#coast" transform="translate(-145 230) scale(1.6)"/></g><use href="#frame"/>
+      </g>
+      <g id="page3">
+        <g clip-path="url(#upper)"><use href="#coast" transform="translate(-267 -5) scale(1.9)"/>
+          <path d="M29 41 367 105 25 90Z" fill="#ffedbd" opacity=".8"/>
+          <use href="#gull" transform="translate(92 125) rotate(-20) scale(2.6)"/>
+          <use href="#letter" transform="translate(82 158) rotate(10) scale(.65)"/>
+        </g>
+        <g clip-path="url(#lower)"><rect y="268" width="300" height="160" fill="#2f6869"/><rect y="268" width="300" height="160" fill="url(#waves)"/>
+          <use href="#cat" transform="translate(116 385) scale(1.8)"/>
+          <rect x="205" y="290" width="68" height="28" fill="#fffae9" stroke="currentColor"/>
+          <text class="caption" x="239" y="308">明天见。</text>
+        </g><use href="#frame"/>
+      </g>
+    </defs>
+  </svg>
+
+  <header>
+    <div class="bar">
+      <div class="brand group"><svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="var(--green)"/><path d="M7 8q5-1 9 3 4-4 9-3v15q-5-1-9 2-4-3-9-2zM16 11v14" stroke="var(--on-green)" stroke-width="1.5" fill="none"/></svg><span>墨读</span></div>
+      <h1 aria-label="海风邮局 · 第 03 话 灯塔来信" title="海风邮局 · 第 03 话 灯塔来信">海风邮局<span>第 03 话<bdi class="chapter-name"> · 灯塔来信</bdi></span></h1>
+      <div class="group prefs" role="group" aria-label="预览设置">
+        <button id="hand" aria-label="切换为右手模式" title="切换为右手模式"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16M6 9v6"/></svg><span>左手</span></button>
+        <button id="theme" aria-label="切换夜间模式" title="切换夜间模式"><svg class="icon moon" aria-hidden="true" viewBox="0 0 24 24"><path d="M20 15A9 9 0 0 1 9 4a8.8 8.8 0 1 0 11 11Z"/></svg><svg class="icon sun" aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg></button>
+      </div>
+    </div>
+  </header>
+  <main>
+    <div id="flow" role="region" aria-label="漫画图文流，可上下滚动" tabindex="0"></div>
+    <div id="notice" class="notice" hidden aria-hidden="true"></div>
+    <div id="live" class="sr" role="status" aria-live="polite" aria-atomic="true"></div>
+  </main>
+  <footer>
+    <div class="bar" id="dock">
+      <div class="tools" role="group" aria-label="图片工具">
+        <div class="split">
+          <button id="rotate" aria-label="旋转图片" aria-describedby="angle" title="旋转图片，向右 90°"><svg class="icon" aria-hidden="true"><use href="#turn"/></svg><span class="label">旋转</span><span id="badge" aria-hidden="true">0°</span></button>
+          <i class="rule" aria-hidden="true"></i>
+          <button id="options" aria-haspopup="dialog" aria-controls="menu" aria-expanded="false" aria-label="旋转选项" title="旋转选项"><svg class="icon" aria-hidden="true"><use href="#down"/></svg></button>
+        </div>
+        <button id="fit" aria-label="适合窗口" aria-describedby="zoom" title="适合窗口"><svg class="icon" aria-hidden="true"><use href="#fitIcon"/></svg><span id="zoom">100%</span></button>
+        <button id="minus" aria-label="缩小" title="缩小"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg></button>
+        <button id="plus" aria-label="放大" title="放大"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg></button>
+        <button id="bookmark" aria-label="本卷书签" aria-pressed="false" title="本卷书签"><svg class="icon" aria-hidden="true"><use href="#flag"/></svg></button>
+      </div>
+      <p class="hint" id="hint">点旋转向右转 90°，展开箭头可向左转或重置</p>
+      <div class="steps" role="group" aria-label="图片进度">
+        <button id="prev" aria-label="上一张" title="上一张"><svg class="icon" aria-hidden="true"><use href="#back"/></svg></button>
+        <span><b id="current">01</b><span>/</span>03</span>
+        <button id="next" aria-label="下一张" title="下一张"><svg class="icon reverse" aria-hidden="true"><use href="#back"/></svg></button>
+      </div>
+    </div>
+    <span class="sr" id="angle"></span>
+  </footer>
+  <dialog id="menu" aria-labelledby="menuTitle" aria-describedby="scope">
+    <div class="group"><h2 id="menuTitle">旋转图片</h2><button id="close" aria-label="关闭旋转选项"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></svg></button></div>
+    <p id="scope"></p>
+    <div class="choices">
+      <button id="left" autofocus><svg class="icon reverse" aria-hidden="true"><use href="#turn"/></svg>向左 90°</button>
+      <button id="right"><svg class="icon" aria-hidden="true"><use href="#turn"/></svg>向右 90°</button>
+      <button id="reset"><svg class="icon" aria-hidden="true"><use href="#restore"/></svg>重置</button>
+    </div>
+    <button id="apply" aria-describedby="chapterNote">应用到本章</button>
+    <small id="chapterNote">本章 3 张图片将统一为当前角度，仅本次阅读有效。</small>
+    <button id="saveDefault" aria-describedby="defaultNote">设为全局默认</button>
+    <small id="defaultNote"></small>
+  </dialog>
+  <script>
+    'use strict';
+    const byId = id => document.getElementById(id);
+    const root = document.documentElement, flow = byId('flow'), menu = byId('menu');
+    const reduce = matchMedia('(prefers-reduced-motion: reduce)');
+    const phone = matchMedia('(max-width:599px)');
+    const defaultKey = 'modu.comic-rotate.preview.defaultAngle';
+    function savedAngle() {
+      try {
+        const value = Number(localStorage.getItem(defaultKey));
+        return [0,90,180,270].includes(value) ? value : 0;
+      } catch { return 0; }
+    }
+    const initialAngle = savedAngle();
+    const pages = ['围红围巾的猫遥望海上的灯塔','一封盖着红色火漆的信','海鸥带着信飞向灯塔'].map((alt,i) => {
+      const tile = document.createElement('div');
+      tile.className = 'tile';
+      tile.innerHTML = `<svg class="art" role="img" aria-label="第 ${i+1} 张，${alt}"><g><use href="#page${i+1}" x="-150" y="-215"/></g></svg>`;
+      flow.append(tile);
+      return {tile, svg:tile.firstChild, art:tile.querySelector('g'), angle:initialAngle};
+    });
+    let current = 0, zoom = 1, frame = 0, toastTimer;
+    function notify(text) {
+      byId('live').textContent = text;
+      byId('notice').textContent = text;
+      byId('notice').hidden = false;
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => byId('notice').hidden = true, 1400);
+    }
+    function controls() {
+      const angle = pages[current].angle;
+      byId('badge').textContent = `${angle}°`;
+      byId('angle').textContent = `第 ${current+1} 张，当前 ${angle}°，向右旋转 90°`;
+      byId('current').textContent = String(current+1).padStart(2,'0');
+      byId('prev').disabled = current === 0;
+      byId('next').disabled = current === pages.length-1;
+      byId('zoom').textContent = `${Math.round(zoom*100)}%`;
+      byId('minus').disabled = zoom <= .6;
+      byId('plus').disabled = zoom >= 2.5;
+      byId('fit').disabled = zoom === 1;
+      byId('hint').textContent = pages[current].tile.scrollWidth > pages[current].tile.clientWidth
+        ? '左右滑动查看整幅，旋转后自动适合窗口' : '点旋转向右转 90°，展开箭头可向左转或重置';
+    }
+    function center(i) {
+      const tile = pages[i].tile;
+      flow.scrollTop += tile.getBoundingClientRect().top - flow.getBoundingClientRect().top + (tile.offsetHeight-flow.clientHeight)/2;
+    }
+    // 旋转的外接矩形参与布局。过渡每一帧都能看见四角。
+    function layout(preview) {
+      const width = pages[0].tile.clientWidth, height = flow.clientHeight;
+      pages.forEach(({tile,svg,art,angle},i) => {
+        const degrees = i === current && preview !== undefined ? preview : angle;
+        const a = degrees * Math.PI/180, c = Math.abs(Math.cos(a)), s = Math.abs(Math.sin(a));
+        const w = 300*c + 430*s, h = 430*c + 300*s;
+        const scale = Math.min(width/w, (height-32)/h) * zoom;
+        svg.setAttribute('viewBox',`${-w/2} ${-h/2} ${w} ${h}`);
+        svg.setAttribute('width',w*scale);
+        svg.setAttribute('height',h*scale);
+        art.setAttribute('transform',`rotate(${degrees})`);
+        if (w*scale > width+1) {
+          tile.tabIndex = 0;
+          tile.setAttribute('aria-label',`第 ${i+1} 张，可左右滚动`);
+        } else {
+          tile.removeAttribute('tabindex');
+          tile.removeAttribute('aria-label');
+        }
+      });
+      const edge = p => `${Math.max(16,(height-p.tile.offsetHeight)/2)}px`;
+      flow.style.paddingTop = edge(pages[0]);
+      flow.style.paddingBottom = edge(pages.at(-1));
+      center(current);
+    }
+    function settle() {
+      cancelAnimationFrame(frame);
+      frame = 0;
+      layout();
+      controls();
+    }
+    function closeMenu() {
+      if (menu.open) menu.close();
+    }
+    function rotate(delta) {
+      closeMenu();
+      const page = pages[current], start = page.angle;
+      page.angle = (start + delta + 360) % 360;
+      zoom = 1;
+      pages.forEach(p => p.tile.scrollLeft = 0);
+      settle();
+      notify(page.angle ? `已旋转 ${page.angle}°` : '已重置为 0°');
+      if (reduce.matches || !delta) return;
+      const t0 = performance.now();
+      function tick(now) {
+        const t = Math.min(1,Math.max(0,(now-t0)/200));
+        if (t === 1) return settle();
+        layout(start + delta*(1-(1-t)**3));
+        frame = requestAnimationFrame(tick);
+      }
+      tick(t0);
+    }
+    function magnify(value) {
+      zoom = Math.min(2.5, Math.max(.6,value));
+      settle();
+      pages.forEach(p => p.tile.scrollLeft = (p.tile.scrollWidth-p.tile.clientWidth)/2);
+      notify(`缩放 ${Math.round(zoom*100)}%`);
+    }
+    function step(direction) {
+      current = Math.min(pages.length-1,Math.max(0,current+direction));
+      settle();
+      notify(`第 ${current+1} 张，${pages[current].angle}°`);
+    }
+    flow.onscroll = () => {
+      if (frame || menu.open) return;
+      const mid = flow.getBoundingClientRect().top + flow.clientHeight/2;
+      let nearest = current, distance = Infinity;
+      pages.forEach(({tile},i) => {
+        const box = tile.getBoundingClientRect();
+        const d = Math.max(0,box.top-mid,mid-box.bottom);
+        if (d < distance) { nearest = i; distance = d; }
+      });
+      if (nearest !== current) { current = nearest; controls(); }
+    };
+    byId('rotate').onclick = () => rotate(90);
+    byId('left').onclick = () => rotate(-90);
+    byId('right').onclick = () => rotate(90);
+    byId('reset').onclick = () => rotate([0,-90,-180,90][pages[current].angle/90]);
+    byId('apply').onclick = () => {
+      closeMenu();
+      const target = pages[current].angle;
+      pages.forEach(p => { p.angle = target; p.tile.scrollLeft = 0; });
+      zoom = 1;
+      settle();
+      notify(`已将本章 3 张图片设为 ${target}°`);
+    };
+    byId('saveDefault').onclick = () => {
+      const target = pages[current].angle;
+      closeMenu();
+      try {
+        localStorage.setItem(defaultKey,String(target));
+        notify(`全局默认已设为 ${target}°，下次阅读生效`);
+      } catch { notify('浏览器未允许本地保存，当前阅读不受影响'); }
+    };
+    byId('minus').onclick = () => magnify(zoom/1.25);
+    byId('plus').onclick = () => magnify(zoom*1.25);
+    byId('fit').onclick = () => magnify(1);
+    byId('prev').onclick = () => step(-1);
+    byId('next').onclick = () => step(1);
+    byId('bookmark').onclick = event => {
+      const b = event.currentTarget, marked = b.getAttribute('aria-pressed') === 'true';
+      b.setAttribute('aria-pressed',String(!marked));
+      notify(marked ? '已移除本卷书签' : '已添加本卷书签');
+    };
+    byId('theme').onclick = event => {
+      const dark = root.dataset.theme === 'light';
+      root.dataset.theme = dark ? 'dark' : 'light';
+      const b = event.currentTarget;
+      b.title = dark ? '切换日间模式' : '切换夜间模式';
+      b.setAttribute('aria-label',b.title);
+      notify(dark ? '夜间模式' : '日间模式');
+    };
+    byId('hand').onclick = event => {
+      closeMenu();
+      const right = root.dataset.hand === 'left', b = event.currentTarget;
+      root.dataset.hand = right ? 'right' : 'left';
+      // 同时改变 DOM 次序，保持镜像后的键盘顺序与视觉一致。
+      for (const group of document.querySelectorAll('#dock,.tools,.split')) group.append(...Array.from(group.children).reverse());
+      b.querySelector('svg').classList.toggle('reverse',right);
+      b.querySelector('span').textContent = right ? '右手' : '左手';
+      b.title = right ? '切换为左手模式' : '切换为右手模式';
+      b.setAttribute('aria-label',b.title);
+      notify(right ? '右手模式' : '左手模式');
+    };
+    // 窄屏把翻图移到标题旁。复用同一组控件，键盘顺序跟随视觉位置。
+    function positionSteps() {
+      const steps = document.querySelector('.steps'), focused = document.activeElement;
+      if (phone.matches) document.querySelector('.prefs').before(steps);
+      else if (root.dataset.hand === 'left') byId('dock').append(steps);
+      else byId('dock').prepend(steps);
+      if (steps.contains(focused)) focused.focus({preventScroll:true});
+    }
+    function positionMenu() {
+      if (!menu.open) return;
+      if (innerWidth < 600) { menu.style.left = menu.style.bottom = '0px'; return; }
+      const rect = byId('options').getBoundingClientRect();
+      const x = root.dataset.hand === 'left' ? rect.left : rect.right-menu.offsetWidth;
+      menu.style.left = `${Math.max(12,Math.min(x,innerWidth-menu.offsetWidth-12))}px`;
+      menu.style.bottom = `${Math.min(innerHeight-rect.top+10,innerHeight-menu.offsetHeight-12)}px`;
+    }
+    byId('options').onclick = () => {
+      if (frame) settle();
+      const angle = pages[current].angle;
+      byId('scope').textContent = `仅第 ${current+1} 张 · 当前 ${angle}°`;
+      byId('reset').disabled = !angle;
+      byId('apply').textContent = `应用到本章 · ${angle}°`;
+      byId('saveDefault').textContent = `设为全局默认 · ${angle}°`;
+      byId('defaultNote').textContent = `当前默认 ${savedAngle()}°。保存在此浏览器，下次打开时生效。`;
+      byId('options').setAttribute('aria-expanded','true');
+      menu.showModal();
+      positionMenu();
+    };
+    byId('close').onclick = closeMenu;
+    menu.onclick = event => {
+      const box = menu.getBoundingClientRect();
+      if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) closeMenu();
+    };
+    menu.onclose = () => { byId('options').setAttribute('aria-expanded','false'); byId('options').focus({preventScroll:true}); };
+    reduce.addEventListener('change',() => { if (frame) settle(); });
+    phone.addEventListener('change',positionSteps);
+    positionSteps();
+    new ResizeObserver(() => { settle(); positionMenu(); }).observe(flow,{box:'border-box'});
+    settle();
+  </script>
+</body>
+</html>

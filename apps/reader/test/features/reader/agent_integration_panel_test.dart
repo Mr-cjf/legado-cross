@@ -23,6 +23,7 @@ import 'package:legado_cross/features/reader/presentation/draft_review_dialog.da
 import 'package:legado_cross/features/reader/presentation/reader_shell.dart';
 import 'package:legado_cross/features/reader/presentation/reader_theme.dart';
 import 'package:legado_cross/features/reader/presentation/shelf_components.dart';
+import 'package:legado_cross/features/reader/presentation/sidebar_navigation.dart';
 import 'package:legado_cross/services/agent/source_draft_models.dart';
 import 'package:legado_cross/services/debug_ws/debug_ws.dart';
 import 'package:legado_cross/services/mcp/mcp.dart';
@@ -345,11 +346,6 @@ Future<void> _scrollToCard(WidgetTester tester, Finder card) async {
   await tester.pumpAndSettle();
 }
 
-Future<void> _openPanelFromEntry(WidgetTester tester) async {
-  await tester.tap(find.byKey(const ValueKey<String>('agent-entry-button')));
-  await tester.pumpAndSettle();
-}
-
 // ---------------------------------------------------------------------------
 // 内嵌 dsh 模式的面板测试装配
 //
@@ -655,24 +651,41 @@ void main() {
         .setMockMethodCallHandler(SystemChannels.platform, null);
   });
 
-  testWidgets('compact（宽 500）：顶部第三个按钮打开底部 sheet，高约 88%', (tester) async {
+  testWidgets('compact（宽 500）：移动档悬浮抽屉收起，Agent 入口进入设置 Agent 组', (tester) async {
     final env = await _prepareEnv(tester);
     await _pumpShelf(tester, env, width: 500, height: 900);
 
-    // 手机档取消底部导航：改为 72px 图标栏侧栏，标题栏仍有 Agent 入口按钮。
-    expect(find.byType(ShelfSidebar), findsOneWidget);
-    expect(tester.getSize(find.byType(ShelfSidebar)).width, ShelfSidebar.phoneRailWidth);
+    // 手机档侧栏改为悬浮抽屉：默认收起不占位，宽度按抽屉规格。
+    expect(
+      find.byKey(const ValueKey<String>('shelf-menu-button')),
+      findsOneWidget,
+    );
+    final sidebar = find.byType(ShelfSidebar);
+    expect(sidebar, findsOneWidget);
+    expect(tester.widget<ShelfSidebar>(sidebar).overlayDrawer, isTrue);
+    expect(
+      tester.getSize(sidebar).width,
+      closeTo(sidebarDrawerWidthFor(500), 0.5),
+    );
     final entry = find.byKey(const ValueKey<String>('agent-entry-button'));
     expect(entry, findsOneWidget);
     expect(find.byIcon(Icons.hub_rounded), findsOneWidget);
 
-    await _openPanelFromEntry(tester);
-    expect(find.byType(AgentIntegrationPanel), findsOneWidget);
-    final size = tester.getSize(find.byType(AgentIntegrationPanel));
-    expect(size.height, closeTo(900 * 0.88, 1));
+    await tester.tap(entry);
+    await tester.pumpAndSettle();
+    // 入口改走统一设置路由的「Agent 与运行时」组，不再弹接入面板。
+    expect(
+      find.byKey(const ValueKey<String>('settings-detail-agent')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey<String>('settings-agent-section')),
+      findsOneWidget,
+    );
+    expect(find.byType(AgentIntegrationPanel), findsNothing);
   });
 
-  testWidgets('medium（宽 800）：rail 侧栏 + 入口按钮 + 品牌行状态点，对话框宽 640 高约 86%', (tester) async {
+  testWidgets('medium（宽 800）：顶栏状态点 + 入口按钮，点击进入设置 Agent 组', (tester) async {
     final env = await _prepareEnv(tester);
     await _pumpShelf(tester, env, width: 800, height: 1000);
 
@@ -682,33 +695,48 @@ void main() {
     );
     final dot = find.byKey(const ValueKey<String>('agent-status-dot'));
     expect(dot, findsOneWidget);
-    // 中屏（600–1199）侧栏收为 80px 图标栏，不显示带字的 AGENT 接入块。
+    // 中屏（600–1199）侧栏改为悬浮抽屉（overlay）：抽屉内保留带字的 AGENT 接入块。
     final sidebar = find.byType(ShelfSidebar);
     expect(sidebar, findsOneWidget);
-    expect(tester.widget<ShelfSidebar>(sidebar).rail, isTrue);
-    expect(tester.getSize(sidebar).width, closeTo(ShelfSidebar.railWidth, 0.5));
+    expect(tester.widget<ShelfSidebar>(sidebar).overlayDrawer, isTrue);
+    expect(
+      tester.getSize(sidebar).width,
+      closeTo(sidebarDrawerWidthFor(800), 0.5),
+    );
     expect(
       find.byKey(const ValueKey<String>('agent-sidebar-tile')),
-      findsNothing,
+      findsOneWidget,
     );
 
     await tester.tap(dot);
     await tester.pumpAndSettle();
-    expect(find.byType(AgentIntegrationPanel), findsOneWidget);
-    final size = tester.getSize(find.byType(AgentIntegrationPanel));
-    expect(size.width, closeTo(640, 1));
-    expect(size.height, closeTo(1000 * 0.86, 1));
-
-    await tester.tap(find.byTooltip('关闭'));
-    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey<String>('settings-detail-agent')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey<String>('settings-agent-section')),
+      findsOneWidget,
+    );
     expect(find.byType(AgentIntegrationPanel), findsNothing);
+
+    // 快捷入口直达分组：返回直接回到书架。
+    await tester.tap(find.byKey(const ValueKey<String>('settings-back')));
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey<String>('settings-detail-agent')),
+      findsNothing,
+    );
+    expect(find.byType(ShelfSidebar), findsOneWidget);
   });
 
-  testWidgets('expanded（宽 1200）：侧栏 AGENT 接入块打开右侧 420 宽面板', (tester) async {
+  testWidgets('expanded（宽 1200）：侧栏 AGENT 接入块进入设置 Agent 组', (tester) async {
     final env = await _prepareEnv(tester);
     await _pumpShelf(tester, env, width: 1200, height: 900);
 
-    expect(find.byType(ShelfSidebar), findsOneWidget);
+    final sidebar = find.byType(ShelfSidebar);
+    expect(sidebar, findsOneWidget);
+    expect(tester.widget<ShelfSidebar>(sidebar).overlayDrawer, isFalse);
     expect(
       find.byKey(const ValueKey<String>('agent-entry-button')),
       findsNothing,
@@ -719,16 +747,20 @@ void main() {
 
     await tester.tap(tile);
     await tester.pumpAndSettle();
-    expect(find.byType(AgentIntegrationPanel), findsOneWidget);
-    final size = tester.getSize(find.byType(AgentIntegrationPanel));
-    expect(size.width, closeTo(420, 1));
-    expect(size.height, closeTo(900, 1));
+    expect(
+      find.byKey(const ValueKey<String>('settings-detail-agent')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey<String>('settings-agent-section')),
+      findsOneWidget,
+    );
+    expect(find.byType(AgentIntegrationPanel), findsNothing);
   });
 
   testWidgets('面板渲染：状态药丸、两端点、Token 遮蔽 12 点与空态文案', (tester) async {
     final env = await _prepareEnv(tester);
-    await _pumpShelf(tester, env, width: 500, height: 900);
-    await _openPanelFromEntry(tester);
+    await _pumpPanel(tester, env.agent);
 
     expect(find.text('Agent 接入'), findsWidgets);
     expect(find.text('接入模式'), findsOneWidget);
@@ -752,8 +784,7 @@ void main() {
 
   testWidgets('Token：查看后显示明文，5 秒后自动回遮；复制弹出「已复制」', (tester) async {
     final env = await _prepareEnv(tester);
-    await _pumpShelf(tester, env, width: 500, height: 900);
-    await _openPanelFromEntry(tester);
+    await _pumpPanel(tester, env.agent);
 
     final mcpToken = env.agent.mcpToken;
     expect(find.text(mcpToken), findsNothing);
@@ -791,8 +822,7 @@ void main() {
     });
     final (verifiedId, unverifiedId) = ids!;
 
-    await _pumpShelf(tester, env, width: 500, height: 900);
-    await _openPanelFromEntry(tester);
+    await _pumpPanel(tester, env.agent);
     final listView = find.descendant(
       of: find.byType(AgentIntegrationPanel),
       matching: find.byType(ListView),
@@ -870,8 +900,7 @@ void main() {
       await env.agent.refreshDrafts();
     });
 
-    await _pumpShelf(tester, env, width: 500, height: 900);
-    await _openPanelFromEntry(tester);
+    await _pumpPanel(tester, env.agent);
 
     await tester.ensureVisible(find.widgetWithText(FilledButton, '确认保存'));
     await tester.pumpAndSettle();
@@ -917,8 +946,7 @@ void main() {
       await env.agent.refreshDrafts();
     });
 
-    await _pumpShelf(tester, env, width: 500, height: 900);
-    await _openPanelFromEntry(tester);
+    await _pumpPanel(tester, env.agent);
     await tester.ensureVisible(find.widgetWithText(FilledButton, '确认保存'));
     await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(FilledButton, '确认保存'));
@@ -943,8 +971,7 @@ void main() {
       await env.agent.refreshDrafts();
     });
 
-    await _pumpShelf(tester, env, width: 500, height: 900);
-    await _openPanelFromEntry(tester);
+    await _pumpPanel(tester, env.agent);
 
     expect(find.text('删除'), findsOneWidget);
     expect(find.text('确认保存'), findsOneWidget);
@@ -1045,7 +1072,8 @@ void main() {
       findsNothing,
     );
 
-    await _openPanelFromEntry(tester);
+    // 面板由设置 / 助手等场景独立呈现；直接铺满渲染，进入即刷新草案。
+    await _pumpPanel(tester, env.agent);
     await _driveIo(
       tester,
       until: () => env.agent.pendingCount == 1,
@@ -1058,8 +1086,8 @@ void main() {
     expect(card, findsOneWidget);
     expect(find.descendant(of: card, matching: find.text('候选源')), findsOneWidget);
 
-    await tester.tap(find.byTooltip('关闭'));
-    await tester.pumpAndSettle();
+    // 回到书架：入口徽标随待确认草案数更新。
+    await _pumpShelf(tester, env, width: 500, height: 900);
     expect(
       find.descendant(
         of: find.byType(AgentEntryButton),
@@ -1071,8 +1099,7 @@ void main() {
 
   testWidgets('面板刷新按钮：重新读取新增草案并更新列表', (tester) async {
     final env = await _prepareEnv(tester);
-    await _pumpShelf(tester, env, width: 500, height: 900);
-    await _openPanelFromEntry(tester);
+    await _pumpPanel(tester, env.agent);
     await _driveIo(
       tester,
       until: () => find.textContaining('暂无草案').evaluate().isNotEmpty,
@@ -1129,32 +1156,18 @@ void main() {
     expect(env.agent.pendingCount, 1);
   });
 
-  testWidgets('compact 外壳：SnackBar 渲染在面板内 BottomSheet 中（不被 modal 遮挡）', (
+  testWidgets('面板 SnackBar 反馈：复制令牌提示「已复制」', (
     tester,
   ) async {
     final env = await _prepareEnv(tester);
-    await _pumpShelf(tester, env, width: 500, height: 900);
-    await _openPanelFromEntry(tester);
+    await _pumpPanel(tester, env.agent);
 
     await tester.tap(find.text('复制').first);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
 
-    final snack = find.descendant(
-      of: find.byType(BottomSheet),
-      matching: find.text('已复制'),
-    );
-    expect(snack, findsOneWidget);
-    // SnackBar 属于 BottomSheet 内局部 Scaffold（而非被 modal 遮挡的根 Scaffold）。
-    final sheetScaffold = find.descendant(
-      of: find.byType(BottomSheet),
-      matching: find.byType(Scaffold),
-    );
-    expect(sheetScaffold, findsOneWidget);
-    expect(
-      find.descendant(of: sheetScaffold, matching: find.byType(SnackBar)),
-      findsOneWidget,
-    );
+    expect(find.text('已复制'), findsOneWidget);
+    expect(find.byType(SnackBar), findsOneWidget);
     await tester.pump(const Duration(seconds: 4));
   });
 
@@ -1171,8 +1184,7 @@ void main() {
     }))!;
     expect(env.agent.drafts.single.status.name, 'applied');
 
-    await _pumpShelf(tester, env, width: 500, height: 900);
-    await _openPanelFromEntry(tester);
+    await _pumpPanel(tester, env.agent);
     await _driveIo(tester);
     final card = find.byKey(ValueKey<String>('draft-card-$id'));
     await _scrollToCard(tester, card);
@@ -1215,8 +1227,7 @@ void main() {
       return d.id;
     }))!;
 
-    await _pumpShelf(tester, env, width: 500, height: 900);
-    await _openPanelFromEntry(tester);
+    await _pumpPanel(tester, env.agent);
     await _driveIo(tester);
     final card = find.byKey(ValueKey<String>('draft-card-$id'));
     await _scrollToCard(tester, card);
@@ -1282,8 +1293,7 @@ void main() {
       return d.id;
     }))!;
 
-    await _pumpShelf(tester, env, width: 500, height: 900);
-    await _openPanelFromEntry(tester);
+    await _pumpPanel(tester, env.agent);
     await _driveIo(tester);
     final card = find.byKey(ValueKey<String>('draft-card-$id'));
     await _scrollToCard(tester, card);
@@ -1454,8 +1464,7 @@ void main() {
 
   testWidgets('轮换令牌成功后：回遮对应令牌并取消旧回遮计时器', (tester) async {
     final env = await _prepareEnv(tester);
-    await _pumpShelf(tester, env, width: 500, height: 900);
-    await _openPanelFromEntry(tester);
+    await _pumpPanel(tester, env.agent);
 
     final oldMcp = env.agent.mcpToken;
     await tester.tap(find.text('查看').first);
@@ -1488,8 +1497,7 @@ void main() {
     final env = await _prepareEnv(tester);
     await tester.runAsync(() => env.agent.setEnabled(true));
     env.host.throwOnStart = true;
-    await _pumpShelf(tester, env, width: 500, height: 900);
-    await _openPanelFromEntry(tester);
+    await _pumpPanel(tester, env.agent);
 
     await tester.tap(find.text('轮换').first);
     await tester.pumpAndSettle();
@@ -1560,8 +1568,7 @@ void main() {
     }))!;
     addTearDown(c.dispose);
 
-    await _pumpShelf(tester, env, width: 500, height: 900, agent: c);
-    await _openPanelFromEntry(tester);
+    await _pumpPanel(tester, c);
     await _driveIo(tester);
     final card = find.byKey(ValueKey<String>('draft-card-${c.drafts.single.id}'));
     await _scrollToCard(tester, card);
@@ -1625,15 +1632,13 @@ void main() {
     expect(entrySize.width, greaterThanOrEqualTo(44));
     expect(entrySize.height, greaterThanOrEqualTo(44));
 
-    await tester.tap(find.byKey(const ValueKey<String>('agent-entry-button')));
-    await tester.pumpAndSettle();
+    // 面板按钮（刷新 / 关闭）保持 ≥44 点击区：面板独立铺满渲染。
+    await _pumpPanel(tester, env.agent);
     for (final tip in ['刷新草案', '关闭']) {
       final size = tester.getSize(find.byTooltip(tip));
       expect(size.width, greaterThanOrEqualTo(44), reason: tip);
       expect(size.height, greaterThanOrEqualTo(44), reason: tip);
     }
-    await tester.tap(find.byTooltip('关闭'));
-    await tester.pumpAndSettle();
 
     // expanded 侧栏块最小高度 ≥44 且带按钮语义。
     await _pumpShelf(tester, env, width: 1200, height: 900);
@@ -1668,7 +1673,13 @@ void main() {
     ).first;
     final box = tester.getSize(container);
     expect(box.width, greaterThanOrEqualTo(box.height));
-    expect(find.text('Agent 接入'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(AgentEntryButton),
+        matching: find.text('Agent 接入'),
+      ),
+      findsOneWidget,
+    );
   });
 
   testWidgets('320px 宽 + textScale 2.0：面板冒烟不溢出', (tester) async {
@@ -1769,8 +1780,7 @@ void main() {
       return draft.id;
     }))!;
 
-    await _pumpShelf(tester, env, width: 500, height: 900);
-    await _openPanelFromEntry(tester);
+    await _pumpPanel(tester, env.agent);
     await _driveIo(tester);
 
     Future<void> verifyCard() async {
@@ -1828,8 +1838,7 @@ void main() {
 
   testWidgets('连续两次轮换：每次都有成功提示，reveal 保持隐藏', (tester) async {
     final env = await _prepareEnv(tester);
-    await _pumpShelf(tester, env, width: 500, height: 900);
-    await _openPanelFromEntry(tester);
+    await _pumpPanel(tester, env.agent);
 
     Future<void> rotate(String previousToken) async {
       await tester.tap(find.text('轮换').first);
@@ -1889,8 +1898,7 @@ void main() {
     addTearDown(raw.dispose);
     expect(raw.initialized, isFalse);
 
-    await _pumpShelf(tester, env, width: 500, height: 900, agent: raw);
-    await _openPanelFromEntry(tester);
+    await _pumpPanel(tester, raw);
     await tester.pumpAndSettle();
 
     final selector = tester.widget<SegmentedButton<AgentMode>>(
@@ -1981,6 +1989,33 @@ void main() {
       await _pumpPanel(tester, env.controller);
 
       await _tapSegment(tester, '内嵌 dsh');
+      // 首装必须用户确认：切到内嵌只读检查安装条件，不触发下载。
+      await _driveIo(
+        tester,
+        until: () => env.controller.installNeedsConfirmation,
+        snapshot: () =>
+            'needsConfirm=${env.controller.installNeedsConfirmation} '
+            'installCalls=${env.installer.installCalls}',
+      );
+      expect(env.installer.installCalls, 0);
+
+      // 面板内安装卡：点「下载并安装」并在确认对话框接受后才开始下载。
+      final confirmButton = find.byKey(
+        const ValueKey<String>('dsh-install-confirm-button'),
+      );
+      expect(confirmButton, findsOneWidget);
+      await tester.ensureVisible(confirmButton);
+      await tester.pumpAndSettle();
+      await tester.tap(confirmButton);
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey<String>('dsh-install-confirm-dialog')),
+        findsOneWidget,
+      );
+      await tester.tap(
+        find.byKey(const ValueKey<String>('dsh-install-accept-button')),
+      );
+      await tester.pump();
       await _driveIo(
         tester,
         until: () =>

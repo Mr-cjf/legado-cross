@@ -406,7 +406,31 @@
       }
     }
 
-    function showConnection() {
+    // 设置模块接线：09b-settings.js 是自包含 IIFE、不导出 API；切到 profile 视图后点击 #settings-index
+    // 对应项，交给 09b 的 document 级 click 委托切换分组（不重复创建 #connection-panel，不联网）。
+    function openSettingsGroup(group, options) {
+      const settings = options || {};
+      if (typeof go === 'function') go('profile');
+      const index = document.getElementById('settings-index');
+      const item = index ? index.querySelector('[data-settings-group="' + group + '"]') : null;
+      if (item) item.click();
+      const panel = document.querySelector('[data-settings-panel="' + group + '"]');
+      if (!panel) return null;
+      const task = settings.task ? panel.querySelector('[data-settings-task="' + settings.task + '"]') : null;
+      const target = task || panel;
+      if (task) {
+        task.setAttribute('tabindex', '-1');
+        try { task.focus({ preventScroll: true }); } catch (_) {}
+      }
+      // go() 会在下一帧滚回视图记录位置；等它执行后再滚动，避免把目标卡滚出视口。
+      requestAnimationFrame(() => {
+        try { target.scrollIntoView({ block: task ? 'center' : 'start' }); } catch (_) {}
+      });
+      return target;
+    }
+
+    // 旧「Agent 接入」弹窗保留兼容；当前无调用方（data-agent-mode 按钮只在旧弹窗内生成）。
+    function showConnectionDialog() {
       const mode = normalizeAgentMode();
       if (connectionRuntime.mode !== mode) {
         clearConnectionTimer();
@@ -433,6 +457,9 @@
       renderConnectionChrome();
     }
 
+    // connect 动作：收敛到「设置 → Agent 与运行时」分组。
+    function showConnection() { return openSettingsGroup('agent'); }
+
     document.addEventListener('click', event => {
       const target = event.target instanceof Element ? event.target : null;
       if (!target) return;
@@ -449,4 +476,12 @@
     if (document.readyState === 'complete') setTimeout(initConnectionChrome, 0);
     else window.addEventListener('load', initConnectionChrome);
 
-    function showUpdate(runtime=false) {showDialog(runtime?'运行时更新':'应用更新',`<div style="color:var(--green);margin:13px 0 18px">${icon('update')}</div><p class="detail-intro">当前未连接${runtime?'运行时管理':'应用更新'}服务，无法检查新版本。</p><p class="dialog-intro" style="margin-top:14px">你可以继续体验书架与离线阅读。正式应用中的更新会在你确认后再下载。</p><div class="dialog-actions"><button class="button primary" data-close>知道了</button></div>`);}
+    // runtime-update 定位 Agent 组的运行时卡；update 打开应用更新组，两类更新分列。
+    function showUpdate(runtime=false) {
+      return runtime
+        ? openSettingsGroup('agent',{task:'agent'})
+        : openSettingsGroup('app',{task:'app'});
+    }
+
+    // 旧更新提示弹窗保留兼容；当前无调用方（update / runtime-update 均改走设置分组）。
+    function showUpdateDialog(runtime=false) {showDialog(runtime?'运行时更新':'应用更新',`<div style="color:var(--green);margin:13px 0 18px">${icon('update')}</div><p class="detail-intro">当前未连接${runtime?'运行时管理':'应用更新'}服务，无法检查新版本。</p><p class="dialog-intro" style="margin-top:14px">你可以继续体验书架与离线阅读。正式应用中的更新会在你确认后再下载。</p><div class="dialog-actions"><button class="button primary" data-close>知道了</button></div>`);}

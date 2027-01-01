@@ -755,7 +755,24 @@ void main() {
       };
       await _pumpGate(tester, env, chat.controller);
 
+      // 切换模式只读不下载：先落到内嵌模式并进入待确认态，再由确认入口首装。
       unawaited(env.agent.setMode(AgentMode.embedded));
+      await _driveIo(
+        tester,
+        until: () =>
+            env.agent.mode == AgentMode.embedded &&
+            !env.agent.busy &&
+            env.agent.installNeedsConfirmation,
+        snapshot: () =>
+            'mode=${env.agent.mode}, busy=${env.agent.busy}, '
+            'needsConfirmation=${env.agent.installNeedsConfirmation}',
+      );
+      expect(
+        env.agent.installNeedsConfirmation,
+        isTrue,
+        reason: '切换模式不自动下载运行时，首装需用户确认',
+      );
+      unawaited(env.agent.confirmEmbeddedInstall());
       await _driveIo(
         tester,
         until: () => find.textContaining('25%').evaluate().isNotEmpty,
@@ -838,17 +855,23 @@ void main() {
       expect(_key('shelf-embedded-agent-button'), findsNothing);
       expect(_key('shelf-embedded-agent-button-desktop'), findsNothing);
 
-      // 切到手机视口：书架图标栏侧栏提供第 4 项「AI 助手」。
+      // 切到手机视口：悬浮抽屉的导航提供第 4 项「AI 助手」。
       tester.view.physicalSize = const Size(390, 844);
       await tester.pumpAndSettle();
+      await tester.tap(_key('shelf-menu-button'));
+      await tester.pumpAndSettle();
       final entry = find.byKey(const ValueKey<String>('shelf-nav-assistant'));
-      expect(entry, findsOneWidget, reason: '手机书架图标栏应提供 AI 助手入口');
+      expect(entry, findsOneWidget, reason: '手机书架抽屉应提供 AI 助手入口');
       await tester.tap(entry);
       await tester.pumpAndSettle();
 
       expect(find.byType(AiAssistantTab), findsOneWidget);
       expect(_key('ai-assistant-not-embedded'), findsOneWidget);
-      expect(find.textContaining('Agent 接入'), findsWidgets);
+      expect(
+        find.textContaining('Agent 与运行时'),
+        findsWidgets,
+        reason: '未启用内嵌时提示到统一设置页的「Agent 与运行时」分组切换',
+      );
       expect(find.byType(EmbeddedAgentGate), findsNothing);
     });
 
@@ -865,9 +888,15 @@ void main() {
       await _pumpShelf(tester, env);
       expect(_key('shelf-embedded-agent-button'), findsNothing);
 
+      // 书架「Agent 接入」入口已统一到设置路由的「Agent 与运行时」分组。
       await tester.tap(_key('agent-entry-button'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('外接 dsh'));
+      expect(
+        _key('settings-agent-section'),
+        findsOneWidget,
+        reason: '书架入口应打开统一设置页的 Agent 分组',
+      );
+      unawaited(env.agent.setMode(AgentMode.external));
       await _driveIo(
         tester,
         until: () => env.agent.mode == AgentMode.external,
@@ -875,6 +904,7 @@ void main() {
       );
       expect(env.agent.mode, AgentMode.external);
       expect(_key('shelf-embedded-agent-button'), findsNothing);
+      expect(_key('shelf-embedded-agent-button-desktop'), findsNothing);
     });
   });
 }

@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/foundation.dart'
     show debugDefaultTargetPlatformOverride;
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
@@ -26,9 +28,9 @@ import '../../core/parser/parser_test_support.dart';
 
 // ReaderShell 跨断点回归：真实 ReaderApp / ReaderShell + 真实书架、发现、书源管理、搜书页，
 // 离线内存存储 + 假书源搜索，不触网、不调用模型、不读写用户数据。
-// 覆盖壳层在 599/600（底栏↔80px rail）与 1199/1200（80px↔232px 侧栏）切换时：
+// 覆盖壳层在 599/600（手机↔平板悬浮抽屉）与 1199/1200（平板悬浮抽屉↔桌面 232px 常驻侧栏）切换时：
 // - 非首页 tab 保留，筛选输入与所属 State 保持；
-// - 可见输入不越过导航区域，无双底栏 / 双侧栏；
+// - 手机 / 平板抽屉占 0 宽（正文满宽），收起时在屏外；可见输入不越过导航区域，无双底栏 / 双侧栏；
 // - 可从非首页 tab 返回书架；
 // - 桌面 Ctrl+K 真实打开搜书、提交查询并返回书架。
 
@@ -151,9 +153,23 @@ List<Object> _drainExceptions(WidgetTester tester) {
   return errors;
 }
 
-/// 侧栏入口按 ModuAction 语义标签点击：手机图标栏收起时不渲染文字。
-Future<void> _tapNav(WidgetTester tester, String label) =>
-    _tapFinder(tester, _shelfNav(label).last);
+/// 展开移动档悬浮抽屉：抽屉默认收起在屏外，点击屏内边缘把手展开后再点导航。
+Future<void> _openDrawer(WidgetTester tester) async {
+  final handle = find
+      .byKey(const ValueKey<String>('sidebar-edge-handle'))
+      .hitTestable();
+  expect(handle, findsOneWidget, reason: '移动档收起时应在屏内提供边缘把手');
+  await tester.tap(handle);
+  await tester.pumpAndSettle();
+}
+
+/// 侧栏入口按 ModuAction 语义标签点击：移动档先展开悬浮抽屉，桌面常驻侧栏直接点。
+Future<void> _tapNav(WidgetTester tester, String label) async {
+  if (tester.view.physicalSize.width < 1200) {
+    await _openDrawer(tester);
+  }
+  await _tapFinder(tester, _shelfNav(label).last);
+}
 
 Future<void> _focusInsideShelf(WidgetTester tester) async {
   for (var i = 0; i < 12; i++) {
@@ -201,13 +217,26 @@ void _expectOnShelf(WidgetTester tester, {required Size viewport}) {
   );
   expect(find.byType(DiscoverPage), findsNothing);
   expect(find.byType(BookSourcesPage), findsNothing);
-  // 全档位取消底部标签栏：书架自带一套侧栏，手机 72px、平板 80px、桌面 232px。
+  // 全档位取消底部标签栏：书架自带一套侧栏；手机 / 平板为悬浮抽屉（宽 min(84vw,320)，
+  // 默认收起在屏外，正文满宽），桌面 ≥1200 常驻 232px。
   expect(find.byType(NavigationBar), findsNothing, reason: '书架不再使用底部标签栏');
   expect(find.byType(ShelfSidebar), findsOneWidget);
-  final expectedWidth = viewport.width < 600
-      ? 72.0
-      : (viewport.width >= 1200 ? 232.0 : 80.0);
-  expect(tester.getSize(find.byType(ShelfSidebar)).width, expectedWidth);
+  final overlay = viewport.width < 1200;
+  final drawerWidth = math.min(viewport.width * 0.84, 320.0);
+  expect(
+    tester.getSize(find.byType(ShelfSidebar)).width,
+    overlay ? drawerWidth : 232.0,
+  );
+  expect(
+    tester.getTopLeft(find.byType(ShelfSidebar)).dx,
+    overlay ? -drawerWidth : 0,
+    reason: overlay ? '移动档抽屉默认收起在屏外' : '桌面 232px 侧栏常驻贴左缘',
+  );
+  final workspace = tester.getRect(
+    find.byKey(const ValueKey('shelf-workspace')),
+  );
+  expect(workspace.left, overlay ? 0 : 232, reason: '手机 / 平板正文满宽，桌面让出 232px');
+  expect(workspace.width, overlay ? viewport.width : viewport.width - 232);
   expect(
     _sidebarBoxes(tester, find.byType(ShelfPage)),
     findsOneWidget,
@@ -237,11 +266,11 @@ void _expectShellTab(
   expect(inputController.text, input, reason: '跨断点应保留筛选输入内容');
 
   final fieldRect = tester.getRect(field);
-  final sidebarWidth = viewport.width < 600
-      ? 72.0
-      : (viewport.width >= 1200 ? 232.0 : 80.0);
+  final overlay = viewport.width < 1200;
+  final drawerWidth = math.min(viewport.width * 0.84, 320.0);
+  final sidebarWidth = overlay ? drawerWidth : 232.0;
   expect(field.hitTestable(), findsOneWidget, reason: '筛选输入应保持可见可交互');
-  expect(fieldRect.left, greaterThanOrEqualTo(sidebarWidth));
+  expect(fieldRect.left, greaterThanOrEqualTo(overlay ? 0 : sidebarWidth));
   expect(fieldRect.right, lessThanOrEqualTo(viewport.width));
   expect(fieldRect.top, greaterThanOrEqualTo(0));
   expect(fieldRect.bottom, lessThanOrEqualTo(viewport.height));
@@ -251,10 +280,14 @@ void _expectShellTab(
   expect(find.byType(NavigationBar), findsNothing, reason: '全档位取消底部导航');
   expect(sidebars, findsOneWidget, reason: '应只有一套壳层侧栏');
   expect(find.byType(ShelfSidebar), findsNothing, reason: '不应同时出现书架侧栏');
-  expect(tester.getTopLeft(sidebars).dx, 0);
+  expect(
+    tester.getTopLeft(sidebars).dx,
+    overlay ? -drawerWidth : 0,
+    reason: overlay ? '移动档抽屉默认收起在屏外' : '桌面侧栏常驻贴左缘',
+  );
   expect(tester.getSize(sidebars).width, sidebarWidth);
-  expect(pageRect.left, sidebarWidth);
-  expect(pageRect.width, viewport.width - sidebarWidth);
+  expect(pageRect.left, overlay ? 0 : sidebarWidth);
+  expect(pageRect.width, overlay ? viewport.width : viewport.width - sidebarWidth);
   expect(pageRect.bottom, viewport.height);
   final selectedTile = tester.widget<SidebarNavTile>(
     find.byWidgetPredicate(
@@ -317,19 +350,21 @@ void main() {
         expect(_sourceHeading('白鹭文苑'), findsNothing);
       }
 
-      await _tapFinder(tester, _shelfNav('书架').last);
+      await _tapNav(tester, '书架');
       _expectOnShelf(tester, viewport: const Size(1200, 900));
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('1199/1200 边界保留同一 State、筛选输入与 80/232 侧栏宽度，并可返回书架', (
+    testWidgets('1199/1200 边界保留同一 State、筛选输入与悬浮抽屉/232 侧栏宽度，并可返回书架', (
       tester,
     ) async {
       await _pumpShell(tester, size: const Size(1199, 900));
       expect(find.byType(ShelfSidebar), findsOneWidget);
-      expect(tester.getSize(find.byType(ShelfSidebar)).width, 80);
+      // 1199 平板：抽屉宽 min(84vw,320)=320，默认收起在屏外。
+      expect(tester.getSize(find.byType(ShelfSidebar)).width, 320);
+      expect(tester.getTopLeft(find.byType(ShelfSidebar)).dx, -320);
 
-      await _tapFinder(tester, _shelfNav('发现'));
+      await _tapNav(tester, '发现');
       expect(find.byType(DiscoverPage), findsOneWidget);
       final stateBefore = tester.state(find.byType(DiscoverPage));
       final inputController = tester
@@ -363,7 +398,7 @@ void main() {
         expect(_sourceHeading('白鹭文苑'), findsNothing);
       }
 
-      await _tapFinder(tester, _shelfNav('书架').last);
+      await _tapNav(tester, '书架');
       _expectOnShelf(tester, viewport: const Size(1199, 900));
       expect(tester.takeException(), isNull);
     });
@@ -371,7 +406,7 @@ void main() {
     testWidgets('发现→书架→发现往返保留筛选/分组状态，离屏页面不抛 Material 异常', (tester) async {
       await _pumpShell(tester, size: const Size(1200, 900));
 
-      await _tapFinder(tester, _shelfNav('发现'));
+      await _tapNav(tester, '发现');
       final stateBefore = tester.state(find.byType(DiscoverPage));
       final inputController = tester
           .widget<TextField>(find.byType(TextField))
@@ -390,12 +425,12 @@ void main() {
       expect(_sourceHeading('山川文库'), findsOneWidget);
       expect(_sourceHeading('白鹭文苑'), findsNothing);
 
-      await _tapFinder(tester, _shelfNav('书架').last);
+      await _tapNav(tester, '书架');
       final toShelfErrors = _drainExceptions(tester);
       expect(find.byType(ShelfPage), findsOneWidget);
       expect(find.byType(DiscoverPage), findsNothing);
 
-      await _tapFinder(tester, _shelfNav('发现'));
+      await _tapNav(tester, '发现');
       final backErrors = _drainExceptions(tester);
       expect(find.byType(DiscoverPage), findsOneWidget);
       expect(find.byType(ShelfPage), findsNothing);
@@ -490,19 +525,21 @@ void main() {
         expect(find.byKey(const ValueKey(_secondDiscoverUrl)), findsNothing);
       }
 
-      await _tapFinder(tester, _shelfNav('书架').last);
+      await _tapNav(tester, '书架');
       _expectOnShelf(tester, viewport: const Size(1200, 900));
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('1199/1200 边界保留同一 State、筛选输入与 80/232 侧栏宽度，并可返回书架', (
+    testWidgets('1199/1200 边界保留同一 State、筛选输入与悬浮抽屉/232 侧栏宽度，并可返回书架', (
       tester,
     ) async {
       await _pumpShell(tester, size: const Size(1199, 900));
       expect(find.byType(ShelfSidebar), findsOneWidget);
-      expect(tester.getSize(find.byType(ShelfSidebar)).width, 80);
+      // 1199 平板：抽屉宽 min(84vw,320)=320，默认收起在屏外。
+      expect(tester.getSize(find.byType(ShelfSidebar)).width, 320);
+      expect(tester.getTopLeft(find.byType(ShelfSidebar)).dx, -320);
 
-      await _tapFinder(tester, _shelfNav('书源'));
+      await _tapNav(tester, '书源');
       expect(find.byType(BookSourcesPage), findsOneWidget);
       final stateBefore = tester.state(find.byType(BookSourcesPage));
       final inputController = tester
@@ -537,7 +574,7 @@ void main() {
         expect(find.byKey(const ValueKey(_secondDiscoverUrl)), findsNothing);
       }
 
-      await _tapFinder(tester, _shelfNav('书架').last);
+      await _tapNav(tester, '书架');
       _expectOnShelf(tester, viewport: const Size(1199, 900));
       expect(tester.takeException(), isNull);
     });
@@ -565,9 +602,11 @@ void main() {
       await _resize(tester, const Size(600, 900));
       final resizeErrors = _drainExceptions(tester);
       expect(find.byType(ShelfPage), findsOneWidget);
-      expect(tester.getSize(find.byType(ShelfSidebar)).width, 80);
+      // 600 平板：抽屉宽 320 且收起在屏外。
+      expect(tester.getSize(find.byType(ShelfSidebar)).width, 320);
+      expect(tester.getTopLeft(find.byType(ShelfSidebar)).dx, -320);
 
-      await _tapFinder(tester, _shelfNav('书源'));
+      await _tapNav(tester, '书源');
       final backErrors = _drainExceptions(tester);
       expect(find.byType(BookSourcesPage), findsOneWidget);
       expect(find.byType(ShelfPage), findsNothing);
@@ -677,7 +716,7 @@ void main() {
       expect(tile.selected, isTrue, reason: '侧栏应选中 AI 助手');
     }
 
-    await _tapFinder(tester, _shelfNav('书架').last);
+    await _tapNav(tester, '书架');
     _expectOnShelf(tester, viewport: const Size(1200, 900));
     expect(tester.takeException(), isNull);
   });
@@ -720,5 +759,43 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(tester.getTopLeft(sidebars).dx, 0);
     expect(find.byType(DiscoverPage), findsOneWidget, reason: '换手不重置当前 tab');
+
+    // 移动档右手镜像：抽屉收起在屏外右侧、把手贴右缘，展开后抽屉贴右缘、正文仍满宽。
+    await harness.controller.updateSettings(
+      harness.controller.settings.copyWith(sidebarHand: SidebarHand.right),
+    );
+    await tester.pumpAndSettle();
+    await _resize(tester, const Size(599, 900));
+    expect(tester.takeException(), isNull);
+    expect(
+      tester.getRect(find.byKey(const ValueKey('sidebar-edge-handle'))).right,
+      599,
+      reason: '右手收起时把手贴右缘',
+    );
+    final closedDrawer = tester.getRect(
+      find.byKey(const ValueKey('sidebar-drawer')),
+    );
+    expect(closedDrawer.left, 599, reason: '右手收起时抽屉整块在屏外右侧');
+    expect(closedDrawer.width, 320);
+    await _openDrawer(tester);
+    final openedDrawer = tester.getRect(
+      find.byKey(const ValueKey('sidebar-drawer')),
+    );
+    expect(openedDrawer.right, 599, reason: '右手展开时抽屉贴右缘');
+    expect(openedDrawer.left, 599 - 320);
+    final discoverRect = tester.getRect(find.byType(DiscoverPage));
+    expect(discoverRect.left, 0, reason: '移动档正文满宽不让位');
+    expect(discoverRect.width, 599);
+    // 切回左手：展开中的抽屉镜像回左缘，正文仍满宽。
+    await harness.controller.updateSettings(
+      harness.controller.settings.copyWith(sidebarHand: SidebarHand.left),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(
+      tester.getRect(find.byKey(const ValueKey('sidebar-drawer'))).left,
+      0,
+      reason: '左手展开时抽屉贴左缘',
+    );
   });
 }

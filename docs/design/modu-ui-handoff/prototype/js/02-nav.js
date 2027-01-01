@@ -19,16 +19,25 @@
       requestAnimationFrame(()=>window.scrollTo({top:options.top??viewScroll[view]??0,behavior:'instant'}));
     }
 
-    // ===== 侧边栏与左右手（C1）：只改布局状态，不调用 go()，当前视图、分组与滚动位置保持不变 =====
-    // DOM 契约（供 HTML/CSS 任务对接）：html 上 data-hand="left|right"、data-side="同值"、data-sidebar="expanded|collapsed"；
-    // 收展键 #sidebar-toggle（兼容 [data-action="sidebar-toggle"] 与设计稿 #fold），遮罩 #sidebar-veil，
-    // 手别按钮 button[data-hand="left|right"]，整行切换 [data-action="toggle-hand"]，可见标签钩子 [data-sidebar-label]。
-    const sidebarPhone = window.matchMedia('(max-width:599px)');
+    // ===== 悬浮导航抽屉与左右手（C1/C2）：只改布局状态，不调用 go()，当前视图、分组与滚动位置保持不变 =====
+    // DOM 契约：html 上 data-hand="left|right"、data-side="同值"、data-sidebar="expanded|collapsed"；
+    // 拖动中 html[data-sidebar-dragging] 与 --sidebar-progress（0–1）；≥1200 为常驻/收展侧栏，<1200 为悬浮抽屉。
+    // 入口：#menu、#handle、桌面收展键 #sidebar-toggle（兼容 [data-action="sidebar-toggle"] 与 #fold）、抽屉内 #close；
+    // 遮罩 #sidebar-veil 只隔离背景、不关闭抽屉；手别按钮 button[data-hand="left|right"] 与可见标签 [data-sidebar-label] 沿用。
     const sidebarDesktop = window.matchMedia('(min-width:1200px)');
     const sidebarToggleSelector = '#sidebar-toggle,[data-action="sidebar-toggle"],#fold';
-    const sidebarToggleButton = () => $(sidebarToggleSelector);
+    const sidebarEntrySelector = '#menu,#handle,#close,#sidebar-toggle,#fold,[data-action="sidebar-toggle"]';
+    const sidebarLabelSelector = '#sidebar-toggle,#fold';
+    const sidebarDrawer = () => $('#drawer') || $('.sidebar');
+    const sidebarIsOverlay = () => !sidebarDesktop.matches;
+    const sidebarInward = () => (sidebarHand === 'right' ? -1 : 1); // 左手向右(+)、右手向左(-)为向内
+    const sidebarVisible = node => !!node && node.isConnected && node.getClientRects().length > 0;
+    const sidebarDrawerWidth = () => { const drawer = sidebarDrawer(); return drawer?.getBoundingClientRect().width || Math.min(window.innerWidth * .84, 320); };
+    const sidebarSideEntry = () => [$('#handle'), $('.sidebar-handle'), $('#menu')].find(sidebarVisible) || null;
+    const sidebarToggleButton = () => (sidebarIsOverlay() ? sidebarSideEntry() : $('#sidebar-toggle')) || sidebarSideEntry() || $('#sidebar-toggle');
     let sidebarHand = getHand();
     let sidebarExpanded = sidebarDesktop.matches;
+    let sidebarReturnFocus = null, sidebarWasOpen = false;
     let sidebarDrag = null, sidebarBlockClick = false, sidebarClickTimer = 0;
     // 手别只改数据与 DOM 属性：不动 .nav-item 的 active / aria-current，也不重走路由。
     function applySidebarHand() {
@@ -45,24 +54,60 @@
     }
     function applySidebarLayout() {
       const root = document.documentElement;
+      const overlay = sidebarIsOverlay();
+      const open = sidebarExpanded && overlay;
       root.dataset.sidebar = sidebarExpanded ? 'expanded' : 'collapsed';
-      const phoneOpen = sidebarExpanded && sidebarPhone.matches;
+      const drawer = sidebarDrawer();
+      if (drawer) {
+        if (open) { drawer.setAttribute('role', 'dialog'); drawer.setAttribute('aria-modal', 'true'); }
+        else { drawer.removeAttribute('role'); drawer.removeAttribute('aria-modal'); }
+      }
       const main = $('#main-content');
-      if (main) { const focused = main.contains(document.activeElement); main.inert = phoneOpen; if (phoneOpen && focused) sidebarToggleButton()?.focus({ preventScroll: true }); }
+      if (main) main.inert = open;
+      // 桌面收展键同步可见标签；菜单/把手/收起按钮保留各自固定 aria-label，只同步 aria-expanded。
       const label = sidebarExpanded ? '收起侧边栏' : '展开侧边栏';
-      $$(sidebarToggleSelector).forEach(button => {
+      $$(sidebarLabelSelector).forEach(button => {
         button.setAttribute('aria-expanded', String(sidebarExpanded));
         button.setAttribute('aria-label', label);
         button.title = label;
         const caption = button.querySelector('[data-sidebar-label],.label');
         if (caption) caption.textContent = label;
       });
+      $$(sidebarEntrySelector).forEach(button => button.setAttribute('aria-expanded', String(sidebarExpanded)));
+      // 展开时焦点落在当前项；关闭时归还打开触发按钮（横滑或拖动打开则归还把手）。
+      if (open && !sidebarWasOpen) {
+        const current = drawer?.querySelector('.nav-item[aria-current="page"]') || drawer?.querySelector('.nav-item');
+        current?.focus({ preventScroll: true });
+      } else if (!open && sidebarWasOpen && overlay) {
+        [sidebarReturnFocus, sidebarSideEntry(), $('#sidebar-toggle')].find(sidebarVisible)?.focus({ preventScroll: true });
+      }
+      sidebarWasOpen = open;
     }
-    function setSidebarExpanded(value) { const next = !!value; if (next === sidebarExpanded) return; closeSidebarFlyout(); sidebarExpanded = next; applySidebarLayout(); }
-    function toggleSidebar() { setSidebarExpanded(!sidebarExpanded); }
-    function setSidebarHand(hand) { const next = hand === 'right' ? 'right' : 'left'; if (next === sidebarHand) return; sidebarHand = next; setHand(next); closeSidebarFlyout(); applySidebarHand(); }
+    function setSidebarExpanded(value, trigger) {
+      const next = !!value;
+      if (next === sidebarExpanded) return;
+      if (next && trigger) sidebarReturnFocus = trigger;
+      closeSidebarFlyout();
+      sidebarExpanded = next;
+      applySidebarLayout();
+    }
+    function openSidebar(trigger) { setSidebarExpanded(true, trigger); }
+    function closeSidebar() { setSidebarExpanded(false); }
+    function toggleSidebar(trigger) { if (sidebarExpanded) closeSidebar(); else openSidebar(trigger); }
+    function setSidebarHand(hand) {
+      const next = hand === 'right' ? 'right' : 'left';
+      if (next === sidebarHand) return;
+      if (sidebarIsOverlay() && sidebarExpanded) closeSidebar(); // 换边先关闭旧浮层
+      sidebarHand = next; setHand(next); closeSidebarFlyout(); applySidebarHand();
+    }
     // 跨断点使用新宽度的初始形态（手机与平板收起、桌面展开），保留当前视图与分组。
-    function syncSidebarForViewport() { sidebarExpanded = sidebarDesktop.matches; closeSidebarFlyout(); applySidebarLayout(); }
+    function syncSidebarForViewport() {
+      cancelSidebarDrag();
+      sidebarReturnFocus = null;
+      sidebarExpanded = sidebarDesktop.matches;
+      closeSidebarFlyout();
+      applySidebarLayout();
+    }
     // ===== 悬浮子菜单（C3）：停留 140ms 打开，跨区 220ms 容错，离开两区 260ms 后关闭 =====
     // 透明热区由 CSS 的 --bridge 覆盖侧栏内边距、分隔线与 10px 间隙，鼠标从一级移向子菜单不消失。
     const sidebarFlyout = $('#sidebar-flyout');
@@ -93,8 +138,8 @@
     }
     function openSidebarFlyout(view, focus = false) {
       const groups = sidebarGroups[view];
-      if (!sidebarFlyout || !groups || $('dialog[open]') || !$('#reader').hidden) return;
-      if (sidebarPhone.matches && sidebarExpanded) setSidebarExpanded(false);
+      // 悬浮子菜单只属于桌面常驻侧栏；手机与平板的抽屉内由正文筛选承担分组。
+      if (!sidebarFlyout || !groups || $('dialog[open]') || !$('#reader').hidden || !sidebarDesktop.matches) return;
       closeSidebarFlyout();
       if (typeof searchSuggest !== 'undefined') searchSuggest?.close();
       if (typeof closeSourceMenu === 'function' && $('#source-menu:not([hidden])')) closeSourceMenu(false);
@@ -125,7 +170,7 @@
       const view = button.dataset.nav;
       if (!sidebarGroups[view]) return;
       button.addEventListener('pointerenter', event => {
-        if (event.pointerType !== 'mouse' || (sidebarPhone.matches && sidebarExpanded)) return;
+        if (event.pointerType !== 'mouse' || !sidebarDesktop.matches) return;
         keepSidebarFlyout();
         if (flyoutView === view) return;
         sidebarFlyoutOpenTimer = setTimeout(() => openSidebarFlyout(view), flyoutView ? 220 : 140);
@@ -139,6 +184,7 @@
         else openSidebarFlyout(view, event.detail === 0);
       });
       button.addEventListener('keydown', event => {
+        if (!sidebarDesktop.matches) return;
         const openKey = sidebarHand === 'right' ? 'ArrowLeft' : 'ArrowRight';
         if (event.key !== openKey && event.key !== 'ArrowDown') return;
         event.preventDefault();
@@ -170,31 +216,107 @@
         } else if (event.target.id === 'book-search-input') closeSidebarFlyout();
       }, true);
     }
-    for (const query of [sidebarPhone, sidebarDesktop]) {
+    for (const query of [sidebarDesktop]) {
       if (query.addEventListener) query.addEventListener('change', syncSidebarForViewport);
       else if (query.addListener) query.addListener(syncSidebarForViewport);
     }
-    // 手势：从栏内朝屏幕中间滑动展开、向外滑动收起；横移 >36px 且大于纵移的 1.5 倍才响应，方向随手别镜像。
-    const sidebarAside = $('.sidebar');
-    if (sidebarAside) {
-      sidebarAside.addEventListener('pointerdown', event => {
-        if (event.pointerType === 'mouse' || event.isPrimary === false) return;
-        sidebarDrag = { x: event.clientX, y: event.clientY, id: event.pointerId };
-        try { sidebarAside.setPointerCapture(event.pointerId); } catch (_) {}
-      });
-      sidebarAside.addEventListener('pointercancel', () => { sidebarDrag = null; });
-      sidebarAside.addEventListener('pointerup', event => {
-        if (!sidebarDrag || sidebarDrag.id !== event.pointerId) return;
-        const drag = sidebarDrag; sidebarDrag = null;
-        const dx = (event.clientX - drag.x) * (sidebarHand === 'right' ? -1 : 1);
-        const dy = event.clientY - drag.y;
-        if (Math.abs(dx) <= Math.max(36, 1.5 * Math.abs(dy))) return;
-        setSidebarExpanded(dx > 0);
+    // ===== 抽屉手势：中间横滑呼出（非阅读页）、抽屉上反向滑收起、边缘把手拖动；<1200 悬浮抽屉专用 =====
+    // 拖动跟手写 --sidebar-progress 与 data-sidebar-dragging；横移 > 纵移 1.5 倍才接管，5px 抖动过滤；
+    // 松手时沿动作方向位移 ≥36px 或速度 ≥0.35px/ms 完成动作，否则回弹；指针取消或失去捕获恢复原态。
+    const SIDEBAR_DRAG_DISTANCE = 36, SIDEBAR_DRAG_SPEED = .35, SIDEBAR_DRAG_SLOP = 5;
+    function sidebarSetProgress(progress) {
+      const clamped = Math.min(1, Math.max(0, progress));
+      document.documentElement.style.setProperty('--sidebar-progress', String(Math.round(clamped * 1000) / 1000));
+    }
+    function sidebarClearDragState() {
+      const root = document.documentElement;
+      root.removeAttribute('data-sidebar-dragging');
+      root.style.removeProperty('--sidebar-progress');
+    }
+    function cancelSidebarDrag() {
+      if (!sidebarDrag) return;
+      const active = sidebarDrag.active;
+      sidebarDrag = null;
+      if (active) sidebarClearDragState();
+    }
+    function sidebarDragVelocity(drag, endX, endTime) {
+      const last = drag.samples[drag.samples.length - 1];
+      if (!last || endTime - last.t > 80) return 0; // 松手前已停住，不按速度判定
+      const from = drag.samples.find(sample => sample.t >= endTime - 80) || last;
+      const dt = endTime - from.t;
+      return dt > 0 ? ((endX - from.x) * sidebarInward()) / dt : 0;
+    }
+    function finishSidebarDrag(event, cancelled) {
+      const drag = sidebarDrag;
+      if (!drag || (event && event.pointerId !== drag.id)) return;
+      sidebarDrag = null;
+      if (!drag.active) return; // 未接管：仍是普通点击或页面滚动
+      sidebarClearDragState();
+      let next = sidebarExpanded;
+      if (!cancelled && event) {
+        const inward = (event.clientX - drag.startX) * sidebarInward();
+        const velocity = sidebarDragVelocity(drag, event.clientX, event.timeStamp);
+        const completes = drag.mode === 'open'
+          ? (inward >= SIDEBAR_DRAG_DISTANCE || velocity >= SIDEBAR_DRAG_SPEED)
+          : (inward <= -SIDEBAR_DRAG_DISTANCE || velocity <= -SIDEBAR_DRAG_SPEED);
+        next = completes ? drag.mode === 'open' : sidebarExpanded; // 未达阈值回弹到原状态
+      }
+      if (next && !sidebarExpanded) sidebarReturnFocus = sidebarSideEntry();
+      sidebarExpanded = next;
+      applySidebarLayout();
+      // 拖动后的合成点击不触发导航或收展；保留 350ms 兜底清除。
+      if (!cancelled) {
         sidebarBlockClick = true;
         clearTimeout(sidebarClickTimer);
         sidebarClickTimer = setTimeout(() => { sidebarBlockClick = false; }, 350);
-      });
+      }
     }
+    document.addEventListener('pointerdown', event => {
+      if (sidebarDrag || event.isPrimary === false || event.pointerType === 'mouse') return;
+      if (!sidebarIsOverlay() || $$('dialog[open]').length) return;
+      const reader = $('#reader');
+      if (reader && !reader.hidden) return; // 阅读页保留横滑翻页，不启用抽屉横滑
+      const target = event.target instanceof Element ? event.target : null;
+      if (!target || target.closest('#sidebar-veil,#source-menu')) return; // 遮罩只隔离背景，点按/滑动都不关闭
+      const handle = target.closest('#handle,.sidebar-handle');
+      const drawer = target.closest('#drawer,.sidebar');
+      let mode = '', source = '';
+      if (handle) {
+        if (sidebarExpanded) return;
+        mode = 'open'; source = 'handle';
+      } else if (drawer) {
+        if (!sidebarExpanded) return;
+        if (target.closest('input,textarea,select,[contenteditable="true"],[type="range"]')) return;
+        mode = 'close'; source = 'drawer';
+      } else {
+        if (sidebarExpanded || !target.closest('#main-content')) return;
+        if (target.closest('input,textarea,select,[contenteditable="true"],[type="range"],dialog')) return;
+        mode = 'open'; source = 'content';
+      }
+      sidebarDrag = { id: event.pointerId, mode, source, startX: event.clientX, startY: event.clientY, startProgress: sidebarExpanded ? 1 : 0, active: false, samples: [{ t: event.timeStamp, x: event.clientX }] };
+    }, { passive: true });
+    document.addEventListener('pointermove', event => {
+      const drag = sidebarDrag;
+      if (!drag || drag.id !== event.pointerId) return;
+      drag.samples.push({ t: event.timeStamp, x: event.clientX });
+      if (drag.samples.length > 8) drag.samples.shift();
+      const dx = event.clientX - drag.startX, dy = event.clientY - drag.startY;
+      const inward = dx * sidebarInward();
+      if (!drag.active) {
+        if (Math.abs(dx) < SIDEBAR_DRAG_SLOP && Math.abs(dy) < SIDEBAR_DRAG_SLOP) return;
+        if (Math.abs(dx) <= 1.5 * Math.abs(dy)) {
+          if (Math.abs(dy) > Math.abs(dx)) sidebarDrag = null; // 纵向优先，交还页面滚动
+          return;
+        }
+        if ((drag.mode === 'open' ? inward : -inward) <= 0) { sidebarDrag = null; return; } // 方向不符合本次起手
+        drag.active = true;
+        document.documentElement.setAttribute('data-sidebar-dragging', '');
+      }
+      const width = sidebarDrawerWidth() || 1;
+      sidebarSetProgress(drag.startProgress + inward / width);
+    }, { passive: true });
+    document.addEventListener('pointerup', event => finishSidebarDrag(event, false));
+    document.addEventListener('pointercancel', event => finishSidebarDrag(event, true));
     // 手势抬手后拦住紧随其后的一次 click，避免收展滑动被当成导航选择。
     document.addEventListener('click', event => {
       if (!sidebarBlockClick) return;
@@ -202,14 +324,7 @@
       event.stopPropagation();
       event.preventDefault();
     }, true);
-    // 点遮罩收起时把焦点交还收展键（与 Esc 路径、flows.json 的 runtime 断言一致）：捕获阶段先落焦点，遮罩分支本身只负责收展。
-    document.addEventListener('click', event => {
-      const target = event.target instanceof Element ? event.target : null;
-      if (!target || !target.closest('#sidebar-veil')) return;
-      if (!sidebarExpanded || !sidebarPhone.matches) return;
-      sidebarToggleButton()?.focus({ preventScroll: true });
-    }, true);
-    // 点击委托：手别设置、收展、遮罩与手机展开时的入口收起，HTML 节点稍后出现同样生效。
+    // 点击委托：手别设置、菜单/把手/收起按钮/桌面收展键与选中导航项收起；遮罩只隔离背景不关闭；HTML 节点稍后出现同样生效。
     document.addEventListener('click', event => {
       const target = event.target instanceof Element ? event.target : null;
       if (!target) return;
@@ -217,18 +332,31 @@
       const handButton = target.closest('button[data-hand]');
       if (handButton) { setSidebarHand(handButton.dataset.hand); return; }
       if (target.closest('[data-action="toggle-hand"]')) { setSidebarHand(sidebarHand === 'right' ? 'left' : 'right'); return; }
-      if (target.closest(sidebarToggleSelector)) { toggleSidebar(); return; }
-      if (target.closest('#sidebar-veil')) { setSidebarExpanded(false); return; }
-      if (target.closest('[data-nav]') && sidebarPhone.matches && sidebarExpanded) setSidebarExpanded(false);
+      const entry = target.closest(sidebarToggleSelector);
+      if (entry) { toggleSidebar(entry); return; }
+      if (target.closest('#sidebar-veil')) return; // 展开时点按遮罩不关闭，仅隔离下方控件
+      if (target.closest('[data-nav]') && sidebarIsOverlay() && sidebarExpanded) closeSidebar();
     });
+    // 键盘：Esc 收起抽屉（对话框或阅读器优先，桌面常驻侧栏不响应）；Tab / Shift+Tab 在抽屉内循环。
     document.addEventListener('keydown', event => {
-      if (event.key !== 'Escape' || !sidebarExpanded || !sidebarPhone.matches) return;
-      if ($$('dialog[open]').length) return;
-      const reader = $('#reader');
-      if (reader && !reader.hidden) return;
-      event.preventDefault();
-      setSidebarExpanded(false);
-      sidebarToggleButton()?.focus({ preventScroll: true });
+      if (event.isComposing || event.keyCode === 229) return;
+      if (!sidebarIsOverlay() || !sidebarExpanded || $$('dialog[open]').length) return;
+      if (event.key === 'Escape') {
+        const reader = $('#reader');
+        if (reader && !reader.hidden) return;
+        event.preventDefault();
+        closeSidebar();
+        return;
+      }
+      if (event.key !== 'Tab') return;
+      const drawer = sidebarDrawer();
+      if (!drawer) return;
+      const focusables = [...drawer.querySelectorAll('button,[href],input,select,textarea,[tabindex]:not([tabindex="-1"])')].filter(node => !node.disabled && sidebarVisible(node));
+      if (!focusables.length) return;
+      const first = focusables[0], last = focusables[focusables.length - 1], active = document.activeElement;
+      if (!drawer.contains(active)) { event.preventDefault(); (event.shiftKey ? last : first).focus({ preventScroll: true }); }
+      else if (event.shiftKey && active === first) { event.preventDefault(); last.focus({ preventScroll: true }); }
+      else if (!event.shiftKey && active === last) { event.preventDefault(); first.focus({ preventScroll: true }); }
     });
     applySidebarHand();
     applySidebarLayout();

@@ -18,6 +18,7 @@ import 'package:legado_cross/features/reader/presentation/discover_page.dart';
 import 'package:legado_cross/features/reader/presentation/reader_shell.dart';
 import 'package:legado_cross/features/reader/presentation/reader_theme.dart';
 import 'package:legado_cross/features/reader/presentation/shelf_components.dart';
+import 'package:legado_cross/features/reader/presentation/sidebar_navigation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/parser/parser_test_support.dart';
@@ -223,6 +224,28 @@ Finder _action(String label) => find.byWidgetPredicate(
 Finder _navTab(String label) => find
     .byWidgetPredicate((widget) => widget is ModuAction && widget.label == label)
     .last;
+
+/// 导航入口所在侧栏框架的抽屉控制器（书架页与壳层各持一套侧栏）。
+ModuSidebarController? _sidebarControllerOf(WidgetTester tester, Finder entry) {
+  final frame = find.ancestor(
+    of: entry,
+    matching: find.byType(ModuSidebarFrame),
+  );
+  if (frame.evaluate().isEmpty) return null;
+  return tester.widget<ModuSidebarFrame>(frame.first).controller;
+}
+
+/// 点侧栏导航：手机 / 平板的导航在悬浮抽屉里（默认收起在屏外），先展开抽屉；
+/// 桌面常驻侧栏直接点。
+Future<void> _tapNavTab(WidgetTester tester, String label) async {
+  final entry = _navTab(label);
+  final controller = _sidebarControllerOf(tester, entry);
+  if (controller != null && !controller.isOpen) {
+    controller.open();
+    await tester.pumpAndSettle();
+  }
+  await _tap(tester, entry);
+}
 
 Finder _dialogFinder(Finder matching) =>
     find.descendant(of: find.byType(Dialog), matching: matching);
@@ -640,7 +663,7 @@ void main() {
     expect(client.requests, isEmpty);
 
     // 书架底部导航 → 书源管理：3 张静态源卡片尚未连接；按能力展示搜索/发现入口。
-    await _tap(tester, _navTab('书源'));
+    await _tapNavTab(tester, '书源');
     expect(find.byType(BookSourcesPage), findsOneWidget);
     expect(find.text('显示 3 / 3 个书源'), findsOneWidget);
     expect(find.text('仅搜索测试源'), findsOneWidget);
@@ -696,7 +719,7 @@ void main() {
     expect(controller.books, isEmpty);
 
     // 回书源页 → 去搜书：仅搜索测试源为单源范围，静态提示且不出站、不生成书目。
-    await _tap(tester, _navTab('书源'));
+    await _tapNavTab(tester, '书源');
     expect(find.text('显示 3 / 3 个书源'), findsOneWidget);
     await _tap(tester, find.text('去搜书'));
     expect(find.byType(BookSearchPage), findsOneWidget);
@@ -716,7 +739,7 @@ void main() {
 
     // 返回管理页 → 书架仍为空：全程未加入书架、未伪造书目、0 出站请求。
     await _tap(tester, find.byTooltip('返回'));
-    await _tap(tester, _navTab('书架'));
+    await _tapNavTab(tester, '书架');
     expect(find.text('你的书架还是空的'), findsOneWidget);
     expect(find.byType(ShelfBookCard), findsNothing);
     expect(controller.books, isEmpty);
@@ -826,7 +849,7 @@ void main() {
     // 返回书架 → 发现：普通源正常联网出书，静态源入口只记录、不请求。
     await _tap(tester, find.byTooltip('返回'));
     expect(find.byType(BookSearchPage), findsNothing);
-    await _tap(tester, _navTab('发现'));
+    await _tapNavTab(tester, '发现');
     expect(find.byType(DiscoverPage), findsOneWidget);
     expect(find.text('2 / 2 个发现书源'), findsOneWidget);
     expect(_sourceHeading('松窗书房'), findsOneWidget);
@@ -865,7 +888,7 @@ void main() {
     );
 
     // 书架仍为空，未加入任何书目。
-    await _tap(tester, _navTab('书架'));
+    await _tapNavTab(tester, '书架');
     expect(find.byType(ShelfBookCard), findsNothing);
     expect(controller.books, isEmpty);
     expect(find.textContaining('已加入'), findsNothing);
@@ -974,7 +997,7 @@ void main() {
     );
 
     // 书源管理 → 对已启用甲源点『去逛逛』：发现页定位到甲源（非默认展开的乙源）。
-    await _tap(tester, _navTab('书源'));
+    await _tapNavTab(tester, '书源');
     expect(find.byType(BookSourcesPage), findsOneWidget);
     expect(find.text('显示 2 / 2 个书源'), findsOneWidget);
     await _tap(tester, rowAction(alphaUrl, '去逛逛'));
@@ -1000,7 +1023,7 @@ void main() {
     ]);
 
     // 回书源管理页 → 对同一已启用甲源再次点『去逛逛』：应切回甲源并退出乙源结果视图。
-    await _tap(tester, _navTab('书源'));
+    await _tapNavTab(tester, '书源');
     expect(find.byType(BookSourcesPage), findsOneWidget);
     expect(rowAction(alphaUrl, '去逛逛'), findsOneWidget);
     await _tap(tester, rowAction(alphaUrl, '去逛逛'));
@@ -1036,7 +1059,7 @@ void main() {
     expect(find.byType(DiscoverPage), findsOneWidget);
 
     // 全程未加入书架、未伪造书目。
-    await _tap(tester, _navTab('书架'));
+    await _tapNavTab(tester, '书架');
     expect(find.text('你的书架还是空的'), findsOneWidget);
     expect(find.byType(ShelfBookCard), findsNothing);
     expect(controller.books, isEmpty);
@@ -1104,7 +1127,7 @@ void main() {
     expect(all.single.lastUpdateTime, 1700000000000);
 
     // 书源管理首轮数据：尚未连接，开启发现默认关闭。
-    await _tap(tester, _navTab('书源'));
+    await _tapNavTab(tester, '书源');
     expect(find.byType(BookSourcesPage), findsOneWidget);
     expect(find.text('显示 1 / 1 个书源'), findsOneWidget);
     expect(find.text('留白书局'), findsOneWidget);
@@ -1156,7 +1179,7 @@ void main() {
     expect(tester.widget<Switch>(_switchFor(liubaiKey, '开启发现')).value, isTrue);
 
     // 发现页刷新：新开启发现的留白书局出现且只出现一次。
-    await _tap(tester, _navTab('发现'));
+    await _tapNavTab(tester, '发现');
     expect(find.byType(DiscoverPage), findsOneWidget);
     expect(find.text('1 / 1 个发现书源'), findsOneWidget);
     expect(_sourceHeading('留白书局'), findsOneWidget);
@@ -1165,7 +1188,7 @@ void main() {
     expect(client.requests, isEmpty);
     expect(importService.requests, isEmpty);
     expect(controller.books, isEmpty);
-    await _tap(tester, _navTab('书架'));
+    await _tapNavTab(tester, '书架');
     expect(find.text('你的书架还是空的'), findsOneWidget);
     expect(find.byType(ShelfBookCard), findsNothing);
     expect(find.textContaining('已加入'), findsNothing);
@@ -1331,7 +1354,7 @@ void main() {
     expect(second.sourceKey.startsWith('http'), isFalse);
 
     // 书源管理页并列显示两条同址书源，各自拥有独立开关。
-    await _tap(tester, _navTab('书源'));
+    await _tapNavTab(tester, '书源');
     expect(find.byType(BookSourcesPage), findsOneWidget);
     expect(find.text('显示 2 / 2 个书源'), findsOneWidget);
     expect(find.text('同址甲'), findsOneWidget);
@@ -1390,7 +1413,7 @@ void main() {
     expect(find.byType(BookSourcesPage), findsOneWidget);
 
     // 书架去搜书为全量范围：两个源各自独立出书，可切换来源范围单选。
-    await _tap(tester, _navTab('书架'));
+    await _tapNavTab(tester, '书架');
     expect(find.text('你的书架还是空的'), findsOneWidget);
     await _tap(tester, find.widgetWithText(OutlinedButton, '搜书'));
     expect(find.byType(BookSearchPage), findsOneWidget);
@@ -1425,7 +1448,7 @@ void main() {
     expect(find.byType(BookSearchPage), findsNothing);
 
     // --- 第二轮：已存在两条同址源后，从书源页分批导入同址第三名，不覆盖前两条 ---
-    await _tap(tester, _navTab('书源'));
+    await _tapNavTab(tester, '书源');
     expect(find.byType(BookSourcesPage), findsOneWidget);
     final beforeBatch = fingerprints(all);
     await _tap(tester, find.text('导入书源'));

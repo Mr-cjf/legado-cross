@@ -6,13 +6,16 @@
 
 ## UI 规范与新设计稿
 
-UI 规范的唯一入口是 [视觉规范](./visual-spec.md)：§1–§11 为离线原型实测，§12 统一动效 token，§13 无障碍统一要求，§14 规范同步规则（强制），§15 待用户确认项汇总，§16 三项新设计稿规格摘要，§17 多端自适应规范（强制，含 §17.8 验收清单）。以下三份新设计稿均为**已落地（原型 + Flutter；待用户确认视觉细节）**；代码改动影响交互或 UI 时的同步要求见 [视觉规范](./visual-spec.md) §14，多端自适应评估与验收见 §14 与 §17。
+UI 规范的唯一入口是 [视觉规范](./visual-spec.md)：§1–§11 为离线原型实测，§12 统一动效 token，§13 无障碍统一要求，§14 规范同步规则（强制），§15 待用户确认项汇总，§16 新设计稿规格摘要（§16.1–§16.3 已落地三稿、§16.4 三份新稿摘要），§17 多端自适应规范（强制，含 §17.8 验收清单）。下表六份设计稿全部为**已落地（原型 + Flutter；视觉与参数细节仍待用户确认）**：§16.4 的 sidebar-overlay、comic-image-rotate、settings-module 三份新稿已按稿实现到 Web 原型与 Flutter（漫画旋转只在 Flutter 图片阅读模式，Web 原型不新增旋转工具），未确认取值保留为「已落地 · 参数待确认」（U-17～U-32），实现与定向测试见下表状态列与 [Flutter 接入位置](./flutter-map.md) 第六节，本轮实测见 [实测记录](./verification.md) 第十节；未验证项为真机触控与系统手势、读屏、真实下载安装与四条人工走查（[视觉规范](./visual-spec.md) §17.8）。代码改动影响交互或 UI 时的同步要求见 [视觉规范](./visual-spec.md) §14，多端自适应评估与验收见 §14 与 §17。
 
 | 设计稿 | 细目 | 交互稿 | 状态 |
 | --- | --- | --- | --- |
 | 昼夜主题切换（圆形揭示） | [circular-theme-reveal/README.md](./circular-theme-reveal/README.md) | [index.html](./circular-theme-reveal/index.html) | 已落地（原型 + Flutter；待用户确认视觉细节）（U-01～U-04） |
 | 侧边栏与左右手模式 | [sidebar-navigation/README.md](./sidebar-navigation/README.md) | [index.html](./sidebar-navigation/index.html) | 已落地（原型 + Flutter；待用户确认视觉细节）（U-05～U-08）；手机取消底部标签栏 |
 | 搜书框下联想 | [search-suggest/README.md](./search-suggest/README.md) | [index.html](./search-suggest/index.html) | 已落地（原型 + Flutter；待用户确认视觉细节）（U-09～U-12） |
+| 悬浮导航抽屉（手机 / 平板零占位改版） | [sidebar-overlay/README.md](./sidebar-overlay/README.md) | [index.html](./sidebar-overlay/index.html) | 已落地（原型 + Flutter；U-17～U-21 的抽屉宽度与圆角、把手、阈值与采样、遮罩参数待确认）；呼出 / 关闭方式与中间横滑适用范围已确认（U-33）：屏幕中间横向滑动为主入口（最常用，仅书架 / 发现 / 书源 / 助手等非阅读页面启用，阅读页保留翻页手势），顶栏菜单与边缘把手为辅助入口；抽屉内固定「收起」按钮与反向滑动 / 选中项 / Esc 关闭，点遮罩不关闭；移动档为 0 占位悬浮抽屉，桌面 232px 常驻不变（与 [视觉规范](./visual-spec.md) §4 统一表、§17.2 矩阵同口径）；定向测试 `reader_shell_responsive_test.dart` 7 条、`sidebar_overlay_test.dart` 12 条；真机触控与读屏未验证（§17.8） |
+| 漫画图片旋转 | [comic-image-rotate/README.md](./comic-image-rotate/README.md) | [index.html](./comic-image-rotate/index.html) | 已落地（仅 Flutter 图片阅读模式；U-22～U-24 的旋转作用域、切章保留与 200 ms 过渡参数待确认，其中双指旋转未实现）；Web 原型暂无对应控件；定向测试 `image_reader_page_test.dart` 23 条、`image_rotation_controls_test.dart` 12 条、`image_rotation_state_test.dart` 31 条；真机与读屏未验证（§17.8） |
+| 统一设置模块（含下载与安装 Agent） | [settings-module/README.md](./settings-module/README.md) | [index.html](./settings-module/index.html) | 已落地（原型 + Flutter；U-25～U-32 的第五项命名、三档外壳、首装确认与任务并行规则等待确认，U-25、U-26、U-29、U-30、U-32 部分落地）；六组设置、下载与安装 Agent 状态机、应用更新与运行时更新分列、双端入口与多端设置外壳；定向测试 `settings_page_test.dart` 11 条、`settings_route_test.dart` 6 条、`settings_preferences_test.dart` 10 条、`settings_data_about_test.dart` 13 条；真实下载与安装未验证（§17.8） |
 
 预览入口：[三端预览器](./index.html)（手机、平板、桌面三端走查外壳）· [交互原稿 prototype/discovery.html](./prototype/discovery.html)（浏览器离线原型）。
 

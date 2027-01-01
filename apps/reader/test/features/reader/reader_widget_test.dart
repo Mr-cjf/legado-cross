@@ -170,8 +170,28 @@ void main() {
   testWidgets('手机空书架：显示引导，加入演示书籍后可进入阅读页', (tester) async {
     final controller = await _pumpReader(tester);
 
-    expect(find.byType(ShelfSidebar), findsOneWidget, reason: '手机档显示 72px 图标侧栏');
-    expect(tester.getSize(find.byType(ShelfSidebar)).width, 72);
+    // 手机档导航在悬浮抽屉里：抽屉宽 min(84vw, 320)，默认收起在屏外，正文满宽。
+    expect(find.byType(ShelfSidebar), findsOneWidget, reason: '手机档导航在悬浮抽屉里');
+    expect(
+      tester.getSize(find.byType(ShelfSidebar)).width,
+      320,
+      reason: '抽屉宽取 min(84vw, 320)：390 宽视口下封顶 320',
+    );
+    expect(
+      tester.getRect(find.byType(ShelfSidebar)).left,
+      -320,
+      reason: '抽屉默认收起，整体在屏幕左侧之外',
+    );
+    expect(
+      tester.getSize(find.byKey(const ValueKey('shelf-workspace'))).width,
+      390,
+      reason: '移动档抽屉零占位，正文保持满宽',
+    );
+    expect(
+      tester.getRect(find.byKey(const ValueKey('shelf-workspace'))).left,
+      0,
+      reason: '正文从屏幕左缘开始，不被收起抽屉占位',
+    );
     expect(find.text('你的书架还是空的'), findsOneWidget);
     expect(find.text('加入演示书籍'), findsWidgets);
 
@@ -491,6 +511,11 @@ void main() {
     final controller = await _pumpReader(tester, size: _desktopSize);
 
     expect(find.byType(ShelfSidebar), findsOneWidget);
+    expect(
+      tester.getSize(find.byType(ShelfSidebar)).width,
+      232,
+      reason: '桌面常驻侧栏展开宽 232',
+    );
     expect(find.text('书架藏书'), findsOneWidget);
     expect(find.text('你的书架还是空的'), findsOneWidget);
 

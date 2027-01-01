@@ -9,14 +9,13 @@ import '../../../services/app_update/app_update_scheduler.dart';
 import '../application/agent_integration_controller.dart';
 import '../data/reader_controller.dart';
 import '../data/reader_models.dart';
-import '../data/reader_settings.dart';
 import '../data/source_import_service.dart';
 import 'add_source_dialog.dart';
-import 'agent_integration_panel.dart';
-import 'app_update_dialog.dart';
 import 'book_cover.dart';
 import 'reader_theme.dart';
 import 'region_status.dart';
+import 'settings_page.dart' show SettingsEntrySource, SettingsGroupId;
+import 'settings_route.dart';
 import 'shelf_components.dart';
 import 'sidebar_navigation.dart';
 import 'source_log_sheet.dart';
@@ -109,8 +108,8 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
   /// 上一次的书架签名，用于只在书架变化时刷新离线统计。
   String? _shelfSignature;
 
-  /// 更新对话框是否已打开，用于防止连点重复弹出。
-  bool _appUpdateDialogOpen = false;
+  /// 书架悬浮抽屉控制器：顶栏菜单按钮与边缘把手、抽屉内「收起」共用。
+  final ModuSidebarController _sidebarController = ModuSidebarController();
 
   @override
   void initState() {
@@ -155,6 +154,7 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
     _shelfSearchFocus.dispose();
     _shelfSearchButtonFocus.dispose();
     _log.dispose();
+    _sidebarController.dispose();
     super.dispose();
   }
 
@@ -277,25 +277,36 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
     }
   }
 
-  /// 点击应用更新入口：立即开始检查并弹出更新对话框（防连点重复弹出）。
-  Future<void> _onCheckAppUpdate() async {
-    final manager = widget.appUpdateManager;
-    if (manager == null || _appUpdateDialogOpen) return;
-    _appUpdateDialogOpen = true;
-    try {
-      await showAppUpdateDialog(context, manager: manager);
-    } finally {
-      _appUpdateDialogOpen = false;
-    }
+  /// 收起移动档悬浮抽屉（桌面常驻侧栏不参与，避免把展开侧栏收成图标栏）。
+  void _closeDrawerIfOverlay() {
+    if (!mounted) return;
+    if (MediaQuery.sizeOf(context).width < 1200) _sidebarController.close();
   }
 
-  /// 切换左右手模式：与壳层共享同一份设置，切换后保留当前筛选与滚动位置。
-  Future<void> _setSidebarHand(SidebarHand hand) async {
+  /// 打开统一设置路由：快捷入口直达指定分组，[source] 决定关闭后的返回去向。
+  Future<void> _openSettingsRoute({
+    SettingsGroupId? group,
+    SettingsEntrySource source = SettingsEntrySource.shelf,
+  }) async {
+    _closeDrawerIfOverlay();
     final controller = widget.controller;
-    if (controller.settings.sidebarHand == hand) return;
-    await controller.updateSettings(
-      controller.settings.copyWith(sidebarHand: hand),
+    await openSettingsRoute(
+      context,
+      config: SettingsRouteConfig(
+        settings: controller.settings,
+        onSettingsChanged: (next) => unawaited(controller.updateSettings(next)),
+        agentController: widget.agentController,
+        appUpdateManager: widget.appUpdateManager,
+      ),
+      group: group,
+      source: source,
+      hand: controller.settings.sidebarHand,
     );
+  }
+
+  /// 点击应用更新入口：进入统一设置「应用更新」组。
+  Future<void> _onCheckAppUpdate() async {
+    await _openSettingsRoute(group: SettingsGroupId.appUpdate);
   }
 
   /// 更新入口的视觉状态：角标、下载进度与一行状态说明。
@@ -388,14 +399,8 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
   }
 
   Future<void> _onOpenAgent() async {
-    final agent = widget.agentController;
-    if (agent == null) return;
-    final width = MediaQuery.sizeOf(context).width;
-    await showAgentIntegrationPanel(
-      context,
-      controller: agent,
-      formFactor: formFactorFor(width),
-    );
+    if (widget.agentController == null) return;
+    await _openSettingsRoute(group: SettingsGroupId.agent);
   }
 
   Future<void> _onRemove(BookshelfBook book) async {
@@ -476,16 +481,26 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
                     // 80px 图标栏、桌面 232px 图文侧栏），取消手机底部标签栏。
                     return ModuSidebarFrame(
                       hand: hand,
+                      controller: _sidebarController,
                       sidebarBuilder: (context, slot) => ShelfSidebar(
                         controller: controller,
                         filter: _filter,
-                        onFilterChanged: _onFilterChanged,
+                        onFilterChanged: (filter) {
+                          _closeDrawerIfOverlay();
+                          _onFilterChanged(filter);
+                        },
                         onAddDemo: _onAddDemo,
                         onAddSource: _onAddSource,
                         busy: _busy,
                         offlineChapters: _offlineChapters,
                         agentController: widget.agentController,
                         onOpenAgent: _onOpenAgent,
+                        onOpenAgentSettings: () => unawaited(
+                          _openSettingsRoute(
+                            group: SettingsGroupId.agent,
+                            source: SettingsEntrySource.sidebar,
+                          ),
+                        ),
                         onCheckAppUpdate: desktop && updateManager != null
                             ? _onCheckAppUpdate
                             : null,
@@ -497,19 +512,31 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
                         compactHeight: short,
                         hand: hand,
                         onToggleExpanded: slot.toggle,
-                        onOpenNavigationSettings: () => unawaited(
-                          showSidebarHandDialog(
-                            context,
-                            hand: hand,
-                            onChanged: (next) =>
-                                unawaited(_setSidebarHand(next)),
+                        onCollapseDrawer: slot.collapse,
+                        overlayDrawer: slot.tier != SidebarTier.desktop,
+                        onOpenSettings: () => unawaited(
+                          _openSettingsRoute(
+                            source: SettingsEntrySource.sidebar,
                           ),
                         ),
-                        onOpenDiscover: widget.onOpenDiscover,
+                        onOpenDiscover: widget.onOpenDiscover == null
+                            ? null
+                            : () {
+                                _closeDrawerIfOverlay();
+                                widget.onOpenDiscover!();
+                              },
                         onOpenSources: widget.onOpenSources == null
                             ? null
-                            : _onOpenSources,
-                        onOpenAssistant: widget.onOpenAssistant,
+                            : () {
+                                _closeDrawerIfOverlay();
+                                unawaited(_onOpenSources());
+                              },
+                        onOpenAssistant: widget.onOpenAssistant == null
+                            ? null
+                            : () {
+                                _closeDrawerIfOverlay();
+                                widget.onOpenAssistant!();
+                              },
                       ),
                       child: LayoutBuilder(
                         key: const ValueKey('shelf-workspace'),
@@ -638,8 +665,13 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
   ) {
     final controller = widget.controller;
     final palette = ModuPalette.of(context);
+    final hand = controller.settings.sidebarHand;
     final largeText = MediaQuery.textScalerOf(context).scale(14) > 18.2;
     final compact = formFactor.isCompact;
+    // 移动档（手机 / 平板）顶栏菜单按钮：打开与边缘把手共用的悬浮抽屉。
+    final menu = formFactor.isExpanded
+        ? null
+        : _ShelfMenuButton(controller: _sidebarController);
     final searchIconOnly = compact
         ? viewportWidth < 360 || largeText
         : workspaceWidth <= 600 || largeText;
@@ -665,6 +697,10 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
       constraints: BoxConstraints(minHeight: minHeight),
       child: Row(
         children: [
+          if (menu != null && !hand.isRight) ...[
+            menu,
+            const SizedBox(width: 8),
+          ],
           if (compact) ...[const ShelfLogo(size: 26), const SizedBox(width: 8)],
           Expanded(
             child: Column(
@@ -763,6 +799,10 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
               controller: widget.agentController!,
               onTap: _onOpenAgent,
             ),
+          if (menu != null && hand.isRight) ...[
+            const SizedBox(width: 8),
+            menu,
+          ],
         ],
       ),
     );
@@ -1116,6 +1156,37 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
           delegate: delegate,
         );
       },
+    );
+  }
+}
+
+/// 书架顶栏菜单按钮（移动档）：点击立即展开悬浮导航抽屉。
+///
+/// 与抽屉底部「收起」、边缘把手共用同一个 [ModuSidebarController]；
+/// 左手模式靠左（顶栏开头），右手模式镜像到顶栏末尾。
+class _ShelfMenuButton extends StatelessWidget {
+  const _ShelfMenuButton({required this.controller});
+
+  final ModuSidebarController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = ModuPalette.of(context);
+    return Tooltip(
+      message: '打开导航菜单',
+      excludeFromSemantics: true,
+      child: ModuAction(
+        key: const ValueKey<String>('shelf-menu-button'),
+        label: '打开导航菜单',
+        onPressed: controller.open,
+        child: SizedBox(
+          width: kModuMinTapTarget,
+          height: kModuMinTapTarget,
+          child: Center(
+            child: Icon(Icons.menu_rounded, size: 22, color: palette.green),
+          ),
+        ),
+      ),
     );
   }
 }

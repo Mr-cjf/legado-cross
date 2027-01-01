@@ -29,6 +29,7 @@ class DiscoverPage extends StatefulWidget {
     required this.parser,
     required this.onOpenBook,
     this.onManageSources,
+    this.onOpenMenu,
     this.onSearchSource,
     this.isInShelf,
     this.initialSourceUrl,
@@ -43,6 +44,10 @@ class DiscoverPage extends StatefulWidget {
   final SourceParser parser;
   final void Function(SearchBook book, BookSource source) onOpenBook;
   final VoidCallback? onManageSources;
+
+  /// 顶栏菜单按钮回调：外层有悬浮抽屉时传入以呼出抽屉；
+  /// 独立路由没有抽屉时保持 null，顶栏不显示菜单按钮。
+  final VoidCallback? onOpenMenu;
   final ValueChanged<BookSource>? onSearchSource;
   final bool Function(SearchBook book, BookSource source)? isInShelf;
 
@@ -860,6 +865,22 @@ class _DiscoverPageState extends State<DiscoverPage> {
                 children: [
                   Row(
                     children: [
+                      if (widget.onOpenMenu != null) ...[
+                        ModuAction(
+                          key: const ValueKey<String>('discover-menu-button'),
+                          label: '打开导航菜单',
+                          onPressed: widget.onOpenMenu!,
+                          child: Center(
+                            widthFactor: 1,
+                            child: Icon(
+                              Icons.menu_rounded,
+                              size: 20,
+                              color: palette.green,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                      ],
                       Expanded(
                         child: Focus(
                           focusNode: _catalogHeading,

@@ -31,6 +31,7 @@
     <symbol id="i-back" viewBox="0 0 24 24"><path d="M20 12H5m5-5-5 5 5 5"/></symbol>
     <symbol id="i-right" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
     <symbol id="i-sidebar" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="M8 4v16m6-11 3 3-3 3"/></symbol>
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"/></symbol>
     <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
     <symbol id="i-grid" viewBox="0 0 24 24"><rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><rect x="14" y="14" width="6" height="6" rx="1"/></symbol>
     <symbol id="i-list" viewBox="0 0 24 24"><path d="M9 6h12M9 12h12M9 18h12M3 6h1M3 12h1M3 18h1"/></symbol>
@@ -53,7 +54,7 @@
     <symbol id="i-fit" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></symbol>
   </svg>
   <div class="shell" id="app-shell">
-    <aside class="sidebar" aria-label="墨读侧边栏">
+    <aside class="sidebar" id="drawer" aria-label="墨读侧边栏">
       <button class="brand" data-nav="shelf" aria-label="墨读，返回书架">
         <span class="brand-mark" aria-hidden="true"><span>墨</span></span>
         <span class="brand-copy"><span class="brand-name">墨读</span><span class="brand-caption" style="display:block">把时间，留给好书</span></span>
@@ -73,12 +74,16 @@
         <button type="button" class="icon-button" data-action="theme" title="切换夜间模式" aria-label="切换夜间模式"><svg class="icon" aria-hidden="true"><use href="#i-moon"/></svg></button>
         <button type="button" class="button primary sidebar-toggle" id="sidebar-toggle" aria-controls="navigation" aria-expanded="false" aria-label="展开侧边栏" title="展开侧边栏"><svg class="icon" aria-hidden="true"><use href="#i-sidebar"/></svg><span data-sidebar-label>展开侧边栏</span></button>
       </div>
+      <button type="button" id="close" class="button primary sidebar-close" data-action="sidebar-toggle" aria-label="收起导航" aria-controls="drawer" title="收起导航"><svg class="icon small" aria-hidden="true"><use href="#i-arrow"/></svg><span>收起</span></button>
     </aside>
     <div id="sidebar-flyout" class="sidebar-flyout" role="group" aria-label="二级导航" hidden></div>
     <button type="button" id="sidebar-veil" class="sidebar-veil" aria-label="收起侧边栏" tabindex="-1"></button>
+    <!-- 边缘把手：仅手机/平板显示，桌面（>=1200 常驻侧栏）隐藏 -->
+    <button type="button" id="handle" class="sidebar-handle" data-action="sidebar-toggle" aria-label="打开导航" aria-controls="drawer" aria-expanded="false" title="点击或按住向内拖动，打开导航"><svg class="icon small" aria-hidden="true"><use href="#i-right"/></svg></button>
     <main class="workspace" id="main-content">
       <div class="page-wrap">
         <header class="appbar">
+          <button type="button" id="menu" class="icon-button appbar-menu" data-action="sidebar-toggle" aria-label="打开导航菜单" aria-controls="drawer" aria-expanded="false" title="打开导航菜单"><svg class="icon" aria-hidden="true"><use href="#i-menu"/></svg></button>
           <div class="appbar-title"><h1 id="page-title">书架</h1><p id="page-caption">故事在这里，等你翻开。</p></div>
           <button class="mobile-brand brand" data-nav="shelf" aria-label="墨读，返回书架"><span class="brand-mark" aria-hidden="true"><span>墨</span></span><span class="mobile-brand-name" id="mobile-title">墨读</span></button>
            <div class="header-actions"><button class="search-trigger" data-action="search" title="搜书：按书名或作者搜索书源" aria-label="搜书：按书名或作者搜索书源"><svg class="icon"><use href="#i-search"/></svg><span>搜书名、作者</span><kbd>Ctrl K</kbd></button><button class="add-trigger" data-action="import" title="添加书源" aria-label="添加书源"><svg class="icon"><use href="#i-plus"/></svg><span>添加书源</span></button></div>
@@ -190,20 +195,62 @@
         </section>
         <section class="view" id="view-profile" aria-label="我的阅读设置" hidden>
           <div class="profile-head"><div class="profile-stamp" aria-hidden="true">读</div><div><h2>在书里，遇见自己。</h2><p>你的书架、偏好与阅读时光，都安放在这里。</p></div></div>
-          <div class="settings-group" id="navigation-settings">
-            <h3>导航设置</h3>
-            <div class="settings-row hand-setting">
-              <svg class="icon" aria-hidden="true"><use href="#i-sidebar"/></svg>
-              <div><strong>侧边栏位置</strong><p>从侧栏向屏幕中间滑动可展开，反向滑动可收起。</p></div>
-              <span class="trailing" id="hand-state" role="status">左手模式</span>
-              <span class="hand-options" role="group" aria-label="左右手模式">
-                <button type="button" class="button" data-action="hand-left" data-hand="left" aria-pressed="true">左手</button>
-                <button type="button" class="button" data-action="hand-right" data-hand="right" aria-pressed="false">右手</button>
-              </span>
-            </div>
+          <!-- 统一设置：分组目录 + 六组详情。显隐与切换由 js/09b-settings.js 接管；手机/平板逐级进入，桌面为目录与详情两栏。 -->
+          <nav class="settings-index" id="settings-index" aria-label="设置分组">
+            <button type="button" class="settings-row settings-index-item" id="settings-index-appearance" data-settings-group="appearance" aria-controls="settings-panel-appearance" aria-current="true"><svg class="icon" aria-hidden="true"><use href="#i-moon"/></svg><div><strong>外观与阅读</strong></div><span class="trailing" data-settings-status></span><svg class="icon small" aria-hidden="true"><use href="#i-right"/></svg></button>
+            <button type="button" class="settings-row settings-index-item" id="settings-index-nav" data-settings-group="nav" aria-controls="settings-panel-nav"><svg class="icon" aria-hidden="true"><use href="#i-sidebar"/></svg><div><strong>导航</strong></div><span class="trailing" data-settings-status></span><svg class="icon small" aria-hidden="true"><use href="#i-right"/></svg></button>
+            <button type="button" class="settings-row settings-index-item" id="settings-index-agent" data-settings-group="agent" aria-controls="settings-panel-agent"><svg class="icon" aria-hidden="true"><use href="#i-spark"/></svg><div><strong>Agent 与运行时</strong></div><span class="trailing" data-settings-status></span><svg class="icon small" aria-hidden="true"><use href="#i-right"/></svg></button>
+            <button type="button" class="settings-row settings-index-item" id="settings-index-app" data-settings-group="app" aria-controls="settings-panel-app"><svg class="icon" aria-hidden="true"><use href="#i-update"/></svg><div><strong>应用更新</strong></div><span class="trailing" data-settings-status></span><svg class="icon small" aria-hidden="true"><use href="#i-right"/></svg></button>
+            <button type="button" class="settings-row settings-index-item" id="settings-index-data" data-settings-group="data" aria-controls="settings-panel-data"><svg class="icon" aria-hidden="true"><use href="#i-source"/></svg><div><strong>书源与数据</strong></div><span class="trailing" data-settings-status></span><svg class="icon small" aria-hidden="true"><use href="#i-right"/></svg></button>
+            <button type="button" class="settings-row settings-index-item" id="settings-index-about" data-settings-group="about" aria-controls="settings-panel-about"><svg class="icon" aria-hidden="true"><use href="#i-info"/></svg><div><strong>关于</strong></div><span class="trailing" data-settings-status></span><svg class="icon small" aria-hidden="true"><use href="#i-right"/></svg></button>
+          </nav>
+          <div class="settings-detail" id="settings-detail">
+            <section class="settings-group" id="settings-panel-appearance" data-settings-panel="appearance" aria-labelledby="settings-heading-appearance">
+              <h3 id="settings-heading-appearance">外观与阅读</h3>
+              <button type="button" class="settings-row" data-action="theme"><svg class="icon" aria-hidden="true"><use href="#i-moon"/></svg><div><strong>夜间模式</strong><p>深墨与青绿，陪你安静读到夜深。</p></div><span class="trailing" id="theme-state">未开启</span><svg class="icon small" aria-hidden="true"><use href="#i-right"/></svg></button>
+              <button type="button" class="settings-row" data-action="style"><svg class="icon" aria-hidden="true"><use href="#i-type"/></svg><div><strong>阅读样式</strong><p>字体、字号、行距与喜欢的纸张颜色。</p></div><svg class="icon small" aria-hidden="true"><use href="#i-right"/></svg></button>
+              <button type="button" class="settings-row" data-action="demo"><svg class="icon" aria-hidden="true"><use href="#i-source"/></svg><div><strong>墨读演示书库</strong><p>七本原创小书，随时离线翻阅。</p></div><span class="trailing">7 本</span><svg class="icon small" aria-hidden="true"><use href="#i-right"/></svg></button>
+              <div class="settings-mount" id="settings-appearance-mount" data-settings-mount="appearance"></div>
+            </section>
+            <section class="settings-group" id="settings-panel-nav" data-settings-panel="nav" aria-labelledby="settings-heading-nav">
+              <h3 id="settings-heading-nav">导航</h3>
+              <div id="navigation-settings">
+                <div class="settings-row hand-setting">
+                  <svg class="icon" aria-hidden="true"><use href="#i-sidebar"/></svg>
+                  <div><strong>侧边栏位置</strong><p>从侧栏向屏幕中间滑动可展开，反向滑动可收起。</p></div>
+                  <span class="trailing" id="hand-state" role="status">左手模式</span>
+                  <span class="hand-options" role="group" aria-label="左右手模式">
+                    <button type="button" class="button" data-action="hand-left" data-hand="left" aria-pressed="true">左手</button>
+                    <button type="button" class="button" data-action="hand-right" data-hand="right" aria-pressed="false">右手</button>
+                  </span>
+                </div>
+              </div>
+              <button type="button" class="settings-row" id="settings-drawer-help" data-action="drawer-help"><svg class="icon" aria-hidden="true"><use href="#i-info"/></svg><div><strong>悬浮抽屉</strong><p>顶栏菜单、边缘把手与横滑呼出；「收起」、反向滑动、选项或 Esc 关闭。</p></div><span class="trailing">查看说明</span><svg class="icon small" aria-hidden="true"><use href="#i-right"/></svg></button>
+              <div class="settings-mount" id="settings-nav-mount" data-settings-mount="nav"></div>
+            </section>
+            <section class="settings-group" id="settings-panel-agent" data-settings-panel="agent" aria-labelledby="settings-heading-agent">
+              <h3 id="settings-heading-agent">Agent 与运行时</h3>
+              <button type="button" class="settings-row" data-action="connect"><svg class="icon" aria-hidden="true"><use href="#i-connect"/></svg><div><strong>Agent 接入与更新</strong><p>管理内嵌助手、外部连接与运行时。</p></div><svg class="icon small" aria-hidden="true"><use href="#i-right"/></svg></button>
+              <div class="settings-mount" id="settings-agent-mount" data-settings-mount="agent"></div>
+            </section>
+            <section class="settings-group" id="settings-panel-app" data-settings-panel="app" aria-labelledby="settings-heading-app">
+              <h3 id="settings-heading-app">应用更新</h3>
+              <button type="button" class="settings-row" data-action="update"><svg class="icon" aria-hidden="true"><use href="#i-update"/></svg><div><strong>检查应用更新</strong><p>让每一次阅读，都比上一次更好。</p></div><svg class="icon small" aria-hidden="true"><use href="#i-right"/></svg></button>
+              <button type="button" class="settings-row" id="settings-runtime-link" data-action="runtime-update"><svg class="icon" aria-hidden="true"><use href="#i-spark"/></svg><div><strong>运行时更新</strong><p>在 Agent 与运行时组单独管理内嵌运行时版本。</p></div><svg class="icon small" aria-hidden="true"><use href="#i-right"/></svg></button>
+              <div class="settings-mount" id="settings-app-mount" data-settings-mount="app"></div>
+            </section>
+            <section class="settings-group" id="settings-panel-data" data-settings-panel="data" aria-labelledby="settings-heading-data">
+              <h3 id="settings-heading-data">书源与数据</h3>
+              <button type="button" class="settings-row" data-nav="sources"><svg class="icon" aria-hidden="true"><use href="#i-source"/></svg><div><strong>书源管理</strong><p>导入、筛选与配置每个书源。</p></div><svg class="icon small" aria-hidden="true"><use href="#i-right"/></svg></button>
+              <div class="settings-mount" id="settings-data-mount" data-settings-mount="data"></div>
+            </section>
+            <section class="settings-group" id="settings-panel-about" data-settings-panel="about" aria-labelledby="settings-heading-about">
+              <h3 id="settings-heading-about">关于</h3>
+              <button type="button" class="settings-row" data-action="about"><svg class="icon" aria-hidden="true"><use href="#i-info"/></svg><div><strong>关于墨读</strong><p>一个安静、自由的阅读空间。</p></div><svg class="icon small" aria-hidden="true"><use href="#i-right"/></svg></button>
+              <div class="settings-mount" id="settings-about-mount" data-settings-mount="about"></div>
+            </section>
           </div>
-          <div class="settings-group"><h3>阅读偏好</h3><button class="settings-row" data-action="theme"><svg class="icon"><use href="#i-moon"/></svg><div><strong>夜间模式</strong><p>深墨与青绿，陪你安静读到夜深。</p></div><span class="trailing" id="theme-state">未开启</span><svg class="icon small"><use href="#i-right"/></svg></button><button class="settings-row" data-action="style"><svg class="icon"><use href="#i-type"/></svg><div><strong>阅读样式</strong><p>字体、字号、行距与喜欢的纸张颜色。</p></div><svg class="icon small"><use href="#i-right"/></svg></button><button class="settings-row" data-action="demo"><svg class="icon"><use href="#i-source"/></svg><div><strong>墨读演示书库</strong><p>七本原创小书，随时离线翻阅。</p></div><span class="trailing">7 本</span><svg class="icon small"><use href="#i-right"/></svg></button></div>
-          <div class="settings-group"><h3>应用与连接</h3><button class="settings-row" data-action="connect"><svg class="icon"><use href="#i-connect"/></svg><div><strong>Agent 接入与更新</strong><p>管理内嵌助手、外部连接与运行时。</p></div><svg class="icon small"><use href="#i-right"/></svg></button><button class="settings-row" data-action="update"><svg class="icon"><use href="#i-update"/></svg><div><strong>检查应用更新</strong><p>让每一次阅读，都比上一次更好。</p></div><svg class="icon small"><use href="#i-right"/></svg></button><button class="settings-row" data-action="about"><svg class="icon"><use href="#i-info"/></svg><div><strong>关于墨读</strong><p>一个安静、自由的阅读空间。</p></div><svg class="icon small"><use href="#i-right"/></svg></button></div><p class="profile-foot">一页一世界，一读一相逢。</p>
+          <p class="profile-foot">一页一世界，一读一相逢。</p>
         </section>
       </div>
     </main>
@@ -247,6 +294,8 @@
   <script src="js/07-reader-text.js"></script>
   <script src="js/08-reader-image.js"></script>
   <script src="js/09-theme-connect.js"></script>
+  <script src="js/09a-settings-tasks.js"></script>
+  <script src="js/09b-settings.js"></script>
   <script src="js/10-assistant.js"></script>
   <script src="js/10a-source-diagnostics.js"></script>
   <script src="js/10b-assistant-drafts.js"></script>

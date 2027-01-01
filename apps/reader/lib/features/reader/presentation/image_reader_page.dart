@@ -9,6 +9,7 @@ import '../../../core/parser/source_dispatch.dart';
 import '../data/reader_controller.dart';
 import '../data/reader_models.dart';
 import '../data/reader_settings.dart';
+import 'image_rotation_state.dart';
 import 'offline_comic_illustration.dart';
 import 'reader_page.dart' show ReaderPage;
 import 'reader_theme.dart';
@@ -76,6 +77,45 @@ typedef ReaderImagePosition = ({
   bool waiting,
 });
 
+/// Current image's rotation state, for the rotate controls to render and disable.
+///
+/// `page` is the image position inside this chapter (1-based, the same ordinal
+/// the image progress uses) or 0 when the chapter has no image blocks. Only a
+/// fully loaded image is rotatable: empty chapters, text-only chapters,
+/// loading, missing sources and failed loads all report `enabled: false`.
+class ReaderImageRotationTarget {
+  const ReaderImageRotationTarget({
+    required this.page,
+    required this.total,
+    required this.quarterTurns,
+    required this.enabled,
+  });
+
+  /// Ordinal of the current image in this chapter (1-based); 0 when none.
+  final int page;
+
+  /// Total image blocks in this chapter.
+  final int total;
+
+  /// Effective absolute quarter turns of the current image (0…3 = 0°/90°/180°/270°).
+  final int quarterTurns;
+
+  /// Whether the current image is loaded and therefore rotatable.
+  final bool enabled;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ReaderImageRotationTarget &&
+          other.page == page &&
+          other.total == total &&
+          other.quarterTurns == quarterTurns &&
+          other.enabled == enabled;
+
+  @override
+  int get hashCode => Object.hash(page, total, quarterTurns, enabled);
+}
+
 /// Ordered content shared by the image reader and text chapters with blocks.
 /// A new chapter is mounted with a new key so its image queue has one lifetime.
 class ReaderImageFlow extends StatefulWidget {
@@ -93,6 +133,8 @@ class ReaderImageFlow extends StatefulWidget {
     this.imageLoader,
     this.fallbackFocusNode,
     this.chapterUrl,
+    this.rotationState,
+    this.onRotationTargetChanged,
     this.offlineReplay = false,
   });
 
@@ -108,6 +150,14 @@ class ReaderImageFlow extends StatefulWidget {
   final ReaderImageLoader? imageLoader;
   final FocusNode? fallbackFocusNode;
   final String? chapterUrl;
+
+  /// Rotation state of this reading session. When omitted the flow keeps its
+  /// own instance so the current chapter still rotates independently.
+  final ImageRotationState? rotationState;
+
+  /// Reports the current image's rotation target whenever it changes, so the
+  /// rotate controls can show the angle and disable themselves while loading.
+  final ValueChanged<ReaderImageRotationTarget>? onRotationTargetChanged;
 
   /// Strict offline replay mode: only when the caller has confirmed the source
   /// metadata and book path, and no external [imageLoader] is injected, the
@@ -154,14 +204,43 @@ class _FlowImage {
   ImageStream? stream;
   ImageStreamListener? listener;
 
+  /// Quarter turns this tile was last laid out with, used to detect a rotation
+  /// change and reset the horizontal offset and shared zoom afterwards.
+  int appliedQuarterTurns = 0;
+
+  /// Whether the tile has been laid out at least once with a loaded image. The
+  /// first successful layout adopts the chapter angle without resetting zoom.
+  bool rotationApplied = false;
+
+  /// Horizontal scroll position when the zoomed image is wider than the column.
+  final ScrollController horizontalScroll = ScrollController();
+
   String get alt =>
       block.alt.trim().isNotEmpty ? block.alt.trim() : '第 $page 张图片';
+
+  bool get isLoaded =>
+      state == _ImageState.loaded && (frame != null || illustration != null);
+
+  /// Decoded size before rotation; offline illustrations are 300 × 430 plates.
+  Size get intrinsicSize {
+    final image = frame?.image;
+    if (image != null && image.width > 0 && image.height > 0) {
+      return Size(image.width.toDouble(), image.height.toDouble());
+    }
+    return const Size(300, 430);
+  }
 
   void detach() {
     final activeListener = listener;
     if (activeListener != null) stream?.removeListener(activeListener);
     listener = null;
     stream = null;
+  }
+
+  void dispose() {
+    detach();
+    frame?.dispose();
+    horizontalScroll.dispose();
   }
 }
 
@@ -170,6 +249,7 @@ class _ReaderImageFlowState extends State<ReaderImageFlow> {
   final _imagesByBlock = <int, _FlowImage>{};
   final _retries = Queue<_FlowImage>();
   final _touches = <int, Offset>{};
+  final _ownRotation = ImageRotationState();
   late final List<ContentBlock> _blocks;
   late final List<_FlowImage> _images;
   _FlowImage? _activeImage;
@@ -182,6 +262,17 @@ class _ReaderImageFlowState extends State<ReaderImageFlow> {
   double _pinchDistance = 0;
   double _pinchZoom = 1;
   ReaderImagePosition? _reportedPosition;
+  ReaderImageRotationTarget? _reportedRotationTarget;
+
+  /// Image whose top edge should stay put after a rotation reflow.
+  ({int page, double offset})? _pendingAnchor;
+
+  ImageRotationState get _rotation => widget.rotationState ?? _ownRotation;
+
+  /// Angle actually rendered for [image]: only a loaded image rotates.
+  int _renderedQuarterTurns(_FlowImage image) => image.isLoaded
+      ? normalizeImageQuarterTurns(_rotation.quarterTurnsFor(image.page))
+      : image.appliedQuarterTurns;
 
   @override
   void initState() {
@@ -206,7 +297,9 @@ class _ReaderImageFlowState extends State<ReaderImageFlow> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.zoom != widget.zoom ||
         oldWidget.settings != widget.settings) {
-      _restoreFraction ??= _reportedPosition?.fraction;
+      if (_pendingAnchor == null) {
+        _restoreFraction ??= _reportedPosition?.fraction;
+      }
     }
   }
 
@@ -214,10 +307,79 @@ class _ReaderImageFlowState extends State<ReaderImageFlow> {
   void dispose() {
     widget.controller.removeListener(_scheduleLayoutCheck);
     for (final image in _images) {
-      image.detach();
-      image.frame?.dispose();
+      image.dispose();
     }
     super.dispose();
+  }
+
+  /// Compares each tile's rendered angle with the last laid out one. The first
+  /// successful layout adopts the chapter angle, later differences are user
+  /// rotations whose layout side effects are applied after the frame.
+  Set<int> _syncRotationAngles() {
+    final changed = <int>{};
+    for (final image in _images) {
+      final next = _renderedQuarterTurns(image);
+      if (!image.rotationApplied) {
+        image.appliedQuarterTurns = next;
+        if (image.isLoaded) image.rotationApplied = true;
+        continue;
+      }
+      if (image.appliedQuarterTurns != next) {
+        image.appliedQuarterTurns = next;
+        changed.add(image.page);
+      }
+    }
+    return changed;
+  }
+
+  ({int page, double offset})? _captureAnchorSnapshot() {
+    final viewport = _viewportKey.currentContext?.findRenderObject();
+    if (viewport is! RenderBox || !viewport.hasSize) return null;
+    final page = _reportedPosition?.page;
+    if (page == null || page < 1 || page > _images.length) return null;
+    final anchor = _images[page - 1].anchor.currentContext?.findRenderObject();
+    if (anchor is! RenderBox || !anchor.hasSize) return null;
+    final top = anchor.localToGlobal(Offset.zero, ancestor: viewport).dy;
+    return (page: page, offset: top);
+  }
+
+  /// After a rotation: reset each rotated tile's horizontal offset, reset the
+  /// shared zoom to 1.0 and keep the current image anchored in the viewport.
+  void _applyRotationChange(
+    Set<int> changedPages,
+    ({int page, double offset})? anchor,
+  ) {
+    for (final page in changedPages) {
+      final scroll = _images[page - 1].horizontalScroll;
+      if (scroll.hasClients) scroll.jumpTo(0);
+    }
+    if (anchor != null) _pendingAnchor = anchor;
+    if (widget.zoom != 1) {
+      _restoreFraction = null;
+      widget.onZoomChanged(1);
+    }
+    _scheduleLayoutCheck();
+  }
+
+  void _reportRotationTarget(int page) {
+    final onChanged = widget.onRotationTargetChanged;
+    if (onChanged == null) return;
+    final image = page >= 1 && page <= _images.length
+        ? _images[page - 1]
+        : null;
+    final target = ReaderImageRotationTarget(
+      page: image?.page ?? 0,
+      total: _images.length,
+      quarterTurns: normalizeImageQuarterTurns(
+        image == null
+            ? _rotation.chapterFallbackQuarterTurns
+            : _rotation.quarterTurnsFor(image.page),
+      ),
+      enabled: image?.isLoaded ?? false,
+    );
+    if (target == _reportedRotationTarget) return;
+    _reportedRotationTarget = target;
+    onChanged(target);
   }
 
   void _scheduleLayoutCheck() {
@@ -239,6 +401,27 @@ class _ReaderImageFlowState extends State<ReaderImageFlow> {
     }
     final position = widget.controller.position;
     if (!position.hasContentDimensions) return;
+    final pendingAnchor = _pendingAnchor;
+    if (pendingAnchor != null) {
+      _pendingAnchor = null;
+      final anchorImage =
+          pendingAnchor.page >= 1 && pendingAnchor.page <= _images.length
+          ? _images[pendingAnchor.page - 1]
+          : null;
+      final anchor = anchorImage?.anchor.currentContext?.findRenderObject();
+      if (anchor is RenderBox && anchor.hasSize) {
+        final top = anchor.localToGlobal(Offset.zero, ancestor: viewport).dy;
+        final target = (position.pixels + top - pendingAnchor.offset)
+            .clamp(0.0, position.maxScrollExtent)
+            .toDouble();
+        if ((target - position.pixels).abs() > 0.5) {
+          position.jumpTo(target);
+          _scheduleLayoutCheck();
+          return;
+        }
+      }
+      _restoreFraction = null;
+    }
     final restoreFraction = _restoreFraction;
     if (restoreFraction != null) {
       _restoreFraction = null;
@@ -275,9 +458,11 @@ class _ReaderImageFlowState extends State<ReaderImageFlow> {
       fraction: fraction,
       waiting: _firstImagePending,
     );
-    if (next == _reportedPosition) return;
-    _reportedPosition = next;
-    widget.onPositionChanged(next);
+    if (next != _reportedPosition) {
+      _reportedPosition = next;
+      widget.onPositionChanged(next);
+    }
+    _reportRotationTarget(page);
   }
 
   void _drainQueue() {
@@ -399,6 +584,14 @@ class _ReaderImageFlowState extends State<ReaderImageFlow> {
   @override
   Widget build(BuildContext context) {
     _scheduleLayoutCheck();
+    final rotatedPages = _syncRotationAngles();
+    if (rotatedPages.isNotEmpty) {
+      final anchor = _captureAnchorSnapshot();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        _applyRotationChange(rotatedPages, anchor);
+      });
+    }
     final paper = widget.paper;
     final settings = widget.settings;
     final bodyStyle = readerBodyTextStyle(settings, paper: paper);
@@ -527,36 +720,57 @@ class _ReaderImageFlowState extends State<ReaderImageFlow> {
     final state = image.state;
     final frame = image.frame;
     final illustration = image.illustration;
-    final height = imageWidth * 430 / 300;
+    final loaded = frame != null || illustration != null;
+    final quarterTurns = loaded ? image.appliedQuarterTurns : 0;
+    final swapped = quarterTurns.isOdd;
+    final intrinsic = image.intrinsicSize;
+    // Rotated sizes swap width and height: 0°/180° keep (w,h), 90°/270° use
+    // (h,w), then fit the whole image inside the slide width with contain.
+    final displayAspect = swapped
+        ? intrinsic.height / intrinsic.width
+        : intrinsic.width / intrinsic.height;
+    final width = imageWidth;
+    final height = width / displayAspect;
     final Widget contents;
-    if (frame != null || illustration != null) {
+    if (loaded) {
       final Widget visual;
+      final childWidth = swapped ? height : width;
+      final childHeight = swapped ? width : height;
       if (frame != null) {
-        visual = RawImage(
-          image: frame.image,
-          scale: frame.scale,
-          width: imageWidth,
-          height: height,
-          fit: BoxFit.contain,
+        visual = RotatedBox(
+          quarterTurns: quarterTurns,
+          child: RawImage(
+            image: frame.image,
+            scale: frame.scale,
+            width: childWidth,
+            height: childHeight,
+            fit: BoxFit.contain,
+          ),
         );
       } else {
-        visual = SizedBox(
-          width: imageWidth,
-          height: height,
-          child: OfflineComicIllustration(index: illustration!),
+        visual = RotatedBox(
+          quarterTurns: quarterTurns,
+          child: SizedBox(
+            width: childWidth,
+            height: childHeight,
+            child: OfflineComicIllustration(index: illustration!),
+          ),
         );
       }
+      final sized = SizedBox(width: width, height: height, child: visual);
       contents = ColorFiltered(
         colorFilter: ColorFilter.mode(
           Colors.black.withValues(alpha: 1 - widget.brightness),
           BlendMode.srcATop,
         ),
-        child: imageWidth <= columnWidth
-            ? visual
+        child: width <= columnWidth
+            ? sized
             : SingleChildScrollView(
+                key: ValueKey('reader-image-horizontal-${image.page}'),
+                controller: image.horizontalScroll,
                 primary: false,
                 scrollDirection: Axis.horizontal,
-                child: visual,
+                child: sized,
               ),
       );
     } else if (state == _ImageState.failed || state == _ImageState.missing) {

@@ -8,8 +8,10 @@ import 'package:legado_cross/features/reader/data/reader_storage.dart';
 import 'package:legado_cross/features/reader/data/source_import_service.dart';
 import 'package:legado_cross/features/reader/presentation/app_update_dialog.dart';
 import 'package:legado_cross/features/reader/presentation/reader_theme.dart';
+import 'package:legado_cross/features/reader/presentation/settings_app_update_section.dart';
 import 'package:legado_cross/features/reader/presentation/shelf_components.dart';
 import 'package:legado_cross/features/reader/presentation/shelf_page.dart';
+import 'package:legado_cross/features/reader/presentation/sidebar_navigation.dart';
 import 'package:legado_cross/services/app_update/app_update_manager.dart';
 import 'package:legado_cross/services/app_update/app_update_scheduler.dart';
 import 'package:legado_cross/services/app_update/app_update_service.dart';
@@ -223,12 +225,12 @@ Future<void> _checkForUpdate(
   await tester.pump();
 }
 
-Future<void> _closeDialog(WidgetTester tester) async {
-  final dialog = find.byKey(AppUpdateDialog.dialogKey);
-  if (dialog.evaluate().isEmpty) return;
-  Navigator.of(tester.element(dialog)).pop();
-  await tester.pump();
-  await tester.pump(const Duration(milliseconds: 300));
+/// 关闭统一设置路由（快捷入口直达分组时返回直接回到书架）。
+Future<void> _closeSettings(WidgetTester tester) async {
+  final detail = find.byKey(const ValueKey<String>('settings-detail-app'));
+  if (detail.evaluate().isEmpty) return;
+  Navigator.of(tester.element(detail)).pop();
+  await tester.pumpAndSettle();
 }
 
 void main() {
@@ -363,7 +365,7 @@ void main() {
       expect(find.byKey(_badgeKey), findsOneWidget);
     });
 
-    testWidgets('点击入口打开更新对话框', (tester) async {
+    testWidgets('点击入口进入统一设置的应用更新组', (tester) async {
       final service = _FakeAppUpdateService();
       final manager = await _createManager(tester, service: service);
       await _pumpShelf(
@@ -373,14 +375,21 @@ void main() {
       );
 
       await tester.tap(find.byKey(_mobileEntryKey));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pumpAndSettle();
 
-      expect(find.byKey(AppUpdateDialog.dialogKey), findsOneWidget);
-      expect(find.byType(AppUpdateDialog), findsOneWidget);
+      // 更新入口改走统一设置路由：直达「应用更新」组并复用现有管理器。
+      expect(
+        find.byKey(const ValueKey<String>('settings-detail-app')),
+        findsOneWidget,
+      );
+      expect(find.byKey(SettingsAppUpdateSection.sectionKey), findsOneWidget);
+      expect(find.byType(AppUpdateDialog), findsNothing);
 
-      await _closeDialog(tester);
-      expect(find.byKey(AppUpdateDialog.dialogKey), findsNothing);
+      await _closeSettings(tester);
+      expect(
+        find.byKey(const ValueKey<String>('settings-detail-app')),
+        findsNothing,
+      );
       await tester.runAsync(manager.flushPersistence);
     });
   });
@@ -445,7 +454,7 @@ void main() {
       expect(find.text('我的书架'), findsOneWidget);
     });
 
-    testWidgets('桌面书架侧栏底部有同名独立入口，点击弹出对话框', (tester) async {
+    testWidgets('桌面书架侧栏底部有同名独立入口，点击进入设置应用更新组', (tester) async {
       final service = _FakeAppUpdateService(
         platform: AppUpdatePlatform.windows,
       );
@@ -464,15 +473,19 @@ void main() {
       expect(tester.getSize(entry).height, greaterThanOrEqualTo(44));
 
       await tester.tap(entry);
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pumpAndSettle();
 
-      expect(find.byKey(AppUpdateDialog.dialogKey), findsOneWidget);
-      await _closeDialog(tester);
+      expect(
+        find.byKey(const ValueKey<String>('settings-detail-app')),
+        findsOneWidget,
+      );
+      expect(find.byKey(SettingsAppUpdateSection.sectionKey), findsOneWidget);
+      expect(find.byType(AppUpdateDialog), findsNothing);
+      await _closeSettings(tester);
       await tester.runAsync(manager.flushPersistence);
     });
 
-    testWidgets('窄高中屏（1024×420，缩放 2.0）：rail 侧栏不溢出，顶栏图标入口保留 tooltip 并可点开更新', (
+    testWidgets('窄高中屏（1024×420，缩放 2.0）：移动档抽屉不占位不溢出，顶栏图标入口保留 tooltip 并进入设置应用更新组', (
       tester,
     ) async {
       final service = _FakeAppUpdateService();
@@ -485,11 +498,13 @@ void main() {
       );
 
       expect(tester.takeException(), isNull);
+      // 1024 宽属平板档悬浮抽屉：默认收起、正文满宽，不再常驻 rail 侧栏。
       final sidebar = find.byType(ShelfSidebar);
       expect(sidebar, findsOneWidget);
+      expect(tester.widget<ShelfSidebar>(sidebar).overlayDrawer, isTrue);
       expect(
         tester.getSize(sidebar).width,
-        closeTo(ShelfSidebar.railWidth, 0.5),
+        closeTo(sidebarDrawerWidthFor(1024), 0.5),
       );
       expect(find.byKey(_desktopEntryKey), findsNothing);
 
@@ -506,12 +521,15 @@ void main() {
       expect(tester.takeException(), isNull);
 
       await tester.tap(entry);
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pumpAndSettle();
 
-      expect(find.byKey(AppUpdateDialog.dialogKey), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey<String>('settings-detail-app')),
+        findsOneWidget,
+      );
+      expect(find.byKey(SettingsAppUpdateSection.sectionKey), findsOneWidget);
       expect(tester.takeException(), isNull);
-      await _closeDialog(tester);
+      await _closeSettings(tester);
       await tester.runAsync(manager.flushPersistence);
     });
   });

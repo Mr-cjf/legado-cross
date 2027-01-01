@@ -195,4 +195,102 @@ void main() {
       expect(ReaderSettings.contentMaxWidth, 720);
     });
   });
+
+  group('图片旋转角度 imageQuarterTurns', () {
+    const defaults = ReaderSettings.defaults;
+
+    test('默认值为 0，四档（0/90/180/270）均可设置', () {
+      expect(defaults.imageQuarterTurns, 0);
+      expect(const ReaderSettings().imageQuarterTurns, 0);
+      expect(ReaderSettings.defaultImageQuarterTurns, 0);
+      expect(ReaderSettings.minImageQuarterTurns, 0);
+      expect(ReaderSettings.maxImageQuarterTurns, 3);
+      for (var turns = 0; turns <= 3; turns++) {
+        final next = defaults.copyWith(imageQuarterTurns: turns);
+        expect(next.imageQuarterTurns, turns);
+      }
+    });
+
+    test('copyWith 越界值收敛到 0..3', () {
+      expect(defaults.copyWith(imageQuarterTurns: 4).imageQuarterTurns, 3);
+      expect(defaults.copyWith(imageQuarterTurns: 999).imageQuarterTurns, 3);
+      expect(defaults.copyWith(imageQuarterTurns: -1).imageQuarterTurns, 0);
+      expect(defaults.copyWith(imageQuarterTurns: -7).imageQuarterTurns, 0);
+    });
+
+    test('copyWith 未指定时保持原角度', () {
+      final rotated = defaults.copyWith(imageQuarterTurns: 2);
+      final styled = rotated.copyWith(fontSize: 24);
+      expect(styled.imageQuarterTurns, 2);
+      expect(styled.fontSize, 24);
+    });
+
+    test('JSON 往返保留角度且完全相等', () {
+      final custom = defaults.copyWith(imageQuarterTurns: 2);
+      final encoded = custom.toJson();
+      expect(encoded['imageQuarterTurns'], 2);
+      final restored = ReaderSettings.fromJson(jsonDecode(jsonEncode(encoded)));
+      expect(restored.imageQuarterTurns, 2);
+      expect(restored, custom);
+      expect(restored.hashCode, custom.hashCode);
+    });
+
+    test('旧数据缺字段时默认 0', () {
+      final legacy = <String, dynamic>{'fontSize': 22, 'themeId': 'night'};
+      expect(legacy.containsKey('imageQuarterTurns'), isFalse);
+      final parsed = ReaderSettings.fromJson(legacy);
+      expect(parsed.imageQuarterTurns, 0);
+      expect(parsed.fontSize, 22);
+      expect(parsed.themeId, ReaderThemeId.night);
+    });
+
+    test('非法与越界值归一化到 0..3', () {
+      expect(
+        ReaderSettings.fromJson(<String, dynamic>{
+          'imageQuarterTurns': '不是数字',
+        }).imageQuarterTurns,
+        0,
+      );
+      expect(
+        ReaderSettings.fromJson(<String, dynamic>{'imageQuarterTurns': true})
+            .imageQuarterTurns,
+        0,
+      );
+      expect(
+        ReaderSettings.fromJson(<String, dynamic>{'imageQuarterTurns': null})
+            .imageQuarterTurns,
+        0,
+      );
+      expect(
+        ReaderSettings.fromJson(<String, dynamic>{'imageQuarterTurns': 9})
+            .imageQuarterTurns,
+        ReaderSettings.maxImageQuarterTurns,
+      );
+      expect(
+        ReaderSettings.fromJson(<String, dynamic>{'imageQuarterTurns': -4})
+            .imageQuarterTurns,
+        ReaderSettings.minImageQuarterTurns,
+      );
+      expect(
+        ReaderSettings.fromJson(<String, dynamic>{'imageQuarterTurns': '3'})
+            .imageQuarterTurns,
+        3,
+      );
+      expect(
+        ReaderSettings.fromJson(<String, dynamic>{'imageQuarterTurns': 1.6})
+            .imageQuarterTurns,
+        2,
+      );
+    });
+
+    test('相等性与哈希包含角度', () {
+      final base = defaults.copyWith(imageQuarterTurns: 2);
+      final same = defaults.copyWith(imageQuarterTurns: 2);
+      final other = defaults.copyWith(imageQuarterTurns: 3);
+      expect(base, same);
+      expect(base.hashCode, same.hashCode);
+      expect(base == other, isFalse);
+      expect(base == defaults, isFalse);
+    });
+  });
 }

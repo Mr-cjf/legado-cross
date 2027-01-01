@@ -8,6 +8,8 @@ library;
 
 import 'dart:math' as math;
 
+import 'package:flutter/gestures.dart'
+    show DragStartBehavior, PointerDownEvent, PointerEvent, PointerMoveEvent;
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
 
 import 'package:material_ui/material_ui.dart';
@@ -77,12 +79,7 @@ extension SidebarHandDirection on SidebarHand {
 
   /// 屏幕边缘侧的内边距（展开 22px、收起 10px），右手时与正文侧对调。
   EdgeInsets expandedPadding({required double top, required double bottom}) =>
-      EdgeInsets.fromLTRB(
-        isRight ? 16 : 22,
-        top,
-        isRight ? 22 : 16,
-        bottom,
-      );
+      EdgeInsets.fromLTRB(isRight ? 16 : 22, top, isRight ? 22 : 16, bottom);
 
   /// 收起态（图标栏）内边距：两侧各 10px。
   EdgeInsets railPadding({required double top, required double bottom}) =>
@@ -404,11 +401,40 @@ class SidebarActionButton extends StatelessWidget {
   }
 }
 
-/// 侧栏布局主体：按档位决定侧栏宽度与正文退让方式，随左右手镜像整套位置。
+/// 悬浮抽屉（设计稿 `docs/design/modu-ui-handoff/sidebar-overlay/README.md`）：
+/// 手机与平板把导航叠加在正文之上，三态都占 0px；桌面保持常驻侧栏。
 ///
-/// - 手机：正文保留原宽（扣除 72px 图标栏），展开时向内平移 32px，余下区域由
-///   232px 侧栏覆盖；遮罩期间正文不可操作，点遮罩收起。
-/// - 平板 / 桌面：正文实际让出侧栏宽度（收起 / 展开分别为 72·80 / 232px）。
+/// 抽屉宽度 `min(84vw, 320px)`，内侧圆角 18px。
+const double kSidebarDrawerWidthFactor = 0.84;
+const double kSidebarDrawerMaxWidth = 320;
+const double kSidebarDrawerRadius = 18;
+
+/// 跟手接管阈值：横移必须大于纵移的 1.5 倍才接管，先过滤 5px 抖动。
+const double kSidebarDrawerDirectionRatio = 1.5;
+const double kSidebarDrawerJitter = 5;
+
+/// 松手判定：沿开合方向位移 ≥36px 或速度 ≥0.35px/ms 即完成动作，否则回弹。
+const double kSidebarDrawerCommitDistance = 36;
+const double kSidebarDrawerCommitVelocity = 0.35;
+
+/// 遮罩色 `#10251c55`：保留背景清晰度，只隔离背景。
+const Color kSidebarDrawerVeil = Color(0x5510251C);
+
+/// 边缘把手：约 20×56px 胶囊、44×56px 热区、中心位于高度 58%。
+const double kSidebarHandleWidth = 20;
+const double kSidebarHandleHitWidth = 44;
+const double kSidebarHandleHeight = 56;
+const double kSidebarHandleHeightFraction = 0.58;
+
+/// 移动档悬浮抽屉宽度：`min(84vw, 320px)`。
+double sidebarDrawerWidthFor(double viewportWidth) =>
+    math.min(viewportWidth * kSidebarDrawerWidthFactor, kSidebarDrawerMaxWidth);
+
+/// 侧栏布局主体。
+///
+/// - 手机 / 平板：悬浮抽屉，占 0px，正文保持满宽；按进度 0..1 平移整套抽屉，
+///   遮罩随进度变深，拖动或展开期间背景 `inert`（点击与语义都隔离）。
+/// - 桌面：常驻侧栏（展开 232px / 收起 80px），正文让位，无遮罩、把手与边缘手势。
 /// - 跨断点时使用新宽度的初始形态；正文子树保持同一位置，页面实例与滚动不重建。
 class ModuSidebarFrame extends StatefulWidget {
   const ModuSidebarFrame({
@@ -417,9 +443,10 @@ class ModuSidebarFrame extends StatefulWidget {
     required this.sidebarBuilder,
     required this.child,
     this.sidebarVisible = true,
+    this.controller,
   });
 
-  /// 当前手别。
+  /// 当前手别；整套位置与开合方向随之镜像。
   final SidebarHand hand;
 
   /// 侧栏内容构建器；未启用导航时不会被调用。
@@ -430,6 +457,9 @@ class ModuSidebarFrame extends StatefulWidget {
 
   /// 该页是否使用壳层 / 书架侧栏（书架页隐藏壳层导航时传 false）。
   final bool sidebarVisible;
+
+  /// 公开开关接口（可选）：外层传入同一实例即可打开 / 收起抽屉并读取进度。
+  final ModuSidebarController? controller;
 
   @override
   State<ModuSidebarFrame> createState() => _ModuSidebarFrameState();
@@ -445,12 +475,24 @@ class SidebarSlotInfo {
     required this.expand,
     required this.collapse,
     required this.toggle,
+    this.progress = 0,
+    this.dragging = false,
   });
 
   final SidebarHand hand;
   final SidebarTier tier;
+
+  /// 是否处于展开形态（拖动中按跟手进度折算）。
   final bool expanded;
+
+  /// 当前侧栏宽度：移动档为抽屉宽度，桌面为收起 / 展开宽度，未启用导航为 0。
   final double width;
+
+  /// 悬浮抽屉进度：0 收起、1 展开；桌面常驻为 1 / 0。
+  final double progress;
+
+  /// 是否处于跟手拖动中（与 [expand] / [collapse] 的目标状态分开）。
+  final bool dragging;
 
   /// 展开侧栏。
   final VoidCallback expand;
@@ -462,48 +504,396 @@ class SidebarSlotInfo {
   final VoidCallback toggle;
 }
 
-typedef SidebarSlotBuilder =
-    Widget Function(BuildContext context, SidebarSlotInfo slot);
+typedef SidebarSlotBuilder = Widget Function(
+  BuildContext context,
+  SidebarSlotInfo slot,
+);
 
-class _ModuSidebarFrameState extends State<ModuSidebarFrame> {
+/// 悬浮抽屉的公开开关接口（供外层页面调用）。
+///
+/// 外层把同一个实例传给 [ModuSidebarFrame.controller] 即可：
+/// 顶栏菜单 ≡ 调用 [open]，选中断言 / 返回键调用 [close]，
+/// 需要跟手或动画进度时读取 [progress]（0..1）。
+class ModuSidebarController extends ChangeNotifier {
+  _ModuSidebarFrameState? _state;
+
+  /// 是否已挂到 [ModuSidebarFrame]。
+  bool get isAttached => _state != null;
+
+  /// 目标是否为展开。
+  bool get isOpen => _state?._expanded ?? false;
+
+  /// 是否处于跟手拖动中。
+  bool get isDragging => _state?._dragActive ?? false;
+
+  /// 当前抽屉进度：0 收起、1 展开。
+  double get progress => _state?._progressValue ?? 0;
+
+  /// 展开抽屉（阅读页的菜单按钮 / 边缘把手 / 横滑等效入口）。
+  void open() => _state?._openDrawer();
+
+  /// 收起抽屉（抽屉内固定「收起」、选中导航项、Esc、返回键）。
+  void close() => _state?._closeDrawer();
+
+  /// 切换展开 / 收起。
+  void toggle() {
+    final state = _state;
+    if (state == null) return;
+    if (state._expanded) {
+      state._closeDrawer();
+    } else {
+      state._openDrawer();
+    }
+  }
+
+  void _attach(_ModuSidebarFrameState state) {
+    _state = state;
+  }
+
+  void _detach(_ModuSidebarFrameState state) {
+    if (identical(_state, state)) _state = null;
+  }
+
+  void _notify() => notifyListeners();
+}
+
+class _ModuSidebarFrameState extends State<ModuSidebarFrame>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _reveal = AnimationController(
+    vsync: this,
+    duration: kSidebarRevealMotion,
+  )..addListener(_onRevealTick);
+
   SidebarTier? _tier;
   bool _expanded = false;
+  bool _suppressTick = false;
+
+  bool _dragActive = false;
+  double _dragStartProgress = 0;
+  bool _dragStartExpanded = false;
   Offset? _dragStart;
   Offset? _dragLast;
+  double _drawerWidth = kSidebarDrawerMaxWidth;
 
-  void _setExpanded(bool value) {
-    if (_expanded == value) return;
-    setState(() => _expanded = value);
+  /// 最近一次按下指针与原始位置。
+  ///
+  /// 水平拖动识别器在接管瞬间只把水平分量写进 [DragUpdateDetails.globalPosition]，
+  /// 纵移会被丢弃；用原始指针位置算完整的横纵位移，才能判断 1.5 倍方向阈值。
+  int? _pointerId;
+  Offset? _pointerPosition;
+
+  /// 按最近约 80ms 的原始指针采样估速（设计稿：速度 ≥0.35px/ms 判定）。
+  ///
+  /// 手势识别器自带的 [DragEndDetails.velocity] 会先按自身的最小 fling 距离
+  /// 过滤，30px 内的短距离快滑会被判成非 fling 而归零；这里直接按原始指针
+  /// 事件的时间戳估速，未达自带的 fling 门槛时仍能按设计稿判定。
+  static const Duration _pointerVelocityWindow = Duration(milliseconds: 80);
+  final List<({Duration time, Offset position})> _pointerSamples =
+      <({Duration time, Offset position})>[];
+
+  Offset? _desktopDragStart;
+  Offset? _desktopDragLast;
+
+  final FocusScopeNode _drawerScope = FocusScopeNode(
+    debugLabel: 'ModuSidebarDrawer',
+  );
+  FocusNode? _returnFocus;
+
+  bool get _overlay => _tier != null && _tier != SidebarTier.desktop;
+
+  double get _progressValue => _overlay ? _reveal.value : (_expanded ? 1 : 0);
+
+  @override
+  void initState() {
+    super.initState();
+    widget.controller?._attach(this);
   }
 
-  void _onDragStart(DragStartDetails details) {
-    _dragStart = details.globalPosition;
-    _dragLast = details.globalPosition;
-  }
-
-  void _onDragUpdate(DragUpdateDetails details) {
-    _dragLast = details.globalPosition;
-  }
-
-  /// 滑动收展：横移超过 36px 且大于纵移的 1.5 倍才响应（规范 §4）。
-  void _onDragEnd(DragEndDetails details) {
-    final start = _dragStart;
-    final last = _dragLast;
-    _dragStart = null;
-    _dragLast = null;
-    if (start == null || last == null) return;
-    final delta = last - start;
-    final inward = delta.dx * widget.hand.inwardSign;
-    if (inward.abs() > math.max(36, 1.5 * delta.dy.abs())) {
-      _setExpanded(inward > 0);
+  @override
+  void didUpdateWidget(ModuSidebarFrame oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller?._detach(this);
+      widget.controller?._attach(this);
     }
   }
 
   @override
   void dispose() {
+    widget.controller?._detach(this);
+    _reveal.dispose();
+    _drawerScope.dispose();
+    super.dispose();
+  }
+
+  void _onRevealTick() {
+    if (_suppressTick) return;
+    if (mounted) setState(() {});
+  }
+
+  bool get _reduceMotion =>
+      MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+
+  /// 点击开合或松手收敛：260ms 动画；减少动效时直接到位。
+  void _animateTo(double target) {
+    if (_reduceMotion) {
+      _reveal.stop();
+      _reveal.value = target;
+      return;
+    }
+    _reveal.animateTo(
+      target,
+      duration: kSidebarRevealMotion,
+      curve: kSidebarMotionCurve,
+    );
+  }
+
+  void _openDrawer() {
+    if (!mounted) return;
+    if (!_overlay) {
+      if (_expanded) return;
+      setState(() => _expanded = true);
+      widget.controller?._notify();
+      return;
+    }
+    final wasExpanded = _expanded;
+    if (wasExpanded && _reveal.value == 1) return;
+    if (!wasExpanded) _captureReturnFocus();
+    _expanded = true;
+    _animateTo(1);
+    if (!wasExpanded) {
+      _requestDrawerFocus();
+      widget.controller?._notify();
+    }
+  }
+
+  void _closeDrawer() {
+    if (!mounted) return;
+    if (!_overlay) {
+      if (!_expanded) return;
+      setState(() => _expanded = false);
+      widget.controller?._notify();
+      return;
+    }
+    final wasExpanded = _expanded;
+    if (!wasExpanded && _reveal.value == 0) return;
+    _expanded = false;
+    _animateTo(0);
+    if (wasExpanded) {
+      _restoreFocus();
+      widget.controller?._notify();
+    }
+  }
+
+  void _captureReturnFocus() {
+    final primary = FocusManager.instance.primaryFocus;
+    if (primary == null || identical(primary, _drawerScope)) return;
+    _returnFocus = primary;
+  }
+
+  /// 展开时焦点进入抽屉（`role="dialog"` 的等效落点），Tab 在抽屉内循环。
+  void _requestDrawerFocus() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_expanded) return;
+      if (!_drawerScope.hasFocus) _drawerScope.requestFocus();
+    });
+  }
+
+  /// 关闭后归还焦点到打开前的触发控件（横滑 / 拖动打开时归还把手）。
+  void _restoreFocus() {
+    final previous = _returnFocus;
+    _returnFocus = null;
+    if (previous == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _expanded) return;
+      if (previous.context == null) return;
+      previous.requestFocus();
+    });
+  }
+
+  void _clearDrag() {
     _dragStart = null;
     _dragLast = null;
-    super.dispose();
+    _dragActive = false;
+    _pointerSamples.clear();
+  }
+
+  void _onPointerDown(PointerDownEvent event) {
+    _pointerId = event.pointer;
+    _pointerPosition = event.position;
+    _pointerSamples.clear();
+    _recordPointerSample(event);
+  }
+
+  void _onPointerMove(PointerMoveEvent event) {
+    if (event.pointer != _pointerId) return;
+    _pointerPosition = event.position;
+    _recordPointerSample(event);
+  }
+
+  void _onPointerEnd(PointerEvent event) {
+    if (event.pointer != _pointerId) return;
+    _pointerId = null;
+    _pointerPosition = null;
+  }
+
+  void _recordPointerSample(PointerEvent event) {
+    _pointerSamples.add((time: event.timeStamp, position: event.position));
+    final newest = event.timeStamp;
+    _pointerSamples.removeWhere(
+      (sample) => newest - sample.time > _pointerVelocityWindow,
+    );
+    if (_pointerSamples.length > 32) {
+      _pointerSamples.removeRange(0, _pointerSamples.length - 32);
+    }
+  }
+
+  /// 沿开合方向的指针速度（px/ms）；采样不足或时间戳无跨度时返回 null。
+  double? _estimatePointerVelocity() {
+    if (_pointerSamples.length < 2) return null;
+    final first = _pointerSamples.first;
+    final last = _pointerSamples.last;
+    final dtMs = (last.time - first.time).inMicroseconds / 1000;
+    if (dtMs <= 0) return null;
+    return (last.position.dx - first.position.dx) *
+        widget.hand.inwardSign /
+        dtMs;
+  }
+
+  /// 把原始指针位置跟踪挂在手势子树上（比手势识别器更深的命中层先收到事件）。
+  Widget _trackPointer(Widget child) => Listener(
+    onPointerDown: _onPointerDown,
+    onPointerMove: _onPointerMove,
+    onPointerUp: _onPointerEnd,
+    onPointerCancel: _onPointerEnd,
+    child: child,
+  );
+
+  // ---- 悬浮抽屉跟手手势（内容区任意位置起手 + 抽屉内反向滑动共用）----
+
+  void _onDragStart(DragStartDetails details) {
+    if (!_overlay) return;
+    _reveal.stop();
+    _dragStart = details.globalPosition;
+    _dragLast = details.globalPosition;
+    _dragStartProgress = _reveal.value;
+    _dragStartExpanded = _expanded;
+    _dragActive = false;
+  }
+
+  void _onDragUpdate(DragUpdateDetails details) {
+    if (!_overlay) return;
+    final start = _dragStart;
+    if (start == null) return;
+    final position = _pointerPosition ?? details.globalPosition;
+    _dragLast = position;
+    final delta = position - start;
+    if (!_dragActive) {
+      // 先过滤 5px 抖动；横移必须大于纵移的 1.5 倍才接管。
+      if (delta.distance < kSidebarDrawerJitter) return;
+      if (delta.dx.abs() <= delta.dy.abs() * kSidebarDrawerDirectionRatio) {
+        return;
+      }
+      _dragActive = true;
+      // 接管瞬间刷新一次：背景 inert 与 slot.dragging 都在 build 里读取。
+      setState(() {});
+    }
+    final width = _drawerWidth;
+    if (width <= 0) return;
+    final inward = delta.dx * widget.hand.inwardSign;
+    _reveal.value = (_dragStartProgress + inward / width).clamp(0.0, 1.0);
+  }
+
+  void _onDragEnd(DragEndDetails details) {
+    if (!_overlay) return;
+    final start = _dragStart;
+    final last = _dragLast;
+    final wasActive = _dragActive;
+    final startExpanded = _dragStartExpanded;
+    final sign = widget.hand.inwardSign;
+    // 沿开合方向的位移与速度（px/ms）；速度按手势识别器最近 80–100ms 采样估算。
+    final displacement =
+        ((last ?? start ?? Offset.zero).dx - (start ?? Offset.zero).dx) * sign;
+    final velocity =
+        _estimatePointerVelocity() ??
+        details.velocity.pixelsPerSecond.dx * sign / 1000;
+    _clearDrag();
+    if (start == null) {
+      if (mounted) setState(() {});
+      return;
+    }
+    bool? target;
+    if (wasActive) {
+      if (velocity >= kSidebarDrawerCommitVelocity) {
+        target = true;
+      } else if (velocity <= -kSidebarDrawerCommitVelocity) {
+        target = false;
+      } else if (displacement >= kSidebarDrawerCommitDistance) {
+        target = true;
+      } else if (displacement <= -kSidebarDrawerCommitDistance) {
+        target = false;
+      }
+    }
+    // 未达阈值、未接管或方向不成立：回弹到拖动前的状态。
+    if (target ?? startExpanded) {
+      _openDrawer();
+    } else {
+      _closeDrawer();
+    }
+    // 清除 _dragActive 后必须重建：否则回弹到原态（开合函数提前返回）时
+    // 背景会一直停留在 inert，后续手势与点击都进不来。
+    if (mounted) setState(() {});
+  }
+
+  void _onDragCancel() {
+    if (!_overlay) return;
+    if (_dragStart == null) {
+      _clearDrag();
+      if (mounted) setState(() {});
+      return;
+    }
+    final startExpanded = _dragStartExpanded;
+    _clearDrag();
+    // 指针取消或失去捕获时恢复原态。
+    if (startExpanded) {
+      _openDrawer();
+    } else {
+      _closeDrawer();
+    }
+    if (mounted) setState(() {});
+  }
+
+  // ---- 桌面常驻侧栏的收展拖动（沿用规范 §4 的 36px / 1.5 倍判定）----
+
+  void _onDesktopDragStart(DragStartDetails details) {
+    _desktopDragStart = details.globalPosition;
+    _desktopDragLast = details.globalPosition;
+  }
+
+  void _onDesktopDragUpdate(DragUpdateDetails details) {
+    _desktopDragLast = details.globalPosition;
+  }
+
+  void _onDesktopDragEnd(DragEndDetails details) {
+    final start = _desktopDragStart;
+    final last = _desktopDragLast;
+    _desktopDragStart = null;
+    _desktopDragLast = null;
+    if (start == null || last == null) return;
+    final delta = last - start;
+    final inward = delta.dx * widget.hand.inwardSign;
+    if (inward.abs() > math.max(36, 1.5 * delta.dy.abs())) {
+      if (inward > 0) {
+        _openDrawer();
+      } else {
+        _closeDrawer();
+      }
+    }
+  }
+
+  void _onDesktopDragCancel() {
+    _desktopDragStart = null;
+    _desktopDragLast = null;
   }
 
   @override
@@ -516,106 +906,317 @@ class _ModuSidebarFrameState extends State<ModuSidebarFrame> {
           // 跨断点：使用新宽度的初始形态（手机 / 平板收起、桌面展开）。
           _tier = tier;
           _expanded = defaultSidebarExpanded(tier);
+          _clearDrag();
+          _desktopDragStart = null;
+          _desktopDragLast = null;
+          _suppressTick = true;
+          _reveal.stop();
+          _reveal.value = 0;
+          _suppressTick = false;
         }
         final hand = widget.hand;
         final onRight = hand.isRight;
-        final expanded = _expanded;
         final visible = widget.sidebarVisible;
+        final overlay = tier != SidebarTier.desktop;
+        final expanded = _expanded;
+        final progress = overlay ? _reveal.value : (expanded ? 1.0 : 0.0);
+        final drawerWidth = sidebarDrawerWidthFor(viewportWidth);
+        _drawerWidth = drawerWidth;
+        final closedFraction = (1 - progress).clamp(0.0, 1.0);
         final sidebarWidth = visible
-            ? sidebarWidthFor(tier, expanded: expanded)
+            ? (overlay
+                  ? drawerWidth
+                  : sidebarWidthFor(tier, expanded: expanded))
             : 0.0;
-        // 手机展开时正文保留原宽，只平移 32px，余下区域由侧栏覆盖。
-        final phoneOverlay = visible && tier == SidebarTier.phone && expanded;
-        final reserved = phoneOverlay ? kSidebarPhoneRailWidth : sidebarWidth;
-        final shift = phoneOverlay ? kSidebarPhoneRevealShift * hand.inwardSign : 0.0;
-        final reduceMotion = MediaQuery.disableAnimationsOf(context);
+        // 展开时 Tab / Shift+Tab 在抽屉内循环；桌面不锁焦点。
+        _drawerScope.traversalEdgeBehavior = overlay
+            ? TraversalEdgeBehavior.closedLoop
+            : TraversalEdgeBehavior.parentScope;
+        final reduceMotion =
+            MediaQuery.maybeDisableAnimationsOf(context) ?? false;
         final revealDuration = reduceMotion
             ? Duration.zero
             : kSidebarRevealMotion;
+        // 手机与平板零占位：正文满宽、不平移；桌面按侧栏宽度让位。
+        final reserved = overlay ? 0.0 : sidebarWidth;
+        final overlayVisible = overlay && visible;
+        // 展开或拖动中背景置 inert（点击与语义都隔离）；回弹或取消时复位。
+        final inert = overlayVisible && (_dragActive || progress > 0);
         final slot = SidebarSlotInfo(
           hand: hand,
           tier: tier,
-          expanded: expanded,
+          expanded: overlay ? (_expanded || progress > 0) : expanded,
           width: sidebarWidth,
-          expand: () => _setExpanded(true),
-          collapse: () => _setExpanded(false),
-          toggle: () => _setExpanded(!expanded),
+          expand: _openDrawer,
+          collapse: _closeDrawer,
+          toggle: _toggleDrawer,
+          progress: progress,
+          dragging: overlayVisible && _dragActive,
         );
 
-        // 三个子节点顺序固定，正文始终在第一个位置，跨断点与换边都不重建页面实例。
+        // 四个子节点顺序固定，正文始终在第一个位置，跨断点与换边都不重建页面实例。
         return CallbackShortcuts(
           bindings: <ShortcutActivator, VoidCallback>{
-            if (phoneOverlay)
-              const SingleActivator(LogicalKeyboardKey.escape): () =>
-                  _setExpanded(false),
+            if (overlayVisible && (expanded || progress > 0))
+              const SingleActivator(LogicalKeyboardKey.escape): _closeDrawer,
           },
           child: Stack(
+            clipBehavior: Clip.hardEdge,
             children: [
               AnimatedPositioned(
-                duration: revealDuration,
+                duration: overlay ? Duration.zero : revealDuration,
                 curve: kSidebarMotionCurve,
                 left: onRight ? 0 : reserved,
                 right: onRight ? reserved : 0,
                 top: 0,
                 bottom: 0,
-                child: Transform.translate(
-                  offset: Offset(shift, 0),
-                  child: IgnorePointer(
-                    ignoring: phoneOverlay,
-                    child: widget.child,
-                  ),
-                ),
-              ),
-              // 遮罩：仅手机上展开时可见，点按收起；其余档位不拦截。
-              Positioned.fill(
                 child: IgnorePointer(
-                  ignoring: !phoneOverlay,
-                  child: GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTap: () => _setExpanded(false),
-                    child: AnimatedOpacity(
-                      duration: revealDuration,
-                      opacity: phoneOverlay ? 1 : 0,
-                      child: const ColoredBox(color: Color(0x3D101B16)),
+                  ignoring: inert,
+                  child: ExcludeSemantics(
+                    excluding: inert,
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.translucent,
+                      dragStartBehavior: DragStartBehavior.down,
+                      onHorizontalDragStart: overlayVisible
+                          ? _onDragStart
+                          : null,
+                      onHorizontalDragUpdate: overlayVisible
+                          ? _onDragUpdate
+                          : null,
+                      onHorizontalDragEnd: overlayVisible ? _onDragEnd : null,
+                      onHorizontalDragCancel: overlayVisible
+                          ? _onDragCancel
+                          : null,
+                      child: _trackPointer(widget.child),
                     ),
                   ),
                 ),
               ),
+              // 遮罩：仅移动档；点按或滑动都不关闭，只隔离背景，随进度变深。
+              Positioned.fill(
+                child: Offstage(
+                  offstage: !overlayVisible,
+                  child: IgnorePointer(
+                    ignoring: progress <= 0,
+                    child: GestureDetector(
+                      key: const ValueKey<String>('sidebar-veil'),
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () {
+                        // 点遮罩不关闭，保持展开。
+                      },
+                      child: Opacity(
+                        opacity: progress,
+                        child: const ColoredBox(color: kSidebarDrawerVeil),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              // 抽屉（移动档，按进度平移、内侧 18px 圆角）/ 常驻侧栏（桌面）。
               Positioned(
                 left: onRight ? null : 0,
                 right: onRight ? 0 : null,
                 top: 0,
                 bottom: 0,
-                  child: AnimatedContainer(
-                    duration: revealDuration,
-                    curve: kSidebarMotionCurve,
-                    width: sidebarWidth,
-                    // 收展动画期间侧栏按目标宽度排版、只改变可见范围：
-                    // 避免 80↔232 的中间宽度把品牌行等固定宽内容挤出溢出。
-                    child: visible
-                        ? ClipRect(
-                            child: OverflowBox(
-                              alignment: onRight
-                                  ? Alignment.centerRight
-                                  : Alignment.centerLeft,
-                              minWidth: sidebarWidth,
-                              maxWidth: sidebarWidth,
-                              child: GestureDetector(
-                                behavior: HitTestBehavior.translucent,
-                                onHorizontalDragStart: _onDragStart,
-                                onHorizontalDragUpdate: _onDragUpdate,
-                                onHorizontalDragEnd: _onDragEnd,
-                                child: widget.sidebarBuilder(context, slot),
+                child: AnimatedContainer(
+                  duration: overlay ? Duration.zero : revealDuration,
+                  curve: kSidebarMotionCurve,
+                  width: sidebarWidth,
+                  child: visible
+                      ? BlockSemantics(
+                          blocking: inert,
+                          child: Transform.translate(
+                            offset: Offset(
+                              overlay
+                                  ? -closedFraction *
+                                        drawerWidth *
+                                        hand.inwardSign
+                                  : 0,
+                              0,
+                            ),
+                            child: ClipRRect(
+                              borderRadius: overlay
+                                  ? BorderRadius.horizontal(
+                                      left: onRight
+                                          ? Radius.circular(
+                                              kSidebarDrawerRadius,
+                                            )
+                                          : Radius.zero,
+                                      right: onRight
+                                          ? Radius.zero
+                                          : Radius.circular(
+                                              kSidebarDrawerRadius,
+                                            ),
+                                    )
+                                  : BorderRadius.zero,
+                              // 收展动画期间侧栏按目标宽度排版、只改变可见范围：
+                              // 避免 80↔232 的中间宽度把品牌行等固定宽内容挤出溢出。
+                              child: OverflowBox(
+                                alignment: onRight
+                                    ? Alignment.centerRight
+                                    : Alignment.centerLeft,
+                                minWidth: sidebarWidth,
+                                maxWidth: sidebarWidth,
+                                child: Semantics(
+                                  container: true,
+                                  explicitChildNodes: true,
+                                  scopesRoute: overlayVisible && progress > 0,
+                                  namesRoute: overlayVisible && progress > 0,
+                                  label: '导航菜单',
+                                  child: FocusScope(
+                                    node: _drawerScope,
+                                    child: GestureDetector(
+                                      key: const ValueKey<String>(
+                                        'sidebar-drawer',
+                                      ),
+                                      behavior: HitTestBehavior.translucent,
+                                      dragStartBehavior: DragStartBehavior.down,
+                                      onHorizontalDragStart: overlay
+                                          ? _onDragStart
+                                          : _onDesktopDragStart,
+                                      onHorizontalDragUpdate: overlay
+                                          ? _onDragUpdate
+                                          : _onDesktopDragUpdate,
+                                      onHorizontalDragEnd: overlay
+                                          ? _onDragEnd
+                                          : _onDesktopDragEnd,
+                                      onHorizontalDragCancel: overlay
+                                          ? _onDragCancel
+                                          : _onDesktopDragCancel,
+                                      child: _trackPointer(
+                                        widget.sidebarBuilder(context, slot),
+                                      ),
+                                    ),
+                                  ),
+                                ),
                               ),
                             ),
-                          )
-                        : const SizedBox.shrink(),
+                          ),
+                        )
+                      : const SizedBox.shrink(),
+                ),
+              ),
+              // 边缘把手：仅移动档收起时显示，点击直接展开，或按住向内拖动。
+              Positioned(
+                left: onRight ? null : 0,
+                right: onRight ? 0 : null,
+                top: math.max(
+                  0.0,
+                  constraints.maxHeight * kSidebarHandleHeightFraction -
+                      kSidebarHandleHeight / 2,
+                ),
+                child: Offstage(
+                  offstage: !overlayVisible,
+                  child: IgnorePointer(
+                    ignoring: progress > 0,
+                    child: Opacity(
+                      opacity: closedFraction,
+                      child: _SidebarEdgeHandle(
+                        hand: hand,
+                        onTap: _openDrawer,
+                        onDragStart: _onDragStart,
+                        onDragUpdate: _onDragUpdate,
+                        onDragEnd: _onDragEnd,
+                        onDragCancel: _onDragCancel,
+                        onPointerDown: _onPointerDown,
+                        onPointerMove: _onPointerMove,
+                        onPointerEnd: _onPointerEnd,
+                      ),
+                    ),
                   ),
+                ),
               ),
             ],
           ),
         );
       },
+    );
+  }
+
+  void _toggleDrawer() {
+    if (_expanded) {
+      _closeDrawer();
+    } else {
+      _openDrawer();
+    }
+  }
+}
+
+/// 边缘把手：约 20×56px 圆角胶囊，44×56px 热区，中心位于高度 58%。
+class _SidebarEdgeHandle extends StatelessWidget {
+  const _SidebarEdgeHandle({
+    required this.hand,
+    required this.onTap,
+    required this.onDragStart,
+    required this.onDragUpdate,
+    required this.onDragEnd,
+    required this.onDragCancel,
+    required this.onPointerDown,
+    required this.onPointerMove,
+    required this.onPointerEnd,
+  });
+
+  final SidebarHand hand;
+  final VoidCallback onTap;
+  final GestureDragStartCallback onDragStart;
+  final GestureDragUpdateCallback onDragUpdate;
+  final GestureDragEndCallback onDragEnd;
+  final GestureDragCancelCallback onDragCancel;
+  final PointerDownEventListener onPointerDown;
+  final PointerMoveEventListener onPointerMove;
+  final void Function(PointerEvent event) onPointerEnd;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = ModuPalette.of(context);
+    final onRight = hand.isRight;
+    return Semantics(
+      button: true,
+      label: '打开导航',
+      child: GestureDetector(
+        key: const ValueKey<String>('sidebar-edge-handle'),
+        behavior: HitTestBehavior.opaque,
+        dragStartBehavior: DragStartBehavior.down,
+        onTap: onTap,
+        onHorizontalDragStart: onDragStart,
+        onHorizontalDragUpdate: onDragUpdate,
+        onHorizontalDragEnd: onDragEnd,
+        onHorizontalDragCancel: onDragCancel,
+        child: Listener(
+          onPointerDown: onPointerDown,
+          onPointerMove: onPointerMove,
+          onPointerUp: onPointerEnd,
+          onPointerCancel: onPointerEnd,
+          child: SizedBox(
+            width: kSidebarHandleHitWidth,
+            height: kSidebarHandleHeight,
+            child: Align(
+              alignment: onRight ? Alignment.centerRight : Alignment.centerLeft,
+              child: ExcludeSemantics(
+                child: Container(
+                  width: kSidebarHandleWidth,
+                  height: kSidebarHandleHeight,
+                  decoration: BoxDecoration(
+                    color: palette.green,
+                    borderRadius: onRight
+                        ? const BorderRadius.horizontal(
+                            left: Radius.circular(kSidebarHandleWidth),
+                          )
+                        : const BorderRadius.horizontal(
+                            right: Radius.circular(kSidebarHandleWidth),
+                          ),
+                  ),
+                  child: Icon(
+                    onRight ? Icons.chevron_left : Icons.chevron_right,
+                    size: 16,
+                    color: palette.onGreen,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 }
@@ -636,7 +1237,10 @@ Future<void> showSidebarHandDialog(
 }
 
 class _SidebarHandDialog extends StatefulWidget {
-  const _SidebarHandDialog({required this.initialHand, required this.onChanged});
+  const _SidebarHandDialog({
+    required this.initialHand,
+    required this.onChanged,
+  });
 
   final SidebarHand initialHand;
   final ValueChanged<SidebarHand> onChanged;
@@ -714,7 +1318,10 @@ class _SidebarHandDialogState extends State<_SidebarHandDialog> {
             ),
           ),
           const SizedBox(width: 12),
-          Wrap(spacing: 8, children: [option(SidebarHand.left), option(SidebarHand.right)]),
+          Wrap(
+            spacing: 8,
+            children: [option(SidebarHand.left), option(SidebarHand.right)],
+          ),
         ],
       ),
       actions: [

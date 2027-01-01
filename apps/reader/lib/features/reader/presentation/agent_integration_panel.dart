@@ -13,7 +13,12 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../core/legado_core.dart';
 import '../../../services/agent/source_draft_models.dart';
-import '../../../services/agent_host/agent_host.dart' show AgentHostState, AgentMode, AgentRuntimeInstallPhase, AgentRuntimeInstallProgress;
+import '../../../services/agent_host/agent_host.dart'
+    show
+        AgentHostState,
+        AgentMode,
+        AgentRuntimeInstallPhase,
+        AgentRuntimeInstallProgress;
 import '../application/agent_chat_controller.dart';
 import '../application/agent_integration_controller.dart';
 import 'draft_review_dialog.dart';
@@ -166,11 +171,125 @@ class _PanelScaffold extends StatelessWidget {
   Widget build(BuildContext context) {
     return ScaffoldMessenger(
       child: Builder(
-        builder: (panelContext) => Scaffold(
-          backgroundColor: Colors.transparent,
-          body: child,
-        ),
+        builder: (panelContext) =>
+            Scaffold(backgroundColor: Colors.transparent, body: child),
       ),
+    );
+  }
+}
+
+/// 打开本机伴侣说明 / 配对 / 解除绑定对话框。
+///
+/// 面板与可嵌入的 [SettingsAgentSection] 共用；配对与解除都交给控制器，
+/// 失败说明由 [AgentIntegrationController.runtimeUpdateMessage] 提供（已脱敏，
+/// 不含配对码）。配对码只存在于对话框的隐藏输入框，关闭即销毁。
+Future<void> _openMobileCompanionDialog(
+  BuildContext context,
+  AgentIntegrationController controller,
+) async {
+  await showMobileCompanionDialog(
+    context,
+    listenable: controller,
+    isPaired: () => controller.mobilePaired,
+    isBusy: () => controller.updateBusy,
+    onPair: (code) async {
+      await controller.pairMobileRuntime(code);
+      if (controller.mobilePaired) return null;
+      final message = controller.runtimeUpdateMessage;
+      if (message != null && message.startsWith('配对失败')) return message;
+      return '配对失败：无法连接本机伴侣，请确认已在本机 Termux + Ubuntu 中启动并保持前台';
+    },
+    onUnpair: () async {
+      // 解除绑定只清除本机保存的配对记录，不要求本机伴侣在线。
+      await controller.unpairMobileRuntime();
+      if (!controller.mobilePaired) return null;
+      final message = controller.runtimeUpdateMessage;
+      if (message != null &&
+          (message.startsWith('解除配对失败') || message.startsWith('更新操作进行中'))) {
+        return message;
+      }
+      return '解除绑定失败：请稍后重试';
+    },
+  );
+}
+
+/// 设置 →「Agent 与运行时」分组中可嵌入的内容：首装确认入口与运行时卡。
+///
+/// 只组装现有控制器与卡片：进入该分组不会触发下载或安装，首装必须由用户在
+/// [DshInstallSection] 里确认「下载并安装」；运行时卡展示版本、检查更新、
+/// 更新策略、操作锁与回退二次确认（默认聚焦「取消」）。应用更新由应用更新
+/// 分组单独处理，这里不出现客户端的下载与安装动作。
+class SettingsAgentSection extends StatefulWidget {
+  const SettingsAgentSection({super.key, required this.controller});
+
+  final AgentIntegrationController controller;
+
+  @override
+  State<SettingsAgentSection> createState() => _SettingsAgentSectionState();
+}
+
+class _SettingsAgentSectionState extends State<SettingsAgentSection> {
+  AgentIntegrationController get _controller => widget.controller;
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: _controller,
+      builder: (context, _) {
+        final controller = _controller;
+        final embedded = controller.mode == AgentMode.embedded;
+        return Column(
+          key: const ValueKey<String>('settings-agent-section'),
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (!embedded) ...[
+              const Text(
+                '切到内嵌 dsh 后，这里才会显示运行时安装与更新。',
+                key: ValueKey<String>('settings-agent-idle-note'),
+                style: TextStyle(
+                  color: ShelfPalette.muted,
+                  fontSize: 12,
+                  height: 1.5,
+                ),
+              ),
+              const SizedBox(height: 14),
+            ],
+            if (embedded) ...[
+              DshInstallSection(controller: controller),
+              const SizedBox(height: 14),
+            ],
+            if (controller.mobileRuntime) ...[
+              MobileCompanionEntryCard(
+                paired: controller.mobilePaired,
+                onOpen: () =>
+                    unawaited(_openMobileCompanionDialog(context, controller)),
+              ),
+              const SizedBox(height: 14),
+            ],
+            if (embedded && controller.runtimeUpdatesSupported)
+              DshRuntimeUpdateSection(
+                currentVersion: controller.currentRuntimeVersion,
+                baselineVersion: controller.runtimeManifest?.runtimeVersion,
+                availableVersion: controller.availableRuntimeVersion,
+                policy: controller.runtimeUpdatePolicy,
+                updateBusy: controller.updateBusy,
+                updateAvailable: controller.runtimeUpdateAvailable,
+                rollbackAvailable: controller.runtimeRollbackAvailable,
+                actionsLocked: controller.busy,
+                downloadBytes: controller.runtimeDownloadBytes,
+                progress: controller.updateProgress,
+                message: controller.runtimeUpdateMessage,
+                androidEmbedded: controller.embeddedAndroid,
+                runtimeReady:
+                    controller.embeddedHostState == AgentHostState.ready,
+                onCheckUpdate: controller.checkRuntimeUpdate,
+                onApplyUpdate: controller.applyRuntimeUpdate,
+                onRollback: controller.rollbackRuntimeUpdate,
+                onPolicyChanged: controller.setRuntimeUpdatePolicy,
+              ),
+          ],
+        );
+      },
     );
   }
 }
@@ -339,7 +458,9 @@ class _AgentIntegrationPanelState extends State<AgentIntegrationPanel> {
       if (existing != null) {
         final existingName = existing.bookSourceName.trim();
         final name = existingName.isEmpty
-            ? (draft.name.trim().isEmpty ? draft.bookSourceUrl : draft.name.trim())
+            ? (draft.name.trim().isEmpty
+                  ? draft.bookSourceUrl
+                  : draft.name.trim())
             : existing.bookSourceName;
         final ok = await showOverwriteSourceDialog(
           context,
@@ -438,31 +559,7 @@ class _AgentIntegrationPanelState extends State<AgentIntegrationPanel> {
   /// 配对与解除都交给控制器完成；失败说明由 [AgentIntegrationController.runtimeUpdateMessage]
   /// 提供（已脱敏，不含配对码）。配对码只存在于对话框的隐藏输入框，关闭即销毁。
   Future<void> _openMobileCompanion() async {
-    final controller = _controller;
-    await showMobileCompanionDialog(
-      context,
-      listenable: controller,
-      isPaired: () => controller.mobilePaired,
-      isBusy: () => controller.updateBusy,
-      onPair: (code) async {
-        await controller.pairMobileRuntime(code);
-        if (controller.mobilePaired) return null;
-        final message = controller.runtimeUpdateMessage;
-        if (message != null && message.startsWith('配对失败')) return message;
-        return '配对失败：无法连接本机伴侣，请确认已在本机 Termux + Ubuntu 中启动并保持前台';
-      },
-      onUnpair: () async {
-        // 解除绑定只清除本机保存的配对记录，不要求本机伴侣在线。
-        await controller.unpairMobileRuntime();
-        if (!controller.mobilePaired) return null;
-        final message = controller.runtimeUpdateMessage;
-        if (message != null &&
-            (message.startsWith('解除配对失败') || message.startsWith('更新操作进行中'))) {
-          return message;
-        }
-        return '解除绑定失败：请稍后重试';
-      },
-    );
+    await _openMobileCompanionDialog(context, _controller);
   }
 
   // -------------------------------------------------------------------------
@@ -512,6 +609,9 @@ class _AgentIntegrationPanelState extends State<AgentIntegrationPanel> {
                         progress: controller.updateProgress,
                         message: controller.runtimeUpdateMessage,
                         androidEmbedded: controller.embeddedAndroid,
+                        runtimeReady:
+                            controller.embeddedHostState ==
+                            AgentHostState.ready,
                         onCheckUpdate: controller.checkRuntimeUpdate,
                         onApplyUpdate: controller.applyRuntimeUpdate,
                         onRollback: controller.rollbackRuntimeUpdate,
@@ -742,10 +842,33 @@ class _AgentIntegrationPanelState extends State<AgentIntegrationPanel> {
           if (controller.mode == AgentMode.embedded) ...[
             const SizedBox(height: 12),
             _buildEmbeddedStatus(controller),
+            ..._buildInstallSection(controller),
           ],
         ],
       ),
     );
+  }
+
+  /// 首装确认入口：仅在已检查出可安装、或当前平台不支持时出现。
+  ///
+  /// 进入面板或切换模式都不触发下载；用户在 [DshInstallSection] 中点击
+  /// 「下载并安装」并确认后才走 [AgentIntegrationController.confirmEmbeddedInstall]。
+  /// 安装进度与错误仍由 [_buildEmbeddedStatus] 呈现，这里不重复展示。
+  List<Widget> _buildInstallSection(AgentIntegrationController controller) {
+    final condition = controller.installCondition;
+    final canInstall =
+        controller.installNeedsConfirmation || (condition?.canInstall ?? false);
+    final unsupported =
+        condition?.status == AgentInstallStatus.unsupportedPlatform;
+    if (!canInstall && !unsupported) return const <Widget>[];
+    return [
+      const SizedBox(height: 10),
+      DshInstallSection(
+        controller: controller,
+        showProgress: false,
+        showError: false,
+      ),
+    ];
   }
 
   /// 内嵌 dsh 状态行：宿主状态、运行时安装进度、错误与重试。
@@ -779,7 +902,8 @@ class _AgentIntegrationPanelState extends State<AgentIntegrationPanel> {
       androidEmbedded: androidEmbedded,
     );
     // Android 本机安装/下载/校验失败时明确为「重试安装」，其余失败仍为「重试」。
-    final installError = error != null &&
+    final installError =
+        error != null &&
         (error.contains('安装') || error.contains('下载') || error.contains('校验'));
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -801,9 +925,7 @@ class _AgentIntegrationPanelState extends State<AgentIntegrationPanel> {
               decoration: BoxDecoration(
                 color: ShelfPalette.bgDeep,
                 borderRadius: BorderRadius.circular(999),
-                border: Border.all(
-                  color: stateColor.withValues(alpha: 0.55),
-                ),
+                border: Border.all(color: stateColor.withValues(alpha: 0.55)),
               ),
               child: Text(
                 stateLabel,
@@ -867,13 +989,9 @@ class _AgentIntegrationPanelState extends State<AgentIntegrationPanel> {
                   onPressed: controller.busy
                       ? null
                       : () => unawaited(_runAndToast(controller.retryEmbedded)),
-                  style: TextButton.styleFrom(
-                    minimumSize: const Size(44, 44),
-                  ),
+                  style: TextButton.styleFrom(minimumSize: const Size(44, 44)),
                   icon: const Icon(Icons.refresh_rounded, size: 16),
-                  label: Text(
-                    androidEmbedded && installError ? '重试安装' : '重试',
-                  ),
+                  label: Text(androidEmbedded && installError ? '重试安装' : '重试'),
                 ),
               ],
             ),
@@ -903,7 +1021,8 @@ class _AgentIntegrationPanelState extends State<AgentIntegrationPanel> {
     final message = progress.message?.trim() ?? '';
     final fraction = progress.fraction;
     // Android 首装先下载主包再装依赖，百分比仅代表主包下载，须标明。
-    final mainPackageOnly = androidEmbedded &&
+    final mainPackageOnly =
+        androidEmbedded &&
         progress.phase == AgentRuntimeInstallPhase.downloading;
     final percent = fraction == null
         ? null
@@ -915,7 +1034,8 @@ class _AgentIntegrationPanelState extends State<AgentIntegrationPanel> {
         received != null &&
         total != null &&
         total > 0) {
-      bytes = '已下载 ${formatRuntimeBytes(received)} / ${formatRuntimeBytes(total)}';
+      bytes =
+          '已下载 ${formatRuntimeBytes(received)} / ${formatRuntimeBytes(total)}';
     }
     final parts = <String>[
       message.isEmpty ? phaseLabel : message,
@@ -1334,16 +1454,12 @@ class _TokenBlock extends StatelessWidget {
             children: [
               TextButton(
                 onPressed: onToggleReveal,
-                style: TextButton.styleFrom(
-                  minimumSize: const Size(44, 44),
-                ),
+                style: TextButton.styleFrom(minimumSize: const Size(44, 44)),
                 child: Text(revealed ? '隐藏' : '查看'),
               ),
               TextButton(
                 onPressed: onCopy,
-                style: TextButton.styleFrom(
-                  minimumSize: const Size(44, 44),
-                ),
+                style: TextButton.styleFrom(minimumSize: const Size(44, 44)),
                 child: const Text('复制'),
               ),
               TextButton(

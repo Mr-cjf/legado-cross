@@ -12,7 +12,6 @@ import '../../../services/app_update/app_update_scheduler.dart';
 import '../application/agent_integration_controller.dart';
 import '../data/reader_controller.dart';
 import '../data/reader_models.dart';
-import '../data/reader_settings.dart';
 import '../data/source_import_service.dart';
 import 'add_source_dialog.dart';
 import 'ai_assistant/ai_assistant_tab.dart';
@@ -23,6 +22,8 @@ import 'discover_page.dart';
 import 'image_reader_page.dart';
 import 'reader_page.dart';
 import 'reader_theme.dart';
+import 'settings_page.dart';
+import 'settings_route.dart';
 import 'shelf_components.dart';
 import 'shelf_page.dart';
 import 'sidebar_navigation.dart';
@@ -121,6 +122,9 @@ class _ReaderShellState extends State<ReaderShell> {
   final ValueNotifier<int> _manageRevision = ValueNotifier<int>(0);
   final Set<int> _visitedTabs = <int>{_shelfTab};
 
+  /// 壳层侧栏的抽屉开关：非书架页顶栏菜单按钮调用 [ModuSidebarController.open]。
+  final ModuSidebarController _sidebarController = ModuSidebarController();
+
   int _tab = _shelfTab;
   int _sourcesRevision = 0;
   int _discoverJumpRevision = 0;
@@ -135,6 +139,7 @@ class _ReaderShellState extends State<ReaderShell> {
 
   @override
   void dispose() {
+    _sidebarController.dispose();
     _manageRevision.dispose();
     super.dispose();
   }
@@ -167,6 +172,8 @@ class _ReaderShellState extends State<ReaderShell> {
 
   void _selectTab(int tab) {
     if (!mounted) return;
+    // 选中任意导航项（含当前项）先收起移动档抽屉；桌面常驻侧栏不参与。
+    _closeDrawerIfOpen();
     if (_tab == tab && _visitedTabs.contains(tab)) return;
     setState(() {
       _tab = tab;
@@ -174,13 +181,23 @@ class _ReaderShellState extends State<ReaderShell> {
     });
   }
 
-  /// 切换左右手模式：壳层与书架共享同一份设置，切换后保留当前标签与各页实例。
-  Future<void> _setSidebarHand(SidebarHand hand) async {
-    final controller = widget.controller;
-    if (controller.settings.sidebarHand == hand) return;
-    await controller.updateSettings(
-      controller.settings.copyWith(sidebarHand: hand),
-    );
+  /// 当前视口是否为移动悬浮抽屉档（手机 / 平板）；桌面 `W ≥ 1200` 保持常驻侧栏。
+  bool _drawerOverlayActive() =>
+      sidebarTierFor(MediaQuery.sizeOf(context).width) != SidebarTier.desktop;
+
+  /// 收起已打开的移动档抽屉；返回是否处理了本次收起（系统返回分流用）。
+  bool _closeDrawerIfOpen() {
+    if (!mounted || !_drawerOverlayActive() || !_sidebarController.isOpen) {
+      return false;
+    }
+    _sidebarController.close();
+    return true;
+  }
+
+  /// 非书架页顶栏菜单按钮：展开导航抽屉（桌面为展开常驻侧栏）。
+  void _openNavigationDrawer() {
+    if (!mounted) return;
+    _sidebarController.open();
   }
 
   /// 书源列表变化（编辑、开关、删除等）：通知发现页按需重读本地书源。
@@ -213,6 +230,7 @@ class _ReaderShellState extends State<ReaderShell> {
       navigator.popUntil((route) => route.isFirst);
     }
     if (!mounted) return;
+    _closeDrawerIfOpen();
     setState(() {
       _discoverInitialSourceUrl = source.sourceKey;
       _discoverJumpRevision++;
@@ -223,6 +241,30 @@ class _ReaderShellState extends State<ReaderShell> {
 
   Future<void> _openSourcesFromShelf() async {
     _selectTab(_sourcesTab);
+  }
+
+  /// 打开统一设置路由（settings-module）：注入现有控制器与回调，进入前先收起抽屉。
+  Future<void> _openSettings({
+    SettingsGroupId? group,
+    SettingsEntrySource source = SettingsEntrySource.sidebar,
+    String? triggerLabel,
+  }) {
+    if (!mounted) return Future<void>.value();
+    final controller = widget.controller;
+    _closeDrawerIfOpen();
+    return openSettingsRoute(
+      context,
+      config: SettingsRouteConfig(
+        settings: controller.settings,
+        onSettingsChanged: (next) => unawaited(controller.updateSettings(next)),
+        agentController: widget.agentController,
+        appUpdateManager: widget.appUpdateManager,
+      ),
+      group: group,
+      source: source,
+      triggerLabel: triggerLabel,
+      hand: controller.settings.sidebarHand,
+    );
   }
 
   // -------------------------------------------------------------------------
@@ -261,6 +303,7 @@ class _ReaderShellState extends State<ReaderShell> {
       catalogCache: services.discoverCatalogCache,
       onOpenBook: _openDiscoverBook,
       onManageSources: () => _selectTab(_sourcesTab),
+      onOpenMenu: _openNavigationDrawer,
       onSearchSource: (source) =>
           unawaited(_pushSearchRoute(initialSourceUrl: source.sourceKey)),
       isInShelf: _isInShelf,
@@ -280,6 +323,7 @@ class _ReaderShellState extends State<ReaderShell> {
             unawaited(_pushSearchRoute(initialSourceUrl: source.sourceKey)),
         onDiscoverSource: _handleDiscoverSource,
         onSourcesChanged: _notifySourcesChanged,
+        onOpenMenu: _openNavigationDrawer,
         refreshRevision: revision,
         staticExternalSources: services.staticExternalSources,
       ),
@@ -290,6 +334,20 @@ class _ReaderShellState extends State<ReaderShell> {
     return AiAssistantTab(
       key: const ValueKey<String>('assistant'),
       agentController: widget.agentController,
+      onOpenSettings: () => unawaited(
+        _openSettings(
+          group: SettingsGroupId.agent,
+          source: SettingsEntrySource.assistant,
+          triggerLabel: '设置',
+        ),
+      ),
+      onOpenModelSettings: () => unawaited(
+        _openSettings(
+          group: SettingsGroupId.agent,
+          source: SettingsEntrySource.assistant,
+          triggerLabel: '模型设置',
+        ),
+      ),
     );
   }
 
@@ -589,29 +647,29 @@ class _ReaderShellState extends State<ReaderShell> {
         return PopScope(
           canPop: onShelf,
           onPopInvokedWithResult: (didPop, Object? result) {
-            if (!didPop && _tab != _shelfTab) _selectTab(_shelfTab);
+            if (didPop) return;
+            // 系统返回：抽屉打开时先收起抽屉，不既关抽屉又切 tab。
+            if (_closeDrawerIfOpen()) return;
+            if (_tab != _shelfTab) _selectTab(_shelfTab);
           },
           child: Scaffold(
             backgroundColor: palette.paper,
             body: ModuSidebarFrame(
               hand: hand,
+              controller: _sidebarController,
               sidebarVisible: !onShelf,
               sidebarBuilder: (context, slot) => _ShellSidebar(
                 tab: _tab,
                 slot: slot,
                 onSelect: (tab) {
                   _selectTab(tab);
-                  // 手机上侧栏展开为覆盖层：选择入口后收起（设计稿点击规则）。
-                  if (slot.tier == SidebarTier.phone && slot.expanded) {
+                  // 手机与平板侧栏展开为覆盖层：选择入口后收起（设计稿点击规则）。
+                  if (slot.tier != SidebarTier.desktop && slot.expanded) {
                     slot.collapse();
                   }
                 },
-                onOpenNavigationSettings: () => unawaited(
-                  showSidebarHandDialog(
-                    context,
-                    hand: hand,
-                    onChanged: (next) => unawaited(_setSidebarHand(next)),
-                  ),
+                onOpenSettings: () => unawaited(
+                  _openSettings(triggerLabel: '设置'),
                 ),
               ),
               child: content,
@@ -761,13 +819,13 @@ class _ShellSidebar extends StatelessWidget {
     required this.tab,
     required this.slot,
     required this.onSelect,
-    required this.onOpenNavigationSettings,
+    required this.onOpenSettings,
   });
 
   final int tab;
   final SidebarSlotInfo slot;
   final ValueChanged<int> onSelect;
-  final VoidCallback onOpenNavigationSettings;
+  final VoidCallback onOpenSettings;
 
   @override
   Widget build(BuildContext context) {
@@ -843,22 +901,38 @@ class _ShellSidebar extends StatelessWidget {
                 children: [
                   SidebarActionButton(
                     key: const ValueKey<String>('shell-sidebar-settings'),
-                    icon: Icons.tune_rounded,
-                    label: '导航设置',
+                    icon: Icons.settings_outlined,
+                    label: '设置',
+                    semanticLabel: '打开设置',
                     expanded: expanded,
                     hand: hand,
-                    onTap: onOpenNavigationSettings,
+                    onTap: onOpenSettings,
                   ),
                   const SizedBox(height: kSidebarEntryGap),
-                  SidebarActionButton(
-                    key: const ValueKey<String>('shell-sidebar-fold'),
-                    icon: foldIcon,
-                    label: foldLabel,
-                    expanded: expanded,
-                    hand: hand,
-                    filled: true,
-                    onTap: slot.toggle,
-                  ),
+                  if (slot.tier == SidebarTier.desktop)
+                    SidebarActionButton(
+                      key: const ValueKey<String>('shell-sidebar-fold'),
+                      icon: foldIcon,
+                      label: foldLabel,
+                      expanded: expanded,
+                      hand: hand,
+                      filled: true,
+                      onTap: slot.toggle,
+                    )
+                  else
+                    // 移动档抽屉底部固定「收起」（拇指可达、列表滚动时留在原位）。
+                    SidebarActionButton(
+                      key: const ValueKey<String>('shell-sidebar-collapse'),
+                      icon: hand.isRight
+                          ? Icons.keyboard_double_arrow_right_rounded
+                          : Icons.keyboard_double_arrow_left_rounded,
+                      label: '收起',
+                      semanticLabel: '收起导航',
+                      expanded: expanded,
+                      hand: hand,
+                      filled: true,
+                      onTap: slot.collapse,
+                    ),
                 ],
               ),
             ),

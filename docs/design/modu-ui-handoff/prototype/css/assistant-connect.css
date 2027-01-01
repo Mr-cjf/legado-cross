@@ -131,3 +131,142 @@
     .source-connection-title { color:var(--ink); font-size:13px; font-weight:600; }
     .source-connection-steps { display:flex; flex-wrap:wrap; gap:4px 28px; margin:0; padding-inline-start:18px; }
     .source-connection-actions { display:flex; flex-wrap:wrap; gap:8px; }
+
+    /* 设置目录与详情共用页面边距，分组显隐沿用 hidden。 */
+    #view-profile {
+      --settings-muted:color-mix(in srgb,var(--muted) 60%,var(--ink));
+      max-width:850px; margin-inline:auto; overflow-wrap:anywhere;
+    }
+    #view-profile :where(button,select) { min-width:44px; min-height:44px; max-width:100%; white-space:normal; }
+    #view-profile .hand-options .button { min-width:60px; }
+    #view-profile .profile-stamp { flex:none; }
+    #view-profile :is(.settings-index,.settings-detail) { min-width:0; }
+    #view-profile .settings-index { display:grid; grid-template-columns:minmax(0,1fr); align-content:start; gap:6px; margin-bottom:30px; }
+    #view-profile .settings-index-item {
+      position:relative; display:grid; align-content:center; align-items:center;
+      grid-template-columns:21px minmax(0,1fr) 17px; grid-template-areas:"symbol name arrow" "symbol status arrow";
+      min-height:80px; padding:10px 16px; gap:0 14px; transition:background .18s,color .18s;
+    }
+    #view-profile .settings-index-item>.icon:first-child { grid-area:symbol; color:inherit; }
+    #view-profile .settings-index-item>div { grid-area:name; }
+    #view-profile .settings-index-item strong { font-size:15px; font-weight:600; }
+    #view-profile [data-settings-status] {
+      grid-area:status; margin:3px 0 0; font-size:12px; color:var(--settings-muted); font-variant-numeric:tabular-nums;
+    }
+    #view-profile [data-settings-status]:empty { display:none; }
+    #view-profile .settings-index-item>.icon:last-child { grid-area:arrow; transform:scaleX(var(--sidebar-sign)); }
+    #view-profile .settings-row>.icon.small { width:17px; height:17px; color:var(--settings-muted); }
+    #view-profile button.settings-row:enabled:hover:where(:not([aria-current="true"],[aria-current="page"])) { background:var(--soft); }
+    #view-profile .settings-index-item:is([aria-current="true"],[aria-current="page"]) { color:var(--green); background:var(--green-soft); }
+    #view-profile .settings-index-item:is([aria-current="true"],[aria-current="page"])::before {
+      content:""; position:absolute; left:0; top:calc(50% - 11px); width:3px; height:22px; border-radius:2px; background:var(--green);
+    }
+    #view-profile .settings-back {
+      display:flex; flex-direction:var(--sidebar-row); align-items:center; gap:8px; width:fit-content;
+      margin-bottom:12px; padding-inline:0; color:var(--green);
+    }
+    #view-profile .settings-back .icon { transform:scaleX(var(--sidebar-sign)); }
+    html[data-hand="right"] #view-profile .settings-back { margin-left:auto; }
+    html[data-hand="right"] #view-profile .settings-index-item {
+      grid-template-columns:17px minmax(0,1fr) 21px; grid-template-areas:"arrow name symbol" "arrow status symbol"; text-align:right;
+    }
+    html[data-hand="right"] #view-profile .settings-index-item[aria-current]::before { left:auto; right:0; }
+
+    /* 详情标题、普通设置行和分段选项。仅改变设置页内的字号与间距。 */
+    #view-profile [data-settings-panel] { animation:arrive .35s ease; }
+    #view-profile [data-settings-panel]>h3 {
+      margin-bottom:22px; color:var(--ink); font:600 25px/1.45 var(--serif); letter-spacing:1px;
+    }
+    #view-profile .settings-detail .settings-row { min-height:82px; gap:16px; padding-inline:4px; }
+    #view-profile .settings-detail .settings-row strong { font-size:15px; }
+    #view-profile .settings-detail .settings-row p { margin-top:3px; color:var(--settings-muted); font-size:12px; }
+    #view-profile .settings-detail .trailing { max-width:40%; color:var(--settings-muted); text-align:right; font-size:13px; }
+    #view-profile .settings-modes { display:flex; flex-wrap:wrap; gap:2px; padding:3px; margin-bottom:16px; border-radius:11px; background:var(--soft); }
+    #view-profile .settings-modes button { flex:1; padding-inline:10px; font-size:13px; border-radius:8px; }
+    #view-profile .settings-modes button:enabled:hover:not([aria-pressed="true"]) { background:var(--surface); }
+    #view-profile .settings-modes button[aria-pressed="true"] { color:var(--on-green); background:var(--green); font-weight:600; }
+    #view-profile :is(.hand-options,.settings-modes) button:focus-visible { outline-offset:-3px; }
+
+    /* Agent 运行时与应用更新各用一张任务卡。底纹只在卡片右下角铺开。 */
+    #view-profile .settings-task {
+      --task-color:var(--green);
+      position:relative; isolation:isolate; overflow:hidden; margin-block:12px; padding:28px 30px;
+      border-radius:15px; background-color:var(--hero); font-variant-numeric:tabular-nums;
+      background-image:radial-gradient(circle at 86% 28%,color-mix(in srgb,var(--accent) 60%,transparent) 0 22px,transparent 23px);
+    }
+    #view-profile .settings-task::before,#view-profile .settings-task::after {
+      content:""; position:absolute; inset:auto 0 0 auto; z-index:-1; width:50%; height:100%; pointer-events:none;
+    }
+    #view-profile .settings-task::before {
+      background:var(--green); opacity:.09;
+      clip-path:polygon(0 100%,18% 76%,28% 74%,42% 53%,47% 55%,60% 35%,67% 47%,76% 40%,83% 44%,100% 18%,100% 100%);
+    }
+    #view-profile .settings-task::after {
+      background:var(--green); opacity:.15;
+      clip-path:polygon(10% 100%,32% 80%,45% 77%,57% 64%,64% 66%,76% 52%,80% 53%,94% 36%,100% 38%,100% 100%);
+    }
+    #view-profile .settings-task-state {
+      display:flex; align-items:center; gap:8px; margin-bottom:12px; color:var(--task-color); font-size:13px; font-weight:600;
+    }
+    #view-profile .settings-task h4 { margin:0; font:600 22px/1.45 var(--serif); color:var(--ink); }
+    #view-profile .settings-task p { margin-top:8px; font-size:13px; }
+    #view-profile .settings-task>:is(h4,p,[role="progressbar"]) { max-width:70%; }
+    #view-profile .settings-task[data-state="failed"] {
+      --task-color:var(--error-ink); background:color-mix(in srgb,var(--error-ink) 9%,var(--surface));
+    }
+    #view-profile .settings-task:is([data-state="permission"],[data-state="rollback"]) {
+      --task-color:color-mix(in srgb,var(--accent) 45%,var(--ink)); background:var(--accent-soft);
+    }
+    #view-profile .settings-task [role="alert"] { color:var(--error-ink); font-weight:500; }
+    #view-profile .settings-actions { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin-top:20px; }
+    #view-profile .settings-task :where(.button:not(.primary)) { background:var(--surface); }
+    #view-profile .settings-task .primary:disabled { opacity:1; filter:none; }
+    #view-profile .settings-task [data-task-action="confirmRollback"] { background:var(--error-ink); color:var(--surface); }
+
+    /* 已知总量由渲染层写入宽度。总量未知、校验及安装阶段省略 aria-valuenow。 */
+    #view-profile .settings-task [role="progressbar"] {
+      height:6px; margin-block:18px 4px; overflow:hidden; background:var(--surface); border-radius:10px;
+    }
+    #view-profile .settings-task [role="progressbar"]>span {
+      display:block; height:100%; border-radius:inherit; background:var(--task-color); transition:width .18s;
+    }
+    #view-profile .settings-task [role="progressbar"]:not([aria-valuenow])>span {
+      width:35%; animation:settings-wait 1.4s ease-in-out alternate infinite;
+    }
+    @keyframes settings-wait { to { transform:translateX(185%); } }
+    @media (prefers-reduced-motion:reduce) {
+      #view-profile .settings-task [role="progressbar"]:not([aria-valuenow])>span { animation:none; margin-inline:auto; }
+    }
+
+    /* 以窗口宽度分档，桌面外壳的常驻侧栏不重复计入设置内容的断点。 */
+    @media (min-width:1200px) {
+      #view-profile {
+        display:grid; grid-template-columns:252px minmax(0,1fr); grid-template-areas:"head head" "index detail" "foot foot";
+        --settings-gap:clamp(32px,4vw,70px); column-gap:var(--settings-gap); max-width:calc(252px + 850px + var(--settings-gap)); align-items:start;
+      }
+      #view-profile .profile-head { grid-area:head; }
+      #view-profile .settings-index { grid-area:index; }
+      #view-profile .settings-index-item { min-height:72px; border-bottom:0; border-radius:10px; }
+      #view-profile .settings-detail { grid-area:detail; }
+      #view-profile .profile-foot { grid-area:foot; }
+      html[data-hand="right"] #view-profile {
+        grid-template-columns:minmax(0,1fr) 252px; grid-template-areas:"head head" "detail index" "foot foot";
+      }
+    }
+    @media (max-width:599px) {
+      #view-profile .settings-index-item { padding-inline:6px; }
+      #view-profile [data-settings-panel]>h3 { margin-bottom:16px; font-size:23px; }
+      #view-profile .settings-detail .settings-row { min-height:80px; gap:10px; }
+      #view-profile .settings-detail .trailing { max-width:33%; font-size:12px; }
+      #view-profile .hand-setting>div { flex-basis:50%; }
+      #view-profile .hand-options { width:100%; }
+      #view-profile .hand-options .button { flex:1; }
+      #view-profile .settings-task { padding:20px; border-radius:12px; background-image:none; }
+      #view-profile .settings-task h4 { font-size:20px; }
+      #view-profile .settings-task>:is(h4,p,[role="progressbar"]) { max-width:none; }
+      #view-profile .settings-task::before,#view-profile .settings-task::after { height:60%; opacity:.06; }
+    }
+    @media (max-width:359px) {
+      #view-profile .settings-task { padding:16px; }
+      #view-profile .settings-modes button { padding-inline:6px; }
+    }

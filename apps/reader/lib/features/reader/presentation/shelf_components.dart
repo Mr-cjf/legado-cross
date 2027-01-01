@@ -631,7 +631,8 @@ class _FilterPill extends StatelessWidget {
   }
 }
 
-/// 带主导航和书架操作的侧栏：手机 72px、平板 80px 图标栏，桌面 232px 图文侧栏。
+/// 带主导航和书架操作的侧栏：桌面 232px 图文侧栏；移动档（手机 / 平板）在
+/// [overlayDrawer] 为 true 时按悬浮抽屉的图文态排版，底部固定「收起」按钮。
 ///
 /// 侧栏本身不自带宽度，宽度与左右手镜像由 [ModuSidebarFrame] 决定；这里只负责
 /// 内容顺序、内边距、边框方向与选中槽的镜像。
@@ -657,6 +658,10 @@ class ShelfSidebar extends StatelessWidget {
     this.hand = SidebarHand.left,
     this.onToggleExpanded,
     this.onOpenNavigationSettings,
+    this.onOpenSettings,
+    this.onOpenAgentSettings,
+    this.onCollapseDrawer,
+    this.overlayDrawer = false,
     this.onOpenDiscover,
     this.onOpenSources,
     this.onOpenAssistant,
@@ -687,8 +692,25 @@ class ShelfSidebar extends StatelessWidget {
   /// 收展键回调；为 null 时不显示收展键。
   final VoidCallback? onToggleExpanded;
 
-  /// 「导航设置」入口回调；为 null 时不显示该入口。
+  /// 旧「导航设置」入口回调；[onOpenSettings] 提供时由「设置」入口接管。
   final VoidCallback? onOpenNavigationSettings;
+
+  /// 统一设置页入口（settings-module）：侧栏底部「设置」入口，优先于
+  /// [onOpenNavigationSettings]。调用方（F4/F5 接线）负责先收起抽屉再打开设置页。
+  final VoidCallback? onOpenSettings;
+
+  /// 桌面 AGENT 状态入口：点击跳到「Agent 与运行时」设置组；为 null 时回退
+  /// [onOpenAgent]。
+  final VoidCallback? onOpenAgentSettings;
+
+  /// 移动档悬浮抽屉底部的固定「收起」回调（`slot.collapse`）；为 null 时回退
+  /// [onToggleExpanded]。
+  final VoidCallback? onCollapseDrawer;
+
+  /// 移动档悬浮抽屉形态（sidebar-overlay）：始终按图文态排版，去除移动窄栏
+  /// 分支，底部固定「收起」按钮（84×44、拇指可达、左右手镜像）；桌面保持
+  /// 常驻侧栏的收展逻辑。
+  final bool overlayDrawer;
   final VoidCallback? onOpenDiscover;
   final VoidCallback? onOpenSources;
   final VoidCallback? onOpenAssistant;
@@ -713,7 +735,8 @@ class ShelfSidebar extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = ModuPalette.of(context);
     final legacyFilters = onOpenDiscover == null && onOpenSources == null;
-    final expanded = !rail;
+    // 移动抽屉始终按图文态排版；桌面仍按收展状态在 232 / 80 之间切换。
+    final expanded = overlayDrawer || !rail;
     final topPadding = compactHeight
         ? 16.0
         : (expanded || !phoneRail ? 22.0 : 12.0);
@@ -779,8 +802,10 @@ class ShelfSidebar extends StatelessWidget {
         ? Icons.keyboard_double_arrow_left_rounded
         : Icons.keyboard_double_arrow_right_rounded;
     final foldLabel = expanded ? '收起侧边栏' : '展开侧边栏';
+    final settingsTap = onOpenSettings ?? onOpenNavigationSettings;
+    final collapseTap = onCollapseDrawer ?? onToggleExpanded;
     final footer = <Widget>[
-      if (expanded) ...[
+      if (expanded && !overlayDrawer) ...[
         OutlinedButton(
           onPressed: busy ? null : onAddDemo,
           child: Text(
@@ -803,21 +828,24 @@ class ShelfSidebar extends StatelessWidget {
             status: appUpdateStatus,
           ),
         ],
-        if (onOpenNavigationSettings != null || onToggleExpanded != null)
+        if (settingsTap != null || collapseTap != null)
           const SizedBox(height: 12),
       ],
-      if (onOpenNavigationSettings case final open?)
+      if (settingsTap != null)
         SidebarActionButton(
           key: const ValueKey<String>('shelf-sidebar-settings'),
-          icon: Icons.tune_rounded,
-          label: '导航设置',
+          icon: onOpenSettings != null
+              ? Icons.settings_outlined
+              : Icons.tune_rounded,
+          label: onOpenSettings != null ? '设置' : '导航设置',
+          semanticLabel: onOpenSettings != null ? '打开设置' : null,
           expanded: expanded,
           hand: hand,
-          onTap: open,
+          onTap: settingsTap,
         ),
-      if (onOpenNavigationSettings != null && onToggleExpanded != null)
+      if (!overlayDrawer && settingsTap != null && collapseTap != null)
         const SizedBox(height: kSidebarEntryGap),
-      if (onToggleExpanded case final toggle?)
+      if (!overlayDrawer && collapseTap != null)
         SidebarActionButton(
           key: const ValueKey<String>('shelf-sidebar-fold'),
           icon: foldIcon,
@@ -825,8 +853,19 @@ class ShelfSidebar extends StatelessWidget {
           expanded: expanded,
           hand: hand,
           filled: true,
-          onTap: toggle,
+          onTap: collapseTap,
         ),
+      if (overlayDrawer && collapseTap != null) ...[
+        const SizedBox(height: 8),
+        // 抽屉底部固定「收起」：拇指可达、靠屏幕边角、箭头指向收起方向，
+        // 列表滚动时留在原位（footer 在滚动区之外）。
+        Align(
+          alignment: hand.isRight
+              ? Alignment.centerRight
+              : Alignment.centerLeft,
+          child: _DrawerCollapseButton(hand: hand, onTap: collapseTap),
+        ),
+      ],
     ];
     return SidebarSurface(
       hand: hand,
@@ -840,7 +879,7 @@ class ShelfSidebar extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  if (rail)
+                  if (rail && !overlayDrawer)
                     const Center(child: ShelfLogo(size: 32))
                   else
                     const ShelfBrandRow(),
@@ -868,9 +907,12 @@ class ShelfSidebar extends StatelessWidget {
                       'AGENT 接入',
                       style: TextStyle(color: palette.muted, fontSize: 11),
                     ),
+                    // 桌面常驻 AGENT 大块收敛为状态入口：只提示当前状态，
+                    // 点击跳到「Agent 与运行时」设置组（settings-module）。
                     _AgentSidebarTile(
                       controller: agentController!,
-                      onTap: onOpenAgent,
+                      hand: hand,
+                      onTap: onOpenAgentSettings ?? onOpenAgent,
                     ),
                   ],
                 ],
@@ -1049,12 +1091,20 @@ class AgentStatusDot extends StatelessWidget {
   return (ShelfPalette.faint, '已停止');
 }
 
-/// 侧栏 AGENT 接入块的单行入口。
+/// 侧栏 AGENT 状态入口（settings-module）：只提示当前接入状态与待确认草案，
+/// 点击跳到「Agent 与运行时」设置组；不再承担完整接入面板。
 class _AgentSidebarTile extends StatelessWidget {
-  const _AgentSidebarTile({required this.controller, required this.onTap});
+  const _AgentSidebarTile({
+    required this.controller,
+    required this.onTap,
+    this.hand = SidebarHand.left,
+  });
 
   final AgentIntegrationController controller;
   final VoidCallback? onTap;
+
+  /// 左右手镜像：进入设置的箭头靠正文一侧。
+  final SidebarHand hand;
 
   @override
   Widget build(BuildContext context) {
@@ -1114,6 +1164,19 @@ class _AgentSidebarTile extends StatelessWidget {
                           fontSize: 11,
                         ),
                       ),
+                      if (onTap != null) ...[
+                        const SizedBox(width: 2),
+                        ExcludeSemantics(
+                          child: Transform.flip(
+                            flipX: hand.isRight,
+                            child: const Icon(
+                              Icons.chevron_right_rounded,
+                              size: 18,
+                              color: ShelfPalette.faint,
+                            ),
+                          ),
+                        ),
+                      ],
                     ],
                   ),
                 ),
@@ -1122,6 +1185,73 @@ class _AgentSidebarTile extends StatelessWidget {
           ),
         );
       },
+    );
+  }
+}
+
+/// 移动档悬浮抽屉底部的固定「收起」按钮（sidebar-overlay）：
+/// 84×44、拇指可达、靠屏幕边角，箭头指向收起方向（左手向左、右手向右），
+/// 可见文字「收起」、语义标签「收起导航」；列表滚动时留在原位。
+class _DrawerCollapseButton extends StatelessWidget {
+  const _DrawerCollapseButton({required this.hand, required this.onTap});
+
+  final SidebarHand hand;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = ModuPalette.of(context);
+    final arrow = ExcludeSemantics(
+      child: Icon(
+        hand.isRight
+            ? Icons.keyboard_double_arrow_right_rounded
+            : Icons.keyboard_double_arrow_left_rounded,
+        size: 18,
+        color: palette.onGreen,
+      ),
+    );
+    final text = Text(
+      '收起',
+      style: TextStyle(
+        color: palette.onGreen,
+        fontSize: 14,
+        fontWeight: FontWeight.w600,
+      ),
+    );
+    final children = <Widget>[arrow, const SizedBox(width: 6), text];
+    return Tooltip(
+      message: '收起导航',
+      excludeFromSemantics: true,
+      child: Semantics(
+        button: true,
+        label: '收起导航',
+        child: ModuAction(
+          label: '收起导航',
+          onPressed: onTap,
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              color: palette.green,
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(
+                minWidth: 84,
+                minHeight: kModuMinTapTarget,
+              ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: hand.isRight
+                      ? children.reversed.toList()
+                      : children,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

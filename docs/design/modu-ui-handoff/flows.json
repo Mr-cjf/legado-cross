@@ -317,18 +317,39 @@
         "type": "'embedded' | 'external' | 'off'",
         "default": "embedded",
         "writers": [
-          "[data-agent-mode]"
+          "[data-agent-mode]",
+          "showConnection()（收敛到设置 → Agent 与运行时分组）"
         ],
         "sourceAnchors": {
           "prototype/js/09-theme-connect.js": [
-            "data-agent-mode="
+            "data-agent-mode=",
+            "function openSettingsGroup(group, options) {",
+            "function showConnection() { return openSettingsGroup('agent'); }",
+            "function showUpdate(runtime=false) {",
+            "? openSettingsGroup('agent',{task:'agent'})",
+            ": openSettingsGroup('app',{task:'app'});"
           ]
         },
         "runtime": [
           {
             "anchor": "state.agentMode=button.dataset.agentMode",
-            "action": "点击助手连接区的模式选项（data-agent-mode）",
-            "expect": "state.agentMode 更新并保存，连接区按新模式重绘"
+            "action": "点击助手连接区的模式选项（data-agent-mode，仅旧「Agent 接入」兼容弹窗内生成）",
+            "expect": "state.agentMode 更新并保存，随后 showConnection() 收敛到「设置 → Agent 与运行时」分组（openSettingsGroup('agent')），不再重绘旧弹窗"
+          },
+          {
+            "anchor": "function showConnection() { return openSettingsGroup('agent'); }",
+            "action": "点击助手区/设置页的 Agent 接入入口（data-action=\"connect\"）",
+            "expect": "go('profile') 切到「我的」视图并激活 #settings-index 的 Agent 与运行时分组（data-settings-group=\"agent\"），滚动到 #settings-panel-agent；不打开旧「Agent 接入」对话框"
+          },
+          {
+            "anchor": "? openSettingsGroup('agent',{task:'agent'})",
+            "action": "点击「运行时更新」（data-action=\"runtime-update\"，含 #settings-runtime-link 与旧弹窗内的检查运行时更新按钮）",
+            "expect": "进入「设置 → Agent 与运行时」分组并定位 data-settings-task=\"agent\" 运行时任务卡（task 聚焦），与「应用更新」分组分列"
+          },
+          {
+            "anchor": ": openSettingsGroup('app',{task:'app'});",
+            "action": "点击「检查应用更新」（data-action=\"update\"）",
+            "expect": "进入「设置 → 应用更新」分组（#settings-panel-app）并定位 data-settings-task=\"app\" 应用更新任务卡；应用更新与运行时更新分属不同分组与任务实例"
           }
         ]
       }
@@ -2463,8 +2484,8 @@
     },
     {
       "id": "flow-viewport-switch",
-      "title": "视口切换：三档侧栏（手机 72 / 平板 80 / 桌面 232）、左右手镜像、取消底部标签栏与 hash 恢复",
-      "goal": "容器内容盒宽 C 与视口断点下保持状态一致：发现单双栏按容器内容盒宽 C ≤760 / C >760 切换目录与书单；视口只决定侧栏形态——≤599px 为 72px 图标栏（展开时带 #sidebar-veil 遮罩，底部标签栏已取消），600–1199px 为 80px 图标栏，≥1200px 默认展开 232px 完整侧栏；左右手由 html[data-hand]/[data-side] 镜像栏位与导航方向；收展只改 html[data-sidebar]、不调用 go()；hash/popstate 恢复视图。",
+      "title": "视口切换：手机/平板零占位悬浮抽屉（min(84vw,320px)）与桌面 232px 常驻、左右手镜像、取消底部标签栏与 hash 恢复",
+      "goal": "容器内容盒宽 C 与视口断点下保持状态一致：发现单双栏按容器内容盒宽 C ≤760 / C >760 切换目录与书单；视口只决定侧栏形态——<1200px（手机 ≤599 与平板 600–1199 共用）为 0 占位悬浮抽屉（正文满宽、抽屉 min(84vw,320px)、内侧圆角 18px，展开时带 #sidebar-veil 遮罩，底部标签栏已取消），≥1200px 保留 232px 常驻完整侧栏；呼出=内容区任意位置横向滑动为主（左手向右 / 右手向左，仅非阅读页启用，阅读页保留翻页手势）+ 顶栏菜单按钮 #menu + 边缘把手 #handle 点击/拖动；关闭=抽屉内固定收起按钮 #close + 抽屉上反向滑动 + 选中导航项自动收起 + Esc，点 #sidebar-veil 不关闭；左右手由 html[data-hand]/[data-side] 镜像栏位与导航方向；收展只改 html[data-sidebar]、data-sidebar-dragging 与 --sidebar-progress，不调用 go()；hash/popstate 恢复视图。",
       "transitions": [
         {
           "id": "t-viewport-mobile-results",
@@ -2546,26 +2567,32 @@
           "id": "t-viewport-phone-nav",
           "from": "VIEW-DISCOVER",
           "to": "VIEW-SHELF",
-          "action": "在 ≤599px 手机视口点击 72px 图标栏的 data-nav=\"shelf\"（.nav-item），或先点 #sidebar-toggle 展开图标栏抽屉再点导航项",
-          "precondition": "视口宽度 ≤599px，命中手机段（.shell { --rail:72px; --sidebar-space:var(--rail); overflow-x:clip; }）；html[data-sidebar] 由 02-nav.js 维护，手机与平板默认 collapsed，底部标签栏已取消（DOM 中无 .bottom-nav）。",
-          "expect": "导航仍走数据属性：data-nav 与桌面共用同一 click 委托 → go('shelf')，#view-shelf 显示、html[data-view]='shelf'、hash=#shelf；收起态常驻 72px 图标栏，正文左侧让出 calc(var(--sidebar-space) + var(--sidebar-safe))；展开态 html[data-sidebar=\"expanded\"] 时 .workspace 平移 calc(32px * var(--sidebar-sign))、body overflow:hidden、#sidebar-veil 铺满视口当遮罩，点任一导航项后 02-nav.js 自动收起抽屉；手机顶栏保留 data-action=\"search\" 与 data-action=\"import\" 图标入口；手机面板切到助手时由 focusAssistantPane() 处理焦点（A9）。",
-          "stateWrite": "无持久化写入；临时 currentView='shelf'、hash=#shelf；抽屉收展只改 html[data-sidebar]，不写 state。",
-          "recovery": "任意视图可通过图标栏 data-nav 切回；展开态点 #sidebar-veil 或按 Escape 收起，焦点回到 #sidebar-toggle；栏位方向由 html[data-hand] 决定，右手模式镜像到右侧。",
+          "action": "在 <1200px 视口（手机 ≤599 与平板 600–1199 共用悬浮抽屉）点顶栏菜单 #menu 或边缘把手 #handle 呼出抽屉，再点导航项 data-nav=\"shelf\"（选中导航项自动收起）；也可在内容区横向滑动呼出（左手向右 / 右手向左）",
+          "precondition": "视口宽度 <1200px（命中 @media (width < 1200px)）：.shell 的 --sidebar-space:0px、--sidebar-width:min(84vw,320px)，正文始终满宽；html[data-sidebar] 由 02-nav.js 维护，手机与平板默认 collapsed，底部标签栏已取消（DOM 中无 .bottom-nav）；sidebarIsOverlay() 以 !sidebarDesktop.matches 判定悬浮抽屉。",
+          "expect": "导航仍走数据属性：data-nav 与桌面共用同一 click 委托 → go('shelf')，#view-shelf 显示、html[data-view]='shelf'、hash=#shelf；收起态抽屉以 transform 移出视口且零占位，正文满宽滚动；展开态 html[data-sidebar=\"expanded\"] 时 .sidebar 以 transform 进入视口、#sidebar-veil 显示并拦截背景点击（opacity 随 --drawer-progress、pointer-events:auto）、#main-content inert、html overflow:hidden；抽屉内固定 #close（「收起」）可用；选中任一 [data-nav] 后 02-nav.js 自动 closeSidebar()；顶栏 #menu 与边缘 #handle 仅在 <1200 显示，≥1200 桌面隐藏（appbar-menu / sidebar-handle / sidebar-close 默认 display:none）；手机顶栏保留 data-action=\"search\" 与 data-action=\"import\" 图标入口；手机面板切到助手时由 focusAssistantPane() 处理焦点（A9）。",
+          "stateWrite": "无持久化写入；临时 currentView='shelf'、hash=#shelf；抽屉收展只改 html[data-sidebar]、data-sidebar-dragging 与 --sidebar-progress，不写 state。",
+          "recovery": "任意视图可经 #menu、#handle 或内容区横滑重新呼出抽屉，再用 data-nav 切换；展开态点 #close、在抽屉上反向横滑、选中导航项或按 Escape 收起（点 #sidebar-veil 不关闭，仅隔离背景），关闭后焦点归还触发按钮或边缘把手；栏位方向由 html[data-hand] 决定，右手模式镜像到右侧。",
           "anchors": [
             "id=\"sidebar-toggle\"",
             "class=\"sidebar-veil\"",
             "data-nav=\"shelf\"",
-            "class=\"nav-slot\""
+            "class=\"nav-slot\"",
+            "id=\"menu\"",
+            "id=\"handle\"",
+            "id=\"close\"",
+            "class=\"icon-button appbar-menu\""
           ],
           "sourceAnchors": {
             "prototype/css/responsive.css": [
-              ".shell { --rail:72px; --sidebar-space:var(--rail); overflow-x:clip; }",
-              "html[data-sidebar=\"expanded\"] .sidebar-veil { display:block; position:fixed; inset:0; z-index:19;"
+              "--sidebar-space:0px; --sidebar-width:min(84vw,320px); --sidebar-size:var(--sidebar-width);",
+              ".appbar-menu { display:inline-flex; width:44px; height:44px; color:var(--green); }",
+              "background:#10251c55; opacity:var(--drawer-progress); transition:opacity 200ms linear; pointer-events:none;",
+              ".sidebar-close { display:inline-flex; place-self:end start; flex-direction:var(--sidebar-row); min-width:84px; min-height:44px; padding-inline:16px; gap:6px; font-size:14px; }"
             ],
             "prototype/js/02-nav.js": [
-              "const sidebarPhone = window.matchMedia('(max-width:599px)');",
-              "function setSidebarExpanded(value)",
-              "if (target.closest('[data-nav]') && sidebarPhone.matches && sidebarExpanded) setSidebarExpanded(false);"
+              "const sidebarIsOverlay = () => !sidebarDesktop.matches;",
+              "const sidebarEntrySelector = '#menu,#handle,#close,#sidebar-toggle,#fold,[data-action=\"sidebar-toggle\"]';",
+              "if (target.closest('[data-nav]') && sidebarIsOverlay() && sidebarExpanded) closeSidebar();"
             ],
             "prototype/js/11-app.js": [
               "function focusAssistantPane(pane){"
@@ -2574,8 +2601,13 @@
           "runtime": [
             {
               "anchor": "root.dataset.sidebar = sidebarExpanded ? 'expanded' : 'collapsed'",
-              "action": "在 390px 手机视口点 #sidebar-toggle 展开，再点 #sidebar-veil 或按 Escape 收起",
-              "expect": "html[data-sidebar] 在 collapsed/expanded 间切换，展开时 #sidebar-veil 可见并拦截点击、.workspace 平移 32px、#main-content inert，收起后焦点回到 #sidebar-toggle，当前视图与状态不变"
+              "action": "在 390px 手机视口点 #menu 展开抽屉，再点 #close 收起",
+              "expect": "html[data-sidebar] 在 collapsed/expanded 间切换；展开时 .sidebar 进入视口、#sidebar-veil 可见并拦截点击、#main-content inert、html overflow:hidden；收起后焦点回到触发按钮，当前视图与状态不变"
+            },
+            {
+              "anchor": "const overlay = sidebarIsOverlay();",
+              "action": "在 390px 与 900px 视口查看布局",
+              "expect": "两档都为零占位悬浮抽屉：.shell 的 --sidebar-space 为 0、正文满宽无图标栏占位；抽屉宽度为 min(84vw,320px)；≥1200px 时改为常驻 232px 侧栏，无遮罩、把手与边缘手势"
             }
           ]
         },
@@ -2583,32 +2615,39 @@
           "id": "t-viewport-tablet-rail",
           "from": "VIEW-SOURCES",
           "to": "VIEW-SOURCES",
-          "action": "将视口调整到 600–1199px（平板）并点击 80px 图标栏 data-nav=\"sources\"；也可点 #sidebar-toggle 在 80px 图标栏与 232px 全文栏之间收展",
-          "precondition": "命中 600–1199px 档：.shell 默认 --rail:80px、--sidebar-width:var(--rail)；02-nav.js 以 sidebarDesktop（min-width:1200px）决定 html[data-sidebar]，平板与手机同样默认 collapsed。",
-          "expect": ".shell 为 grid-template-columns:calc(var(--sidebar-space) + var(--sidebar-safe)) minmax(0,1fr) 0px；收起态显示 80px 图标栏（只留图标与品牌标记，brand-copy / nav-item span / nav-arrow / sidebar-note / local-state / [data-sidebar-label] 均 display:none），展开态 --sidebar-width:232px；导航仍通过 data-nav 切换，当前视图不变、筛选与分组不重置；右手模式由 html[data-hand=\"right\"] 把网格列序镜像为 0px minmax(0,1fr) calc(var(--sidebar-space) + var(--sidebar-safe)) 并设 --sidebar-sign:-1。",
+          "action": "将视口调整到 600–1199px（平板）并点边缘 #handle 或顶栏 #menu 呼出悬浮抽屉，再点 data-nav=\"sources\"；也可用 #close / 反向横滑 / Esc 收起；视口 ≥1200px 时保留 232px 常驻侧栏与 #sidebar-toggle 收展",
+          "precondition": "命中 600–1199px 档：与手机共用 @media (width < 1200px) 零占位悬浮抽屉（--sidebar-space:0px、--sidebar-width:min(84vw,320px)），02-nav.js 以 sidebarDesktop（min-width:1200px）决定 html[data-sidebar]，平板与手机同样默认 collapsed；≥1200px 时 tokens-base.css 保留 --sidebar-width:232px 常驻侧栏。",
+          "expect": ".shell 网格为 grid-template-columns:var(--sidebar-space) minmax(0,1fr) 0px，<1200 时 --sidebar-space 归 0（正文满宽、无 80px 图标栏占位）；展开态 .sidebar 以 transform 进入视口、#sidebar-veil 遮罩、#main-content inert；≥1200px 时 html[data-sidebar=\"expanded\"] 的 .shell 为 --sidebar-width:232px（--sidebar-outer:22px / --sidebar-inner:16px），常驻无遮罩，收至 80px 图标栏（brand-copy / nav-item span / nav-arrow / sidebar-note / local-state / [data-sidebar-label] 均 display:none）；导航仍通过 data-nav 切换，当前视图不变、筛选与分组不重置；右手模式由 html[data-hand=\"right\"] 把网格列序镜像为 0px minmax(0,1fr) var(--sidebar-space) 并设 --sidebar-sign:-1。",
           "stateWrite": "无状态写入（纯布局变化；点击导航时仅 currentView/hash 按 go() 更新；收展只改 html[data-sidebar]）。",
-          "recovery": "调整到 ≥1200px 时 applySidebarLayout() 默认展开 232px 完整侧栏；≤599px 切到 72px 图标栏 + 遮罩；任一档位都可用 #sidebar-toggle 收展。",
+          "recovery": "调整到 ≥1200px 时 syncSidebarForViewport() 重置为桌面常驻 232px（sidebarExpanded=sidebarDesktop.matches）；回到 <1200 时收起为零占位悬浮抽屉，可用 #menu / #handle / 内容区横滑呼出，#close / 反向横滑 / Esc 收起。",
           "anchors": [
             "data-nav=\"sources\"",
-            "id=\"sidebar-toggle\""
+            "id=\"sidebar-toggle\"",
+            "id=\"menu\"",
+            "id=\"handle\"",
+            "class=\"sidebar-handle\""
           ],
           "sourceAnchors": {
             "prototype/css/tokens-base.css": [
-              "--rail:80px; --sidebar-width:var(--rail); --sidebar-space:var(--sidebar-width);",
+              "--rail:80px; --sidebar-width:var(--rail); --sidebar-space:var(--sidebar-size);",
               "html[data-sidebar=\"expanded\"] .shell { --sidebar-width:232px; --sidebar-outer:22px; --sidebar-inner:16px; }",
-              "grid-template-columns:calc(var(--sidebar-space) + var(--sidebar-safe)) minmax(0,1fr) 0px;",
+              "grid-template-columns:var(--sidebar-space) minmax(0,1fr) 0px;",
+              "--sidebar-safe:env(safe-area-inset-right); --sidebar-row:row-reverse; --sidebar-sign:-1;",
               "html[data-hand=\"right\"] .shell {"
+            ],
+            "prototype/css/responsive.css": [
+              "--sidebar-space:0px; --sidebar-width:min(84vw,320px); --sidebar-size:var(--sidebar-width);"
             ],
             "prototype/js/02-nav.js": [
               "const sidebarDesktop = window.matchMedia('(min-width:1200px)');",
-              "function applySidebarLayout()"
+              "function applySidebarLayout() {"
             ]
           },
           "runtime": [
             {
-              "anchor": "sidebarExpanded = sidebarDesktop.matches",
+              "anchor": "sidebarExpanded = sidebarDesktop.matches;",
               "action": "在 900px 平板宽度与 1280px 桌面宽度之间来回调整视口",
-              "expect": "跨到 ≥1200px 时侧栏默认展开 232px、回到平板档收起为 80px 图标栏；当前视图、筛选输入与分组保持"
+              "expect": "跨到 ≥1200px 时侧栏常驻展开 232px（无遮罩与把手），回到平板档收起为零占位悬浮抽屉；当前视图、筛选输入与分组保持"
             }
           ]
         },
@@ -2617,8 +2656,8 @@
           "from": "VIEW-SHELF",
           "to": "VIEW-SHELF",
           "action": "在「我的」视图的 #navigation-settings 点 button[data-hand=\"right\"] / button[data-hand=\"left\"]，或用 [data-action=\"toggle-hand\"] 整行切换左右手",
-          "precondition": "两侧栏共用同一套 DOM，栏位由 html 上的 data-hand 与 data-side 决定；切换只改布局属性，当前视图不变。",
-          "expect": "setSidebarHand() 写 state.settings.hand 并 save()，applySidebarHand() 把 html[data-hand]/[data-side] 设为 left|right、同步 button[data-hand] 的 aria-pressed 与 .active、#hand-state 文本改为「右手模式」/「左手模式」；tokens-base.css 把 .shell 网格列序翻转为 0px minmax(0,1fr) calc(var(--sidebar-space) + var(--sidebar-safe))、--sidebar-row:row-reverse、--sidebar-sign:-1，.sidebar 贴右并去掉右边框改左边框；不调用 go()，currentView、hash、筛选与滚动位置保持。",
+          "precondition": "两侧栏共用同一套 DOM，栏位由 html 上的 data-hand 与 data-side 决定；切换只改布局属性，当前视图不变；<1200 悬浮抽屉展开时先 closeSidebar() 关闭旧浮层再换边。",
+          "expect": "setSidebarHand() 写 state.settings.hand 并 save()，applySidebarHand() 把 html[data-hand]/[data-side] 设为 left|right、同步 button[data-hand] 的 aria-pressed 与 .active、#hand-state 文本改为「右手模式」/「左手模式」；tokens-base.css 把 .shell 网格列序翻转为 0px minmax(0,1fr) var(--sidebar-space)、--sidebar-row:row-reverse、--sidebar-sign:-1，.sidebar 贴右并去掉右边框改左边框，#menu / #handle / #close 与边缘把手随 html[data-hand=\"right\"] 镜像到右侧；不调用 go()，currentView、hash、筛选与滚动位置保持。",
           "stateWrite": "持久写入 state.settings.hand（localStorage modu-discovery-offline-v1）；不动 currentView 与 hash。",
           "recovery": "点另一侧 button[data-hand] 或 [data-action=\"toggle-hand\"] 可切回；默认 hand='left'，非法值回退 left。",
           "anchors": [
@@ -2631,6 +2670,7 @@
             "prototype/js/02-nav.js": [
               "function applySidebarHand()",
               "function setSidebarHand(hand)",
+              "if (sidebarIsOverlay() && sidebarExpanded) closeSidebar();",
               "if (handButton) { setSidebarHand(handButton.dataset.hand); return; }"
             ],
             "prototype/js/01-data.js": [
@@ -2646,7 +2686,7 @@
             {
               "anchor": "root.dataset.side = sidebarHand",
               "action": "在「我的」→ 导航设置点「右手」，再切回书架",
-              "expect": "html[data-hand] 与 html[data-side] 同为 right，侧栏贴到视口右侧、导航行改为 row-reverse 且箭头镜像，当前视图、筛选与滚动位置不变，#hand-state 显示「右手模式」"
+              "expect": "html[data-hand] 与 html[data-side] 同为 right，侧栏/悬浮抽屉贴到视口右侧，#menu / #handle / #close 与导航行改为 row-reverse 且箭头镜像，当前视图、筛选与滚动位置不变，#hand-state 显示「右手模式」"
             }
           ]
         },
@@ -2654,34 +2694,45 @@
           "id": "t-sidebar-toggle-expand",
           "from": "VIEW-SHELF",
           "to": "VIEW-SHELF",
-          "action": "点击侧栏底部 #sidebar-toggle（aria-label、title 与 [data-sidebar-label] 在「展开侧边栏」/「收起侧边栏」之间切换）",
-          "precondition": "sidebarToggleSelector 兼容 #sidebar-toggle、[data-action=\"sidebar-toggle\"] 与设计稿 #fold；html[data-sidebar] 由 02-nav.js 维护，桌面（≥1200px）初始 expanded，平板与手机初始 collapsed。",
-          "expect": "toggleSidebar() → setSidebarExpanded(!sidebarExpanded)：html[data-sidebar] 切为 expanded|collapsed，#sidebar-toggle 的 aria-expanded/aria-label/title 与 [data-sidebar-label] 同步；桌面收起降为 80px 图标栏（brand-copy、nav-item span、nav-arrow、sidebar-note、local-state、[data-sidebar-label] 全部 display:none），展开为 232px；手机展开时 body overflow:hidden、.workspace 平移 32px、#sidebar-veil 显示且 #main-content inert，焦点原本在正文内则移到 #sidebar-toggle。不调用 go()。",
-          "stateWrite": "无持久化写入（不写 localStorage）；只改 html[data-sidebar]、按钮属性与 main.inert。",
-          "recovery": "再点一次恢复原形态；手机档按 Escape 或点 #sidebar-veil 也会收起；跨断点由 syncSidebarForViewport() 重置为该档初始形态。",
+          "action": "桌面（≥1200px）点击侧栏底部 #sidebar-toggle 在 232px 图文侧栏与 80px 图标栏之间收展；<1200px 时同一 click 委托改由 #menu（顶栏菜单）、#handle（边缘把手）与 #close（抽屉内固定「收起」）呼出与收起悬浮抽屉",
+          "precondition": "sidebarToggleSelector 兼容 #sidebar-toggle、[data-action=\"sidebar-toggle\"] 与设计稿 #fold；sidebarEntrySelector 为 '#menu,#handle,#close,#sidebar-toggle,#fold,[data-action=\"sidebar-toggle\"]'；html[data-sidebar] 由 02-nav.js 维护，桌面（≥1200px）初始 expanded，手机与平板（<1200px）初始 collapsed；sidebarIsOverlay() 以 !sidebarDesktop.matches 判定悬浮抽屉。",
+          "expect": "toggleSidebar(entry) → setSidebarExpanded：html[data-sidebar] 切为 expanded|collapsed；桌面收展键 #sidebar-toggle 同步 aria-expanded/aria-label/title 与 [data-sidebar-label]（「展开侧边栏」/「收起侧边栏」），#menu/#handle/#close 保留固定 aria-label 只同步 aria-expanded；桌面收起降为 80px 图标栏（brand-copy、nav-item span、nav-arrow、sidebar-note、local-state、[data-sidebar-label] 全部 display:none），展开为 232px；<1200 展开时 .sidebar 以 transform 进入视口、#sidebar-veil 显示、#main-content inert、html overflow:hidden，抽屉内固定 #close 可用；展开时焦点落在当前导航项，关闭时归还触发按钮（横滑或拖动打开则归还把手）；不调用 go()。",
+          "stateWrite": "无持久化写入（不写 localStorage）；只改 html[data-sidebar]、按钮 aria-expanded/aria-label 与 main.inert。",
+          "recovery": "再点一次恢复原形态；<1200 抽屉还可用 #close、抽屉上反向横滑、选中导航项或 Escape 收起（点 #sidebar-veil 不关闭）；跨断点由 syncSidebarForViewport() 重置为该档初始形态（≥1200 常驻 232px、<1200 收起）。",
           "anchors": [
             "id=\"sidebar-toggle\"",
-            "class=\"sidebar-veil\""
+            "class=\"sidebar-veil\"",
+            "id=\"menu\"",
+            "id=\"handle\"",
+            "id=\"close\""
           ],
           "sourceAnchors": {
             "prototype/js/02-nav.js": [
               "const sidebarToggleSelector = '#sidebar-toggle,[data-action=\"sidebar-toggle\"],#fold';",
-              "function toggleSidebar()",
-              "function applySidebarLayout()",
-              "if (target.closest(sidebarToggleSelector)) { toggleSidebar(); return; }"
+              "function toggleSidebar(trigger) { if (sidebarExpanded) closeSidebar(); else openSidebar(trigger); }",
+              "function applySidebarLayout() {",
+              "const entry = target.closest(sidebarToggleSelector);",
+              "if (entry) { toggleSidebar(entry); return; }"
             ],
             "prototype/css/tokens-base.css": [
               "html:not([data-sidebar=\"expanded\"]) .sidebar :is(.brand-copy,.nav-item span,.nav-arrow,.sidebar-note,.local-state,[data-sidebar-label]) { display:none; }"
             ],
             "prototype/css/responsive.css": [
-              "html[data-sidebar=\"expanded\"] .workspace { transform:translateX(calc(32px * var(--sidebar-sign))); }"
+              "transform:translateX(calc((var(--drawer-progress) - 1) * var(--sidebar-sign) * 100%));",
+              "html[data-sidebar=\"expanded\"] .shell { --sidebar-target:1; }",
+              "html:is([data-sidebar=\"expanded\"],[data-sidebar-dragging]) { overflow:hidden; }"
             ]
           },
           "runtime": [
             {
-              "anchor": "main.inert = phoneOpen",
-              "action": "在 390px 手机视口展开侧栏后按 Tab",
-              "expect": "焦点不进入正文（#main-content inert），只在侧栏与遮罩之间移动；收起后 inert 解除"
+              "anchor": "if (main) main.inert = open;",
+              "action": "在 390px 手机视口点 #menu 展开抽屉后按 Tab",
+              "expect": "焦点不进入正文（#main-content inert），Tab / Shift+Tab 在抽屉可见按钮内循环；收起后 inert 解除并归还焦点"
+            },
+            {
+              "anchor": "$$(sidebarEntrySelector).forEach(button => button.setAttribute('aria-expanded', String(sidebarExpanded)));",
+              "action": "在 1280px 桌面点 #sidebar-toggle 收展侧栏",
+              "expect": "桌面常驻侧栏在 232px 与 80px 图标栏之间切换，aria-expanded 与标签文案同步；桌面不显示遮罩、把手与 #close"
             }
           ]
         },
@@ -2689,11 +2740,11 @@
           "id": "t-sidebar-flyout-group",
           "from": "VIEW-SHELF",
           "to": "VIEW-DISCOVER",
-          "action": "鼠标停到 .nav-item[data-nav] 上（停 140ms；已有浮层时 220ms）打开 #sidebar-flyout，或用 ArrowRight/ArrowDown（右手模式为 ArrowLeft）键盘打开，再选其中的 data-sidebar-group 按钮",
-          "precondition": "sidebarGroups 为 shelf / discover / sources / assistant / profile 各列二级分组；浮层是 position:fixed 的 #sidebar-flyout（role=group，初始 hidden），不在 sidebarGroups 中的视图不打开；手机展开态下不打开。",
-          "expect": "openSidebarFlyout() 把触发项 aria-expanded 置 true、生成带 aria-current=\"true\" 的 data-sidebar-group 按钮，并按按钮 getBoundingClientRect().top 计算浮层 top（夹在视口内 8px）；指针跨区有 220ms 容错，离开两区 260ms 后 closeSidebarFlyout()；chooseSidebarGroup() 对 shelf 写 state.filter 并 renderBooks()（不切视图），对其他视图记内存 sidebarGroupPicks 并在当前视图不同时 go(view)，焦点回到 .nav-item。",
+          "action": "鼠标停到 .nav-item[data-nav] 上（停 140ms；已有浮层时 220ms）打开 #sidebar-flyout，或用 ArrowRight/ArrowDown（右手模式为 ArrowLeft）键盘打开，或桌面窄栏收起态点击当前项打开，再选其中的 data-sidebar-group 按钮",
+          "precondition": "sidebarGroups 为 shelf / discover / sources / assistant / profile 各列二级分组；浮层是 position:fixed 的 #sidebar-flyout（role=group，初始 hidden），只在桌面常驻侧栏（sidebarDesktop.matches，≥1200px）打开；手机与平板悬浮抽屉内不叠加悬浮子菜单（分组由正文筛选承担）；不在 sidebarGroups 中的视图不打开。",
+          "expect": "openSidebarFlyout() 把触发项 aria-expanded 置 true、生成带 aria-current=\"true\" 的 data-sidebar-group 按钮，并按按钮 getBoundingClientRect().top 计算浮层 top（夹在视口内 8px）；指针跨区有 220ms 容错，离开两区 260ms 后 closeSidebarFlyout()；chooseSidebarGroup() 对 shelf 写 state.filter 并 renderBooks()（不切视图），对其他视图记内存 sidebarGroupPicks 并在当前视图不同时 go(view)，焦点回到 .nav-item；桌面窄栏（80px）收起态点击当前项只切换浮层、跳过 go()。",
           "stateWrite": "shelf 分组写 state.filter（经 save() 持久化）；其他视图只写内存 sidebarGroupPicks；切视图时按 go() 更新 currentView 与 hash。",
-          "recovery": "按 Tab 移出浮层（focusout）或等待 260ms 自动关闭；再次悬停可重开；主导航 data-nav 仍可直接切换视图。",
+          "recovery": "按 Tab 移出浮层（focusout）、按 Escape 或等待 260ms 自动关闭；再次悬停可重开；主导航 data-nav 仍可直接切换视图；<1200 悬浮抽屉不打开浮层。",
           "anchors": [
             "id=\"sidebar-flyout\"",
             "data-nav=\"discover\"",
@@ -2702,6 +2753,7 @@
           "sourceAnchors": {
             "prototype/js/02-nav.js": [
               "function openSidebarFlyout(view, focus = false)",
+              "if (!sidebarFlyout || !groups || $('dialog[open]') || !$('#reader').hidden || !sidebarDesktop.matches) return;",
               "function chooseSidebarGroup(group)",
               "const sidebarGroups = {",
               "data-sidebar-group=\"${value}\""
@@ -2711,7 +2763,7 @@
             {
               "anchor": "sidebarFlyoutOpenTimer = setTimeout(() => openSidebarFlyout(view), flyoutView ? 220 : 140)",
               "action": "鼠标移入「发现」导航项，等浮层出现后移到浮层内选「新书」",
-              "expect": "浮层在 140ms 后出现并定位到该行高度，选择后浮层关闭、切到发现视图且分组偏好被记录，焦点回到「发现」导航项"
+              "expect": "仅在桌面常驻侧栏（≥1200px）：浮层在 140ms 后出现并定位到该行高度，选择后浮层关闭、切到发现视图且分组偏好被记录，焦点回到「发现」导航项；<1200 悬浮抽屉内悬停不出现浮层"
             }
           ]
         },
@@ -2719,28 +2771,47 @@
           "id": "t-sidebar-gesture",
           "from": "VIEW-SHELF",
           "to": "VIEW-SHELF",
-          "action": "在侧栏内按下（pointerdown，触控/笔）后横滑：朝屏幕中间滑展开、反向滑收起",
-          "precondition": "只响应 pointerType!=='mouse' 且 isPrimary 的指针；sidebarDrag 记录起点与 pointerId 并 setPointerCapture，pointercancel 清空。",
-          "expect": "pointerup 计算 dx（右手模式乘 -1 镜像）与 dy，仅当 |dx| > max(36, 1.5*|dy|) 才 setSidebarExpanded(dx>0)；手势抬手后 350ms 内拦截紧随的一次 click，避免滑动被当成导航选择；视图、hash、筛选与滚动位置不变。",
-          "stateWrite": "无持久化写入；只改 html[data-sidebar]，不调用 go()。",
-          "recovery": "横移不足阈值按普通点击处理；#sidebar-toggle、Escape 或遮罩也可收展。",
+          "action": "<1200px 悬浮抽屉下用触控/笔横滑：内容区任意位置横向滑动呼出（主入口；左手向右、右手向左，仅非阅读页启用）、在抽屉上反向滑动收起、从边缘 #handle 向内拖动呼出；桌面 ≥1200px 不启用手势",
+          "precondition": "只响应 pointerType!=='mouse' 且 isPrimary 的指针；sidebarIsOverlay() 为真（<1200）、无 dialog[open]、#reader 隐藏（阅读页保留翻页手势，不启用抽屉横滑）；#sidebar-veil 与 #source-menu 起手忽略；input/textarea/select/contenteditable/range/dialog 内起手忽略；SIDEBAR_DRAG_SLOP=5px 过滤抖动，横移须 > 纵移 1.5 倍才接管，方向不符立即放弃；drag.mode 为 open（#handle 或 #main-content）或 close（#drawer）。",
+          "expect": "pointermove 接管后写 html[data-sidebar-dragging] 并按抽屉宽度（min(84vw,320px)）归一写 --sidebar-progress（0–1），抽屉随进度 transform、遮罩随进度 opacity；pointerup 按向内位移 ≥36px 或速度 ≥0.35px/ms 完成动作，否则回弹到原状态；完成时更新 sidebarExpanded 并 applySidebarLayout()，抬手后 350ms 内拦截一次合成 click，避免滑动被当成导航选择；pointercancel 取消并恢复原态；视图、hash、筛选与滚动位置不变。",
+          "stateWrite": "无持久化写入；只改 html[data-sidebar]、html[data-sidebar-dragging]、--sidebar-progress 与 main.inert，不调用 go()。",
+          "recovery": "位移与速度都不足时回弹到原状态；纵向滑动优先交还页面滚动；#menu / #handle / #close 与 Escape 也可收展；阅读页 #reader 可见时不接管任何抽屉横滑。",
           "anchors": [
+            "id=\"handle\"",
+            "class=\"sidebar-handle\"",
             "class=\"nav-slot\"",
             "data-nav=\"shelf\""
           ],
           "sourceAnchors": {
             "prototype/js/02-nav.js": [
-              "sidebarAside.addEventListener('pointerdown', event => {",
-              "const dx = (event.clientX - drag.x) * (sidebarHand === 'right' ? -1 : 1);",
-              "if (Math.abs(dx) <= Math.max(36, 1.5 * Math.abs(dy))) return;",
+              "const SIDEBAR_DRAG_DISTANCE = 36, SIDEBAR_DRAG_SPEED = .35, SIDEBAR_DRAG_SLOP = 5;",
+              "if (sidebarDrag || event.isPrimary === false || event.pointerType === 'mouse') return;",
+              "if (!sidebarIsOverlay() || $$('dialog[open]').length) return;",
+              "if (reader && !reader.hidden) return;",
+              "if (!target || target.closest('#sidebar-veil,#source-menu')) return;",
+              "mode = 'open'; source = 'content';",
+              "mode = 'close'; source = 'drawer';",
+              "document.documentElement.setAttribute('data-sidebar-dragging', '');",
+              "sidebarSetProgress(drag.startProgress + inward / width);",
+              "document.addEventListener('pointerup', event => finishSidebarDrag(event, false));",
               "sidebarClickTimer = setTimeout(() => { sidebarBlockClick = false; }, 350);"
+            ],
+            "prototype/css/responsive.css": [
+              "--drawer-progress:clamp(0,var(--sidebar-progress,var(--p,var(--sidebar-target))),1);",
+              "html[data-sidebar-dragging] :is(.sidebar,.sidebar-veil) { transition:none; }",
+              "html:is([data-sidebar=\"expanded\"],[data-sidebar-dragging]) .sidebar { visibility:visible; transition-delay:0s; box-shadow:var(--shadow); }"
             ]
           },
           "runtime": [
             {
-              "anchor": "setSidebarExpanded(dx > 0)",
-              "action": "在 390px 手机视口从 72px 图标栏向右横滑 60px 后抬手",
-              "expect": "侧栏展开为 232px 并出现遮罩，抬手未触发任何导航切换或视图变化"
+              "anchor": "sidebarSetProgress(drag.startProgress + inward / width);",
+              "action": "在 390px 手机视口（左手）从内容区中部向右横滑 60px 后抬手",
+              "expect": "滑动中 html[data-sidebar-dragging] 与 --sidebar-progress 跟手，抽屉与遮罩随进度移动；松手位移 ≥36px 后 html[data-sidebar]='expanded'、遮罩显现、未触发任何导航切换或视图变化"
+            },
+            {
+              "anchor": "const completes = drag.mode === 'open'",
+              "action": "在 390px 手机视口（左手）展开抽屉后在抽屉上向左横滑 60px；再打开阅读器 #reader 后从内容区横滑",
+              "expect": "抽屉上反向滑动使 html[data-sidebar] 回到 collapsed 并归还焦点；阅读页内横滑不写 data-sidebar-dragging、不呼出抽屉，保留翻页手势"
             }
           ]
         },
@@ -2748,30 +2819,42 @@
           "id": "t-sidebar-escape-veil",
           "from": "VIEW-SHELF",
           "to": "VIEW-SHELF",
-          "action": "手机展开态点 #sidebar-veil（class=\"sidebar-veil\" 遮罩），或在无 dialog[open]、#reader 隐藏时按 Escape",
-          "precondition": "html[data-sidebar=\"expanded\"] 且 sidebarPhone.matches；Escape 分支在存在打开对话框或阅读器可见时提前返回。",
-          "expect": "两个入口都走 setSidebarExpanded(false)：html[data-sidebar] 回 collapsed、摘掉 body overflow:hidden 与 .workspace 平移、#sidebar-veil 回到 display:none、#main-content 解除 inert，Escape 路径把焦点交还 #sidebar-toggle；当前视图、筛选与滚动位置不变。",
+          "action": "<1200px 展开态点抽屉内固定「收起」#close（data-action=\"sidebar-toggle\"）、在抽屉上反向横滑、选中任一导航项，或在无 dialog[open] 且 #reader 隐藏时按 Escape；点 #sidebar-veil 不关闭抽屉，仅隔离背景",
+          "precondition": "sidebarIsOverlay()（<1200px）且 sidebarExpanded（html[data-sidebar=\"expanded\"]）；Escape 分支在存在 dialog[open]、阅读器可见或桌面常驻侧栏时提前返回；#sidebar-veil 的点击委托在展开态直接 return，不调用 closeSidebar()。",
+          "expect": "#close、反向横滑、选中 [data-nav] 与 Escape 都走 closeSidebar()/setSidebarExpanded(false)：html[data-sidebar] 回 collapsed、html 移除 overflow:hidden、.sidebar 平移出视口并恢复 visibility:hidden、#sidebar-veil 恢复 pointer-events:none、#main-content 解除 inert，关闭时焦点归还触发按钮/边缘把手；点 #sidebar-veil 时 html[data-sidebar] 保持 expanded、抽屉不收起，仅拦截下方正文点击；当前视图、筛选与滚动位置不变。",
           "stateWrite": "无持久化写入。",
-          "recovery": "点 #sidebar-toggle 或任一导航项可重开与切换；遮罩收起态不参与布局，不影响正文点击。",
+          "recovery": "点 #menu / #handle、内容区横滑或 #sidebar-toggle 可重开与切换；遮罩收起态 pointer-events:none 不参与布局，不影响正文点击；跨断点由 syncSidebarForViewport() 重置形态。",
           "anchors": [
             "class=\"sidebar-veil\"",
-            "id=\"sidebar-toggle\""
+            "id=\"sidebar-toggle\"",
+            "id=\"close\"",
+            "id=\"menu\"",
+            "id=\"handle\""
           ],
           "sourceAnchors": {
             "prototype/js/02-nav.js": [
-              "if (target.closest('#sidebar-veil')) { setSidebarExpanded(false); return; }",
-              "if (event.key !== 'Escape' || !sidebarExpanded || !sidebarPhone.matches) return;",
-              "if ($$('dialog[open]').length) return;"
+              "if (target.closest('#sidebar-veil')) return;",
+              "if (target.closest('[data-nav]') && sidebarIsOverlay() && sidebarExpanded) closeSidebar();",
+              "if (!sidebarIsOverlay() || !sidebarExpanded || $$('dialog[open]').length) return;",
+              "if (event.key === 'Escape') {",
+              "function closeSidebar() { setSidebarExpanded(false); }"
             ],
             "prototype/css/responsive.css": [
-              "html[data-sidebar=\"expanded\"] body { overflow:hidden; }"
+              "html:is([data-sidebar=\"expanded\"],[data-sidebar-dragging]) { overflow:hidden; }",
+              "html:is([data-sidebar=\"expanded\"],[data-sidebar-dragging]) .sidebar-veil { pointer-events:auto; }",
+              "html:is([data-sidebar=\"expanded\"],[data-sidebar-dragging]) .sidebar { visibility:visible; transition-delay:0s; box-shadow:var(--shadow); }"
             ]
           },
           "runtime": [
             {
-              "anchor": "sidebarToggleButton()?.focus({ preventScroll: true })",
-              "action": "在 390px 手机视口展开侧栏后按 Escape",
-              "expect": "侧栏收起、焦点回到 #sidebar-toggle 且不滚动页面，hero 与正文恢复可点"
+              "anchor": "[sidebarReturnFocus, sidebarSideEntry(), $('#sidebar-toggle')].find(sidebarVisible)?.focus({ preventScroll: true });",
+              "action": "在 390px 手机视口点 #menu 展开抽屉后按 Escape，或点 #close",
+              "expect": "抽屉收起、焦点回到触发按钮或边缘把手且不滚动页面，hero 与正文恢复可点"
+            },
+            {
+              "anchor": "if (target.closest('#sidebar-veil')) return;",
+              "action": "在 390px 手机视口展开抽屉后点 #sidebar-veil 遮罩",
+              "expect": "html[data-sidebar] 保持 expanded，抽屉不收起、焦点不迁移，仅拦截下方正文点击"
             }
           ]
         },
@@ -2779,29 +2862,36 @@
           "id": "t-sidebar-breakpoint-keep",
           "from": "VIEW-SOURCES",
           "to": "VIEW-SOURCES",
-          "action": "在 599↔600 与 1199↔1200 边界改变视口宽度（matchMedia change 触发 syncSidebarForViewport()）",
-          "precondition": "对 sidebarPhone（max-width:599px）与 sidebarDesktop（min-width:1200px）各注册 change 监听（addEventListener，旧实现退回 addListener）。",
-          "expect": "syncSidebarForViewport() 把 sidebarExpanded 重置为该档初始形态（≥1200px 展开 232px，其余收起为 72/80px 图标栏）、关闭浮层并 applySidebarLayout()；当前视图、筛选输入、分组与滚动位置保留，不调用 go()，不写 hash。",
+          "action": "在 1199↔1200 边界改变视口宽度（sidebarDesktop matchMedia change 触发 syncSidebarForViewport()）；手机 599↔600 同属 <1200 悬浮抽屉，不再切换形态",
+          "precondition": "只注册 sidebarDesktop（min-width:1200px）的 change 监听（addEventListener，旧实现退回 addListener）；手机与平板共用 <1200 零占位悬浮抽屉，旧 sidebarPhone 监听已移除。",
+          "expect": "syncSidebarForViewport() 先 cancelSidebarDrag() 取消进行中的拖动、清空 sidebarReturnFocus，再把 sidebarExpanded 重置为 sidebarDesktop.matches（≥1200 常驻 232px，<1200 收起为零占位悬浮抽屉）、关闭浮层并 applySidebarLayout()；当前视图、筛选输入、分组与滚动位置保留，不调用 go()，不写 hash。",
           "stateWrite": "无持久化写入；只改 html[data-sidebar] 与按钮属性。",
-          "recovery": "跨回原档位恢复初始形态；同档内仍可用 #sidebar-toggle 或手势收展。",
+          "recovery": "跨回原档位恢复初始形态；同档内仍可用 #menu / #handle / 内容区横滑呼出，#close / 反向横滑 / Escape 收起。",
           "anchors": [
             "data-nav=\"sources\"",
-            "id=\"sidebar-toggle\""
+            "id=\"sidebar-toggle\"",
+            "id=\"menu\"",
+            "id=\"handle\""
           ],
           "sourceAnchors": {
             "prototype/js/02-nav.js": [
-              "function syncSidebarForViewport() { sidebarExpanded = sidebarDesktop.matches; closeSidebarFlyout(); applySidebarLayout(); }",
-              "for (const query of [sidebarPhone, sidebarDesktop]) {"
+              "function syncSidebarForViewport() {",
+              "cancelSidebarDrag();",
+              "for (const query of [sidebarDesktop]) {",
+              "if (query.addEventListener) query.addEventListener('change', syncSidebarForViewport);"
+            ],
+            "prototype/css/tokens-base.css": [
+              "--rail:80px; --sidebar-width:var(--rail); --sidebar-space:var(--sidebar-size);"
             ],
             "prototype/css/responsive.css": [
-              "--rail:72px; --sidebar-space:var(--rail);"
+              "--sidebar-space:0px; --sidebar-width:min(84vw,320px); --sidebar-size:var(--sidebar-width);"
             ]
           },
           "runtime": [
             {
               "anchor": "query.addEventListener('change', syncSidebarForViewport)",
               "action": "在书源管理页把视口 599→600→1199→1200 依次调整",
-              "expect": "每跨一次断点侧栏按该档初始形态重排（72 / 80 / 80 / 232），书源筛选输入与启用筛选状态保持同一 State"
+              "expect": "599↔600 不改变悬浮抽屉形态；1199→1200 时切到常驻 232px 侧栏（无遮罩与把手），1200→1199 时收起为零占位悬浮抽屉；书源筛选输入与启用筛选状态保持同一 State"
             }
           ]
         },
@@ -3440,48 +3530,57 @@
         "t-viewport-tablet-rail",
         "t-viewport-hash-route"
       ],
-      "precondition": "全新样稿状态；在浏览器中调整容器内容盒宽 C（发现单双栏按 C ≤760 / C >760 切换，不按视口宽）并操作发现入口与 hash；视口只决定侧栏形态（≤599 / 600–1199 / ≥1200）。",
+      "precondition": "全新样稿状态；在浏览器中调整容器内容盒宽 C（发现单双栏按 C ≤760 / C >760 切换，不按视口宽）并操作发现入口与 hash；视口只决定侧栏形态：<1200px（手机 ≤599 与平板 600–1199 共用）为零占位悬浮抽屉，≥1200px 为 232px 常驻侧栏。",
       "steps": [
         "在容器内容盒宽 C ≤760 下进入 #discover，选择入口进入书单，再点 .results-back（「书源目录」）返回目录。",
         "将容器内容盒宽调整到 C >760（桌面），确认发现页双栏同时显示且状态保留。",
-        "视口调整到 600–1199px，确认侧栏为 80px 图标栏，并用 #sidebar-toggle 在 80px 与 232px 之间收展。",
-        "视口调整到 ≤599px，确认 72px 图标栏常驻、无底部标签栏；点 #sidebar-toggle 展开出现 #sidebar-veil 遮罩，再按 Escape 或点遮罩收起。",
-        "在「我的」→ 导航设置（#navigation-settings）切右手模式，回书架确认侧栏镜像到右侧且当前视图与筛选不变。",
-        "悬停导航项打开 #sidebar-flyout 选二级分组，确认 shelf 分组只改 state.filter 不切视图。",
+        "视口调整到 600–1199px，确认侧栏收起为 0 占位悬浮抽屉（无 80px 图标栏占位、正文满宽），点 #handle 或 #menu 呼出、点 #close 收起。",
+        "视口调整到 ≤599px，确认同为 0 占位悬浮抽屉、无底部标签栏；从内容区任意位置横向滑动呼出（左手向右 / 右手向左），点 #close、在抽屉上反向横滑、选中导航项或按 Escape 收起；点 #sidebar-veil 确认不关闭。",
+        "在「我的」→ 导航设置（#navigation-settings）切右手模式，回书架确认抽屉、菜单、把手与「收起」镜像到右侧且当前视图与筛选不变。",
+        "悬停导航项打开 #sidebar-flyout 选二级分组（仅桌面 ≥1200），确认 shelf 分组只改 state.filter 不切视图；手机与平板抽屉内不出现该浮层。",
+        "打开阅读器 #reader 后在内容区横滑，确认不呼出抽屉、保留翻页手势。",
         "使用浏览器后退/前进或修改 hash（#shelf/#discover/#sources/#reader）观察 routeHash()。"
       ],
       "expect": [
         "C ≤760 时分类入口每行三项，选入口进入结果态并滚顶，显示「书源目录」与面包屑；返回目录恢复滚动位置。",
         "C >760 时目录和书单并显，可用面包屑返回；选中项、筛选与页码随尺寸调整保留。",
-        "600–1199px：.shell 网格为 80px 图标栏（收起）或 232px（#sidebar-toggle 展开），导航仍可用；≥1200px 默认展开 232px 完整侧栏。",
-        "≤599px：72px 图标栏 + 可收展抽屉与 #sidebar-veil 遮罩，取消 70px 底部标签栏；手机顶栏保留搜索/导入入口。",
-        "左右手切换只改 html[data-hand]/[data-side]，栏位、网格列序与导航方向镜像，不调用 go()、不丢当前视图。",
-        "收展、悬浮二级导航、手势与 Escape/遮罩关闭都只动 html[data-sidebar]；跨断点由 syncSidebarForViewport() 重置为该档初始形态并保留 State。",
+        "<1200px（600–1199 平板与 ≤599 手机）：.shell 的 --sidebar-space 为 0、正文始终满宽，抽屉宽度 min(84vw,320px)、内侧圆角 18px，取消 70px 底部标签栏；顶栏 #menu 与边缘 #handle 可见，≥1200px 时 #menu / #handle / #close 与遮罩均隐藏。",
+        "≥1200px：桌面保留 232px 常驻侧栏（#sidebar-toggle 可收至 80px 图标栏），无遮罩、把手与边缘手势。",
+        "呼出：内容区任意位置横滑为主（左手向右 / 右手向左，仅非阅读页启用；阅读页 #reader 不启用、保留翻页手势）+ 顶栏菜单按钮 #menu + 边缘把手 #handle 点击/拖动；关闭：抽屉内固定 #close、抽屉上反向横滑、选中导航项自动收起、Esc；点 #sidebar-veil 不关闭抽屉，只隔离背景。",
+        "左右手切换只改 html[data-hand]/[data-side]，栏位、网格列序、菜单/把手/收起按钮与导航方向镜像，<1200 展开态换边先关闭旧浮层，不调用 go()、不丢当前视图。",
+        "收展、悬浮二级导航（仅桌面）、手势与 Escape/收起按钮关闭都只动 html[data-sidebar]（拖动期间另写 data-sidebar-dragging 与 --sidebar-progress）；1199↔1200 跨断点由 syncSidebarForViewport() 重置为该档初始形态并保留 State。",
         "hash 变化触发 routeHash()：合法视图切换；#reader 打开 lastBook 或退出确认；非法 hash 不切换。"
       ],
-      "recovery": "调整容器内容盒宽恢复原布局；书单/目录可用 .results-back 与 data-action=\"discover-catalog\" 切换；非法 hash 保持当前视图；侧栏可用 #sidebar-toggle、Escape、#sidebar-veil 或手势复原。",
-      "boundary": "发现单双栏、单栏分类三项与选入口滚顶共用容器查询 C ≤760；990px 是发现栏收窄条件；599/1199px 是视口侧栏断点（三档 72 / 80 / 232），底部标签栏已取消；左右手只镜像布局，不新增断点。",
+      "recovery": "调整容器内容盒宽恢复原布局；书单/目录可用 .results-back 与 data-action=\"discover-catalog\" 切换；非法 hash 保持当前视图；<1200 抽屉可用 #menu / #handle / 内容区横滑呼出，#close / 反向横滑 / 选中导航项 / Escape 收起（点 #sidebar-veil 不关闭）。",
+      "boundary": "发现单双栏、单栏分类三项与选入口滚顶共用容器查询 C ≤760；990px 是发现栏收窄条件；视口侧栏断点只保留 1200px（<1200 悬浮抽屉 / ≥1200 常驻 232px），底部标签栏已取消；左右手只镜像布局，不新增断点；悬浮子菜单仅桌面侧栏，手机与平板抽屉内由正文筛选承担分组。",
       "anchors": [
         "id=\"sidebar-toggle\"",
         "class=\"sidebar-veil\"",
         "id=\"sidebar-flyout\"",
         "id=\"navigation-settings\"",
-        "data-hand=\"right\""
+        "data-hand=\"right\"",
+        "id=\"menu\"",
+        "id=\"handle\"",
+        "id=\"close\"",
+        "class=\"button primary sidebar-close\""
       ],
       "sourceAnchors": {
         "prototype/css/responsive.css": [
           "@container (max-width:760px)",
           "--discover-single-column:1",
-          "--rail:72px; --sidebar-space:var(--rail);"
+          "--sidebar-space:0px; --sidebar-width:min(84vw,320px); --sidebar-size:var(--sidebar-width);",
+          ".sidebar-close { display:inline-flex; place-self:end start; flex-direction:var(--sidebar-row); min-width:84px; min-height:44px; padding-inline:16px; gap:6px; font-size:14px; }"
         ],
         "prototype/css/tokens-base.css": [
-          "--rail:80px; --sidebar-width:var(--rail); --sidebar-space:var(--sidebar-width);",
+          "--rail:80px; --sidebar-width:var(--rail); --sidebar-space:var(--sidebar-size);",
           "html[data-sidebar=\"expanded\"] .shell { --sidebar-width:232px;",
           "html[data-hand=\"right\"] .shell {"
         ],
         "prototype/js/02-nav.js": [
-          "function syncSidebarForViewport()",
-          "function toggleSidebar()"
+          "function syncSidebarForViewport() {",
+          "function toggleSidebar(trigger) { if (sidebarExpanded) closeSidebar(); else openSidebar(trigger); }",
+          "if (target.closest('#sidebar-veil')) return;",
+          "if (reader && !reader.hidden) return;"
         ],
         "prototype/js/11-app.js": [
           "function routeHash()"
@@ -3514,10 +3613,10 @@
       "VIEW-IMPORT": "openImport() / importSources() / showImportReview() / applyImport()"
     },
     "eventDelegation": {
-      "click": "统一委托 data-close / data-nav / data-read / data-detail / data-add-book / data-detail-chapter / data-expand / data-entry / data-discovery-entry / data-discover-facet / data-${kind}-page / data-search-source / data-browse-source / data-query / data-source-menu / data-category-source / data-source-pin / data-source-refresh / data-source-delete / data-confirm-source-delete / data-source-search / data-source-discover / data-filter / data-mark / data-sort / data-chapter / data-catalogue / data-paper-choice / data-font / data-agent-mode / data-prompt / data-action。图文流返回（#image-flow-back）、目录（#image-flow-toc）、章节选择（#image-flow-chapters）及 #exit-reader、#layout-toggle、#continue-reading 等按钮直接绑定。",
+      "click": "统一委托 data-close / data-nav / data-read / data-detail / data-add-book / data-detail-chapter / data-expand / data-entry / data-discovery-entry / data-discover-facet / data-${kind}-page / data-search-source / data-browse-source / data-query / data-source-menu / data-category-source / data-source-pin / data-source-refresh / data-source-delete / data-confirm-source-delete / data-source-search / data-source-discover / data-filter / data-mark / data-sort / data-chapter / data-catalogue / data-paper-choice / data-font / data-agent-mode / data-prompt / data-action。图文流返回（#image-flow-back）、目录（#image-flow-toc）、章节选择（#image-flow-chapters）及 #exit-reader、#layout-toggle、#continue-reading 等按钮直接绑定。抽屉入口 #menu / #handle / #close / #sidebar-toggle 由 02-nav.js 的 document click 委托（sidebarEntrySelector）处理；#sidebar-veil 点击只隔离背景、不关闭抽屉；选中 [data-nav] 时 <1200 抽屉自动收起。",
       "change": "document.addEventListener('change',...) 处理 #discover-option 与 #detail-source",
       "formsAndInputs": "#book-search-form submit→submitSearch；#detail-group-form submit 保存本地分组；#search-input input→renderSearch；#discover-source-name input / #discover-group change；#manage-source-name input / #manage-group change；#source-file change；#search-scope change；#chat-form submit",
-      "keyboard": "Escape 关闭最上层 dialog 或切换阅读工具栏，图片加载中则退出阅读；Ctrl/Cmd+K 与 / 打开搜书；文字阅读中 Ctrl/Cmd+B 切换书签、ArrowLeft/ArrowRight 切章",
+      "keyboard": "Escape 关闭最上层 dialog、收起 <1200 悬浮抽屉（无 dialog 且非阅读页）或切换阅读工具栏，图片加载中则退出阅读；Tab / Shift+Tab 在展开的悬浮抽屉内循环；Ctrl/Cmd+K 与 / 打开搜书；文字阅读中 Ctrl/Cmd+B 切换书签、ArrowLeft/ArrowRight 切章",
       "history": "popstate / hashchange → routeHash()"
     },
     "fixtures": {

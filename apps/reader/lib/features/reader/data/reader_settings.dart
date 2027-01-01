@@ -187,6 +187,7 @@ class ReaderSettings {
     this.marginLevel = 1,
     this.fontFamily = ReaderFontFamily.serif,
     this.sidebarHand = SidebarHand.left,
+    this.imageQuarterTurns = defaultImageQuarterTurns,
   });
 
   static const ReaderSettings defaults = ReaderSettings();
@@ -207,6 +208,11 @@ class ReaderSettings {
   static const double maxParagraphSpacing = 2.0;
   static const int minMarginLevel = 0;
   static const int maxMarginLevel = 3;
+
+  /// 图片全局默认旋转档位：每档 90°，取 0..3。
+  static const int defaultImageQuarterTurns = 0;
+  static const int minImageQuarterTurns = 0;
+  static const int maxImageQuarterTurns = 3;
 
   /// 正文列的最大宽度（宽屏下居中，避免一行过长）。
   static const double contentMaxWidth = 720.0;
@@ -235,6 +241,11 @@ class ReaderSettings {
 
   /// 侧边栏左右手模式（壳层与书架共享同一份偏好）。
   final SidebarHand sidebarHand;
+
+  /// 图片阅读的全局默认旋转档位（0/90/180/270 对应 0..3）。
+  ///
+  /// 仅影响显示方向，不改原图文件；单图与整章调整不写回该值。
+  final int imageQuarterTurns;
 
   ReaderThemePalette get palette => ReaderThemes.byId(themeId);
 
@@ -265,6 +276,7 @@ class ReaderSettings {
     int? marginLevel,
     ReaderFontFamily? fontFamily,
     SidebarHand? sidebarHand,
+    int? imageQuarterTurns,
   }) {
     return ReaderSettings(
       fontSize: (fontSize ?? this.fontSize).clamp(minFontSize, maxFontSize),
@@ -286,6 +298,10 @@ class ReaderSettings {
       ),
       fontFamily: fontFamily ?? this.fontFamily,
       sidebarHand: sidebarHand ?? this.sidebarHand,
+      imageQuarterTurns: (imageQuarterTurns ?? this.imageQuarterTurns).clamp(
+        minImageQuarterTurns,
+        maxImageQuarterTurns,
+      ),
     );
   }
 
@@ -301,6 +317,7 @@ class ReaderSettings {
       'marginLevel': marginLevel,
       'fontFamily': fontFamily.name,
       'sidebarHand': sidebarHand.name,
+      'imageQuarterTurns': imageQuarterTurns,
     };
   }
 
@@ -354,6 +371,10 @@ class ReaderSettings {
         raw['sidebarHand'],
         SidebarHand.left,
       ),
+      imageQuarterTurns: _jsonInt(
+        raw['imageQuarterTurns'],
+        fallback: defaultImageQuarterTurns,
+      ).clamp(minImageQuarterTurns, maxImageQuarterTurns),
     );
   }
 
@@ -369,7 +390,8 @@ class ReaderSettings {
         other.pageMode == pageMode &&
         other.marginLevel == marginLevel &&
         other.fontFamily == fontFamily &&
-        other.sidebarHand == sidebarHand;
+        other.sidebarHand == sidebarHand &&
+        other.imageQuarterTurns == imageQuarterTurns;
   }
 
   @override
@@ -384,6 +406,7 @@ class ReaderSettings {
     marginLevel,
     fontFamily,
     sidebarHand,
+    imageQuarterTurns,
   );
 }
 

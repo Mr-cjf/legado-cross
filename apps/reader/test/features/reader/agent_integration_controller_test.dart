@@ -1010,7 +1010,34 @@ void main() {
       expect(h.controller.mode, AgentMode.embedded);
     });
 
-    test('runtime 未安装：自动安装并报告进度，完成后再次定位并启动', () async {
+    test('runtime 未安装：setMode(embedded) 只读不下载，仅提示待确认', () async {
+      final h = await _createEmbeddedHarness();
+      var installed = false;
+      h.locator.onLocate = () async => installed ? _resolvedRuntime : null;
+      h.installer.onInstall = (manifest, onProgress) async => installed = true;
+
+      await h.controller.init();
+      await h.controller.setMode(AgentMode.embedded);
+
+      expect(h.installer.installCalls, 0, reason: '切换模式不得触发下载');
+      expect(h.controller.mode, AgentMode.embedded);
+      expect(h.controller.embeddedReady, isFalse);
+      expect(h.controller.embeddedError, '尚未安装内嵌 Agent 运行时，请确认下载并安装');
+      expect(h.controller.installNeedsConfirmation, isTrue);
+      final condition = h.controller.installCondition;
+      expect(condition, isNotNull);
+      expect(condition!.status, AgentInstallStatus.installable);
+      expect(condition.canInstall, isTrue);
+      expect(condition.installed, isFalse);
+      expect(condition.targetVersion, '0.3.0-rc.2');
+      expect(condition.targetPlatform, 'win');
+      expect(condition.targetArch, 'x64');
+      expect(condition.downloadBytes, 91234085);
+      expect(h.inners, isEmpty);
+      expect(h.controller.runtimeInstallProgress, isNull);
+    });
+
+    test('确认后首装：confirmEmbeddedInstall 安装、报告进度并启动内嵌宿主', () async {
       final h = await _createEmbeddedHarness();
       var installed = false;
       h.locator.onLocate = () async => installed ? _resolvedRuntime : null;
@@ -1036,20 +1063,29 @@ void main() {
         final progress = h.controller.runtimeInstallProgress;
         if (progress != null) seen.add(progress);
       });
-
       await h.controller.init();
       await h.controller.setMode(AgentMode.embedded);
+      expect(h.installer.installCalls, 0, reason: '确认前不得下载');
+
+      await h.controller.confirmEmbeddedInstall();
 
       expect(h.installer.installCalls, 1);
-      expect(h.locator.calls, 2);
+      expect(h.locator.calls, 3);
       expect(h.controller.embeddedReady, isTrue);
+      expect(h.controller.embeddedError, isNull);
+      expect(h.controller.installNeedsConfirmation, isFalse);
+      final condition = h.controller.installCondition!;
+      expect(condition.status, AgentInstallStatus.installed);
+      expect(condition.installed, isTrue);
+      expect(condition.installedVersion, '0.3.0');
+      expect(condition.targetPlatform, 'win');
       expect(h.controller.runtimeInstallProgress, isNull);
       expect(seen.any((p) => p.fraction == 0.25), isTrue);
       expect(seen.any((p) => p.message == '正在解压运行时'), isTrue);
       expect(h.inners, hasLength(1));
     });
 
-    test('安装失败 → embeddedError 脱敏且含原因；重试后安装并启动成功', () async {
+    test('确认首装失败 → embeddedError 脱敏且可重试；再次确认后安装并启动成功', () async {
       final h = await _createEmbeddedHarness();
       var installed = false;
       h.locator.onLocate = () async => installed ? _resolvedRuntime : null;
@@ -1065,19 +1101,28 @@ void main() {
 
       await h.controller.init();
       await h.controller.setMode(AgentMode.embedded);
+      expect(h.installer.installCalls, 0);
 
+      await h.controller.confirmEmbeddedInstall();
+
+      expect(h.installer.installCalls, 1);
       expect(h.controller.embeddedReady, isFalse);
       final error = h.controller.embeddedError!;
       expect(error, contains('下载内嵌 Agent 运行时失败'));
       expect(error, contains('下载失败 token=***'));
       expect(error, isNot(contains(h.credentials.current.mcpToken)));
       expect(h.controller.runtimeInstallProgress, isNull);
+      expect(h.controller.installingRuntime, isFalse);
+      expect(h.controller.installNeedsConfirmation, isTrue);
+      expect(h.controller.installCondition!.canInstall, isTrue);
       expect(h.inners, isEmpty);
 
-      await h.controller.retryEmbedded();
+      await h.controller.confirmEmbeddedInstall();
       expect(h.installer.installCalls, 2);
       expect(h.controller.embeddedError, isNull);
       expect(h.controller.embeddedReady, isTrue);
+      expect(h.controller.installNeedsConfirmation, isFalse);
+      expect(h.controller.installCondition!.installed, isTrue);
     });
 
     test('locator 抛环境变量无效 → embeddedError 且不触发自动安装', () async {
@@ -1255,10 +1300,12 @@ void main() {
       expect(h.controller.actionError, isNull);
     });
 
-    test('retry() 与进行中的 setMode 串行：不并发安装、完成后内嵌就绪', () async {
+    test('首装进行中 retry 与重复确认被操作锁忽略：不并发安装，完成后内嵌就绪', () async {
       final h = await _createEmbeddedHarness();
       final release = Completer<void>();
+      var installed = false;
       h.locator.result = null;
+      h.locator.onLocate = () async => installed ? _resolvedRuntime : null;
       h.installer.onInstall = (manifest, onProgress) async {
         onProgress?.call(
           const AgentRuntimeInstallProgress(
@@ -1269,21 +1316,31 @@ void main() {
         await release.future;
       };
       await h.controller.init();
+      await h.controller.setMode(AgentMode.embedded);
+      expect(h.installer.installCalls, 0);
 
-      final switching = h.controller.setMode(AgentMode.embedded);
-      final retrying = h.controller.retry();
+      final confirming = h.controller.confirmEmbeddedInstall();
       for (var i = 0; i < 50 && h.installer.installCalls == 0; i++) {
         await Future<void>.delayed(const Duration(milliseconds: 1));
       }
       expect(h.installer.installCalls, 1);
+      expect(h.controller.installingRuntime, isTrue);
+      expect(h.controller.busy, isTrue);
 
-      h.locator.result = _resolvedRuntime;
+      // 安装进行中：重试与重复确认均被操作锁忽略，不排队重复安装。
+      await h.controller.retry();
+      await h.controller.retryEmbedded();
+      await h.controller.confirmEmbeddedInstall();
+      expect(h.installer.installCalls, 1);
+
+      installed = true;
       release.complete();
-      await Future.wait(<Future<void>>[switching, retrying]);
+      await confirming;
 
       expect(h.controller.mode, AgentMode.embedded);
       expect(h.controller.busy, isFalse);
-      expect(h.installer.installCalls, 1, reason: 'retry 不重复安装');
+      expect(h.controller.installingRuntime, isFalse);
+      expect(h.installer.installCalls, 1, reason: '操作锁期间不重复安装');
       expect(h.controller.embeddedReady, isTrue);
       expect(h.controller.embeddedError, isNull);
     });
@@ -1291,22 +1348,24 @@ void main() {
     test('dispose 后不再启动内嵌宿主、不再就绪', () async {
       final h = await _createEmbeddedHarness();
       final release = Completer<void>();
-      h.locator.result = null;
+      var installed = false;
+      h.locator.onLocate = () async => installed ? _resolvedRuntime : null;
       h.installer.onInstall = (manifest, onProgress) async {
         await release.future;
       };
       await h.controller.init();
+      await h.controller.setMode(AgentMode.embedded);
 
-      final switching = h.controller.setMode(AgentMode.embedded);
+      final confirming = h.controller.confirmEmbeddedInstall();
       for (var i = 0; i < 50 && h.installer.installCalls == 0; i++) {
         await Future<void>.delayed(const Duration(milliseconds: 1));
       }
       expect(h.installer.installCalls, 1);
 
       h.controller.dispose();
-      h.locator.result = _resolvedRuntime;
+      installed = true;
       release.complete();
-      await switching;
+      await confirming;
 
       expect(h.inners, isEmpty, reason: '释放后不再拉起内嵌宿主进程');
       expect(h.controller.embeddedReady, isFalse);
@@ -1973,6 +2032,143 @@ void main() {
       expect(h.inners, hasLength(2));
       expect(h.inners.first.configs.single.runtime.version, '1.5.0');
       expect(h.inners.last.configs.single.runtime.version, '2.0.0');
+    });
+  });
+
+  group('首装入口与安装条件', () {
+    test('AgentInstallCondition：installed/canInstall 与 toString 语义', () {
+      const installable = AgentInstallCondition(
+        status: AgentInstallStatus.installable,
+        targetVersion: '0.3.0-rc.2',
+        targetPlatform: 'win',
+        targetArch: 'x64',
+        downloadBytes: 91234085,
+      );
+      expect(installable.canInstall, isTrue);
+      expect(installable.installed, isFalse);
+      expect(installable.toString(), contains('installable'));
+
+      const installed = AgentInstallCondition(
+        status: AgentInstallStatus.installed,
+        installedVersion: '0.3.0',
+      );
+      expect(installed.installed, isTrue);
+      expect(installed.canInstall, isFalse);
+
+      const unsupported = AgentInstallCondition(
+        status: AgentInstallStatus.unsupportedPlatform,
+        reason: '仅提供 Windows x64',
+      );
+      expect(unsupported.canInstall, isFalse);
+      expect(unsupported.installed, isFalse);
+
+      const unavailable = AgentInstallCondition(
+        status: AgentInstallStatus.unavailable,
+        reason: '缺少安装器',
+      );
+      expect(unavailable.canInstall, isFalse);
+      expect(unavailable.toString(), contains('unavailable'));
+    });
+
+    test('已安装时只读检查返回 installed，且不下载、不启动宿主', () async {
+      final h = await _createEmbeddedHarness();
+      await h.controller.init();
+      expect(h.inners, isEmpty);
+
+      final condition = await h.controller.checkInstallCondition();
+
+      expect(condition.status, AgentInstallStatus.installed);
+      expect(condition.installed, isTrue);
+      expect(condition.canInstall, isFalse);
+      expect(condition.installedVersion, '0.3.0');
+      expect(condition.targetVersion, '0.3.0');
+      expect(condition.targetPlatform, 'win');
+      expect(condition.targetArch, 'x64');
+      expect(h.installer.installCalls, 0);
+      expect(h.inners, isEmpty, reason: '只读检查不启动宿主');
+      expect(h.controller.installNeedsConfirmation, isFalse);
+      expect(h.controller.installCondition!.installed, isTrue);
+    });
+
+    test('未安装时只读检查返回 installable，且不触发下载', () async {
+      final h = await _createEmbeddedHarness();
+      h.locator.result = null;
+      await h.controller.init();
+
+      final condition = await h.controller.checkInstallCondition();
+
+      expect(condition.status, AgentInstallStatus.installable);
+      expect(condition.canInstall, isTrue);
+      expect(condition.installed, isFalse);
+      expect(condition.targetVersion, '0.3.0-rc.2');
+      expect(condition.targetPlatform, 'win');
+      expect(condition.targetArch, 'x64');
+      expect(condition.downloadBytes, 91234085);
+      expect(h.installer.installCalls, 0);
+      expect(h.inners, isEmpty);
+      expect(h.controller.installNeedsConfirmation, isTrue);
+    });
+
+    test('平台不匹配时只读检查返回 unsupportedPlatform 且不下载', () async {
+      final h = await _createEmbeddedHarness(operatingSystem: 'linux');
+      h.locator.result = null;
+      await h.controller.init();
+
+      final condition = await h.controller.checkInstallCondition();
+
+      expect(condition.status, AgentInstallStatus.unsupportedPlatform);
+      expect(condition.canInstall, isFalse);
+      expect(condition.reason, '当前平台暂无内嵌 Agent 运行时（仅提供 Windows x64）');
+      expect(h.installer.installCalls, 0);
+      expect(h.inners, isEmpty);
+    });
+
+    test('locator 抛错时只读检查返回 unavailable 并给出脱敏原因', () async {
+      final h = await _createEmbeddedHarness();
+      h.locator.error = AgentHostException(
+        AgentHostErrorCode.runtimeEnvironmentPathInvalid,
+        r'C:\missing\dsh.exe 不存在',
+      );
+      await h.controller.init();
+
+      final condition = await h.controller.checkInstallCondition();
+
+      expect(condition.status, AgentInstallStatus.unavailable);
+      expect(condition.canInstall, isFalse);
+      expect(condition.reason, contains('LEGADO_DSH_PATH 无效'));
+      expect(condition.reason, contains(r'C:\missing\dsh.exe'));
+      expect(h.installer.installCalls, 0);
+      expect(h.controller.installNeedsConfirmation, isFalse);
+    });
+
+    test('缺少运行时清单时只读检查返回 unavailable', () async {
+      final h = await _createEmbeddedHarness(withManifest: false);
+      await h.controller.init();
+
+      final condition = await h.controller.checkInstallCondition();
+
+      expect(condition.status, AgentInstallStatus.unavailable);
+      expect(condition.reason, '缺少内嵌 Agent 运行时清单');
+      expect(condition.canInstall, isFalse);
+      expect(h.installer.installCalls, 0);
+      expect(h.inners, isEmpty);
+    });
+
+    test('未确认时 retry/retryEmbedded 不绕过确认触发下载', () async {
+      final h = await _createEmbeddedHarness();
+      h.locator.result = null;
+      await h.controller.init();
+      await h.controller.setMode(AgentMode.embedded);
+      expect(h.installer.installCalls, 0);
+
+      await h.controller.retryEmbedded();
+      await h.controller.retry();
+
+      expect(h.installer.installCalls, 0);
+      expect(h.controller.installNeedsConfirmation, isTrue);
+      expect(h.controller.embeddedReady, isFalse);
+      expect(h.controller.embeddedError, '尚未安装内嵌 Agent 运行时，请确认下载并安装');
+      expect(h.inners, isEmpty);
     });
   });
 }

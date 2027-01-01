@@ -13,7 +13,13 @@ import '../data/reader_controller.dart';
 import '../data/reader_models.dart';
 import '../data/reader_settings.dart';
 import 'image_reader_page.dart'
-    show ReaderImageFlow, ReaderImageLoader, ReaderImagePosition;
+    show
+        ReaderImageFlow,
+        ReaderImageLoader,
+        ReaderImagePosition,
+        ReaderImageRotationTarget;
+import 'image_rotation_controls.dart';
+import 'image_rotation_state.dart';
 import 'pagination.dart';
 import 'reader_style_panel.dart';
 import 'reader_theme.dart';
@@ -148,6 +154,13 @@ class _ReaderPageState extends State<ReaderPage>
   double _imageBrightness = 1;
   double _zoom = 1;
 
+  /// 图片旋转的会话状态：单图覆盖 › 本章 › 会话全局默认（设计稿
+  /// `comic-image-rotate/README.md`）。切章、换源、退出时清除临时值。
+  late ImageRotationState _rotation;
+
+  /// 图文流上报的当前图旋转目标；旋转控件据此显示角度、可用性与菜单范围。
+  ReaderImageRotationTarget? _rotationTarget;
+
   // ---- 界面状态 ----
   bool _chromeVisible = true;
   bool? _tocSideOpen;
@@ -241,6 +254,11 @@ class _ReaderPageState extends State<ReaderPage>
     _sourceName = widget.book.sourceName;
     _sourceUrl = '';
     _isOfflineComic = false;
+    // 换书 / 换源即新会话：临时旋转值随新状态实例清空，全局默认取已保存设置。
+    _rotation = ImageRotationState(
+      globalDefaultQuarterTurns: settings.imageQuarterTurns,
+    );
+    _rotationTarget = null;
   }
 
   @override
@@ -340,6 +358,7 @@ class _ReaderPageState extends State<ReaderPage>
       ..dispose();
     _revealSnapshot?.dispose();
     _revealSnapshot = null;
+    _rotation.clearOnExit();
     _scrollController.dispose();
     _scrollFractionNotifier.dispose();
     _imagePosition.dispose();
@@ -488,6 +507,8 @@ class _ReaderPageState extends State<ReaderPage>
       _chapterErrorDetail = null;
       _chapterErrorCanRetry = true;
       _chapterPreview = null;
+      // 章节切换 / 重新加载期间旧图已卸载，先收起旋转目标，避免沿用上一章的可用状态。
+      _rotationTarget = null;
     });
 
     try {
@@ -502,6 +523,10 @@ class _ReaderPageState extends State<ReaderPage>
           .toInt();
       final fraction = length > 0 ? target / length : 0.0;
       setState(() {
+        if (index != _chapterIndex) {
+          // 切章清除单图覆盖与本章值，新章以全局默认作为回退角度。
+          _rotation.clearForChapterChange();
+        }
         _chapterIndex = index;
         _chapter = text;
         _chapterRevision++;
@@ -1060,6 +1085,8 @@ class _ReaderPageState extends State<ReaderPage>
         }
       }
       _leaving = true;
+      _rotation.clearOnExit();
+      _rotationTarget = null;
       unawaited(widget.controller.flush());
       _finishBack();
     } catch (_) {
@@ -2009,7 +2036,8 @@ class _ReaderPageState extends State<ReaderPage>
       builder: (context, constraints) {
         final tools = _buildImageTools(palette);
         final dock = _buildImageDock(palette);
-        if (compactLandscape && constraints.maxWidth >= 620) {
+        // 加入旋转控件后工具组变宽：可用宽不足时按设计稿换行，不压缩触控热区。
+        if (compactLandscape && constraints.maxWidth >= 700) {
           return Row(
             children: [
               tools,
@@ -2031,6 +2059,51 @@ class _ReaderPageState extends State<ReaderPage>
     if (target != _zoom) setState(() => _zoom = target);
   }
 
+  /// 当前图在本章内的位置（图片进度显示的 1 起序号）；无图时为 0。
+  ///
+  /// 方向菜单由弹出层模态阻断底层滚动，[_rotationTarget] 即锁定的操作目标。
+  int get _rotationPage {
+    final target = _rotationTarget;
+    if (target != null && target.page > 0) return target.page;
+    return _imagePosition.value?.page ?? 0;
+  }
+
+  /// 当前图实际生效的绝对角度档位（单图显式值 › 本章值 › 本章回退）。
+  int get _rotationQuarterTurns {
+    final page = _rotationPage;
+    if (page < 1) return _rotation.chapterFallbackQuarterTurns;
+    return _rotation.quarterTurnsFor(page);
+  }
+
+  void _onRotationTargetChanged(ReaderImageRotationTarget target) {
+    if (!mounted || _rotationTarget == target) return;
+    setState(() => _rotationTarget = target);
+  }
+
+  /// 主键 / 方向菜单：只改当前图，并把共享缩放还原为 1.0。
+  ///
+  /// 横向偏移由图文流在检测到角度变化后清零，并重新锚定当前图位置。
+  void _rotateCurrentImage(int quarterTurns) {
+    final page = _rotationPage;
+    if (page < 1 || !(_rotationTarget?.enabled ?? false)) return;
+    setState(() => _rotation.setImageQuarterTurns(page, quarterTurns));
+    _changeZoom(1);
+  }
+
+  /// 「应用到本章」：把当前绝对角度赋给本章所有图，不改全局默认。
+  void _applyRotationToChapter(int quarterTurns) {
+    if (!_imageMode) return;
+    setState(() => _rotation.applyToChapter(quarterTurns));
+    _changeZoom(1);
+  }
+
+  /// 「设为全局默认」：写入会话状态并持久化到 ReaderSettings，下次阅读生效。
+  void _saveRotationAsGlobalDefault(int quarterTurns) {
+    final normalized = normalizeImageQuarterTurns(quarterTurns);
+    setState(() => _rotation.setGlobalDefault(normalized));
+    _applySettings(_settings.copyWith(imageQuarterTurns: normalized));
+  }
+
   void _seekImage(double fraction) {
     if (!_scrollController.hasClients) return;
     final position = _scrollController.position;
@@ -2049,40 +2122,62 @@ class _ReaderPageState extends State<ReaderPage>
     final bookmarked = widget.controller
         .bookmarksFor(widget.book.id)
         .contains(_chapterIndex);
+    final mirror = _settings.sidebarHand == SidebarHand.right;
+    final rotationPage = _rotationPage;
+    final rotationTotal = _rotationTarget?.total ?? 0;
+    final rotationDegrees = imageRotationDegrees(_rotationQuarterTurns);
+    final rotation = ImageRotationControls(
+      quarterTurns: _rotationQuarterTurns,
+      enabled: _rotationTarget?.enabled ?? false,
+      mirror: mirror,
+      scopeDescription: rotationPage > 0
+          ? '仅第 $rotationPage 张 · 当前 $rotationDegrees°'
+          : '当前章暂无可旋转的图片',
+      imageCount: rotationTotal > 0 ? rotationTotal : null,
+      defaultAngleDegrees: imageRotationDegrees(
+        _rotation.globalDefaultQuarterTurns,
+      ),
+      onQuarterTurnsChanged: _rotateCurrentImage,
+      onApplyToChapter: _applyRotationToChapter,
+      onSetAsGlobalDefault: _saveRotationAsGlobalDefault,
+    );
+    final toolButtons = <Widget>[
+      for (final (icon, label, action) in <(IconData, String, VoidCallback?)>[
+        (
+          Icons.remove_rounded,
+          '缩小',
+          canZoom && _zoom > 0.6 ? () => _changeZoom(_zoom / 1.25) : null,
+        ),
+        (
+          Icons.add_rounded,
+          '放大',
+          canZoom && _zoom < 2.5 ? () => _changeZoom(_zoom * 1.25) : null,
+        ),
+        (
+          Icons.fit_screen_outlined,
+          '适合窗口',
+          canZoom && _zoom != 1 ? () => _changeZoom(1) : null,
+        ),
+        (
+          bookmarked ? Icons.bookmark_rounded : Icons.bookmark_border_rounded,
+          '本卷书签',
+          canBookmark ? () => unawaited(_toggleBookmark()) : null,
+        ),
+      ])
+        _ChromeButton(
+          icon: icon,
+          tooltip: label,
+          palette: palette,
+          active: label == '本卷书签' && bookmarked,
+          onTap: action,
+          outlined: true,
+        ),
+    ];
+    // 左手模式旋转在工具组左端；右手模式整体镜像，旋转移到右端。
+    final children = <Widget>[rotation, ...toolButtons];
     return Row(
       mainAxisSize: MainAxisSize.min,
-      children: [
-        for (final (icon, label, action) in <(IconData, String, VoidCallback?)>[
-          (
-            Icons.remove_rounded,
-            '缩小',
-            canZoom && _zoom > 0.6 ? () => _changeZoom(_zoom / 1.25) : null,
-          ),
-          (
-            Icons.add_rounded,
-            '放大',
-            canZoom && _zoom < 2.5 ? () => _changeZoom(_zoom * 1.25) : null,
-          ),
-          (
-            Icons.fit_screen_outlined,
-            '适合窗口',
-            canZoom && _zoom != 1 ? () => _changeZoom(1) : null,
-          ),
-          (
-            bookmarked ? Icons.bookmark_rounded : Icons.bookmark_border_rounded,
-            '本卷书签',
-            canBookmark ? () => unawaited(_toggleBookmark()) : null,
-          ),
-        ])
-          _ChromeButton(
-            icon: icon,
-            tooltip: label,
-            palette: palette,
-            active: label == '本卷书签' && bookmarked,
-            onTap: action,
-            outlined: true,
-          ),
-      ],
+      children: mirror ? children.reversed.toList(growable: false) : children,
     );
   }
 
@@ -2504,6 +2599,8 @@ class _ReaderPageState extends State<ReaderPage>
                 fallbackFocusNode: _readerFocus,
                 chapterUrl: toc[_chapterIndex].url,
                 offlineReplay: _isOfflineComic,
+                rotationState: _rotation,
+                onRotationTargetChanged: _onRotationTargetChanged,
               ),
             ),
             if (chapter.blocks.any((block) => block.isImage) &&

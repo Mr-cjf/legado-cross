@@ -155,7 +155,7 @@ pwsh scripts/build.ps1 -Platform windows   # Windows debug
 
 ## 设计稿原型结构（docs/design/modu-ui-handoff/prototype/）
 
-**预览入口**（相对仓库根）：[三端预览器](docs/design/modu-ui-handoff/index.html) · [离线交互原型](docs/design/modu-ui-handoff/prototype/discovery.html) · [圆形主题揭示](docs/design/modu-ui-handoff/circular-theme-reveal/index.html) · [左右手侧边栏](docs/design/modu-ui-handoff/sidebar-navigation/index.html) · [搜索框下联想](docs/design/modu-ui-handoff/search-suggest/index.html)。
+**预览入口**（相对仓库根）：[三端预览器](docs/design/modu-ui-handoff/index.html) · [离线交互原型](docs/design/modu-ui-handoff/prototype/discovery.html) · [圆形主题揭示](docs/design/modu-ui-handoff/circular-theme-reveal/index.html) · [左右手侧边栏](docs/design/modu-ui-handoff/sidebar-navigation/index.html) · [搜索框下联想](docs/design/modu-ui-handoff/search-suggest/index.html) · [悬浮导航抽屉](docs/design/modu-ui-handoff/sidebar-overlay/index.html) · [漫画图片旋转](docs/design/modu-ui-handoff/comic-image-rotate/index.html) · [统一设置与 Agent 安装](docs/design/modu-ui-handoff/settings-module/index.html)。
 
 改动交互或 UI 时须同步更新对应设计稿与 [UI 规范](docs/design/modu-ui-handoff/visual-spec.md)，不得只改代码不改稿。
 

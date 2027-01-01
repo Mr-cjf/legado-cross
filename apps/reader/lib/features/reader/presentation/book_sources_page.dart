@@ -60,6 +60,7 @@ class BookSourcesPage extends StatefulWidget {
     this.onSearchSource,
     this.onDiscoverSource,
     this.onSourcesChanged,
+    this.onOpenMenu,
     this.refreshRevision = 0,
     this.staticExternalSources = false,
   });
@@ -70,6 +71,10 @@ class BookSourcesPage extends StatefulWidget {
   final ValueChanged<BookSource>? onSearchSource;
   final ValueChanged<BookSource>? onDiscoverSource;
   final VoidCallback? onSourcesChanged;
+
+  /// 顶栏菜单按钮回调：外层有悬浮抽屉时传入以呼出抽屉；
+  /// 独立路由没有抽屉时保持 null，顶栏不显示菜单按钮。
+  final VoidCallback? onOpenMenu;
 
   /// 外层完成导入或修改后可递增，保留当前筛选并重新读取仓库。
   final int refreshRevision;
@@ -653,6 +658,22 @@ class _BookSourcesPageState extends State<BookSourcesPage> {
       children: [
         Row(
           children: [
+            if (widget.onOpenMenu != null) ...[
+              ModuAction(
+                key: const ValueKey<String>('book-sources-menu-button'),
+                label: '打开导航菜单',
+                onPressed: widget.onOpenMenu!,
+                child: Center(
+                  widthFactor: 1,
+                  child: Icon(
+                    Icons.menu_rounded,
+                    size: 20,
+                    color: palette.green,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+            ],
             Expanded(
               child: Semantics(
                 header: true,

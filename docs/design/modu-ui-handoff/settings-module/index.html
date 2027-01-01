@@ -1,0 +1,470 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light" data-hand="left">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file: data:; style-src 'self' file: 'unsafe-inline'; script-src 'self' file: 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>墨读 · 设置与 Agent 安装</title>
+  <style>
+    :root {
+      color-scheme:light; --paper:#f8f7f3; --surface:#fffefa; --sidebar:#efeee8; --soft:#eeeee7;
+      --ink:#263e35; --text:#29382f; --muted:#606e62; --line:#e4e5dc; --accent:#b47d4f;
+      --green:#2a5142; --on-green:#fbfaf2; --green-soft:#e4ece4; --hero:#e4eee9; --error:#963f31;
+      --shadow:0 18px 60px #233a2914; --serif:"Noto Serif SC","Source Han Serif SC","Songti SC","STSong","SimSun",serif;
+      --sans:"PingFang SC","Microsoft YaHei UI","Microsoft YaHei","Noto Sans SC",sans-serif;
+    }
+    [data-theme=dark] {
+      color-scheme:dark; --paper:#13201b; --surface:#1b2b23; --sidebar:#101b16; --soft:#22342a;
+      --ink:#e0e8da; --text:#d6dfd1; --muted:#afbeac; --line:#304034; --accent:#d6a475;
+      --green:#abc7ab; --on-green:#14281b; --green-soft:#2c4335; --hero:#233d34; --error:#f0a395; --shadow:0 20px 70px #0004;
+    }
+    * { box-sizing:border-box }
+    [hidden] { display:none!important }
+    body { margin:0; background:var(--sidebar); color:var(--text); font:14px/1.6 var(--sans); overflow-wrap:anywhere }
+    button,select { min-width:44px; min-height:44px; font:inherit; color:inherit; cursor:pointer; border:0; background:transparent; border-radius:8px; padding:0 12px; touch-action:manipulation }
+    :focus-visible { outline:2px solid var(--accent); outline-offset:4px }
+    button { display:inline-flex; align-items:center; justify-content:center; gap:8px; transition:background .18s }
+    button:disabled { cursor:default; opacity:.65 }
+    button:enabled:hover { background-color:var(--soft) }
+    button:active { transform:translateY(1px) }
+    select { background:var(--surface); border:1px solid var(--line); max-width:100% }
+    h1,h2,h3,p { margin:0 }
+    h1,h2,h3 { font-family:var(--serif); color:var(--ink); line-height:1.45 }
+    h1 { font-size:28px; letter-spacing:3px }
+    h2 { font-size:25px; letter-spacing:1px }
+    h3 { font-size:22px }
+    p,small { color:var(--muted); font-size:13px }
+    .icon { width:21px; height:21px; flex:none; fill:none; stroke:currentColor; stroke-width:1.65; stroke-linecap:round; stroke-linejoin:round }
+    .sr { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap }
+    .tools,.cluster,.brand,.switcher,.head,.actions,.heading { display:flex; align-items:center; gap:10px; flex-wrap:wrap }
+    .tools { margin:auto; max-width:1256px; padding:calc(14px + env(safe-area-inset-top)) 24px 14px; justify-content:space-between; font-size:13px }
+    .brand { font:600 19px var(--serif); letter-spacing:2px; gap:12px }
+    .stamp { display:grid; place-items:center; background:#31513f; color:#f8f4e9; border-radius:3px 3px 8px 3px; width:37px; height:40px; outline:1px solid #e3ead877; outline-offset:-4px; font:23px var(--serif); letter-spacing:0 }
+    .brand small { font:12px var(--sans); letter-spacing:1px; border-left:1px solid var(--muted); padding-left:12px }
+    .switcher { background:var(--soft); border-radius:11px; padding:3px; gap:2px }
+    .tools .switcher { background:var(--paper) }
+    .switcher [aria-pressed=true],.primary { color:var(--on-green); background:var(--green); font-weight:600 }
+    .switcher [aria-pressed=true]:enabled:hover,.primary:enabled:hover { background:var(--green); filter:brightness(1.08) }
+    .primary { padding-inline:20px }
+    .primary:disabled { opacity:1 }
+    .tools .cluster { gap:6px }
+    .tools button:focus-visible,.switcher button:focus-visible { outline-offset:-3px }
+    .tools>div:last-child { min-width:0 }
+    #scene { min-width:0; flex:1 }
+    #frame { max-width:1208px; margin:auto; background:var(--paper); border-radius:20px; box-shadow:inset 0 0 0 1px var(--line),var(--shadow); container-type:inline-size }
+    #frame[data-size=phone] { max-width:390px }
+    #frame[data-size=tablet] { width:820px }
+    #frame[data-size=desktop] { width:1208px }
+    .stage { padding:0 env(safe-area-inset-right) 32px env(safe-area-inset-left); overflow:auto }
+    .head { min-height:104px; margin:0 42px; border-bottom:1px solid var(--line); padding-block:12px; justify-content:space-between }
+    .head .cluster { gap:4px }
+    .head button { color:var(--green); font-size:13px }
+    .head .icon { width:18px; height:18px }
+    .body { display:grid; grid-template-columns:252px minmax(0,1fr); gap:clamp(32px,5cqw,70px); padding:34px 42px max(46px,env(safe-area-inset-bottom)) }
+    .menu { display:grid; align-content:start; gap:6px }
+    .menu button { position:relative; flex-wrap:nowrap; gap:14px; text-align:left; justify-content:flex-start; min-height:72px; padding:10px 16px; border-radius:10px }
+    .menu [aria-current=page] { color:var(--green); background:var(--green-soft) }
+    .menu [aria-current=page]::before { content:""; position:absolute; left:0; height:22px; width:3px; border-radius:2px; background:var(--green) }
+    .copy { flex:1; min-width:0 }
+    .copy strong { font-weight:600; font-size:15px }
+    .copy small { display:block; margin-top:3px; font-size:12px }
+    .arrow { width:17px; height:17px; color:var(--muted) }
+    .panel { min-width:0; max-width:850px; width:100% }
+    .heading { justify-content:space-between; margin-bottom:22px }
+    .heading p { margin-top:5px }
+    .modes button { min-width:68px; font-size:13px; flex:1 }
+    .hero { background:var(--hero); border-radius:15px; padding:28px 30px; position:relative; isolation:isolate; overflow:hidden; margin:0 0 12px }
+    .landscape { position:absolute; bottom:0; right:0; width:52%; max-height:100%; color:var(--green); z-index:-1; pointer-events:none }
+    .heroCopy { max-width:62% }
+    .tag { display:flex; gap:8px; align-items:center; color:var(--green); font-weight:600; font-size:13px; margin-bottom:12px; font-variant-numeric:tabular-nums }
+    .tag .icon { height:18px; width:18px }
+    .danger,.tag.danger { color:var(--error) }
+    .hero p { margin-top:8px; color:var(--text) }
+    .actions { margin-top:20px; gap:8px }
+    .hero .actions button:not(.primary) { background:var(--surface) }
+    .hero .actions .resume { color:var(--green); font-weight:600 }
+    .meter { height:6px; background:var(--surface); border-radius:10px; margin:18px 0 4px; overflow:hidden }
+    .meter span { display:block; background:var(--green); border-radius:inherit; height:100%; transition:width .18s }
+    .meter.busy span { width:35%; animation:waiting 1.4s ease-in-out alternate infinite }
+    @keyframes waiting { to { transform:translateX(186%) } }
+    .section-label { color:var(--muted); font-size:12px; letter-spacing:2px; margin:26px 0 0 }
+    .row { width:100%; min-height:82px; text-align:left; padding:14px 4px; gap:16px; border-radius:0; border-bottom:1px solid var(--line); justify-content:flex-start }
+    .row>.icon { color:var(--muted) }
+    .row .copy strong { font-weight:500 }
+    .trailing { color:var(--muted); font-size:13px; max-width:40%; text-align:right }
+    .inline { display:flex; align-items:center; gap:16px; flex-wrap:wrap; padding:15px 4px; border-bottom:1px solid var(--line) }
+    .inline .copy { flex:1 1 140px }
+    .plain { color:var(--green); font-weight:600 }
+    #back { display:none; padding:0; font-size:14px }
+    .foot { max-width:1208px; margin:14px auto 0; color:var(--muted); font-size:12px; text-align:center; padding-bottom:env(safe-area-inset-bottom) }
+    dialog { border:1px solid var(--line); border-radius:16px; background:var(--surface); color:var(--text); padding:26px; width:min(408px,calc(100% - 32px)); box-shadow:var(--shadow) }
+    dialog[open] { animation:arrive .22s ease }
+    dialog::backdrop { background:#10251c66 }
+    dialog h2 { font-size:21px; margin-bottom:12px }
+    dialog p { font-size:14px; line-height:1.9 }
+    dialog .actions { justify-content:flex-end }
+    .warning { color:var(--surface); background:var(--error) }
+    .warning:enabled:hover { background:var(--error); filter:brightness(1.1) }
+    .enter { animation:arrive .35s ease }
+    @keyframes arrive { from { opacity:0; transform:translateY(8px) } }
+    [data-hand=right] .body { grid-template-columns:minmax(0,1fr) 252px }
+    [data-hand=right] .menu { grid-area:1 / 2 }
+    [data-hand=right] .menu button,[data-hand=right] .head,[data-hand=right] #back { flex-direction:row-reverse; text-align:right }
+    [data-hand=right] .menu [aria-current=page]::before { left:auto; right:0 }
+    [data-hand=right] .menu .arrow,[data-hand=right] #back .icon { transform:scaleX(-1) }
+    @container (width < 1200px) {
+      .body,[data-hand=right] .body { display:block; padding:26px 30px 36px }
+      .head { margin:0 30px; min-height:92px }
+      .panel,.menu { margin:auto }
+      #frame[data-open=yes] .menu,#frame[data-open=yes] h1,#frame[data-open=no] .panel { display:none }
+      #frame[data-open=yes] #back { display:inline-flex }
+      .menu button { min-height:80px; border-bottom:1px solid var(--line); border-radius:0 }
+      .heroCopy { max-width:70% }
+    }
+    @container (width < 600px) {
+      .body,[data-hand=right] .body { padding:22px 20px 28px }
+      .head { min-height:72px; margin:0 20px; gap:0 }
+      .head .entryText { display:none }
+      .head .cluster { gap:0 }
+      .head button { padding:0 }
+      .head .icon { width:21px; height:21px }
+      h1,h2 { font-size:23px }
+      h3 { font-size:20px }
+      .heading { gap:16px; margin-bottom:16px }
+      .modes { width:100% }
+      .hero { padding:20px; border-radius:12px }
+      .heroCopy { max-width:none }
+      .landscape { opacity:.48; width:55% }
+      .hero .actions { align-items:stretch }
+      .row { min-height:80px; gap:10px }
+      .row .trailing { font-size:12px; max-width:33% }
+      .menu button { padding-left:6px; padding-right:6px }
+    }
+    @container (width < 360px) {
+      .body,[data-hand=right] .body { padding-inline:16px }
+      .head { margin-inline:16px }
+      .hero { padding:16px }
+      .modes button { min-width:44px; padding-inline:6px }
+    }
+    @media (max-width:599px) {
+      .tools { display:grid; grid-template-columns:auto 1fr; padding:calc(8px + env(safe-area-inset-top)) 12px 10px; gap:6px }
+      .tools .cluster { flex-wrap:nowrap; justify-content:flex-end }
+      .tools .cluster:last-child { grid-column:1 / -1 }
+      .brand { font-size:16px }
+      .brand small { display:none }
+      .brand .stamp { width:30px; height:34px; font-size:19px }
+      .brand { gap:6px }
+      .tools button { padding-inline:8px }
+      .tools #theme { padding:0; font-size:0; gap:0 }
+      #frame:not([data-size=desktop]) { border-radius:0; box-shadow:none }
+    }
+    @media (max-width:309px) { .tools { display:flex } .tools>div:last-child { width:100% } }
+    @media (min-width:600px) and (max-height:560px) { .head { min-height:64px; padding-block:8px } }
+    @media (prefers-reduced-motion:reduce) { *,*::before,*::after { transition:none!important; animation:none!important } button:active { transform:none } }
+  </style>
+</head>
+<body>
+  <header class="tools" aria-label="设计稿演示工具">
+    <div class="brand"><span class="stamp" aria-hidden="true">墨</span>墨读<small>设置 · 离线演示</small></div>
+    <div class="cluster">
+      <div class="switcher" role="group" aria-label="预览尺寸">
+        <button data-size="phone">手机</button><button data-size="tablet">平板</button><button data-size="desktop">桌面</button>
+      </div>
+      <button id="theme" data-action="theme"></button>
+    </div>
+    <div class="cluster"><label for="scene">演示状态</label><select id="scene"><option value="" disabled>选择演示阶段</option></select></div>
+  </header>
+  <div class="stage">
+    <main id="frame" data-open="yes">
+      <div class="head">
+        <h1 tabindex="-1">设置</h1>
+        <button id="back" data-action="back"></button>
+        <div class="cluster" id="entries" role="group" aria-label="入口示意"></div>
+      </div>
+      <div class="body">
+        <nav class="menu" aria-label="设置分组" id="menu"></nav>
+        <section class="panel" id="panel" aria-labelledby="title"></section>
+      </div>
+    </main>
+    <p class="foot">仅供交互预览 · 版本与进度均为示例，不会联网、下载或更改系统设置。</p>
+  </div>
+  <div id="live" class="sr" role="status" aria-live="polite"></div>
+  <dialog id="dialog" aria-labelledby="dialogTitle" aria-describedby="dialogText">
+    <h2 id="dialogTitle"></h2><p id="dialogText"></p><div class="actions" id="dialogActions"></div>
+  </dialog>
+  <script>
+    'use strict';
+    const $ = selector => document.querySelector(selector);
+    const root = document.documentElement, frame = $('#frame'), panel = $('#panel'), dialog = $('#dialog');
+    const paths = {
+      moon:'M20 15A9 9 0 0 1 9 3a9 9 0 1 0 11 12Z', sun:'M12 3V1m0 22v-2M3 12H1m22 0h-2M5 5 4 4m16 16-1-1M5 19l-1 1M20 4l-1 1M18 12a6 6 0 1 1-12 0 6 6 0 1 1 12 0',
+      nav:'M4 4h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1M9 4v16M5.5 8h1m-1 4h1',
+      agent:'M12 3 14.5 9.5 21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5ZM4 2v4M2 4h4m13 13v4m-2-2h4',
+      app:'M4 10a8 8 0 0 1 14-4l2 3m0-5v5h-5m5 5a8 8 0 0 1-14 4l-2-3m0 5v-5h5',
+      books:'M4 4v16M8 6v14m4-17v17m4-14 5 13-3 1-5-13Z', info:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 11v5m0-9v.5',
+      arrow:'m9 6 6 6-6 6', back:'M20 12H4m7-7-7 7 7 7', down:'M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5',
+      key:'M14 14a6 6 0 1 1-4-4l8-8h4v4h-3v3h-3Z M7 16l1 1', model:'m12 2 9 5v10l-9 5-9-5V7Zm0 10 9-5m-9 5L3 7m9 5v10',
+      policy:'M3 7h9m4 0h5M3 17h3m4 0h11M16 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0M10 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0',
+      check:'m4 12 5 5L20 6', undo:'M4 10h10a6 6 0 0 1 0 12h-3M9 5l-5 5 5 5', type:'M4 8V4h16v4m-8-4v16m-4 0h8',
+      draft:'M4 16 16 4l4 4L8 20H4Zm10-10 4 4m-5 10h7', cache:'M3 6h18v4H3zm2 4v10h14V10M10 14h4',
+      link:'M9 15l6-6M7 11l-2 2a4 4 0 0 0 6 6l2-2m-2-10 2-2a4 4 0 0 1 6 6l-2 2', clock:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 6v6l4 3'
+    };
+    const icon = name => `<svg aria-hidden="true" class="icon ${name}" viewBox="0 0 24 24"><path d="${paths[name]}"/></svg>`;
+    const landscape = `<svg class="landscape" aria-hidden="true" viewBox="0 0 380 230" preserveAspectRatio="xMaxYMax meet">
+      <circle cx="268" cy="62" r="27" fill="var(--accent)" opacity=".65"/>
+      <path fill="currentColor" opacity=".09" d="M0 230 67 175 105 170 160 122 177 127 229 81 256 109 290 92 315 101 380 42V230Z"/>
+      <path fill="currentColor" opacity=".15" d="M35 230 120 184 170 178 216 147 245 151 290 120 305 122 358 83 380 88V230Z"/>
+      <path fill="currentColor" opacity=".25" d="M122 230 215 197 246 192 310 151 330 153 380 116V230Z"/>
+      <g stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" fill="none" opacity=".58">
+        <path d="M46 210h104m-42-6h66m5-142q8 0 11 5 3-7 12-8m-50 20q6 0 8 4 2-5 9-6"/>
+        <path stroke-width="2" d="M296 196q26-23 19-78m-17 19 17-27 17 27-17-20m0 5-22 31 22-14 24 14-24-24m-1 13-27 31 26-12 28 12-27-23m31 40q12-15 10-44m-12 15 12-22 13 22-13-12m-1 6-16 19 16-6 15 6-15-15"/>
+      </g></svg>`;
+    const groups = {
+      look:['moon','外观与阅读'], nav:['nav','导航'], agent:['agent','Agent 与运行时'], app:['app','应用更新'], data:['books','书源与数据'], about:['info','关于']
+    };
+    const modes = {off:'关闭',external:'外接',embedded:'内嵌'};
+    const stages = {empty:'未安装',available:'可安装',downloading:'下载中',verifying:'校验中',complete:'下载完成',installing:'安装中',ready:'已就绪',update:'可更新',failed:'下载失败',invalid:'校验失败',broken:'安装失败',idle:'待检查',permission:'需要安装权限',latest:'已是最新版',unknown:'总量未知'};
+    const scenes = {
+      agent:['empty','available','downloading','unknown','verifying','complete','installing','ready','update','rollback','failed','invalid','broken','external'],
+      app:['idle','update','downloading','unknown','verifying','complete','permission','installing','latest','failed','invalid','broken']
+    };
+    const tasks = {
+      agent:{phase:'available',current:'',target:'0.3.0-rc.3',previous:'',size:48,percent:0},
+      app:{phase:'idle',current:'1.6.0',target:'1.6.1',size:36,percent:0}
+    };
+    const options = ['每日检查，仅提示','手动检查','自动下载并更新'];
+    let mode='embedded', connected=false, group='agent', origin=null, policy=0;
+    const linkGroup = () => location.hash.replace(/^#(?:profile\/)?/,'');
+    if (Object.hasOwn(groups,linkGroup())) group=linkGroup();
+    const busy = task => ['downloading','unknown','verifying','installing'].includes(task.phase);
+    const locked = task => busy(task)||task.continuing;
+    const stateText = t => t.phase==='unknown'?stages[t.phase]:stages[t.phase]+(t.phase==='downloading'?` ${t.percent}%`:'');
+    const downloaded = t => `已下载 ${(t.size*t.percent/100).toFixed(1)} MB，共 ${t.size} MB。`;
+    const isDark = () => root.dataset.theme==='dark';
+    const label = (key) => ({
+      look:`${isDark()?'夜间':'日间'}模式 · 阅读样式`,nav:`${root.dataset.hand==='left'?'左':'右'}手 · 侧边栏位置`,
+      agent:mode==='embedded'?`下载与安装 · ${stateText(tasks.agent)}`:mode==='off'?'已关闭':connected?'外接 · 已连接':'外接 · 未连接',
+      app:`墨读 ${tasks.app.current} · ${stateText(tasks.app)}`,data:'书源管理 · 草案 · 缓存',about:'关于墨读 · 开源许可'
+    })[key];
+    const button = (action,text,style='',symbol='') => `<button data-action="${action}" class="${style}">${symbol?icon(symbol):''}${text}</button>`;
+    const row = (symbol,title,description,value,action) => `<button class="row" data-action="${action}">${icon(symbol)}<span class="copy"><strong>${title}</strong><small>${description}</small></span><span class="trailing">${value}</span>${icon('arrow')}</button>`;
+    const heading = (sub='',extra='') => `<div class="heading"><div><h2 id="title" tabindex="-1">${groups[group][1]}</h2>${sub?`<p>${sub}</p>`:''}</div>${extra}</div>`;
+    const choices = (name,items,selected,attr,lock=false) => `<div class="switcher modes" role="group" aria-label="${name}">${Object.entries(items).map(([id,text])=>`<button data-${attr}="${id}" aria-pressed="${id===selected}" ${lock?'disabled':''}>${text}</button>`).join('')}</div>`;
+    $('#entries').innerHTML = [['settings','nav','设置目录'],['agent','agent','AI 助手 · Agent 接入'],['app','app','书架 · 应用更新']].map(([key,symbol,text])=>`<button data-entry="${key}" aria-label="${text}" title="${text}">${icon(symbol)}<span class="entryText">${text}</span></button>`).join('');
+    $('#back').innerHTML=icon('back')+'设置';
+    $('#scene').insertAdjacentHTML('beforeend',Object.entries(scenes).map(([key,items])=>`<optgroup label="${groups[key][1]}">${items.map(id=>`<option value="${key}/${id}">${key==='agent'?'Agent':'应用'} · ${id==='unknown'?'下载中（总量未知）':stages[id]|| (id==='external'?'未连接':'回退确认')}</option>`).join('')}</optgroup>`).join(''));
+    $('#menu').innerHTML=Object.entries(groups).map(([id,[symbol,title]])=>`<button data-group="${id}" aria-controls="panel">${icon(symbol)}<span class="copy"><strong>${title}</strong><small></small></span>${icon('arrow')}</button>`).join('');
+    function refreshMenu(){
+      for(const b of document.querySelectorAll('[data-group]')){
+        if(b.dataset.group===group && (frame.dataset.open==='yes'||frame.clientWidth>=1200)) b.setAttribute('aria-current','page'); else b.removeAttribute('aria-current');
+        b.querySelector('small').textContent=label(b.dataset.group);
+      }
+      const theme=$('#theme');
+      theme.innerHTML=icon(isDark()?'sun':'moon')+(isDark()?'日间':'夜间');
+      theme.setAttribute('aria-label',isDark()?'切换日间模式':'切换夜间模式');
+      $('#scene').value=!(group in tasks)||frame.dataset.open==='no'&&frame.clientWidth<1200?'':group==='agent'&&mode!=='embedded'?(mode==='external'&&!connected?'agent/external':''):`${group}/${tasks[group].phase}`;
+    }
+    function card(key){
+      const t=tasks[key], agent=key==='agent', phase=t.phase;
+      const details = {
+        empty:['先检查本机环境，再选择合适的运行时。','检查安装条件','prepare'],
+        available:[`DSH ${t.target} · ${t.size} MB。安装后可在本机运行内嵌 Agent。`,'下载并安装','download','down'],
+        idle:[`当前版本 ${t.current}。检查墨读客户端是否有新版本。`,'检查应用更新','check','app'],
+        update:[`从 ${t.current} 更新至 ${t.target} · ${t.size} MB。`,agent?'下载并更新':'下载更新','download','down'],
+        downloading:[downloaded(t),`${t.percent}%`],
+        unknown:[`已下载 ${(t.size*t.percent/100).toFixed(1)} MB，总量未知。`,'已下载 '+(t.size*t.percent/100).toFixed(1)+' MB'],
+        verifying:['文件已下载，正在校验完整性。','校验中'],
+        complete:t.continuing?[`版本 ${t.target} 已通过校验，即将安装。`,'下载完成']:[`版本 ${t.target} 已通过校验。`,agent?'继续安装':'安装更新','install','check'],
+        installing:[agent?'正在安装并检查运行时，请稍候。':'等待系统安装结果，重启后核对版本。','安装中'],
+        ready:[`当前运行时 ${t.current}。使用 AI 助手前，请确认模型已配置。`,'检查运行时更新','check','app'],
+        permission:['请在 Android 系统设置中允许墨读安装此来源的应用，返回后继续。','去系统设置','permission'],
+        latest:[`墨读 ${t.current} 已安装。`,'再次检查','check','app'],
+        failed:['网络连接中断。请检查网络后重试。','重试下载','download','app'],
+        invalid:['文件校验失败，已停止安装。请重新下载。','重新下载','download','down'],
+        broken:['安装未完成。请检查可用空间，再重试安装。','重试安装','install','app']
+      };
+      const [message,text,action,symbol]=details[phase];
+      const error=['failed','invalid','broken'].includes(phase), progress=phase==='downloading';
+      const title=agent?'下载与安装 Agent':'墨读应用更新';
+      const meter=busy(t)?`<div class="meter ${progress?'':'busy'}" role="progressbar" aria-label="${title} · ${stages[phase]}" ${progress?`aria-valuenow="${t.percent}"`:''}><span ${progress?`style="width:${t.percent}%"`:''}></span></div>`:'';
+      return `<article class="hero">${landscape}<div class="heroCopy"><div class="tag ${error?'danger':''}" ${error?'role="alert"':''}>${icon(error?'info':busy(t)?'clock':['ready','latest','complete'].includes(phase)?'check':'down')}<span id="status">${stateText(t)}</span></div>
+        <h3 tabindex="-1" id="cardTitle">${title}</h3><p id="message">${message}</p>${meter}</div>
+        <div class="actions">${action?button(action,text,'primary',symbol):`<button class="primary" disabled>${text}</button>`}
+        ${t.paused?button('resume','继续演示','resume'):''}
+        ${phase==='permission'?button('continue','继续安装'):''}${['downloading','unknown'].includes(phase)&&!agent?button('cancel','取消下载'):''}
+        ${agent&&t.previous&&!locked(t)?button('rollback','回退版本','','undo'):''}</div></article>`;
+    }
+    function agentPanel(){
+      const t=tasks.agent;
+      let html=heading('接入方式',choices('Agent 接入方式',modes,mode,'mode',locked(t)));
+      if(mode==='embedded'){
+        html+=card('agent')+row('model','运行时版本','基线 0.3.0-rc.3',t.current||'未安装','versions')
+          +row('policy','更新策略','仅适用于内嵌运行时',options[policy],'policy');
+      } else {
+        html+=`<article class="hero">${landscape}<div class="heroCopy"><h3>${mode==='off'?'Agent 已关闭':connected?'外接 Agent 已连接':'外接 Agent 未连接'}</h3>
+          <p>${mode==='off'?'照常使用书架和阅读功能。':'外接模式通过本地服务连接，无需下载运行时。'}</p></div>
+          <div class="actions">${mode==='off'?button('embedded','选择内嵌','primary'):button('connect',connected?'断开连接':'连接服务','primary','link')}</div></article>`;
+      }
+      return html+`<div class="section-label">接入与配置</div>`+row('key','访问令牌','MCP 与调试 WS','已隐藏','tokens')+row('policy','模型配置','管理提供方与模型','查看','model')+row('link','本机伴侣（实验性）','仅 Android 本机运行时，配对后使用','未配对','companion');
+    }
+    const explanations={
+      style:['阅读样式','打开阅读样式面板，调整字体、字号、行距和纸张。'], demo:['演示书库','仅 Web 原型提供演示书库，导入前说明影响范围。'],
+      drawer:['悬浮抽屉','手机和平板可点菜单或边缘把手打开。在所选侧边缘 24 px 内向内滑动也能打开。选中后自动收起，桌面保留常驻侧栏。'],
+      tokens:['访问令牌','在接入面板管理 MCP 与调试 WS 令牌。进入时默认隐藏，重置前单独确认。演示中不读取或保存令牌。'],
+      model:['模型配置','前往当前宿主支持的模型设置。模型连接状态与运行时安装状态分开显示。'],
+      companion:['本机伴侣（实验性）','仅 Android 本机运行时显示，需本机 Termux + Ubuntu 下的 dsh 运行时在前台。已保存配对只表示本机保存了记录，不代表伴侣正在运行或已连接；可解除绑定后重新配对。'],
+      sources:['书源管理','进入书源页，保留已有的筛选与选中分组。'],drafts:['书源草案','进入草案列表，检查后再决定是否导入。'],cache:['缓存管理','先按类型查看占用量。清理需再次确认，保留阅读记录与书源。'],
+      about:['关于墨读','墨读是一款跨平台阅读客户端。此页的版本号、体积和下载结果均为演示数据。'], licenses:['开源许可','查看应用和当前平台运行时所使用的第三方组件与许可。'],
+      history:['应用版本','查看当前安装版本和本次更新说明。运行时版本单独在「Agent 与运行时」中管理。']
+    };
+    function render(enter=false){
+      const previous=panel.contains(document.activeElement)?document.activeElement:null;
+      let html=heading();
+      switch(group){
+        case 'agent':html=agentPanel();break;
+        case 'app':html=heading('仅更新墨读客户端')+card('app')+row('info','当前版本','查看版本说明',tasks.app.current,'history')+row('agent','Agent 与运行时','单独管理内嵌 Agent','前往','agent');break;
+        case 'look':html+=row('moon','夜间模式','切换界面明暗',isDark()?'已开启':'未开启','theme')+row('type','阅读样式','字体、行距与纸张','20 px','style')+row('books','演示书库','Web 原型专用','查看','demo');break;
+        case 'nav':html+=`<div class="inline">${icon('nav')}<span class="copy"><strong>侧边栏位置</strong><small>按惯用手调整导航方向</small></span>${choices('侧边栏位置',{left:'左手',right:'右手'},root.dataset.hand,'hand')}</div>`+row('info','悬浮抽屉','菜单或边缘把手打开','操作说明','drawer');break;
+        case 'data':html+=row('books','书源管理','导入与管理书源','12 个','sources')+row('draft','书源草案','查看待确认的草案','2 份','drafts')+row('cache','缓存管理','查看本机占用','86 MB','cache');break;
+        case 'about':html+=row('info','关于墨读','查看产品信息',tasks.app.current,'about')+row('books','开源许可','应用与运行时组件','查看','licenses');break;
+      }
+      panel.innerHTML=html;
+      panel.classList.toggle('enter',enter);
+      const toggle=panel.querySelector('[data-action=theme]');
+      if(toggle){toggle.setAttribute('aria-pressed',isDark());toggle.setAttribute('aria-label',isDark()?'切换日间模式':'切换夜间模式');toggle.classList.remove('primary')}
+      refreshMenu();
+      if(previous){
+        const attr=['action','mode','hand'].find(k=>previous.dataset[k]);
+        const next=attr?panel.querySelector(`[data-${attr}="${previous.dataset[attr]}"]:enabled`):null;
+        (next||$('#cardTitle')||$('#title')).focus({preventScroll:true});
+      }
+    }
+    function openGroup(id,from=null){
+      group=id;origin=from;frame.dataset.open='yes';render(true);
+      $('#title').focus({preventScroll:true});frame.scrollIntoView({block:'nearest'});
+    }
+    function back(){
+      frame.dataset.open='no';refreshMenu();
+      (origin||$(`[data-group="${group}"]`)).focus();origin=null;
+    }
+    function promptUser(title,copy,confirm='',callback=null,danger=false){
+      $('#dialogTitle').textContent=title;$('#dialogText').textContent=copy;
+      $('#dialogActions').innerHTML=button('dismiss',confirm?'取消':'知道了',confirm?'':'primary')+(confirm?button('confirm',confirm,danger?'warning':'primary'):'');
+      $('#dialogActions').onclick=e=>{
+        const b=e.target.closest('button');if(!b)return;
+        dialog.close();if(b.dataset.action==='confirm') callback();
+      };
+      dialog.showModal();
+    }
+    function change(key,phase){
+      const t=tasks[key];clearTimeout(t.timer);t.phase=phase;t.paused=false;
+      t.continuing=key==='agent'&&phase==='complete';
+      if(group===key) render(); else refreshMenu();
+      $('#live').textContent=`${groups[key][1]}，${stateText(t)}`;
+    }
+    function install(key){
+      const t=tasks[key];change(key,'installing');
+      t.timer=setTimeout(()=>{
+        if(key==='agent')t.previous=t.current;
+        t.current=t.target;change(key,key==='agent'?'ready':'latest');
+      },1500);
+    }
+    function verify(key){
+      const t=tasks[key];change(key,'verifying');
+      t.timer=setTimeout(()=>{
+        change(key,'complete');
+        if(t.continuing)t.timer=setTimeout(()=>install(key),1000);
+      },1400);
+    }
+    function download(key,start=0){
+      const t=tasks[key]; t.percent=start;change(key,'downloading');
+      function advance(){
+        t.percent+=5;
+        if(t.percent>=100)return verify(key);
+        // 保留原有按钮、焦点和进度条节点，读屏只播报阶段变化。
+        $(`[data-group="${key}"] small`).textContent=label(key);
+        if(group===key){
+          $('#status').textContent=stateText(t);
+          $('#message').textContent=downloaded(t);
+          $('.meter').setAttribute('aria-valuenow',t.percent);
+          $('.meter span').style.width=t.percent+'%';
+          $('.hero .primary').textContent=t.percent+'%';
+        }
+        t.timer=setTimeout(advance,230);
+      }
+      t.timer=setTimeout(advance,230);
+    }
+    function rollback(){
+      const t=tasks.agent;
+      promptUser('回退 DSH 运行时？',`将从 ${t.current} 切回 ${t.previous}。下次启动内嵌 Agent 时生效，墨读应用版本保持不变。`,'确认回退',()=>{
+        t.target=t.current;t.current=t.previous;t.previous='';change('agent','ready');
+      },true);
+    }
+    function preview(key,id){
+      const t=tasks[key];clearTimeout(t.timer);t.percent=45;
+      if(key==='agent'){
+        mode=id==='external'?'external':'embedded';connected=false;
+        t.current=id==='ready'||id==='rollback'?'0.3.0-rc.4':id==='update'?'0.3.0-rc.3':'';
+        t.target=t.current?'0.3.0-rc.4':'0.3.0-rc.3';t.previous=id==='ready'||id==='rollback'?'0.3.0-rc.3':'';
+      }else{t.current=id==='latest'?'1.6.1':'1.6.0'}
+      t.phase=id==='rollback'?'ready':id==='external'?'empty':id;
+      t.continuing=false;t.paused=busy(t);
+      openGroup(key,$('#scene'));
+      if(id==='rollback'){panel.querySelector('[data-action=rollback]').focus();rollback()}
+    }
+    function act(action){
+      if(explanations[action])return promptUser(...explanations[action]);
+      const t=tasks[group];
+      switch(action){
+        case 'back':back();break;
+        case 'theme':root.dataset.theme=isDark()?'light':'dark';render();$('#live').textContent=isDark()?'夜间模式':'日间模式';break;
+        case 'agent':openGroup('agent');break;
+        case 'embedded':mode='embedded';render();break;
+        case 'connect':connected=!connected;render();break;
+        case 'prepare':change(group,'available');break;
+        case 'check':
+          if(group==='agent')t.target='0.3.0-rc.4';
+          if(t.current!==t.target)change(group,'update');else promptUser('已是最新版',`当前版本 ${t.current}，无需更新。`);break;
+        case 'download':download(group);break;
+        case 'resume':
+          if(t.phase==='downloading'||t.phase==='unknown')download(group,t.percent);
+          else if(t.phase==='verifying')verify(group);
+          else if(t.phase==='installing')install(group);
+          break;
+        case 'cancel':change('app','update');break;
+        case 'install':if(group==='app')change('app','permission');else install(group);break;
+        case 'permission':promptUser('允许安装此来源的应用','模拟 Android 的系统设置页。安装墨读 APK 需要这项权限，内嵌 Agent 无需授权。可取消并稍后继续。','模拟已授权',()=>install('app'));break;
+        case 'continue':promptUser('重新检查安装权限','演示从系统设置返回。若仍未授权，将停留在权限说明页。','模拟已授权',()=>install('app'));break;
+        case 'rollback':rollback();break;
+        case 'versions':promptUser('运行时版本',`当前 ${t.current||'未安装'}，基线 0.3.0-rc.3。${t.previous?'可回退至 '+t.previous+'。':'暂无可回退版本。'}`);break;
+        case 'policy':{
+          if(locked(t))return promptUser('任务进行中','完成当前任务后可更改更新策略。');
+          const next=(policy+1)%options.length;
+          promptUser('更改运行时更新策略',`从「${options[policy]}」切换为「${options[next]}」。${next===2?'空闲时自动下载安装，可能产生流量费用。':''}`,'确认切换',()=>{policy=next;render()});break;
+        }
+      }
+    }
+    document.addEventListener('click',e=>{
+      const b=e.target.closest('button');if(!b||dialog.contains(b))return;
+      const d=b.dataset;
+      if(d.size){frame.dataset.size=d.size;syncSize();if(d.size==='desktop')frame.dataset.open='yes';refreshMenu()}
+      if(d.entry){if(d.entry==='settings'){origin=b;back();$(`[data-group="${group}"]`).focus()}else openGroup(d.entry,b)}
+      if(d.group)openGroup(d.group,b);
+      if(d.hand){root.dataset.hand=d.hand;render()}
+      if(d.mode){mode=d.mode;connected=false;render()}
+      if(d.action)act(d.action);
+    });
+    function syncSize(){
+      const size=frame.dataset.size||(frame.clientWidth<600?'phone':frame.clientWidth<1200?'tablet':'desktop');
+      document.querySelectorAll('button[data-size]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.size===size));
+    }
+    $('#scene').onchange=e=>preview(...e.target.value.split('/'));
+    document.addEventListener('keydown',e=>{
+      if(e.key==='Escape'&&!dialog.open&&!e.isComposing&&frame.dataset.open==='yes'){e.preventDefault();back()}
+    });
+    window.addEventListener('hashchange',()=>{if(Object.hasOwn(groups,linkGroup()))openGroup(linkGroup())});
+    window.addEventListener('resize',()=>{syncSize();refreshMenu()});
+    syncSize();render();
+  </script>
+</body>
+</html>

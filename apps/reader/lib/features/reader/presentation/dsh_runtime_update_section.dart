@@ -11,9 +11,11 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../services/agent_host/agent_host.dart'
-    show AgentRuntimeInstallPhase, AgentRuntimeInstallProgress;
+    show AgentMode, AgentRuntimeInstallPhase, AgentRuntimeInstallProgress;
 import '../../../services/agent_host/runtime_update_backend.dart'
     show RuntimeUpdatePolicy;
+import '../application/agent_integration_controller.dart'
+    show AgentInstallCondition, AgentInstallStatus, AgentIntegrationController;
 import 'reader_theme.dart';
 
 /// 运行时更新包大小文案（例如 `87 MB`）。
@@ -103,6 +105,7 @@ class DshRuntimeUpdateSection extends StatefulWidget {
     this.progress,
     this.message,
     this.androidEmbedded = false,
+    this.runtimeReady = false,
     required this.onCheckUpdate,
     required this.onApplyUpdate,
     required this.onRollback,
@@ -148,6 +151,12 @@ class DshRuntimeUpdateSection extends StatefulWidget {
   /// 是否为 Android 单 APK 本机内嵌（运行时由 App 从 npm 下载并校验）；
   /// 为 true 时展示本机模式说明，不出现伴侣或桌面包大小文案。
   final bool androidEmbedded;
+
+  /// 运行时是否已就绪（宿主启动成功）。
+  ///
+  /// 下载/校验完成不等于就绪，因此由外部按宿主实际状态提供，
+  /// 不从 [progress] 的阶段推断。
+  final bool runtimeReady;
 
   final Future<void> Function() onCheckUpdate;
   final Future<void> Function() onApplyUpdate;
@@ -207,6 +216,8 @@ class _DshRuntimeUpdateSectionState extends State<DshRuntimeUpdateSection> {
       return (widget.progress != null ? '更新中' : '处理中', ShelfPalette.accent);
     }
     if (widget.updateAvailable) return ('有新版本', ShelfPalette.accent);
+    // 仅宿主确实就绪时才显示「已就绪」；进度到 completed 也不算就绪。
+    if (widget.runtimeReady) return ('已就绪', ShelfPalette.celadon);
     return null;
   }
 
@@ -230,7 +241,8 @@ class _DshRuntimeUpdateSectionState extends State<DshRuntimeUpdateSection> {
     final message = progress.message?.trim() ?? '';
     final fraction = progress.fraction;
     // Android 更新先下载主包再装依赖，百分比仅代表主包下载，须标明。
-    final mainPackageOnly = androidEmbedded &&
+    final mainPackageOnly =
+        androidEmbedded &&
         progress.phase == AgentRuntimeInstallPhase.downloading;
     final percent = fraction == null
         ? null
@@ -245,7 +257,11 @@ class _DshRuntimeUpdateSectionState extends State<DshRuntimeUpdateSection> {
         total > 0) {
       bytes = '${formatRuntimeBytes(received)} / ${formatRuntimeBytes(total)}';
     }
-    final parts = <String>[message.isEmpty ? phaseLabel : message, ?percent, ?bytes];
+    final parts = <String>[
+      message.isEmpty ? phaseLabel : message,
+      ?percent,
+      ?bytes,
+    ];
     return parts.join(' · ');
   }
 
@@ -272,7 +288,8 @@ class _DshRuntimeUpdateSectionState extends State<DshRuntimeUpdateSection> {
     final policyOptions = _policyOptionsFor(widget.androidEmbedded);
     // 包大小未知（null 或 0）时只写「下载并更新」，不显示「0 B」或估算值；
     // 进度显示期间 downloadBytes 可能是已下载字节，不当作包大小展示。
-    final applyLabel = (progress == null && downloadBytes != null && downloadBytes > 0)
+    final applyLabel =
+        (progress == null && downloadBytes != null && downloadBytes > 0)
         ? '下载并更新（约 ${formatRuntimeBytes(downloadBytes)}）'
         : '下载并更新';
     // 下载/校验/安装失败后仍可原地重试；Android 本机模式下明确标为「重试更新」。
@@ -391,6 +408,18 @@ class _DshRuntimeUpdateSectionState extends State<DshRuntimeUpdateSection> {
                 height: 1.4,
               ),
             ),
+            if (progress.phase == AgentRuntimeInstallPhase.completed) ...[
+              const SizedBox(height: 6),
+              const Text(
+                '下载与校验完成只代表更新包有效；运行时仍需激活并确认宿主就绪。',
+                key: ValueKey<String>('dsh-runtime-download-complete-note'),
+                style: TextStyle(
+                  color: ShelfPalette.faint,
+                  fontSize: 11.5,
+                  height: 1.45,
+                ),
+              ),
+            ],
           ],
           const SizedBox(height: 10),
           Wrap(
@@ -440,7 +469,9 @@ class _DshRuntimeUpdateSectionState extends State<DshRuntimeUpdateSection> {
               if (widget.rollbackAvailable)
                 OutlinedButton.icon(
                   key: const ValueKey<String>('dsh-runtime-rollback-button'),
-                  onPressed: locked ? null : () => unawaited(_requestRollback()),
+                  onPressed: locked
+                      ? null
+                      : () => unawaited(_requestRollback()),
                   style: _secondaryButtonStyle(),
                   icon: const Icon(Icons.undo_rounded, size: 16),
                   label: Text(
@@ -517,7 +548,11 @@ class _StatusPill extends StatelessWidget {
       ),
       child: Text(
         label,
-        style: TextStyle(color: color, fontSize: 11, fontWeight: FontWeight.w700),
+        style: TextStyle(
+          color: color,
+          fontSize: 11,
+          fontWeight: FontWeight.w700,
+        ),
       ),
     );
   }
@@ -633,7 +668,9 @@ class _PolicyOption extends StatelessWidget {
                       Text(
                         title,
                         style: TextStyle(
-                          color: enabled ? ShelfPalette.text : ShelfPalette.faint,
+                          color: enabled
+                              ? ShelfPalette.text
+                              : ShelfPalette.faint,
                           fontSize: 12.5,
                           fontWeight: FontWeight.w600,
                         ),
@@ -655,6 +692,313 @@ class _PolicyOption extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// 首装确认对话框；默认聚焦「取消」，返回 true 表示确认下载并安装。
+///
+/// 首装前不会触发任何下载：只有在用户确认后才由
+/// [AgentIntegrationController.confirmEmbeddedInstall] 开始下载安装。
+Future<bool> showDshInstallConfirmDialog(
+  BuildContext context, {
+  String? targetVersion,
+  int? downloadBytes,
+}) async {
+  final version = targetVersion?.trim() ?? '';
+  final target = version.isEmpty ? '' : '目标版本：$version。';
+  final size = downloadBytes != null && downloadBytes > 0
+      ? '下载大小约 ${formatRuntimeBytes(downloadBytes)}'
+      : '运行时体积由运行时清单决定，当前未知';
+  final result = await showDialog<bool>(
+    context: context,
+    builder: (dialogContext) => AlertDialog(
+      key: const ValueKey<String>('dsh-install-confirm-dialog'),
+      title: const Text('下载并安装内嵌运行时？'),
+      content: Text('$target$size。确认后才会开始下载，安装期间保持操作锁。'),
+      actions: [
+        TextButton(
+          key: const ValueKey<String>('dsh-install-cancel-button'),
+          autofocus: true,
+          onPressed: () => Navigator.of(dialogContext).pop(false),
+          child: const Text('取消'),
+        ),
+        TextButton(
+          key: const ValueKey<String>('dsh-install-accept-button'),
+          onPressed: () => Navigator.of(dialogContext).pop(true),
+          child: const Text('下载并安装'),
+        ),
+      ],
+    ),
+  );
+  return result ?? false;
+}
+
+enum _InstallAction { check, install }
+
+/// 内嵌运行时首装确认卡：只读检查安装条件，用户确认后才开始下载安装。
+///
+/// 进入设置或切换模式都不触发下载；[AgentIntegrationController.checkInstallCondition]
+/// 只读本机能力与已有版本，[AgentIntegrationController.confirmEmbeddedInstall] 才是首装入口。
+/// 「已安装」不等于「已就绪」：运行时就绪仍取决于宿主启动是否成功。
+class DshInstallSection extends StatefulWidget {
+  const DshInstallSection({
+    super.key,
+    required this.controller,
+    this.showProgress = true,
+    this.showError = true,
+  });
+
+  final AgentIntegrationController controller;
+
+  /// 是否在本卡内显示安装进度（面板已有独立进度展示时可关闭）。
+  final bool showProgress;
+
+  /// 是否在本卡内显示安装错误（面板已有独立错误展示时可关闭）。
+  final bool showError;
+
+  @override
+  State<DshInstallSection> createState() => _DshInstallSectionState();
+}
+
+class _DshInstallSectionState extends State<DshInstallSection> {
+  _InstallAction? _running;
+
+  AgentIntegrationController get _controller => widget.controller;
+
+  bool get _locked =>
+      _controller.busy || _controller.updateBusy || _running != null;
+
+  Future<void> _check() async {
+    if (_locked) return;
+    setState(() => _running = _InstallAction.check);
+    try {
+      await _controller.checkInstallCondition();
+    } catch (_) {
+      // 只读检查失败已由控制器写入 installCondition.reason。
+    } finally {
+      if (mounted) setState(() => _running = null);
+    }
+  }
+
+  Future<void> _install() async {
+    if (_locked) return;
+    final condition = _controller.installCondition;
+    if (condition == null || !condition.canInstall) return;
+    final confirmed = await showDshInstallConfirmDialog(
+      context,
+      targetVersion: condition.targetVersion,
+      downloadBytes: condition.downloadBytes,
+    );
+    if (!confirmed || !mounted) return;
+    setState(() => _running = _InstallAction.install);
+    try {
+      await _controller.confirmEmbeddedInstall();
+    } catch (_) {
+      // 安装失败原因由控制器写入 embeddedError。
+    } finally {
+      if (mounted) setState(() => _running = null);
+    }
+  }
+
+  (String, Color) _statusOf(AgentInstallCondition? condition) {
+    if (_running == _InstallAction.check) return ('检查中', ShelfPalette.accent);
+    if (_running == _InstallAction.install) return ('安装中', ShelfPalette.accent);
+    if (condition == null) return ('未检查', ShelfPalette.faint);
+    switch (condition.status) {
+      case AgentInstallStatus.installed:
+        return ('已安装', ShelfPalette.celadon);
+      case AgentInstallStatus.installable:
+        return ('可安装', ShelfPalette.accent);
+      case AgentInstallStatus.unsupportedPlatform:
+        return ('当前平台不支持', ShelfPalette.danger);
+      case AgentInstallStatus.unavailable:
+        return ('暂不可用', ShelfPalette.danger);
+    }
+  }
+
+  String _descriptionOf(AgentInstallCondition? condition) {
+    if (condition == null) {
+      return '先检查安装条件：只读取平台能力与已有版本，不会触发下载。';
+    }
+    switch (condition.status) {
+      case AgentInstallStatus.installed:
+        final version = condition.installedVersion?.trim() ?? '';
+        final head = version.isEmpty ? '本机已有内嵌运行时' : '本机已安装 $version';
+        return '$head；运行时是否就绪取决于宿主启动结果，安装完成不等于就绪。';
+      case AgentInstallStatus.installable:
+        final target = condition.targetVersion?.trim() ?? '';
+        final targetText = target.isEmpty ? '' : '目标版本 $target，';
+        final bytes = condition.downloadBytes;
+        final size = bytes != null && bytes > 0
+            ? '约 ${formatRuntimeBytes(bytes)}'
+            : '体积未知';
+        return '$targetText下载大小 $size。点击「下载并安装」并确认后才会开始下载。';
+      case AgentInstallStatus.unsupportedPlatform:
+      case AgentInstallStatus.unavailable:
+        final reason = condition.reason?.trim() ?? '';
+        return reason.isEmpty ? '当前设备无法安装内嵌运行时。' : reason;
+    }
+  }
+
+  static ButtonStyle _secondaryStyle() => OutlinedButton.styleFrom(
+    foregroundColor: ShelfPalette.text,
+    disabledForegroundColor: ShelfPalette.faint,
+    minimumSize: const Size(44, 44),
+    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+    side: const BorderSide(color: ShelfPalette.line),
+    textStyle: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: _controller,
+      builder: (context, _) {
+        final controller = _controller;
+        final condition = controller.installCondition;
+        final status = _statusOf(condition);
+        final locked = _locked;
+        final progress = controller.runtimeInstallProgress;
+        final error = controller.embeddedError;
+        final installing = _running == _InstallAction.install;
+        return Container(
+          key: const ValueKey<String>('dsh-install-section'),
+          padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+          decoration: BoxDecoration(
+            color: ShelfPalette.surfaceHigh,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: ShelfPalette.line),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  const Expanded(
+                    child: Text(
+                      '内嵌 Agent 运行时',
+                      style: TextStyle(
+                        color: ShelfPalette.text,
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                  _StatusPill(
+                    key: const ValueKey<String>('dsh-install-status-label'),
+                    label: status.$1,
+                    color: status.$2,
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Text(
+                _descriptionOf(condition),
+                key: const ValueKey<String>('dsh-install-description'),
+                style: const TextStyle(
+                  color: ShelfPalette.muted,
+                  fontSize: 11.5,
+                  height: 1.45,
+                ),
+              ),
+              if (widget.showProgress && progress != null) ...[
+                const SizedBox(height: 8),
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(999),
+                  child: LinearProgressIndicator(
+                    key: const ValueKey<String>('dsh-install-progress'),
+                    value: progress.fraction,
+                    minHeight: 6,
+                    backgroundColor: ShelfPalette.bgDeep,
+                    color: ShelfPalette.accent,
+                    semanticsLabel: '内嵌 Agent 运行时安装进度',
+                  ),
+                ),
+              ],
+              if (widget.showError && error != null) ...[
+                const SizedBox(height: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 8,
+                  ),
+                  decoration: BoxDecoration(
+                    color: ShelfPalette.bgDeep,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: ShelfPalette.line),
+                  ),
+                  child: Text(
+                    error,
+                    key: const ValueKey<String>('dsh-install-error'),
+                    style: const TextStyle(
+                      color: ShelfPalette.danger,
+                      fontSize: 12,
+                      height: 1.45,
+                    ),
+                  ),
+                ),
+              ],
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  OutlinedButton.icon(
+                    key: const ValueKey<String>('dsh-install-check-button'),
+                    onPressed: locked ? null : () => unawaited(_check()),
+                    style: _secondaryStyle(),
+                    icon: const Icon(Icons.fact_check_outlined, size: 16),
+                    label: Text(
+                      _running == _InstallAction.check ? '检查中…' : '检查安装条件',
+                    ),
+                  ),
+                  if (condition?.canInstall ?? false)
+                    FilledButton(
+                      key: const ValueKey<String>('dsh-install-confirm-button'),
+                      onPressed: locked ? null : () => unawaited(_install()),
+                      style: FilledButton.styleFrom(
+                        backgroundColor: ShelfPalette.accent,
+                        foregroundColor: ShelfPalette.onAccent,
+                        disabledBackgroundColor: ShelfPalette.bgDeep,
+                        disabledForegroundColor: ShelfPalette.faint,
+                        minimumSize: const Size(44, 44),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 10,
+                        ),
+                        textStyle: const TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                        ),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                      ),
+                      child: Text(installing ? '正在安装…' : '下载并安装'),
+                    ),
+                  if (condition?.status ==
+                      AgentInstallStatus.unsupportedPlatform)
+                    OutlinedButton(
+                      key: const ValueKey<String>(
+                        'dsh-install-use-external-button',
+                      ),
+                      onPressed: locked
+                          ? null
+                          : () => unawaited(
+                              controller.setMode(AgentMode.external),
+                            ),
+                      style: _secondaryStyle(),
+                      child: const Text('改用外接 dsh'),
+                    ),
+                ],
+              ),
+            ],
+          ),
+        );
+      },
     );
   }
 }

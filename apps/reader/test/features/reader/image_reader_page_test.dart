@@ -16,6 +16,7 @@ import 'package:legado_cross/features/reader/data/reader_models.dart';
 import 'package:legado_cross/features/reader/data/reader_settings.dart';
 import 'package:legado_cross/features/reader/data/reader_storage.dart';
 import 'package:legado_cross/features/reader/presentation/image_reader_page.dart';
+import 'package:legado_cross/features/reader/presentation/image_rotation_state.dart';
 import 'package:legado_cross/features/reader/presentation/offline_comic_illustration.dart';
 import 'package:legado_cross/features/reader/presentation/reader_page.dart';
 import 'package:legado_cross/features/reader/presentation/reader_style_panel.dart';
@@ -1436,5 +1437,187 @@ void main() {
       expect(rect.right, lessThanOrEqualTo(toolbarRect.right));
     }
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('图片旋转按当前角度宽高互换，并上报当前图可旋转状态', (tester) async {
+    final scroll = ScrollController();
+    addTearDown(scroll.dispose);
+    final rotation = ImageRotationState();
+    final targets = <ReaderImageRotationTarget>[];
+    var zoom = 1.0;
+    late StateSetter rebuild;
+    const chapter = ChapterText(
+      title: '旋转',
+      content: '',
+      fromCache: true,
+      blocks: [
+        ContentBlock(type: ContentBlock.typeImage, src: 'one.png', alt: '第一张'),
+      ],
+    );
+    await _pumpReader(
+      tester,
+      StatefulBuilder(
+        builder: (context, setState) {
+          rebuild = setState;
+          return ReaderImageFlow(
+            chapter: chapter,
+            settings: ReaderSettings.moduDefaults,
+            paper: ReaderPaper.white,
+            controller: scroll,
+            initialFraction: 0,
+            zoom: zoom,
+            brightness: 1,
+            imageLoader: (_) => _PendingImage()..complete(),
+            rotationState: rotation,
+            onRotationTargetChanged: targets.add,
+            onPositionChanged: (_) {},
+            onZoomChanged: (value) => rebuild(() => zoom = value),
+          );
+        },
+      ),
+    );
+    await tester.pumpAndSettle();
+    final page = targets.last.page;
+    expect(page, 1, reason: '单图章节的当前图即为第 1 张');
+    expect(targets.last.enabled, isTrue, reason: '已加载的图片可旋转');
+    expect(targets.last.quarterTurns, 0);
+    const blockIndex = 0;
+    final before = tester.getSize(_block(blockIndex));
+    expect(
+      before.width / before.height,
+      closeTo(3 / 4, 0.02),
+      reason: '0° 按解码尺寸 (3,4) 适配',
+    );
+
+    rotation.rotateImageClockwise(page);
+    rebuild(() {});
+    await tester.pumpAndSettle();
+    expect(targets.last.quarterTurns, 1);
+    final rotated = tester.getSize(_block(blockIndex));
+    expect(
+      rotated.width / rotated.height,
+      closeTo(4 / 3, 0.02),
+      reason: '90° 宽高互换后重新 fit，不裁切',
+    );
+    expect(rotated.width, closeTo(before.width, 0.01), reason: '旋转沿用列内宽度');
+
+    rotation.rotateImageClockwise(page);
+    rebuild(() {});
+    await tester.pumpAndSettle();
+    expect(targets.last.quarterTurns, 2);
+    final flipped = tester.getSize(_block(blockIndex));
+    expect(flipped.width / flipped.height, closeTo(3 / 4, 0.02));
+  });
+
+  testWidgets('放大图片旋转时复位共享缩放与横向滚动', (tester) async {
+    final scroll = ScrollController();
+    addTearDown(scroll.dispose);
+    final rotation = ImageRotationState();
+    final targets = <ReaderImageRotationTarget>[];
+    final zooms = <double>[];
+    var zoom = 2.0;
+    late StateSetter rebuild;
+    const chapter = ChapterText(
+      title: '放大',
+      content: '',
+      fromCache: true,
+      blocks: [
+        ContentBlock(type: ContentBlock.typeImage, src: 'one.png', alt: '第一张'),
+      ],
+    );
+    await _pumpReader(
+      tester,
+      StatefulBuilder(
+        builder: (context, setState) {
+          rebuild = setState;
+          return ReaderImageFlow(
+            chapter: chapter,
+            settings: ReaderSettings.moduDefaults,
+            paper: ReaderPaper.white,
+            controller: scroll,
+            initialFraction: 0,
+            zoom: zoom,
+            brightness: 1,
+            imageLoader: (_) => _PendingImage()..complete(),
+            rotationState: rotation,
+            onRotationTargetChanged: targets.add,
+            onPositionChanged: (_) {},
+            onZoomChanged: (value) {
+              zooms.add(value);
+              rebuild(() => zoom = value);
+            },
+          );
+        },
+      ),
+    );
+    await tester.pumpAndSettle();
+    final horizontal = find.byKey(const ValueKey('reader-image-horizontal-1'));
+    expect(horizontal, findsOneWidget, reason: '放大超过列宽时该图横向滚动');
+    expect(
+      tester.widget<SingleChildScrollView>(horizontal).scrollDirection,
+      Axis.horizontal,
+    );
+
+    rotation.rotateImageClockwise(targets.last.page);
+    rebuild(() {});
+    await tester.pumpAndSettle();
+    expect(zooms, contains(1.0), reason: '旋转后共享缩放还原为 1.0');
+    expect(zoom, 1.0);
+    expect(
+      find.byKey(const ValueKey('reader-image-horizontal-1')),
+      findsNothing,
+      reason: '缩放复位后横向滚动消失',
+    );
+  });
+
+  testWidgets('加载中禁用旋转，加载成功后采用本章方向', (tester) async {
+    final scroll = ScrollController();
+    addTearDown(scroll.dispose);
+    final rotation = ImageRotationState(globalDefaultQuarterTurns: 1);
+    final targets = <ReaderImageRotationTarget>[];
+    final pending = _PendingImage();
+    await _pumpReader(
+      tester,
+      ReaderImageFlow(
+        chapter: const ChapterText(
+          title: '待加载',
+          content: '',
+          fromCache: true,
+          blocks: [
+            ContentBlock(
+              type: ContentBlock.typeImage,
+              src: 'pending.png',
+              alt: '待加载图',
+            ),
+          ],
+        ),
+        settings: ReaderSettings.moduDefaults,
+        paper: ReaderPaper.white,
+        controller: scroll,
+        initialFraction: 0,
+        zoom: 1,
+        brightness: 1,
+        imageLoader: (_) => pending,
+        rotationState: rotation,
+        onRotationTargetChanged: targets.add,
+        onPositionChanged: (_) {},
+        onZoomChanged: (_) {},
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(targets.last.page, 1);
+    expect(targets.last.enabled, isFalse, reason: '加载中禁用旋转');
+    expect(find.text('图片加载中…'), findsOneWidget);
+
+    pending.complete();
+    await tester.pumpAndSettle();
+    expect(targets.last.enabled, isTrue, reason: '加载成功后恢复旋转');
+    expect(targets.last.quarterTurns, 1, reason: '加载成功后采用本章方向');
+    final size = tester.getSize(_block(0));
+    expect(
+      size.width / size.height,
+      closeTo(4 / 3, 0.02),
+      reason: '90° 宽高互换',
+    );
   });
 }

@@ -47,6 +47,7 @@ Future<void> _pumpSection(
   int? downloadBytes,
   AgentRuntimeInstallProgress? progress,
   String? message,
+  bool runtimeReady = false,
   Future<void> Function()? onCheckUpdate,
   Future<void> Function()? onApplyUpdate,
   Future<void> Function()? onRollback,
@@ -62,9 +63,8 @@ Future<void> _pumpSection(
     MaterialApp(
       theme: buildShelfTheme(),
       builder: (context, child) => MediaQuery(
-        data: MediaQuery.of(
-          context,
-        ).copyWith(textScaler: TextScaler.linear(textScale)),
+        data: MediaQuery.of(context)
+            .copyWith(textScaler: TextScaler.linear(textScale)),
         child: child!,
       ),
       home: Scaffold(
@@ -83,6 +83,7 @@ Future<void> _pumpSection(
             downloadBytes: downloadBytes,
             progress: progress,
             message: message,
+            runtimeReady: runtimeReady,
             onCheckUpdate: onCheckUpdate ?? () async {},
             onApplyUpdate: onApplyUpdate ?? () async {},
             onRollback: onRollback ?? () async {},
@@ -536,6 +537,44 @@ void main() {
       await tester.tap(find.byKey(_checkKey), warnIfMissed: false);
       await tester.pump();
       expect(checks, 0);
+    });
+
+    testWidgets('运行时就绪与下载完成分开：就绪由外部状态决定，下载完成不算就绪', (tester) async {
+      await _pumpSection(
+        tester,
+        runtimeReady: true,
+        currentVersion: '1.5.0',
+        baselineVersion: '1.0.0',
+      );
+      expect(find.text('已就绪'), findsOneWidget);
+      expect(find.text('有新版本'), findsNothing);
+
+      // 有可更新版本时优先提示新版本，不显示「已就绪」。
+      await _pumpSection(
+        tester,
+        runtimeReady: true,
+        updateAvailable: true,
+        availableVersion: '2.0.0',
+      );
+      expect(find.text('已就绪'), findsNothing);
+      expect(find.text('有新版本'), findsOneWidget);
+
+      // 下载/校验完成只说明更新包有效，不显示就绪，改为提示仍需激活与确认宿主。
+      await _pumpSection(
+        tester,
+        updateBusy: true,
+        progress: const AgentRuntimeInstallProgress(
+          phase: AgentRuntimeInstallPhase.completed,
+        ),
+      );
+      expect(
+        find.byKey(
+          const ValueKey<String>('dsh-runtime-download-complete-note'),
+        ),
+        findsOneWidget,
+      );
+      expect(find.textContaining('仍需激活并确认宿主就绪'), findsOneWidget);
+      expect(find.text('已就绪'), findsNothing);
     });
 
     testWidgets('手机窄屏 320 宽 + 2.0 字体缩放：可滚动到各操作并完成点击', (tester) async {

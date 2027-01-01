@@ -344,15 +344,32 @@ Future<void> _tapFinder(WidgetTester tester, Finder target) async {
 Future<void> _tapText(WidgetTester tester, String label) =>
     _tapFinder(tester, find.text(label));
 
-/// 侧栏导航入口按 ModuAction 语义标签点击：手机图标栏收起时不渲染文字。
+/// 导航入口所在侧栏框架的抽屉控制器（书架页与壳层各持一套侧栏）。
+ModuSidebarController? _sidebarControllerOf(WidgetTester tester, Finder entry) {
+  final frame = find.ancestor(
+    of: entry,
+    matching: find.byType(ModuSidebarFrame),
+  );
+  if (frame.evaluate().isEmpty) return null;
+  return tester.widget<ModuSidebarFrame>(frame.first).controller;
+}
+
+/// 侧栏导航入口按 ModuAction 语义标签点击。
 ///
-/// 取最后一个匹配（侧栏在正文之后渲染），避免误击页面里同名的操作。
-Future<void> _tapNav(WidgetTester tester, String label) => _tapFinder(
-  tester,
-  find
+/// 手机 / 平板的导航在悬浮抽屉里（默认收起、整屏外）：先展开抽屉再点入口；
+/// 桌面常驻侧栏直接点。取最后一个匹配（侧栏在正文之后渲染），避免误击页面里
+/// 同名的操作。
+Future<void> _tapNav(WidgetTester tester, String label) async {
+  final entry = find
       .byWidgetPredicate((widget) => widget is ModuAction && widget.label == label)
-      .last,
-);
+      .last;
+  final controller = _sidebarControllerOf(tester, entry);
+  if (controller != null && !controller.isOpen) {
+    controller.open();
+    await tester.pumpAndSettle();
+  }
+  await _tapFinder(tester, entry);
+}
 
 Future<void> _systemBack(WidgetTester tester) async {
   await tester.binding.handlePopRoute();

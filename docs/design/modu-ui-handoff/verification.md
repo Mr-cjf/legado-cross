@@ -254,3 +254,20 @@ python docs/design/modu-ui-handoff/validate_flows.py
 - `node --check`（8 个改过的 JS）→ 退出码 0。
 
 待人工浏览器走查：第 4 项「已声明 0 组分类（离线演示）」的视觉呈现与布局；第 6 项 `focusAssistantPane` 的真实触控 / 键盘焦点流与移动端观感；动态发现页在真实鼠标点击下的交互（脚本使用合成 `.click()`）。
+
+## 十、2027-01-01 三份新稿落地与验证状态
+
+本轮落地 [视觉规范](./visual-spec.md) §16.4 的三份新设计稿（[sidebar-overlay](./sidebar-overlay/README.md)、[comic-image-rotate](./comic-image-rotate/README.md)、[settings-module](./settings-module/README.md)），状态由「提案 · 待用户确认」改为「已落地 · 参数待确认」：稿中取值已在 Web 原型与 Flutter 两侧实现，未确认的取值仍保留在 [视觉规范](./visual-spec.md) §15（U-17～U-32），不得写成「已实测」。
+
+| 设计稿 | 实现范围（实现锚点见 [视觉规范](./visual-spec.md) 文首表与 §16.4） | 定向测试（本轮通过，快照） | 未验证项 |
+| --- | --- | --- | --- |
+| 悬浮导航抽屉（手机 / 平板零占位改版） | Web 原型 `responsive.css`、`02-nav.js`（0 占位抽屉、中间横滑、把手、`inert`、Esc）；Flutter `sidebar_navigation.dart`（`ModuSidebarFrame` 零占位抽屉，取代原 72px / 80px 图标栏） | `sidebar_overlay_test.dart` 12 条、`reader_shell_responsive_test.dart` 7 条、`modu_responsive_test.dart` 9 条 | 真机触控与系统手势冲突、读屏未验证；抽屉宽度与圆角、把手、阈值与采样、遮罩参数待确认（U-17～U-21） |
+| 漫画图片旋转 | 仅 Flutter 图片阅读模式：`image_rotation_state.dart`、`image_rotation_controls.dart`、`image_reader_page.dart`（`RotatedBox` 与宽高互换）、`reader_settings.dart`（`imageQuarterTurns` 0…3）；Web 原型不新增旋转工具 | `image_reader_page_test.dart` 23 条、`image_rotation_controls_test.dart` 12 条、`image_rotation_state_test.dart` 31 条 | 双指旋转未实现（U-23）、真机与读屏未验证；旋转作用域、切章保留与 200 ms 过渡参数待确认（U-22、U-24） |
+| 统一设置模块（六组设置页、Agent 安装状态机、应用更新与运行时更新分列） | Flutter `settings_page.dart`、`settings_route.dart`、`settings_preferences_section.dart`、`settings_data_about_section.dart`、`settings_app_update_section.dart`；Web `discovery.html`、`09a-settings-tasks.js`、`09b-settings.js` | `settings_page_test.dart` 11 条、`settings_route_test.dart` 6 条、`settings_preferences_test.dart` 10 条、`settings_data_about_test.dart` 13 条；回归 `agent_integration_controller_test.dart` 64 条、`agent_integration_panel_test.dart` 与 `agent_integration_panel_runtime_test.dart` 等 43 条、`reader_controls_flow_test.dart` 5 条，另有 n1 37 条、n2 46 条回归 | 真实下载与安装未验证（U-29、U-30、U-32 部分落地）；U-25、U-26 的第五项命名与设置入口形态待确认；真机与读屏未验证 |
+
+本轮命令结果（快照，最终以全量验收记录为准）：
+
+- `apps/reader` 下 `flutter analyze --no-pub` 零 issue（待 verify-final 复核）。
+- `python3 docs/design/modu-ui-handoff/validate_flows.py` 退出码 0：124 项真实 DOM 锚点与 444 项源码定位锚点全部通过、失败 0。该脚本只证明结构与锚点一致，不判 UI 或交互验收。
+- 第五节「复测方式」中的静态检查命令与历史锚点计数（437、76/76）为旧轮记录，本轮数字以上述为准。
+- 三份新稿的视觉与交互仍属「已落地 · 参数待确认」，四条录屏路线人工走查与正式平台 `main()` UI 运行尚未执行。

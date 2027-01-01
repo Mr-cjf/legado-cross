@@ -113,6 +113,62 @@ class ServiceHostAgentHost implements AgentHostControl {
   }) => host.updateConfigs(mcpConfig: mcpConfig, debugWsConfig: debugWsConfig);
 }
 
+/// 内嵌 Agent 运行时「安装条件」状态（只读查询结果，不含下载副作用）。
+enum AgentInstallStatus {
+  /// 已安装并通过校验，可直接启动或检查更新。
+  installed,
+
+  /// 未安装但满足安装条件：经用户确认后可执行「下载并安装」。
+  installable,
+
+  /// 当前平台没有可用的内嵌运行时（如仅提供 Windows x64）。
+  unsupportedPlatform,
+
+  /// 缺少清单/安装器，或只读检查本身失败（原因见 [AgentInstallCondition.reason]）。
+  unavailable,
+}
+
+/// 内嵌 Agent 运行时安装条件的只读快照：读取本机能力/已有版本，不触发下载。
+final class AgentInstallCondition {
+  const AgentInstallCondition({
+    required this.status,
+    this.reason,
+    this.installedVersion,
+    this.targetVersion,
+    this.targetPlatform,
+    this.targetArch,
+    this.downloadBytes,
+  });
+
+  final AgentInstallStatus status;
+
+  /// 不可安装的原因或状态说明（可为 null）。
+  final String? reason;
+
+  /// 已安装的运行版本（仅 [AgentInstallStatus.installed] 有值）。
+  final String? installedVersion;
+
+  /// 目标安装版本（未安装时取运行时清单版本）。
+  final String? targetVersion;
+
+  final String? targetPlatform;
+
+  final String? targetArch;
+
+  /// 已知体积（清单提供时），未知总量时为 null。
+  final int? downloadBytes;
+
+  bool get installed => status == AgentInstallStatus.installed;
+
+  /// 是否可经用户确认「下载并安装」。
+  bool get canInstall => status == AgentInstallStatus.installable;
+
+  @override
+  String toString() =>
+      'AgentInstallCondition(status: ${status.name}, reason: $reason, '
+      'installedVersion: $installedVersion, targetVersion: $targetVersion)';
+}
+
 /// 书源草案与 Agent 接入的界面状态控制器。
 class AgentIntegrationController extends ChangeNotifier {
   AgentIntegrationController({
@@ -222,6 +278,12 @@ class AgentIntegrationController extends ChangeNotifier {
   String? _embeddedError;
   AgentRuntimeInstallProgress? _runtimeInstallProgress;
   bool _installingRuntime = false;
+  // 只读安装条件快照，以及「已检查但未安装、需用户确认」标记：进入设置或
+  // 切换模式只读不下载，首装必须由 [confirmEmbeddedInstall] 发起。
+  AgentInstallCondition? _installCondition;
+  bool _installNeedsConfirmation = false;
+  // 仅 [confirmEmbeddedInstall] 执行期间为 true：允许真正下载安装运行时。
+  bool _installAuthorized = false;
   AgentChatController? _chatController;
 
   // 运行时更新 / 手机配对状态（仅 runtimeLocator 实现 RuntimeUpdateBackend 时启用）
@@ -395,6 +457,12 @@ class AgentIntegrationController extends ChangeNotifier {
   /// 运行时切换结果是否处于无法确认状态（需重试/重新连接同步）。
   bool get runtimeStateUnconfirmed => _runtimeStateUnconfirmed;
 
+  /// 最近一次只读检查得到的运行时安装条件（未检查时为 null）。
+  AgentInstallCondition? get installCondition => _installCondition;
+
+  /// 已检查出可安装但尚未经用户确认首装。
+  bool get installNeedsConfirmation => _installNeedsConfirmation;
+
   RuntimeUpdatePolicy get runtimeUpdatePolicy => _runtimeUpdatePolicy;
 
   String? get currentRuntimeVersion => _currentRuntimeVersion;
@@ -522,6 +590,46 @@ class AgentIntegrationController extends ChangeNotifier {
   Future<void> setEnabled(bool value) =>
       setMode(value ? AgentMode.external : AgentMode.off);
 
+  /// 只读检查内嵌 Agent 运行时的安装条件：不下载、不安装、不启动宿主。
+  ///
+  /// 结果写入 [installCondition]；可安装但未安装时置 [installNeedsConfirmation]。
+  Future<AgentInstallCondition> checkInstallCondition() async {
+    final condition = await _readInstallCondition();
+    if (_disposed) return condition;
+    _installCondition = condition;
+    _installNeedsConfirmation = condition.canInstall;
+    _notify();
+    return condition;
+  }
+
+  /// 用户确认后的首装入口：下载并安装内嵌 Agent 运行时，成功后继续启动内嵌宿主。
+  ///
+  /// 仅内嵌模式下有效，复用模式串行队列；安装/启动期间持有操作锁，
+  /// 重复确认与重试会被忽略，失败后再次调用可重试。
+  Future<void> confirmEmbeddedInstall() {
+    if (_disposed || _webShutdownRequested || _busy || _installingRuntime) {
+      return Future<void>.value();
+    }
+    return _enqueueMode(() async {
+      if (_disposed || _mode != AgentMode.embedded) return;
+      _busy = true;
+      _embeddedError = null;
+      _actionError = null;
+      _installNeedsConfirmation = false;
+      _installAuthorized = true;
+      _notify();
+      try {
+        await _startEmbedded(
+          restartIfReady: embeddedAgentHost.state == AgentHostState.ready,
+        );
+      } finally {
+        _installAuthorized = false;
+        _busy = false;
+        _notify();
+      }
+    });
+  }
+
   /// 启动失败后的重试：仅在非关闭模式下重新启动。
   ///
   /// 与 [setMode]/[retryEmbedded] 共用模式队列，保证与并发模式切换串行且不丢失；
@@ -624,6 +732,12 @@ class AgentIntegrationController extends ChangeNotifier {
       case AgentMode.embedded:
         _embeddedError = null;
         _runtimeInstallProgress = null;
+        if (previous == AgentMode.embedded &&
+            embeddedAgentHost.state == AgentHostState.ready) {
+          // 已就绪时重复进入内嵌：保持幂等，不再重跑安装/启动流程。
+          _notify();
+          return;
+        }
         await _startEmbedded(coldStart: true);
     }
   }
@@ -723,6 +837,7 @@ class AgentIntegrationController extends ChangeNotifier {
     _runtimeInstallProgress = null;
     _installingRuntime = false;
     _embeddedError = null;
+    _installNeedsConfirmation = false;
     try {
       await embeddedAgentHost.stop();
     } catch (error) {
@@ -992,6 +1107,93 @@ class AgentIntegrationController extends ChangeNotifier {
     return true;
   }
 
+  /// 只读读取内嵌 Agent 运行时的安装条件：不下载、不安装、不启动宿主。
+  Future<AgentInstallCondition> _readInstallCondition() async {
+    final manifest = runtimeManifest;
+    final locator = runtimeLocator;
+    final mobileBackend = _mobileBackend;
+    final embeddedAndroid = _embeddedAndroidBackend;
+    if (locator == null ||
+        (manifest == null && mobileBackend == null && embeddedAndroid == null)) {
+      return const AgentInstallCondition(
+        status: AgentInstallStatus.unavailable,
+        reason: '缺少内嵌 Agent 运行时清单',
+      );
+    }
+    if (embeddedAndroid != null) {
+      final installedVersion = _currentRuntimeVersion;
+      if (installedVersion != null) {
+        return AgentInstallCondition(
+          status: AgentInstallStatus.installed,
+          installedVersion: installedVersion,
+          targetVersion: installedVersion,
+          targetPlatform: 'android',
+          targetArch: 'js',
+        );
+      }
+      // Android 内嵌后端没有独立的只读安装查询（locate 等价 ensureInstalled，
+      // 会触发首装）；条件读取不做探测，按「可安装」等待用户确认。
+      return const AgentInstallCondition(
+        status: AgentInstallStatus.installable,
+        targetPlatform: 'android',
+        targetArch: 'js',
+      );
+    }
+    ResolvedRuntime? runtime;
+    try {
+      runtime = await locator.locate();
+    } on AgentHostException catch (error) {
+      return AgentInstallCondition(
+        status: AgentInstallStatus.unavailable,
+        reason: _runtimeErrorText(error),
+      );
+    } catch (error) {
+      return AgentInstallCondition(
+        status: AgentInstallStatus.unavailable,
+        reason: '定位内嵌 Agent 运行时失败：${_redact(_friendly(error))}',
+      );
+    }
+    if (runtime != null) {
+      return AgentInstallCondition(
+        status: AgentInstallStatus.installed,
+        installedVersion: runtime.version,
+        targetVersion: runtime.version,
+        targetPlatform: runtime.platform,
+        targetArch: runtime.arch,
+      );
+    }
+    if (mobileBackend != null) {
+      return const AgentInstallCondition(
+        status: AgentInstallStatus.unavailable,
+        reason: '手机伴侣上未找到可用的内嵌 Agent 运行时，请先在伴侣端安装',
+      );
+    }
+    final desktopManifest = manifest!;
+    if (!_manifestSupportedOnCurrentPlatform(desktopManifest)) {
+      return const AgentInstallCondition(
+        status: AgentInstallStatus.unsupportedPlatform,
+        reason: '当前平台暂无内嵌 Agent 运行时（仅提供 Windows x64）',
+      );
+    }
+    if (runtimeInstaller == null) {
+      return const AgentInstallCondition(
+        status: AgentInstallStatus.unavailable,
+        reason: '缺少内嵌 Agent 运行时安装器',
+      );
+    }
+    return _installableCondition(desktopManifest);
+  }
+
+  /// 桌面运行时清单对应的「可安装」条件快照。
+  AgentInstallCondition _installableCondition(AgentRuntimeManifest manifest) =>
+      AgentInstallCondition(
+        status: AgentInstallStatus.installable,
+        targetVersion: manifest.runtimeVersion,
+        targetPlatform: manifest.platform,
+        targetArch: manifest.arch,
+        downloadBytes: manifest.artifact.sizeBytes,
+      );
+
   /// 定位内嵌 Agent 运行时；未安装时自动下载安装后重试定位。
   ///
   /// 失败时写入 [embeddedError] 并通知；被取消时直接返回，两者均返回 null。
@@ -1026,15 +1228,30 @@ class AgentIntegrationController extends ChangeNotifier {
         runtime = await locator.locate();
       } on AgentHostException catch (error) {
         _embeddedError = _runtimeErrorText(error);
+        _installNeedsConfirmation = false;
+        _installCondition = AgentInstallCondition(
+          status: AgentInstallStatus.unavailable,
+          reason: _embeddedError,
+        );
         _notify();
         return null;
       } catch (error) {
         _embeddedError = '定位内嵌 Agent 运行时失败：${_redact(_friendly(error))}';
+        _installNeedsConfirmation = false;
+        _installCondition = AgentInstallCondition(
+          status: AgentInstallStatus.unavailable,
+          reason: _embeddedError,
+        );
         _notify();
         return null;
       }
       if (runtime == null && mobileBackend != null) {
         _embeddedError = '手机伴侣上未找到可用的内嵌 Agent 运行时，请先在伴侣端安装';
+        _installNeedsConfirmation = false;
+        _installCondition = AgentInstallCondition(
+          status: AgentInstallStatus.unavailable,
+          reason: _embeddedError,
+        );
         _notify();
         return null;
       }
@@ -1043,15 +1260,34 @@ class AgentIntegrationController extends ChangeNotifier {
       final desktopManifest = manifest!;
       if (!_manifestSupportedOnCurrentPlatform(desktopManifest)) {
         _embeddedError = '当前平台暂无内嵌 Agent 运行时（仅提供 Windows x64）';
+        _installNeedsConfirmation = false;
+        _installCondition = const AgentInstallCondition(
+          status: AgentInstallStatus.unsupportedPlatform,
+          reason: '当前平台暂无内嵌 Agent 运行时（仅提供 Windows x64）',
+        );
         _notify();
         return null;
       }
       final installer = runtimeInstaller;
       if (installer == null) {
         _embeddedError = '缺少内嵌 Agent 运行时安装器';
+        _installNeedsConfirmation = false;
+        _installCondition = const AgentInstallCondition(
+          status: AgentInstallStatus.unavailable,
+          reason: '缺少内嵌 Agent 运行时安装器',
+        );
         _notify();
         return null;
       }
+      if (!_installAuthorized) {
+        // 切换模式/重试只读不下载：首装必须由 confirmEmbeddedInstall 发起。
+        _installNeedsConfirmation = true;
+        _installCondition = _installableCondition(desktopManifest);
+        _embeddedError = '尚未安装内嵌 Agent 运行时，请确认下载并安装';
+        _notify();
+        return null;
+      }
+      _installNeedsConfirmation = false;
       if (_installingRuntime) return null;
       _installingRuntime = true;
       _runtimeInstallProgress = const AgentRuntimeInstallProgress(
@@ -1071,11 +1307,15 @@ class AgentIntegrationController extends ChangeNotifier {
       } on AgentHostException catch (error) {
         _runtimeInstallProgress = null;
         _embeddedError = _runtimeErrorText(error);
+        _installNeedsConfirmation = true;
+        _installCondition = _installableCondition(desktopManifest);
         _notify();
         return null;
       } catch (error) {
         _runtimeInstallProgress = null;
         _embeddedError = '安装内嵌 Agent 运行时失败：${_redact(_friendly(error))}';
+        _installNeedsConfirmation = true;
+        _installCondition = _installableCondition(desktopManifest);
         _notify();
         return null;
       } finally {
@@ -1087,21 +1327,36 @@ class AgentIntegrationController extends ChangeNotifier {
         runtime = await locator.locate();
       } on AgentHostException catch (error) {
         _embeddedError = _runtimeErrorText(error);
+        _installNeedsConfirmation = true;
+        _installCondition = _installableCondition(desktopManifest);
         _notify();
         return null;
       } catch (error) {
         _embeddedError = '定位内嵌 Agent 运行时失败：${_redact(_friendly(error))}';
+        _installNeedsConfirmation = true;
+        _installCondition = _installableCondition(desktopManifest);
         _notify();
         return null;
       }
       if (runtime == null) {
         _embeddedError = '安装后仍无法定位内嵌 Agent 运行时';
+        _installNeedsConfirmation = true;
+        _installCondition = _installableCondition(desktopManifest);
         _notify();
         return null;
       }
     }
     if (_embeddedStartCancelled) return null;
-    return runtime;
+    final ready = runtime;
+    _installCondition = AgentInstallCondition(
+      status: AgentInstallStatus.installed,
+      installedVersion: ready.version,
+      targetVersion: ready.version,
+      targetPlatform: ready.platform,
+      targetArch: ready.arch,
+    );
+    _installNeedsConfirmation = false;
+    return ready;
   }
 
   /// 受限制运行时（旧手机伴侣 / Android 单 APK 内嵌）只支持默认

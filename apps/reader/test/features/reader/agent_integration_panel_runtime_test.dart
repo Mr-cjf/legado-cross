@@ -276,6 +276,48 @@ class _FakeMobileRuntimeBackend extends _FakeRuntimeBackend
   }
 }
 
+/// 首装 fake 安装器：记录 install 次数，安装后让 [backend] 能定位到运行时。
+class _FakeInstaller implements AgentRuntimeInstaller {
+  _FakeInstaller(this.backend, {ResolvedRuntime? installed})
+    : installed = installed ?? _currentRuntime;
+
+  final _FakeRuntimeBackend backend;
+  final ResolvedRuntime installed;
+
+  int findInstalledCalls = 0;
+  int installCalls = 0;
+  Object? installError;
+
+  @override
+  Future<ResolvedRuntime?> findInstalled(AgentRuntimeManifest manifest) async {
+    findInstalledCalls += 1;
+    return backend.current;
+  }
+
+  @override
+  Future<void> install(
+    AgentRuntimeManifest manifest, {
+    void Function(AgentRuntimeInstallProgress progress)? onProgress,
+  }) async {
+    installCalls += 1;
+    onProgress?.call(
+      const AgentRuntimeInstallProgress(
+        phase: AgentRuntimeInstallPhase.downloading,
+        receivedBytes: 10,
+        totalBytes: 100,
+      ),
+    );
+    final failure = installError;
+    if (failure != null) throw failure;
+    onProgress?.call(
+      const AgentRuntimeInstallProgress(
+        phase: AgentRuntimeInstallPhase.completed,
+      ),
+    );
+    backend.current = installed;
+  }
+}
+
 // ---------------------------------------------------------------------------
 // 环境与通用操作
 // ---------------------------------------------------------------------------
@@ -320,8 +362,10 @@ class _RuntimeEnv {
 
 Future<_RuntimeEnv> _openRuntimeEnv(
   WidgetTester tester,
-  _FakeRuntimeBackend backend,
-) async {
+  _FakeRuntimeBackend backend, {
+  AgentRuntimeInstaller? installer,
+  String? operatingSystem,
+}) async {
   final env = (await tester.runAsync(() async {
     final drafts = await buildMcpDraftTestServices(
       routes: mcpVerifyRoutes(),
@@ -345,6 +389,8 @@ Future<_RuntimeEnv> _openRuntimeEnv(
       storage: storage,
       runtimeManifest: manifest,
       runtimeLocator: backend,
+      runtimeInstaller: installer,
+      operatingSystem: operatingSystem,
     );
     await controller.init();
     return _RuntimeEnv(
@@ -373,9 +419,8 @@ Future<void> _pumpPanel(
     MaterialApp(
       home: Builder(
         builder: (context) => MediaQuery(
-          data: MediaQuery.of(
-            context,
-          ).copyWith(textScaler: TextScaler.linear(textScale)),
+          data: MediaQuery.of(context)
+              .copyWith(textScaler: TextScaler.linear(textScale)),
           child: Scaffold(
             body: AgentIntegrationPanel(controller: controller, onClose: () {}),
           ),
@@ -431,10 +476,9 @@ Future<void> _scrollDialogTo(WidgetTester tester, Finder finder) async {
   await tester.scrollUntilVisible(
     finder,
     100,
-    scrollable: find.descendant(
-      of: dialog,
-      matching: find.byType(Scrollable),
-    ).first,
+    scrollable: find
+        .descendant(of: dialog, matching: find.byType(Scrollable))
+        .first,
   );
   await tester.ensureVisible(finder);
   await tester.pump();
@@ -519,10 +563,7 @@ void main() {
     expect(env.controller.runtimeUpdateMessage, contains('发现新版本 2.0.0'));
     expect(_textOfKey(tester, 'dsh-runtime-current-version'), '当前 1.5.0');
     expect(_textOfKey(tester, 'dsh-runtime-available-version'), '可更新至 2.0.0');
-    expect(
-      _textOfKey(tester, 'dsh-runtime-message'),
-      contains('发现新版本 2.0.0'),
-    );
+    expect(_textOfKey(tester, 'dsh-runtime-message'), contains('发现新版本 2.0.0'));
     expect(_textOfKey(tester, 'dsh-runtime-status-label'), '有新版本');
     final applyButton = _key('dsh-runtime-apply-button');
     expect(applyButton, findsOneWidget);
@@ -608,9 +649,7 @@ void main() {
     expect(backend.checkCalls, 1);
   });
 
-  testWidgets('Android 单 APK 内嵌后端：不显示旧伴侣入口，显示内嵌更新区且无需配对', (
-    tester,
-  ) async {
+  testWidgets('Android 单 APK 内嵌后端：不显示旧伴侣入口，显示内嵌更新区且无需配对', (tester) async {
     final backend = _FakeAndroidRuntimeBackend(
       current: _currentRuntime,
       release: RuntimeRelease.androidNpm(
@@ -786,9 +825,7 @@ void main() {
     expect(_key('mobile-companion-pair-button'), findsOneWidget);
   });
 
-  testWidgets('Android 未配对：内嵌启动被门禁挡住，仍可打开入口配对后提示缺少运行时', (
-    tester,
-  ) async {
+  testWidgets('Android 未配对：内嵌启动被门禁挡住，仍可打开入口配对后提示缺少运行时', (tester) async {
     final backend = _FakeMobileRuntimeBackend(current: null);
     final env = await _openRuntimeEnv(tester, backend);
     await _pumpPanel(tester, env.controller);
@@ -813,10 +850,7 @@ void main() {
     expect(env.controller.mobilePaired, isTrue);
     // 配对成功后控制器会自动重试内嵌启动：这里定位到伴侣缺少运行时并给出安装说明。
     expect(backend.locateCalls, greaterThanOrEqualTo(1));
-    expect(
-      env.controller.embeddedError,
-      '手机伴侣上未找到可用的内嵌 Agent 运行时，请先在伴侣端安装',
-    );
+    expect(env.controller.embeddedError, '手机伴侣上未找到可用的内嵌 Agent 运行时，请先在伴侣端安装');
     expect(find.textContaining('手机伴侣上未找到可用的内嵌 Agent 运行时'), findsOneWidget);
 
     await _tapVisible(tester, _key('mobile-companion-close-button'));
@@ -825,8 +859,7 @@ void main() {
   });
 
   testWidgets('已保存配对解除绑定：取消不解除，确认后回到未配对并提示可重新配对恢复', (tester) async {
-    final backend = _FakeMobileRuntimeBackend(current: null)
-      ..paired = true;
+    final backend = _FakeMobileRuntimeBackend(current: null)..paired = true;
     final env = await _openRuntimeEnv(tester, backend);
     await _pumpPanel(tester, env.controller);
     await _tapVisible(tester, _key('mobile-companion-open-button'));
@@ -835,15 +868,9 @@ void main() {
     // 解除绑定只清除本地保存的配对记录：确认框说明离线 / 伴侣未运行时也可解除。
     await _tapVisible(tester, _key('mobile-companion-unpair-button'));
     expect(find.text('解除本机伴侣绑定？'), findsOneWidget);
-    expect(
-      find.textContaining('伴侣未运行或离线时也可解除'),
-      findsOneWidget,
-    );
+    expect(find.textContaining('伴侣未运行或离线时也可解除'), findsOneWidget);
     await tester.tap(
-      find.descendant(
-        of: find.byType(AlertDialog),
-        matching: find.text('取消'),
-      ),
+      find.descendant(of: find.byType(AlertDialog), matching: find.text('取消')),
     );
     await _pumpFrames(tester);
     await _flushRealAsync(tester);
@@ -886,8 +913,7 @@ void main() {
   });
 
   testWidgets('解除绑定失败：保留已保存配对并显示错误，可重试', (tester) async {
-    final backend = _FakeMobileRuntimeBackend(current: null)
-      ..paired = true;
+    final backend = _FakeMobileRuntimeBackend(current: null)..paired = true;
     backend.unpairError = AgentHostException(
       AgentHostErrorCode.unknown,
       'unpair failed',
@@ -913,9 +939,7 @@ void main() {
     expect(_key('mobile-companion-unpair-button'), findsOneWidget);
   });
 
-  testWidgets('窄屏 320 + 2 倍字体：运行时区与手机伴侣对话框可滚动操作无溢出', (
-    tester,
-  ) async {
+  testWidgets('窄屏 320 + 2 倍字体：运行时区与手机伴侣对话框可滚动操作无溢出', (tester) async {
     final backend = _FakeMobileRuntimeBackend(current: null);
     final env = await _openRuntimeEnv(tester, backend);
     await _pumpPanel(
@@ -980,10 +1004,7 @@ void main() {
     await _tapVisible(tester, rollbackButton);
     expect(find.text('回退 DSH 运行时？'), findsOneWidget);
     await tester.tap(
-      find.descendant(
-        of: find.byType(AlertDialog),
-        matching: find.text('取消'),
-      ),
+      find.descendant(of: find.byType(AlertDialog), matching: find.text('取消')),
     );
     await _pumpFrames(tester);
     await _flushRealAsync(tester);
@@ -1000,6 +1021,115 @@ void main() {
     await _flushRealAsync(tester);
     expect(backend.previousCalls, 2);
     expect(env.controller.runtimeUpdateMessage, '内嵌 Agent 尚未就绪，暂时无法回退运行时');
-    expect(_textOfKey(tester, 'dsh-runtime-message'), '内嵌 Agent 尚未就绪，暂时无法回退运行时');
+    expect(
+      _textOfKey(tester, 'dsh-runtime-message'),
+      '内嵌 Agent 尚未就绪，暂时无法回退运行时',
+    );
+  });
+
+  testWidgets('首装需要用户确认：确认前零下载、取消不下载、确认后才走首装', (tester) async {
+    final backend = _FakeRuntimeBackend(current: null);
+    final installer = _FakeInstaller(backend);
+    final env = await _openRuntimeEnv(
+      tester,
+      backend,
+      installer: installer,
+      operatingSystem: 'windows',
+    );
+    await _pumpPanel(tester, env.controller);
+    await _enterEmbedded(tester, env.controller);
+
+    // 切换模式只读：未确认前列出可安装条件与首装入口，不产生任何下载。
+    expect(installer.installCalls, 0);
+    expect(env.controller.installNeedsConfirmation, isTrue);
+    expect(env.controller.installCondition?.canInstall, isTrue);
+    expect(_key('dsh-install-section'), findsOneWidget);
+    expect(_textOfKey(tester, 'dsh-install-status-label'), '可安装');
+    expect(_key('dsh-install-confirm-button'), findsOneWidget);
+    expect(
+      _textOfKey(tester, 'dsh-install-description'),
+      contains('确认后才会开始下载'),
+    );
+
+    // 「检查安装条件」只读：仍不产生下载。
+    await _tapVisible(tester, _key('dsh-install-check-button'));
+    expect(installer.installCalls, 0);
+    expect(env.controller.installCondition?.canInstall, isTrue);
+    expect(_textOfKey(tester, 'dsh-install-status-label'), '可安装');
+
+    // 点「下载并安装」先弹二次确认；取消不触发任何下载。
+    await _tapVisible(tester, _key('dsh-install-confirm-button'));
+    expect(_key('dsh-install-confirm-dialog'), findsOneWidget);
+    expect(find.text('下载并安装内嵌运行时？'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: _key('dsh-install-confirm-dialog'),
+        matching: find.textContaining('目标版本'),
+      ),
+      findsOneWidget,
+    );
+    expect(installer.installCalls, 0);
+    await tester.tap(_key('dsh-install-cancel-button'));
+    await _pumpFrames(tester, 12);
+    await _flushRealAsync(tester);
+    expect(_key('dsh-install-confirm-dialog'), findsNothing);
+    expect(installer.installCalls, 0);
+    expect(env.controller.installNeedsConfirmation, isTrue);
+
+    // 确认后才执行首装；安装成功后条件变为已安装。
+    await _tapVisible(tester, _key('dsh-install-confirm-button'));
+    await tester.tap(_key('dsh-install-accept-button'));
+    await _pumpFrames(tester, 24);
+    await _flushRealAsync(tester);
+    expect(installer.installCalls, 1);
+    expect(env.controller.installNeedsConfirmation, isFalse);
+    expect(
+      env.controller.installCondition?.status,
+      AgentInstallStatus.installed,
+    );
+  });
+
+  testWidgets('SettingsAgentSection：设置分组内组装首装入口与运行时卡', (tester) async {
+    final backend = _FakeRuntimeBackend(current: null);
+    final installer = _FakeInstaller(backend);
+    final env = await _openRuntimeEnv(
+      tester,
+      backend,
+      installer: installer,
+      operatingSystem: 'windows',
+    );
+    tester.view.physicalSize = const Size(500, 1600);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            padding: const EdgeInsets.all(20),
+            child: SettingsAgentSection(controller: env.controller),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 未切到内嵌：只有提示，不出现首装与运行时卡，也不触发下载。
+    expect(_key('settings-agent-section'), findsOneWidget);
+    expect(_key('settings-agent-idle-note'), findsOneWidget);
+    expect(_key('dsh-install-section'), findsNothing);
+    expect(_key('dsh-runtime-section'), findsNothing);
+    expect(installer.installCalls, 0);
+
+    await _enterEmbedded(tester, env.controller);
+
+    expect(_key('settings-agent-idle-note'), findsNothing);
+    expect(_key('dsh-install-section'), findsOneWidget);
+    expect(_textOfKey(tester, 'dsh-install-status-label'), '可安装');
+    expect(_key('dsh-runtime-section'), findsOneWidget);
+    expect(
+      _textOfKey(tester, 'dsh-runtime-baseline-version'),
+      '基线 ${env.manifest.runtimeVersion}',
+    );
+    expect(installer.installCalls, 0);
   });
 }
