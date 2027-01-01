@@ -111,3 +111,5 @@
 | --- | --- | --- | --- | --- |
 | 2027-01-01 | 用户提出打通自动发版并优化 macOS 与 PR 排队 | 初版需求：在无 Apple 账号前提下增加 iOS 未签名 IPA 与 macOS 未签名 ZIP，push main 非文档改动全量打五端，PR 按路径选择调试平台，优化 macOS 编译缓存并移除 SPM 缓存 | `.github/workflows/ci.yml`、`scripts/test_android_signing_workflow.py`、`AGENTS.md`、`docs/versions/README.md`、本文件及并行任务的发布/打包脚本 | 建立本文档与索引行；CI、契约测试与文档改动完成，本地契约测试 28 项通过、actionlint 0 error 0 warning，真实 CI 与真机验收待执行 |
 - 自动发布补充约束：`workflow_run` 自动触发的正式版发布，要求被发布 run 的提交等于当前 `main` 最新提交（`--require-latest-main`），若旧 run 晚完成则跳过，保证正式版始终基于主分支最新代码；手动填 `run_id` 补发不受此限。
+
+- 自动发布与签名校验增强：Release 已存在时自动补齐缺失的 macOS/iOS 资产并合并更新 `SHA256SUMS`；Android 旧版签名 APK 下载增加最多 3 次网络重试（仍严格校验文件大小与 SHA256）。
