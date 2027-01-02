@@ -13,6 +13,12 @@ enum SpeechEngineKind {
 
   /// 静音跟读：不发声，仅按估算时长推进。
   silentFollow,
+
+  /// 在线朗读（Edge / OpenAI 兼容端点）。
+  online,
+
+  /// 离线音色包（sherpa-onnx）。
+  offline,
 }
 
 /// 朗读引擎接口。
@@ -32,6 +38,7 @@ abstract class TtsEngine {
     required double rate,
     required void Function() onDone,
     void Function(Object error)? onError,
+    String? voiceId,
   });
 
   /// 停止当前朗读；停止后不再触发 onDone。
@@ -75,6 +82,7 @@ class SilentTtsEngine implements TtsEngine {
     required double rate,
     required void Function() onDone,
     void Function(Object error)? onError,
+    String? voiceId,
   }) async {
     _timer?.cancel();
     _timer = null;

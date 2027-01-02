@@ -102,16 +102,30 @@
 
 ## 多角色阅读 / 朗读验收（multi-role-reading，2027-01-02）
 
-> 需求文档：[multi-role-reading](versions/multi-role-reading/README.md)；设计稿：[multi-role-reading 交接稿](design/modu-ui-handoff/multi-role-reading/README.md)。本需求只改 Flutter 单工程 `apps/reader`（共用 Dart 代码）＋ Android 原生 `<queries>` 清单；**没有任何一端的构建/真机运行或真实语音（flutter_tts）验收证据**，下表「验证状态」仅为本地离线测试与静态分析事实（`flutter analyze --no-pub` 最近一次 No issues found；`speech/` 底座、引擎与状态机、设置页与朗读面板定向测试通过，详见需求文档「验收标准」）。真实语音、各端构建运行一律标「待验证」，不把单测 mock 写作已验证。
+> 需求文档：[multi-role-reading](versions/multi-role-reading/README.md)；设计稿：[multi-role-reading 交接稿](design/modu-ui-handoff/multi-role-reading/README.md)（本轮已补语音服务部分）。本需求只改 Flutter 单工程 `apps/reader`（共用 Dart 代码）＋ Android 原生 `<queries>` 清单；**没有任何一端的真机运行或 `flutter_tts` 实际发声验收证据**。下表「验证状态」为本地离线测试与静态分析事实；**本轮（`feat/voice-services`）补充**：本地验证已通过 `flutter analyze`（0 issue）、全量测试（689 通过 / 0 失败）、Windows debug 构建与 exe 启动存活、Edge 真实合成、离线真实推理——均为本地验证，非真机；真机/Android/iOS 实际发声与桌面实际播放仍待验证，见下方「本轮状态」子表。
 
 | 端 | 本次改动范围 | 验证状态 | 证据/备注 |
 | --- | --- | --- | --- |
 | Android | 共用 Dart 侧：`speech/` 底座（含 `tts_engine.dart`、`flutter_tts_engine.dart`、`speech_controller.dart`）、`speech_panel.dart`、`reader_page.dart`、`settings_preferences_section.dart`；原生清单 `apps/reader/android/app/src/main/AndroidManifest.xml:76-85` 补 `TTS_SERVICE` `<queries>` | ⚠️ 部分验证（仅本机离线单测/widget 测试 + `flutter analyze --no-pub` 无 issue）；真机运行与真实语音 ⬜ 待验证 | 未构建 APK、未在真机/模拟器运行；`flutter_tts` 4.2.5 有 Android 插件实现（`THIRD_PARTY_NOTICES.md:106-123`）；`TTS_SERVICE` 查询见清单 `:81-84` |
 | iOS | 共用 Dart 侧 | ⬜ 待验证 | 本机无 Xcode/设备；`flutter_tts` 有 iOS 插件实现，真实语音待验证 |
-| Windows | 共用 Dart 侧 | ⬜ 待验证 | 有 `flutter_tts` Windows 插件实现（SAPI/WinRT），未构建、未运行、未实际发声 |
+| Windows | 共用 Dart 侧（含在线/离线语音引擎、语音服务面板） | ⚠️ 部分验证（本地验证：Windows debug 构建成功 33.4 s、`legado_cross.exe` 启动后 18 s 存活（窗口标题「映想」）；**应用内实际播放/发声未验证**） | 有 `flutter_tts` Windows 插件实现（SAPI/WinRT）；本机 Windows SAPI 中文语音不可选；Edge 真实合成与离线真实推理为独立探测验证，本机 system32 旧 onnxruntime.dll 1.17.1 需注意 |
 | macOS | 共用 Dart 侧 | ⬜ 待验证 | 本机无 macOS 工具链；`flutter_tts` 有 macOS 插件实现（AVSpeechSynthesizer），未构建、未实机 |
 | Linux | 共用 Dart 侧 | ⬜ 待验证（**`flutter_tts` 无 Linux 插件实现**：运行时 `isAvailable()` 判定不可用 → 降级 `SilentTtsEngine` 静音跟读，只推进不发声） | 未构建、未运行；降级路径由单测 mock 覆盖，真实 Linux 运行待验证（`THIRD_PARTY_NOTICES.md:114`） |
 | HarmonyOS | 未涉及（无 `flutter_tts` 鸿蒙适配，不随本需求交付） | ⬜ 待验证（本需求未构建/未运行 HAP） | 鸿蒙整体现状见上「HarmonyOS 更新（2027-01-01）」 |
+
+**本轮状态（`feat/voice-services`：App 自带多音色语音服务 + 角色误抽修复，2027-01-02；已提交 `feat/voice-services` 并创建 PR（不合并），目标版本 `1.0.44+46`；详见 [multi-role-reading §11](versions/multi-role-reading/README.md)）**
+
+| 验证项 | 状态 | 依据/备注 |
+| --- | --- | --- |
+| 全量单元 / widget 测试（`flutter test --no-pub`） | ✅ 已验证（本地） | 689 通过 / 0 失败（含本轮新增 8 个语音服务测试文件与 `cast_resolver_test`、`speech_controller_test` 等既有回归）；不等同真实合成、真实播放或真机验证 |
+| `flutter analyze --no-pub` | ✅ 已验证（本地） | No issues found |
+| Windows debug 构建与启动 | ✅ 已验证（本地） | `flutter build windows --debug` 成功（33.4 s）；`legado_cross.exe` 启动后 18 s 存活（窗口标题「映想」）后关闭；**不代表应用内可发声** |
+| 真实在线语音 · Edge TTS | ✅ 已验证（本地真实合成） | v2 Sec-MS-GEC 令牌与 rany2 `drm.py` 逐字节一致；zh-CN-XiaoxiaoNeural 18288 B / ≈1.78 s、zh-CN-YunxiNeural 20448 B / ≈1.95 s；边缘客户端测试 14/14；属非官方端点，可能变更/限流 |
+| 真实在线语音 · OpenAI 兼容 | ⬜ 待验证 | 仅有离线单测；需用户自配 baseUrl/model/key 与供应商侧真实验证 |
+| 真实离线语音（sherpa-onnx-vits-zh-ll，5 说话人） | ✅ 已验证（本地真实推理，独立探测） | sherpa_onnx 2.0.4 Windows 原生库；模型 118,810,709 B（sha256 `f7393d1bbc59709d5f52ea76cd5bceeec62f6a29f9c1f79ff64b4c15ec841f3a`），load 671 ms；sid0 WAV 2.370 s RMS 1503、sid1 2.056 s RMS 1618（非静音）；**未在应用内实测播放**；模型权重许可未单列、上线前需确认；本机 system32 旧 ORT 1.17.1 |
+| 真机 / Android / iOS 实际运行与发声 | ⬜ 待验证 | 本机无 Android 设备/模拟器；audioplayers 实际播放与 `flutter_tts` 真机发声未验证；Windows SAPI 中文语音不可选（系统语音路径无法实听） |
+| 桌面应用内实际播放 | ⬜ 待验证 | Windows exe 已能启动存活，但未在应用内实测在线/离线语音播放 |
+| 内存与体积 | ⬜ 待验证 | 离线包约 113 MB 下载/解压与后台 isolate 加载内存峰值未在低端设备实测；Web 不支持离线音色包 |
 
 > 另：`flutter_tts` 另有 Web（浏览器 `SpeechSynthesis`）实现，Web 不在六端验收矩阵内，未在浏览器运行验证。正文当前句高亮、角色着色（`castTint`）正文消费、小进度行朗读版与自动翻页已在本分支接入（`reader_page.dart`），由本机离线单测覆盖；真实语音与真机/桌面运行仍待验证，不计入本轮验收。
 

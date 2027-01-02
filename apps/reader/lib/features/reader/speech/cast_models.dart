@@ -56,10 +56,29 @@ const List<VoiceProfile> kDefaultVoices = <VoiceProfile>[
   VoiceProfile(id: 'elder', label: '年长', pitch: 0.78, rateMul: 0.92),
 ];
 
-/// 按 id 查默认音色；未知 id 回退旁白。
+/// 按 id 查默认音色；`edge:` / `openai:` 前缀的在线音色 id 原样保留并给出展示名；
+/// 未知的无前缀 id 回退旁白。
 VoiceProfile voiceById(String id) {
   for (final voice in kDefaultVoices) {
     if (voice.id == id) return voice;
+  }
+  if (id.startsWith('edge:')) {
+    final name = id.substring(5);
+    return VoiceProfile(
+      id: id,
+      label: name.isEmpty ? '在线音色' : name,
+      pitch: 1.0,
+      rateMul: 1.0,
+    );
+  }
+  if (id.startsWith('openai:')) {
+    final name = id.substring(7);
+    return VoiceProfile(
+      id: id,
+      label: name.isEmpty ? '在线音色' : name,
+      pitch: 1.0,
+      rateMul: 1.0,
+    );
   }
   return kDefaultVoices.first;
 }

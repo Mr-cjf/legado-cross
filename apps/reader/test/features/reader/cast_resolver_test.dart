@@ -593,4 +593,142 @@ void main() {
       expect(seg.speakerId, 'char:张三');
     });
   });
+
+  group('角色名误抽防护与归属精确性', () {
+    test('复现：「黄结实的脖子说道」不抽入角色，对白回退未确定', () {
+      final analysis = resolver.analyze(
+        content: '「你这就不懂了。」黄结实的脖子说道。',
+        chapterIndex: 0,
+        cast: CastDocument.empty('b'),
+      );
+      expect(
+        analysis.cast.characters.where((c) => c.name.contains('的')),
+        isEmpty,
+        reason: '不得抽入含「的」的 6 字串「黄结实的脖子」',
+      );
+      expect(
+        analysis.cast.characters.where((c) => c.name.length > 4),
+        isEmpty,
+        reason: '候选名不得超过 4 个汉字',
+      );
+      expect(analysis.cast.characters, isEmpty);
+      final dialogue = analysis.segments.where((s) => s.isDialogue).single;
+      expect(dialogue.text, '「你这就不懂了。」');
+      expect(dialogue.speakerId, isNull);
+      expect(dialogue.confidence, 0.3);
+    });
+
+    test('同章反复出现「X的Y说道」也不入册、不归属', () {
+      const content = '黄结实的脖子说道：「一。」黄结实的脖子笑道：「二。」';
+      final analysis = resolver.analyze(
+        content: content,
+        chapterIndex: 0,
+        cast: CastDocument.empty('b'),
+      );
+      expect(analysis.cast.characters, isEmpty);
+      final dialogues = analysis.segments.where((s) => s.isDialogue).toList();
+      expect(dialogues, hasLength(2));
+      for (final dialogue in dialogues) {
+        expect(dialogue.speakerId, isNull);
+        expect(dialogue.confidence, 0.3);
+      }
+    });
+
+    test('虚词短语（他的脖子 / 大大的眼睛 / 冷冷地道）不产生角色', () {
+      const content = '他的脖子说道：「一。」大大的眼睛笑道：「二。」他冷冷地说道：「三。」';
+      final analysis = resolver.analyze(
+        content: content,
+        chapterIndex: 0,
+        cast: CastDocument.empty('b'),
+      );
+      expect(analysis.cast.characters, isEmpty);
+      final dialogues = analysis.segments.where((s) => s.isDialogue).toList();
+      expect(dialogues, hasLength(3));
+      for (final dialogue in dialogues) {
+        expect(dialogue.speakerId, isNull);
+        expect(dialogue.confidence, 0.3);
+      }
+    });
+
+    test('历史误抽角色（含「的」）从名册移除，归属回退旁白', () {
+      final base = CastDocument.empty('b').upsertCharacter(
+        const CharacterProfile(id: 'char:黄结实的脖子', name: '黄结实的脖子'),
+      );
+      final analysis = resolver.analyze(
+        content: '「你这就不懂了。」黄结实的脖子说道。',
+        chapterIndex: 0,
+        cast: base,
+      );
+      expect(analysis.cast.characterById('char:黄结实的脖子'), isNull);
+      expect(analysis.cast.characters, isEmpty);
+      final dialogue = analysis.segments.where((s) => s.isDialogue).single;
+      expect(dialogue.speakerId, isNull);
+      expect(dialogue.confidence, 0.3);
+    });
+
+    test('「张三说道：『……』」「『……』李四笑道」仍正确归属', () {
+      const content = '张三说道：『你好。』『再见。』李四笑道。';
+      final analysis = resolver.analyze(
+        content: content,
+        chapterIndex: 0,
+        cast: CastDocument.empty('b'),
+      );
+      expect(analysis.cast.characterById('char:张三'), isNotNull);
+      expect(analysis.cast.characterById('char:李四'), isNotNull);
+      final dialogues = analysis.segments.where((s) => s.isDialogue).toList();
+      expect(dialogues, hasLength(2));
+      expect(dialogues[0].text, '『你好。』');
+      expect(dialogues[0].speakerId, 'char:张三');
+      expect(dialogues[0].confidence, greaterThanOrEqualTo(0.8));
+      expect(dialogues[1].text, '『再见。』');
+      expect(dialogues[1].speakerId, 'char:李四');
+      expect(dialogues[1].confidence, greaterThanOrEqualTo(0.8));
+    });
+
+    test('3~4 字姓名（王小明 / 欧阳修 / 司马相如）可抽并正确归属', () {
+      const content = '王小明说道：“一。”欧阳修笑道：“二。”司马相如问道：“三？”';
+      final analysis = resolver.analyze(
+        content: content,
+        chapterIndex: 0,
+        cast: CastDocument.empty('b'),
+      );
+      for (final name in <String>['王小明', '欧阳修', '司马相如']) {
+        expect(
+          analysis.cast.characterById('char:$name'),
+          isNotNull,
+          reason: '$name 应入册',
+        );
+      }
+      final dialogues = analysis.segments.where((s) => s.isDialogue).toList();
+      expect(dialogues, hasLength(3));
+      expect(dialogues[0].speakerId, 'char:王小明');
+      expect(dialogues[1].speakerId, 'char:欧阳修');
+      expect(dialogues[2].speakerId, 'char:司马相如');
+    });
+
+    test('副词修饰不并入名字：「张三突然说道」抽张三而非「张三突然」', () {
+      final analysis = resolver.analyze(
+        content: '张三突然说道：“好。”',
+        chapterIndex: 0,
+        cast: CastDocument.empty('b'),
+      );
+      expect(analysis.cast.characterById('char:张三'), isNotNull);
+      expect(analysis.cast.characterById('char:张三突然'), isNull);
+      final dialogue = analysis.segments.where((s) => s.isDialogue).single;
+      expect(dialogue.speakerId, 'char:张三');
+      expect(dialogue.confidence, greaterThanOrEqualTo(0.8));
+    });
+
+    test('「对张三说道」的听者不是说话人：不抽张三、对白回退未确定', () {
+      final analysis = resolver.analyze(
+        content: '“好。”他对张三说道。',
+        chapterIndex: 0,
+        cast: CastDocument.empty('b'),
+      );
+      expect(analysis.cast.characterById('char:张三'), isNull);
+      final dialogue = analysis.segments.where((s) => s.isDialogue).single;
+      expect(dialogue.speakerId, isNull);
+      expect(dialogue.confidence, 0.3);
+    });
+  });
 }

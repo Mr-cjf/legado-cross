@@ -201,3 +201,15 @@ SOFTWARE.
 ## 仅作参考、非依赖
 - Legado（Android 阅读 APP）：仅参考其公开的书源格式与外部行为，未复制代码或资源。
 - LegadoTeam api：仅参考其外置接入约定（MCP 1236 `/mcp`、调试 WS 1235、Web 服务 1234），未引入其代码。
+
+## 多角色朗读在线/离线发音依赖（`apps/reader/pubspec.yaml`）
+
+| 包 | 版本 | 用途 | 许可 |
+| --- | --- | --- | --- |
+| audioplayers | ^6.8.1 | 播放朗读音频（MP3） | MIT |
+| sherpa_onnx | ^2.0.4 | 离线音色包推理（sherpa-onnx） | Apache-2.0 |
+
+> - audioplayers 6.8.1 及其传递项 audioplayers_platform_interface / audioplayers_android / audioplayers_darwin / audioplayers_linux / audioplayers_web / audioplayers_windows（pubspec.lock 解析版本）：MIT（Copyright (c) 2017 Blue Fire）。
+> - sherpa_onnx 2.0.4 及平台实现包 sherpa_onnx_android / sherpa_onnx_android_armeabi / sherpa_onnx_android_x86 / sherpa_onnx_android_x86_64 / sherpa_onnx_ios / sherpa_onnx_linux / sherpa_onnx_macos / sherpa_onnx_web / sherpa_onnx_windows 2.0.4：Apache-2.0（k2-fsa / sherpa-onnx）。原生库体积与 ABI 影响待发布验证。
+> - archive 3.6.1（已在 pubspec 中，为离线音色包解压复用）：MIT（Copyright (c) 2013-2024 Brendan Duncan）。
+> - 传递项（pubspec.lock 解析）：synchronized 3.6.1+3（MIT）、uuid 4.7.0（MIT）、typed_data 1.4.0（BSD-3-Clause）、path 系列（BSD-3-Clause）、http 系列（BSD-3-Clause，sherpa_onnx 平台包可能使用）。以上许可**未逐条核对 LICENSE 文本**，发布前应以 pub cache 中各包 LICENSE 为准。

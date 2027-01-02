@@ -22,12 +22,19 @@ class CastResolver {
   static const int _preWindow = 30;
   static const int _postWindow = 12;
   static const int _maxAdverbGap = 6;
+  static const int _minNameLength = 2;
+  static const int _maxNameLength = 4;
+
+  /// 候选名回看窗口：足够盖住前面的停用前缀；超出窗口无法确认前边界时放弃。
+  static const int _maxNameLookback = 24;
 
   /// 分析一章正文。
   ///
   /// 1. [SpeechSegmenter] 切分；
-  /// 2. 扫描「{2~6 汉字名} + 说话动词」抽取候选角色（同章 ≥2 次或出现在
-  ///    「X说：」/引号后紧随等明确归属位置才入册，每章最多 60 个、合计 ≤60）；
+  /// 2. 扫描「{2~4 汉字姓名/称谓} + 说话动词」抽取候选角色：候选名不得含
+  ///    结构助词/虚词、不得从更长句子片段中截取（前边界合法），同章 ≥2 次或
+  ///    出现在「X说：」/引号后紧随等明确归属位置才入册，每章最多 60 个、
+  ///    合计 ≤60；历史上误抽的角色（含「的/地/之」或超长汉字串）会从名册移除；
   /// 3. 对每个切片：命中的 override（章节+区间+hash 全等）优先，置信度 1.0；
   ///    对白段在前 30 字符找最近的「角色名/别名 + 说话动词」、后 12 字符找
   ///    紧随的归属，或引号内「X说：……」；命中置信度 ≥0.8，未确定时
@@ -94,7 +101,7 @@ class CastResolver {
     CastDocument cast,
     Map<String, _Candidate> candidates,
   ) {
-    var next = cast;
+    var next = _dropMisExtractedCharacters(cast);
     final eligible = candidates.values
         .where((candidate) => candidate.explicitPosition || candidate.count >= 2)
         .toList()
@@ -134,14 +141,40 @@ class CastResolver {
     return null;
   }
 
+  /// 移除历史上被误抽进名册的角色（如「黄结实的脖子」），只剔除明显不是
+  /// 人名的条目：名字含结构助词「的/地/之」，或是超过 4 个汉字的纯汉字串。
+  CastDocument _dropMisExtractedCharacters(CastDocument cast) {
+    final kept = cast.characters
+        .where((character) => !_isMisExtractedName(character.name))
+        .toList(growable: false);
+    if (kept.length == cast.characters.length) return cast;
+    return cast.copyWith(characters: kept);
+  }
+
+  /// 明显误抽的名字：含结构助词，或超过姓名长度上限的纯汉字串。
+  bool _isMisExtractedName(String rawName) {
+    final name = normalizeCastName(rawName);
+    if (name.isEmpty) return false;
+    for (var i = 0; i < name.length; i++) {
+      if (_misExtractMarkerChars.contains(name[i])) return true;
+    }
+    if (name.length <= _maxNameLength) return false;
+    for (var i = 0; i < name.length; i++) {
+      if (!_isHanChar(name[i])) return false;
+    }
+    return true;
+  }
+
   List<_RosterEntry> _buildRoster(CastDocument cast) {
     final entries = <_RosterEntry>[];
     for (final character in cast.characters) {
+      if (_isMisExtractedName(character.name)) continue;
       final name = normalizeCastName(character.name);
       if (name.isNotEmpty) {
         entries.add(_RosterEntry(name, character.id));
       }
       for (final rawAlias in character.aliases) {
+        if (_isMisExtractedName(rawAlias)) continue;
         final alias = normalizeCastName(rawAlias);
         if (alias.isNotEmpty && alias != name) {
           entries.add(_RosterEntry(alias, character.id));
@@ -506,23 +539,50 @@ class CastResolver {
     return null;
   }
 
-  /// 从说话动词前回看 2~6 个汉字，清洗出候选名字。
+  /// 从说话动词前回看汉字串，清洗并校验出候选姓名。
+  ///
+  /// 精确性优先：候选名必须是 2~4 个汉字的姓名/称谓（「王小明」「欧阳修」
+  /// 「司马相如」均可），不含结构助词与虚词、不是停用词，且名字前必须是明确
+  /// 边界。这样「黄结实的脖子说道」不会被整段截成 6 字名，也不会从更长句子
+  /// 里切出任意子串。
   _NameMatch? _nameBefore(String content, int verbStart) {
     var lo = verbStart;
-    while (lo > 0 && verbStart - lo < 6 && _isHanChar(content[lo - 1])) {
+    while (lo > 0 &&
+        verbStart - lo < _maxNameLookback &&
+        _isHanChar(content[lo - 1])) {
       lo--;
+    }
+    // 汉字串超出回看窗口时无法确认前边界，宁缺毋滥。
+    if (lo > 0 &&
+        verbStart - lo >= _maxNameLookback &&
+        _isHanChar(content[lo - 1])) {
+      return null;
     }
     var hi = verbStart;
     if (hi <= lo) return null;
-    // 去掉尾部助词、副词与说话动词残片（如「张三笑着说」的「笑着」）。
-    while (hi > lo && _trailingSkipChars.contains(content[hi - 1])) {
-      hi--;
+    // 去掉尾部副词短语、助词与说话动词残片（如「张三突然说道」「张三笑着说」）。
+    var trimmed = true;
+    while (trimmed && hi - lo >= _minNameLength) {
+      trimmed = false;
+      for (final token in _trailingAdverbTokensByLength) {
+        if (hi - lo - token.length >= _minNameLength &&
+            content.startsWith(token, hi - token.length)) {
+          hi -= token.length;
+          trimmed = true;
+          break;
+        }
+      }
+      if (trimmed) continue;
+      while (hi > lo && _trailingSkipChars.contains(content[hi - 1])) {
+        hi--;
+        trimmed = true;
+      }
     }
-    if (hi - lo < 2) return null;
+    if (hi - lo < _minNameLength) return null;
     var text = content.substring(lo, hi);
     // 连接词/介词之后才是最近的名字（如「李四和张三说道」）。
     final cut = _lastConnectorIndex(text);
-    if (cut >= 0 && text.length - cut - 1 >= 2) {
+    if (cut >= 0 && text.length - cut - 1 >= _minNameLength) {
       lo += cut + 1;
       text = content.substring(lo, hi);
     }
@@ -531,7 +591,8 @@ class CastResolver {
     while (changed && text.isNotEmpty) {
       changed = false;
       for (final token in _leadingStopTokensByLength) {
-        if (text.startsWith(token) && text.length - token.length >= 2) {
+        if (text.startsWith(token) &&
+            text.length - token.length >= _minNameLength) {
           lo += token.length;
           text = text.substring(token.length);
           changed = true;
@@ -539,9 +600,22 @@ class CastResolver {
         }
       }
     }
-    if (text.length < 2 || text.length > 6) return null;
-    if (_nameStopWords.contains(text)) return null;
+    if (!_isCandidateName(content, lo, text)) return null;
     return _NameMatch(text, lo);
+  }
+
+  /// 候选名校验：2~4 个汉字、不得含结构助词/虚词、不是停用词，且前边界合法。
+  bool _isCandidateName(String content, int start, String text) {
+    if (text.length < _minNameLength || text.length > _maxNameLength) {
+      return false;
+    }
+    for (var i = 0; i < text.length; i++) {
+      final ch = text[i];
+      if (!_isHanChar(ch)) return false;
+      if (_forbiddenNameChars.contains(ch)) return false;
+    }
+    if (_nameStopWords.contains(text)) return false;
+    return _hasNameBoundaryBefore(content, start);
   }
 
   int _lastConnectorIndex(String text) {
@@ -552,8 +626,10 @@ class CastResolver {
     return last;
   }
 
-  /// 名字前一个字符必须是边界（非汉字、标点，或代词/副词/介词等停用字），
-  /// 避免把「张三丰说道」里的「三丰」或「吹雪」当成别名命中。
+  /// 名字前一个字符必须是边界（非汉字、行首，或代词/副词/否定词/能愿词等），
+  /// 避免把「张三丰说道」里的「三丰」当别名命中，也避免把「对张三说道」的
+  /// 听者、「黄结实的脖子说道」的领属语当成说话人。结构性助词（的/地/得/
+  /// 着/了）与介词（和/与/跟/对/向/把/被/给/让等）不在边界集内。
   bool _hasNameBoundaryBefore(String content, int start) {
     if (start <= 0) return true;
     final ch = content[start - 1];
@@ -611,6 +687,8 @@ class CastResolver {
     '那人', '此人', '对方', '别人', '旁人', '自己',
     '这时', '此时', '那时', '同时', '随即', '然后', '于是', '接着', '忽然',
     '突然', '猛然', '连忙', '急忙', '赶紧', '不禁',
+    '随后', '闻言', '听罢', '说罢', '说完', '见状', '最后', '后来',
+    '半晌', '片刻', '良久',
     '两人', '二人', '三人', '四人', '几人', '一个', '一些', '所有',
     '冷冷', '淡淡', '微微', '轻轻', '缓缓', '低声', '轻声', '沉声', '冷声',
     '怒声', '大声', '小声', '厉声', '柔声', '颤声', '失声', '知道', '难道',
@@ -629,6 +707,26 @@ class CastResolver {
       '着地得了的又也便就才都在还只正再已刚却竟连忙急忽突猛微轻缓冷淡低沉怒哼'
       '大小声笑慢细重深高响脆尖沙哑苦说问答喊叫吼道应回知';
 
+  /// 常见副词/情态短语：优先整词去掉，避免把「突然」「厉声」的残字并进名字。
+  static const List<String> _trailingAdverbTokens = <String>[
+    '突然', '忽然', '猛然', '顿时', '立刻', '连忙', '急忙', '赶紧', '赶忙',
+    '随即', '瞬间', '当即', '厉声', '柔声', '颤声', '失声', '怒声', '大声',
+    '小声', '高声', '低声', '轻声', '沉声', '冷声', '冷冷', '淡淡', '微微',
+    '轻轻', '缓缓', '冷笑', '苦笑', '微笑', '大笑', '狂笑', '轻笑', '嗤笑',
+  ];
+
+  static final List<String> _trailingAdverbTokensByLength =
+      List<String>.of(_trailingAdverbTokens)
+        ..sort((a, b) => b.length.compareTo(a.length));
+
+  /// 不得出现在候选名任意位置的虚词/结构助词/指示代词（精确性优先）。
+  static const String _forbiddenNameChars =
+      '的地得之其所以于与和及或了着过吗呢吧啊呀嘛哦么把被让给向往从在是有个些'
+      '这那哪谁们';
+
+  /// 历史误抽角色的印记字：结构助词。
+  static const String _misExtractMarkerChars = '的地之';
+
   static const Set<String> _nameStopWords = <String>{
     '他', '她', '它', '我', '你', '我们', '你们', '他们', '她们', '它们',
     '咱们', '大家', '众人', '有人', '那人', '此人', '对方', '别人', '旁人',
@@ -641,19 +739,22 @@ class CastResolver {
     '说话', '声音', '笑声', '响声', '回答', '反问', '惊呼', '开口',
     '两人', '二人', '三人', '四人', '几人', '一人', '个人', '人群', '各位',
     '诸位', '某人',
+    '这个', '那个', '怎么', '怎样', '为什么', '这么', '那么', '这样',
+    '那样', '这里', '那里', '哪里', '脖子', '眼睛',
   };
 
   static const String _connectorChars = '和与跟对向及同把被给让冲朝替';
 
   static const String _preBoundaryChars =
       '他她它我你您们这那其该某各每谁啥又也便就才都还在只正再已刚先却竟连忙'
-      '急忽突猛微轻缓冷淡低沉怒哼大小声笑慢细重深高响脆尖沙哑苦着地得的了和'
-      '与跟对向及同把被给让冲朝着是的有见听看想但然而并且或如若因于之所个位'
+      '急忽突猛微轻缓冷淡低沉怒哼大小声笑慢细重深高响脆尖沙哑苦'
+      '是的有见听看想但然而并且或如若因于之所个位'
       '名来去时后前里外上下中说道问答喊叫吼不没很更最太真倒岂可会要将敢愿知';
 
   static const String _adverbGapChars =
       '冷淡淡微轻缓低沉怒大小声笑忙急连赶颤失厉柔忽突猛又也便就才都还只正再'
-      '先已刚却竟慢细重深高响脆尖沙哑苦哼着地得的了继续';
+      '先已刚却竟慢细重深高响脆尖沙哑苦哼着地得的了继续'
+      '立即顿刻随间上马当是然先时后赶';
 
   static const String _openingQuoteChars = '「“『"\'';
   static const String _closingQuoteChars = '」”』"\'';

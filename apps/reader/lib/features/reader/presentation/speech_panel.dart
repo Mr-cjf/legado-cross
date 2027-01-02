@@ -14,7 +14,8 @@ import 'package:material_ui/material_ui.dart';
 import '../data/reader_settings.dart';
 import '../speech/cast_models.dart';
 import '../speech/speech_controller.dart';
-import '../speech/tts_engine.dart';
+import '../speech/tts_settings.dart';
+import '../speech/voice_catalog.dart';
 import 'reader_theme.dart';
 
 /// 朗读语速滑块步进（与设置页一致：0.5–2.0，步进 0.05）。
@@ -45,6 +46,8 @@ class SpeechPanel extends StatelessWidget {
     this.onInterruptSpeech,
     this.onClose,
     this.palette,
+    this.serviceSettings,
+    this.onOpenVoiceServices,
   });
 
   /// 朗读控制器（面板通过 [ListenableBuilder] 订阅其状态与角色名册）。
@@ -69,6 +72,13 @@ class SpeechPanel extends StatelessWidget {
   /// 调色板；省略时按 [settings] 的主题取。
   final ReaderThemePalette? palette;
 
+  /// 当前 TTS 服务设置（用于展示当前服务名与提供 Edge 在线音色列表）；
+  /// 省略时按默认 Edge 设置展示。
+  final TtsServiceSettings? serviceSettings;
+
+  /// 打开「语音服务」设置面板；为 null 时入口行不可点。
+  final VoidCallback? onOpenVoiceServices;
+
   @override
   Widget build(BuildContext context) {
     final colors = palette ?? settings.palette;
@@ -86,6 +96,8 @@ class SpeechPanel extends StatelessWidget {
               children: <Widget>[
                 _header(colors),
                 const SizedBox(height: 6),
+                _serviceRow(colors),
+                const SizedBox(height: 8),
                 _engineStatus(colors),
                 const SizedBox(height: 12),
                 _playbackControls(context, colors),
@@ -157,8 +169,14 @@ class SpeechPanel extends StatelessWidget {
 
   /// 引擎状态行：静音跟读（无可用中文语音）或系统语音，附控制器的状态说明。
   Widget _engineStatus(ReaderThemePalette palette) {
-    final silent = controller.engineKind == SpeechEngineKind.silentFollow;
-    final label = silent ? '静音跟读 · 本机无可用中文语音' : '系统语音';
+    final kind = controller.engineKind.name;
+    final silent = kind == 'silentFollow';
+    final label = switch (kind) {
+      'online' => '在线语音',
+      'offline' => '离线语音',
+      'systemVoice' => '系统语音',
+      _ => silent ? '静音跟读 · 本机无可用中文语音' : '系统语音',
+    };
     final message = controller.statusMessage;
     final hintStyle = TextStyle(
       fontSize: 12.5,
@@ -207,6 +225,79 @@ class SpeechPanel extends StatelessWidget {
             ),
           ),
       ],
+    );
+  }
+
+  /// 顶部「语音服务」入口行：展示当前服务名，点击打开服务设置面板。
+  Widget _serviceRow(ReaderThemePalette palette) {
+    final provider =
+        (serviceSettings ?? const TtsServiceSettings()).provider;
+    final label = switch (provider) {
+      TtsProvider.edge => 'Edge 在线',
+      TtsProvider.openaiCompatible => 'OpenAI 兼容',
+      TtsProvider.offline => '离线语音包',
+      TtsProvider.system => '系统 TTS',
+    };
+    final hintStyle = TextStyle(
+      fontSize: 12.5,
+      color: palette.secondaryText,
+      fontFamilyFallback: kShelfSansFallback,
+    );
+    return Material(
+      color: palette.background,
+      borderRadius: BorderRadius.circular(10),
+      child: InkWell(
+        key: const ValueKey<String>('speech-service-entry'),
+        borderRadius: BorderRadius.circular(10),
+        onTap: onOpenVoiceServices,
+        child: Container(
+          constraints: const BoxConstraints(minHeight: kModuMinTapTarget),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: palette.divider),
+          ),
+          child: Row(
+            children: <Widget>[
+              Icon(Icons.tune_rounded, size: 18, color: palette.accent),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      '语音服务',
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w700,
+                        color: palette.text,
+                        fontFamilyFallback: kShelfSansFallback,
+                      ),
+                    ),
+                    const SizedBox(height: 1),
+                    Text(
+                      label,
+                      key: const ValueKey<String>('speech-service-name'),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: hintStyle,
+                    ),
+                  ],
+                ),
+              ),
+              if (onOpenVoiceServices != null) ...<Widget>[
+                Text('设置', style: hintStyle),
+                Icon(
+                  Icons.chevron_right_rounded,
+                  size: 18,
+                  color: palette.secondaryText,
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
     );
   }
 
@@ -679,7 +770,11 @@ class SpeechPanel extends StatelessWidget {
     CharacterProfile character,
   ) {
     final voiceId = character.voiceId?.trim() ?? '';
-    final label = voiceId.isEmpty ? '按类型默认' : voiceById(voiceId).label;
+    final provider = serviceSettings?.provider ?? TtsProvider.edge;
+    final edgeVoice = voiceId.isEmpty ? null : edgeVoiceById(voiceId);
+    final label = voiceId.isEmpty
+        ? '按类型默认'
+        : (edgeVoice?.label ?? voiceById(voiceId).label);
     final itemStyle = TextStyle(
       fontSize: 13,
       color: palette.text,
@@ -719,6 +814,36 @@ class SpeechPanel extends StatelessWidget {
               ],
             ),
           ),
+        if (provider == TtsProvider.edge) ...<PopupMenuEntry<String>>[
+          const PopupMenuDivider(),
+          PopupMenuItem<String>(
+            enabled: false,
+            height: 30,
+            child: Text(
+              'Edge 在线音色',
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w700,
+                color: palette.secondaryText,
+                fontFamilyFallback: kShelfSansFallback,
+              ),
+            ),
+          ),
+          for (final voice in kEdgeChineseVoices)
+            PopupMenuItem<String>(
+              value: voice.id,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Text(
+                    '${voice.label} · ${voice.gender == 'Male' ? '男' : '女'}',
+                    style: itemStyle,
+                  ),
+                  if (voiceId == voice.id) _selectedVoiceMark(palette),
+                ],
+              ),
+            ),
+        ],
       ],
       child: Container(
         constraints: const BoxConstraints(minHeight: kModuMinTapTarget),

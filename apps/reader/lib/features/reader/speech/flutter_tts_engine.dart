@@ -137,6 +137,7 @@ class FlutterTtsEngine implements TtsEngine {
     required double rate,
     required void Function() onDone,
     void Function(Object error)? onError,
+    String? voiceId,
   }) async {
     if (_disposed) return;
 
