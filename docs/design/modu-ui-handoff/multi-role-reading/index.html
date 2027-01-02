@@ -1,0 +1,1008 @@
+<!doctype html>
+<html lang="zh-CN" data-paper="paper" data-tier="phone" data-scene="reader" data-tint="off">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' file: 'unsafe-inline'; script-src 'self' file: 'unsafe-inline'; img-src 'self' file: data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>映想 · 多角色阅读 · 可交互设计稿</title>
+<!--
+  多角色阅读（MVP）离线可交互设计稿，不加载任何外部资源。
+  色值取自 apps/reader/lib/features/reader/data/reader_settings.dart（ReaderThemes 四套纸色）
+  与 reader_theme.dart（ReaderMotion 180/320ms、44 逻辑像素触控、2px 焦点环）。
+  灵感仅作设计参考：Readest 多角色朗读、ElevenReader Character Voices、legado-with-MD3 PR #2371；未复制任何代码。
+  本稿只演示状态与布局，不播放真实语音。
+-->
+<style>
+/* ---------- 基础与调色板（跟随 reader_theme 的四套纸色） ---------- */
+*,*::before,*::after{box-sizing:border-box}
+:root{
+  --sans:"PingFang SC","Microsoft YaHei UI","Microsoft YaHei","Noto Sans SC",sans-serif;
+  --serif:"Noto Serif SC","Source Han Serif SC","Songti SC","STSong","SimSun",serif;
+  --lab-bg:#0f1512; --lab-line:#27352d; --lab-ink:#e7ece5; --lab-muted:#9aa79c; --lab-chip:#1b2621;
+}
+html[data-paper="paper"]{
+  --bg:#F6F1E6; --surface:#FCF8EF; --ink:#2C2721; --muted:#8A8071;
+  --accent:#9C4A2F; --on-accent:#FFF7EC; --line:#E3DBC9;
+  --hl:rgba(156,74,47,.14); --wash:rgba(156,74,47,.08);
+  --r1:#8F4229; --r2:#2F6B4C; --r3:#7A5A21; --r4:#7B3F78;
+  --ok:#3F7D57; --scrim:rgba(58,50,38,.38);
+  --sheet-shadow:0 -18px 60px rgba(52,40,24,.24);
+  color-scheme:light;
+}
+html[data-paper="sepia"]{
+  --bg:#EADCB9; --surface:#F2E7CC; --ink:#43331F; --muted:#846E4B;
+  --accent:#8A5628; --on-accent:#FFF6E4; --line:#D3C096;
+  --hl:rgba(138,86,40,.18); --wash:rgba(138,86,40,.09);
+  --r1:#7E3A1F; --r2:#2E5E41; --r3:#6B4C17; --r4:#6F3A6B;
+  --ok:#3B7350; --scrim:rgba(58,42,20,.4);
+  --sheet-shadow:0 -18px 60px rgba(60,40,14,.26);
+  color-scheme:light;
+}
+html[data-paper="green"]{
+  --bg:#CCE0C8; --surface:#D9E9D5; --ink:#22362A; --muted:#546C57;
+  --accent:#2F6B4C; --on-accent:#F2FAF1; --line:#B2CBB0;
+  --hl:rgba(47,107,76,.18); --wash:rgba(47,107,76,.09);
+  --r1:#7E3A1F; --r2:#1F5539; --r3:#64501A; --r4:#6B3A6B;
+  --ok:#2C7048; --scrim:rgba(20,48,32,.4);
+  --sheet-shadow:0 -18px 60px rgba(20,48,32,.28);
+  color-scheme:light;
+}
+html[data-paper="night"]{
+  --bg:#101319; --surface:#1A1F28; --ink:#C9C3B7; --muted:#817D74;
+  --accent:#D9A45B; --on-accent:#1B1408; --line:#2A303B;
+  --hl:rgba(217,164,91,.22); --wash:rgba(217,164,91,.1);
+  --r1:#E4A98A; --r2:#9FD0AC; --r3:#E0BC74; --r4:#D8A8D0;
+  --ok:#8FC79E; --scrim:rgba(0,0,0,.55);
+  --sheet-shadow:0 -18px 60px rgba(0,0,0,.55);
+  color-scheme:dark;
+}
+[hidden]{display:none!important}
+html,body{margin:0}
+body{
+  font-family:var(--sans);
+  background:radial-gradient(1200px 600px at 50% -10%,#1c2a22 0%,#0d1210 62%,#0b0f0d 100%);
+  color:var(--lab-ink);
+  -webkit-font-smoothing:antialiased;
+  min-height:100vh;
+}
+button{font-family:var(--sans);color:inherit}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.icon{width:20px;height:20px;display:block;flex:none}
+
+/* ---------- 预览工具栏 ---------- */
+.lab{position:sticky;top:0;z-index:60;background:rgba(14,20,17,.94);border-bottom:1px solid var(--lab-line);backdrop-filter:blur(12px)}
+.lab-inner{max-width:1520px;margin:0 auto;padding:14px 20px 12px;display:flex;flex-direction:column;gap:11px}
+.lab-title{display:flex;flex-wrap:wrap;align-items:baseline;gap:10px}
+.lab-title h1{margin:0;font-family:var(--serif);font-size:16px;letter-spacing:.4px;font-weight:700;color:#f0eee4}
+.lab-title small{font-size:11.5px;color:var(--lab-muted);letter-spacing:.3px}
+.lab-controls{display:flex;flex-wrap:wrap;gap:10px 22px;align-items:center}
+.ctl{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.ctl-label{font-size:11px;color:var(--lab-muted);letter-spacing:1px;font-weight:600}
+.seg{display:inline-flex;background:#16211c;border:1px solid var(--lab-line);border-radius:10px;padding:2px;gap:2px}
+.seg button{
+  font-size:12.5px;font-weight:600;color:var(--lab-muted);background:transparent;border:0;
+  border-radius:8px;padding:7px 11px;min-height:34px;cursor:pointer;display:inline-flex;align-items:center;gap:6px;
+  transition:background-color .18s ease,color .18s ease;white-space:nowrap;
+}
+.seg button:hover{color:#e3ece1}
+.seg button[aria-pressed="true"]{background:#31503e;color:#f2f6ef;box-shadow:inset 0 0 0 1px #476957}
+.dot{width:9px;height:9px;border-radius:50%;display:inline-block;border:1px solid rgba(255,255,255,.25)}
+.lab-note{font-size:12px;line-height:1.6;color:var(--lab-muted)}
+.lab-note b{color:#d9c5a2;font-weight:600}
+
+/* ---------- 舞台与设备框 ---------- */
+.stage{padding:28px 16px 64px;overflow-x:auto}
+.device{
+  position:relative;margin:0 auto;overflow:hidden;
+  background:var(--bg);color:var(--ink);
+  box-shadow:0 34px 100px rgba(0,0,0,.55),0 0 0 1px rgba(255,255,255,.08);
+  transition:width .34s cubic-bezier(.38,0,.22,1),height .34s cubic-bezier(.38,0,.22,1);
+}
+html[data-tier="phone"] .device{width:390px;height:844px;border-radius:34px}
+html[data-tier="tablet"] .device{width:820px;height:980px;border-radius:26px}
+html[data-tier="desktop"] .device{width:1280px;height:820px;border-radius:16px}
+
+/* ---------- 阅读页背景 ---------- */
+.reader{position:absolute;inset:0;display:flex;flex-direction:column}
+.topbar{display:flex;align-items:center;gap:2px;padding:10px 8px 2px;flex:none}
+.tb-title{flex:1;min-width:0;text-align:center;font-family:var(--serif);font-size:13px;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.chrome{
+  width:44px;height:44px;border-radius:10px;border:0;background:transparent;color:var(--ink);
+  display:grid;place-items:center;cursor:pointer;flex:none;transition:background-color .18s ease;
+}
+.chrome:hover{background:var(--wash)}
+.chrome[aria-pressed="true"]{background:var(--accent);color:var(--on-accent)}
+.page-wrap{flex:1;min-height:0;overflow-y:auto;padding:8px 26px 6px;scrollbar-width:thin}
+.page-col{max-width:640px;margin:0 auto;font-family:var(--serif);font-size:19px;line-height:1.95;letter-spacing:.2px;color:var(--ink)}
+html[data-tier="tablet"] .page-col{font-size:20px}
+.chapter-title{font-size:25px;line-height:1.35;font-weight:700;letter-spacing:.4px;margin:10px 0 20px;color:var(--ink)}
+.page-col p{margin:0 0 .72em;text-align:justify}
+.sent{border-radius:2px;background-color:transparent;-webkit-box-decoration-break:clone;box-decoration-break:clone;transition:background-color .18s ease,color .18s ease}
+.sent.current{background-color:var(--hl)}
+html[data-tint="on"] .sent.colored{color:var(--role-color)}
+
+/* ---------- 底部浮层：小进度行（36px）+ 文本菜单 ---------- */
+.overlay-bottom{position:absolute;left:0;right:0;bottom:0;z-index:10;pointer-events:none;transition:right .32s cubic-bezier(.38,0,.22,1)}
+.overlay-bottom>*{pointer-events:auto}
+html[data-tier="desktop"] .reader.open .overlay-bottom{right:316px}
+.small-progress{
+  height:36px;display:flex;align-items:center;gap:12px;padding:0 18px;font-size:12px;color:var(--muted);
+  background:linear-gradient(to top,var(--bg) 62%,transparent);
+}
+.small-progress .who{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;letter-spacing:.1px}
+.small-progress .who b{font-weight:700;color:var(--ink)}
+.small-progress .pages{flex:none;white-space:nowrap;font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums;letter-spacing:.2px}
+.dock-wrap{padding:4px 12px calc(12px + env(safe-area-inset-bottom,0px));background:linear-gradient(to top,var(--bg) 70%,transparent)}
+.dock{
+  max-width:620px;margin:0 auto;min-height:64px;border:1px solid var(--line);border-radius:16px;
+  background:var(--bg);display:flex;align-items:center;gap:2px;padding:6px 10px;
+  box-shadow:0 8px 24px rgba(30,24,12,.07);
+}
+.dock .nav{flex:1;display:flex;align-items:center;justify-content:center;gap:2px;min-width:0}
+.dock .nav .chrome{width:40px;height:40px}
+.dock .nav-label{font-size:12.5px;font-weight:700;color:var(--ink);font-variant-numeric:tabular-nums;min-width:44px;text-align:center;letter-spacing:.2px}
+.chrome .icon{width:21px;height:21px}
+
+/* ---------- 朗读面板：手机/平板底部弹层，桌面右侧栏 ---------- */
+.scrim{position:absolute;inset:0;z-index:20;background:var(--scrim);opacity:0;pointer-events:none;transition:opacity .26s ease}
+.reader.open .scrim{opacity:1;pointer-events:auto}
+html[data-tier="desktop"] .scrim{display:none}
+.sheet{
+  position:absolute;z-index:30;left:50%;bottom:0;width:min(100%,620px);max-height:86%;
+  display:flex;flex-direction:column;background:var(--surface);color:var(--ink);
+  border:1px solid var(--line);border-bottom:0;border-radius:20px 20px 0 0;
+  box-shadow:var(--sheet-shadow);
+  transform:translate(-50%,104%);visibility:hidden;pointer-events:none;
+  transition:transform .32s cubic-bezier(.38,0,.22,1),visibility 0s linear .32s;
+}
+.reader.open .sheet{transform:translate(-50%,0);visibility:visible;pointer-events:auto;transition:transform .32s cubic-bezier(.38,0,.22,1),visibility 0s}
+html[data-tier="desktop"] .sheet{
+  left:auto;right:0;top:0;bottom:0;width:316px;max-height:none;border-radius:0;border:0;border-left:1px solid var(--line);
+  transform:translateX(104%);box-shadow:-18px 0 60px rgba(23,58,41,.16);
+}
+html[data-tier="desktop"] .reader.open .sheet{transform:translateX(0)}
+.sheet-grip{width:38px;height:4px;border-radius:2px;background:var(--line);margin:9px auto 0;flex:none}
+html[data-tier="desktop"] .sheet-grip{display:none}
+.sheet-head{display:flex;align-items:center;gap:8px;padding:12px 12px 8px 20px;flex:none}
+.bar-mark{width:4px;height:18px;border-radius:2px;background:var(--accent);flex:none}
+.sheet-head h2{margin:0;flex:1;font-family:var(--serif);font-size:17px;font-weight:700;letter-spacing:.4px;color:var(--ink)}
+.close-btn{
+  width:44px;height:44px;border-radius:10px;border:0;background:var(--bg);color:var(--ink);
+  display:grid;place-items:center;cursor:pointer;transition:background-color .18s ease;
+}
+.close-btn:hover{background:var(--hl)}
+.sheet-body{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:2px 20px 24px;scrollbar-width:thin}
+
+/* ---------- 面板组件 ---------- */
+.transport{display:flex;align-items:center;gap:8px;margin:4px 0 6px}
+.tbtn{
+  width:44px;height:44px;border-radius:12px;border:1px solid var(--line);background:var(--bg);color:var(--ink);
+  display:grid;place-items:center;cursor:pointer;flex:none;
+  transition:background-color .18s ease,transform .12s ease,border-color .18s ease;
+}
+.tbtn:hover:not(:disabled){background:var(--hl)}
+.tbtn:active:not(:disabled){transform:scale(.95)}
+.tbtn:disabled{opacity:.36;cursor:default}
+.tbtn.primary{width:52px;height:52px;border-radius:14px;background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
+.tbtn.primary:hover:not(:disabled){background:var(--accent)}
+.tbtn.primary.is-playing{animation:pulse 1.8s ease-out infinite}
+@keyframes pulse{0%{box-shadow:0 0 0 0 var(--hl)}70%{box-shadow:0 0 0 10px transparent}100%{box-shadow:0 0 0 0 transparent}}
+.transport .sp{flex:1}
+.count{font-size:12.5px;font-weight:700;color:var(--muted);font-variant-numeric:tabular-nums;letter-spacing:.4px;white-space:nowrap}
+.rate-row{display:flex;align-items:center;gap:10px;min-height:44px}
+.rate-label{width:62px;flex:none;font-size:14px;font-weight:600;color:var(--ink)}
+input[type="range"]{
+  -webkit-appearance:none;appearance:none;flex:1;min-width:0;height:44px;margin:0;background:transparent;cursor:pointer;
+}
+input[type="range"]::-webkit-slider-runnable-track{height:3px;border-radius:2px;background:linear-gradient(to right,var(--accent) 0,var(--accent) var(--fill,50%),var(--line) var(--fill,50%),var(--line) 100%)}
+input[type="range"]::-webkit-slider-thumb{-webkit-appearance:none;width:14px;height:14px;border-radius:50%;background:var(--accent);margin-top:-5.5px;border:0;box-shadow:0 1px 3px rgba(0,0,0,.18)}
+input[type="range"]::-moz-range-track{height:3px;border-radius:2px;background:var(--line)}
+input[type="range"]::-moz-range-progress{height:3px;border-radius:2px;background:var(--accent)}
+input[type="range"]::-moz-range-thumb{width:14px;height:14px;border:0;border-radius:50%;background:var(--accent)}
+input[type="range"]:focus-visible{outline:2px solid var(--accent);outline-offset:-6px;border-radius:8px}
+.val{width:48px;flex:none;text-align:right;font-size:13px;font-weight:700;color:var(--muted);font-variant-numeric:tabular-nums}
+.toggle-row{display:flex;align-items:center;gap:12px;min-height:46px}
+.toggle-row .txt{flex:1;min-width:0}
+.toggle-row .txt b{display:block;font-size:13.5px;font-weight:600;color:var(--ink)}
+.toggle-row .txt span{display:block;font-size:11.5px;line-height:1.5;color:var(--muted);margin-top:1px}
+.switch{position:relative;width:46px;height:28px;flex:none;display:inline-block}
+.switch input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:pointer;z-index:2}
+.switch i{position:absolute;inset:0;border-radius:999px;background:var(--line);transition:background-color .2s ease}
+.switch i::after{content:"";position:absolute;top:4px;left:4px;width:20px;height:20px;border-radius:50%;background:var(--surface);box-shadow:0 1px 3px rgba(0,0,0,.22);transition:transform .2s cubic-bezier(.38,0,.22,1)}
+.switch input:checked+i{background:var(--accent)}
+.switch input:checked+i::after{transform:translateX(18px)}
+.switch input:focus-visible+i{outline:2px solid var(--accent);outline-offset:2px}
+.engine{display:flex;gap:8px;align-items:flex-start;border:1px solid var(--line);border-radius:10px;background:var(--bg);padding:9px 11px;margin:4px 0 4px;font-size:12px;line-height:1.55;color:var(--muted)}
+.engine .dot{width:7px;height:7px;border-radius:50%;background:var(--ok);margin-top:5px;flex:none}
+.engine.warn{color:var(--ink)}
+.engine.warn .dot{background:var(--accent)}
+.engine p{margin:0}
+.engine p+p{margin-top:2px;color:var(--muted);font-size:11.5px}
+.sec{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:16px 0 8px}
+.sec h3{margin:0;font-size:12px;font-weight:700;letter-spacing:1.4px;color:var(--muted)}
+.link{font-size:12.5px;font-weight:600;color:var(--accent);background:transparent;border:0;border-radius:8px;cursor:pointer;padding:8px 8px;min-height:40px;display:inline-flex;align-items:center;gap:3px}
+.link:hover{background:var(--hl)}
+.cast-list{display:flex;flex-direction:column;gap:8px}
+.cast-row{border:1px solid var(--line);border-radius:12px;background:var(--bg);padding:8px 8px 8px 12px}
+.cast-top{display:flex;align-items:center;gap:8px;min-height:32px}
+.cast-name{font-family:var(--serif);font-size:15px;font-weight:700;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.badge{font-size:10.5px;font-weight:700;letter-spacing:.4px;padding:2px 7px;border-radius:999px;background:var(--hl);color:var(--accent);white-space:nowrap;flex:none}
+.cast-top .sp{flex:1}
+.cast-bottom{display:flex;align-items:center;gap:4px;margin-top:6px}
+.cast-bottom select{flex:1;min-width:0}
+.iconbtn{
+  width:44px;height:44px;border-radius:10px;border:0;background:transparent;color:var(--muted);
+  display:grid;place-items:center;cursor:pointer;flex:none;transition:background-color .18s ease,color .18s ease;
+}
+.iconbtn:hover{background:var(--wash);color:var(--ink)}
+.iconbtn.pinging{background:var(--hl);color:var(--accent)}
+select{
+  font-family:var(--sans);font-size:12.5px;font-weight:600;color:var(--ink);
+  background-color:var(--bg);border:1px solid var(--line);border-radius:9px;
+  min-height:36px;padding:6px 26px 6px 10px;width:100%;
+  -webkit-appearance:none;appearance:none;cursor:pointer;text-overflow:ellipsis;
+  background-image:linear-gradient(45deg,transparent 50%,var(--muted) 50%),linear-gradient(135deg,var(--muted) 50%,transparent 50%);
+  background-position:calc(100% - 15px) 50%,calc(100% - 10px) 50%;
+  background-size:5px 5px,5px 5px;background-repeat:no-repeat;
+}
+select:disabled{opacity:.6;cursor:default}
+select:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.empty{border:1px dashed var(--line);border-radius:12px;background:var(--bg);padding:14px;font-size:12.5px;line-height:1.65;color:var(--muted)}
+.now-card{border:1px solid var(--line);border-radius:14px;background:var(--bg);padding:11px 14px 12px}
+.now-role{display:inline-block;font-size:10.5px;font-weight:700;letter-spacing:1px;color:var(--accent);margin-bottom:5px}
+.now-text{
+  font-family:var(--serif);font-size:15px;line-height:1.7;color:var(--ink);
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;
+}
+.now-assign{display:flex;align-items:center;gap:10px;margin-top:9px}
+.now-assign label{font-size:12px;font-weight:600;color:var(--muted);white-space:nowrap}
+.now-assign select{flex:1;min-width:0}
+.hint{font-size:11.5px;line-height:1.55;color:var(--muted);margin:10px 0 0}
+
+/* ---------- 设置页场景 ---------- */
+.settings{position:absolute;inset:0;overflow-y:auto;background:var(--bg);color:var(--ink)}
+.set-head{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:4px;padding:10px 10px 8px;background:var(--bg);border-bottom:1px solid var(--line)}
+.set-head h1{flex:1;margin:0;text-align:center;font-family:var(--serif);font-size:18px;font-weight:700;letter-spacing:.4px;color:var(--ink)}
+.set-head .pad{width:44px;flex:none}
+.set-body{max-width:680px;margin:0 auto;padding:18px 20px 56px}
+.group-title{font-size:12px;font-weight:700;letter-spacing:1.4px;color:var(--muted);margin:4px 0 10px 4px}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:16px;overflow:hidden}
+.pref{display:flex;align-items:center;gap:12px;padding:12px 14px;min-height:68px;border-bottom:1px solid var(--line)}
+.pref:last-child{border-bottom:0}
+.pref-ico{width:34px;height:34px;border-radius:50%;flex:none;display:grid;place-items:center;background:var(--wash);border:1px solid var(--line);color:var(--accent)}
+.pref-ico .icon{width:18px;height:18px}
+.pref-main{flex:1;min-width:0}
+.pref-main b{display:block;font-family:var(--serif);font-size:15.5px;font-weight:700;color:var(--ink);letter-spacing:.2px}
+.pref-main span{display:block;font-size:12px;line-height:1.5;color:var(--muted);margin-top:2px}
+.pref-state{font-size:13px;font-weight:700;color:var(--accent);white-space:nowrap}
+.pref.col{display:block;padding:12px 14px}
+.pref.col .pref-top{display:flex;align-items:center;gap:12px}
+.pref.col .rate-row{margin:4px 0 0 46px;gap:8px}
+.sub-sec{padding:14px 14px 2px;font-size:12px;font-weight:700;letter-spacing:1.2px;color:var(--accent);display:flex;align-items:center;gap:8px}
+.sub-sec::before{content:"";width:3px;height:12px;border-radius:2px;background:var(--accent)}
+.hint-inline{font-size:12px;line-height:1.6;color:var(--muted);padding:10px 16px 14px;margin:0}
+.hint-inline b{color:var(--ink);font-weight:600}
+
+/* ---------- 角色编辑弹层 ---------- */
+.editor{position:absolute;inset:0;z-index:45;display:none;align-items:center;justify-content:center;padding:18px;background:var(--scrim)}
+.editor.open{display:flex}
+.editor-card{width:100%;max-width:340px;max-height:100%;overflow-y:auto;background:var(--surface);color:var(--ink);border:1px solid var(--line);border-radius:16px;box-shadow:0 24px 70px rgba(0,0,0,.35);padding:16px 16px 12px}
+.editor-card h3{margin:0 0 12px;font-family:var(--serif);font-size:16px;font-weight:700;letter-spacing:.3px}
+.field{display:block;margin-bottom:10px;font-size:12px;font-weight:600;color:var(--muted)}
+.field>span{display:block;margin-bottom:4px}
+.field em{font-style:normal;font-weight:400;color:var(--muted);font-size:11px}
+.field input{
+  width:100%;min-height:44px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--ink);
+  font:inherit;font-size:13.5px;font-weight:500;padding:10px 12px;
+}
+.field input::placeholder{color:var(--muted);opacity:.8}
+.field input:focus-visible{outline:2px solid var(--accent);outline-offset:0;border-color:var(--accent)}
+.field select{min-height:44px;font-size:13.5px}
+.field-row{display:flex;gap:10px}
+.field-row .field{flex:1;min-width:0}
+.ed-error{min-height:18px;margin:0 0 6px;font-size:11.5px;line-height:1.5;color:var(--accent);font-weight:600}
+.ed-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:2px}
+.btn-ghost,.btn-solid{min-height:44px;border-radius:10px;padding:0 20px;font-size:14px;font-weight:600;cursor:pointer;border:1px solid var(--line)}
+.btn-ghost{background:transparent;color:var(--ink)}
+.btn-ghost:hover{background:var(--wash)}
+.btn-solid{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
+
+/* ---------- 提示条 ---------- */
+.toast{
+  position:fixed;left:50%;bottom:26px;z-index:99;transform:translate(-50%,10px);opacity:0;pointer-events:none;
+  max-width:min(86vw,520px);background:#2C4337;color:#F5F3E7;font-size:12.5px;line-height:1.5;
+  padding:9px 14px;border-radius:10px;box-shadow:0 10px 30px rgba(0,0,0,.3);transition:opacity .2s ease,transform .2s ease;text-align:center;
+}
+.toast.show{opacity:1;transform:translate(-50%,0)}
+
+@media (max-width:480px){
+  .stage{padding:18px 8px 48px}
+  html[data-tier="phone"] .device{width:min(390px,calc(100vw - 16px))}
+  .lab-inner{padding:12px 14px 10px}
+}
+@media (prefers-reduced-motion:reduce){
+  *,*::before,*::after{transition-duration:.01ms!important;animation-duration:.01ms!important;animation-iteration-count:1!important;scroll-behavior:auto!important}
+}
+</style>
+</head>
+<body>
+
+<!-- 内联图标 sprite -->
+<svg aria-hidden="true" style="position:absolute;width:0;height:0;overflow:hidden">
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-list" viewBox="0 0 24 24"><path d="M8 6h11M8 12h11M8 18h11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="4.5" cy="6" r="1.2" fill="currentColor"/><circle cx="4.5" cy="12" r="1.2" fill="currentColor"/><circle cx="4.5" cy="18" r="1.2" fill="currentColor"/></symbol>
+  <symbol id="i-text" viewBox="0 0 24 24"><path d="M5 6h14M12 6v12M9 18h6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></symbol>
+  <symbol id="i-bookmark" viewBox="0 0 24 24"><path d="M7 4h10v16l-5-4-5 4z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5.5" cy="12" r="1.5" fill="currentColor"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/><circle cx="18.5" cy="12" r="1.5" fill="currentColor"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M8.5 5.2v13.6L19 12z" fill="currentColor"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6.5" y="6.5" width="11" height="11" rx="1.5" fill="currentColor"/></symbol>
+  <symbol id="i-prev" viewBox="0 0 24 24"><path d="M6 5v14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M18 5.5v13L8.5 12z" fill="currentColor"/></symbol>
+  <symbol id="i-next" viewBox="0 0 24 24"><path d="M18 5v14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M6 5.5v13L15.5 12z" fill="currentColor"/></symbol>
+  <symbol id="i-voice" viewBox="0 0 24 24"><path d="M4 10v4M8 6v12M12 8.5v7M16 5v14M20 9.5v5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+  <symbol id="i-volume" viewBox="0 0 24 24"><path d="M4 9.5v5h3.6L12 18V6L7.6 9.5z" fill="currentColor"/><path d="M15 9.5a3.6 3.6 0 0 1 0 5M17.6 7a7 7 0 0 1 0 10" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></symbol>
+  <symbol id="i-tint" viewBox="0 0 24 24"><path d="M12 3.5c3.2 4 5.5 6.8 5.5 10a5.5 5.5 0 1 1-11 0c0-3.2 2.3-6 5.5-10z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M9.5 13.5a2.6 2.6 0 0 0 2.5 2.6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></symbol>
+  <symbol id="i-gauge" viewBox="0 0 24 24"><path d="M4.5 17a8.5 8.5 0 1 1 15 0" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><path d="M12 14l4-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="12" cy="14.5" r="1.4" fill="currentColor"/></symbol>
+  <symbol id="i-nextch" viewBox="0 0 24 24"><path d="M4 6.5l6 5.5-6 5.5zM11.5 6.5l6 5.5-6 5.5z" fill="currentColor"/><path d="M20 5v14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+</svg>
+
+<!-- 预览工具栏（不属于产品界面） -->
+<header class="lab">
+  <div class="lab-inner">
+    <div class="lab-title">
+      <h1>映想 · 多角色阅读</h1>
+      <small>离线可交互设计稿 · MVP · 屏内播放为状态演示，不含真实语音</small>
+    </div>
+    <div class="lab-controls">
+      <div class="ctl"><span class="ctl-label">场景</span>
+        <div class="seg" role="group" aria-label="预览场景">
+          <button type="button" data-key="scene" data-set="reader" aria-pressed="true">阅读页</button>
+          <button type="button" data-key="scene" data-set="settings" aria-pressed="false">设置页</button>
+        </div>
+      </div>
+      <div class="ctl"><span class="ctl-label">宽度</span>
+        <div class="seg" role="group" aria-label="预览宽度档">
+          <button type="button" data-key="tier" data-set="phone" aria-pressed="true">手机 &lt;600</button>
+          <button type="button" data-key="tier" data-set="tablet" aria-pressed="false">平板 600–1199</button>
+          <button type="button" data-key="tier" data-set="desktop" aria-pressed="false">桌面 ≥1200</button>
+        </div>
+      </div>
+      <div class="ctl"><span class="ctl-label">阅读主题</span>
+        <div class="seg" role="group" aria-label="预览阅读主题">
+          <button type="button" data-key="paper" data-set="paper" aria-pressed="true"><span class="dot" style="background:#F6F1E6"></span>纸白</button>
+          <button type="button" data-key="paper" data-set="sepia" aria-pressed="false"><span class="dot" style="background:#EADCB9"></span>羊皮纸</button>
+          <button type="button" data-key="paper" data-set="green" aria-pressed="false"><span class="dot" style="background:#CCE0C8"></span>护眼</button>
+          <button type="button" data-key="paper" data-set="night" aria-pressed="false"><span class="dot" style="background:#101319"></span>夜间</button>
+        </div>
+      </div>
+      <div class="ctl"><span class="ctl-label">状态</span>
+        <div class="seg" role="group" aria-label="预览空态与异常态">
+          <button type="button" data-key="mode" data-set="normal" aria-pressed="true">标准</button>
+          <button type="button" data-key="mode" data-set="noDialogue" aria-pressed="false">无对白</button>
+          <button type="button" data-key="mode" data-set="noCast" aria-pressed="false">未检测到角色</button>
+          <button type="button" data-key="mode" data-set="mute" aria-pressed="false">引擎不可用</button>
+        </div>
+      </div>
+    </div>
+    <p class="lab-note"><b>怎么试：</b>拖动语速滑块、改音色选单、改派当前句、切换「角色着色」开关；点底部菜单「多角色朗读」打开/关闭面板；点频段试听/更多可编辑角色（含校验）；点 × 收起面板可看阅读页小进度行与正文高亮；设置页与面板共享同一组设置。</p>
+  </div>
+</header>
+
+<main class="stage">
+  <div class="device" id="device">
+
+    <!-- ============ 场景一：阅读页 + 朗读面板 ============ -->
+    <section class="reader" id="readerScene" aria-label="阅读页与多角色朗读面板">
+      <div class="topbar">
+        <button type="button" class="chrome" aria-label="返回书架" title="返回书架"><svg class="icon"><use href="#i-back"></use></svg></button>
+        <div class="tb-title">雨夜来客</div>
+        <button type="button" class="chrome" aria-label="夜间主题" title="夜间主题"><svg class="icon"><use href="#i-moon"></use></svg></button>
+        <button type="button" class="chrome" aria-label="本章书签" title="本章书签"><svg class="icon"><use href="#i-bookmark"></use></svg></button>
+        <button type="button" class="chrome" aria-label="更多" title="更多"><svg class="icon"><use href="#i-more"></use></svg></button>
+      </div>
+
+      <div class="page-wrap" id="pageWrap">
+        <div class="page-col" id="pageBody" aria-label="章节正文">
+          <h1 class="chapter-title">第三章 雨夜来客</h1>
+          <!-- 正文句子由脚本按同一份 SENTENCES 数据渲染 -->
+        </div>
+      </div>
+
+      <div class="overlay-bottom">
+        <!-- 朗读中：左侧章节名位置换成「角色名 · 当前句节选」，右侧页码不动 -->
+        <div class="small-progress" id="smallProgress" role="status" aria-label="朗读进度">
+          <span class="who" id="spLeft"></span>
+          <span class="pages">3/12 4.2%</span>
+        </div>
+        <div class="dock-wrap">
+          <div class="dock" role="toolbar" aria-label="阅读文本菜单">
+            <button type="button" class="chrome" aria-label="目录" title="目录"><svg class="icon"><use href="#i-list"></use></svg></button>
+            <div class="nav">
+              <button type="button" class="chrome" aria-label="上一页" title="上一页"><svg class="icon"><use href="#i-prev"></use></svg></button>
+              <span class="nav-label">3/12</span>
+              <button type="button" class="chrome" aria-label="下一页" title="下一页"><svg class="icon"><use href="#i-next"></use></svg></button>
+            </div>
+            <button type="button" class="chrome" id="openPanel" data-act="open-panel" aria-label="多角色朗读" aria-pressed="true" title="多角色朗读"><svg class="icon"><use href="#i-voice"></use></svg></button>
+            <button type="button" class="chrome" aria-label="样式设置" title="样式设置"><svg class="icon"><use href="#i-text"></use></svg></button>
+          </div>
+        </div>
+      </div>
+
+      <div class="scrim" data-act="close-panel" aria-hidden="true"></div>
+
+      <aside class="sheet" id="sheet" aria-label="多角色朗读面板">
+        <div class="sheet-grip" aria-hidden="true"></div>
+        <div class="sheet-head">
+          <span class="bar-mark" aria-hidden="true"></span>
+          <h2>多角色朗读</h2>
+          <button type="button" class="close-btn" data-act="close-panel" aria-label="关闭多角色朗读面板" title="关闭"><svg class="icon"><use href="#i-close"></use></svg></button>
+        </div>
+
+        <div class="sheet-body" id="sheetBody">
+          <!-- 播放控制 -->
+          <div class="transport" role="group" aria-label="朗读控制">
+            <button type="button" class="tbtn" id="btnPrev" data-act="prev" aria-label="上一句" title="上一句"><svg class="icon"><use href="#i-prev"></use></svg></button>
+            <button type="button" class="tbtn primary" id="btnPlay" data-act="play" aria-label="播放" title="播放"><svg class="icon"><use href="#i-play"></use></svg></button>
+            <button type="button" class="tbtn" id="btnStop" data-act="stop" aria-label="停止" title="停止"><svg class="icon"><use href="#i-stop"></use></svg></button>
+            <button type="button" class="tbtn" id="btnNext" data-act="next" aria-label="下一句" title="下一句"><svg class="icon"><use href="#i-next"></use></svg></button>
+            <span class="sp"></span>
+            <span class="count" id="count" aria-live="off">3/27</span>
+          </div>
+
+          <!-- 语速 -->
+          <div class="rate-row">
+            <span class="rate-label" id="rateLabelP">语速</span>
+            <input type="range" class="rate" id="ratePanel" min="0.5" max="2" step="0.05" value="1" aria-label="朗读语速" aria-valuetext="1.00 倍">
+            <span class="val" id="rateValP">1.00×</span>
+          </div>
+
+          <!-- 自动下一章 -->
+          <div class="toggle-row">
+            <div class="txt"><b>自动下一章</b><span>本章读完自动续读下一章</span></div>
+            <span class="switch"><input type="checkbox" id="autoNext" aria-label="自动下一章" checked><i></i></span>
+          </div>
+
+          <!-- 角色着色 -->
+          <div class="toggle-row">
+            <div class="txt"><b>角色着色</b><span>对白按角色颜色区分，不改变正文排版</span></div>
+            <span class="switch"><input type="checkbox" id="tintPanel" aria-label="角色着色"><i></i></span>
+          </div>
+
+          <!-- 引擎状态 -->
+          <div class="engine" id="engine" role="status">
+            <span class="dot" aria-hidden="true"></span>
+            <div>
+              <p id="engineText">系统语音 · 中文可用</p>
+              <p id="engineHint" hidden>引擎不可用，将静音跟读：只高亮当前句，不发声。</p>
+            </div>
+          </div>
+
+          <!-- 角色与音色 -->
+          <div class="sec">
+            <h3>角色与音色</h3>
+            <button type="button" class="link" data-act="add-cast">＋ 添加角色</button>
+          </div>
+          <div class="cast-list" id="castList"></div>
+
+          <!-- 当前句 -->
+          <div class="sec"><h3>当前句</h3></div>
+          <div class="now-card">
+            <span class="now-role" id="nowRole">张三</span>
+            <div class="now-text" id="nowText"></div>
+            <div class="now-assign">
+              <label for="assignNow">改派这句</label>
+              <select id="assignNow" aria-label="改派当前句的角色"></select>
+            </div>
+          </div>
+          <p class="hint">改派只作用于当前这一句，并以本章正文为键记住；重新切分段落不影响其他句子的归属。</p>
+        </div>
+      </aside>
+
+      <!-- 角色编辑弹层（重命名/别名/性别/类型） -->
+      <div class="editor" id="editor" role="dialog" aria-modal="true" aria-labelledby="edTitle">
+        <div class="editor-card">
+          <h3 id="edTitle">编辑角色</h3>
+          <label class="field"><span>角色名</span><input id="edName" type="text" autocomplete="off" maxlength="40" placeholder="如：张三"></label>
+          <label class="field"><span>别名 <em>多个用顿号或逗号分隔，最多 3 个</em></span><input id="edAlias" type="text" autocomplete="off" placeholder="如：三哥、张三爷"></label>
+          <div class="field-row">
+            <label class="field"><span>性别</span><select id="edGender"><option value="male">男</option><option value="female">女</option><option value="unknown">未指定</option></select></label>
+            <label class="field"><span>类型</span><select id="edKind"><option value="maleAdult">男声</option><option value="femaleAdult">女声</option><option value="child">童声</option><option value="elder">年长</option></select></label>
+          </div>
+          <p class="ed-error" id="edError" role="alert"></p>
+          <div class="ed-actions">
+            <button type="button" class="btn-ghost" data-act="cancel-edit">取消</button>
+            <button type="button" class="btn-solid" data-act="save-edit">保存</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ 场景二：设置页「外观与阅读」分组 ============ -->
+    <section class="settings" id="settingsScene" hidden aria-label="设置页外观与阅读分组">
+      <div class="set-head">
+        <button type="button" class="chrome" aria-label="返回设置" title="返回"><svg class="icon"><use href="#i-back"></use></svg></button>
+        <h1>设置</h1>
+        <span class="pad" aria-hidden="true"></span>
+      </div>
+      <div class="set-body">
+        <p class="group-title">外观与阅读</p>
+        <div class="card">
+          <!-- 已有行（示意上下文，样式取自 settings_preferences_section.dart 的 _PreferenceRow） -->
+          <div class="pref">
+            <span class="pref-ico" aria-hidden="true"><svg class="icon"><use href="#i-moon"></use></svg></span>
+            <div class="pref-main"><b>夜间模式</b><span>切换阅读主题明暗</span></div>
+            <span class="pref-state">未开启</span>
+          </div>
+          <div class="pref">
+            <span class="pref-ico" aria-hidden="true"><svg class="icon"><use href="#i-text"></use></svg></span>
+            <div class="pref-main"><b>阅读样式</b><span>字体、行距与纸张</span></div>
+            <span class="pref-state">20 px</span>
+          </div>
+
+          <!-- 新增分区：多角色阅读 -->
+          <div class="sub-sec">多角色阅读</div>
+          <div class="pref">
+            <span class="pref-ico" aria-hidden="true"><svg class="icon"><use href="#i-tint"></use></svg></span>
+            <div class="pref-main"><b>角色着色</b><span>对白按角色色区分，默认关闭</span></div>
+            <span class="switch"><input type="checkbox" id="tintSettings" aria-label="角色着色"><i></i></span>
+          </div>
+          <div class="pref col">
+            <div class="pref-top">
+              <span class="pref-ico" aria-hidden="true"><svg class="icon"><use href="#i-gauge"></use></svg></span>
+              <div class="pref-main"><b>朗读语速</b><span>0.5–2.0 倍，步进 0.05</span></div>
+              <span class="pref-state" id="rateValS">1.00×</span>
+            </div>
+            <div class="rate-row">
+              <input type="range" class="rate" id="rateSettings" min="0.5" max="2" step="0.05" value="1" aria-label="朗读语速" aria-valuetext="1.00 倍">
+            </div>
+          </div>
+          <div class="pref">
+            <span class="pref-ico" aria-hidden="true"><svg class="icon"><use href="#i-nextch"></use></svg></span>
+            <div class="pref-main"><b>自动朗读下一章</b><span>本章读完自动续读下一章</span></div>
+            <span class="switch"><input type="checkbox" id="autoNextSettings" aria-label="自动朗读下一章" checked><i></i></span>
+          </div>
+        </div>
+        <p class="hint-inline">在阅读页底部菜单点<b>「多角色朗读」</b>打开朗读面板；面板中的播放控制、角色与音色、改派当前句都在那里。这里的三项设置与面板保持同一份值，重启后保留。</p>
+      </div>
+    </section>
+
+  </div>
+</main>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script>
+'use strict';
+(function () {
+  var $ = function (s, r) { return (r || document).querySelector(s); };
+  var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
+  var html = document.documentElement;
+
+  /* ---------- 数据（与 speech/cast_models.dart 的结构对齐） ---------- */
+  var VOICES = [['narrator', '旁白'], ['maleAdult', '男声'], ['femaleAdult', '女声'], ['child', '童声'], ['elder', '年长']];
+  var KIND_LABEL = { maleAdult: '男声', femaleAdult: '女声', child: '童声', elder: '年长' };
+  var GENDERS = [['male', '男'], ['female', '女'], ['unknown', '未指定']];
+
+  var SENTENCES = [
+    { role: null,   text: '雨下了一整夜，巷口的灯笼被风吹得东倒西歪。' },
+    { role: null,   text: '陈默推开木门，屋里的人同时抬起了头。' },
+    { role: '张三', text: '“你来了。”' },
+    { role: null,   text: '张三把茶盏往桌上一搁，目光落在来人肩头的雨水上。' },
+    { role: '张三', text: '“路上不太平吧？”' },
+    { role: '李四', text: '“后街新开了家镖局，人人都想分一杯羹。”' },
+    { role: null,   text: '李四笑了一声，笑意却没到眼底。' },
+    { role: '老周', text: '“年轻人，话别说太满。”' },
+    { role: null,   text: '老周慢条斯理地拢了拢袖口，窗外的雷声正好滚过。' },
+    { role: '小满', text: '“周爷爷，那封信到底是谁送来的？”' },
+    { role: null,   text: '屋里一时安静下来，只剩灯芯噼啪作响。' },
+    { role: '李四', text: '“信在谁手里，谁就是这局棋的棋手。”' },
+    { role: null,   text: '张三没有接话，只把茶盖轻轻合上。' },
+    { role: '张三', text: '“棋手也得有人执子，不然这局怎么下？”' },
+    { role: null,   text: '李四把椅子往后挪了挪，木脚在青砖上划出细响。' },
+    { role: '李四', text: '“你要下场，先得看清水面下的鲨鱼。”' },
+    { role: '老周', text: '“鲨鱼也要喘气，喘气就有破绽。”' },
+    { role: null,   text: '老周从袖中摸出一枚旧铜钱，放在桌沿轻轻一转。' },
+    { role: '小满', text: '“这枚钱……我见过，在渡口那间当铺的柜台上。”' },
+    { role: null,   text: '铜钱转了三圈才倒下，正面朝上，映着跳动的灯火。' },
+    { role: '张三', text: '“明早去当铺，问清楚这枚钱的来历。”' },
+    { role: '李四', text: '“那今晚呢？雨这么大，谁去守渡口？”' },
+    { role: null,   text: '没有人立刻应声，檐下的水珠一颗接一颗砸在石阶上。' },
+    { role: '老周', text: '“我这把老骨头还顶得住，守一夜无妨。”' },
+    { role: '小满', text: '“我也去，我认得当铺的掌柜。”' },
+    { role: null,   text: '张三看了小满一眼，摇了摇头，却终究没有把话说死。' },
+    { role: '李四', text: '“行，那就这么定。天亮之前，各归各位。”' }
+  ];
+
+  var characters = [
+    { name: '张三', aliases: ['三哥'], gender: 'male',   kind: 'maleAdult',   voiceId: 'maleAdult' },
+    { name: '李四', aliases: [],     gender: 'female', kind: 'femaleAdult', voiceId: 'femaleAdult' },
+    { name: '老周', aliases: ['周伯'], gender: 'male',   kind: 'elder',       voiceId: 'elder' },
+    { name: '小满', aliases: [],     gender: 'female', kind: 'child',       voiceId: 'child' }
+  ];
+
+  var state = {
+    tier: 'phone', paper: 'paper', scene: 'reader', mode: 'normal',
+    panelOpen: true, play: 'idle', index: 2, total: SENTENCES.length,
+    rate: 1.0, autoNext: true, castTint: false
+  };
+  var editing = null;
+  var toastTimer = null;
+
+  function esc(s) {
+    return String(s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function cjkLen(s) { return Array.from(s).length; }
+  function roundRate(v) { return Math.round(Math.min(2, Math.max(0.5, v)) / 0.05) * 0.05; }
+  function rateText(v) { return v.toFixed(2) + '×'; }
+
+  /* 当前模式下句子的有效角色：无对白 / 未检测到角色时一律旁白 */
+  function effectiveRole(i) {
+    if (state.mode === 'noDialogue' || state.mode === 'noCast') return null;
+    return SENTENCES[i].role || null;
+  }
+  function roleColor(name) {
+    var idx = characters.findIndex(function (c) { return c.name === name; });
+    return idx < 0 ? 'var(--muted)' : 'var(--r' + ((idx % 4) + 1) + ')';
+  }
+  function excerpt(text, max) {
+    var t = String(text);
+    if (cjkLen(t) <= max) return t;
+    return Array.from(t).slice(0, max).join('') + '…';
+  }
+  function voiceLabelOf(c) {
+    var id = c.voiceId || c.kind;
+    for (var i = 0; i < VOICES.length; i++) if (VOICES[i][0] === id) return VOICES[i][1];
+    return KIND_LABEL[c.kind] || '男声';
+  }
+  function toast(msg) {
+    var el = $('#toast');
+    el.textContent = msg;
+    el.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { el.classList.remove('show'); }, 1900);
+  }
+
+  /* ---------- 渲染 ---------- */
+  function applyChrome() {
+    html.dataset.paper = state.paper;
+    html.dataset.tier = state.tier;
+    html.dataset.scene = state.scene;
+    html.dataset.tint = state.castTint ? 'on' : 'off';
+    $('#readerScene').hidden = state.scene !== 'reader';
+    $('#settingsScene').hidden = state.scene !== 'settings';
+    var reader = $('#readerScene');
+    reader.classList.toggle('open', state.panelOpen);
+    $('#openPanel').setAttribute('aria-pressed', String(state.panelOpen));
+    $$('.lab [data-key]').forEach(function (b) {
+      b.setAttribute('aria-pressed', String(state[b.dataset.key] === b.dataset.set));
+    });
+  }
+
+  function renderBody(scroll) {
+    var list = SENTENCES.map(function (s, i) {
+      var role = effectiveRole(i);
+      var cls = 'sent' + (i === state.index ? ' current' : '');
+      var attr = '';
+      if (role) {
+        cls += ' colored';
+        attr = ' data-role="1" style="--role-color:' + roleColor(role) + '"';
+      }
+      return '<p><span class="' + cls + '" data-idx="' + i + '"' + attr + '>' + esc(s.text) + '</span></p>';
+    }).join('');
+    var body = $('#pageBody');
+    var h1 = body.querySelector('.chapter-title');
+    body.innerHTML = (h1 ? h1.outerHTML : '<h1 class="chapter-title">第三章 雨夜来客</h1>') + list;
+    renderProgressLeft();
+    if (scroll) scrollToCurrent();
+  }
+
+  function renderProgressLeft() {
+    var role = effectiveRole(state.index);
+    var text = SENTENCES[state.index].text;
+    var who = $('#spLeft');
+    if (!who) return;
+    who.innerHTML = '<b>' + esc(role || '旁白') + '</b> · ' + esc(excerpt(text, 16));
+  }
+
+  function scrollToCurrent() {
+    var wrap = $('#pageWrap');
+    var el = wrap.querySelector('.sent[data-idx="' + state.index + '"]');
+    if (!el) return;
+    var wr = wrap.getBoundingClientRect();
+    var er = el.getBoundingClientRect();
+    var top = wrap.scrollTop + (er.top - wr.top) - wrap.clientHeight * 0.32;
+    wrap.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+  }
+
+  function renderTransport() {
+    var play = state.play;
+    var btn = $('#btnPlay');
+    var use = btn.querySelector('use');
+    if (play === 'playing') {
+      use.setAttribute('href', '#i-pause');
+      btn.setAttribute('aria-label', '暂停');
+      btn.setAttribute('title', '暂停');
+    } else if (play === 'paused') {
+      use.setAttribute('href', '#i-play');
+      btn.setAttribute('aria-label', '继续');
+      btn.setAttribute('title', '继续');
+    } else {
+      use.setAttribute('href', '#i-play');
+      btn.setAttribute('aria-label', '播放');
+      btn.setAttribute('title', '播放');
+    }
+    btn.classList.toggle('is-playing', play === 'playing');
+    $('#btnPrev').disabled = state.index <= 0;
+    $('#btnNext').disabled = state.index >= state.total - 1;
+    $('#count').textContent = (state.index + 1) + '/' + state.total;
+  }
+
+  function renderEngine() {
+    var box = $('#engine');
+    var mute = state.mode === 'mute';
+    box.classList.toggle('warn', mute);
+    $('#engineText').textContent = mute ? '静音跟读 · 本机无可用中文语音' : '系统语音 · 中文可用';
+    $('#engineHint').hidden = !mute;
+  }
+
+  function castRowHtml(c, i) {
+    var kind = c.kind || 'maleAdult';
+    var vid = c.voiceId || kind;
+    var opts = VOICES.map(function (v) {
+      return '<option value="' + v[0] + '"' + (v[0] === vid ? ' selected' : '') + '>' + v[1] + '</option>';
+    }).join('');
+    return '' +
+      '<div class="cast-row">' +
+        '<div class="cast-top">' +
+          '<span class="cast-name">' + esc(c.name) + '</span>' +
+          '<span class="badge">' + esc(KIND_LABEL[kind] || '男声') + '</span>' +
+          '<span class="sp"></span>' +
+          '<button type="button" class="iconbtn" data-act="preview" data-who="' + esc(c.name) + '" aria-label="试听' + esc(c.name) + '" title="试听"><svg class="icon"><use href="#i-volume"></use></svg></button>' +
+          '<button type="button" class="iconbtn" data-act="edit-cast" data-i="' + i + '" aria-label="更多：编辑' + esc(c.name) + '" title="更多"><svg class="icon"><use href="#i-more"></use></svg></button>' +
+        '</div>' +
+        '<div class="cast-bottom">' +
+          '<select data-voice="' + i + '" aria-label="修改' + esc(c.name) + '的音色">' + opts + '</select>' +
+        '</div>' +
+      '</div>';
+  }
+
+  function renderCastList() {
+    var host = $('#castList');
+    if (state.mode === 'noDialogue') {
+      host.innerHTML = '<div class="empty">本章没有检测到对白，全部内容将按旁白朗读。</div>';
+      return;
+    }
+    if (state.mode === 'noCast') {
+      host.innerHTML = '<div class="empty">还没有识别到角色。点右上角「添加角色」手动补充，再用「改派这句」指定说话人。</div>';
+      return;
+    }
+    var narrator = '' +
+      '<div class="cast-row">' +
+        '<div class="cast-top">' +
+          '<span class="cast-name">旁白</span>' +
+          '<span class="badge">固定音色</span>' +
+          '<span class="sp"></span>' +
+          '<button type="button" class="iconbtn" data-act="preview" data-who="旁白" aria-label="试听旁白" title="试听"><svg class="icon"><use href="#i-volume"></use></svg></button>' +
+        '</div>' +
+        '<div class="cast-bottom">' +
+          '<select disabled aria-label="旁白音色（固定）"><option>旁白</option></select>' +
+        '</div>' +
+      '</div>';
+    host.innerHTML = narrator + characters.map(castRowHtml).join('');
+  }
+
+  function renderNow() {
+    var role = effectiveRole(state.index);
+    var text = SENTENCES[state.index].text;
+    $('#nowRole').textContent = role || '旁白';
+    $('#nowText').textContent = text;
+    var sel = $('#assignNow');
+    var locked = state.mode === 'noDialogue' || state.mode === 'noCast';
+    if (locked) {
+      sel.innerHTML = '<option value="">旁白</option>';
+      sel.value = '';
+      sel.disabled = true;
+    } else {
+      sel.disabled = false;
+      sel.innerHTML = '<option value="">旁白</option>' + characters.map(function (c) {
+        return '<option value="' + esc(c.name) + '"' + (c.name === role ? ' selected' : '') + '>' + esc(c.name) + '</option>';
+      }).join('');
+      sel.value = role || '';
+    }
+  }
+
+  function updateRateUI() {
+    var fill = ((state.rate - 0.5) / 1.5 * 100).toFixed(2) + '%';
+    ['#ratePanel', '#rateSettings'].forEach(function (sel) {
+      var el = $(sel);
+      if (!el) return;
+      el.value = String(state.rate);
+      el.style.setProperty('--fill', fill);
+      el.setAttribute('aria-valuetext', rateText(state.rate));
+    });
+    $('#rateValP').textContent = rateText(state.rate);
+    $('#rateValS').textContent = rateText(state.rate);
+  }
+
+  function syncSwitches() {
+    $('#tintPanel').checked = state.castTint;
+    $('#tintSettings').checked = state.castTint;
+    $('#autoNext').checked = state.autoNext;
+    $('#autoNextSettings').checked = state.autoNext;
+  }
+
+  function render() {
+    applyChrome();
+    renderBody(false);
+    renderTransport();
+    renderEngine();
+    renderCastList();
+    renderNow();
+    updateRateUI();
+    syncSwitches();
+  }
+
+  /* ---------- 播放控制 ---------- */
+  function togglePlay() {
+    if (state.play === 'playing') state.play = 'paused';
+    else state.play = 'playing';
+    renderTransport();
+    if (state.play === 'playing') {
+      toast(state.mode === 'mute' ? '静音跟读中（原型不发声）' : '朗读中（原型不播真实语音）');
+    }
+  }
+  function step(delta) {
+    var next = Math.min(state.total - 1, Math.max(0, state.index + delta));
+    if (next === state.index) return;
+    state.index = next;
+    renderBody(true);
+    renderTransport();
+    renderNow();
+  }
+  function stopPlay() {
+    state.play = 'idle';
+    state.index = 0;
+    renderBody(true);
+    renderTransport();
+    renderNow();
+    toast('已停止朗读，从本章第 1 句开始');
+  }
+
+  /* ---------- 角色编辑（含校验） ---------- */
+  function openEditor(index) {
+    editing = { index: index };
+    var c = index === null
+      ? { name: '', aliases: [], gender: 'unknown', kind: 'maleAdult' }
+      : characters[index];
+    $('#edTitle').textContent = index === null ? '添加角色' : '编辑角色';
+    $('#edName').value = c.name;
+    $('#edAlias').value = (c.aliases || []).join('、');
+    $('#edGender').value = GENDERS.some(function (g) { return g[0] === c.gender; }) ? c.gender : 'unknown';
+    $('#edKind').value = KIND_LABEL[c.kind] ? c.kind : 'maleAdult';
+    $('#edError').textContent = '';
+    $('#editor').classList.add('open');
+    setTimeout(function () { $('#edName').focus(); }, 40);
+  }
+  function closeEditor() {
+    $('#editor').classList.remove('open');
+    editing = null;
+  }
+  function setEditorError(msg) {
+    $('#edError').textContent = msg || '';
+  }
+  function saveEditor() {
+    if (!editing) return;
+    var name = $('#edName').value.trim();
+    var aliasRaw = $('#edAlias').value.trim();
+    var aliases = aliasRaw ? aliasRaw.split(/[、,，;；]+/).map(function (a) { return a.trim(); }).filter(Boolean) : [];
+    if (!name) { setEditorError('角色名不能为空'); $('#edName').focus(); return; }
+    if (cjkLen(name) > 12) { setEditorError('角色名最多 12 个字'); $('#edName').focus(); return; }
+    var dup = characters.some(function (c, i) { return c.name === name && (!editing || editing.index !== i); });
+    if (dup) { setEditorError('已有同名角色，请换一个名字'); $('#edName').focus(); return; }
+    if (aliases.length > 3) { setEditorError('别名最多 3 个'); $('#edAlias').focus(); return; }
+    if (aliases.some(function (a) { return cjkLen(a) > 12; })) { setEditorError('单个别名最多 12 个字'); $('#edAlias').focus(); return; }
+    if (aliases.some(function (a) { return a === name; })) { setEditorError('别名不能与角色名相同'); $('#edAlias').focus(); return; }
+    var kind = $('#edKind').value;
+    var gender = $('#edGender').value;
+    if (editing.index === null) {
+      characters.push({ name: name, aliases: aliases, gender: gender, kind: kind, voiceId: kind });
+      if (state.mode === 'noCast') state.mode = 'normal';
+    } else {
+      var old = characters[editing.index];
+      var next = { name: name, aliases: aliases, gender: gender, kind: kind, voiceId: old.voiceId || old.kind };
+      if (!VOICES.some(function (v) { return v[0] === next.voiceId; })) next.voiceId = kind;
+      characters[editing.index] = next;
+      if (old.name !== name) {
+        SENTENCES.forEach(function (s) { if (s.role === old.name) s.role = name; });
+      }
+    }
+    closeEditor();
+    render();
+    toast('已保存角色「' + name + '」');
+  }
+
+  /* ---------- 事件 ---------- */
+  document.addEventListener('click', function (e) {
+    var seg = e.target.closest('.lab [data-key]');
+    if (seg) {
+      state[seg.dataset.key] = seg.dataset.set;
+      render();
+      return;
+    }
+    var actEl = e.target.closest('[data-act]');
+    if (!actEl) return;
+    var act = actEl.dataset.act;
+    if (act === 'play') { togglePlay(); }
+    else if (act === 'stop') { stopPlay(); }
+    else if (act === 'prev') { step(-1); }
+    else if (act === 'next') { step(1); }
+    else if (act === 'open-panel') { state.panelOpen = true; render(); }
+    else if (act === 'close-panel') { if (state.panelOpen) { state.panelOpen = false; render(); } }
+    else if (act === 'preview') {
+      var who = actEl.dataset.who || '';
+      actEl.classList.add('pinging');
+      setTimeout(function () { actEl.classList.remove('pinging'); }, 900);
+      var c = characters.find(function (x) { return x.name === who; });
+      toast('试听 · ' + who + (c ? '（' + voiceLabelOf(c) + '）' : '（固定音色）') + ' · 原型演示不发声');
+    }
+    else if (act === 'add-cast') { openEditor(null); }
+    else if (act === 'edit-cast') { openEditor(Number(actEl.dataset.i)); }
+    else if (act === 'cancel-edit') { closeEditor(); }
+    else if (act === 'save-edit') { saveEditor(); }
+  });
+
+  document.addEventListener('change', function (e) {
+    var t = e.target;
+    if (t.matches('[data-voice]')) {
+      var i = Number(t.dataset.voice);
+      if (characters[i]) {
+        characters[i].voiceId = t.value;
+        toast(characters[i].name + ' → ' + (function () {
+          for (var k = 0; k < VOICES.length; k++) if (VOICES[k][0] === t.value) return VOICES[k][1];
+          return t.value;
+        })());
+        render();
+      }
+    } else if (t.id === 'assignNow') {
+      SENTENCES[state.index].role = t.value || null;
+      renderBody(false);
+      renderNow();
+      toast('已把本句改派给 ' + (t.value || '旁白'));
+    } else if (t.id === 'autoNext' || t.id === 'autoNextSettings') {
+      state.autoNext = t.checked;
+      syncSwitches();
+    } else if (t.id === 'tintPanel' || t.id === 'tintSettings') {
+      state.castTint = t.checked;
+      html.dataset.tint = state.castTint ? 'on' : 'off';
+      syncSwitches();
+      toast(state.castTint ? '角色着色已开启' : '角色着色已关闭');
+    }
+  });
+
+  document.addEventListener('input', function (e) {
+    var t = e.target;
+    if (t.classList && t.classList.contains('rate')) {
+      state.rate = roundRate(parseFloat(t.value));
+      updateRateUI();
+    }
+  });
+
+  document.addEventListener('keydown', function (e) {
+    if (e.key !== 'Escape') return;
+    if ($('#editor').classList.contains('open')) { closeEditor(); return; }
+    if (state.scene === 'reader' && state.panelOpen) {
+      state.panelOpen = false;
+      render();
+    }
+  });
+
+  /* 初次渲染：默认手机档、纸白主题、面板打开、当前第 3 句（张三 · “你来了。”） */
+  render();
+})();
+</script>
+</body>
+</html>

@@ -105,6 +105,9 @@ class ReaderController extends ChangeNotifier {
            isWifiOrUnknown ?? const NetworkTypeProbe().isWifiOrUnknown,
        content = ReaderContentRepository(storage: storage, services: services);
 
+  /// 角色名册等原始存储（多角色朗读与阅读页共用同一存储实例）。
+  ReaderStorage get storage => _storage;
+
   final ReaderStorage _storage;
 
   /// 网络门控判定（仅 WiFi 预加载用）：返回 true 表示 WiFi 或无法判断（放行）。
