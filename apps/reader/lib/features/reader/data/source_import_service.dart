@@ -11,6 +11,9 @@ import 'package:file_picker/file_picker.dart';
 
 import '../../../core/legado_core.dart';
 import '../../../core/models/static_source.dart';
+import '../../../core/services/source_diagnostic_context.dart';
+import '../../../core/services/source_diagnostic_models.dart';
+import '../../../core/services/source_diagnostic_store.dart';
 import '../../../core/services/source_operation_log.dart';
 import 'reader_models.dart';
 import 'source_file_picker.dart';
@@ -1047,12 +1050,8 @@ class SourceImportService {
       throw SourceSearchException._safe(unavailable);
     }
     // 逐源超时 + 有限重试：仅对瞬态（HTTP / 超时）错误重试，重试次数写入日志
-    // 与失败信息。
-    final outcome = await runWithParserRetry(
-      () => services.parser.search(source, key),
-      policy: searchRetryPolicy,
-      phase: 'search',
-    );
+    // 与失败信息。使用期诊断在整个重试结束后按最终结果只记录一次。
+    final outcome = await _searchWithDiagnostics(source, key);
     final error = outcome.error;
     if (error == null) return outcome.value!;
     final message = sourceSearchFailureMessage(error);
@@ -1082,6 +1081,117 @@ class SourceImportService {
     );
     final retryNote = outcome.retries > 0 ? '（已重试 ${outcome.retries} 次）' : '';
     throw SourceSearchException._safe('$message$retryNote');
+  }
+
+  /// 在诊断上下文中执行逐源搜索：重试的多次尝试归并到同一条阶段记录，
+  /// 只在最终结果处写入一次；正常无匹配记为 `empty`。
+  ///
+  /// parser 调用期间由 [SourceDiagnosticContext] 当前上下文收集 HTTP 线索，
+  /// 上下文只在调用期间有效。parser 自身阶段埋点写入临时归并存储，业务层
+  /// 按最终业务判定（成功 / 空 / 失败）统一写入 [AppServices.diagnosticStore]，
+  /// 避免重试产生多条诊断。
+  Future<ParserRetryOutcome<List<SearchBook>>> _searchWithDiagnostics(
+    BookSource source,
+    String key,
+  ) async {
+    final staging = SourceDiagnosticStore();
+    final context = SourceDiagnosticContext(
+      store: staging,
+      sourceKey: source.sourceKey,
+      bookSourceUrl: source.bookSourceUrl,
+      sourceRevision: sourceRepositoryRevision(services.repository),
+      origin: SourceDiagnosticOrigins.user,
+    );
+    final stopwatch = Stopwatch()..start();
+    final ParserRetryOutcome<List<SearchBook>> outcome;
+    try {
+      outcome = await SourceDiagnosticContext.runAsync(
+        context,
+        () => runWithParserRetry(
+          () => services.parser.search(source, key),
+          policy: searchRetryPolicy,
+          phase: 'search',
+        ),
+      );
+    } catch (error, stack) {
+      stopwatch.stop();
+      _recordSearchDiagnostic(
+        source: source,
+        traceId: context.traceId,
+        status: SourceDiagnosticStatus.failure,
+        durationMs: stopwatch.elapsedMilliseconds,
+        requests: _collectDiagnosticRequests(staging, context),
+        parse: _unexpectedDiagnosticParse(),
+      );
+      Error.throwWithStackTrace(error, stack);
+    }
+    stopwatch.stop();
+    final requests = _collectDiagnosticRequests(staging, context);
+    final error = outcome.error;
+    final SourceDiagnosticStatus status;
+    final SourceDiagnosticParse parse;
+    if (error == null) {
+      final books = outcome.value ?? const <SearchBook>[];
+      final isEmpty = books.isEmpty;
+      status = isEmpty
+          ? SourceDiagnosticStatus.empty
+          : SourceDiagnosticStatus.success;
+      parse = isEmpty
+          ? _emptyDiagnosticParse(field: 'bookList')
+          : SourceDiagnosticParse(
+              field: 'bookList',
+              outcome: RuleOutcome.matched.name,
+              count: books.length,
+              empty: false,
+              isComplete: true,
+            );
+    } else if (sourceSearchFailureMessage(error) == null) {
+      // 正常无匹配：业务按空结果处理，仍记录诊断，但状态为 empty。
+      status = SourceDiagnosticStatus.empty;
+      parse = _emptyDiagnosticParseFromError(error, fallbackField: 'bookList');
+    } else {
+      status = _diagnosticStatusForError(error, treatNoMatchAsEmpty: false);
+      parse = _failureDiagnosticParse(error);
+    }
+    _recordSearchDiagnostic(
+      source: source,
+      traceId: context.traceId,
+      status: status,
+      durationMs: stopwatch.elapsedMilliseconds,
+      requests: requests,
+      parse: parse,
+    );
+    return outcome;
+  }
+
+  /// 把一次搜索的最终诊断写入全局存储；记录失败不影响搜索结果。
+  void _recordSearchDiagnostic({
+    required BookSource source,
+    required String traceId,
+    required SourceDiagnosticStatus status,
+    required int durationMs,
+    required List<SourceDiagnosticRequest> requests,
+    required SourceDiagnosticParse parse,
+  }) {
+    try {
+      final context = SourceDiagnosticContext(
+        store: services.diagnosticStore,
+        traceId: traceId,
+        sourceKey: source.sourceKey,
+        bookSourceUrl: source.bookSourceUrl,
+        sourceRevision: sourceRepositoryRevision(services.repository),
+        origin: SourceDiagnosticOrigins.user,
+      );
+      context.recordStage(
+        stage: SourceDiagnosticStages.search,
+        status: status,
+        durationMs: durationMs,
+        requests: requests,
+        parse: parse,
+      );
+    } catch (_) {
+      // 诊断采集失败不得影响搜索主流程。
+    }
   }
 
   /// 把搜索结果转成书架条目。
@@ -1177,3 +1287,133 @@ class _ExistingSourceIndex {
     return null;
   }
 }
+
+// ---------------------------------------------------------------------------
+// 使用期诊断：业务层归并记录辅助
+// ---------------------------------------------------------------------------
+
+/// 收集一次操作期间 parser 临时记录与上下文尚存的 HTTP 线索（按发生顺序）。
+List<SourceDiagnosticRequest> _collectDiagnosticRequests(
+  SourceDiagnosticStore staging,
+  SourceDiagnosticContext context,
+) {
+  final collected = <SourceDiagnosticRequest>[];
+  try {
+    final records = staging
+        .query(limit: SourceDiagnosticStore.maxQueryLimit)
+        .records;
+    for (final record in records.reversed) {
+      collected.addAll(record.requests);
+    }
+  } catch (_) {
+    // 诊断线索收集失败不影响主流程。
+  }
+  try {
+    collected.addAll(context.takeRequests());
+  } catch (_) {
+    // 诊断线索收集失败不影响主流程。
+  }
+  return collected;
+}
+
+/// 解析层字段路径（如 `ruleSearch.bookList`）只取末段短名。
+String? _diagnosticFieldLeaf(String? field) {
+  if (field == null) return null;
+  final segments = field.split('.');
+  return segments.isEmpty ? null : segments.last;
+}
+
+/// 正常空结果的解析摘要（规则无匹配 / 过滤后无可读内容）。
+SourceDiagnosticParse _emptyDiagnosticParse({required String field}) =>
+    SourceDiagnosticParse(
+      field: field,
+      outcome: RuleOutcome.noMatch.name,
+      count: 0,
+      empty: true,
+      isComplete: true,
+      errorCode: 'E_EMPTY_RESULT',
+      safeMessage: SourceDiagnosticSanitizer.safeMessage('E_EMPTY_RESULT'),
+    );
+
+/// 由「无匹配」类解析异常构造正常空结果的摘要（编码为 E_NO_MATCH）。
+SourceDiagnosticParse _emptyDiagnosticParseFromError(
+  ParserException error, {
+  String? fallbackField,
+}) {
+  final diagnostic = error.diagnostic;
+  final errorCode =
+      SourceDiagnosticSanitizer.sanitizeErrorCode(diagnostic?.code) ??
+      RuleDiagnosticCode.noMatch;
+  final reasonCode = SourceDiagnosticSanitizer.sanitizeReasonCode(
+    diagnostic?.reasonCode,
+  );
+  return SourceDiagnosticParse(
+    field:
+        SourceDiagnosticSanitizer.sanitizeField(
+          _diagnosticFieldLeaf(error.field),
+        ) ??
+        fallbackField,
+    outcome: RuleOutcome.noMatch.name,
+    count: 0,
+    empty: true,
+    isComplete: true,
+    errorCode: errorCode,
+    reasonCode: reasonCode,
+    safeMessage: SourceDiagnosticSanitizer.safeMessage(
+      errorCode,
+      reasonCode: reasonCode,
+    ),
+  );
+}
+
+/// 失败阶段的解析摘要：错误码优先取结构化诊断码，否则回落 [ParserException.kind]
+/// 名称；字段、原因码与安全文案均经白名单收敛。
+SourceDiagnosticParse _failureDiagnosticParse(ParserException error) {
+  final diagnostic = error.diagnostic;
+  // 结构化诊断码优先；无诊断码时按错误类别映射为 E_*，重试层超时
+  // （kind=http + cause=TimeoutException，无 diagnostic）归为 E_TIMEOUT。
+  final mappedCode = SourceDiagnosticErrorCodes.fromKind(error.kind.name);
+  final fallbackCode = error.cause is TimeoutException
+      ? 'E_TIMEOUT'
+      : mappedCode ?? error.kind.name;
+  final errorCode = SourceDiagnosticSanitizer.sanitizeErrorCode(
+    diagnostic?.code ?? fallbackCode,
+  );
+  final reasonCode = SourceDiagnosticSanitizer.sanitizeReasonCode(
+    diagnostic?.reasonCode,
+  );
+  return SourceDiagnosticParse(
+    field: SourceDiagnosticSanitizer.sanitizeField(
+      _diagnosticFieldLeaf(error.field),
+    ),
+    outcome: error.outcome.name,
+    errorCode: errorCode,
+    reasonCode: reasonCode,
+    safeMessage: SourceDiagnosticSanitizer.safeMessage(
+      errorCode,
+      reasonCode: reasonCode,
+    ),
+  );
+}
+
+/// 失败状态判定：正常无匹配是否记为 empty 由调用方按业务口径决定。
+SourceDiagnosticStatus _diagnosticStatusForError(
+  ParserException error, {
+  bool treatNoMatchAsEmpty = true,
+}) {
+  if (treatNoMatchAsEmpty && error.outcome == RuleOutcome.noMatch) {
+    return SourceDiagnosticStatus.empty;
+  }
+  if (error.diagnostic?.code == RuleDiagnosticCode.cancelled) {
+    return SourceDiagnosticStatus.cancelled;
+  }
+  return SourceDiagnosticStatus.failure;
+}
+
+/// 非 [ParserException] 意外异常的通用失败摘要（不含原始异常文本）。
+SourceDiagnosticParse _unexpectedDiagnosticParse() =>
+    const SourceDiagnosticParse(
+      outcome: 'failure',
+      empty: false,
+      safeMessage: '解析失败',
+    );

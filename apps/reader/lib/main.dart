@@ -8,9 +8,14 @@ import 'package:path_provider/path_provider.dart'
     show getApplicationSupportDirectory;
 
 import 'app/app_runtime.dart';
+import 'core/platform/network_type_probe.dart';
 import 'core/services/app_services.dart';
 import 'features/reader/application/agent_integration_controller.dart';
+import 'features/reader/data/reader_cache_stats.dart';
 import 'features/reader/data/reader_controller.dart';
+import 'features/reader/data/reader_image_cache.dart';
+import 'features/reader/data/reader_image_offline_store.dart';
+import 'features/reader/data/reader_image_service.dart';
 import 'features/reader/data/reader_storage.dart';
 import 'features/reader/data/source_import_service.dart';
 import 'features/reader/presentation/reader_shell.dart';
@@ -25,6 +30,7 @@ import 'services/keep_alive/keep_alive_bindings.dart';
 import 'services/keep_alive/keep_alive_controller.dart';
 import 'services/keep_alive/keep_alive_service.dart';
 import 'services/reader_download/reader_download_bridge.dart';
+import 'services/reader_download/legacy_book_download_migration.dart';
 import 'services/reader_download/reader_download_manager.dart';
 import 'services/reader_download/reader_download_store.dart';
 
@@ -67,6 +73,8 @@ class _BootstrapAppState extends State<_BootstrapApp> {
   AppUpdateRuntime? _appUpdateRuntime;
   KeepAliveController? _keepAliveController;
   ReaderDownloadManager? _downloadManager;
+  ReaderDownloadStore? _downloadStore;
+  ReaderImageService? _imageService;
 
   @override
   void initState() {
@@ -88,6 +96,7 @@ class _BootstrapAppState extends State<_BootstrapApp> {
     AppUpdateRuntime? appUpdateRuntime;
     KeepAliveController? keepAliveController;
     ReaderDownloadManager? downloadManager;
+    ReaderDownloadStore? downloadStoreRef;
     try {
       // Android 使用随 APK 的内嵌运行时，不加载 Windows 运行时清单。
       final manifest = Platform.isAndroid ? null : await _loadRuntimeManifest();
@@ -105,17 +114,61 @@ class _BootstrapAppState extends State<_BootstrapApp> {
       final controller = ReaderController(
         storage: storage,
         services: runtime.services,
+        // 仅 WiFi 预加载门控：Android 走 legado/network_type 原生通道，
+        // 其它平台与检测失败一律放行（fail-open）。
+        isWifiOrUnknown: const NetworkTypeProbe().isWifiOrUnknown,
       );
+      // 统一图片服务（全应用单例）：可淘汰层上限取设置 imageCacheMaxBytes
+      // （默认 512 MiB）+ 按 bookHash 作用域固定的离线层（配额取设置
+      // imagePinnedMaxBytes，默认 1 GiB）。
+      final imageCache = ReaderImageCache(
+        maxBytes: controller.settings.imageCacheMaxBytes,
+      );
+      final offlineStore = ReaderImageOfflineStore(
+        maxBytes: controller.settings.imagePinnedMaxBytes,
+      );
+      final imageService = ReaderImageService(
+        evictableCache: imageCache,
+        offlineStore: offlineStore,
+      );
+      // 缓存上限热生效：设置加载完成与每次更新（updateSettings 会 notify）
+      // 后同步到两个缓存层。可淘汰层调低上限时立即按新上限淘汰最旧文件；
+      // 离线固定层只影响之后的 pin 判定，已有离线图不删除。
+      void syncCacheLimits() {
+        final settings = controller.settings;
+        if (imageCache.maxBytes != settings.imageCacheMaxBytes) {
+          imageCache.maxBytes = settings.imageCacheMaxBytes;
+          unawaited(imageCache.trimToLimit());
+        }
+        if (offlineStore.maxBytes != settings.imagePinnedMaxBytes) {
+          offlineStore.maxBytes = settings.imagePinnedMaxBytes;
+        }
+      }
+
+      controller.addListener(syncCacheLimits);
+      // 图片预取接入：正文预取成功后按 preloadImageCount 低优先级预取章节
+      // 图片到可淘汰层（ReaderContentRepository 默认不预取，需在此接线）。
+      controller.content.imageService = imageService;
       // 整本下载管理器（全应用单例）：与阅读器共用同一存储与内容仓库，
-      // 并把「正在下载」标记接到控制器，下载期间跳过该书的章节预加载。
+      // 图片走统一的离线固定层；设置实时读取（含图开关 / 图片并发数）。
+      final downloadStore = ReaderDownloadStore(storage: storage);
       final manager = ReaderDownloadManager(
         content: controller.content,
-        store: ReaderDownloadStore(storage: storage),
+        store: downloadStore,
         bridge: ReaderDownloadBridge(),
+        imageService: imageService,
+        settingsOf: () => controller.settings,
+        // 缓存占用统计（供缓存管理页）：与图片服务、存储共用同一实例。
+        cacheStats: ReaderCacheStatsService(
+          imageCache: imageCache,
+          offlineStore: offlineStore,
+          storage: storage,
+        ),
       );
       controller.downloadRunning = manager.isDownloading;
       controller.content.isDownloadingBook = manager.isDownloading;
       downloadManager = manager;
+      downloadStoreRef = downloadStore;
       final importService = SourceImportService(runtime.services);
       final agentController = AgentIntegrationController(
         host: ServiceHostAgentHost(runtime.host),
@@ -157,6 +210,8 @@ class _BootstrapAppState extends State<_BootstrapApp> {
         _appUpdateRuntime = appUpdateRuntime;
         _keepAliveController = keepAlive;
         _downloadManager = downloadManager;
+        _downloadStore = downloadStoreRef;
+        _imageService = imageService;
         _loading = false;
         _error = null;
       });
@@ -242,6 +297,7 @@ class _BootstrapAppState extends State<_BootstrapApp> {
       runtime: runtime,
       controller: controller,
       downloadManager: _downloadManager,
+      downloadStore: _downloadStore,
       agentController: agentController,
       appUpdateRuntime: _appUpdateRuntime,
       keepAliveController: _keepAliveController,
@@ -254,6 +310,10 @@ class _BootstrapAppState extends State<_BootstrapApp> {
         appUpdateScheduler: _appUpdateRuntime?.scheduler,
         downloadManager: _downloadManager,
         keepAliveController: _keepAliveController,
+        imageService: _imageService,
+        // 「浏览器」tab（主导航第 5 项）：运行时装配的浏览器工具服务与 App 侧 Cookie 存储。
+        browser: runtime.services.browser,
+        cookieStore: runtime.services.cookieStore,
       ),
     );
   }
@@ -331,6 +391,7 @@ class _ReaderRoot extends StatefulWidget {
     required this.runtime,
     this.controller,
     this.downloadManager,
+    this.downloadStore,
     required this.child,
     this.agentController,
     this.appUpdateRuntime,
@@ -344,6 +405,9 @@ class _ReaderRoot extends StatefulWidget {
 
   /// 整本下载管理器（随本节点释放）。
   final ReaderDownloadManager? downloadManager;
+
+  /// 整本下载状态存储：启动时用于迁移旧版 `book_downloads.json`。
+  final ReaderDownloadStore? downloadStore;
   final AgentIntegrationController? agentController;
   final AppUpdateRuntime? appUpdateRuntime;
   final KeepAliveController? keepAliveController;
@@ -443,11 +507,34 @@ class _ReaderRootState extends State<_ReaderRoot> {
     final controller = widget.controller;
     if (manager == null || controller == null || !mounted) return;
     try {
+      await _migrateLegacyDownloads();
       await controller.load();
       if (!mounted) return;
       await manager.restore(controller.books);
     } catch (error, stack) {
       debugPrint('恢复整本下载状态失败: $error\n$stack');
+    }
+  }
+
+  /// 一次性迁移旧版阅读页内置下载器留下的 `book_downloads.json`；失败不阻塞
+  /// 启动，也不影响随后的下载状态恢复。
+  Future<void> _migrateLegacyDownloads() async {
+    final store = widget.downloadStore;
+    if (store == null) return;
+    try {
+      final supportDir = await getApplicationSupportDirectory();
+      final result = await migrateLegacyBookDownloads(
+        supportDir: supportDir,
+        store: store,
+      );
+      if (result.migrated.isNotEmpty || result.skipped.isNotEmpty) {
+        debugPrint(
+          '旧版下载记录迁移：新增 ${result.migrated.length} 本，'
+          '跳过 ${result.skipped.length} 本，失败 ${result.failed.length} 本',
+        );
+      }
+    } catch (error, stack) {
+      debugPrint('迁移旧版下载记录失败: $error\n$stack');
     }
   }
 

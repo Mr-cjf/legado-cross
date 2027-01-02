@@ -5,8 +5,8 @@
 /// `docs/design/modu-ui-handoff/settings-module/README.md`。
 ///
 /// 骨架包含：
-/// - 七组目录：[SettingsGroupId]（外观与阅读 / 导航 / Agent 与运行时 /
-///   应用更新 / 后台保活 / 书源与数据 / 关于），`id` 即深链与来源参数
+/// - 八组目录：[SettingsGroupId]（外观与阅读 / 导航 / Agent 与运行时 /
+///   应用更新 / 后台保活 / 阅读下载与缓存 / 书源与数据 / 关于），`id` 即深链与来源参数
 ///   （`#profile/<id>`）；
 /// - 来源参数：[SettingsRequest]（group id、入口来源、滚动位置、触发控件）；
 /// - 返回规则：[settingsBackAction] —— 普通详情先退目录，快捷入口直接回来源，
@@ -33,13 +33,18 @@ import 'reader_theme.dart';
 /// 设置分组。`id` 是来源参数（深链 `#profile/<id>`、路由参数与通知载荷）。
 ///
 /// 顺序即目录顺序：外观与阅读、导航、Agent 与运行时、应用更新、后台保活、
-/// 书源与数据、关于。
+/// 阅读下载与缓存、书源与数据、关于。
 enum SettingsGroupId {
   appearance('appearance', '外观与阅读', '夜间模式、阅读样式、演示书库'),
   navigation('nav', '导航', '侧边栏位置、悬浮抽屉'),
   agent('agent', 'Agent 与运行时', '接入方式、连接服务、安装与更新'),
   appUpdate('app', '应用更新', '检查应用更新、当前版本、下载与安装'),
   keepAlive('keepalive', '后台保活', '手动开关、通知权限、电池优化'),
+  readDownloadCache(
+    'downloadcache',
+    '阅读下载与缓存',
+    '预加载 · 下载范围 · 图片缓存与清理',
+  ),
   sources('sources', '书源与数据', '书源管理、书源草案、缓存管理'),
   about('about', '关于', '关于墨读、开源许可');
 

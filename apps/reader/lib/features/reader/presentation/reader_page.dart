@@ -1,7 +1,6 @@
 import 'dart:async';
-import 'dart:io';
+import 'dart:convert';
 import 'dart:math' as math;
-import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
@@ -11,10 +10,10 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../core/parser/offline_sample.dart';
 import '../../../core/parser/source_dispatch.dart';
-import '../data/book_download_manager.dart';
 import '../data/reader_content_repository.dart';
 import '../data/reader_controller.dart';
 import '../data/reader_image_cache.dart';
+import '../data/reader_image_service.dart';
 import '../data/reader_models.dart';
 import '../data/reader_settings.dart';
 import 'image_reader_page.dart'
@@ -49,7 +48,7 @@ class ReaderPage extends StatefulWidget {
     this.onPaperPreferencesChanged,
     this.imageLoader,
     this.imageCache,
-    this.downloadManager,
+    this.imageService,
     this.allowTrialAdd = true,
   });
 
@@ -74,11 +73,15 @@ class ReaderPage extends StatefulWidget {
   final ValueChanged<ReaderPaperPreferences>? onPaperPreferencesChanged;
   final ReaderImageLoader? imageLoader;
 
-  /// 漫画图片磁盘缓存；省略时由阅读页自建一个并透传给图文流。
+  /// 漫画图片磁盘缓存；省略时优先复用 [imageService] 的可淘汰层，
+  /// 两者都省略时由阅读页自建一个并透传给图文流。
   final ReaderImageCache? imageCache;
 
-  /// 离线下载管理器；省略时用 [controller] 的内容仓库创建默认管理器。
-  final BookDownloadManager? downloadManager;
+  /// 统一图片服务；由应用外壳注入单例。省略时图文流以 [imageCache]
+  /// （注入或自建）内部创建一个，兼容单独使用与测试。提供时阅读页的
+  /// 图片下载与图文流共用其 [ReaderImageService.evictableCache]。
+  final ReaderImageService? imageService;
+
   final bool allowTrialAdd;
 
   @override
@@ -133,6 +136,10 @@ class _ReaderPageState extends State<ReaderPage>
   String? _chapterError;
   String? _chapterErrorDetail;
   bool _chapterErrorCanRetry = true;
+  /// 顶栏刷新按钮 / F5 触发的刷新进行中：按钮换成进度环并防重入。
+  bool _refreshing = false;
+  /// 正常刷新当前章期间正文保持旧内容与阅读位置，不替换成加载状态。
+  bool _refreshingInPlace = false;
   int _chapterRequestId = 0;
   int? _failedIndex;
   int? _failedOffset;
@@ -147,15 +154,18 @@ class _ReaderPageState extends State<ReaderPage>
   bool _isOfflineComic = false;
 
   // ---- 下载 / 图片磁盘缓存 ----
-  /// 图文图片磁盘缓存：可由外部注入，默认自建；退出阅读页时不销毁，下次继续复用。
+  /// 图文图片磁盘缓存：优先复用统一图片服务的可淘汰层（应用级单例），
+  /// 其次沿用外部注入的 [ReaderPage.imageCache]，两者都省略时自建；
+  /// 仅图文流使用该实例（旧阅读内下载器已删除）。退出阅读页时不销毁，下次继续复用。
   late final ReaderImageCache _imageCache =
-      widget.imageCache ?? ReaderImageCache();
+      widget.imageService?.evictableCache ??
+      widget.imageCache ??
+      ReaderImageCache();
 
-  /// 已就绪的下载管理器（外部注入或内部创建完成）。
-  BookDownloadManager? _downloadManager;
-
-  /// 正在创建的默认下载管理器；点击下载时等待它完成。
-  Future<BookDownloadManager>? _downloadManagerPending;
+  /// 当前书源 header（从书源 JSON 解析，白名单过滤由图片请求头构建负责）
+  /// 与书源 host（用于 Cookie 同源判断）。
+  Map<String, String>? _imageSourceHeaders;
+  String _imageSourceHost = '';
 
   // ---- 分页 / 滚动 ----
   ChapterPagination? _pagination;
@@ -266,7 +276,7 @@ class _ReaderPageState extends State<ReaderPage>
     _scrollFractionNotifier = ValueNotifier<double>(0);
     _scrollController = ScrollController(keepScrollOffset: false);
     _readBookState(startAt: widget.initialChapterIndex);
-    _prepareDownloadManager();
+    unawaited(_loadImageSourceHeaders());
     // 书架上的提示条不应跟进阅读页、遮住底栏的翻章按钮。
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
@@ -300,6 +310,8 @@ class _ReaderPageState extends State<ReaderPage>
     _sourceName = widget.book.sourceName;
     _sourceUrl = '';
     _isOfflineComic = false;
+    _imageSourceHeaders = null;
+    _imageSourceHost = '';
     // 换书 / 换源即新会话：临时旋转值随新状态实例清空，全局默认取已保存设置。
     _rotation = ImageRotationState(
       globalDefaultQuarterTurns: settings.imageQuarterTurns,
@@ -340,6 +352,8 @@ class _ReaderPageState extends State<ReaderPage>
     _chapter = null;
     _chapterLoading = false;
     _chapterError = null;
+    _refreshing = false;
+    _refreshingInPlace = false;
     _jumpingIndex = null;
     _pagination = null;
     _paginationKey = null;
@@ -349,6 +363,7 @@ class _ReaderPageState extends State<ReaderPage>
     _readBookState(
       startAt: oldBook.id == book.id ? null : widget.initialChapterIndex,
     );
+    unawaited(_loadImageSourceHeaders());
     unawaited(_loadInitial());
   }
 
@@ -544,16 +559,22 @@ class _ReaderPageState extends State<ReaderPage>
     }
   }
 
-  Future<void> _loadChapter(
+  /// 加载并应用某一章。返回是否成功应用了该章：刷新专用的保留旧内容路径
+  /// （[keepContentOnError]）失败时只结束加载态，不写 `_chapterError`、不动
+  /// `_chapter` 与阅读位置，由调用方用失败 pill 提示。
+  Future<bool> _loadChapter(
     int index, {
     int? restoreOffset,
     double? restoreFraction,
     bool toEnd = false,
+    bool keepContentOnError = false,
+    int Function()? liveOffset,
+    double Function()? liveFraction,
   }) async {
     final toc = _toc;
-    if (toc == null || toc.isEmpty || _tocLoading || _leaving) return;
-    if (index < 0 || index >= toc.length) return;
-    if (_chapterLoading && _jumpingIndex == index) return;
+    if (toc == null || toc.isEmpty || _tocLoading || _leaving) return false;
+    if (index < 0 || index >= toc.length) return false;
+    if (_chapterLoading && _jumpingIndex == index) return false;
 
     final requestId = ++_chapterRequestId;
     setState(() {
@@ -568,7 +589,8 @@ class _ReaderPageState extends State<ReaderPage>
       _chapterErrorCanRetry = true;
       _chapterPreview = null;
       // 章节切换 / 重新加载期间旧图已卸载，先收起旋转目标，避免沿用上一章的可用状态。
-      _rotationTarget = null;
+      // 刷新重载保留旧内容时不收起：失败后旧图的旋转目标仍然有效。
+      if (!keepContentOnError) _rotationTarget = null;
     });
 
     try {
@@ -576,9 +598,16 @@ class _ReaderPageState extends State<ReaderPage>
         '章节加载',
         () => widget.controller.content.loadChapter(widget.book, index),
       );
-      if (!mounted || requestId != _chapterRequestId || _leaving) return;
+      if (!mounted || requestId != _chapterRequestId || _leaving) {
+        return false;
+      }
       final length = text.charLength;
-      final target = (toEnd ? length : (restoreOffset ?? 0))
+      // 原地刷新期间用户仍可滚动 / 翻页：应用新正文时再取一次当前位置，
+      // 避免用发起刷新那一刻的旧偏移把阅读位置拉回。
+      final appliedOffset =
+          liveOffset?.call() ?? restoreOffset ?? 0;
+      final appliedFraction = liveFraction?.call();
+      final target = (toEnd ? length : appliedOffset)
           .clamp(0, length)
           .toInt();
       final fraction = length > 0 ? target / length : 0.0;
@@ -593,6 +622,11 @@ class _ReaderPageState extends State<ReaderPage>
         _chapterLoading = false;
         _jumpingIndex = null;
         _chapterError = null;
+        // 旧目录副本仍可用时，正文加载成功即证明目录可用：清掉残留的目录
+        // 错误态（如目录面板重载失败后，顶栏刷新用旧目录恢复了当前章）。
+        _tocError = null;
+        _tocErrorDetail = null;
+        _tocErrorCanRetry = true;
         _pendingOffset = target;
         _pageIndex = 0;
         _pagination = null;
@@ -602,7 +636,7 @@ class _ReaderPageState extends State<ReaderPage>
         _scrollRestoreFraction = fraction;
         _scrollFractionNotifier.value = fraction;
         _scrollNeedRestore = true;
-        _imageFraction = toEnd ? 1 : restoreFraction ?? 0;
+        _imageFraction = toEnd ? 1 : appliedFraction ?? restoreFraction ?? 0;
         _imagePosition.value = null;
         _imageEndNotified = false;
         _imageEndExtent = null;
@@ -616,8 +650,11 @@ class _ReaderPageState extends State<ReaderPage>
       // 读当前章成功后后台预加载后续章节：unawaited 不阻塞界面，预取章数
       // 读取设置（0 为关闭），失败由仓库静默跳过。
       unawaited(widget.controller.prefetchAfter(widget.book, index));
+      return true;
     } on ReaderLoadException catch (error) {
-      if (!mounted || requestId != _chapterRequestId || _leaving) return;
+      if (!mounted || requestId != _chapterRequestId || _leaving) {
+        return false;
+      }
       _handleChapterFailure(
         error.message,
         detail: error.detail,
@@ -626,9 +663,13 @@ class _ReaderPageState extends State<ReaderPage>
         restoreOffset: restoreOffset,
         restoreFraction: restoreFraction,
         toEnd: toEnd,
+        keepContent: keepContentOnError,
       );
+      return false;
     } catch (_) {
-      if (!mounted || requestId != _chapterRequestId || _leaving) return;
+      if (!mounted || requestId != _chapterRequestId || _leaving) {
+        return false;
+      }
       _handleChapterFailure(
         '章节加载失败，请稍后重试。',
         canRetry: true,
@@ -636,7 +677,9 @@ class _ReaderPageState extends State<ReaderPage>
         restoreOffset: restoreOffset,
         restoreFraction: restoreFraction,
         toEnd: toEnd,
+        keepContent: keepContentOnError,
       );
+      return false;
     }
   }
 
@@ -648,10 +691,14 @@ class _ReaderPageState extends State<ReaderPage>
     int? restoreOffset,
     double? restoreFraction,
     bool toEnd = false,
+    bool keepContent = false,
   }) {
     setState(() {
       _chapterLoading = false;
       _jumpingIndex = null;
+      // 刷新专用失败路径：保留已加载的旧内容与阅读位置，仅结束加载态，
+      // 不写错误状态、不替换正文（首次加载 / 切章失败仍走整页错误视图）。
+      if (keepContent) return;
       _chapterError = message;
       _chapterErrorDetail = detail;
       _chapterErrorCanRetry = canRetry;
@@ -662,9 +709,9 @@ class _ReaderPageState extends State<ReaderPage>
     });
   }
 
-  Future<void> _retryChapter() async {
+  Future<bool> _retryChapter() async {
     final index = _failedIndex ?? _chapterIndex;
-    await _loadChapter(
+    return _loadChapter(
       index,
       restoreOffset: _failedOffset,
       restoreFraction: _failedFraction,
@@ -693,23 +740,21 @@ class _ReaderPageState extends State<ReaderPage>
   double get _restoreFractionForRefresh =>
       _imageMode ? _imageFraction : _scrollFraction;
 
-  /// 下拉刷新正文：强制重拉当前章（默认 [_chapterIndex]，失败重试时为失败章）。
-  Future<void> _refreshChapter({int? index}) async {
-    if (_leaving || _tocLoading || _chapterLoading) return;
-    await _clearBookCache();
-    if (!mounted || _leaving) return;
-    final toc = _toc;
-    final target = index ?? _chapterIndex;
-    await _loadChapter(
-      toc == null || toc.isEmpty
-          ? target
-          : target.clamp(0, toc.length - 1).toInt(),
-      restoreOffset: _imageMode ? null : _currentCharOffset,
-      restoreFraction: _restoreFractionForRefresh,
-    );
+  /// 只清目标章的正文缓存（不动目录、其它章节、详情与图片缓存）。
+  Future<void> _clearChapterContentCache(int index) async {
+    final book = widget.book;
+    if (!book.isNetwork) return;
+    try {
+      await widget.controller.content.clearChapterContent(book.id, index);
+    } catch (_) {
+      // 清理失败不阻断重新加载：界面仍按加载结果呈现成功或失败。
+    }
   }
 
-  /// 下拉刷新目录：强制重拉目录，并重新加载当前章（保留当前阅读位置）。
+  /// 强制重拉目录并重新加载当前章（保留当前阅读位置）。
+  ///
+  /// 用于目录面板下拉刷新，以及刷新按钮在目录缺失 / 目录报错且无正文可读
+  /// 时的异常保底（会清整本书缓存，正常单章刷新不调用它）。
   Future<void> _refreshToc() async {
     if (_leaving || _tocLoading) return;
     await _clearBookCache();
@@ -1341,17 +1386,105 @@ class _ReaderPageState extends State<ReaderPage>
     }
   }
 
-  /// 更多菜单「刷新」：强制重拉目录或当前章，绕过本地缓存。
+  /// 刷新当前章（顶栏刷新按钮与 F5 共用，对齐 Legado 的点按刷新语义）。
+  ///
+  /// 正常路径只清当前章正文缓存并重载当前章，保留阅读位置；不重拉目录、
+  /// 不清其它章节 / 目录 / 详情 / 图片缓存。目录缺失或目录报错时先重拉目录
+  /// 作异常保底；当前章处于报错态时清失败章正文缓存后重试（失败仍走整页
+  /// 错误视图）。正常路径失败时保留旧内容与位置，只用失败 pill 提示。
   Future<void> _refresh() async {
-    if (_chapterLoading || _tocLoading) return;
-    if (_tocError != null || _toc?.isNotEmpty != true) {
-      await _refreshToc();
-    } else if (_chapterError != null) {
-      await _clearBookCache();
+    if (_leaving || _refreshing || _chapterLoading || _tocLoading) return;
+    final toc = _toc;
+    // 目录保底只覆盖「没有可用目录」或「目录报错且没有可读正文」：旧目录
+    // 可用且正文可读时，_tocError 仍可能非空，此时不应清整本书缓存。
+    final needsTocFallback =
+        toc == null || toc.isEmpty || (_tocError != null && _chapter == null);
+    if (needsTocFallback) {
+      final hadChapter = _chapter != null;
+      setState(() => _refreshing = true);
+      try {
+        await _refreshToc();
+      } finally {
+        if (mounted) {
+          setState(() => _refreshing = false);
+          if (!_leaving && hadChapter) {
+            if (_tocError != null || _chapterError != null) {
+              _showMessage(
+                '刷新失败，已保留当前内容，可再点刷新重试',
+                duration: const Duration(seconds: 3),
+                isError: true,
+              );
+            } else {
+              _showMessage(
+                '已刷新本章',
+                duration: const Duration(milliseconds: 2400),
+              );
+            }
+          }
+        }
+      }
+      return;
+    }
+    if (_chapterError != null) {
+      final index = _failedIndex ?? _chapterIndex;
+      await _clearChapterContentCache(index);
       if (!mounted || _leaving) return;
-      await _retryChapter();
-    } else {
-      await _refreshChapter();
+      setState(() => _refreshing = true);
+      var ok = false;
+      try {
+        ok = await _retryChapter();
+      } finally {
+        if (mounted) {
+          setState(() => _refreshing = false);
+          if (ok && !_leaving && _chapterIndex == index) {
+            _showMessage(
+              '已刷新本章',
+              duration: const Duration(milliseconds: 2400),
+            );
+          }
+        }
+      }
+      return;
+    }
+    final index = _chapterIndex;
+    final requestBefore = _chapterRequestId;
+    setState(() {
+      _refreshing = true;
+      _refreshingInPlace = true;
+    });
+    var ok = false;
+    try {
+      await _clearChapterContentCache(index);
+      if (!mounted || _leaving) return;
+      ok = await _loadChapter(
+        index,
+        restoreOffset: _imageMode ? null : _currentCharOffset,
+        restoreFraction: _restoreFractionForRefresh,
+        keepContentOnError: true,
+        liveOffset: _imageMode ? null : () => _currentCharOffset,
+        liveFraction: () => _restoreFractionForRefresh,
+      );
+    } finally {
+      if (mounted) {
+        setState(() {
+          _refreshing = false;
+          _refreshingInPlace = false;
+        });
+        if (!_leaving) {
+          if (ok && _chapterIndex == index) {
+            _showMessage(
+              '已刷新本章',
+              duration: const Duration(milliseconds: 2400),
+            );
+          } else if (!ok && _chapterRequestId == requestBefore + 1) {
+            _showMessage(
+              '刷新失败，已保留当前内容，可再点刷新重试',
+              duration: const Duration(seconds: 3),
+              isError: true,
+            );
+          }
+        }
+      }
     }
   }
 
@@ -1369,9 +1502,15 @@ class _ReaderPageState extends State<ReaderPage>
     WidgetsBinding.instance.ensureVisualUpdate();
   }
 
-  void _showMessage(String message) {
+  void _showMessage(
+    String message, {
+    Duration duration = const Duration(seconds: 2),
+    bool isError = false,
+  }) {
     if (!mounted) return;
     final palette = _palette;
+    // 失败 pill 用应用语义色 --error-ink / --surface，随纸张明暗取值。
+    final modu = ModuPalette.forBrightness(_paper.brightness);
     final messenger = ScaffoldMessenger.maybeOf(context);
     if (messenger == null) return;
     messenger.hideCurrentSnackBar();
@@ -1381,15 +1520,19 @@ class _ReaderPageState extends State<ReaderPage>
           message,
           style: TextStyle(
             fontSize: 13.5,
-            color: palette.isDark ? palette.text : palette.onAccent,
+            color: isError
+                ? modu.surface
+                : (palette.isDark ? palette.text : palette.onAccent),
             fontFamilyFallback: kShelfSansFallback,
           ),
         ),
         behavior: SnackBarBehavior.floating,
-        backgroundColor: palette.isDark ? palette.surface : palette.text,
+        backgroundColor: isError
+            ? modu.errorInk
+            : (palette.isDark ? palette.surface : palette.text),
         elevation: 0,
         margin: const EdgeInsets.fromLTRB(20, 0, 20, 18),
-        duration: const Duration(seconds: 2),
+        duration: duration,
       ),
     );
   }
@@ -1398,135 +1541,55 @@ class _ReaderPageState extends State<ReaderPage>
   // 下载与图片磁盘缓存
   // -------------------------------------------------------------------------
 
-  /// 创建默认下载管理器：章节正文取 [ReaderController.content]，图片带 Referer
-  /// 下载后写入 [_imageCache]。构造注入了 [ReaderPage.downloadManager] 时直接沿用。
-  void _prepareDownloadManager() {
-    final injected = widget.downloadManager;
-    if (injected != null) {
-      _downloadManager = injected;
-      return;
-    }
-    final pending = BookDownloadManager.createDefault(
-      loader: (book, index) =>
-          widget.controller.content.loadChapter(book, index),
-      tocLoader: (book) => widget.controller.content.loadToc(book),
-      imageFetcher: _fetchImageBytes,
-      imageCache: _imageCache,
-    );
-    _downloadManagerPending = pending;
-    unawaited(_bindDownloadManager(pending));
-  }
-
-  Future<void> _bindDownloadManager(Future<BookDownloadManager> pending) async {
-    try {
-      final manager = await pending;
-      if (!mounted) return;
-      setState(() => _downloadManager = manager);
-    } catch (_) {
-      // 管理器创建失败不阻塞阅读；点击下载时按「下载服务不可用」提示。
-    }
-  }
-
-  /// 等待下载管理器就绪；创建失败时返回 null。
-  Future<BookDownloadManager?> _resolveDownloadManager() async {
-    final ready = _downloadManager;
-    if (ready != null) return ready;
-    final pending = _downloadManagerPending;
-    if (pending == null) return null;
-    try {
-      return await pending;
-    } catch (_) {
-      return null;
-    }
-  }
-
-  /// 图片下载：dart:io HttpClient 直连并带 Referer；非 2xx 返回 null 交给下载器重试。
-  Future<List<int>?> _fetchImageBytes(Uri url, {String? referer}) async {
-    final client = HttpClient();
-    try {
-      final request = await client.getUrl(url);
-      final value = referer?.trim() ?? '';
-      if (value.isNotEmpty) {
-        request.headers.set(HttpHeaders.refererHeader, value);
+  /// 异步解析当前书源的 header（JSON 字符串；可能含 `@js:` 动态值，随后由
+  /// `buildImageRequestHeaders` 过滤白名单并跳过 `@js:`）。拿不到时保持为空，
+  /// 阅读页仍以图片块 `referer` 作为 Referer。
+  Future<void> _loadImageSourceHeaders() async {
+    // book.sourceUrl 是来源键（sourceKey），不一定是 URL；书源地址取
+    // BookSource.bookSourceUrl，同源判断与 ReaderImageFlow.sourceUrl 均用它。
+    final sourceKey = widget.book.sourceUrl.trim();
+    Map<String, String>? headers;
+    String sourceHost = '';
+    if (sourceKey.isNotEmpty) {
+      try {
+        final source = await widget.controller.content.findSource(sourceKey);
+        final bookSourceUrl = source?.bookSourceUrl.trim() ?? '';
+        sourceHost = Uri.tryParse(bookSourceUrl)?.host ?? '';
+        final raw = source?.header;
+        if (raw != null && raw.trim().isNotEmpty) {
+          final decoded = jsonDecode(raw);
+          if (decoded is Map) {
+            final parsed = <String, String>{};
+            decoded.forEach((key, value) {
+              if (key is String && value is String) parsed[key] = value;
+            });
+            if (parsed.isNotEmpty) headers = parsed;
+          }
+        }
+      } catch (_) {
+        headers = null;
       }
-      final response = await request.close();
-      if (response.statusCode < 200 || response.statusCode >= 300) {
-        await response.drain<void>();
-        return null;
-      }
-      final builder = BytesBuilder(copy: false);
-      await for (final chunk in response) {
-        builder.add(chunk);
-      }
-      return builder.takeBytes();
-    } finally {
-      client.close(force: true);
+    }
+    if (!mounted || widget.book.sourceUrl.trim() != sourceKey) return;
+    if (_imageSourceHost != sourceHost ||
+        !_sameImageSourceHeaders(_imageSourceHeaders, headers)) {
+      setState(() {
+        _imageSourceHost = sourceHost;
+        _imageSourceHeaders = headers;
+      });
     }
   }
 
-  /// 当前章是否已下载。外部 [ReaderPage.onDownload] 回调不展示已下载态。
-  bool get _currentChapterDownloaded {
-    if (widget.onDownload != null) return false;
-    final manager = _downloadManager;
-    if (manager == null) return false;
-    return manager.isChapterDownloaded(widget.book.id, _chapterIndex);
-  }
-
-  /// 菜单「下载」：外部 [ReaderPage.onDownload] 优先，否则下载当前章到本地缓存。
-  Future<void> _downloadCurrentChapter() async {
-    final external = widget.onDownload;
-    if (external != null) {
-      external(widget.book);
-      return;
+  static bool _sameImageSourceHeaders(
+    Map<String, String>? a,
+    Map<String, String>? b,
+  ) {
+    if (a == null || b == null) return a == b;
+    if (a.length != b.length) return false;
+    for (final entry in a.entries) {
+      if (b[entry.key] != entry.value) return false;
     }
-    final index = _chapterIndex;
-    final manager = await _resolveDownloadManager();
-    if (!mounted) return;
-    if (manager == null) {
-      _showMessage('下载服务不可用，请稍后重试。');
-      return;
-    }
-    if (manager.isChapterDownloaded(widget.book.id, index)) {
-      _showMessage('本章已下载');
-      return;
-    }
-    _showMessage('正在下载本章…');
-    try {
-      await manager.downloadChapter(widget.book, index);
-    } catch (_) {
-      if (!mounted) return;
-      _showMessage('下载失败，请稍后重试。');
-      return;
-    }
-    if (!mounted) return;
-    if (manager.isChapterDownloaded(widget.book.id, index)) {
-      _showMessage('本章已下载');
-      return;
-    }
-    final error = manager.stateOf(widget.book.id, index)?.error;
-    _showMessage(
-      error == null || error.isEmpty ? '下载失败，请稍后重试。' : '下载失败：$error',
-    );
-  }
-
-  /// 菜单「下载整本」：按目录顺序把全部章节加入下载队列。
-  Future<void> _downloadWholeBook() async {
-    final manager = await _resolveDownloadManager();
-    if (!mounted) return;
-    if (manager == null) {
-      _showMessage('下载服务不可用，请稍后重试。');
-      return;
-    }
-    _showMessage('正在下载整本…');
-    try {
-      await manager.downloadBook(widget.book, toc: _toc);
-    } catch (_) {
-      if (!mounted) return;
-      _showMessage('下载整本失败，请稍后重试。');
-      return;
-    }
-    if (!mounted) return;
-    _showMessage('整本下载已结束');
+    return true;
   }
 
   KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
@@ -1551,9 +1614,9 @@ class _ReaderPageState extends State<ReaderPage>
       return KeyEventResult.handled;
     }
     if (!_readerFocus.hasPrimaryFocus) return KeyEventResult.ignored;
-    // F5：强制重拉目录与当前章（绕过本地缓存），桌面端没有下拉手势时使用。
+    // F5：刷新当前章（与顶栏刷新按钮同一语义），桌面端快捷键入口。
     if (key == LogicalKeyboardKey.f5) {
-      unawaited(_refreshToc());
+      unawaited(_refresh());
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.arrowLeft ||
@@ -1947,10 +2010,12 @@ class _ReaderPageState extends State<ReaderPage>
     ReaderThemePalette palette, {
     required bool compactLandscape,
   }) {
+    // 原地刷新（_refreshingInPlace）保持 chrome 现状：刷新中不应弹出顶/底栏。
+    // 首次加载、切章加载与错误态加载仍显示 chrome。
     final chromeVisible =
         _chromeVisible ||
         _chapter == null ||
-        _chapterLoading ||
+        (_chapterLoading && !_refreshingInPlace) ||
         _chapterError != null;
     final bottom = _buildBottomBar(
       palette,
@@ -1974,13 +2039,11 @@ class _ReaderPageState extends State<ReaderPage>
           : _buildTextDock(palette, bottom, compactLandscape: compactLandscape),
     );
     // 正文子树挂 GlobalKey：菜单显隐只改浮层可见性，不重建正文、不换结构。
+    // 刷新入口为顶栏独立按钮（点按刷新当前章），正文区不再包裹下拉刷新。
     final body = KeyedSubtree(
       key: _bodyHostKey,
-      child: RefreshIndicator(
-        key: const ValueKey('reader-content-refresh'),
-        onRefresh: _refreshChapter,
-        color: palette.accent,
-        backgroundColor: palette.surface,
+      child: KeyedSubtree(
+        key: const ValueKey('reader-content-body'),
         child: _buildBodyArea(mode: mode),
       ),
     );
@@ -2137,9 +2200,12 @@ class _ReaderPageState extends State<ReaderPage>
           height: compactLandscape ? 54 : 75,
           child: LayoutBuilder(
             builder: (context, constraints) {
-              // 顶栏按钮多时按可用宽度收缩触控区（下限 32），为书名保留至少
-              // 48 逻辑像素：窄屏加下载入口后也不把标题挤没或让整行溢出。
+              // 顶栏按钮多时按可用宽度收缩触控区（下限 24），为书名保留至少
+              // 48 逻辑像素：窄屏加下载入口与刷新按钮后也不把标题挤没或让
+              // 整行溢出。刷新按钮固定 44×44 热区（不压缩），单独从可用
+              // 宽度里预留。
               const double backSize = 48;
+              const double refreshSize = kModuMinTapTarget;
               const double logWidth = 40;
               const double titleMinWidth = 48;
               final actionCount =
@@ -2149,9 +2215,13 @@ class _ReaderPageState extends State<ReaderPage>
                   2 + // 夜间主题 + 本章书签
                   (widget.onOpenDetails != null ? 1 : 0);
               final fit =
-                  (constraints.maxWidth - backSize - logWidth - titleMinWidth) /
+                  (constraints.maxWidth -
+                      backSize -
+                      refreshSize -
+                      logWidth -
+                      titleMinWidth) /
                   actionCount;
-              final actionSize = fit.clamp(32.0, kModuMinTapTarget).toDouble();
+              final actionSize = fit.clamp(24.0, kModuMinTapTarget).toDouble();
               return Row(
                 children: [
                   _ChromeButton(
@@ -2228,6 +2298,7 @@ class _ReaderPageState extends State<ReaderPage>
                         ? () => unawaited(_toggleBookmark())
                         : null,
                   ),
+                  _buildRefreshButton(palette),
                   if (widget.onOpenDetails != null)
                     _ChromeButton(
                       icon: Icons.more_horiz_rounded,
@@ -2247,6 +2318,21 @@ class _ReaderPageState extends State<ReaderPage>
           ),
         ),
       ),
+    );
+  }
+
+  /// 顶栏独立刷新按钮（图文与文字共用）：点按刷新当前章。
+  ///
+  /// 刷新中 / 目录加载中 / 章节加载中禁用，避免重复触发；点击只清当前章
+  /// 正文缓存并重载当前章，保留阅读位置。
+  Widget _buildRefreshButton(ReaderThemePalette palette) {
+    return _RefreshButton(
+      key: const ValueKey<String>('reader-refresh-button'),
+      palette: palette,
+      size: kModuMinTapTarget,
+      refreshing: _refreshing,
+      enabled: !_refreshing && !_tocLoading && !_chapterLoading && !_leaving,
+      onTap: () => unawaited(_refresh()),
     );
   }
 
@@ -2273,7 +2359,7 @@ class _ReaderPageState extends State<ReaderPage>
                 focusNode: _backFocus,
               ),
               SizedBox(width: gap),
-              // 标题即目录入口：顶栏只保留「返回 | 标题 | 更多」，
+              // 标题即目录入口：顶栏只保留「返回 | 标题 | 刷新 | 更多」，
               // 章节信息不再在标题、目录按钮与章节下拉里重复三遍。
               Expanded(
                 child: Semantics(
@@ -2312,6 +2398,7 @@ class _ReaderPageState extends State<ReaderPage>
                 ),
               ),
               SizedBox(width: gap),
+              _buildRefreshButton(palette),
               _buildImageMenu(palette),
             ],
           ),
@@ -2340,12 +2427,12 @@ class _ReaderPageState extends State<ReaderPage>
             widget.onOpenDetails?.call(widget.book);
           case _ImageMenu.switchSource:
             widget.onSwitchSource?.call(widget.book);
-          case _ImageMenu.refresh:
-            unawaited(_refresh());
           case _ImageMenu.download:
-            unawaited(_downloadCurrentChapter());
+            // 下载统一由外部 [ReaderPage.onDownload] 打开整本下载面板；
+            // 未注入回调时菜单不展示下载入口。
+            widget.onDownload?.call(widget.book);
           case _ImageMenu.downloadBook:
-            unawaited(_downloadWholeBook());
+            widget.onDownload?.call(widget.book);
           case _ImageMenu.night:
             _toggleNight();
           case _ImageMenu.add:
@@ -2418,21 +2505,16 @@ class _ReaderPageState extends State<ReaderPage>
           enabled: widget.onSwitchSource != null,
           child: const Text('换源'),
         ),
-        PopupMenuItem(
-          value: _ImageMenu.refresh,
-          enabled: !_tocLoading && !_chapterLoading,
-          child: const Text('刷新'),
-        ),
-        PopupMenuItem(
-          value: _ImageMenu.download,
-          // 外部 onDownload 回调与内置下载管理器都可完成下载，菜单项恒可点击。
-          child: Text(_currentChapterDownloaded ? '已下载' : '下载'),
-        ),
-        PopupMenuItem(
-          value: _ImageMenu.downloadBook,
-          enabled: widget.onDownload == null,
-          child: const Text('下载整本'),
-        ),
+        if (widget.onDownload != null) ...[
+          PopupMenuItem(
+            value: _ImageMenu.download,
+            child: const Text('下载'),
+          ),
+          PopupMenuItem(
+            value: _ImageMenu.downloadBook,
+            child: const Text('下载整本'),
+          ),
+        ],
         PopupMenuItem(
           value: _ImageMenu.night,
           child: Text(_brightness == Brightness.dark ? '日间阅读' : '夜读'),
@@ -3155,7 +3237,10 @@ class _ReaderPageState extends State<ReaderPage>
         _imageMode ? '加载数据中...' : '正在加载目录…',
       );
     }
-    if (_tocError != null) {
+    // 旧目录仍可用且已有正文章节时，目录重载失败不遮挡已加载的正文；
+    // 只有在没有可读正文（或目录为空）时才由目录错误视图兜底。
+    final tocUnavailable = toc == null || toc.isEmpty;
+    if (_tocError != null && (_chapter == null || tocUnavailable)) {
       return _buildStatus(
         RegionStatusKind.error,
         '目录加载失败',
@@ -3197,7 +3282,8 @@ class _ReaderPageState extends State<ReaderPage>
         footer: SourceLogButton(log: _log, filter: '章节'),
       );
     }
-    if (_chapterLoading || chapter == null) {
+    // 正常刷新当前章期间保留旧正文与阅读位置（不切换为加载状态视图）。
+    if ((_chapterLoading && !_refreshingInPlace) || chapter == null) {
       return _buildStatus(
         RegionStatusKind.loading,
         _imageMode ? '加载数据中...' : '正在加载章节…',
@@ -3228,7 +3314,6 @@ class _ReaderPageState extends State<ReaderPage>
           child: Stack(
             fit: StackFit.expand,
             children: [
-              // 图文流同样允许内容不足一屏时下拉，用于强制刷新当前章。
               // 滚到底自动翻章：由外层监听滚动通知（不改图文流内部），
               // 阈值与防抖见 [_checkImageReachedEnd]。
               NotificationListener<ScrollMetricsNotification>(
@@ -3247,13 +3332,7 @@ class _ReaderPageState extends State<ReaderPage>
                     );
                     return false;
                   },
-                  child: ScrollConfiguration(
-                    behavior: ScrollConfiguration.of(context).copyWith(
-                      physics: const AlwaysScrollableScrollPhysics(
-                        parent: ClampingScrollPhysics(),
-                      ),
-                    ),
-                    child: ReaderImageFlow(
+                  child: ReaderImageFlow(
                       key: ValueKey(_chapterRevision),
                       chapter: chapter,
                       settings: _settings,
@@ -3266,13 +3345,17 @@ class _ReaderPageState extends State<ReaderPage>
                       onZoomChanged: _changeZoom,
                       imageLoader: _loggedImageLoader,
                       imageCache: _imageCache,
+                      imageService: widget.imageService,
+                      bookId: widget.book.id,
+                      sourceHeaders: _imageSourceHeaders,
+                      sourceHost: _imageSourceHost,
+                      sourceUrl: _sourceUrl,
                       fallbackFocusNode: _readerFocus,
                       chapterUrl: toc[_chapterIndex].url,
                       offlineReplay: _isOfflineComic,
                       rotationState: _rotation,
                       onRotationTargetChanged: _onRotationTargetChanged,
                     ),
-                  ),
                 ),
               ),
             ],
@@ -3439,13 +3522,10 @@ class _ReaderPageState extends State<ReaderPage>
         children: spreadChildren,
       ),
     );
-    // 分页内容高度等于视口，套一层始终可拖的滚动视图只为承接下拉刷新，
-    // 翻页手势（横向拖动与点击左右区）保持不变。
+    // 分页内容高度等于视口，套一层滚动视图承接翻页手势（横向拖动与点击
+    // 左右区）；刷新入口为顶栏独立按钮，不再依赖下拉手势。
     return SingleChildScrollView(
       key: const ValueKey('reader-paged-scroll'),
-      physics: const AlwaysScrollableScrollPhysics(
-        parent: ClampingScrollPhysics(),
-      ),
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         excludeFromSemantics: true,
@@ -3578,10 +3658,6 @@ class _ReaderPageState extends State<ReaderPage>
       child: MediaQuery.withNoTextScaling(
         child: SingleChildScrollView(
           controller: _scrollController,
-          // 允许内容不足一屏时也能下拉，用于强制刷新当前章。
-          physics: const AlwaysScrollableScrollPhysics(
-            parent: ClampingScrollPhysics(),
-          ),
           padding: EdgeInsets.fromLTRB(
             horizontalPadding,
             12,
@@ -3728,7 +3804,6 @@ enum _TrialExit { discard, add }
 enum _ImageMenu {
   details,
   switchSource,
-  refresh,
   download,
   downloadBook,
   night,
@@ -3939,6 +4014,66 @@ class _ChromeButton extends StatelessWidget {
         active: active ?? false,
         size: size,
         outlined: outlined,
+      ),
+    );
+  }
+}
+
+/// 顶栏独立刷新按钮：默认 22px 刷新图标；刷新中换成 20px 进度环并禁用。
+/// 目录 / 章节加载或刷新中禁用，图标按 38% 透明度显示。
+class _RefreshButton extends StatelessWidget {
+  const _RefreshButton({
+    super.key,
+    required this.palette,
+    required this.refreshing,
+    required this.enabled,
+    required this.onTap,
+    this.size = kModuMinTapTarget,
+  });
+
+  final ReaderThemePalette palette;
+  final bool refreshing;
+  final bool enabled;
+  final VoidCallback onTap;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    final Widget icon;
+    if (refreshing) {
+      icon = SizedBox(
+        width: 20,
+        height: 20,
+        child: CircularProgressIndicator(
+          strokeWidth: 2,
+          color: palette.accent,
+          // 减少动效时不用旋转动画，改为静态弧线。
+          value: reduceMotion ? 0.72 : null,
+        ),
+      );
+    } else {
+      icon = const Icon(Icons.refresh_rounded, size: 22);
+    }
+    return Semantics(
+      label: refreshing ? '正在刷新' : '刷新',
+      button: true,
+      enabled: enabled,
+      container: true,
+      excludeSemantics: true,
+      onTap: enabled ? onTap : null,
+      child: IconButton(
+        tooltip: '刷新',
+        onPressed: enabled ? onTap : null,
+        style: _readerIconStyle(palette, size: size).copyWith(
+          foregroundColor: WidgetStateProperty.resolveWith((states) {
+            if (states.contains(WidgetState.disabled)) {
+              return palette.text.withValues(alpha: 0.38);
+            }
+            return palette.text;
+          }),
+        ),
+        icon: icon,
       ),
     );
   }

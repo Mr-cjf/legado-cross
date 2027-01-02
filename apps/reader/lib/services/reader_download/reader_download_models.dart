@@ -15,12 +15,14 @@ enum ReaderDownloadStatus {
   /// 已暂停：当前章抓取完成后不再继续，可由下载管理器继续。
   paused,
 
-  /// 目录全部章节已缓存（补齐之后不再有未缓存章节；此前的失败章节如果已经
-  /// 重试补齐，同样记为 completed，见 [errorCount] 的累计语义）。
+  /// 目录全部章节已缓存，且（开启图片下载时）全部图片已固定到离线层
+  /// （此前的失败章节 / 图片如果已经重试补齐，同样记为 completed，见
+  /// [errorCount] 的累计语义）。
   completed,
 
-  /// 已跑完全部章节，目录中仍有未缓存章节且累计过失败（已缓存章节保留，
-  /// 可再次开始 / 继续补齐；补齐后转为 [completed]）。
+  /// 已跑完全部章节，目录中仍有未缓存章节或未固定的图片且累计过失败
+  /// （已缓存章节与已固定图片保留，可再次开始 / 继续补齐；补齐后转为
+  /// [completed]）。
   completedWithErrors,
 
   /// 用户取消：停止调度，已缓存章节保留。
@@ -57,12 +59,16 @@ class ReaderDownloadProgress {
     this.done = 0,
     this.currentIndex = -1,
     this.errorCount = 0,
+    this.imagesTotal = 0,
+    this.imagesDone = 0,
+    this.imagesFailed = 0,
+    this.imagesUnpinned = 0,
     this.status = ReaderDownloadStatus.idle,
     required this.updatedAt,
   });
 
   /// 持久化数据自带的格式版本。
-  static const int schemaVersion = 1;
+  static const int schemaVersion = 2;
 
   /// 书籍 id（与书架条目、章节缓存主键一致）。
   final String bookId;
@@ -82,6 +88,29 @@ class ReaderDownloadProgress {
   /// 只增不减：失败章节被重试补齐后计数不清零，因此**不能**用它判定终态，
   /// 终态由 [status] 体现（全部章节已缓存即 [completed]）。
   final int errorCount;
+
+  /// 本轮扫描发现的图片总数（按章节去重后的可缓存 http(s) 图片块）。
+  final int imagesTotal;
+
+  /// 本轮已离线可用的图片数（离线固定层命中且字节校验通过，或本次取图并
+  /// 固定到离线层成功）。
+  final int imagesDone;
+
+  /// 本轮获取 / 校验失败的「坏图」数（网络失败、非法图片等字节不可用的
+  /// 情况）。每次新一轮扫描会重新统计；失败图片同样累计进 [errorCount]。
+  /// 字节可用但未固定到离线层的数量单独记在 [imagesUnpinned]。
+  final int imagesFailed;
+
+  /// 本轮字节可用但未固定到离线层的图片数：离线固定层 pin 失败 / 超配额
+  /// （降级写入可淘汰层，返回 warning），或离线层原有文件为空 / 损坏、回退
+  /// 重下后覆盖 pin 仍失败。这些图片可在线阅读但离线不可靠，与坏图
+  /// （[imagesFailed]）区分展示，供 UI 提示「未固定」。每次新一轮扫描重新
+  /// 统计；未固定图片同样累计进 [errorCount]。
+  ///
+  /// 不齐图片总数 = imagesFailed + imagesUnpinned（正常跑完一轮时
+  /// `imagesDone + imagesFailed + imagesUnpinned == imagesTotal`）。
+  /// 旧持久化记录缺该字段时按 0 回退。
+  final int imagesUnpinned;
 
   final ReaderDownloadStatus status;
 
@@ -110,11 +139,27 @@ class ReaderDownloadProgress {
     return copyWith(status: ReaderDownloadStatus.paused, currentIndex: -1);
   }
 
+  /// v1 → v2 迁移语义：v1 只下载正文，没有图片进度；其 `completed` /
+  /// `completedWithErrors` 不能代表图片已离线。迁移为 `paused`（图片计数
+  /// 为 0），等待用户继续 / 重新开始：下载循环会按目录重扫，已缓存正文的
+  /// 章节只补图片、不重抓正文。其余状态原样保留（running 在恢复时再降级）。
+  ReaderDownloadProgress migratedFromV1() {
+    if (status == ReaderDownloadStatus.completed ||
+        status == ReaderDownloadStatus.completedWithErrors) {
+      return copyWith(status: ReaderDownloadStatus.paused, currentIndex: -1);
+    }
+    return this;
+  }
+
   ReaderDownloadProgress copyWith({
     int? total,
     int? done,
     int? currentIndex,
     int? errorCount,
+    int? imagesTotal,
+    int? imagesDone,
+    int? imagesFailed,
+    int? imagesUnpinned,
     ReaderDownloadStatus? status,
     DateTime? updatedAt,
   }) {
@@ -124,6 +169,10 @@ class ReaderDownloadProgress {
       done: done ?? this.done,
       currentIndex: currentIndex ?? this.currentIndex,
       errorCount: errorCount ?? this.errorCount,
+      imagesTotal: imagesTotal ?? this.imagesTotal,
+      imagesDone: imagesDone ?? this.imagesDone,
+      imagesFailed: imagesFailed ?? this.imagesFailed,
+      imagesUnpinned: imagesUnpinned ?? this.imagesUnpinned,
       status: status ?? this.status,
       updatedAt: updatedAt ?? this.updatedAt,
     );
@@ -138,6 +187,10 @@ class ReaderDownloadProgress {
       'done': done,
       'currentIndex': currentIndex,
       'errorCount': errorCount,
+      'imagesTotal': imagesTotal,
+      'imagesDone': imagesDone,
+      'imagesFailed': imagesFailed,
+      'imagesUnpinned': imagesUnpinned,
       'updatedAt': updatedAt.millisecondsSinceEpoch,
     };
   }
@@ -160,6 +213,13 @@ class ReaderDownloadProgress {
         fallback: -1,
       ).clamp(-1, 1 << 30),
       errorCount: jsonInt(map['errorCount'], fallback: 0).clamp(0, 1 << 30),
+      imagesTotal: jsonInt(map['imagesTotal'], fallback: 0).clamp(0, 1 << 30),
+      imagesDone: jsonInt(map['imagesDone'], fallback: 0).clamp(0, 1 << 30),
+      imagesFailed: jsonInt(map['imagesFailed'], fallback: 0).clamp(0, 1 << 30),
+      imagesUnpinned: jsonInt(
+        map['imagesUnpinned'],
+        fallback: 0,
+      ).clamp(0, 1 << 30),
       updatedAt: DateTime.fromMillisecondsSinceEpoch(updatedAtMs),
     );
   }
@@ -172,6 +232,10 @@ class ReaderDownloadProgress {
       other.done == done &&
       other.currentIndex == currentIndex &&
       other.errorCount == errorCount &&
+      other.imagesTotal == imagesTotal &&
+      other.imagesDone == imagesDone &&
+      other.imagesFailed == imagesFailed &&
+      other.imagesUnpinned == imagesUnpinned &&
       other.status == status &&
       other.updatedAt.millisecondsSinceEpoch ==
           updatedAt.millisecondsSinceEpoch;
@@ -183,6 +247,10 @@ class ReaderDownloadProgress {
     done,
     currentIndex,
     errorCount,
+    imagesTotal,
+    imagesDone,
+    imagesFailed,
+    imagesUnpinned,
     status,
     updatedAt.millisecondsSinceEpoch,
   );
@@ -191,5 +259,6 @@ class ReaderDownloadProgress {
   String toString() =>
       'ReaderDownloadProgress(bookId: $bookId, status: ${status.name}, '
       'done: $done/$total, currentIndex: $currentIndex, '
-      'errorCount: $errorCount)';
+      'errorCount: $errorCount, images: $imagesDone/$imagesTotal, '
+      'imagesFailed: $imagesFailed, imagesUnpinned: $imagesUnpinned)';
 }

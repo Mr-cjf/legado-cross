@@ -2,16 +2,25 @@
 /// 取消、进度通知与持久化恢复，并与章节预加载互斥。
 ///
 /// 纯逻辑层（[ChangeNotifier]）：不依赖 Widget，也不直接发起网络请求——章节
-/// 抓取与缓存写入都交给注入的 [ReaderContentRepository]，这里只负责调度。
-/// 因此单章抓取无法被中止：暂停 / 取消只在当前章抓取完成后停止后续章节。
+/// 抓取与缓存写入都交给注入的 [ReaderContentRepository]，图片抓取与离线
+/// 固定交给注入的 [ReaderImageService]，这里只负责调度。
+/// 因此单章抓取 / 单张图片下载无法被中止：暂停 / 取消只在当前章抓取完成
+/// 后、以及图片批次的边界（worker 取下一张图片前）停止后续工作。
 library;
 
 import 'dart:async';
+import 'dart:convert';
 
-import 'package:flutter/foundation.dart' show ChangeNotifier;
+import 'package:flutter/foundation.dart' show ChangeNotifier, debugPrint;
 
+import '../../core/parser/content_blocks.dart';
+import '../../features/reader/data/reader_cache_stats.dart';
 import '../../features/reader/data/reader_content_repository.dart';
+import '../../features/reader/data/reader_image_headers.dart';
+import '../../features/reader/data/reader_image_service.dart';
+import '../../features/reader/data/reader_image_uri.dart';
 import '../../features/reader/data/reader_models.dart';
+import '../../features/reader/data/reader_settings.dart';
 import 'reader_download_bridge.dart';
 import 'reader_download_models.dart';
 import 'reader_download_store.dart';
@@ -47,6 +56,10 @@ class ReaderDownloadManager extends ChangeNotifier {
     required this._store,
     ReaderDownloadBridge? bridge,
     DateTime Function()? clock,
+    this._imageService,
+    this._settings = const ReaderSettings(),
+    this._settingsOf,
+    this._cacheStats,
   }) : _bridge = bridge ?? ReaderDownloadBridge(),
        _clock = clock ?? DateTime.now;
 
@@ -54,6 +67,25 @@ class ReaderDownloadManager extends ChangeNotifier {
   final ReaderDownloadStore _store;
   final ReaderDownloadBridge _bridge;
   final DateTime Function() _clock;
+
+  /// 统一图片服务（main 注入）；为 null 时只下载正文，不触碰图片。
+  final ReaderImageService? _imageService;
+
+  /// 固定设置（测试注入）；[settingsOf] 优先。
+  final ReaderSettings _settings;
+  final ReaderSettings Function()? _settingsOf;
+
+  /// 缓存占用统计服务（main 注入，与图片服务共用同一缓存实例与存储）；
+  /// 为 null（测试或精简装配）时 [cacheStats] 返回全 0 快照。
+  final ReaderCacheStatsService? _cacheStats;
+
+  /// 当前生效的设置：**只在每轮下载循环开头读取一次**（[settingsOf] 每轮调用
+  /// 一次）。循环进行中修改设置（如「是否含图 / 图片并发数」）不会影响本轮
+  /// 已取到的快照，要到下一轮（重新开始 / 继续）才生效。
+  ReaderSettings get _currentSettings => _settingsOf?.call() ?? _settings;
+
+  /// 持久化写入串行队列：图片 worker 并发完成时避免旧快照后写覆盖新快照。
+  Future<void> _saveTail = Future<void>.value();
 
   /// 每本书的最新进度（内存真源，与持久化保持同步）。
   final Map<String, ReaderDownloadProgress> _progress =
@@ -93,6 +125,14 @@ class ReaderDownloadManager extends ChangeNotifier {
   /// 是否有任意一本书正在下载。
   bool get hasRunningDownload =>
       _progress.values.any((value) => value.status.isActive);
+
+  /// 缓存占用统计（供缓存管理页）：可淘汰图片层 / 离线固定层 / 整本下载
+  /// 章节正文三项字节数。只读，不修改任何缓存内容。
+  Future<ReaderCacheStats> cacheStats() async {
+    final service = _cacheStats;
+    if (service == null) return ReaderCacheStats.zero;
+    return service.snapshot();
+  }
 
   // -------------------------------------------------------------------------
   // 开始 / 暂停 / 继续 / 取消
@@ -286,6 +326,10 @@ class ReaderDownloadManager extends ChangeNotifier {
             total: toc.length,
             done: toc.length,
             currentIndex: -1,
+            imagesTotal: 0,
+            imagesDone: 0,
+            imagesFailed: 0,
+            imagesUnpinned: 0,
             updatedAt: _clock(),
           ),
         );
@@ -296,25 +340,99 @@ class ReaderDownloadManager extends ChangeNotifier {
         await _stopForeground(bookId);
         return;
       }
+      // 每轮循环开头读取一次设置（循环中途修改到下一轮才生效）。
+      final settings = _currentSettings;
+      final imageService = _imageService;
+      final includeImages =
+          imageService != null && settings.downloadIncludeImages;
+      final imageConcurrency = settings.downloadImageConcurrency.clamp(1, 8);
+      final bookHash = bookHashOf(bookId);
+      var sourceHeaders = const <String, String>{};
+      Uri? sourceUri;
+      if (includeImages) {
+        final source = await _loadImageSource(ref);
+        sourceHeaders = source.headers;
+        sourceUri = source.uri;
+      }
+      if (_shouldStop(bookId)) {
+        await _stopForeground(bookId);
+        return;
+      }
       await _applyAndPersist(
-        _progressOf(bookId).copyWith(total: toc.length, updatedAt: _clock()),
+        _progressOf(bookId).copyWith(
+          total: toc.length,
+          // 新一轮扫描：图片进度按本轮实际发现重新统计（errorCount 仍累计）。
+          imagesTotal: 0,
+          imagesDone: 0,
+          imagesFailed: 0,
+          imagesUnpinned: 0,
+          updatedAt: _clock(),
+        ),
       );
       await _startForeground(job, toc.length);
 
       // 目录范围内最近一次读到的已缓存章节集合，循环结束时用它判定终态。
       var cachedNow = <int>{};
+      final images = _ImageCounters();
+      // 本轮已计数的图片地址：跨章同一 URL 只处理一次（per-round 去重）。
+      final seenImages = <String>{};
       for (var index = 0; index < toc.length; index++) {
         if (_shouldStop(bookId)) break;
         final cached = await _content.cachedChapterIndexes(bookId);
         cachedNow = cached;
+        final chapterUrl = _chapterUrlOf(toc, index, ref.bookUrl);
         if (cached.contains(index)) {
-          // 已缓存章节直接跳过，不重复抓取。
+          // 已缓存章节不重抓正文；但开启图片下载时要补该章缺失的离线图片。
           await _applyAndPersist(
             _progressOf(bookId).copyWith(
               done: _doneCount(cached, toc.length),
               updatedAt: _clock(),
             ),
           );
+          if (includeImages) {
+            List<({Uri uri, ContentBlock block})> entries = const [];
+            var chapterReadFailed = false;
+            try {
+              // 已缓存章节的 loadChapterFor 命中章节缓存（纯本地读取，不联网）。
+              final chapter = await _content.loadChapterFor(ref, index);
+              entries = _imageEntriesOf(chapter, chapterUrl);
+            } catch (error) {
+              // 已缓存章节读取失败（缓存损坏等）不能静默当作「该章无图」：
+              // 计一次图片失败并留痕，终态由未齐的图片计数体现为
+              // completedWithErrors，下次重新开始 / 继续会再尝试补图。
+              chapterReadFailed = true;
+              entries = const [];
+              debugPrint(
+                'ReaderDownloadManager: 已缓存章节读取失败，图片无法确认齐全 '
+                'book=$bookId index=$index error=$error',
+              );
+            }
+            if (chapterReadFailed) {
+              images.failed += 1;
+              await _applyAndPersist(
+                _progressOf(bookId).copyWith(
+                  imagesFailed: images.failed,
+                  errorCount: _progressOf(bookId).errorCount + 1,
+                  updatedAt: _clock(),
+                ),
+              );
+            }
+            if (_shouldStop(bookId)) break;
+            final pendingImages = _dedupeAcrossChapters(entries, seenImages);
+            if (pendingImages.isNotEmpty) {
+              await _downloadChapterImages(
+                bookId: bookId,
+                bookHash: bookHash,
+                entries: pendingImages,
+                service: imageService,
+                sourceHeaders: sourceHeaders,
+                sourceUri: sourceUri,
+                pageUri: Uri.tryParse(chapterUrl),
+                concurrency: imageConcurrency,
+                counters: images,
+              );
+            }
+          }
           continue;
         }
         await _applyAndPersist(
@@ -325,8 +443,9 @@ class ReaderDownloadManager extends ChangeNotifier {
           ),
         );
         var failed = false;
+        ChapterText? chapter;
         try {
-          final chapter = await _content.loadChapterFor(ref, index);
+          chapter = await _content.loadChapterFor(ref, index);
           if (chapter.content.isEmpty && !chapter.hasBlocks) failed = true;
         } catch (_) {
           // 单章失败不中断整本下载：记录后继续后续章节。
@@ -343,6 +462,24 @@ class ReaderDownloadManager extends ChangeNotifier {
             updatedAt: _clock(),
           ),
         );
+        if (includeImages && !failed && chapter != null) {
+          final entries = _imageEntriesOf(chapter, chapterUrl);
+          final pendingImages = _dedupeAcrossChapters(entries, seenImages);
+          if (pendingImages.isNotEmpty && !_shouldStop(bookId)) {
+            await _downloadChapterImages(
+              bookId: bookId,
+              bookHash: bookHash,
+              entries: pendingImages,
+              service: imageService,
+              sourceHeaders: sourceHeaders,
+              sourceUri: sourceUri,
+              pageUri: Uri.tryParse(chapterUrl),
+              concurrency: imageConcurrency,
+              counters: images,
+            );
+          }
+        }
+        if (_shouldStop(bookId)) break;
         await _updateForeground(job, toc.length);
       }
 
@@ -351,19 +488,26 @@ class ReaderDownloadManager extends ChangeNotifier {
         return;
       }
       final finished = _progressOf(bookId);
-      // 终态按「目录章节是否全部已缓存」判定：失败章节补齐后应记为
-      // completed（errorCount 是累计失败次数，只增不减，不能作为终态依据），
-      // 仍有未缓存章节且累计过失败才记为 completedWithErrors。
+      // 终态只看「结果是否齐全」：目录为空，或目录内章节全部已缓存且（开启
+      // 图片下载时）本轮没有坏图、也没有未固定图片，才记为 completed；否则
+      // completedWithErrors，留待下次重新开始 / 继续补齐。
+      // errorCount 是累计失败次数（只增不减），不参与终态判定：失败章节 /
+      // 图片重试补齐后即转为 completed。
       final allCached =
-          toc.isNotEmpty && _doneCount(cachedNow, toc.length) == toc.length;
-      final status =
-          allCached || finished.errorCount == 0
-              ? ReaderDownloadStatus.completed
-              : ReaderDownloadStatus.completedWithErrors;
+          toc.isEmpty || _doneCount(cachedNow, toc.length) == toc.length;
+      final allImagesOk =
+          !includeImages || (images.failed == 0 && images.unpinned == 0);
+      final status = allCached && allImagesOk
+          ? ReaderDownloadStatus.completed
+          : ReaderDownloadStatus.completedWithErrors;
       await _applyAndPersist(
         finished.copyWith(
           status: status,
           currentIndex: -1,
+          imagesTotal: images.total,
+          imagesDone: images.done,
+          imagesFailed: images.failed,
+          imagesUnpinned: images.unpinned,
           updatedAt: _clock(),
         ),
       );
@@ -400,6 +544,228 @@ class ReaderDownloadManager extends ChangeNotifier {
   }
 
   // -------------------------------------------------------------------------
+  // 图片下载（离线固定层）
+  // -------------------------------------------------------------------------
+
+  /// 章节页地址：目录项 url；相对地址按书籍地址解析为绝对 URL。
+  String _chapterUrlOf(List<ChapterInfo> toc, int index, String bookUrl) {
+    final raw = index >= 0 && index < toc.length ? toc[index].url.trim() : '';
+    final candidate = raw.isNotEmpty ? raw : bookUrl.trim();
+    final parsed = Uri.tryParse(candidate);
+    if (parsed == null) return candidate;
+    if (parsed.hasScheme) return parsed.toString();
+    final base = Uri.tryParse(bookUrl.trim());
+    if (base != null && base.hasScheme) {
+      return base.resolveUri(parsed).toString();
+    }
+    return candidate;
+  }
+
+  /// 章节中可离线缓存的图片清单（按绝对 URL 去重；data:/base64 等返回 null
+  /// 的块由 [cacheableImageUri] 过滤）。
+  List<({Uri uri, ContentBlock block})> _imageEntriesOf(
+    ChapterText chapter,
+    String chapterUrl,
+  ) {
+    final entries = <({Uri uri, ContentBlock block})>[];
+    final seen = <String>{};
+    for (final block in chapter.blocks) {
+      if (block.type != ContentBlock.typeImage) continue;
+      final uri = cacheableImageUri(block, chapterUrl);
+      if (uri == null) continue;
+      if (!seen.add(uri.toString())) continue;
+      entries.add((uri: uri, block: block));
+    }
+    return entries;
+  }
+
+  /// 读取书源静态请求头（`header` JSON）与书源地址；失败时返回空头与
+  /// 仅按来源键解析出的 sourceUri，至少保证 blockReferer / pageUri 可用。
+  Future<({Map<String, String> headers, Uri? uri})> _loadImageSource(
+    ContentBookRef ref,
+  ) async {
+    var headers = const <String, String>{};
+    Uri? sourceUri = Uri.tryParse(ref.sourceUrl.trim());
+    try {
+      final source = await _content.findSource(ref.sourceUrl);
+      final raw = source?.header;
+      if (raw != null && raw.trim().isNotEmpty) {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map) {
+          final parsed = <String, String>{};
+          decoded.forEach((key, value) {
+            if (key is String && value is String) parsed[key] = value;
+          });
+          if (parsed.isNotEmpty) headers = parsed;
+        }
+      }
+      final sourceBookUrl = source?.bookSourceUrl.trim() ?? '';
+      final parsedUri = Uri.tryParse(sourceBookUrl);
+      if (parsedUri != null && parsedUri.scheme.isNotEmpty) {
+        sourceUri = parsedUri;
+      }
+    } catch (_) {
+      // 书源读取/解析失败只影响图片请求头，不阻断下载。
+    }
+    return (headers: headers, uri: sourceUri);
+  }
+
+  /// 并发下载一章的图片（worker 池，并发数 = 设置值，1..8）。
+  ///
+  /// - 离线固定层命中且字节校验合法则直接计成功、不重复取图；离线层为空 /
+  ///   损坏文件按未固定处理，回退 [ImageTier.evictable] 取图后 pin 覆盖修复；
+  /// - 每张图片独立捕获异常，失败不中断同章其余图片；
+  /// - 每个 worker 取下一张前检查暂停 / 取消（图片边界检查点）；
+  /// - 在线程内即时写回 imagesDone / imagesFailed / imagesUnpinned 与累计
+  ///   errorCount（坏图与未固定都计失败，但分字段便于 UI 区分展示）。
+  Future<void> _downloadChapterImages({
+    required String bookId,
+    required String bookHash,
+    required List<({Uri uri, ContentBlock block})> entries,
+    required ReaderImageService service,
+    required Map<String, String> sourceHeaders,
+    required Uri? sourceUri,
+    required Uri? pageUri,
+    required int concurrency,
+    required _ImageCounters counters,
+  }) async {
+    if (entries.isEmpty) return;
+    counters.total += entries.length;
+    await _applyAndPersist(
+      _progressOf(bookId).copyWith(
+        imagesTotal: counters.total,
+        updatedAt: _clock(),
+      ),
+    );
+    var next = 0;
+    Future<void> worker() async {
+      while (true) {
+        if (_shouldStop(bookId)) return;
+        if (next >= entries.length) return;
+        final entry = entries[next];
+        next += 1;
+        var outcome = _ImageOutcome.failed;
+        try {
+          final headers = buildImageRequestHeaders(
+            targetUri: entry.uri,
+            sourceHeaders: sourceHeaders,
+            blockReferer: entry.block.referer,
+            sourceUri: sourceUri,
+            pageUri: pageUri,
+          );
+          outcome = await _ensureImagePinned(
+            service: service,
+            bookHash: bookHash,
+            uri: entry.uri,
+            headers: headers,
+          );
+        } catch (_) {
+          outcome = _ImageOutcome.failed;
+        }
+        if (outcome == _ImageOutcome.done) {
+          counters.done += 1;
+          await _applyAndPersist(
+            _progressOf(bookId).copyWith(
+              imagesDone: counters.done,
+              updatedAt: _clock(),
+            ),
+          );
+        } else if (outcome == _ImageOutcome.unpinned) {
+          // 字节可用但未固定到离线层：计「未固定」（与坏图区分），同样计入
+          // 累计失败 errorCount 并留待下次补图。
+          counters.unpinned += 1;
+          await _applyAndPersist(
+            _progressOf(bookId).copyWith(
+              imagesUnpinned: counters.unpinned,
+              errorCount: _progressOf(bookId).errorCount + 1,
+              updatedAt: _clock(),
+            ),
+          );
+        } else {
+          counters.failed += 1;
+          await _applyAndPersist(
+            _progressOf(bookId).copyWith(
+              imagesFailed: counters.failed,
+              errorCount: _progressOf(bookId).errorCount + 1,
+              updatedAt: _clock(),
+            ),
+          );
+        }
+      }
+    }
+
+    final workers = concurrency < entries.length
+        ? concurrency
+        : entries.length;
+    await Future.wait(<Future<void>>[
+      for (var i = 0; i < workers; i++) worker(),
+    ]);
+  }
+
+  /// 确保单张图片已固定在离线层，返回 [done] / [unpinned] / [failed]。
+  ///
+  /// 1. 快查离线固定层：[ReaderImageOfflineStore.lookup] 只判断文件存在，不
+  ///    校验内容；这里读字节并校验非空且 magic bytes 合法（[isSupportedImageBytes]）
+  ///    才计已固定。空文件 / 损坏文件按「未固定」处理，回退重下覆盖修复。
+  /// 2. 离线层缺失或损坏时不走 `ensure(tier: offline)`（其离线命中不做 magic
+  ///    校验，空 / 坏文件会被当作命中），改走 `ensure(tier: evictable)` 从可
+  ///    淘汰层或网络取合法字节，再手动 [ReaderImageOfflineStore.pin]：
+  ///    - pin 成功：损坏文件被覆盖修复，计已固定；
+  ///    - pin 失败 / 超配额 / 抛异常：字节可用但未固定，计 unpinned；
+  ///    - 取图失败或字节校验不通过：计坏图 failed。
+  Future<_ImageOutcome> _ensureImagePinned({
+    required ReaderImageService service,
+    required String bookHash,
+    required Uri uri,
+    required ImageRequestHeaders headers,
+  }) async {
+    final pinned = await service.offlineStore.lookup(bookHash, uri);
+    if (pinned != null) {
+      List<int> bytes;
+      try {
+        bytes = await pinned.readAsBytes();
+      } catch (_) {
+        bytes = const <int>[];
+      }
+      if (bytes.isNotEmpty && isSupportedImageBytes(bytes)) {
+        return _ImageOutcome.done;
+      }
+      // 离线层文件为空 / 损坏：按未固定处理，走下方回退取图并 pin 覆盖修复。
+    }
+    final result = await service.ensure(
+      uri,
+      headers,
+      bookHash: bookHash,
+      tier: ImageTier.evictable,
+    );
+    if (!result.success) return _ImageOutcome.failed;
+    final bytes = result.bytes;
+    if (bytes == null || bytes.isEmpty || !isSupportedImageBytes(bytes)) {
+      // 可淘汰层也可能残留坏文件：字节不合法一律按坏图计，不写入离线层。
+      return _ImageOutcome.failed;
+    }
+    var repinned = false;
+    try {
+      repinned = await service.offlineStore.pin(bookHash, uri, bytes);
+    } catch (_) {
+      repinned = false;
+    }
+    return repinned ? _ImageOutcome.done : _ImageOutcome.unpinned;
+  }
+
+  /// 跨章去重：本轮已经计数的图片地址不再重复下载 / 计数。
+  List<({Uri uri, ContentBlock block})> _dedupeAcrossChapters(
+    List<({Uri uri, ContentBlock block})> entries,
+    Set<String> seen,
+  ) {
+    final unique = <({Uri uri, ContentBlock block})>[];
+    for (final entry in entries) {
+      if (seen.add(entry.uri.toString())) unique.add(entry);
+    }
+    return unique;
+  }
+
+  // -------------------------------------------------------------------------
   // 进度与持久化
   // -------------------------------------------------------------------------
 
@@ -415,10 +781,19 @@ class ReaderDownloadManager extends ChangeNotifier {
 
   Future<void> _applyAndPersist(ReaderDownloadProgress next) async {
     _apply(next);
+    // 图片 worker 会并发完成：持久化按提交顺序串行，避免旧快照后写覆盖新快照。
+    final previous = _saveTail;
+    final gate = Completer<void>();
+    _saveTail = gate.future;
     try {
-      await _store.save(next);
-    } catch (_) {
-      // 持久化失败不改变内存状态，也不打断下载循环：状态仍以内存为真源。
+      await previous;
+      try {
+        await _store.save(next);
+      } catch (_) {
+        // 持久化失败不改变内存状态，也不打断下载循环：状态仍以内存为真源。
+      }
+    } finally {
+      if (!gate.isCompleted) gate.complete();
     }
   }
 
@@ -476,4 +851,24 @@ class ReaderDownloadManager extends ChangeNotifier {
     _disposed = true;
     super.dispose();
   }
+}
+
+/// 单轮下载循环的图片计数（按本轮扫描重新统计，失败图片另累计进 errorCount）。
+class _ImageCounters {
+  int total = 0;
+  int done = 0;
+  int failed = 0;
+  int unpinned = 0;
+}
+
+/// 单张图片的处理结果。
+enum _ImageOutcome {
+  /// 已固定在离线层（离线层命中且字节校验通过，或本次取图并 pin 成功）。
+  done,
+
+  /// 字节可用但未固定到离线层（pin 失败 / 超配额 / 异常）。
+  unpinned,
+
+  /// 获取或校验失败（坏图 / 网络失败）。
+  failed,
 }

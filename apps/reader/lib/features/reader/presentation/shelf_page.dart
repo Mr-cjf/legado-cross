@@ -13,6 +13,7 @@ import '../data/reader_models.dart';
 import '../data/source_import_service.dart';
 import 'add_source_dialog.dart';
 import 'book_cover.dart';
+import 'reader_cache_management_page.dart';
 import 'reader_theme.dart';
 import 'region_status.dart';
 import 'settings_page.dart' show SettingsEntrySource, SettingsGroupId;
@@ -43,6 +44,8 @@ class ShelfPage extends StatefulWidget {
     this.appUpdateManager,
     this.appUpdateScheduler,
     this.keepAliveController,
+    this.cacheStatsReader,
+    this.clearEvictableCache,
     this.onOpenDiscover,
     this.onOpenSearch,
     this.onOpenSources,
@@ -84,6 +87,13 @@ class ShelfPage extends StatefulWidget {
 
   /// 后台保活控制器；为 null 时设置页「后台保活」分组显示未接入说明。
   final KeepAliveController? keepAliveController;
+
+  /// 缓存占用读取回调（壳层注入 `ReaderDownloadManager.cacheStats`）；
+  /// 为 null 时不显示缓存管理入口（保持既有组装与测试不变）。
+  final ReaderCacheStatsReader? cacheStatsReader;
+
+  /// 清理可淘汰图片缓存（壳层注入 `ReaderImageCache.clear`）；为 null 时清理按钮禁用。
+  final Future<void> Function()? clearEvictableCache;
 
   @override
   State<ShelfPage> createState() => _ShelfPageState();
@@ -297,6 +307,8 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
   }) async {
     _closeDrawerIfOverlay();
     final controller = widget.controller;
+    final cacheLabel = await _loadCacheLabel();
+    if (!mounted) return;
     await openSettingsRoute(
       context,
       config: SettingsRouteConfig(
@@ -309,10 +321,43 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
         agentController: widget.agentController,
         appUpdateManager: widget.appUpdateManager,
         keepAliveController: widget.keepAliveController,
+        cacheLabel: cacheLabel,
+        // 管理页返回后入口行重读摘要：清理可淘汰缓存后摘要不再停留旧占用。
+        cacheLabelReader: _loadCacheLabel,
+        onOpenCache: widget.cacheStatsReader == null
+            ? null
+            : _openCacheManagement,
       ),
       group: group,
       source: source,
       hand: controller.settings.sidebarHand,
+    );
+  }
+
+  /// 读取缓存占用摘要：未注入统计回调时为 null，读取失败显示「读取失败」。
+  Future<String?> _loadCacheLabel() async {
+    final reader = widget.cacheStatsReader;
+    if (reader == null) return null;
+    try {
+      final stats = await reader();
+      return formatReaderCacheBytes(stats.totalBytes);
+    } catch (_) {
+      return '读取失败';
+    }
+  }
+
+  /// 打开缓存管理页：只清理可淘汰图片缓存（固定保留 / 按书清理本期不做）。
+  Future<void> _openCacheManagement() async {
+    final reader = widget.cacheStatsReader;
+    if (reader == null || !mounted) return;
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => ReaderCacheManagementPage(
+          statsReader: reader,
+          settingsReader: () => widget.controller.settings,
+          clearEvictable: widget.clearEvictableCache,
+        ),
+      ),
     );
   }
 
