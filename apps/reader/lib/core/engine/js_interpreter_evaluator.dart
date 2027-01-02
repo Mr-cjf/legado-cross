@@ -19,8 +19,10 @@
 ///   属性），脚本 `$$$.url = ...` 不再因全局缺失抛 ReferenceError；写入只在
 ///   本次求值内可见，不跨求值保留；
 /// - Legado 书详页全局 `infoMap`：每次求值注入一个新的可读写 JS 对象，并带
-///   no-op `save()`（部分书源脚本写 `infoMap["频道"] = ...; infoMap.save()`），
-///   属性读写只作用于本次求值内的对象，不写入任何持久存储；
+///   Map 方法组 `get` / `put` / `remove` / `putAll` / `set` / `containsKey` /
+///   `containsValue` / `isEmpty` / `size` / `clear` 与 no-op `save()` /
+///   `saveNow()`（部分书源脚本写 `infoMap["频道"] = ...; infoMap.save()`），
+///   属性读写与方法只作用于本次求值内的对象，不写入任何持久存储；
 /// - `java.log(...)` 日志桥，写入 [JsEvaluationResult.logs]；
 /// - `java.toast(message)` 受限消息桥：只在显式注入 [sourceFormToast] 的
 ///   表单本地求值会话中注入（见 [JsSourceFormActions] 与
@@ -148,6 +150,28 @@
 ///   `[object Promise]` 当作正文）；不是单个受支持 JS 表达式的插值返回
 ///   明确诊断。
 ///
+/// Legado 分析上下文全局 `rssArticle` / `fromBookInfo`（别名
+/// `isFromBookInfo`）/ `paraIndex` / `paraData`：每次求值显式注入（缺省
+/// false / false / 0 / 空串），写入不回写宿主。
+///
+/// 规则内可调用的分析 / 设置成员（均为 `java` 成员，当前实现策略）：
+/// - `java.evalJS(jsStr, result?)`：在当前解释器内递归求值（深度上限
+///   [maxEvalJsDepth]，脚本长度沿用 [maxScriptLength]）；`result` 传入时只在
+///   本次嵌套求值期间临时覆盖全局 `result`，结束后恢复；内层脚本声明的
+///   全局名计入本次求值清理集合；
+/// - `java.setBaseUrl(url)` / `java.setRedirectUrl(url)`：受限地址设置，只
+///   接受与可信来源（`sourceUrl`，缺失回退初始 `baseUrl`）同 scheme / host /
+///   有效端口的 http(s) 地址，拒绝 userinfo、控制字符与跨源目标；`setBaseUrl`
+///   同步更新本次求值的 `baseUrl` 全局，`java.initUrl()` 返回当前基准地址；
+/// - `java.setLocal(key, value)`：与 `java.put` 共用同一 [JsRuleVariablesView]
+///   （JS 语义字符串化、写入失败降级为日志）；
+/// - `java.reGetBook()` / `java.refreshTocUrl()`：重新取书 / 刷新目录地址的
+///   宿主回调桥；未注入对应回调时按 `E_CAPABILITY_UNSUPPORTED` 上报；
+/// - `java.getStrResponse()`：返回本次求值最近一次成功响应的脱敏响应对象
+///   （与 `java.connect` 同结构）；尚未成功请求时返回 null；
+/// - `source.refreshJSLib()`：剔除当前解释器缓存条目，下次求值重新预检 /
+///   拉取书源 `jsLib`。
+///
 /// 求值前对实际 JS 代码调用 [adaptLegacyHostExpression]（位于任何 IIFE
 /// 包裹之前），只为受支持的旧式同步宿主写法注入 `await`：`java.ajax`、
 /// `java.connect`（含 `.getBody()` / `.body` 成员链，改写为
@@ -245,6 +269,8 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
     this.readBookConfig,
     this.themeConfig,
     this.themeMode,
+    this.onReGetBook,
+    this.onRefreshTocUrl,
   });
 
   /// `cookie.*` 桥使用的 Cookie 存储。
@@ -336,6 +362,18 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
   /// 未提供 [onToast] 时是否仍注入 no-op 的 `java.toast` / `java.longToast`。
   final bool enableToast;
 
+  /// `java.reGetBook()` 的宿主回调（重新拉取书籍详情）。
+  ///
+  /// 默认 null：成员仍注入，但固定按 `E_CAPABILITY_UNSUPPORTED` 上报并返回
+  /// null（与 `source.login()` 同一做法），不静默吞掉，也不发起任何刷新。
+  final void Function()? onReGetBook;
+
+  /// `java.refreshTocUrl()` 的宿主回调（重新解析目录地址）。
+  ///
+  /// 默认 null：成员仍注入，但固定按 `E_CAPABILITY_UNSUPPORTED` 上报并返回
+  /// null；注入时同步调用回调（异常被吞掉并上报 `E_JS_EXCEPTION`）。
+  final void Function()? onRefreshTocUrl;
+
   /// 是否注入 `org.jsoup.Jsoup` 桥（`org.jsoup.Jsoup.parse(html)`）。
   ///
   /// 默认 false：不注入 `org` 全局对象，默认注入表与既有行为保持不变。
@@ -398,6 +436,9 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
 
   /// 单次求值结果的最大总长度（字符）。
   static const int maxOutputLength = 262144;
+
+  /// `java.evalJS` 嵌套求值的最大深度（含最外层调用）。
+  static const int maxEvalJsDepth = 8;
 
   /// 单次求值最多收集的宿主诊断条数。
   ///
@@ -646,7 +687,22 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
     // 必须回到干净的全局作用域，否则 `let` / `const` / `class` 重声明会直接
     // 抛 SyntaxError）。null 表示脚本解析不了，无法判断全局写入，求值后剔除
     // 缓存条目。
-    final declaredNames = _scriptGlobalNames(code);
+    var declaredNames = _scriptGlobalNames(code);
+    // `java.evalJS` 内层脚本声明的全局名也计入清理集合；内层脚本无法解析时
+    // 按「无法判断全局写入」处理，求值后剔除缓存条目。
+    var declaredNamesUnknown = declaredNames == null;
+    void recordEvalJsGlobals(String nestedCode) {
+      if (declaredNamesUnknown) return;
+      final nested = _scriptGlobalNames(nestedCode);
+      if (nested == null) {
+        declaredNamesUnknown = true;
+        return;
+      }
+      final current = declaredNames;
+      if (current == null) return;
+      declaredNames = <String>{...current, ...nested};
+    }
+    final initialDeclaredNames = declaredNames;
     // 解释器复用：`JSInterpreter` 的固定开销（BytecodeVM + 内建 globals +
     // jsLib 预检/求值）按 (sourceKey, jsLib, enableToast, enableJsoup, cookie
     // 桥) 缓存；下面所有与本次内容、上下文、预算绑定的状态逐个重建。
@@ -680,6 +736,14 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
     interpreter.setGlobal('src', context.src ?? '');
     interpreter.setGlobal('nextChapterUrl', context.nextChapterUrl ?? '');
     interpreter.setGlobal('chapters', _buildJsChaptersGlobal(context));
+    // Legado 分析上下文全局：`rssArticle` / `fromBookInfo`（别名
+    // `isFromBookInfo`）/ `paraIndex` / `paraData`。每次求值显式覆盖，缺省
+    // 分别为 false / false / 0 / 空串，脚本引用不再抛 ReferenceError。
+    interpreter.setGlobal('rssArticle', context.rssArticle);
+    interpreter.setGlobal('fromBookInfo', context.fromBookInfo);
+    interpreter.setGlobal('isFromBookInfo', context.fromBookInfo);
+    interpreter.setGlobal('paraIndex', context.paraIndex);
+    interpreter.setGlobal('paraData', context.paraData ?? '');
     // `book` / `chapter` 显式设置或清除：缓存命中的解释器可能带着上一次求值
     // 的值，不能沿用「非空才设置」，否则缺省上下文的求值会读到旧书 / 旧章节。
     // `book` 由求值器按当前上下文重建（含 getVariable / putVariable 等函数
@@ -763,6 +827,9 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
         'get',
         httpBridge.bridgeFor('get', onDenied: onHostError),
       );
+      // `java.getStrResponse()`：同步返回本次求值最近一次成功响应的脱敏
+      // 响应对象（与 `java.connect` 同结构）；尚未成功请求时返回 null。
+      javaBridge['getStrResponse'] = _strResponseBridge(httpBridge);
     }
     // 规则临时变量桥：`put` 同步写入；`get` 单参普通键只读本次变量视图
     // （未命中绝不发请求），明确 URL / 显式路径 / 多参形态才委托网络 get。
@@ -772,6 +839,134 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
       onHostError: onHostError,
     );
     javaBridge['put'] = _rulePutBridge(ruleVariableView, logs);
+    // Legado `java.setLocal(key, value)`：与 `java.put` 共用同一变量视图与
+    // 字符串化口径（失败降级为日志，不上报宿主诊断）。
+    javaBridge['setLocal'] = _ruleSetLocalBridge(ruleVariableView, logs);
+    // 规则内可修改的基准 / 重定向地址：`java.setBaseUrl(url)` 同步更新本次
+    // 求值的 `baseUrl` 全局；`java.setRedirectUrl(url)` 只影响相对地址解析
+    // 基准；`java.initUrl()` 返回当前基准地址。可信来源取 `sourceUrl`，缺失
+    // 时回退初始 `baseUrl`；跨源 / userinfo / 控制字符一律脱敏拒绝。
+    var currentBaseUrl = context.baseUrl;
+    String? currentRedirectUrl;
+    final trustedAnalysisOrigin = _parseCookieOrigin(
+      (context.sourceUrl ?? '').trim().isEmpty
+          ? context.baseUrl
+          : context.sourceUrl!,
+    );
+    String? validateAnalysisUrl(dynamic raw, String member) {
+      if (raw is! String) {
+        onHostError(RuleDiagnosticCode.jsException, member);
+        return null;
+      }
+      final text = raw.trim();
+      if (text.isEmpty ||
+          text.length > 8192 ||
+          _hasControlCharacters(text) ||
+          _authorityHasAtSign(text)) {
+        onHostError(RuleDiagnosticCode.jsException, member);
+        return null;
+      }
+      final parsed = Uri.tryParse(text);
+      if (parsed == null) {
+        onHostError(RuleDiagnosticCode.jsException, member);
+        return null;
+      }
+      // 相对地址按当前重定向地址（未设置时按当前 baseUrl）解析。
+      final baseUri = Uri.tryParse(currentRedirectUrl ?? currentBaseUrl);
+      final resolved = baseUri == null ? parsed : baseUri.resolveUri(parsed);
+      final origin = _parseCookieOrigin(resolved.toString());
+      if (origin == null ||
+          trustedAnalysisOrigin == null ||
+          origin.scheme != trustedAnalysisOrigin.scheme ||
+          origin.host != trustedAnalysisOrigin.host ||
+          origin.port != trustedAnalysisOrigin.port) {
+        onHostError(RuleDiagnosticCode.permissionDenied, member);
+        return null;
+      }
+      return resolved.toString();
+    }
+
+    dynamic setBaseUrl([dynamic raw]) {
+      final value = validateAnalysisUrl(raw, 'setBaseUrl');
+      if (value == null) return null;
+      currentBaseUrl = value;
+      interpreter.setGlobal('baseUrl', value);
+      return null;
+    }
+
+    dynamic setRedirectUrl([dynamic raw]) {
+      final value = validateAnalysisUrl(raw, 'setRedirectUrl');
+      if (value == null) return null;
+      currentRedirectUrl = value;
+      return null;
+    }
+
+    dynamic initUrl([dynamic unused]) => currentBaseUrl;
+    javaBridge['setBaseUrl'] = setBaseUrl;
+    javaBridge['setRedirectUrl'] = setRedirectUrl;
+    javaBridge['initUrl'] = initUrl;
+    // `java.reGetBook()` / `java.refreshTocUrl()`：宿主刷新回调桥，未注入
+    // 回调时固定按能力不支持上报。
+    javaBridge['reGetBook'] = _refreshCallbackBridge(
+      onReGetBook,
+      'reGetBook',
+      onHostError,
+    );
+    javaBridge['refreshTocUrl'] = _refreshCallbackBridge(
+      onRefreshTocUrl,
+      'refreshTocUrl',
+      onHostError,
+    );
+    // `java.evalJS(jsStr, result?)`：在当前解释器内递归求值（深度预算）。
+    var evalJsDepth = 0;
+    dynamic evalJs([dynamic jsStr = _unset, dynamic resultArg = _unset]) {
+      if (evalJsDepth >= maxEvalJsDepth) {
+        onHostError(RuleDiagnosticCode.resourceLimit, 'evalJS');
+        return null;
+      }
+      if (jsStr is! String) {
+        onHostError(RuleDiagnosticCode.jsException, 'evalJS');
+        return null;
+      }
+      if (jsStr.length > maxScriptLength) {
+        onHostError(RuleDiagnosticCode.resourceLimit, 'evalJS');
+        return null;
+      }
+      execution.checkActive();
+      String? overrideResult;
+      if (!identical(resultArg, _unset) && resultArg != null) {
+        try {
+          overrideResult = _jsStringOf(resultArg);
+        } catch (_) {
+          onHostError(RuleDiagnosticCode.jsException, 'evalJS');
+          return null;
+        }
+        if (overrideResult.length > maxOutputLength) {
+          onHostError(RuleDiagnosticCode.resourceLimit, 'evalJS');
+          return null;
+        }
+      }
+      // 内层脚本声明的全局名先计入清理集合（求值中途抛错也可能已声明）。
+      recordEvalJsGlobals(jsStr);
+      final previousResult = interpreter.getGlobal('result');
+      evalJsDepth++;
+      try {
+        if (overrideResult != null) {
+          interpreter.setGlobal('result', overrideResult);
+        }
+        return interpreter.eval(jsStr);
+      } catch (_) {
+        onHostError(RuleDiagnosticCode.jsException, 'evalJS');
+        return null;
+      } finally {
+        evalJsDepth--;
+        if (overrideResult != null) {
+          interpreter.setGlobal('result', previousResult);
+        }
+      }
+    }
+
+    javaBridge['evalJS'] = evalJs;
     // 受限 WebView 桥：只在显式注入适配器且书源基址可校验时开放。每次调用只
     // 渲染一次，失败按稳定错误码脱敏拒绝，不联网、不重放脚本。
     final webViewBridge = _webViewBridgeFor(context, onHostError);
@@ -825,6 +1020,15 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
       loginInfo: context.sourceLoginInfo,
       variableStore: variableStore,
       loginStore: loginStore,
+      // `source.refreshJSLib()`：剔除当前解释器缓存条目，下次求值重新
+      // 预检 / 拉取书源 jsLib（本次求值已装入的库函数仍留在全局作用域）。
+      onRefreshJsLib: () {
+        entry.libraryLoaded = false;
+        entry.libraryCode = null;
+        entry.libraryDiagnostic = null;
+        entry.libraryNames = const <String>{};
+        cacheStore.discard(entry);
+      },
       onHostError: onHostError,
     );
     // `java.getSource()`：返回书源只读快照对象（与 `source` 全局同一口径、
@@ -933,10 +1137,10 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
     unawaited(execution.stopped.then((_) => cleanup()));
     // 求值前已存在的全局名：本次脚本声明的名字若与它重名（宿主注入、内建
     // 对象、库函数），求值后不删除，避免把宿主桥或内建对象删掉。
-    final preexistingGlobals = declaredNames == null
+    final preexistingGlobals = initialDeclaredNames == null
         ? const <String>{}
         : <String>{
-            for (final name in declaredNames)
+            for (final name in initialDeclaredNames)
               if (interpreter.hasGlobal(name)) name,
           };
     try {
@@ -987,13 +1191,18 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
     // 失败时直接剔除条目——半途停止的求值可能留下悬挂帧与残留 Promise，
     // 绝不复用被污染的解释器。脚本声明了与库函数同名的全局时同样剔除，因为
     // 库函数已被遮蔽且无法就地恢复。
+    final currentDeclaredNames = declaredNames;
     final shadowedLibrary =
-        declaredNames != null && declaredNames.any(entry.libraryNames.contains);
-    if (scriptError != null || declaredNames == null || shadowedLibrary) {
+        currentDeclaredNames != null &&
+        currentDeclaredNames.any(entry.libraryNames.contains);
+    if (scriptError != null ||
+        currentDeclaredNames == null ||
+        declaredNamesUnknown ||
+        shadowedLibrary) {
       cacheStore.discard(entry);
     } else {
       final removable = <String>[
-        for (final name in declaredNames)
+        for (final name in currentDeclaredNames)
           if (!preexistingGlobals.contains(name) &&
               !_hostGlobalNames.contains(name) &&
               !entry.libraryNames.contains(name))
@@ -1185,6 +1394,11 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
     'src',
     'nextChapterUrl',
     'chapters',
+    'rssArticle',
+    'fromBookInfo',
+    'isFromBookInfo',
+    'paraIndex',
+    'paraData',
     'Env',
     'book',
     'chapter',
@@ -2029,6 +2243,78 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
         target.startsWith('../');
   }
 
+  /// `java.setLocal(key, value)` 同步桥：与 `java.put` 共用同一变量视图与
+  /// 字符串化口径（失败降级为日志、不上报宿主诊断、不抛出）。
+  static dynamic _ruleSetLocalBridge(JsRuleVariablesView view, List<String> logs) {
+    dynamic setLocal([
+      dynamic key = _unset,
+      dynamic value = _unset,
+      dynamic c = _unset,
+      dynamic d = _unset,
+      dynamic e = _unset,
+      dynamic f = _unset,
+      dynamic g = _unset,
+      dynamic h = _unset,
+    ]) {
+      if (identical(key, _unset) || key == null || identical(value, _unset)) {
+        logs.add('[js] java.setLocal 实参缺失，已忽略本次写入');
+        return null;
+      }
+      final String keyText;
+      final String valueText;
+      try {
+        keyText = _jsStringOf(key);
+        valueText = _jsStringOf(value);
+      } catch (_) {
+        logs.add('[js] java.setLocal 实参无法字符串化，已忽略本次写入');
+        return null;
+      }
+      switch (view.set(keyText, valueText)) {
+        case JsRuleVariableWriteResult.written:
+          return null;
+        case JsRuleVariableWriteResult.resourceLimit:
+          logs.add('[js] java.setLocal 变量超出容量上限，已忽略本次写入');
+          return null;
+        case JsRuleVariableWriteResult.invalidKey:
+        case JsRuleVariableWriteResult.invalidValue:
+        case JsRuleVariableWriteResult.closed:
+          logs.add('[js] java.setLocal 变量键无效或变量表已关闭，已忽略本次写入');
+          return null;
+      }
+    }
+
+    return setLocal;
+  }
+
+  /// `java.reGetBook()` / `java.refreshTocUrl()` 宿主回调桥：未注入回调时按
+  /// `E_CAPABILITY_UNSUPPORTED` 上报；回调异常被吞掉并上报 `E_JS_EXCEPTION`。
+  static dynamic _refreshCallbackBridge(
+    void Function()? callback,
+    String member,
+    void Function(String code, String member) onHostError,
+  ) {
+    dynamic invoke([dynamic unused]) {
+      if (callback == null) {
+        onHostError(RuleDiagnosticCode.capabilityUnsupported, member);
+        return null;
+      }
+      try {
+        callback();
+      } catch (_) {
+        onHostError(RuleDiagnosticCode.jsException, member);
+      }
+      return null;
+    }
+
+    return invoke;
+  }
+
+  /// `java.getStrResponse()`：返回本次求值最近一次成功响应的脱敏响应对象。
+  static dynamic _strResponseBridge(JsHttpBridge bridge) {
+    dynamic getStrResponse([dynamic unused]) => bridge.lastResponseObject();
+    return getStrResponse;
+  }
+
   /// `java.put(key, value)` 同步桥：按 JS 语义 `String()` 字符串化实参后写入
   /// 本次求值的变量视图（Legado 的 `java.put` 接受任意类型值：数组按
   /// `join(',')` 拼接、对象为 `[object Object]`、数字/布尔按字面量），多余
@@ -2493,25 +2779,162 @@ class _CookieOrigin {
   final int port;
 }
 
-/// 构造 Legado 书详页全局 `infoMap`：一个可读写属性的 JS 对象，附带 no-op
-/// `save()`。
+/// 构造 Legado 书详页全局 `infoMap`：一个可读写属性的 JS 对象，附带 Map
+/// 风格方法组与 no-op `save()` / `saveNow()`。
 ///
-/// 每次求值传入一个新的 `Map`，由 JS 宿主转成独立的 JS 对象：属性写入只作用
-/// 于本次求值内的那个对象，不回写宿主、也不跨求值保留。`save()` 接受至多
-/// 8 个任意实参并返回 null（Legado 同名成员用于持久化，本层不写任何存储），
-/// 不抛异常、不上报诊断、不回显参数原文。
-Map<String, dynamic> _buildJsInfoMapGlobal() {
-  dynamic save([
-    dynamic a,
-    dynamic b,
-    dynamic c,
-    dynamic d,
-    dynamic e,
-    dynamic f,
-    dynamic g,
-    dynamic h,
-  ]) => null;
-  return <String, dynamic>{'save': save};
+/// 每次求值新建一个对象：属性读写与方法只作用于本次求值内的那个对象，不回写
+/// 宿主、也不跨求值保留。方法以不可枚举、不可写、不可配置定义，因此
+/// `for..in`、`Object.keys`、`size()`、`isEmpty()`、`clear()` 与 `putAll`
+/// 只看到脚本写入的数据属性。
+///
+/// 方法语义（当前实现策略，非 Legado 原文）：
+/// - `get(key)`：取数据属性值，缺失返回 null；
+/// - `put(key, value)`：写入并返回旧值（缺失为 null）；
+/// - `set(key, value)`：写入并返回 null；
+/// - `remove(key)`：删除并返回旧值（缺失为 null）；
+/// - `putAll(obj)`：复制实参对象（JS 对象）的全部可枚举自有属性，返回 null；
+/// - `containsKey(key)` / `containsValue(value)` / `isEmpty()` / `size()`：
+///   只看可枚举自有数据属性；`containsValue` 按原始值相等或对象同一性比较；
+/// - `clear()`：删除全部可枚举自有数据属性，返回 null；
+/// - `save(...)` / `saveNow(...)`：no-op，接受至多 8 个任意实参并返回 null
+///   （不写任何存储、不抛异常、不上报诊断、不回显参数原文）。
+///
+/// 键按 JS 属性键字符串化（字符串原样、数字/布尔按字面量）；对象键忽略。
+JSObject _buildJsInfoMapGlobal() {
+  final object = JSValueFactory.object();
+
+  void defineMethod(
+    String name,
+    int expectedArgs,
+    JSValue Function(List<JSValue> args) impl,
+  ) {
+    object.defineProperty(
+      name,
+      PropertyDescriptor(
+        value: JSNativeFunction(
+          functionName: name,
+          expectedArgs: expectedArgs,
+          nativeImpl: impl,
+        ),
+        writable: false,
+        enumerable: false,
+        configurable: false,
+      ),
+    );
+  }
+
+  List<String> dataKeys() => object.getPropertyNames(enumerableOnly: true);
+
+  String? keyOf(JSValue? value) {
+    if (value == null || value.isUndefined || value.isNull) return null;
+    if (value is JSString) return value.value;
+    if (value is JSBoolean) return value.value ? 'true' : 'false';
+    if (value is JSNumber) {
+      final number = value.value;
+      if (!number.isFinite) return number.toString();
+      if (number == number.truncateToDouble()) return number.toInt().toString();
+      return number.toString();
+    }
+    return null;
+  }
+
+  defineMethod('get', 1, (args) {
+    final key = keyOf(args.isEmpty ? null : args[0]);
+    if (key == null || !dataKeys().contains(key)) {
+      return JSValueFactory.nullValue();
+    }
+    return object.getProperty(key);
+  });
+
+  defineMethod('put', 2, (args) {
+    final key = keyOf(args.isNotEmpty ? args[0] : null);
+    if (key == null) return JSValueFactory.nullValue();
+    final value = args.length > 1 ? args[1] : JSValueFactory.undefined();
+    final had = dataKeys().contains(key);
+    final previous = had
+        ? object.getProperty(key)
+        : JSValueFactory.nullValue();
+    object.setProperty(key, value);
+    return previous;
+  });
+
+  defineMethod('set', 2, (args) {
+    final key = keyOf(args.isNotEmpty ? args[0] : null);
+    if (key == null) return JSValueFactory.nullValue();
+    final value = args.length > 1 ? args[1] : JSValueFactory.undefined();
+    object.setProperty(key, value);
+    return JSValueFactory.nullValue();
+  });
+
+  defineMethod('remove', 1, (args) {
+    final key = keyOf(args.isEmpty ? null : args[0]);
+    if (key == null || !dataKeys().contains(key)) {
+      return JSValueFactory.nullValue();
+    }
+    final previous = object.getProperty(key);
+    object.deleteProperty(key);
+    return previous;
+  });
+
+  defineMethod('putAll', 1, (args) {
+    final source = args.isEmpty ? null : args[0];
+    if (source is JSObject) {
+      for (final key in source.getPropertyNames(enumerableOnly: true)) {
+        object.setProperty(key, source.getProperty(key));
+      }
+    }
+    return JSValueFactory.nullValue();
+  });
+
+  defineMethod('containsKey', 1, (args) {
+    final key = keyOf(args.isEmpty ? null : args[0]);
+    return JSValueFactory.boolean(key != null && dataKeys().contains(key));
+  });
+
+  defineMethod('containsValue', 1, (args) {
+    final target = args.isEmpty ? null : args[0];
+    for (final key in dataKeys()) {
+      if (_jsValueEquals(object.getProperty(key), target)) {
+        return JSValueFactory.boolean(true);
+      }
+    }
+    return JSValueFactory.boolean(false);
+  });
+
+  defineMethod(
+    'isEmpty',
+    0,
+    (args) => JSValueFactory.boolean(dataKeys().isEmpty),
+  );
+
+  defineMethod(
+    'size',
+    0,
+    (args) => JSValueFactory.number(dataKeys().length),
+  );
+
+  defineMethod('clear', 0, (args) {
+    for (final key in dataKeys()) {
+      object.deleteProperty(key);
+    }
+    return JSValueFactory.nullValue();
+  });
+
+  JSValue noOp(List<JSValue> args) => JSValueFactory.nullValue();
+  defineMethod('save', 0, noOp);
+  defineMethod('saveNow', 0, noOp);
+  return object;
+}
+
+/// JS 值相等判定：`undefined` / `null` 按类型相等，对象按同一性，其余按原始值。
+bool _jsValueEquals(JSValue left, JSValue? right) {
+  if (right == null) return left.isUndefined;
+  if (left.isUndefined || right.isUndefined) {
+    return left.isUndefined && right.isUndefined;
+  }
+  if (left.isNull || right.isNull) return left.isNull && right.isNull;
+  if (left is JSObject || right is JSObject) return identical(left, right);
+  return left.primitiveValue == right.primitiveValue;
 }
 
 /// 构造 Legado 环境对象全局 `Env`：每次求值一个全新的可读写 JS 对象，属性写入
