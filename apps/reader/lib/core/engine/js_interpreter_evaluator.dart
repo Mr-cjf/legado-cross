@@ -38,6 +38,17 @@
 ///   求值用本次实际初始内容（与全局 `result` 同源）新建一个隔离实例，只做
 ///   本地选择器匹配，拒绝 `@js:` / `<js>` / `{{}}` / 正则 / XPath / JSONPath
 ///   等未支持能力，拒绝一律复用 [onHostError] 上报脱敏诊断；
+/// - 本地文件 / 解压 / 字体 / 只读配置桥（`java.getFile` / `readTxtFile` /
+///   `readFile` / `deleteFile` / `downloadFile`、`java.unzipFile` /
+///   `getTxtInFolder` / `getZip*Content` 等、`java.queryTTF` /
+///   `queryBase64TTF` / `replaceFont`、`java.getReadBookConfig(Map)` /
+///   `getThemeConfig(Map)` / `getThemeMode`）：默认全部为关闭态（成员存在，
+///   调用固定按 `E_CAPABILITY_UNSUPPORTED` 拒绝，不抛 ReferenceError）。本地
+///   文件 / 归档桥只在显式注入白名单根目录 [jsLocalDirectories] 时开放，路径
+///   校验走受限路径沙盒（越界 / `..` / 符号链接逃逸 / 大小超限原子拒绝）；
+///   字体桥只在显式注入 [fontLayer] 时开放；只读配置桥的数据只来自调用方投影
+///   （[readBookConfig] / [themeConfig] / [themeMode]），不含凭据，且每次调用
+///   返回深拷贝快照；`downloadFile` 当前不绑定网络下载，固定按未接入能力拒绝；
 /// - `cache.getFromMemory` / `cache.putMemory` / `cache.deleteMemory` 内存桥
 ///   （见 [InMemoryJsHostCache]，按内部 `sourceKey` 分区）；显式注入
 ///   [JsDiskCache] 时叠加磁盘桥 `cache.get` / `cache.put` / `cache.delete`
@@ -182,6 +193,9 @@ import '../contracts/rule_engine.dart';
 import '../contracts/source_http_client.dart';
 import '../contracts/source_web_view.dart';
 import 'in_memory_js_host_cache.dart';
+import 'js_archive_bridge.dart';
+import 'js_file_bridge.dart';
+import 'js_font_bridge.dart';
 import 'js_interpreter_cache.dart';
 import 'js_async_host.dart';
 import 'js_browser_await_bridge.dart';
@@ -196,6 +210,7 @@ import 'js_host_await.dart';
 import 'js_http_bridge.dart';
 import 'js_jsoup_bridge.dart';
 import 'js_library_scope.dart';
+import 'js_read_config_bridge.dart';
 import 'js_reading_context.dart';
 import 'js_rule_variables.dart';
 import 'js_sleep_bridge.dart';
@@ -225,6 +240,11 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
     this.enableToast = false,
     this.enableJsoup = false,
     this.interpreterCache,
+    this.jsLocalDirectories = const <String>[],
+    this.fontLayer,
+    this.readBookConfig,
+    this.themeConfig,
+    this.themeMode,
   });
 
   /// `cookie.*` 桥使用的 Cookie 存储。
@@ -330,6 +350,33 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
   /// 每次求值新建求值器），需要显式传入 worker 级缓存才能在多次求值之间
   /// 真正复用。
   final JsInterpreterCache? interpreterCache;
+
+  /// `java.getFile` / `readTxtFile` / `readFile` / `deleteFile` 与
+  /// `java.unzipFile` / `getZipStringContent` 等本地文件 / 解压桥的白名单根目录。
+  ///
+  /// 默认空：本地文件与归档桥保持关闭态（成员存在，调用固定按
+  /// `E_CAPABILITY_UNSUPPORTED` 拒绝），不降级为任意文件访问。只有调用方显式
+  /// 给出白名单根目录时才开放；相对路径按第一个根目录解析，越界 / `..` /
+  /// 控制字符按 `E_PERMISSION_DENIED` 拒绝（见 `js_local_path_sandbox.dart`）。
+  final List<String> jsLocalDirectories;
+
+  /// `java.queryTTF` / `queryBase64TTF` / `replaceFont` 使用的阅读器字体层。
+  ///
+  /// 默认 null：本仓库没有可接入的字体层，字体桥保持关闭态（成员存在，调用
+  /// 固定按 `E_CAPABILITY_UNSUPPORTED` 拒绝，不伪造字体名）。
+  final JsFontLayer? fontLayer;
+
+  /// `java.getReadBookConfig(Map)` 的只读投影数据。
+  ///
+  /// 由调用方投影注入（必须自行剔除凭据、令牌、存储路径等敏感字段）；
+  /// null 时对应成员返回 null。本层不读设置文件、不访问存储或网络。
+  final Map<String, Object?>? readBookConfig;
+
+  /// `java.getThemeConfig(Map)` 的只读投影数据（注入约束同 [readBookConfig]）。
+  final Map<String, Object?>? themeConfig;
+
+  /// `java.getThemeMode()` 的返回值；null 时用桥的默认值（0）。
+  final Object? themeMode;
 
   /// 未显式注入 [interpreterCache] 时使用的自持缓存（按实例隔离）。
   ///
@@ -785,6 +832,37 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
     // `java.getTag()`：复用 `source.getTag()`（书源名称，未配置时为空串）。
     javaBridge['getSource'] = () => sourceBridge;
     javaBridge['getTag'] = sourceBridge['getTag'];
+    // 本地文件 / 解压受限桥（`java.getFile` / `readTxtFile` / `readFile` /
+    // `deleteFile` / `downloadFile` 与 `java.unzipFile` / `getTxtInFolder` /
+    // `getZip*Content` 等）：默认关闭态（成员存在，调用按
+    // `E_CAPABILITY_UNSUPPORTED` 拒绝）；只有显式注入 [jsLocalDirectories]
+    // 白名单根目录时才开放，路径越界 / 符号链接逃逸 / 大小超限一律原子拒绝。
+    // `downloadFile` 当前不绑定网络下载，固定按未接入能力拒绝。
+    javaBridge.addAll(
+      JsFileBridge(
+        allowedDirectories: jsLocalDirectories,
+      ).buildMembers(onError: onHostError),
+    );
+    javaBridge.addAll(
+      JsArchiveBridge(
+        allowedDirectories: jsLocalDirectories,
+      ).buildMembers(onError: onHostError),
+    );
+    // 字体桥（`queryTTF` / `queryBase64TTF` / `replaceFont`）：默认关闭态；
+    // 仅在显式注入 [fontLayer] 时开放，诊断不回显 URL 与字体名。
+    javaBridge.addAll(
+      JsFontBridge(layer: fontLayer).buildMembers(onError: onHostError),
+    );
+    // 只读配置桥（`getReadBookConfig(Map)` / `getThemeConfig(Map)` /
+    // `getThemeMode`）：数据只来自调用方投影（[readBookConfig] /
+    // [themeConfig] / [themeMode]），每次调用返回深拷贝快照，不回写宿主。
+    javaBridge.addAll(
+      JsReadConfigBridge(
+        readBookConfig: readBookConfig,
+        themeConfig: themeConfig,
+        themeMode: themeMode,
+      ).buildMembers(onError: onHostError),
+    );
     interpreter.setGlobal('java', javaBridge);
     // Jsoup 桥：仅在显式开启 [enableJsoup] 时注入 `org` 全局对象，默认注入
     // 表不变；只做本地解析与 CSS 选择，不联网、不执行脚本。
