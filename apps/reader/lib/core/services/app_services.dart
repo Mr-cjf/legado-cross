@@ -26,6 +26,7 @@ import '../engine/source_rate_limiter.dart';
 import '../engine/system_proxy_provider.dart';
 import '../impl/default_book_source_validator.dart';
 import '../impl/in_memory_book_source_repository.dart';
+import '../logging/app_logger.dart';
 import '../models/book_source.dart';
 import '../parser/parser.dart';
 import 'discover_catalog_cache.dart';
@@ -96,6 +97,7 @@ class AppServicesConfig {
     this.checkerSearchKeyword = '',
     this.checkerPerSourceTimeout = const Duration(seconds: 20),
     this.jsEvaluationMode = JsEvaluationMode.inProcess,
+    this.logger = NoopLogger.instance,
   });
 
   /// HTTP 日志容量上限。
@@ -124,6 +126,11 @@ class AppServicesConfig {
   /// 默认 [JsEvaluationMode.inProcess]，保证测试与 FakeAsync 不被 worker
   /// isolate 干扰；生产启动路径（`main.dart`）显式传 [JsEvaluationMode.worker]。
   final JsEvaluationMode jsEvaluationMode;
+
+  /// 统一日志记录器（结构化事件入口）；默认 [NoopLogger.instance]，不记录事件。
+  ///
+  /// 生命周期归装配入口所有，本配置只负责透传，不关闭该记录器。
+  final AppLogger logger;
 }
 
 /// 公共应用服务聚合器（供 MCP Server、调试 WS Server、阅读器共用）。
@@ -147,9 +154,11 @@ class AppServices {
     this.staticExternalSources = false,
     this.discoverCatalogCache,
     this.browser,
+    this.logger = NoopLogger.instance,
     SourceDiagnosticStore? diagnosticStore,
     SourceIssueQueue? sourceIssueQueue,
-  }) : diagnosticStore = diagnosticStore ?? SourceDiagnosticStore(),
+  }) : diagnosticStore =
+           diagnosticStore ?? SourceDiagnosticStore(logger: logger),
        sourceIssueQueue = sourceIssueQueue ?? SourceIssueQueue();
 
   final BookSourceRepository repository;
@@ -205,6 +214,13 @@ class AppServices {
   /// 透传同一实例；[createDefaultAppServices] 支持注入。仅内存结构，
   /// [close] 无需释放。
   final SourceIssueQueue sourceIssueQueue;
+
+  /// 统一日志记录器（结构化事件入口）。
+  ///
+  /// 默认 [NoopLogger.instance]；由装配入口注入，[withHostServices] 原样保留
+  /// 同一实例。生命周期归装配入口并独占关闭权，[close] 不关闭该记录器，避免
+  /// 与入口重复关闭。
+  final AppLogger logger;
 
   /// 所拥有的书源 WebView 实例（与 [parser] 共享同一实例，由 [close] 释放）。
   SourceWebView? get webView => parser.webView;
@@ -274,6 +290,7 @@ class AppServices {
           staticExternalSources ?? this.staticExternalSources,
       discoverCatalogCache: discoverCatalogCache ?? this.discoverCatalogCache,
       browser: browser ?? this.browser,
+      logger: logger,
       diagnosticStore: diagnosticStore ?? this.diagnosticStore,
       sourceIssueQueue: sourceIssueQueue ?? this.sourceIssueQueue,
     );
@@ -379,6 +396,7 @@ AppServices createDefaultAppServices({
   final httpClient = LoggingSourceHttpClient(
     inner: inner,
     logStore: effectiveLogStore,
+    logger: config.logger,
   );
   // 默认 JS 求值器与 HTTP 客户端共享同一个 CookieStore，供书源 `@js` 里的
   // `cookie.*` 桥读写同一份 Cookie。
@@ -551,6 +569,7 @@ AppServices createDefaultAppServices({
     ruleVariables: effectiveRuleVariables,
     loginStore: effectiveLoginStore,
     staticExternalSources: staticExternalSources,
+    logger: config.logger,
     diagnosticStore: diagnosticStore,
     sourceIssueQueue: sourceIssueQueue,
   );

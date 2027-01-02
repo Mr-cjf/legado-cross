@@ -1,0 +1,264 @@
+{"protocolVersion":"0.1.1","runnerVersion":null,"pid":115760,"type":"start","time":0}
+{"suite":{"id":0,"platform":"vm","path":"<workspace>/apps/reader/test/integration/agent_loopback_test.dart"},"type":"suite","time":0}
+{"test":{"id":1,"name":"loading <workspace>/apps/reader/test/integration/agent_loopback_test.dart","suiteID":0,"groupIDs":[],"metadata":{"skip":false,"skipReason":null},"line":null,"column":null,"url":null},"type":"testStart","time":1}
+{"suite":{"id":2,"platform":"vm","path":"<workspace>/apps/reader/test/integration/android_npm_acceptance_test.dart"},"type":"suite","time":36}
+{"test":{"id":3,"name":"loading <workspace>/apps/reader/test/integration/android_npm_acceptance_test.dart","suiteID":2,"groupIDs":[],"metadata":{"skip":false,"skipReason":null},"line":null,"column":null,"url":null},"type":"testStart","time":37}
+{"suite":{"id":4,"platform":"vm","path":"<workspace>/apps/reader/test/integration/embedded_agent_acceptance_test.dart"},"type":"suite","time":37}
+{"test":{"id":5,"name":"loading <workspace>/apps/reader/test/integration/embedded_agent_acceptance_test.dart","suiteID":4,"groupIDs":[],"metadata":{"skip":false,"skipReason":null},"line":null,"column":null,"url":null},"type":"testStart","time":37}
+{"suite":{"id":6,"platform":"vm","path":"<workspace>/apps/reader/test/integration/embedded_agent_real_model_test.dart"},"type":"suite","time":37}
+{"test":{"id":7,"name":"loading <workspace>/apps/reader/test/integration/embedded_agent_real_model_test.dart","suiteID":6,"groupIDs":[],"metadata":{"skip":false,"skipReason":null},"line":null,"column":null,"url":null},"type":"testStart","time":37}
+{"suite":{"id":8,"platform":"vm","path":"<workspace>/apps/reader/test/integration/mobile_bridge_interop_test.dart"},"type":"suite","time":38}
+{"test":{"id":9,"name":"loading <workspace>/apps/reader/test/integration/mobile_bridge_interop_test.dart","suiteID":8,"groupIDs":[],"metadata":{"skip":false,"skipReason":null},"line":null,"column":null,"url":null},"type":"testStart","time":38}
+{"suite":{"id":10,"platform":"vm","path":"<workspace>/apps/reader/test/integration/real_acceptance_checks_test.dart"},"type":"suite","time":38}
+{"test":{"id":11,"name":"loading <workspace>/apps/reader/test/integration/real_acceptance_checks_test.dart","suiteID":10,"groupIDs":[],"metadata":{"skip":false,"skipReason":null},"line":null,"column":null,"url":null},"type":"testStart","time":38}
+{"suite":{"id":12,"platform":"vm","path":"<workspace>/apps/reader/test/integration/runtime_update_acceptance_test.dart"},"type":"suite","time":38}
+{"test":{"id":13,"name":"loading <workspace>/apps/reader/test/integration/runtime_update_acceptance_test.dart","suiteID":12,"groupIDs":[],"metadata":{"skip":false,"skipReason":null},"line":null,"column":null,"url":null},"type":"testStart","time":38}
+{"suite":{"id":14,"platform":"vm","path":"<workspace>/apps/reader/test/live_acceptance/live_acceptance_replay_test.dart"},"type":"suite","time":38}
+{"test":{"id":15,"name":"loading <workspace>/apps/reader/test/live_acceptance/live_acceptance_replay_test.dart","suiteID":14,"groupIDs":[],"metadata":{"skip":false,"skipReason":null},"line":null,"column":null,"url":null},"type":"testStart","time":38}
+{"suite":{"id":16,"platform":"vm","path":"<workspace>/apps/reader/test/live_acceptance/live_acceptance_test.dart"},"type":"suite","time":39}
+{"test":{"id":17,"name":"loading <workspace>/apps/reader/test/live_acceptance/live_acceptance_test.dart","suiteID":16,"groupIDs":[],"metadata":{"skip":false,"skipReason":null},"line":null,"column":null,"url":null},"type":"testStart","time":39}
+{"suite":{"id":18,"platform":"vm","path":"<workspace>/apps/reader/test/tool/source_audit_test.dart"},"type":"suite","time":39}
+{"test":{"id":19,"name":"loading <workspace>/apps/reader/test/tool/source_audit_test.dart","suiteID":18,"groupIDs":[],"metadata":{"skip":false,"skipReason":null},"line":null,"column":null,"url":null},"type":"testStart","time":39}
+{"suite":{"id":20,"platform":"vm","path":"<workspace>/apps/reader/test/widget_test.dart"},"type":"suite","time":39}
+{"test":{"id":21,"name":"loading <workspace>/apps/reader/test/widget_test.dart","suiteID":20,"groupIDs":[],"metadata":{"skip":false,"skipReason":null},"line":null,"column":null,"url":null},"type":"testStart","time":39}
+{"count":11,"time":39,"type":"allSuites"}
+{"testID":1,"result":"success","skipped":false,"hidden":true,"type":"testDone","time":2320}
+{"group":{"id":22,"suiteID":0,"parentID":null,"name":"","metadata":{"skip":false,"skipReason":null},"testCount":8,"line":null,"column":null,"url":null},"type":"group","time":2322}
+{"group":{"id":23,"suiteID":0,"parentID":22,"name":"L1 离线闭环","metadata":{"skip":false,"skipReason":null},"testCount":8,"line":371,"column":3,"url":"file:///<workspace>/apps/reader/test/integration/agent_loopback_test.dart"},"type":"group","time":2322}
+{"test":{"id":24,"name":"L1 离线闭环 L1-01 草案确认后跨进程重启持久化（含 upsert 与 delete）","suiteID":0,"groupIDs":[22,23],"metadata":{"skip":false,"skipReason":null},"line":372,"column":5,"url":"file:///<workspace>/apps/reader/test/integration/agent_loopback_test.dart"},"type":"testStart","time":2322}
+{"testID":3,"result":"success","skipped":false,"hidden":true,"type":"testDone","time":2433}
+{"group":{"id":25,"suiteID":2,"parentID":null,"name":"","metadata":{"skip":false,"skipReason":null},"testCount":1,"line":null,"column":null,"url":null},"type":"group","time":2434}
+{"test":{"id":26,"name":"Android 内嵌 dsh 官方 npm 运行时：首装/重开/检查/升级/回退手动验收","suiteID":2,"groupIDs":[25],"metadata":{"skip":true,"skipReason":"需设置 LEGADO_ANDROID_NPM_ACCEPTANCE=1（显式联网访问官方 npm registry；默认不运行）"},"line":58,"column":3,"url":"file:///<workspace>/apps/reader/test/integration/android_npm_acceptance_test.dart"},"type":"testStart","time":2435}
+{"testID":26,"messageType":"skip","message":"Skip: 需设置 LEGADO_ANDROID_NPM_ACCEPTANCE=1（显式联网访问官方 npm registry；默认不运行）","type":"print","time":2435}
+{"testID":26,"result":"success","skipped":true,"hidden":false,"type":"testDone","time":2436}
+{"testID":5,"result":"success","skipped":false,"hidden":true,"type":"testDone","time":2682}
+{"group":{"id":27,"suiteID":4,"parentID":null,"name":"","metadata":{"skip":false,"skipReason":null},"testCount":1,"line":null,"column":null,"url":null},"type":"group","time":2683}
+{"test":{"id":28,"name":"7K 内嵌 Agent 验收：真实 runtime + 本地模型 stub 的 MCP/草案/确认/持久化闭环","suiteID":4,"groupIDs":[27],"metadata":{"skip":true,"skipReason":"需设置 LEGADO_ACCEPTANCE=1（真实下载 ~87MB runtime 并启动内嵌 Agent，默认不运行）"},"line":56,"column":3,"url":"file:///<workspace>/apps/reader/test/integration/embedded_agent_acceptance_test.dart"},"type":"testStart","time":2683}
+{"testID":28,"messageType":"skip","message":"Skip: 需设置 LEGADO_ACCEPTANCE=1（真实下载 ~87MB runtime 并启动内嵌 Agent，默认不运行）","type":"print","time":2684}
+{"testID":28,"result":"success","skipped":true,"hidden":false,"type":"testDone","time":2684}
+{"testID":24,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":2923}
+{"test":{"id":29,"name":"L1 离线闭环 L1-02 主文件损坏且有有效备份时恢复并继续写入","suiteID":0,"groupIDs":[22,23],"metadata":{"skip":false,"skipReason":null},"line":467,"column":5,"url":"file:///<workspace>/apps/reader/test/integration/agent_loopback_test.dart"},"type":"testStart","time":2923}
+{"testID":7,"result":"success","skipped":false,"hidden":true,"type":"testDone","time":2937}
+{"group":{"id":30,"suiteID":6,"parentID":null,"name":"","metadata":{"skip":false,"skipReason":null},"testCount":1,"line":null,"column":null,"url":null},"type":"group","time":2937}
+{"test":{"id":31,"name":"Wave 7 真实模型验收：官方 DeepSeek 模型 + 真实 App 内嵌链路","suiteID":6,"groupIDs":[30],"metadata":{"skip":true,"skipReason":"需设置 LEGADO_REAL_ACCEPTANCE=1（真实官方 DeepSeek 模型 + 内嵌 Agent，默认不运行、不联网）"},"line":73,"column":3,"url":"file:///<workspace>/apps/reader/test/integration/embedded_agent_real_model_test.dart"},"type":"testStart","time":2938}
+{"testID":31,"messageType":"skip","message":"Skip: 需设置 LEGADO_REAL_ACCEPTANCE=1（真实官方 DeepSeek 模型 + 内嵌 Agent，默认不运行、不联网）","type":"print","time":2938}
+{"testID":31,"result":"success","skipped":true,"hidden":false,"type":"testDone","time":2938}
+{"testID":29,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3047}
+{"test":{"id":32,"name":"L1 离线闭环 L1-03 Cookie 经 MCP 写入后重启保留，clear 后清空","suiteID":0,"groupIDs":[22,23],"metadata":{"skip":false,"skipReason":null},"line":501,"column":5,"url":"file:///<workspace>/apps/reader/test/integration/agent_loopback_test.dart"},"type":"testStart","time":3048}
+{"testID":32,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3170}
+{"test":{"id":33,"name":"L1 离线闭环 L1-04 默认不监听；启用后 token/Host/Origin 门禁与 MCP token 轮换","suiteID":0,"groupIDs":[22,23],"metadata":{"skip":false,"skipReason":null},"line":541,"column":5,"url":"file:///<workspace>/apps/reader/test/integration/agent_loopback_test.dart"},"type":"testStart","time":3170}
+{"testID":9,"result":"success","skipped":false,"hidden":true,"type":"testDone","time":3183}
+{"group":{"id":34,"suiteID":8,"parentID":null,"name":"","metadata":{"skip":false,"skipReason":null},"testCount":1,"line":null,"column":null,"url":null},"type":"group","time":3184}
+{"test":{"id":35,"name":"真实 TLS 伴侣 + Dart 手机端客户端/后端 + SdkAgentHost 跨进程互通","suiteID":8,"groupIDs":[34],"metadata":{"skip":true,"skipReason":"默认跳过：仅在 LEGADO_MOBILE_INTEROP=1 且由 scripts/dsh/mobile_interop_smoke.py --run-dart 准备独立沙箱时运行"},"line":37,"column":3,"url":"file:///<workspace>/apps/reader/test/integration/mobile_bridge_interop_test.dart"},"type":"testStart","time":3184}
+{"testID":35,"messageType":"skip","message":"Skip: 默认跳过：仅在 LEGADO_MOBILE_INTEROP=1 且由 scripts/dsh/mobile_interop_smoke.py --run-dart 准备独立沙箱时运行","type":"print","time":3184}
+{"testID":35,"result":"success","skipped":true,"hidden":false,"type":"testDone","time":3184}
+{"testID":11,"result":"success","skipped":false,"hidden":true,"type":"testDone","time":3275}
+{"group":{"id":36,"suiteID":10,"parentID":null,"name":"","metadata":{"skip":false,"skipReason":null},"testCount":37,"line":null,"column":null,"url":null},"type":"group","time":3275}
+{"group":{"id":37,"suiteID":10,"parentID":36,"name":"evaluateRuntimeModelEvidence","metadata":{"skip":false,"skipReason":null},"testCount":5,"line":116,"column":3,"url":"file:///<workspace>/apps/reader/test/integration/real_acceptance_checks_test.dart"},"type":"group","time":3276}
+{"test":{"id":38,"name":"evaluateRuntimeModelEvidence 正例：预检会话与书源会话各有 context.resolved 且 provider/model 一致","suiteID":10,"groupIDs":[36,37],"metadata":{"skip":false,"skipReason":null},"line":117,"column":5,"url":"file:///<workspace>/apps/reader/test/integration/real_acceptance_checks_test.dart"},"type":"testStart","time":3276}
+{"testID":33,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3278}
+{"test":{"id":39,"name":"L1 离线闭环 L1-05 MCP 协议兼容（版本回落 / 工具清单 / 方法语义）","suiteID":0,"groupIDs":[22,23],"metadata":{"skip":false,"skipReason":null},"line":669,"column":5,"url":"file:///<workspace>/apps/reader/test/integration/agent_loopback_test.dart"},"type":"testStart","time":3284}
+{"testID":38,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3292}
+{"test":{"id":40,"name":"evaluateRuntimeModelEvidence 反例：任一必需会话模型不一致即失败","suiteID":10,"groupIDs":[36,37],"metadata":{"skip":false,"skipReason":null},"line":132,"column":5,"url":"file:///<workspace>/apps/reader/test/integration/real_acceptance_checks_test.dart"},"type":"testStart","time":3293}
+{"testID":40,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3295}
+{"test":{"id":41,"name":"evaluateRuntimeModelEvidence 反例：书源会话缺少 context.resolved（不能借用预检会话推断）","suiteID":10,"groupIDs":[36,37],"metadata":{"skip":false,"skipReason":null},"line":147,"column":5,"url":"file:///<workspace>/apps/reader/test/integration/real_acceptance_checks_test.dart"},"type":"testStart","time":3296}
+{"testID":41,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3298}
+{"test":{"id":42,"name":"evaluateRuntimeModelEvidence 反例：同一会话多条事件中有一条不一致即失败","suiteID":10,"groupIDs":[36,37],"metadata":{"skip":false,"skipReason":null},"line":158,"column":5,"url":"file:///<workspace>/apps/reader/test/integration/real_acceptance_checks_test.dart"},"type":"testStart","time":3298}
+{"testID":42,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3299}
+{"test":{"id":43,"name":"evaluateRuntimeModelEvidence 反例：未提供必需会话或会话 id 为空","suiteID":10,"groupIDs":[36,37],"metadata":{"skip":false,"skipReason":null},"line":172,"column":5,"url":"file:///<workspace>/apps/reader/test/integration/real_acceptance_checks_test.dart"},"type":"testStart","time":3300}
+{"testID":43,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3301}
+{"group":{"id":44,"suiteID":10,"parentID":36,"name":"evaluateResumeEvidence","metadata":{"skip":false,"skipReason":null},"testCount":5,"line":194,"column":3,"url":"file:///<workspace>/apps/reader/test/integration/real_acceptance_checks_test.dart"},"type":"group","time":3301}
+{"test":{"id":45,"name":"evaluateResumeEvidence 正例：原会话 active、未丢失、有历史且含已结束回合","suiteID":10,"groupIDs":[36,44],"metadata":{"skip":false,"skipReason":null},"line":195,"column":5,"url":"file:///<workspace>/apps/reader/test/integration/real_acceptance_checks_test.dart"},"type":"testStart","time":3301}
+{"testID":45,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3303}
+{"test":{"id":46,"name":"evaluateResumeEvidence 反例：openSession 后当前会话变成新会话（假恢复）","suiteID":10,"groupIDs":[36,44],"metadata":{"skip":false,"skipReason":null},"line":201,"column":5,"url":"file:///<workspace>/apps/reader/test/integration/real_acceptance_checks_test.dart"},"type":"testStart","time":3303}
+{"testID":46,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3305}
+{"test":{"id":47,"name":"evaluateResumeEvidence 反例：contextState 非 active 或 contextLost=true","suiteID":10,"groupIDs":[36,44],"metadata":{"skip":false,"skipReason":null},"line":207,"column":5,"url":"file:///<workspace>/apps/reader/test/integration/real_acceptance_checks_test.dart"},"type":"testStart","time":3305}
+{"testID":47,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3306}
+{"test":{"id":48,"name":"evaluateResumeEvidence 反例：会话摘要状态非 active","suiteID":10,"groupIDs":[36,44],"metadata":{"skip":false,"skipReason":null},"line":216,"column":5,"url":"file:///<workspace>/apps/reader/test/integration/real_acceptance_checks_test.dart"},"type":"testStart","time":3306}
+{"testID":48,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3308}
+{"test":{"id":49,"name":"evaluateResumeEvidence 反例：未加载到历史回合或加载数少于持久化数","suiteID":10,"groupIDs":[36,44],"metadata":{"skip":false,"skipReason":null},"line":224,"column":5,"url":"file:///<workspace>/apps/reader/test/integration/real_acceptance_checks_test.dart"},"type":"testStart","time":3308}
+{"testID":49,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3309}
+{"group":{"id":50,"suiteID":10,"parentID":36,"name":"evaluateTurn2Evidence","metadata":{"skip":false,"skipReason":null},"testCount":6,"line":246,"column":3,"url":"file:///<workspace>/apps/reader/test/integration/real_acceptance_checks_test.dart"},"type":"group","time":3309}
+{"test":{"id":51,"name":"evaluateTurn2Evidence 正例：原会话新回合 completed、发送后有新助手文本、存储严格增加含新回合事件","suiteID":10,"groupIDs":[36,50],"metadata":{"skip":false,"skipReason":null},"line":247,"column":5,"url":"file:///<workspace>/apps/reader/test/integration/real_acceptance_checks_test.dart"},"type":"testStart","time":3309}
+{"testID":51,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3311}
+{"test":{"id":52,"name":"evaluateTurn2Evidence 反例：回合退化到新会话","suiteID":10,"groupIDs":[36,50],"metadata":{"skip":false,"skipReason":null},"line":256,"column":5,"url":"file:///<workspace>/apps/reader/test/integration/real_acceptance_checks_test.dart"},"type":"testStart","time":3312}
+{"testID":52,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3313}
+{"test":{"id":53,"name":"evaluateTurn2Evidence 反例：发送后没有本次回合助手文本（历史 226 字旧文本不能计入）","suiteID":10,"groupIDs":[36,50],"metadata":{"skip":false,"skipReason":null},"line":262,"column":5,"url":"file:///<workspace>/apps/reader/test/integration/real_acceptance_checks_test.dart"},"type":"testStart","time":3313}
+{"testID":53,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3315}
+{"test":{"id":54,"name":"evaluateTurn2Evidence 反例：回合未 completed","suiteID":10,"groupIDs":[36,50],"metadata":{"skip":false,"skipReason":null},"line":270,"column":5,"url":"file:///<workspace>/apps/reader/test/integration/real_acceptance_checks_test.dart"},"type":"testStart","time":3315}
+{"testID":54,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3316}
+{"test":{"id":55,"name":"evaluateTurn2Evidence 反例：持久化事件未严格增加","suiteID":10,"groupIDs":[36,50],"metadata":{"skip":false,"skipReason":null},"line":276,"column":5,"url":"file:///<workspace>/apps/reader/test/integration/real_acceptance_checks_test.dart"},"type":"testStart","time":3316}
+{"testID":55,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3317}
+{"test":{"id":56,"name":"evaluateTurn2Evidence 反例：新增持久化事件缺少 turn.ended 或 assistant.message","suiteID":10,"groupIDs":[36,50],"metadata":{"skip":false,"skipReason":null},"line":288,"column":5,"url":"file:///<workspace>/apps/reader/test/integration/real_acceptance_checks_test.dart"},"type":"testStart","time":3318}
+{"testID":56,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3319}
+{"group":{"id":57,"suiteID":10,"parentID":36,"name":"evaluatePortRelease","metadata":{"skip":false,"skipReason":null},"testCount":4,"line":302,"column":3,"url":"file:///<workspace>/apps/reader/test/integration/real_acceptance_checks_test.dart"},"type":"group","time":3319}
+{"test":{"id":58,"name":"evaluatePortRelease 正例：去重后逐一回环重绑，只检查本次分配的有效端口","suiteID":10,"groupIDs":[36,57],"metadata":{"skip":false,"skipReason":null},"line":303,"column":5,"url":"file:///<workspace>/apps/reader/test/integration/real_acceptance_checks_test.dart"},"type":"testStart","time":3319}
+{"testID":58,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3322}
+{"test":{"id":59,"name":"evaluatePortRelease 反例：null/0 端口不能算已释放","suiteID":10,"groupIDs":[36,57],"metadata":{"skip":false,"skipReason":null},"line":323,"column":5,"url":"file:///<workspace>/apps/reader/test/integration/real_acceptance_checks_test.dart"},"type":"testStart","time":3322}
+{"testID":59,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3324}
+{"test":{"id":60,"name":"evaluatePortRelease 反例：关闭后端口仍被占用","suiteID":10,"groupIDs":[36,57],"metadata":{"skip":false,"skipReason":null},"line":345,"column":5,"url":"file:///<workspace>/apps/reader/test/integration/real_acceptance_checks_test.dart"},"type":"testStart","time":3324}
+{"testID":60,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3327}
+{"test":{"id":61,"name":"evaluatePortRelease 反例：全部端口无效或没有端口时不能通过","suiteID":10,"groupIDs":[36,57],"metadata":{"skip":false,"skipReason":null},"line":359,"column":5,"url":"file:///<workspace>/apps/reader/test/integration/real_acceptance_checks_test.dart"},"type":"testStart","time":3327}
+{"testID":61,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3329}
+{"group":{"id":62,"suiteID":10,"parentID":36,"name":"evaluateToolPairing","metadata":{"skip":false,"skipReason":null},"testCount":7,"line":379,"column":3,"url":"file:///<workspace>/apps/reader/test/integration/real_acceptance_checks_test.dart"},"type":"group","time":3329}
+{"test":{"id":63,"name":"evaluateToolPairing 正例：同一会话内工具调用与结果按 callId 一一对应且无 isError","suiteID":10,"groupIDs":[36,62],"metadata":{"skip":false,"skipReason":null},"line":380,"column":5,"url":"file:///<workspace>/apps/reader/test/integration/real_acceptance_checks_test.dart"},"type":"testStart","time":3329}
+{"testID":63,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3332}
+{"test":{"id":64,"name":"evaluateToolPairing 反例：调用缺少结果","suiteID":10,"groupIDs":[36,62],"metadata":{"skip":false,"skipReason":null},"line":400,"column":5,"url":"file:///<workspace>/apps/reader/test/integration/real_acceptance_checks_test.dart"},"type":"testStart","time":3332}
+{"testID":64,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3334}
+{"test":{"id":65,"name":"evaluateToolPairing 反例：任一工具结果 isError=true 即失败","suiteID":10,"groupIDs":[36,62],"metadata":{"skip":false,"skipReason":null},"line":414,"column":5,"url":"file:///<workspace>/apps/reader/test/integration/real_acceptance_checks_test.dart"},"type":"testStart","time":3334}
+{"testID":65,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3335}
+{"test":{"id":66,"name":"evaluateToolPairing 反例：结果没有对应调用（孤儿结果）","suiteID":10,"groupIDs":[36,62],"metadata":{"skip":false,"skipReason":null},"line":426,"column":5,"url":"file:///<workspace>/apps/reader/test/integration/real_acceptance_checks_test.dart"},"type":"testStart","time":3336}
+{"testID":66,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3337}
+{"test":{"id":67,"name":"evaluateToolPairing 反例：没有 mcp__legado__* 工具调用","suiteID":10,"groupIDs":[36,62],"metadata":{"skip":false,"skipReason":null},"line":437,"column":5,"url":"file:///<workspace>/apps/reader/test/integration/real_acceptance_checks_test.dart"},"type":"testStart","time":3337}
+{"testID":67,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3339}
+{"test":{"id":68,"name":"evaluateToolPairing 反例：其他会话的结果不能配对当前会话的调用","suiteID":10,"groupIDs":[36,62],"metadata":{"skip":false,"skipReason":null},"line":449,"column":5,"url":"file:///<workspace>/apps/reader/test/integration/real_acceptance_checks_test.dart"},"type":"testStart","time":3339}
+{"testID":68,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3340}
+{"test":{"id":69,"name":"evaluateToolPairing 反例：callId 重复、空 callId、当前会话没有工具调用","suiteID":10,"groupIDs":[36,62],"metadata":{"skip":false,"skipReason":null},"line":461,"column":5,"url":"file:///<workspace>/apps/reader/test/integration/real_acceptance_checks_test.dart"},"type":"testStart","time":3340}
+{"testID":39,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3341}
+{"test":{"id":70,"name":"L1 离线闭环 L1-06 草案隔离、验证门禁、过期与 applied 语义","suiteID":0,"groupIDs":[22,23],"metadata":{"skip":false,"skipReason":null},"line":774,"column":5,"url":"file:///<workspace>/apps/reader/test/integration/agent_loopback_test.dart"},"type":"testStart","time":3341}
+{"testID":69,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3342}
+{"group":{"id":71,"suiteID":10,"parentID":36,"name":"evaluateFinalStatus","metadata":{"skip":false,"skipReason":null},"testCount":5,"line":495,"column":3,"url":"file:///<workspace>/apps/reader/test/integration/real_acceptance_checks_test.dart"},"type":"group","time":3342}
+{"test":{"id":72,"name":"evaluateFinalStatus 正例：所有步骤 ok 且无失败/清理失败 → passed","suiteID":10,"groupIDs":[36,71],"metadata":{"skip":false,"skipReason":null},"line":508,"column":5,"url":"file:///<workspace>/apps/reader/test/integration/real_acceptance_checks_test.dart"},"type":"testStart","time":3342}
+{"testID":72,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3345}
+{"test":{"id":73,"name":"evaluateFinalStatus 反例：任一步 ok=false → failed 且列出该步","suiteID":10,"groupIDs":[36,71],"metadata":{"skip":false,"skipReason":null},"line":519,"column":5,"url":"file:///<workspace>/apps/reader/test/integration/real_acceptance_checks_test.dart"},"type":"testStart","time":3345}
+{"testID":73,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3347}
+{"test":{"id":74,"name":"evaluateFinalStatus 反例：步骤全 true 但 failures 非空 → failed（不能失败却输出 passed）","suiteID":10,"groupIDs":[36,71],"metadata":{"skip":false,"skipReason":null},"line":530,"column":5,"url":"file:///<workspace>/apps/reader/test/integration/real_acceptance_checks_test.dart"},"type":"testStart","time":3347}
+{"testID":74,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3348}
+{"test":{"id":75,"name":"evaluateFinalStatus 反例：finally 清理失败 → failed","suiteID":10,"groupIDs":[36,71],"metadata":{"skip":false,"skipReason":null},"line":541,"column":5,"url":"file:///<workspace>/apps/reader/test/integration/real_acceptance_checks_test.dart"},"type":"testStart","time":3349}
+{"testID":75,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3351}
+{"test":{"id":76,"name":"evaluateFinalStatus 反例：没有任何步骤记录 → failed","suiteID":10,"groupIDs":[36,71],"metadata":{"skip":false,"skipReason":null},"line":552,"column":5,"url":"file:///<workspace>/apps/reader/test/integration/real_acceptance_checks_test.dart"},"type":"testStart","time":3351}
+{"testID":76,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3352}
+{"group":{"id":77,"suiteID":10,"parentID":36,"name":"脱敏与泄漏扫描","metadata":{"skip":false,"skipReason":null},"testCount":4,"line":563,"column":3,"url":"file:///<workspace>/apps/reader/test/integration/real_acceptance_checks_test.dart"},"type":"group","time":3352}
+{"test":{"id":78,"name":"脱敏与泄漏扫描 redactText 按长前缀优先替换并忽略空 from","suiteID":10,"groupIDs":[36,77],"metadata":{"skip":false,"skipReason":null},"line":564,"column":5,"url":"file:///<workspace>/apps/reader/test/integration/real_acceptance_checks_test.dart"},"type":"testStart","time":3352}
+{"testID":78,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3355}
+{"test":{"id":79,"name":"脱敏与泄漏扫描 redactJsonValue 递归替换 Map/List 字符串并保留非字符串值","suiteID":10,"groupIDs":[36,77],"metadata":{"skip":false,"skipReason":null},"line":578,"column":5,"url":"file:///<workspace>/apps/reader/test/integration/real_acceptance_checks_test.dart"},"type":"testStart","time":3355}
+{"testID":79,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3357}
+{"test":{"id":80,"name":"脱敏与泄漏扫描 findReportLeaks 返回命中字段路径且不返回值本身","suiteID":10,"groupIDs":[36,77],"metadata":{"skip":false,"skipReason":null},"line":603,"column":5,"url":"file:///<workspace>/apps/reader/test/integration/real_acceptance_checks_test.dart"},"type":"testStart","time":3357}
+{"testID":80,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3361}
+{"test":{"id":81,"name":"脱敏与泄漏扫描 findReportLeaks 对干净报告返回空","suiteID":10,"groupIDs":[36,77],"metadata":{"skip":false,"skipReason":null},"line":624,"column":5,"url":"file:///<workspace>/apps/reader/test/integration/real_acceptance_checks_test.dart"},"type":"testStart","time":3362}
+{"testID":81,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3364}
+{"group":{"id":82,"suiteID":10,"parentID":36,"name":"已归档历史证据报告（离线脱敏校验）","metadata":{"skip":false,"skipReason":null},"testCount":1,"line":642,"column":3,"url":"file:///<workspace>/apps/reader/test/integration/real_acceptance_checks_test.dart"},"type":"group","time":3364}
+{"test":{"id":83,"name":"已归档历史证据报告（离线脱敏校验） 历史报告不含本地用户名/绝对路径/密钥模式/原始书目与章节名，并保留 errata 说明","suiteID":10,"groupIDs":[36,82],"metadata":{"skip":false,"skipReason":null},"line":643,"column":5,"url":"file:///<workspace>/apps/reader/test/integration/real_acceptance_checks_test.dart"},"type":"testStart","time":3364}
+{"testID":83,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3381}
+{"testID":13,"result":"success","skipped":false,"hidden":true,"type":"testDone","time":3514}
+{"group":{"id":84,"suiteID":12,"parentID":null,"name":"","metadata":{"skip":false,"skipReason":null},"testCount":1,"line":null,"column":null,"url":null},"type":"group","time":3515}
+{"test":{"id":85,"name":"Windows 独立更新：旧版夹具基线 + 真实官方新版 wheel 的 stage/activate/回退","suiteID":12,"groupIDs":[84],"metadata":{"skip":true,"skipReason":"默认跳过：仅当 LEGADO_RUNTIME_UPDATE_ACCEPTANCE=1 时运行（会联网访问官方 PyPI 并真实运行 runtime）"},"line":495,"column":3,"url":"file:///<workspace>/apps/reader/test/integration/runtime_update_acceptance_test.dart"},"type":"testStart","time":3515}
+{"testID":85,"messageType":"skip","message":"Skip: 默认跳过：仅当 LEGADO_RUNTIME_UPDATE_ACCEPTANCE=1 时运行（会联网访问官方 PyPI 并真实运行 runtime）","type":"print","time":3515}
+{"testID":85,"result":"success","skipped":true,"hidden":false,"type":"testDone","time":3515}
+{"testID":70,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3701}
+{"test":{"id":86,"name":"L1 离线闭环 L1-07 完整修复闭环（错误源 → 修订 → 确认 → 解析 → 重启）","suiteID":0,"groupIDs":[22,23],"metadata":{"skip":false,"skipReason":null},"line":912,"column":5,"url":"file:///<workspace>/apps/reader/test/integration/agent_loopback_test.dart"},"type":"testStart","time":3702}
+{"testID":15,"result":"success","skipped":false,"hidden":true,"type":"testDone","time":3737}
+{"group":{"id":87,"suiteID":14,"parentID":null,"name":"","metadata":{"skip":false,"skipReason":null},"testCount":10,"line":null,"column":null,"url":null},"type":"group","time":3738}
+{"group":{"id":88,"suiteID":14,"parentID":87,"name":"ReplaySourceHttpClient","metadata":{"skip":false,"skipReason":null},"testCount":4,"line":135,"column":3,"url":"file:///<workspace>/apps/reader/test/live_acceptance/live_acceptance_replay_test.dart"},"type":"group","time":3738}
+{"test":{"id":89,"name":"ReplaySourceHttpClient 命中 URL 返回 fixture 中的状态码 / 响应头 / 正文，并忽略 _meta","suiteID":14,"groupIDs":[87,88],"metadata":{"skip":false,"skipReason":null},"line":136,"column":5,"url":"file:///<workspace>/apps/reader/test/live_acceptance/live_acceptance_replay_test.dart"},"type":"testStart","time":3738}
+{"testID":89,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3754}
+{"test":{"id":90,"name":"ReplaySourceHttpClient 未命中 URL 抛明确错误（含 URL 与 fixture 规模），不静默返回空响应","suiteID":14,"groupIDs":[87,88],"metadata":{"skip":false,"skipReason":null},"line":156,"column":5,"url":"file:///<workspace>/apps/reader/test/live_acceptance/live_acceptance_replay_test.dart"},"type":"testStart","time":3754}
+{"testID":90,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3763}
+{"test":{"id":91,"name":"ReplaySourceHttpClient 非对象 fixture / 非对象条目在加载时报 FormatException","suiteID":14,"groupIDs":[87,88],"metadata":{"skip":false,"skipReason":null},"line":171,"column":5,"url":"file:///<workspace>/apps/reader/test/live_acceptance/live_acceptance_replay_test.dart"},"type":"testStart","time":3763}
+{"testID":91,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3765}
+{"test":{"id":92,"name":"ReplaySourceHttpClient 回放未命中不被判定为可重试的网络错误（重试不会自愈）","suiteID":14,"groupIDs":[87,88],"metadata":{"skip":false,"skipReason":null},"line":182,"column":5,"url":"file:///<workspace>/apps/reader/test/live_acceptance/live_acceptance_replay_test.dart"},"type":"testStart","time":3765}
+{"testID":92,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3767}
+{"group":{"id":93,"suiteID":14,"parentID":87,"name":"RecordingSourceHttpClient","metadata":{"skip":false,"skipReason":null},"testCount":2,"line":197,"column":3,"url":"file:///<workspace>/apps/reader/test/live_acceptance/live_acceptance_replay_test.dart"},"type":"group","time":3768}
+{"test":{"id":94,"name":"RecordingSourceHttpClient 记录响应并脱敏：移除 set-cookie / cookie / authorization 等敏感头","suiteID":14,"groupIDs":[87,93],"metadata":{"skip":false,"skipReason":null},"line":198,"column":5,"url":"file:///<workspace>/apps/reader/test/live_acceptance/live_acceptance_replay_test.dart"},"type":"testStart","time":3768}
+{"testID":94,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3775}
+{"test":{"id":95,"name":"RecordingSourceHttpClient writeFixture 落盘后可被 fromFile 读回","suiteID":14,"groupIDs":[87,93],"metadata":{"skip":false,"skipReason":null},"line":241,"column":5,"url":"file:///<workspace>/apps/reader/test/live_acceptance/live_acceptance_replay_test.dart"},"type":"testStart","time":3775}
+{"testID":95,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3794}
+{"group":{"id":96,"suiteID":14,"parentID":87,"name":"回放驱动核心解析链路（合成 HTML）","metadata":{"skip":false,"skipReason":null},"testCount":3,"line":266,"column":3,"url":"file:///<workspace>/apps/reader/test/live_acceptance/live_acceptance_replay_test.dart"},"type":"group","time":3794}
+{"test":{"id":97,"name":"回放驱动核心解析链路（合成 HTML） explore → exploreBooks → search → bookInfo → toc → content 全部跑通","suiteID":14,"groupIDs":[87,96],"metadata":{"skip":false,"skipReason":null},"line":267,"column":5,"url":"file:///<workspace>/apps/reader/test/live_acceptance/live_acceptance_replay_test.dart"},"type":"testStart","time":3795}
+{"testID":97,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3869}
+{"test":{"id":98,"name":"回放驱动核心解析链路（合成 HTML） runAcceptance(--replay) 走离线 fixture，不发起网络且无 ReplayMiss","suiteID":14,"groupIDs":[87,96],"metadata":{"skip":false,"skipReason":null},"line":319,"column":5,"url":"file:///<workspace>/apps/reader/test/live_acceptance/live_acceptance_replay_test.dart"},"type":"testStart","time":3870}
+{"testID":17,"result":"success","skipped":false,"hidden":true,"type":"testDone","time":3876}
+{"group":{"id":99,"suiteID":16,"parentID":null,"name":"","metadata":{"skip":false,"skipReason":null},"testCount":1,"line":null,"column":null,"url":null},"type":"group","time":3876}
+{"test":{"id":100,"name":"真实书源端到端验收：explore → exploreBooks → search → bookInfo → toc → content","suiteID":16,"groupIDs":[99],"metadata":{"skip":true,"skipReason":"未开启门控：需设置 LEGADO_LIVE_ACCEPTANCE=1 与 LEGADO_ACCEPTANCE_SOURCE=<书源 JSON 路径>"},"line":29,"column":3,"url":"file:///<workspace>/apps/reader/test/live_acceptance/live_acceptance_test.dart"},"type":"testStart","time":3876}
+{"testID":100,"messageType":"skip","message":"Skip: 未开启门控：需设置 LEGADO_LIVE_ACCEPTANCE=1 与 LEGADO_ACCEPTANCE_SOURCE=<书源 JSON 路径>","type":"print","time":3876}
+{"testID":100,"result":"success","skipped":true,"hidden":false,"type":"testDone","time":3877}
+Shell: 书源: name=回放合成源 url=https://replay.example.test type=0
+Shell: 回放模式: fixture=<workspace>\AppData\Local\Temp\replay_acceptance_test_cff09a5c\fixture.json 条目数=5（不联网）
+Shell: [step] explore.parseExploreUrlAsync 第 1/1 次尝试成功（0ms）
+Shell: 选定分类: title="漫画" url="/list/{{page}}.html"
+{"testID":19,"result":"success","skipped":false,"hidden":true,"type":"testDone","time":3900}
+{"group":{"id":101,"suiteID":18,"parentID":null,"name":"","metadata":{"skip":false,"skipReason":null},"testCount":28,"line":null,"column":null,"url":null},"type":"group","time":3901}
+{"group":{"id":102,"suiteID":18,"parentID":101,"name":"能力命中","metadata":{"skip":false,"skipReason":null},"testCount":12,"line":16,"column":3,"url":"file:///<workspace>/apps/reader/test/tool/source_audit_test.dart"},"type":"group","time":3901}
+{"test":{"id":103,"name":"能力命中 loginCheckJs 里的 result.code() 命中","suiteID":18,"groupIDs":[101,102],"metadata":{"skip":false,"skipReason":null},"line":17,"column":5,"url":"file:///<workspace>/apps/reader/test/tool/source_audit_test.dart"},"type":"testStart","time":3901}
+Shell: [step] exploreBooks(page=1) 第 1/1 次尝试成功（6ms）
+Shell: [step] search("示例") 第 1/1 次尝试成功（2ms）
+Shell: 选定详情对象: name="示例书籍" bookUrl="https://replay.example.test/book/1"
+Shell: [step] bookInfo(https://replay.example.test/book/1) 第 1/1 次尝试成功（1ms）
+Shell: [step] toc(https://replay.example.test/toc/1) 第 1/1 次尝试成功（0ms）
+Shell: [step] content(chapter#0 "第1话") 第 1/1 次尝试成功（0ms）
+{"testID":103,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3924}
+{"testID":98,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3924}
+{"test":{"id":104,"name":"能力命中 result.body() 与 result.url() 在 loginCheckJs 命中","suiteID":18,"groupIDs":[101,102],"metadata":{"skip":false,"skipReason":null},"line":30,"column":5,"url":"file:///<workspace>/apps/reader/test/tool/source_audit_test.dart"},"type":"testStart","time":3925}
+{"test":{"id":105,"name":"回放驱动核心解析链路（合成 HTML） --replay 指向缺失文件时明确报错（ok=false + failures 可读）","suiteID":14,"groupIDs":[87,96],"metadata":{"skip":false,"skipReason":null},"line":408,"column":5,"url":"file:///<workspace>/apps/reader/test/live_acceptance/live_acceptance_replay_test.dart"},"type":"testStart","time":3925}
+{"testID":104,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3929}
+{"test":{"id":106,"name":"能力命中 java.connect 在 exploreUrl 命中且状态为部分","suiteID":18,"groupIDs":[101,102],"metadata":{"skip":false,"skipReason":null},"line":41,"column":5,"url":"file:///<workspace>/apps/reader/test/tool/source_audit_test.dart"},"type":"testStart","time":3930}
+{"testID":106,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3933}
+{"test":{"id":107,"name":"能力命中 选择器 && 在规则字段命中","suiteID":18,"groupIDs":[101,102],"metadata":{"skip":false,"skipReason":null},"line":52,"column":5,"url":"file:///<workspace>/apps/reader/test/tool/source_audit_test.dart"},"type":"testStart","time":3933}
+{"testID":107,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3935}
+{"test":{"id":108,"name":"能力命中 JS 字段里的 && 不误报为选择器组合","suiteID":18,"groupIDs":[101,102],"metadata":{"skip":false,"skipReason":null},"line":63,"column":5,"url":"file:///<workspace>/apps/reader/test/tool/source_audit_test.dart"},"type":"testStart","time":3935}
+Shell: 书源: name=回放合成源 url=https://replay.example.test type=0
+{"testID":108,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3937}
+{"test":{"id":109,"name":"能力命中 ruleSearch.kind 里 <js> 的 java.getString 走 JS 处理","suiteID":18,"groupIDs":[101,102],"metadata":{"skip":false,"skipReason":null},"line":72,"column":5,"url":"file:///<workspace>/apps/reader/test/tool/source_audit_test.dart"},"type":"testStart","time":3937}
+Shell: 读取回放 fixture 失败（<workspace>\AppData\Local\Temp\replay_missing_test_20a5f0f7\missing.json）：PathNotFoundException: Cannot open file, path = '<workspace>\AppData\Local\Temp\replay_missing_test_20a5f0f7\missing.json' (OS Error: 系统找不到指定的文件。, errno = 2)
+{"testID":105,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3940}
+{"group":{"id":110,"suiteID":14,"parentID":87,"name":"CLI 参数","metadata":{"skip":false,"skipReason":null},"testCount":1,"line":438,"column":3,"url":"file:///<workspace>/apps/reader/test/live_acceptance/live_acceptance_replay_test.dart"},"type":"group","time":3940}
+{"test":{"id":111,"name":"CLI 参数 --record / --replay 解析与互斥校验","suiteID":14,"groupIDs":[87,110],"metadata":{"skip":false,"skipReason":null},"line":439,"column":5,"url":"file:///<workspace>/apps/reader/test/live_acceptance/live_acceptance_replay_test.dart"},"type":"testStart","time":3940}
+{"testID":109,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3940}
+{"test":{"id":112,"name":"能力命中 模板占位 {{page}} / {{book.name}} / {{book.coverUrl}} 命中","suiteID":18,"groupIDs":[101,102],"metadata":{"skip":false,"skipReason":null},"line":83,"column":5,"url":"file:///<workspace>/apps/reader/test/tool/source_audit_test.dart"},"type":"testStart","time":3941}
+{"testID":111,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3942}
+{"testID":112,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3943}
+{"test":{"id":113,"name":"能力命中 imageStyle FULL 命中，其它取值不命中","suiteID":18,"groupIDs":[101,102],"metadata":{"skip":false,"skipReason":null},"line":107,"column":5,"url":"file:///<workspace>/apps/reader/test/tool/source_audit_test.dart"},"type":"testStart","time":3943}
+{"testID":113,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3944}
+{"test":{"id":114,"name":"能力命中 负索引 / @html / @text / id.xxx / p.1 命中","suiteID":18,"groupIDs":[101,102],"metadata":{"skip":false,"skipReason":null},"line":127,"column":5,"url":"file:///<workspace>/apps/reader/test/tool/source_audit_test.dart"},"type":"testStart","time":3945}
+{"testID":114,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3947}
+{"test":{"id":115,"name":"能力命中 java.startBrowserAwait / java.longToast / cookie.removeCookie / org.jsoup.Jsoup / JSON.stringify 命中","suiteID":18,"groupIDs":[101,102],"metadata":{"skip":false,"skipReason":null},"line":157,"column":5,"url":"file:///<workspace>/apps/reader/test/tool/source_audit_test.dart"},"type":"testStart","time":3947}
+{"testID":115,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3948}
+{"test":{"id":116,"name":"能力命中 未命中的能力不出现在 hits 里","suiteID":18,"groupIDs":[101,102],"metadata":{"skip":false,"skipReason":null},"line":182,"column":5,"url":"file:///<workspace>/apps/reader/test/tool/source_audit_test.dart"},"type":"testStart","time":3949}
+{"testID":116,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3950}
+{"test":{"id":117,"name":"能力命中 非 Map 输入返回空报告","suiteID":18,"groupIDs":[101,102],"metadata":{"skip":false,"skipReason":null},"line":191,"column":5,"url":"file:///<workspace>/apps/reader/test/tool/source_audit_test.dart"},"type":"testStart","time":3950}
+{"testID":117,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3952}
+{"group":{"id":118,"suiteID":18,"parentID":101,"name":"风险汇总","metadata":{"skip":false,"skipReason":null},"testCount":4,"line":199,"column":3,"url":"file:///<workspace>/apps/reader/test/tool/source_audit_test.dart"},"type":"group","time":3952}
+{"test":{"id":119,"name":"风险汇总 全部命中都是「支持」时汇总为无风险","suiteID":18,"groupIDs":[101,118],"metadata":{"skip":false,"skipReason":null},"line":200,"column":5,"url":"file:///<workspace>/apps/reader/test/tool/source_audit_test.dart"},"type":"testStart","time":3952}
+{"testID":119,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3953}
+{"test":{"id":120,"name":"风险汇总 没有任何命中时汇总为无风险","suiteID":18,"groupIDs":[101,118],"metadata":{"skip":false,"skipReason":null},"line":217,"column":5,"url":"file:///<workspace>/apps/reader/test/tool/source_audit_test.dart"},"type":"testStart","time":3954}
+{"testID":120,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3955}
+{"test":{"id":121,"name":"风险汇总 有「部分」命中时汇总为需注意","suiteID":18,"groupIDs":[101,118],"metadata":{"skip":false,"skipReason":null},"line":226,"column":5,"url":"file:///<workspace>/apps/reader/test/tool/source_audit_test.dart"},"type":"testStart","time":3955}
+{"testID":121,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3956}
+{"test":{"id":122,"name":"风险汇总 countStatus 按状态计数","suiteID":18,"groupIDs":[101,118],"metadata":{"skip":false,"skipReason":null},"line":234,"column":5,"url":"file:///<workspace>/apps/reader/test/tool/source_audit_test.dart"},"type":"testStart","time":3956}
+{"testID":122,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3958}
+{"group":{"id":123,"suiteID":18,"parentID":101,"name":"字段收集","metadata":{"skip":false,"skipReason":null},"testCount":3,"line":247,"column":3,"url":"file:///<workspace>/apps/reader/test/tool/source_audit_test.dart"},"type":"group","time":3958}
+{"test":{"id":124,"name":"字段收集 只把实际存在的字段记入 scannedFields","suiteID":18,"groupIDs":[101,123],"metadata":{"skip":false,"skipReason":null},"line":248,"column":5,"url":"file:///<workspace>/apps/reader/test/tool/source_audit_test.dart"},"type":"testStart","time":3958}
+{"testID":124,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3959}
+{"test":{"id":125,"name":"字段收集 嵌套字段路径按点号拼接","suiteID":18,"groupIDs":[101,123],"metadata":{"skip":false,"skipReason":null},"line":256,"column":5,"url":"file:///<workspace>/apps/reader/test/tool/source_audit_test.dart"},"type":"testStart","time":3959}
+{"testID":125,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3961}
+{"test":{"id":126,"name":"字段收集 书源名与地址写入报告","suiteID":18,"groupIDs":[101,123],"metadata":{"skip":false,"skipReason":null},"line":268,"column":5,"url":"file:///<workspace>/apps/reader/test/tool/source_audit_test.dart"},"type":"testStart","time":3961}
+{"testID":126,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3962}
+{"group":{"id":127,"suiteID":18,"parentID":101,"name":"报告渲染","metadata":{"skip":false,"skipReason":null},"testCount":3,"line":278,"column":3,"url":"file:///<workspace>/apps/reader/test/tool/source_audit_test.dart"},"type":"group","time":3962}
+{"test":{"id":128,"name":"报告渲染 文本报告含命中行与汇总行","suiteID":18,"groupIDs":[101,127],"metadata":{"skip":false,"skipReason":null},"line":279,"column":5,"url":"file:///<workspace>/apps/reader/test/tool/source_audit_test.dart"},"type":"testStart","time":3962}
+{"testID":128,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3964}
+{"test":{"id":129,"name":"报告渲染 无命中时文本报告写明「无」","suiteID":18,"groupIDs":[101,127],"metadata":{"skip":false,"skipReason":null},"line":291,"column":5,"url":"file:///<workspace>/apps/reader/test/tool/source_audit_test.dart"},"type":"testStart","time":3964}
+{"testID":129,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3965}
+{"test":{"id":130,"name":"报告渲染 JSON 报告结构稳定且可解码","suiteID":18,"groupIDs":[101,127],"metadata":{"skip":false,"skipReason":null},"line":300,"column":5,"url":"file:///<workspace>/apps/reader/test/tool/source_audit_test.dart"},"type":"testStart","time":3965}
+{"testID":130,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3989}
+{"group":{"id":131,"suiteID":18,"parentID":101,"name":"参数解析","metadata":{"skip":false,"skipReason":null},"testCount":5,"line":317,"column":3,"url":"file:///<workspace>/apps/reader/test/tool/source_audit_test.dart"},"type":"group","time":3989}
+{"test":{"id":132,"name":"参数解析 --source 与 --json","suiteID":18,"groupIDs":[101,131],"metadata":{"skip":false,"skipReason":null},"line":318,"column":5,"url":"file:///<workspace>/apps/reader/test/tool/source_audit_test.dart"},"type":"testStart","time":3989}
+{"testID":132,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3992}
+{"test":{"id":133,"name":"参数解析 --source=path 形态","suiteID":18,"groupIDs":[101,131],"metadata":{"skip":false,"skipReason":null},"line":329,"column":5,"url":"file:///<workspace>/apps/reader/test/tool/source_audit_test.dart"},"type":"testStart","time":3992}
+{"testID":133,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3993}
+{"test":{"id":134,"name":"参数解析 --help","suiteID":18,"groupIDs":[101,131],"metadata":{"skip":false,"skipReason":null},"line":334,"column":5,"url":"file:///<workspace>/apps/reader/test/tool/source_audit_test.dart"},"type":"testStart","time":3993}
+{"testID":134,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3997}
+{"test":{"id":135,"name":"参数解析 --source 缺参数抛 FormatException","suiteID":18,"groupIDs":[101,131],"metadata":{"skip":false,"skipReason":null},"line":338,"column":5,"url":"file:///<workspace>/apps/reader/test/tool/source_audit_test.dart"},"type":"testStart","time":3997}
+{"testID":135,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":4000}
+{"test":{"id":136,"name":"参数解析 未知参数抛 FormatException","suiteID":18,"groupIDs":[101,131],"metadata":{"skip":false,"skipReason":null},"line":345,"column":5,"url":"file:///<workspace>/apps/reader/test/tool/source_audit_test.dart"},"type":"testStart","time":4000}
+{"testID":136,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":4001}
+{"group":{"id":137,"suiteID":18,"parentID":101,"name":"能力表自检","metadata":{"skip":false,"skipReason":null},"testCount":1,"line":353,"column":3,"url":"file:///<workspace>/apps/reader/test/tool/source_audit_test.dart"},"type":"group","time":4002}
+{"test":{"id":138,"name":"能力表自检 能力名唯一且每条都有风险提示","suiteID":18,"groupIDs":[101,137],"metadata":{"skip":false,"skipReason":null},"line":354,"column":5,"url":"file:///<workspace>/apps/reader/test/tool/source_audit_test.dart"},"type":"testStart","time":4002}
+{"testID":138,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":4003}
+{"testID":86,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":4013}
+{"test":{"id":139,"name":"L1 离线闭环 L1-08 调试 WebSocket 兼容（鉴权 / bookSourceDebug / searchBook）","suiteID":0,"groupIDs":[22,23],"metadata":{"skip":false,"skipReason":null},"line":1062,"column":5,"url":"file:///<workspace>/apps/reader/test/integration/agent_loopback_test.dart"},"type":"testStart","time":4014}
+{"testID":139,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":4099}
+{"testID":21,"result":"success","skipped":false,"hidden":true,"type":"testDone","time":4153}
+{"group":{"id":140,"suiteID":20,"parentID":null,"name":"","metadata":{"skip":false,"skipReason":null},"testCount":1,"line":null,"column":null,"url":null},"type":"group","time":4153}
+{"test":{"id":141,"name":"ReaderApp 启动后显示本地书架","suiteID":20,"groupIDs":[140],"metadata":{"skip":false,"skipReason":null},"line":174,"column":5,"url":"package:flutter_test/src/widget_tester.dart","root_line":9,"root_column":3,"root_url":"file:///<workspace>/apps/reader/test/widget_test.dart"},"type":"testStart","time":4154}
+{"testID":141,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":4646}
+{"success":true,"type":"done","time":4683}

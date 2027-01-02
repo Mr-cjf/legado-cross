@@ -98,8 +98,10 @@
 | `appUpdateInstall`（应用内更新安装） | available | unavailable（外链发布页） | available | available | available | planned | planned |
 | `sourceLoginExternal`（书源外部登录页） | available | planned | planned | planned | planned | planned | planned |
 | `systemProxyRead`（系统代理读取） | available | unavailable | available（本轮） | available（本轮） | available（本轮） | planned | planned |
+| `diagnosticsSave`（诊断包保存，2027-01-02 新增） | available（`file_picker.saveFile` 代码支持，运行待验证） | available（同左，运行待验证） | available（同左，运行待验证） | planned（源码支持，当前 read-only entitlements 阻断写入） | available（同左，运行待验证） | unavailable（无 `file_picker` 适配，P0 禁用导出） | unavailable（同左） |
 
    - 不进矩阵：实现选择（Windows `webview_windows` vs 移动 `webview_flutter`）、路径/架构、PAC 不支持（走诊断）、工具链/签名/分发/内嵌 Node。
+   - `diagnosticsSave`（本地诊断日志导出，日志模块前置探测）：Android/iOS/Windows/Linux 代码支持 `file_picker.saveFile`，三态记 `available` 并标「运行待验证」；macOS 源码支持但当前 `apps/reader/macos/Runner/DebugProfile.entitlements` 与 `Release.entitlements` 仅声明 `com.apple.security.files.user-selected.read-only`，写入被阻断，按「已规划、尚不可用」记 `planned`；HarmonyOS 无 `file_picker` 适配，记 `unavailable`（P0 禁用导出入口）。**不新增诊断码**：消费侧复用既有通用诊断码映射三态——`available` 不记诊断，`planned` → `platform_capability_planned`，`unavailable` → `platform_capability_unavailable`。fixture 断言见 `apps/reader/test/core/platform/platform_capabilities_test.dart`。
 3) `lib/core/contracts/platform_diagnostic.dart`
    - 纯 Dart、不 import Flutter；诊断码集中（命名对齐 `source_web_view.dart:12-39` 与既有 `pac_unsupported_fallback_direct`）：`platform_capability_unavailable`、`platform_capability_planned`、`platform_capability_unconfigured`、`proxy_pac_unsupported`；`SourceRequestDiagnostics` 增加 `proxyStatus`；`logging_source_http_client.dart` 按现有白名单写法（`:150-162`）增列这 4 个值并在 metadata（`:188-193`）尾部追加 `proxyStatus`；既有 `proxySource`/`pacFallback`/`pac_unsupported_fallback_direct` 的取值与文本顺序保持不变（保护 `logging_source_http_client_diagnostics_test.dart:185,257,262` 断言）。用户文案只在 UI 层映射：`agent_integration_controller.dart` 的能力门禁前置为「先判 `caps.embeddedAgentRuntime.isAvailable` 再给文案」，过时的硬编码平台描述删除，「支持平台」文案由能力矩阵的可用平台集合生成。
 4) 系统代理行为层（唯一真分叉）：`lib/core/engine/system_proxy/`
@@ -128,6 +130,7 @@
 | 书源 webJs 渲染 | 可用 | 规划 | 规划 | 规划 | 规划 | 规划 | 规划 |
 | 书源外部登录页 | 可用（系统浏览器） | 规划 | 规划 | 规划 | 规划 | 规划 | 规划 |
 | 系统代理读取 | 可用 | 不可用 | 本轮可用（单测；运行待验证） | 本轮可用（单测；运行待验证） | 本轮可用（env+gsettings，单测） | 规划 | 规划 |
+| 诊断包保存（本地诊断日志导出为单个 JSON 文件） | 可用（`file_picker.saveFile` 代码支持；运行待验证） | 可用（代码支持；运行待验证） | 可用（代码支持；运行待验证） | 规划（源码支持，当前 read-only entitlements 阻断写入） | 可用（代码支持；运行待验证） | 不可用（无 `file_picker` 适配，P0 禁用导出） | 不可用（同左） |
 | 应用内更新安装 | 可用（APK 自更新） | 不可用（外链发布页） | 可用（解包替换） | 可用（解包替换；未签名产物仅用于测试，不得正式发行） | 可用（解包替换） | 规划（AGC updateManager，不能自更新） | 规划 |
 | 内嵌 Agent 运行时 | 可用（AndroidEmbeddedRuntimeBackend） | 不可用 | 可用（仅 Windows x64） | 不可用 | 不可用 | 不可用（无 nodejs-mobile） | 不可用 |
 | 桌面体验（窗口记忆/托盘/开机自启/全局快捷键） | — | — | 规划（P1） | 规划（P1） | 规划（P1） | — | 规划 |
@@ -262,3 +265,4 @@
 - Phase 1b：新增 `apps/reader/lib/core/engine/system_proxy/`（`system_proxy_types.dart`、`system_proxy_reader.dart`、`windows_system_proxy_reader.dart`、`macos_system_proxy_reader.dart`、`linux_system_proxy_reader.dart`）；`system_proxy_provider.dart` 改为注入读取器并新增 `read()`/`createSystemProxyReader()`（TTL、PAC → DIRECT、排除列表与优先级语义不变）；8 处平台门禁改读能力矩阵（`app_runtime.dart`、`android_source_web_view.dart`、`inappwebview_source_browser_await_host.dart`、`ai_assistant_tab.dart`、`ai_assistant_web_view.dart`、`source_login_link.dart`、`app_update_models.dart`、`system_proxy_provider.dart`）；`app_runtime.dart`/`app_services.dart` 装配注入；消费侧 `dart_io_source_http_client.dart` 改调 `read()` 并写 `platform_capability_*` 诊断，`logging_source_http_client.dart` 诊断快照新增 `proxyStatus`（白名单 + metadata 尾部）；`agent_integration_controller.dart` 文案/判定改读能力矩阵；测试 `apps/reader/test/core/engine/system_proxy/`、`apps/reader/test/core/engine/dart_io_source_http_client_proxy_status_test.dart` 与门禁测试同步。
 - 鸿蒙前置：`docs/platform-matrix.md`、`docs/platform-feature-gap.md`、`docs/versions/platform-capability-p0/README.md` 的鸿蒙事实更新；`scripts/build.sh`/`scripts/build.ps1` 的 harmony 产物路径修正为 `build/ohos/hap/`；工具链探测与 `apps/reader/ohos/` 工程事实记录（均为文档/脚本改动）。
 - 验收状态：系统代理读取定向单测已通过（结果见 PR 验证记录）；运行待验证（fixture/注入），全量 `flutter analyze --no-pub`、`flutter test --no-pub`、Python 契约测试与范围核对进行中，结果以 PR 记录为准；Windows/macOS 运行与鸿蒙相关结论仍为「待验证」。
+- 日志模块前置（2027-01-02）：`PlatformCapabilities` 新增三态能力位 `diagnosticsSave`（诊断包保存）——Android/iOS/Windows/Linux 记 `available`（`file_picker.saveFile` 代码支持，运行待验证）、macOS 记 `planned`（源码支持，当前 read-only entitlements 阻断写入）、HarmonyOS 与 `unknown` 记 `unavailable`（鸿蒙未适配，P0 禁用导出）；复用既有诊断码 `platform_capability_planned` / `platform_capability_unavailable`，未新增诊断码；fixture 快照与三态→诊断码映射断言见 `apps/reader/test/core/platform/platform_capabilities_test.dart`。

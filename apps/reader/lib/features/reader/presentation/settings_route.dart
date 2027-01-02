@@ -65,6 +65,7 @@ class SettingsRouteConfig {
     this.onOpenLicenses,
     this.jsEvaluator,
     this.loginStore,
+    this.onOpenLogs,
   });
 
   /// 当前持久化的阅读设置（外观与阅读、导航两组共享）。
@@ -138,6 +139,10 @@ class SettingsRouteConfig {
 
   /// 书源登录态存储：注入「书源与数据」分组的书源管理页 / 登录对话框。
   final JsSourceLoginStore? loginStore;
+
+  /// 打开「日志与诊断」页；为 null 时「关于」组的入口行整行禁用，辅助文字
+  /// 显示「当前版本尚未接入本地诊断」（不新建实例、不触发任何动作）。
+  final VoidCallback? onOpenLogs;
 }
 
 /// 按分组组装内容；未注入控制器的分组显示就地说明（不新建面板/实例）。
@@ -218,6 +223,7 @@ SettingsGroupContentBuilder _buildGroupContent(SettingsRouteConfig config) {
           controller: config.agentController,
           onOpenAbout: config.onOpenAbout,
           onOpenLicenses: config.onOpenLicenses,
+          onOpenLogs: config.onOpenLogs,
         );
     }
   };

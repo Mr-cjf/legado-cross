@@ -1,0 +1,31 @@
+{
+  "id": "S2-core-engine",
+  "args": [
+    "test/core/engine"
+  ],
+  "command": "flutter test --no-pub --reporter json test/core/engine",
+  "cwd": "<workspace>\\apps\\reader",
+  "startedAt": "2027-01-02T09:52:26.009Z",
+  "endedAt": "2027-01-02T09:52:40.242Z",
+  "elapsedMs": 14233,
+  "exitCode": 0,
+  "signal": null,
+  "spawnError": null,
+  "timedOut": false,
+  "killInfo": "",
+  "doneSuccess": true,
+  "passed": 779,
+  "failed": 0,
+  "skipped": 1,
+  "hiddenEvents": 50,
+  "total": 780,
+  "loadingErrors": [],
+  "failures": [],
+  "skippedNames": [
+    "runSystemProxyCommand 非 UTF-8 输出容错解码，不抛出"
+  ],
+  "stdoutBytes": 444247,
+  "stderrBytes": 0,
+  "stderrTail": "",
+  "nonJsonLineCount": 0
+}

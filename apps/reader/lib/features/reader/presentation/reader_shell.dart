@@ -9,11 +9,13 @@ import '../../../core/contracts/source_http_client.dart';
 import '../../../core/parser/parse_models.dart';
 import '../../../core/parser/search_merger.dart';
 import '../../../core/parser/source_dispatch.dart';
+import '../../../core/platform/platform_capabilities.dart';
 import '../../../services/browser/browser_service.dart';
 import '../../../services/app_update/app_update_manager.dart';
 import '../../../services/app_update/app_update_scheduler.dart';
 import '../../../services/keep_alive/keep_alive_controller.dart';
 import '../../../services/reader_download/reader_download_manager.dart';
+import '../../logs/presentation/logs_page_route.dart';
 import '../application/agent_integration_controller.dart';
 import '../data/reader_cache_stats.dart';
 import '../data/reader_controller.dart';
@@ -338,11 +340,23 @@ class _ReaderShellState extends State<ReaderShell> {
         // 登录态存储，避免从设置入口进入时登录菜单必然报「未接入脚本执行能力」。
         jsEvaluator: widget.importService.services.parser.jsEvaluator,
         loginStore: widget.importService.services.loginStore,
+        onOpenLogs: _openLogs,
       ),
       group: group,
       source: source,
       triggerLabel: triggerLabel,
       hand: controller.settings.sidebarHand,
+    );
+  }
+
+  /// 打开「日志与诊断」页：注入统一 logger（生产为本地日志引导）、当前应用
+  /// 版本与平台能力位；数据读取、导出与清空由 [LogsPageRoute] 接线。
+  Future<void> _openLogs() {
+    return openLogsPage(
+      context,
+      logger: widget.controller.content.services?.logger,
+      appVersion: widget.appUpdateManager?.currentVersion?.toString(),
+      capabilities: PlatformCapabilities.current,
     );
   }
 

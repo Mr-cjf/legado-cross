@@ -53,15 +53,20 @@
 
 | 名称 | 解析版本 | 用途 | 许可 |
 |---|---|---|---|
-| file_picker | 13.4.1（pubspec 精确锁定） | 添加书源时调用系统文件选择器从本地选择文件（单一直接依赖） | MIT |
+| file_picker | 13.4.1（pubspec 精确锁定） | 添加书源时调用系统文件选择器从本地选择文件（单一直接依赖）；插件另提供 `saveFile` 保存对话框接口（平台接口定义见 pub cache `file_picker_platform_interface-4.5.0/lib/src/file_picker_platform_interface.dart:212`），五端代码支持、运行待验证（macOS 受当前 read-only entitlements 阻断；HarmonyOS 无适配） | MIT |
 
+> 平台声明（读 pub cache `file_picker-13.4.1/pubspec.yaml:39-51` 的 `flutter.plugin.platforms`）：android、ios、linux、macos、web、windows；**未声明 ohos**（HarmonyOS 无适配）。`path_provider` 2.1.7（`path_provider-2.1.7/pubspec.yaml:12-22`）声明 android、ios、linux、macos、windows，同样**无 ohos**。
 > 传递依赖（pubspec.lock 解析，均为相对上一节新增项；已逐个核对 pub cache 中各包 LICENSE 文件）：
-> - file_picker 平台实现：file_picker_platform_interface 4.3.0、android_file_picker 2.2.2、file_picker_darwin 2.5.2、file_picker_linux 2.0.5、windows_file_picker 2.0.2、file_picker_web 4.2.2 —— MIT（Copyright (c) 2018 Miguel Ruivo）
+> - file_picker 平台实现（`apps/reader/pubspec.lock:4-11,156-195,668-675` 解析版本）：file_picker_platform_interface 4.5.0、android_file_picker 2.4.1、file_picker_darwin 2.7.1、file_picker_linux 2.1.0、windows_file_picker 2.2.0、file_picker_web 4.4.0 —— MIT（Copyright (c) 2018 Miguel Ruivo）
 > - cross_file 0.3.5+5 —— BSD-3-Clause（Copyright 2013 The Flutter Authors）
 > - win32 6.4.0、ffi_leak_tracker 0.1.2 —— BSD-3-Clause（Copyright (c) 2024 / 2026, Halil Durmus；windows_file_picker 经 win32 引入，win32 再引入 ffi_leak_tracker）
 > - web 1.1.2 —— BSD-3-Clause（Copyright 2023, the Dart project authors；file_picker_web 引入）
 > - flutter_web_plugins 0.0.0（Flutter SDK 内置，file_picker_web 引入）—— BSD-3-Clause
 > - dbus 0.8.1（file_picker_linux 引入，仅 Linux 代码使用）—— **Mozilla Public License 2.0（MPL-2.0，弱著佐权/文件级 copyleft，非 GPL/AGPL/LGPL）**；源码原样未改，仅随 Linux 桌面构建编译；该版源码可从 https://pub.dev/api/archives/dbus-0.8.1.tar.gz 获得，上游 https://github.com/canonical/dbus.dart 。其 NOTICES.Z 可能含跨平台许可文本，不等于编译进对应平台代码。对外分发含 Linux 的二进制时需履行 MPL-2.0 对受覆盖源码的提供义务
+> - 许可核查结论：直接依赖 file_picker 为 MIT；其 Dart 传递闭包未发现 GPL/AGPL/LGPL；唯一弱著佐权为 dbus 0.8.1（MPL-2.0，Linux 专用，已登记如上；分发含 Linux 的二进制须履行 MPL-2.0 义务）。
+
+> 随产物编译的平台实现细节（与其它 AndroidX 条目同口径，非 Flutter 包）：
+> - `android_file_picker` 2.4.1 的 `android/build.gradle.kts:90-94` 以 `implementation`（进 APK）声明 `androidx.core:core:1.18.0`、`androidx.core:core-ktx:1.18.0`、`androidx.annotation:annotation:1.11.0`、`androidx.lifecycle:lifecycle-runtime:2.10.0`（AndroidX，来源 Google Maven `https://dl.google.com/dl/android/maven2/`）；各包许可**预期 Apache-2.0，本机未查到/未逐条核对许可文本，标未证实**；本项目未单独归档 AndroidX 的 NOTICE 文本。同一文件 `:96-101` 的 `junit:junit:4.13.2`、`org.json:json:20260814`、`org.mockito:mockito-core:5.25.0` 仅 `testImplementation`，不进 APK。
 
 ## 内嵌 dsh Web UI 的 WebView 渲染依赖（`apps/reader/pubspec.yaml`）
 

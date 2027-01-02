@@ -45,6 +45,7 @@ class PlatformCapabilities {
     required this.appUpdateInstall,
     required this.sourceLoginExternal,
     required this.systemProxyRead,
+    required this.diagnosticsSave,
   });
 
   /// 按 [PlatformId] 构造对应端的初始矩阵。
@@ -133,6 +134,18 @@ class PlatformCapabilities {
         PlatformId.ohos => CapabilityStatus.planned,
         PlatformId.ios || PlatformId.unknown => CapabilityStatus.unavailable,
       },
+      // 诊断包保存（file_picker.saveFile）：Android/iOS/Windows/Linux 代码支持、
+      // 运行待验证（已接入 → available）；macOS 源码支持但当前 read-only
+      // entitlements 阻断写入（已规划、尚不可用 → planned）；鸿蒙无适配 →
+      // unavailable（P0 禁用导出）。
+      diagnosticsSave: switch (platform) {
+        PlatformId.android ||
+        PlatformId.ios ||
+        PlatformId.windows ||
+        PlatformId.linux => CapabilityStatus.available,
+        PlatformId.macos => CapabilityStatus.planned,
+        PlatformId.ohos || PlatformId.unknown => CapabilityStatus.unavailable,
+      },
     );
   }
 
@@ -188,6 +201,13 @@ class PlatformCapabilities {
   /// 系统代理读取能力。
   final CapabilityStatus systemProxyRead;
 
+  /// 诊断包保存（本地诊断日志导出为单个 JSON 文件）能力。
+  ///
+  /// Android/iOS/Windows/Linux 代码支持 `file_picker.saveFile`（运行待验证）；
+  /// macOS 源码支持但当前 read-only entitlements 阻断（[CapabilityStatus.planned]）；
+  /// 鸿蒙未适配（[CapabilityStatus.unavailable]）。
+  final CapabilityStatus diagnosticsSave;
+
   @override
   String toString() {
     return 'PlatformCapabilities(platform: $platform, formFactor: $formFactor, '
@@ -197,6 +217,7 @@ class PlatformCapabilities {
         'embeddedAgentRuntime: $embeddedAgentRuntime, '
         'appUpdateInstall: $appUpdateInstall, '
         'sourceLoginExternal: $sourceLoginExternal, '
-        'systemProxyRead: $systemProxyRead)';
+        'systemProxyRead: $systemProxyRead, '
+        'diagnosticsSave: $diagnosticsSave)';
   }
 }
