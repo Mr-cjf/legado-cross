@@ -16,7 +16,9 @@ import '../engine/js_book_variable_store.dart';
 import '../engine/js_disk_cache.dart';
 import '../engine/js_evaluator.dart';
 import '../engine/js_execution_evaluator.dart';
+import '../engine/js_font_bridge.dart';
 import '../engine/js_interpreter_evaluator.dart';
+import '../engine/js_refresh_bridge.dart';
 import '../engine/js_rule_variables.dart';
 import '../engine/js_source_login_store.dart';
 import '../engine/js_source_variable_store.dart';
@@ -42,6 +44,46 @@ enum JsEvaluationMode {
   /// 在独立 worker isolate 内求值，超时/取消可强制终止 worker（生产入口启用）。
   worker,
 }
+
+/// `java.getReadBookConfig(Map)` 的默认只读投影（与 `ReaderSettings` 的默认
+/// 样式一致）。
+///
+/// core 层不依赖 features 设置层，因此默认值在此显式给出；设置层接入后应经
+/// [createDefaultAppServices] 的 `readBookConfig` 传入真实投影（只含公开样式
+/// 字段，不含凭据、令牌或存储路径）。
+const Map<String, Object?> defaultJsReadBookConfig = <String, Object?>{
+  'fontSize': 18.0,
+  'lineHeight': 1.6,
+  'paragraphSpacing': 0.5,
+  'firstLineIndent': true,
+  'align': 'justify',
+  'fontFamily': 'serif',
+  'pageMode': 'auto',
+  'marginLevel': 1,
+  'themeId': 'paper',
+  'contentMaxWidth': 720.0,
+  'indentPrefix': '\u3000\u3000',
+};
+
+/// `java.getThemeConfig(Map)` 的默认只读投影（与 `ReaderThemes.paper` 纸白
+/// 主题一致；颜色为 `#RRGGBB` 文本，不含任何凭据或存储路径）。
+const Map<String, Object?> defaultJsThemeConfig = <String, Object?>{
+  'id': 'paper',
+  'label': '纸白',
+  'isDark': false,
+  'background': '#F6F1E6',
+  'surface': '#FCF8EF',
+  'text': '#2C2721',
+  'secondaryText': '#8A8071',
+  'accent': '#9C4A2F',
+  'onAccent': '#FFF7EC',
+  'divider': '#E3DBC9',
+  'swatch': '#F6F1E6',
+};
+
+/// `java.getThemeMode()` 的默认返回值（0，与 `JsReadConfigBridge` 的默认口径
+/// 一致）。
+const Object defaultJsThemeMode = 0;
 
 /// 应用服务装配配置。
 class AppServicesConfig {
@@ -266,6 +308,18 @@ class AppServices {
 /// 命名参数传入，并由返回的 [AppServices] 托管、在 [AppServices.close]
 /// 中关闭；传入自定义 [jsEvaluator] 时不创建、不注入。
 /// 默认创建的求值器同样由服务关闭；外部注入的求值器不转交所有权。
+///
+/// 宿主桥只读投影与回调参数（P2）同样只用于默认求值器，inProcess 与 worker
+/// 两条路径注入同一组值：`jsLocalDirectories` 未传入时默认取应用缓存目录
+/// （`Directory.systemTemp`）下的 `legado_cross_js_files` 子目录（不放开任意
+/// 文件访问，也不自动创建该目录）；`readBookConfig` / `themeConfig` /
+/// `themeMode` 未传入时分别取 [defaultJsReadBookConfig] /
+/// [defaultJsThemeConfig] / [defaultJsThemeMode]（与 `ReaderSettings` 默认
+/// 样式、纸白主题一致；真实设置投影由设置层传入）；`deviceId` 默认空串（不
+/// 伪造设备标识）；`fontLayer`、`onCopyText`、`onStartBrowserDp`、
+/// `refreshHost`、`onReGetBook`、`onRefreshTocUrl` 默认 null，对应桥保持关闭态
+/// （`E_CAPABILITY_UNSUPPORTED`）。worker 模式下 `fontLayer` 不跨 isolate 代理
+/// （见 [IsolateJsEvaluator.fontLayer]）。
 AppServices createDefaultAppServices({
   AppServicesConfig config = const AppServicesConfig(),
   Iterable<BookSource> initialSources = const <BookSource>[],
@@ -283,6 +337,17 @@ AppServices createDefaultAppServices({
   SourceWebView? webView,
   SourceBrowserAwaitHost? browserAwaitHost,
   SourceBrowserUiHost? browserUiHost,
+  List<String>? jsLocalDirectories,
+  JsFontLayer? fontLayer,
+  Map<String, Object?>? readBookConfig,
+  Map<String, Object?>? themeConfig,
+  Object? themeMode,
+  String deviceId = '',
+  void Function(String text)? onCopyText,
+  void Function(String url, String? title)? onStartBrowserDp,
+  JsRefreshHost? refreshHost,
+  void Function()? onReGetBook,
+  void Function()? onRefreshTocUrl,
   bool staticExternalSources = false,
   SourceDiagnosticStore? diagnosticStore,
   SourceIssueQueue? sourceIssueQueue,
@@ -344,6 +409,25 @@ AppServices createDefaultAppServices({
   // 仅默认求值器路径创建并托管规则变量存储；自定义 evaluator 不注入、
   // 不共享，避免影响其自身行为。
   final effectiveRuleVariables = jsEvaluator == null ? JsRuleVariables() : null;
+  // 宿主桥新参数的默认值（见 `JsInterpreterEvaluator` 的对应字段）：
+  // - 本地文件 / 解压桥白名单根目录默认取应用缓存目录（`Directory.systemTemp`
+  //   在移动端即应用缓存目录）下的固定子目录，不放开任意文件访问；目录本身
+  //   不自动创建（不存在时读 / 写按文件不存在拒绝，宿主可传入自己的目录或
+  //   启动时创建该目录）。
+  // - 只读配置桥默认用与 `ReaderSettings` 默认样式 / 纸白主题一致的投影；
+  //   真实设置投影由设置层经参数传入（core 层不依赖 features）。
+  // - 回调类能力（copyText / startBrowserDp / refreshHost / reGetBook /
+  //   refreshTocUrl）与字体层默认 null：桥保持关闭态
+  //   （`E_CAPABILITY_UNSUPPORTED`），不伪造复制 / 打开 / 刷新 / 字体成功。
+  final effectiveJsLocalDirectories =
+      jsLocalDirectories ??
+      <String>[
+        '${Directory.systemTemp.path}'
+            '${Platform.pathSeparator}legado_cross_js_files',
+      ];
+  final effectiveReadBookConfig = readBookConfig ?? defaultJsReadBookConfig;
+  final effectiveThemeConfig = themeConfig ?? defaultJsThemeConfig;
+  final effectiveThemeMode = themeMode ?? defaultJsThemeMode;
   // 默认求值器按配置选择执行位置：inProcess 走纯 Dart 解释器，worker 走独立
   // worker isolate（超时/取消可强制终止）。两者构造依赖完全一致，装配点只切
   // 换执行位置。
@@ -366,6 +450,17 @@ AppServices createDefaultAppServices({
       webView: webView,
       browserAwaitHost: effectiveBrowserAwaitHost,
       browserUiHost: browserUiHost,
+      jsLocalDirectories: effectiveJsLocalDirectories,
+      fontLayer: fontLayer,
+      readBookConfig: effectiveReadBookConfig,
+      themeConfig: effectiveThemeConfig,
+      themeMode: effectiveThemeMode,
+      deviceId: deviceId,
+      onCopyText: onCopyText,
+      onStartBrowserDp: onStartBrowserDp,
+      refreshHost: refreshHost,
+      onReGetBook: onReGetBook,
+      onRefreshTocUrl: onRefreshTocUrl,
       enableToast: true,
       enableJsoup: true,
     ),
@@ -381,6 +476,17 @@ AppServices createDefaultAppServices({
       webView: webView,
       browserAwaitHost: effectiveBrowserAwaitHost,
       browserUiHost: browserUiHost,
+      jsLocalDirectories: effectiveJsLocalDirectories,
+      fontLayer: fontLayer,
+      readBookConfig: effectiveReadBookConfig,
+      themeConfig: effectiveThemeConfig,
+      themeMode: effectiveThemeMode,
+      deviceId: deviceId,
+      onCopyText: onCopyText,
+      onStartBrowserDp: onStartBrowserDp,
+      refreshHost: refreshHost,
+      onReGetBook: onReGetBook,
+      onRefreshTocUrl: onRefreshTocUrl,
       enableToast: true,
       enableJsoup: true,
     ),

@@ -38,6 +38,20 @@
 /// - 主 isolate 对 worker 的 RPC 做二次校验：非当前求值/已取消求值的 RPC
 ///   一律丢弃（有 `rpcId` 的回 `rpcError`）；HTTP RPC 允许公网跨源，但目标
 ///   必须是静态公网主机，并拒绝传入 `proxy` / `dnsIp` / `dnsIps`。
+/// - 宿主桥新参数（P2）的透传：
+///   - 数据类（`jsLocalDirectories` / `readBookConfig` / `themeConfig` /
+///     `themeMode` / `deviceId`）随 [`JsWorkerContext`] 请求快照进入 worker，
+///     由 worker 内求值器重建只读配置桥与文件 / 解压桥（worker 与主 isolate
+///     共享文件系统，文件操作不逐次 RPC；白名单根目录由能力位 `localFiles`
+///     与快照共同决定）；
+///   - 回调类（`onCopyText` / `onStartBrowserDp` / `refreshHost` /
+///     `onReGetBook` / `onRefreshTocUrl`）由对应能力位声明，worker 侧经无回复
+///     RPC 通知本侧执行；本侧再做二次校验（`copyText` 文本长度、
+///     `startBrowserDp` 的 http(s) url 与标题长度、刷新目标名白名单），不合法
+///     一律丢弃，回调异常不改写求值结果；
+///   - `fontLayer` 仅作构造签名对齐：三个字体层方法都是同步返回值，跨 isolate
+///     无法同步等待主 isolate 结果，worker 内字体桥保持关闭态（成员存在，
+///     调用按 `E_CAPABILITY_UNSUPPORTED` 拒绝），不伪造字体名。
 /// - 已知限制（M5 前）：worker 内的影子存储读到的只是本次求值前的主 isolate
 ///   快照；`java.ajax` 等在 worker 内进行期间，主 isolate 侧由 HTTP 客户端写入
 ///   的 Cookie 不会回灌 worker 镜像。
@@ -61,7 +75,11 @@ import 'js_disk_cache.dart';
 import 'js_evaluator.dart';
 import 'js_execution_context.dart';
 import 'js_execution_evaluator.dart';
+import 'js_font_bridge.dart';
 import 'js_http_bridge.dart';
+import 'js_readori_bridge.dart'
+    show maxJsCopyTextLength, maxJsStartBrowserTitleLength;
+import 'js_refresh_bridge.dart';
 import 'js_rule_variables.dart';
 import 'js_source_login_store.dart';
 import 'js_source_variable_store.dart';
@@ -84,6 +102,17 @@ class IsolateJsEvaluator implements JsExecutionEvaluator {
     this.onToast,
     this.enableToast = false,
     this.enableJsoup = false,
+    this.jsLocalDirectories = const <String>[],
+    this.fontLayer,
+    this.readBookConfig,
+    this.themeConfig,
+    this.themeMode,
+    this.deviceId = '',
+    this.onCopyText,
+    this.onStartBrowserDp,
+    this.refreshHost,
+    this.onReGetBook,
+    this.onRefreshTocUrl,
   });
 
   /// `cookie.*` 桥使用的 Cookie 存储（主 isolate 的真实存储）。
@@ -140,6 +169,52 @@ class IsolateJsEvaluator implements JsExecutionEvaluator {
 
   /// 是否注入 `org.jsoup.Jsoup` 桥。
   final bool enableJsoup;
+
+  /// 本地文件 / 解压桥的白名单根目录（原样随请求快照传到 worker）。
+  ///
+  /// 默认空：文件 / 解压桥保持关闭态。非空时 worker 内求值器以同一组根目录
+  /// 做受限路径沙盒校验（worker 与主 isolate 共享文件系统，不逐次 RPC）。
+  final List<String> jsLocalDirectories;
+
+  /// 阅读器字体层。
+  ///
+  /// **worker 模式限制**：`JsFontLayer` 的三个方法都是同步返回值，跨 isolate
+  /// 无法同步等待主 isolate 结果，因此这里只作构造签名对齐，worker 内字体桥
+  /// 仍为关闭态（成员存在，调用按 `E_CAPABILITY_UNSUPPORTED` 拒绝）。需要
+  /// 真实字体层时用 [JsInterpreterEvaluator] 的 inProcess 路径。
+  final JsFontLayer? fontLayer;
+
+  /// `java.getReadBookConfig(Map)` 的只读投影快照（随请求快照传到 worker）。
+  final Map<String, Object?>? readBookConfig;
+
+  /// `java.getThemeConfig(Map)` 的只读投影快照（同 [readBookConfig]）。
+  final Map<String, Object?>? themeConfig;
+
+  /// `java.getThemeMode()` 的返回值快照；null 表示未提供。
+  final Object? themeMode;
+
+  /// `java.deviceID()` 的返回文本；默认空串（不伪造设备标识）。
+  final String deviceId;
+
+  /// `java.copyText(text)` 的宿主回调（主 isolate 执行）。
+  ///
+  /// 传入 worker 的能力位 `copyText` 决定 worker 是否注入该回调；worker 侧
+  /// 经无回复 RPC 通知本侧执行，返回值与诊断口径与 inProcess 一致。
+  final void Function(String text)? onCopyText;
+
+  /// `java.startBrowserDp(url[, title])` 的宿主回调（主 isolate 执行，语义同
+  /// [onCopyText]）。
+  final void Function(String url, String? title)? onStartBrowserDp;
+
+  /// `java.refreshBookInfo` / `refreshToc` / `refreshContent` /
+  /// `refreshBookUrl` 的宿主刷新回调（主 isolate 执行）。
+  final JsRefreshHost? refreshHost;
+
+  /// `java.reGetBook()` 的宿主回调（主 isolate 执行）。
+  final void Function()? onReGetBook;
+
+  /// `java.refreshTocUrl()` 的宿主回调（主 isolate 执行）。
+  final void Function()? onRefreshTocUrl;
 
   /// 取消后等待 worker 自行结束的宽限；超过即 `Isolate.kill(immediate)`。
   static const Duration cancelGrace = Duration(milliseconds: 100);
@@ -359,6 +434,14 @@ class IsolateJsEvaluator implements JsExecutionEvaluator {
         fromBookInfo: context.fromBookInfo,
         paraIndex: context.paraIndex,
         paraData: context.paraData,
+        // 宿主桥只读投影与白名单根目录同样随请求快照传到 worker：worker 内
+        // 求值器按同一份快照重建文件 / 归档桥与只读配置桥，不回读主 isolate
+        // 设置或存储。
+        jsLocalDirectories: jsLocalDirectories,
+        readBookConfig: readBookConfig,
+        themeConfig: themeConfig,
+        themeMode: themeMode,
+        deviceId: deviceId,
       ),
       // 剩余预算不足 1ms 时给最小正值：让 worker 侧的 execution 立即到期，
       // 由主 isolate 的 execution 判定真正的超时/取消。
@@ -389,6 +472,12 @@ class IsolateJsEvaluator implements JsExecutionEvaluator {
     webViewLoad: webView is SourceWebViewUrlLoader,
     browserUi: browserUiHost != null,
     sourceFormToast: sourceFormToast != null,
+    localFiles: jsLocalDirectories.isNotEmpty,
+    copyText: onCopyText != null,
+    startBrowserDp: onStartBrowserDp != null,
+    refreshHost: refreshHost != null,
+    reGetBook: onReGetBook != null,
+    refreshTocUrl: onRefreshTocUrl != null,
   );
 
   JsWorkerConfig _config() => JsWorkerConfig(
@@ -797,6 +886,14 @@ class IsolateJsEvaluator implements JsExecutionEvaluator {
         _applyCookieClear(payload, evalId);
       case jsWorkerRpcToast:
         _applyToast(payload, evalId);
+      case jsWorkerRpcCopyText:
+        _applyCopyTextRpc(payload, evalId);
+      case jsWorkerRpcStartBrowserDp:
+        _applyStartBrowserDpRpc(payload, evalId);
+      case jsWorkerRpcRefresh:
+        _applyRefreshRpc(payload, evalId);
+      case jsWorkerRpcRefreshCallback:
+        _applyRefreshCallbackRpc(payload, evalId);
       default:
         if (rpcId != null) _sendRpcError(rpcId, const <String, Object?>{});
     }
@@ -1189,6 +1286,106 @@ class IsolateJsEvaluator implements JsExecutionEvaluator {
     } catch (_) {
       // 同上。
     }
+  }
+
+  /// `java.copyText(text)` 的宿主回调（worker 侧无回复 RPC）。
+  ///
+  /// 主 isolate 做二次校验：只接受单字符串且不超过
+  /// [maxJsCopyTextLength]（与 worker 侧 `JsHostExtBridge` 同一上限）。越界或
+  /// 回调缺失一律丢弃，不回传任何文本。
+  void _applyCopyTextRpc(Map<String, Object?> payload, Object? evalId) {
+    if (!_isActiveEval(evalId)) return;
+    final callback = onCopyText;
+    if (callback == null) return;
+    final text = payload['text'];
+    if (text is! String || text.length > maxJsCopyTextLength) return;
+    try {
+      callback(text);
+    } catch (_) {
+      // 回调异常不改变求值结果。
+    }
+  }
+
+  /// `java.startBrowserDp(url[, title])` 的宿主回调（worker 侧无回复 RPC）。
+  ///
+  /// 主 isolate 复验：`url` 须为无 userinfo 的 http(s) 绝对地址（与
+  /// `JsHostExtBridge` 同口径），`title` 可为 null 或不超过
+  /// [maxJsStartBrowserTitleLength] 字符的字符串。不合法一律丢弃。
+  void _applyStartBrowserDpRpc(Map<String, Object?> payload, Object? evalId) {
+    if (!_isActiveEval(evalId)) return;
+    final callback = onStartBrowserDp;
+    if (callback == null) return;
+    final url = payload['url'];
+    if (url is! String || !_isRpcHttpUrl(url)) return;
+    final titleRaw = payload['title'];
+    if (titleRaw != null && titleRaw is! String) return;
+    if (titleRaw is String && titleRaw.length > maxJsStartBrowserTitleLength) {
+      return;
+    }
+    try {
+      callback(url, titleRaw as String?);
+    } catch (_) {
+      // 同上。
+    }
+  }
+
+  /// `java.refreshBookInfo` / `refreshToc` / `refreshContent` /
+  /// `refreshBookUrl` 的宿主刷新回调（worker 侧无回复 RPC）。
+  ///
+  /// 只接受四个固定目标名；宿主回调的同步异常与异步失败都被吞掉（与
+  /// `buildJsRefreshBridge` 的契约一致：宿主刷新失败不影响脚本）。
+  void _applyRefreshRpc(Map<String, Object?> payload, Object? evalId) {
+    if (!_isActiveEval(evalId)) return;
+    final host = refreshHost;
+    if (host == null) return;
+    final target = _refreshTargetFor(payload['target']);
+    if (target == null) return;
+    try {
+      final result = host(target);
+      if (result is Future<void>) {
+        result.catchError((Object _) {});
+      }
+    } catch (_) {
+      // 同上。
+    }
+  }
+
+  /// `java.reGetBook()` / `java.refreshTocUrl()` 的宿主回调（worker 侧无回复
+  /// RPC）。只接受两个固定回调名，回调异常被吞掉。
+  void _applyRefreshCallbackRpc(Map<String, Object?> payload, Object? evalId) {
+    if (!_isActiveEval(evalId)) return;
+    final void Function()? callback = switch (payload['callback']) {
+      'reGetBook' => onReGetBook,
+      'refreshTocUrl' => onRefreshTocUrl,
+      _ => null,
+    };
+    if (callback == null) return;
+    try {
+      callback();
+    } catch (_) {
+      // 同上。
+    }
+  }
+
+  /// worker 刷新目标名 → 宿主刷新枚举；未知名返回 null。
+  static JsRefreshTarget? _refreshTargetFor(Object? raw) => switch (raw) {
+    'bookInfo' => JsRefreshTarget.bookInfo,
+    'toc' => JsRefreshTarget.toc,
+    'content' => JsRefreshTarget.content,
+    'bookUrl' => JsRefreshTarget.bookUrl,
+    _ => null,
+  };
+
+  /// 是否无 userinfo 的 http(s) 绝对地址（与 `JsHostExtBridge` 同口径）。
+  static bool _isRpcHttpUrl(String raw) {
+    if (raw.isEmpty) return false;
+    final uri = Uri.tryParse(raw);
+    if (uri == null) return false;
+    final scheme = uri.scheme.toLowerCase();
+    if (scheme != 'http' && scheme != 'https') return false;
+    if (uri.host.isEmpty || uri.userInfo.isNotEmpty) return false;
+    if (uri.hasPort && (uri.port < 1 || uri.port > 65535)) return false;
+    return true;
   }
 
   // ------------------------------------------------------------------ 回放
