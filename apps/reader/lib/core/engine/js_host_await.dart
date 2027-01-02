@@ -18,6 +18,8 @@
 ///   `java.ajaxTestAll` 同样注入 `await`（`java.head(...)` 后接成员链时
 ///   改写为 `(await java.head(...)).member`）。已是显式 `await` 的写法原样保留；
 ///   非 async 且不可转换的嵌套函数内不改写（fail-closed）。
+/// - 同样为异步宿主成员的 `java.cacheFile` / `java.importScript` /
+///   `java.downloadFile` 按同一规则注入 `await`。
 ///
 /// `java.ajax(...)` 必须是外层包裹的唯一实参，或是单一声明/标识符直赋的
 /// 完整右值；同时要求 `java` 宿主未被遮蔽、token 区间可精确定位。其余
@@ -390,8 +392,10 @@ const Set<String> _asyncHostMembers = <String>{
   'startBrowserAwait',
   // `cacheFile`（受限 HTTP 下载 + 本地缓存文件）与 `importScript`（拉取并
   // 执行远程脚本）在宿主侧是异步实现，旧式同步写法需要自动 `await`。
+  // `downloadFile`（受限 HTTP 下载 + 写入白名单内路径）同为异步实现。
   'cacheFile',
   'importScript',
+  'downloadFile',
 };
 
 class _HostFunctionScope {
