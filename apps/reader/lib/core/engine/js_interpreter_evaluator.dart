@@ -225,6 +225,7 @@ import 'js_async_host.dart';
 import 'js_browser_await_bridge.dart';
 import 'js_browser_ui_bridge.dart';
 import 'js_book_variable_store.dart';
+import 'js_crypto_bridge.dart';
 import 'js_disk_cache.dart';
 import 'js_document_bridge.dart';
 import 'js_evaluator.dart';
@@ -774,7 +775,14 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
         : _cookieBridge(store, context.baseUrl, context.sourceUrl, onHostError);
     final javaBridge = <String, dynamic>{
       'log': _logBridge(logs),
-      ...buildJsSyncJavaBridge(onError: onHostError),
+      // `getWebViewUA` 复用书源请求头里的 UA（缺失回落内置默认 UA）。
+      ...buildJsSyncJavaBridge(
+        onError: onHostError,
+        userAgentHeaders: context.sourceHeaders,
+      ),
+      // 加解密对象桥：`createSymmetricCrypto`（本地 AES）/ `createAsymmetricCrypto`
+      // / `createSign`（后两者固定 `E_CAPABILITY_UNSUPPORTED`）。
+      ...buildJsCryptoBridge(onError: onHostError),
       // 本地文档桥：每次求值新建隔离实例（内容与调用计数按求值隔离），
       // 拒绝复用同一 [onHostError] 收集脱敏诊断。
       ...buildJsDocumentBridge(
