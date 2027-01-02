@@ -6,7 +6,7 @@
 | 需求名称 | 覆盖翻页（`cover`）改为跟手拖动：当前页整页跟手平移、下层目标页静止、接缝阴影与圆形手柄、松手阈值与 240 ms 收尾 |
 | 绑定功能分支 | dsh-7df910de-671d |
 | 目标合并分支 | main |
-| 需求状态 | 实现完成，待发布 1.0.36（文档、交互稿与 `reader_page.dart` 叠层跟手实现已落地工作区；`flutter analyze --no-pub` 零 issue、临时 widget 测试 9/9 通过（文件已删除）、松手连续性临时 widget 测试 6/6 通过（反向验证旧实现必失败，文件已删除）与静态校验（`validate_flows.py` 退出码 0）已运行验证；commit 与真机手感待填；目标版本 1.0.36+37） |
+| 需求状态 | 实现完成，待发布 1.0.38（文档、交互稿与 `reader_page.dart` 叠层跟手实现已提交 d7e3ee5 并合并 origin/main（a69ca83）；`flutter analyze --no-pub` 零 issue、临时 widget 测试 9/9 通过（文件已删除）、松手连续性临时 widget 测试 6/6 通过（反向验证旧实现必失败，文件已删除）与静态校验（`validate_flows.py` 退出码 0）已运行验证；真机手感待确认；目标版本 1.0.38+39） |
 | 创建日期 | 2027-01-02 |
 | 更新日期 | 2027-01-02 |
 
@@ -63,7 +63,7 @@
 ## 阶段成果
 
 - **文档与交互稿**：已完成。设计稿 README「翻页动画」与「待确认项」、视觉规范 §8 / §12.1 / U-43 / §16.6、交接 README 与版本索引已按新规格更新；交互稿可演示拖动跟手与阈值完成 / 回弹。
-- **源码实现**：`apps/reader/lib/features/reader/presentation/reader_page.dart` 已落地叠层跟手（`_CoverPageTurn` / `_CoverPageTurnState` 现为 4099–4697，`_buildPageSpread` 预览见 3513–3551），`_buildPagedLayout` 的 `onHorizontalDragEnd` 在 cover 模式下让位给跟手手势（3473–3488）；`flutter analyze --no-pub` 零 issue（已验证），临时 widget 测试 9/9 通过（不随仓保留，文件已删除），commit 待填。
+- **源码实现**：`apps/reader/lib/features/reader/presentation/reader_page.dart` 已落地叠层跟手（`_CoverPageTurn` / `_CoverPageTurnState` 现为 4099–4697，`_buildPageSpread` 预览见 3513–3551），`_buildPagedLayout` 的 `onHorizontalDragEnd` 在 cover 模式下让位给跟手手势（3473–3488）；`flutter analyze --no-pub` 零 issue（已验证），临时 widget 测试 9/9 通过（不随仓保留，文件已删除），提交 d7e3ee5（`feat: 覆盖翻页改为跟手拖动（木板平移 + 接缝阴影 + 分界手柄）`）。
 - **静态校验**：`python3 docs/design/modu-ui-handoff/validate_flows.py` 退出码 0；`git diff --check -- docs/` 无输出。
 
 ### 审查修复
@@ -84,8 +84,8 @@
 - [x] `flutter analyze --no-pub` 零 issue（已验证）；临时 widget 测试 9/9 通过，测试文件已删除、不随仓保留；松手连续性临时 widget 测试 6/6 通过（反向验证旧实现必失败），文件已删除。
 - [ ] 真机触控手感与读屏未验证（未做）。
 - [x] `python3 docs/design/modu-ui-handoff/validate_flows.py` 退出码 0；`git diff --check -- docs/` 无输出。
-- [x] 目标版本 1.0.36+37（HEAD 为 1.0.35+36）。
-- [ ] 提交与版本：commit 待填。
+- [x] 目标版本 1.0.38+39（分支基线 HEAD 为 1.0.35+36；合并 origin/main 后 main 版本为 1.0.37+38、最新 Release 为 `v1.0.37`，按「最大版本 +1 patch、build +1」升版）。
+- [x] 提交与版本：提交 d7e3ee5 已落地，合并 origin/main 为 a69ca83；版本 1.0.38+39 见紧随的 `chore` 提交。
 
 ## 依赖与待确认事项
 
