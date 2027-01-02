@@ -103,6 +103,24 @@
 
 > 平台外部组件（**不随本仓库或安装包分发**）：Windows 端 `flutter_inappwebview_windows` 依赖系统已安装的 **Microsoft Edge WebView2 Runtime**（Microsoft 专有许可，非开源许可）；Android 端使用系统 WebView、iOS/macOS 端使用系统 `WKWebView`，与上一节口径一致，均由操作系统与系统更新提供，不随包分发。
 
+## 系统语音朗读依赖（flutter_tts，`apps/reader/pubspec.yaml`）
+
+用于系统 TTS 多音色朗读（真实系统语音）：Android 走系统 `android.speech.tts.TextToSpeech`，iOS/macOS 走系统 `AVSpeechSynthesizer`，Windows 走 SAPI / WinRT `Windows.Media.SpeechSynthesis.SpeechSynthesizer`，Web 走浏览器 `SpeechSynthesis`。来源：pub.dev https://pub.dev/packages/flutter_tts ，上游 GitHub https://github.com/dlutton/flutter_tts 。许可全文为 MIT License（`Copyright (c) 2018 Daniel Lutton`）。
+
+| 名称 | 解析版本 | 用途 | 许可 |
+|---|---|---|---|
+| flutter_tts | 4.2.5（pubspec 约束 `^4.2.5`） | 系统 TTS 多音色朗读插件（Android/iOS/macOS/Windows/Web） | MIT（Copyright (c) 2018 Daniel Lutton） |
+
+> 平台支持（读 pub cache `flutter_tts-4.2.5/pubspec.yaml` 的 `flutter.plugin.platforms` 与 README）：Android、iOS、macOS、Windows（win32/uwp）、Web；**无 Linux 实现**（`plugin.platforms` 未声明 `linux`，Linux 桌面构建不包含该插件）。
+> 传递依赖（pubspec.lock 解析）：flutter_tts 4.2.5 仅依赖 Flutter SDK 的 `flutter` 与 `flutter_web_plugins`（0.0.0，SDK 内置，已在「系统文件选择依赖」一节登记），**无其它新增第三方 Dart 包**。
+
+> 随产物编译的平台实现细节（非 Flutter 包）：
+> - `flutter_tts` 4.2.5 的 Android 实现（`android/src/main/kotlin/com/eyedeadevelopment/fluttertts/FlutterTtsPlugin.kt`）其 `android/build.gradle` 仅以 `implementation` 声明 `org.jetbrains.kotlin:kotlin-stdlib:2.2.20`（Kotlin 标准库，Apache-2.0），不引入其它第三方 Android 库；插件声明 `minSdkVersion 24`。
+> - `flutter_tts` 4.2.5 的 Windows 实现在构建期由 `windows/CMakeLists.txt` 经 NuGet 拉取 `Microsoft.Windows.CppWinRT` 2.0.210503.1（微软 C++/WinRT 头文件，MIT）用于编译链接；该 NuGet 包不在本仓库源码中，也不由本项目再分发。
+> - iOS/macOS 的 podspec 仅依赖 `Flutter`，无额外 CocoaPods 依赖。
+
+> 平台外部组件（**不随本仓库或安装包分发**）：Android 端使用系统已安装的 TTS 引擎（用户可在系统设置中安装/切换，部分语音需要网络）；iOS/macOS 端使用系统 `AVSpeechSynthesizer` 与系统语音；Windows 端使用系统 SAPI/OneCore 语音；Web 端使用浏览器 `SpeechSynthesis` API。以上均由操作系统/浏览器提供，不随包分发。Android 11+ 使用系统 TTS 需在 `AndroidManifest.xml` 的 `<queries>` 声明 `android.intent.action.TTS_SERVICE`（插件 README 要求；本仓库 `apps/reader/android/app/src/main/AndroidManifest.xml` 的 `<queries>` 已加入该声明）。
+
 ## Android 应用内更新安装依赖（androidx.core:core，`apps/reader/android`）
 
 | 名称 | 声明版本 | 用途 | 许可 |
