@@ -70,18 +70,19 @@
 
 参数个数固定、不猜测重载；多余实参一律 `E_CAPABILITY_UNSUPPORTED`（`:7-13`、`:749-758`）。同步桥成员表只含上表 13 项（`js_sync_java_bridge.dart:732-746`）。
 
-`java` 对象另由求值器合并三类成员：`log`（`js_interpreter_evaluator.dart:643`）、本地文档桥 4 成员（`:647`，见 §2.3）、`getCookieHeader(url)` / `setCookie(url, value)`（`:649-654`，仅注入 `CookieStore` 时提供）。其中 `getCookieHeader` / `setCookie` 直接复用 `cookie.getCookie` / `cookie.setCookie` 的同一实现（同源校验、`url` 缺省/空串回退 `baseUrl`、`E_PERMISSION_DENIED` 脱敏诊断沿用），未注入 `CookieStore` 时不提供（引用即 `E_JS_EXCEPTION`）——**2027-01-02 补录（分支 `fix/host-p0-cookie`）**。
+`java` 对象另由求值器合并三类成员：`log`（`js_interpreter_evaluator.dart:644`）、本地文档桥 5 成员（`:648-652`，见 §2.3）、`getCookieHeader(url)` / `setCookie(url, value)`（`:655-660`，仅注入 `CookieStore` 时提供）。其中 `getCookieHeader` / `setCookie` 直接复用 `cookie.getCookie` / `cookie.setCookie` 的同一实现（同源校验、`url` 缺省/空串回退 `baseUrl`、`E_PERMISSION_DENIED` 脱敏诊断沿用），未注入 `CookieStore` 时不提供（引用即 `E_JS_EXCEPTION`）——**2027-01-02 补录（分支 `fix/host-p0-cookie`）**。
 
 ### 2.3 `java` 文档桥（`js_document_bridge.dart`）
 
-成员表 `hostMethods`：`getString`（`:151`）、`getElements`（`:152`）、`getElement`（`:153`）、`setContent`（`:154`），只此四个（`:150-155`）。
+成员表 `hostMethods`：`getString`（`:187`）、`getStringList`（`:188`）、`getElements`（`:189`）、`getElement`（`:190`）、`setContent`（`:191`），只此五个（`:186-192`）。
 
-- 能力范围：仅本地 HTML 的 CSS 选择器（显式 `@css:`/`@CSS:`/`@css `、Legado 默认规则与 `@@`）；`@js:`、`<js>`、`{{}}`、`:正则`、XPath（`//`、`/`）、JSONPath（`$`）、其它 `@` 指令一律 `E_CAPABILITY_UNSUPPORTED`（`:9-14`、`:274-311`、`:399-409`）。
-- `getString(rule)`：单参，取首个匹配（`:158-185`）；多参拒绝（`:166-168`）；无匹配返回空串。
-- `getElements(rule)`：单参，返回匹配元素的 outerHtml/属性值数组（`:187-215`）。
-- `getElement(rule)`：单参，返回本地 Jsoup Elements 包装（`:217-238`）。
-- `setContent(text)`：单参，替换本次求值的文档内容并返回 `null`（`:240-261`）；多参拒绝（`:249-250`）。
-- 限额：规则 4096 字符、文档 262144、输出 262144、节点 200、调用 64（`:59-72`）；拒绝只上报 `(错误码, 固定成员名)`（`:42-47`、`:388-396`）。
+- 能力范围：仅本地 HTML 的 CSS 选择器（显式 `@css:`/`@CSS:`/`@css `、Legado 默认规则与 `@@`）；`@js:`、`<js>`、`{{}}`、`:正则`、XPath（`//`、`/`）、JSONPath（`$`）、其它 `@` 指令一律 `E_CAPABILITY_UNSUPPORTED`（`:9-14`；诊断映射 `:478-517` 字符串求值、`:520-551` 元素求值）。
+- `getString(rule[, mContent][, isUrl])` / `getString(rule, unescape)`：取首个匹配（`:196-227`）；可选实参形态解析与脱敏拒绝见 `_parseAnalyzeArgs`（`:363-396`）；无匹配返回空串。**2027-01-02 补录（分支 `fix/gap-p0-parse`）**：第二参为 String 时按 `mContent` 在独立本地 DOM 求值（只作用于本次调用，不改写桥当前文档内容）；第二参为布尔时为 `unescape`（true 按既有实体表做 HTML4 反转义，复用 `HtmlFormatter.unescapeHtmlEntities`，`core/parser/html_formatter.dart:44-48`；单参等价 false）；第三参 `isUrl` 为 true 时把结果按当前基准地址纯本地解析为绝对地址（`:410-425`，不联网、无基准或解析失败原样返回）；结果后处理 `:398-408`。第四、五参与以上，或 `unescape` 形态仍带更多实参按 `E_CAPABILITY_UNSUPPORTED` 拒绝；可选参数类型不符按 `E_JS_EXCEPTION` 拒绝。
+- `getStringList(rule[, mContent][, isUrl])`：返回全部匹配结果的不可变字符串数组（`:229-270`）；参数形态与提取语义同 `getString`（`all: true`、`elementAsHtml: false`）；无匹配返回空数组；结果数超 `maxNodes` 或总字符数超 `maxOutputLength` 原子拒绝 `E_RESOURCE_LIMIT`。
+- `getElements(rule)`：单参，返回匹配元素的 outerHtml/属性值数组（`:272-300`）。
+- `getElement(rule)`：单参，返回本地 Jsoup Elements 包装（`:302-323`）。
+- `setContent(text[, baseUrl])`：替换本次求值的文档内容（可选第二参同时更新本次求值的基准地址，空串清除基准）并返回 `null`（`:325-359`）；第三参及以后按未确认重载拒绝（`:335-339`），baseUrl 非 String 按 `E_JS_EXCEPTION` 拒绝。
+- 限额：规则 4096 字符、文档 262144、输出 262144、节点 200、调用 64（`:79-91`）；拒绝只上报 `(错误码, 固定成员名)`（`:54-57`、`:553-561`）。
 
 ### 2.4 `java` 网络 / UI / 异步桥
 
@@ -126,9 +127,9 @@
 
 | API | Legado 签名 / 语义 | 竞品参考 | 我方现状 | 建议落点 |
 | --- | --- | --- | --- | --- |
-| `java.getString(rule, mContent?, isUrl?)`、`getString(rule, unescape)` | `AnalyzeRule.getString` 支持自定义内容与 URL 判定；两参 `unescape` 形态 | legado-ios `JavaScriptRuleEvaluator.swift`（`java` 桥 `getString`） | 仅单参 `getString(rule)`（`js_document_bridge.dart:158-185`），多参 `E_CAPABILITY_UNSUPPORTED`（`:166-168`）；仅本地 CSS（`:274-311`） | 扩展 `js_document_bridge.dart` 成员（`:150-155`）；`mContent` 在独立本地 DOM 上按 `CssRule` 求值，保持既有上限与脱敏 |
-| `java.getStringList(rule, mContent?, isUrl?)` | 返回全部匹配的字符串列表 | legado-ios `java` 桥 `getStringList`；Readori 未列出 | 无（文档桥仅 4 成员，`:150-155`；同步表无，`js_sync_java_bridge.dart:733-745`） | `js_document_bridge.dart` 新增（按 `getString` 的提取语义求全部匹配，结果数沿用 `:69` 的节点上限） |
-| `java.setContent(content, baseUrl?)` | `AnalyzeRule.setContent` 可带第二参设置基准 URL | legado-ios `setContent`（双参待确认） | 单参 `setContent(text)`（`js_document_bridge.dart:240-261`），多参拒绝（`:249-250`） | `js_document_bridge.dart` 接受第二参并记录文档基准 URL；相对地址解析接入该值 |
+| `java.getString(rule, mContent?, isUrl?)`、`getString(rule, unescape)` | `AnalyzeRule.getString` 支持自定义内容与 URL 判定；两参 `unescape` 形态 | legado-ios `JavaScriptRuleEvaluator.swift`（`java` 桥 `getString`） | 已实现（2027-01-02 补录，分支 `fix/gap-p0-parse`）：`getString(rule)` / `getString(rule, mContent)` / `getString(rule, mContent, isUrl)` / `getString(rule, unescape)` 四形态，均在本地 HTML 上按 `CssRule` 求值；`mContent` 在独立本地 DOM 求值（不改写桥当前文档内容）、`unescape` 按既有实体表反转义（`HtmlFormatter.unescapeHtmlEntities`）、`isUrl` 按当前基准地址纯本地解析为绝对地址（不联网、不抓取；无基准或解析失败原样返回）；第四、五参与以上或 `unescape` 形态多传实参按 `E_CAPABILITY_UNSUPPORTED` 拒绝，可选参数类型不符（如第三参非布尔）按 `E_JS_EXCEPTION` 拒绝，沿用既有上限与脱敏（`js_document_bridge.dart:196-227,363-396,398-425`；`baseUrl` 由求值器注入 `js_interpreter_evaluator.dart:648-652`；仅本地 CSS `:478-517`） | 已按此落点实现（见 §2.3） |
+| `java.getStringList(rule, mContent?, isUrl?)` | 返回全部匹配的字符串列表 | legado-ios `java` 桥 `getStringList`；Readori 未列出 | 已实现（2027-01-02 补录，分支 `fix/gap-p0-parse`）：文档桥新增第 5 个成员 `getStringList`，参数形态与 `getString` 一致（第二参 `mContent` String、两参布尔 `unescape`、第三参 `isUrl` 布尔），`all: true`、`elementAsHtml: false`，返回全部匹配结果的不可变字符串数组；无匹配返回空数组；结果数超 `maxNodes`（默认 200）或总字符数超 `maxOutputLength` 原子拒绝 `E_RESOURCE_LIMIT`，不截断（`js_document_bridge.dart:188,229-270`） | 已按此落点实现（见 §2.3） |
+| `java.setContent(content, baseUrl?)` | `AnalyzeRule.setContent` 可带第二参设置基准 URL | legado-ios `setContent`（双参待确认） | 已实现（2027-01-02 补录，分支 `fix/gap-p0-parse`）：`setContent(text[, baseUrl])` 双参——第一参替换本次求值的文档内容并返回 `null`，第二参 String 同时更新本次求值的基准地址（空串清除基准，供后续 `isUrl` 相对解析使用）；第三参及以后按未确认重载上报 `E_CAPABILITY_UNSUPPORTED`，`baseUrl` 非 String 上报 `E_JS_EXCEPTION`；非 String 或超限原子拒绝，原内容与基准保持不变（`js_document_bridge.dart:325-359`）；相对地址解析 `:410-425` | 已按此落点实现（见 §2.3） |
 | `java.toNumChapter(str)` | 把「第 N 章 / 中文数字」转数字，用于章节排序 | Readori `toNumChapter` | 未实现（全仓无 `toNumChapter`） | `js_sync_java_bridge.dart` 新纯计算成员（`:733-745` 注册） |
 | `java.htmlFormat(str, redirectUrl?)` | 格式化 HTML，并按 redirectUrl 重写相对链接 | — | 未实现 | `js_sync_java_bridge.dart` 纯计算成员（DOM 用既有 `html` 依赖） |
 | `java.md5Encode16(str)` | 返回 16 位 MD5（32 位中间段） | — | 未实现；只有 32 位 `md5Encode`（`js_sync_java_bridge.dart:37-38,737`） | `js_sync_java_bridge.dart`（与 `md5Encode` 共用实现） |
@@ -191,14 +192,14 @@
 | `Packages.*`（`java.lang.Thread.sleep` 之外） | 访问任意 Java 类 | — | `js_sleep_bridge.dart:8-17` 仅开放 `sleep(ms)`（≤30 秒，`:6`） | 保持白名单，不开放通用包访问 |
 | 内置 CryptoJS（Readori） | 书源脚本直接 `CryptoJS.AES.encrypt(...)` 等 | Readori 内置 | 无内置 JS 库 | 由 P0 Java 加密对象或书源 `jsLib` 替代；如需内置，在 `js_library_scope.dart` 中处理保留名与注入 |
 | `speakText`、`speakVoice`、`speakSpeed` | 朗读文本 / 音色 / 语速 | legado-ios | 无（TTS 未接入 JS 宿主） | 阅读器 TTS 层 + 新桥 |
-| `$`（全局选择器快捷函数） | legado-ios 的规则简写 | legado-ios | 无；文档桥只暴露 4 成员（`js_document_bridge.dart:150-155`） | evaluator 全局注入，转调文档桥 `getString` / `getElements` |
+| `$`（全局选择器快捷函数） | legado-ios 的规则简写 | legado-ios | 无；文档桥只暴露 5 成员（`js_document_bridge.dart:186-192`） | evaluator 全局注入，转调文档桥 `getString` / `getElements` |
 | `gInt` + 索引取值 | legado-ios 的全局辅助 | legado-ios | 无 | 待明确语义后补，或由 `java.get` / 数组取值替代 |
 | Readori 隐式变量与扩展：`input`、`url`、`sourceUrl`、`variables`、`cookieHeader`、`cookieString`、`bookName`、`bookAuthor`、`chapterUrl`、`chapterTitle`、`headers`、`previousResult`；`getUserAgent`、`deviceID`、`copyText`、`startBrowserDp` | Readori 扩展上下文 | Readori | 仅 `book` / `chapter` 部分字段（`js_reading_context.dart:73-103`）与 `key` / `page`（`js_interpreter_evaluator.dart:563-566`） | 按真实书源引用频度逐步补齐；与 P0/P1 重叠项合并实现 |
 
 ## 4. 结论与后续
 
-1. **现状定位**：当前 JS 宿主覆盖三类能力——① 同步字符串 / 编码 / 摘要工具（`js_sync_java_bridge.dart:733-745`）；② 本地 HTML CSS 文档桥（`js_document_bridge.dart:150-155`）；③ 受限网络、Cookie、缓存、书源 / 书籍（含书级变量）/ 章节快照（`js_http_bridge.dart:404-422`、`js_interpreter_evaluator.dart:556-720`）。这覆盖了搜索 / 发现 / 详情 / 目录 / 正文的常见纯字符串处理，但**书源脚本用到的源交互、上下文变量与加解密族缺口集中**。
-2. **P0 影响**：缺失成员多以两种方式出现——全局或成员不存在（`E_JS_EXCEPTION`），或签名不支持（`E_CAPABILITY_UNSUPPORTED`）。前者直接中断整条 JS 规则，是书源解析失败的主要来源（全局 `src` / `title` / `nextChapterUrl` / `chapters` 已于 2027-01-02 补齐，见 §2.1 / §3.1；`java.getSource` / `getTag`，`source` 登录头 / 登录信息，`book` 书级变量 `variable`/`getVariable`/`putVariable`/`variableMap`，`cookie` 覆盖写入）。建议第一批先补「文档桥多参与 `getStringList` + 全局隐式变量 + `java` 工具（`toNumChapter` / `htmlFormat` / `md5Encode16` / `digestBase64Str` / `HMac*`）」，第二批补「`source` 登录头 / 登录信息、`cookie` 覆盖写入」（`book.variable` / `putVariable` / `variableMap` 已于 2027-01-02 分支 `fix/host-p0-book-var` 补齐，见 §2.5 / §3.1），第三批补「`ajaxAll` / `head`、`timeFormatUTC` / `androidId` / `getWebViewUA` / `getVerificationCode`、`createSymmetricCrypto`」。
+1. **现状定位**：当前 JS 宿主覆盖三类能力——① 同步字符串 / 编码 / 摘要工具（`js_sync_java_bridge.dart:733-745`）；② 本地 HTML CSS 文档桥（`js_document_bridge.dart:186-192`，5 成员）；③ 受限网络、Cookie、缓存、书源 / 书籍（含书级变量）/ 章节快照（`js_http_bridge.dart:404-422`、`js_interpreter_evaluator.dart:556-720`）。这覆盖了搜索 / 发现 / 详情 / 目录 / 正文的常见纯字符串处理，但**书源脚本用到的源交互、上下文变量与加解密族缺口集中**。
+2. **P0 影响**：缺失成员多以两种方式出现——全局或成员不存在（`E_JS_EXCEPTION`），或签名不支持（`E_CAPABILITY_UNSUPPORTED`）。前者直接中断整条 JS 规则，是书源解析失败的主要来源（全局 `src` / `title` / `nextChapterUrl` / `chapters` 已于 2027-01-02 补齐，见 §2.1 / §3.1；`java.getSource` / `getTag`，`source` 登录头 / 登录信息，`book` 书级变量 `variable`/`getVariable`/`putVariable`/`variableMap`，`cookie` 覆盖写入）。建议第一批先补「文档桥多参与 `getStringList` + 全局隐式变量 + `java` 工具（`toNumChapter` / `htmlFormat` / `md5Encode16` / `digestBase64Str` / `HMac*`）」，第二批补「`source` 登录头 / 登录信息、`cookie` 覆盖写入」（`book.variable` / `putVariable` / `variableMap` 已于 2027-01-02 分支 `fix/host-p0-book-var` 补齐，见 §2.5 / §3.1），第三批补「`ajaxAll` / `head`、`timeFormatUTC` / `androidId` / `getWebViewUA` / `getVerificationCode`、`createSymmetricCrypto`」。（文档桥多参 `getString` / `getStringList` 与 `setContent` 双参已于 2027-01-02 分支 `fix/gap-p0-parse` 补齐，见 §2.3 / §3.1）
 3. **实现口径**：P0/P1 新增成员沿用现有桥的脱敏诊断（只报 `(错误码, 固定成员名)`）、限额（原子拒绝、不截断）与同源 / 公网校验；涉及文件、压缩、WebView、UI、TTS、验证码的成员须挂平台能力位，无能力时给 `E_CAPABILITY_UNSUPPORTED`，不降级为无校验实现。
 4. **验证**：本轮只做静态盘点，**未运行** `flutter test` / `flutter analyze`，也未做真机 / 联网验收；每条补齐都应有定向单测（`js_sync_java_bridge_test.dart`、`js_document_bridge*`、`js_source_bridge_test.dart`、`js_reading_context` 相关与 `js_http_bridge_source_gaps_test.dart`）+ 真实书源回归，再回填本清单与 `legado-capability-matrix.md`。
 5. **与能力矩阵的关系**：本清单只列宿主 API 缺口，不改写 `docs/compat/legado-capability-matrix.md` 的状态统计；矩阵中 `java.*` 行按功能类别合并，逐成员明细与行号以本文件为准。矩阵侧的入口见 [Legado 规则能力覆盖矩阵](./legado-capability-matrix.md)。

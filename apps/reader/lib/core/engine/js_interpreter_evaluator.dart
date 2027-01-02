@@ -32,8 +32,9 @@
 ///   ReferenceError；默认规则执行不注入，注入表保持既有行为；
 /// - `java.base64Encode` / `java.base64Decode` / `java.encodeURI` 同步桥
 ///   （见 [buildJsSyncJavaBridge]）；
-/// - `java.getString(rule)` / `java.getElements(rule)` / `java.getElement(rule)` /
-///   `java.setContent(text)` 本地文档桥（见 [buildJsDocumentBridge]）：每次
+/// - `java.getString(rule[, mContent][, isUrl])` /
+///   `java.getStringList(rule)` / `java.getElements(rule)` / `java.getElement(rule)` /
+///   `java.setContent(text[, baseUrl])` 本地文档桥（见 [buildJsDocumentBridge]）：每次
 ///   求值用本次实际初始内容（与全局 `result` 同源）新建一个隔离实例，只做
 ///   本地选择器匹配，拒绝 `@js:` / `<js>` / `{{}}` / 正则 / XPath / JSONPath
 ///   等未支持能力，拒绝一律复用 [onHostError] 上报脱敏诊断；
@@ -644,7 +645,11 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
       ...buildJsSyncJavaBridge(onError: onHostError),
       // 本地文档桥：每次求值新建隔离实例（内容与调用计数按求值隔离），
       // 拒绝复用同一 [onHostError] 收集脱敏诊断。
-      ...buildJsDocumentBridge(content: contentText, onError: onHostError),
+      ...buildJsDocumentBridge(
+        content: contentText,
+        baseUrl: context.baseUrl,
+        onError: onHostError,
+      ),
     };
     if (cookieBridge != null) {
       // Legado `java.getCookieHeader(url)` / `java.setCookie(url, cookie)`：
