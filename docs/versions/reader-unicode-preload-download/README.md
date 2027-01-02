@@ -36,11 +36,11 @@
 - **章节预加载**
   - `ReaderSettings.preloadChapterCount`（`reader_settings.dart:262`）：默认 `defaultPreloadChapterCount = 1`，范围 `minPreloadChapterCount = 0` / `maxPreloadChapterCount = 24`（`:221-223`），`copyWith` 与 `fromJson` 均按 0–24 夹紧（`:320-321`、`:396-399`），随设置 JSON 持久化（键 `preloadChapterCount`，`:338`）。
   - `ReaderContentRepository.prefetchAfter`（`reader_content_repository.dart:658`）：按 bookId 串行队列（`:688` `_runPrefetchTask`）、待处理章节去重、已缓存章节跳过（`cachedChapterIndexes`）、前台与预取共享在途请求（`_chapterInflight`）；下载运行中跳过（`isDownloadingBook` 钩子，`:109`）；清理缓存推进队列版本，中止旧预取（`clearBookCache`，`:815`）。
-  - `ReaderController.prefetchAfter`（`reader_controller.dart:285`）：读取 `preloadChapterCount`（0 = 关闭），跳过下载中的书；阅读页在章节加载成功后以 `unawaited` 触发（`reader_page.dart:618`）。
+  - `ReaderController.prefetchAfter`（`reader_controller.dart:285`）：读取 `preloadChapterCount`（0 = 关闭），跳过下载中的书；阅读页在章节加载成功后以 `unawaited` 触发（`reader_page.dart:625`）。
   - 设置页「外观与阅读」新增「预加载章数」行（-/+ 步进，0 显示「关闭」），见 [视觉规范](../../design/modu-ui-handoff/visual-spec.md) §16.7。
 - **整本下载**
   - 新增 `apps/reader/lib/services/reader_download/`：`reader_download_models.dart`（状态 `idle / running / paused / completed / completedWithErrors / cancelled / failed`、进度 `total / done / currentIndex / errorCount`、`normalizedForRestore` 把 `running → paused`）、`reader_download_store.dart`（每本书一个键 `reader.download.state.v1.<bookId>`，损坏容忍）、`reader_download_manager.dart`（`start / pause / resume / cancel / restore`，按书串行逐章，已缓存跳过，单章失败计数继续）、`reader_download_bridge.dart`（`MethodChannel('legado/reader_download')`：`startForeground` / `updateProgress` / `stop`，仅 Android 生效、错误吞掉不影响下载）。
-  - UI 与接线：`reader_download_sheet.dart` 下载面板；阅读页顶栏下载按钮（文本模式，`reader_page.dart:2200-2208`）、图文更多菜单「下载」项（`reader_page.dart:2426-2435`）、详情页「下载整本」按钮（`book_detail_page.dart:1213-1219`）；壳层 `_downloadCallback` / `_openDownloadSheet`（`reader_shell.dart:473-481`）把入口接到面板；`main.dart` 创建全应用单例管理器（`:106`），把 `manager.isDownloading` 接到 `controller.downloadRunning` 与 `content.isDownloadingBook`（`:111-112`），首帧后恢复下载状态（`_initDownload`，`:375`）。
+  - UI 与接线：`reader_download_sheet.dart` 下载面板；阅读页顶栏下载按钮（文本模式，`reader_page.dart:2207-2215`）、图文更多菜单「下载」项（`reader_page.dart:2433-2442`）、详情页「下载整本」按钮（`book_detail_page.dart:1213-1219`）；壳层 `_downloadCallback` / `_openDownloadSheet`（`reader_shell.dart:473-481`）把入口接到面板；`main.dart` 创建全应用单例管理器（`:106`），把 `manager.isDownloading` 接到 `controller.downloadRunning` 与 `content.isDownloadingBook`（`:111-112`），首帧后恢复下载状态（`_initDownload`，`:375`）。
   - Android 前台服务保活（`legado/reader_download` 通道）：`android/app/src/main/kotlin/dev/example/legado_cross/ReaderDownloadService.kt`（前台服务 `:25`、通知渠道 `reader_download`、`start` `:185` / `updateProgress` `:194` / `stop` `:203` / `stopAll` `:211`）、`ReaderDownloadChannel.kt`（通道处理 `:36`、Android 13+ 通知权限请求 `:74`）、`MainActivity.kt` 注册通道（`:66-70`）与销毁时 `stopAll`（`:85`）＋ `AndroidManifest.xml` 权限 `FOREGROUND_SERVICE` / `FOREGROUND_SERVICE_DATA_SYNC` / `POST_NOTIFICATIONS` 与服务组件 `.ReaderDownloadService`（`foregroundServiceType="dataSync"`）＋ 通知小图标 `res/drawable/ic_reader_download.xml`。**原生改动已落地但未编译、未实机**（见「依赖与待确认事项」）。
 - **测试**
   - 新增：`test/core/parser/unicode_escapes_test.dart`（13 项，本轮扩至 24 项）、`test/core/parser/json_content_extractor_test.dart`（14 项，本轮 reader-body-json-residue 新增）、`test/features/reader/reader_prefetch_trigger_test.dart`（2 项）、`test/features/reader/reader_download_entry_test.dart`（5 项）、`reader_download_sheet_test.dart`（7 项）、`reader_download_wiring_test.dart`（3 项）、`test/services/reader_download/`（`reader_download_bridge_test` 5 项、`reader_download_manager_test` 21 项、`reader_download_models_test` 7 项、`reader_download_store_test` 9 项）。
@@ -99,7 +99,7 @@
 | 统一规范化入口 | `apps/reader/lib/core/parser/body_text_normalizer.dart`、`json_content_extractor.dart` | `normalizeBodyText` `:20`；`extractJsonContentField` `:38`（本轮 reader-body-json-residue 新增） |
 | 预加载设置 | `apps/reader/lib/features/reader/data/reader_settings.dart` | 常量 `:221-223`、字段 `:262`、`copyWith` `:320`、`toJson` `:338`、`fromJson` `:396` |
 | 预加载调度 | `apps/reader/lib/features/reader/data/reader_content_repository.dart` | `isDownloadingBook` `:109`、缓存键 `:120-135`、`prefetchAfter` `:658`、`_runPrefetchTask` `:688`、`cachedChapterIndexes` `:753`、`clearBookCache` `:815` |
-| 预加载接线 | `apps/reader/lib/features/reader/data/reader_controller.dart` / `reader_page.dart` | `downloadRunning` `:277`、`prefetchAfter` `:285`；阅读页触发 `reader_page.dart:618` |
+| 预加载接线 | `apps/reader/lib/features/reader/data/reader_controller.dart` / `reader_page.dart` | `downloadRunning` `:277`、`prefetchAfter` `:285`；阅读页触发 `reader_page.dart:625` |
 | 预加载设置行 | `apps/reader/lib/features/reader/presentation/settings_preferences_section.dart` | `_PreloadChaptersRow` `:479`（行内组装 `:224-236`） |
 | 下载模型 | `apps/reader/lib/services/reader_download/reader_download_models.dart` | 状态枚举 `:8`、`ReaderDownloadProgress` `:51`、`normalizedForRestore` `:103` |
 | 下载存储 | `apps/reader/lib/services/reader_download/reader_download_store.dart` | `keyPrefix` `:20`、`load/save/remove` |
@@ -107,7 +107,7 @@
 | 平台桥 | `apps/reader/lib/services/reader_download/reader_download_bridge.dart` | 通道 `kReaderDownloadChannelName` `:12`、`isSupported` `:36`、`startForeground` `:39` / `updateProgress` `:52` / `stop` `:67` |
 | Android 原生保活 | `android/app/src/main/kotlin/dev/example/legado_cross/ReaderDownloadService.kt`、`ReaderDownloadChannel.kt`、`MainActivity.kt`、`AndroidManifest.xml` | 服务类 `:25`、任务表与 `start/updateProgress/stop/stopAll` `:185/:194/:203/:211`；通道处理 `:36`；通道注册 `MainActivity.kt:66-70`；服务声明与三项权限 `AndroidManifest.xml:5-9`、`:47-51` |
 | 下载面板 | `apps/reader/lib/features/reader/presentation/reader_download_sheet.dart` | `showReaderDownloadSheet` `:18`、`ReaderDownloadSheet` `:44` |
-| 下载入口 | `reader_page.dart` / `book_detail_page.dart` / `reader_shell.dart` | 顶栏按钮 `reader_page.dart:2200-2208`、图文菜单 `:2426-2435`、详情页按钮 `book_detail_page.dart:1213-1219`；壳层回调 `reader_shell.dart:473-481` |
+| 下载入口 | `reader_page.dart` / `book_detail_page.dart` / `reader_shell.dart` | 顶栏按钮 `reader_page.dart:2207-2215`、图文菜单 `:2433-2442`、详情页按钮 `book_detail_page.dart:1213-1219`；壳层回调 `reader_shell.dart:473-481` |
 | 启动接线与恢复 | `apps/reader/lib/main.dart` | 管理器创建 `:106`、互斥标记 `:111-112`、首帧恢复 `_initDownload` `:375` |
 
 ## 平台矩阵（乱码修复 / 预加载 / 整本下载）

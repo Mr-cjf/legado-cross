@@ -16,7 +16,7 @@
 
 ## 范围与依据
 
-- **受影响端**为 Flutter 客户端的图片阅读模式。现有[图片阅读页面](../../../../apps/reader/lib/features/reader/presentation/image_reader_page.dart#L21-L69)复用 `ReaderPage`。Web 原型已有[图文流容器与顶栏](../prototype/discovery.html#L216-L227)及[挂载脚本](../prototype/js/08-reader-image.js#L20-L39)，按稿未加入图片旋转工具组。Flutter 客户端的实现锚点见上文「实现状态」。
+- **受影响端**为 Flutter 客户端的图片阅读模式。现有[图片阅读页面](../../../../apps/reader/lib/features/reader/presentation/image_reader_page.dart#L28-L76)复用 `ReaderPage`。Web 原型已有[图文流容器与顶栏](../prototype/discovery.html#L216-L227)及[挂载脚本](../prototype/js/08-reader-image.js#L20-L39)，按稿未加入图片旋转工具组。Flutter 客户端的实现锚点见上文「实现状态」。
 - **受影响尺寸**包括窄手机、手机、平板、桌面、超宽屏及紧凑横屏。分屏按窗口实际宽高判断，沿用[视觉规范 §17](../visual-spec.md#L460-L525)的 600 / 1200 两个分界。
 - **受影响输入**包括触控、鼠标、键盘及混合输入。主方案采用可见的分体按钮，主键执行，箭头开菜单。备选为长按主键打开同一菜单，同时保留顶栏「更多 → 旋转选项」供键盘和读屏访问。
 
@@ -54,8 +54,8 @@
 
 | 落点 | 实现与验证 |
 | --- | --- |
-| [reader_page.dart:2462–2622](../../../../apps/reader/lib/features/reader/presentation/reader_page.dart#L2462-L2622)（`_buildImageControls` / `_buildImageTools`） | 在第 2462 行的 `_buildImageControls` 按实际宽度排布，保留原导航及设置。在第 2548 行的 `_buildImageTools` 增加旋转与菜单。用[图片状态](../../../../apps/reader/lib/features/reader/presentation/reader_page.dart#L179-L194)和当前章内的图片标识管理单图覆盖值，操作前锁定目标。复用 `_changeZoom(1)`，在[构造图文流](../../../../apps/reader/lib/features/reader/presentation/reader_page.dart#L3256-L3274)时传递角度。 |
-| [image_reader_page.dart:515–637](../../../../apps/reader/lib/features/reader/presentation/image_reader_page.dart#L515-L637) | 在 `_imageTile` 中仅包装 `RawImage` / 离线插画，使用 `RotatedBox(quarterTurns: …)` 参与布局。同步更新外层 `SizedBox`、横向 `SingleChildScrollView` 的判定及偏移。当前固定的 `430/300` 仅可作占位比例。重排后用[图像锚点](../../../../apps/reader/lib/features/reader/presentation/image_reader_page.dart#L253-L280)校正滚动和预加载范围。保留[现有捏合缩放](../../../../apps/reader/lib/features/reader/presentation/image_reader_page.dart#L373-L397)。 |
+| [reader_page.dart:2469–2629](../../../../apps/reader/lib/features/reader/presentation/reader_page.dart#L2469-L2629)（`_buildImageControls` / `_buildImageTools`） | 在第 2469 行的 `_buildImageControls` 按实际宽度排布，保留原导航及设置。在第 2555 行的 `_buildImageTools` 增加旋转与菜单。用[图片状态](../../../../apps/reader/lib/features/reader/presentation/reader_page.dart#L186-L201)和当前章内的图片标识管理单图覆盖值，操作前锁定目标。复用 `_changeZoom(1)`，在[构造图文流](../../../../apps/reader/lib/features/reader/presentation/reader_page.dart#L3263-L3281)时传递角度。 |
+| [image_reader_page.dart:522–644](../../../../apps/reader/lib/features/reader/presentation/image_reader_page.dart#L522-L644) | 在 `_imageTile` 中仅包装 `RawImage` / 离线插画，使用 `RotatedBox(quarterTurns: …)` 参与布局。同步更新外层 `SizedBox`、横向 `SingleChildScrollView` 的判定及偏移。当前固定的 `430/300` 仅可作占位比例。重排后用[图像锚点](../../../../apps/reader/lib/features/reader/presentation/image_reader_page.dart#L260-L287)校正滚动和预加载范围。保留[现有捏合缩放](../../../../apps/reader/lib/features/reader/presentation/image_reader_page.dart#L380-L404)。 |
 | [reader_settings.dart:201、228–229、269、314、339–341、362、420–423、450、468](../../../../apps/reader/lib/features/reader/data/reader_settings.dart#L228-L229) | 已新增 `imageQuarterTurns`，取整数 `0…3`。补全构造、`copyWith`、JSON 读写、相等性和哈希。缺失或非法值回退到 0。 |
 | [image_reader_page_test.dart](../../../../apps/reader/test/features/reader/image_reader_page_test.dart) | 验证四档循环、逆向、重置、连点、整章覆盖与后加载图片，检查宽高互换、真实比例、横滚边界、共享缩放复位、纵向锚点和失败重试。 |
 | [reader_controls_flow_test.dart](../../../../apps/reader/test/features/reader/reader_controls_flow_test.dart) 与 [reader_settings_test.dart](../../../../apps/reader/test/features/reader/reader_settings_test.dart) | 验证工具栏显隐、左右手镜像、菜单焦点、读屏和减少动效。若启用全局默认，补旧数据兼容和四档读写回环。 |

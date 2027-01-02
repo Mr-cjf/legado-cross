@@ -4,6 +4,13 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:flutter/gestures.dart'
+    show
+        DragStartBehavior,
+        HorizontalDragGestureRecognizer,
+        PointerCancelEvent,
+        PointerDownEvent,
+        PointerEvent;
 import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter/services.dart'
     show KeyDownEvent, LogicalKeyboardKey, SystemChrome, SystemUiMode;
@@ -3408,37 +3415,49 @@ class _ReaderPageState extends State<ReaderPage>
     final spread = current ~/ columns;
     final firstPage = spread * columns;
 
-    final spreadChildren = <Widget>[];
-    for (var i = 0; i < columns; i++) {
-      if (i > 0) spreadChildren.add(const SizedBox(width: columnGap));
-      final index = firstPage + i;
-      spreadChildren.add(
-        SizedBox(
-          width: pageWidth,
-          height: pageHeight,
-          child: index < pagination.pageCount
-              ? _PageContent(
-                  slice: pagination.pages[index],
-                  settings: _settings,
-                  ink: palette.text,
-                )
-              : const SizedBox.shrink(),
-        ),
-      );
+    final spreadContent = _buildPageSpread(
+      pagination: pagination,
+      columns: columns,
+      firstPage: firstPage,
+      pageWidth: pageWidth,
+      pageHeight: pageHeight,
+      columnGap: columnGap,
+      layoutKey: layoutKey,
+      ink: palette.text,
+    );
+    // 覆盖翻页的相邻跨页预览：只在 cover 且未开减少动效时构建，静止时不入树，
+    // 也不改 _pageIndex、不触发分页与重新布局。
+    final coverMotion =
+        _settings.pageTurnAnimation == ReaderPageTurnAnimation.cover &&
+        !MediaQuery.disableAnimationsOf(context);
+    Widget? nextSpread;
+    Widget? prevSpread;
+    if (coverMotion) {
+      if (firstPage + columns < pagination.pageCount) {
+        nextSpread = _buildPageSpread(
+          pagination: pagination,
+          columns: columns,
+          firstPage: firstPage + columns,
+          pageWidth: pageWidth,
+          pageHeight: pageHeight,
+          columnGap: columnGap,
+          layoutKey: layoutKey,
+          ink: palette.text,
+        );
+      }
+      if (firstPage - columns >= 0) {
+        prevSpread = _buildPageSpread(
+          pagination: pagination,
+          columns: columns,
+          firstPage: firstPage - columns,
+          pageWidth: pageWidth,
+          pageHeight: pageHeight,
+          columnGap: columnGap,
+          layoutKey: layoutKey,
+          ink: palette.text,
+        );
+      }
     }
-
-    final spreadKey = ValueKey<String>(
-      'paged-${widget.book.id}-$_chapterIndex-$firstPage-${layoutKey.hashCode}',
-    );
-
-    final spreadContent = KeyedSubtree(
-      key: spreadKey,
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: spreadChildren,
-      ),
-    );
     // 分页内容高度等于视口，套一层始终可拖的滚动视图只为承接下拉刷新，
     // 翻页手势（横向拖动与点击左右区）保持不变。
     return SingleChildScrollView(
@@ -3449,10 +3468,14 @@ class _ReaderPageState extends State<ReaderPage>
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         excludeFromSemantics: true,
-        onHorizontalDragEnd: (details) {
-          final velocity = details.primaryVelocity ?? 0;
-          if (velocity.abs() >= 180) _turnPage(velocity < 0 ? 1 : -1);
-        },
+        // 覆盖翻页的横向拖动由正文区内的跟手手势接管（见 _CoverPageTurn），
+        // 其余动画仍按速度翻页；点击翻页与切 chrome 不变。
+        onHorizontalDragEnd: coverMotion
+            ? null
+            : (details) {
+                final velocity = details.primaryVelocity ?? 0;
+                if (velocity.abs() >= 180) _turnPage(velocity < 0 ? 1 : -1);
+              },
         onTapUp: (details) {
           final x = details.localPosition.dx;
           if (x < availWidth * 0.27) {
@@ -3471,6 +3494,12 @@ class _ReaderPageState extends State<ReaderPage>
                 spreadContent: spreadContent,
                 layoutKey: layoutKey,
                 paper: palette.background,
+                palette: palette,
+                nextSpread: nextSpread,
+                prevSpread: prevSpread,
+                viewportWidth: availWidth,
+                pageHeight: pageHeight,
+                spreadWidth: contentWidth,
               ),
             ),
           ),
@@ -3479,12 +3508,60 @@ class _ReaderPageState extends State<ReaderPage>
     );
   }
 
-  /// 翻页动画分支：滑淡沿用 210 ms 淡变与 4.5% 短距离滑入；覆盖为 280 ms
-  /// 整页滑入；无动画与减少动效直接替换且不创建过渡层。仅文字分页走这里。
+  /// 构建首页码为 [firstPage] 的跨页内容：当前页与覆盖翻页的目标页预览共用，
+  /// 预览只构建 Widget 不入树，不触发分页与重新布局。
+  Widget _buildPageSpread({
+    required ChapterPagination pagination,
+    required int columns,
+    required int firstPage,
+    required double pageWidth,
+    required double pageHeight,
+    required double columnGap,
+    required String layoutKey,
+    required Color ink,
+  }) {
+    final spreadChildren = <Widget>[];
+    for (var i = 0; i < columns; i++) {
+      if (i > 0) spreadChildren.add(SizedBox(width: columnGap));
+      final index = firstPage + i;
+      spreadChildren.add(
+        SizedBox(
+          width: pageWidth,
+          height: pageHeight,
+          child: index < pagination.pageCount
+              ? _PageContent(
+                  slice: pagination.pages[index],
+                  settings: _settings,
+                  ink: ink,
+                )
+              : const SizedBox.shrink(),
+        ),
+      );
+    }
+    return KeyedSubtree(
+      key: ValueKey<String>(
+        'paged-${widget.book.id}-$_chapterIndex-$firstPage-${layoutKey.hashCode}',
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: spreadChildren,
+      ),
+    );
+  }
+
+  /// 翻页动画分支：滑淡沿用 210 ms 淡变与 4.5% 短距离滑入；覆盖为跟手拖动
+  /// 与 280 ms 整页滑出；无动画与减少动效直接替换且不创建过渡层。仅文字分页走这里。
   Widget _buildPagedBody({
     required Widget spreadContent,
     required String layoutKey,
     required Color paper,
+    required ReaderThemePalette palette,
+    required Widget? nextSpread,
+    required Widget? prevSpread,
+    required double viewportWidth,
+    required double pageHeight,
+    required double spreadWidth,
   }) {
     final reduceMotion = MediaQuery.disableAnimationsOf(context);
     switch (_settings.pageTurnAnimation) {
@@ -3505,6 +3582,13 @@ class _ReaderPageState extends State<ReaderPage>
           scope: layoutKey,
           direction: _turnDirection,
           paper: paper,
+          palette: palette,
+          viewportWidth: viewportWidth,
+          pageHeight: pageHeight,
+          spreadWidth: spreadWidth,
+          nextPage: nextSpread,
+          prevPage: prevSpread,
+          onCommit: _turnPage,
           child: spreadContent,
         );
     }
@@ -4011,14 +4095,50 @@ class _ProgressText extends StatelessWidget {
   }
 }
 
-/// 覆盖翻页（cover）：旧跨页留在底层原位与不透明度不变，只对新跨页做整页滑入。
-/// 旧页最多保留一层，且不接受触摸与读屏焦点；换章、重排或减少动效时直切。
+/// 覆盖翻页跟手拖动使用的水平拖动识别器：补一个取消标记（见 [cancelled]）。
+class _CoverDragGestureRecognizer extends HorizontalDragGestureRecognizer {
+  /// 本次收尾是否由 PointerCancelEvent 触发。
+  ///
+  /// Flutter 在「已接受的拖动」被取消时也回调 `onEnd`（`DragEndDetails` 不带
+  /// 取消标记），只有未接受的取消才走 `onCancel`。补这个标记才能让松手判定
+  /// 区分「抬手」与「取消」：取消一律回弹，不提交翻页。
+  bool cancelled = false;
+
+  @override
+  void addAllowedPointer(PointerDownEvent event) {
+    cancelled = false;
+    super.addAllowedPointer(event);
+  }
+
+  @override
+  void handleEvent(PointerEvent event) {
+    if (event is PointerCancelEvent) cancelled = true;
+    super.handleEvent(event);
+  }
+}
+
+/// 覆盖翻页（cover）：当前页整页跟随手指水平平移，下层目标页静止露出。
+///
+/// 视觉叠层：上层是当前页（或轻点翻页时滑出的旧页），整页 `Transform.translate`，
+/// 不缩放不旋转；下层是静止的目标页（或新跨页）。移动边缘贴接缝阴影（28 px
+/// 渐隐，方向随拖动镜像）、2 px 分界线与圆形手柄，随边缘同步移动。
+/// 松手按进度（≥ 35%）或同向速度（≥ 400 px/s）收尾：240 ms easeOutCubic 把
+/// 进度收到 1 后提交翻页，否则同样 240 ms 回弹到 0；轻点翻页走同一套叠层，
+/// 280 ms easeOutCubic，隐藏手柄。手势被系统取消时一律回弹。换章、重排、
+/// 减少动效或动画设置切换时直切。
 class _CoverPageTurn extends StatefulWidget {
   const _CoverPageTurn({
     required this.child,
     required this.scope,
     required this.direction,
     required this.paper,
+    required this.palette,
+    required this.viewportWidth,
+    required this.pageHeight,
+    required this.spreadWidth,
+    required this.nextPage,
+    required this.prevPage,
+    required this.onCommit,
   });
 
   /// 当前跨页内容（带 spreadKey 的 KeyedSubtree）。
@@ -4027,18 +4147,71 @@ class _CoverPageTurn extends StatefulWidget {
   /// 章与排版标识（当前 layoutKey）：变化说明换章或重排，直切不播动画。
   final String scope;
 
-  /// 翻页方向：1 向前（下一页从右侧滑入），-1 向后（上一页从左侧滑入）。
+  /// 翻页方向：1 向前（当前页向左滑出），-1 向后（当前页向右滑出）。
   final int direction;
 
-  /// 覆盖层的纸色。
+  /// 页面纸色。
   final Color paper;
 
+  /// 阅读主题调色：接缝阴影、分界线与手柄配色随浅/深色主题适配。
+  final ReaderThemePalette palette;
+
+  /// 手势热区宽度（正文区整宽，含左右留白）。
+  final double viewportWidth;
+
+  /// 页高（手柄垂直居中、阴影铺满页高）。
+  final double pageHeight;
+
+  /// 跨页宽度：跟手平移 100% 的基准，也是接缝裁剪范围。
+  final double spreadWidth;
+
+  /// 下一页预览；null 表示已到本章末页（松手后走换章直切）。
+  final Widget? nextPage;
+
+  /// 上一页预览；null 表示已到本章首页（松手后走换章直切）。
+  final Widget? prevPage;
+
+  /// 收尾到位后提交翻页：由父级更新 `_pageIndex`，不重播自动动画。
+  final ValueChanged<int> onCommit;
+
+  /// 轻点自动翻页时长。
   static const Duration duration = Duration(milliseconds: 280);
+
+  /// 松手收尾（完成或回弹）时长。
+  static const Duration settleDuration = Duration(milliseconds: 240);
+
+  /// 完成翻页所需的最小进度，相对跨页宽（单栏=页宽；双栏=两页+栏间距）。
+  static const double commitThreshold = 0.35;
+
+  /// 完成翻页所需的最小同向速度（px/s）；进度口径同 [commitThreshold]：
+  /// 相对跨页宽（单栏=页宽；双栏=两页+栏间距）。
+  static const double commitVelocity = 400;
+
+  /// 接缝阴影宽度（px）。
+  static const double shadowWidth = 28;
+
+  /// 本章首/末页没有目标页时保留的跟手阻力比例。
+  static const double boundaryResistance = 0.22;
+
+  /// 跟手拖动死区（px）：位移未超过它时不计进度、不切换方向，
+  /// 避免原点 1 px 抖动反复换 underlay 与左右接缝。
+  static const double dragDeadZone = 8;
+
+  /// 手柄最小直径，以及相对跨页宽的比例。
+  static const double gripMinDiameter = 44;
+  static const double gripWidthRatio = 0.12;
+
   static const ValueKey<String> underlayKey = ValueKey(
     'reader-page-turn-underlay',
   );
   static const ValueKey<String> foregroundKey = ValueKey(
     'reader-page-turn-foreground',
+  );
+  static const ValueKey<String> shadowKey = ValueKey(
+    'reader-page-turn-shadow',
+  );
+  static const ValueKey<String> handleKey = ValueKey(
+    'reader-page-turn-handle',
   );
 
   @override
@@ -4047,22 +4220,44 @@ class _CoverPageTurn extends StatefulWidget {
 
 class _CoverPageTurnState extends State<_CoverPageTurn>
     with SingleTickerProviderStateMixin {
+  /// 进度 0→1；乘上 [_sign] 得到有符号进度。拖动时直接赋值，收尾与自动播由动画驱动。
   late final AnimationController _controller;
 
-  /// 正在退出的旧跨页；静止时为 null。
-  Widget? _underlay;
-  int _direction = 1;
+  /// 方向：1 向前（上层页左移，右侧露出目标页），-1 向后，0 静止。
+  int _sign = 0;
+
+  /// 轻点自动翻页时滑出的旧跨页；静止时为 null。
+  Widget? _exiting;
+
+  /// 轻点自动翻页进行中（隐藏手柄）。
+  bool _autoPlaying = false;
+
+  /// 跟手拖动进行中。
+  bool _dragging = false;
+
+  /// 松手收尾动画进行中。
+  bool _settling = false;
+
+  /// 拖动起点（手势局部坐标）与最近一次原始进度（未计阻力）。
+  double _dragStartX = 0;
+  double _dragRaw = 0;
+
+  /// 收尾动画的目标进度：0 回弹 / 1 完成。
+  double _settleTarget = 0;
+
+  /// 提交翻页后新跨页的 key：命中即直切，不重播 280 ms 自动动画。
+  Key? _committedKey;
+
+  /// 动画代数：新动画或新手势让上一段收尾回调失效。
+  int _animToken = 0;
 
   @override
   void initState() {
     super.initState();
-    _direction = widget.direction;
-    // 静止时停在终点：新页位于原位，不出现过渡。
     _controller = AnimationController(
       vsync: this,
-      duration: _CoverPageTurn.duration,
-      value: 1,
-    )..addStatusListener(_handleStatus);
+      duration: _CoverPageTurn.settleDuration,
+    );
   }
 
   @override
@@ -4071,77 +4266,433 @@ class _CoverPageTurnState extends State<_CoverPageTurn>
     super.dispose();
   }
 
-  /// 过渡结束即移除旧页，始终只保留一层；由帧驱动，不用定时器。
-  void _handleStatus(AnimationStatus status) {
-    if (status == AnimationStatus.completed && _underlay != null) {
-      setState(() => _underlay = null);
+  // ---- 跟手手势 ----
+
+  Widget? _targetFor(int sign) {
+    if (sign > 0) return widget.nextPage;
+    if (sign < 0) return widget.prevPage;
+    return null;
+  }
+
+  void _handleDragStart(DragStartDetails details) {
+    // 先清掉旧的提交标记：收尾途中再次按下时，下面落地这次翻页会重新写入新标记。
+    _committedKey = null;
+    // 上一段自动翻页/收尾还没走完：先落地再开始新的跟手，避免两层动画叠加。
+    if (_autoPlaying) _finishAutoPlay();
+    if (_settling) _abortSettle();
+    _animToken++;
+    _dragging = true;
+    _dragStartX = details.localPosition.dx;
+    _dragRaw = 0;
+  }
+
+  void _handleDragUpdate(DragUpdateDetails details) {
+    if (!_dragging) return;
+    final width = widget.spreadWidth;
+    if (width <= 0) return;
+    // 相对位移：始终相对拖动起点，反向拖回原点不会跳变。
+    final dx = details.localPosition.dx - _dragStartX;
+    // 死区：|dx| 未超过死区时视为原点抖动，进度为 0 且不切方向，
+    // 反向拖动也必须先回死区再切到另一侧。
+    final pastDeadZone = dx.abs() > _CoverPageTurn.dragDeadZone;
+    final raw = pastDeadZone
+        ? ((dx.abs() - _CoverPageTurn.dragDeadZone) / width)
+              .clamp(0.0, 1.0)
+              .toDouble()
+        : 0.0;
+    final sign = !pastDeadZone ? 0 : (dx < 0 ? 1 : -1);
+    // 没有可露出的目标页时只留阻力，不把当前页拖空。
+    final next = sign == 0
+        ? 0.0
+        : _targetFor(sign) == null
+        ? raw * _CoverPageTurn.boundaryResistance
+        : raw;
+    _dragRaw = raw;
+    // 按住不动没有新事件：画面停在这里，没有惯性也没有自动动画。
+    // 进度上限预留死区宽度：拖动平移量 = 进度 × 跨页宽 + 死区宽度，
+    // 最多恰好滑出跨页宽；松手把死区折进进度时也不会越过 1（控制器会截断）。
+    final capped = math.min(next, _maxDragValue);
+    if (sign == _sign && capped == _controller.value) return;
+    setState(() {
+      _sign = sign;
+      _controller.value = capped;
+    });
+  }
+
+  void _handleDragEnd(DragEndDetails details, {bool cancelled = false}) {
+    if (!_dragging) return;
+    _dragging = false;
+    // 松手瞬间把拖动时额外补回的死区宽度折进进度，否则 extraShift 归零会让
+    // 当前页瞬间回跳一个死区宽度（8 px）。
+    _foldDragDeadZone();
+    if (cancelled) {
+      // 系统取消（多指、来电或其它抢占）：无论进度一律回弹，不提交翻页。
+      _springBack();
+      return;
     }
+    final sign = _sign;
+    if (sign == 0) {
+      _springBack();
+      return;
+    }
+    if (_targetFor(sign) == null) {
+      // 本章首/末页没有可预览的目标页：阻力折算后进度很容易过阈值，
+      // 松手一律回弹，不能用拖动直接整章跳转（换章走轻点、键盘等原有路径）。
+      _springBack();
+      return;
+    }
+    final velocity = details.primaryVelocity ?? 0;
+    // 同向速度：向前（下一页）对应手指向左（velocity < 0），取反后才是同向正值。
+    final sameWaySpeed = -velocity * sign;
+    final complete =
+        _dragRaw >= _CoverPageTurn.commitThreshold ||
+        sameWaySpeed >= _CoverPageTurn.commitVelocity;
+    if (!complete) {
+      _springBack();
+      return;
+    }
+    _settleTo(1, _commit);
+  }
+
+  void _handleDragCancel() {
+    if (!_dragging) return;
+    _dragging = false;
+    _foldDragDeadZone();
+    _springBack();
+  }
+
+  /// 拖动进度上限：平移量再补回 [dragDeadZone] 后不超过跨页宽，
+  /// 让松手把死区折进进度时不会越过 1、不出现末段跳变。
+  double get _maxDragValue {
+    final width = widget.spreadWidth;
+    if (width <= 0) return 0;
+    return math.max(0.0, 1 - _CoverPageTurn.dragDeadZone / width);
+  }
+
+  /// 松手时把拖动中额外补回的死区宽度折进进度：拖动平移量 =
+  /// 进度 × 跨页宽 + 死区宽度（保证 1:1 跟手），松手后不再补死区，
+  /// 若不同步抬高进度，收尾首帧会瞬间回跳一个死区宽度。
+  /// [_maxDragValue] 已预留这份宽度，所以这里加完不会越过 1。
+  void _foldDragDeadZone() {
+    if (_sign == 0) return;
+    final width = widget.spreadWidth;
+    if (width <= 0) return;
+    _controller.value =
+        _controller.value + _CoverPageTurn.dragDeadZone / width;
+  }
+
+  /// 松手未过阈值（或手势被取消）：240 ms easeOutCubic 回弹到 0。
+  void _springBack() {
+    _settleTo(0, () {
+      if (!mounted) return;
+      setState(_resetRest);
+    });
+  }
+
+  /// 收尾动画：把进度收到 [target]，到位后执行 [onDone]。
+  void _settleTo(
+    double target,
+    VoidCallback onDone, {
+    Duration duration = _CoverPageTurn.settleDuration,
+  }) {
+    _settling = true;
+    _settleTarget = target;
+    final token = ++_animToken;
+    _controller
+        .animateTo(target, duration: duration, curve: Curves.easeOutCubic)
+        .whenComplete(() {
+          if (!mounted || token != _animToken) return;
+          onDone();
+        });
+  }
+
+  /// 收尾途中被新手势接管：完成中的直接提交翻页，回弹中的直接归位。
+  void _abortSettle() {
+    final target = _settleTarget;
+    _settling = false;
+    if (target == 1 && _sign != 0 && _targetFor(_sign) != null) {
+      _commit();
+      return;
+    }
+    setState(_resetRest);
+  }
+
+  /// 收尾到位：把翻页交给父级，并记下新跨页的 key 以免重播自动动画。
+  void _commit() {
+    final sign = _sign;
+    final target = _targetFor(sign);
+    setState(() {
+      _resetRest();
+      _committedKey = target?.key;
+    });
+    if (sign != 0) widget.onCommit(sign);
+  }
+
+  /// 轻点自动翻页结束：移除滑出的旧页，回到静止。
+  void _finishAutoPlay() {
+    if (!mounted) return;
+    setState(() {
+      _exiting = null;
+      _autoPlaying = false;
+      _sign = 0;
+      _settling = false;
+      _settleTarget = 0;
+      _controller.stop();
+      _controller.value = 0;
+    });
+  }
+
+  /// 回到静止：进度、方向、旧页与进行中的动画全部清空。
+  void _resetRest() {
+    _animToken++;
+    _sign = 0;
+    _exiting = null;
+    _autoPlaying = false;
+    _dragging = false;
+    _settling = false;
+    _settleTarget = 0;
+    _controller.stop();
+    _controller.value = 0;
   }
 
   @override
   void didUpdateWidget(covariant _CoverPageTurn oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.child.key == oldWidget.child.key) {
-      // 同一跨页：菜单显隐等重建不重启过渡。
+      // 同一跨页：菜单显隐等重建不重启过渡，也不打断进行中的拖动。
+      return;
+    }
+    final committed =
+        _committedKey != null && widget.child.key == _committedKey;
+    _committedKey = null;
+    if (committed) {
+      // 跟手收尾已完成：直接落到新跨页，不再播 280 ms 自动动画。
+      // 收尾途中又按下的新拖动（快速连翻）保留状态，画面继续跟着手指走。
+      if (!_dragging) _resetRest();
       return;
     }
     if (widget.scope != oldWidget.scope) {
       // 换章或排版变化：直切，丢弃旧页与进行中的过渡。
-      _direction = widget.direction;
-      _underlay = null;
-      _controller.value = 1;
+      _resetRest();
       return;
     }
-    // 同章内翻页：快速连翻先结束上一段过渡，旧页只留上一帧的当前页。
-    _controller.stop();
-    _direction = widget.direction;
-    _underlay = oldWidget.child;
-    _controller.forward(from: 0);
+    // 同章内翻页（轻点、键盘或外部跳页）：旧跨页整页滑出，新跨页静止。
+    _resetRest();
+    _sign = widget.direction;
+    _exiting = oldWidget.child;
+    _autoPlaying = true;
+    _settleTo(1, _finishAutoPlay, duration: _CoverPageTurn.duration);
   }
 
   @override
   Widget build(BuildContext context) {
-    final underlay = _underlay;
-    final slide = Tween<Offset>(
-      begin: Offset(_direction.toDouble(), 0),
-      end: Offset.zero,
-    ).chain(CurveTween(curve: Curves.easeOutCubic)).animate(_controller);
-    final foreground = SlideTransition(
-      key: _CoverPageTurn.foregroundKey,
-      position: slide,
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          color: widget.paper,
-          // 前缘淡阴影只在覆盖进行时出现，落向旧页一侧。
-          boxShadow: underlay == null
-              ? null
-              : <BoxShadow>[
-                  BoxShadow(
-                    color: const Color(0x24000000),
-                    offset: Offset(-4.0 * _direction, 0),
-                    blurRadius: 12,
-                  ),
-                ],
-        ),
-        child: widget.child,
-      ),
-    );
-    // 两层跨页都裁在跨页区域内：滑入的新页不越过正文留白，只做整页覆盖。
-    return ClipRect(
-      child: Stack(
-        clipBehavior: Clip.none,
-        children: <Widget>[
-          if (underlay != null)
-            IgnorePointer(
-              key: _CoverPageTurn.underlayKey,
-              child: ExcludeSemantics(
-                child: ExcludeFocus(child: underlay),
+    return RawGestureDetector(
+      behavior: HitTestBehavior.opaque,
+      excludeFromSemantics: true,
+      gestures: <Type, GestureRecognizerFactory>{
+        _CoverDragGestureRecognizer:
+            GestureRecognizerFactoryWithHandlers<_CoverDragGestureRecognizer>(
+              _CoverDragGestureRecognizer.new,
+              (_CoverDragGestureRecognizer instance) {
+                instance
+                  // 相对位移从按下点算起：页面与手指同步，越过触摸阈值也不跳变。
+                  ..dragStartBehavior = DragStartBehavior.down
+                  ..onStart = _handleDragStart
+                  ..onUpdate = _handleDragUpdate
+                  ..onCancel = _handleDragCancel
+                  ..onEnd = (DragEndDetails details) =>
+                      _handleDragEnd(details, cancelled: instance.cancelled);
+              },
+            ),
+      },
+      child: SizedBox(
+        width: widget.viewportWidth,
+        height: widget.pageHeight,
+        child: Center(
+          child: ClipRect(
+            child: SizedBox(
+              width: widget.spreadWidth,
+              height: widget.pageHeight,
+              child: AnimatedBuilder(
+                animation: _controller,
+                builder: (context, _) => _buildLayers(),
               ),
             ),
-          foreground,
-        ],
+          ),
+        ),
       ),
     );
+  }
+
+  Widget _buildLayers() {
+    final value = _controller.value;
+    final sign = _sign;
+    final autoPlaying = _autoPlaying && _exiting != null;
+    // 拖动时平移量比进度多补回死区宽度：手指跟手仍是 1:1（平移量等于相对
+    // 位移），只有阈值进度按扣掉死区的位移算。
+    final extraShift = _dragging && sign != 0
+        ? _CoverPageTurn.dragDeadZone
+        : 0.0;
+    final offset = -sign * (value * widget.spreadWidth + extraShift);
+    // 当前方向是否有可预览的目标页：章首/章末这类边界页没有。
+    final hasTarget = sign != 0 && _targetFor(sign) != null;
+
+    // 上层：被拖走/滑出的页；下层：静止露出的页。
+    Widget top = widget.child;
+    Widget? underlay;
+    if (autoPlaying) {
+      underlay = widget.child;
+      top = _exiting!;
+    } else if (hasTarget && value > 0) {
+      underlay = _targetFor(sign);
+    }
+
+    // 边界页（无目标页）只做阻力跟手：不画接缝与手柄，也不露空白纸面。
+    final showSeam = sign != 0 && value > 0 && (autoPlaying || hasTarget);
+    // 接近首尾时按剩余距离减淡接缝与手柄，不另播动画。
+    final seamOpacity = showSeam
+        ? math.min(1.0, 16.0 * math.min(value, 1 - value))
+        : 0.0;
+    // 接缝贴当前页的移动边缘：向前（当前页左移）取右边缘，向后取左边缘。
+    final edge = sign > 0 ? offset + widget.spreadWidth : offset;
+
+    return Stack(
+      clipBehavior: Clip.none,
+      children: <Widget>[
+        if (underlay != null || showSeam)
+          Positioned.fill(
+            child: IgnorePointer(
+              key: _CoverPageTurn.underlayKey,
+              child: autoPlaying
+                  // 自动翻页时下层就是当前跨页：保留读屏与焦点。
+                  ? underlay ?? const SizedBox.shrink()
+                  : ExcludeSemantics(
+                      child: ExcludeFocus(
+                        child:
+                            underlay ?? ColoredBox(color: widget.paper),
+                      ),
+                    ),
+            ),
+          ),
+        Positioned.fill(
+          // 拖动时只有平移变化：外层重绘边界让整页内容复用已缓存图层。
+          child: RepaintBoundary(
+            child: Transform.translate(
+              key: _CoverPageTurn.foregroundKey,
+              offset: Offset(offset, 0),
+              child: DecoratedBox(
+                decoration: BoxDecoration(color: widget.paper),
+                child: autoPlaying
+                    // 滑出的旧页不接受触摸与读屏焦点。
+                    ? ExcludeSemantics(child: ExcludeFocus(child: top))
+                    : top,
+              ),
+            ),
+          ),
+        ),
+        if (showSeam) ..._buildSeam(edge, sign, seamOpacity),
+      ],
+    );
+  }
+
+  /// 接缝：渐隐阴影、2 px 分界线与圆形手柄，全部贴当前页移动边缘。
+  List<Widget> _buildSeam(double edge, int sign, double opacity) {
+    final palette = widget.palette;
+    final shadow = <Color>[
+      palette.isDark ? const Color(0x99000000) : const Color(0x66111111),
+      palette.isDark ? const Color(0x3D000000) : const Color(0x27111111),
+      const Color(0x00000000),
+    ];
+    final diameter = math.max(
+      _CoverPageTurn.gripMinDiameter,
+      widget.spreadWidth * _CoverPageTurn.gripWidthRatio,
+    );
+    const shadowWidth = _CoverPageTurn.shadowWidth;
+    return <Widget>[
+      Positioned(
+        key: _CoverPageTurn.shadowKey,
+        left: sign > 0 ? edge : edge - shadowWidth,
+        top: 0,
+        bottom: 0,
+        width: shadowWidth,
+        child: IgnorePointer(
+          child: Opacity(
+            opacity: opacity,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: sign > 0
+                      ? Alignment.centerLeft
+                      : Alignment.centerRight,
+                  end: sign > 0
+                      ? Alignment.centerRight
+                      : Alignment.centerLeft,
+                  colors: shadow,
+                  stops: const <double>[0, 0.42, 1],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+      Positioned(
+        left: edge - 1,
+        top: 0,
+        bottom: 0,
+        width: 2,
+        child: IgnorePointer(
+          child: Opacity(
+            opacity: opacity,
+            child: ColoredBox(color: palette.accent),
+          ),
+        ),
+      ),
+      // 自动翻页时隐藏手柄，只留接缝阴影与分界线。
+      if (!_autoPlaying)
+        Positioned(
+          key: _CoverPageTurn.handleKey,
+          left: edge - diameter / 2,
+          top: widget.pageHeight / 2 - diameter / 2,
+          width: diameter,
+          height: diameter,
+          child: IgnorePointer(
+            child: Opacity(
+              opacity: opacity,
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: palette.accent,
+                  shape: BoxShape.circle,
+                  border: Border.all(color: palette.background, width: 2),
+                  boxShadow: const <BoxShadow>[
+                    BoxShadow(
+                      color: Color(0x401E392E),
+                      offset: Offset(0, 3),
+                      blurRadius: 10,
+                    ),
+                  ],
+                ),
+                child: Center(
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      Icon(
+                        Icons.chevron_left_rounded,
+                        size: diameter * 0.38,
+                        color: palette.onAccent,
+                      ),
+                      Icon(
+                        Icons.chevron_right_rounded,
+                        size: diameter * 0.38,
+                        color: palette.onAccent,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+    ];
   }
 }
 

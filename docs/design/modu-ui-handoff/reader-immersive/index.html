@@ -81,6 +81,18 @@
   #home {position:absolute; z-index:5; width:104px; height:4px; bottom:6px; left:50%; transform:translateX(-50%); background:var(--type); border-radius:4px; opacity:.7; pointer-events:none}
   .leaf {position:absolute; inset:var(--system) 0 calc(var(--foot) + var(--home)); background:var(--page); overflow:auto; scrollbar-width:none; overscroll-behavior:contain; outline-offset:-4px; touch-action:pan-y pinch-zoom}
   .leaf::-webkit-scrollbar {display:none}
+  /* 覆盖（cover）跟手拖动叠层：下层目标页静止，上层当前页整张平移；接缝带 28px 阴影、分界线与圆形手柄。 */
+  #drag {position:absolute; inset:var(--system) 0 calc(var(--foot) + var(--home)); overflow:hidden; background:var(--page); pointer-events:none}
+  #drag .leaf {position:absolute; inset:0}
+  #drag .cur {position:absolute; inset:0; will-change:transform}
+  #drag .seam {position:absolute; top:0; bottom:0; width:0}
+  #drag .seam[data-side=next] {left:100%}
+  #drag .seam[data-side=prev] {left:0}
+  #drag .seam::before {content:""; position:absolute; top:0; bottom:0; left:0; width:28px; background:linear-gradient(to right,#11111166,#11111127 42%,#11111100)}
+  #drag .seam[data-side=prev]::before {left:auto; right:0; background:linear-gradient(to left,#11111166,#11111127 42%,#11111100)}
+  #drag .seam::after {content:""; position:absolute; top:0; bottom:0; left:-1px; width:2px; background:var(--green)}
+  #drag .grip {position:absolute; top:50%; left:0; transform:translate(-50%,-50%); width:44px; aspect-ratio:1; border-radius:50%; display:grid; place-items:center; color:#fffef9; background:var(--green); border:2px solid #fffef9; box-shadow:0 3px 10px #1e392e40}
+  #drag .grip svg {width:68%}
   #body:focus-visible {outline:2px solid var(--accent)}
   article {width:min(calc(100% - 2 * var(--edge)),690px); margin:auto; padding:12px 0 16px; text-align:justify; font:var(--size)/1.95 var(--serif); letter-spacing:.025em}
   article p {text-indent:2em; margin-bottom:.65em}
@@ -218,7 +230,7 @@
           <button data-turn="cover" aria-pressed="true">覆盖（默认）</button>
           <button data-turn="none" aria-pressed="false">无动画</button>
         </div>
-        <small class="turn-info">轻点正文两侧或按下方箭头试翻。</small>
+        <small class="turn-info">覆盖可按住正文横滑跟手拖动：松手进度 ≥35% 或同向速度 ≥400 px/s 完成，否则回弹（240 ms）。轻点两侧或方向键自动翻 280 ms。</small>
       </div>
       <div class="row">惯用手<div class="options" role="group" aria-label="惯用手"><button data-hand="left" aria-pressed="true">左手</button><button data-hand="right" aria-pressed="false">右手</button></div></div>
       <button id="motion" role="switch" aria-checked="false" class="switch">减少动效</button>
@@ -308,9 +320,13 @@
   let visible = true, hideStatus = false, reading = true, reduced = false, size = 20;
   let opener, timer, frame;
   let turnStyle = 'cover';
+  // 覆盖跟手拖动状态：叠层（下层目标页 + 上层当前页 + 接缝）、按下起点、速度采样与自动播放动画。
+  const cover = {layer:null, cur:null, seam:null, anim:null, drag:null, direction:0, target:null, width:0};
+  let suppressClick = false;
   $('sheet-turn-controls').append(...$('turn-controls').cloneNode(true).children);
   all('[data-turn]').forEach(button => button.onclick = () => {
     turnStyle = button.dataset.turn;
+    finishTurn();
     all('[data-turn]').forEach(item => pressed(item,item.dataset.turn === turnStyle));
     updateMotion();
   });
@@ -347,6 +363,7 @@
   $('toggle').onclick = () => setMenu(!visible);
   text.onscroll = () => $('offset').textContent = `${Math.round(text.scrollTop)} px`;
   text.onclick = event => {
+    if (suppressClick) { suppressClick = false; return; }
     if (!getSelection().isCollapsed) return;
     const rect = text.getBoundingClientRect(), x = (event.clientX - rect.left) / rect.width;
     if (x < .27 || x > .73) turnPage(x < .27 ? -1 : 1);
@@ -368,6 +385,8 @@
   text.addEventListener('touchend',event => {
     const start = swipe;
     swipe = null;
+    // 覆盖走指针跟手拖动与点击，不再用触摸滑动手势。
+    if (turnStyle === 'cover') return;
     if (!start || !getSelection().isCollapsed) return;
     const point = event.changedTouches[0];
     const dx = point.clientX - start.x, dy = point.clientY - start.y;
@@ -410,7 +429,7 @@
   function updateMotion() {
     root.classList.toggle('reduced',reduced);
     if (reduced || motion.matches || turnStyle === 'none') finishTurn();
-    const info = reduced || motion.matches ? '已减少动效，翻页直接切换，保留所选偏好。' : '轻点正文两侧或按下方箭头试翻。';
+    const info = reduced || motion.matches ? '已减少动效，翻页直接切换，保留所选偏好。' : '覆盖可按住正文横滑跟手拖动：松手进度 ≥35% 或同向速度 ≥400 px/s 完成，否则回弹（240 ms）。轻点两侧或方向键自动翻 280 ms。';
     all('.turn-info').forEach(label => label.textContent = info);
     for (const control of [$('motion'),$('less')]) {
       checked(control,reduced || motion.matches);
@@ -504,35 +523,101 @@
   function finishTurn() {
     text.getAnimations().forEach(animation => animation.cancel());
     $('outgoing')?.remove();
+    cover.drag = null;
+    const layer = cover.layer;
+    cover.layer = cover.cur = cover.seam = null;
+    cover.anim?.cancel();
+    cover.anim = null;
+    layer?.remove();
   }
-  function turnPage(direction) {
-    if (!reading || !$('veil').hidden) return;
+  function linesFor(number,target) {
+    const lines = samples[target - 1].slice();
+    if (target === 1) lines.unshift(openings[number - 917]);
+    return lines;
+  }
+  function articleFor(number,target) {
+    const article = document.createElement('article');
+    article.replaceChildren(...linesFor(number,target).map(line => {
+      const p = document.createElement('p'); p.textContent = line; return p;
+    }));
+    return article;
+  }
+  function resolveTurn(direction) {
     let target = page + direction, chapter = current;
     if (target > samples.length) { chapter++; target = 1; }
     if (target < 1) { chapter--; target = samples.length; }
-    if (chapter < 917 || chapter > 920) return announce('已到试读边界');
-    go(chapter,target,direction);
+    return chapter < 917 || chapter > 920 ? null : {chapter,page:target};
+  }
+  // 覆盖叠层：下层目标页静止，上层当前页整张平移（木板感），接缝贴当前页边缘。
+  function coverLayer(direction,target) {
+    cover.anim?.cancel(); cover.anim = null;
+    cover.layer?.remove();
+    const layer = document.createElement('div');
+    layer.id = 'drag';
+    const under = document.createElement('div'); under.className = 'leaf';
+    under.append(articleFor(target.chapter,target.page));
+    const cur = document.createElement('div'); cur.className = 'cur';
+    const leaf = document.createElement('div'); leaf.className = 'leaf';
+    leaf.append(text.firstElementChild.cloneNode(true));
+    const seam = document.createElement('div'); seam.className = 'seam';
+    seam.dataset.side = direction > 0 ? 'next' : 'prev';
+    seam.innerHTML = '<div class="grip"><svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.3" aria-hidden="true"><path d="m12 9-7 7 7 7m8-14 7 7-7 7"/></svg></div>';
+    cur.append(leaf,seam);
+    layer.append(under,cur);
+    text.after(layer);
+    leaf.scrollTop = text.scrollTop;   // 插入 DOM 后再复制滚动偏移。
+    cover.layer = layer; cover.cur = cur; cover.seam = seam;
+    cover.direction = direction; cover.target = target;
+    paintCover(0);
+  }
+  // 只改叠层偏移，不启动计时器：停手即停；接缝靠近纸边时随进度减淡。
+  function paintCover(progress) {
+    if (!cover.layer) return;
+    cover.cur.style.transform = `translateX(${-cover.direction * progress * cover.width}px)`;
+    cover.seam.style.opacity = Math.min(1,16 * Math.min(progress,1 - progress));
+    cover.seam.hidden = progress === 0;
+  }
+  // 松手收尾：完成与回弹均 240 ms easeOutCubic。
+  function settleCover(to) {
+    const layer = cover.layer, cur = cover.cur, target = cover.target, direction = cover.direction;
+    if (!layer) return;
+    const animation = cur.animate(
+      [{transform:cur.style.transform || 'translateX(0)'},{transform:`translateX(${-direction * to * 100}%)`}],
+      {duration:240,easing:'cubic-bezier(.33,1,.68,1)',fill:'forwards'});
+    cover.anim = animation;
+    animation.onfinish = () => {
+      cover.anim = null;
+      if (cover.layer === layer) cover.layer = cover.cur = cover.seam = null;
+      if (to) renderPage(target.chapter,target.page);
+      layer.remove();
+    };
+  }
+  // 点击与方向键自动播放：280 ms，用同一叠层视觉（当前页整张滑出，目标页静止）。
+  function playCover(direction,target) {
+    cover.width = text.getBoundingClientRect().width;
+    coverLayer(direction,target);
+    paintCover(0);
+    const layer = cover.layer;
+    const animation = cover.cur.animate(
+      [{transform:'translateX(0)'},{transform:`translateX(${-direction * 100}%)`}],
+      {duration:280,easing:'cubic-bezier(.33,1,.68,1)'});
+    cover.anim = animation;
+    animation.onfinish = () => {
+      cover.anim = null;
+      if (cover.layer === layer) cover.layer = cover.cur = cover.seam = null;
+      renderPage(target.chapter,target.page);
+      layer.remove();
+    };
+  }
+  function turnPage(direction) {
+    if (!reading || !$('veil').hidden) return;
+    const target = resolveTurn(direction);
+    if (!target) return announce('已到试读边界');
+    go(target.chapter,target.page,direction);
   }
   $('page-prev').onclick = () => turnPage(-1);
   $('page-next').onclick = () => turnPage(1);
-  function go(number,target = 1,direction = 0) {
-    finishTurn();
-    if (direction && turnStyle !== 'none' && !reduced && !motion.matches) {
-      // 只保留一层旧纸，复制滚动偏移。新纸在上，菜单和页脚始终在两张纸之外。
-      const old = document.createElement('div');
-      old.id = 'outgoing'; old.className = 'leaf'; old.inert = true;
-      old.append(text.firstElementChild.cloneNode(true));
-      text.before(old);
-      old.scrollTop = text.scrollTop;
-      const cover = turnStyle === 'cover';
-      const from = cover
-        ? {transform:`translateX(${direction * 100}%)`,boxShadow:`${-direction * 5}px 0 16px var(--shade)`}
-        : {transform:`translateX(${direction * 4.5}%)`,opacity:0};
-      if (!cover) old.animate([{opacity:1},{opacity:0}],{duration:210,easing:'ease-in',fill:'forwards'});
-      const animation = text.animate([from,{transform:'translateX(0)',opacity:1,boxShadow:'none'}],
-        {duration:cover ? 280 : 210,easing:'cubic-bezier(.22,.8,.28,1)'});
-      animation.onfinish = () => old.remove();
-    }
+  function renderPage(number,target = 1) {
     current = number;
     page = target;
     $('range').value = number;
@@ -546,15 +631,98 @@
     $('next').disabled = number === 920;
     pressed($('bookmark'),marks.has(number));
     all('#chapters button').forEach((button,i) => button.setAttribute('aria-current',i + 917 === number));
-    const lines = samples[page - 1].slice();
-    if (page === 1) lines.unshift(openings[number - 917]);
-    text.firstElementChild.replaceChildren(...lines.map(line => {
+    text.firstElementChild.replaceChildren(...linesFor(number,target).map(line => {
       const p = document.createElement('p'); p.textContent = line; return p;
     }));
     text.scrollTop = 0;
+  }
+  function go(number,target = 1,direction = 0) {
+    finishTurn();
+    const animate = direction && turnStyle !== 'none' && !reduced && !motion.matches;
+    let covered = false;
+    if (animate && turnStyle === 'cover') {
+      // 覆盖：跟手与自动播放共用叠层视觉；收尾后由 renderPage 写入目标页与页码。
+      playCover(direction,{chapter:number,page:target});
+      covered = true;
+    } else if (animate) {
+      // 滑淡：只保留一层旧纸并复制滚动偏移，旧纸淡出，新纸淡入并沿翻页方向平移 4.5%。
+      const old = document.createElement('div');
+      old.id = 'outgoing'; old.className = 'leaf'; old.inert = true;
+      old.append(text.firstElementChild.cloneNode(true));
+      text.before(old);
+      old.scrollTop = text.scrollTop;
+      old.animate([{opacity:1},{opacity:0}],{duration:210,easing:'ease-in',fill:'forwards'});
+      const animation = text.animate(
+        [{transform:`translateX(${direction * 4.5}%)`,opacity:0},{transform:'translateX(0)',opacity:1}],
+        {duration:210,easing:'cubic-bezier(.22,.8,.28,1)'});
+      animation.onfinish = () => old.remove();
+    }
+    if (!covered) renderPage(number,target);
     if (direction) $('page-change').textContent = `${title(number)}，第 ${page} 页，共 ${samples.length} 页`;
     else announce(title(number));
   }
+  // 覆盖跟手：以按下处为原点做相对位移（不跳变），停手即停；
+  // 松手进度 ≥35% 或同向速度 ≥400 px/s 完成，否则 240 ms 回弹。
+  text.addEventListener('pointerdown',event => {
+    suppressClick = false;
+    if (!reading || !$('veil').hidden || turnStyle !== 'cover' || reduced || motion.matches) return;
+    if (!event.isPrimary || event.button !== 0 || cover.drag) return;
+    cover.anim?.cancel(); cover.anim = null;
+    if (cover.layer) { cover.layer.remove(); cover.layer = cover.cur = cover.seam = null; }
+    cover.drag = {id:event.pointerId, origin:event.clientX, width:text.getBoundingClientRect().width,
+      moved:false, samples:[{x:0,time:event.timeStamp}], slope:0};
+    try { text.setPointerCapture(event.pointerId); } catch {}
+  });
+  // 记录相对位移，并只保留松手前约 100 ms 的同向采样用于测速。
+  function trackPointer(drag,event) {
+    const dx = event.clientX - drag.origin;
+    const points = drag.samples, last = points.at(-1);
+    if (last && last.x !== dx) {
+      const slope = Math.sign(dx - last.x);
+      if (drag.slope && slope !== drag.slope) points.splice(0, points.length - 1);
+      drag.slope = slope;
+    }
+    points.push({x:dx,time:event.timeStamp});
+    while (points.length > 2 && event.timeStamp - points[1].time >= 100) points.shift();
+    return dx;
+  }
+  text.addEventListener('pointermove',event => {
+    const drag = cover.drag;
+    if (!drag || drag.id !== event.pointerId) return;
+    const dx = trackPointer(drag,event);
+    const direction = dx < 0 ? 1 : -1;
+    const progress = Math.min(1,Math.abs(dx) / drag.width);
+    // 不足 3 px 的抖动不创建叠层；方向反转时换到另一侧目标页重建。
+    const target = Math.abs(dx) < 3 ? null : resolveTurn(direction);
+    if (!target) { cover.layer?.remove(); cover.layer = cover.cur = cover.seam = null; drag.moved = false; return; }
+    drag.moved = true;
+    if (!cover.layer || cover.direction !== direction) coverLayer(direction,target);
+    cover.width = drag.width;
+    paintCover(progress);
+  });
+  text.addEventListener('pointerup',event => {
+    const drag = cover.drag;
+    if (!drag || drag.id !== event.pointerId) return;
+    trackPointer(drag,event);
+    cover.drag = null;
+    if (!drag.moved || !cover.layer) { cover.layer?.remove(); cover.layer = cover.cur = cover.seam = null; return; }
+    suppressClick = true;
+    const points = drag.samples, first = points[0], last = points.at(-1);
+    const elapsed = last.time - first.time;
+    const distance = first.x - last.x;                  // 向左为正，翻到下一页。
+    const speed = elapsed > 0 && Math.abs(distance) >= 2 ? distance * 1000 / elapsed : 0;
+    const direction = Math.sign(distance) || cover.direction;
+    const progress = Math.min(1,Math.abs(last.x) / drag.width);
+    const commit = progress >= .35 || (direction === cover.direction && speed * direction >= 400);
+    settleCover(commit ? 1 : 0);
+  });
+  text.addEventListener('pointercancel',event => {
+    const drag = cover.drag;
+    if (!drag || drag.id !== event.pointerId) return;
+    cover.drag = null;
+    if (drag.moved && cover.layer) settleCover(0);
+    else { cover.layer?.remove(); cover.layer = cover.cur = cover.seam = null; }
+  });
   names.forEach((_,i) => {
     const button = document.createElement('button');
     button.textContent = title(i + 917);
