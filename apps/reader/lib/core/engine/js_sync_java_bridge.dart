@@ -101,6 +101,31 @@
 /// - 不提供 `toast`/`longToast`/`getString`/`getElement(s)` 等语义未确认、
 ///   需 UI 通道、规则上下文或任意宿主对象的成员；`toURL` 仅做上述纯计算
 ///   解析，不发起任何网络请求、不访问文件系统、不创建原生 Java 对象。
+/// - `md5Encode16(str)`：单参 String，返回 32 位 MD5 的中间 16 位（小写
+///   十六进制，等价 `md5Encode` 输出的第 8–23 位）；其他类型上报
+///   `E_JS_EXCEPTION`。
+/// - `digestBase64Str(algorithm, input)`：与 `digestHex` 相同的算法白名单、
+///   参数个数与超限校验，输出改为摘要字节的标准 Base64（带 `=` 填充）。
+/// - `HMacHex(algorithm, input, key)` / `HMacBase64(algorithm, input, key)`：
+///   三参 String，算法白名单同 `digestHex`，输出分别为小写十六进制与标准
+///   Base64 的 HMAC。算法名位置允许前置或后置：按「首个能被识别的算法名」
+///   定位 `algorithm`，其余两个实参按出现顺序依次作为 `input`、`key`；
+///   三个实参均无法识别为算法名上报 `E_CAPABILITY_UNSUPPORTED`。
+/// - `timeFormatUTC(time)`：参数口径与上限同 `timeFormat`，按 **UTC**
+///   输出 `yyyy-MM-dd HH:mm:ss`。
+/// - `toNumChapter(str)`：单参 String，从「第 N 章 / 中文数字」取首个数字
+///   （阿拉伯数字连串或中文数字串，支持 `十百千万` 组合与全角数字），返回
+///   整数；无法识别返回 0。输入超限上报 `E_RESOURCE_LIMIT`。
+/// - `htmlFormat(html[, redirectUrl])`：单参时等价 `HtmlFormatter.format`
+///   （删除标签、还原实体）；提供 `redirectUrl`（合法绝对 HTTP(S) 地址）时
+///   等价 `formatKeepImg`，并把保留的 `<img src>` 相对地址按该地址解析为
+///   绝对 URL（解析失败原样保留）。多余实参上报
+///   `E_CAPABILITY_UNSUPPORTED`。
+/// - `getWebViewUA()`：零参，按 `pickAwaitUserAgent` 口径返回书源请求头的
+///   `User-Agent`（缺失/空白回落内置默认 UA）。
+/// - `androidId()` / `getVerificationCode()`：成员已注入但平台能力通道未
+///   接入，调用固定上报 `E_CAPABILITY_UNSUPPORTED` 并返回 null，不读取任何
+///   设备标识或弹出验证码界面。
 /// - `onError` 只收到 `(错误码, 成员名)`，不含参数原文与任何输入片段。
 library;
 
@@ -110,6 +135,8 @@ import 'dart:math';
 import 'package:crypto/crypto.dart' as crypto;
 
 import '../contracts/rule_engine.dart';
+import '../parser/browser_await_target.dart';
+import '../parser/html_formatter.dart';
 import 'opencc_converter.dart';
 
 const Object _unset = Object();
@@ -121,19 +148,27 @@ const String _uriReserved = r';/?:@&=+$,#';
 /// 构造 `java` 同步桥（`base64Encode` / `base64Decode` / `hexDecodeToString` /
 /// `encodeURI` / `md5Encode` / `base64DecodeToByteArray` / `timeFormat` /
 /// `toURL` / `digestHex` / `randomUUID` / `aesBase64DecodeToString` / `t2s` /
-/// `s2t`）。
+/// `s2t` / `md5Encode16` / `digestBase64Str` / `HMacHex` / `HMacBase64` /
+/// `timeFormatUTC` / `toNumChapter` / `htmlFormat` / `getWebViewUA` /
+/// `androidId` / `getVerificationCode`）。
 ///
 /// - [onError] 接收脱敏诊断：`(错误码, 成员名)`，成员名为
 ///   `base64Encode` / `base64Decode` / `hexDecodeToString` / `encodeURI` /
 ///   `md5Encode` / `base64DecodeToByteArray` / `timeFormat` / `toURL` /
-///   `digestHex` / `randomUUID` / `aesBase64DecodeToString` / `t2s` / `s2t`。
+///   `digestHex` / `randomUUID` / `aesBase64DecodeToString` / `t2s` /
+///   `s2t` / `md5Encode16` / `digestBase64Str` / `HMacHex` / `HMacBase64` /
+///   `timeFormatUTC` / `toNumChapter` / `htmlFormat` / `getWebViewUA` /
+///   `androidId` / `getVerificationCode`。
 /// - [maxInputLength] 单次调用的输入字符数上限（默认 65536）。
 /// - [maxOutputLength] 单次调用的输出字符数（`base64DecodeToByteArray` 为
 ///   字节数）上限（默认 262144）。
+/// - [userAgentHeaders] 书源请求头快照，仅用于 `getWebViewUA` 的 UA 选取
+///   （默认空表即回落内置默认 UA）。
 Map<String, dynamic> buildJsSyncJavaBridge({
   required void Function(String code, String member) onError,
   int maxInputLength = 65536,
   int maxOutputLength = 262144,
+  Map<String, String> userAgentHeaders = const <String, String>{},
 }) {
   dynamic base64EncodeMember([
     dynamic input = _unset,
@@ -374,7 +409,7 @@ Map<String, dynamic> buildJsSyncJavaBridge({
       onError(RuleDiagnosticCode.jsException, 'timeFormat');
       return null;
     }
-    final formatted = _formatLocalDateTime(time);
+    final formatted = _formatDateTime(time);
     if (formatted.length > maxOutputLength) {
       onError(RuleDiagnosticCode.resourceLimit, 'timeFormat');
       return null;
@@ -644,6 +679,291 @@ Map<String, dynamic> buildJsSyncJavaBridge({
     return converted;
   }
 
+  dynamic md5Encode16Member([
+    dynamic input = _unset,
+    dynamic b = _unset,
+    dynamic c = _unset,
+    dynamic d = _unset,
+    dynamic e = _unset,
+    dynamic f = _unset,
+    dynamic g = _unset,
+    dynamic h = _unset,
+  ]) {
+    if (_hasExtraArgs(b, c, d, e, f, g, h)) {
+      onError(RuleDiagnosticCode.capabilityUnsupported, 'md5Encode16');
+      return null;
+    }
+    final text = _stringArg(input);
+    if (text == null) {
+      onError(RuleDiagnosticCode.jsException, 'md5Encode16');
+      return null;
+    }
+    if (text.length > maxInputLength) {
+      onError(RuleDiagnosticCode.resourceLimit, 'md5Encode16');
+      return null;
+    }
+    final digest = crypto.md5.convert(utf8.encode(text)).toString();
+    final middle = digest.substring(8, 24);
+    if (middle.length > maxOutputLength) {
+      onError(RuleDiagnosticCode.resourceLimit, 'md5Encode16');
+      return null;
+    }
+    return middle;
+  }
+
+  dynamic digestBase64StrMember([
+    dynamic algorithm = _unset,
+    dynamic input = _unset,
+    dynamic c = _unset,
+    dynamic d = _unset,
+    dynamic e = _unset,
+    dynamic f = _unset,
+    dynamic g = _unset,
+    dynamic h = _unset,
+  ]) {
+    if (_hasTrailingArgs(c, d, e, f, g, h)) {
+      onError(RuleDiagnosticCode.capabilityUnsupported, 'digestBase64Str');
+      return null;
+    }
+    final algorithmName = _stringArg(algorithm);
+    final text = _stringArg(input);
+    if (algorithmName == null || text == null) {
+      onError(RuleDiagnosticCode.jsException, 'digestBase64Str');
+      return null;
+    }
+    if (algorithmName.length > maxInputLength ||
+        text.length > maxInputLength) {
+      onError(RuleDiagnosticCode.resourceLimit, 'digestBase64Str');
+      return null;
+    }
+    final hash = _digestForName(algorithmName);
+    if (hash == null) {
+      onError(RuleDiagnosticCode.capabilityUnsupported, 'digestBase64Str');
+      return null;
+    }
+    final encoded = base64Encode(hash.convert(utf8.encode(text)).bytes);
+    if (encoded.length > maxOutputLength) {
+      onError(RuleDiagnosticCode.resourceLimit, 'digestBase64Str');
+      return null;
+    }
+    return encoded;
+  }
+
+  dynamic hMacHexMember([
+    dynamic first = _unset,
+    dynamic second = _unset,
+    dynamic third = _unset,
+    dynamic d = _unset,
+    dynamic e = _unset,
+    dynamic f = _unset,
+    dynamic g = _unset,
+    dynamic h = _unset,
+  ]) => _hmacMember(
+    member: 'HMacHex',
+    arguments: <dynamic>[first, second, third],
+    hasExtra: _hasTrailingArgs(_unset, d, e, f, g, h),
+    hex: true,
+    onError: onError,
+    maxInputLength: maxInputLength,
+    maxOutputLength: maxOutputLength,
+  );
+
+  dynamic hMacBase64Member([
+    dynamic first = _unset,
+    dynamic second = _unset,
+    dynamic third = _unset,
+    dynamic d = _unset,
+    dynamic e = _unset,
+    dynamic f = _unset,
+    dynamic g = _unset,
+    dynamic h = _unset,
+  ]) => _hmacMember(
+    member: 'HMacBase64',
+    arguments: <dynamic>[first, second, third],
+    hasExtra: _hasTrailingArgs(_unset, d, e, f, g, h),
+    hex: false,
+    onError: onError,
+    maxInputLength: maxInputLength,
+    maxOutputLength: maxOutputLength,
+  );
+
+  dynamic timeFormatUtcMember([
+    dynamic input = _unset,
+    dynamic b = _unset,
+    dynamic c = _unset,
+    dynamic d = _unset,
+    dynamic e = _unset,
+    dynamic f = _unset,
+    dynamic g = _unset,
+    dynamic h = _unset,
+  ]) {
+    if (_hasExtraArgs(b, c, d, e, f, g, h)) {
+      onError(RuleDiagnosticCode.capabilityUnsupported, 'timeFormatUTC');
+      return null;
+    }
+    if (input is String && input.length > maxInputLength) {
+      onError(RuleDiagnosticCode.resourceLimit, 'timeFormatUTC');
+      return null;
+    }
+    final millis = _millisArg(input);
+    if (millis == null) {
+      onError(RuleDiagnosticCode.jsException, 'timeFormatUTC');
+      return null;
+    }
+    DateTime time;
+    try {
+      time = DateTime.fromMillisecondsSinceEpoch(millis, isUtc: true);
+    } on Object {
+      onError(RuleDiagnosticCode.jsException, 'timeFormatUTC');
+      return null;
+    }
+    if (time.year < 0 || time.year > 9999) {
+      onError(RuleDiagnosticCode.jsException, 'timeFormatUTC');
+      return null;
+    }
+    final formatted = _formatDateTime(time);
+    if (formatted.length > maxOutputLength) {
+      onError(RuleDiagnosticCode.resourceLimit, 'timeFormatUTC');
+      return null;
+    }
+    return formatted;
+  }
+
+  dynamic toNumChapterMember([
+    dynamic input = _unset,
+    dynamic b = _unset,
+    dynamic c = _unset,
+    dynamic d = _unset,
+    dynamic e = _unset,
+    dynamic f = _unset,
+    dynamic g = _unset,
+    dynamic h = _unset,
+  ]) {
+    if (_hasExtraArgs(b, c, d, e, f, g, h)) {
+      onError(RuleDiagnosticCode.capabilityUnsupported, 'toNumChapter');
+      return null;
+    }
+    final text = _stringArg(input);
+    if (text == null) {
+      onError(RuleDiagnosticCode.jsException, 'toNumChapter');
+      return null;
+    }
+    if (text.length > maxInputLength) {
+      onError(RuleDiagnosticCode.resourceLimit, 'toNumChapter');
+      return null;
+    }
+    return _chapterNumber(text);
+  }
+
+  dynamic htmlFormatMember([
+    dynamic input = _unset,
+    dynamic redirect = _unset,
+    dynamic c = _unset,
+    dynamic d = _unset,
+    dynamic e = _unset,
+    dynamic f = _unset,
+    dynamic g = _unset,
+    dynamic h = _unset,
+  ]) {
+    if (_hasTrailingArgs(c, d, e, f, g, h)) {
+      onError(RuleDiagnosticCode.capabilityUnsupported, 'htmlFormat');
+      return null;
+    }
+    final html = _stringArg(input);
+    if (html == null) {
+      onError(RuleDiagnosticCode.jsException, 'htmlFormat');
+      return null;
+    }
+    if (html.length > maxInputLength) {
+      onError(RuleDiagnosticCode.resourceLimit, 'htmlFormat');
+      return null;
+    }
+    if (identical(redirect, _unset)) {
+      final formatted = HtmlFormatter.format(html);
+      if (formatted.length > maxOutputLength) {
+        onError(RuleDiagnosticCode.resourceLimit, 'htmlFormat');
+        return null;
+      }
+      return formatted;
+    }
+    final redirectText = _stringArg(redirect);
+    if (redirectText == null) {
+      onError(RuleDiagnosticCode.jsException, 'htmlFormat');
+      return null;
+    }
+    if (redirectText.length > maxInputLength) {
+      onError(RuleDiagnosticCode.resourceLimit, 'htmlFormat');
+      return null;
+    }
+    final parsed = _tryParseUri(redirectText);
+    if (parsed == null ||
+        !_isHttpUri(parsed) ||
+        _containsControlChars(redirectText) ||
+        _uriTextHasUserInfo(redirectText, parsed)) {
+      onError(RuleDiagnosticCode.jsException, 'htmlFormat');
+      return null;
+    }
+    final formatted = _rewriteHtmlImageLinks(
+      HtmlFormatter.formatKeepImg(html),
+      parsed,
+    );
+    if (formatted.length > maxOutputLength) {
+      onError(RuleDiagnosticCode.resourceLimit, 'htmlFormat');
+      return null;
+    }
+    return formatted;
+  }
+
+  dynamic getWebViewUAMember([
+    dynamic a = _unset,
+    dynamic b = _unset,
+    dynamic c = _unset,
+    dynamic d = _unset,
+    dynamic e = _unset,
+    dynamic f = _unset,
+    dynamic g = _unset,
+    dynamic h = _unset,
+  ]) {
+    if (!identical(a, _unset) || _hasExtraArgs(b, c, d, e, f, g, h)) {
+      onError(RuleDiagnosticCode.capabilityUnsupported, 'getWebViewUA');
+      return null;
+    }
+    final ua = pickAwaitUserAgent(userAgentHeaders);
+    if (ua.length > maxOutputLength) {
+      onError(RuleDiagnosticCode.resourceLimit, 'getWebViewUA');
+      return null;
+    }
+    return ua;
+  }
+
+  dynamic androidIdMember([
+    dynamic a = _unset,
+    dynamic b = _unset,
+    dynamic c = _unset,
+    dynamic d = _unset,
+    dynamic e = _unset,
+    dynamic f = _unset,
+    dynamic g = _unset,
+    dynamic h = _unset,
+  ]) {
+    onError(RuleDiagnosticCode.capabilityUnsupported, 'androidId');
+    return null;
+  }
+
+  dynamic getVerificationCodeMember([
+    dynamic a = _unset,
+    dynamic b = _unset,
+    dynamic c = _unset,
+    dynamic d = _unset,
+    dynamic e = _unset,
+    dynamic f = _unset,
+    dynamic g = _unset,
+    dynamic h = _unset,
+  ]) {
+    onError(RuleDiagnosticCode.capabilityUnsupported, 'getVerificationCode');
+    return null;
+  }
+
   dynamic toUrlMember([
     dynamic input = _unset,
     dynamic base = _unset,
@@ -743,6 +1063,16 @@ Map<String, dynamic> buildJsSyncJavaBridge({
     'aesBase64DecodeToString': aesBase64DecodeToStringMember,
     't2s': t2sMember,
     's2t': s2tMember,
+    'md5Encode16': md5Encode16Member,
+    'digestBase64Str': digestBase64StrMember,
+    'HMacHex': hMacHexMember,
+    'HMacBase64': hMacBase64Member,
+    'timeFormatUTC': timeFormatUtcMember,
+    'toNumChapter': toNumChapterMember,
+    'htmlFormat': htmlFormatMember,
+    'getWebViewUA': getWebViewUAMember,
+    'androidId': androidIdMember,
+    'getVerificationCode': getVerificationCodeMember,
   };
 }
 
@@ -838,11 +1168,221 @@ int? _millisArg(dynamic value) {
   return null;
 }
 
-/// 本地时区 `yyyy-MM-dd HH:mm:ss` 格式化。
-String _formatLocalDateTime(DateTime time) {
+/// `yyyy-MM-dd HH:mm:ss` 格式化（时区由 [time] 自身决定）。
+String _formatDateTime(DateTime time) {
   String pad(int value, int width) => value.toString().padLeft(width, '0');
   return '${pad(time.year, 4)}-${pad(time.month, 2)}-${pad(time.day, 2)} '
       '${pad(time.hour, 2)}:${pad(time.minute, 2)}:${pad(time.second, 2)}';
+}
+
+/// `HMacHex` / `HMacBase64` 共用实现。
+///
+/// 三个实参中按「首个能被 `_digestForName` 识别的名称」定位算法，其余两个
+/// 按出现顺序作为 `input` 与 `key`（支持算法名前置与后置两种常见顺序）。
+/// 识别不出算法时按未支持能力上报并返回 null。
+dynamic _hmacMember({
+  required String member,
+  required List<dynamic> arguments,
+  required bool hasExtra,
+  required bool hex,
+  required void Function(String code, String member) onError,
+  required int maxInputLength,
+  required int maxOutputLength,
+}) {
+  if (hasExtra) {
+    onError(RuleDiagnosticCode.capabilityUnsupported, member);
+    return null;
+  }
+  final texts = <String>[];
+  for (final raw in arguments) {
+    final text = _stringArg(raw);
+    if (text == null) {
+      onError(RuleDiagnosticCode.jsException, member);
+      return null;
+    }
+    if (text.length > maxInputLength) {
+      onError(RuleDiagnosticCode.resourceLimit, member);
+      return null;
+    }
+    texts.add(text);
+  }
+  var algorithmIndex = -1;
+  crypto.Hash? hash;
+  for (var index = 0; index < texts.length; index++) {
+    final candidate = _digestForName(texts[index]);
+    if (candidate != null) {
+      algorithmIndex = index;
+      hash = candidate;
+      break;
+    }
+  }
+  if (algorithmIndex < 0 || hash == null) {
+    onError(RuleDiagnosticCode.capabilityUnsupported, member);
+    return null;
+  }
+  final rest = <String>[
+    for (var index = 0; index < texts.length; index++)
+      if (index != algorithmIndex) texts[index],
+  ];
+  final mac = crypto.Hmac(hash, utf8.encode(rest[1]));
+  final digest = mac.convert(utf8.encode(rest[0]));
+  final output = hex ? digest.toString() : base64Encode(digest.bytes);
+  if (output.length > maxOutputLength) {
+    onError(RuleDiagnosticCode.resourceLimit, member);
+    return null;
+  }
+  return output;
+}
+
+/// 从「第 N 章 / 中文数字」中取首个可识别数字并转成整数；识别不到返回 0。
+///
+/// 优先取首个阿拉伯数字连串（含全角数字），否则取首个中文数字串
+/// （`零〇一二三四五六七八九十百千万` 与对应大写）。中文数字按位权
+/// （十/百/千/万）累加，兼容 `一百二十三`、`十二`、`两千` 等写法。
+int _chapterNumber(String text) {
+  for (var i = 0; i < text.length; i++) {
+    final code = text.codeUnitAt(i);
+    final ascii = code >= 0x30 && code <= 0x39;
+    final fullWidth = code >= 0xff10 && code <= 0xff19;
+    if (!ascii && !fullWidth) continue;
+    var end = i;
+    final buffer = StringBuffer();
+    while (end < text.length) {
+      final current = text.codeUnitAt(end);
+      if (current >= 0x30 && current <= 0x39) {
+        buffer.writeCharCode(current);
+      } else if (current >= 0xff10 && current <= 0xff19) {
+        buffer.writeCharCode(current - 0xff10 + 0x30);
+      } else {
+        break;
+      }
+      end++;
+    }
+    final parsed = int.tryParse(buffer.toString());
+    if (parsed != null) return parsed;
+    i = end;
+  }
+  var start = -1;
+  var end = -1;
+  for (var i = 0; i < text.length; i++) {
+    if (_chineseDigitValue(text[i]) >= 0 || _chineseUnitValue(text[i]) > 0) {
+      if (start < 0) start = i;
+      end = i + 1;
+      continue;
+    }
+    if (start >= 0) break;
+  }
+  if (start < 0) return 0;
+  return _parseChineseNumber(text.substring(start, end));
+}
+
+const Map<String, int> _chineseDigits = <String, int>{
+  '零': 0,
+  '〇': 0,
+  '一': 1,
+  '壹': 1,
+  '二': 2,
+  '贰': 2,
+  '两': 2,
+  '兩': 2,
+  '三': 3,
+  '叁': 3,
+  '四': 4,
+  '肆': 4,
+  '五': 5,
+  '伍': 5,
+  '六': 6,
+  '陆': 6,
+  '七': 7,
+  '柒': 7,
+  '八': 8,
+  '捌': 8,
+  '九': 9,
+  '玖': 9,
+};
+
+const Map<String, int> _chineseUnits = <String, int>{
+  '十': 10,
+  '拾': 10,
+  '百': 100,
+  '佰': 100,
+  '千': 1000,
+  '仟': 1000,
+};
+
+int _chineseDigitValue(String ch) => _chineseDigits[ch] ?? -1;
+
+int _chineseUnitValue(String ch) => _chineseUnits[ch] ?? 0;
+
+/// 解析中文数字串（不含「万」以上量级），返回整数；无法解析返回 0。
+int _parseChineseNumber(String text) {
+  if (text.isEmpty) return 0;
+  var total = 0;
+  var section = 0;
+  var number = -1;
+  for (final ch in text.split('')) {
+    final digit = _chineseDigitValue(ch);
+    if (digit >= 0) {
+      number = digit;
+      continue;
+    }
+    final unit = _chineseUnitValue(ch);
+    if (unit > 0) {
+      final current = number < 0 ? 1 : number;
+      section += current * unit;
+      number = -1;
+      continue;
+    }
+    if (ch == '万' || ch == '萬') {
+      var current = section;
+      if (number >= 0) current += number;
+      if (current == 0) current = 1;
+      total += current * 10000;
+      section = 0;
+      number = -1;
+    }
+  }
+  var result = total + section;
+  if (number >= 0) result += number;
+  return result;
+}
+
+final RegExp _imgSrcPattern = RegExp(
+  r'''(<img\b[^>]*?\bsrc\s*=\s*)("([^"]*)"|'([^']*)'|([^\s>]+))''',
+  caseSensitive: false,
+);
+
+/// 把保留的 `<img src>` 相对地址解析为绝对 URL；绝对地址与非 URL 原样保留。
+String _rewriteHtmlImageLinks(String html, Uri base) {
+  return html.replaceAllMapped(_imgSrcPattern, (match) {
+    final prefix = match.group(1) ?? '';
+    final double = match.group(3);
+    final single = match.group(4);
+    final bare = match.group(5);
+    final value = double ?? single ?? bare ?? '';
+    final trimmed = value.trim();
+    if (trimmed.isEmpty) return match.group(0) ?? '';
+    final parsed = _tryParseUri(trimmed);
+    if (parsed == null) return match.group(0) ?? '';
+    if (parsed.hasScheme || trimmed.startsWith('//')) {
+      return match.group(0) ?? '';
+    }
+    String resolved;
+    try {
+      resolved = base.resolveUri(parsed).toString();
+    } on Object {
+      return match.group(0) ?? '';
+    }
+    final String render;
+    if (double != null) {
+      render = '"$resolved"';
+    } else if (single != null) {
+      render = "'$resolved'";
+    } else {
+      render = resolved;
+    }
+    return '$prefix$render';
+  });
 }
 
 /// JavaScript `encodeURI` 保留集合下的 UTF-8 百分号转义。
@@ -1325,6 +1865,145 @@ class _AesBlockDecryptor {
     _invSubBytes(state);
     _addRoundKey(state, _roundKeys[0]);
     return state;
+  }
+}
+
+/// 本地 AES 加解密引擎（ECB / CBC，PKCS#7 或 NoPadding），供
+/// `js_crypto_bridge.dart` 的 `createSymmetricCrypto` 复用同一块实现。
+///
+/// - [input]：加密时为明文，解密时为密文；ECB/CBC 按 16 字节分组。
+/// - [keyBytes]：必须为 16 / 24 / 32 字节（AES-128/192/256）。
+/// - [ivBytes]：仅 [cbc] 时允许提供且必须为 16 字节；ECB 传 IV 返回 null。
+/// - 解密 PKCS#7 填充非法、NoPadding 输入非 16 字节整数倍、密钥或 IV 长度
+///   非法时返回 null；不抛异常。
+List<int>? aesTransformBytes(
+  List<int> input,
+  List<int> keyBytes, {
+  required bool encrypt,
+  required bool cbc,
+  required bool pkcs7,
+  List<int>? ivBytes,
+}) {
+  if (keyBytes.length != 16 &&
+      keyBytes.length != 24 &&
+      keyBytes.length != 32) {
+    return null;
+  }
+  final iv = ivBytes;
+  if (cbc) {
+    if (iv == null || iv.length != 16) return null;
+  } else if (iv != null) {
+    return null;
+  }
+  if (encrypt) {
+    var padded = input;
+    if (pkcs7) {
+      final pad = 16 - (input.length % 16);
+      padded = <int>[
+        ...input,
+        ...List<int>.filled(pad, pad),
+      ];
+    } else if (input.isEmpty || input.length % 16 != 0) {
+      return null;
+    }
+    final encryptor = _AesBlockEncryptor(keyBytes);
+    final out = <int>[];
+    if (!cbc) {
+      for (var offset = 0; offset < padded.length; offset += 16) {
+        out.addAll(encryptor.encryptBlock(padded.sublist(offset, offset + 16)));
+      }
+      return out;
+    }
+    var previous = List<int>.of(iv!);
+    for (var offset = 0; offset < padded.length; offset += 16) {
+      final block = padded.sublist(offset, offset + 16);
+      final xored = <int>[
+        for (var index = 0; index < 16; index++) block[index] ^ previous[index],
+      ];
+      final encrypted = encryptor.encryptBlock(xored);
+      out.addAll(encrypted);
+      previous = encrypted;
+    }
+    return out;
+  }
+  if (input.isEmpty || input.length % 16 != 0) return null;
+  return _aesDecryptBytes(
+    input,
+    keyBytes,
+    cbc ? iv : null,
+    pkcs7: pkcs7,
+  );
+}
+
+/// 单块 AES 加密（FIPS-197 正密码），支持 128/192/256 位密钥。
+class _AesBlockEncryptor {
+  _AesBlockEncryptor(List<int> key)
+    : _roundKeys = _expandAesKey(key),
+      _rounds = key.length ~/ 4 + 6;
+
+  final List<List<int>> _roundKeys;
+  final int _rounds;
+
+  List<int> encryptBlock(List<int> block) {
+    final state = List<int>.of(block);
+    _addRoundKey(state, _roundKeys[0]);
+    for (var round = 1; round < _rounds; round++) {
+      _subBytes(state);
+      _shiftRows(state);
+      _mixColumns(state);
+      _addRoundKey(state, _roundKeys[round]);
+    }
+    _subBytes(state);
+    _shiftRows(state);
+    _addRoundKey(state, _roundKeys[_rounds]);
+    return state;
+  }
+}
+
+void _subBytes(List<int> state) {
+  for (var i = 0; i < 16; i++) {
+    state[i] = _aesSbox[state[i]];
+  }
+}
+
+void _shiftRows(List<int> state) {
+  for (var row = 1; row < 4; row++) {
+    final original = <int>[
+      for (var col = 0; col < 4; col++) state[4 * col + row],
+    ];
+    for (var col = 0; col < 4; col++) {
+      state[4 * col + row] = original[(col + row) & 3];
+    }
+  }
+}
+
+void _mixColumns(List<int> state) {
+  for (var col = 0; col < 4; col++) {
+    final base = 4 * col;
+    final a0 = state[base];
+    final a1 = state[base + 1];
+    final a2 = state[base + 2];
+    final a3 = state[base + 3];
+    state[base] =
+        _gfMultiply(a0, 0x02) ^
+        _gfMultiply(a1, 0x03) ^
+        a2 ^
+        a3;
+    state[base + 1] =
+        a0 ^
+        _gfMultiply(a1, 0x02) ^
+        _gfMultiply(a2, 0x03) ^
+        a3;
+    state[base + 2] =
+        a0 ^
+        a1 ^
+        _gfMultiply(a2, 0x02) ^
+        _gfMultiply(a3, 0x03);
+    state[base + 3] =
+        _gfMultiply(a0, 0x03) ^
+        a1 ^
+        a2 ^
+        _gfMultiply(a3, 0x02);
   }
 }
 

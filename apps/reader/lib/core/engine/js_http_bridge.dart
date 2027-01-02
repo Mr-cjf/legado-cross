@@ -48,6 +48,13 @@ typedef JsHttpHostResolver = Future<List<String>> Function(String host);
 ///   书源头，URL 主体不带选项串；选项串存在且最终没有 `Referer` 时用
 ///   [baseUri] 兜底；选项串非法（非 JSON 对象）时不做拆分，整条按 URL
 ///   处理（保持原有降级行为，不抛解析异常）；
+/// - `java.ajax(url, callTimeout?)` 与 `java.connect(url, header?, callTimeout?)`
+///   接受可选的调用超时（毫秒，`1..maxCallTimeoutMs`，非数字/越界按
+///   `invalid_request` 拒绝），只覆盖本次调用的传输超时，不改变单次求值
+///   请求预算与全局超时上限；`connect` 的第二参 `header` 与 `get` / `post`
+///   共用同一白名单校验（敏感头与非法头直接拒绝），未传时只带书源静态头；
+/// - 每次成功响应会记录为本次求值最近一次响应，供 `java.getStrResponse()`
+///   以脱敏响应对象形态读取（见 [lastResponseObject]）；
 /// - 书源 `enabledCookieJar` 开关透传到每一跳 [SourceRequest]：`true` 时由
 ///   客户端保存响应 `Set-Cookie`，`false` 时不保存但仍附带已有 Cookie；
 ///   connect 与 `get` / `post` 共用同一份响应头白名单
@@ -195,6 +202,9 @@ class JsHttpBridge {
   int _requestsUsed = 0;
   bool _closed = false;
 
+  /// 本次求值最近一次成功响应（`java.getStrResponse()` 的数据源）。
+  SourceResponse? _lastResponse;
+
   static const Duration defaultTimeout = Duration(seconds: 20);
   static const int defaultMaxRequestsPerEvaluation = 32;
   static const int defaultMaxResponseBytes = 2 * 1024 * 1024;
@@ -205,6 +215,9 @@ class JsHttpBridge {
   static const int maxAjaxOptionLength = 16 * 1024;
 
   static const int maxOutputChars = 2 * 1024 * 1024;
+
+  /// `java.ajax` / `java.connect` 可选调用超时（毫秒）上限。
+  static const int maxCallTimeoutMs = 60 * 1000;
 
   /// 文本请求体上限（UTF-8 字节）：超出即拒绝，不截断、不重发。
   static const int maxRequestBodyBytes = 256 * 1024;
@@ -316,7 +329,11 @@ class JsHttpBridge {
   Future<SourceResponse> fetch(Uri target) =>
       _fetch(target, const _BridgeRequest(method: 'GET'));
 
-  Future<SourceResponse> _fetch(Uri target, _BridgeRequest spec) async {
+  Future<SourceResponse> _fetch(
+    Uri target,
+    _BridgeRequest spec, {
+    Duration? timeoutOverride,
+  }) async {
     if (_closed) {
       throw const JsHttpBridgeException('cancelled');
     }
@@ -326,7 +343,7 @@ class JsHttpBridge {
     }
     _requestsUsed++;
     final effectiveSpec = _withSourceHeaders(spec);
-    final budget = _resolveBudget(spec.timeout, timeout);
+    final budget = timeoutOverride ?? _resolveBudget(spec.timeout, timeout);
     final SourceResponse response;
     try {
       response = await _transmit(target, effectiveSpec).timeout(budget);
@@ -343,6 +360,7 @@ class JsHttpBridge {
       throw JsHttpTransportException(_classifyTransportFailure(error));
     }
     _validateResponse(response);
+    _lastResponse = response;
     return response;
   }
 
@@ -351,6 +369,18 @@ class JsHttpBridge {
   static Duration _resolveBudget(Duration? requested, Duration fallback) {
     if (requested == null || requested >= fallback) return fallback;
     return requested;
+  }
+
+  /// 本次求值最近一次成功响应的脱敏响应对象（`java.getStrResponse()` 数据源）。
+  ///
+  /// 与 `java.connect` 的返回结构一致（`url` / `statusCode` / `body` /
+  /// `headers` / `contentType` / `charset` 与 `getBody()` / `code()` /
+  /// `isSuccessful()` / `toString()`）；本次求值尚未成功完成任何请求时返回
+  /// null。响应头同样走 [JsSourceResponse.sanitizePublicHeaders] 白名单。
+  JSObject? lastResponseObject() {
+    final response = _lastResponse;
+    if (response == null) return null;
+    return _describe(response);
   }
 
   /// 合并书源静态请求头与请求级显式请求头（后者大小写不敏感覆盖同名项）。
@@ -450,7 +480,7 @@ class JsHttpBridge {
         case 'ajax':
           return _truncate((await _fetchAjax(args)).body);
         case 'connect':
-          return _describe(await fetch(_argumentAt(args, 0)));
+          return _describe(await _fetchConnect(args));
         case 'get':
           return _responseObject(await _fetchCustom('GET', args), onDenied);
         case 'post':
@@ -484,10 +514,17 @@ class JsHttpBridge {
     List<Object?> args, {
     Duration? requestTimeout,
   }) async {
+    if (args.length > 2) {
+      throw const JsHttpBridgeException('invalid_request');
+    }
     final raw = args.isNotEmpty ? args[0] : null;
     if (raw is! String) {
       throw const JsHttpBridgeException('invalid_request');
     }
+    final callTimeout = args.length > 1
+        ? _parseCallTimeout(args[1])
+        : null;
+    final effectiveTimeout = callTimeout ?? requestTimeout;
     final parsed = _splitAjaxOptionString(raw);
     var headers = parsed.headers;
     if (parsed.hasOptions &&
@@ -503,8 +540,43 @@ class JsHttpBridge {
     }
     return _fetch(
       resolve(parsed.url),
-      _BridgeRequest(method: 'GET', headers: headers, timeout: requestTimeout),
+      _BridgeRequest(method: 'GET', headers: headers),
+      timeoutOverride: effectiveTimeout,
     );
+  }
+
+  /// 执行 `java.connect(url, header?, callTimeout?)`：目标、请求头与超时
+  /// 都走与 `ajax` / `get` / `post` 相同的校验（白名单头、公网目标、逐跳
+  /// 重定向、请求预算与响应体上限）。返回脱敏响应结构见 [_describe]。
+  Future<SourceResponse> _fetchConnect(List<Object?> args) async {
+    if (args.length > 3) {
+      throw const JsHttpBridgeException('invalid_request');
+    }
+    final target = _argumentAt(args, 0);
+    final headers = args.length > 1
+        ? _parseRequestHeaders(args[1])
+        : const <String, String>{};
+    final timeoutOverride = args.length > 2
+        ? _parseCallTimeout(args[2])
+        : null;
+    return _fetch(
+      target,
+      _BridgeRequest(method: 'GET', headers: headers),
+      timeoutOverride: timeoutOverride,
+    );
+  }
+
+  /// 解析可选的调用超时（毫秒）：null / 缺失表示不覆盖；非有限数字、非正数
+  /// 或超过 [maxCallTimeoutMs] 按 `invalid_request` 拒绝，不猜测单位。
+  static Duration? _parseCallTimeout(Object? raw) {
+    if (raw == null) return null;
+    if (raw is! num || !raw.isFinite) {
+      throw const JsHttpBridgeException('invalid_request');
+    }
+    if (raw <= 0 || raw > maxCallTimeoutMs) {
+      throw const JsHttpBridgeException('invalid_request');
+    }
+    return Duration(milliseconds: raw.round());
   }
 
   /// 解析 Legado `java.ajax` 的 `url,{json}` 尾随选项串。

@@ -55,13 +55,21 @@ class DraftRevisionConflictException implements Exception {
 
 /// 草案尚未通过验证（或验证已失效），不能确认。
 class DraftNotVerifiedException implements Exception {
-  const DraftNotVerifiedException({required this.id, required this.status});
+  const DraftNotVerifiedException({
+    required this.id,
+    required this.status,
+    this.message,
+  });
 
   final String id;
   final DraftStatus status;
 
+  /// 拒绝确认的具体原因（如修复草案未通过严格验证 / 定向复验未通过）；为空时用通用文案。
+  final String? message;
+
   @override
-  String toString() => '草案未验证通过，不可确认：id=$id，当前状态=${status.name}';
+  String toString() =>
+      message ?? '草案未验证通过，不可确认：id=$id，当前状态=${status.name}';
 }
 
 /// 草案验证所依据的正式库 revision 已过期（重启或正式库变化）。
@@ -242,6 +250,9 @@ class SourceDraftService {
   /// 创建（或等价修订）upsert 草案：同 URL 已有草案时 revision+1 并替换候选，
   /// 否则以 revision=1 新建。任何修订都会清空验证结果与 applied 标记。
   ///
+  /// 若同 URL 已有草案是修复草案（`repair == true`），普通创建/修订不会抹掉
+  /// `repair` 标记：修订后仍按严格验证（默认 `strict: true`）与确认门禁处理。
+  ///
   /// 目标锁定（创建阶段即检查，不写正式库）：
   /// - 正式库同一地址命中多条书源 → 抛 [DraftConflictException]
   ///   （[DraftConflictKind.ambiguousSource]）；
@@ -289,6 +300,7 @@ class SourceDraftService {
         verifiedAgainstRevision: null,
         applied: false,
         lastError: null,
+        repair: existing.repair,
         updatedAt: now,
       );
     } else {
@@ -310,6 +322,8 @@ class SourceDraftService {
   });
 
   /// 修订指定 upsert 草案：revision+1、替换候选并失效此前验证。
+  ///
+  /// 保留草案原有的 `repair` 标记（普通路径不得把修复草案降级为普通草案）。
   ///
   /// 目标锁定：候选的 `bookSourceUrl` 必须与草案目标地址一致（不允许借修订
   /// 改变目标书源），且同一目标不得被其他未完成草案占用。
@@ -352,6 +366,7 @@ class SourceDraftService {
           verifiedAgainstRevision: null,
           applied: false,
           lastError: null,
+          repair: existing.repair,
           updatedAt: now,
         );
         next[id] = updated;
@@ -391,6 +406,7 @@ class SourceDraftService {
             verifiedAgainstRevision: null,
             applied: false,
             lastError: null,
+            repair: false,
             updatedAt: now,
           );
         } else {
@@ -430,6 +446,7 @@ class SourceDraftService {
       verifiedAgainstRevision: null,
       applied: false,
       lastError: null,
+      repair: false,
       updatedAt: now,
     );
     next[id] = updated;
@@ -589,6 +606,7 @@ class SourceDraftService {
         verifiedAgainstRevision: null,
         applied: false,
         lastError: null,
+        repair: true,
         updatedAt: now,
       );
     } else {
@@ -600,6 +618,7 @@ class SourceDraftService {
         revision: 1,
         candidate: _cloneSource(candidate),
         status: DraftStatus.unverified,
+        repair: true,
         createdAt: now,
         updatedAt: now,
       );
@@ -619,11 +638,25 @@ class SourceDraftService {
   /// - 已确认保存（applied）的草案不可重新验证，抛 [StateError]；
   /// - [isCancelled] 返回 true 时中止验证：草案保持验证前状态、不写盘，
   ///   抛 [DraftVerificationCancelledException]，串行队列照常释放。
+  ///
+  /// 验证口径：
+  /// - [strict] 为严格验证模式（四阶段 + 多章正文，见
+  ///   [SourceDebugger.verifyCandidate]）；修复草案（`repair == true`）默认
+  ///   `strict: true`，显式传入时以调用方为准；
+  /// - [recheckStage] 与 [recheckSample] 成对提供时追加原失败场景的定向复验，
+  ///   复验未通过（failed / unverifiable）整体判为未通过；仅提供其一抛
+  ///   [ArgumentError]。
   Future<SourceDraft> verifyDraft(
     String id, {
     Duration? timeout,
     bool Function()? isCancelled,
+    bool? strict,
+    String? recheckStage,
+    VerifySample? recheckSample,
   }) => _serialized(() async {
+    if ((recheckStage == null) != (recheckSample == null)) {
+      throw ArgumentError('recheckStage 与 recheckSample 必须成对提供');
+    }
     _ensureOpen();
     final draft = _drafts[id];
     if (draft == null) {
@@ -708,6 +741,9 @@ class SourceDraftService {
           timeout: timeout,
           searchKeyword: _searchKeyword,
           isCancelled: isCancelled,
+          strict: strict ?? draft.repair,
+          recheckStage: recheckStage,
+          recheckSample: recheckSample,
         );
       } on VerificationCancelledException {
         // 取消：不修改草案状态、不写盘。
@@ -734,15 +770,23 @@ class SourceDraftService {
           updatedAt: now,
         );
       } else {
-        final failed = verification.stages
+        final failedStages = verification.stages
             .where((stage) => !stage.ok)
             .map((stage) => '${stage.stage}: ${stage.message}')
             .join('；');
+        final recheck = verification.recheck;
+        final failedRecheck = recheck != null && !recheck.ok
+            ? 'recheck(${recheck.stage}): ${recheck.message}'
+            : '';
+        final reasons = <String>[
+          if (failedStages.isNotEmpty) failedStages,
+          if (failedRecheck.isNotEmpty) failedRecheck,
+        ].join('；');
         updated = draft.copyWith(
           status: DraftStatus.failed,
           verification: verification,
           verifiedAgainstRevision: null,
-          lastError: failed.isEmpty ? '候选验证未通过' : failed,
+          lastError: reasons.isEmpty ? '候选验证未通过' : reasons,
           updatedAt: now,
         );
       }
@@ -764,6 +808,9 @@ class SourceDraftService {
   /// - 已应用且草案 revision 一致：幂等返回 `alreadyApplied = true`，不再写库；
   /// - 草案 revision 与 [expectedRevision] 不一致：抛 [DraftRevisionConflictException]；
   /// - 状态不是 `verified`：抛 [DraftNotVerifiedException]；
+  /// - 修复草案（`repair == true`）的验证不是严格验证（`verification.strict != true`），
+  ///   或带定向复验但复验未通过（failed / unverifiable）：抛
+  ///   [DraftNotVerifiedException]（message 说明原因），正式库零改动；
   /// - 正式库在验证后已变化：置 `stale` 并抛 [DraftStaleException]；
   /// - 仓库 CAS 冲突：置 `stale` 并原样抛出仓库冲突异常；
   /// - 仓库写入成功后才持久化 `applied = true`。
@@ -799,6 +846,32 @@ class SourceDraftService {
     final verifiedAgainst = draft.verifiedAgainstRevision;
     if (draft.status != DraftStatus.verified || verifiedAgainst == null) {
       throw DraftNotVerifiedException(id: id, status: draft.status);
+    }
+
+    // 3.1) 修复草案门禁：必须严格验证通过，且（若有定向复验）复验通过。
+    // 不满足时拒绝确认、正式库零改动；草案状态保持 verified 以便重新严格验证。
+    if (draft.repair) {
+      final verification = draft.verification;
+      if (verification == null || !verification.strict) {
+        throw DraftNotVerifiedException(
+          id: id,
+          status: draft.status,
+          message:
+              '修复草案必须通过严格验证（strict）后才能确认保存：草案 ${draft.id} '
+              '的验证结果不是严格验证，请重新验证该草案后再确认',
+        );
+      }
+      final recheck = verification.recheck;
+      if (recheck != null && !recheck.ok) {
+        throw DraftNotVerifiedException(
+          id: id,
+          status: draft.status,
+          message:
+              '修复草案的定向复验未通过（${recheck.stage} / ${recheck.status.name}：'
+              '${recheck.message}），不可确认保存：草案 ${draft.id} 需按原失败场景样本'
+              '重新定向复验通过后再确认',
+        );
+      }
     }
 
     // 3.5) 同址多条：旧协议只按 URL 定位，无法区分用户确认目标，

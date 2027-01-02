@@ -94,7 +94,8 @@ class RulePreviewResult {
 /// 离线静态规则试跑服务。
 ///
 /// 只使用 [DefaultRuleEngine] 的纯 Dart 静态求值路径：不联网、不调用 JS
-/// 引擎、不注册宿主能力；含 JS 语法（`<js`、`@js:`、`{{`）的规则直接拒绝。
+/// 引擎、不注册宿主能力；含 JS 语法（`<js`、`@js:`、`@js `、结尾 `@js`、`{{`）
+/// 的规则直接拒绝。
 class RulePreviewService {
   const RulePreviewService();
 
@@ -187,7 +188,8 @@ class RulePreviewService {
   /// 对 [rule] 在 [html] 上做一次离线静态试跑。
   ///
   /// - [rule]：Legado 规则字符串；空或超过 [maxRuleLength] 字节返回
-  ///   [errorInvalidArgument]；含 `<js`、`@js:`、`{{` 返回 [errorJsNotSupported]。
+  ///   [errorInvalidArgument]；含 `<js`、`@js:`、`@js `、结尾 `@js`、`{{` 返回
+  ///   [errorJsNotSupported]。
   /// - [field]：规则字段名（如 `name`、`bookList`），诊断中只保留白名单字符。
   /// - [html]：页面内容；空返回 [errorInvalidArgument]，UTF-8 超过
   ///   [maxHtmlBytes] 返回 [errorInputTooLarge]。
@@ -198,6 +200,7 @@ class RulePreviewService {
   /// 求值在后台 isolate 中进行（不支持 isolate 的平台退化为当前 isolate），
   /// 超过 [previewTimeout] 返回 [errorTimeout]，未预期异常返回
   /// [errorPreviewFailed]。任何失败都不会把原始异常、正文或规则原文带出。
+  /// 超时后后台 isolate 会被立即 kill，不再继续占用 CPU。
   Future<RulePreviewResult> preview({
     required String rule,
     required String field,
@@ -242,13 +245,41 @@ class RulePreviewService {
   ///
   /// 只传递纯 Dart 的 [RuleRequest]（不含 JS 求值器、宿主能力或会话对象），
   /// 在 isolate 内新建 [DefaultRuleEngine]，因此求值无共享可变状态。
+  /// 使用 [Isolate.spawn] 而非 [Isolate.run]，超时后可立即 kill 后台 isolate。
   Future<RuleResponse> _evaluate(RuleRequest request) async {
+    final resultPort = ReceivePort();
+    final Isolate isolate;
     try {
-      return await Isolate.run<RuleResponse>(
-        () => DefaultRuleEngine().evaluate(request),
-      ).timeout(previewTimeout);
+      isolate = await Isolate.spawn<_PreviewTask>(
+        _runPreviewTask,
+        _PreviewTask(request: request, sendPort: resultPort.sendPort),
+      );
     } on UnsupportedError {
+      resultPort.close();
       return DefaultRuleEngine().evaluate(request).timeout(previewTimeout);
+    }
+    final completer = Completer<RuleResponse>();
+    final subscription = resultPort.listen((Object? message) {
+      if (completer.isCompleted) return;
+      if (message is RuleResponse) {
+        completer.complete(message);
+      } else {
+        // isolate 内求值抛错时回传 null（原始异常不外传）。
+        completer.completeError(StateError('规则试跑 isolate 未返回结果'));
+      }
+    });
+    final timer = Timer(previewTimeout, () {
+      if (completer.isCompleted) return;
+      // 立即终止后台 isolate，避免灾难性正则回溯等继续占用 CPU。
+      isolate.kill(priority: Isolate.immediate);
+      completer.completeError(TimeoutException('规则试跑超时', previewTimeout));
+    });
+    try {
+      return await completer.future;
+    } finally {
+      timer.cancel();
+      await subscription.cancel();
+      resultPort.close();
     }
   }
 
@@ -340,6 +371,8 @@ class RulePreviewService {
     final lower = rule.toLowerCase();
     return lower.contains('<js') ||
         lower.contains('@js:') ||
+        lower.contains('@js ') ||
+        lower.endsWith('@js') ||
         rule.contains('{{');
   }
 
@@ -384,5 +417,24 @@ class RulePreviewService {
       if (lastUnit >= 0xD800 && lastUnit <= 0xDBFF) end -= 1;
     }
     return '${value.substring(0, end)}…';
+  }
+}
+
+/// 传给后台 isolate 的试跑任务（只含纯 Dart 数据）。
+class _PreviewTask {
+  const _PreviewTask({required this.request, required this.sendPort});
+
+  final RuleRequest request;
+  final SendPort sendPort;
+}
+
+/// 后台 isolate 入口：静态求值并回传结果；任何异常都以「无结果退出」处理。
+Future<void> _runPreviewTask(_PreviewTask task) async {
+  try {
+    final response = await DefaultRuleEngine().evaluate(task.request);
+    task.sendPort.send(response);
+  } catch (_) {
+    // 原始异常不外传；回传 null，由主 isolate 判定为失败。
+    task.sendPort.send(null);
   }
 }

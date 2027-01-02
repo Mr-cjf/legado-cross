@@ -51,6 +51,7 @@ import 'package:flutter/foundation.dart' show visibleForTesting;
 import '../contracts/rule_engine.dart';
 import '../contracts/source_http_client.dart';
 import '../contracts/source_web_view.dart';
+import '../parser/browser_await_target.dart';
 import '../persistence/file_cookie_store.dart';
 import 'in_memory_cookie_store.dart';
 import 'in_memory_js_host_cache.dart';
@@ -78,6 +79,7 @@ class IsolateJsEvaluator implements JsExecutionEvaluator {
     this.httpClient,
     this.webView,
     this.browserAwaitHost,
+    this.browserUiHost,
     this.sourceFormToast,
     this.onToast,
     this.enableToast = false,
@@ -122,6 +124,10 @@ class IsolateJsEvaluator implements JsExecutionEvaluator {
   /// [openBrowserAwait] 走该宿主；为 null 时回退 [webView]。该宿主同时
   /// 决定 worker 的 `browserAwait` 能力位（见 [_config]）。
   final SourceBrowserAwaitHost? browserAwaitHost;
+
+  /// `java.showBrowser` / `java.openUrl` / `java.openVideoPlayer` 使用的
+  /// 浏览器界面类宿主（主 isolate 的真实宿主）。
+  final SourceBrowserUiHost? browserUiHost;
 
   /// 表单本地求值会话的受限 `java.toast` 消息回调。
   final void Function(String message)? sourceFormToast;
@@ -266,9 +272,7 @@ class IsolateJsEvaluator implements JsExecutionEvaluator {
       execution: execution,
       asTemplate: asTemplate,
     );
-    final outcome = await _serialized(
-      () => _runOnWorker(request, execution),
-    );
+    final outcome = await _serialized(() => _runOnWorker(request, execution));
     switch (outcome) {
       case _EvalCompleted(:final result, :final partitions):
         final replayDiagnostics = await _replayPartitions(
@@ -349,6 +353,12 @@ class IsolateJsEvaluator implements JsExecutionEvaluator {
         src: context.src,
         nextChapterUrl: context.nextChapterUrl,
         chapters: context.chapters,
+        // Legado 分析上下文全局（`rssArticle` / `fromBookInfo` / `paraIndex` /
+        // `paraData`）同样随请求传给 worker，缺少时 worker 按缺省值注入。
+        rssArticle: context.rssArticle,
+        fromBookInfo: context.fromBookInfo,
+        paraIndex: context.paraIndex,
+        paraData: context.paraData,
       ),
       // 剩余预算不足 1ms 时给最小正值：让 worker 侧的 execution 立即到期，
       // 由主 isolate 的 execution 判定真正的超时/取消。
@@ -376,11 +386,16 @@ class IsolateJsEvaluator implements JsExecutionEvaluator {
     bookVariableStore: bookVariableStore != null,
     httpClient: httpClient != null,
     webView: webView != null,
+    webViewLoad: webView is SourceWebViewUrlLoader,
+    browserUi: browserUiHost != null,
     sourceFormToast: sourceFormToast != null,
   );
 
   JsWorkerConfig _config() => JsWorkerConfig(
-    options: JsWorkerOptions(enableToast: enableToast, enableJsoup: enableJsoup),
+    options: JsWorkerOptions(
+      enableToast: enableToast,
+      enableJsoup: enableJsoup,
+    ),
     capabilities: _capabilities(),
     toast: onToast != null || enableToast,
     formToast: sourceFormToast != null,
@@ -452,10 +467,7 @@ class IsolateJsEvaluator implements JsExecutionEvaluator {
     final key = sourceKey?.trim() ?? '';
     if (store == null || key.isEmpty) return null;
     if (!store.hasOverride(key)) return null;
-    return store.variableFor(
-      key,
-      initialSourceVariable: initialVariable,
-    );
+    return store.variableFor(key, initialSourceVariable: initialVariable);
   }
 
   /// 主 isolate 当前书的变量覆盖分区（无覆盖时返回 null；worker 侧不播种，
@@ -507,7 +519,9 @@ class IsolateJsEvaluator implements JsExecutionEvaluator {
       sourceUrl: request.context.sourceUrl,
     );
     _current = channel;
-    unawaited(execution.stopped.then((reason) => _abortActive(channel, reason)));
+    unawaited(
+      execution.stopped.then((reason) => _abortActive(channel, reason)),
+    );
     final port = _workerPort;
     if (port == null) {
       if (identical(_current, channel)) _current = null;
@@ -761,8 +775,20 @@ class IsolateJsEvaluator implements JsExecutionEvaluator {
         );
       case jsWorkerRpcWebView:
         _replyAsync(rpcId, _handleWebViewRpc(payload), evalId);
+      case jsWorkerRpcWebViewLoad:
+        _replyAsync(
+          rpcId,
+          _handleWebViewLoadRpc(payload, _current?.sourceUrl),
+          evalId,
+        );
       case jsWorkerRpcBrowserAwait:
         _replyAsync(rpcId, _handleBrowserAwaitRpc(payload), evalId);
+      case jsWorkerRpcBrowserUi:
+        _replyAsync(
+          rpcId,
+          _handleBrowserUiRpc(payload, _current?.sourceUrl),
+          evalId,
+        );
       case jsWorkerRpcCookieWrite:
         _applyCookieWrite(payload, evalId);
       case jsWorkerRpcCookieReplace:
@@ -828,7 +854,9 @@ class IsolateJsEvaluator implements JsExecutionEvaluator {
 
   /// 失败描述只含类别与固定错误码，不含 URL、Cookie 或异常原文。
   static Map<String, Object?> _rpcErrorDescriptor(Object error) {
-    if (error is TimeoutException) return const <String, Object?>{'kind': 'timeout'};
+    if (error is TimeoutException) {
+      return const <String, Object?>{'kind': 'timeout'};
+    }
     if (error is SourceWebViewException) {
       return <String, Object?>{'kind': 'webview', 'code': error.code};
     }
@@ -915,7 +943,9 @@ class IsolateJsEvaluator implements JsExecutionEvaluator {
         baseUrl: payload['baseUrl'] is String
             ? payload['baseUrl']! as String
             : '',
-        script: payload['script'] is String ? payload['script']! as String : null,
+        script: payload['script'] is String
+            ? payload['script']! as String
+            : null,
         timeout: Duration(
           milliseconds: timeoutMs is int
               ? timeoutMs
@@ -947,6 +977,140 @@ class IsolateJsEvaluator implements JsExecutionEvaluator {
       ),
     );
     return <String, Object?>{'cookieHeader': result.cookieHeader};
+  }
+
+  /// 主侧 WebView 联网加载 RPC：复验同源目标后转发给实现
+  /// [SourceWebViewUrlLoader] 的适配器。
+  Future<Object?> _handleWebViewLoadRpc(
+    Map<String, Object?> payload,
+    String? originSourceUrl,
+  ) async {
+    final adapter = webView;
+    final loader = adapter is SourceWebViewUrlLoader
+        ? adapter as SourceWebViewUrlLoader
+        : null;
+    if (loader == null || !loader.supportsUrlLoad) {
+      throw const SourceWebViewException(
+        SourceWebViewErrorCode.capabilityUnavailable,
+        'worker rpc',
+      );
+    }
+    final urlRaw = payload['url'];
+    if (urlRaw is! String) {
+      throw const SourceWebViewException(
+        SourceWebViewErrorCode.invalidRequest,
+        'worker rpc',
+      );
+    }
+    final target = _validateRpcSameOriginUrl(urlRaw, originSourceUrl);
+    final timeoutMs = payload['timeoutMs'];
+    final cacheFirst = payload['cacheFirst'];
+    final result = await loader.loadUrl(
+      SourceWebViewLoadRequest(
+        url: target.toString(),
+        script: payload['script'] is String
+            ? payload['script']! as String
+            : null,
+        cacheFirst: cacheFirst is bool ? cacheFirst : true,
+        timeout: Duration(
+          milliseconds: timeoutMs is int
+              ? timeoutMs
+              : SourceWebViewLimits.defaultTimeout.inMilliseconds,
+        ),
+      ),
+    );
+    return <String, Object?>{
+      'html': result.html,
+      'overrideUrl': result.overrideUrl,
+      'result': result.result,
+    };
+  }
+
+  /// 主侧浏览器界面类 RPC：复验目标地址后转发给 [SourceBrowserUiHost]。
+  Future<Object?> _handleBrowserUiRpc(
+    Map<String, Object?> payload,
+    String? originSourceUrl,
+  ) async {
+    final host = browserUiHost;
+    if (host == null || !host.supportsBrowserUi) {
+      throw const SourceWebViewException(
+        SourceWebViewErrorCode.capabilityUnavailable,
+        'worker rpc',
+      );
+    }
+    final actionRaw = payload['action'];
+    final urlRaw = payload['url'];
+    if (actionRaw is! String || urlRaw is! String) {
+      throw const SourceWebViewException(
+        SourceWebViewErrorCode.invalidRequest,
+        'worker rpc',
+      );
+    }
+    final titleRaw = payload['title'];
+    final title = titleRaw is String ? titleRaw : '';
+    final SourceBrowserUiAction action;
+    switch (actionRaw) {
+      case 'showBrowser':
+        action = SourceBrowserUiAction.showBrowser;
+      case 'openUrl':
+        action = SourceBrowserUiAction.openUrl;
+      case 'openVideoPlayer':
+        action = SourceBrowserUiAction.openVideoPlayer;
+      default:
+        throw const SourceWebViewException(
+          SourceWebViewErrorCode.invalidRequest,
+          'worker rpc',
+        );
+    }
+    final target = _validateRpcUiUrl(action, urlRaw, originSourceUrl);
+    final request = SourceBrowserUiRequest(
+      action: action,
+      url: target.toString(),
+      title: title,
+    );
+    switch (action) {
+      case SourceBrowserUiAction.showBrowser:
+        await host.showBrowser(request);
+        break;
+      case SourceBrowserUiAction.openUrl:
+        await host.openUrl(request);
+        break;
+      case SourceBrowserUiAction.openVideoPlayer:
+        await host.openVideoPlayer(request);
+        break;
+    }
+    return null;
+  }
+
+  /// 复验同源目标地址：与书源来源同 scheme / host / 端口，禁止 userinfo。
+  Uri _validateRpcSameOriginUrl(String raw, String? originSourceUrl) {
+    final base = Uri.tryParse((originSourceUrl ?? '').trim());
+    if (base == null) throw const _RpcRejectedException();
+    final target = resolveBrowserAwaitUrl(raw: raw, sourceUri: base);
+    if (target == null) throw const _RpcRejectedException();
+    return target;
+  }
+
+  /// 复验浏览器界面类目标地址：`showBrowser` 要求同源，`openUrl` /
+  /// `openVideoPlayer` 允许跨源但必须是公网 http(s) 地址。
+  Uri _validateRpcUiUrl(
+    SourceBrowserUiAction action,
+    String raw,
+    String? originSourceUrl,
+  ) {
+    final text = raw.trim();
+    if (text.isEmpty) throw const _RpcRejectedException();
+    final parsed = Uri.tryParse(text);
+    if (parsed == null || parsed.userInfo.isNotEmpty) {
+      throw const _RpcRejectedException();
+    }
+    if (action == SourceBrowserUiAction.showBrowser) {
+      return _validateRpcSameOriginUrl(text, originSourceUrl);
+    }
+    if (!parsed.hasScheme || !isPublicBrowserAwaitHost(parsed)) {
+      throw const _RpcRejectedException();
+    }
+    return parsed;
   }
 
   /// Cookie 写（同步应用：同一端口上先于 `done` 到达，且不改写 worker 结果）。
@@ -1380,7 +1544,9 @@ class IsolateJsEvaluator implements JsExecutionEvaluator {
           case JsBookVariableWriteResult.tooLong:
           case JsBookVariableWriteResult.tooManyBooks:
           case JsBookVariableWriteResult.tooManyVariables:
-            diagnostics.add(_replayDiagnostic(RuleDiagnosticCode.resourceLimit));
+            diagnostics.add(
+              _replayDiagnostic(RuleDiagnosticCode.resourceLimit),
+            );
             rejected = true;
           case JsBookVariableWriteResult.invalidKey:
             diagnostics.add(_replayDiagnostic(RuleDiagnosticCode.jsException));

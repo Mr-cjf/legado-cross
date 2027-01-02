@@ -17,6 +17,8 @@ class RegionStatus extends StatefulWidget {
     this.child,
     this.onAction,
     this.actionLabel,
+    this.secondaryAction,
+    this.actionNotice,
     this.onDismiss,
     this.showSpinner = true,
     this.returnFocusNode,
@@ -41,6 +43,12 @@ class RegionStatus extends StatefulWidget {
   /// 空态操作或失败重试。由页面继续使用当前查询、分类或页码。
   final VoidCallback? onAction;
   final String? actionLabel;
+
+  /// 与 [onAction] 按钮并排的附加操作（如「交给 DSH 诊断」），位于重试之后。
+  final Widget? secondaryAction;
+
+  /// 操作按钮下方的内联提示（如诊断排队引导）。
+  final Widget? actionNotice;
 
   /// 传入时在缓存提示显示关闭按钮。页面负责移除提示或更新 [kind]。
   final VoidCallback? onDismiss;
@@ -224,33 +232,48 @@ class _RegionStatusState extends State<RegionStatus> {
               ],
             ),
           ),
-          if (action != null) ...[
+          if (action != null || widget.secondaryAction != null) ...[
             const SizedBox(height: 20),
-            ModuAction(
-              focusNode: _actionFocus,
-              label: actionLabel,
-              onPressed: action,
-              outlined: true,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 20,
-                  vertical: 8,
-                ),
-                child: Align(
-                  widthFactor: 1,
-                  heightFactor: 1,
-                  child: Text(
-                    actionLabel,
-                    textAlign: TextAlign.center,
-                    style: titleStyle.copyWith(
-                      color: palette.green,
-                      fontSize: 12,
+            Wrap(
+              spacing: 10,
+              runSpacing: 10,
+              alignment: WrapAlignment.center,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                if (action != null)
+                  ModuAction(
+                    focusNode: _actionFocus,
+                    label: actionLabel,
+                    onPressed: action,
+                    outlined: true,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 20,
+                        vertical: 8,
+                      ),
+                      child: Align(
+                        widthFactor: 1,
+                        heightFactor: 1,
+                        child: Text(
+                          actionLabel,
+                          textAlign: TextAlign.center,
+                          style: titleStyle.copyWith(
+                            color: palette.green,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ),
                     ),
                   ),
-                ),
-              ),
+                ?widget.secondaryAction,
+              ],
             ),
           ],
+          if (widget.actionNotice != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 14),
+              child: Center(child: widget.actionNotice),
+            ),
         ],
       ),
     );
