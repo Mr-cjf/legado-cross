@@ -275,6 +275,23 @@ class _DshRuntimeUpdateSectionState extends State<DshRuntimeUpdateSection> {
     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
   );
 
+  /// 是否展示托管更新步骤条：仅在应用更新进入替换 / 重启阶段时出现。
+  ///
+  /// 下载与校验阶段由进度条表达；检查更新、回退与策略切换不展示步骤条。
+  bool get _showManagedSteps {
+    if (_running != null && _running != _SectionAction.apply) return false;
+    if (_running != _SectionAction.apply && !widget.updateBusy) return false;
+    final progress = widget.progress;
+    if (progress != null &&
+        progress.phase != AgentRuntimeInstallPhase.completed) {
+      return false;
+    }
+    return true;
+  }
+
+  /// 当前激活的步骤序号（0 停止引擎 → 3 重启并核对版本）。
+  int get _managedStepIndex => widget.runtimeReady ? 3 : 0;
+
   @override
   Widget build(BuildContext context) {
     if (!widget.supported) return const SizedBox.shrink();
@@ -421,6 +438,20 @@ class _DshRuntimeUpdateSectionState extends State<DshRuntimeUpdateSection> {
               ),
             ],
           ],
+          const Text(
+            '更新由应用托管：先停引擎、确认退出，再替换并重启；'
+            '不需要你先手动关闭 AI 助手，连接中断时也可以直接更新。',
+            key: ValueKey<String>('dsh-runtime-managed-note'),
+            style: TextStyle(
+              color: ShelfPalette.muted,
+              fontSize: 11.5,
+              height: 1.45,
+            ),
+          ),
+          if (_showManagedSteps) ...[
+            const SizedBox(height: 8),
+            _ManagedSteps(activeIndex: _managedStepIndex),
+          ],
           const SizedBox(height: 10),
           Wrap(
             spacing: 8,
@@ -527,6 +558,75 @@ class _DshRuntimeUpdateSectionState extends State<DshRuntimeUpdateSection> {
           ],
         ],
       ),
+    );
+  }
+}
+
+/// 托管更新四步：停止引擎 → 校验退出 → 替换运行时文件 → 重启并核对版本。
+class _ManagedSteps extends StatelessWidget {
+  const _ManagedSteps({required this.activeIndex});
+
+  static const List<String> _labels = <String>[
+    '停止引擎',
+    '校验退出',
+    '替换运行时文件',
+    '重启并核对版本',
+  ];
+
+  final int activeIndex;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      key: const ValueKey<String>('dsh-runtime-managed-steps'),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        for (var i = 0; i < _labels.length; i++)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 3),
+            child: Row(
+              children: [
+                Container(
+                  width: 20,
+                  height: 20,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: i < activeIndex
+                        ? ShelfPalette.celadon.withValues(alpha: 0.22)
+                        : (i == activeIndex
+                              ? ShelfPalette.accent
+                              : ShelfPalette.bgDeep),
+                    border: Border.all(color: ShelfPalette.line),
+                  ),
+                  child: Text(
+                    '${i + 1}',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: i == activeIndex
+                          ? ShelfPalette.onAccent
+                          : ShelfPalette.muted,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 9),
+                Text(
+                  _labels[i],
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    color: i <= activeIndex
+                        ? ShelfPalette.text
+                        : ShelfPalette.muted,
+                    fontWeight: i == activeIndex
+                        ? FontWeight.w700
+                        : FontWeight.w400,
+                  ),
+                ),
+              ],
+            ),
+          ),
+      ],
     );
   }
 }

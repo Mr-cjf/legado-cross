@@ -532,9 +532,12 @@ class AgentChatController extends ChangeNotifier {
   bool get sessionUnbound => _sessionUnbound;
 
   /// 当前是否可安全切换内嵌运行时（无进行中操作、回合、审批或提问）。
+  ///
+  /// 上次切换失败残留的锁（`_failedSwapLock`）视为可接管：其它条件满足时由
+  /// [tryLockForRuntimeSwap] 接管，避免更新/回退永久被误判为「对话未空闲」。
   bool get isIdleForRuntimeSwap =>
       !_disposed &&
-      !_runtimeSwapLocked &&
+      (!_runtimeSwapLocked || _failedSwapLock) &&
       !_busy &&
       !_initializing &&
       !_turnRunning &&
@@ -542,9 +545,17 @@ class AgentChatController extends ChangeNotifier {
       _pendingQuestions.isEmpty;
 
   /// 原子地检查空闲并加锁；不空闲时返回 false。
+  ///
+  /// 若锁是上一次切换失败残留（`_failedSwapLock`），允许本次更新/回退接管
+  /// 同一把锁并清除失败标记；他人持有的正常切换锁仍拒绝。
   bool tryLockForRuntimeSwap() {
     if (!isIdleForRuntimeSwap) return false;
-    _runtimeSwapLocked = true;
+    if (_runtimeSwapLocked) {
+      // isIdleForRuntimeSwap 已保证只有失败锁才会走到这里。
+      _failedSwapLock = false;
+    } else {
+      _runtimeSwapLocked = true;
+    }
     _notify();
     return true;
   }

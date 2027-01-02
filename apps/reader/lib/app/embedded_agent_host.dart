@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import '../services/agent_host/agent_host.dart';
+import '../services/agent_host/runtime_log.dart';
 import '../services/agent_host/web_agent_host.dart';
 
 /// 创建内部 [WebAgentHost] 实例的工厂（测试可注入轻量 fake）。
@@ -18,7 +19,7 @@ typedef AgentHostFactory = AgentHost Function();
 /// - [close] 后进入终态，除 [close] 外所有启动/交互方法抛 `hostClosed`。
 ///
 /// 启动/停止/重启/关闭通过内部队列串行执行，避免并发切换内部实例。
-class EmbeddedAgentHost implements AgentHost {
+class EmbeddedAgentHost implements AgentHost, RuntimeLogProvider {
   EmbeddedAgentHost({
     AgentHostFactory? hostFactory,
     this.closeGrace = const Duration(seconds: 5),
@@ -31,9 +32,13 @@ class EmbeddedAgentHost implements AgentHost {
   final Duration closeGrace;
   final StreamController<AgentHostEvent> _events =
       StreamController<AgentHostEvent>.broadcast();
+  final RuntimeLogBuffer _runtimeLogBuffer = RuntimeLogBuffer();
+  final StreamController<RuntimeLogEntry> _runtimeLogEntries =
+      StreamController<RuntimeLogEntry>.broadcast();
 
   AgentHost? _inner;
   StreamSubscription<AgentHostEvent>? _innerSubscription;
+  StreamSubscription<RuntimeLogEntry>? _innerLogSubscription;
   Future<void> _queue = Future<void>.value();
   Future<void>? _closeFuture;
   bool _closed = false;
@@ -80,12 +85,32 @@ class EmbeddedAgentHost implements AgentHost {
     );
   }
 
+  /// 订阅内部宿主的运行时日志（仅 [RuntimeLogProvider] 支持）；先补录历史。
+  StreamSubscription<RuntimeLogEntry>? _attachRuntimeLogs(AgentHost host) {
+    if (host is! RuntimeLogProvider) return null;
+    final provider = host as RuntimeLogProvider;
+    for (final entry in provider.runtimeLogs) {
+      _onRuntimeLog(entry);
+    }
+    return provider.runtimeLogEntries.listen(
+      _onRuntimeLog,
+      onError: (Object _) {},
+    );
+  }
+
+  void _onRuntimeLog(RuntimeLogEntry entry) {
+    if (_closed) return;
+    _runtimeLogBuffer.add(entry);
+    if (!_runtimeLogEntries.isClosed) _runtimeLogEntries.add(entry);
+  }
+
   /// 关闭并解绑旧内部实例：等待其退出事件（如 expected exit）经代理转发后再
   /// 取消订阅，避免切换瞬间丢失旧实例的终态事件。
   Future<void> _detachAndClose(
     AgentHost old,
-    StreamSubscription<AgentHostEvent>? subscription,
-  ) async {
+    StreamSubscription<AgentHostEvent>? subscription, [
+    StreamSubscription<RuntimeLogEntry>? logSubscription,
+  ]) async {
     try {
       await old.close();
     } catch (_) {
@@ -98,14 +123,21 @@ class EmbeddedAgentHost implements AgentHost {
     } catch (_) {
       // 忽略取消失败。
     }
+    try {
+      await logSubscription?.cancel();
+    } catch (_) {
+      // 忽略取消失败。
+    }
   }
 
   Future<HostStartInfo> _startNew(ResolvedAgentLaunchConfig config) async {
     _ensureOpen();
     final inner = _hostFactory();
     final subscription = _attach(inner);
+    final logSubscription = _attachRuntimeLogs(inner);
     _inner = inner;
     _innerSubscription = subscription;
+    _innerLogSubscription = logSubscription;
     try {
       final info = await inner.start(config);
       if (_closed) {
@@ -113,7 +145,8 @@ class EmbeddedAgentHost implements AgentHost {
         if (identical(_inner, inner)) {
           _inner = null;
           _innerSubscription = null;
-          await _detachAndClose(inner, subscription);
+          _innerLogSubscription = null;
+          await _detachAndClose(inner, subscription, logSubscription);
         }
         throw AgentHostException(
           AgentHostErrorCode.hostClosed,
@@ -126,7 +159,8 @@ class EmbeddedAgentHost implements AgentHost {
       if (identical(_inner, inner)) {
         _inner = null;
         _innerSubscription = null;
-        await _detachAndClose(inner, subscription);
+        _innerLogSubscription = null;
+        await _detachAndClose(inner, subscription, logSubscription);
       }
       rethrow;
     }
@@ -156,6 +190,22 @@ class EmbeddedAgentHost implements AgentHost {
     return inner is WebAgentHost ? inner.webUri : null;
   }
 
+  /// 跨内部实例切换累计的运行时日志（stdout / stderr，已脱敏）。
+  @override
+  List<RuntimeLogEntry> get runtimeLogs => _runtimeLogBuffer.entries;
+
+  /// 当前保留运行时日志的 UTF-8 总字节数（读取缓冲计数，不复制不重新编码）。
+  int get runtimeLogBytes => _runtimeLogBuffer.bytes;
+
+  /// 新增运行时日志条目的广播流（不重放历史）。
+  @override
+  Stream<RuntimeLogEntry> get runtimeLogEntries => _runtimeLogEntries.stream;
+
+  /// 清空跨内部实例累计的运行时日志缓冲（不影响当前宿主进程）。
+  void clearRuntimeLogs() {
+    _runtimeLogBuffer.clear();
+  }
+
   /// 启动宿主：若已有内部实例先停掉旧的，再创建新 [WebAgentHost] 并启动。
   @override
   Future<HostStartInfo> start(ResolvedAgentLaunchConfig config) {
@@ -163,10 +213,12 @@ class EmbeddedAgentHost implements AgentHost {
       _ensureOpen();
       final old = _inner;
       final oldSubscription = _innerSubscription;
+      final oldLogSubscription = _innerLogSubscription;
       _inner = null;
       _innerSubscription = null;
+      _innerLogSubscription = null;
       if (old != null) {
-        await _detachAndClose(old, oldSubscription);
+        await _detachAndClose(old, oldSubscription, oldLogSubscription);
       }
       return _startNew(config);
     });
@@ -182,10 +234,12 @@ class EmbeddedAgentHost implements AgentHost {
       _ensureOpen();
       final old = _inner;
       final oldSubscription = _innerSubscription;
+      final oldLogSubscription = _innerLogSubscription;
       _inner = null;
       _innerSubscription = null;
+      _innerLogSubscription = null;
       if (old != null) {
-        await _detachAndClose(old, oldSubscription);
+        await _detachAndClose(old, oldSubscription, oldLogSubscription);
       }
       return _startNew(config);
     });
@@ -197,16 +251,19 @@ class EmbeddedAgentHost implements AgentHost {
       _ensureOpen();
       final old = _inner;
       final oldSubscription = _innerSubscription;
+      final oldLogSubscription = _innerLogSubscription;
       _inner = null;
       _innerSubscription = null;
+      _innerLogSubscription = null;
       if (old != null) {
-        await _detachAndClose(old, oldSubscription);
+        await _detachAndClose(old, oldSubscription, oldLogSubscription);
       }
     });
   }
 
   @override
-  Future<List<AgentSessionSummary>> listSessions() => _requireInner().listSessions();
+  Future<List<AgentSessionSummary>> listSessions() =>
+      _requireInner().listSessions();
 
   @override
   Future<SessionOpenResult> newSession() => _requireInner().newSession();
@@ -220,8 +277,10 @@ class EmbeddedAgentHost implements AgentHost {
       _requireInner().prompt(sessionId, text);
 
   @override
-  Future<void> respondApproval(RpcRequestId requestId, ApprovalDecision answer) =>
-      _requireInner().respondApproval(requestId, answer);
+  Future<void> respondApproval(
+    RpcRequestId requestId,
+    ApprovalDecision answer,
+  ) => _requireInner().respondApproval(requestId, answer);
 
   @override
   Future<void> answerQuestion(RpcRequestId requestId, QuestionAnswer answer) =>
@@ -253,8 +312,10 @@ class EmbeddedAgentHost implements AgentHost {
     _closed = true;
     final old = _inner;
     final oldSubscription = _innerSubscription;
+    final oldLogSubscription = _innerLogSubscription;
     _inner = null;
     _innerSubscription = null;
+    _innerLogSubscription = null;
     if (old != null) {
       try {
         await old.close().timeout(closeGrace, onTimeout: () {});
@@ -273,8 +334,16 @@ class EmbeddedAgentHost implements AgentHost {
     } catch (_) {
       // 忽略取消失败。
     }
+    try {
+      await oldLogSubscription?.cancel();
+    } catch (_) {
+      // 忽略取消失败。
+    }
     if (!_events.isClosed) {
       await _events.close();
+    }
+    if (!_runtimeLogEntries.isClosed) {
+      await _runtimeLogEntries.close();
     }
   }
 }

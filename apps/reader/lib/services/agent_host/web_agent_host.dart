@@ -3,18 +3,22 @@ import 'dart:async';
 import 'agent_host.dart';
 import 'agent_process_launcher.dart';
 import 'dsh_web_host.dart';
+import 'runtime_log.dart';
 
 /// AgentHost 的 Web 实现：只管理一个真实的 dsh Web 进程。
 ///
 /// 会话、提示词和交互全部由 Web UI 管理；这里不创建 SDK 宿主，也不伪造
 /// SDK 能力或会话索引。调用方应在 ready 后将 [webUri] 交给 WebView。
-final class WebAgentHost implements AgentHost {
+final class WebAgentHost implements AgentHost, RuntimeLogProvider {
   WebAgentHost({AgentProcessLauncher? launcher})
     : _launcher = launcher ?? IoAgentProcessLauncher();
 
   final AgentProcessLauncher _launcher;
   final StreamController<AgentHostEvent> _events =
       StreamController<AgentHostEvent>.broadcast();
+  final RuntimeLogBuffer _runtimeLogBuffer = RuntimeLogBuffer();
+  final StreamController<RuntimeLogEntry> _runtimeLogEntries =
+      StreamController<RuntimeLogEntry>.broadcast();
   AgentHostState _state = AgentHostState.stopped;
   ResolvedAgentLaunchConfig? _config;
   _WebRun? _run;
@@ -34,6 +38,19 @@ final class WebAgentHost implements AgentHost {
   AgentCapabilities get capabilities => AgentCapabilities.none;
 
   Uri? get webUri => _state == AgentHostState.ready ? _run?.host.uri : null;
+
+  /// 跨重启累计的运行时日志（stdout / stderr，已脱敏）。
+  @override
+  List<RuntimeLogEntry> get runtimeLogs => _runtimeLogBuffer.entries;
+
+  /// 新增运行时日志条目的广播流（不重放历史）。
+  @override
+  Stream<RuntimeLogEntry> get runtimeLogEntries => _runtimeLogEntries.stream;
+
+  void _onRuntimeLog(RuntimeLogEntry entry) {
+    _runtimeLogBuffer.add(entry);
+    if (!_runtimeLogEntries.isClosed) _runtimeLogEntries.add(entry);
+  }
 
   @override
   Future<HostStartInfo> start(ResolvedAgentLaunchConfig config) async {
@@ -61,6 +78,7 @@ final class WebAgentHost implements AgentHost {
       launchConfig: config,
       launcher: _launcher,
       onUnexpectedExit: (code) => _onUnexpectedExit(run, code),
+      onRuntimeLog: _onRuntimeLog,
     );
     _run = run;
     _state = AgentHostState.starting;
@@ -196,6 +214,7 @@ final class WebAgentHost implements AgentHost {
     _state = AgentHostState.closed;
     // 广播流的 paused 订阅可能无限等待 done；不能让它阻塞 close。
     unawaited(_events.close());
+    unawaited(_runtimeLogEntries.close());
   }
 
   void _checkOpen() {

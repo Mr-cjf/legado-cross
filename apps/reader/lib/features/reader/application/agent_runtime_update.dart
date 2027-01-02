@@ -17,14 +17,20 @@ const Duration _runtimeCheckInterval = Duration(hours: 24);
 const Duration _runtimeRollbackProbeInterval = Duration(seconds: 30);
 const Duration _runtimeBusyRetryDelay = Duration(milliseconds: 50);
 
-/// 内嵌 Web 宿主活跃时的更新/回退阻断提示。
+/// 内嵌模式运行中仍有活跃回合/审批/提问/会话切换时的统一拒绝提示。
 ///
-/// 当前生产工厂是 `WebAgentHost`，页面内会话忙闲状态对 Flutter 侧不透明，
-/// 无法确认 Web UI 是否有进行中的回合/审批/提问；只要
-/// [AgentIntegrationController.embeddedWebUri] 非空，就保守阻断整个 Web
-/// 活跃会话期间的更新/回退（不下载/替换、不重启宿主），提示用户先关闭。
-/// 文案只说明「先关闭再更新」，不暴露宿主状态、会话内容或版本信息。
-const String _runtimeWebActiveBlockedMessage = '请先关闭AI助手/内嵌模式后再更新';
+/// 更新与回退共用同一判据（聊天控制器空闲性），不再按
+/// [AgentIntegrationController.embeddedWebUri] 整段阻断：空闲时允许
+/// 「停宿主 → 应用/切换 → 重启宿主并验证」；不空闲时用本提示拒绝，稍后重试即可
+/// （已下载的候选保留，不重复下载）。文案不暴露宿主状态、会话内容或版本信息。
+const String _runtimeActiveTurnBlockedMessage =
+    '当前对话尚未空闲（回合、审批、提问或会话切换进行中），请稍后重试更新';
+
+/// 其它模式操作（切换接入模式/首装/其它更新/配对）进行中的统一拒绝提示。
+const String _runtimeBusyOperationMessage = '当前有其他操作正在进行，请稍后重试更新';
+
+/// 自动模式在宿主未就绪时的提示（自动策略仍只在宿主就绪后切换，不抢跑首装/启动）。
+const String _runtimeHostNotReadyMessage = '内嵌 Agent 尚未就绪，暂时无法应用更新';
 
 enum _RuntimeActivateOutcome { activated, notIdle, failed, cancelled }
 
@@ -221,16 +227,9 @@ Future<void> _runtimeCheckImpl(
   final backend = c._updateBackend;
   if (backend == null || c._disposed) return;
   if (c._updateBusy || c._mobileUnpairing) return;
-  if (c._mode != AgentMode.embedded) {
-    if (manual) {
-      c._runtimeUpdateMessage = '请先启用内嵌 Agent 模式后再检查运行时更新';
-      c._notify();
-    }
-    return;
-  }
   if (c._mobileBackend != null) {
     final paired = await _runtimeEnsurePairedForUpdate(c, manual: manual);
-    if (!paired || c._disposed || c._mode != AgentMode.embedded) return;
+    if (!paired || c._disposed) return;
   }
   if (c._updateBusy || c._mobileUnpairing) return;
   if (!manual && c._runtimeUpdatePolicy == RuntimeUpdatePolicy.manual) return;
@@ -353,19 +352,35 @@ Future<void> _runtimeCheckImpl(
 // 应用更新
 // ---------------------------------------------------------------------------
 
-/// Web 宿主活跃会话保护：若 [AgentIntegrationController.embeddedWebUri] 非空，
-/// 写入明确提示并返回 true，调用方必须立即返回，不得下载/替换或重启宿主。
-///
-/// Web 页面内是否有进行中的回合/审批/提问对 Flutter 侧不透明，无法确认具体
-/// turn 是否忙碌，因此保守阻断整个 Web 活跃会话。纯检测（检查更新、查询可回退
-/// 版本）不调用本函数，保持不受影响。
-bool _runtimeBlockForActiveWebSession(AgentIntegrationController c) {
-  if (c.embeddedWebUri == null) return false;
+/// 内嵌运行中是否有活跃回合/审批/提问/会话切换（仅内嵌模式且聊天控制器存在时判定；
+/// 聊天控制器未创建时没有可观测的活跃回合，视为空闲）。
+bool _runtimeHasActiveTurn(AgentIntegrationController c) {
+  if (c._mode != AgentMode.embedded) return false;
+  final chat = c._chatController;
+  if (chat == null) return false;
+  return !chat.isIdleForRuntimeSwap;
+}
+
+/// 活跃回合保护：聊天未空闲时写入统一提示并返回 true，调用方必须立即返回，
+/// 不得下载/替换或重启宿主。纯检测（检查更新、查询可回退版本）不调用本函数。
+bool _runtimeBlockForActiveTurn(AgentIntegrationController c) {
+  if (!_runtimeHasActiveTurn(c)) return false;
   if (!c._disposed) {
-    c._runtimeUpdateMessage = _runtimeWebActiveBlockedMessage;
+    c._runtimeUpdateMessage = _runtimeActiveTurnBlockedMessage;
     c._notify();
   }
   return true;
+}
+
+/// 未重启宿主（关闭/外接/内嵌未就绪）直接切换默认版本后的提示。
+String _runtimeDefaultSwitchMessage(
+  AgentIntegrationController c,
+  String version,
+) {
+  if (c._mode == AgentMode.embedded) {
+    return '内嵌 Agent 未就绪，已直接切换到默认运行时 $version，下次启动生效';
+  }
+  return '已切换到默认运行时 $version，重新启用内嵌 Agent 后生效';
 }
 
 Future<void> _runtimeApply(AgentIntegrationController c) async {
@@ -387,30 +402,23 @@ Future<_RuntimeApplyOutcome> _runtimeApplyManual(
   AgentIntegrationController c,
 ) async {
   final backend = c._updateBackend;
-  if (backend == null || c._disposed) return _RuntimeApplyOutcome.cancelled;
+  if (backend == null || c._disposed || c._webShutdownRequested) {
+    return _RuntimeApplyOutcome.cancelled;
+  }
   if (c._updateBusy || c._mobileUnpairing) return _RuntimeApplyOutcome.cancelled;
-  if (c._mode != AgentMode.embedded) {
-    c._runtimeUpdateMessage = '请先启用内嵌 Agent 模式后再更新运行时';
-    c._notify();
-    return _RuntimeApplyOutcome.cancelled;
-  }
-  if (_runtimeBlockForActiveWebSession(c)) {
-    return _RuntimeApplyOutcome.cancelled;
-  }
   if (c._runtimeStateUnconfirmed) {
     c._runtimeUpdateMessage =
         '无法确认当前运行时状态，请重新连接或重试启动同步后再更新运行时';
     c._notify();
     return _RuntimeApplyOutcome.cancelled;
   }
+  // 活跃回合保护前置：有进行中的回合/审批/提问时不下载、不重启宿主，直接拒绝。
+  if (_runtimeBlockForActiveTurn(c)) {
+    return _RuntimeApplyOutcome.cancelled;
+  }
   if (c._mobileBackend != null) {
     final paired = await _runtimeEnsurePairedForUpdate(c, manual: true);
     if (!paired || c._disposed || c._updateBusy || c._mobileUnpairing) {
-      return _RuntimeApplyOutcome.cancelled;
-    }
-    if (c._mode != AgentMode.embedded) {
-      c._runtimeUpdateMessage = '请先启用内嵌 Agent 模式后再更新运行时';
-      c._notify();
       return _RuntimeApplyOutcome.cancelled;
     }
   }
@@ -428,7 +436,9 @@ Future<_RuntimeApplyOutcome> _runtimeApplyReleaseImpl(
   required bool automatic,
 }) async {
   final backend = c._updateBackend;
-  if (backend == null || c._disposed) return _RuntimeApplyOutcome.cancelled;
+  if (backend == null || c._disposed || c._webShutdownRequested) {
+    return _RuntimeApplyOutcome.cancelled;
+  }
   final release = c._availableRelease;
   if (release == null) return _RuntimeApplyOutcome.cancelled;
   if (automatic &&
@@ -436,7 +446,9 @@ Future<_RuntimeApplyOutcome> _runtimeApplyReleaseImpl(
           _isAutoSuppressed(c, release.runtimeVersion))) {
     return _RuntimeApplyOutcome.cancelled;
   }
-  if (_runtimeBlockForActiveWebSession(c)) {
+  // 手动模式在下载前二次确认活跃回合（首次检查与下载之间可能过了 await）；
+  // 自动模式不在此拒绝，由下方等待空闲后重试（不打断回合）。
+  if (!automatic && _runtimeBlockForActiveTurn(c)) {
     return _RuntimeApplyOutcome.cancelled;
   }
   if (c._runtimeStateUnconfirmed) {
@@ -532,7 +544,8 @@ Future<_RuntimeApplyOutcome> _runtimeApplyReleaseImpl(
     c._updateProgress = null;
     c._notify();
 
-    // 2. 空闲检查与激活：自动模式等待空闲后重试；手动未空闲明确提示。
+    // 2. 空闲检查与激活：宿主运行中先停宿主再验证新宿主；关闭/外接/未就绪时
+    //    直接切换默认版本。自动模式等待空闲后重试；手动未空闲明确提示。
     while (!_isRuntimeOpStale(c, op)) {
       if (automatic) {
         if (c._runtimeUpdatePolicy != RuntimeUpdatePolicy.automatic ||
@@ -567,9 +580,7 @@ Future<_RuntimeApplyOutcome> _runtimeApplyReleaseImpl(
           return _RuntimeApplyOutcome.cancelled;
         case _RuntimeActivateOutcome.notIdle:
           if (!automatic) {
-            c._runtimeUpdateMessage =
-                '当前对话尚未空闲（回合、审批、提问或会话切换进行中），请空闲后再应用更新';
-            c._notify();
+            // 队列内已写入统一提示（活跃回合或其它操作进行中），此处不覆盖。
             return _RuntimeApplyOutcome.retryIdle;
           }
           // 自动模式：短暂让出后重试（受 stale / dispose 检查约束）。
@@ -583,6 +594,73 @@ Future<_RuntimeApplyOutcome> _runtimeApplyReleaseImpl(
   }
 }
 
+/// 未运行宿主时直接切换默认运行时版本（必须在模式队列内调用）。
+///
+/// 适用于关闭 / 外接 dsh / 内嵌模式下宿主未就绪（启动失败、停止中）的情况：
+/// 不停止或重启宿主、不做真实启动验证，仅调用后端 `activate` 切换默认版本，
+/// 成功后清空可用更新并提示生效时机；无法确认时标记需重连同步，不声称成功。
+Future<_RuntimeActivateOutcome> _runtimeSwitchDefaultVersion(
+  AgentIntegrationController c, {
+  required int op,
+  required ResolvedRuntime candidate,
+}) async {
+  if (_isRuntimeOpStale(c, op) || c._disposed) {
+    return _RuntimeActivateOutcome.cancelled;
+  }
+  if (c._mobileBackend != null &&
+      !await _runtimeEnsurePairedForUpdate(c, manual: true)) {
+    if (!_isRuntimeOpStale(c, op) && !c._disposed) {
+      c._runtimeUpdateMessage = '手机伴侣未配对或配对已失效，请重新配对后再更新';
+      c._notify();
+    }
+    return _RuntimeActivateOutcome.failed;
+  }
+  if (_isRuntimeOpStale(c, op) || c._disposed) {
+    return _RuntimeActivateOutcome.cancelled;
+  }
+  final backend = c._updateBackend;
+  if (backend == null) return _RuntimeActivateOutcome.cancelled;
+  try {
+    await backend.activate(candidate);
+  } on RuntimeStateUnconfirmedException catch (error) {
+    if (_isRuntimeOpStale(c, op)) return _RuntimeActivateOutcome.cancelled;
+    final text =
+        '无法确认运行时切换状态，请重新连接后重试：${_redactBackendError(c, error)}';
+    c._runtimeStateUnconfirmed = true;
+    c._currentRuntimeVersion = null;
+    c._runtimeUpdateMessage = text;
+    c._chatController?.notifyHostSwapInterrupted();
+    if (!c._disposed) c._notify();
+    return _RuntimeActivateOutcome.failed;
+  } catch (error) {
+    if (!_isRuntimeOpStale(c, op)) {
+      c._runtimeUpdateMessage =
+          '激活新版本失败：${_runtimeLaunchFailureText(c, error)}';
+      c._notify();
+    }
+    return _RuntimeActivateOutcome.failed;
+  }
+  if (c._disposed || c._webShutdownRequested) {
+    return _RuntimeActivateOutcome.cancelled;
+  }
+  c._currentRuntimeVersion = candidate.version;
+  c._runtimeUpdateAvailable = false;
+  c._availableRelease = null;
+  c._availableRuntimeVersion = null;
+  c._pendingCandidate = null;
+  c._updateProgress = null;
+  c._runtimeDownloadBytes = null;
+  c._suppressedAutoVersions.remove(candidate.version);
+  await _runtimePersistSuppressed(c);
+  if (c._disposed || c._webShutdownRequested) {
+    return _RuntimeActivateOutcome.cancelled;
+  }
+  c._runtimeUpdateMessage = _runtimeDefaultSwitchMessage(c, candidate.version);
+  c._rollbackProbedAt = null;
+  c._notify();
+  return _RuntimeActivateOutcome.activated;
+}
+
 Future<_RuntimeActivateOutcome> _runtimeActivateOnQueue(
   AgentIntegrationController c, {
   required int op,
@@ -592,32 +670,50 @@ Future<_RuntimeActivateOutcome> _runtimeActivateOnQueue(
   required bool automatic,
 }) {
   return _runtimeEnqueueMode(c, () async {
-    if (_isRuntimeOpStale(c, op)) return _RuntimeActivateOutcome.cancelled;
-    if (c._disposed || c._mode != AgentMode.embedded) {
+    if (_isRuntimeOpStale(c, op) || c._disposed || c._webShutdownRequested) {
       return _RuntimeActivateOutcome.cancelled;
     }
-    if (automatic && c._runtimeUpdatePolicy != RuntimeUpdatePolicy.automatic) {
-      return _RuntimeActivateOutcome.cancelled;
-    }
-    // Web 活跃会话二次保护：下载/等待期间 Web 视图可能重新就绪，绝不重启宿主。
-    if (_runtimeBlockForActiveWebSession(c)) {
-      return _RuntimeActivateOutcome.cancelled;
+    final embedded = c._mode == AgentMode.embedded;
+    if (automatic) {
+      // 自动模式：只在仍处于内嵌模式且策略仍为自动时切换。
+      if (!embedded || c._runtimeUpdatePolicy != RuntimeUpdatePolicy.automatic) {
+        return _RuntimeActivateOutcome.cancelled;
+      }
     }
     // 队列内二次空闲检查：正在进行的模式操作/安装/其他更新不抢占。
     if (c._busy || c._installingRuntime || c._mobileUnpairing) {
       if (!automatic) {
-        c._runtimeUpdateMessage = '当前有其他操作正在进行，请空闲后再应用更新';
+        c._runtimeUpdateMessage = _runtimeBusyOperationMessage;
         c._notify();
       }
       return _RuntimeActivateOutcome.notIdle;
     }
-    if (c.embeddedHostState != AgentHostState.ready) {
-      c._runtimeUpdateMessage = '内嵌 Agent 尚未就绪，暂时无法应用更新';
-      c._notify();
-      return _RuntimeActivateOutcome.cancelled;
+    final hostReady =
+        embedded && c.embeddedHostState == AgentHostState.ready;
+    if (!hostReady) {
+      if (automatic) {
+        // 自动模式仍要求宿主就绪后再切换（不抢跑首装/启动）。
+        c._runtimeUpdateMessage = _runtimeHostNotReadyMessage;
+        c._notify();
+        return _RuntimeActivateOutcome.cancelled;
+      }
+      // 关闭 / 外接 / 内嵌未就绪：没有运行中的宿主可停，直接切换默认版本，
+      // 下次启动内嵌 Agent 时使用新版本。
+      if (_runtimeBlockForActiveTurn(c)) {
+        return _RuntimeActivateOutcome.notIdle;
+      }
+      return _runtimeSwitchDefaultVersion(c, op: op, candidate: candidate);
+    }
+    // 宿主运行中：有活跃回合/审批/提问时手动拒绝并提示稍后重试，自动等待空闲。
+    if (!automatic && _runtimeBlockForActiveTurn(c)) {
+      return _RuntimeActivateOutcome.notIdle;
     }
     final chat = c._chatController;
     if (chat != null && !chat.tryLockForRuntimeSwap()) {
+      if (!automatic) {
+        c._runtimeUpdateMessage = _runtimeActiveTurnBlockedMessage;
+        c._notify();
+      }
       return _RuntimeActivateOutcome.notIdle;
     }
     try {
@@ -864,14 +960,14 @@ Future<_RuntimeLaunchPlan> _runtimeBuildLaunchConfig(
 
 Future<void> _runtimeRollback(AgentIntegrationController c) async {
   final backend = c._updateBackend;
-  if (backend == null || c._disposed) return;
+  if (backend == null || c._disposed || c._webShutdownRequested) return;
   if (c._updateBusy || c._mobileUnpairing) return;
   if (c._mode != AgentMode.embedded) {
     c._runtimeUpdateMessage = '请先启用内嵌 Agent 模式后再回退运行时';
     c._notify();
     return;
   }
-  if (_runtimeBlockForActiveWebSession(c)) {
+  if (_runtimeBlockForActiveTurn(c)) {
     return;
   }
   if (c._runtimeStateUnconfirmed) {
@@ -974,12 +1070,15 @@ Future<_RuntimeActivateOutcome> _runtimeRollbackOnQueue(
   required ResolvedRuntime previous,
 }) {
   return _runtimeEnqueueMode(c, () async {
-    if (_isRuntimeOpStale(c, op) || c._disposed || c._mode != AgentMode.embedded) {
+    if (_isRuntimeOpStale(c, op) ||
+        c._disposed ||
+        c._webShutdownRequested ||
+        c._mode != AgentMode.embedded) {
       return _RuntimeActivateOutcome.cancelled;
     }
-    // Web 活跃会话二次保护：查询/准备启动配置期间 Web 视图可能重新就绪，
-    // 绝不重启宿主（restartWithConfig）打断用户会话。
-    if (_runtimeBlockForActiveWebSession(c)) {
+    // 活跃回合二次保护：查询/准备启动配置期间聊天可能重新忙碌，
+    // 有进行中的回合/审批/提问时绝不重启宿主（restartWithConfig）。
+    if (_runtimeBlockForActiveTurn(c)) {
       return _RuntimeActivateOutcome.cancelled;
     }
     if (c._busy || c._installingRuntime || c._mobileUnpairing) {
@@ -994,7 +1093,7 @@ Future<_RuntimeActivateOutcome> _runtimeRollbackOnQueue(
     }
     final chat = c._chatController;
     if (chat != null && !chat.tryLockForRuntimeSwap()) {
-      c._runtimeUpdateMessage = '当前对话或会话切换尚未空闲，请空闲后再回退运行时';
+      c._runtimeUpdateMessage = _runtimeActiveTurnBlockedMessage;
       c._notify();
       return _RuntimeActivateOutcome.notIdle;
     }
@@ -1400,7 +1499,7 @@ void _runtimeScheduleAutoApply(
   AgentIntegrationController c,
   String version,
 ) {
-  if (c._disposed || c._autoApplyPending) return;
+  if (c._disposed || c._webShutdownRequested || c._autoApplyPending) return;
   if (c._runtimeUpdatePolicy != RuntimeUpdatePolicy.automatic) return;
   if (_isAutoSuppressed(c, version)) return;
   c._autoApplyPending = true;
@@ -1418,7 +1517,7 @@ Future<_RuntimeApplyOutcome> _runtimeAutoApplyImpl(
   AgentIntegrationController c,
   String version,
 ) async {
-  while (!c._disposed) {
+  while (!c._disposed && !c._webShutdownRequested) {
     if (c._runtimeUpdatePolicy != RuntimeUpdatePolicy.automatic) {
       return _RuntimeApplyOutcome.cancelled;
     }
@@ -1441,7 +1540,9 @@ Future<_RuntimeApplyOutcome> _runtimeAutoApplyImpl(
 
 Future<bool> _runtimeWaitForChatIdle(AgentIntegrationController c) {
   final chat = c._chatController;
-  if (c._disposed || c._mode != AgentMode.embedded) {
+  bool unavailable() =>
+      c._disposed || c._webShutdownRequested || c._mode != AgentMode.embedded;
+  if (unavailable()) {
     return Future<bool>.value(false);
   }
   if (chat == null) return Future<bool>.value(true);
@@ -1460,7 +1561,7 @@ Future<bool> _runtimeWaitForChatIdle(AgentIntegrationController c) {
       chat.removeListener(listener);
       return;
     }
-    if (c._disposed || c._mode != AgentMode.embedded) {
+    if (unavailable()) {
       cleanup();
       if (!completer.isCompleted) completer.complete(false);
       return;
@@ -1472,7 +1573,7 @@ Future<bool> _runtimeWaitForChatIdle(AgentIntegrationController c) {
   };
   chat.addListener(listener);
   // 挂载监听后复查一次，避免错过状态变化瞬间。
-  if (c._disposed || c._mode != AgentMode.embedded) {
+  if (unavailable()) {
     cleanup();
     if (!completer.isCompleted) completer.complete(false);
   } else if (chat.isIdleForRuntimeSwap) {
@@ -1641,7 +1742,7 @@ int _beginRuntimeOp(AgentIntegrationController c) {
 }
 
 bool _isRuntimeOpStale(AgentIntegrationController c, int id) =>
-    c._disposed || c._runtimeOpSeq != id;
+    c._disposed || c._webShutdownRequested || c._runtimeOpSeq != id;
 
 void _finishRuntimeOp(AgentIntegrationController c, int id) {
   if (c._runtimeOpSeq == id) {
