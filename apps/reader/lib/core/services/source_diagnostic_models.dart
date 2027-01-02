@@ -527,8 +527,13 @@ abstract final class SourceDiagnosticSanitizer {
 
   static String? _truncate(String? value, int max) {
     if (value == null) return null;
+    if (max <= 0) return '';
     if (value.length <= max) return value;
-    return value.substring(0, max);
+    var end = max;
+    // 不切断代理对：若截断点前一个 code unit 是高代理项，整体丢弃该字符。
+    final lastUnit = value.codeUnitAt(end - 1);
+    if (lastUnit >= 0xD800 && lastUnit <= 0xDBFF) end -= 1;
+    return value.substring(0, end);
   }
 }
 

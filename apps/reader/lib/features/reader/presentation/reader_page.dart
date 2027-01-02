@@ -10,6 +10,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../core/parser/offline_sample.dart';
 import '../../../core/parser/source_dispatch.dart';
+import '../../../core/services/source_diagnostic_models.dart';
 import '../data/reader_content_repository.dart';
 import '../data/reader_controller.dart';
 import '../data/reader_image_cache.dart';
@@ -30,6 +31,7 @@ import 'reader_theme.dart';
 import 'reader_toc_panel.dart';
 import 'region_status.dart';
 import 'source_log_sheet.dart';
+import 'source_diagnostics/source_diagnostic_action.dart';
 
 /// 阅读页：翻页、滚动和图文流共用目录、样式与阅读进度。
 class ReaderPage extends StatefulWidget {
@@ -136,6 +138,8 @@ class _ReaderPageState extends State<ReaderPage>
   String? _chapterError;
   String? _chapterErrorDetail;
   bool _chapterErrorCanRetry = true;
+  SourceDiagnosticController? _tocDiagnostic;
+  SourceDiagnosticController? _chapterDiagnostic;
   /// 顶栏刷新按钮 / F5 触发的刷新进行中：按钮换成进度环并防重入。
   bool _refreshing = false;
   /// 正常刷新当前章期间正文保持旧内容与阅读位置，不替换成加载状态。
@@ -276,6 +280,19 @@ class _ReaderPageState extends State<ReaderPage>
     _scrollFractionNotifier = ValueNotifier<double>(0);
     _scrollController = ScrollController(keepScrollOffset: false);
     _readBookState(startAt: widget.initialChapterIndex);
+    final services = widget.controller.content.services;
+    if (services != null) {
+      _tocDiagnostic = SourceDiagnosticController(
+        diagnosticStore: services.diagnosticStore,
+        issueQueue: services.sourceIssueQueue,
+        stage: SourceDiagnosticStages.toc,
+      );
+      _chapterDiagnostic = SourceDiagnosticController(
+        diagnosticStore: services.diagnosticStore,
+        issueQueue: services.sourceIssueQueue,
+        stage: SourceDiagnosticStages.content,
+      );
+    }
     unawaited(_loadImageSourceHeaders());
     // 书架上的提示条不应跟进阅读页、遮住底栏的翻章按钮。
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -435,6 +452,8 @@ class _ReaderPageState extends State<ReaderPage>
     _tocFocus.dispose();
     _styleFocus.dispose();
     _log.dispose();
+    _tocDiagnostic?.dispose();
+    _chapterDiagnostic?.dispose();
     super.dispose();
   }
 
@@ -3241,6 +3260,14 @@ class _ReaderPageState extends State<ReaderPage>
     // 只有在没有可读正文（或目录为空）时才由目录错误视图兜底。
     final tocUnavailable = toc == null || toc.isEmpty;
     if (_tocError != null && (_chapter == null || tocUnavailable)) {
+      final tocDiagnostic = _tocDiagnostic;
+      tocDiagnostic?.configure(
+        sourceRef: widget.book.sourceUrl,
+        sourceName: _sourceName,
+        title: _sourceName,
+        url: _sourceUrl.isNotEmpty ? _sourceUrl : widget.book.tocUrl,
+      );
+      final showTocDiagnostic = _tocErrorCanRetry && tocDiagnostic != null;
       return _buildStatus(
         RegionStatusKind.error,
         '目录加载失败',
@@ -3253,6 +3280,12 @@ class _ReaderPageState extends State<ReaderPage>
             : _handleBack,
         actionLabel: _tocErrorCanRetry ? '重试' : '返回',
         footer: SourceLogButton(log: _log, filter: '目录'),
+        secondaryAction: showTocDiagnostic
+            ? SourceDiagnosticButton(controller: tocDiagnostic)
+            : null,
+        actionNotice: showTocDiagnostic
+            ? SourceDiagnosticNotice(controller: tocDiagnostic)
+            : null,
       );
     }
     if (toc == null) {
@@ -3270,6 +3303,24 @@ class _ReaderPageState extends State<ReaderPage>
       );
     }
     if (_chapterError != null) {
+      final chapterDiagnostic = _chapterDiagnostic;
+      final currentToc = _toc;
+      final failedChapterUrl =
+          currentToc != null &&
+              _chapterIndex >= 0 &&
+              _chapterIndex < currentToc.length
+          ? currentToc[_chapterIndex].url
+          : '';
+      chapterDiagnostic?.configure(
+        sourceRef: widget.book.sourceUrl,
+        sourceName: _sourceName,
+        title: _sourceName,
+        url: failedChapterUrl.isNotEmpty
+            ? failedChapterUrl
+            : widget.book.bookUrl,
+      );
+      final showChapterDiagnostic =
+          _chapterErrorCanRetry && chapterDiagnostic != null;
       return _buildStatus(
         RegionStatusKind.error,
         '章节加载失败',
@@ -3280,6 +3331,12 @@ class _ReaderPageState extends State<ReaderPage>
         onAction: _chapterErrorCanRetry ? _retryChapter : _openTocFromStatus,
         actionLabel: _chapterErrorCanRetry ? '重试' : '返回目录',
         footer: SourceLogButton(log: _log, filter: '章节'),
+        secondaryAction: showChapterDiagnostic
+            ? SourceDiagnosticButton(controller: chapterDiagnostic)
+            : null,
+        actionNotice: showChapterDiagnostic
+            ? SourceDiagnosticNotice(controller: chapterDiagnostic)
+            : null,
       );
     }
     // 正常刷新当前章期间保留旧正文与阅读位置（不切换为加载状态视图）。
@@ -3392,6 +3449,8 @@ class _ReaderPageState extends State<ReaderPage>
     VoidCallback? onAction,
     String? actionLabel,
     Widget? footer,
+    Widget? secondaryAction,
+    Widget? actionNotice,
   }) {
     return Center(
       child: SingleChildScrollView(
@@ -3406,6 +3465,8 @@ class _ReaderPageState extends State<ReaderPage>
             description: description,
             onAction: onAction,
             actionLabel: actionLabel,
+            secondaryAction: secondaryAction,
+            actionNotice: actionNotice,
             showSpinner: !_imageMode,
             returnFocusNode: _readerFocus,
             child: footer == null

@@ -8,6 +8,7 @@ import '../../../core/models/static_source.dart';
 import '../../../core/parser/offline_sample.dart';
 import '../../../core/parser/parse_models.dart';
 import '../../../core/parser/search_merger.dart';
+import '../../../core/services/source_diagnostic_models.dart';
 import '../data/reader_content_repository.dart';
 import '../data/reader_controller.dart';
 import '../data/reader_models.dart';
@@ -19,6 +20,7 @@ import 'reader_theme.dart';
 import 'region_status.dart';
 import 'shelf_components.dart' show confirmShelfBookRemoval;
 import 'source_log_sheet.dart';
+import 'source_diagnostics/source_diagnostic_action.dart';
 
 /// 目录行最小高度（visual-spec 要求整行可点且高度不低于 49）。
 const double _chapterRowMinHeight = 49;
@@ -98,6 +100,8 @@ class _BookDetailPageState extends State<BookDetailPage> {
   String? _actionError;
   String? _actionNotice;
   String? _actionLogFilter;
+  SourceDiagnosticController? _infoDiagnostic;
+  SourceDiagnosticController? _directoryDiagnostic;
 
   /// 书源操作日志：只记固定中文阶段名、结果数与错误类型，不含地址或正文。
   final _log = SourceOperationLog();
@@ -111,6 +115,19 @@ class _BookDetailPageState extends State<BookDetailPage> {
   void initState() {
     super.initState();
     _initBook();
+    final services = _repository.services;
+    if (services != null) {
+      _infoDiagnostic = SourceDiagnosticController(
+        diagnosticStore: services.diagnosticStore,
+        issueQueue: services.sourceIssueQueue,
+        stage: SourceDiagnosticStages.bookInfo,
+      );
+      _directoryDiagnostic = SourceDiagnosticController(
+        diagnosticStore: services.diagnosticStore,
+        issueQueue: services.sourceIssueQueue,
+        stage: SourceDiagnosticStages.toc,
+      );
+    }
     _controller.addListener(_syncCurrentBook);
     if (widget.openSourcePicker) _scheduleSourcePicker();
   }
@@ -142,6 +159,8 @@ class _BookDetailPageState extends State<BookDetailPage> {
     _directoryFocus.dispose();
     _readFocus.dispose();
     _log.dispose();
+    _infoDiagnostic?.dispose();
+    _directoryDiagnostic?.dispose();
     super.dispose();
   }
 
@@ -463,6 +482,7 @@ class _BookDetailPageState extends State<BookDetailPage> {
             unavailable.add((
               sourceName: sourceSearchDisplayName(source),
               reason: reason,
+              sourceKey: source.sourceKey.trim(),
             ));
           }
         }
@@ -556,6 +576,8 @@ class _BookDetailPageState extends State<BookDetailPage> {
       _sourceSearchIssues,
       log: _log,
       logFilter: '换源',
+      diagnosticStore: _repository.services?.diagnosticStore,
+      issueQueue: _repository.services?.sourceIssueQueue,
     ),
     child: const Text('查看明细'),
   );
@@ -971,6 +993,22 @@ class _BookDetailPageState extends State<BookDetailPage> {
     );
     final palette = ModuPalette.of(context);
     final overview = _firstText(_info?.intro, _entry.intro, _book.intro);
+    final infoRetry = _canRetry(_infoError);
+    final infoDiagnostic = _infoDiagnostic;
+    infoDiagnostic?.configure(
+      sourceRef: _book.sourceUrl,
+      sourceName: _sourceName,
+      title: _sourceName,
+      url: _ref.bookUrl,
+    );
+    final directoryRetry = _canRetry(_directoryError);
+    final directoryDiagnostic = _directoryDiagnostic;
+    directoryDiagnostic?.configure(
+      sourceRef: _book.sourceUrl,
+      sourceName: _sourceName,
+      title: _sourceName,
+      url: _book.tocUrl.trim().isNotEmpty ? _book.tocUrl : _book.bookUrl,
+    );
 
     return [
       BookResultRow(
@@ -988,7 +1026,13 @@ class _BookDetailPageState extends State<BookDetailPage> {
         showSpinner: false,
         message: _loadingInfo ? '正在加载书籍信息…' : '书籍信息加载失败',
         description: _loadError(_infoError),
-        onAction: _canRetry(_infoError) ? _retryInfo : null,
+        onAction: infoRetry ? _retryInfo : null,
+        secondaryAction: infoRetry && infoDiagnostic != null
+            ? SourceDiagnosticButton(controller: infoDiagnostic)
+            : null,
+        actionNotice: infoRetry && infoDiagnostic != null
+            ? SourceDiagnosticNotice(controller: infoDiagnostic)
+            : null,
         fallbackFocusNode: _readFocus,
       ),
       if (_infoError != null) _logLink('详情'),
@@ -1036,7 +1080,19 @@ class _BookDetailPageState extends State<BookDetailPage> {
             ? '目录加载失败'
             : '暂无可读章节',
         description: _loadError(_directoryError),
-        onAction: _canRetry(_directoryError) ? _retryDirectory : null,
+        onAction: directoryRetry ? _retryDirectory : null,
+        secondaryAction:
+            _directoryError != null &&
+                directoryRetry &&
+                directoryDiagnostic != null
+            ? SourceDiagnosticButton(controller: directoryDiagnostic)
+            : null,
+        actionNotice:
+            _directoryError != null &&
+                directoryRetry &&
+                directoryDiagnostic != null
+            ? SourceDiagnosticNotice(controller: directoryDiagnostic)
+            : null,
         showSpinner: false,
         returnFocusNode: _directoryFocus,
         fallbackFocusNode: _sourceFocus,

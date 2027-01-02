@@ -32,6 +32,7 @@ import 'logging_source_http_client.dart';
 import 'source_checker.dart';
 import 'source_debugger.dart';
 import 'source_diagnostic_store.dart';
+import 'source_issue_queue.dart';
 
 /// 默认 JS 求值器的执行位置。
 enum JsEvaluationMode {
@@ -104,7 +105,9 @@ class AppServices {
     this.discoverCatalogCache,
     this.browser,
     SourceDiagnosticStore? diagnosticStore,
-  }) : diagnosticStore = diagnosticStore ?? SourceDiagnosticStore();
+    SourceIssueQueue? sourceIssueQueue,
+  }) : diagnosticStore = diagnosticStore ?? SourceDiagnosticStore(),
+       sourceIssueQueue = sourceIssueQueue ?? SourceIssueQueue();
 
   final BookSourceRepository repository;
   final BookSourceValidator validator;
@@ -147,6 +150,13 @@ class AppServices {
   /// 未显式注入时使用新的 [SourceDiagnosticStore]；[withHostServices] 复制时
   /// 透传同一实例。仅内存结构，[close] 无需释放。
   final SourceDiagnosticStore diagnosticStore;
+
+  /// 书源问题待办队列（M2，内存，用户主动提交、DSH 认领）。
+  ///
+  /// 未显式注入时使用新的 [SourceIssueQueue]；[withHostServices] 复制时
+  /// 透传同一实例；[createDefaultAppServices] 支持注入。仅内存结构，
+  /// [close] 无需释放。
+  final SourceIssueQueue sourceIssueQueue;
 
   /// 所拥有的书源 WebView 实例（与 [parser] 共享同一实例，由 [close] 释放）。
   SourceWebView? get webView => parser.webView;
@@ -197,6 +207,7 @@ class AppServices {
     bool? staticExternalSources,
     BrowserService? browser,
     SourceDiagnosticStore? diagnosticStore,
+    SourceIssueQueue? sourceIssueQueue,
   }) {
     final host = AppServices(
       repository: repository,
@@ -215,6 +226,7 @@ class AppServices {
       discoverCatalogCache: discoverCatalogCache ?? this.discoverCatalogCache,
       browser: browser ?? this.browser,
       diagnosticStore: diagnosticStore ?? this.diagnosticStore,
+      sourceIssueQueue: sourceIssueQueue ?? this.sourceIssueQueue,
     );
     host._closeOwnedJsEvaluator = _closeOwnedJsEvaluator;
     return host;
@@ -273,6 +285,7 @@ AppServices createDefaultAppServices({
   SourceBrowserUiHost? browserUiHost,
   bool staticExternalSources = false,
   SourceDiagnosticStore? diagnosticStore,
+  SourceIssueQueue? sourceIssueQueue,
 }) {
   final effectiveCookieStore = cookieStore ?? InMemoryCookieStore();
   final effectiveLogStore =
@@ -422,6 +435,7 @@ AppServices createDefaultAppServices({
     ruleVariables: effectiveRuleVariables,
     staticExternalSources: staticExternalSources,
     diagnosticStore: diagnosticStore,
+    sourceIssueQueue: sourceIssueQueue,
   );
   if (jsEvaluator == null && effectiveJsEvaluator is JsExecutionEvaluator) {
     // 引擎与 parser 共用同一个实例，只登记一次关闭回调。
