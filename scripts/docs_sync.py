@@ -351,6 +351,7 @@ def fill_missing_sha256(repo: str, tag: str, semver: str, assets: dict[str, Asse
 
 
 def extract_section(body: str, heading: str) -> str | None:
+    """提取 heading 到下一个同级或更高级标题之间的正文（三级小节不会越界吞并）。"""
     lines = body.splitlines()
     start = None
     for index, line in enumerate(lines):
@@ -359,17 +360,25 @@ def extract_section(body: str, heading: str) -> str | None:
             break
     if start is None:
         return None
+    level = len(heading) - len(heading.lstrip("#"))
     collected: list[str] = []
     for line in lines[start:]:
-        if line.startswith("## "):
-            break
+        stripped = line.lstrip()
+        if stripped.startswith("#"):
+            marker = len(stripped) - len(stripped.lstrip("#"))
+            following = stripped[marker : marker + 1]
+            if marker <= level and (following == "" or following.isspace()):
+                break
         collected.append(line)
     return "\n".join(collected)
 
 
 def extract_summary(body: str) -> str:
-    """从 Release 说明提取本版内容摘要（自动发布格式为「## 本版更新」条目）。"""
-    for heading in ("## 本版更新", "## 本次改进"):
+    """从 Release 说明提取本版内容摘要。
+
+    优先取「### 亮点」，其次「### 更新内容」，再回退旧格式「## 本版更新」/「## 本次改进」。
+    """
+    for heading in ("### 亮点", "### 更新内容", "## 本版更新", "## 本次改进"):
         section = extract_section(body, heading)
         if section is None:
             continue

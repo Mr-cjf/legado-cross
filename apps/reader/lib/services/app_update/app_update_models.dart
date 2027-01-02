@@ -207,6 +207,206 @@ bool isAppUpdateNewer({
   return true;
 }
 
+/// 发行说明单条文本的最大字符数（按 Unicode 码点计，截断后含末尾省略号）。
+const int appReleaseNotesMaxItemLength = 120;
+
+/// 发行说明每组最多保留的条目数（亮点 / 更新内容 / 修复各自上限）。
+const int appReleaseNotesMaxItemsPerGroup = 5;
+
+const String _notesHighlightsHeading = '亮点';
+const String _notesUpdatesHeading = '更新内容';
+const String _notesFixesHeading = '修复';
+
+enum _AppReleaseNotesGroup { none, highlights, updates, fixes }
+
+final RegExp _releaseNotesHeadingPattern = RegExp(
+  r'^(#{1,6})[ \t]+(.*?)[ \t]*#*[ \t]*$',
+);
+final RegExp _releaseNotesBulletPattern = RegExp(r'^[-*+][ \t]+(.*)$');
+final RegExp _releaseNotesNumberPattern = RegExp(
+  r'^[0-9]{1,3}[.)、．][ \t]*(.*)$',
+);
+final RegExp _releaseNotesBareUrlPattern = RegExp(r'^https?://\S+$');
+final RegExp _releaseNotesLinkPattern = RegExp(r'^!?\[[^\]]*\]\([^)]*\)$');
+
+(int, String)? _parseReleaseNotesHeading(String line) {
+  final match = _releaseNotesHeadingPattern.firstMatch(line);
+  if (match == null) return null;
+  return (match.group(1)!.length, match.group(2)!.trim());
+}
+
+bool _isReleaseNotesChangelogHeading(String text) =>
+    text == '本版更新' || text == '本次改进';
+
+String? _parseReleaseNotesItem(String line) {
+  final bullet = _releaseNotesBulletPattern.firstMatch(line);
+  final raw = bullet != null
+      ? bullet.group(1)
+      : _releaseNotesNumberPattern.firstMatch(line)?.group(1);
+  if (raw == null) return null;
+  var text = raw.trim();
+  if (text.isEmpty) return null;
+  // 注释、表格与纯链接行不作为更新条目展示。
+  if (text.startsWith('<!--') || text.startsWith('|')) return null;
+  if (_releaseNotesLinkPattern.hasMatch(text) ||
+      _releaseNotesBareUrlPattern.hasMatch(text)) {
+    return null;
+  }
+  if (text.runes.length > appReleaseNotesMaxItemLength) {
+    final head = String.fromCharCodes(
+      text.runes.take(appReleaseNotesMaxItemLength - 1),
+    );
+    text = '$head…';
+  }
+  return text;
+}
+
+AppReleaseNotes? _parseAppReleaseNotes(String body) {
+  if (body.trim().isEmpty) return null;
+  final highlights = <String>[];
+  final updates = <String>[];
+  final fixes = <String>[];
+  var inChangelog = false;
+  var group = _AppReleaseNotesGroup.none;
+  var inHtmlComment = false;
+  for (final rawLine in body.split('\n')) {
+    final line = rawLine.endsWith('\r')
+        ? rawLine.substring(0, rawLine.length - 1)
+        : rawLine;
+    final trimmed = line.trim();
+    if (inHtmlComment) {
+      if (trimmed.contains('-->')) inHtmlComment = false;
+      continue;
+    }
+    if (trimmed.isEmpty) continue;
+    if (trimmed.startsWith('<!--')) {
+      if (!trimmed.contains('-->')) inHtmlComment = true;
+      continue;
+    }
+    final heading = _parseReleaseNotesHeading(trimmed);
+    if (heading != null) {
+      final (level, text) = heading;
+      if (level <= 2) {
+        inChangelog = level == 2 && _isReleaseNotesChangelogHeading(text);
+        if (inChangelog) {
+          // 旧格式（无三级小节）下所有条目归入「更新内容」。
+          group = _AppReleaseNotesGroup.updates;
+        } else if (level == 2 && text == _notesHighlightsHeading) {
+          // 兼容旧契约：顶级「## 亮点」小节。
+          group = _AppReleaseNotesGroup.highlights;
+        } else {
+          group = _AppReleaseNotesGroup.none;
+        }
+      } else if (level == 3) {
+        if (inChangelog) {
+          group = switch (text) {
+            _notesHighlightsHeading => _AppReleaseNotesGroup.highlights,
+            _notesUpdatesHeading => _AppReleaseNotesGroup.updates,
+            _notesFixesHeading => _AppReleaseNotesGroup.fixes,
+            _ => _AppReleaseNotesGroup.none,
+          };
+        } else {
+          group = _AppReleaseNotesGroup.none;
+        }
+      }
+      continue;
+    }
+    if (group == _AppReleaseNotesGroup.none) continue;
+    final item = _parseReleaseNotesItem(trimmed);
+    if (item == null) continue;
+    final target = switch (group) {
+      _AppReleaseNotesGroup.highlights => highlights,
+      _AppReleaseNotesGroup.updates => updates,
+      _AppReleaseNotesGroup.fixes => fixes,
+      _AppReleaseNotesGroup.none => null,
+    };
+    if (target == null) continue;
+    if (target.length >= appReleaseNotesMaxItemsPerGroup) continue;
+    if (target.contains(item)) continue;
+    target.add(item);
+  }
+  if (highlights.isEmpty && updates.isEmpty && fixes.isEmpty) return null;
+  return AppReleaseNotes(
+    highlights: List<String>.unmodifiable(highlights),
+    updates: List<String>.unmodifiable(updates),
+    fixes: List<String>.unmodifiable(fixes),
+  );
+}
+
+bool _sameReleaseNoteList(List<String> a, List<String> b) {
+  if (identical(a, b)) return true;
+  if (a.length != b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    if (a[i] != b[i]) return false;
+  }
+  return true;
+}
+
+/// 一次官方发行版的更新说明（亮点 / 更新内容 / 修复）。
+///
+/// 由 Release body（Markdown）解析而来：
+/// - 「## 本版更新」为二级小节，其下可有三级小节「### 亮点」「### 更新内容」
+///   「### 修复」；空组不产生条目；
+/// - 旧格式回退：「## 本版更新」下没有三级小节的列表条目全部归入
+///   [updates]；兼容旧契约的顶级「## 亮点」小节归入 [highlights]；
+/// - 列表项以 `- ` / `* ` / `+ ` / 数字序号（`1.`、`1)`、`1、`）开头，
+///   去前缀、去首尾空白、去空行、去重；忽略其他小节、注释、表格与纯链接行；
+/// - 单条超过 [appReleaseNotesMaxItemLength] 字截断并附省略号，每组最多
+///   [appReleaseNotesMaxItemsPerGroup] 条。
+class AppReleaseNotes {
+  const AppReleaseNotes({
+    this.highlights = const <String>[],
+    this.updates = const <String>[],
+    this.fixes = const <String>[],
+  });
+
+  /// 亮点 / 价值点列表（`### 亮点`）。
+  final List<String> highlights;
+
+  /// 更新内容列表（`### 更新内容`，或旧格式「## 本版更新」下的全部条目）。
+  final List<String> updates;
+
+  /// 修复列表（`### 修复`）。
+  final List<String> fixes;
+
+  /// 全部更新条目（[updates] 后接 [fixes]）。
+  List<String> get changes => <String>[...updates, ...fixes];
+
+  /// 三组均为空。
+  bool get isEmpty => highlights.isEmpty && updates.isEmpty && fixes.isEmpty;
+
+  /// 至少有一组非空。
+  bool get isNotEmpty => !isEmpty;
+
+  /// 从 Release body 解析更新说明；无有效内容或解析异常时返回 `null`。
+  static AppReleaseNotes? tryParseBody(String body) {
+    try {
+      return _parseAppReleaseNotes(body);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is AppReleaseNotes &&
+      _sameReleaseNoteList(other.highlights, highlights) &&
+      _sameReleaseNoteList(other.updates, updates) &&
+      _sameReleaseNoteList(other.fixes, fixes);
+
+  @override
+  int get hashCode => Object.hash(
+    Object.hashAll(highlights),
+    Object.hashAll(updates),
+    Object.hashAll(fixes),
+  );
+
+  @override
+  String toString() =>
+      'AppReleaseNotes(highlights: $highlights, updates: $updates, '
+      'fixes: $fixes)';
+}
+
 /// 一个可用的官方发行版。
 class AppRelease {
   const AppRelease({
@@ -215,6 +415,7 @@ class AppRelease {
     required this.url,
     required this.sizeBytes,
     required this.sha256,
+    this.notes,
   });
 
   /// 外链型发行（iOS）：无应用内资产，仅携带官方发布页地址。
@@ -224,12 +425,14 @@ class AppRelease {
   factory AppRelease.externalReleasePage({
     required AppVersion version,
     required String tag,
+    AppReleaseNotes? notes,
   }) => AppRelease(
     version: version,
     tag: tag,
     url: appUpdateReleasePageUri(tag),
     sizeBytes: 0,
     sha256: '',
+    notes: notes,
   );
 
   final AppVersion version;
@@ -247,6 +450,15 @@ class AppRelease {
   /// 资产 SHA-256，64 位小写十六进制；外链型发行为空串。
   final String sha256;
 
+  /// 更新说明（亮点 / 更新内容 / 修复）；发行体无有效说明时为 `null`。
+  final AppReleaseNotes? notes;
+
+  /// 亮点列表；无说明时为空列表。
+  List<String> get highlights => notes?.highlights ?? const <String>[];
+
+  /// 全部更新条目（更新内容 + 修复）；无说明时为空列表。
+  List<String> get changes => notes?.changes ?? const <String>[];
+
   /// 是否存在需要下载与校验的应用内资产；外链型发行（iOS）为 `false`。
   bool get hasDownloadAsset => sizeBytes > 0 && sha256.isNotEmpty;
 
@@ -257,13 +469,15 @@ class AppRelease {
       other.tag == tag &&
       other.url == url &&
       other.sizeBytes == sizeBytes &&
-      other.sha256 == sha256;
+      other.sha256 == sha256 &&
+      other.notes == notes;
 
   @override
-  int get hashCode => Object.hash(version, tag, url, sizeBytes, sha256);
+  int get hashCode => Object.hash(version, tag, url, sizeBytes, sha256, notes);
 
   @override
-  String toString() => 'AppRelease($version,$tag,$sizeBytes,$sha256)';
+  String toString() =>
+      'AppRelease($version,$tag,$sizeBytes,$sha256,notes: $notes)';
 }
 
 /// `install` 的返回值（Android 原生侧语义）。

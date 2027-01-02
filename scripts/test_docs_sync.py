@@ -367,5 +367,59 @@ class SyncManifestTest(unittest.TestCase):
         self.assertTrue((self.root / docs_sync.PREVIEW_MANIFEST).is_file())
 
 
+class ExtractSummaryTest(unittest.TestCase):
+    def test_优先从三级亮点取两条摘要并去_conventional_前缀(self) -> None:
+        body = "\n".join(
+            [
+                "## 本版更新",
+                "",
+                "### 亮点",
+                "",
+                "- feat: 亮点甲",
+                "- 亮点乙",
+                "- 亮点丙",
+                "",
+                "### 更新内容",
+                "",
+                "- 更新甲",
+                "- 更新乙",
+                "",
+                "### 修复",
+                "",
+                "- 修复甲",
+                "- 修复乙",
+            ]
+        )
+        self.assertEqual(docs_sync.extract_summary(body), "亮点甲；亮点乙")
+
+    def test_无亮点时回退更新内容且不串入修复(self) -> None:
+        body = "\n".join(
+            [
+                "## 本版更新",
+                "",
+                "### 更新内容",
+                "",
+                "- 新功能甲",
+                "- 新功能乙",
+                "",
+                "### 修复",
+                "",
+                "- 修复甲",
+                "- 修复乙",
+            ]
+        )
+        self.assertEqual(docs_sync.extract_summary(body), "新功能甲；新功能乙")
+
+    def test_无三级小节时回退旧版本版更新列表(self) -> None:
+        body = (
+            "## 本版更新\n\n- 旧格式一\n- 旧格式二\n- 旧格式三\n\n"
+            "## 下载资产\n\n- 忽略\n"
+        )
+        self.assertEqual(docs_sync.extract_summary(body), "旧格式一；旧格式二")
+
+    def test_无任何小节时返回默认摘要(self) -> None:
+        self.assertEqual(docs_sync.extract_summary("# 标题\n\n正文"), "内容见 Release 说明")
+
+
 if __name__ == "__main__":
     unittest.main()
