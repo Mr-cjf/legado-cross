@@ -223,6 +223,7 @@ import 'js_font_bridge.dart';
 import 'js_interpreter_cache.dart';
 import 'js_async_host.dart';
 import 'js_browser_await_bridge.dart';
+import 'js_browser_ui_bridge.dart';
 import 'js_book_variable_store.dart';
 import 'js_crypto_bridge.dart';
 import 'js_disk_cache.dart';
@@ -259,6 +260,7 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
     this.httpClient,
     this.webView,
     this.browserAwaitHost,
+    this.browserUiHost,
     this.sourceFormToast,
     this.onToast,
     this.enableToast = false,
@@ -342,6 +344,14 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
   /// 实现 [SourceBrowserAwaitHost]，`java.startBrowserAwait` 也走该宿主。
   /// 为 null 时回退 [webView]（若其实现 [SourceBrowserAwaitHost]）。
   final SourceBrowserAwaitHost? browserAwaitHost;
+
+  /// `java.showBrowser` / `java.openUrl` / `java.openVideoPlayer` 使用的
+  /// 浏览器界面类宿主。
+  ///
+  /// 为 null 时不注入这三个成员之外的降级路径：只要书源来源可校验就绑定
+  /// 成员，调用时以 `E_CAPABILITY_UNSUPPORTED` 明确拒绝（与
+  /// `java.startBrowserAwait` 一致）。
+  final SourceBrowserUiHost? browserUiHost;
 
   /// 表单本地求值会话的受限 `java.toast` 消息回调。
   ///
@@ -976,6 +986,19 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
         webViewBridge.handle,
         timeout: webViewBridge.hostTimeout,
       );
+      // `java.webViewGetSource` / `java.webViewGetOverrideUrl`：与 `webView`
+      // 共用同一桥实例与渲染预算，联网加载需适配器实现
+      // [SourceWebViewUrlLoader]，否则调用时以 `E_CAPABILITY_UNSUPPORTED` 拒绝。
+      javaBridge[JsWebViewBridge.getSourceMemberName] = asyncHost.bind(
+        JsWebViewBridge.getSourceMemberName,
+        webViewBridge.handleGetSource,
+        timeout: webViewBridge.hostTimeout,
+      );
+      javaBridge[JsWebViewBridge.getOverrideUrlMemberName] = asyncHost.bind(
+        JsWebViewBridge.getOverrideUrlMemberName,
+        webViewBridge.handleGetOverrideUrl,
+        timeout: webViewBridge.hostTimeout,
+      );
     }
     // 浏览器人机验证桥：`java.startBrowserAwait(url, title)`。与 WebView 桥
     // 使用相同的书源来源解析与同源上下文；只要来源可校验就绑定（即使未注入
@@ -988,6 +1011,31 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
         JsBrowserAwaitBridge.memberName,
         browserAwaitBridge.handle,
         timeout: browserAwaitBridge.hostTimeout,
+      );
+      // `java.startBrowser(url, title?)`：复用同一宿主打开浏览器窗口但不
+      // 等待用户操作，立即返回 null。
+      javaBridge[JsBrowserAwaitBridge.startBrowserMemberName] = asyncHost.bind(
+        JsBrowserAwaitBridge.startBrowserMemberName,
+        browserAwaitBridge.handleStartBrowser,
+        timeout: browserAwaitBridge.hostTimeout,
+      );
+    }
+    // 浏览器界面类桥：`java.showBrowser` / `java.openUrl` /
+    // `java.openVideoPlayer`。来源可校验就绑定，未注入宿主时调用以
+    // `E_CAPABILITY_UNSUPPORTED` 明确拒绝。
+    final browserUiBridge = _browserUiBridgeFor(context, onHostError);
+    if (browserUiBridge != null) {
+      javaBridge[JsBrowserUiBridge.showBrowserMemberName] = asyncHost.bind(
+        JsBrowserUiBridge.showBrowserMemberName,
+        browserUiBridge.handleShowBrowser,
+      );
+      javaBridge[JsBrowserUiBridge.openUrlMemberName] = asyncHost.bind(
+        JsBrowserUiBridge.openUrlMemberName,
+        browserUiBridge.handleOpenUrl,
+      );
+      javaBridge[JsBrowserUiBridge.openVideoPlayerMemberName] = asyncHost.bind(
+        JsBrowserUiBridge.openVideoPlayerMemberName,
+        browserUiBridge.handleOpenVideoPlayer,
       );
     }
     // 表单本地会话的受限 toast 桥：只在显式注入 [sourceFormToast] 时追加
@@ -1129,6 +1177,7 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
       httpBridge?.close();
       webViewBridge?.close();
       browserAwaitBridge?.close();
+      browserUiBridge?.close();
       asyncHost.close();
     }
 
@@ -1937,6 +1986,33 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
         onError: onHostError,
       );
     } on JsBrowserAwaitBridgeException {
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 按当前规则上下文构造浏览器界面类桥；来源不可校验时返回 null
+  /// （不注入 `showBrowser` / `openUrl` / `openVideoPlayer` 成员）。
+  ///
+  /// 来源解析与 [_webViewBridgeFor] 相同：非空 `sourceUrl` 可解析为合法的
+  /// http(s) 基址。宿主可为 null（调用时以 `E_CAPABILITY_UNSUPPORTED`
+  /// 明确拒绝）。
+  JsBrowserUiBridge? _browserUiBridgeFor(
+    RuleContext context,
+    void Function(String code, String member)? onHostError,
+  ) {
+    final raw = (context.sourceUrl ?? '').trim();
+    if (raw.isEmpty) return null;
+    final baseUri = Uri.tryParse(raw);
+    if (baseUri == null) return null;
+    try {
+      return JsBrowserUiBridge(
+        host: browserUiHost,
+        sourceUri: baseUri,
+        onError: onHostError,
+      );
+    } on JsBrowserUiBridgeException {
       return null;
     } catch (_) {
       return null;

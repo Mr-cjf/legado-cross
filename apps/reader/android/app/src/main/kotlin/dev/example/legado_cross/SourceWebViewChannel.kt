@@ -34,16 +34,23 @@ import java.util.Locale
  * 仅在用户点击「完成」时读取 CookieManager 回传 `{cookie}`，用户取消/dismiss 返回
  * `cancelled`，超时返回 `timeout`，渲染进程退出返回 `renderFailed`；同一 URL 的并发
  * 请求共享同一次弹窗与结果，不同 URL 则返回 `busy`。
+ *
+ * 联网加载（`loadUrl`）：使用独立的 `activeLoad` 槽位，以新建的离屏 WebView 加载已校验的
+ * 公开 http(s) URL（允许联网、禁用本地文件与 JS 接口），加载完成后取 DOM / 可选脚本结果，
+ * 并回传观测到的重定向 URL（`overrideUrl`）；同一时刻仅允许一次活跃加载，超时 / 取消 /
+ * 渲染进程退出与离屏渲染同口径回复。
  */
 class SourceWebViewChannel(private val activity: Activity) : MethodChannel.MethodCallHandler {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var active: Pending? = null
+    private var activeLoad: LoadPending? = null
     private var activeBrowser: BrowserSession? = null
     private var disposed = false
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
             "render" -> return handleRender(call, result)
+            "loadUrl" -> return handleLoadUrl(call, result)
             "cancel", "close" -> return handleCancel(call, result)
             "openBrowserAwait" -> return handleOpenBrowserAwait(call, result)
             "cancelBrowserAwait" -> return handleCancelBrowserAwait(call, result)
@@ -93,7 +100,164 @@ class SourceWebViewChannel(private val activity: Activity) : MethodChannel.Metho
         if (entry != null && (requestId == null || entry.requestId == requestId)) {
             finish(entry, code = "cancelled", message = "Source WebView render cancelled")
         }
+        val load = activeLoad
+        if (load != null && (requestId == null || load.requestId == requestId)) {
+            finishLoad(load, code = "cancelled", message = "Source WebView load cancelled")
+        }
         result.success(null)
+    }
+
+    /** 联网加载：校验公开 http(s) URL 后，用离屏 WebView 加载并取 DOM / 脚本结果 / 重定向 URL。 */
+    private fun handleLoadUrl(call: MethodCall, result: MethodChannel.Result) {
+        if (disposed) return result.error("disposed", "Source WebView channel disposed", null)
+        if (activeLoad != null) return result.error("busy", "Source WebView load busy", null)
+        val args = call.arguments as? Map<*, *>
+            ?: return result.error("invalidRequest", "loadUrl requires arguments", null)
+        val urlRaw = args["url"] as? String
+            ?: return result.error("invalidRequest", "loadUrl requires a public http(s) url", null)
+        val url = parsePublicBrowserUrl(urlRaw)
+            ?: return result.error("invalidRequest", "loadUrl requires a public http(s) url", null)
+        val script = args["script"] as? String
+        if (args["script"] != null && script == null) {
+            return result.error("invalidRequest", "Invalid load script", null)
+        }
+        if (script != null && utf8Bytes(script) > MAX_SCRIPT_BYTES) {
+            return result.error("payloadTooLarge", "Source load input too large", null)
+        }
+        val timeoutMs = when (val raw = args["timeoutMs"]) {
+            null -> DEFAULT_TIMEOUT_MS
+            is Number -> raw.toLong().coerceIn(MIN_TIMEOUT_MS, MAX_TIMEOUT_MS)
+            else -> return result.error("invalidRequest", "Invalid timeoutMs", null)
+        }
+        val requestId = args["requestId"] as? String
+        val entry = LoadPending(requestId, result, script?.takeIf { it.isNotBlank() })
+        entry.initialUrl = url
+        activeLoad = entry
+        val timeout = Runnable { finishLoad(entry, code = "timeout", message = "Source load timed out") }
+        entry.timeout = timeout
+        mainHandler.postDelayed(timeout, timeoutMs)
+        try {
+            startLoad(entry, url)
+        } catch (e: Exception) {
+            finishLoad(entry, code = "renderFailed", message = "Unable to create source WebView")
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun startLoad(entry: LoadPending, url: String) {
+        val webView = WebView(activity)
+        entry.webView = webView
+        webView.settings.apply {
+            javaScriptEnabled = true // 取 DOM / 执行可选脚本所必需
+            domStorageEnabled = true // 联网页面自身存储；不使用本地文件访问
+            databaseEnabled = false; saveFormData = false
+            loadsImagesAutomatically = false
+            blockNetworkLoads = false
+            allowFileAccess = false; allowContentAccess = false
+            allowFileAccessFromFileURLs = false; allowUniversalAccessFromFileURLs = false
+            javaScriptCanOpenWindowsAutomatically = false; setSupportMultipleWindows(false)
+            setGeolocationEnabled(false)
+            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) safeBrowsingEnabled = false
+        }
+        // 不添加任何 JavascriptInterface，并移除旧版 WebView 内建桥接对象。
+        for (name in arrayOf("searchBoxJavaBridge_", "accessibility", "accessibilityTraversal")) {
+            webView.removeJavascriptInterface(name)
+        }
+        webView.webChromeClient = WebChromeClient()
+        webView.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean =
+                recordLoadNavigation(entry, request?.url?.toString())
+
+            override fun shouldOverrideUrlLoading(view: WebView?, target: String?): Boolean =
+                recordLoadNavigation(entry, target)
+
+            override fun onPageFinished(view: WebView?, loadedUrl: String?) {
+                view?.let { onLoadReady(entry, it, loadedUrl) }
+            }
+
+            override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
+                if (request?.isForMainFrame == true) {
+                    finishLoad(entry, code = "renderFailed", message = "Source page failed to load")
+                }
+            }
+
+            override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                finishLoad(entry, code = "renderFailed", message = "Source renderer stopped")
+                return true
+            }
+        }
+        webView.loadUrl(url)
+    }
+
+    /**
+     * 记录联网加载中的重定向 / 导航目标：只放行公开 http(s) 地址，其余 scheme 一律拦截；
+     * 与初始地址不同的目标记为 `overrideUrl` 并继续加载（取最终页面 DOM）。
+     */
+    private fun recordLoadNavigation(entry: LoadPending, target: String?): Boolean {
+        if (target.isNullOrEmpty()) return true
+        if (parsePublicBrowserUrl(target) == null) return true
+        if (target != entry.initialUrl) entry.overrideUrl = target
+        return false
+    }
+
+    private fun onLoadReady(entry: LoadPending, webView: WebView, loadedUrl: String?) {
+        if (entry.finished || entry.started) return
+        entry.started = true
+        if (!loadedUrl.isNullOrEmpty() && loadedUrl != entry.initialUrl) {
+            entry.overrideUrl = loadedUrl
+        }
+        val script = entry.script
+        if (script == null) {
+            collectLoadHtml(entry, webView)
+            return
+        }
+        webView.evaluateJavascript(buildScript(script)) { raw ->
+            if (entry.finished) return@evaluateJavascript
+            val (ok, value) = parseEnvelope(raw)
+            if (!ok) {
+                finishLoad(entry, code = "renderFailed", message = "Source script execution failed")
+            } else {
+                entry.scriptResult = value
+                collectLoadHtml(entry, webView)
+            }
+        }
+    }
+
+    private fun collectLoadHtml(entry: LoadPending, webView: WebView) {
+        webView.evaluateJavascript(DOM_SCRIPT) { raw ->
+            if (entry.finished) return@evaluateJavascript
+            val (ok, html) = parseEnvelope(raw)
+            if (!ok) {
+                finishLoad(entry, code = "renderFailed", message = "Source DOM collection failed")
+                return@evaluateJavascript
+            }
+            val dom = html ?: ""
+            val result = entry.scriptResult
+            if (utf8Bytes(dom) > MAX_HTML_BYTES || (result != null && utf8Bytes(result) > MAX_RESULT_BYTES)) {
+                finishLoad(entry, code = "payloadTooLarge", message = "Source load output too large")
+            } else {
+                finishLoad(entry, payload = mapOf(
+                    "html" to dom,
+                    "overrideUrl" to entry.overrideUrl,
+                    "result" to result,
+                ))
+            }
+        }
+    }
+
+    private fun finishLoad(entry: LoadPending, payload: Any? = null, code: String? = null, message: String? = null) {
+        if (entry.finished) return
+        entry.finished = true
+        entry.timeout?.let { mainHandler.removeCallbacks(it) }
+        if (activeLoad === entry) activeLoad = null
+        entry.webView?.let { destroyWebView(it) }
+        entry.webView = null
+        try {
+            if (code == null) entry.result.success(payload) else entry.result.error(code, message ?: code, null)
+        } catch (e: RuntimeException) {
+            // Flutter 引擎销毁后忽略迟到回复。
+        }
     }
 
     /**
@@ -352,6 +516,8 @@ class SourceWebViewChannel(private val activity: Activity) : MethodChannel.Metho
         disposed = true
         active?.let { finish(it, code = "disposed", message = "Source WebView channel disposed") }
         active = null
+        activeLoad?.let { finishLoad(it, code = "cancelled", message = "Source WebView load cancelled") }
+        activeLoad = null
         activeBrowser?.let { finishBrowser(it, code = "cancelled", message = "Browser await cancelled") }
         activeBrowser = null
         mainHandler.removeCallbacksAndMessages(null)
@@ -646,6 +812,20 @@ class SourceWebViewChannel(private val activity: Activity) : MethodChannel.Metho
     ) {
         var webView: WebView? = null; var timeout: Runnable? = null
         var started = false; var finished = false; var scriptResult: String? = null
+    }
+
+    private class LoadPending(
+        val requestId: String?,
+        val result: MethodChannel.Result,
+        val script: String?,
+    ) {
+        var webView: WebView? = null
+        var timeout: Runnable? = null
+        var started = false
+        var finished = false
+        var scriptResult: String? = null
+        var overrideUrl: String? = null
+        var initialUrl: String = ""
     }
 
     private class BrowserSession(val url: String) {

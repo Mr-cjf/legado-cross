@@ -315,8 +315,7 @@ List<AwaitCookiePair> filterAwaitPreloadCookies(
 ) {
   return <AwaitCookiePair>[
     for (final cookie in cookies)
-      if (cookie.name.trim().toLowerCase() !=
-          kInAppWebViewAwaitClearanceCookie)
+      if (cookie.name.trim().toLowerCase() != kInAppWebViewAwaitClearanceCookie)
         cookie,
   ];
 }
@@ -352,7 +351,8 @@ AwaitAutoPassOutcome evaluateAwaitAutoPass({
 }) {
   final challengeTitle = isInAppWebViewChallengePageTitle(pageTitle);
   final observation = parseAwaitObservation(scriptResult);
-  final observed = sawChallenge ||
+  final observed =
+      sawChallenge ||
       challengeTitle ||
       observation == InAppWebViewChallengeObservation.challenge;
   if (challengeTitle) {
@@ -448,7 +448,8 @@ bool _isUsableCookieValue(String value) {
 }
 
 /// 统一 Dart 书源人机验证宿主实现。
-class InAppWebViewSourceBrowserAwaitHost implements SourceBrowserAwaitHost {
+class InAppWebViewSourceBrowserAwaitHost
+    implements SourceBrowserAwaitHost, SourceBrowserUiHost {
   InAppWebViewSourceBrowserAwaitHost({
     this.navigatorKey,
     this.platform,
@@ -594,6 +595,69 @@ class InAppWebViewSourceBrowserAwaitHost implements SourceBrowserAwaitHost {
     );
   }
 
+  @override
+  bool get supportsBrowserUi =>
+      _capabilities.browserAwait.isAvailable &&
+      navigatorKey?.currentState != null;
+
+  @override
+  Future<void> showBrowser(SourceBrowserUiRequest request) =>
+      _openBrowserWindow(request);
+
+  @override
+  Future<void> openUrl(SourceBrowserUiRequest request) =>
+      _openBrowserWindow(request);
+
+  @override
+  Future<void> openVideoPlayer(SourceBrowserUiRequest request) =>
+      _openBrowserWindow(request);
+
+  /// 打开内置浏览器窗口（不等待用户操作，立即返回）。
+  ///
+  /// 当前实现策略：`showBrowser` / `openUrl` / `openVideoPlayer` 统一用内置
+  /// WebView 对话框承载目标地址（无 `url_launcher` 依赖；视频地址由 WebView
+  /// 内置播放器播放）。目标必须是公网 http(s) 地址；无 navigator 或平台不
+  /// 支持时抛 `browserUnavailable`。
+  Future<void> _openBrowserWindow(SourceBrowserUiRequest request) async {
+    if (!supportsBrowserUi) {
+      throw awaitFailureException(InAppWebViewAwaitFailure.unavailable);
+    }
+    final navigator = navigatorKey?.currentState;
+    if (navigator == null) {
+      throw awaitFailureException(InAppWebViewAwaitFailure.unavailable);
+    }
+    final parsed = Uri.tryParse(request.url.trim());
+    if (parsed == null ||
+        !parsed.hasScheme ||
+        parsed.userInfo.isNotEmpty ||
+        !isPublicBrowserAwaitHost(parsed)) {
+      throw const SourceWebViewException(
+        SourceWebViewErrorCode.invalidRequest,
+        '浏览器地址无效',
+      );
+    }
+    final title = request.title.trim().isEmpty
+        ? _defaultBrowserTitle(request.action)
+        : request.title.trim();
+    final route = DialogRoute<void>(
+      context: navigator.context,
+      builder: (context) =>
+          _InAppWebViewBrowserDialog(url: parsed.toString(), title: title),
+    );
+    unawaited(navigator.push<void>(route));
+  }
+
+  /// 默认窗口标题（调用方未提供 title 时）。
+  static String _defaultBrowserTitle(SourceBrowserUiAction action) {
+    switch (action) {
+      case SourceBrowserUiAction.openVideoPlayer:
+        return '视频播放';
+      case SourceBrowserUiAction.openUrl:
+      case SourceBrowserUiAction.showBrowser:
+        return '浏览器';
+    }
+  }
+
   /// 结束会话：一次性完成、移除路由并回复等待方。
   void _finishSession(
     _BrowserAwaitSession session, {
@@ -639,9 +703,7 @@ class InAppWebViewSourceBrowserAwaitHost implements SourceBrowserAwaitHost {
   /// 读取验证地址当前的 `cf_clearance` 旧值；读取失败按无旧值处理。
   Future<String?> _readClearanceSnapshot(String url) async {
     try {
-      final cookies = await _cookieManagerInstance.getCookies(
-        url: WebUri(url),
-      );
+      final cookies = await _cookieManagerInstance.getCookies(url: WebUri(url));
       return awaitClearanceCookieValue(awaitCookiePairs(cookies));
     } catch (_) {
       return null;
@@ -848,12 +910,11 @@ class _InAppWebViewAwaitDialogState extends State<_InAppWebViewAwaitDialog> {
       );
       // DOM 路径：标题仍是挑战页时不必执行脚本（本轮只会被记为见过挑战态），
       // 否则执行脚本观察挑战态 / 挑战是否已消失。
-      final Object? result =
-          isInAppWebViewChallengePageTitle(_pageTitle)
-              ? null
-              : await controller.evaluateJavascript(
-                  source: kInAppWebViewAutoDetectScript,
-                );
+      final Object? result = isInAppWebViewChallengePageTitle(_pageTitle)
+          ? null
+          : await controller.evaluateJavascript(
+              source: kInAppWebViewAutoDetectScript,
+            );
       if (!mounted || _disposed || _finishing) return;
       final decision = evaluateAwaitAutoPass(
         sawChallenge: _sawChallenge,
@@ -1014,6 +1075,88 @@ class _InAppWebViewAwaitDialogState extends State<_InAppWebViewAwaitDialog> {
               ),
             ],
           ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 简单内置浏览器弹窗：标题 + InAppWebView + 关闭按钮（不等待用户操作）。
+class _InAppWebViewBrowserDialog extends StatefulWidget {
+  const _InAppWebViewBrowserDialog({required this.url, required this.title});
+
+  final String url;
+  final String title;
+
+  @override
+  State<_InAppWebViewBrowserDialog> createState() =>
+      _InAppWebViewBrowserDialogState();
+}
+
+class _InAppWebViewBrowserDialogState
+    extends State<_InAppWebViewBrowserDialog> {
+  bool _loading = true;
+
+  @override
+  Widget build(BuildContext context) {
+    final screen = MediaQuery.sizeOf(context);
+    final double width = (screen.width * 0.86).clamp(360.0, 1000.0).toDouble();
+    final double height = (screen.height * 0.86).clamp(420.0, 720.0).toDouble();
+    return Dialog(
+      insetPadding: const EdgeInsets.all(24),
+      child: SizedBox(
+        width: width,
+        height: height,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 16, 20, 8),
+              child: Text(
+                widget.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+            ),
+            Expanded(
+              child: Stack(
+                children: <Widget>[
+                  InAppWebView(
+                    initialSettings: InAppWebViewSettings(
+                      javaScriptEnabled: true,
+                      supportZoom: false,
+                    ),
+                    initialUrlRequest: URLRequest(url: WebUri(widget.url)),
+                    onLoadStop: (controller, url) {
+                      if (mounted && _loading) {
+                        setState(() => _loading = false);
+                      }
+                    },
+                    onReceivedError: (controller, request, error) {
+                      if (mounted && _loading) {
+                        setState(() => _loading = false);
+                      }
+                    },
+                  ),
+                  if (_loading)
+                    const Center(child: CircularProgressIndicator()),
+                ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 8, 20, 16),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: <Widget>[
+                  FilledButton(
+                    onPressed: () => Navigator.of(context).maybePop(),
+                    child: const Text('关闭'),
+                  ),
+                ],
+              ),
+            ),
+          ],
         ),
       ),
     );
