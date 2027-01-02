@@ -8,9 +8,13 @@ import '../../core/persistence/atomic_json_store.dart';
 import '../../core/persistence/file_book_source_repository.dart';
 import '../../core/services/http_log_sanitizer.dart';
 import '../../core/services/source_debugger.dart';
+import 'source_draft_conflicts.dart';
 import 'source_draft_models.dart';
+import 'source_rule_patch.dart';
 
+export 'source_draft_conflicts.dart';
 export 'source_draft_models.dart';
+export 'source_rule_patch.dart';
 
 /// 草案存储损坏 / envelope 非法时抛出（原文件保持不动）。
 class DraftStoreException implements Exception {
@@ -237,6 +241,14 @@ class SourceDraftService {
 
   /// 创建（或等价修订）upsert 草案：同 URL 已有草案时 revision+1 并替换候选，
   /// 否则以 revision=1 新建。任何修订都会清空验证结果与 applied 标记。
+  ///
+  /// 目标锁定（创建阶段即检查，不写正式库）：
+  /// - 正式库同一地址命中多条书源 → 抛 [DraftConflictException]
+  ///   （[DraftConflictKind.ambiguousSource]）；
+  /// - 其他未完成草案占用同一目标 → 抛 [DraftConflictException]
+  ///   （[DraftConflictKind.pendingDraftConflict]）；
+  /// - 同址已有草案的候选目标地址漂移 → 抛 [DraftConflictException]
+  ///   （[DraftConflictKind.targetChanged]）。
   Future<SourceDraft> createDraft(BookSource source) => _serialized(() async {
     _ensureOpen();
     final url = source.bookSourceUrl.trim();
@@ -250,6 +262,20 @@ class SourceDraftService {
     final now = DateTime.now();
     final next = _cloneMap();
     final existing = _findByUrl(next, url);
+    await _ensureUniqueFormalTarget(url);
+    _ensureNoOtherPendingDraft(next, url: url, exceptId: existing?.id);
+    if (existing != null &&
+        existing.candidate != null &&
+        existing.candidate!.bookSourceUrl.trim() != url) {
+      throw DraftConflictException(
+        kind: DraftConflictKind.targetChanged,
+        bookSourceUrl: url,
+        conflictingDraftId: existing.id,
+        message:
+            '已有草案 ${existing.id} 的候选目标地址已变为 ${existing.candidate!.bookSourceUrl}，'
+            '与本次创建地址 $url 不一致；请先取消该草案后重新创建',
+      );
+    }
     final SourceDraft draft;
     if (existing != null) {
       draft = existing.copyWith(
@@ -284,6 +310,9 @@ class SourceDraftService {
   });
 
   /// 修订指定 upsert 草案：revision+1、替换候选并失效此前验证。
+  ///
+  /// 目标锁定：候选的 `bookSourceUrl` 必须与草案目标地址一致（不允许借修订
+  /// 改变目标书源），且同一目标不得被其他未完成草案占用。
   Future<SourceDraft> reviseDraft(String id, BookSource source) =>
       _serialized(() async {
         _ensureOpen();
@@ -299,8 +328,19 @@ class SourceDraftService {
             'bookSourceUrl 不能为空',
           );
         }
+        if (url != existing.bookSourceUrl) {
+          throw DraftConflictException(
+            kind: DraftConflictKind.targetChanged,
+            bookSourceUrl: existing.bookSourceUrl,
+            conflictingDraftId: existing.id,
+            message:
+                '修订不得改变目标书源地址：草案 ${existing.id} 的目标为 '
+                '${existing.bookSourceUrl}，候选地址为 $url；请取消该草案后重新创建',
+          );
+        }
         final now = DateTime.now();
         final next = _cloneMap();
+        _ensureNoOtherPendingDraft(next, url: url, exceptId: id);
         final updated = existing.copyWith(
           bookSourceUrl: url,
           name: source.bookSourceName,
@@ -320,6 +360,9 @@ class SourceDraftService {
       });
 
   /// 创建（或等价修订）删除草案。不强制校验正式源当前是否存在，确认时再判定。
+  ///
+  /// 与 upsert 草案共用目标锁定检查：同址多源或其他未完成草案占用同一目标时
+  /// 拒绝创建；同 URL 已有删除 / upsert 草案时按等价修订接管（revision+1）。
   Future<SourceDraft> createDeleteDraft(String bookSourceUrl) =>
       _serialized(() async {
         _ensureOpen();
@@ -334,6 +377,8 @@ class SourceDraftService {
         final now = DateTime.now();
         final next = _cloneMap();
         final existing = _findByUrl(next, url);
+        await _ensureUniqueFormalTarget(url);
+        _ensureNoOtherPendingDraft(next, url: url, exceptId: existing?.id);
         final SourceDraft draft;
         if (existing != null) {
           draft = existing.copyWith(
@@ -375,6 +420,7 @@ class SourceDraftService {
     }
     final now = DateTime.now();
     final next = _cloneMap();
+    _ensureNoOtherPendingDraft(next, url: existing.bookSourceUrl, exceptId: id);
     final updated = existing.copyWith(
       operation: DraftOperation.delete,
       revision: existing.revision + 1,
@@ -389,6 +435,178 @@ class SourceDraftService {
     next[id] = updated;
     await _commit(next);
     return _copyDraft(updated);
+  });
+
+  /// 创建或修订「修复草案」：基于正式库原源定向合并 [rulePatch]。
+  ///
+  /// 语义（供 `save_source` 的 `diagnosticId` + `expectedRevision` + `rulePatch`
+  /// 修复参数在服务层落地）：
+  /// - 目标身份锁定：目标必须是正式库中按 [bookSourceUrl] 唯一命中的书源；
+  ///   提供 [targetSourceKey] 时必须与该书源的内部键一致。同址多源 / 目标缺失 /
+  ///   身份不符一律抛 [DraftConflictException]，不写任何数据；
+  /// - 版本校验：[expectedRevision] 是诊断或读取原源时正式库的 revision，必须
+  ///   等于当前正式库 revision，否则视为目标已变化，要求重新诊断；
+  /// - 字段白名单：[rulePatch] 经 [SourceRulePatch.parse] 校验后基于原源合并，
+  ///   不能改动书源身份（URL / 内部键）、名称、启用状态等字段；
+  /// - 草案占用：同址 upsert 草案按 URL 修订（revision+1、清空旧验证结果与
+  ///   applied）；同址未完成的删除草案或其他指向同一目标的未完成草案视为冲突拒绝；
+  ///   提供 [expectedDraftRevision] 时校验调用方看到的草案版本；
+  /// - 正式库保持原状：本方法只写草案存储。
+  Future<SourceDraft> createRepairDraft({
+    required String diagnosticId,
+    String? bookSourceUrl,
+    String? targetSourceKey,
+    required int expectedRevision,
+    required Map<String, dynamic> rulePatch,
+    int? expectedDraftRevision,
+  }) => _serialized(() async {
+    _ensureOpen();
+    if (diagnosticId.trim().isEmpty) {
+      throw ArgumentError.value(
+        diagnosticId,
+        'diagnosticId',
+        'diagnosticId 不能为空',
+      );
+    }
+    final wantedKey = targetSourceKey?.trim() ?? '';
+    final requestedUrl = bookSourceUrl?.trim() ?? '';
+    if (wantedKey.isEmpty && requestedUrl.isEmpty) {
+      throw ArgumentError.value(
+        bookSourceUrl,
+        'bookSourceUrl',
+        'bookSourceUrl 或 targetSourceKey 至少提供一个',
+      );
+    }
+    final patch = SourceRulePatch.parse(rulePatch);
+    // 目标定位：优先按内部 sourceKey 精确定位（展示用脱敏 URL 不参与身份判定），
+    // 仅在未提供 sourceKey 时回退按 bookSourceUrl 唯一匹配。
+    final BookSource target;
+    if (wantedKey.isNotEmpty) {
+      final all = await _repository.getAll();
+      final byKey = <BookSource>[
+        for (final source in all)
+          if (source.sourceKey == wantedKey) source,
+      ];
+      if (byKey.isEmpty) {
+        if (requestedUrl.isNotEmpty) {
+          final byUrl = await _sourcesByUrl(requestedUrl);
+          if (byUrl.isNotEmpty) {
+            throw DraftConflictException(
+              kind: DraftConflictKind.targetChanged,
+              bookSourceUrl: requestedUrl,
+              message:
+                  '目标书源身份已变化：期望 sourceKey=$wantedKey，正式库中该地址书源的身份已不同；'
+                  '请重新诊断后再修复',
+            );
+          }
+        }
+        throw DraftConflictException(
+          kind: DraftConflictKind.targetMissing,
+          bookSourceUrl: requestedUrl,
+          message:
+              '目标书源不存在（可能已被删除或地址已变化）：'
+              '${requestedUrl.isEmpty ? wantedKey : requestedUrl}；请重新诊断后再修复',
+        );
+      }
+      target = byKey.single;
+    } else {
+      final matches = await _sourcesByUrl(requestedUrl);
+      if (matches.length > 1) {
+        throw DraftConflictException(
+          kind: DraftConflictKind.ambiguousSource,
+          bookSourceUrl: requestedUrl,
+          message: ambiguousSourceMessage,
+        );
+      }
+      if (matches.isEmpty) {
+        throw DraftConflictException(
+          kind: DraftConflictKind.targetMissing,
+          bookSourceUrl: requestedUrl,
+          message:
+              '目标书源不存在（可能已被删除或地址已变化）：$requestedUrl；请重新诊断后再修复',
+        );
+      }
+      target = matches.single;
+    }
+    // 草案目标地址始终使用正式库原源的真实地址（不信任调用方传入的脱敏值）。
+    final url = target.bookSourceUrl;
+    final repoRevision = _repository.revision;
+    if (expectedRevision != repoRevision) {
+      throw DraftConflictException(
+        kind: DraftConflictKind.targetChanged,
+        bookSourceUrl: url,
+        message:
+            '书源仓库版本已变化：期望 revision=$expectedRevision，当前 '
+            'revision=$repoRevision，目标书源可能已被修改；请重新诊断后再修复',
+      );
+    }
+    final candidate = patch.applyTo(target);
+    if (candidate.bookSourceUrl != target.bookSourceUrl ||
+        candidate.sourceKey != target.sourceKey) {
+      throw DraftConflictException(
+        kind: DraftConflictKind.targetChanged,
+        bookSourceUrl: url,
+        message: '合并后的候选书源身份与原源不一致，已拒绝创建修复草案',
+      );
+    }
+    final now = DateTime.now();
+    final next = _cloneMap();
+    final existing = _findByUrl(next, url);
+    _ensureNoOtherPendingDraft(
+      next,
+      url: url,
+      exceptId: existing?.id,
+      targetSourceKey: target.sourceKey,
+    );
+    final SourceDraft draft;
+    if (existing != null) {
+      if (existing.operation == DraftOperation.delete) {
+        throw DraftConflictException(
+          kind: DraftConflictKind.pendingDraftConflict,
+          bookSourceUrl: url,
+          conflictingDraftId: existing.id,
+          message:
+              '该地址已有未完成的删除草案（草案 ${existing.id}），请先确认或取消该草案，'
+              '再创建修复草案',
+        );
+      }
+      if (expectedDraftRevision != null &&
+          existing.revision != expectedDraftRevision) {
+        throw DraftRevisionConflictException(
+          id: existing.id,
+          expectedRevision: expectedDraftRevision,
+          actualRevision: existing.revision,
+        );
+      }
+      draft = existing.copyWith(
+        bookSourceUrl: url,
+        name: candidate.bookSourceName,
+        operation: DraftOperation.upsert,
+        revision: existing.revision + 1,
+        candidate: _cloneSource(candidate),
+        status: DraftStatus.unverified,
+        verification: null,
+        verifiedAgainstRevision: null,
+        applied: false,
+        lastError: null,
+        updatedAt: now,
+      );
+    } else {
+      draft = SourceDraft(
+        id: _nextId(next),
+        bookSourceUrl: url,
+        name: candidate.bookSourceName,
+        operation: DraftOperation.upsert,
+        revision: 1,
+        candidate: _cloneSource(candidate),
+        status: DraftStatus.unverified,
+        createdAt: now,
+        updatedAt: now,
+      );
+    }
+    next[draft.id] = draft;
+    await _commit(next);
+    return _copyDraft(draft);
   });
 
   // ---------------------------------------------------------------------------
@@ -413,6 +631,35 @@ class SourceDraftService {
     }
     if (draft.applied || draft.status == DraftStatus.applied) {
       throw StateError('草案已确认保存，不能重新验证');
+    }
+    // 目标锁定：upsert 候选地址必须与草案目标地址一致（旧数据/被篡改的地址
+    // 漂移草案直接判失败，不进入验证、不写正式库）。
+    if (draft.operation == DraftOperation.upsert) {
+      final candidate = draft.candidate;
+      if (candidate == null) {
+        throw StateError('upsert 草案缺少候选书源: $id');
+      }
+      if (candidate.bookSourceUrl.trim() != draft.bookSourceUrl) {
+        final message =
+            '草案候选地址（${candidate.bookSourceUrl}）与草案目标地址'
+            '（${draft.bookSourceUrl}）不一致，拒绝验证与写入正式库；请重新创建草案';
+        final now = DateTime.now();
+        final next = _cloneMap();
+        next[id] = draft.copyWith(
+          status: DraftStatus.failed,
+          verification: null,
+          verifiedAgainstRevision: null,
+          applied: false,
+          lastError: message,
+          updatedAt: now,
+        );
+        await _commit(next);
+        throw DraftConflictException(
+          kind: DraftConflictKind.targetChanged,
+          bookSourceUrl: draft.bookSourceUrl,
+          message: message,
+        );
+      }
     }
     void checkCancelled() {
       if (isCancelled != null && isCancelled()) {
@@ -563,6 +810,47 @@ class SourceDraftService {
       next[id] = _ambiguousFailure(draft, now);
       await _commit(next);
       throw DraftNotVerifiedException(id: id, status: DraftStatus.failed);
+    }
+
+    // 3.6) 目标锁定：候选书源不得把目标改到其他地址，也不得占用其他正式书源的
+    // 内部键（新建书源场景），否则拒绝提交并置 failed，正式库零改动。
+    Future<Never> rejectDraft(DraftConflictKind kind, String message) async {
+      final now = DateTime.now();
+      final next = _cloneMap();
+      next[id] = draft.copyWith(
+        status: DraftStatus.failed,
+        applied: false,
+        lastError: message,
+        updatedAt: now,
+      );
+      await _commit(next);
+      throw DraftConflictException(
+        kind: kind,
+        bookSourceUrl: draft.bookSourceUrl,
+        message: message,
+      );
+    }
+
+    if (draft.operation == DraftOperation.upsert) {
+      final candidate = draft.candidate!;
+      if (candidate.bookSourceUrl.trim() != draft.bookSourceUrl) {
+        await rejectDraft(
+          DraftConflictKind.targetChanged,
+          '草案候选地址（${candidate.bookSourceUrl}）与草案目标地址'
+          '（${draft.bookSourceUrl}）不一致，拒绝写入正式库；请重新创建草案',
+        );
+      }
+      if (matches.isEmpty) {
+        final occupied = await _repository.getBySourceKey(candidate.sourceKey);
+        if (occupied != null &&
+            occupied.bookSourceUrl != draft.bookSourceUrl) {
+          await rejectDraft(
+            DraftConflictKind.sourceKeyCollision,
+            '候选书源内部键 ${candidate.sourceKey} 已被其他书源'
+            '（${occupied.bookSourceUrl}）占用，拒绝写入以免覆盖其他书源',
+          );
+        }
+      }
     }
 
     // 4) 自愈规则：
@@ -780,6 +1068,47 @@ class SourceDraftService {
       if (draft.bookSourceUrl == url) return draft;
     }
     return null;
+  }
+
+  /// 创建阶段的目标锁定：正式库同址多条时无法确定唯一目标，直接拒绝。
+  Future<void> _ensureUniqueFormalTarget(String url) async {
+    final matches = await _sourcesByUrl(url);
+    if (matches.length > 1) {
+      throw DraftConflictException(
+        kind: DraftConflictKind.ambiguousSource,
+        bookSourceUrl: url,
+        message: ambiguousSourceMessage,
+      );
+    }
+  }
+
+  /// 拒绝「其他未完成草案」占用同一目标：除 [exceptId] 外，任何未应用（非 applied）
+  /// 的草案若指向同一目标地址，或（提供 [targetSourceKey] 时）候选内部键 /
+  /// 目标地址等于该正式书源内部键，都视为冲突。
+  void _ensureNoOtherPendingDraft(
+    Map<String, SourceDraft> drafts, {
+    required String url,
+    String? exceptId,
+    String? targetSourceKey,
+  }) {
+    for (final draft in drafts.values) {
+      if (draft.id == exceptId) continue;
+      if (draft.applied || draft.status == DraftStatus.applied) continue;
+      final sameUrl = draft.bookSourceUrl == url;
+      final sameKey =
+          targetSourceKey != null &&
+          (draft.candidate?.sourceKey == targetSourceKey ||
+              draft.bookSourceUrl == targetSourceKey);
+      if (!sameUrl && !sameKey) continue;
+      throw DraftConflictException(
+        kind: DraftConflictKind.pendingDraftConflict,
+        bookSourceUrl: url,
+        conflictingDraftId: draft.id,
+        message:
+            '同一书源目标已被其他未完成草案占用（草案 ${draft.id}，操作='
+            '${draft.operation.name}，状态=${draft.status.name}）；请先确认或取消该草案',
+      );
+    }
   }
 
   String _nextId(Map<String, SourceDraft> drafts) {

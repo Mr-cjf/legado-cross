@@ -7,6 +7,7 @@ import 'agent_host_models.dart' show AgentHostProcessInfo;
 import 'agent_model_config.dart';
 import 'agent_patch_builder.dart';
 import 'agent_process_launcher.dart';
+import 'source_generation_sop.dart';
 
 /// 内嵌 dsh Web 宿主：启动 `dsh --profile web --patch <legado-mcp patch> --port 0 --no-open`，
 /// 从 stdout 解析本地监听地址后返回给 WebView。
@@ -194,6 +195,18 @@ final class DshWebHost {
       await _ensureDirectory(_config.workingDirectory);
       await _ensureDirectory(_config.dshHome);
       await _ensureDirectory(_config.patchesDirectory);
+      // 在启动 dsh 前注入书源生成 SOP（<DSH_HOME>/AGENTS.md）；写入失败只记录
+      // 诊断，不阻断 dsh 启动（dsh 的 agent-instructions 会在首请求时读取）。
+      final sopResult = await writeSourceGenerationSop(
+        dshHome: _config.dshHome,
+      );
+      if (sopResult.status == SourceGenerationSopWriteStatus.failed) {
+        _recordDiagnostic(
+          session,
+          'source generation SOP injection failed: '
+          '${sopResult.error ?? 'unknown error'}',
+        );
+      }
       final patchContent = buildLegadoMcpPatch(
         mcpEndpoint: _config.mcpEndpoint,
         mcpToken: _config.mcpToken,

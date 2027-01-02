@@ -1,0 +1,1243 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file: data:; style-src 'self' file: 'unsafe-inline'; script-src 'self' file: 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>映想 · Phase 0 · 浏览器与书源生成</title>
+<style>
+  :root {
+    --paper:#f8f7f3; --surface:#fffefa; --sidebar:#efeee8; --soft:#eeeee7; --ink:#263e35;
+    --text:#29382f; --muted:#7a8279; --sub:#59695e; --line:#e4e5dc; --accent:#b47d4f;
+    --accent-soft:#f0e5d6; --green-soft:#e4ece4; --green:#2a5142; --on-green:#fbfaf2;
+    --hero:#e4eee9; --error-ink:#963f31; --error-soft:#f4e3de; --on-accent:#101b16;
+    --switch-on:#66866a; --switch-off:#d9dbd2; --toast:#2c4337; --toast-ink:#f5f3e7;
+    --shadow:0 18px 60px #233a2914; --shadow-card:0 10px 30px #233a2910;
+    --serif:"Noto Serif SC","Source Han Serif SC","Songti SC","STSong","SimSun",serif;
+    --sans:"PingFang SC","Microsoft YaHei UI","Microsoft YaHei","Noto Sans SC",sans-serif;
+    color-scheme:light;
+  }
+  [data-theme="dark"] {
+    --paper:#13201b; --surface:#1b2b23; --sidebar:#101b16; --soft:#22342a; --ink:#e0e8da;
+    --text:#d6dfd1; --muted:#96a492; --sub:#b5c3b3; --line:#304034; --accent:#d6a475;
+    --accent-soft:#3d3425; --green-soft:#2c4335; --green:#abc7ab; --on-green:#14281b;
+    --hero:#233d34; --error-ink:#f0a395; --error-soft:#3a2622; --on-accent:#14281b;
+    --switch-off:#3c4c41; --shadow:0 20px 70px #0004; --shadow-card:0 10px 30px #0006;
+    color-scheme:dark;
+  }
+  * { box-sizing:border-box; }
+  [hidden] { display:none !important; }
+  body, h1, h2, h3, p, ul { margin:0; }
+  body { background:var(--paper); color:var(--text); font:14px/1.65 var(--sans); -webkit-font-smoothing:antialiased; overflow-wrap:anywhere; }
+  button, input { font:inherit; color:inherit; background:none; border:0; min-width:0; padding:0; }
+  button { cursor:pointer; touch-action:manipulation; }
+  button:focus-visible, input:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  h1, h2, h3 { font-family:var(--serif); color:var(--ink); line-height:1.4; }
+  svg.icon { fill:none; stroke:currentColor; stroke-width:1.65; stroke-linecap:round; stroke-linejoin:round; flex:none; }
+  .sr { position:absolute; width:1px; height:1px; margin:-1px; padding:0; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
+
+  /* ---------- 评审页壳 ---------- */
+  .review { max-width:1240px; margin:0 auto; padding:28px clamp(16px,3vw,40px) 40px; }
+  .review-head { display:flex; align-items:flex-start; justify-content:space-between; gap:16px; flex-wrap:wrap; padding-bottom:18px; border-bottom:1px solid var(--line); }
+  .brandline { display:flex; align-items:center; gap:14px; }
+  .seal { display:grid; place-items:center; width:36px; height:40px; flex:none; color:var(--on-green); background:var(--green); font:20px var(--serif); border-radius:4px 4px 8px 4px; outline:1px solid var(--on-green); outline-offset:-4px; }
+  .seal.seal-sm { width:28px; height:31px; font-size:16px; outline-offset:-3px; }
+  .eyebrow { font-size:11px; font-weight:600; letter-spacing:.14em; color:var(--green); margin-bottom:2px; }
+  .review-head h1 { font-size:clamp(24px,2.8vw,32px); letter-spacing:.06em; }
+  .head-tools { display:flex; align-items:center; gap:10px; flex-wrap:wrap; padding-top:4px; }
+  .draft-badge { font-size:11px; font-weight:600; letter-spacing:.04em; color:var(--accent); border:1px solid var(--accent); border-radius:999px; padding:5px 10px; white-space:nowrap; }
+  .seg-wrap { display:flex; flex-wrap:wrap; gap:4px; padding:3px; background:var(--sidebar); border-radius:11px; max-width:100%; }
+  .seg-btn { display:inline-flex; align-items:center; justify-content:center; min-height:44px; padding:0 12px; border-radius:8px; font-size:13px; color:var(--text); white-space:nowrap; transition:background .18s ease, color .18s ease; }
+  .seg-btn:hover { background:var(--soft); }
+  .seg-btn[aria-pressed="true"] { background:var(--green); color:var(--on-green); font-weight:600; }
+  .intro { margin-top:18px; max-width:80ch; font-size:14px; line-height:1.8; }
+  .intro b { color:var(--ink); font-weight:600; }
+  .review-bar { display:flex; flex-wrap:wrap; align-items:flex-start; gap:10px 20px; margin-top:18px; padding:12px 14px; background:var(--surface); border:1px solid var(--line); border-radius:14px; }
+  .bar-group { display:flex; align-items:center; gap:8px; flex-wrap:wrap; min-width:0; }
+  .bar-label { font-size:12px; color:var(--sub); letter-spacing:.04em; white-space:nowrap; }
+  .device-caption { display:flex; align-items:center; gap:8px; margin:20px 2px 10px; font-size:12px; color:var(--sub); letter-spacing:.02em; }
+  .device-caption::before { content:""; width:20px; height:2px; background:var(--accent); flex:none; }
+  .device-scroll { overflow-x:auto; padding:2px 2px 10px; scrollbar-width:thin; }
+
+  /* ---------- 设备画布 ---------- */
+  .device { position:relative; container-type:inline-size; margin:0 auto; background:var(--paper); border:1px solid var(--line); border-radius:18px; overflow:hidden; box-shadow:var(--shadow-card); }
+  .device[data-device="desktop"] { width:100%; min-width:960px; height:760px; }
+  .device[data-device="phone"] { width:min(390px,100%); height:780px; border-radius:34px; border:7px solid #1b2622; box-shadow:0 24px 60px #10251c33; }
+  .device[data-device="phone"] .app-shell { border-radius:27px; }
+
+  /* ---------- 应用壳 ---------- */
+  .app-shell { position:relative; display:flex; height:100%; background:var(--paper); color:var(--text); overflow:hidden; font-family:var(--sans); }
+  .sidebar { width:232px; flex:none; flex-direction:column; gap:4px; padding:22px 16px 14px; background:var(--sidebar); border-right:1px solid var(--line); overflow-y:auto; }
+  .device[data-device="desktop"] .sidebar { display:flex; }
+  .device[data-device="phone"] .sidebar { display:none; }
+  .sidebar-brand { display:flex; align-items:center; gap:10px; padding:4px 8px 20px; font:600 18px var(--serif); letter-spacing:.12em; color:var(--ink); }
+  .nav-group { display:flex; flex-direction:column; gap:6px; }
+  .nav-item { position:relative; display:flex; align-items:center; gap:12px; width:100%; min-height:48px; padding:0 12px; border-radius:10px; font-size:14px; color:var(--text); text-align:left; transition:background .18s ease, color .18s ease; }
+  .nav-item .icon { width:21px; height:21px; }
+  .nav-item:hover { background:var(--soft); }
+  .nav-item[aria-current="page"] { background:var(--green-soft); color:var(--green); font-weight:600; }
+  .nav-item[aria-current="page"]::before { content:""; position:absolute; left:0; top:13px; width:3px; height:22px; border-radius:0 3px 3px 0; background:var(--green); }
+  .nav-item.fold-btn { background:var(--green); color:var(--on-green); font-weight:600; }
+  .nav-item.fold-btn:hover { background:var(--green); filter:brightness(1.06); }
+  .sidebar-foot { margin-top:auto; display:flex; flex-direction:column; gap:6px; padding-top:12px; }
+  .app-body { flex:1; min-width:0; height:100%; display:flex; flex-direction:column; }
+  .mobile-topbar { display:none; align-items:center; gap:4px; padding:8px 8px 4px; flex:none; }
+  .device[data-device="phone"] .mobile-topbar { display:flex; }
+  .mobile-title { font-family:var(--serif); font-size:18px; font-weight:600; letter-spacing:.06em; color:var(--ink); }
+
+  /* ---------- 浏览器页 ---------- */
+  .browser-page { position:relative; flex:1; min-height:0; display:flex; flex-direction:column; padding:18px 26px 0; }
+  .device[data-device="phone"] .browser-page { padding:2px 12px 0; }
+  .tool-row { display:flex; align-items:center; gap:6px; flex:none; }
+  .nav-controls { display:flex; align-items:center; gap:2px; flex:none; }
+  .icon-btn { display:grid; place-items:center; width:44px; height:44px; border-radius:10px; color:var(--ink); flex:none; transition:background .18s ease; }
+  .icon-btn .icon { width:20px; height:20px; }
+  .icon-btn:hover { background:var(--soft); }
+  .icon-btn:disabled { opacity:.34; cursor:default; }
+  .icon-btn:disabled:hover { background:none; }
+  .icon-btn:active:not(:disabled) { transform:translateY(1px); }
+  .address { flex:1; min-width:0; display:flex; align-items:center; gap:8px; height:44px; padding:0 12px; border:1px solid var(--line); border-radius:10px; background:var(--surface); transition:border-color .18s ease, box-shadow .18s ease; }
+  .address:focus-within { border-color:var(--green); box-shadow:0 0 0 3px var(--green-soft); }
+  .address.is-error { border-color:var(--error-ink); box-shadow:0 0 0 3px var(--error-soft); }
+  .addr-icon { width:18px; height:18px; color:var(--muted); }
+  #addressInput { flex:1; min-width:0; height:42px; font-size:14px; color:var(--ink); outline:none; background:transparent; }
+  #addressInput::placeholder { color:var(--muted); }
+  .primary-btn { display:inline-flex; align-items:center; justify-content:center; gap:8px; min-height:44px; padding:0 16px; border-radius:10px; background:var(--green); color:var(--on-green); font-size:14px; font-weight:600; white-space:nowrap; flex:none; transition:filter .18s ease; }
+  .primary-btn .icon { width:18px; height:18px; }
+  .primary-btn:hover:not(:disabled) { filter:brightness(1.06); }
+  .primary-btn:active:not(:disabled) { transform:translateY(1px); }
+  .primary-btn:disabled { opacity:.42; cursor:default; }
+  .tool-row > .primary-btn { margin-left:6px; }
+  .btn-outline { display:inline-flex; align-items:center; justify-content:center; gap:8px; min-height:44px; padding:0 18px; border:1px solid var(--line); border-radius:10px; background:var(--surface); color:var(--ink); font-size:14px; font-weight:600; white-space:nowrap; transition:background .18s ease; }
+  .btn-outline:hover { background:var(--soft); }
+  .progress { position:relative; height:2px; margin-top:6px; border-radius:2px; overflow:hidden; flex:none; background:transparent; }
+  .progress::before { content:""; display:block; width:36%; height:100%; border-radius:2px; background:var(--accent); transform:translateX(-110%); }
+  .app-shell[data-status="loading"] .progress::before { animation:loading-bar 1.2s ease-in-out infinite; }
+  @keyframes loading-bar { 0% { transform:translateX(-110%); } 100% { transform:translateX(310%); } }
+  .invalid-msg { display:flex; align-items:center; gap:6px; margin:6px 2px 0; font-size:12px; line-height:1.5; color:var(--error-ink); flex:none; }
+  .context-row { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-top:8px; padding:4px 2px 10px; border-bottom:1px solid var(--line); flex:none; }
+  .device[data-device="phone"] .context-row { margin-top:2px; padding:2px 2px 8px; }
+  .title-wrap { display:flex; align-items:center; gap:10px; min-width:0; }
+  .page-title { font-family:var(--serif); font-size:17px; font-weight:600; letter-spacing:.02em; color:var(--ink); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; }
+  .device[data-device="phone"] .page-title { font-size:15px; }
+  .queue-chip { display:inline-flex; align-items:center; gap:4px; height:24px; padding:0 9px; border-radius:999px; background:var(--accent-soft); color:var(--ink); font-size:11px; font-weight:600; white-space:nowrap; flex:none; }
+  .queue-chip .icon { width:13px; height:13px; }
+  #queueCount { font-variant-numeric:tabular-nums; }
+  .ai-toggle { display:inline-flex; align-items:center; gap:8px; min-height:44px; padding:0 6px 0 8px; border-radius:10px; font-size:13px; font-weight:500; color:var(--text); white-space:nowrap; flex:none; transition:background .18s ease; }
+  .ai-toggle:hover { background:var(--soft); }
+  .switch-track { position:relative; display:block; width:40px; height:24px; border-radius:999px; background:var(--switch-off); transition:background .18s ease; flex:none; }
+  .switch-thumb { position:absolute; top:3px; left:3px; width:18px; height:18px; border-radius:50%; background:#fbfaf2; box-shadow:0 1px 2px #0003; transition:transform .18s ease; }
+  .ai-toggle[aria-checked="true"] .switch-track { background:var(--switch-on); }
+  .ai-toggle[aria-checked="true"] .switch-thumb { transform:translateX(16px); }
+
+  /* ---------- AI 操作横幅 ---------- */
+  .ai-banner { display:flex; align-items:center; gap:10px; margin-top:10px; padding:8px 8px 8px 12px; border-radius:12px; background:var(--accent-soft); box-shadow:inset 3px 0 0 var(--accent); flex:none; }
+  .ai-banner[data-tone="paused"] { background:var(--green-soft); box-shadow:inset 3px 0 0 var(--green); }
+  .ai-banner[data-tone="takenover"] { background:var(--soft); box-shadow:inset 3px 0 0 var(--muted); }
+  .ai-icon { width:32px; height:32px; border-radius:50%; display:grid; place-items:center; background:var(--surface); color:var(--green); flex:none; }
+  .ai-icon .icon { width:17px; height:17px; }
+  .ai-banner[data-tone="acting"] .ai-icon { animation:pulse 1.8s ease-in-out infinite; }
+  @keyframes pulse { 0%, 100% { opacity:1; } 50% { opacity:.5; } }
+  .ai-copy { flex:1; min-width:0; }
+  .ai-title { font-size:14px; font-weight:600; color:var(--ink); line-height:1.4; font-variant-numeric:tabular-nums; }
+  .ai-sub { margin-top:2px; font-size:12px; color:var(--sub); line-height:1.45; }
+  .takeover-btn { flex:none; min-height:44px; padding:0 18px; border-radius:10px; background:var(--accent); color:var(--on-accent); font-size:14px; font-weight:600; transition:filter .18s ease; }
+  .takeover-btn:hover { filter:brightness(1.05); }
+  .takeover-btn:active { transform:translateY(1px); }
+  .device[data-device="phone"] .ai-banner { margin-top:8px; padding:6px 6px 6px 10px; gap:8px; }
+  .device[data-device="phone"] .ai-sub { display:none; }
+  .device[data-device="phone"] .ai-title { font-size:13px; }
+  .device[data-device="phone"] .ai-icon { width:28px; height:28px; }
+
+  /* ---------- 视图与状态 ---------- */
+  .view { position:relative; flex:1; min-height:0; margin-top:10px; border:1px solid var(--line); border-bottom:0; border-top-left-radius:14px; border-top-right-radius:14px; overflow:hidden; background:var(--surface); }
+  .device[data-device="phone"] .view { margin-top:8px; margin-bottom:8px; border-radius:12px; border-bottom:1px solid var(--line); }
+  .state-panel { position:absolute; inset:0; display:none; flex-direction:column; align-items:center; justify-content:center; text-align:center; padding:24px; background:var(--surface); overflow:auto; }
+  .app-shell[data-status="empty"] .state-empty,
+  .app-shell[data-status="loading"] .state-loading,
+  .app-shell[data-status="error"] .state-error { display:flex; }
+  .state-glyph { width:64px; height:64px; border-radius:50%; background:var(--soft); color:var(--muted); display:grid; place-items:center; margin-bottom:16px; flex:none; }
+  .state-glyph .icon { width:30px; height:30px; }
+  .state-glyph.is-error { background:var(--error-soft); color:var(--error-ink); }
+  .state-title { font-family:var(--sans); font-size:16px; font-weight:700; color:var(--ink); line-height:1.5; }
+  .state-text { margin-top:8px; font-size:13px; color:var(--muted); line-height:1.65; max-width:36ch; }
+  .state-detail { margin-top:10px; padding:4px 10px; border-radius:8px; background:var(--soft); font-size:11px; color:var(--muted); }
+  .state-actions { display:flex; gap:8px; flex-wrap:wrap; justify-content:center; margin-top:18px; }
+  .spinner { width:30px; height:30px; border-radius:50%; border:3px solid var(--line); border-top-color:var(--accent); animation:spin .9s linear infinite; margin-bottom:16px; flex:none; }
+  @keyframes spin { to { transform:rotate(360deg); } }
+
+  /* ---------- 模拟网页（保持网页自身亮色，不随应用主题变化） ---------- */
+  .webview { position:absolute; inset:0; overflow-y:auto; overscroll-behavior:contain; background:#fbf8f0; color:#2c342c; scrollbar-width:thin; scrollbar-color:#cfc6b2 transparent; }
+  .app-shell:not([data-status="loaded"]) .webview { display:none; }
+  .site-head { display:flex; align-items:center; gap:18px; padding:14px 20px; border-bottom:1px solid #e8e1d1; }
+  .site-brand { display:flex; flex-direction:column; font:600 17px/1.2 var(--serif); letter-spacing:.14em; color:#263e35; }
+  .site-brand span { margin-top:3px; font:500 8px var(--sans); letter-spacing:.22em; color:#8a9289; }
+  .site-nav { display:flex; gap:14px; margin-left:6px; font-size:12px; color:#5c665c; }
+  .site-nav .on { color:#263e35; font-weight:600; border-bottom:2px solid #b47d4f; padding-bottom:2px; }
+  .site-search { margin-left:auto; padding:6px 14px; border:1px solid #e2dccb; border-radius:999px; background:#fffdf7; font-size:11px; color:#8a9289; white-space:nowrap; }
+  .hero { display:flex; align-items:center; justify-content:space-between; gap:18px; margin:18px 20px 0; padding:22px 24px; border-radius:14px; background:linear-gradient(120deg,#2b463a,#436353 60%,#5a7058); color:#f4f1e4; }
+  .kicker { font-size:10px; letter-spacing:.14em; color:#d6c9a8; margin-bottom:6px; }
+  .hero h2 { font:600 24px var(--serif); letter-spacing:.08em; margin-bottom:8px; color:#f8f5e6; }
+  .hero p { margin-bottom:14px; max-width:38ch; font-size:12px; line-height:1.8; color:#dfe5d6; }
+  .hero-btn { display:inline-block; padding:8px 16px; border-radius:8px; background:#f3edda; color:#263e35; font-size:12px; font-weight:600; }
+  .hero-cover { width:86px; height:118px; flex:none; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:8px; border-radius:3px 6px 6px 3px; background:#8a6244; color:#f7eedb; box-shadow:3px 6px 12px #0003, inset 4px 0 #0002; font:600 15px var(--serif); letter-spacing:.16em; writing-mode:vertical-rl; }
+  .hero-cover small { font:10px var(--sans); letter-spacing:.1em; color:#f0e3cc; }
+  .shelf { padding:18px 20px 6px; }
+  .shelf h3 { font-size:15px; letter-spacing:.06em; color:#263e35; margin-bottom:12px; }
+  .book-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(124px,1fr)); gap:16px 14px; }
+  .book-card { display:flex; flex-direction:column; gap:7px; }
+  .cover { height:108px; display:flex; align-items:center; justify-content:center; border-radius:3px 6px 6px 3px; box-shadow:2px 4px 8px #0003, inset 3px 0 #0002; color:#f6f2e2; font:600 13px var(--serif); letter-spacing:.18em; writing-mode:vertical-rl; }
+  .cover.c1 { background:#436353; } .cover.c2 { background:#855f42; } .cover.c3 { background:#4a6172; }
+  .cover.c4 { background:#6b5a78; } .cover.c5 { background:#3f5a55; } .cover.c6 { background:#7a5b4c; }
+  .book-card b { font-size:12px; font-weight:600; color:#29382f; }
+  .book-card i { font-style:normal; font-size:10px; color:#7c857c; }
+  .site-foot { margin:22px 20px 0; padding:12px 0 16px; border-top:1px solid #e8e1d1; font-size:10px; color:#8a9289; }
+  .device[data-device="phone"] .site-head { gap:10px; padding:12px 14px; }
+  .device[data-device="phone"] .site-nav { gap:10px; font-size:11px; }
+  .device[data-device="phone"] .site-search { display:none; }
+  .device[data-device="phone"] .hero { margin:14px 14px 0; padding:16px; gap:12px; }
+  .device[data-device="phone"] .hero h2 { font-size:20px; }
+  .device[data-device="phone"] .hero p { font-size:11px; line-height:1.7; }
+  .device[data-device="phone"] .hero-cover { width:62px; height:88px; font-size:12px; }
+  .device[data-device="phone"] .shelf { padding:14px 14px 4px; }
+  .device[data-device="phone"] .book-grid { grid-template-columns:repeat(auto-fill,minmax(86px,1fr)); gap:12px 10px; }
+  .device[data-device="phone"] .cover { height:86px; font-size:11px; }
+  .device[data-device="phone"] .site-foot { margin:16px 14px 0; }
+
+  /* ---------- 手机底部工具条 / 抽屉 / SnackBar ---------- */
+  .dock { display:none; }
+  .device[data-device="phone"] .dock { display:flex; align-items:center; gap:8px; margin:0 -12px; padding:8px 12px calc(8px + env(safe-area-inset-bottom)); border-top:1px solid var(--line); background:var(--surface); flex:none; }
+  .device[data-device="phone"] .dock .primary-btn { flex:1; min-width:0; padding:0 12px; font-size:13px; }
+  .device[data-device="phone"] .dock .primary-btn .icon { display:none; }
+  .device[data-device="phone"] .dock .ai-toggle { padding-left:0; padding-right:4px; gap:6px; font-size:12px; }
+  .device[data-device="desktop"] .mobile-only { display:none !important; }
+  .device[data-device="phone"] .desktop-only { display:none !important; }
+  .device[data-device="desktop"] .drawer,
+  .device[data-device="desktop"] .drawer-veil { display:none; }
+  .drawer { position:absolute; top:0; bottom:0; left:0; z-index:41; width:min(64%,240px); display:flex; flex-direction:column; padding:16px 14px 12px; background:var(--sidebar); border-radius:0 18px 18px 0; box-shadow:10px 0 30px #0002; transform:translateX(-104%); visibility:hidden; transition:transform .26s cubic-bezier(.22,.8,.28,1), visibility 0s linear .26s; }
+  .app-shell.drawer-open .drawer { transform:none; visibility:visible; transition:transform .26s cubic-bezier(.22,.8,.28,1), visibility 0s; }
+  .drawer .sidebar-brand { padding-bottom:14px; }
+  .drawer-foot { margin-top:auto; padding-top:12px; }
+  .drawer-veil { position:absolute; inset:0; z-index:40; background:#10251c55; opacity:0; pointer-events:none; transition:opacity .2s linear; }
+  .app-shell.drawer-open .drawer-veil { opacity:1; pointer-events:auto; }
+  .snackbar { position:absolute; left:50%; bottom:22px; z-index:30; display:flex; align-items:center; gap:10px; width:max-content; max-width:min(92%,480px); padding:10px 16px 10px 10px; border-radius:12px; background:var(--toast); color:var(--toast-ink); font-size:13px; line-height:1.5; box-shadow:0 10px 30px #0003; opacity:0; pointer-events:none; transform:translate(-50%,8px); transition:opacity .2s ease, transform .2s ease; }
+  .snackbar.show { opacity:1; transform:translate(-50%,0); }
+  .snack-icon { width:24px; height:24px; flex:none; display:grid; place-items:center; border-radius:50%; background:#3f5a4c; color:#e9eedd; }
+  .snack-icon .icon { width:15px; height:15px; }
+  .device[data-device="phone"] .snackbar { bottom:76px; max-width:calc(100% - 24px); }
+
+  @container (max-width:360px) {
+    .dock { flex-wrap:wrap; }
+    .dock .primary-btn { flex-basis:100%; }
+  }
+
+  /* ---------- 评审说明卡 ---------- */
+  .notes-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:16px; margin-top:20px; }
+  .note-card { min-width:0; padding:16px 18px; background:var(--surface); border:1px solid var(--line); border-radius:14px; }
+  .note-card h3 { font-size:16px; letter-spacing:.03em; margin-bottom:10px; }
+  .note-kicker { font-size:12px; font-weight:600; color:var(--accent); letter-spacing:.04em; margin-bottom:8px; }
+  .note-list { list-style:none; padding:0; display:grid; gap:7px; font-size:13px; line-height:1.65; color:var(--text); }
+  .note-list li { position:relative; padding-left:14px; }
+  .note-list li::before { content:""; position:absolute; left:2px; top:.68em; width:5px; height:5px; border-radius:50%; background:var(--accent); }
+  .note-list code { padding:1px 5px; border-radius:4px; background:var(--soft); color:var(--ink); font:12px ui-monospace,"Cascadia Mono",Consolas,monospace; }
+  .note-actions { display:flex; flex-wrap:wrap; gap:8px; }
+  .note-actions .btn-outline { padding:0 14px; font-size:13px; }
+  .note-actions .btn-outline:disabled { opacity:.42; cursor:default; }
+  .action-result { margin-top:12px; min-height:2.4em; font-size:12px; line-height:1.6; color:var(--sub); }
+  .review-foot { display:flex; flex-wrap:wrap; justify-content:space-between; gap:6px 16px; margin-top:22px; padding-top:14px; border-top:1px solid var(--line); font-size:12px; color:var(--sub); }
+
+  @media (max-width:980px) { .notes-grid { grid-template-columns:1fr; } }
+  @media (max-width:599px) {
+    .review { padding-top:20px; }
+    .device-caption { margin-top:16px; }
+    .seg-btn { padding:0 10px; font-size:12px; }
+  }
+  @media (prefers-reduced-motion:reduce) {
+    *, *::before, *::after { animation:none !important; transition:none !important; scroll-behavior:auto !important; }
+    .app-shell[data-status="loading"] .progress::before { transform:none; width:100%; opacity:.55; }
+  }
+</style>
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" aria-hidden="true" style="position:absolute;width:0;height:0;overflow:hidden">
+  <symbol id="i-book" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4.5h10.5A3.5 3.5 0 0 1 19 8v11.5H8.5A3.5 3.5 0 0 1 5 16z"/><path d="M5 16a3.5 3.5 0 0 1 3.5-3.5H19"/></symbol>
+  <symbol id="i-compass" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M15.4 8.6l-1.9 4.9-4.9 1.9 1.9-4.9z"/></symbol>
+  <symbol id="i-source" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5l7.5 4-7.5 4-7.5-4z"/><path d="M4.5 12l7.5 4 7.5-4"/><path d="M4.5 16.2l7.5 4 7.5-4"/></symbol>
+  <symbol id="i-bot" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="8" width="16" height="11" rx="4"/><path d="M12 4v4M2.8 12.5v3M21.2 12.5v3"/><circle cx="12" cy="3.2" r="1" fill="currentColor" stroke="none"/><circle cx="9" cy="13.4" r="1" fill="currentColor" stroke="none"/><circle cx="15" cy="13.4" r="1" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-globe" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17"/><ellipse cx="12" cy="12" rx="3.8" ry="8.5"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h6M16 7h4M4 12h3M11 12h9M4 17h11M19 17h1"/><circle cx="13" cy="7" r="2.2"/><circle cx="9" cy="12" r="2.2"/><circle cx="17" cy="17" r="2.2"/></symbol>
+  <symbol id="i-fold" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M11 7l-5 5 5 5M18 7l-5 5 5 5"/></symbol>
+  <symbol id="i-menu" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5M11 6l-6 6 6 6"/></symbol>
+  <symbol id="i-forward" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3"/><path d="M19.5 4.5v4.7h-4.7"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+  <symbol id="i-sparkle" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M10.5 3.8l1.7 4.4 4.4 1.7-4.4 1.7-1.7 4.4-1.7-4.4-4.4-1.7 4.4-1.7z"/><path d="M18 14.4l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7z"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5.5v13M15 5.5v13"/></symbol>
+  <symbol id="i-inbox" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 13l2.4-6.8A1.5 1.5 0 0 1 7.8 5.2h8.4a1.5 1.5 0 0 1 1.4 1L20 13v5H4z"/><path d="M4 13h4.6l1.3 2h4.2l1.3-2H20"/></symbol>
+  <symbol id="i-window" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="5" width="17" height="14" rx="3"/><path d="M3.5 9.5h17"/><circle cx="6.6" cy="7.2" r=".7" fill="currentColor" stroke="none"/><circle cx="9" cy="7.2" r=".7" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4.2l8.6 15.1H3.4z"/><path d="M12 10v4.2"/><circle cx="12" cy="17" r=".8" fill="currentColor" stroke="none"/></symbol>
+</svg>
+
+<div class="review">
+  <header class="review-head">
+    <div class="brandline">
+      <span class="seal" aria-hidden="true">映</span>
+      <div>
+        <p class="eyebrow">映想 · Phase 0 设计稿</p>
+        <h1>浏览器与书源生成</h1>
+      </div>
+    </div>
+    <div class="head-tools">
+      <span class="draft-badge">提案 · 待用户确认</span>
+      <div class="seg-wrap" role="group" aria-label="主题" id="themeButtons">
+        <button type="button" class="seg-btn" data-theme-btn="light" aria-pressed="true">日间</button>
+        <button type="button" class="seg-btn" data-theme-btn="dark" aria-pressed="false">夜间</button>
+      </div>
+    </div>
+  </header>
+
+  <p class="intro">第 5 个主导航<b>「浏览器」</b>：内嵌网页、把当前页交给 DSH 生成书源，并在 AI 操作时随时接管。用下方「演示状态」直接看各状态；界面里的地址栏、开关、主按钮和网页都可以点。</p>
+
+  <section class="review-bar" aria-label="演示控制">
+    <div class="bar-group">
+      <span class="bar-label">演示状态</span>
+      <div class="seg-wrap" id="stateButtons" role="group" aria-label="演示状态">
+        <button type="button" class="seg-btn" data-demo="empty" aria-pressed="false">空态</button>
+        <button type="button" class="seg-btn" data-demo="loading" aria-pressed="false">加载中</button>
+        <button type="button" class="seg-btn" data-demo="loaded" aria-pressed="true">已加载</button>
+        <button type="button" class="seg-btn" data-demo="handed" aria-pressed="false">已交给 DSH</button>
+        <button type="button" class="seg-btn" data-demo="ai-acting" aria-pressed="false">AI 正在操作</button>
+        <button type="button" class="seg-btn" data-demo="ai-paused" aria-pressed="false">手动操作 · 暂停 30 秒</button>
+        <button type="button" class="seg-btn" data-demo="ai-takenover" aria-pressed="false">已接管</button>
+        <button type="button" class="seg-btn" data-demo="error" aria-pressed="false">加载失败</button>
+        <button type="button" class="seg-btn" data-demo="invalid" aria-pressed="false">地址非法</button>
+      </div>
+    </div>
+    <div class="bar-group">
+      <span class="bar-label">画布</span>
+      <div class="seg-wrap" id="canvasButtons" role="group" aria-label="画布">
+        <button type="button" class="seg-btn" data-canvas="desktop" aria-pressed="true">宽屏</button>
+        <button type="button" class="seg-btn" data-canvas="phone" aria-pressed="false">手机 390</button>
+      </div>
+    </div>
+  </section>
+
+  <p class="device-caption" id="deviceCaption">宽屏预览 · 232px 常驻侧栏；地址栏与主按钮同一行（画布最小 960，窄窗口可左右滑动查看）</p>
+
+  <div class="device-scroll">
+    <div class="device" id="device" data-device="desktop">
+      <div class="app-shell" id="appShell" data-status="loaded" data-ai="idle">
+        <!-- 宽屏常驻侧栏（232px）：五项主导航，浏览器第 5 项 -->
+        <aside class="sidebar" aria-label="主导航">
+          <div class="sidebar-brand"><span class="seal seal-sm" aria-hidden="true">映</span><span>映想</span></div>
+          <nav class="nav-group" aria-label="主导航">
+            <button type="button" class="nav-item"><svg class="icon"><use href="#i-book"/></svg><span>书架</span></button>
+            <button type="button" class="nav-item"><svg class="icon"><use href="#i-compass"/></svg><span>发现</span></button>
+            <button type="button" class="nav-item"><svg class="icon"><use href="#i-source"/></svg><span>书源</span></button>
+            <button type="button" class="nav-item"><svg class="icon"><use href="#i-bot"/></svg><span>AI 助手</span></button>
+            <button type="button" class="nav-item" aria-current="page"><svg class="icon"><use href="#i-globe"/></svg><span>浏览器</span></button>
+          </nav>
+          <div class="sidebar-foot">
+            <button type="button" class="nav-item"><svg class="icon"><use href="#i-settings"/></svg><span>设置</span></button>
+            <button type="button" class="nav-item fold-btn"><svg class="icon"><use href="#i-fold"/></svg><span>收起侧栏</span></button>
+          </div>
+        </aside>
+
+        <div class="app-body" id="appBody">
+          <!-- 手机顶栏：菜单键 44×44 + 页名 -->
+          <div class="mobile-topbar">
+            <button type="button" class="icon-btn" id="menuBtn" aria-label="打开导航菜单" aria-expanded="false" aria-controls="drawer">
+              <svg class="icon"><use href="#i-menu"/></svg>
+            </button>
+            <h2 class="mobile-title">浏览器</h2>
+          </div>
+
+          <div class="browser-page" id="browserPage">
+            <div class="tool-row">
+              <div class="nav-controls" role="group" aria-label="页面导航">
+                <button type="button" class="icon-btn" id="backBtn" aria-label="后退" disabled><svg class="icon"><use href="#i-back"/></svg></button>
+                <button type="button" class="icon-btn" id="forwardBtn" aria-label="前进" disabled><svg class="icon"><use href="#i-forward"/></svg></button>
+                <button type="button" class="icon-btn" id="reloadBtn" aria-label="刷新"><svg class="icon"><use id="reloadIcon" href="#i-refresh"/></svg></button>
+              </div>
+              <div class="address" id="addressBox">
+                <svg class="icon addr-icon" aria-hidden="true"><use href="#i-globe"/></svg>
+                <input id="addressInput" type="text" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="输入网址，例如 example.com" aria-label="网址" value="https://www.mohai-books.example/">
+              </div>
+              <button type="button" class="primary-btn desktop-only" id="handOffBtn">
+                <svg class="icon" aria-hidden="true"><use href="#i-sparkle"/></svg><span>交给 DSH 生成书源</span>
+              </button>
+            </div>
+
+            <div class="progress" id="progress" role="progressbar" aria-label="页面加载进度" aria-valuemin="0" aria-valuemax="100" aria-hidden="true"></div>
+            <p class="invalid-msg" id="invalidMsg" role="alert" hidden></p>
+
+            <div class="context-row">
+              <div class="title-wrap">
+                <h3 class="page-title" id="pageTitle">墨海书城 · 免费小说阅读</h3>
+                <span class="queue-chip" id="queueChip" hidden><svg class="icon" aria-hidden="true"><use href="#i-inbox"/></svg>待办 <b id="queueCount">0</b></span>
+              </div>
+              <button type="button" class="ai-toggle desktop-only" data-ai-toggle role="switch" aria-checked="false" aria-label="AI 可操作浏览器">
+                <span>AI 可操作浏览器</span>
+                <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+              </button>
+            </div>
+
+            <div class="ai-banner" id="aiBanner" data-tone="acting" hidden>
+              <span class="ai-icon" aria-hidden="true"><svg class="icon"><use id="aiIcon" href="#i-sparkle"/></svg></span>
+              <div class="ai-copy">
+                <p class="ai-title" id="aiTitle">AI 正在操作…</p>
+                <p class="ai-sub" id="aiSub">正在浏览器里执行操作，你随时可以接管。</p>
+              </div>
+              <button type="button" class="takeover-btn" id="takeoverBtn">接管</button>
+            </div>
+
+            <div class="view" id="view" aria-busy="false">
+              <!-- 模拟网页：固定亮色，模拟网页自身样式，不随应用主题变化 -->
+              <article class="webview" id="webview" aria-label="网页内容">
+                <header class="site-head">
+                  <div class="site-brand">墨海书城<span>MOHAI BOOKS</span></div>
+                  <nav class="site-nav" aria-hidden="true"><span class="on">首页</span><span>玄幻</span><span>都市</span><span>言情</span><span>排行</span></nav>
+                  <div class="site-search">搜索书名或作者</div>
+                </header>
+                <section class="hero">
+                  <div class="hero-copy">
+                    <p class="kicker">编辑推荐 · 连载中</p>
+                    <h2>长夜书院</h2>
+                    <p>雨夜里，旧书院最后一盏灯还亮着。少年推开木门，翻开了那本没有署名的书。</p>
+                    <span class="hero-btn">开始阅读</span>
+                  </div>
+                  <div class="hero-cover" aria-hidden="true">长夜书院<small>沈知白</small></div>
+                </section>
+                <section class="shelf">
+                  <h3>本周热读</h3>
+                  <div class="book-grid">
+                    <div class="book-card"><span class="cover c1">山雨记</span><b>山雨记</b><i>林间 · 玄幻</i></div>
+                    <div class="book-card"><span class="cover c2">渡口来信</span><b>渡口来信</b><i>周屿 · 都市</i></div>
+                    <div class="book-card"><span class="cover c3">庭前雪</span><b>庭前雪</b><i>许念 · 言情</i></div>
+                    <div class="book-card"><span class="cover c4">北窗笔记</span><b>北窗笔记</b><i>闻笛 · 悬疑</i></div>
+                    <div class="book-card"><span class="cover c5">旧城灯影</span><b>旧城灯影</b><i>程野 · 历史</i></div>
+                    <div class="book-card"><span class="cover c6">云上渡口</span><b>云上渡口</b><i>陶然 · 仙侠</i></div>
+                  </div>
+                </section>
+                <footer class="site-foot">示例网页 · 仅用于设计演示，不加载真实内容</footer>
+              </article>
+
+              <div class="state-panel state-empty" role="group" aria-label="空态">
+                <div class="state-glyph"><svg class="icon" aria-hidden="true"><use href="#i-window"/></svg></div>
+                <p class="state-title">还没有打开网页</p>
+                <p class="state-text">在地址栏输入网址开始浏览。仅支持 http 与 https 页面；只输入域名会自动补上 https://。</p>
+                <div class="state-actions">
+                  <button type="button" class="primary-btn" id="emptyExampleBtn">打开示例书站</button>
+                </div>
+              </div>
+
+              <div class="state-panel state-loading" role="status">
+                <span class="spinner" aria-hidden="true"></span>
+                <p class="state-title">正在加载…</p>
+                <p class="state-detail" id="loadingHost">www.mohai-books.example</p>
+              </div>
+
+              <div class="state-panel state-error" role="alert">
+                <div class="state-glyph is-error"><svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg></div>
+                <p class="state-title">网页加载失败</p>
+                <p class="state-text">请检查网络连接，或确认网址是否正确。</p>
+                <p class="state-detail" id="errorDetail">ERR_NAME_NOT_RESOLVED · fail.example.com</p>
+                <div class="state-actions">
+                  <button type="button" class="primary-btn" id="retryBtn">重试</button>
+                  <button type="button" class="btn-outline" id="editAddressBtn">修改网址</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- 手机底部工具条：AI 开关 + 主按钮 -->
+            <div class="dock mobile-only">
+              <button type="button" class="ai-toggle" data-ai-toggle role="switch" aria-checked="false" aria-label="AI 可操作浏览器">
+                <span>AI 可操作浏览器</span>
+                <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+              </button>
+              <button type="button" class="primary-btn" id="handOffBtnMobile">
+                <svg class="icon" aria-hidden="true"><use href="#i-sparkle"/></svg><span>交给 DSH 生成书源</span>
+              </button>
+            </div>
+
+            <div class="snackbar" id="snackbar" role="status" aria-live="polite">
+              <span class="snack-icon" aria-hidden="true"><svg class="icon"><use href="#i-check"/></svg></span>
+              <span id="snackText"></span>
+            </div>
+          </div>
+        </div>
+
+        <!-- 手机悬浮抽屉：宽度 min(64%, 240px)、内侧圆角 18、点遮罩不关闭 -->
+        <div class="drawer-veil" id="drawerVeil" aria-hidden="true"></div>
+        <div class="drawer" id="drawer" role="dialog" aria-modal="true" aria-label="导航菜单" aria-hidden="true">
+          <div class="sidebar-brand"><span class="seal seal-sm" aria-hidden="true">映</span><span>映想</span></div>
+          <nav class="nav-group" aria-label="主导航（抽屉）">
+            <button type="button" class="nav-item" data-drawer-nav><svg class="icon"><use href="#i-book"/></svg><span>书架</span></button>
+            <button type="button" class="nav-item" data-drawer-nav><svg class="icon"><use href="#i-compass"/></svg><span>发现</span></button>
+            <button type="button" class="nav-item" data-drawer-nav><svg class="icon"><use href="#i-source"/></svg><span>书源</span></button>
+            <button type="button" class="nav-item" data-drawer-nav><svg class="icon"><use href="#i-bot"/></svg><span>AI 助手</span></button>
+            <button type="button" class="nav-item" aria-current="page" data-drawer-nav><svg class="icon"><use href="#i-globe"/></svg><span>浏览器</span></button>
+            <button type="button" class="nav-item" data-drawer-nav><svg class="icon"><use href="#i-settings"/></svg><span>设置</span></button>
+          </nav>
+          <div class="drawer-foot">
+            <button type="button" class="nav-item fold-btn" id="drawerClose" data-drawer-nav><svg class="icon"><use href="#i-fold"/></svg><span>收起</span></button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="notes-grid">
+    <section class="note-card">
+      <h3>当前状态说明</h3>
+      <p class="note-kicker" id="noteTitle">已加载 · 正常浏览</p>
+      <ul class="note-list" id="noteList"></ul>
+    </section>
+    <section class="note-card">
+      <h3>评审动作</h3>
+      <div class="note-actions">
+        <button type="button" class="btn-outline" id="simulateAiBtn">模拟 AI 工具调用</button>
+        <button type="button" class="btn-outline" id="drawerToggleBtn">打开导航抽屉</button>
+        <button type="button" class="btn-outline" id="resetDemoBtn">重置演示</button>
+      </div>
+      <p class="action-result" id="actionResult" role="status">评审动作只在本设计稿内生效，不访问网络、不启动真实 AI。</p>
+    </section>
+    <section class="note-card">
+      <h3>本稿要点</h3>
+      <ul class="note-list">
+        <li>第 5 项定名「浏览器」，线性地球图标（对应 Flutter <code>Icons.public_outlined</code> / <code>Icons.public</code>），排在「AI 助手」之后；设置仍在侧栏底部。</li>
+        <li>桌面主按钮与地址栏同行；手机移到底部工具条，和 AI 开关一起固定，拇指可达。</li>
+        <li>开关默认关；AI 工具调用时才出现「AI 正在操作…」横幅与「接管」。用户手动操作自动暂停 AI 30 秒。</li>
+      </ul>
+    </section>
+  </div>
+
+  <footer class="review-foot">
+    <span>映想 · legado-cross · Phase 0 设计稿（浏览器与书源生成）</span>
+    <span>离线自包含 · 经典脚本 · 无外部资源 · 待用户确认后进入实现</span>
+  </footer>
+</div>
+<div class="sr" id="liveRegion" aria-live="polite"></div>
+
+<script>
+(function () {
+  'use strict';
+
+  var DEFAULT_URL = 'https://www.mohai-books.example/';
+  var DEFAULT_TITLE = '墨海书城 · 免费小说阅读';
+  var SNACK_TEXT = '已交给 DSH，在 AI 助手里让它读取浏览器请求';
+  var MIN_ADDRESS_MSG = '仅支持 http / https 地址，例如 https://example.com';
+
+  function $(id) { return document.getElementById(id); }
+
+  var el = {
+    appShell: $('appShell'),
+    appBody: $('appBody'),
+    device: $('device'),
+    deviceCaption: $('deviceCaption'),
+    addressInput: $('addressInput'),
+    addressBox: $('addressBox'),
+    invalidMsg: $('invalidMsg'),
+    backBtn: $('backBtn'),
+    forwardBtn: $('forwardBtn'),
+    reloadBtn: $('reloadBtn'),
+    reloadIcon: $('reloadIcon'),
+    progress: $('progress'),
+    pageTitle: $('pageTitle'),
+    queueChip: $('queueChip'),
+    queueCount: $('queueCount'),
+    handOffBtn: $('handOffBtn'),
+    handOffBtnMobile: $('handOffBtnMobile'),
+    aiBanner: $('aiBanner'),
+    aiIcon: $('aiIcon'),
+    aiTitle: $('aiTitle'),
+    aiSub: $('aiSub'),
+    takeoverBtn: $('takeoverBtn'),
+    view: $('view'),
+    webview: $('webview'),
+    snackbar: $('snackbar'),
+    snackText: $('snackText'),
+    drawer: $('drawer'),
+    menuBtn: $('menuBtn'),
+    drawerClose: $('drawerClose'),
+    noteTitle: $('noteTitle'),
+    noteList: $('noteList'),
+    actionResult: $('actionResult'),
+    simulateAiBtn: $('simulateAiBtn'),
+    drawerToggleBtn: $('drawerToggleBtn'),
+    resetDemoBtn: $('resetDemoBtn'),
+    live: $('liveRegion'),
+    stateButtons: $('stateButtons'),
+    canvasButtons: $('canvasButtons'),
+    themeButtons: $('themeButtons'),
+    emptyExampleBtn: $('emptyExampleBtn'),
+    retryBtn: $('retryBtn'),
+    editAddressBtn: $('editAddressBtn'),
+    loadingHost: $('loadingHost'),
+    errorDetail: $('errorDetail')
+  };
+
+  var state = {
+    status: 'loaded',            // empty | loading | loaded | error
+    address: DEFAULT_URL,
+    title: DEFAULT_TITLE,
+    invalid: '',
+    errorDetail: '',
+    aiEnabled: false,
+    ai: 'idle',                  // idle | acting | paused | takenover
+    pauseLeft: 0,
+    resumeAfterPause: false,
+    queue: 0,
+    snack: '',
+    snackKind: '',
+    history: [{ url: DEFAULT_URL, title: DEFAULT_TITLE }],
+    index: 0,
+    lastGood: { url: DEFAULT_URL, title: DEFAULT_TITLE },
+    drawerOpen: false
+  };
+
+  var timer = { load: null, snack: null, pause: null, lastManual: 0 };
+
+  var DEMO_LABELS = {
+    empty: '空态', loading: '加载中', loaded: '已加载', handed: '已交给 DSH',
+    'ai-acting': 'AI 正在操作', 'ai-paused': '手动操作 · 暂停 30 秒', 'ai-takenover': '已接管',
+    error: '加载失败', invalid: '地址非法'
+  };
+
+  var NOTES = {
+    empty: { title: '空态 · 还没有打开网页', points: [
+      '地址栏为空，占位提示「输入网址，例如 example.com」；只接受 http / https，输入域名会自动补 https://。',
+      '内容区显示「还没有打开网页」，并提供「打开示例书站」入口。',
+      '「交给 DSH 生成书源」禁用：没有页面就没有快照可生成。'
+    ] },
+    loading: { title: '加载中 · 正在加载…', points: [
+      '地址栏下方出现 2px 不定进度条；减少动效时改为静止提示条。',
+      '刷新键变为「停止」，点击可中止本次加载。',
+      '页面标题显示「正在加载…」；主按钮禁用，避免把半加载页交给 DSH。'
+    ] },
+    loaded: { title: '已加载 · 正常浏览', points: [
+      '页面标题取网页标题，超长单行省略；右侧「AI 可操作浏览器」开关默认关闭。',
+      '前进 / 后退按历史可用性启用；刷新重新加载当前页。',
+      '主按钮「交给 DSH 生成书源」可用：点击生成当前页快照入待办队列。'
+    ] },
+    handed: { title: '已交给 DSH · 待办 +1', points: [
+      'SnackBar 文案：「已交给 DSH，在 AI 助手里让它读取浏览器请求」，4 秒后自动消失。',
+      '页面标题旁出现「待办 1」计数胶囊，表示当前页快照已在待办队列。',
+      '开关状态不变；接着到 AI 助手让 DSH 读取浏览器请求。'
+    ] },
+    'ai-acting': { title: 'AI 正在操作…', points: [
+      '前提：用户已打开「AI 可操作浏览器」；AI 工具调用期间页面顶部显示横幅与「接管」按钮。',
+      '横幅用赭石强调色，位于页面标题与网页内容之间，不遮挡网页。',
+      '点「接管」立即结束 AI 操作：工具返回「用户已接管」。'
+    ] },
+    'ai-paused': { title: '用户手动操作 · AI 暂停 30 秒', points: [
+      'AI 操作期间，用户点击网页、滚动或操作地址栏，AI 立即暂停 30 秒。',
+      '横幅变为「AI 已暂停 · N 秒后继续」并倒计时；继续手动操作会把倒计时重置为 30 秒。',
+      '倒计时结束自动恢复「AI 正在操作…」；期间仍可点「接管」。'
+    ] },
+    'ai-takenover': { title: '已接管浏览器 · AI 暂停 30 秒', points: [
+      '点「接管」后工具立即返回「用户已接管」，横幅副文案写明这一点。',
+      '接管后不再自动恢复 AI 操作；30 秒后横幅消失，开关保持开启。',
+      '期间保留「AI 暂停 30 秒」的倒计时，明确控制权回到用户手里。'
+    ] },
+    error: { title: '加载失败 · 网页加载失败', points: [
+      '居中显示「网页加载失败」、原因说明与错误码；保留地址，可直接修改。',
+      '操作：「重试」重新加载当前地址；「修改网址」把焦点移到地址栏。',
+      '主按钮禁用：失败页不能作为书源快照。'
+    ] },
+    invalid: { title: '地址非法 · 仅支持 http / https', points: [
+      '非 http / https 协议（如 ftp:、javascript:、file:）或无法识别的输入：地址栏下方内联报错。',
+      '地址框描边转为错误色，原网页内容保留，不打断浏览。',
+      '提示文案：「仅支持 http / https 地址，例如 https://example.com」；改正后错误立即清除。'
+    ] }
+  };
+
+  function announce(text) { el.live.textContent = text; }
+
+  function setActionResult(text) { el.actionResult.textContent = text; }
+
+  function hostOf(url) {
+    try { return new URL(url).host; } catch (e) { return url; }
+  }
+
+  function titleFor(url) {
+    var host = hostOf(url);
+    return /mohai/i.test(host) ? DEFAULT_TITLE : (host ? host + ' · 网页' : '网页');
+  }
+
+  function isHttpUrl(value) {
+    try {
+      var parsed = new URL(value);
+      return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && !!parsed.hostname;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function parseAddress(raw) {
+    var v = String(raw == null ? '' : raw).trim();
+    if (!v) return { ok: false, msg: '请输入网址。' };
+    if (/^https?:\/\//i.test(v)) {
+      return isHttpUrl(v) ? { ok: true, url: v } : { ok: false, msg: '请输入完整网址，例如 https://example.com' };
+    }
+    var isLocal = /^localhost(:\d+)?(\/.*)?$/i.test(v);
+    if (/^[a-z][a-z0-9+.-]*:/i.test(v) && !isLocal) return { ok: false, msg: MIN_ADDRESS_MSG };
+    if (isLocal || /^[^\s]+\.[^\s]+$/.test(v)) {
+      var candidate = 'https://' + v;
+      if (isHttpUrl(candidate)) return { ok: true, url: candidate };
+    }
+    return { ok: false, msg: '请输入完整网址，例如 https://example.com' };
+  }
+
+  function clearPause() {
+    if (timer.pause) { clearInterval(timer.pause); timer.pause = null; }
+  }
+
+  function startPause() {
+    clearPause();
+    timer.pause = setInterval(function () {
+      state.pauseLeft -= 1;
+      if (state.pauseLeft <= 0) {
+        clearInterval(timer.pause);
+        timer.pause = null;
+        state.pauseLeft = 0;
+        if (state.resumeAfterPause) {
+          state.ai = 'acting';
+          state.resumeAfterPause = false;
+          announce('AI 继续操作浏览器');
+        } else {
+          state.ai = 'idle';
+          announce('AI 操作已结束');
+        }
+      }
+      render();
+    }, 1000);
+  }
+
+  function clearSnack() {
+    state.snack = '';
+    state.snackKind = '';
+    timer.snack = null;
+    render();
+  }
+
+  function setSnack(text, kind) {
+    state.snack = text;
+    state.snackKind = kind || 'info';
+    if (timer.snack) clearTimeout(timer.snack);
+    timer.snack = setTimeout(clearSnack, 4000);
+  }
+
+  function pushHistory(url, title) {
+    var cur = state.history[state.index];
+    if (cur && cur.url === url) { cur.title = title; return; }
+    state.history = state.history.slice(0, state.index + 1);
+    state.history.push({ url: url, title: title });
+    state.index = state.history.length - 1;
+  }
+
+  function focusAddress() {
+    el.addressInput.focus();
+    el.addressInput.select();
+    announce('在地址栏输入网址');
+  }
+
+  function navigate(url) {
+    if (timer.load) { clearTimeout(timer.load); timer.load = null; }
+    state.status = 'loading';
+    state.address = url;
+    state.title = '正在加载…';
+    state.invalid = '';
+    state.errorDetail = '';
+    el.addressInput.value = url;
+    render();
+    var fail = /fail/i.test(url);
+    timer.load = setTimeout(function () {
+      timer.load = null;
+      if (fail) {
+        state.status = 'error';
+        state.title = '无法打开网页';
+        state.errorDetail = 'ERR_NAME_NOT_RESOLVED · ' + hostOf(url);
+      } else {
+        state.status = 'loaded';
+        state.title = titleFor(url);
+        state.lastGood = { url: url, title: state.title };
+        pushHistory(url, state.title);
+      }
+      render();
+    }, 900);
+  }
+
+  function stopLoading() {
+    if (state.status !== 'loading') return;
+    if (timer.load) { clearTimeout(timer.load); timer.load = null; }
+    if (state.lastGood) {
+      state.status = 'loaded';
+      state.address = state.lastGood.url;
+      state.title = state.lastGood.title;
+      for (var i = 0; i < state.history.length; i++) {
+        if (state.history[i].url === state.lastGood.url) { state.index = i; break; }
+      }
+      el.addressInput.value = state.address;
+    } else {
+      state.status = 'empty';
+      state.address = '';
+      state.title = '浏览器';
+    }
+    render();
+  }
+
+  function reload() {
+    if (state.status === 'loading') { stopLoading(); return; }
+    if (state.status === 'error') { navigate(state.address); return; }
+    if (state.status === 'empty') { focusAddress(); return; }
+    navigate(state.address);
+  }
+
+  function go(delta) {
+    manual();
+    var next = state.index + delta;
+    if (next < 0 || next >= state.history.length) return;
+    if (timer.load) { clearTimeout(timer.load); timer.load = null; }
+    state.index = next;
+    var entry = state.history[next];
+    state.address = entry.url;
+    state.title = '正在加载…';
+    state.status = 'loading';
+    state.invalid = '';
+    state.errorDetail = '';
+    el.addressInput.value = entry.url;
+    render();
+    timer.load = setTimeout(function () {
+      timer.load = null;
+      state.status = 'loaded';
+      state.title = entry.title;
+      state.lastGood = { url: entry.url, title: entry.title };
+      render();
+    }, 420);
+  }
+
+  function submitAddress() {
+    manual();
+    var parsed = parseAddress(el.addressInput.value);
+    if (!parsed.ok) {
+      state.invalid = parsed.msg;
+      render();
+      announce(parsed.msg);
+      el.addressInput.focus();
+      return;
+    }
+    state.invalid = '';
+    navigate(parsed.url);
+  }
+
+  function handOff() {
+    if (state.status !== 'loaded') return;
+    state.queue += 1;
+    setSnack(SNACK_TEXT, 'handoff');
+    announce('已交给 DSH 生成书源，当前页面快照已加入待办队列');
+    setActionResult('已生成当前页快照并入待办队列；SnackBar 显示 4 秒。');
+    render();
+  }
+
+  function startAiAfterManualPause() {
+    state.aiEnabled = true;
+    state.ai = 'paused';
+    state.pauseLeft = 30;
+    state.resumeAfterPause = true;
+    startPause();
+  }
+
+  function manual() {
+    if (!state.aiEnabled) return;
+    if (state.ai === 'idle' || state.ai === 'takenover') return;
+    var now = Date.now();
+    if (state.ai === 'acting') {
+      startAiAfterManualPause();
+      announce('检测到你的操作，AI 已暂停 30 秒');
+      render();
+      timer.lastManual = now;
+      return;
+    }
+    if (state.ai === 'paused' && state.resumeAfterPause) {
+      if (now - timer.lastManual < 800) return;
+      state.pauseLeft = 30;
+      timer.lastManual = now;
+      render();
+    }
+  }
+
+  function takeover() {
+    if (state.ai !== 'acting' && state.ai !== 'paused') return;
+    state.ai = 'takenover';
+    state.pauseLeft = 30;
+    state.resumeAfterPause = false;
+    startPause();
+    announce('你已接管浏览器，AI 已暂停 30 秒');
+    setActionResult('工具立即返回「用户已接管」。');
+    render();
+  }
+
+  function simulateAi() {
+    if (state.status !== 'loaded') {
+      setActionResult('先打开一个网页，再模拟 AI 工具调用。');
+      return;
+    }
+    if (!state.aiEnabled) {
+      setActionResult('工具被拒绝：AI 可操作浏览器已关闭。');
+      announce('AI 可操作浏览器已关闭，工具调用被拒绝');
+      return;
+    }
+    if (state.ai === 'acting') {
+      setActionResult('AI 已在操作中。');
+      return;
+    }
+    clearPause();
+    state.ai = 'acting';
+    state.pauseLeft = 0;
+    state.resumeAfterPause = false;
+    setActionResult('AI 工具调用开始：页面顶部显示「AI 正在操作…」与「接管」按钮。');
+    announce('AI 正在操作浏览器');
+    render();
+  }
+
+  function resetBase() {
+    if (timer.load) { clearTimeout(timer.load); timer.load = null; }
+    if (timer.snack) { clearTimeout(timer.snack); timer.snack = null; }
+    clearPause();
+    state.status = 'loaded';
+    state.address = DEFAULT_URL;
+    state.title = DEFAULT_TITLE;
+    state.invalid = '';
+    state.errorDetail = '';
+    state.aiEnabled = false;
+    state.ai = 'idle';
+    state.pauseLeft = 0;
+    state.resumeAfterPause = false;
+    state.queue = 0;
+    state.snack = '';
+    state.snackKind = '';
+    state.history = [{ url: DEFAULT_URL, title: DEFAULT_TITLE }];
+    state.index = 0;
+    state.lastGood = { url: DEFAULT_URL, title: DEFAULT_TITLE };
+    setDrawer(false, false);
+    el.addressInput.value = DEFAULT_URL;
+    el.addressInput.blur();
+  }
+
+  function setDemo(name) {
+    resetBase();
+    switch (name) {
+      case 'empty':
+        state.status = 'empty';
+        state.address = '';
+        state.title = '浏览器';
+        state.lastGood = null;
+        break;
+      case 'loading':
+        state.status = 'loading';
+        state.title = '正在加载…';
+        break;
+      case 'handed':
+        state.queue = 1;
+        state.snack = SNACK_TEXT;
+        state.snackKind = 'handoff';
+        timer.snack = setTimeout(clearSnack, 4000);
+        break;
+      case 'ai-acting':
+        state.aiEnabled = true;
+        state.ai = 'acting';
+        break;
+      case 'ai-paused':
+        state.aiEnabled = true;
+        state.ai = 'paused';
+        state.pauseLeft = 30;
+        state.resumeAfterPause = true;
+        startPause();
+        break;
+      case 'ai-takenover':
+        state.aiEnabled = true;
+        state.ai = 'takenover';
+        state.pauseLeft = 30;
+        state.resumeAfterPause = false;
+        startPause();
+        break;
+      case 'error':
+        state.status = 'error';
+        state.address = 'https://fail.example.com/';
+        state.title = '无法打开网页';
+        state.errorDetail = 'ERR_NAME_NOT_RESOLVED · fail.example.com';
+        break;
+      case 'invalid':
+        state.address = 'ftp://www.mohai-books.example/';
+        state.invalid = MIN_ADDRESS_MSG;
+        el.addressInput.value = state.address;
+        break;
+      default:
+        break;
+    }
+    render();
+    setActionResult('演示状态：' + DEMO_LABELS[currentDemo()] + '。');
+  }
+
+  function currentDemo() {
+    if (state.status === 'empty') return 'empty';
+    if (state.status === 'loading') return 'loading';
+    if (state.status === 'error') return 'error';
+    if (state.invalid) return 'invalid';
+    if (state.ai === 'acting') return 'ai-acting';
+    if (state.ai === 'paused') return 'ai-paused';
+    if (state.ai === 'takenover') return 'ai-takenover';
+    if (state.snack && state.snackKind === 'handoff') return 'handed';
+    return 'loaded';
+  }
+
+  function renderBanner() {
+    if (state.ai === 'idle') {
+      el.aiBanner.hidden = true;
+      return;
+    }
+    el.aiBanner.hidden = false;
+    if (state.ai === 'acting') {
+      el.aiBanner.dataset.tone = 'acting';
+      el.aiTitle.textContent = 'AI 正在操作…';
+      el.aiSub.textContent = '正在浏览器里执行操作，你随时可以接管。';
+      el.aiIcon.setAttribute('href', '#i-sparkle');
+      el.takeoverBtn.hidden = false;
+    } else if (state.ai === 'paused') {
+      el.aiBanner.dataset.tone = 'paused';
+      el.aiTitle.textContent = 'AI 已暂停 · ' + state.pauseLeft + ' 秒后继续';
+      el.aiSub.textContent = '检测到你的操作，暂时让 AI 停下。';
+      el.aiIcon.setAttribute('href', '#i-pause');
+      el.takeoverBtn.hidden = false;
+    } else {
+      el.aiBanner.dataset.tone = 'takenover';
+      el.aiTitle.textContent = '已接管浏览器 · AI 暂停 ' + state.pauseLeft + ' 秒';
+      el.aiSub.textContent = 'AI 工具已立即返回「用户已接管」。';
+      el.aiIcon.setAttribute('href', '#i-check');
+      el.takeoverBtn.hidden = true;
+    }
+  }
+
+  function renderNote(demo) {
+    var note = NOTES[demo];
+    if (!note) return;
+    el.noteTitle.textContent = note.title;
+    el.noteList.textContent = '';
+    for (var i = 0; i < note.points.length; i++) {
+      var li = document.createElement('li');
+      li.textContent = note.points[i];
+      el.noteList.appendChild(li);
+    }
+  }
+
+  function render() {
+    var s = state;
+    el.appShell.dataset.status = s.status;
+    el.appShell.dataset.ai = s.ai;
+
+    if (document.activeElement !== el.addressInput) el.addressInput.value = s.address;
+    el.addressBox.classList.toggle('is-error', !!s.invalid);
+    el.addressInput.setAttribute('aria-invalid', s.invalid ? 'true' : 'false');
+    el.invalidMsg.hidden = !s.invalid;
+    el.invalidMsg.textContent = s.invalid || '';
+
+    el.pageTitle.textContent = s.title;
+    el.queueChip.hidden = s.queue <= 0;
+    el.queueCount.textContent = String(s.queue);
+
+    var loading = s.status === 'loading';
+    el.reloadBtn.setAttribute('aria-label', loading ? '停止加载' : '刷新');
+    el.reloadIcon.setAttribute('href', loading ? '#i-close' : '#i-refresh');
+    el.progress.setAttribute('aria-hidden', loading ? 'false' : 'true');
+    el.backBtn.disabled = s.index <= 0;
+    el.forwardBtn.disabled = s.index >= s.history.length - 1;
+
+    var canHandOff = s.status === 'loaded';
+    el.handOffBtn.disabled = !canHandOff;
+    el.handOffBtnMobile.disabled = !canHandOff;
+    el.handOffBtn.title = canHandOff ? '' : '先打开一个网页，才能交给 DSH 生成书源';
+    el.handOffBtnMobile.title = el.handOffBtn.title;
+
+    var toggles = document.querySelectorAll('[data-ai-toggle]');
+    for (var i = 0; i < toggles.length; i++) {
+      toggles[i].setAttribute('aria-checked', s.aiEnabled ? 'true' : 'false');
+    }
+
+    renderBanner();
+    el.snackbar.classList.toggle('show', !!s.snack);
+    if (s.snack) el.snackText.textContent = s.snack;
+    el.view.setAttribute('aria-busy', loading ? 'true' : 'false');
+    el.loadingHost.textContent = hostOf(s.address || DEFAULT_URL);
+    el.errorDetail.hidden = !s.errorDetail;
+    el.errorDetail.textContent = s.errorDetail || '';
+
+    syncDemoButtons();
+  }
+
+  function syncDemoButtons() {
+    var demo = currentDemo();
+    var buttons = el.stateButtons.querySelectorAll('button');
+    for (var j = 0; j < buttons.length; j++) {
+      buttons[j].setAttribute('aria-pressed', buttons[j].dataset.demo === demo ? 'true' : 'false');
+    }
+    renderNote(demo);
+  }
+
+  function setDrawer(open, focusBack) {
+    if (state.drawerOpen === open) return;
+    state.drawerOpen = open;
+    el.appShell.classList.toggle('drawer-open', open);
+    el.menuBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    el.drawer.setAttribute('aria-hidden', open ? 'false' : 'true');
+    el.appBody.inert = open;
+    el.drawerToggleBtn.textContent = open ? '关闭导航抽屉' : '打开导航抽屉';
+    if (open) {
+      el.drawer.getBoundingClientRect();
+      el.drawerClose.focus({ preventScroll: true });
+    }
+    else if (focusBack) el.menuBtn.focus({ preventScroll: true });
+  }
+
+  function setDevice(device) {
+    el.device.dataset.device = device;
+    var buttons = el.canvasButtons.querySelectorAll('button');
+    for (var i = 0; i < buttons.length; i++) {
+      buttons[i].setAttribute('aria-pressed', buttons[i].dataset.canvas === device ? 'true' : 'false');
+    }
+    el.deviceCaption.textContent = device === 'desktop'
+      ? '宽屏预览 · 232px 常驻侧栏；地址栏与主按钮同一行（画布最小 960，窄窗口可左右滑动查看）'
+      : '手机 390 · 顶部菜单打开 64% / 240px 悬浮抽屉；主按钮与 AI 开关固定在底部工具条';
+    el.drawerToggleBtn.disabled = device !== 'phone';
+    el.drawerToggleBtn.title = device === 'phone' ? '' : '仅在手机画布可用';
+    if (device !== 'phone') setDrawer(false, false);
+    render();
+  }
+
+  function setTheme(theme) {
+    document.documentElement.setAttribute('data-theme', theme);
+    var buttons = el.themeButtons.querySelectorAll('button');
+    for (var i = 0; i < buttons.length; i++) {
+      buttons[i].setAttribute('aria-pressed', buttons[i].dataset.themeBtn === theme ? 'true' : 'false');
+    }
+  }
+
+  function bind() {
+    el.stateButtons.addEventListener('click', function (event) {
+      var btn = event.target.closest('button[data-demo]');
+      if (btn) setDemo(btn.dataset.demo);
+    });
+    el.canvasButtons.addEventListener('click', function (event) {
+      var btn = event.target.closest('button[data-canvas]');
+      if (btn) setDevice(btn.dataset.canvas);
+    });
+    el.themeButtons.addEventListener('click', function (event) {
+      var btn = event.target.closest('button[data-theme-btn]');
+      if (btn) setTheme(btn.dataset.themeBtn);
+    });
+
+    el.backBtn.addEventListener('click', function () { go(-1); });
+    el.forwardBtn.addEventListener('click', function () { go(1); });
+    el.reloadBtn.addEventListener('click', function () { manual(); reload(); });
+    el.addressInput.addEventListener('keydown', function (event) {
+      if (event.isComposing || event.keyCode === 229) return;
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        submitAddress();
+      }
+    });
+    el.addressInput.addEventListener('input', function () {
+      if (state.invalid) {
+        state.invalid = '';
+        el.addressBox.classList.remove('is-error');
+        el.addressInput.setAttribute('aria-invalid', 'false');
+        el.invalidMsg.hidden = true;
+        el.invalidMsg.textContent = '';
+        syncDemoButtons();
+      }
+      manual();
+    });
+    el.handOffBtn.addEventListener('click', handOff);
+    el.handOffBtnMobile.addEventListener('click', handOff);
+    el.takeoverBtn.addEventListener('click', takeover);
+
+    var toggles = document.querySelectorAll('[data-ai-toggle]');
+    for (var i = 0; i < toggles.length; i++) {
+      toggles[i].addEventListener('click', function () {
+        var next = !state.aiEnabled;
+        state.aiEnabled = next;
+        if (!next && state.ai !== 'idle') {
+          clearPause();
+          state.ai = 'idle';
+          state.pauseLeft = 0;
+          state.resumeAfterPause = false;
+          setSnack('已关闭 AI 可操作浏览器，AI 操作已结束', 'info');
+          announce('已关闭 AI 可操作浏览器，AI 操作已结束');
+        } else {
+          announce(next ? '已开启 AI 可操作浏览器' : '已关闭 AI 可操作浏览器');
+        }
+        render();
+      });
+    }
+
+    el.webview.addEventListener('click', manual);
+    el.webview.addEventListener('scroll', manual, { passive: true });
+
+    el.emptyExampleBtn.addEventListener('click', function () {
+      state.invalid = '';
+      navigate(DEFAULT_URL);
+    });
+    el.retryBtn.addEventListener('click', function () {
+      if (state.address) navigate(state.address);
+    });
+    el.editAddressBtn.addEventListener('click', focusAddress);
+
+    el.menuBtn.addEventListener('click', function () { setDrawer(true, true); });
+    el.drawerToggleBtn.addEventListener('click', function () { setDrawer(!state.drawerOpen, true); });
+    var drawerNavs = document.querySelectorAll('[data-drawer-nav]');
+    for (var k = 0; k < drawerNavs.length; k++) {
+      drawerNavs[k].addEventListener('click', function () { setDrawer(false, true); });
+    }
+    document.addEventListener('keydown', function (event) {
+      if (event.key === 'Escape' && state.drawerOpen) {
+        event.preventDefault();
+        setDrawer(false, true);
+      }
+    });
+
+    el.simulateAiBtn.addEventListener('click', simulateAi);
+    el.resetDemoBtn.addEventListener('click', function () { setDemo('loaded'); });
+  }
+
+  function readHashOptions() {
+    var out = {};
+    var raw = String(location.hash || '').replace(/^#/, '');
+    if (!raw) return out;
+    var pairs = raw.split('&');
+    for (var i = 0; i < pairs.length; i++) {
+      var idx = pairs[i].indexOf('=');
+      if (idx < 0) continue;
+      out[decodeURIComponent(pairs[i].slice(0, idx))] = decodeURIComponent(pairs[i].slice(idx + 1));
+    }
+    return out;
+  }
+
+  function init() {
+    bind();
+    var opts = readHashOptions();
+    var narrow = window.innerWidth < 860;
+    setTheme(opts.theme === 'dark' ? 'dark' : 'light');
+    var device = (opts.device === 'phone' || opts.device === 'desktop')
+      ? opts.device : (narrow ? 'phone' : 'desktop');
+    setDevice(device);
+    var demo = (opts.demo && DEMO_LABELS[opts.demo]) ? opts.demo : 'loaded';
+    setDemo(demo);
+  }
+
+  init();
+})();
+</script>
+</body>
+</html>

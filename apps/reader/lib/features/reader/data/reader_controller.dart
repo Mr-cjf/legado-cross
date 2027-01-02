@@ -10,6 +10,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart' show ChangeNotifier;
 
 import '../../../core/legado_core.dart';
+import '../../../core/platform/network_type_probe.dart';
 import '../../../core/parser/offline_sample.dart';
 import 'demo_books.dart';
 import 'reader_content_repository.dart';
@@ -98,10 +99,20 @@ class ReaderController extends ChangeNotifier {
     required ReaderStorage storage,
     AppServices? services,
     this.progressSaveDebounce = const Duration(milliseconds: 250),
+    WifiOrUnknownProbe? isWifiOrUnknown,
   }) : _storage = storage,
+       _isWifiOrUnknown =
+           isWifiOrUnknown ?? const NetworkTypeProbe().isWifiOrUnknown,
        content = ReaderContentRepository(storage: storage, services: services);
 
   final ReaderStorage _storage;
+
+  /// 网络门控判定（仅 WiFi 预加载用）：返回 true 表示 WiFi 或无法判断（放行）。
+  /// 可注入；默认 Android 走原生通道，其它平台直接放行。
+  final WifiOrUnknownProbe _isWifiOrUnknown;
+
+  /// 控制器侧网络判定超时：超时按未知处理（放行）。
+  static const Duration networkProbeTimeout = Duration(seconds: 1);
 
   /// 目录与正文仓库（界面直接用于加载章节）。
   final ReaderContentRepository content;
@@ -280,20 +291,44 @@ class ReaderController extends ChangeNotifier {
   /// （默认 1，0 表示关闭），把实际抓取交给
   /// [ReaderContentRepository.prefetchAfter]。
   ///
-  /// 不阻塞界面、不抛出；整本下载运行期间跳过。返回的 Future 在本次登记
-  /// 的章节处理完时完成（阅读页以 unawaited 触发）。
-  Future<void> prefetchAfter(BookshelfBook book, int chapterIndex) {
+  /// 图片预取：同时传入 [ReaderSettings.preloadImageCount]（默认 2，0=关闭），
+  /// 仓库按「有效图片预取章数 = min(preloadImageCount, preloadChapterCount)」
+  /// 封顶（两者默认下有效 1 章；章节预取调到 ≥2 时图片按 preloadImageCount 生效）。
+  ///
+  /// 仅 WiFi 预加载门控：`ReaderSettings.preloadWifiOnly` 为 true 且探测表明
+  /// 明确处于非 WiFi 网络时，正文与图片预取一并跳过；WiFi、未知、探测失败或
+  /// 超时一律放行（fail-open）。该门控只作用于预加载，不影响当前章加载与整本
+  /// 下载。
+  ///
+  /// 不阻塞界面、不抛出；整本下载运行期间跳过。返回的 Future 在本次登记的
+  /// 章节处理完时完成（阅读页以 unawaited 触发）。
+  Future<void> prefetchAfter(BookshelfBook book, int chapterIndex) async {
     final count = _settings.preloadChapterCount;
-    if (count <= 0) return Future<void>.value();
-    if (downloadRunning?.call(book.id) ?? false) return Future<void>.value();
+    if (count <= 0) return;
+    if (downloadRunning?.call(book.id) ?? false) return;
+    if (_settings.preloadWifiOnly && !await _networkAllowsPrefetch()) return;
+    // 等待网络判定期间设置或下载状态可能变化：放行前再确认一次。
+    final latestCount = _settings.preloadChapterCount;
+    if (latestCount <= 0) return;
+    if (downloadRunning?.call(book.id) ?? false) return;
     // 预取任务执行期间若下载开始，仓库会在下一章前检查 isDownloadingBook 并
     // 让出；该钩子只在装配处接线一次（main.dart 启动装配与测试夹具），这里
     // 不再每次预取重写，避免覆盖装配方设置的钩子。
-    return content.prefetchAfter(
+    await content.prefetchAfter(
       ContentBookRef.fromShelfBook(book),
       chapterIndex,
-      count: count,
+      count: latestCount,
+      imageCount: _settings.preloadImageCount,
     );
+  }
+
+  /// 仅 WiFi 预加载门控的网络判定：探测抛异常或超时一律放行（fail-open）。
+  Future<bool> _networkAllowsPrefetch() async {
+    try {
+      return await _isWifiOrUnknown().timeout(networkProbeTimeout);
+    } catch (_) {
+      return true;
+    }
   }
 
   // -------------------------------------------------------------------------

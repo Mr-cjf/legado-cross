@@ -1,0 +1,722 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light" data-viewport="desktop">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>映想 · 下载、缓存与预取</title>
+<style>
+  :root {
+    --paper:#f8f7f3; --surface:#fffefa; --sidebar:#efeee8; --soft:#eeeee7; --ink:#263e35;
+    --text:#29382f; --muted:#7a8279; --line:#e4e5dc; --accent:#b47d4f; --accent-soft:#f0e5d6;
+    --green-soft:#e4ece4; --green:#2a5142; --on-green:#fbfaf2; --hero:#e4eee9;
+    --shadow:0 18px 60px #233a2914; --error-ink:#963f31; --on-fill:#101b16;
+    --serif:"Noto Serif SC","Source Han Serif SC","Songti SC","STSong","SimSun",serif;
+    --sans:"PingFang SC","Microsoft YaHei UI","Microsoft YaHei","Noto Sans SC",sans-serif;
+    --gutter:clamp(28px,3.8vw,64px); color-scheme:light;
+  }
+  [data-theme="dark"] {
+    --paper:#13201b; --surface:#1b2b23; --sidebar:#101b16; --soft:#22342a; --ink:#e0e8da;
+    --text:#d6dfd1; --muted:#96a492; --line:#304034; --accent:#d6a475; --accent-soft:#3d3425;
+    --green-soft:#2c4335; --green:#abc7ab; --on-green:#14281b; --hero:#233d34;
+    --shadow:0 20px 70px #0004; --error-ink:#f0a395; --on-fill:var(--on-green); color-scheme:dark;
+  }
+  * {box-sizing:border-box}
+  [hidden] {display:none!important}
+  body {margin:0; background:var(--paper); color:var(--text); font:14px/1.6 var(--sans); font-variant-numeric:tabular-nums; overflow-wrap:anywhere}
+  main {max-width:1220px; margin:auto; padding:calc(32px + env(safe-area-inset-top)) max(var(--gutter),env(safe-area-inset-right)) calc(40px + env(safe-area-inset-bottom)) max(var(--gutter),env(safe-area-inset-left))}
+  h1,h2,h3,p,figure {margin:0}
+  h1,h2,h3 {color:var(--ink); font-family:var(--serif); line-height:1.4}
+  h1 {font-size:clamp(24px,3.1vw,34px); letter-spacing:.04em}
+  h2 {font-size:20px} h3 {font-size:18px}
+  button,input,select {font:inherit; color:inherit; touch-action:manipulation; cursor:pointer; min-height:44px; min-width:44px}
+  button {background:none; border:0; border-radius:8px; padding:0 14px; font-weight:600}
+  select {border:1px solid var(--line); background:var(--surface); border-radius:8px; padding:0 8px}
+  :focus-visible {outline:2px solid var(--accent); outline-offset:2px}
+  .row,.between,.group {display:flex; align-items:center; gap:8px}
+  .between {justify-content:space-between; flex-wrap:wrap}
+  .group {gap:4px; background:var(--soft); padding:4px; border-radius:12px; max-width:100%; flex-wrap:wrap}
+  .group button {flex:auto; font-size:13px; padding:0 11px}
+  .group [aria-pressed="true"] {color:var(--on-green); background:var(--green)}
+  .mark {color:var(--green); font:700 14px var(--serif); letter-spacing:.12em; margin-bottom:8px}
+  .mark::before {content:""; display:inline-block; width:25px; height:2px; background:var(--accent); vertical-align:middle; margin-right:8px}
+  .controls {margin:24px 0 28px; gap:12px; padding-bottom:20px; border-bottom:1px solid var(--line)}
+  .spread {display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:clamp(24px,4vw,56px)}
+  .spread>* {min-width:0}
+  .heading {margin-bottom:14px; display:flex; flex-wrap:wrap; align-items:baseline; gap:10px}
+  .heading em {font:italic 20px Georgia,serif; color:var(--accent)}
+  .caption,.note {font-size:13px; color:var(--green)}
+  .heading .caption {margin-left:auto}
+  .demo {background:var(--hero); border-radius:16px; padding:20px; display:flex; justify-content:center}
+  .demo .sheet,.demo .page {width:100%; max-width:720px}
+  [data-viewport="mobile"] .demo {padding:12px}
+  [data-viewport="mobile"] .demo .sheet,[data-viewport="mobile"] .demo .page {max-width:390px}
+  .sheet,.page {background:var(--surface); border:1px solid var(--line); border-radius:22px; box-shadow:var(--shadow); padding:20px 22px 22px}
+  .page {border-radius:18px}
+  .handle {width:36px; height:4px; border-radius:2px; background:var(--line); margin:0 auto 14px}
+  .sheet h3 {font-size:20px; font-weight:700}
+  .book {font-size:15px; font-weight:600; color:var(--text); margin-top:8px}
+  .statusrow {display:flex; justify-content:space-between; align-items:baseline; gap:10px; margin-top:16px}
+  .status {font-size:14px; font-weight:600; color:var(--text)}
+  .status.warn {color:var(--accent)}
+  .status.err {color:var(--error-ink)}
+  .pct {font-size:13px; color:var(--muted)}
+  .current {font-size:12px; color:var(--muted); margin-top:4px}
+  .track {height:6px; border-radius:3px; background:var(--line); overflow:hidden; margin:10px 0 12px}
+  .track>span {display:block; height:100%; background:var(--accent); border-radius:3px; transition:width 180ms ease-out}
+  .line {font-size:13px; margin-top:4px}
+  .line.bad {color:var(--error-ink)}
+  .line.soft {color:var(--muted)}
+  .line.ok {color:var(--green)}
+  .reason {font-size:12px; color:var(--muted); margin-top:6px; line-height:1.55}
+  .reason.warn {color:var(--accent)}
+  .reason.err {color:var(--error-ink)}
+  .scope {margin-top:16px; padding:12px 14px; border:1px solid var(--line); border-radius:14px; background:var(--paper)}
+  .scope .lbl {font-size:13px; font-weight:600; color:var(--text); margin-bottom:8px}
+  .seg {display:inline-flex; gap:4px; background:var(--soft); padding:4px; border-radius:12px; max-width:100%}
+  .seg button {font-size:13px; padding:0 14px; flex:auto}
+  .seg [aria-pressed="true"] {color:var(--on-green); background:var(--green)}
+  .seg button:disabled,.stepper button:disabled,.btn:disabled,.switch:disabled,select:disabled {opacity:.42; cursor:not-allowed}
+  .hint {font-size:12px; color:var(--muted); margin-top:6px; line-height:1.5}
+  .actions {display:flex; flex-wrap:wrap; gap:10px; margin-top:18px; align-items:center}
+  .btn {border:1px solid var(--line); background:var(--surface); color:var(--ink); border-radius:8px; min-height:44px; padding:0 16px; font-size:14px; font-weight:600}
+  .btn.primary {background:var(--green); color:var(--on-green); border-color:var(--green)}
+  .btn.danger {color:var(--error-ink); border-color:var(--error-ink)}
+  .btn.danger.solid {background:var(--error-ink); color:var(--on-fill)}
+  .btn.text {border-color:transparent; background:none; color:var(--green); padding:0 8px}
+  .link {color:var(--green); text-decoration:underline; text-underline-offset:3px; min-height:44px; padding:0 4px; font-weight:600}
+  .badge {display:inline-block; font-size:11px; font-weight:700; padding:1px 8px; border-radius:999px; background:var(--accent-soft); color:var(--ink); vertical-align:middle; margin-left:6px}
+  .badge.ok {background:var(--green-soft); color:var(--green)}
+  .badge.later {background:var(--soft); color:var(--muted)}
+  .detail {margin-top:10px; font-size:12px; color:var(--muted); line-height:1.55}
+  .divider {height:1px; background:var(--line); margin:12px 0}
+  /* 缓存管理 */
+  .pagehead {display:flex; align-items:center; gap:8px; margin-bottom:14px}
+  .pagehead h3 {font-size:18px}
+  .big {font:700 28px/1.2 var(--serif); color:var(--ink)}
+  .stackbar {display:flex; height:10px; border-radius:5px; overflow:hidden; background:var(--line); margin:10px 0 8px}
+  .stackbar .a {background:var(--accent)} .stackbar .b {background:var(--green)} .stackbar .c {background:var(--muted)}
+  .legend {display:flex; gap:14px; flex-wrap:wrap; font-size:12px; color:var(--muted)}
+  .dot {display:inline-block; width:8px; height:8px; border-radius:50%; margin-right:5px; vertical-align:middle}
+  .dot.a {background:var(--accent)} .dot.b {background:var(--green)} .dot.c {background:var(--muted)}
+  .laterblock {opacity:.78}
+  .srow.later {opacity:.72}
+  .cat {border:1px solid var(--line); border-radius:14px; padding:12px 14px; background:var(--paper); margin-top:10px}
+  .cat .rowline {display:flex; justify-content:space-between; gap:10px; font-size:13px; font-weight:600}
+  .cat .sub {font-size:12px; color:var(--muted); margin-top:2px}
+  .bookrow {display:flex; align-items:center; gap:10px; padding:10px 2px; border-bottom:1px solid var(--line)}
+  .bookrow:last-child {border-bottom:0}
+  .bookrow .grow {flex:1; min-width:0}
+  .bookrow .t {font-size:14px; font-weight:600; color:var(--text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+  .bookrow .s {font-size:12px; color:var(--muted)}
+  .empty {border:1px dashed var(--line); border-radius:14px; padding:18px 14px; text-align:center; color:var(--muted); font-size:13px; margin-top:8px}
+  .empty strong {display:block; color:var(--ink); font-size:14px; margin-bottom:4px}
+  .skel {height:14px; border-radius:7px; background:var(--soft); margin:10px 0; animation:pulse 1.2s ease-in-out infinite alternate}
+  @keyframes pulse {from {opacity:.55} to {opacity:1}}
+  .dialog {margin-top:12px; border:1px solid var(--line); border-radius:14px; background:var(--surface); box-shadow:var(--shadow); padding:16px}
+  .dialog h4 {margin:0 0 6px; font:700 16px var(--serif); color:var(--ink)}
+  .dialog p {font-size:13px; line-height:1.55; color:var(--text)}
+  .dialog .actions {justify-content:flex-end; margin-top:14px}
+  .toast {margin-top:10px; font-size:13px; color:var(--green); background:var(--green-soft); border-radius:10px; padding:8px 12px}
+  .entryrow {display:flex; align-items:center; gap:10px; border:1px solid var(--line); border-radius:14px; padding:10px 12px; background:var(--surface); margin-bottom:12px; font-size:13px}
+  .entryrow .ic {width:34px; height:34px; border-radius:50%; background:var(--green-soft); color:var(--green); display:grid; place-items:center; flex:none; font-weight:700}
+  .entryrow .grow {flex:1; min-width:0}
+  .entryrow .t {font:700 15px var(--serif); color:var(--ink)}
+  .entryrow .s {font-size:12px; color:var(--muted)}
+  .entryrow .v {font-size:13px; font-weight:600; color:var(--green)}
+  /* 设置分区 */
+  .settings {margin-top:clamp(26px,4vw,44px)}
+  .settings .demo {padding:20px}
+  .settings .page {max-width:860px}
+  .sgroup {font:700 13px var(--serif); letter-spacing:.08em; color:var(--green); margin:18px 0 4px}
+  .sgroup:first-of-type {margin-top:4px}
+  .srow {display:flex; align-items:center; gap:12px; padding:12px 2px; border-bottom:1px solid var(--line); min-height:80px}
+  .srow .grow {flex:1; min-width:0}
+  .srow .t {font-size:16px; font-weight:700; color:var(--ink); font-family:var(--serif)}
+  .srow .d {font-size:12px; color:var(--muted); margin-top:2px; line-height:1.5}
+  .srow .h {font-size:12px; color:var(--accent); margin-top:3px; line-height:1.5}
+  .ctrl {flex:none; display:flex; align-items:center; gap:6px; flex-wrap:wrap; justify-content:flex-end}
+  .stepper {display:inline-flex; align-items:center; gap:2px; border:1px solid var(--line); border-radius:10px; padding:2px; background:var(--paper)}
+  .stepper button {min-width:44px; min-height:44px; border-radius:8px; font-size:18px; padding:0}
+  .stepper .val {min-width:72px; text-align:center; font-size:13px; font-weight:600}
+  .switch {width:52px; height:32px; min-height:32px; min-width:52px; border-radius:999px; background:var(--soft); border:1px solid var(--line); position:relative; padding:0}
+  .switch::after {content:""; position:absolute; top:3px; left:3px; width:24px; height:24px; border-radius:50%; background:var(--surface); box-shadow:0 1px 3px #0003; transition:left 180ms ease-out}
+  .switch[aria-checked="true"] {background:var(--green); border-color:var(--green)}
+  .switch[aria-checked="true"]::after {left:23px; background:var(--on-green)}
+  .acc {width:100%; text-align:left; display:flex; justify-content:space-between; align-items:center; border:1px solid var(--line); border-radius:12px; background:var(--paper); margin-top:16px; padding:0 14px; min-height:48px; font-weight:700; color:var(--ink)}
+  .foot {font-size:12px; color:var(--muted); margin-top:14px; line-height:1.55}
+  footer {margin-top:28px; font-size:12px; color:var(--green)}
+  .sr {position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%)}
+  @media (hover:hover) {
+    .btn:not(:disabled):hover,.group button:not([aria-pressed="true"]):hover,.seg button:not([aria-pressed="true"]):not(:disabled):hover,.stepper button:not(:disabled):hover {background:var(--green-soft)}
+    .btn.primary:hover {text-decoration:underline; text-underline-offset:3px}
+  }
+  @media (max-width:1199px) {
+    :root {--gutter:30px}
+    .spread {grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr))}
+  }
+  @media (max-width:599px) {
+    :root {--gutter:20px}
+    main {padding-top:calc(18px + env(safe-area-inset-top))}
+    .controls {margin:16px 0; gap:8px; padding-bottom:14px}
+    .sheet,.page {padding:16px}
+    .srow {flex-wrap:wrap}
+    .srow .ctrl {width:100%; justify-content:flex-start}
+  }
+  @media (max-width:359px) {
+    :root {--gutter:16px}
+    .group button {font-size:12px; padding:0 8px}
+  }
+  @media (min-width:600px) and (max-height:560px) {
+    main {padding-top:calc(12px + env(safe-area-inset-top))}
+  }
+  @media (prefers-reduced-motion:reduce) {*,*::before,*::after {transition:none!important; animation:none!important}}
+  @media (forced-colors:active) {.track>span,.stackbar .a,.stackbar .b {background:Highlight} [aria-pressed="true"] {border:2px solid Highlight}}
+</style>
+</head>
+<body>
+<main>
+  <header class="between">
+    <div><div class="mark">映想 · M3 设计稿（已确认 · 实现中）</div><h1>下载、缓存与预取</h1></div>
+    <div class="group" role="group" aria-label="主题">
+      <button data-theme-choice="light" aria-pressed="true">亮色</button>
+      <button data-theme-choice="dark" aria-pressed="false">暗色</button>
+    </div>
+  </header>
+  <div class="controls between">
+    <div class="group" role="group" aria-label="视口">
+      <button data-viewport-choice="desktop" aria-pressed="true">桌面</button>
+      <button data-viewport-choice="mobile" aria-pressed="false">移动</button>
+    </div>
+    <p class="caption">示例数据 · 离线自包含 · 不联网、不下载文件</p>
+  </div>
+
+  <div class="spread">
+    <section aria-labelledby="sheetHeading">
+      <div class="heading"><em>01</em><h2 id="sheetHeading">整本下载面板</h2><span class="caption">reader_download_sheet</span></div>
+      <div class="group" role="group" aria-label="下载状态" id="sheetStates" style="margin-bottom:12px">
+        <button data-sheet-state="idle">未开始</button>
+        <button data-sheet-state="running" aria-pressed="true">下载中</button>
+        <button data-sheet-state="paused">已暂停</button>
+        <button data-sheet-state="completed">完成</button>
+        <button data-sheet-state="partialMixed">部分完成·失败</button>
+        <button data-sheet-state="partialUnpinned">部分完成·配额满</button>
+        <button data-sheet-state="cancelled">已取消</button>
+        <button data-sheet-state="failed">下载失败</button>
+      </div>
+      <div class="demo">
+        <article class="sheet" id="sheet" aria-label="整本下载面板预览">
+          <div class="handle" aria-hidden="true"></div>
+          <h3>整本下载</h3>
+          <p class="book">长安的荔枝</p>
+          <div class="statusrow">
+            <span class="status" id="sStatus">下载中</span>
+            <span class="pct" id="sPct">40%</span>
+          </div>
+          <p class="current" id="sCurrent">正在缓存第 49 章</p>
+          <div class="track" id="sTrack" role="progressbar" aria-label="章节缓存进度" aria-valuemin="0" aria-valuemax="100"><span id="sBar"></span></div>
+          <p class="line" id="sChapter"></p>
+          <p class="line" id="sImage"></p>
+          <p class="line bad" id="sFail" hidden></p>
+          <p class="line bad" id="sUnpinned" hidden></p>
+          <p class="reason" id="sNote"></p>
+          <div class="scope">
+            <div class="lbl">下载范围</div>
+            <div class="seg" role="group" aria-label="下载范围">
+              <button id="scopeAll" data-scope="all" aria-pressed="true">正文+图片</button>
+              <button id="scopeText" data-scope="text" aria-pressed="false">仅正文</button>
+            </div>
+            <p class="hint" id="sScopeHint">与设置「下载范围」共用同一项并记忆；切换后从下次任务开始生效。</p>
+          </div>
+          <div class="actions" id="sActions"></div>
+          <p class="detail" id="sDetail" hidden></p>
+        </article>
+      </div>
+    </section>
+
+    <section aria-labelledby="cacheHeading">
+      <div class="heading"><em>02</em><h2 id="cacheHeading">缓存管理</h2><span class="caption">设置 › 书源与数据 › 缓存管理</span></div>
+      <div class="group" role="group" aria-label="缓存页状态" id="cacheStates" style="margin-bottom:12px">
+        <button data-cache-mode="full" aria-pressed="true">有缓存</button>
+        <button data-cache-mode="empty">空缓存</button>
+        <button data-cache-mode="loading">加载中</button>
+        <button data-cache-mode="error">读取失败</button>
+      </div>
+      <div class="demo">
+        <article class="page" id="cachePage" aria-label="缓存管理页预览">
+          <div class="entryrow" aria-label="设置页入口示意">
+            <span class="ic" aria-hidden="true">库</span>
+            <span class="grow"><span class="t">缓存管理</span><br><span class="s">固定保留 / 可淘汰 / 整本下载占用</span></span>
+            <span class="v" id="entryValue">498.4 MiB</span>
+          </div>
+          <div id="cacheBody"></div>
+        </article>
+      </div>
+    </section>
+  </div>
+
+  <section class="settings" aria-labelledby="settingsHeading">
+    <div class="heading"><em>03</em><h2 id="settingsHeading">设置分区：阅读下载与缓存</h2><span class="caption">新增二级页 / 第七组 · 三组 8 项 + 1 项后续</span></div>
+    <div class="demo">
+      <article class="page" id="settingsPage" aria-label="下载与缓存设置分区预览"></article>
+    </div>
+  </section>
+
+  <footer>离线设计稿 · 书名、章节、图片与占用数字均为示例。状态：已确认（用户）· 实现中（visual-spec §15 U-46，6 项结论见 README §8）；本页不下载文件、不写入任何数据。</footer>
+  <div class="sr" role="status" id="status"></div>
+  <div class="sr" role="alert" id="alert"></div>
+</main>
+<script>
+  'use strict';
+  const $ = id => document.getElementById(id);
+  const MIB = 1024 * 1024, GIB = 1024 * MIB;
+  const fmt = n => {
+    if (!n) return '0 B';
+    if (n >= GIB) return (n / GIB).toFixed(2).replace(/\.00$/, '') + ' GiB';
+    if (n >= MIB) return (n / MIB).toFixed(1) + ' MiB';
+    if (n >= 1024) return Math.round(n / 1024) + ' KiB';
+    return Math.round(n) + ' B';
+  };
+  const fmtQuota = n => n === 0 ? '0 B' : fmt(n);
+  const fmtCount = n => n.toLocaleString('en-US');
+
+  const state = {
+    sheet: 'running',
+    scope: true,
+    cacheMode: 'full',
+    evictable: Math.round(86.4 * MIB),
+    wholeBook: 326 * MIB,
+    books: [
+      { id: 'b1', title: '长安的荔枝', bytes: 186 * MIB, count: 312 },
+      { id: 'b2', title: '诡秘之主', bytes: 124 * MIB, count: 208 },
+      { id: 'b3', title: '三体', bytes: 68 * MIB, count: 96 },
+      { id: 'b4', title: '凡人修仙传', bytes: 34 * MIB, count: 51 }
+    ],
+    clearing: false,
+    dialog: null,
+    toast: '',
+    toastTimer: null,
+    advancedOpen: false,
+    settings: {
+      downloadIncludeImages: true,
+      preloadWifiOnly: true,
+      preloadChapter: 1,
+      preloadImage: 2,
+      pinnedQuota: 1 * GIB,
+      evictableMax: 512 * MIB,
+      imageConcurrency: 4
+    }
+  };
+
+  const SHEETS = {
+    idle: { status: 'idle', done: 0, total: 0, img: null, primary: '开始', action: 'start', cancel: false },
+    running: { status: 'running', done: 48, total: 120, img: { total: 1380, done: 512, failed: 4, unpinned: 0 }, primary: '暂停', action: 'pause', cancel: true },
+    paused: { status: 'paused', done: 48, total: 120, img: { total: 1380, done: 512, failed: 4, unpinned: 0 }, primary: '继续', action: 'resume', cancel: true },
+    completed: { status: 'completed', done: 120, total: 120, img: { total: 1380, done: 1380, failed: 0, unpinned: 0 }, primary: '重新下载', action: 'restart', cancel: false },
+    partialMixed: { status: 'completedWithErrors', done: 118, total: 120, chaptersFailed: 2, img: { total: 1380, done: 1376, failed: 4, unpinned: 0 }, primary: '补齐未完成项', action: 'fill', secondary: '重试失败项', detail: '失败明细：2 章（第 37、58 章）· 4 张图片（第 12、27、31、44 章）' },
+    partialUnpinned: { status: 'completedWithErrors', done: 120, total: 120, img: { total: 1380, done: 1152, failed: 0, unpinned: 228 }, primary: '补齐未完成项', action: 'fill', cancel: false },
+    cancelled: { status: 'cancelled', done: 46, total: 120, img: { total: 1380, done: 480, failed: 0, unpinned: 0 }, primary: '继续下载', action: 'resume', cancel: false, note: '已缓存内容保留，可继续下载。' },
+    failed: { status: 'failed', done: 12, total: 120, img: { total: 1380, done: 96, failed: 0, unpinned: 0 }, primary: '重试', action: 'retry', cancel: true, note: '目录加载失败，请检查网络或书源后重试。已缓存内容保留。', noteTone: 'err' }
+  };
+  const LABELS = { idle: '未开始', running: '下载中', paused: '已暂停', completed: '下载完成', completedWithErrors: '部分完成', cancelled: '已取消', failed: '下载失败' };
+
+  function syncFromScope() {
+    state.settings.downloadIncludeImages = state.scope;
+  }
+
+  function renderSheet() {
+    const s = SHEETS[state.sheet];
+    const scope = state.scope;
+    const pct = s.total > 0 ? Math.round(s.done / s.total * 100) : 0;
+    const statusEl = $('sStatus');
+    statusEl.textContent = LABELS[s.status];
+    statusEl.className = 'status' + (s.status === 'completedWithErrors' ? ' warn' : s.status === 'failed' ? ' err' : '');
+    $('sPct').textContent = pct + '%';
+    $('sCurrent').hidden = !(s.status === 'running' && s.done > 0);
+    $('sCurrent').textContent = '正在缓存第 ' + (s.done + 1) + ' 章';
+    $('sBar').style.width = pct + '%';
+    const track = $('sTrack');
+    track.setAttribute('aria-valuenow', String(pct));
+    track.setAttribute('aria-valuetext', s.total ? '已缓存 ' + s.done + ' / ' + s.total + ' 章' : '尚未开始');
+
+    $('sChapter').textContent = s.total === 0 ? '章节：开始后读取目录' : '章节：已缓存 ' + s.done + '/' + s.total + ' 章' + (s.chaptersFailed ? ' · 失败 ' + s.chaptersFailed : '');
+    const img = s.img;
+    const imgEl = $('sImage');
+    if (!scope) {
+      imgEl.hidden = false;
+      imgEl.className = 'line soft';
+      imgEl.textContent = '仅正文：不下载图片，离线阅读时图片按需加载。';
+    } else if (!img || (img.total === 0 && s.done === 0)) {
+      imgEl.hidden = true;
+    } else {
+      imgEl.hidden = false;
+      imgEl.className = 'line';
+      let t = '图片：已离线 ' + fmtCount(img.done) + '/' + fmtCount(img.total);
+      if (img.failed > 0) t += ' · 失败 ' + img.failed;
+      if (img.unpinned > 0) t += ' · 未固定 ' + img.unpinned;
+      imgEl.textContent = t;
+    }
+    const chaptersFailed = s.chaptersFailed || (s.status === 'completedWithErrors' && s.total > s.done ? s.total - s.done : 0);
+    const imagesFailed = scope && img ? img.failed : 0;
+    const failTotal = chaptersFailed + imagesFailed;
+    const failEl = $('sFail');
+    failEl.hidden = failTotal === 0;
+    failEl.textContent = '失败项 ' + failTotal + '：章节 ' + chaptersFailed + ' · 图片 ' + imagesFailed;
+    const unpinnedEl = $('sUnpinned');
+    const unpinned = scope && img ? img.unpinned : 0;
+    unpinnedEl.hidden = unpinned === 0;
+    unpinnedEl.textContent = '未固定 ' + unpinned + ' 张：固定保留图片配额已满（不计入失败项）';
+    const noteEl = $('sNote');
+    let note = '', tone = '';
+    if (s.status === 'idle') note = '按当前下载范围保存到本机，可离线阅读。';
+    else if (s.status === 'completed') note = scope ? '正文与图片均可离线阅读。' : '正文已可离线阅读。';
+    else if (s.status === 'completedWithErrors') {
+      const parts = [];
+      if (chaptersFailed > 0) parts.push('还有 ' + chaptersFailed + ' 章未缓存');
+      if (imagesFailed > 0) parts.push('图片失败 ' + imagesFailed + ' 张');
+      if (unpinned > 0) parts.push('未固定 ' + unpinned + ' 张图片（固定保留配额已满）');
+      note = parts.join('；') + '。已缓存内容保留，可补齐。';
+      tone = 'warn';
+    } else if (s.status === 'paused') note = '已暂停，已缓存内容保留。';
+    else if (s.status === 'cancelled') note = s.note || '';
+    else if (s.status === 'failed') { note = s.note; tone = 'err'; }
+    else if (s.status === 'running') note = '可随时暂停或取消；已缓存内容保留。';
+    noteEl.textContent = note;
+    noteEl.className = 'reason' + (tone ? ' ' + tone : '');
+    noteEl.hidden = !note;
+
+    const locked = s.status === 'running' || s.status === 'paused';
+    const scopeAll = $('scopeAll'), scopeText = $('scopeText');
+    scopeAll.disabled = locked;
+    scopeText.disabled = locked;
+    scopeAll.setAttribute('aria-pressed', String(scope));
+    scopeText.setAttribute('aria-pressed', String(!scope));
+    $('sScopeHint').textContent = locked
+      ? '当前任务进行中，切换将在下次开始生效。'
+      : '与设置「下载范围」共用同一项并记忆；切换立即保存。';
+
+    let actions = '';
+    actions += '<button class="btn primary" data-sheet-action="' + s.action + '">' + s.primary + '</button>';
+    if (s.secondary) actions += '<button class="btn" data-sheet-action="fill">' + s.secondary + '</button>';
+    if (s.cancel) actions += '<button class="btn" data-sheet-action="cancel">取消</button>';
+    $('sActions').innerHTML = actions;
+
+    const detailEl = $('sDetail');
+    detailEl.hidden = !(s.detail && s.status === 'completedWithErrors');
+    detailEl.textContent = s.detail ? s.detail + '。单章重试列后续（Q6 已确认），本期用「补齐未完成项 / 重试失败项」重扫补齐。' : '';
+
+    document.querySelectorAll('[data-sheet-state]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.sheetState === state.sheet)));
+  }
+
+  function cacheData() {
+    if (state.cacheMode === 'empty') return { evictable: 0, books: [], wholeBook: 0 };
+    return { evictable: state.evictable, books: state.books, wholeBook: state.wholeBook };
+  }
+
+  function renderCache() {
+    document.querySelectorAll('[data-cache-mode]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.cacheMode === state.cacheMode)));
+    const body = $('cacheBody');
+    const entry = $('entryValue');
+    if (state.cacheMode === 'loading') {
+      entry.textContent = '—';
+      body.innerHTML = '<div class="skel" style="height:32px;width:60%"></div><div class="skel"></div><div class="skel"></div><div class="skel" style="width:70%"></div><p class="hint" role="status">正在读取缓存占用…</p>';
+      return;
+    }
+    if (state.cacheMode === 'error') {
+      entry.textContent = '读取失败';
+      body.innerHTML = '<div class="empty"><strong>缓存占用读取失败</strong>无法读取图片缓存目录，请稍后重试。<div class="actions" style="justify-content:center"><button class="btn" data-cache-action="retry">重试</button></div></div>';
+      return;
+    }
+    const d = cacheData();
+    const pinned = d.books.reduce((a, b) => a + b.bytes, 0);
+    const pinnedCount = d.books.reduce((a, b) => a + b.count, 0);
+    const whole = d.wholeBook;
+    const total = d.evictable + pinned + whole;
+    const max = state.settings.evictableMax;
+    const quota = state.settings.pinnedQuota;
+    entry.textContent = fmt(total);
+    const aPct = total > 0 ? Math.round(d.evictable / total * 100) : 0;
+    const bPct = total > 0 ? Math.round(pinned / total * 100) : 0;
+    const cPct = total > 0 ? Math.max(0, 100 - aPct - bPct) : 0;
+    let html = '';
+    html += '<div class="between" style="align-items:baseline"><span class="caption">缓存总占用</span><span class="big">' + fmt(total) + '</span></div>';
+    html += '<div class="stackbar" role="img" aria-label="可淘汰图片缓存 ' + fmt(d.evictable) + '，固定保留图片 ' + fmt(pinned) + '，整本下载 ' + fmt(whole) + '"><span class="a" style="width:' + aPct + '%"></span><span class="b" style="width:' + bPct + '%"></span><span class="c" style="width:' + cPct + '%"></span></div>';
+    html += '<div class="legend"><span><span class="dot a"></span>可淘汰 ' + fmt(d.evictable) + '</span><span><span class="dot b"></span>固定保留 ' + fmt(pinned) + '</span><span><span class="dot c"></span>整本下载 ' + fmt(whole) + '</span></div>';
+    html += '<div class="cat"><div class="rowline"><span>可淘汰图片缓存</span><span>' + fmt(d.evictable) + ' / ' + fmt(max) + '</span></div><div class="sub">阅读时自动缓存，超限按最久未使用淘汰；清理不影响固定保留图片与正文。</div></div>';
+    html += '<div class="cat"><div class="rowline"><span>固定保留图片</span><span>' + fmt(pinned) + ' / ' + fmtQuota(quota) + '</span></div><div class="sub">整本下载固定的离线图片，不自动淘汰；' + (quota === 0 ? '当前上限为 0，不会保存离线图片。' : '按书列表与清理列后续。') + '</div></div>';
+    html += '<div class="cat"><div class="rowline"><span>整本下载</span><span>' + fmt(whole) + '</span></div><div class="sub">整本下载缓存的章节正文；按书清理与清理入口在书籍详情页（后续）。</div></div>';
+    html += '<div class="actions">';
+    html += '<button class="btn primary" data-cache-action="evictable"' + (d.evictable <= 0 || state.clearing ? ' disabled' : '') + '>' + (state.clearing ? '正在清理…' : '清理可淘汰缓存') + '</button>';
+    html += '<button class="link" data-cache-action="adjust">调整上限</button>';
+    html += '</div>';
+    html += '<div class="divider"></div><div class="between"><h3 style="font-size:16px">离线图片 · 按书<span class="badge later">后续</span></h3><span class="caption">' + d.books.length + ' 本 · ' + pinnedCount + ' 张</span></div>';
+    if (d.books.length === 0) {
+      html += '<div class="empty"><strong>暂无离线图片</strong>' + (total > 0 ? '当前只有可淘汰图片缓存或整本下载正文；整本下载会在这里生成按书的离线图片。' : '在阅读页或书籍详情选择「下载整本」并包含图片后，离线图片会显示在这里。') + '</div>';
+    } else {
+      html += '<div class="laterblock">' + d.books.slice().sort((a, b) => b.bytes - a.bytes).map(b =>
+        '<div class="bookrow"><div class="grow"><div class="t">' + b.title + '</div><div class="s">' + b.count + ' 张 · ' + fmt(b.bytes) + '</div></div><button class="btn text" data-cache-action="book" data-book="' + b.id + '" disabled title="按书清理列后续，移到书籍详情页「清除缓存」">清理</button></div>'
+      ).join('') + '</div>';
+    }
+    html += '<p class="foot">清理只影响可淘汰的图片缓存，不删除固定保留的离线图片、已缓存的章节正文、书架与阅读进度。按书清理与固定保留清理列后续。</p>';
+    if (state.dialog) {
+      const dg = state.dialog;
+      html += '<div class="dialog" role="alertdialog" aria-modal="false" aria-label="' + dg.title + '"><h4>' + dg.title + '</h4><p>' + dg.body + '</p><div class="actions"><button class="btn" data-cache-action="dialog-cancel">取消</button><button class="btn ' + (dg.danger ? 'danger solid' : 'primary') + '" data-cache-action="dialog-confirm">' + dg.confirm + '</button></div></div>';
+    }
+    if (state.toast) html += '<div class="toast" role="status">' + state.toast + '</div>';
+    body.innerHTML = html;
+    const dialog = body.querySelector('.dialog');
+    if (dialog && state.dialog && state.dialog.focus) {
+      const cancel = dialog.querySelector('[data-cache-action="dialog-cancel"]');
+      if (cancel) cancel.focus();
+      state.dialog.focus = false;
+    }
+  }
+
+  function showToast(text) {
+    state.toast = text;
+    $('status').textContent = text;
+    if (state.toastTimer) clearTimeout(state.toastTimer);
+    state.toastTimer = setTimeout(() => { state.toast = ''; renderCache(); }, 2400);
+  }
+
+  function openDialog(kind, bookId) {
+    const d = cacheData();
+    const pinned = d.books.reduce((a, b) => a + b.bytes, 0);
+    const pinnedCount = d.books.reduce((a, b) => a + b.count, 0);
+    if (kind === 'evictable') {
+      state.dialog = { kind, title: '清理可淘汰图片缓存？', body: '将释放约 ' + fmt(d.evictable) + '。固定保留的离线图片与已缓存章节正文不受影响；再次阅读时这些图片需要重新下载。', confirm: '清理', danger: false, focus: true };
+    } else if (kind === 'pinned') {
+      state.dialog = { kind, title: '清空离线固定层？', body: '将删除 ' + d.books.length + ' 本书的 ' + pinnedCount + ' 张离线图片，释放约 ' + fmt(pinned) + '。已缓存的章节正文、书架与阅读进度不受影响；离线阅读这些图片时需要重新下载。', confirm: '清空', danger: true, focus: true };
+    } else {
+      const b = d.books.find(x => x.id === bookId);
+      if (!b) return;
+      state.dialog = { kind: 'book', bookId, title: '清理《' + b.title + '》的离线图片？', body: '将删除 ' + b.count + ' 张离线图片，释放约 ' + fmt(b.bytes) + '。正文缓存不受影响；离线阅读这本书的图片时需要重新下载。', confirm: '清理', danger: false, focus: true };
+    }
+    renderCache();
+  }
+
+  function confirmDialog() {
+    const dg = state.dialog;
+    if (!dg) return;
+    state.dialog = null;
+    state.clearing = true;
+    renderCache();
+    setTimeout(() => {
+      state.clearing = false;
+      if (dg.kind === 'evictable') {
+        const freed = state.evictable;
+        state.evictable = 0;
+        showToast('已清理可淘汰缓存，释放 ' + fmt(freed));
+      } else if (dg.kind === 'pinned') {
+        const freed = state.books.reduce((a, b) => a + b.bytes, 0);
+        state.books = [];
+        showToast('已清空离线固定层，释放 ' + fmt(freed));
+      } else {
+        const b = state.books.find(x => x.id === dg.bookId);
+        if (b) {
+          state.books = state.books.filter(x => x.id !== dg.bookId);
+          showToast('已清理《' + b.title + '》的离线图片，释放 ' + fmt(b.bytes));
+        }
+      }
+      renderCache();
+      renderSettings();
+    }, 350);
+  }
+
+  function stepper(key, value, min, max, unit, disabled) {
+    return '<div class="stepper" role="group" aria-label="' + key + '">' +
+      '<button data-step="' + key + '" data-delta="-1" aria-label="减少" ' + (disabled || value <= min ? 'disabled' : '') + '>−</button>' +
+      '<span class="val" aria-live="polite">' + value + unit + '</span>' +
+      '<button data-step="' + key + '" data-delta="1" aria-label="增加" ' + (disabled || value >= max ? 'disabled' : '') + '>+</button></div>';
+  }
+  function sw(key, on, label) {
+    return '<button class="switch" role="switch" aria-checked="' + String(on) + '" aria-label="' + label + '" data-toggle="' + key + '"></button>';
+  }
+  function seg(key, options, current) {
+    return '<div class="seg" role="group">' + options.map(o => '<button data-set="' + key + '" data-val="' + o[0] + '" aria-pressed="' + String(o[0] === current) + '">' + o[1] + '</button>').join('') + '</div>';
+  }
+  function select(key, options, current, disabled) {
+    return '<select data-select="' + key + '" aria-label="' + key + '" ' + (disabled ? 'disabled' : '') + '>' + options.map(o => '<option value="' + o[0] + '"' + (o[0] === current ? ' selected' : '') + '>' + o[1] + '</option>').join('') + '</select>';
+  }
+  function row(title, desc, control, extra, badge) {
+    const badgeClass = badge === '现有字段' ? ' ok' : badge === '后续' ? ' later' : '';
+    return '<div class="srow' + (badge === '后续' ? ' later' : '') + '"><div class="grow"><div class="t">' + title + (badge ? '<span class="badge' + badgeClass + '">' + badge + '</span>' : '') + '</div><div class="d">' + desc + '</div>' + (extra ? '<div class="h">' + extra + '</div>' : '') + '</div><div class="ctrl">' + control + '</div></div>';
+  }
+
+  function renderSettings() {
+    const s = state.settings;
+    const d = cacheData();
+    const pinned = d.books.reduce((a, b) => a + b.bytes, 0);
+    const total = d.evictable + pinned + d.wholeBook;
+    const eff = Math.min(s.preloadImage, s.preloadChapter);
+    const chapterZero = s.preloadChapter === 0;
+    let html = '';
+    html += '<div class="pagehead"><h3>阅读下载与缓存</h3><span class="caption">新增二级页 / 第七组 · 已确认</span></div>';
+    html += '<div class="sgroup">阅读预加载</div>';
+    html += row('预加载章节数', '读完当前章后后台预取后续章节正文的数量；0 = 关闭。', stepper('preloadChapter', s.preloadChapter, 0, 24, s.preloadChapter === 0 ? '（关闭）' : ' 章'), s.preloadChapter === 0 ? '由「外观与阅读」迁入；为 0 时图片预取一并关闭。' : '由「外观与阅读」迁入；当前为 ' + s.preloadChapter + ' 章。', '现有字段');
+    html += row('预加载图片数', '预取后续章节图片的数量；0 = 关闭。', stepper('preloadImage', s.preloadImage, 0, 24, s.preloadImage === 0 ? '（关闭）' : ' 章', chapterZero), chapterZero ? '章节预取已关闭，图片预取随之关闭。' : (s.preloadImage === 0 ? '图片预取已关闭。' : '生效：' + eff + ' 章（min(' + s.preloadImage + ', ' + s.preloadChapter + ')；受章节预取章数限制）。'), '现有字段');
+    html += row('仅 WiFi 下预加载', '移动网络下不进行后台预加载，连接 WiFi 后继续；手动阅读不受影响。', sw('preloadWifiOnly', s.preloadWifiOnly, '仅 WiFi 下预加载'), '开启后移动网络下章节 / 图片预取暂停，WiFi 恢复后继续；不影响整本下载。', '需新增字段');
+    html += '<div class="sgroup">下载</div>';
+    html += row('整本下载包含图片', '整本下载时同时保存图片；关闭后仅下载正文，更快、更省空间。', seg('downloadIncludeImages', [['true', '正文+图片'], ['false', '仅正文']], String(s.downloadIncludeImages)), '与下载面板「下载范围」共用同一值并记忆；仅影响整本下载，不影响阅读图片缓存与预加载。', '现有字段');
+    html += row('图片下载并发', '整本下载时同时下载的图片数；过高可能被源站限流。', stepper('imageConcurrency', s.imageConcurrency, 1, 8, ' 并发'), '仅影响整本下载图片阶段；默认 4，可保持默认不调整。', '现有字段');
+    html += row('仅 WiFi 下整本下载', '移动网络下不下载整本，连接 WiFi 后继续；移动网络开始前二次确认。', '<button class="btn" disabled>关闭（后续）</button>', '本期不做，列后续；需网络监听与确认弹窗。', '后续');
+    html += '<div class="sgroup">缓存与存储</div>';
+    const quotaOpts = [[0, '0（不保存离线图片）'], [256 * MIB, '256 MiB'], [512 * MIB, '512 MiB'], [1 * GIB, '1 GiB'], [2 * GIB, '2 GiB'], [4 * GIB, '4 GiB'], [8 * GIB, '8 GiB'], [16 * GIB, '16 GiB']];
+    html += row('固定保留图片上限', '整本下载固定的离线图片单独配额；0 = 不保存离线图片。', select('pinnedQuota', quotaOpts, String(s.pinnedQuota)), s.pinnedQuota === 0 ? '上限为 0：整本下载的图片全部记为「未固定」，不计入失败项。' : '调低不删除已有固定图片，仅阻止新增；调高后可「补齐未完成项」固定此前未固定的图片。', '现有字段');
+    const evictOpts = [[128 * MIB, '128 MiB'], [256 * MIB, '256 MiB'], [512 * MIB, '512 MiB（默认）'], [1 * GIB, '1 GiB'], [2 * GIB, '2 GiB']];
+    html += row('可淘汰图片缓存上限', '阅读时缓存的图片，超过上限按最久未使用自动淘汰。', select('evictableMax', evictOpts, String(s.evictableMax)), '调低后下一次写入时按 LRU 淘汰到新上限；与缓存管理页「可淘汰图片缓存」上限一致。', '需新增字段');
+    html += '<div class="srow"><div class="grow"><div class="t">缓存占用与清理<span class="badge ok">现有入口</span></div><div class="d">查看固定保留 / 可淘汰 / 整本下载占用，一键清理可淘汰缓存（带确认）。</div><div class="h">与「书源与数据」组同名入口指向同一页；需接 reader_shell 与 shelf_page 两处。</div></div><div class="ctrl"><span class="caption">' + fmt(total) + '</span><button class="btn text" data-settings-action="cache">查看 ›</button></div></div>';
+    html += '<p class="foot"><b>后续做</b>：按书清理（书籍详情页「清除缓存」）、固定保留清理、仅 WiFi 下整本下载 / 移动网络二次确认、自动清理过期或超量缓存、缓存目录可选、漫画模式预加载页数、自动缓存新章节。<br><b>不做 YAGNI</b>：全局 threadCount、内存位图缓存 bitmapCacheSize、imageRetainNum 式按章节保留、autoClearExpired（只清搜索数据）、loadCoverOnlyWifi 封面、parallelExportBook、预下载上限抬到 9999。<br><b>字段</b>：仅 WiFi 预加载需新增 preloadWifiOnly + 网络状态检测；可淘汰上限可调需新增 imageCacheMaxBytes 且 ReaderImageCache 上限可配；缓存面板需接 settings_route 两处 + 整本下载占用统计。本轮仅设计稿，未改代码。</p>';
+    $('settingsPage').innerHTML = html;
+  }
+
+  function renderAll() {
+    syncFromScope();
+    renderSheet();
+    renderCache();
+    renderSettings();
+  }
+
+  document.addEventListener('click', event => {
+    const button = event.target.closest('button');
+    if (!button || button.disabled) return;
+    const ds = button.dataset;
+    if (ds.themeChoice) {
+      document.documentElement.dataset.theme = ds.themeChoice;
+      document.querySelectorAll('[data-theme-choice]').forEach(b => b.setAttribute('aria-pressed', String(b === button)));
+      $('status').textContent = '已切换到' + button.textContent + '主题';
+      return;
+    }
+    if (ds.viewportChoice) {
+      document.documentElement.dataset.viewport = ds.viewportChoice;
+      document.querySelectorAll('[data-viewport-choice]').forEach(b => b.setAttribute('aria-pressed', String(b === button)));
+      $('status').textContent = '视口：' + button.textContent;
+      return;
+    }
+    if (ds.sheetState) {
+      state.sheet = ds.sheetState;
+      renderSheet();
+      $('status').textContent = '下载面板：' + LABELS[SHEETS[state.sheet].status];
+      return;
+    }
+    if (ds.scope) {
+      const next = ds.scope === 'all';
+      if (next === state.scope) return;
+      state.scope = next;
+      state.settings.downloadIncludeImages = next;
+      if (state.sheet === 'completed' && !next) {
+        // 已完成的图文任务切到仅正文后，正文仍完成
+      }
+      renderSheet();
+      renderSettings();
+      $('status').textContent = '下载范围已切换为' + (next ? '正文+图片' : '仅正文') + '，并已记忆';
+      return;
+    }
+    if (ds.sheetAction) {
+      const a = ds.sheetAction;
+      const cur = SHEETS[state.sheet];
+      if (a === 'cancel') {
+        state.sheet = 'cancelled';
+        renderSheet();
+        $('status').textContent = '已取消下载，已缓存内容保留';
+      } else if (a === 'pause') {
+        state.sheet = 'paused';
+        renderSheet();
+        $('status').textContent = '已暂停下载';
+      } else if (a === 'resume') {
+        state.sheet = 'running';
+        renderSheet();
+        $('status').textContent = '继续下载中';
+      } else if (a === 'start' || a === 'restart' || a === 'retry' || a === 'fill') {
+        state.sheet = 'running';
+        renderSheet();
+        $('status').textContent = '演示：任务进行中…';
+        setTimeout(() => {
+          if (state.sheet !== 'running') return;
+          state.sheet = 'completed';
+          renderSheet();
+          $('status').textContent = '演示：下载完成';
+        }, 900);
+      }
+      return;
+    }
+    if (ds.cacheMode) {
+      state.cacheMode = ds.cacheMode;
+      state.dialog = null;
+      state.toast = '';
+      renderCache();
+      $('status').textContent = '缓存页状态：' + button.textContent;
+      return;
+    }
+    if (ds.cacheAction) {
+      const a = ds.cacheAction;
+      if (a === 'retry') { state.cacheMode = 'full'; renderCache(); return; }
+      if (a === 'adjust') {
+        $('settingsPage').scrollIntoView({ behavior: 'smooth', block: 'start' });
+        $('status').textContent = '已定位到设置「阅读下载与缓存 › 缓存与存储」';
+        return;
+      }
+      if (a === 'evictable' || a === 'pinned' || a === 'book') openDialog(a, ds.book);
+      if (a === 'dialog-cancel') { state.dialog = null; renderCache(); $('status').textContent = '已取消清理'; }
+      if (a === 'dialog-confirm') confirmDialog();
+      return;
+    }
+    if (ds.step) {
+      const s = state.settings;
+      const key = ds.step, delta = Number(ds.delta);
+      const bounds = { preloadChapter: [0, 24], preloadImage: [0, 24], imageConcurrency: [1, 8] };
+      if (bounds[key]) {
+        s[key] = Math.min(bounds[key][1], Math.max(bounds[key][0], s[key] + delta));
+        renderSettings();
+        $('status').textContent = '已调整：' + key + ' = ' + s[key];
+      }
+      return;
+    }
+    if (ds.toggle) {
+      const s = state.settings;
+      s[ds.toggle] = !s[ds.toggle];
+      renderSettings();
+      $('status').textContent = '已切换：' + ds.toggle;
+      return;
+    }
+    if (ds.set) {
+      const s = state.settings;
+      const val = ds.set === 'downloadIncludeImages' ? ds.val === 'true' : ds.val;
+      s[ds.set] = val;
+      if (ds.set === 'downloadIncludeImages') state.scope = val;
+      renderSheet();
+      renderSettings();
+      $('status').textContent = '设置已更新并记忆';
+      return;
+    }
+    if (ds.settingsAction) {
+      if (ds.settingsAction === 'advanced') {
+        state.advancedOpen = !state.advancedOpen;
+        renderSettings();
+      } else if (ds.settingsAction === 'cache') {
+        document.querySelector('[aria-labelledby="cacheHeading"]').scrollIntoView({ behavior: 'smooth', block: 'start' });
+        $('status').textContent = '已打开缓存管理页（示例）';
+      }
+    }
+  });
+  document.addEventListener('change', event => {
+    const el = event.target;
+    if (el.tagName !== 'SELECT') return;
+    const key = el.dataset.select;
+    if (!key) return;
+    state.settings[key] = Number(el.value);
+    renderCache();
+    renderSettings();
+    $('status').textContent = '设置已更新并记忆';
+  });
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && state.dialog) {
+      state.dialog = null;
+      renderCache();
+      $('status').textContent = '已关闭确认框';
+    }
+  });
+  renderAll();
+</script>
+</body>
+</html>

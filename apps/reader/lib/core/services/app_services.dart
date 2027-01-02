@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import '../../services/agent/source_draft_service.dart';
+import '../../services/browser/browser_service.dart';
 import '../contracts/book_source_repository.dart';
 import '../contracts/book_source_validator.dart';
 import '../contracts/rule_engine.dart';
@@ -30,6 +31,7 @@ import 'http_log_store.dart';
 import 'logging_source_http_client.dart';
 import 'source_checker.dart';
 import 'source_debugger.dart';
+import 'source_diagnostic_store.dart';
 
 /// 默认 JS 求值器的执行位置。
 enum JsEvaluationMode {
@@ -100,7 +102,9 @@ class AppServices {
     this.ruleVariables,
     this.staticExternalSources = false,
     this.discoverCatalogCache,
-  });
+    this.browser,
+    SourceDiagnosticStore? diagnosticStore,
+  }) : diagnosticStore = diagnosticStore ?? SourceDiagnosticStore();
 
   final BookSourceRepository repository;
   final BookSourceValidator validator;
@@ -132,6 +136,18 @@ class AppServices {
   /// 发现目录（exploreUrl 解析结果）持久化缓存；未注入时不缓存。
   final DiscoverCatalogCache? discoverCatalogCache;
 
+  /// 浏览器工具服务（Phase 0）；由宿主（如 `AppRuntime`）注入，未注入时为 null。
+  ///
+  /// 页面控制器由 UI 层在浏览器页创建后通过 [BrowserService.attachController]
+  /// 接入；本服务在 [close] 中释放它。
+  final BrowserService? browser;
+
+  /// 书源使用期诊断存储（内存环形，按源限量）。
+  ///
+  /// 未显式注入时使用新的 [SourceDiagnosticStore]；[withHostServices] 复制时
+  /// 透传同一实例。仅内存结构，[close] 无需释放。
+  final SourceDiagnosticStore diagnosticStore;
+
   /// 所拥有的书源 WebView 实例（与 [parser] 共享同一实例，由 [close] 释放）。
   SourceWebView? get webView => parser.webView;
 
@@ -139,7 +155,7 @@ class AppServices {
   void Function()? _closeOwnedJsEvaluator;
   bool _closed = false;
 
-  /// 先停止自建 JS 求值器，再释放 WebView、规则变量与底层 HTTP 资源。
+  /// 先停止自建 JS 求值器，再释放浏览器服务、WebView、规则变量与底层 HTTP 资源。
   ///
   /// 幂等：重复调用不会重复关闭求值器及其余资源。
   /// 即使 JS 或 WebView 关闭抛错，仍会继续释放其余资源。
@@ -150,12 +166,16 @@ class AppServices {
       _closeOwnedJsEvaluator?.call();
     } finally {
       try {
-        webView?.close();
+        browser?.dispose();
       } finally {
         try {
-          ruleVariables?.close();
+          webView?.close();
         } finally {
-          httpClient.close();
+          try {
+            ruleVariables?.close();
+          } finally {
+            httpClient.close();
+          }
         }
       }
     }
@@ -175,6 +195,8 @@ class AppServices {
     SourceDraftService? draftService,
     DiscoverCatalogCache? discoverCatalogCache,
     bool? staticExternalSources,
+    BrowserService? browser,
+    SourceDiagnosticStore? diagnosticStore,
   }) {
     final host = AppServices(
       repository: repository,
@@ -191,6 +213,8 @@ class AppServices {
       staticExternalSources:
           staticExternalSources ?? this.staticExternalSources,
       discoverCatalogCache: discoverCatalogCache ?? this.discoverCatalogCache,
+      browser: browser ?? this.browser,
+      diagnosticStore: diagnosticStore ?? this.diagnosticStore,
     );
     host._closeOwnedJsEvaluator = _closeOwnedJsEvaluator;
     return host;
@@ -247,6 +271,7 @@ AppServices createDefaultAppServices({
   SourceWebView? webView,
   SourceBrowserAwaitHost? browserAwaitHost,
   bool staticExternalSources = false,
+  SourceDiagnosticStore? diagnosticStore,
 }) {
   final effectiveCookieStore = cookieStore ?? InMemoryCookieStore();
   final effectiveLogStore =
@@ -393,6 +418,7 @@ AppServices createDefaultAppServices({
     checker: checker,
     ruleVariables: effectiveRuleVariables,
     staticExternalSources: staticExternalSources,
+    diagnosticStore: diagnosticStore,
   );
   if (jsEvaluator == null && effectiveJsEvaluator is JsExecutionEvaluator) {
     // 引擎与 parser 共用同一个实例，只登记一次关闭回调。

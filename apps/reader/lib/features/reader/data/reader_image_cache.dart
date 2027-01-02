@@ -27,16 +27,30 @@ class ReaderImageCache {
   /// 缓存根目录；为空时使用 `getApplicationSupportDirectory()/reader_image_cache`。
   final Directory? rootDir;
 
-  /// 缓存总量上限（字节）。
-  final int maxBytes;
+  /// 缓存总量上限（字节），默认 [defaultMaxBytes]（512 MiB）。
+  ///
+  /// 运行时可更新（热生效）：修改后后续 [put] 的淘汰、以及
+  /// [trimToLimit] 都按新上限执行；如需立刻把已有缓存收敛到调低后的上限，
+  /// 调用 [trimToLimit]。上限必须为正数，传入非正数抛出 [ArgumentError]。
+  int get maxBytes => _maxBytes;
+
+  set maxBytes(int value) {
+    if (value <= 0) {
+      throw ArgumentError.value(value, 'maxBytes', '缓存上限必须为正数');
+    }
+    _maxBytes = value;
+  }
+
+  int _maxBytes;
 
   Directory? _resolvedDir;
   DateTime? _lastStamp;
   Future<void> _tail = Future<void>.value();
   int _tempCounter = 0;
 
-  ReaderImageCache({this.rootDir, this.maxBytes = defaultMaxBytes})
-    : assert(maxBytes > 0, 'maxBytes 必须为正数');
+  ReaderImageCache({this.rootDir, int maxBytes = defaultMaxBytes})
+    : assert(maxBytes > 0, 'maxBytes 必须为正数'),
+      _maxBytes = maxBytes;
 
   /// 确保缓存目录存在（包含多级父目录），可重复调用。
   Future<void> ensureReady() async {
@@ -96,6 +110,18 @@ class ReaderImageCache {
           await _deleteQuietly(entity);
         }
       }
+    });
+  }
+
+  /// 按当前 [maxBytes] 立即淘汰最旧文件，直到总量不超出上限。
+  ///
+  /// 上限调低后调用可立刻释放磁盘空间（不保留任何文件，单文件超过上限也会
+  /// 被删除）。与 [put]/[remove]/[clear] 串行执行，不阻塞 [lookup] /
+  /// [totalBytes] 等只读操作；目录不存在或删除失败时不抛出。
+  Future<void> trimToLimit() {
+    return _serialized(() async {
+      final dir = await _ready();
+      await _evict(dir, keep: null);
     });
   }
 
@@ -174,8 +200,10 @@ class ReaderImageCache {
     return next;
   }
 
-  /// 超过 [maxBytes] 时按修改时间升序删除旧文件，直到不超上限；[keep] 始终保留。
-  Future<void> _evict(Directory dir, {required File keep}) async {
+  /// 超过当前 [maxBytes] 时按修改时间升序删除旧文件，直到不超上限；[keep]
+  /// 非空时始终保留（保证刚写入的目标文件可读）。
+  Future<void> _evict(Directory dir, {required File? keep}) async {
+    final limit = _maxBytes;
     final entries = <({File file, int size, DateTime modified})>[];
     var total = 0;
     await for (final entity in dir.list()) {
@@ -185,15 +213,15 @@ class ReaderImageCache {
         total += stat.size;
       }
     }
-    if (total <= maxBytes) return;
+    if (total <= limit) return;
     entries.sort((a, b) {
       final byTime = a.modified.compareTo(b.modified);
       if (byTime != 0) return byTime;
       return a.file.path.compareTo(b.file.path);
     });
-    final keepPath = keep.path;
+    final keepPath = keep?.path;
     for (final entry in entries) {
-      if (total <= maxBytes) break;
+      if (total <= limit) break;
       if (entry.file.path == keepPath) continue;
       if (await _deleteQuietly(entry.file)) {
         total -= entry.size;

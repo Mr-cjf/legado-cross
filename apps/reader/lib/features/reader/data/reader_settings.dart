@@ -202,6 +202,15 @@ class ReaderSettings {
     this.hideStatusBar = false,
     this.pageTurnAnimation = ReaderPageTurnAnimation.cover,
     this.preloadChapterCount = defaultPreloadChapterCount,
+    this.preloadImageCount = defaultPreloadImageCount,
+    this.preloadWifiOnly = defaultPreloadWifiOnly,
+    this.downloadImageConcurrency = defaultDownloadImageConcurrency,
+    this.downloadIncludeImages = defaultDownloadIncludeImages,
+    this.imageCacheMaxBytes = defaultImageCacheMaxBytes,
+    this.imagePinnedMaxBytes = defaultImagePinnedMaxBytes,
+    this.castTint = false,
+    this.speechRate = defaultSpeechRate,
+    this.speechAutoNextChapter = true,
   });
 
   static const ReaderSettings defaults = ReaderSettings();
@@ -234,6 +243,49 @@ class ReaderSettings {
   static const int defaultPreloadChapterCount = 1;
   static const int minPreloadChapterCount = 0;
   static const int maxPreloadChapterCount = 24;
+
+  /// 图片预加载章数：读完当前章后后台预取后续章节图片的数量。
+  ///
+  /// 默认 2 章（图片预取默认开启）；0 表示关闭图片预取；用户可在
+  /// 0..24 之间自定义（与 [preloadChapterCount] 对齐）。
+  static const int defaultPreloadImageCount = 2;
+  static const int minPreloadImageCount = 0;
+  static const int maxPreloadImageCount = 24;
+
+  /// 整本下载时的图片并发下载数：默认 4，区间 1..8。
+  static const int defaultDownloadImageConcurrency = 4;
+  static const int minDownloadImageConcurrency = 1;
+  static const int maxDownloadImageConcurrency = 8;
+
+  /// 整本下载是否包含图片的默认值（正文+图片）。
+  static const bool defaultDownloadIncludeImages = true;
+
+  /// 是否仅在 WiFi 下预加载（章节 / 图片的后台预取）。
+  ///
+  /// 默认开启：移动网络下不做后台预取以节省流量。网络类型门控由
+  /// `ReaderController.prefetchAfter` 在节流 / 预取前校验（已接入：非 WiFi
+  /// 时跳过后台章节与图片预取，手动阅读不受影响）。
+  static const bool defaultPreloadWifiOnly = true;
+
+  /// 可淘汰图片缓存上限（字节）：默认 512 MiB。
+  ///
+  /// 设置页档位：128 MiB / 256 MiB / 512 MiB / 1 GiB / 2 GiB；
+  /// 值域 64 MiB..4 GiB（覆盖全部档位并保留余量），越界值收敛到边界。
+  static const int defaultImageCacheMaxBytes = 512 * 1024 * 1024;
+  static const int minImageCacheMaxBytes = 64 * 1024 * 1024;
+  static const int maxImageCacheMaxBytes = 4 * 1024 * 1024 * 1024;
+
+  /// 离线固定层图片缓存单独配额（字节）：默认 1 GiB。
+  ///
+  /// 与章节缓存分开计算；区间 0..16 GiB，越界值收敛。
+  static const int defaultImagePinnedMaxBytes = 1073741824;
+  static const int minImagePinnedMaxBytes = 0;
+  static const int maxImagePinnedMaxBytes = 17179869184;
+
+  /// 朗读语速倍率：默认 1.0，区间 0.5–2.0。
+  static const double defaultSpeechRate = 1.0;
+  static const double minSpeechRate = 0.5;
+  static const double maxSpeechRate = 2.0;
 
   /// 正文列的最大宽度（宽屏下居中，避免一行过长）。
   static const double contentMaxWidth = 720.0;
@@ -282,6 +334,37 @@ class ReaderSettings {
   /// cacheindex）持久化；后续整本下载可据此跳过已缓存章节。
   final int preloadChapterCount;
 
+  /// 读完当前章后后台预取后续章节图片的章数（0 表示关闭）。
+  final int preloadImageCount;
+
+  /// 是否仅在 WiFi 下预加载章节与图片（默认开启；门控已由
+  /// `ReaderController.prefetchAfter` 实现：非 WiFi 网络跳过后台预取）。
+  final bool preloadWifiOnly;
+
+  /// 整本下载时图片并发下载数（1..8）。
+  final int downloadImageConcurrency;
+
+  /// 整本下载是否包含图片（默认 [defaultDownloadIncludeImages]：
+  /// 正文+图片；可切仅正文并记忆）。
+  final bool downloadIncludeImages;
+
+  /// 可淘汰图片缓存的最大字节数（默认 512 MiB，单独配额）。
+  ///
+  /// 变更后由 main 装配处同步到运行中的 ReaderImageCache，尽量热生效。
+  final int imageCacheMaxBytes;
+
+  /// 离线固定层图片缓存的最大字节数（默认 1 GiB，单独配额）。
+  final int imagePinnedMaxBytes;
+
+  /// 是否按说话人给正文着色（多角色朗读提示，默认关闭）。
+  final bool castTint;
+
+  /// 朗读语速倍率（0.5–2.0，默认 1.0）。
+  final double speechRate;
+
+  /// 朗读到章末时是否自动接着播放下一章（默认开启）。
+  final bool speechAutoNextChapter;
+
   ReaderThemePalette get palette => ReaderThemes.byId(themeId);
 
   /// 按视口宽度与边距档位计算左右边距（像素）。
@@ -315,6 +398,15 @@ class ReaderSettings {
     bool? hideStatusBar,
     ReaderPageTurnAnimation? pageTurnAnimation,
     int? preloadChapterCount,
+    int? preloadImageCount,
+    bool? preloadWifiOnly,
+    int? downloadImageConcurrency,
+    bool? downloadIncludeImages,
+    int? imageCacheMaxBytes,
+    int? imagePinnedMaxBytes,
+    bool? castTint,
+    double? speechRate,
+    bool? speechAutoNextChapter,
   }) {
     return ReaderSettings(
       fontSize: (fontSize ?? this.fontSize).clamp(minFontSize, maxFontSize),
@@ -344,6 +436,29 @@ class ReaderSettings {
       pageTurnAnimation: pageTurnAnimation ?? this.pageTurnAnimation,
       preloadChapterCount: (preloadChapterCount ?? this.preloadChapterCount)
           .clamp(minPreloadChapterCount, maxPreloadChapterCount),
+      preloadImageCount: (preloadImageCount ?? this.preloadImageCount).clamp(
+        minPreloadImageCount,
+        maxPreloadImageCount,
+      ),
+      preloadWifiOnly: preloadWifiOnly ?? this.preloadWifiOnly,
+      downloadImageConcurrency:
+          (downloadImageConcurrency ?? this.downloadImageConcurrency).clamp(
+            minDownloadImageConcurrency,
+            maxDownloadImageConcurrency,
+          ),
+      downloadIncludeImages: downloadIncludeImages ?? this.downloadIncludeImages,
+      imageCacheMaxBytes: (imageCacheMaxBytes ?? this.imageCacheMaxBytes).clamp(
+        minImageCacheMaxBytes,
+        maxImageCacheMaxBytes,
+      ),
+      imagePinnedMaxBytes: (imagePinnedMaxBytes ?? this.imagePinnedMaxBytes)
+          .clamp(minImagePinnedMaxBytes, maxImagePinnedMaxBytes),
+      castTint: castTint ?? this.castTint,
+      speechRate: (speechRate ?? this.speechRate).clamp(
+        minSpeechRate,
+        maxSpeechRate,
+      ),
+      speechAutoNextChapter: speechAutoNextChapter ?? this.speechAutoNextChapter,
     );
   }
 
@@ -363,6 +478,15 @@ class ReaderSettings {
       'hideStatusBar': hideStatusBar,
       'pageTurnAnimation': pageTurnAnimation.name,
       'preloadChapterCount': preloadChapterCount,
+      'preloadImageCount': preloadImageCount,
+      'preloadWifiOnly': preloadWifiOnly,
+      'downloadImageConcurrency': downloadImageConcurrency,
+      'downloadIncludeImages': downloadIncludeImages,
+      'imageCacheMaxBytes': imageCacheMaxBytes,
+      'imagePinnedMaxBytes': imagePinnedMaxBytes,
+      'castTint': castTint,
+      'speechRate': speechRate,
+      'speechAutoNextChapter': speechAutoNextChapter,
     };
   }
 
@@ -378,6 +502,11 @@ class ReaderSettings {
 
     final indent = raw['firstLineIndent'];
     final hideStatusBar = raw['hideStatusBar'];
+    final includeImages = raw['downloadIncludeImages'];
+    final preloadWifiOnly = raw['preloadWifiOnly'];
+    final castTint = raw['castTint'];
+    final speechAutoNextChapter = raw['speechAutoNextChapter'];
+    final rawSpeechRate = readDouble('speechRate', defaultSpeechRate);
     return ReaderSettings(
       fontSize: readDouble('fontSize', defaultFontSize).clamp(
         minFontSize,
@@ -431,6 +560,31 @@ class ReaderSettings {
         raw['preloadChapterCount'],
         fallback: defaultPreloadChapterCount,
       ).clamp(minPreloadChapterCount, maxPreloadChapterCount),
+      preloadImageCount: _jsonInt(
+        raw['preloadImageCount'],
+        fallback: defaultPreloadImageCount,
+      ).clamp(minPreloadImageCount, maxPreloadImageCount),
+      preloadWifiOnly:
+          preloadWifiOnly is bool ? preloadWifiOnly : defaultPreloadWifiOnly,
+      downloadImageConcurrency: _jsonInt(
+        raw['downloadImageConcurrency'],
+        fallback: defaultDownloadImageConcurrency,
+      ).clamp(minDownloadImageConcurrency, maxDownloadImageConcurrency),
+      downloadIncludeImages:
+          includeImages is bool ? includeImages : defaultDownloadIncludeImages,
+      imageCacheMaxBytes: _jsonInt(
+        raw['imageCacheMaxBytes'],
+        fallback: defaultImageCacheMaxBytes,
+      ).clamp(minImageCacheMaxBytes, maxImageCacheMaxBytes),
+      imagePinnedMaxBytes: _jsonInt(
+        raw['imagePinnedMaxBytes'],
+        fallback: defaultImagePinnedMaxBytes,
+      ).clamp(minImagePinnedMaxBytes, maxImagePinnedMaxBytes),
+      castTint: castTint is bool ? castTint : false,
+      speechRate: (rawSpeechRate.isFinite ? rawSpeechRate : defaultSpeechRate)
+          .clamp(minSpeechRate, maxSpeechRate),
+      speechAutoNextChapter:
+          speechAutoNextChapter is bool ? speechAutoNextChapter : true,
     );
   }
 
@@ -450,11 +604,20 @@ class ReaderSettings {
         other.imageQuarterTurns == imageQuarterTurns &&
         other.hideStatusBar == hideStatusBar &&
         other.pageTurnAnimation == pageTurnAnimation &&
-        other.preloadChapterCount == preloadChapterCount;
+        other.preloadChapterCount == preloadChapterCount &&
+        other.preloadImageCount == preloadImageCount &&
+        other.preloadWifiOnly == preloadWifiOnly &&
+        other.downloadImageConcurrency == downloadImageConcurrency &&
+        other.downloadIncludeImages == downloadIncludeImages &&
+        other.imageCacheMaxBytes == imageCacheMaxBytes &&
+        other.imagePinnedMaxBytes == imagePinnedMaxBytes &&
+        other.castTint == castTint &&
+        other.speechRate == speechRate &&
+        other.speechAutoNextChapter == speechAutoNextChapter;
   }
 
   @override
-  int get hashCode => Object.hash(
+  int get hashCode => Object.hashAll(<Object?>[
     fontSize,
     lineHeight,
     paragraphSpacing,
@@ -469,7 +632,16 @@ class ReaderSettings {
     hideStatusBar,
     pageTurnAnimation,
     preloadChapterCount,
-  );
+    preloadImageCount,
+    preloadWifiOnly,
+    downloadImageConcurrency,
+    downloadIncludeImages,
+    imageCacheMaxBytes,
+    imagePinnedMaxBytes,
+    castTint,
+    speechRate,
+    speechAutoNextChapter,
+  ]);
 }
 
 T _enumByName<T extends Enum>(List<T> values, Object? raw, T fallback) {
@@ -483,7 +655,14 @@ T _enumByName<T extends Enum>(List<T> values, Object? raw, T fallback) {
 
 int _jsonInt(Object? value, {int fallback = 0}) {
   if (value is int) return value;
-  if (value is num) return value.round();
+  if (value is num) {
+    if (!value.isFinite) return fallback;
+    try {
+      return value.round();
+    } on Object {
+      return fallback;
+    }
+  }
   if (value is String) return int.tryParse(value.trim()) ?? fallback;
   return fallback;
 }
