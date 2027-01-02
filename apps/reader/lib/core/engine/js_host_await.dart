@@ -379,7 +379,14 @@ String _adaptLegacyAsyncHostCalls(String script) {
   return adapted;
 }
 
-const Set<String> _asyncHostMembers = <String>{'connect', 'startBrowserAwait'};
+const Set<String> _asyncHostMembers = <String>{
+  'connect',
+  'startBrowserAwait',
+  // `cacheFile`（受限 HTTP 下载 + 本地缓存文件）与 `importScript`（拉取并
+  // 执行远程脚本）在宿主侧是异步实现，旧式同步写法需要自动 `await`。
+  'cacheFile',
+  'importScript',
+};
 
 class _HostFunctionScope {
   const _HostFunctionScope({

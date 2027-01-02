@@ -174,6 +174,7 @@ import 'js_interpreter_cache.dart';
 import 'js_async_host.dart';
 import 'js_browser_await_bridge.dart';
 import 'js_book_variable_store.dart';
+import 'js_concurrency_bridge.dart';
 import 'js_disk_cache.dart';
 import 'js_document_bridge.dart';
 import 'js_evaluator.dart';
@@ -181,9 +182,12 @@ import 'js_execution_context.dart';
 import 'js_execution_evaluator.dart';
 import 'js_host_await.dart';
 import 'js_http_bridge.dart';
+import 'js_import_script_bridge.dart';
+import 'js_java_cache_bridge.dart';
 import 'js_jsoup_bridge.dart';
 import 'js_library_scope.dart';
 import 'js_reading_context.dart';
+import 'js_refresh_bridge.dart';
 import 'js_rule_variables.dart';
 import 'js_sleep_bridge.dart';
 import 'js_source_bridge.dart';
@@ -207,6 +211,7 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
     this.httpClient,
     this.webView,
     this.browserAwaitHost,
+    this.refreshHost,
     this.sourceFormToast,
     this.onToast,
     this.enableToast = false,
@@ -283,6 +288,13 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
   /// 实现 [SourceBrowserAwaitHost]，`java.startBrowserAwait` 也走该宿主。
   /// 为 null 时回退 [webView]（若其实现 [SourceBrowserAwaitHost]）。
   final SourceBrowserAwaitHost? browserAwaitHost;
+
+  /// `java.refreshBookInfo` / `refreshToc` / `refreshContent` /
+  /// `refreshBookUrl` 的宿主刷新回调。
+  ///
+  /// 为 null 时四个成员仍注入，但固定上报 `E_CAPABILITY_UNSUPPORTED`
+  /// （成员存在但刷新管线尚未接入，不伪造刷新成功）。
+  final JsRefreshHost? refreshHost;
 
   /// 表单本地求值会话的受限 `java.toast` 消息回调。
   ///
@@ -693,6 +705,53 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
       onHostError: onHostError,
     );
     javaBridge['put'] = _rulePutBridge(ruleVariableView, logs);
+    // 键控并发与计时桥：`lock` / `singleFlight` / `tick`，受同一执行预算
+    // 约束；关闭时不再结算挂起 Promise。
+    final concurrencyBridge = JsConcurrencyBridge(
+      interpreter: interpreter,
+      execution: execution,
+      onError: onHostError,
+    );
+    javaBridge.addAll(concurrencyBridge.bridgeFor());
+    // 文件缓存桥：`java.cacheFile` / `java.cacheContent`。未注入磁盘缓存时
+    // 成员仍存在，但固定按 `E_CAPABILITY_UNSUPPORTED` 拒绝；`cacheFile`
+    // 经异步宿主返回 Promise（受限 HTTP GET + 本地缓存文件），`cacheContent`
+    // 同步写盘。两者共用同一缓存目录与 URL 哈希文件名。
+    final cacheFileBridge = JsJavaCacheBridge(
+      execution: execution,
+      onError: onHostError,
+      diskCache: diskCache,
+      httpBridge: httpBridge,
+    );
+    javaBridge['cacheFile'] = asyncHost.bind(
+      'cacheFile',
+      cacheFileBridge.cacheFile,
+    );
+    javaBridge['cacheContent'] = cacheFileBridge.cacheContent;
+    // 远程脚本导入：`java.importScript(url)`。复用受限 HTTP 桥与 jsLib
+    // 静态预检；执行过远程脚本的求值结束后剔除解释器缓存条目，避免远程
+    // 脚本声明的全局名污染后续求值。
+    var importedScripts = false;
+    final importScriptBridge = JsImportScriptBridge(
+      execution: execution,
+      onError: onHostError,
+      onImported: () => importedScripts = true,
+      httpBridge: httpBridge,
+    );
+    javaBridge['importScript'] = asyncHost.bind(
+      'importScript',
+      importScriptBridge.handle,
+    );
+    // 宿主刷新回调桥：`refreshBookInfo` / `refreshToc` / `refreshContent` /
+    // `refreshBookUrl`。未注入 [refreshHost] 时固定按
+    // `E_CAPABILITY_UNSUPPORTED` 拒绝，不触碰任何存储。
+    javaBridge.addAll(
+      buildJsRefreshBridge(
+        execution: execution,
+        onError: onHostError,
+        host: refreshHost,
+      ),
+    );
     // 受限 WebView 桥：只在显式注入适配器且书源基址可校验时开放。每次调用只
     // 渲染一次，失败按稳定错误码脱敏拒绝，不联网、不重放脚本。
     final webViewBridge = _webViewBridgeFor(context, onHostError);
@@ -809,6 +868,8 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
       httpBridge?.close();
       webViewBridge?.close();
       browserAwaitBridge?.close();
+      concurrencyBridge.close();
+      cacheFileBridge.close();
       asyncHost.close();
     }
 
@@ -873,7 +934,10 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
     // 库函数已被遮蔽且无法就地恢复。
     final shadowedLibrary =
         declaredNames != null && declaredNames.any(entry.libraryNames.contains);
-    if (scriptError != null || declaredNames == null || shadowedLibrary) {
+    if (scriptError != null ||
+        declaredNames == null ||
+        shadowedLibrary ||
+        importedScripts) {
       cacheStore.discard(entry);
     } else {
       final removable = <String>[
