@@ -1,0 +1,20 @@
+   Woah! You appear to be trying to run flutter as root.
+   We strongly recommend running the flutter tool without superuser privileges.
+  /
+📎
+00:00 +0: loading /root/workspace/legado-cross/.agents/worktrees/dsh-7df910de-671d/apps/reader/test/cover_page_drag_test.dart
+00:00 +0: 红灯基线：默认动画设置是覆盖（cover）
+00:00 +1: 拖动：8px 死区内无进度/无目标页，越过后当前页位移与手指一致
+00:00 +2: 拖动：停手不变（持续 pump 数帧没有新事件，偏移与进度都不变）
+00:00 +3: 松手未过阈值（进度 <35%）：240ms 回弹到原位，页码不变
+00:01 +4: 松手过阈值（进度 ≥35%）：240ms 收尾完成才翻页，页码与内容前进
+00:01 +5: 快速甩动（同向速度 ≥400px/s，进度 <35%）→ 收尾后完成翻页
+00:01 +6: 边界页（单页章）：只有阻力跟手、无接缝与手柄、松手回弹不跳章
+00:01 +7: 章末页（有下一章）：进度与速度都过阈值，仍不跳章、回弹且无接缝
+00:01 +8: 轻点翻页：280ms 自动播，同一套叠层但隐藏手柄
+00:01 +9: 减少动效（disableAnimations）：直切，不建过渡层
+00:02 +10: slideFade：210ms 淡变 + 短距离滑入，不建覆盖层
+00:02 +11: 无动画（none）：直切，不建过渡层
+00:02 +12: 不重新分页：拖动、松手收尾与翻页都不改排版哈希
+00:02 +13: 不重新分页：切换翻页动画设置不改页码、内容与分页键
+00:02 +14: All tests passed!
