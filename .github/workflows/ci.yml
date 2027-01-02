@@ -347,7 +347,7 @@ jobs:
       - name: 安装 Linux 桌面构建依赖
         run: |
           missing=()
-          for pkg in clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev; do
+          for pkg in clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev; do
             dpkg -s "$pkg" >/dev/null 2>&1 || missing+=("$pkg")
           done
           if [ "${#missing[@]}" -gt 0 ]; then
