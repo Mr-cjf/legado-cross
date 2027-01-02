@@ -1,7 +1,8 @@
 /// 统一设置页「外观与阅读」与「导航」偏好分组内容。
 ///
 /// 本文件只提供可嵌入的设置分组组件，不改动设置骨架、阅读页或壳层：
-/// - [SettingsAppearanceSection]：夜间模式、阅读样式（展开复用 [ReaderStylePanel]）；
+/// - [SettingsAppearanceSection]：夜间模式、阅读样式（展开复用 [ReaderStylePanel]）、
+///   多角色阅读（角色着色 / 朗读语速 / 自动朗读下一章）；
 ///   原「预加载章数」行已迁入「阅读下载与缓存」分组
 ///   （`SettingsDownloadCacheSection`），这里只保留 key 常量兼容既有测试；
 /// - [SettingsNavigationSection]：侧边栏位置（复用 [showSidebarHandDialog]）、悬浮抽屉说明；
@@ -63,13 +64,16 @@ ReaderSettings readerSettingsWithNightMode(
 // 外观与阅读
 // ---------------------------------------------------------------------------
 
-/// 「外观与阅读」偏好分组：夜间模式与阅读样式。
+/// 「外观与阅读」偏好分组：夜间模式、阅读样式与多角色阅读。
 ///
 /// - 夜间模式行原地切换持久化主题（见库注释的边界说明），状态显示「已开启 /
 ///   未开启」，开关仅作展示，整行点击即可切换；
 /// - 阅读样式行显示当前字号（如 `20 px`），点击展开复用 [ReaderStylePanel]，
 ///   面板内字号、行距、纸张等修改直接通过 [onChanged] 写回同一份设置；再次点击
 ///   收起。
+/// - 「多角色阅读」分区：角色着色开关（`castTint`）、朗读语速滑块（`speechRate`,
+///   0.5–2.0，步进 0.05）与自动朗读下一章开关（`speechAutoNextChapter`），
+///   全部通过 [onChanged] 回写完整 [ReaderSettings]。
 /// - 「预加载章数」已迁入「阅读下载与缓存」分组（U-46），本分组不再渲染该行，
 ///   避免重复入口；[preloadRowKey] 等常量保留给迁移后的行与既有测试引用。
 ///
@@ -121,6 +125,32 @@ class SettingsAppearanceSection extends StatefulWidget {
     'settings-appearance-preload-hint',
   );
 
+  /// 「多角色阅读」分区标题。
+  static const ValueKey<String> multiCastGroupKey = ValueKey<String>(
+    'settings-appearance-multicast',
+  );
+  static const ValueKey<String> castTintRowKey = ValueKey<String>(
+    'settings-appearance-cast-tint',
+  );
+  static const ValueKey<String> castTintSwitchKey = ValueKey<String>(
+    'settings-appearance-cast-tint-switch',
+  );
+  static const ValueKey<String> speechRateRowKey = ValueKey<String>(
+    'settings-appearance-speech-rate',
+  );
+  static const ValueKey<String> speechRateSliderKey = ValueKey<String>(
+    'settings-appearance-speech-rate-slider',
+  );
+  static const ValueKey<String> speechRateValueKey = ValueKey<String>(
+    'settings-appearance-speech-rate-value',
+  );
+  static const ValueKey<String> speechAutoNextRowKey = ValueKey<String>(
+    'settings-appearance-speech-auto-next',
+  );
+  static const ValueKey<String> speechAutoNextSwitchKey = ValueKey<String>(
+    'settings-appearance-speech-auto-next-switch',
+  );
+
   @override
   State<SettingsAppearanceSection> createState() =>
       _SettingsAppearanceSectionState();
@@ -162,6 +192,24 @@ class _SettingsAppearanceSectionState extends State<SettingsAppearanceSection> {
     }
     _lightTheme = settings.themeId;
     widget.onChanged(readerSettingsWithNightMode(settings, enabled: true));
+  }
+
+  void _setCastTint(bool value) {
+    final settings = widget.settings;
+    if (settings.castTint == value) return;
+    widget.onChanged(settings.copyWith(castTint: value));
+  }
+
+  void _setSpeechAutoNextChapter(bool value) {
+    final settings = widget.settings;
+    if (settings.speechAutoNextChapter == value) return;
+    widget.onChanged(settings.copyWith(speechAutoNextChapter: value));
+  }
+
+  void _setSpeechRate(double value) {
+    final settings = widget.settings;
+    if (settings.speechRate == value) return;
+    widget.onChanged(settings.copyWith(speechRate: value));
   }
 
   @override
@@ -220,6 +268,46 @@ class _SettingsAppearanceSectionState extends State<SettingsAppearanceSection> {
           ),
           const SizedBox(height: 6),
         ],
+        const SizedBox(height: 12),
+        const _GroupHeader(
+          key: SettingsAppearanceSection.multiCastGroupKey,
+          title: '多角色阅读',
+        ),
+        _PreferenceRow(
+          key: SettingsAppearanceSection.castTintRowKey,
+          icon: Icons.palette_outlined,
+          title: '角色着色',
+          subtitle: '按角色给对白着色，区分不同说话人',
+          status: settings.castTint ? '开启' : '关闭',
+          onTap: () => _setCastTint(!settings.castTint),
+          trailing: Switch(
+            key: SettingsAppearanceSection.castTintSwitchKey,
+            value: settings.castTint,
+            onChanged: _setCastTint,
+          ),
+        ),
+        _rowDivider(palette),
+        _SpeechRateRow(
+          key: SettingsAppearanceSection.speechRateRowKey,
+          value: settings.speechRate,
+          onChanged: _setSpeechRate,
+        ),
+        _rowDivider(palette),
+        _PreferenceRow(
+          key: SettingsAppearanceSection.speechAutoNextRowKey,
+          icon: Icons.skip_next_outlined,
+          title: '自动朗读下一章',
+          subtitle: '朗读到章末后自动接着朗读下一章',
+          status: settings.speechAutoNextChapter ? '开启' : '关闭',
+          onTap: () => _setSpeechAutoNextChapter(
+            !settings.speechAutoNextChapter,
+          ),
+          trailing: Switch(
+            key: SettingsAppearanceSection.speechAutoNextSwitchKey,
+            value: settings.speechAutoNextChapter,
+            onChanged: _setSpeechAutoNextChapter,
+          ),
+        ),
         const _HintText(
           '夜间模式保存为全局阅读主题偏好；阅读页内临时切换亮度不会改写这里。',
           key: SettingsAppearanceSection.nightModeHintKey,
@@ -461,6 +549,176 @@ class _PreferenceRow extends StatelessWidget {
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// 分区标题：与「阅读下载与缓存」分组的小标题同款。
+class _GroupHeader extends StatelessWidget {
+  const _GroupHeader({super.key, required this.title});
+
+  final String title;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = ModuPalette.of(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(4, 4, 4, 6),
+      child: Text(
+        title,
+        style: _sans(
+          palette,
+          size: 12.5,
+          weight: FontWeight.w700,
+          color: palette.accent,
+        ),
+      ),
+    );
+  }
+}
+
+class _IconBadge extends StatelessWidget {
+  const _IconBadge({required this.icon, required this.palette});
+
+  final IconData icon;
+  final ModuPalette palette;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: 34,
+      height: 34,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        color: palette.greenSoft,
+        border: Border.all(color: palette.line),
+      ),
+      child: Icon(icon, size: 18, color: palette.green),
+    );
+  }
+}
+
+class _TitleBlock extends StatelessWidget {
+  const _TitleBlock({
+    required this.title,
+    required this.subtitle,
+    required this.palette,
+  });
+
+  final String title;
+  final String subtitle;
+  final ModuPalette palette;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: <Widget>[
+        Text(title, style: _serif(palette, size: 16, weight: FontWeight.w700)),
+        const SizedBox(height: 3),
+        Text(
+          subtitle,
+          style: _sans(palette, size: 12, color: palette.muted),
+        ),
+      ],
+    );
+  }
+}
+
+/// 朗读语速滑块行：[ReaderSettings.speechRate] 的 0.5–2.0 区间，步进 0.05。
+///
+/// 受控：不持有业务状态，拖动时直接把取值规整到 0.05 后经 [onChanged] 交给
+/// 调用方持久化；尾部显示当前倍率（如 `1.00×`）。
+class _SpeechRateRow extends StatelessWidget {
+  const _SpeechRateRow({
+    super.key,
+    required this.value,
+    required this.onChanged,
+  });
+
+  final double value;
+  final ValueChanged<double> onChanged;
+
+  static const double _step = 0.05;
+
+  /// 0.5–2.0 按 0.05 步进共 30 档。
+  static const int _divisions = 30;
+
+  static String _formatRate(double rate) => '${rate.toStringAsFixed(2)}×';
+
+  static double _snapRate(double raw) {
+    final snapped = (raw / _step).round() * _step;
+    return double.parse(snapped.toStringAsFixed(2));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = ModuPalette.of(context);
+    final rate = value
+        .clamp(ReaderSettings.minSpeechRate, ReaderSettings.maxSpeechRate)
+        .toDouble();
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(4, 12, 4, 2),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              _IconBadge(icon: Icons.record_voice_over_outlined, palette: palette),
+              const SizedBox(width: 12),
+              Expanded(
+                child: _TitleBlock(
+                  title: '朗读语速',
+                  subtitle: '朗读时的语速倍率，范围 0.5×–2.0×',
+                  palette: palette,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Text(
+                _formatRate(rate),
+                key: SettingsAppearanceSection.speechRateValueKey,
+                style: _sans(
+                  palette,
+                  size: 13,
+                  weight: FontWeight.w600,
+                  color: palette.green,
+                ),
+              ),
+            ],
+          ),
+          Padding(
+            padding: const EdgeInsets.only(left: 46),
+            child: SliderTheme(
+              data: SliderThemeData(
+                trackHeight: 3,
+                activeTrackColor: palette.green,
+                inactiveTrackColor: palette.line,
+                thumbColor: palette.green,
+                overlayColor: palette.green.withValues(alpha: 0.12),
+                thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
+                overlayShape: const RoundSliderOverlayShape(overlayRadius: 15),
+                trackShape: const RoundedRectSliderTrackShape(),
+              ),
+              child: SizedBox(
+                height: kModuMinTapTarget,
+                child: Slider(
+                  key: SettingsAppearanceSection.speechRateSliderKey,
+                  value: rate,
+                  min: ReaderSettings.minSpeechRate,
+                  max: ReaderSettings.maxSpeechRate,
+                  divisions: _divisions,
+                  label: _formatRate(rate),
+                  semanticFormatterCallback: (raw) =>
+                      '朗读语速 ${_formatRate(_snapRate(raw))}',
+                  onChanged: (raw) => onChanged(_snapRate(raw)),
+                ),
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }

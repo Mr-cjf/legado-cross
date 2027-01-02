@@ -85,6 +85,22 @@
 
 > 能力描述为本分支（`dsh-e8a92c28-408d`）已落地的代码范围（含 `main.dart` 装配与运行期租约来源）；验证仅限 Dart 离线验证（`flutter analyze --no-pub` 无 issue、全量 `flutter test --no-pub` 4 分片单实例逐片合计 4198 通过 / 14 跳过 / 0 失败、定向 `test/services/keep_alive` + `settings_keep_alive_section_test.dart` + `app_exit_test.dart` 75 通过、设计稿 `validate_flows.py` 0 失败（测试代码已于 2027-01-02 按用户要求删除，历史验证记录），证据 [evidence/background-keep-alive/README.md](evidence/background-keep-alive/README.md)），**APK 未构建、aapt2 合并后权限未核验、无真机证据**，不得据此认为后台保活或后台下载已可用，未实测项一律标「待验证」。Android 用户提示同步见 [android-dsh.md](android-dsh.md)，更新与调度限制见 [dsh-updates.md](dsh-updates.md)。
 
+## 多角色阅读 / 朗读验收（multi-role-reading，2027-01-02）
+
+> 需求文档：[multi-role-reading](versions/multi-role-reading/README.md)；设计稿：[multi-role-reading 交接稿](design/modu-ui-handoff/multi-role-reading/README.md)。本需求只改 Flutter 单工程 `apps/reader`（共用 Dart 代码）＋ Android 原生 `<queries>` 清单；**没有任何一端的构建/真机运行或真实语音（flutter_tts）验收证据**，下表「验证状态」仅为本地离线测试与静态分析事实（`flutter analyze --no-pub` 最近一次 No issues found；`speech/` 底座、引擎与状态机、设置页与朗读面板定向测试通过，详见需求文档「验收标准」）。真实语音、各端构建运行一律标「待验证」，不把单测 mock 写作已验证。
+
+| 端 | 本次改动范围 | 验证状态 | 证据/备注 |
+| --- | --- | --- | --- |
+| Android | 共用 Dart 侧：`speech/` 底座（含 `tts_engine.dart`、`flutter_tts_engine.dart`、`speech_controller.dart`）、`speech_panel.dart`、`reader_page.dart`、`settings_preferences_section.dart`；原生清单 `apps/reader/android/app/src/main/AndroidManifest.xml:76-85` 补 `TTS_SERVICE` `<queries>` | ⚠️ 部分验证（仅本机离线单测/widget 测试 + `flutter analyze --no-pub` 无 issue）；真机运行与真实语音 ⬜ 待验证 | 未构建 APK、未在真机/模拟器运行；`flutter_tts` 4.2.5 有 Android 插件实现（`THIRD_PARTY_NOTICES.md:106-123`）；`TTS_SERVICE` 查询见清单 `:81-84` |
+| iOS | 共用 Dart 侧 | ⬜ 待验证 | 本机无 Xcode/设备；`flutter_tts` 有 iOS 插件实现，真实语音待验证 |
+| Windows | 共用 Dart 侧 | ⬜ 待验证 | 有 `flutter_tts` Windows 插件实现（SAPI/WinRT），未构建、未运行、未实际发声 |
+| macOS | 共用 Dart 侧 | ⬜ 待验证 | 本机无 macOS 工具链；`flutter_tts` 有 macOS 插件实现（AVSpeechSynthesizer），未构建、未实机 |
+| Linux | 共用 Dart 侧 | ⬜ 待验证（**`flutter_tts` 无 Linux 插件实现**：运行时 `isAvailable()` 判定不可用 → 降级 `SilentTtsEngine` 静音跟读，只推进不发声） | 未构建、未运行；降级路径由单测 mock 覆盖，真实 Linux 运行待验证（`THIRD_PARTY_NOTICES.md:114`） |
+| HarmonyOS | 未涉及（无 `flutter_tts` 鸿蒙适配，不随本需求交付） | ⬜ 待验证（本需求未构建/未运行 HAP） | 鸿蒙整体现状见上「HarmonyOS 更新（2027-01-01）」 |
+
+> 另：`flutter_tts` 另有 Web（浏览器 `SpeechSynthesis`）实现，Web 不在六端验收矩阵内，未在浏览器运行验证。正文当前句高亮、角色着色（`castTint`）正文消费、小进度行朗读版与自动翻页已在本分支接入（`reader_page.dart`），由本机离线单测覆盖；真实语音与真机/桌面运行仍待验证，不计入本轮验收。
+
+
 ## 构建入口
 
 | 入口 | 说明 |

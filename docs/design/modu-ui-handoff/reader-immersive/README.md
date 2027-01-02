@@ -2,7 +2,7 @@
 
 **提案 · 待用户确认**（翻页动画默认值已确认：`cover`）　[打开离线交互稿](./index.html)。本轮交付文字阅读设计稿；Flutter 客户端已接入「隐藏状态栏」开关（默认关闭），翻页动画设置按本稿默认 `cover` 已落地（`pageTurnAnimation`：`slideFade` / `cover` / `none`，`ReaderSettings` 默认 `cover`），共用 Web 原型 `prototype/` 未改动。
 
-先把正文向上滚几行，记住一行字，再轻点中央收起菜单。观察这行字的位置和「当前滚动位置」，菜单切换时正文位移应为 **0 px**。默认动画就是「覆盖（cover）」：按住正文横向拖动，当前页整页跟手平移，露出下层静止的目标页，接缝有阴影、分界线与圆形手柄；松手进度 ≥ 35% 或同向速度 ≥ 400 px/s 完成，否则回弹。点「下一页」或左右方向键自动播放 280 ms 的同一叠层视觉。点「上一页」可反向对照；切到「滑淡」或「无动画」可比较三种动画。右侧箭头在阅读框外，便于比较。
+先把正文向上滚几行，记住一行字，再轻点中央收起菜单。观察这行字的位置和「当前滚动位置」，菜单切换时正文位移应为 **0 px**。默认动画就是「覆盖（cover）」：按住正文横向拖动，超过 8 px 死区后当前页整页跟手平移（位移与手指 1:1），露出下层静止的目标页，接缝有阴影、分界线与圆形手柄；松手进度 ≥ 35% 或同向速度 ≥ 400 px/s 完成，否则回弹。章首 / 章末没有可预览的目标页，只做 0.22 阻力跟手，松手回弹、不显示接缝与手柄；跨章直切不播动画。点「下一页」或左右方向键自动播 280 ms 的同一叠层视觉（接缝阴影与分界线保留，只隐藏手柄）。点「上一页」可反向对照；切到「滑淡」或「无动画」可比较三种动画。右侧箭头在阅读框外，便于比较。
 
 ## 竞品参考与设计取舍
 
@@ -43,19 +43,19 @@
 
 ## 翻页动画
 
-Flutter 现有[分页布局](../../../../apps/reader/lib/features/reader/presentation/reader_page.dart#L3361-L3509)每次构建一个当前跨页（spread，单栏一页、双栏两页），没有 `PageView` 或 `PageController`。默认的覆盖翻页由 `_CoverPageTurn` 实现（`reader_page.dart:4099–4697`）：当前页整页跟手平移（木板感），下层目标页静止；接缝阴影约 28 px 从当前页边缘向下层渐隐，分界线与圆形手柄贴当前页边缘同步移动。滑淡仍由 [AnimatedSwitcher](../../../../apps/reader/lib/features/reader/presentation/reader_page.dart#L3572-L3578) 在切换时短暂保留旧内容，整页淡变并沿翻页方向平移 4.5%，时长 210 ms（`easeOutCubic` 入 / `easeInCubic` 出，4.5% 滑入 `easeOutCubic`）。见下表。
+Flutter 现有[分页布局](../../../../apps/reader/lib/features/reader/presentation/reader_page.dart#L3361-L3509)每次构建一个当前跨页（spread，单栏一页、双栏两页），没有 `PageView` 或 `PageController`。默认的覆盖翻页由 `_CoverPageTurn` 实现（`reader_page.dart:4099–4697`）：当前页整页跟手平移（木板感），下层目标页静止；接缝阴影约 28 px 从当前页边缘向下层渐隐，2 px 分界线与圆形手柄（直径 `max(44, 12% 跨页宽)`）贴当前页边缘同步移动。滑淡仍由 [AnimatedSwitcher](../../../../apps/reader/lib/features/reader/presentation/reader_page.dart#L3572-L3578) 在切换时短暂保留旧内容，整页淡变并沿翻页方向平移 4.5%，时长 210 ms（`easeOutCubic` 入 / `easeInCubic` 出，4.5% 滑入 `easeOutCubic`）。见下表；下表与下文规则已按 `_CoverPageTurn` 的现有实现写准，[交互稿](./index.html) 与之逐条一致。
 
 「界面 → 翻页动画」和预览区的选择同步。**默认值为覆盖（`cover`）**（用户已确认，2027-01-02，与 [visual-spec.md](../visual-spec.md) §8、§12.1、U-43 对齐）；三选项为滑淡 / 覆盖（cover）/ 无动画。选中时保留当前文字和页码，下一次翻页才应用。客户端仅在实际使用文字分页时播放，滚动或图片阅读保留各自的手势。
 
 | 选项 | 存储值 | 翻页表现 |
 | --- | --- | --- |
 | 滑淡 | `slideFade` | 沿用 210 ms 的整页淡变和 4.5% 短距离滑入；`switchInCurve: easeOutCubic` 入、`switchOutCurve: easeInCubic` 出，4.5% 滑入 `easeOutCubic`（`reader_page.dart:3572–3578、3597–3610`）。 |
-| 覆盖（默认） | `cover` | 当前页整页跟手平移（木板感，以按下处为原点做相对位移，不跳变），下层目标页静止；接缝阴影约 28 px 从当前页边缘向下层渐隐，分界线与圆形手柄贴当前页边缘同步移动；停手即停。松手进度 ≥ 35% 或同向速度 ≥ 400 px/s 完成，否则回弹，收尾均为 240 ms `easeOutCubic`；点击两侧或方向键自动播放仍为 280 ms，且改用同一叠层视觉（`_CoverPageTurn`，`reader_page.dart:4099–4697`）。菜单与进度不跟着滑动。 |
+| 覆盖（默认） | `cover` | 当前页整页跟手平移（木板感，以按下处为原点做相对位移，不跳变），下层目标页静止；接缝阴影约 28 px 从当前页边缘向下层渐隐，2 px 分界线与圆形手柄（直径 `max(44, 12% 跨页宽)`）贴当前页边缘同步移动；停手即停。**8 px 死区**（`dragDeadZone`）内不计进度、不建目标层，越过后进度 `= (|dx| − 8) / 跨页宽`，位移仍 1:1 等于 `|dx|`（拖动时平移量多补回 8 px，松手折进进度）；本章首页 / 末页只做 **0.22 阻力跟手**（`boundaryResistance`），不画接缝与手柄，松手一律回弹。松手进度 ≥ 35% 或同向速度 ≥ 400 px/s 完成，否则回弹，收尾均为 240 ms `easeOutCubic` 且接缝随进度更新；点击两侧或方向键自动播 280 ms 用同一叠层视觉，接缝与分界线可见、**只隐藏手柄**；换章或重排直切（`_CoverPageTurn`，`reader_page.dart:4099–4697`）。菜单与进度不跟着滑动。 |
 | 无动画 | `none` | 直接替换内容和页码，不创建过渡层。 |
 
-覆盖（`cover`）下，正文横向拖动实时跟手：以按下处为原点做相对位移，停手即停；松手进度 ≥ 35% 或同向速度 ≥ 400 px/s 完成，否则回弹（均 240 ms `easeOutCubic`）。拖动与收尾不重新分页。滑淡与无动画沿用[松手判定与点击分区](../../../../apps/reader/lib/features/reader/presentation/reader_page.dart#L3473-L3488)：单指横滑松手时 `abs(primaryVelocity) ≥ 180` 逻辑像素/秒才提交一次，左滑前进、右滑后退。正文左、右各 27% 分别翻到上一页、下一页（`cover` 下点击同样翻页，自动播放 280 ms）。交互稿用指针按下位置与时间近似速度（取松手前约 100 ms 的同向位移），另支持左右方向键和可见按钮。纵向滚动、选字、双指缩放不触发翻页。
+覆盖（`cover`）下，正文横向拖动实时跟手：以按下处为原点做相对位移，停手即停；以跨页宽（`spreadWidth`，单栏 = 页宽、双栏 = 两页 + 栏间距）为进度基准，**8 px 死区**以内不计进度、不建目标层，越过死区后进度 `= (|dx| − 8) / 跨页宽`，当前页位移仍是 1:1 等于 `|dx|`；本章首页 / 末页没有目标页时只保留 **0.22 阻力跟手**，不画接缝与手柄，松手一律回弹、不用拖动整章跳转；手势被系统取消同样回弹。松手进度（未计阻力的原始位移 / 跨页宽）≥ 35% 或同向速度 ≥ 400 px/s 完成，否则回弹（均 240 ms `easeOutCubic`），收尾期间接缝随进度更新；拖动与收尾不重新分页。点击两侧或方向键自动播放 280 ms（`_CoverPageTurn.duration`）沿用同一叠层视觉，接缝阴影与分界线可见、只隐藏手柄；跨章与重排直切、不播动画。滑淡与无动画沿用[松手判定与点击分区](../../../../apps/reader/lib/features/reader/presentation/reader_page.dart#L3473-L3488)：单指横滑松手时 `abs(primaryVelocity) ≥ 180` 逻辑像素/秒才提交一次，左滑前进、右滑后退。正文左、右各 27% 分别翻到上一页、下一页（`cover` 下点击同样翻页，自动播放 280 ms）。交互稿按同一口径实现：8 px 死区与扣死区后的跨页宽进度、位移 1:1、章首 / 章末 0.22 阻力跟手并回弹、手柄直径 `max(44, 12% 跨页宽)`、自动播保留接缝阴影与分界线只隐藏手柄、240 ms 收尾期间接缝随进度更新、跨章直切；交互稿用指针按下位置与时间近似速度（取松手前约 100 ms 的同向位移），另支持左右方向键和可见按钮，并以共享试读片段演示、未运行真实分页引擎，故重排直切只在 Flutter 侧。纵向滚动、选字、双指缩放不触发翻页。
 
-开启「减少动效」或系统要求减少动效时，菜单和翻页立即切换，进行中的覆盖直接显示目标页，保留原选项。换章或重排直切，不播放跟手或收尾动画。Web 监听 `prefers-reduced-motion`，Flutter 使用 `MediaQuery.disableAnimationsOf(context)`。快速连翻先结束上一段过渡，始终最多保留一层旧纸，旧纸不接受触摸和读屏焦点。
+开启「减少动效」或系统要求减少动效时，菜单和翻页立即切换，进行中的覆盖直接显示目标页，保留原选项。换章或重排直切，不播放跟手或收尾动画（交互稿在跨章时直切；交互稿无真实重排，以共享试读片段演示）。Web 监听 `prefers-reduced-motion`，Flutter 使用 `MediaQuery.disableAnimationsOf(context)`。快速连翻先结束上一段过渡，始终最多保留一层旧纸，旧纸不接受触摸和读屏焦点。
 
 ## 自适应、主题与无障碍
 
@@ -68,13 +68,13 @@ Flutter 现有[分页布局](../../../../apps/reader/lib/features/reader/present
 | 位置 | 确认设计后要做的工作 |
 | --- | --- |
 | [reader_page.dart:1952–2038](../../../../apps/reader/lib/features/reader/presentation/reader_page.dart#L1952-L2038) | 在 `_buildReaderColumn` 里为文字阅读保留同一个全屏正文层，增加固定小进度和显隐浮层。共用的图片阅读分支维持原行为。验证章首、章中、章末反复开关菜单均不改变页码、分页次数和滚动位置。 |
-| [reader_page.dart:1137–1159](../../../../apps/reader/lib/features/reader/presentation/reader_page.dart#L1137-L1159) | 复用 `_turnPage` 的方向、单双栏步进、跨章和进度保存逻辑。`cover` 用 `ClipRect` 裁切两层 `Stack`：当前页整页跟手平移、下层目标页静止，松手阈值（35% / 400 px/s）与 240 ms 收尾内聚在 `_CoverPageTurn`。换章需等新内容就绪，失败仍可返回或重试。 |
+| [reader_page.dart:1137–1159](../../../../apps/reader/lib/features/reader/presentation/reader_page.dart#L1137-L1159) | 复用 `_turnPage` 的方向、单双栏步进、跨章和进度保存逻辑。`cover` 用 `ClipRect` 裁切两层 `Stack`：当前页整页跟手平移、下层目标页静止，8 px 死区与 `(|dx| − 8) / 跨页宽` 进度、章首 / 章末 0.22 边界阻力与回弹、手柄直径 `max(44, 12% 跨页宽)`、松手阈值（35% / 400 px/s）与 240 ms 收尾内聚在 `_CoverPageTurn`。换章需等新内容就绪，失败仍可返回或重试。 |
 | [reader_settings.dart:145–153、203、276–277、344、364、425–429](../../../../apps/reader/lib/features/reader/data/reader_settings.dart#L145-L153) 和 [读写与相等性](../../../../apps/reader/lib/features/reader/data/reader_settings.dart#L350-L473) | 已落地 `ReaderSettings.pageTurnAnimation`，枚举值为 `slideFade`、`cover`、`none`，**默认 `cover`**；同步增加 `hideStatusBar`（默认 `false`）。构造默认值、`copyWith`、`toJson`、`fromJson`、`==` 和 `hashCode` 已补齐，旧配置缺字段或非法值分别回退 `cover`、`false`。 |
-| [reader_style_panel.dart:264–283、287–318](../../../../apps/reader/lib/features/reader/presentation/reader_style_panel.dart#L264-L283) 与 [设置应用逻辑](../../../../apps/reader/lib/features/reader/presentation/reader_page.dart#L859-L880) | 已落地：在「翻页方式」下复用分段选择器，加入翻页动画（`reader_style_panel.dart:275–283`）与状态栏开关（`:287–318`）。只改动画偏好时不改变分页签名，也不触发滚动位置恢复；设置往返保存与旧配置兼容由 `reader_settings_test.dart` 覆盖，分段选择与写回由 `reader_style_panel_test.dart` 覆盖。原定向测试 `reader_page_turn_animation_test.dart`（13 条）已按用户要求从仓库删除，不再作为门禁；覆盖跟手拖动以手感验收与 `flutter analyze` 为准。 |
+| [reader_style_panel.dart:264–283、287–318](../../../../apps/reader/lib/features/reader/presentation/reader_style_panel.dart#L264-L283) 与 [设置应用逻辑](../../../../apps/reader/lib/features/reader/presentation/reader_page.dart#L859-L880) | 已落地：在「翻页方式」下复用分段选择器，加入翻页动画（`reader_style_panel.dart:275–283`）与状态栏开关（`:287–318`）。只改动画偏好时不改变分页签名，也不触发滚动位置恢复；设置往返保存与旧配置兼容由 `reader_settings_test.dart` 覆盖，分段选择与写回由 `reader_style_panel_test.dart` 覆盖。原定向测试 `reader_page_turn_animation_test.dart` 已按用户要求从仓库删除，不再作为门禁；覆盖跟手拖动以手感验收与 `flutter analyze` 为准。 |
 | [Web 文字阅读区](../prototype/discovery.html#L258-L262) | 复用现有正文、顶底栏和进度节点。复验鼠标、触摸、键盘、亮暗主题、窄屏与横屏。交互稿以共享试读片段演示翻页，长页仍可滚动，未运行真实分页引擎。 |
 
 ## 待确认项
 
 1. 滚动模式的小进度是否采用「章节名 + 全书百分比」，分页模式双栏是否显示可见页码范围。
-2. 覆盖跟手拖动的手感参数是否合适：整页跟手平移与木板感、接缝阴影约 28 px、圆形手柄尺寸、以按下处为起算点的相对位移、35% 进度 / 400 px/s 速度阈值、240 ms 收尾、点击自动播放 280 ms（默认 cover 已确认，这些参数仍待确认）。
+2. 覆盖跟手拖动的手感参数是否合适：整页跟手平移与木板感、接缝阴影约 28 px、8 px 死区、圆形手柄直径 `max(44, 12% 跨页宽)`、以按下处为起算点的相对位移、章首 / 章末 0.22 阻力与回弹、35% 进度 / 400 px/s 速度阈值、240 ms 收尾、点击自动播放 280 ms（默认 cover 已确认，这些参数仍待确认）。
 3. 隐藏状态栏偏好是否跨书保存，Android 各目标版本与 iOS 真机能否只隐藏顶部并可靠恢复。状态栏实机行为与读屏体验仍待验证。

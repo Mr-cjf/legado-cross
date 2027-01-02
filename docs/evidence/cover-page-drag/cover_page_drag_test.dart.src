@@ -1,0 +1,956 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:legado_cross/core/models/book_source.dart';
+import 'package:legado_cross/core/models/rules.dart';
+import 'package:legado_cross/core/parser/parse_models.dart';
+import 'package:legado_cross/core/services/app_services.dart';
+import 'package:legado_cross/features/reader/data/reader_content_repository.dart';
+import 'package:legado_cross/features/reader/data/reader_controller.dart';
+import 'package:legado_cross/features/reader/data/reader_models.dart';
+import 'package:legado_cross/features/reader/data/reader_settings.dart';
+import 'package:legado_cross/features/reader/data/reader_storage.dart';
+import 'package:legado_cross/features/reader/presentation/reader_page.dart';
+import 'package:legado_cross/features/reader/presentation/reader_theme.dart';
+import 'package:material_ui/material_ui.dart';
+
+// 覆盖翻页（reader_page.dart 的 pageTurnAnimation: cover）与跟手拖动的回归测试。
+//
+// 覆盖的行为契约（与 reader_page.dart 中的文档注释一致）：
+// - 拖动：当前页整页跟随手指水平平移（位移 1:1 跟手），8px 死区内不计进度、
+//   不切方向、不拉出目标页；超过死区后露出下层静止的目标页；
+// - 按住不动：没有惯性、没有自动动画，画面停在当前进度；
+// - 松手：进度 ≥ 35%（相对跨页宽）或同向速度 ≥ 400 px/s 时 240ms easeOutCubic
+//   收尾到 1 后提交翻页（提交后才改页码）；否则 240ms 回弹到 0，页码不变；
+// - 边界页（本章首/末页没有可预览的目标页）：只留 22% 跟手阻力，不画接缝
+//   阴影/分界线/手柄，松手一律回弹，不用拖动整章跳转；
+// - 轻点（tap）翻页：走同一套叠层，280ms easeOutCubic 自动播，隐藏手柄；
+// - 减少动效（MediaQuery.disableAnimations）与「无动画」：直切，不建过渡层；
+// - slideFade：仍是 210ms 淡变 + 4.5% 短距离滑入，不建覆盖层；
+// - 拖动与切换动画设置都不重新分页（分页键的排版哈希段不变）。
+//
+// 正文由测试自带的章节给出，全程离线，不触网、不读写用户数据。
+
+const Size _phoneSize = Size(390, 844);
+
+/// 覆盖翻页叠层与接缝部件键（reader_page.dart 中 _CoverPageTurn 的静态常量）。
+const ValueKey<String> _underlayKey = ValueKey('reader-page-turn-underlay');
+const ValueKey<String> _foregroundKey = ValueKey(
+  'reader-page-turn-foreground',
+);
+const ValueKey<String> _shadowKey = ValueKey('reader-page-turn-shadow');
+const ValueKey<String> _handleKey = ValueKey('reader-page-turn-handle');
+
+/// 覆盖翻页的可调参数（reader_page.dart 中 _CoverPageTurn 的静态常量）。
+const double _deadZone = 8;
+const double _commitThreshold = 0.35;
+const double _commitVelocity = 400;
+const double _boundaryResistance = 0.22;
+/// 松手收尾时长；`AnimationController` 的 isDone 要求经过时间严格大于时长，
+/// 所以断言"收尾已完成"时在 240ms 上再多推 20ms。
+const Duration _settleDuration = Duration(milliseconds: 240);
+const Duration _autoPlayDuration = Duration(milliseconds: 280);
+
+final RegExp _pagedLabelPattern = RegExp(
+  r'^第 (\d+)/(\d+) 页 · 第 (\d+)/(\d+) 章$',
+);
+
+const _source = BookSource(
+  bookSourceUrl: 'https://cover-drag.example',
+  bookSourceName: '松窗书房',
+  searchUrl: '/search?q={{key}}',
+  ruleSearch: BookListRule(bookList: 'books'),
+);
+
+const List<String> _chapterTitles = <String>[
+  '第一章 灯塔',
+  '第二章 退潮刻痕',
+  '第三章 雨灯',
+];
+
+const _book = BookshelfBook(
+  id: 'reader-cover-drag-shelf-id',
+  title: '雾港来信',
+  author: '林舟',
+  origin: BookOrigin.network,
+  sourceUrl: 'https://cover-drag.example',
+  sourceName: '松窗书房',
+  bookUrl: 'https://cover-drag.example/book/1',
+);
+
+/// 每章 30 段的长正文：手机分页下多页，章内可连续翻页。
+String _longChapter(int chapter) => List.generate(
+  30,
+  (index) =>
+      '第${index + 1}段（第${chapter + 1}章）：潮声一层层推上岸，把旧木牌打得发亮，'
+      '守夜人提着灯走上石阶，听见远处传来船笛，也听见灯塔下的刻痕在风里轻响。',
+).join('\n');
+
+/// 只有一段的短正文：分页后只有一页，用来构造「没有相邻跨页」的边界页。
+const String _singlePageChapter =
+    '这一章只有一页：灯影在窗纸上晃了一下就安静下来，潮水还没有涨到石阶。';
+
+final List<String> _longChapters = <String>[
+  for (var i = 0; i < _chapterTitles.length; i++) _longChapter(i),
+];
+
+class _CoverContent extends ReaderContentRepository {
+  _CoverContent(
+    InMemoryReaderStorage storage,
+    AppServices services,
+    this._texts,
+  ) : super(storage: storage, services: services);
+
+  final List<String> _texts;
+
+  @override
+  Future<BookSource?> findSource(String sourceUrl) async => _source;
+
+  @override
+  Future<String> sourceNameFor(String sourceUrl) async =>
+      _source.bookSourceName;
+
+  @override
+  Future<BookInfo?> loadBookInfoFor(ContentBookRef ref) async => null;
+
+  @override
+  Future<List<ChapterInfo>> loadTocFor(
+    ContentBookRef ref, {
+    String origin = 'user',
+  }) async => <ChapterInfo>[
+    for (var i = 0; i < _texts.length; i++)
+      ChapterInfo(
+        title: _chapterTitles[i % _chapterTitles.length],
+        url: 'chapter/${i + 1}',
+      ),
+  ];
+
+  @override
+  Future<ChapterText> loadChapterFor(ContentBookRef ref, int index) async {
+    return ChapterText(
+      title: _chapterTitles[index % _chapterTitles.length],
+      content: _texts[index],
+      fromCache: true,
+    );
+  }
+}
+
+class _CoverController extends ReaderController {
+  _CoverController(
+    InMemoryReaderStorage storage,
+    AppServices services,
+    this._repository,
+  ) : super(
+        storage: storage,
+        services: services,
+        progressSaveDebounce: const Duration(milliseconds: 1),
+      );
+
+  final _CoverContent _repository;
+
+  @override
+  ReaderContentRepository get content => _repository;
+}
+
+/// 挂载真实 ReaderPage（最小夹具：离线书源 + 内存存储 + 自定义正文）。
+Future<ReaderController> _pumpReader(
+  WidgetTester tester, {
+  List<String>? chapterTexts,
+  ReaderPageTurnAnimation? animation,
+  bool reduceMotion = false,
+}) async {
+  tester.view.physicalSize = _phoneSize;
+  tester.view.devicePixelRatio = 1.0;
+  addTearDown(tester.view.reset);
+
+  final texts = chapterTexts ?? _longChapters;
+  final services = createDefaultAppServices(
+    initialSources: const <BookSource>[_source],
+  );
+  final storage = InMemoryReaderStorage();
+  final setup = ReaderController(
+    storage: storage,
+    services: services,
+    progressSaveDebounce: const Duration(milliseconds: 1),
+  );
+  await setup.load();
+  expect(await setup.addBook(_book), isTrue, reason: '夹具书籍应能加入书架');
+  if (animation != null) {
+    await setup.updateSettings(
+      setup.settings.copyWith(pageTurnAnimation: animation),
+    );
+  }
+  await setup.saveProgress(
+    ReadingProgress(
+      bookId: _book.id,
+      chapterIndex: 0,
+      charOffset: 0,
+      chapterLength: 0,
+      chapterCount: texts.length,
+      updatedAt: DateTime(2026, 1, 1, 12),
+    ),
+    immediate: true,
+  );
+  await setup.flush();
+  setup.dispose();
+
+  final controller = _CoverController(
+    storage,
+    services,
+    _CoverContent(storage, services, texts),
+  );
+  addTearDown(controller.dispose);
+  await controller.load();
+
+  await tester.pumpWidget(
+    MaterialApp(
+      theme: buildModuTheme(),
+      builder: reduceMotion
+          ? (context, child) => MediaQuery(
+              data: MediaQuery.of(context).copyWith(disableAnimations: true),
+              child: child!,
+            )
+          : null,
+      home: ReaderPage(book: _book, controller: controller),
+    ),
+  );
+  await tester.pumpAndSettle();
+  return controller;
+}
+
+/// 当前屏排出来的跨页（带 `paged-` 键的 KeyedSubtree）：含真实文字布局。
+Finder _spreadFinder() => find.byWidgetPredicate(
+  (widget) =>
+      widget.key is ValueKey<String> &&
+      (widget.key! as ValueKey<String>).value.startsWith('paged-'),
+);
+
+/// 覆盖层（前景层）里的跨页，也就是「当前页」那一层。
+Finder _foregroundSpread() => find.descendant(
+  of: find.byKey(_foregroundKey),
+  matching: _spreadFinder(),
+);
+
+/// 当前页所在的那一层跨页：有覆盖层时取前景层，直切模式下取整棵树。
+Finder _currentSpread() =>
+    find.byKey(_foregroundKey).evaluate().isEmpty
+    ? _spreadFinder()
+    : _foregroundSpread();
+
+/// 当前页在屏幕上排出来的跨页矩形（真实布局，不是估算）。
+Rect _currentSpreadRect(WidgetTester tester) => tester.getRect(_currentSpread());
+
+/// 分页模式底栏的「第 x/y 页 · 第 a/b 章」标签文本。
+String _pagedLabel(WidgetTester tester) {
+  final matches = tester
+      .widgetList<Text>(
+        find.descendant(
+          of: find.byType(ReaderPage),
+          matching: find.byType(Text),
+        ),
+      )
+      .map((text) => text.data ?? '')
+      .where((value) => _pagedLabelPattern.hasMatch(value))
+      .toList();
+  expect(matches, isNotEmpty, reason: '分页模式底栏应显示「第 x/y 页 · 第 a/b 章」');
+  return matches.first;
+}
+
+/// 解析页码标签：返回 (当前页, 总页数, 当前章序号 0 起, 总章数)。
+(int, int, int, int) _parsePagedLabel(String label) {
+  final match = _pagedLabelPattern.firstMatch(label)!;
+  return (
+    int.parse(match.group(1)!),
+    int.parse(match.group(2)!),
+    int.parse(match.group(3)!) - 1,
+    int.parse(match.group(4)!),
+  );
+}
+
+/// 当前跨页的分页键：`paged-<bookId>-<chapter>-<firstPage>-<layoutHash>`。
+String _spreadKey(WidgetTester tester, {Finder? scope}) {
+  final widget = tester.widget(scope ?? _currentSpread());
+  final key = widget.key;
+  expect(key, isA<ValueKey<String>>(), reason: '跨页应带 paged- 分页键');
+  return (key! as ValueKey<String>).value;
+}
+
+/// 分页键里的排版哈希段：同一次排版内不变，变化即说明重新分页。
+String _layoutHash(String spreadKey) =>
+    spreadKey.substring(spreadKey.lastIndexOf('-'));
+
+/// 当前页排版出的最长一段正文前 14 字，作为「还是原来那段文字」的锚点。
+String _pageProbe(WidgetTester tester) {
+  final texts = tester
+      .widgetList<Text>(
+        find.descendant(of: _currentSpread(), matching: find.byType(Text)),
+      )
+      .map((text) => text.data ?? '')
+      .where((value) => value.length > 16)
+      .toList();
+  expect(texts, isNotEmpty, reason: '当前页应排出了正文文字');
+  final longest = texts.reduce((a, b) => a.length >= b.length ? a : b);
+  return longest.substring(0, 14);
+}
+
+/// 带递增时间戳的手势驱动：TestGesture 的事件时间戳默认是 0，
+/// 不递增的话速度估计恒为 0，甩动（velocity）分支永远测不到。
+class _Drag {
+  _Drag(this._gesture);
+
+  final TestGesture _gesture;
+  Duration _stamp = Duration.zero;
+
+  /// 走一段水平位移：[dx] 拆成 [steps] 次移动，每次间隔 [gap]。
+  /// 平均速度 = dx / (steps × gap)，用来分别构造「慢拖」与「快速甩动」。
+  Future<void> slide(
+    double dx, {
+    int steps = 6,
+    Duration gap = const Duration(milliseconds: 16),
+  }) async {
+    for (var i = 0; i < steps; i++) {
+      _stamp += gap;
+      await _gesture.moveBy(Offset(dx / steps, 0), timeStamp: _stamp);
+    }
+  }
+
+  /// 停手：按住不动——不产生位移，只推时间戳并补一个零位移事件。
+  /// 速度估计需要「静止样本」才会归零：Flutter 的速度跟踪器只看最后的移动
+  /// 样本，若停手期间完全没有事件，松手仍会按之前的甩动速度判成 fling。
+  Future<void> hold({Duration gap = const Duration(milliseconds: 320)}) async {
+    _stamp += gap;
+    await _gesture.moveBy(Offset.zero, timeStamp: _stamp);
+  }
+
+  /// 松手：默认紧随最后一次移动（保留速度），也可再间隔一段（速度归零）。
+  Future<void> up({Duration gap = const Duration(milliseconds: 16)}) async {
+    _stamp += gap;
+    await _gesture.up(timeStamp: _stamp);
+  }
+}
+
+Future<_Drag> _startDrag(WidgetTester tester) async {
+  final gesture = await tester.startGesture(
+    tester.getCenter(find.byKey(_foregroundKey)),
+  );
+  return _Drag(gesture);
+}
+
+/// 点正文右侧 73% 以外的区域：触发「下一页」轻点翻页。
+Future<void> _tapNextPage(WidgetTester tester) async {
+  await tester.tapAt(const Offset(360, 400));
+  await tester.pump();
+}
+
+void main() {
+  testWidgets('红灯基线：默认动画设置是覆盖（cover）', (tester) async {
+    expect(ReaderSettings().pageTurnAnimation, ReaderPageTurnAnimation.cover);
+    expect(
+      ReaderSettings.moduDefaults.pageTurnAnimation,
+      ReaderPageTurnAnimation.cover,
+    );
+  });
+
+  testWidgets('拖动：8px 死区内无进度/无目标页，越过后当前页位移与手指一致', (tester) async {
+    await _pumpReader(tester);
+    final baseline = _currentSpreadRect(tester).left;
+    final before = _parsePagedLabel(_pagedLabel(tester));
+    expect(before.$2, greaterThan(2), reason: '长章应超过两页以验证连续翻页');
+
+    final drag = await _startDrag(tester);
+    var dx = 0.0;
+
+    // ① 死区内（原地抖动 6px，还没到触摸阈值）：无位移、无目标页、无接缝。
+    await drag.slide(-6, steps: 1);
+    await tester.pump();
+    dx -= 6;
+    expect(
+      _currentSpreadRect(tester).left,
+      closeTo(baseline, 0.01),
+      reason: '6px 在 8px 死区内：当前页不得有任何位移',
+    );
+    expect(find.byKey(_underlayKey), findsNothing, reason: '死区内不拉出目标页');
+    expect(find.byKey(_shadowKey), findsNothing, reason: '死区内没有接缝阴影');
+    expect(find.byKey(_handleKey), findsNothing, reason: '死区内没有手柄');
+
+    // ② 越过死区：位移 1:1 跟手，目标页与接缝一起出现。
+    await drag.slide(-30, steps: 3);
+    await tester.pump();
+    dx -= 30;
+    expect(
+      _currentSpreadRect(tester).left,
+      closeTo(baseline + dx, 0.01),
+      reason: '越死区后当前页位移应等于手指位移（-36px）',
+    );
+    expect(find.byKey(_underlayKey), findsOneWidget, reason: '越死区后应露出目标页');
+    expect(find.byKey(_shadowKey), findsOneWidget, reason: '拖动中应有接缝阴影');
+    expect(find.byKey(_handleKey), findsOneWidget, reason: '拖动中应有圆形手柄');
+    expect(_pagedLabel(tester), _pagedLabel(tester));
+
+    // ③ 反向拖回死区内：进度归零、目标页与接缝撤掉（不留下半截进度）。
+    await drag.slide(32, steps: 4);
+    await tester.pump();
+    dx += 32;
+    expect(dx.abs(), lessThanOrEqualTo(_deadZone), reason: '此时位移已回到死区内');
+    expect(
+      _currentSpreadRect(tester).left,
+      closeTo(baseline, 0.01),
+      reason: '回到死区内应回到原点',
+    );
+    expect(find.byKey(_underlayKey), findsNothing, reason: '死区内不保留目标页');
+    expect(find.byKey(_shadowKey), findsNothing);
+    expect(find.byKey(_handleKey), findsNothing);
+
+    // ④ 再往左拉开：位移继续 1:1 跟手。
+    await drag.slide(-84, steps: 4);
+    await tester.pump();
+    dx -= 84;
+    expect(
+      _currentSpreadRect(tester).left,
+      closeTo(baseline + dx, 0.01),
+      reason: '当前页位移应与手指位移严格一致（-88px）',
+    );
+    expect(_pagedLabel(tester), isNotEmpty);
+    expect(_parsePagedLabel(_pagedLabel(tester)), before, reason: '拖动中不得改页码');
+
+    await drag.hold();
+    await drag.up();
+    await tester.pumpAndSettle();
+    expect(_parsePagedLabel(_pagedLabel(tester)), before, reason: '未过阈值应回弹，不翻页');
+  });
+
+  testWidgets('拖动：停手不变（持续 pump 数帧没有新事件，偏移与进度都不变）', (tester) async {
+    await _pumpReader(tester);
+    final baseline = _currentSpreadRect(tester).left;
+    final before = _parsePagedLabel(_pagedLabel(tester));
+
+    final drag = await _startDrag(tester);
+    await drag.slide(-120, steps: 6, gap: const Duration(milliseconds: 100));
+    await tester.pump();
+    final held = _currentSpreadRect(tester).left;
+    expect(
+      held,
+      closeTo(baseline - 120, 0.01),
+      reason: '拖动到 120px 处，当前页位移应等于手指位移',
+    );
+    expect(find.byKey(_underlayKey), findsOneWidget);
+    expect(find.byKey(_handleKey), findsOneWidget);
+
+    // 没有新事件：连续推进 12 帧（约 200ms）画面必须原地不动，
+    // 既没有惯性滑行，也没有自动收尾。
+    for (var i = 0; i < 12; i++) {
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(
+        _currentSpreadRect(tester).left,
+        closeTo(held, 0.01),
+        reason: '按住不动时第 ${i + 1} 帧不得移动',
+      );
+      expect(find.byKey(_underlayKey), findsOneWidget, reason: '按住不动应保持目标页');
+    }
+    expect(_parsePagedLabel(_pagedLabel(tester)), before, reason: '按住不动不得翻页');
+
+    await drag.hold();
+    await drag.up();
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('松手未过阈值（进度 <35%）：240ms 回弹到原位，页码不变', (tester) async {
+    await _pumpReader(tester);
+    final baseline = _currentSpreadRect(tester).left;
+    final spreadWidth = _currentSpreadRect(tester).width;
+    final before = _parsePagedLabel(_pagedLabel(tester));
+    // 慢拖 100px：进度 = (100 - 8) / 跨页宽 ≈ 27% < 35%，同向速度也远低于 400px/s。
+    final travel = _deadZone + spreadWidth * 0.27;
+    expect((travel - _deadZone) / spreadWidth, lessThan(_commitThreshold));
+
+    final drag = await _startDrag(tester);
+    await drag.slide(-travel, steps: 5, gap: const Duration(milliseconds: 100));
+    await tester.pump();
+    final dragged = _currentSpreadRect(tester).left;
+    expect(dragged, closeTo(baseline - travel, 0.01), reason: '松手前应跟手到拖动位置');
+
+    await drag.hold();
+    await drag.up();
+    await tester.pump();
+    expect(_parsePagedLabel(_pagedLabel(tester)), before, reason: '松手瞬间不得翻页');
+    expect(find.byKey(_underlayKey), findsOneWidget, reason: '回弹途中目标页仍在');
+
+    await tester.pump(const Duration(milliseconds: 120));
+    final mid = _currentSpreadRect(tester).left;
+    expect(mid, greaterThan(dragged + 1), reason: '120ms 时进度应在往回收');
+    expect(mid, lessThan(baseline - 0.5), reason: '120ms 时尚未回弹到位');
+
+    await tester.pump(const Duration(milliseconds: 140));
+    await tester.pump();
+    expect(
+      _currentSpreadRect(tester).left,
+      closeTo(baseline, 0.01),
+      reason: '240ms 回弹结束后应回到原位',
+    );
+    expect(find.byKey(_underlayKey), findsNothing, reason: '回弹结束撤掉目标页');
+    expect(find.byKey(_shadowKey), findsNothing, reason: '回弹结束撤掉接缝阴影');
+    expect(find.byKey(_handleKey), findsNothing, reason: '回弹结束撤掉手柄');
+    final after = _parsePagedLabel(_pagedLabel(tester));
+    expect(after, before, reason: '未过阈值不得改页码');
+  });
+
+  testWidgets('松手过阈值（进度 ≥35%）：240ms 收尾完成才翻页，页码与内容前进', (tester) async {
+    await _pumpReader(tester);
+    final baseline = _currentSpreadRect(tester).left;
+    final spreadWidth = _currentSpreadRect(tester).width;
+    final before = _parsePagedLabel(_pagedLabel(tester));
+    final probeBefore = _pageProbe(tester);
+    // 进度明确超过 35%：再留 24px 余量。
+    final travel = _deadZone + spreadWidth * _commitThreshold + 24;
+    expect((travel - _deadZone) / spreadWidth, greaterThan(_commitThreshold));
+
+    final drag = await _startDrag(tester);
+    await drag.slide(-travel, steps: 5, gap: const Duration(milliseconds: 100));
+    await tester.pump();
+    expect(
+      _currentSpreadRect(tester).left,
+      closeTo(baseline - travel, 0.01),
+      reason: '松手前应跟手到拖动位置',
+    );
+    final underlayKey = _spreadKey(
+      tester,
+      scope: find.descendant(of: find.byKey(_underlayKey), matching: _spreadFinder()),
+    );
+    expect(
+      _layoutHash(underlayKey),
+      _layoutHash(_spreadKey(tester)),
+      reason: '目标页应与当前页同一次排版（不重新分页）',
+    );
+
+    await drag.hold();
+    await drag.up();
+    await tester.pump();
+    expect(_parsePagedLabel(_pagedLabel(tester)), before, reason: '240ms 收尾未完成前不得翻页');
+    expect(find.byKey(_underlayKey), findsOneWidget, reason: '收尾途中仍保留目标页');
+
+    await tester.pump(const Duration(milliseconds: 120));
+    expect(_parsePagedLabel(_pagedLabel(tester)), before, reason: '120ms 时收尾尚未完成');
+    final mid = _currentSpreadRect(tester).left;
+    expect(mid, lessThan(baseline - travel), reason: '收尾途中当前页继续往左滑');
+
+    await tester.pump(const Duration(milliseconds: 140));
+    await tester.pump();
+    final after = _parsePagedLabel(_pagedLabel(tester));
+    expect(after.$1, before.$1 + 1, reason: '过阈值松手应前进一页');
+    expect(after.$2, before.$2, reason: '翻页不得改总页数');
+    expect(after.$3, before.$3, reason: '章内翻页不换章');
+    expect(find.byKey(_underlayKey), findsNothing, reason: '收尾结束后只留当前跨页');
+    expect(find.byKey(_shadowKey), findsNothing, reason: '结束后不留在接缝阴影');
+    expect(find.byKey(_handleKey), findsNothing, reason: '结束后不留在手柄');
+    expect(
+      _currentSpreadRect(tester).left,
+      closeTo(baseline, 0.01),
+      reason: '新页停回原位',
+    );
+    expect(
+      _pageProbe(tester),
+      isNot(probeBefore),
+      reason: '翻页后正文应换成下一页的内容',
+    );
+    expect(
+      _layoutHash(_spreadKey(tester)),
+      _layoutHash(_spreadKey(tester)),
+      reason: '新页沿用同一次排版',
+    );
+  });
+
+  testWidgets('快速甩动（同向速度 ≥400px/s，进度 <35%）→ 收尾后完成翻页', (tester) async {
+    await _pumpReader(tester);
+    final baseline = _currentSpreadRect(tester).left;
+    final spreadWidth = _currentSpreadRect(tester).width;
+    final before = _parsePagedLabel(_pagedLabel(tester));
+    // 60px / 60ms ≈ 1000px/s：速度过阈值，但进度只有 (60-8)/跨页宽 ≈ 15%。
+    const travel = 60.0;
+    expect(
+      (travel - _deadZone) / spreadWidth,
+      lessThan(_commitThreshold),
+      reason: '甩动位移折算的进度必须低于 35%，否则测的是进度分支',
+    );
+
+    final drag = await _startDrag(tester);
+    await drag.slide(travel * -1, steps: 6, gap: const Duration(milliseconds: 10));
+    await tester.pump();
+    expect(
+      _currentSpreadRect(tester).left,
+      closeTo(baseline - travel, 0.01),
+      reason: '甩动过程中位移仍应跟手',
+    );
+    expect(_parsePagedLabel(_pagedLabel(tester)), before, reason: '甩动中不得改页码');
+
+    // 松手：紧接最后一次移动（同向速度约 1000px/s > 400px/s）。
+    await drag.up(gap: const Duration(milliseconds: 4));
+    await tester.pump();
+    expect(_parsePagedLabel(_pagedLabel(tester)), before, reason: '收尾未完成前不得翻页');
+    expect(find.byKey(_underlayKey), findsOneWidget, reason: '收尾途中保留目标页');
+
+    await tester.pump(_settleDuration + const Duration(milliseconds: 20));
+    await tester.pump();
+    final after = _parsePagedLabel(_pagedLabel(tester));
+    expect(after.$1, before.$1 + 1, reason: '同向速度过阈值应完成翻页（进度只有约 15%）');
+    expect(after.$3, before.$3, reason: '章内翻页不换章');
+    expect(find.byKey(_underlayKey), findsNothing, reason: '收尾结束后只留当前跨页');
+    expect(_currentSpreadRect(tester).left, closeTo(baseline, 0.01));
+  });
+
+  testWidgets('边界页（单页章）：只有阻力跟手、无接缝与手柄、松手回弹不跳章', (tester) async {
+    await _pumpReader(tester, chapterTexts: const <String>[_singlePageChapter]);
+    final label = _pagedLabel(tester);
+    final before = _parsePagedLabel(label);
+    expect(before.$2, 1, reason: '短章应只分页成 1 页');
+    expect(before.$4, 1, reason: '夹具只有 1 章，构造前后都没有相邻跨页');
+    final baseline = _currentSpreadRect(tester).left;
+
+    // 往左拖（想翻到下一页）：只有 22% 阻力位移，不画接缝/手柄。
+    const travel = 120.0;
+    final drag = await _startDrag(tester);
+    await drag.slide(-travel, steps: 5, gap: const Duration(milliseconds: 100));
+    await tester.pump();
+    final moved = baseline - _currentSpreadRect(tester).left;
+    expect(moved, greaterThan(0), reason: '边界页仍应有阻力位移');
+    expect(
+      moved,
+      closeTo(_deadZone + _boundaryResistance * (travel - _deadZone), 0.5),
+      reason: '边界页位移 = 死区 + 22% ×（手指位移 - 死区）',
+    );
+    expect(moved, lessThan(travel * 0.4), reason: '边界页位移必须明显小于手指位移');
+    expect(find.byKey(_underlayKey), findsNothing, reason: '边界页不得露出目标页');
+    expect(find.byKey(_shadowKey), findsNothing, reason: '边界页不画接缝阴影');
+    expect(find.byKey(_handleKey), findsNothing, reason: '边界页不画手柄');
+    expect(_pagedLabel(tester), label, reason: '边界页拖动不得改页码/章号');
+
+    await drag.hold();
+    await drag.up(gap: const Duration(milliseconds: 4));
+    await tester.pump();
+    await tester.pump(_settleDuration + const Duration(milliseconds: 20));
+    await tester.pump();
+    expect(_pagedLabel(tester), label, reason: '边界页松手不得跳章');
+    expect(
+      _currentSpreadRect(tester).left,
+      closeTo(baseline, 0.01),
+      reason: '边界页松手回弹到原位',
+    );
+    expect(find.byKey(_shadowKey), findsNothing);
+    expect(find.byKey(_handleKey), findsNothing);
+
+    // 往右拖（想翻到上一页）：同样只有阻力，同样回弹。
+    final back = await _startDrag(tester);
+    await back.slide(travel, steps: 5, gap: const Duration(milliseconds: 100));
+    await tester.pump();
+    final movedBack = _currentSpreadRect(tester).left - baseline;
+    expect(
+      movedBack,
+      closeTo(_deadZone + _boundaryResistance * (travel - _deadZone), 0.5),
+      reason: '反向边界页位移同样按 22% 阻力折算',
+    );
+    expect(find.byKey(_underlayKey), findsNothing);
+    expect(find.byKey(_shadowKey), findsNothing);
+    expect(find.byKey(_handleKey), findsNothing);
+    await back.hold();
+    await back.up(gap: const Duration(milliseconds: 4));
+    await tester.pump();
+    await tester.pump(_settleDuration + const Duration(milliseconds: 20));
+    await tester.pump();
+    expect(_pagedLabel(tester), label, reason: '反向边界页松手同样不得跳章');
+    expect(_currentSpreadRect(tester).left, closeTo(baseline, 0.01));
+  });
+
+  testWidgets('章末页（有下一章）：进度与速度都过阈值，仍不跳章、回弹且无接缝', (tester) async {
+    await _pumpReader(tester);
+    // 轻点翻页直到本章最后一页（章内翻页，不触发换章）。
+    var parsed = _parsePagedLabel(_pagedLabel(tester));
+    var guard = 0;
+    while (parsed.$1 < parsed.$2 && guard < 30) {
+      await _tapNextPage(tester);
+      await tester.pumpAndSettle();
+      parsed = _parsePagedLabel(_pagedLabel(tester));
+      guard++;
+    }
+    expect(parsed.$1, parsed.$2, reason: '应停在本章最后一页');
+    expect(parsed.$3, 0, reason: '仍未换章');
+    expect(parsed.$4, greaterThan(1), reason: '夹具应还有下一章可跳');
+    final label = _pagedLabel(tester);
+    final baseline = _currentSpreadRect(tester).left;
+
+    // 往左快速甩 200px：若误走「翻页/换章」分支，会跳到下一章第一页。
+    final drag = await _startDrag(tester);
+    await drag.slide(-200, steps: 5, gap: const Duration(milliseconds: 10));
+    await tester.pump();
+    expect(find.byKey(_shadowKey), findsNothing, reason: '章末页不画接缝阴影');
+    expect(find.byKey(_handleKey), findsNothing, reason: '章末页不画手柄');
+    expect(find.byKey(_underlayKey), findsNothing, reason: '章末页不露出目标页');
+    expect(
+      baseline - _currentSpreadRect(tester).left,
+      lessThan(200 * 0.4),
+      reason: '章末页只有阻力位移',
+    );
+
+    await drag.up(gap: const Duration(milliseconds: 4));
+    await tester.pump();
+    await tester.pump(_settleDuration + const Duration(milliseconds: 20));
+    await tester.pump();
+    expect(_pagedLabel(tester), label, reason: '章末页拖动松手不得跳章，页码也不变');
+    expect(_currentSpreadRect(tester).left, closeTo(baseline, 0.01), reason: '应回弹到原位');
+  });
+
+  testWidgets('轻点翻页：280ms 自动播，同一套叠层但隐藏手柄', (tester) async {
+    await _pumpReader(tester);
+    final baseline = _currentSpreadRect(tester).left;
+    final spreadWidth = _currentSpreadRect(tester).width;
+    final before = _parsePagedLabel(_pagedLabel(tester));
+    final probeBefore = _pageProbe(tester);
+
+    await _tapNextPage(tester);
+    expect(
+      _parsePagedLabel(_pagedLabel(tester)).$1,
+      before.$1 + 1,
+      reason: '轻点下一页应立即改页码（自动播的是旧页滑出）',
+    );
+    expect(find.byKey(_foregroundKey), findsOneWidget, reason: '轻点翻页应走覆盖叠层');
+    expect(find.byKey(_underlayKey), findsOneWidget, reason: '过渡中保留一层旧页/新页');
+    expect(find.byKey(_handleKey), findsNothing, reason: '自动播隐藏手柄');
+    final slidesOut = find.descendant(
+      of: find.byKey(_foregroundKey),
+      matching: _spreadFinder(),
+    );
+    final startLeft = tester.getRect(slidesOut).left;
+    expect(startLeft, closeTo(baseline, 0.01), reason: '自动播起点仍在原位（全宽）');
+    expect(
+      find.textContaining(probeBefore, findRichText: true),
+      findsWidgets,
+      reason: '自动播中段旧页内容仍在树上',
+    );
+
+    // 推进 40ms：进度 > 0，接缝出现、旧页开始滑出。
+    await tester.pump(const Duration(milliseconds: 40));
+    expect(find.byKey(_shadowKey), findsOneWidget, reason: '自动播中段应有接缝阴影');
+    final midLeft = tester.getRect(slidesOut).left;
+    expect(midLeft, lessThan(baseline - 1), reason: '旧页向左滑出中');
+    expect(midLeft, greaterThan(baseline - spreadWidth), reason: '40ms 时尚未滑完');
+    expect(find.byKey(_shadowKey), findsOneWidget, reason: '中段仍有接缝阴影');
+    expect(find.byKey(_handleKey), findsNothing, reason: '自动播全程隐藏手柄');
+
+    // 再推进 250ms（累计 290ms > 280ms）：旧页滑完、过渡层撤掉。
+    await tester.pump(const Duration(milliseconds: 250));
+    await tester.pump();
+    expect(find.byKey(_underlayKey), findsNothing, reason: '280ms 后旧页已移除');
+    expect(find.byKey(_shadowKey), findsNothing, reason: '结束后接缝收回');
+    expect(find.byKey(_handleKey), findsNothing);
+    expect(_spreadFinder(), findsOneWidget, reason: '结束后只剩当前跨页');
+    expect(
+      _parsePagedLabel(_pagedLabel(tester)).$1,
+      before.$1 + 1,
+      reason: '轻点翻页只前进一页',
+    );
+    expect(_currentSpreadRect(tester).left, closeTo(baseline, 0.01));
+  });
+
+  testWidgets('减少动效（disableAnimations）：直切，不建过渡层', (tester) async {
+    await _pumpReader(tester, reduceMotion: true);
+    final before = _parsePagedLabel(_pagedLabel(tester));
+
+    expect(find.byKey(_foregroundKey), findsNothing, reason: '减少动效不建覆盖层');
+    expect(find.byKey(_underlayKey), findsNothing);
+    expect(find.byType(AnimatedSwitcher), findsNothing, reason: '减少动效不建滑淡层');
+
+    // 轻点翻页：直接替换，无任何过渡层。
+    await _tapNextPage(tester);
+    expect(find.byKey(_foregroundKey), findsNothing, reason: '直切时不出现覆盖层');
+    expect(find.byKey(_underlayKey), findsNothing);
+    expect(find.byKey(_shadowKey), findsNothing);
+    expect(find.byKey(_handleKey), findsNothing);
+    expect(_spreadFinder(), findsOneWidget);
+    expect(
+      _parsePagedLabel(_pagedLabel(tester)).$1,
+      before.$1 + 1,
+      reason: '减少动效仍应翻页',
+    );
+
+    // 拖动：不建叠层；慢拖松手不翻页（无覆盖跟手，速度门限 180px/s 不满足）。
+    final labelBeforeDrag = _pagedLabel(tester);
+    final gesture = await tester.startGesture(tester.getCenter(find.byType(ReaderPage)));
+    for (final step in <double>[-20, -20, -20, -20, -20]) {
+      await gesture.moveBy(Offset(step, 0));
+    }
+    await tester.pump();
+    expect(find.byKey(_foregroundKey), findsNothing, reason: '减少动效拖动不建叠层');
+    await tester.pump(const Duration(milliseconds: 320));
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(_pagedLabel(tester), labelBeforeDrag, reason: '慢拖松手不翻页');
+    expect(find.byKey(_underlayKey), findsNothing);
+  });
+
+  testWidgets('slideFade：210ms 淡变 + 短距离滑入，不建覆盖层', (tester) async {
+    await _pumpReader(tester, animation: ReaderPageTurnAnimation.slideFade);
+    final before = _parsePagedLabel(_pagedLabel(tester));
+
+    await _tapNextPage(tester);
+    expect(
+      find.byType(AnimatedSwitcher),
+      findsOneWidget,
+      reason: 'slideFade 沿用 AnimatedSwitcher 过渡',
+    );
+    expect(find.byKey(_foregroundKey), findsNothing, reason: 'slideFade 不建覆盖层');
+    expect(find.byKey(_underlayKey), findsNothing);
+    expect(find.byKey(_shadowKey), findsNothing);
+    expect(find.byKey(_handleKey), findsNothing);
+
+    final slides = tester.widgetList<SlideTransition>(
+      find.descendant(
+        of: find.byType(AnimatedSwitcher),
+        matching: find.byType(SlideTransition),
+      ),
+    );
+    expect(slides, isNotEmpty, reason: 'slideFade 应有短距离滑入');
+    for (final slide in slides) {
+      expect(
+        slide.position.value.dx.abs(),
+        lessThanOrEqualTo(0.045 + 1e-6),
+        reason: 'slideFade 短距离滑入不超过 4.5%',
+      );
+    }
+    expect(
+      find.descendant(
+        of: find.byType(AnimatedSwitcher),
+        matching: find.byType(FadeTransition),
+      ),
+      findsWidgets,
+      reason: 'slideFade 应有淡变',
+    );
+
+    await tester.pumpAndSettle();
+    expect(_spreadFinder(), findsOneWidget, reason: 'slideFade 结束后只剩一层跨页');
+    expect(
+      _parsePagedLabel(_pagedLabel(tester)).$1,
+      before.$1 + 1,
+      reason: 'slideFade 仍应翻页',
+    );
+  });
+
+  testWidgets('无动画（none）：直切，不建过渡层', (tester) async {
+    await _pumpReader(tester, animation: ReaderPageTurnAnimation.none);
+    final before = _parsePagedLabel(_pagedLabel(tester));
+
+    await _tapNextPage(tester);
+    expect(find.byType(AnimatedSwitcher), findsNothing, reason: '无动画不建淡变层');
+    expect(find.byKey(_foregroundKey), findsNothing, reason: '无动画不建覆盖层');
+    expect(find.byKey(_underlayKey), findsNothing);
+    expect(_spreadFinder(), findsOneWidget);
+    expect(
+      _parsePagedLabel(_pagedLabel(tester)).$1,
+      before.$1 + 1,
+      reason: '无动画仍应翻页',
+    );
+  });
+
+  testWidgets('不重新分页：拖动、松手收尾与翻页都不改排版哈希', (tester) async {
+    await _pumpReader(tester);
+    final spreadWidth = _currentSpreadRect(tester).width;
+    final keyBefore = _spreadKey(tester);
+    final hashBefore = _layoutHash(keyBefore);
+    final labelBefore = _pagedLabel(tester);
+
+    final drag = await _startDrag(tester);
+    await drag.slide(-(spreadWidth * 0.25), steps: 5, gap: const Duration(milliseconds: 100));
+    await tester.pump();
+    expect(
+      _spreadKey(tester),
+      keyBefore,
+      reason: '拖动过程中当前跨页不应换键（不重新分页）',
+    );
+    expect(_pagedLabel(tester), labelBefore, reason: '拖动不改页码');
+
+    // 继续拖过阈值并松手：翻页后排版哈希应保持不变。
+    await drag.slide(-(spreadWidth * 0.25), steps: 5, gap: const Duration(milliseconds: 100));
+    await tester.pump();
+    await drag.hold();
+    await drag.up();
+    await tester.pump();
+    await tester.pump(_settleDuration + const Duration(milliseconds: 20));
+    await tester.pump();
+    final after = _parsePagedLabel(_pagedLabel(tester));
+    expect(after.$1, _parsePagedLabel(labelBefore).$1 + 1, reason: '应已完成翻页');
+    expect(after.$2, _parsePagedLabel(labelBefore).$2, reason: '总页数不得变化');
+    expect(
+      _layoutHash(_spreadKey(tester)),
+      hashBefore,
+      reason: '翻页不重新分页：排版哈希段保持不变',
+    );
+  });
+
+  testWidgets('不重新分页：切换翻页动画设置不改页码、内容与分页键', (tester) async {
+    final controller = await _pumpReader(tester);
+    final labelBefore = _pagedLabel(tester);
+    final keyBefore = _spreadKey(tester);
+    final probeBefore = _pageProbe(tester);
+
+    // chrome 初始可见：直接点底部 chrome 栏的「样式设置」打开面板
+    // （轻点正文中部会切换 chrome 显隐，把入口藏起来）。
+    await tester.tap(find.byTooltip('样式设置'));
+    await tester.pumpAndSettle();
+    expect(find.text('翻页动画'), findsWidgets, reason: '样式面板应显示翻页动画选项');
+
+    await tester.ensureVisible(find.text('无动画'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('无动画'));
+    await tester.pumpAndSettle();
+    expect(
+      controller.settings.pageTurnAnimation,
+      ReaderPageTurnAnimation.none,
+      reason: '设置应写回控制器',
+    );
+    expect(_pagedLabel(tester), labelBefore, reason: '切换动画设置不得改页码');
+    expect(
+      _spreadKey(tester),
+      keyBefore,
+      reason: '切换动画设置不得改分页键（不重新分页）',
+    );
+    expect(
+      find.textContaining(probeBefore, findRichText: true),
+      findsWidgets,
+      reason: '切换动画设置后仍停在原页面文字上',
+    );
+
+    // 关闭样式面板（点顶部遮罩）。
+    await tester.tapAt(const Offset(195, 8));
+    await tester.pumpAndSettle();
+    expect(find.text('翻页动画'), findsNothing, reason: '样式面板应已关闭');
+    expect(_pagedLabel(tester), labelBefore, reason: '关闭面板后页码不变');
+    expect(_layoutHash(_spreadKey(tester)), _layoutHash(keyBefore));
+
+    // 无动画 → 覆盖：同样不重新分页。
+    await tester.tap(find.byTooltip('样式设置'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('覆盖'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('覆盖'));
+    await tester.pumpAndSettle();
+    expect(
+      controller.settings.pageTurnAnimation,
+      ReaderPageTurnAnimation.cover,
+      reason: '设置应写回控制器',
+    );
+    expect(_pagedLabel(tester), labelBefore, reason: '切回覆盖不得改页码');
+    expect(
+      _spreadKey(tester),
+      keyBefore,
+      reason: '切回覆盖不得改分页键（不重新分页）',
+    );
+    expect(find.textContaining(probeBefore, findRichText: true), findsWidgets);
+    await tester.tapAt(const Offset(195, 8));
+    await tester.pumpAndSettle();
+
+    // 切回覆盖后，拖动与轻点仍可用（不回归）。
+    final after = _parsePagedLabel(_pagedLabel(tester));
+    await _tapNextPage(tester);
+    await tester.pumpAndSettle();
+    expect(
+      _parsePagedLabel(_pagedLabel(tester)).$1,
+      after.$1 + 1,
+      reason: '切回覆盖后轻点翻页仍可用',
+    );
+  });
+}

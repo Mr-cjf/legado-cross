@@ -24,6 +24,12 @@ import '../data/reader_image_cache.dart';
 import '../data/reader_image_service.dart';
 import '../data/reader_models.dart';
 import '../data/reader_settings.dart';
+import '../speech/cast_models.dart';
+import '../speech/cast_resolver.dart';
+import '../speech/cast_store.dart';
+import '../speech/flutter_tts_engine.dart';
+import '../speech/speech_colors.dart';
+import '../speech/speech_controller.dart';
 import 'image_reader_page.dart'
     show
         ReaderImageFlow,
@@ -38,6 +44,7 @@ import 'reader_theme.dart';
 import 'reader_toc_panel.dart';
 import 'region_status.dart';
 import 'source_log_sheet.dart';
+import 'speech_panel.dart';
 import 'source_diagnostics/source_diagnostic_action.dart';
 
 /// 阅读页：翻页、滚动和图文流共用目录、样式与阅读进度。
@@ -241,6 +248,28 @@ class _ReaderPageState extends State<ReaderPage>
   FocusNode? _styleReturnFocus;
   ModalRoute<dynamic>? _styleSheetRoute;
 
+  // ---- 多角色朗读 ----
+  /// 角色名册存储（与朗读控制器共用同一存储实例）。
+  late final CastStore _castStore;
+  late final SpeechController _speech;
+  bool? _speechSideOpen;
+  final _speechFocus = FocusNode(debugLabel: '多角色朗读');
+  FocusNode? _speechReturnFocus;
+  ModalRoute<dynamic>? _speechSheetRoute;
+
+  /// 自动下一章请求令牌：发起加载与用户打断（停止 / 上一句 / 下一句 / 试听 /
+  /// 手动切章 / 换源 / 进后台 / 退出）时递增；加载回来只认最新令牌。
+  int _speechChapterToken = 0;
+
+  /// 未朗读（或停止后）对白着色用的展示段：页面按当前章正文与内存名册分析，
+  /// 不落盘、不启动引擎；用内容签名 + 章号校验，避免沿用旧章偏移。
+  List<SpeechSegment> _displaySegments = const <SpeechSegment>[];
+  String _displaySignature = '';
+  int _displayChapterIndex = -1;
+  CastDocument? _displayCast;
+  CastDocument? _displayTintCast;
+  CastDocument? _syncedSpeechCast;
+
   bool get _imageMode {
     // 图文流来源按来源类型分派；文字来源仅在章节带图文块（ruleContent
     // imageStyle=FULL）时走图文流，其余保持文字排版；来源元数据缺失的离线
@@ -287,6 +316,21 @@ class _ReaderPageState extends State<ReaderPage>
     _scrollFractionNotifier = ValueNotifier<double>(0);
     _scrollController = ScrollController(keepScrollOffset: false);
     _readBookState(startAt: widget.initialChapterIndex);
+    // 多角色朗读：状态机 + 系统语音引擎 + 角色名册存储；语速与自动下一章沿用
+    // 已加载的阅读设置。
+    _castStore = CastStore(widget.controller.storage);
+    _speech =
+        SpeechController(
+            castStore: _castStore,
+            bookId: widget.book.id,
+            systemEngine: FlutterTtsEngine(),
+            initialRate: _settings.speechRate,
+            initialAutoNextChapter: _settings.speechAutoNextChapter,
+          )
+          ..addListener(_onSpeechChanged)
+          ..onRequestChapter = _onSpeechRequestChapter
+          ..onCurrentSegmentChanged = _handleSpeechSegmentChanged;
+    unawaited(_loadDisplayCast());
     final services = widget.controller.content.services;
     if (services != null) {
       _tocDiagnostic = SourceDiagnosticController(
@@ -383,12 +427,18 @@ class _ReaderPageState extends State<ReaderPage>
     _paginationKey = null;
     _activeMode = null;
     _chapterPreview = null;
+    _invalidateSpeechChapterRequest();
+    _resetDisplaySegmentsForNewContent();
+    // 换书 / 换源即新会话：停止旧会话朗读，名册由新会话按需重新加载。
+    unawaited(_speech.stop());
     // 同书换源不使用可能过期的 initialChapterIndex；换到另一本书才按新指令的起始章进入。
     _readBookState(
       startAt: oldBook.id == book.id ? null : widget.initialChapterIndex,
     );
+    _speech.setRate(_settings.speechRate);
+    _speech.setAutoNextChapter(_settings.speechAutoNextChapter);
     unawaited(_loadImageSourceHeaders());
-    unawaited(_loadInitial());
+    unawaited(_loadDisplayCast());
   }
 
   /// 同书重建时仅在 `initialChapterIndex` 变化或 `chapterRequestId` 递增后执行指定章指令；
@@ -439,6 +489,7 @@ class _ReaderPageState extends State<ReaderPage>
   @override
   void dispose() {
     _dismissStyleSheetRoute();
+    _dismissSpeechSheetRoute();
     _restoreStatusBar();
     WidgetsBinding.instance.removeObserver(this);
     if (!_leaving) unawaited(_persistProgress(immediate: true));
@@ -458,6 +509,9 @@ class _ReaderPageState extends State<ReaderPage>
     _backFocus.dispose();
     _tocFocus.dispose();
     _styleFocus.dispose();
+    _speech.removeListener(_onSpeechChanged);
+    _speech.dispose();
+    _speechFocus.dispose();
     _log.dispose();
     _tocDiagnostic?.dispose();
     _chapterDiagnostic?.dispose();
@@ -476,6 +530,8 @@ class _ReaderPageState extends State<ReaderPage>
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.inactive ||
         state == AppLifecycleState.hidden) {
+      _invalidateSpeechChapterRequest();
+      if (_speech.isPlaying) unawaited(_speech.pause());
       unawaited(_persistProgress(immediate: true));
     }
   }
@@ -596,11 +652,18 @@ class _ReaderPageState extends State<ReaderPage>
     bool keepContentOnError = false,
     int Function()? liveOffset,
     double Function()? liveFraction,
+    bool forSpeech = false,
   }) async {
     final toc = _toc;
     if (toc == null || toc.isEmpty || _tocLoading || _leaving) return false;
     if (index < 0 || index >= toc.length) return false;
     if (_chapterLoading && _jumpingIndex == index) return false;
+    if (!forSpeech) {
+      _invalidateSpeechChapterRequest();
+      if (_speech.state != SpeechPlaybackState.idle) {
+        unawaited(_speech.stop());
+      }
+    }
 
     final requestId = ++_chapterRequestId;
     setState(() {
@@ -644,6 +707,7 @@ class _ReaderPageState extends State<ReaderPage>
         }
         _chapterIndex = index;
         _chapter = text;
+        _rebuildDisplaySegments();
         _chapterRevision++;
         _chapterLoading = false;
         _jumpingIndex = null;
@@ -930,6 +994,7 @@ class _ReaderPageState extends State<ReaderPage>
           hideStatusBar: next.hideStatusBar,
         ) !=
         next;
+    final previous = _settings;
     setState(() {
       if (layoutChanged &&
           _activeMode == ReaderPageMode.scroll &&
@@ -938,7 +1003,9 @@ class _ReaderPageState extends State<ReaderPage>
         _scrollNeedRestore = true;
       }
       _settings = next;
+      if (previous.castTint != next.castTint) _rebuildDisplaySegments();
     });
+    _syncSpeechSettings(previous, next);
     unawaited(_applyStatusBarPreference());
     unawaited(widget.controller.updateSettings(next));
   }
@@ -1331,6 +1398,8 @@ class _ReaderPageState extends State<ReaderPage>
         }
       }
       _leaving = true;
+      _invalidateSpeechChapterRequest();
+      unawaited(_speech.stop());
       _restoreStatusBar();
       _rotation.clearOnExit();
       _rotationTarget = null;
@@ -1624,15 +1693,20 @@ class _ReaderPageState extends State<ReaderPage>
     if (key == LogicalKeyboardKey.escape) {
       if (!_chromeVisible) {
         _toggleChrome();
-      } else if (_isDesktop && (_styleSideOpen == true || _showTocSide)) {
+      } else if (_isDesktop &&
+          (_styleSideOpen == true || _speechSideOpen == true || _showTocSide)) {
         final wasStyle = _styleSideOpen == true;
+        final wasSpeech = !wasStyle && _speechSideOpen == true;
         setState(() {
           _styleSideOpen = false;
           _tocSideOpen = false;
+          _speechSideOpen = false;
         });
         _restoreFocus(
-          wasStyle ? _styleReturnFocus : _tocReturnFocus,
-          wasStyle ? _styleFocus : _tocFocus,
+          wasStyle
+              ? _styleReturnFocus
+              : (wasSpeech ? _speechReturnFocus : _tocReturnFocus),
+          wasStyle ? _styleFocus : (wasSpeech ? _speechFocus : _tocFocus),
         );
       } else {
         _handleBack();
@@ -1839,6 +1913,465 @@ class _ReaderPageState extends State<ReaderPage>
   }
 
   // -------------------------------------------------------------------------
+  // 多角色朗读
+  // -------------------------------------------------------------------------
+
+  /// 阅读页卸载时，移除由它弹出的朗读面板路由（仅移除记录的那一条）。
+  void _dismissSpeechSheetRoute() {
+    final route = _speechSheetRoute;
+    _speechSheetRoute = null;
+    if (route == null) return;
+    final navigator = route.navigator;
+    if (navigator == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (navigator.mounted && route.isActive) navigator.removeRoute(route);
+    });
+  }
+
+  /// 打开多角色朗读面板：桌面宽度 ≥1200 为右侧栏（宽 316），其余为底部弹层
+  /// （最大宽 620、最大高 86%，与样式面板一致）。
+  Future<void> _openSpeech(FocusNode origin) async {
+    // 面板打开前预加载角色名册（store 已有数据而控制器尚未加载时）。
+    unawaited(_ensureSpeechCastLoaded());
+    if (_isDesktop) {
+      setState(() {
+        final open = !(_speechSideOpen ?? false);
+        _speechSideOpen = open;
+        if (open) _speechReturnFocus = origin;
+      });
+      if (_speechSideOpen != true) _restoreFocus(origin, _speechFocus);
+      return;
+    }
+    // 弹层独立于父 State 的生命周期：打开时快照纸色与设置，卸载后也不再从
+    // 父 State 读取 Theme / 纸色。
+    final screen = MediaQuery.sizeOf(context);
+    final sheetPalette = _palette;
+    final sheetBrightness = _paper.brightness;
+    var sheetSettings = _settings;
+    ModalRoute<dynamic>? sheetRoute;
+    _speechSheetRoute = null;
+    try {
+      await showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        useSafeArea: true,
+        backgroundColor: sheetPalette.surface,
+        barrierColor: ModuPalette.dialogScrim,
+        sheetAnimationStyle: _sheetAnimation,
+        elevation: 0,
+        clipBehavior: Clip.antiAlias,
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+        ),
+        constraints: BoxConstraints(
+          maxWidth: screen.width < 600 ? screen.width : 620,
+          maxHeight: screen.height * 0.86,
+        ),
+        builder: (sheetContext) {
+          sheetRoute = ModalRoute.of(sheetContext);
+          if (sheetRoute != null) _speechSheetRoute = sheetRoute;
+          return StatefulBuilder(
+            builder: (context, setSheetState) => SafeArea(
+              top: false,
+              child: Theme(
+                data: buildModuTheme(brightness: sheetBrightness),
+                child: SpeechPanel(
+                  controller: _speech,
+                  settings: sheetSettings,
+                  palette: sheetPalette,
+                  onSettingsChanged: (next) {
+                    setSheetState(() => sheetSettings = next);
+                    _applySettings(next);
+                  },
+                  onStartFromCurrent: _startSpeechFromCurrent,
+                  onInterruptSpeech: _invalidateSpeechChapterRequest,
+                  onClose: () => Navigator.of(sheetContext).pop(),
+                ),
+              ),
+            ),
+          );
+        },
+      );
+    } finally {
+      if (identical(_speechSheetRoute, sheetRoute)) _speechSheetRoute = null;
+    }
+    if (mounted) _restoreFocus(origin, _speechFocus);
+  }
+
+  /// 桌面右侧栏里的朗读面板（设置变化经 [_applySettings] 回流并同步控制器）。
+  Widget _buildSpeechPanel({required VoidCallback onClose}) {
+    return SpeechPanel(
+      controller: _speech,
+      settings: _settings,
+      palette: _palette,
+      onSettingsChanged: _applySettings,
+      onStartFromCurrent: _startSpeechFromCurrent,
+      onInterruptSpeech: _invalidateSpeechChapterRequest,
+      onClose: onClose,
+    );
+  }
+
+  /// 使进行中的自动下一章请求失效（用户打断 / 切章 / 换源 / 进后台 / 退出）。
+  void _invalidateSpeechChapterRequest() {
+    _speechChapterToken++;
+  }
+
+  /// 清空未朗读着色缓存（换书 / 换源时）。
+  void _resetDisplaySegmentsForNewContent() {
+    _displaySegments = const <SpeechSegment>[];
+    _displaySignature = '';
+    _displayChapterIndex = -1;
+    _displayTintCast = null;
+    _displayCast = null;
+    _syncedSpeechCast = null;
+  }
+
+  /// 内容签名：长度 + 固定步长采样哈希 + 首尾字符，用于校验段偏移仍对应当前章。
+  static String _contentSignature(String text) {
+    if (text.isEmpty) return '';
+    var hash = 0;
+    final step = text.length <= 64 ? 1 : text.length ~/ 64;
+    for (var i = 0; i < text.length; i += step) {
+      hash = (hash * 31 + text.codeUnitAt(i)) & 0x7fffffff;
+    }
+    hash = (hash * 31 + text.length) & 0x7fffffff;
+    return '${text.length}:$hash:${text.codeUnitAt(0)}:${text.codeUnitAt(text.length - 1)}';
+  }
+
+  /// 页面缓存的对白段（仅当签名与章号都对应当前正文时有效）。
+  List<SpeechSegment> get _pageDisplaySegments {
+    if (_displaySegments.isEmpty) return const <SpeechSegment>[];
+    final content = _chapter?.normalizedContent ?? '';
+    if (content.isEmpty) return const <SpeechSegment>[];
+    if (_displayChapterIndex != _chapterIndex) return const <SpeechSegment>[];
+    if (_displaySignature != _contentSignature(content)) {
+      return const <SpeechSegment>[];
+    }
+    return _displaySegments;
+  }
+
+  /// 按当前章正文与内存名册重算展示段（纯内存分析，不保存、不启动引擎）。
+  void _rebuildDisplaySegments() {
+    final content = _chapter?.normalizedContent ?? '';
+    if (!_settings.castTint || content.trim().isEmpty) {
+      _displaySegments = const <SpeechSegment>[];
+      _displaySignature = '';
+      _displayChapterIndex = -1;
+      _displayTintCast = null;
+      return;
+    }
+    final cast = _displayCast ?? CastDocument.empty(widget.book.id);
+    final analysis = const CastResolver().analyze(
+      content: content,
+      chapterIndex: _chapterIndex,
+      cast: cast,
+    );
+    _displaySegments = analysis.segments;
+    _displayTintCast = analysis.cast;
+    _displaySignature = _contentSignature(content);
+    _displayChapterIndex = _chapterIndex;
+  }
+
+  /// 预加载角色名册供未朗读着色使用（只用 store 已有数据；失败按空名册分析）。
+  Future<void> _loadDisplayCast() async {
+    final bookId = widget.book.id;
+    CastDocument stored;
+    try {
+      stored = await _castStore.load(bookId);
+    } catch (_) {
+      stored = CastDocument.empty(bookId);
+    }
+    if (!mounted || widget.book.id != bookId) return;
+    // 朗读中控制器名册为准，由 _onSpeechChanged 同步。
+    if (_speech.hasContent) return;
+    if (stored.characters.isEmpty && stored.overrides.isEmpty) return;
+    _displayCast = stored;
+    if (_settings.castTint) {
+      setState(_rebuildDisplaySegments);
+    }
+  }
+
+  /// 段偏移与文本是否仍落在当前正文内（过滤旧章 / 旧源残留的段）。
+  static bool _segmentMatchesContent(SpeechSegment segment, String content) {
+    if (segment.start < 0 || segment.end < segment.start) return false;
+    if (segment.end > content.length) return false;
+    return content.substring(segment.start, segment.end) == segment.text;
+  }
+
+  static bool _segmentsMatchContent(
+    List<SpeechSegment> segments,
+    String content,
+  ) {
+    if (segments.isEmpty) return false;
+    return _segmentMatchesContent(segments.first, content) &&
+        _segmentMatchesContent(segments[segments.length ~/ 2], content) &&
+        _segmentMatchesContent(segments.last, content);
+  }
+
+  /// 朗读状态变化：重绘（底栏按钮激活态、当前句高亮、小进度行与自动翻页）。
+  void _onSpeechChanged() {
+    if (!mounted) return;
+    // 停止 / 暂停 / 上一句 / 下一句使 state 离开缓冲态：自动下一章请求失效。
+    if (_speech.state != SpeechPlaybackState.buffering) {
+      _invalidateSpeechChapterRequest();
+    }
+    final cast = _speech.cast;
+    if (!identical(cast, _syncedSpeechCast)) {
+      _syncedSpeechCast = cast;
+      if (cast.bookId == widget.book.id &&
+          (_speech.hasContent ||
+              cast.characters.isNotEmpty ||
+              cast.overrides.isNotEmpty)) {
+        // 控制器名册（分析结果 / 用户编辑）是权威来源，同步给未朗读着色。
+        _displayCast = cast;
+        _rebuildDisplaySegments();
+      }
+    }
+    setState(() {});
+  }
+
+  /// 当前句变化钩子：分页模式自动跳到当前句所在页，滚动模式把当前句滚入视口。
+  ///
+  /// 高亮与小进度行由 [_onSpeechChanged] 触发的重建读取当前句；这里只处理
+  /// 需要改变阅读位置的自动翻页 / 滚动。
+  void _handleSpeechSegmentChanged(SpeechSegment? segment) {
+    if (!mounted || segment == null) return;
+    if (_speech.chapterIndex != _chapterIndex) return;
+    final mode = _activeMode;
+    if (mode == ReaderPageMode.scroll) {
+      _scrollSpeechSegmentIntoView(segment);
+      return;
+    }
+    if (mode != ReaderPageMode.paged) return;
+    _pageToSpeechSegment(segment);
+  }
+
+  /// 分页模式：当前句不在当前可见跨页时跳到它所在页，并同步进度偏移。
+  ///
+  /// 分页尚未生成（刚切章）时只把锚点放到当前句起点，下一次分页按偏移定位。
+  void _pageToSpeechSegment(SpeechSegment segment) {
+    final pagination = _pagination;
+    if (pagination == null || pagination.pageCount == 0) {
+      if (_pendingOffset != segment.start) {
+        setState(() => _pendingOffset = segment.start);
+      }
+      return;
+    }
+    final columns = _layoutColumns > 0 ? _layoutColumns : 1;
+    final target = pagination
+        .pageIndexForOffset(segment.start)
+        .clamp(0, pagination.pageCount - 1)
+        .toInt();
+    final current = _pageIndex.clamp(0, pagination.pageCount - 1).toInt();
+    if (current ~/ columns == target ~/ columns) return;
+    final offset = pagination.offsetForPage(target);
+    setState(() {
+      _turnDirection = target > current ? 1 : -1;
+      _pageIndex = target;
+      _pendingOffset = offset;
+    });
+    unawaited(_persistProgress());
+  }
+
+  /// 滚动模式：按当前句在章内的字符比例近似滚动到可视区域。
+  ///
+  /// 当前句已在视口中段时不移动，避免每次自动推进都抖动；只做位置跳转，
+  /// 不播放动画，减少动效下也安全。
+  void _scrollSpeechSegmentIntoView(SpeechSegment segment) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _leaving) return;
+      if (_activeMode != ReaderPageMode.scroll || _imageMode) return;
+      if (_speech.chapterIndex != _chapterIndex) return;
+      if (!_scrollController.hasClients) return;
+      final position = _scrollController.position;
+      if (position.maxScrollExtent <= 0) return;
+      final length = _chapter?.charLength ?? 0;
+      if (length <= 0) return;
+      final fraction = (segment.start / length).clamp(0.0, 1.0).toDouble();
+      final target = (fraction * position.maxScrollExtent)
+          .clamp(0.0, position.maxScrollExtent)
+          .toDouble();
+      final viewport = position.viewportDimension;
+      final current = position.pixels;
+      if (target >= current + viewport * 0.12 &&
+          target <= current + viewport * 0.88) {
+        return;
+      }
+      final destination = (target - viewport * 0.35)
+          .clamp(0.0, position.maxScrollExtent)
+          .toDouble();
+      if ((destination - current).abs() < 1) return;
+      _scrollController.jumpTo(destination);
+    });
+  }
+
+  /// 当前章朗读中的当前句（播放 / 暂停且章节一致）；停止或切章后为 null。
+  SpeechSegment? get _speechCurrentSegment {
+    final state = _speech.state;
+    if (state != SpeechPlaybackState.playing &&
+        state != SpeechPlaybackState.paused) {
+      return null;
+    }
+    if (_speech.chapterIndex != _chapterIndex) return null;
+    final segment = _speech.currentSegment;
+    if (segment == null) return null;
+    final content = _chapter?.normalizedContent ?? '';
+    if (!_segmentMatchesContent(segment, content)) return null;
+    return segment;
+  }
+
+  /// 小进度行朗读版左侧文案：`角色名 · 当前句节选`（去换行，超过 14 字截断）。
+  String _speechProgressLabel(SpeechSegment segment) {
+    final speaker = _speech.cast.speakerLabel(segment.speakerId);
+    final compact = segment.text.replaceAll(RegExp(r'\s+'), '');
+    final excerpt = compact.characters.length > 14
+        ? '${compact.characters.take(14)}…'
+        : compact;
+    return '$speaker · $excerpt';
+  }
+
+  /// 当前章正文装饰（当前句高亮 + 角色着色）；没有可装饰内容时返回 null。
+  ///
+  /// 着色只凭 `speakerId != null`（override 把旁白句改派给角色后同样着色；
+  /// 旁白 / 未归属不着色）。朗读中优先控制器当前章分段；未朗读或已停止时用
+  /// 页面按当前正文分析的展示段（castTint 开启才着色）；两者都要通过内容校验。
+  _ReadingDecorations? _speechDecorations(ReaderThemePalette palette) {
+    final highlight = _speechCurrentSegment;
+    final content = _chapter?.normalizedContent ?? '';
+    final controllerUsable =
+        _speech.hasContent &&
+        _speech.chapterIndex == _chapterIndex &&
+        _segmentsMatchContent(_speech.segments, content);
+    final pageSegments = _settings.castTint
+        ? _pageDisplaySegments
+        : const <SpeechSegment>[];
+    final List<SpeechSegment> segments;
+    CastDocument? tintCast;
+    if (_settings.castTint && controllerUsable) {
+      segments = _speech.segments;
+      tintCast = _speech.cast;
+    } else if (pageSegments.isNotEmpty) {
+      segments = pageSegments;
+      tintCast = _displayTintCast ?? _displayCast;
+    } else {
+      segments = const <SpeechSegment>[];
+    }
+    final tintColors = <String, Color>{};
+    final tintRuns = <_TintRun>[];
+    if (segments.isNotEmpty) {
+      final characters = tintCast?.characters ?? const <CharacterProfile>[];
+      for (final segment in segments) {
+        final speakerId = segment.speakerId;
+        if (speakerId == null || speakerId.isEmpty) continue;
+        if (segment.end <= segment.start) continue;
+        if (!tintColors.containsKey(speakerId)) {
+          final index = characters.indexWhere((c) => c.id == speakerId);
+          tintColors[speakerId] = castTintColorFor(
+            index >= 0 ? index : _stableSpeakerColorIndex(speakerId),
+            isDark: palette.isDark,
+          );
+        }
+        tintRuns.add(
+          _TintRun(segment.start, segment.end, tintColors[speakerId]!),
+        );
+      }
+      tintRuns.sort((a, b) => a.start.compareTo(b.start));
+    }
+    if (highlight == null && tintRuns.isEmpty) return null;
+    return _ReadingDecorations(
+      highlightStart: highlight?.start,
+      highlightEnd: highlight?.end,
+      highlightColor: palette.accent.withValues(
+        alpha: palette.isDark ? 0.24 : 0.14,
+      ),
+      tintRuns: tintRuns,
+    );
+  }
+
+  /// 页面设置变化时把语速 / 自动下一章同步到朗读控制器。
+  void _syncSpeechSettings(ReaderSettings previous, ReaderSettings next) {
+    if (next.speechRate != previous.speechRate) {
+      _speech.setRate(next.speechRate);
+    }
+    if (next.speechAutoNextChapter != previous.speechAutoNextChapter) {
+      _speech.setAutoNextChapter(next.speechAutoNextChapter);
+    }
+  }
+
+  /// 从当前章与当前阅读位置开始朗读（面板 idle / 已停止状态点「播放」）。
+  void _startSpeechFromCurrent() {
+    _invalidateSpeechChapterRequest();
+    final chapter = _chapter;
+    if (chapter == null || _chapterLoading) {
+      _showMessage('章节还在加载，请稍候再试');
+      return;
+    }
+    final content = chapter.normalizedContent;
+    if (content.trim().isEmpty) {
+      _showMessage('本章暂无可朗读的正文');
+      return;
+    }
+    unawaited(
+      _speech.start(
+        chapterIndex: _chapterIndex,
+        content: content,
+        fromCharOffset: _currentCharOffset,
+      ),
+    );
+  }
+
+  /// 控制器读完当前章请求下一章（自动下一章）：复用现有章节加载，成功后续播。
+  void _onSpeechRequestChapter(int next) {
+    unawaited(_continueSpeechOnChapter(next));
+  }
+
+  Future<void> _continueSpeechOnChapter(int next) async {
+    final toc = _toc;
+    if (toc == null || next < 0 || next >= toc.length) {
+      // 已是最后一章（或目录缺失）：结束缓冲态，回到 idle。
+      await _speech.stop();
+      return;
+    }
+    final token = ++_speechChapterToken;
+    final applied = await _loadChapter(next, restoreOffset: 0, forSpeech: true);
+    if (!mounted || _leaving) return;
+    // 加载期间用户停止 / 上一句 / 试听 / 手动切章 / 进后台 / 退出：令牌失效。
+    final stale = token != _speechChapterToken;
+    final chapter = _chapter;
+    if (stale || !applied || chapter == null || _chapterIndex != next) {
+      // 加载失败、被新的加载取代或请求已失效：不启动下一章，复位朗读状态。
+      if (_speech.state == SpeechPlaybackState.buffering) {
+        await _speech.stop();
+      }
+      return;
+    }
+    // 已不在缓冲态（用户已停止 / 暂停 / 试听等）：不自动续播。
+    if (_speech.state != SpeechPlaybackState.buffering) return;
+    await _speech.start(chapterIndex: next, content: chapter.normalizedContent);
+  }
+
+  /// 面板打开前预加载角色名册：store 已有数据而控制器尚未加载过时补上，
+  /// 不覆盖已由 start() 加载 / 分析好的名册，也不重复保存空文档。
+  Future<void> _ensureSpeechCastLoaded() async {
+    if (_speech.hasContent || _speech.cast.characters.isNotEmpty) return;
+    final CastDocument stored;
+    try {
+      stored = await _castStore.load(widget.book.id);
+    } catch (_) {
+      return;
+    }
+    if (!mounted) return;
+    if (stored.characters.isEmpty && stored.overrides.isEmpty) return;
+    // 等待期间可能已点播放由 start() 自行加载（或用户已编辑）：不覆盖。
+    if (_speech.hasContent ||
+        _speech.cast.characters.isNotEmpty ||
+        _speech.cast.overrides.isNotEmpty) {
+      return;
+    }
+    await _speech.updateCast(stored);
+  }
+
+  // -------------------------------------------------------------------------
   // 滚动模式
   // -------------------------------------------------------------------------
 
@@ -1964,6 +2497,25 @@ class _ReaderPageState extends State<ReaderPage>
                                     _restoreFocus(
                                       _styleReturnFocus,
                                       _styleFocus,
+                                    );
+                                  },
+                                ),
+                              ),
+                            ],
+                            if (_isDesktop && _speechSideOpen == true) ...[
+                              VerticalDivider(
+                                width: 1,
+                                thickness: 1,
+                                color: palette.divider,
+                              ),
+                              SizedBox(
+                                width: 316,
+                                child: _buildSpeechPanel(
+                                  onClose: () {
+                                    setState(() => _speechSideOpen = false);
+                                    _restoreFocus(
+                                      _speechReturnFocus,
+                                      _speechFocus,
                                     );
                                   },
                                 ),
@@ -2129,7 +2681,11 @@ class _ReaderPageState extends State<ReaderPage>
   }) {
     final toc = _toc ?? const <ChapterInfo>[];
     final total = toc.length;
-    final chapterTitle = _chapterTitle;
+    // 朗读中把左侧章节名换成「角色名 · 当前句节选」；停止后恢复章节名。
+    final activeSegment = _speechCurrentSegment;
+    final chapterTitle = activeSegment == null
+        ? _chapterTitle
+        : _speechProgressLabel(activeSegment);
     final Widget content;
     if (mode == ReaderPageMode.scroll) {
       // 滚动模式没有稳定页号：只显示章名与全书百分比。
@@ -3041,6 +3597,18 @@ class _ReaderPageState extends State<ReaderPage>
               ),
               Expanded(child: navigator),
               _ChromeButton(
+                key: const ValueKey<String>('reader-speech-button'),
+                icon: Icons.record_voice_over_rounded,
+                tooltip: '多角色朗读',
+                size: 48,
+                palette: palette,
+                active:
+                    (_isDesktop && _speechSideOpen == true) ||
+                    _speech.isPlaying,
+                onTap: () => unawaited(_openSpeech(_speechFocus)),
+                focusNode: _speechFocus,
+              ),
+              _ChromeButton(
                 icon: Icons.text_fields_rounded,
                 tooltip: '样式设置',
                 size: 48,
@@ -3661,6 +4229,8 @@ class _ReaderPageState extends State<ReaderPage>
     required String layoutKey,
     required Color ink,
   }) {
+    // 当前句高亮与角色着色：随正文分段与当前朗读状态计算。
+    final decorations = _speechDecorations(_palette);
     final spreadChildren = <Widget>[];
     for (var i = 0; i < columns; i++) {
       if (i > 0) spreadChildren.add(SizedBox(width: columnGap));
@@ -3674,6 +4244,7 @@ class _ReaderPageState extends State<ReaderPage>
                   slice: pagination.pages[index],
                   settings: _settings,
                   ink: ink,
+                  decorations: decorations,
                 )
               : const SizedBox.shrink(),
         ),
@@ -3797,6 +4368,14 @@ class _ReaderPageState extends State<ReaderPage>
     final indent = _settings.firstLineIndent ? ReaderSettings.indentPrefix : '';
     final hasPrev = _chapterIndex > 0;
     final hasNext = _chapterIndex < toc.length - 1;
+    final decorations = _speechDecorations(palette);
+    // 段落起始偏移：与 ChapterText.normalizedContent（段落以换行连接）一致。
+    final paragraphOffsets = <int>[];
+    var paragraphOffset = 0;
+    for (final paragraph in paragraphs) {
+      paragraphOffsets.add(paragraphOffset);
+      paragraphOffset += paragraph.length + 1;
+    }
 
     final scrollingBody = NotificationListener<ScrollNotification>(
       onNotification: _onScrollNotification,
@@ -3847,11 +4426,20 @@ class _ReaderPageState extends State<ReaderPage>
                     Padding(
                       padding: EdgeInsets.only(top: i == 0 ? 0 : paragraphGap),
                       child: i == 0
-                          ? _firstParagraph(paragraphs[i], bodyStyle, align)
-                          : Text(
-                              '$indent${paragraphs[i]}',
-                              style: bodyStyle,
-                              textAlign: align,
+                          ? _firstParagraph(
+                              paragraphs[i],
+                              bodyStyle,
+                              align,
+                              decorations: decorations,
+                              startOffset: paragraphOffsets[i],
+                            )
+                          : _scrollParagraph(
+                              paragraphs[i],
+                              bodyStyle,
+                              align,
+                              indent: indent,
+                              decorations: decorations,
+                              startOffset: paragraphOffsets[i],
                             ),
                     ),
                   const SizedBox(height: 36),
@@ -3918,21 +4506,70 @@ class _ReaderPageState extends State<ReaderPage>
     );
   }
 
-  Widget _firstParagraph(String paragraph, TextStyle style, TextAlign align) {
+  Widget _firstParagraph(
+    String paragraph,
+    TextStyle style,
+    TextAlign align, {
+    required _ReadingDecorations? decorations,
+    required int startOffset,
+  }) {
     if (paragraph.isEmpty) return const SizedBox.shrink();
     final first = paragraph.characters.first;
+    final firstStyle = TextStyle(
+      fontSize: _settings.fontSize * 1.5,
+      fontWeight: FontWeight.w500,
+    );
+    if (decorations == null || decorations.isEmpty) {
+      return Text.rich(
+        TextSpan(
+          children: [
+            TextSpan(text: first, style: firstStyle),
+            TextSpan(text: paragraph.substring(first.length)),
+          ],
+        ),
+        style: style,
+        textAlign: align,
+      );
+    }
+    // 首字放大保持不变；装饰只叠加到 span 的 color / backgroundColor。
     return Text.rich(
       TextSpan(
-        children: [
-          TextSpan(
-            text: first,
-            style: TextStyle(
-              fontSize: _settings.fontSize * 1.5,
-              fontWeight: FontWeight.w500,
-            ),
-          ),
-          TextSpan(text: paragraph.substring(first.length)),
-        ],
+        children: _decoratedSpans(
+          text: paragraph,
+          prefixLength: 0,
+          startOffset: startOffset,
+          decorations: decorations,
+          firstCharStyle: firstStyle,
+          firstCharLength: first.length,
+        ),
+      ),
+      style: style,
+      textAlign: align,
+    );
+  }
+
+  /// 滚动模式正文段落：有朗读装饰时用 Text.rich 保留原 base style，
+  /// 只给 span 叠加 color / backgroundColor；无装饰时保持原 Text 渲染。
+  Widget _scrollParagraph(
+    String paragraph,
+    TextStyle style,
+    TextAlign align, {
+    required String indent,
+    required _ReadingDecorations? decorations,
+    required int startOffset,
+  }) {
+    final text = '$indent$paragraph';
+    if (decorations == null || decorations.isEmpty) {
+      return Text(text, style: style, textAlign: align);
+    }
+    return Text.rich(
+      TextSpan(
+        children: _decoratedSpans(
+          text: text,
+          prefixLength: indent.length,
+          startOffset: startOffset,
+          decorations: decorations,
+        ),
       ),
       style: style,
       textAlign: align,
@@ -4897,16 +5534,158 @@ const double _pageOverflowTolerance = 0.01;
 
 /// 单页正文：按分页块顺序排版，样式与测量时完全一致（同一份完整 TextStyle、
 /// 同一对齐方式、同一 locale，且都不做文本缩放）。
+/// 一段着色区间（按 start 升序、互不重叠）：角色色只依赖 speakerId 是否非空。
+class _TintRun {
+  const _TintRun(this.start, this.end, this.color);
+
+  final int start;
+  final int end;
+  final Color color;
+}
+
+/// 正文装饰：当前句高亮范围 [highlightStart, highlightEnd) 与对白角色色。
+class _ReadingDecorations {
+  const _ReadingDecorations({
+    this.highlightStart,
+    this.highlightEnd,
+    required this.highlightColor,
+    this.tintRuns = const <_TintRun>[],
+  });
+
+  final int? highlightStart;
+  final int? highlightEnd;
+  final Color highlightColor;
+
+  /// 已解析好颜色的着色区间（按 start 升序），正文分块用单调指针查找。
+  final List<_TintRun> tintRuns;
+
+  bool get hasHighlight =>
+      highlightStart != null &&
+      highlightEnd != null &&
+      highlightEnd! > highlightStart!;
+
+  bool get hasTint => tintRuns.isNotEmpty;
+
+  bool get isEmpty => !hasHighlight && !hasTint;
+}
+
+/// speakerId 不在名册时的稳定取色序号（同一 id 始终同色）。
+int _stableSpeakerColorIndex(String speakerId) {
+  var hash = 0;
+  for (final unit in speakerId.codeUnits) {
+    hash = (hash * 31 + unit) & 0x7fffffff;
+  }
+  return hash;
+}
+
+/// 把一段正文（[text] 的前 [prefixLength] 个字符为缩进前缀，不参与装饰）
+/// 按当前句高亮与角色着色切成 spans。
+///
+/// 只给 span 设置 backgroundColor / color，不改字号、字重、行高与字族，
+/// 因此排版度量与未装饰时完全一致。[startOffset] 是正文部分（去掉前缀后）
+/// 在章节 normalizedContent 中的起始偏移。
+List<InlineSpan> _decoratedSpans({
+  required String text,
+  required int prefixLength,
+  required int startOffset,
+  required _ReadingDecorations decorations,
+  TextStyle? firstCharStyle,
+  int firstCharLength = 0,
+}) {
+  final spans = <InlineSpan>[];
+  final safePrefix = prefixLength.clamp(0, text.length);
+  if (safePrefix > 0) {
+    spans.add(TextSpan(text: text.substring(0, safePrefix)));
+  }
+  final body = text.substring(safePrefix);
+  if (body.isEmpty) return spans;
+  final bodyStart = startOffset;
+  final bodyEnd = startOffset + body.length;
+  final boundaries = <int>{0, body.length};
+  void addBoundary(int offset) {
+    if (offset > bodyStart && offset < bodyEnd) {
+      boundaries.add(offset - bodyStart);
+    }
+  }
+
+  if (decorations.hasHighlight) {
+    addBoundary(decorations.highlightStart!);
+    addBoundary(decorations.highlightEnd!);
+  }
+  if (decorations.hasTint) {
+    for (final run in decorations.tintRuns) {
+      if (run.end <= bodyStart) continue;
+      if (run.start >= bodyEnd) break;
+      addBoundary(run.start);
+      addBoundary(run.end);
+    }
+  }
+  if (firstCharStyle != null &&
+      firstCharLength > 0 &&
+      firstCharLength < body.length) {
+    boundaries.add(firstCharLength);
+  }
+  final sorted = boundaries.toList()..sort();
+  final tintRuns = decorations.tintRuns;
+  var tintCursor = 0;
+  for (var i = 0; i + 1 < sorted.length; i++) {
+    final from = sorted[i];
+    final to = sorted[i + 1];
+    if (to <= from) continue;
+    final chunk = body.substring(from, to);
+    final absolute = bodyStart + from;
+    Color? background;
+    if (decorations.hasHighlight &&
+        absolute >= decorations.highlightStart! &&
+        absolute < decorations.highlightEnd!) {
+      background = decorations.highlightColor;
+    }
+    Color? foreground;
+    if (decorations.hasTint) {
+      // 分块与着色区间都按起点递增：单调推进指针，O(n + m)。
+      while (tintCursor < tintRuns.length &&
+          tintRuns[tintCursor].end <= absolute) {
+        tintCursor++;
+      }
+      if (tintCursor < tintRuns.length) {
+        final run = tintRuns[tintCursor];
+        if (absolute >= run.start && absolute < run.end) {
+          foreground = run.color;
+        }
+      }
+    }
+    TextStyle? style;
+    if (firstCharStyle != null && from == 0 && firstCharLength > 0) {
+      style = firstCharStyle.copyWith(
+        backgroundColor: background,
+        color: foreground,
+      );
+    } else if (background != null || foreground != null) {
+      style = TextStyle(backgroundColor: background, color: foreground);
+    }
+    spans.add(
+      style == null
+          ? TextSpan(text: chunk)
+          : TextSpan(text: chunk, style: style),
+    );
+  }
+  return spans;
+}
+
 class _PageContent extends StatelessWidget {
   const _PageContent({
     required this.slice,
     required this.settings,
     required this.ink,
+    this.decorations,
   });
 
   final PageSlice slice;
   final ReaderSettings settings;
   final Color ink;
+
+  /// 当前句高亮与角色着色；为空时保持原纯文本渲染（分页测量也不受影响）。
+  final _ReadingDecorations? decorations;
 
   @override
   Widget build(BuildContext context) {
@@ -4916,6 +5695,10 @@ class _PageContent extends StatelessWidget {
     final titleGap = readerTitleGap(settings);
     final align = readerTextAlignFor(settings.align);
     final locale = Localizations.maybeLocaleOf(context);
+    final decorations = this.decorations;
+    final indentPrefix = settings.firstLineIndent
+        ? ReaderSettings.indentPrefix
+        : '';
 
     final children = <Widget>[];
     // 分页给出的块高累加起来就是这一页应有的内容高度，用来校验实际页框。
@@ -4927,19 +5710,42 @@ class _PageContent extends StatelessWidget {
           : 0.0;
       final bottom = block.isTitle ? titleGap : 0.0;
       contentHeight += top + block.height + bottom;
+      final Widget blockChild;
+      if (block.isTitle || decorations == null || decorations.isEmpty) {
+        blockChild = Text(
+          block.text,
+          style: block.isTitle ? titleStyle : bodyStyle,
+          textAlign: block.isTitle ? TextAlign.start : align,
+          locale: locale,
+          softWrap: true,
+        );
+      } else {
+        // 分页块首块含首行缩进前缀（不属于规范化正文偏移）；装饰只覆盖正文部分。
+        final prefixLength =
+            block.isParagraphStart &&
+                indentPrefix.isNotEmpty &&
+                block.text.startsWith(indentPrefix)
+            ? indentPrefix.length
+            : 0;
+        blockChild = Text.rich(
+          TextSpan(
+            children: _decoratedSpans(
+              text: block.text,
+              prefixLength: prefixLength,
+              startOffset: block.startOffset,
+              decorations: decorations,
+            ),
+          ),
+          style: bodyStyle,
+          textAlign: align,
+          locale: locale,
+          softWrap: true,
+        );
+      }
       children.add(
         Padding(
           padding: EdgeInsets.only(top: top, bottom: bottom),
-          child: Semantics(
-            header: block.isTitle,
-            child: Text(
-              block.text,
-              style: block.isTitle ? titleStyle : bodyStyle,
-              textAlign: block.isTitle ? TextAlign.start : align,
-              locale: locale,
-              softWrap: true,
-            ),
-          ),
+          child: Semantics(header: block.isTitle, child: blockChild),
         ),
       );
     }
