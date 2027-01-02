@@ -492,7 +492,7 @@ class AppUpdateManager extends ChangeNotifier {
   /// 读取桌面替换脚本写入的 `apply_result.json`，把上次替换结果反映到状态。
   ///
   /// 仅当持久化阶段处于桌面替换流程中（`restarting` / `installing`）时才回读；
- /// 返回 `true` 表示读到了结果并已覆盖内存状态（结果文件随后被清理）；
+  /// 返回 `true` 表示读到了结果并已覆盖内存状态（结果文件随后被清理）；
   /// 非桌面平台、非替换流程阶段、目录不可用、文件不存在或损坏时返回 `false`
   /// （非替换流程阶段会清理遗留的旧结果文件，避免覆盖当前阶段）。
   Future<bool> _restoreDesktopApplyResult({
@@ -587,6 +587,11 @@ class AppUpdateManager extends ChangeNotifier {
       return null;
     }
     if (!isValidAppReleaseTag(tag)) return null;
+    final notes = AppReleaseNotes(
+      highlights: state.highlights,
+      updates: state.updates,
+      fixes: state.fixes,
+    );
     try {
       return AppRelease(
         version: AppVersion(version, state.build),
@@ -594,6 +599,7 @@ class AppUpdateManager extends ChangeNotifier {
         url: Uri.parse(appUpdateAssetUrl(tag, assetName)),
         sizeBytes: size,
         sha256: sha,
+        notes: notes.isEmpty ? null : notes,
       );
     } catch (_) {
       return null;
@@ -1459,6 +1465,7 @@ class AppUpdateManager extends ChangeNotifier {
 
   AppUpdatePersistedState _snapshot() {
     final rel = _release;
+    final notes = rel?.notes;
     return AppUpdatePersistedState(
       platform: _service.platform.name,
       version: rel?.version.version,
@@ -1476,6 +1483,9 @@ class AppUpdateManager extends ChangeNotifier {
       lastCheckedAt: _lastCheckedAt,
       lastPromptedTag: _lastPromptedTag,
       errorCode: _errorCode,
+      highlights: notes?.highlights ?? const <String>[],
+      updates: notes?.updates ?? const <String>[],
+      fixes: notes?.fixes ?? const <String>[],
     );
   }
 

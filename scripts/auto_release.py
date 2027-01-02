@@ -30,6 +30,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -44,7 +45,34 @@ VERSION_TAG = re.compile(r"^v([0-9]+)\.([0-9]+)\.([0-9]+)$")
 PR_MERGE_TITLE = re.compile(r"^Merge pull request #([0-9]+) from (.+)$")
 RUN_ID_PATTERN = re.compile(r"^[1-9][0-9]*$")
 SHA_PATTERN = re.compile(r"^[0-9a-f]{40}$")
-MAX_CHANGE_ENTRIES = 30
+# 发布说明「## 本版更新」的用户向筛选与分组上限（可在调用处用关键字参数覆盖）。
+USER_FACING_CHANGE_KINDS = ("feat", "fix", "perf", "refactor")
+EXCLUDED_CHANGE_KINDS = frozenset(
+    {
+        "chore",
+        "docs",
+        "doc",
+        "test",
+        "tests",
+        "ci",
+        "style",
+        "build",
+        "release",
+        "revert",
+        "merge",
+    }
+)
+MAX_CHANGE_ENTRIES = 10
+MAX_HIGHLIGHT_ENTRIES = 3
+MAX_UPDATE_ENTRIES = 3
+MAX_FIX_ENTRIES = 5
+MAX_CHANGE_TITLE_LENGTH = 80
+CONVENTIONAL_CHANGE_TITLE = re.compile(
+    r"^(?P<kind>[A-Za-z]+)(?:\((?P<scope>[^)]*)\))?(?P<breaking>!)?:\s*(?P<text>.+)$"
+)
+TRAILING_PR_REFERENCE = re.compile(r"\s*[（(](?:PR\s*)?#([0-9]+)[)）]\s*$")
+MERGE_COMMIT_TITLE = re.compile(r"^Merge\s")
+VERSION_TITLE = re.compile(r"^v?[0-9]+\.[0-9]+\.[0-9]+\b")
 
 
 @dataclass(frozen=True)
@@ -505,6 +533,7 @@ def find_previous_version_tag(tags: list[str], semver: str) -> str | None:
 
 
 def format_change_title(message: str) -> str:
+    """格式化提交消息标题（遗留接口；用户向筛选见 parse_user_change）。"""
     lines = [line.strip() for line in message.splitlines() if line.strip()]
     if not lines:
         return ""
@@ -517,8 +546,88 @@ def format_change_title(message: str) -> str:
     return first
 
 
-def collect_changes(repo: str, head_sha: str, semver: str) -> list[str]:
-    """列出上一正式版 tag 到本提交的 commit/PR 标题；失败只影响说明文本。"""
+@dataclass(frozen=True)
+class ChangeEntry:
+    """一条用户向变更；kind 为 feat/fix/perf/refactor，more 表示追加的提交历史链接。"""
+
+    kind: str
+    text: str
+    pr: str = ""
+
+
+def truncate_change_text(text: str) -> str:
+    """限制单条变更的长度，超长时以省略号收尾。"""
+    text = text.strip()
+    if len(text) > MAX_CHANGE_TITLE_LENGTH:
+        return text[: MAX_CHANGE_TITLE_LENGTH - 1].rstrip() + "…"
+    return text
+
+
+def parse_user_change(message: str) -> ChangeEntry | None:
+    """从提交消息首行解析用户向变更；Merge/chore/docs/test/ci/style/build/release 等返回 None。"""
+    lines = [line.strip() for line in message.splitlines() if line.strip()]
+    if not lines:
+        return None
+    first = lines[0]
+    if MERGE_COMMIT_TITLE.match(first) or VERSION_TITLE.match(first):
+        return None
+    match = CONVENTIONAL_CHANGE_TITLE.match(first)
+    if match is None:
+        return None
+    kind = match.group("kind").lower()
+    if kind not in USER_FACING_CHANGE_KINDS:
+        return None
+    text = match.group("text").strip()
+    pr = ""
+    pr_match = TRAILING_PR_REFERENCE.search(text)
+    if pr_match is not None:
+        pr = pr_match.group(1)
+        text = text[: pr_match.start()].rstrip()
+    text = truncate_change_text(text)
+    if not text:
+        return None
+    return ChangeEntry(kind=kind, text=text, pr=pr)
+
+
+def _coerce_change(item: ChangeEntry | str) -> ChangeEntry | None:
+    """把新的 ChangeEntry 或旧调用传入的字符串统一为 ChangeEntry；剔除内部类条目。"""
+    if isinstance(item, ChangeEntry):
+        text = truncate_change_text(item.text)
+        if not text:
+            return None
+        return ChangeEntry(kind=item.kind, text=text, pr=item.pr)
+    text = str(item).strip()
+    if not text:
+        return None
+    parsed = parse_user_change(text)
+    if parsed is not None:
+        return parsed
+    first = text.splitlines()[0].strip()
+    if MERGE_COMMIT_TITLE.match(first) or VERSION_TITLE.match(first):
+        return None
+    conventional = CONVENTIONAL_CHANGE_TITLE.match(first)
+    if conventional is not None and (
+        conventional.group("kind").lower() in EXCLUDED_CHANGE_KINDS
+    ):
+        return None
+    if first.startswith("其余提交见 "):
+        return ChangeEntry(kind="more", text=truncate_change_text(first))
+    return ChangeEntry(kind="note", text=truncate_change_text(first))
+
+
+def collect_changes(
+    repo: str,
+    head_sha: str,
+    semver: str,
+    *,
+    max_entries: int = MAX_CHANGE_ENTRIES,
+) -> list[ChangeEntry]:
+    """列出上一正式版 tag 到本提交的用户向变更；失败只影响说明文本。
+
+    仅保留 feat/fix/perf/refactor 前缀的提交，剔除 Merge/chore/docs/test/ci/style/
+    build/release 与版本号类；按 PR 编号与标题去重，去掉 conventional 前缀与 scope
+    并限长；最多 max_entries 条，超出或 API 截断时追加提交历史链接。
+    """
     try:
         result = run_command(
             [
@@ -539,27 +648,95 @@ def collect_changes(repo: str, head_sha: str, semver: str) -> list[str]:
         else:
             commits = gh_json("api", f"repos/{repo}/commits?sha={head_sha}&per_page=30")
             total = len(commits)
-        entries: list[str] = []
-        seen: set[str] = set()
+        entries: list[ChangeEntry] = []
+        seen_titles: set[str] = set()
+        seen_prs: set[str] = set()
         for commit in commits:
             message = str((commit.get("commit") or {}).get("message") or "")
-            title = format_change_title(message)
-            if not title or title in seen:
+            entry = parse_user_change(message)
+            if entry is None:
                 continue
-            seen.add(title)
-            entries.append(title)
-        truncated = total > len(commits) or len(entries) > MAX_CHANGE_ENTRIES
-        entries = entries[:MAX_CHANGE_ENTRIES]
+            title_key = re.sub(r"\s+", " ", entry.text).strip().lower()
+            if title_key in seen_titles or (entry.pr and entry.pr in seen_prs):
+                continue
+            seen_titles.add(title_key)
+            if entry.pr:
+                seen_prs.add(entry.pr)
+            entries.append(entry)
+        truncated = total > len(commits) or len(entries) > max_entries
+        entries = entries[: max(0, max_entries)]
         if truncated:
             if previous:
                 link = f"https://github.com/{repo}/compare/{previous}...{head_sha}"
             else:
                 link = f"https://github.com/{repo}/commits/{head_sha}"
-            entries.append(f"其余提交见 [提交历史]({link})")
+            entries.append(ChangeEntry(kind="more", text=f"其余提交见 [提交历史]({link})"))
         return entries
     except ReleaseError as error:
         print(f"::warning::无法读取变更列表，发布说明只列出构建信息：{error}")
         return []
+
+
+def group_user_changes(
+    changes: Iterable[ChangeEntry | str] | None,
+    *,
+    max_highlights: int = MAX_HIGHLIGHT_ENTRIES,
+    max_updates: int = MAX_UPDATE_ENTRIES,
+    max_fixes: int = MAX_FIX_ENTRIES,
+    max_total: int = MAX_HIGHLIGHT_ENTRIES + MAX_UPDATE_ENTRIES + MAX_FIX_ENTRIES,
+) -> tuple[list[str], list[str], list[str], list[str]]:
+    """把变更条目分成 (亮点, 更新内容, 修复, 附加说明)。
+
+    亮点从 feat 中按顺序取最多 max_highlights 条；其余 feat 与 perf/refactor 进入
+    更新内容（最多 max_updates 条）；fix 进入修复（最多 max_fixes 条）；总条目不超过
+    max_total。旧调用传入的无前缀字符串按「更新内容」呈现；more 原样作为附加说明。
+    """
+    highlights: list[str] = []
+    updates: list[str] = []
+    fixes: list[str] = []
+    extras: list[str] = []
+    seen_titles: set[str] = set()
+    seen_prs: set[str] = set()
+    highlight_quota = max(0, max_highlights)
+    update_quota = max(0, max_updates)
+    fix_quota = max(0, max_fixes)
+    for raw in changes or ():
+        entry = _coerce_change(raw)
+        if entry is None:
+            continue
+        if entry.kind == "more":
+            extras.append(entry.text)
+            continue
+        title_key = re.sub(r"\s+", " ", entry.text).strip().lower()
+        if not title_key or title_key in seen_titles:
+            continue
+        if entry.pr and entry.pr in seen_prs:
+            continue
+        seen_titles.add(title_key)
+        if entry.pr:
+            seen_prs.add(entry.pr)
+        if entry.kind == "feat":
+            if highlight_quota > 0:
+                highlights.append(entry.text)
+                highlight_quota -= 1
+            elif len(updates) < update_quota:
+                updates.append(entry.text)
+        elif entry.kind == "fix":
+            if len(fixes) < fix_quota:
+                fixes.append(entry.text)
+        elif entry.kind in ("perf", "refactor", "note"):
+            if len(updates) < update_quota:
+                updates.append(entry.text)
+    while len(highlights) + len(updates) + len(fixes) > max(0, max_total):
+        if fixes:
+            fixes.pop()
+        elif updates:
+            updates.pop()
+        elif highlights:
+            highlights.pop()
+        else:
+            break
+    return highlights, updates, fixes, extras
 
 
 def macos_install_hint_lines() -> list[str]:
@@ -600,7 +777,7 @@ def render_notes(
     run_id: str,
     run_url: str,
     head_sha: str,
-    changes: list[str],
+    changes: Iterable[ChangeEntry | str] | None,
     verification: str,
     selected_platforms: tuple[str, ...] | list[str] | None = None,
     unsigned_macos: bool = False,
@@ -630,19 +807,28 @@ def render_notes(
     ]
     if platform_count < len(ALL_PLATFORMS):
         lines.extend(["其余平台本次未改动、未重发（可通过对应已有版本获取）。", ""])
-    lines.extend(
-        [
-        "## 本版更新",
-        "",
-        ]
-    )
-    if changes:
-        lines.extend(f"- {item}" for item in changes)
-    else:
+    highlights, updates, fixes, extras = group_user_changes(changes)
+    lines.extend(["## 本版更新", ""])
+    sections = [
+        ("### 亮点", highlights),
+        ("### 更新内容", updates),
+        ("### 修复", fixes),
+    ]
+    rendered_sections = [(heading, items) for heading, items in sections if items]
+    for index, (heading, items) in enumerate(rendered_sections):
+        if index > 0:
+            lines.append("")
+        lines.extend([heading, ""])
+        lines.extend(f"- {item}" for item in items)
+    if extras:
+        if rendered_sections:
+            lines.append("")
+        lines.extend(f"- {extra}" for extra in extras)
+    if not rendered_sections and not extras:
         lines.append("- 本次发布的提交列表见构建运行链接。")
+    lines.append("")
     lines.extend(
         [
-            "",
             "## 下载资产",
             "",
             "| 资产 | 说明 |",

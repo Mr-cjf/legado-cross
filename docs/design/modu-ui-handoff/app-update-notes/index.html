@@ -1,0 +1,547 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>墨读 · 应用更新：更新内容与价值点</title>
+<style>
+  :root {
+    --paper:#f8f7f3; --surface:#fffefa; --sidebar:#efeee8; --soft:#eeeee7; --ink:#263e35;
+    --text:#29382f; --muted:#7a8279; --line:#e4e5dc; --accent:#b47d4f; --accent-soft:#f0e5d6;
+    --green-soft:#e4ece4; --green:#2a5142; --on-green:#fbfaf2; --hero:#e4eee9;
+    --shadow:0 18px 60px #233a2914; --error-ink:#963f31; --on-fill:#101b16;
+    --serif:"Noto Serif SC","Source Han Serif SC","Songti SC","STSong","SimSun",serif;
+    --sans:"PingFang SC","Microsoft YaHei UI","Microsoft YaHei","Noto Sans SC",sans-serif;
+    --gutter:clamp(28px,3.8vw,64px); color-scheme:light;
+  }
+  [data-theme="dark"] {
+    --paper:#13201b; --surface:#1b2b23; --sidebar:#101b16; --soft:#22342a; --ink:#e0e8da;
+    --text:#d6dfd1; --muted:#96a492; --line:#304034; --accent:#d6a475; --accent-soft:#3d3425;
+    --green-soft:#2c4335; --green:#abc7ab; --on-green:#14281b; --hero:#233d34;
+    --shadow:0 20px 70px #0004; --error-ink:#f0a395; --on-fill:var(--on-green); color-scheme:dark;
+  }
+  * {box-sizing:border-box}
+  [hidden] {display:none!important}
+  body {margin:0; background:var(--paper); color:var(--text); font:14px/1.6 var(--sans); overflow-wrap:anywhere}
+  main {max-width:1220px; margin:auto; padding:calc(32px + env(safe-area-inset-top)) max(var(--gutter),env(safe-area-inset-right)) calc(40px + env(safe-area-inset-bottom)) max(var(--gutter),env(safe-area-inset-left))}
+  h1,h2,h3,h4,h5,p,ul,figure {margin:0; padding:0}
+  ul {list-style:none}
+  h1,h2,h3 {color:var(--ink); font-family:var(--serif); line-height:1.4}
+  h1 {font-size:clamp(24px,3.1vw,34px); letter-spacing:.04em}
+  h2 {font-size:20px}
+  h3 {font-size:18px}
+  button {font:inherit; color:inherit; touch-action:manipulation; cursor:pointer; min-height:44px; min-width:44px; background:none; border:0; border-radius:8px; padding:0 14px; font-weight:600}
+  a {color:var(--green)}
+  :focus-visible,#panel:focus {outline:2px solid var(--accent); outline-offset:4px}
+  svg {width:18px; height:18px; flex:none; stroke:currentColor; fill:none; stroke-width:1.65; stroke-linecap:round; stroke-linejoin:round}
+  .row,.between,.group,.mark,.action {display:flex; align-items:center; gap:8px}
+  .between,.group {flex-wrap:wrap}
+  .between {justify-content:space-between}
+  .mark {color:var(--green); font:700 14px var(--serif); letter-spacing:.12em; margin-bottom:8px}
+  .mark::before {content:""; width:25px; height:2px; background:var(--accent)}
+  .group {gap:4px; background:var(--soft); padding:4px; border-radius:12px; max-width:100%}
+  .group button {flex:auto; font-size:13px; padding:0 13px}
+  .group [aria-pressed="true"] {color:var(--on-green); background:var(--green)}
+  .lead {margin-top:10px; max-width:74ch; color:var(--muted); font-size:13px}
+  .controls {margin:24px 0 28px; gap:12px; padding-bottom:20px; border-bottom:1px solid var(--line)}
+  .spread {display:grid; grid-template-columns:minmax(0,1.15fr) minmax(0,.85fr); gap:clamp(24px,4vw,56px); align-items:start}
+  .spread>* {min-width:0}
+  .heading {margin-bottom:14px; display:flex; flex-wrap:wrap; align-items:baseline; gap:10px}
+  .heading em {font:italic 20px Georgia,serif; color:var(--accent)}
+  .caption {font-size:13px; color:var(--green)}
+  .heading .caption {margin-left:auto}
+
+  /* 设置 › 应用更新 面板：沿用现有 Flutter 卡片（surfaceHigh + 1px line + 16 圆角） */
+  #frame {container-type:inline-size; margin:0 auto}
+  #frame[data-size="phone"] {max-width:390px}
+  #frame[data-size="tablet"] {max-width:820px}
+  #frame[data-size="desktop"] {max-width:850px}
+  #panel {background:var(--surface); padding:22px; border:1px solid var(--line); border-radius:16px; scroll-margin:20px}
+  .panelHead {display:flex; gap:10px; align-items:flex-start; margin-bottom:12px}
+  .medallion {display:grid; place-items:center; width:34px; height:34px; border-radius:50%; background:var(--accent-soft); border:1px solid var(--accent); color:var(--accent); flex:none}
+  .panelHead h3 {font-size:15px; font-weight:800; letter-spacing:.2px}
+  .panelHead p {font-size:11.5px; color:var(--muted); line-height:1.45; margin-top:2px}
+  .status {display:flex; gap:12px; align-items:flex-start; margin-top:14px}
+  .status .ico {margin-top:3px; color:var(--accent); display:grid; place-items:center; width:34px; height:34px; border-radius:50%; border:1px solid var(--line); background:var(--paper); flex:none}
+  .status[data-tone="danger"] .ico {color:var(--error-ink)}
+  .status[data-tone="ok"] .ico {color:var(--green)}
+  .status h4 {font-size:14px; font-weight:700; color:var(--ink); line-height:1.4}
+  .status[data-tone="accent"] h4 {color:var(--accent)}
+  .status[data-tone="danger"] h4 {color:var(--error-ink)}
+  .status p {font-size:12.5px; color:var(--muted); line-height:1.55; margin-top:4px}
+  .spin {width:18px; height:18px; border-radius:50%; border:2.2px solid var(--line); border-top-color:var(--accent); animation:spin .8s linear infinite}
+  @keyframes spin {to {transform:rotate(360deg)}}
+  .info {margin-top:14px; padding:14px; border:1px solid var(--line); border-radius:14px; background:var(--paper)}
+  .info div {display:flex; gap:12px; align-items:flex-start; justify-content:space-between}
+  .info div+div {margin-top:10px}
+  .info dt {color:var(--muted); font-size:12px; line-height:1.5}
+  .info dd {margin:0; text-align:right; font-size:13.5px; font-weight:500; color:var(--text); line-height:1.45}
+  .info dd[data-emph="true"] {color:var(--accent); font-weight:700}
+  .progressTop {display:flex; align-items:baseline; justify-content:space-between; gap:8px}
+  .progressTop span {color:var(--muted); font-size:12px}
+  .progressTop strong {color:var(--accent); font-size:20px; font-weight:800; line-height:1.1; font-variant-numeric:tabular-nums}
+  .track {display:block; background:var(--line); height:8px; border-radius:999px; overflow:hidden; margin:8px 0}
+  .track::before {content:""; display:block; height:100%; width:var(--amount,0%); background:var(--accent); transition:width 180ms ease-out}
+  .info p {color:var(--muted); font-size:12px; line-height:1.4}
+  .errorBox {margin-top:12px; padding:10px 12px; border:1px solid var(--error-ink); border-radius:12px; color:var(--error-ink); font-size:13px; font-weight:600; line-height:1.45}
+  .hint {margin-top:12px; font-size:12px; color:var(--muted); line-height:1.55}
+  .actions {display:flex; flex-wrap:wrap; justify-content:flex-end; gap:8px; align-items:stretch; margin-top:16px; padding-top:16px; border-top:1px solid var(--line)}
+  .action {flex:0 1 140px; min-width:min(100%,8.5em); min-height:44px; justify-content:center; padding:6px 10px; border:1px solid var(--line); border-radius:8px; font:600 15px/1.4 var(--sans); color:var(--ink)}
+  .action.primary {background:var(--green); color:var(--on-green); border-color:var(--green)}
+  .action.done {color:var(--green); background:var(--green-soft)}
+  .action[disabled] {opacity:.65; cursor:default}
+  .meter {position:relative; overflow:hidden; background:var(--accent-soft); color:var(--text); border-color:var(--accent)}
+  .meter::after {content:attr(data-label); position:absolute; inset:0; display:grid; place-items:center; background:var(--accent); color:var(--on-fill); clip-path:inset(0 calc(100% - var(--amount,0%)) 0 0); transition:clip-path 180ms ease-out}
+
+  /* 本次更新卡片（新增）：1px line + 14 圆角 + paper 底，与现有信息卡同层 */
+  .notes {margin-top:12px; padding:14px; border:1px solid var(--line); border-radius:14px; background:var(--paper)}
+  .notesHead {display:flex; align-items:center; gap:8px; flex-wrap:wrap}
+  .notesHead h4 {font-size:13.5px; font-weight:700; color:var(--ink); letter-spacing:.2px}
+  .notesHead .ver {font:italic 13px Georgia,serif; color:var(--green)}
+  .notesHead .sp {flex:1}
+  .link {min-height:44px; padding:0 8px; color:var(--green); font-size:13px; font-weight:600; text-decoration:underline; text-underline-offset:4px; display:inline-flex; align-items:center; gap:6px}
+  .notesBody {margin-top:10px}
+  .hl {display:grid; gap:8px}
+  .hl li {display:flex; gap:8px; font-size:13.5px; line-height:1.55; color:var(--text)}
+  .hl li::before {content:""; flex:none; width:6px; height:6px; margin-top:8px; border-radius:50%; background:var(--accent)}
+  .hlTitle {font-size:12px; color:var(--muted); letter-spacing:.08em; margin-bottom:8px}
+  .groups {display:grid; gap:14px; margin-top:14px; padding-top:12px; border-top:1px solid var(--line)}
+  .grp h5 {font-size:12px; font-weight:600; color:var(--muted); letter-spacing:.08em; margin-bottom:6px}
+  .grp ul {display:grid; gap:6px}
+  .grp li {position:relative; padding-left:12px; font-size:13px; line-height:1.55}
+  .grp li::before {content:""; position:absolute; left:0; top:10px; width:5px; height:1px; background:var(--muted)}
+  .grp li span {display:block}
+  .grp .tail {margin-top:6px; font-size:12px; color:var(--muted)}
+  .clamp .grp li span {display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden}
+  .more {margin-top:10px; display:flex; flex-wrap:wrap; align-items:center; gap:4px}
+  .more .tail {font-size:12px; color:var(--muted)}
+  .empty {font-size:13px; color:var(--muted); line-height:1.6}
+  .empty .link {padding-left:0}
+  .plainNote {font-size:12px; color:var(--muted); margin-bottom:8px}
+
+  /* 右栏说明 */
+  .spec {border:1px solid var(--line); border-radius:14px; background:var(--surface); padding:16px 18px}
+  .spec h3 {font-size:16px; margin-bottom:8px}
+  .spec dl {margin:0; display:grid; gap:10px}
+  .spec dt {font-size:12px; color:var(--muted); letter-spacing:.06em}
+  .spec dd {margin:2px 0 0; font-size:13px; line-height:1.6}
+  .spec ul {display:grid; gap:6px; margin-top:8px}
+  .spec li {position:relative; padding-left:14px; font-size:13px; line-height:1.6}
+  .spec li::before {content:""; position:absolute; left:0; top:9px; width:5px; height:1px; background:var(--muted)}
+  table {width:100%; border-collapse:collapse; margin-top:12px; font-size:12.5px}
+  caption {text-align:left; color:var(--green); font-size:13px; padding-bottom:6px}
+  th,td {text-align:left; vertical-align:top; padding:8px 10px; border-top:1px solid var(--line); line-height:1.5}
+  th {color:var(--muted); font-weight:600; white-space:nowrap}
+  footer {margin-top:26px; font-size:12px; color:var(--green)}
+  .sr {position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap}
+  @media (hover:hover) {
+    body:not(:has(:focus-visible)) button:not(.primary):not(.meter):not([aria-pressed="true"]):hover {background:var(--green-soft)}
+    .primary:hover {filter:brightness(1.08)}
+  }
+  @media (max-width:1199px) {
+    :root {--gutter:30px}
+    .spread {grid-template-columns:minmax(0,1fr)}
+    .controls {justify-content:flex-start}
+  }
+  @media (max-width:599px) {
+    :root {--gutter:20px}
+    main {padding-top:calc(18px + env(safe-area-inset-top))}
+    .controls {margin:16px 0; gap:8px; padding-bottom:14px}
+    .controls .group {width:100%}
+    .group button {padding:0 8px}
+    #panel {padding:14px}
+    .action {flex:1 1 8em; min-width:min(100%,7.5em)}
+  }
+  @media (max-width:359px) {
+    :root {--gutter:16px}
+    .group button {font-size:12px; padding:0 6px}
+    .action {flex-basis:100%}
+    #panel {padding:12px}
+  }
+  @media (min-width:600px) and (max-height:560px) {
+    main {padding-top:calc(12px + env(safe-area-inset-top))}
+    .controls {margin:12px 0; padding-bottom:10px}
+  }
+  /* 桌面档：分组并排；平板与手机单列（按预览容器宽度判断，对应 C） */
+  @container (min-width:700px) {
+    .groups[data-cols="3"] {grid-template-columns:repeat(3,minmax(0,1fr))}
+  }
+  @media (prefers-reduced-motion:reduce) {*,*::before,*::after {transition:none!important; animation:none!important}}
+  @media (forced-colors:active) {
+    .meter::after {display:none}
+    .track::before {background:Highlight}
+    [aria-pressed="true"] {border:2px solid Highlight}
+    .hl li::before,.grp li::before {background:CanvasText}
+  }
+</style>
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" aria-hidden="true" style="position:absolute;width:0;height:0">
+  <symbol id="download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></symbol>
+  <symbol id="cross" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+  <symbol id="tick" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></symbol>
+  <symbol id="retry" viewBox="0 0 24 24"><path d="M4 11a8 8 0 1 1 2 7M4 4v7h7"/></symbol>
+  <symbol id="lock" viewBox="0 0 24 24"><path d="M6 11h12v9H6zM9 11V8a3 3 0 0 1 6 0v3"/></symbol>
+  <symbol id="alert" viewBox="0 0 24 24"><path d="M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16Zm0 4v5m0 3v.5"/></symbol>
+  <symbol id="cancel" viewBox="0 0 24 24"><path d="M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16ZM9 9l6 6m0-6-6 6"/></symbol>
+  <symbol id="out" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-8 8M18 14v5H5V6h5"/></symbol>
+  <symbol id="chev" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+</svg>
+<main>
+  <header class="between">
+    <div><div class="mark">墨读 · 设置</div><h1>应用更新 · 更新内容与价值点</h1></div>
+    <div class="group" role="group" aria-label="主题">
+      <button data-theme-choice="light" aria-pressed="true">亮色</button>
+      <button data-theme-choice="dark" aria-pressed="false">暗色</button>
+    </div>
+  </header>
+  <p class="lead">提案 · 待用户确认。当前更新页只显示下载进度，没有说明更新了什么。本次在「设置 › 应用更新」新增「本次更新」卡片：亮点（价值点）、更新内容分组与「查看版本说明」入口；下载中保留摘要，不干扰进度条、取消下载与提示文案。版本号、体积与更新说明均为示例。</p>
+
+  <div class="controls between">
+    <div class="group" role="group" aria-label="任务阶段" id="phaseGroup">
+      <button data-phase="available">发现新版本</button>
+      <button data-phase="downloading">下载中 38%</button>
+      <button data-phase="verifying">校验中</button>
+      <button data-phase="ready">待安装</button>
+      <button data-phase="installing">安装中</button>
+      <button data-phase="permission">需授权</button>
+      <button data-phase="failed">失败</button>
+      <button data-phase="cancelled">已取消</button>
+    </div>
+    <div class="group" role="group" aria-label="说明数据" id="dataGroup">
+      <button data-data="structured">结构化</button>
+      <button data-data="long">超长</button>
+      <button data-data="plain">无结构化字段</button>
+      <button data-data="empty">说明为空</button>
+    </div>
+    <div class="group" role="group" aria-label="预览宽度" id="sizeGroup">
+      <button data-size="phone">手机 390</button>
+      <button data-size="tablet">平板 820</button>
+      <button data-size="desktop">桌面 850</button>
+    </div>
+  </div>
+
+  <div class="spread">
+    <section aria-labelledby="panelHeading">
+      <div class="heading"><em>01</em><h2 id="panelHeading">设置 › 应用更新</h2><span class="caption" id="sizeCaption"></span></div>
+      <div id="frame" data-size="desktop">
+        <article id="panel" aria-labelledby="panelTitle" tabindex="-1">
+          <div class="panelHead">
+            <span class="medallion"><svg aria-hidden="true"><use href="#download"/></svg></span>
+            <div>
+              <h3 id="panelTitle">应用更新</h3>
+              <p>仅更新阅读 App 本身，与 AI 助手（dsh）的更新分开。</p>
+            </div>
+          </div>
+          <div class="status" id="status"></div>
+          <div id="body"></div>
+          <section class="notes" id="notes" aria-labelledby="notesTitle"></section>
+          <p class="hint" id="hint"></p>
+          <div class="actions" id="actions"></div>
+        </article>
+      </div>
+    </section>
+
+    <section aria-labelledby="specHeading">
+      <div class="heading"><em>02</em><h2 id="specHeading">本场景口径</h2></div>
+      <div class="spec" id="spec"></div>
+      <table>
+        <caption>「本次更新」卡片结构与取值</caption>
+        <thead><tr><th scope="col">部位</th><th scope="col">规格</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">卡片</th><td>1px <code>--line</code> 描边、圆角 14、<code>--paper</code> 底、内边距 14、上距 12；与现有版本信息卡、进度卡同层同宽。</td></tr>
+          <tr><th scope="row">标题行</th><td>「本次更新」13.5px/700 + 版本号（Georgia 斜体 13px）+ 右侧「收起 / 展开全部更新内容」文字按钮，最小高 44。</td></tr>
+          <tr><th scope="row">亮点</th><td>2–3 条，13.5px/1.55，赭石圆点；用户语言，描述「对你有什么用」，不写内部术语。</td></tr>
+          <tr><th scope="row">更新内容</th><td>按「新功能 / 改进 / 修复」分组，组标题 12px <code>--muted</code>；条目 13px/1.55，短横线项目符号。</td></tr>
+          <tr><th scope="row">条数上限</th><td>默认每组最多 3 条；超出显示「展开全部 N 条」，展开后每组最多 8 条，其余提示「其余 M 条见完整说明」。</td></tr>
+          <tr><th scope="row">长文本</th><td>折叠态每条最多 2 行；展开后显示全文，不做永久截断。</td></tr>
+          <tr><th scope="row">链接</th><td>「查看版本说明」，与 settings-module 稿入口文案一致；打开官方发布页。</td></tr>
+          <tr><th scope="row">空态</th><td>「暂无更新说明」+「查看版本说明」链接，不留空白卡片。</td></tr>
+        </tbody>
+      </table>
+    </section>
+  </div>
+
+  <footer>离线设计稿 · 不发起外部请求，不下载、不安装。更新说明、版本号与体积均为示例数据。</footer>
+  <div class="sr" role="status" id="live"></div>
+</main>
+
+<script>
+  const $ = id => document.getElementById(id);
+  const icon = (id, cls='') => `<svg aria-hidden="true" class="${cls}"><use href="#${id}"/></svg>`;
+  const esc = s => s.replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+  /* 示例说明数据：结构化 / 超长 / 无结构化字段 / 空 */
+  const datasets = {
+    structured: {
+      kind: 'structured',
+      highlights: [
+        '书架打开更快：上千本书的加载时间明显缩短',
+        '新增「整本下载」，离线也能接着读',
+        '修复了夜间模式下目录偶发闪烁的问题'
+      ],
+      groups: [
+        {title:'新功能', items:['整本下载与章节预加载，支持断点续传','书源草案可在设置里统一预览','下载缓存按类型查看占用']},
+        {title:'改进', items:['书架封面加载更快','搜索结果按书名与作者聚合更准确','设置页在平板上改为居中面板']},
+        {title:'修复', items:['修复夜间模式下目录闪烁','修复部分书源章节数显示为 0','修复下载中断后进度不恢复']}
+      ]
+    },
+    long: {
+      kind: 'structured',
+      highlights: [
+        '书架打开更快：上千本书的加载时间明显缩短',
+        '新增「整本下载」，离线也能接着读',
+        '修复了夜间模式下目录偶发闪烁的问题'
+      ],
+      groups: [
+        {title:'新功能', items:[
+          '整本下载与章节预加载，支持断点续传；下载中断后重新进入阅读页可从断点继续，不需要重新下载整本',
+          '书源草案可在设置里统一预览，确认后再导入',
+          '下载缓存按类型查看占用，清理前单独确认',
+          '阅读页顶栏新增下载按钮，图文模式在更多菜单里',
+          '设置新增「预加载章数」，可在 0 到 24 之间调整',
+          '新增本地诊断入口，可导出诊断包',
+          '新增多角色阅读的说话人标注',
+          '新增书源诊断页，展示最近一次解析失败的原因',
+          '新增阅读刷新按钮，长章节可手动重新排版'
+        ]},
+        {title:'改进', items:[
+          '书架封面加载更快，首屏不再等待全部封面',
+          '搜索结果按书名与作者聚合更准确',
+          '设置页在平板上改为居中面板，手机保持全屏',
+          '侧边栏在手机与平板改为悬浮抽屉，正文始终满宽',
+          '进度条与百分比数字改用等宽数字，跳动时不抖动',
+          '长章节的排版稳定性提升，减少中途重排'
+        ]},
+        {title:'修复', items:[
+          '修复夜间模式下目录闪烁',
+          '修复部分书源章节数显示为 0',
+          '修复下载中断后进度不恢复',
+          '修复导入书源时超长地址导致卡片溢出',
+          '修复图文阅读翻页后图片位置偏移'
+        ]}
+      ]
+    },
+    plain: {
+      kind: 'plain',
+      plain: [
+        '修复若干问题，提升稳定性',
+        '优化书架与搜索的加载速度',
+        '更新第三方组件到最新安全版本'
+      ]
+    },
+    empty: {kind: 'empty'}
+  };
+
+  /* 阶段定义：沿用现有 AppUpdateStatusBody 的文案与动作 */
+  const phases = {
+    available: {tone:'accent', ico:'download', title:'发现新版本',
+      sub:'下载完成后会校验安装包，再由你手动确认安装；不会自动下载或安装。',
+      info:[['当前版本','1.6.0（build 160）'],['新版本','1.6.1（build 161）',true],['安装包大小','105.1 MB']],
+      actions:[['下载更新','primary','download']], notes:'full',
+      why:'发现新版本是决策点：用户要判断「值不值得更新」，默认展开亮点与分组（每组最多 3 条）。'},
+    downloading: {tone:'accent', spin:true, title:'正在下载并校验更新…',
+      sub:'下载过程可随时取消；关闭此窗口不会停止下载。',
+      progress:{label:'已下载', percent:38, bytes:'40.2 MB / 105.1 MB'},
+      hint:'校验完成前不会开始安装；如果校验失败，会保留当前版本并提示重试。',
+      actions:[['取消下载','','cross'],['38%','meter']], notes:'summary',
+      why:'下载中的主任务是进度与取消：卡片只保留亮点摘要与入口，位置在进度卡下方，不打断进度条、取消下载与提示文案。'},
+    verifying: {tone:'accent', spin:true, title:'正在校验下载内容…',
+      sub:'下载已完成，正在校验安装包；校验通过后才能安装。',
+      progress:{label:'校验中', percent:100, bytes:'105.1 MB / 105.1 MB'},
+      hint:'校验完成前不会开始安装；如果校验失败，会保留当前版本并提示重试。',
+      actions:[['取消下载','','cross'],['校验中','meter']], notes:'summary',
+      why:'与下载中一致：校验很快结束，展开完整说明会挤占进度与取消入口。'},
+    ready: {tone:'ok', ico:'tick', title:'下载完成，已校验通过',
+      sub:'点击「安装更新」后由系统安装界面确认；本应用不会静默安装。',
+      info:[['当前版本','1.6.0（build 160）'],['新版本','1.6.1（build 161）',true]],
+      actions:[['下载完成','done','tick'],['安装更新','primary','download']], notes:'full',
+      why:'待安装是第二个决策点（是否现在装）：默认展开，让用户安装前再确认一次内容。'},
+    installing: {tone:'accent', spin:true, title:'正在请求系统安装…',
+      sub:'如系统弹出安装确认界面，请按提示操作。',
+      actions:[['正在请求安装…','primary disabled']], notes:'keep',
+      why:'安装中不可操作：卡片沿用用户上一次的展开状态，未操作时等同摘要态。'},
+    permission: {tone:'accent', ico:'lock', title:'需要允许安装未知应用',
+      sub:'系统要求先授予「安装未知应用」权限才能继续。请点击「去设置」，在系统设置里为阅读开启该权限。',
+      info:[['待安装版本','1.6.1（build 161）',true]],
+      hint:'本应用不会自行跳转或修改系统权限；授权后回到这里继续安装。',
+      actions:[['去设置','primary']], notes:'keep',
+      why:'用户要去系统设置再回来：沿用上次展开状态，避免返回后内容跳动。'},
+    failed: {tone:'danger', ico:'alert', title:'操作没有完成',
+      error:'网络连接中断，自动重试已结束。',
+      info:[['当前版本','1.6.0（build 160）'],['新版本','1.6.1（build 161）',true]],
+      hint:'当前已安装的版本未受影响，可点击「重试」再试一次。',
+      actions:[['重试','primary','retry']], notes:'summary',
+      why:'失败时用户只关心原因与重试：卡片保持摘要，不与错误信息争抢注意力。'},
+    cancelled: {tone:'muted', ico:'cancel', title:'已取消下载',
+      sub:'当前版本未受影响；需要时可重新下载更新。',
+      info:[['当前版本','1.6.0（build 160）'],['新版本','1.6.1（build 161）',true]],
+      hint:'已取消下载，需要时可重新点击下载。',
+      actions:[['下载更新','primary','download']], notes:'summary',
+      why:'已取消等价于回到「是否重新下载」：摘要足够，展开留给用户主动操作。'}
+  };
+
+  const state = {phase:'available', data:'structured', size:'desktop', touched:null, all:false};
+  const LIMIT_GROUP = 3, LIMIT_GROUP_MAX = 8, LIMIT_HL = 3;
+
+  const totalItems = d => d.kind === 'structured' ? d.groups.reduce((n,g) => n + g.items.length, 0) : (d.plain || []).length;
+
+  function notesLevel() {
+    const p = phases[state.phase];
+    if (state.touched) return state.touched;
+    return p.notes === 'keep' ? 'summary' : p.notes;
+  }
+
+  function renderNotes() {
+    const d = datasets[state.data];
+    const level = notesLevel();
+    const open = level === 'full';
+    const ver = 'v1.6.1';
+    const total = totalItems(d);
+    const link = `<a class="link" href="#release" id="releaseLink" aria-label="查看版本说明（打开官方发布页）">${icon('out')}查看版本说明</a>`;
+
+    let head = `<div class="notesHead"><h4 id="notesTitle">本次更新</h4><span class="ver">${ver}</span><span class="sp"></span>`;
+    if (d.kind !== 'empty') {
+      head += `<button class="link" id="notesToggle" aria-expanded="${open}" aria-controls="notesBody">${icon('chev')}${open ? '收起' : '展开全部更新内容'}</button>`;
+    }
+    head += '</div>';
+
+    let body = '';
+    if (d.kind === 'empty') {
+      body = `<div class="notesBody"><p class="empty">暂无更新说明。${link}</p></div>`;
+      $('notes').innerHTML = head + body;
+      return;
+    }
+
+    let inner = '';
+    if (d.kind === 'structured') {
+      inner += `<p class="hlTitle">亮点</p><ul class="hl">${d.highlights.slice(0, LIMIT_HL).map(t => `<li>${esc(t)}</li>`).join('')}</ul>`;
+    } else {
+      inner += `<p class="plainNote">以下内容摘自发布说明原文。</p>`;
+    }
+
+    const groups = d.kind === 'structured' ? d.groups : [{title:'更新内容', items:d.plain}];
+    const shown = state.all ? LIMIT_GROUP_MAX : LIMIT_GROUP;
+    const cols = groups.length >= 3 ? '3' : '1';
+    inner += `<div class="groups" data-cols="${cols}">` + groups.map(g => {
+      const items = g.items.slice(0, shown);
+      const overflow = Math.max(0, g.items.length - items.length);
+      return `<div class="grp"><h5>${esc(g.title)}（${g.items.length}）</h5><ul>${items.map(t => `<li><span>${esc(t)}</span></li>`).join('')}</ul>${overflow ? `<p class="tail">其余 ${overflow} 条见完整说明</p>` : ''}</div>`;
+    }).join('') + '</div>';
+
+    const needMore = !state.all && groups.some(g => g.items.length > LIMIT_GROUP);
+    inner += `<div class="more">` +
+      (needMore ? `<button class="link" id="moreBtn">展开全部 ${total} 条</button>` : '') +
+      link + `</div>`;
+
+    body = `<div class="notesBody" id="notesBody"${open ? '' : ' hidden'}>${inner}</div>`;
+    $('notes').innerHTML = head + body;
+    $('notes').classList.toggle('clamp', !state.all);
+    const toggle = $('notesToggle');
+    if (toggle) toggle.querySelector('svg').style.transform = open ? 'rotate(180deg)' : '';
+  }
+
+  function render() {
+    const p = phases[state.phase];
+    const d = datasets[state.data];
+
+    document.querySelectorAll('[data-phase]').forEach(b => b.setAttribute('aria-pressed', b.dataset.phase === state.phase));
+    document.querySelectorAll('[data-data]').forEach(b => b.setAttribute('aria-pressed', b.dataset.data === state.data));
+    document.querySelectorAll('[data-size]').forEach(b => b.setAttribute('aria-pressed', b.dataset.size === state.size));
+    $('frame').dataset.size = state.size;
+    $('sizeCaption').textContent = {phone:'手机 390 · 单列', tablet:'平板 820 · 单列', desktop:'桌面 850 · 分组并排'}[state.size];
+
+    $('status').dataset.tone = p.tone;
+    $('status').innerHTML = `<span class="ico">${p.spin ? '<span class="spin" aria-hidden="true"></span>' : icon(p.ico)}</span>` +
+      `<div><h4>${esc(p.title)}</h4>${p.sub ? `<p>${esc(p.sub)}</p>` : ''}</div>`;
+
+    let body = '';
+    if (p.error) body += `<div class="errorBox" role="alert">${esc(p.error)}</div>`;
+    if (p.info) {
+      body += `<dl class="info">` + p.info.map(([k,v,emph]) =>
+        `<div><dt>${esc(k)}</dt><dd${emph ? ' data-emph="true"' : ''}>${esc(v)}</dd></div>`).join('') + `</dl>`;
+    }
+    if (p.progress) {
+      const pr = p.progress;
+      body += `<div class="info"><div class="progressTop"><span>${esc(pr.label)}</span><strong>${pr.percent}%</strong></div>` +
+        `<span class="track" role="progressbar" aria-label="更新包下载进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pr.percent}" aria-valuetext="${pr.percent}%，${esc(pr.bytes)}" style="--amount:${pr.percent}%"></span>` +
+        `<p>${esc(pr.bytes)}</p></div>`;
+    }
+    $('body').innerHTML = body;
+
+    renderNotes();
+
+    $('hint').textContent = p.hint || '';
+    $('hint').hidden = !p.hint;
+
+    $('actions').innerHTML = p.actions.map(([label, style, sym]) => {
+      if (style === 'meter') return `<span class="action meter" aria-hidden="true" data-label="${label}" style="--amount:${p.progress ? p.progress.percent : 0}%">${label}</span>`;
+      const cls = style.replace(' disabled','');
+      const dis = style.includes('disabled') ? ' disabled' : '';
+      return `<button class="action ${cls}"${dis} data-action="${label}">${sym ? icon(sym) : ''}${label}</button>`;
+    }).join('');
+
+    const level = notesLevel();
+    const rows = [
+      ['默认展开级别', level === 'full' ? '完整（亮点 + 分组）' : '摘要（仅亮点 + 入口）'],
+      ['设计理由', p.why],
+      ['说明数据', {structured:'结构化：亮点 3 条 + 三组各 3 条', long:'超长：三组共 20 条，含超过 2 行的长条目', plain:'无结构化字段：仅有发布说明原文，按行拆成「更新内容」单组，不显示亮点', empty:'说明为空：只显示「暂无更新说明」与入口'}[state.data]],
+      ['条数上限', `每组默认 ${LIMIT_GROUP} 条，展开后每组最多 ${LIMIT_GROUP_MAX} 条；亮点最多 ${LIMIT_HL} 条`],
+      ['用户操作', state.touched ? '已记录用户的手动展开 / 收起，跨阶段保持' : '用户尚未手动操作，按阶段默认值']
+    ];
+    $('spec').innerHTML = `<h3>${esc(p.title)}</h3><dl>` +
+      rows.map(([k,v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join('') + `</dl>` +
+      `<ul><li>卡片位置固定：状态行 → 版本信息卡或进度卡 → 本次更新 → 提示文案 → 动作按钮，阶段切换时不跳动。</li>` +
+      `<li>卡片不抢焦点、不自动播报长内容；展开 / 收起后焦点留在同一按钮。</li>` +
+      `<li>「查看版本说明」与 settings-module 稿的入口文案一致。</li></ul>`;
+  }
+
+  document.addEventListener('click', event => {
+    const el = event.target.closest('button, a');
+    if (!el) return;
+    const {themeChoice, phase, data, size, action} = el.dataset;
+    if (themeChoice) {
+      document.documentElement.dataset.theme = themeChoice;
+      document.querySelectorAll('[data-theme-choice]').forEach(b => b.setAttribute('aria-pressed', b === el));
+      $('live').textContent = '已切换到' + el.textContent;
+      return;
+    }
+    if (phase) { state.phase = phase; state.all = false; render(); $('live').textContent = phases[phase].title + '。' + (notesLevel() === 'full' ? '本次更新已展开。' : '本次更新为摘要。'); return; }
+    if (data) { state.data = data; state.all = false; render(); $('live').textContent = '已切换说明数据。'; return; }
+    if (size) { state.size = size; render(); $('live').textContent = '预览宽度 ' + el.textContent; return; }
+    if (el.id === 'notesToggle') {
+      state.touched = notesLevel() === 'full' ? 'summary' : 'full';
+      const wasOpen = el.getAttribute('aria-expanded') === 'true';
+      render();
+      const again = $('notesToggle');
+      if (again) again.focus({preventScroll:true});
+      $('live').textContent = wasOpen ? '已收起更新内容。' : '已展开全部更新内容。';
+      return;
+    }
+    if (el.id === 'moreBtn') {
+      state.all = true;
+      render();
+      const again = $('notesToggle');
+      if (again) again.focus({preventScroll:true});
+      $('live').textContent = '已展开全部更新内容。';
+      return;
+    }
+    if (el.id === 'releaseLink') {
+      event.preventDefault();
+      $('live').textContent = '演示：实际使用时打开官方发布页。';
+      $('hint').hidden = false;
+      $('hint').textContent = '演示到此为止：实际使用时会打开官方发布页查看完整说明。';
+      return;
+    }
+    if (action) {
+      const next = {下载更新:'downloading', '38%':'downloading', 取消下载:'cancelled', 安装更新:'installing', 重试:'downloading', 去设置:'permission'}[action];
+      $('live').textContent = '演示：点击「' + action + '」' + (next ? '，进入「' + phases[next].title + '」' : '') + '。';
+      if (next && state.phase !== next) { state.phase = next; state.all = false; render(); }
+    }
+  });
+
+  render();
+</script>
+</body>
+</html>

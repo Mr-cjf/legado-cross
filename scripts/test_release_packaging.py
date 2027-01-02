@@ -1596,5 +1596,198 @@ class SinglePlatformReleaseTest(unittest.TestCase):
         self.assertIn("本次无新构建平台可更新", str(caught.exception))
 
 
+class ReleaseNotesUserFacingTest(unittest.TestCase):
+    """发布说明的用户向筛选、去重、三级分组与上限。"""
+
+    def render(self, changes):
+        return auto_release.render_notes(
+            semver=SEMVER,
+            version_full=VERSION_FULL,
+            run_id="1",
+            run_url=f"https://github.com/{REPO}/actions/runs/1",
+            head_sha=HEAD_SHA,
+            changes=changes,
+            verification="合并校验和 artifact 与三端产物逐条一致",
+            selected_platforms=("android", "windows", "linux"),
+        )
+
+    def test_筛选只保留_feat_fix_perf_refactor_并去掉前缀与_scope(self):
+        messages = [
+            "feat(reader): 支持自定义阅读主题\n\n详情",
+            "fix: 修复章节加载失败 (#12)",
+            "perf: 提升长列表滚动帧率",
+            "refactor(core)!: 重构缓存层",
+            "chore: 更新依赖",
+            "docs: 更新 README",
+            "test: 补充测试",
+            "ci: 调整工作流",
+            "style: 格式化代码",
+            "build: 升级构建脚本",
+            "release: 1.0.43",
+            "1.0.43",
+            "Merge pull request #144 from Mr-cjf/release/1.0.43\n\nfeat: 被合并进来的标题",
+            "Merge branch 'main' into dev",
+            "无前缀的普通提交标题",
+        ]
+        kept = [
+            entry
+            for entry in (auto_release.parse_user_change(m) for m in messages)
+            if entry is not None
+        ]
+        self.assertEqual(
+            [(entry.kind, entry.text, entry.pr) for entry in kept],
+            [
+                ("feat", "支持自定义阅读主题", ""),
+                ("fix", "修复章节加载失败", "12"),
+                ("perf", "提升长列表滚动帧率", ""),
+                ("refactor", "重构缓存层", ""),
+            ],
+        )
+
+    def test_单条标题限长(self):
+        entry = auto_release.parse_user_change("feat: " + "超长标题" * 40)
+        self.assertIsNotNone(entry)
+        self.assertEqual(len(entry.text), auto_release.MAX_CHANGE_TITLE_LENGTH)
+        self.assertTrue(entry.text.endswith("…"))
+
+    def test_collect_changes_按_PR_编号与标题去重并限量追加链接(self):
+        messages = [
+            "feat(reader): 新功能 A (#11)",
+            "feat: 新功能 A",
+            "fix: 修复 B (#12)",
+            "fix!: 修复 B (#13)",
+            "perf: 更快 C (#12)",
+            "refactor: 更稳 D",
+            "chore: 杂务",
+            "docs: 文档",
+            "Merge pull request #20 from x/y\n\nfeat: 不应出现",
+        ]
+        compare = {
+            "total_commits": len(messages),
+            "commits": [{"commit": {"message": message}} for message in messages],
+        }
+        with mock.patch.object(
+            auto_release,
+            "run_command",
+            return_value=subprocess.CompletedProcess(
+                ["gh"], 0, stdout="v1.0.0\n", stderr=""
+            ),
+        ), mock.patch.object(auto_release, "gh_json", return_value=compare):
+            entries = auto_release.collect_changes(REPO, HEAD_SHA, SEMVER)
+            limited = auto_release.collect_changes(
+                REPO, HEAD_SHA, SEMVER, max_entries=2
+            )
+
+        self.assertEqual(
+            [(entry.kind, entry.text, entry.pr) for entry in entries],
+            [
+                ("feat", "新功能 A", "11"),
+                ("fix", "修复 B", "12"),
+                ("refactor", "更稳 D", ""),
+            ],
+        )
+        self.assertEqual(
+            [(entry.kind, entry.text) for entry in limited[:2]],
+            [("feat", "新功能 A"), ("fix", "修复 B")],
+        )
+        self.assertEqual(limited[2].kind, "more")
+        self.assertIn(
+            f"https://github.com/{REPO}/compare/v1.0.0...{HEAD_SHA}",
+            limited[2].text,
+        )
+
+    def test_collect_changes_提交列表被_API_截断时追加链接(self):
+        compare = {
+            "total_commits": 150,
+            "commits": [{"commit": {"message": "feat: 新功能 A"}}],
+        }
+        with mock.patch.object(
+            auto_release,
+            "run_command",
+            return_value=subprocess.CompletedProcess(
+                ["gh"], 0, stdout="v1.0.0\n", stderr=""
+            ),
+        ), mock.patch.object(auto_release, "gh_json", return_value=compare):
+            entries = auto_release.collect_changes(REPO, HEAD_SHA, SEMVER)
+        self.assertEqual([entry.kind for entry in entries], ["feat", "more"])
+        self.assertIn("其余提交见 [提交历史]", entries[1].text)
+
+    def test_三级小节_亮点取_feat_前三条且与更新内容不重复(self):
+        changes = [
+            auto_release.ChangeEntry("feat", "亮点一"),
+            auto_release.ChangeEntry("feat", "亮点二"),
+            auto_release.ChangeEntry("fix", "修复一"),
+            auto_release.ChangeEntry("feat", "亮点三"),
+            auto_release.ChangeEntry("feat", "普通更新一"),
+            auto_release.ChangeEntry("perf", "性能提升"),
+            auto_release.ChangeEntry("refactor", "内部重构"),
+            auto_release.ChangeEntry("fix", "修复二"),
+        ]
+        notes = self.render(changes)
+        self.assertIn("## 本版更新", notes)
+        self.assertIn("### 亮点\n\n- 亮点一\n- 亮点二\n- 亮点三\n", notes)
+        self.assertIn(
+            "### 更新内容\n\n- 普通更新一\n- 性能提升\n- 内部重构\n", notes
+        )
+        self.assertIn("### 修复\n\n- 修复一\n- 修复二\n", notes)
+        self.assertEqual(notes.count("- 亮点一"), 1)
+        self.assertLess(notes.index("### 亮点"), notes.index("### 更新内容"))
+        self.assertLess(notes.index("### 更新内容"), notes.index("### 修复"))
+        self.assertLess(notes.index("### 修复"), notes.index("## 下载资产"))
+
+    def test_无_feat_时省略亮点小节且旧字符串调用兼容(self):
+        notes = self.render(
+            [
+                "修复若干问题",
+                "fix: 修复崩溃 (#5)",
+                "perf: 更快",
+                "chore: 升级依赖",
+                "docs: 更新文档",
+                "Merge pull request #9 from a/b",
+            ]
+        )
+        self.assertNotIn("### 亮点", notes)
+        self.assertNotIn("feat:", notes)
+        self.assertNotIn("(#5)", notes)
+        self.assertNotIn("升级依赖", notes)
+        self.assertNotIn("更新文档", notes)
+        self.assertNotIn("Merge pull request", notes)
+        self.assertIn("### 更新内容\n\n- 修复若干问题\n- 更快\n", notes)
+        self.assertIn("### 修复\n\n- 修复崩溃\n", notes)
+
+    def test_分组上限_亮点3_更新内容3_修复5_并保留截断链接(self):
+        changes = [auto_release.ChangeEntry("feat", f"功能{i}") for i in range(1, 6)]
+        changes += [auto_release.ChangeEntry("perf", f"性能{i}") for i in range(1, 4)]
+        changes += [auto_release.ChangeEntry("fix", f"修复{i}") for i in range(1, 8)]
+        changes += [
+            auto_release.ChangeEntry("more", "其余提交见 [提交历史](https://example.com)")
+        ]
+        notes = self.render(changes)
+        for item in ("功能1", "功能2", "功能3", "功能4", "功能5", "性能1", "修复1", "修复5"):
+            self.assertIn(f"- {item}\n", notes)
+        for item in ("性能2", "性能3", "修复6", "修复7"):
+            self.assertNotIn(f"- {item}\n", notes)
+        self.assertIn("- 其余提交见 [提交历史](https://example.com)\n", notes)
+        self.assertLess(notes.index("### 修复"), notes.index("- 其余提交见"))
+
+    def test_空变更保留兜底说明且不输出三级小节(self):
+        notes = self.render([])
+        self.assertIn("## 本版更新\n\n- 本次发布的提交列表见构建运行链接。\n", notes)
+        self.assertNotIn("### 亮点", notes)
+        self.assertNotIn("### 更新内容", notes)
+        self.assertNotIn("### 修复", notes)
+
+    def test_生成的说明可被_docs_sync_摘要优先取亮点(self):
+        notes = self.render(
+            [
+                auto_release.ChangeEntry("feat", "亮点一"),
+                auto_release.ChangeEntry("feat", "亮点二"),
+                auto_release.ChangeEntry("feat", "亮点三"),
+                auto_release.ChangeEntry("fix", "修复一"),
+            ]
+        )
+        self.assertEqual(docs_sync.extract_summary(notes), "亮点一；亮点二")
+
+
 if __name__ == "__main__":
     unittest.main()

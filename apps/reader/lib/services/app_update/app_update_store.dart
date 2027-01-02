@@ -19,11 +19,15 @@
 ///   "nextRetryAt": 1798804802000,
 ///   "lastCheckedAt": 1798804740000,
 ///   "lastPromptedTag": "v1.2.3+45",
-///   "errorCode": "network"
+///   "errorCode": "network",
+///   "highlights": ["亮点一", "亮点二"],
+///   "updates": ["更新内容一"],
+///   "fixes": ["修复一"]
 /// }
 /// ```
-/// 时间字段（`nextRetryAt`、`lastCheckedAt`）以 Unix 毫秒整数保存并解码为 UTC，
-/// 避免时区与格式歧义。
+/// `highlights` / `updates` / `fixes` 为目标发行版的更新说明（旧状态文件缺失时
+/// 默认空数组）；时间字段（`nextRetryAt`、`lastCheckedAt`）以 Unix 毫秒整数保存
+/// 并解码为 UTC，避免时区与格式歧义。
 ///
 /// 断点续传所需的 ETag、`.part` 分片路径与分片元数据由下载器在
 /// `<partPath>.json` 元数据中按资产身份维护（见 `app_update_downloader.dart`），
@@ -75,6 +79,9 @@ class AppUpdatePersistedState {
     this.lastCheckedAt,
     this.lastPromptedTag,
     this.errorCode,
+    this.highlights = const <String>[],
+    this.updates = const <String>[],
+    this.fixes = const <String>[],
   }) : assert(retryCount >= 0 && retryCount <= AppUpdateRetryState.maxRetries),
        assert(receivedBytes >= 0);
 
@@ -126,6 +133,15 @@ class AppUpdatePersistedState {
   /// 最近一次失败的错误码（不含路径或密钥）。
   final String? errorCode;
 
+  /// 目标发行版的亮点列表（缺失时为空）。
+  final List<String> highlights;
+
+  /// 目标发行版的更新内容列表（缺失时为空）。
+  final List<String> updates;
+
+  /// 目标发行版的修复列表（缺失时为空）。
+  final List<String> fixes;
+
   /// 与持久化字段互通的纯重试状态视图。
   AppUpdateRetryState get retryState =>
       AppUpdateRetryState(retryCount: retryCount, nextRetryAt: nextRetryAt);
@@ -155,6 +171,9 @@ class AppUpdatePersistedState {
     Object? lastCheckedAt = _unset,
     Object? lastPromptedTag = _unset,
     Object? errorCode = _unset,
+    List<String>? highlights,
+    List<String>? updates,
+    List<String>? fixes,
   }) => AppUpdatePersistedState(
     platform: identical(platform, _unset) ? this.platform : platform as String?,
     version: identical(version, _unset) ? this.version : version as String?,
@@ -189,6 +208,9 @@ class AppUpdatePersistedState {
     errorCode: identical(errorCode, _unset)
         ? this.errorCode
         : errorCode as String?,
+    highlights: highlights ?? this.highlights,
+    updates: updates ?? this.updates,
+    fixes: fixes ?? this.fixes,
   );
 
   /// 序列化为 JSON 字段（不含顶层 `schemaVersion`，由 [AppUpdateStore] 封装）。
@@ -209,14 +231,19 @@ class AppUpdatePersistedState {
     'lastCheckedAt': lastCheckedAt?.millisecondsSinceEpoch,
     'lastPromptedTag': lastPromptedTag,
     'errorCode': errorCode,
+    'highlights': highlights,
+    'updates': updates,
+    'fixes': fixes,
   };
 
   /// 从 JSON 字段反序列化（忽略未知字段，包括顶层 `schemaVersion`）。
   ///
   /// 缺失或 `null` 的字段使用安全默认：可空字段为 `null`，`receivedBytes = 0`、
-  /// `userDownloadAuthorized = false`、`retryCount = 0`。
+  /// `userDownloadAuthorized = false`、`retryCount = 0`，`highlights` / `updates` /
+  /// `fixes` 为空数组。
   /// 字段类型不符或数值越界（`receivedBytes < 0`、`build < 0`、
-  /// `assetSize <= 0`、`retryCount` 不在 0..3）时抛出 [FormatException]。
+  /// `assetSize <= 0`、`retryCount` 不在 0..3、说明字段不是字符串数组）时抛出
+  /// [FormatException]。
   factory AppUpdatePersistedState.fromJson(Map<String, Object?> json) {
     final retry = AppUpdateRetryState.fromJson(json);
     final receivedBytes = _readInt(json, 'receivedBytes') ?? 0;
@@ -252,6 +279,9 @@ class AppUpdatePersistedState {
       lastCheckedAt: _readTimestamp(json, 'lastCheckedAt'),
       lastPromptedTag: _readString(json, 'lastPromptedTag'),
       errorCode: _readString(json, 'errorCode'),
+      highlights: _readStringList(json, 'highlights'),
+      updates: _readStringList(json, 'updates'),
+      fixes: _readStringList(json, 'fixes'),
     );
   }
 
@@ -275,7 +305,10 @@ class AppUpdatePersistedState {
       other.lastCheckedAt?.millisecondsSinceEpoch ==
           lastCheckedAt?.millisecondsSinceEpoch &&
       other.lastPromptedTag == lastPromptedTag &&
-      other.errorCode == errorCode;
+      other.errorCode == errorCode &&
+      _sameStringList(other.highlights, highlights) &&
+      _sameStringList(other.updates, updates) &&
+      _sameStringList(other.fixes, fixes);
 
   @override
   int get hashCode => Object.hashAll(<Object?>[
@@ -295,6 +328,9 @@ class AppUpdatePersistedState {
     lastCheckedAt?.millisecondsSinceEpoch,
     lastPromptedTag,
     errorCode,
+    Object.hashAll(highlights),
+    Object.hashAll(updates),
+    Object.hashAll(fixes),
   ]);
 
   @override
@@ -302,7 +338,8 @@ class AppUpdatePersistedState {
       'AppUpdatePersistedState(platform: $platform, version: $version, '
       'build: $build, tag: $tag, phase: $phase, operation: $operation, '
       'receivedBytes: $receivedBytes, retryCount: $retryCount, '
-      'nextRetryAt: $nextRetryAt, errorCode: $errorCode)';
+      'nextRetryAt: $nextRetryAt, errorCode: $errorCode, '
+      'highlights: $highlights, updates: $updates, fixes: $fixes)';
 }
 
 /// [AppUpdateStore.load] 的结果。
@@ -522,4 +559,29 @@ DateTime? _readTimestamp(Map<String, Object?> json, String key) {
   if (raw == null) return null;
   if (raw is int) return DateTime.fromMillisecondsSinceEpoch(raw, isUtc: true);
   throw FormatException('字段 $key 必须是 Unix 毫秒整数或 null，实际为 ${raw.runtimeType}');
+}
+
+List<String> _readStringList(Map<String, Object?> json, String key) {
+  final raw = json[key];
+  if (raw == null) return const <String>[];
+  if (raw is! List) {
+    throw FormatException('字段 $key 必须是字符串数组，实际为 ${raw.runtimeType}');
+  }
+  final result = <String>[];
+  for (final item in raw) {
+    if (item is! String) {
+      throw FormatException('字段 $key 的元素必须是字符串，实际为 ${item.runtimeType}');
+    }
+    result.add(item);
+  }
+  return List<String>.unmodifiable(result);
+}
+
+bool _sameStringList(List<String> a, List<String> b) {
+  if (identical(a, b)) return true;
+  if (a.length != b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    if (a[i] != b[i]) return false;
+  }
+  return true;
 }

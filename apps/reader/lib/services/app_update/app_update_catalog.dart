@@ -417,12 +417,13 @@ final class AppUpdateCatalog {
     final release = candidate.release;
     final version = candidate.version;
     final tag = release.tag;
+    final notes = AppReleaseNotes.tryParseBody(release.body);
     if (!isValidAppReleaseTag(tag)) {
       throw const AppUpdateException('新版本标签信息无效');
     }
     final assetName = platform.assetName;
     if (assetName == null) {
-      return _buildExternalRelease(candidate);
+      return _buildExternalRelease(candidate, notes);
     }
     final label = platform.assetLabel!;
     final matches = release.assets
@@ -460,12 +461,16 @@ final class AppUpdateCatalog {
       url: Uri.parse(appUpdateAssetUrl(tag, assetName)),
       sizeBytes: size,
       sha256: sha256,
+      notes: notes,
     );
   }
 
   /// iOS：发布页外链发行，仅要求发布体版本标记 + 官方预览 tag
   /// （`preview-<7 位小写十六进制>`），不要求任何应用内资产。
-  AppRelease _buildExternalRelease(_ReleaseCandidate candidate) {
+  AppRelease _buildExternalRelease(
+    _ReleaseCandidate candidate,
+    AppReleaseNotes? notes,
+  ) {
     final release = candidate.release;
     final tag = release.tag;
     if (!isValidAppPreviewTag(tag)) {
@@ -477,6 +482,7 @@ final class AppUpdateCatalog {
     return AppRelease.externalReleasePage(
       version: AppVersion(candidate.version.canonical, candidate.version.build),
       tag: tag,
+      notes: notes,
     );
   }
 

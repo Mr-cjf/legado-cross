@@ -53,6 +53,15 @@ class AppUpdateDialog extends StatefulWidget {
   static const ValueKey<String> progressLabelKey =
       SettingsAppUpdateSection.progressLabelKey;
   static const ValueKey<String> errorKey = SettingsAppUpdateSection.errorKey;
+  static const ValueKey<String> notesCardKey =
+      AppUpdateStatusBody.notesCardKey;
+  static const ValueKey<String> notesToggleKey =
+      AppUpdateStatusBody.notesToggleKey;
+  static const ValueKey<String> notesExpandAllKey =
+      AppUpdateStatusBody.notesExpandAllKey;
+  static const ValueKey<String> notesReleaseLinkKey =
+      AppUpdateStatusBody.notesReleaseLinkKey;
+  static const ValueKey<String> notesEmptyKey = AppUpdateStatusBody.notesEmptyKey;
 
   /// 打开对话框时是否需要主动发起一次手动检查。
   ///
