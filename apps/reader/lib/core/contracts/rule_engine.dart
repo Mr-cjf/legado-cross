@@ -336,6 +336,10 @@ class RuleContext {
     this.src,
     this.nextChapterUrl,
     this.chapters = const <Map<String, dynamic>>[],
+    this.rssArticle = false,
+    this.fromBookInfo = false,
+    this.paraIndex = 0,
+    this.paraData,
     this.jsLib,
   });
 
@@ -471,6 +475,24 @@ class RuleContext {
   /// 数组注入，脚本写入不回写宿主。
   final List<Map<String, dynamic>> chapters;
 
+  /// Legado 全局 `rssArticle`：当前求值是否处于 RSS 文章解析上下文。
+  ///
+  /// 默认 false；求值器注入同名布尔全局（`fromBookInfo` 等同样注入），
+  /// 脚本引用不再抛 ReferenceError，写入不回写宿主。
+  final bool rssArticle;
+
+  /// Legado 全局 `fromBookInfo` / `isFromBookInfo`：当前求值是否来自书籍详情页规则。
+  ///
+  /// 默认 false；`SourceParser` 在 `ruleBookInfo` 阶段传入 true，求值器注入
+  /// 同名布尔全局（同时注入别名 `isFromBookInfo`）。
+  final bool fromBookInfo;
+
+  /// Legado 全局 `paraIndex`：当前段落序号（无段落上下文时为 0）。
+  final int paraIndex;
+
+  /// Legado 全局 `paraData`：当前段落文本（未提供时为 null，求值器注入空串）。
+  final String? paraData;
+
   /// 书源内联库脚本文本（`jsLib`），供求值器注入共享 JS 库。
   ///
   /// 仅在书源真实配置了 `jsLib` 时非空；不包含敏感上下文。
@@ -502,6 +524,10 @@ class RuleContext {
     src: src,
     nextChapterUrl: nextChapterUrl,
     chapters: chapters,
+    rssArticle: rssArticle,
+    fromBookInfo: fromBookInfo,
+    paraIndex: paraIndex,
+    paraData: paraData,
     jsLib: jsLib,
   );
 
@@ -532,6 +558,10 @@ class RuleContext {
     src: src,
     nextChapterUrl: nextChapterUrl,
     chapters: chapters,
+    rssArticle: rssArticle,
+    fromBookInfo: fromBookInfo,
+    paraIndex: paraIndex,
+    paraData: paraData,
     jsLib: jsLib,
   );
 
@@ -562,6 +592,10 @@ class RuleContext {
     src: src,
     nextChapterUrl: nextChapterUrl,
     chapters: chapters,
+    rssArticle: rssArticle,
+    fromBookInfo: fromBookInfo,
+    paraIndex: paraIndex,
+    paraData: paraData,
     jsLib: jsLib,
   );
 
@@ -592,6 +626,10 @@ class RuleContext {
     src: src,
     nextChapterUrl: nextChapterUrl,
     chapters: chapters,
+    rssArticle: rssArticle,
+    fromBookInfo: fromBookInfo,
+    paraIndex: paraIndex,
+    paraData: paraData,
     jsLib: jsLib,
   );
 
@@ -621,6 +659,10 @@ class RuleContext {
     src: src,
     nextChapterUrl: nextChapterUrl,
     chapters: chapters,
+    rssArticle: rssArticle,
+    fromBookInfo: fromBookInfo,
+    paraIndex: paraIndex,
+    paraData: paraData,
     jsLib: jsLib,
   );
 
@@ -633,6 +675,10 @@ class RuleContext {
     String? src,
     String? nextChapterUrl,
     List<Map<String, dynamic>>? chapters,
+    bool? rssArticle,
+    bool? fromBookInfo,
+    int? paraIndex,
+    String? paraData,
   }) => RuleContext(
     baseUrl: baseUrl,
     sourceKey: sourceKey,
@@ -659,6 +705,10 @@ class RuleContext {
     src: src ?? this.src,
     nextChapterUrl: nextChapterUrl ?? this.nextChapterUrl,
     chapters: chapters ?? this.chapters,
+    rssArticle: rssArticle ?? this.rssArticle,
+    fromBookInfo: fromBookInfo ?? this.fromBookInfo,
+    paraIndex: paraIndex ?? this.paraIndex,
+    paraData: paraData ?? this.paraData,
     jsLib: jsLib,
   );
 }
