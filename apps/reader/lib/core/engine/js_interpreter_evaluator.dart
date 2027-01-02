@@ -53,7 +53,9 @@
 ///   `removeLoginHeader()` / `putLoginInfo()` / `removeLoginInfo()` /
 ///   `getHeaderMap(includeLogin)` / `getTag()` / `login()` 始终注入：显式注入
 ///   [JsSourceLoginStore] 时写入落到当前内部 `sourceKey` 并在求值末等待落盘，
-///   `login()` 固定返回 `E_CAPABILITY_UNSUPPORTED`；
+///   `login()` 固定返回 `E_CAPABILITY_UNSUPPORTED`；`java.getSource()` 返回
+///   同一 [buildJsSourceBridge] 只读快照对象（与 `source` 全局同一口径与
+///   同一份状态）、`java.getTag()` 复用 `source.getTag()` 同一实现；
 /// - 书级变量桥 `book`（见 [buildJsBookGlobal] / `js_reading_context.dart`）：
 ///   每次求值按 `RuleContext.book` 投影重建 `book` 全局（含 `name` /
 ///   `bookUrl` / `tocUrl` / `coverUrl` 只读字段与 `variable` / `getVariable` /
@@ -116,6 +118,14 @@
 ///   `code()`，见 [buildJsSourceResponseObject]），对象在来源校验、响应头
 ///   白名单过滤与限额检查之后构造。`java.ajax` 仍返回正文文本，
 ///   `java.connect` 保持既有脱敏字段映射不变；
+/// - 同一安全上下文下同时开放 `java.head(url[, headers[, timeoutMs]])`
+///   （HEAD 请求，返回与 `get` / `post` 同形态的只读响应对象；headers 兼容
+///   对象与 JSON 对象文本，timeoutMs 只能收紧默认超时）、
+///   `java.ajaxAll(urlList[, skipRateLimit])`（并发受限批量 GET，返回与输入
+///   等长且保序的正文数组，单项失败按空串占位并上报脱敏诊断）与
+///   `java.ajaxTestAll(urlList[, timeoutMs[, skipRateLimit]])`（批量测速，
+///   返回与输入等长的耗时毫秒数组，失败/超时按 `-1` 占位）；三者与 `ajax` /
+///   `get` / `post` 共用同一份目标校验、请求预算与响应限额；
 /// - 受限 WebView 宿主桥 `java.webView(html, url, js)`：仅在显式注入
 ///   [webView] 且书源基址可校验时绑定，见 [JsWebViewBridge]。只渲染调用方
 ///   已加载的 HTML，基准地址必须与书源同源，未支持的签名/平台与超限一律
@@ -130,7 +140,8 @@
 /// 求值前对实际 JS 代码调用 [adaptLegacyHostExpression]（位于任何 IIFE
 /// 包裹之前），只为受支持的旧式同步宿主写法注入 `await`：`java.ajax`、
 /// `java.connect`（含 `.getBody()` / `.body` 成员链，改写为
-/// `(await java.connect(...)).getBody()`）与 `java.startBrowserAwait`；
+/// `(await java.connect(...)).getBody()`）、`java.head`、`java.ajaxAll`、
+/// `java.ajaxTestAll` 与 `java.startBrowserAwait`；
 /// 普通 JS、已有 `await` 与同步工具原样保留。
 ///
 /// 求值统一走异步入口 [JSInterpreter.evalAsyncToDart]：单次执行不重放，
@@ -678,9 +689,17 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
         asyncHost.bindAll(<String, JsAsyncHandler>{
           'ajax': httpBridge.bridgeFor('ajax'),
           'connect': httpBridge.bridgeFor('connect'),
-          // `post` 返回只读响应对象（body()/header(name)/code()）；
+          // `post` / `head` 返回只读响应对象（body()/header(name)/code()）；
           // 响应头剔除与不可公开响应的诊断以 (错误码, 固定成员名) 上报。
           'post': httpBridge.bridgeFor('post', onDenied: onHostError),
+          'head': httpBridge.bridgeFor('head', onDenied: onHostError),
+          // `ajaxAll` / `ajaxTestAll`：批量正文数组 / 批量测速（毫秒）数组，
+          // 单项失败按空串 / -1 占位并以 (错误码, 固定成员名) 上报诊断。
+          'ajaxAll': httpBridge.bridgeFor('ajaxAll', onDenied: onHostError),
+          'ajaxTestAll': httpBridge.bridgeFor(
+            'ajaxTestAll',
+            onDenied: onHostError,
+          ),
         }),
       );
       // 网络 `get` 只绑定一次为受限 [JSNativeFunction]，由变量桥按形态派发；
@@ -735,6 +754,29 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
     if (toast != null || enableToast) {
       javaBridge.addAll(buildJsToastBridge(onToast: toast));
     }
+    // 书源只读快照：`source` 全局与 `java.getSource()` / `java.getTag()` 共用
+    // 同一份 [buildJsSourceBridge] 快照口径（`getSource()` 返回该快照对象，
+    // `getTag()` 复用 `source.getTag()` 同一实现），均不发起任何 IO。
+    final sourceBridge = buildJsSourceBridge(
+      bookSourceUrl: context.sourceUrl ?? context.sourceKey ?? '',
+      variable: context.sourceVariable,
+      loginUrl: context.sourceLoginUrl,
+      baseUrl: context.baseUrl,
+      sourceKey: context.sourceKey,
+      enabledCookieJar: context.sourceEnabledCookieJar,
+      headers: context.sourceHeaders,
+      sourceName: context.sourceName,
+      loginHeader: context.sourceLoginHeader,
+      loginInfo: context.sourceLoginInfo,
+      variableStore: variableStore,
+      loginStore: loginStore,
+      onHostError: onHostError,
+    );
+    // `java.getSource()`：返回书源只读快照对象（与 `source` 全局同一口径、
+    // 同一份状态；脚本改返回对象只影响本次求值的 JS 副本，不回写宿主）；
+    // `java.getTag()`：复用 `source.getTag()`（书源名称，未配置时为空串）。
+    javaBridge['getSource'] = () => sourceBridge;
+    javaBridge['getTag'] = sourceBridge['getTag'];
     interpreter.setGlobal('java', javaBridge);
     // Jsoup 桥：仅在显式开启 [enableJsoup] 时注入 `org` 全局对象，默认注入
     // 表不变；只做本地解析与 CSS 选择，不联网、不执行脚本。
@@ -758,24 +800,7 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
       );
     }
     interpreter.setGlobal('cache', cacheBridge);
-    interpreter.setGlobal(
-      'source',
-      buildJsSourceBridge(
-        bookSourceUrl: context.sourceUrl ?? context.sourceKey ?? '',
-        variable: context.sourceVariable,
-        loginUrl: context.sourceLoginUrl,
-        baseUrl: context.baseUrl,
-        sourceKey: context.sourceKey,
-        enabledCookieJar: context.sourceEnabledCookieJar,
-        headers: context.sourceHeaders,
-        sourceName: context.sourceName,
-        loginHeader: context.sourceLoginHeader,
-        loginInfo: context.sourceLoginInfo,
-        variableStore: variableStore,
-        loginStore: loginStore,
-        onHostError: onHostError,
-      ),
-    );
+    interpreter.setGlobal('source', sourceBridge);
     // Legado 书详页全局 `infoMap` 与临时对象全局 `$$$`：每次求值各注入一个
     // 全新的可读写 JS 对象（`Map` 经 js_interpreter 转成独立 JS 对象，写入
     // 不回写宿主、也不跨求值残留），避免真实书源脚本因全局缺失抛
