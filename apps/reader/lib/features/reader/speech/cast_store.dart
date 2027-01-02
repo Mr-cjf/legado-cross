@@ -29,8 +29,8 @@ class CastStore {
         return CastDocument.empty(bookId);
       }
       final doc = CastDocument.fromJson(jsonDecode(raw));
-      if (doc.bookId.isEmpty) return doc.copyWith(bookId: bookId);
-      return doc;
+      // 键即归属：存储内 bookId 与请求不一致（复制 / 旧数据污染）时仍归属请求的 bookId。
+      return doc.copyWith(bookId: bookId);
     } catch (_) {
       return CastDocument.empty(bookId);
     }
