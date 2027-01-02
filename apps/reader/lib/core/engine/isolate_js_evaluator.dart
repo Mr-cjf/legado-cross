@@ -349,6 +349,12 @@ class IsolateJsEvaluator implements JsExecutionEvaluator {
         src: context.src,
         nextChapterUrl: context.nextChapterUrl,
         chapters: context.chapters,
+        // Legado 分析上下文全局（`rssArticle` / `fromBookInfo` / `paraIndex` /
+        // `paraData`）同样随请求传给 worker，缺少时 worker 按缺省值注入。
+        rssArticle: context.rssArticle,
+        fromBookInfo: context.fromBookInfo,
+        paraIndex: context.paraIndex,
+        paraData: context.paraData,
       ),
       // 剩余预算不足 1ms 时给最小正值：让 worker 侧的 execution 立即到期，
       // 由主 isolate 的 execution 判定真正的超时/取消。
