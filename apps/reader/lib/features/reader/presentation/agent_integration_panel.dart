@@ -7,11 +7,14 @@
 library;
 
 import 'dart:async';
+import 'dart:convert' show utf8;
+import 'dart:typed_data' show Uint8List;
 
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/legado_core.dart';
+import '../../../core/logging/log_sanitizer.dart';
 import '../../../services/agent/source_draft_models.dart';
 import '../../../services/agent_host/agent_host.dart'
     show
@@ -23,6 +26,7 @@ import '../application/agent_chat_controller.dart';
 import '../application/agent_integration_controller.dart';
 import 'draft_review_dialog.dart';
 import 'dsh_licenses_page.dart';
+import 'dsh_runtime_log_sheet.dart';
 import 'dsh_runtime_update_section.dart';
 import 'mobile_companion_section.dart';
 import 'reader_theme.dart';
@@ -30,6 +34,69 @@ import 'source_log_sheet.dart';
 
 /// 令牌遮蔽圆点数量。
 const String kTokenMask = '••••••••••••';
+
+/// 诊断包默认文件名。
+const String kDshDiagnosticsFileName = 'dsh-diagnostics.txt';
+
+/// 诊断包文本（已脱敏）：接入模式、版本、宿主状态、最近错误与最近运行日志。
+///
+/// 只读取控制器已脱敏的字段与 [AgentIntegrationController.runtimeLogs]，
+/// 不写入访问令牌、API Key、配对码或书源内容。
+String buildDshDiagnosticsText(
+  AgentIntegrationController controller, {
+  DateTime? now,
+}) {
+  final generatedAt = (now ?? DateTime.now()).toUtc().toIso8601String();
+  final entries = controller.runtimeLogs;
+  final recent = entries.length > 50
+      ? entries.sublist(entries.length - 50)
+      : entries;
+  final buffer = StringBuffer()
+    ..writeln('墨读 · DSH 诊断包（已脱敏）')
+    ..writeln('生成时间：$generatedAt')
+    ..writeln('接入模式：${_agentModeLabel(controller.mode)}')
+    ..writeln('已安装版本：${controller.currentRuntimeVersion ?? '未知'}')
+    ..writeln(
+      '基线版本：${controller.runtimeManifest?.runtimeVersion ?? '未知'}',
+    )
+    ..writeln(
+      '宿主状态：'
+      '${AgentChatController.hostStateLabel(controller.embeddedHostState)}',
+    )
+    ..writeln('本地服务：MCP ${controller.mcpRunning ? '运行中' : '未运行'} · '
+        '调试 WS ${controller.debugWsRunning ? '运行中' : '未运行'}')
+    ..writeln('最近错误：${controller.embeddedError ?? '无'}')
+    ..writeln('更新消息：${controller.runtimeUpdateMessage ?? '无'}')
+    ..writeln('动作错误：${controller.actionError ?? '无'}')
+    ..writeln('—— 最近运行日志（${recent.length} 行）——');
+  for (final line in runtimeLogLines(recent)) {
+    buffer.writeln(line);
+  }
+  // 整段再经兜底脱敏：嵌入的错误/更新/动作文案可能含下载 URL、含用户名的路径。
+  return LogSanitizer.instance.sanitizeText(
+    buffer.toString(),
+    maxBytes: _diagnosticsMaxBytes,
+  );
+}
+
+/// 诊断包整段脱敏的输出上限（足够覆盖 50 行日志与头部信息）。
+const int _diagnosticsMaxBytes = 512 * 1024;
+
+/// 接入模式的中文标签。
+String _agentModeLabel(AgentMode mode) => switch (mode) {
+  AgentMode.off => '关闭',
+  AgentMode.external => '外接 dsh',
+  AgentMode.embedded => '内嵌 dsh',
+};
+
+/// 相对时间文案（用于日志入口行）。
+String _relativeTimeLabel(DateTime at) {
+  final diff = DateTime.now().difference(at);
+  if (diff.inMinutes < 1) return '刚刚';
+  if (diff.inHours < 1) return '${diff.inMinutes} 分钟前';
+  if (diff.inDays < 1) return '${diff.inHours} 小时前';
+  return '${diff.inDays} 天前';
+}
 
 /// 查看令牌后自动回遮的时长。
 const Duration kTokenRevealDuration = Duration(seconds: 5);
@@ -213,16 +280,28 @@ Future<void> _openMobileCompanionDialog(
   );
 }
 
-/// 设置 →「Agent 与运行时」分组中可嵌入的内容：首装确认入口与运行时卡。
+/// 设置 →「Agent 与运行时」分组中可嵌入的内容。
 ///
-/// 只组装现有控制器与卡片：进入该分组不会触发下载或安装，首装必须由用户在
-/// [DshInstallSection] 里确认「下载并安装」；运行时卡展示版本、检查更新、
-/// 更新策略、操作锁与回退二次确认（默认聚焦「取消」）。应用更新由应用更新
-/// 分组单独处理，这里不出现客户端的下载与安装动作。
+/// 自上而下：接入模式卡（三档分段，切换期间锁定）→ 内嵌运行时状态卡
+/// （状态徽标、版本、宿主状态、重试 / 查看日志 / 导出诊断包）→ DSH 运行日志
+/// 入口行 → 首装确认入口 → 运行时更新卡 → 高级维护（默认折叠）。
+/// 进入该分组不会触发下载或安装，首装必须由用户在 [DshInstallSection] 里确认
+/// 「下载并安装」。关闭 / 外接模式下不显示内嵌的更新与维护区。
 class SettingsAgentSection extends StatefulWidget {
-  const SettingsAgentSection({super.key, required this.controller});
+  const SettingsAgentSection({
+    super.key,
+    required this.controller,
+    this.logSaveFile,
+    this.diagnosticsSaveFile,
+  });
 
   final AgentIntegrationController controller;
+
+  /// 日志 sheet 的导出保存实现（测试注入点）。
+  final RuntimeLogSaveFile? logSaveFile;
+
+  /// 诊断包导出保存实现（测试注入点）。
+  final RuntimeLogSaveFile? diagnosticsSaveFile;
 
   @override
   State<SettingsAgentSection> createState() => _SettingsAgentSectionState();
@@ -231,6 +310,878 @@ class SettingsAgentSection extends StatefulWidget {
 class _SettingsAgentSectionState extends State<SettingsAgentSection> {
   AgentIntegrationController get _controller => widget.controller;
 
+  /// 正在切换到的目标模式（切换期间锁定分段控件与其它动作）。
+  AgentMode? _switchingTo;
+
+  /// 高级维护折叠区是否展开（默认折叠）。
+  bool _advancedOpen = false;
+
+  bool _exporting = false;
+  String? _maintenanceMessage;
+
+  void _say(String message) {
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    if (messenger == null) return;
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text(
+          message,
+          style: const TextStyle(color: ShelfPalette.text, fontSize: 13.5),
+        ),
+        backgroundColor: ShelfPalette.surfaceHighest,
+        behavior: SnackBarBehavior.floating,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+        duration: const Duration(seconds: 3),
+      ),
+    );
+  }
+
+  Future<void> _switchMode(AgentMode mode) async {
+    if (_switchingTo != null || _controller.busy) return;
+    if (mode == _controller.mode) return;
+    setState(() => _switchingTo = mode);
+    var failed = false;
+    String? detail;
+    try {
+      await _controller.setMode(mode);
+      detail = _controller.actionError ?? _controller.embeddedError;
+      failed =
+          _controller.mode != mode ||
+          (detail != null && detail.trim().isNotEmpty);
+    } catch (error) {
+      failed = true;
+      detail = _controller.actionError ?? '$error';
+    } finally {
+      if (mounted) setState(() => _switchingTo = null);
+    }
+    if (!mounted) return;
+    if (!failed) {
+      _say('已切换到「${_agentModeLabel(mode)}」');
+    } else if (detail != null && detail.trim().isNotEmpty) {
+      _say('切换到「${_agentModeLabel(mode)}」失败：$detail');
+    } else {
+      _say('切换到「${_agentModeLabel(mode)}」未生效，请稍后重试');
+    }
+  }
+
+  Future<void> _openLogs() {
+    return showDshRuntimeLogSheet(
+      context,
+      listenable: _controller,
+      entries: () => _controller.runtimeLogs,
+      bytes: () => _controller.runtimeLogByteCount,
+      onClear: () async => _controller.clearRuntimeLogs(),
+      saveFile: widget.logSaveFile,
+    );
+  }
+
+  Future<void> _exportDiagnostics() async {
+    if (_exporting) return;
+    setState(() {
+      _exporting = true;
+      _maintenanceMessage = null;
+    });
+    final text = buildDshDiagnosticsText(_controller);
+    final save = widget.diagnosticsSaveFile ?? saveRuntimeLogWithPicker;
+    var message = '已导出 $kDshDiagnosticsFileName（已脱敏）';
+    try {
+      final saved = await save(
+        fileName: kDshDiagnosticsFileName,
+        bytes: Uint8List.fromList(utf8.encode(text)),
+        mimeType: 'text/plain',
+      );
+      if (saved == null) message = '已取消导出';
+    } catch (_) {
+      message = '导出失败，请重试';
+    }
+    if (!mounted) return;
+    setState(() {
+      _exporting = false;
+      _maintenanceMessage = message;
+    });
+  }
+
+  Future<void> _reinstallEngine() async {
+    final condition = _controller.installCondition;
+    final installed =
+        (_controller.currentRuntimeVersion?.trim().isNotEmpty ?? false) ||
+        condition?.status == AgentInstallStatus.installed ||
+        (condition?.installedVersion?.trim().isNotEmpty ?? false);
+    if (installed) {
+      setState(
+        () => _maintenanceMessage =
+            '当前已安装的引擎层已是最新，无需重装；如需更换版本请使用更新卡更新或回退',
+      );
+      return;
+    }
+    final canInstall =
+        _controller.installNeedsConfirmation || (condition?.canInstall ?? false);
+    if (!canInstall || _controller.busy) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        key: const ValueKey<String>('settings-agent-reinstall-confirm'),
+        title: const Text('重装引擎层？'),
+        content: const Text('保留模型凭据、会话记录与配置，只重新安装运行时文件。'),
+        actions: [
+          TextButton(
+            autofocus: true,
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            key: const ValueKey<String>('settings-agent-reinstall-accept'),
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('重装'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    await _controller.confirmEmbeddedInstall();
+    if (!mounted) return;
+    final error = _controller.actionError ?? _controller.embeddedError;
+    final installedNow =
+        (_controller.currentRuntimeVersion?.trim().isNotEmpty ?? false) ||
+        _controller.installCondition?.status == AgentInstallStatus.installed ||
+        _controller.embeddedHostState == AgentHostState.ready;
+    setState(() {
+      if (error != null && error.trim().isNotEmpty) {
+        _maintenanceMessage = '安装引擎层失败：$error';
+      } else if (!installedNow) {
+        _maintenanceMessage = '安装引擎层未完成，请稍后重试';
+      } else {
+        _maintenanceMessage = '已重新安装引擎层，配置与凭据保留';
+      }
+    });
+  }
+
+  (String, Color, bool) _statusOf(AgentIntegrationController controller) {
+    final error = controller.embeddedError;
+    if (controller.updateBusy) return ('更新中', ShelfPalette.accent, true);
+    if (error != null) {
+      final interrupted = error.contains('连接已中断');
+      return (interrupted ? '连接中断' : '启动失败', ShelfPalette.danger, false);
+    }
+    return switch (controller.embeddedHostState) {
+      AgentHostState.ready => ('已就绪', ShelfPalette.celadon, false),
+      AgentHostState.starting ||
+      AgentHostState.restarting ||
+      AgentHostState.closing => ('启动中', ShelfPalette.accent, true),
+      AgentHostState.closed => ('已关闭', ShelfPalette.faint, false),
+      _ => ('已停止', ShelfPalette.faint, false),
+    };
+  }
+
+  static ButtonStyle _secondaryStyle() => OutlinedButton.styleFrom(
+    foregroundColor: ShelfPalette.text,
+    disabledForegroundColor: ShelfPalette.faint,
+    minimumSize: const Size(44, 44),
+    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+    side: const BorderSide(color: ShelfPalette.line),
+    textStyle: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+  );
+
+  Widget _buildModeCard(AgentIntegrationController controller) {
+    final locked =
+        !controller.initialized || controller.busy || _switchingTo != null;
+    final switchingTo = _switchingTo;
+    return Container(
+      key: const ValueKey<String>('settings-agent-mode-card'),
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+      decoration: BoxDecoration(
+        color: ShelfPalette.surfaceHigh,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: ShelfPalette.line),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Text(
+            '接入模式',
+            style: TextStyle(
+              color: ShelfPalette.text,
+              fontSize: 14.5,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            switch (controller.mode) {
+              AgentMode.off => '已关闭：AI 助手不启动任何宿主。已安装的运行时、令牌与模型配置都保留，重新打开即可继续用。',
+              AgentMode.external => '外接 dsh 使用你自己启动的 dsh；应用只连接本机回环地址上的 MCP 与调试 WS，并校验访问令牌。',
+              AgentMode.embedded => '内嵌 dsh 由应用安装并管理运行时；启用后仅在本机回环地址监听 MCP 与调试 WS，并校验访问令牌。',
+            },
+            key: const ValueKey<String>('settings-agent-mode-note'),
+            style: const TextStyle(
+              color: ShelfPalette.faint,
+              fontSize: 11.5,
+              height: 1.4,
+            ),
+          ),
+          const SizedBox(height: 10),
+          SegmentedButton<AgentMode>(
+            key: const ValueKey<String>('settings-agent-mode-selector'),
+            segments: const <ButtonSegment<AgentMode>>[
+              ButtonSegment<AgentMode>(
+                value: AgentMode.off,
+                label: Text('关闭', maxLines: 1),
+              ),
+              ButtonSegment<AgentMode>(
+                value: AgentMode.external,
+                label: Text('外接 dsh', maxLines: 1),
+              ),
+              ButtonSegment<AgentMode>(
+                value: AgentMode.embedded,
+                label: Text('内嵌 dsh', maxLines: 1),
+              ),
+            ],
+            selected: <AgentMode>{controller.mode},
+            showSelectedIcon: false,
+            expandedInsets: EdgeInsets.zero,
+            onSelectionChanged: locked
+                ? null
+                : (selection) {
+                    if (selection.isEmpty) return;
+                    unawaited(_switchMode(selection.first));
+                  },
+            style: ButtonStyle(
+              minimumSize: const WidgetStatePropertyAll<Size>(Size(44, 44)),
+              tapTargetSize: MaterialTapTargetSize.padded,
+              backgroundColor: WidgetStateProperty.resolveWith((states) {
+                if (states.contains(WidgetState.disabled)) {
+                  return ShelfPalette.bgDeep;
+                }
+                return states.contains(WidgetState.selected)
+                    ? ShelfPalette.accent
+                    : ShelfPalette.bgDeep;
+              }),
+              foregroundColor: WidgetStateProperty.resolveWith((states) {
+                if (states.contains(WidgetState.disabled)) {
+                  return ShelfPalette.faint;
+                }
+                return states.contains(WidgetState.selected)
+                    ? ShelfPalette.onAccent
+                    : ShelfPalette.text;
+              }),
+              side: WidgetStateProperty.resolveWith((states) {
+                if (states.contains(WidgetState.disabled)) {
+                  return BorderSide(
+                    color: states.contains(WidgetState.selected)
+                        ? ShelfPalette.faint.withValues(alpha: 0.55)
+                        : ShelfPalette.line,
+                  );
+                }
+                return const BorderSide(color: ShelfPalette.line);
+              }),
+              textStyle: const WidgetStatePropertyAll<TextStyle>(
+                TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+              ),
+              shape: WidgetStatePropertyAll<OutlinedBorder>(
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+              ),
+              padding: const WidgetStatePropertyAll<EdgeInsetsGeometry>(
+                EdgeInsets.symmetric(horizontal: 4, vertical: 8),
+              ),
+            ),
+          ),
+          if (switchingTo != null) ...[
+            const SizedBox(height: 10),
+            Semantics(
+              liveRegion: true,
+              child: Row(
+                key: const ValueKey<String>('settings-agent-mode-switching'),
+                children: [
+                  const SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: ShelfPalette.accent,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      '正在切换到${_agentModeLabel(switchingTo)}：先停止当前宿主，再启动新的宿主。'
+                      '切换期间其它操作暂时锁定。',
+                      style: const TextStyle(
+                        color: ShelfPalette.muted,
+                        fontSize: 12,
+                        height: 1.45,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildKeyValue(String label, String value, {String? key}) {
+    return Padding(
+      key: key == null ? null : ValueKey<String>(key),
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            label,
+            style: const TextStyle(color: ShelfPalette.faint, fontSize: 12),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Text(
+              value,
+              textAlign: TextAlign.right,
+              style: const TextStyle(color: ShelfPalette.text, fontSize: 12.5),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// 上次退出文案：退出码（信号）· 非预期/预期停止 · 时间。
+  static String _embeddedExitText(EmbeddedHostExitInfo exit) {
+    final code = exit.exitCode;
+    final codeText = code == null ? '退出码未知' : '退出码 $code';
+    final signal = exit.signal;
+    final codeWithSignal = (signal == null || signal.isEmpty)
+        ? codeText
+        : '$codeText（$signal）';
+    final at = exit.at.toLocal();
+    String two(int value) => value.toString().padLeft(2, '0');
+    final time =
+        '${two(at.month)}-${two(at.day)} ${two(at.hour)}:${two(at.minute)}:${two(at.second)}';
+    return '$codeWithSignal · ${exit.unexpected ? '非预期' : '预期停止'} · $time';
+  }
+
+  /// 自动重启文案：10 分钟内第 N 次 · X 秒后重试 / 已达上限等待手动重试。
+  static String _embeddedAutoRestartText(
+    AgentIntegrationController controller,
+  ) {
+    final attempts = controller.embeddedRestartAttempts;
+    final window = controller.embeddedRestartWindow;
+    final windowText = window.inMinutes >= 1
+        ? '${window.inMinutes} 分钟'
+        : '${window.inSeconds} 秒';
+    final buffer = StringBuffer('$windowText内第 $attempts 次');
+    final nextRetryAt = controller.embeddedNextRetryAt;
+    if (nextRetryAt != null) {
+      final remainingMs = nextRetryAt.difference(DateTime.now()).inMilliseconds;
+      final seconds = remainingMs <= 0 ? 0 : (remainingMs + 999) ~/ 1000;
+      buffer.write(' · $seconds 秒后重试');
+    } else if (controller.embeddedAutoRestartExhausted) {
+      buffer.write(' · 已达上限，等待手动重试');
+    }
+    return buffer.toString();
+  }
+
+  Widget _buildStatusCard(AgentIntegrationController controller) {
+    final status = _statusOf(controller);
+    final error = controller.embeddedError;
+    final busy = controller.busy || controller.updateBusy;
+    final version =
+        controller.currentRuntimeVersion ??
+        controller.installCondition?.installedVersion;
+    return Container(
+      key: const ValueKey<String>('settings-agent-status-card'),
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+      decoration: BoxDecoration(
+        color: ShelfPalette.surfaceHigh,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: ShelfPalette.line),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              const Expanded(
+                child: Text(
+                  '内嵌 Agent 运行时',
+                  style: TextStyle(
+                    color: ShelfPalette.text,
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              Semantics(
+                liveRegion: true,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 9,
+                    vertical: 3,
+                  ),
+                  decoration: BoxDecoration(
+                    color: ShelfPalette.bgDeep,
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(
+                      color: status.$2.withValues(alpha: 0.55),
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (status.$3) ...[
+                        const SizedBox(
+                          width: 10,
+                          height: 10,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: ShelfPalette.accent,
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                      ],
+                      Text(
+                        status.$1,
+                        key: const ValueKey<String>(
+                          'settings-agent-status-label',
+                        ),
+                        style: TextStyle(
+                          color: status.$2,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          _buildKeyValue(
+            '已安装版本',
+            (version?.trim().isEmpty ?? true) ? '未知' : version!.trim(),
+            key: 'settings-agent-installed-version',
+          ),
+          _buildKeyValue(
+            '宿主状态',
+            AgentChatController.hostStateLabel(controller.embeddedHostState),
+            key: 'settings-agent-host-state',
+          ),
+          if (controller.embeddedLastExit != null)
+            _buildKeyValue(
+              '上次退出',
+              _embeddedExitText(controller.embeddedLastExit!),
+              key: 'settings-agent-last-exit',
+            ),
+          if (controller.embeddedRestartAttempts > 0 ||
+              controller.embeddedNextRetryAt != null)
+            _buildKeyValue(
+              '自动重启',
+              _embeddedAutoRestartText(controller),
+              key: 'settings-agent-auto-restart',
+            ),
+          if (error != null) ...[
+            const SizedBox(height: 6),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                color: ShelfPalette.danger.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Text(
+                error,
+                key: const ValueKey<String>('settings-agent-error'),
+                style: const TextStyle(
+                  color: ShelfPalette.danger,
+                  fontSize: 12,
+                  height: 1.45,
+                ),
+              ),
+            ),
+          ],
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              FilledButton.icon(
+                key: const ValueKey<String>('settings-agent-retry-button'),
+                onPressed: busy
+                    ? null
+                    : () => unawaited(_controller.retryEmbedded()),
+                style: FilledButton.styleFrom(
+                  backgroundColor: ShelfPalette.accent,
+                  foregroundColor: ShelfPalette.onAccent,
+                  disabledBackgroundColor: ShelfPalette.bgDeep,
+                  disabledForegroundColor: ShelfPalette.faint,
+                  minimumSize: const Size(44, 44),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 10,
+                  ),
+                  textStyle: const TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+                icon: const Icon(Icons.refresh_rounded, size: 16),
+                label: const Text('重试启动'),
+              ),
+              OutlinedButton.icon(
+                key: const ValueKey<String>('settings-agent-open-log-button'),
+                onPressed: () => unawaited(_openLogs()),
+                style: _secondaryStyle(),
+                icon: const Icon(Icons.receipt_long_outlined, size: 16),
+                label: const Text('查看日志'),
+              ),
+              OutlinedButton.icon(
+                key: const ValueKey<String>(
+                  'settings-agent-export-diagnostics-button',
+                ),
+                onPressed: _exporting
+                    ? null
+                    : () => unawaited(_exportDiagnostics()),
+                style: _secondaryStyle(),
+                icon: const Icon(Icons.download_outlined, size: 16),
+                label: const Text('导出诊断包'),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildExternalCard(AgentIntegrationController controller) {
+    final connected = controller.mcpRunning && controller.debugWsRunning;
+    final error = controller.mcpError ?? controller.debugWsError;
+    final (String label, Color color) = connected
+        ? ('已连接', ShelfPalette.celadon)
+        : (error != null ? '连接失败' : '连接中', ShelfPalette.danger);
+    return Container(
+      key: const ValueKey<String>('settings-agent-external-card'),
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+      decoration: BoxDecoration(
+        color: ShelfPalette.surfaceHigh,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: ShelfPalette.line),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              const Expanded(
+                child: Text(
+                  '外接 dsh 连接',
+                  style: TextStyle(
+                    color: ShelfPalette.text,
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+                decoration: BoxDecoration(
+                  color: ShelfPalette.bgDeep,
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(color: color.withValues(alpha: 0.55)),
+                ),
+                child: Text(
+                  label,
+                  key: const ValueKey<String>('settings-agent-external-label'),
+                  style: TextStyle(
+                    color: color,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          _buildKeyValue('MCP 地址', controller.mcpEndpoint),
+          _buildKeyValue('调试 WS', controller.debugWsEndpoint),
+          if (error != null) ...[
+            const SizedBox(height: 6),
+            Text(
+              error,
+              style: const TextStyle(
+                color: ShelfPalette.danger,
+                fontSize: 12,
+                height: 1.45,
+              ),
+            ),
+          ],
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              OutlinedButton.icon(
+                key: const ValueKey<String>('settings-agent-external-retry'),
+                onPressed: controller.busy
+                    ? null
+                    : () => unawaited(_controller.retry()),
+                style: _secondaryStyle(),
+                icon: const Icon(Icons.refresh_rounded, size: 16),
+                label: const Text('重试连接'),
+              ),
+              OutlinedButton.icon(
+                key: const ValueKey<String>('settings-agent-external-log'),
+                onPressed: () => unawaited(_openLogs()),
+                style: _secondaryStyle(),
+                icon: const Icon(Icons.receipt_long_outlined, size: 16),
+                label: const Text('查看日志'),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildLogRow(AgentIntegrationController controller) {
+    final entries = controller.runtimeLogs;
+    final meta = entries.isEmpty
+        ? '暂无日志 · 已脱敏'
+        : '${entries.length} 行 · '
+              '${formatRuntimeBytes(controller.runtimeLogByteCount)}'
+              ' · 已脱敏 · ${_relativeTimeLabel(entries.last.at)}更新';
+    return Container(
+      key: const ValueKey<String>('settings-agent-log-row'),
+      padding: const EdgeInsets.fromLTRB(14, 10, 10, 10),
+      decoration: BoxDecoration(
+        color: ShelfPalette.surfaceHigh,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: ShelfPalette.line),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'DSH 运行日志',
+                  style: TextStyle(
+                    color: ShelfPalette.text,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  meta,
+                  key: const ValueKey<String>('settings-agent-log-row-meta'),
+                  style: const TextStyle(
+                    color: ShelfPalette.muted,
+                    fontSize: 12,
+                    height: 1.4,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          OutlinedButton(
+            key: const ValueKey<String>('settings-agent-log-row-open'),
+            onPressed: () => unawaited(_openLogs()),
+            style: _secondaryStyle(),
+            child: const Text('查看'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildAdvancedItem({
+    required String priority,
+    required String title,
+    required String description,
+    required String actionLabel,
+    required String buttonKey,
+    VoidCallback? onPressed,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 10),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+            decoration: BoxDecoration(
+              color: ShelfPalette.bgDeep,
+              borderRadius: BorderRadius.circular(999),
+              border: Border.all(color: ShelfPalette.line),
+            ),
+            child: Text(
+              priority,
+              style: const TextStyle(
+                color: ShelfPalette.muted,
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: const TextStyle(
+                    color: ShelfPalette.text,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  description,
+                  style: const TextStyle(
+                    color: ShelfPalette.muted,
+                    fontSize: 12,
+                    height: 1.5,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 10),
+          OutlinedButton(
+            key: ValueKey<String>(buttonKey),
+            onPressed: onPressed,
+            style: _secondaryStyle(),
+            child: Text(actionLabel),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildAdvanced(AgentIntegrationController controller) {
+    final condition = controller.installCondition;
+    final installed =
+        (controller.currentRuntimeVersion?.trim().isNotEmpty ?? false) ||
+        condition?.status == AgentInstallStatus.installed ||
+        (condition?.installedVersion?.trim().isNotEmpty ?? false);
+    final canReinstall =
+        !installed &&
+        (controller.installNeedsConfirmation || (condition?.canInstall ?? false));
+    return Container(
+      key: const ValueKey<String>('settings-agent-advanced'),
+      padding: const EdgeInsets.fromLTRB(14, 4, 14, 8),
+      decoration: BoxDecoration(
+        color: ShelfPalette.surfaceHigh,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: ShelfPalette.line),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          InkWell(
+            key: const ValueKey<String>('settings-agent-advanced-toggle'),
+            onTap: () => setState(() => _advancedOpen = !_advancedOpen),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 48),
+              child: Row(
+                children: [
+                  const Expanded(
+                    child: Text(
+                      '高级维护',
+                      style: TextStyle(
+                        color: ShelfPalette.text,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                  Text(
+                    _advancedOpen ? '收起' : '展开',
+                    style: const TextStyle(
+                      color: ShelfPalette.muted,
+                      fontSize: 12,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (_advancedOpen) ...[
+            const Divider(height: 1, thickness: 1, color: ShelfPalette.line),
+            _buildAdvancedItem(
+              priority: 'P0',
+              title: '导出诊断包（脱敏文本）',
+              description: '包含版本、宿主状态、最近错误与最近运行日志；不含访问令牌、'
+                  'API Key 与书源内容。反馈问题时附上它。',
+              actionLabel: '导出',
+              buttonKey: 'settings-agent-advanced-diagnostics',
+              onPressed: _exporting
+                  ? null
+                  : () => unawaited(_exportDiagnostics()),
+            ),
+            const Divider(height: 1, thickness: 1, color: ShelfPalette.line),
+            _buildAdvancedItem(
+              priority: 'P0',
+              title: '仅重装引擎层',
+              description: installed
+                  ? '当前引擎层已安装且为最新，无需重装；如需更换版本请使用更新卡更新或回退到上一版本。'
+                  : (canReinstall
+                        ? '尚未安装运行时：保留模型凭据、会话记录与配置，只安装运行时文件。'
+                        : '当前没有可用的独立安装/重装入口；可先在更新卡回退到上一版本。'),
+              actionLabel: '重装',
+              buttonKey: 'settings-agent-advanced-reinstall',
+              onPressed: canReinstall && !controller.busy
+                  ? () => unawaited(_reinstallEngine())
+                  : null,
+            ),
+            const Divider(height: 1, thickness: 1, color: ShelfPalette.line),
+            _buildAdvancedItem(
+              priority: 'P1',
+              title: '清理运行时缓存',
+              description: '暂未接入安全的缓存清理入口，本轮不可用。',
+              actionLabel: '清理',
+              buttonKey: 'settings-agent-advanced-cache',
+            ),
+            const Divider(height: 1, thickness: 1, color: ShelfPalette.line),
+            _buildAdvancedItem(
+              priority: 'P1',
+              title: '重置 Agent 配置',
+              description: '暂未接入安全的配置重置入口，本轮不可用。',
+              actionLabel: '重置',
+              buttonKey: 'settings-agent-advanced-reset',
+            ),
+            if (_maintenanceMessage != null)
+              Semantics(
+                liveRegion: true,
+                child: Padding(
+                  padding: const EdgeInsets.only(top: 4, bottom: 6),
+                  child: Text(
+                    _maintenanceMessage!,
+                    key: const ValueKey<String>(
+                      'settings-agent-maintenance-message',
+                    ),
+                    style: const TextStyle(
+                      color: ShelfPalette.celadon,
+                      fontSize: 12,
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
@@ -238,10 +1189,13 @@ class _SettingsAgentSectionState extends State<SettingsAgentSection> {
       builder: (context, _) {
         final controller = _controller;
         final embedded = controller.mode == AgentMode.embedded;
+        final external = controller.mode == AgentMode.external;
         return Column(
           key: const ValueKey<String>('settings-agent-section'),
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            _buildModeCard(controller),
+            const SizedBox(height: 14),
             if (!embedded) ...[
               const Text(
                 '切到内嵌 dsh 后，这里才会显示运行时安装与更新。',
@@ -254,7 +1208,15 @@ class _SettingsAgentSectionState extends State<SettingsAgentSection> {
               ),
               const SizedBox(height: 14),
             ],
+            if (external) ...[
+              _buildExternalCard(controller),
+              const SizedBox(height: 14),
+            ],
             if (embedded) ...[
+              _buildStatusCard(controller),
+              const SizedBox(height: 14),
+              _buildLogRow(controller),
+              const SizedBox(height: 14),
               DshInstallSection(controller: controller),
               const SizedBox(height: 14),
             ],
@@ -287,6 +1249,10 @@ class _SettingsAgentSectionState extends State<SettingsAgentSection> {
                 onRollback: controller.rollbackRuntimeUpdate,
                 onPolicyChanged: controller.setRuntimeUpdatePolicy,
               ),
+            if (embedded) ...[
+              const SizedBox(height: 14),
+              _buildAdvanced(controller),
+            ],
           ],
         );
       },

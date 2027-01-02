@@ -2,11 +2,13 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import '../../core/logging/log_sanitizer.dart';
 import 'agent_host_errors.dart';
 import 'agent_host_models.dart' show AgentHostProcessInfo;
 import 'agent_model_config.dart';
 import 'agent_patch_builder.dart';
 import 'agent_process_launcher.dart';
+import 'runtime_log.dart';
 import 'source_generation_sop.dart';
 
 /// 内嵌 dsh Web 宿主：启动 `dsh --profile web --patch <legado-mcp patch> --port 0 --no-open`，
@@ -38,6 +40,7 @@ final class DshWebHost {
     this.terminateGrace = AgentHostTimeouts.terminateGrace,
     this.killWait = AgentHostTimeouts.killWait,
     this.onUnexpectedExit,
+    this.onRuntimeLog,
     bool? isWindows,
     Map<String, String>? inheritedEnvironment,
   }) : _config = launchConfig,
@@ -62,6 +65,15 @@ final class DshWebHost {
   /// 诊断条数上限。
   static const int _maxDiagnosticEntries = 32;
 
+  /// 运行时日志保留条数上限。
+  static const int maxRuntimeLogEntries = 300;
+
+  /// 运行时日志保留的 UTF-8 文本总字节上限（64 KiB）。
+  static const int maxRuntimeLogBytes = 64 * 1024;
+
+  /// 单条运行时日志的 UTF-8 字节上限（2 KiB，超长保留尾部）。
+  static const int maxRuntimeLogLineBytes = 2048;
+
   final ResolvedAgentLaunchConfig _config;
 
   final AgentProcessLauncher _launcher;
@@ -79,6 +91,9 @@ final class DshWebHost {
   /// 拿不到退出码时为 null。实现里不做任何重试，由上层决定是否重启。
   final void Function(int? exitCode)? onUnexpectedExit;
 
+  /// 每新增一条已脱敏运行时日志时回调（供上层透传与变更通知）。
+  final void Function(RuntimeLogEntry entry)? onRuntimeLog;
+
   final bool _isWindows;
 
   /// 仅用于测试注入父环境。
@@ -93,6 +108,10 @@ final class DshWebHost {
 
   Uri? _uri;
   final List<String> _diagnostics = <String>[];
+  final RuntimeLogBuffer _runtimeLogBuffer = RuntimeLogBuffer(
+    maxEntries: maxRuntimeLogEntries,
+    maxBytes: maxRuntimeLogBytes,
+  );
   final Set<AgentHostProcess> _ownedProcesses = <AgentHostProcess>{};
   int _pendingLaunches = 0;
 
@@ -121,6 +140,12 @@ final class DshWebHost {
 
   /// 脱敏后的诊断日志（stdout / stderr 尾部）。
   List<String> get diagnostics => List<String>.unmodifiable(_diagnostics);
+
+  /// 持续采集的运行时日志（stdout / stderr，含 ready 之后；重启/停止不清空）。
+  List<RuntimeLogEntry> get runtimeLogs => _runtimeLogBuffer.entries;
+
+  /// 当前保留运行时日志的 UTF-8 总字节数（读取缓冲计数，不复制不重新编码）。
+  int get runtimeLogBytes => _runtimeLogBuffer.bytes;
 
   // ---------------------------------------------------------------------------
   // 环境
@@ -181,7 +206,6 @@ final class DshWebHost {
     final session = _WebSession((existing?.generation ?? 0) + 1);
     _current = session;
     _uri = null;
-    _diagnostics.clear();
     session.secrets
       ..clear()
       ..addAll(<String>[
@@ -320,6 +344,7 @@ final class DshWebHost {
     if (process != null) {
       await _releaseProcess(process);
     }
+    _flushStderrLine(session);
     await session.cancelStreams();
   }
 
@@ -333,6 +358,7 @@ final class DshWebHost {
     if (process != null) {
       await _releaseProcess(process);
     }
+    _flushStderrLine(session);
     await session.cancelStreams();
   }
 
@@ -436,6 +462,7 @@ final class DshWebHost {
         session,
         'dsh Web host exited unexpectedly (exitCode: ${code ?? 'unknown'})',
       );
+      _flushStderrLine(session);
       unawaited(session.cancelStreams());
       onUnexpectedExit?.call(code);
     }
@@ -473,13 +500,23 @@ final class DshWebHost {
 
     session.stdoutSub = process.stdoutLines.listen(
       (line) {
-        if (completer.isCompleted) return;
+        Uri? parsed;
         final match = _httpUrlPattern.firstMatch(line);
+        if (match != null) {
+          parsed = _parseListenUri(match.group(0)!);
+          if (parsed != null) {
+            // 先记住 Web token 再记录日志，保证 URL 行中的 token 被脱敏。
+            session.rememberSecret(parsed.queryParameters['token']);
+          }
+        }
+        // 日志记录与 URL 解析解耦：ready 之后（completer 已完成）的 stdout
+        // 行也持续进入环形缓冲。
+        _recordRuntimeLog(session, RuntimeLogSource.stdout, line);
+        if (completer.isCompleted) return;
         if (match == null) {
           _recordDiagnostic(session, line);
           return;
         }
-        final parsed = _parseListenUri(match.group(0)!);
         if (parsed == null) {
           _recordDiagnostic(session, line);
           fail(
@@ -491,8 +528,6 @@ final class DshWebHost {
           );
           return;
         }
-        final token = parsed.queryParameters['token'];
-        session.rememberSecret(token);
         completer.complete(parsed);
       },
       onError: (Object _) {},
@@ -536,10 +571,96 @@ final class DshWebHost {
 
   void _attachStderr(_WebSession session, AgentHostProcess process) {
     session.stderrSub = process.stderr.listen(
-      session.recordStderr,
+      (chunk) {
+        session.recordStderr(chunk);
+        _consumeStderrLine(session, chunk);
+      },
       onError: (Object _) {},
+      onDone: () => _flushStderrLine(session),
       cancelOnError: false,
     );
+  }
+
+  /// 把 stderr 原始字节按换行拆成日志行（跨 chunk 缓冲，非法 UTF-8 容错）。
+  void _consumeStderrLine(_WebSession session, List<int> chunk) {
+    if (chunk.isEmpty) return;
+    final pending = session.stderrLineBuffer;
+    var start = 0;
+    for (var i = 0; i < chunk.length; i++) {
+      if (chunk[i] != 0x0A) continue;
+      pending.addAll(chunk.sublist(start, i));
+      _emitStderrLine(session, pending);
+      pending.clear();
+      start = i + 1;
+    }
+    if (start < chunk.length) {
+      pending.addAll(chunk.sublist(start));
+    }
+    // 不完整超长行保护：只保留尾部，避免缓冲无限增长。
+    const maxPendingBytes = maxRuntimeLogLineBytes * 4;
+    if (pending.length > maxPendingBytes) {
+      pending.removeRange(0, pending.length - maxPendingBytes);
+    }
+  }
+
+  void _flushStderrLine(_WebSession session) {
+    if (session.stderrLineBuffer.isEmpty) return;
+    _emitStderrLine(session, session.stderrLineBuffer);
+    session.stderrLineBuffer.clear();
+  }
+
+  void _emitStderrLine(_WebSession session, List<int> bytes) {
+    final line = utf8.decode(bytes, allowMalformed: true);
+    _recordRuntimeLog(session, RuntimeLogSource.stderr, line);
+  }
+
+  /// 记录一条运行时日志：先截取尾部有界前缀（保留尾部），再经本代机密
+  /// redact，最后交给 [LogSanitizer.sanitizeRuntimeText] 轻量脱敏：
+  /// 仅去掉 URL 查询值/userinfo 与令牌、密钥，保留主机、端口与路径以便排障。
+  void _recordRuntimeLog(
+    _WebSession session,
+    RuntimeLogSource source,
+    String rawLine,
+  ) {
+    final trimmed = rawLine.trim();
+    if (trimmed.isEmpty) return;
+    final bounded = _tailBytes(trimmed, maxRuntimeLogLineBytes);
+    final redacted = session.redact(bounded);
+    final sanitized = LogSanitizer.instance.sanitizeRuntimeText(
+      redacted,
+      maxBytes: maxRuntimeLogLineBytes,
+    );
+    if (sanitized.isEmpty) return;
+    final entry = RuntimeLogEntry(
+      at: DateTime.now(),
+      source: source,
+      text: sanitized,
+    );
+    _runtimeLogBuffer.add(entry);
+    onRuntimeLog?.call(entry);
+  }
+
+  /// 按 UTF-8 字节截取尾部（保留最新内容，不截断多字节字符）。
+  static String _tailBytes(String text, int maxBytes) {
+    if (maxBytes <= 0) return '';
+    var candidate = text;
+    if (candidate.length > maxBytes) {
+      candidate = candidate.substring(candidate.length - maxBytes);
+      // 避免从代理对中间开始。
+      if (candidate.isNotEmpty) {
+        final first = candidate.codeUnitAt(0);
+        if (first >= 0xDC00 && first <= 0xDFFF) {
+          candidate = candidate.substring(1);
+        }
+      }
+    }
+    final bytes = utf8.encode(candidate);
+    if (bytes.length <= maxBytes) return candidate;
+    var start = bytes.length - maxBytes;
+    while (start < bytes.length && (bytes[start] & 0xC0) == 0x80) {
+      start++;
+    }
+    return utf8.decode(bytes.sublist(start), allowMalformed: true);
   }
 
   void _recordDiagnostic(_WebSession session, String line) {
@@ -613,6 +734,9 @@ final class _WebSession {
 
   /// 本代需要脱敏的机密（apiKey、mcpToken、Web 访问 token）。
   final List<String> secrets = <String>[];
+
+  /// 已脱敏前的单个 stderr 行缓冲（跨 chunk）。
+  final List<int> stderrLineBuffer = <int>[];
 
   final List<int> _stderrTail = <int>[];
   int _stderrBytes = 0;

@@ -26,6 +26,7 @@ import '../../../services/agent_host/agent_host.dart';
 import '../../../services/agent_host/file_agent_host_config_store.dart';
 import '../../../services/agent_host/file_agent_session_store.dart';
 import '../../../services/agent_host/file_model_credentials_store.dart';
+import '../../../services/agent_host/runtime_log.dart';
 import '../../../services/agent_host/runtime_update_backend.dart';
 import '../../../services/debug_ws/debug_ws.dart';
 import '../../../services/mcp/mcp.dart';
@@ -62,7 +63,10 @@ abstract interface class AgentHostControl {
   Future<void> stop();
 
   /// 更新配置；服务运行中调用抛 [StateError]（只替换配置，不自动启停）。
-  void updateConfigs({McpServerConfig? mcpConfig, DebugWsConfig? debugWsConfig});
+  void updateConfigs({
+    McpServerConfig? mcpConfig,
+    DebugWsConfig? debugWsConfig,
+  });
 }
 
 /// [ServiceHost] 的 [AgentHostControl] 适配器。
@@ -171,6 +175,33 @@ final class AgentInstallCondition {
       'installedVersion: $installedVersion, targetVersion: $targetVersion)';
 }
 
+/// 内嵌 Agent 宿主最近一次退出的可观测信息（供状态卡与诊断展示）。
+final class EmbeddedHostExitInfo {
+  const EmbeddedHostExitInfo({
+    required this.exitCode,
+    this.signal,
+    required this.unexpected,
+    required this.at,
+  });
+
+  /// 进程退出码；拿不到时为 null。
+  final int? exitCode;
+
+  /// 终止信号（平台提供时，如 `SIGKILL`）。
+  final String? signal;
+
+  /// 是否非预期退出（预期停止 / 切换模式 / 关闭时为 false）。
+  final bool unexpected;
+
+  /// 退出事件时间。
+  final DateTime at;
+
+  @override
+  String toString() =>
+      'EmbeddedHostExitInfo(exitCode: $exitCode, signal: $signal, '
+      'unexpected: $unexpected, at: $at)';
+}
+
 /// 书源草案与 Agent 接入的界面状态控制器。
 class AgentIntegrationController extends ChangeNotifier {
   AgentIntegrationController({
@@ -190,6 +221,9 @@ class AgentIntegrationController extends ChangeNotifier {
     ModelCredentialsStore? modelCredentialsStore,
     AgentHostLayout? agentHostLayout,
     this.chatControllerFactory,
+    this.embeddedRestartDelay = defaultEmbeddedRestartDelay,
+    this.embeddedRestartWindow = defaultEmbeddedRestartWindow,
+    this.embeddedRestartMaxAttempts = defaultEmbeddedRestartMaxAttempts,
     String? operatingSystem,
   }) : embeddedAgentHost = embeddedAgentHost ?? EmbeddedAgentHost(),
        _ownsEmbeddedHost = embeddedAgentHost == null,
@@ -214,9 +248,7 @@ class AgentIntegrationController extends ChangeNotifier {
            (agentHostLayout == null
                ? null
                : FileModelCredentialsStore(
-                   store: AtomicJsonStore(
-                     agentHostLayout.modelCredentialsFile,
-                   ),
+                   store: AtomicJsonStore(agentHostLayout.modelCredentialsFile),
                  )),
        _platformId = operatingSystem == null
            ? platformIdForCurrent()
@@ -226,10 +258,24 @@ class AgentIntegrationController extends ChangeNotifier {
       // 错误详情可能含带令牌的地址；启动失败仍由原有启动流程负责呈现。
       onError: (Object error, StackTrace stack) {},
     );
+    _embeddedRuntimeLogSubscription = this.embeddedAgentHost.runtimeLogEntries
+        .listen(
+          (_) => _scheduleRuntimeLogNotify(),
+          onError: (Object error, StackTrace stack) {},
+        );
   }
 
   /// 模式持久化键（v2）；兼容迁移旧 `reader.agent.v1`。
   static const String storageKey = AgentModeSettings.v2Key;
+
+  /// 内嵌宿主意外退出后自动重启的等待间隔（默认 8 秒）。
+  static const Duration defaultEmbeddedRestartDelay = Duration(seconds: 8);
+
+  /// 自动重启次数的统计窗口（默认 10 分钟）。
+  static const Duration defaultEmbeddedRestartWindow = Duration(minutes: 10);
+
+  /// 单个统计窗口内最多自动重启的次数（默认 2 次），达上限后等待手动重试。
+  static const int defaultEmbeddedRestartMaxAttempts = 2;
 
   final AgentHostControl host;
   final AgentCredentialsStore credentials;
@@ -238,6 +284,15 @@ class AgentIntegrationController extends ChangeNotifier {
   final ReaderStorage storage;
   final Future<void> Function()? onSourcesChanged;
   final Duration? rotateRestartDelay;
+
+  /// 内嵌宿主意外退出后自动重启的等待间隔（测试可注入更短间隔）。
+  final Duration embeddedRestartDelay;
+
+  /// 自动重启次数的统计窗口。
+  final Duration embeddedRestartWindow;
+
+  /// 单个统计窗口内最多自动重启的次数。
+  final int embeddedRestartMaxAttempts;
 
   /// 稳定身份的内嵌 Agent 宿主代理。
   final EmbeddedAgentHost embeddedAgentHost;
@@ -261,7 +316,7 @@ class AgentIntegrationController extends ChangeNotifier {
 
   /// 测试可注入聊天控制器工厂；默认创建真实 [AgentChatController]。
   final AgentChatController Function(AgentIntegrationController controller)?
-      chatControllerFactory;
+  chatControllerFactory;
 
   final AgentHostLayout? _layout;
   final AgentSessionStore? _agentSessionStore;
@@ -283,10 +338,21 @@ class AgentIntegrationController extends ChangeNotifier {
   bool _disposed = false;
 
   // 内嵌模式状态
-  static const String _embeddedHostExitedMessage =
-      '内嵌 AI 助手连接已中断，请重试启动';
+  static const String _embeddedHostExitedMessage = '内嵌 AI 助手连接已中断，请重试启动';
   StreamSubscription<AgentHostEvent>? _embeddedHostSubscription;
+  StreamSubscription<RuntimeLogEntry>? _embeddedRuntimeLogSubscription;
+
+  /// 运行时日志通知的最小合并间隔（≥100ms），避免逐行日志触发整棵界面重建。
+  static const Duration runtimeLogNotifyInterval = Duration(milliseconds: 100);
+  Timer? _runtimeLogNotifyTimer;
   String? _embeddedError;
+  // 上次退出信息与自动重启状态（仅内嵌模式、宿主意外退出时推进）。
+  EmbeddedHostExitInfo? _embeddedLastExit;
+  int _embeddedRestartAttempts = 0;
+  DateTime? _embeddedNextRetryAt;
+  bool _embeddedAutoRestartExhausted = false;
+  Timer? _embeddedRestartTimer;
+  final List<DateTime> _embeddedRestartScheduledAt = <DateTime>[];
   AgentRuntimeInstallProgress? _runtimeInstallProgress;
   bool _installingRuntime = false;
   // 只读安装条件快照，以及「已检查但未安装、需用户确认」标记：进入设置或
@@ -390,6 +456,18 @@ class AgentIntegrationController extends ChangeNotifier {
   /// 内嵌 Agent 最近一次启动/安装错误（可清除/重试）。
   String? get embeddedError => _embeddedError;
 
+  /// 内嵌宿主最近一次退出的可观测信息；尚未退出时为 null。
+  EmbeddedHostExitInfo? get embeddedLastExit => _embeddedLastExit;
+
+  /// 当前统计窗口内已安排的自动重启次数。
+  int get embeddedRestartAttempts => _embeddedRestartAttempts;
+
+  /// 下一次自动重启的时间；未安排自动重启时为 null。
+  DateTime? get embeddedNextRetryAt => _embeddedNextRetryAt;
+
+  /// 是否已达自动重启上限（已停止自动重启，等待手动重试）。
+  bool get embeddedAutoRestartExhausted => _embeddedAutoRestartExhausted;
+
   /// 运行时安装进度；未在安装时为 null。
   AgentRuntimeInstallProgress? get runtimeInstallProgress =>
       _runtimeInstallProgress;
@@ -402,15 +480,29 @@ class AgentIntegrationController extends ChangeNotifier {
 
   /// 内嵌宿主是否已就绪（无错误且内部实例 ready）。
   bool get embeddedReady =>
-      _embeddedError == null &&
-      embeddedAgentHost.state == AgentHostState.ready;
+      _embeddedError == null && embeddedAgentHost.state == AgentHostState.ready;
 
   /// 内嵌 Web 视图（当前 tab）应加载的地址：仅内嵌模式且宿主就绪时返回，
   /// 其它状态（关闭/外接/未就绪/出错）返回 null，视图据此卸载并停止加载。
   Uri? get embeddedWebUri =>
       !_webShutdownRequested && _mode == AgentMode.embedded && embeddedReady
-          ? embeddedAgentHost.webUri
-          : null;
+      ? embeddedAgentHost.webUri
+      : null;
+
+  /// 内嵌 DSH 最近保留的运行时日志（stdout / stderr，已脱敏、跨重启保留）。
+  List<RuntimeLogEntry> get runtimeLogs => embeddedAgentHost.runtimeLogs;
+
+  /// 当前保留运行时日志的 UTF-8 总字节数（读取缓冲计数，不复制不重新编码）。
+  int get runtimeLogByteCount => embeddedAgentHost.runtimeLogBytes;
+
+  /// 清空本机保留的运行时日志（只清内存中的环形缓冲，不影响宿主进程）。
+  void clearRuntimeLogs() {
+    if (_disposed) return;
+    _runtimeLogNotifyTimer?.cancel();
+    _runtimeLogNotifyTimer = null;
+    embeddedAgentHost.clearRuntimeLogs();
+    _notify();
+  }
 
   /// 是否已开始退出前停止内嵌 Web 宿主；为 true 后不得再启动新宿主。
   bool get webShutdownRequested => _webShutdownRequested;
@@ -419,6 +511,10 @@ class AgentIntegrationController extends ChangeNotifier {
   /// 正式退出随后直接等待 AppRuntime.close()，避免 stop/close 双重关停。
   void prepareForShutdown() {
     _webShutdownRequested = true;
+    // 关闭/退出开始后不得再自动重启内嵌宿主。
+    _embeddedRestartTimer?.cancel();
+    _embeddedRestartTimer = null;
+    _embeddedNextRetryAt = null;
   }
 
   /// 冒烟入口兼容：阻止续启并等待统一宿主停止（不进入终态）。
@@ -546,10 +642,7 @@ class AgentIntegrationController extends ChangeNotifier {
       v2 = null;
       v1 = null;
     }
-    final stored = AgentModeSettings.decode(
-      v2Value: v2,
-      legacyV1Value: v1,
-    );
+    final stored = AgentModeSettings.decode(v2Value: v2, legacyV1Value: v1);
     // 读取期间若用户已显式切换模式，不被磁盘旧值覆盖。
     if (!_modeExplicitlySet) {
       _mode = stored;
@@ -628,6 +721,8 @@ class AgentIntegrationController extends ChangeNotifier {
       _actionError = null;
       _installNeedsConfirmation = false;
       _installAuthorized = true;
+      // 用户确认安装/重装属于手动启动：重置自动重启计数。
+      _resetEmbeddedAutoRestart();
       _notify();
       try {
         await _startEmbedded(
@@ -656,6 +751,8 @@ class AgentIntegrationController extends ChangeNotifier {
       _notify();
       try {
         if (_mode == AgentMode.embedded) {
+          // 用户手动重试：重置自动重启计数。
+          _resetEmbeddedAutoRestart();
           await _startEmbedded(
             restartIfReady: embeddedAgentHost.state == AgentHostState.ready,
           );
@@ -678,6 +775,8 @@ class AgentIntegrationController extends ChangeNotifier {
       if (_disposed || _mode != AgentMode.embedded) return;
       _busy = true;
       _embeddedError = null;
+      // 用户手动重试启动：重置自动重启计数并取消等待中的自动重启。
+      _resetEmbeddedAutoRestart();
       _notify();
       try {
         final restart = embeddedAgentHost.state == AgentHostState.ready;
@@ -743,6 +842,8 @@ class AgentIntegrationController extends ChangeNotifier {
       case AgentMode.embedded:
         _embeddedError = null;
         _runtimeInstallProgress = null;
+        // 进入/重新进入内嵌模式：重置自动重启计数并取消旧的等待。
+        _resetEmbeddedAutoRestart();
         if (previous == AgentMode.embedded &&
             embeddedAgentHost.state == AgentHostState.ready) {
           // 已就绪时重复进入内嵌：保持幂等，不再重跑安装/启动流程。
@@ -789,13 +890,108 @@ class AgentIntegrationController extends ChangeNotifier {
     } else if (event is AgentHostExited) {
       // 只接受当前宿主的停止状态：旧一代迟到的退出不得覆盖新启动/ready。
       if (state != AgentHostState.stopped) return;
+      _embeddedLastExit = EmbeddedHostExitInfo(
+        exitCode: event.exitCode,
+        signal: event.signal,
+        unexpected: !event.expected,
+        at: event.at,
+      );
       if (!event.expected) {
         // 不读取退出事件中的 stderr、地址等详情，也不覆盖更具体的启动错误。
         _embeddedError ??= _embeddedHostExitedMessage;
+        // 非预期退出且未达上限：按退避安排自动重启。
+        _scheduleEmbeddedAutoRestart();
+      } else {
+        // 预期停止（切模式/更新/关闭）：不触发自动重启。
+        _cancelEmbeddedAutoRestart(clearAttempts: true);
       }
       // 正常停止也需卸载页面，但不能误报为异常；URI 始终由现有 getter 判定。
       _notify();
     }
+  }
+
+  /// 取消等待中的自动重启；[clearAttempts] 为 true 时同时清空窗口计数。
+  void _cancelEmbeddedAutoRestart({bool clearAttempts = false}) {
+    _embeddedRestartTimer?.cancel();
+    _embeddedRestartTimer = null;
+    _embeddedNextRetryAt = null;
+    _embeddedAutoRestartExhausted = false;
+    if (clearAttempts) {
+      _embeddedRestartAttempts = 0;
+      _embeddedRestartScheduledAt.clear();
+    }
+  }
+
+  /// 用户手动重试 / 成功启动后重置自动重启计数与等待。
+  void _resetEmbeddedAutoRestart() => _cancelEmbeddedAutoRestart(clearAttempts: true);
+
+  /// 内嵌宿主意外退出后按退避安排自动重启。
+  ///
+  /// 策略：一个 [embeddedRestartWindow]（默认 10 分钟）内最多
+  /// [embeddedRestartMaxAttempts]（默认 2 次）自动重启，每次等待
+  /// [embeddedRestartDelay]（默认 8 秒）；达上限后停止并保留错误等待手动重试。
+  void _scheduleEmbeddedAutoRestart() {
+    _embeddedRestartTimer?.cancel();
+    _embeddedRestartTimer = null;
+    _embeddedNextRetryAt = null;
+    if (_disposed ||
+        _webShutdownRequested ||
+        _embeddedStartCancelled ||
+        _mode != AgentMode.embedded) {
+      return;
+    }
+    final now = DateTime.now();
+    _embeddedRestartScheduledAt.removeWhere(
+      (scheduledAt) => now.difference(scheduledAt) > embeddedRestartWindow,
+    );
+    if (_embeddedRestartScheduledAt.length >= embeddedRestartMaxAttempts) {
+      // 达上限：停止自动重启，保留错误提示等待手动「重试启动」。
+      _embeddedRestartAttempts = _embeddedRestartScheduledAt.length;
+      _embeddedAutoRestartExhausted = true;
+      return;
+    }
+    _embeddedRestartScheduledAt.add(now);
+    _embeddedRestartAttempts = _embeddedRestartScheduledAt.length;
+    _embeddedAutoRestartExhausted = false;
+    _embeddedNextRetryAt = now.add(embeddedRestartDelay);
+    _embeddedRestartTimer = Timer(embeddedRestartDelay, () {
+      _embeddedRestartTimer = null;
+      _embeddedNextRetryAt = null;
+      unawaited(_runEmbeddedAutoRestart());
+    });
+  }
+
+  /// 执行一次自动重启（与手动重试共用模式串行队列与启动流程）。
+  ///
+  /// 自动重启成功启动后保留窗口内计数（否则 10 分钟上限形同虚设），
+  /// 计数仅在用户手动重试、重新进入内嵌模式、预期停止或窗口过期时清零。
+  Future<void> _runEmbeddedAutoRestart() async {
+    if (_disposed ||
+        _webShutdownRequested ||
+        _embeddedStartCancelled ||
+        _mode != AgentMode.embedded) {
+      return;
+    }
+    if (_busy || _installingRuntime) return;
+    await _enqueueMode(() async {
+      if (_disposed ||
+          _webShutdownRequested ||
+          _embeddedStartCancelled ||
+          _mode != AgentMode.embedded) {
+        return;
+      }
+      if (_busy || _installingRuntime) return;
+      _busy = true;
+      _embeddedError = null;
+      _notify();
+      try {
+        final restart = embeddedAgentHost.state == AgentHostState.ready;
+        await _startEmbedded(restartIfReady: restart);
+      } finally {
+        _busy = false;
+        _notify();
+      }
+    });
   }
 
   /// 获取（必要时惰性创建）内嵌会话控制器。
@@ -816,7 +1012,9 @@ class AgentIntegrationController extends ChangeNotifier {
     final sessionStore = _agentSessionStore;
     final configStore = _agentHostConfigStore;
     final credentialsStore = _modelCredentialsStore;
-    if (sessionStore == null || configStore == null || credentialsStore == null) {
+    if (sessionStore == null ||
+        configStore == null ||
+        credentialsStore == null) {
       throw StateError('缺少内嵌 Agent 会话或配置存储');
     }
     return AgentChatController(
@@ -848,6 +1046,8 @@ class AgentIntegrationController extends ChangeNotifier {
     _runtimeInstallProgress = null;
     _installingRuntime = false;
     _embeddedError = null;
+    // 预期离开内嵌模式：取消自动重启并清空计数（保留上次退出信息）。
+    _resetEmbeddedAutoRestart();
     _installNeedsConfirmation = false;
     try {
       await embeddedAgentHost.stop();
@@ -865,6 +1065,8 @@ class AgentIntegrationController extends ChangeNotifier {
       if (_disposed || _mode != AgentMode.embedded) return;
       _busy = true;
       _embeddedError = null;
+      // 保存模型配置后的重启由用户发起：重置自动重启计数。
+      _resetEmbeddedAutoRestart();
       _notify();
       try {
         // 聊天控制器已持有切换锁（tryLockForHostSwap / 保存配置时加锁）。
@@ -898,15 +1100,17 @@ class AgentIntegrationController extends ChangeNotifier {
       // 无论重启还是从 stopped 重新启动：只要聊天控制器存在就先确认空闲并持锁，
       // 既避免打断回合/审批/提问/会话切换，也保证能接管上次失败残留的切换锁。
       if (!chat.tryLockForHostSwap()) {
-        _embeddedError =
-            '当前对话尚未空闲（回合、审批、提问或会话切换进行中），请空闲后再重试启动';
+        _embeddedError = '当前对话尚未空闲（回合、审批、提问或会话切换进行中），请空闲后再重试启动';
         _notify();
         return;
       }
       acquired = true;
     }
     try {
-      await _startEmbeddedCore(restartIfReady: restartIfReady, coldStart: coldStart);
+      await _startEmbeddedCore(
+        restartIfReady: restartIfReady,
+        coldStart: coldStart,
+      );
     } finally {
       if (acquired && !_disposed) chat!.unlockRuntimeSwap();
     }
@@ -1027,6 +1231,8 @@ class AgentIntegrationController extends ChangeNotifier {
       } else {
         if (embeddedAgentHost.state == AgentHostState.ready) {
           _embeddedError = null;
+          // 启动成功：取消等待中的自动重启（窗口计数由手动入口或过期清零）。
+          _cancelEmbeddedAutoRestart();
           if (_updateBackend != null) {
             _runtimeStateUnconfirmed = false;
             _currentRuntimeVersion = launchedRuntime.version;
@@ -1085,6 +1291,8 @@ class AgentIntegrationController extends ChangeNotifier {
       if (_disposed) return;
     }
     if (_embeddedError == null) {
+      // 启动成功：取消等待中的自动重启（自动重启成功后保留窗口计数）。
+      _cancelEmbeddedAutoRestart();
       if (_updateBackend != null) {
         _runtimeStateUnconfirmed = false;
         _currentRuntimeVersion = activeRuntime.version;
@@ -1125,7 +1333,9 @@ class AgentIntegrationController extends ChangeNotifier {
     final mobileBackend = _mobileBackend;
     final embeddedAndroid = _embeddedAndroidBackend;
     if (locator == null ||
-        (manifest == null && mobileBackend == null && embeddedAndroid == null)) {
+        (manifest == null &&
+            mobileBackend == null &&
+            embeddedAndroid == null)) {
       return const AgentInstallCondition(
         status: AgentInstallStatus.unavailable,
         reason: '缺少内嵌 Agent 运行时清单',
@@ -1393,11 +1603,15 @@ class AgentIntegrationController extends ChangeNotifier {
 
   /// 受限制运行时（旧手机伴侣 / Android 单 APK 内嵌）只支持默认
   /// DEEPSEEK_API_KEY：自定义凭据引用且已存 Key 时返回中文提示（不含键/值）。
-  String? _restrictedCredentialError(AgentHostConfig hostConfig, String? apiKey) {
+  String? _restrictedCredentialError(
+    AgentHostConfig hostConfig,
+    String? apiKey,
+  ) {
     final mobile = _mobileBackend != null;
     final android = _embeddedAndroidBackend != null;
     if (!mobile && !android) return null;
-    if (hostConfig.model.credentialRef == AgentModelConfig.defaultCredentialRef) {
+    if (hostConfig.model.credentialRef ==
+        AgentModelConfig.defaultCredentialRef) {
       return null;
     }
     if (apiKey == null || apiKey.trim().isEmpty) return null;
@@ -1464,29 +1678,29 @@ class AgentIntegrationController extends ChangeNotifier {
   }
 
   /// 平台展示名（仅用于「支持平台」文案；能力判定不在此处）。
-  static String _platformDisplayName(PlatformId platform) =>
-      switch (platform) {
-        PlatformId.android => 'Android',
-        PlatformId.ios => 'iOS',
-        PlatformId.windows => 'Windows x64',
-        PlatformId.macos => 'macOS',
-        PlatformId.linux => 'Linux',
-        PlatformId.ohos => 'HarmonyOS',
-        PlatformId.unknown => '未知平台',
-      };
+  static String _platformDisplayName(PlatformId platform) => switch (platform) {
+    PlatformId.android => 'Android',
+    PlatformId.ios => 'iOS',
+    PlatformId.windows => 'Windows x64',
+    PlatformId.macos => 'macOS',
+    PlatformId.linux => 'Linux',
+    PlatformId.ohos => 'HarmonyOS',
+    PlatformId.unknown => '未知平台',
+  };
 
   /// 由能力矩阵推导的「支持内嵌运行时」的平台展示名列表。
   ///
   /// 不在文案里硬编码平台名：能力矩阵变化时列表与文案自动同步。
-  static List<String> get _supportedEmbeddedRuntimePlatformLabels =>
-      PlatformId.values
-          .where(
-            (platform) => PlatformCapabilities.forPlatform(
-              platform,
-            ).embeddedAgentRuntime.isAvailable,
-          )
-          .map(_platformDisplayName)
-          .toList(growable: false);
+  static List<String> get _supportedEmbeddedRuntimePlatformLabels => PlatformId
+      .values
+      .where(
+        (platform) =>
+            PlatformCapabilities.forPlatform(platform)
+                .embeddedAgentRuntime
+                .isAvailable,
+      )
+      .map(_platformDisplayName)
+      .toList(growable: false);
 
   /// 平台不支持内嵌运行时时的用户文案（与清单无关，供能力门禁前置使用）。
   String get _platformUnsupportedRuntimeMessage {
@@ -1551,10 +1765,10 @@ class AgentIntegrationController extends ChangeNotifier {
   }
 
   /// 对错误文案做令牌脱敏，避免把访问令牌写入 UI 或日志。
-  String _redact(String text) => redactSecrets(
-    text,
-    <String>[credentials.current.mcpToken, credentials.current.wsToken],
-  );
+  String _redact(String text) => redactSecrets(text, <String>[
+    credentials.current.mcpToken,
+    credentials.current.wsToken,
+  ]);
 
   // -------------------------------------------------------------------------
   // 草案
@@ -1589,9 +1803,7 @@ class AgentIntegrationController extends ChangeNotifier {
     try {
       final updated = await draftService.verifyDraft(id);
       _setSuccess(
-        updated.status == DraftStatus.verified
-            ? '调试验证通过'
-            : '调试验证未通过，请查看失败原因',
+        updated.status == DraftStatus.verified ? '调试验证通过' : '调试验证未通过，请查看失败原因',
       );
       await refreshDrafts();
     } on DraftNotFoundException {
@@ -1617,10 +1829,7 @@ class AgentIntegrationController extends ChangeNotifier {
     _lastSuccessMessage = null;
     _notify();
     try {
-      await draftService.confirm(
-        draft.id,
-        expectedRevision: draft.revision,
-      );
+      await draftService.confirm(draft.id, expectedRevision: draft.revision);
       // 删除草案的回退名取草案的 bookSourceUrl 字段；upsert 沿用草案名称。
       final deletedName = draft.name.isEmpty ? draft.bookSourceUrl : draft.name;
       _setSuccess(
@@ -1842,7 +2051,10 @@ class AgentIntegrationController extends ChangeNotifier {
   }
 
   static String _friendly(Object error) {
-    final text = error.toString().replaceFirst(RegExp(r'^\w*Exception:?\s*'), '');
+    final text = error.toString().replaceFirst(
+      RegExp(r'^\w*Exception:?\s*'),
+      '',
+    );
     return text.trim().isEmpty ? error.toString() : text;
   }
 
@@ -1851,13 +2063,27 @@ class AgentIntegrationController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// 合并运行时日志通知：首条日志到达后开启 ≥100ms 的定时器，期间多行日志
+  /// 只在下一次到期时通知一次监听者。
+  void _scheduleRuntimeLogNotify() {
+    if (_disposed || _runtimeLogNotifyTimer != null) return;
+    _runtimeLogNotifyTimer = Timer(runtimeLogNotifyInterval, () {
+      _runtimeLogNotifyTimer = null;
+      _notify();
+    });
+  }
+
   @override
   void dispose() {
     if (_disposed) return;
     _disposed = true;
     prepareForShutdown();
+    _runtimeLogNotifyTimer?.cancel();
+    _runtimeLogNotifyTimer = null;
     unawaited(_embeddedHostSubscription?.cancel());
     _embeddedHostSubscription = null;
+    unawaited(_embeddedRuntimeLogSubscription?.cancel());
+    _embeddedRuntimeLogSubscription = null;
     _runtimeUpdateOnDispose(this);
     _disposeChatController();
     if (_ownsEmbeddedHost) {

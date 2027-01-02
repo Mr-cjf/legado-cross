@@ -129,6 +129,84 @@ class LogSanitizer implements LogEventSanitizer {
     return result;
   }
 
+  /// 运行时日志轻量脱敏（用于 DSH 运行日志等需要排障地址/包路径的场景）。
+  ///
+  /// 与 [sanitizeText] 的区别：**保留**协议、主机、端口与文件路径，仅：
+  /// - 把 URL 的 userinfo 替换为 `***`（保留 `@host:port/path`）；
+  /// - 把 URL 查询串与片段的每个 `key=value` 值替换为 `***`（保留参数名）；
+  /// - 经 [HttpLogSanitizer.redactBody] 处理 JSON 字段、`key=value`、`key: value`
+  ///   形式的敏感字段（token/secret/password/apiKey 等）；
+  /// - 擦除 Bearer 令牌、JWT 与邮箱。
+  ///
+  /// 输出 UTF-8 字节数 ≤ [maxBytes]。敏感内容优先于排障可读性：不用于诊断包
+  /// 等可外发的整段文本，那些场景使用 [sanitizeText]。
+  String sanitizeRuntimeText(String text, {int maxBytes = maxTextBytes}) {
+    if (maxBytes <= 0) return '';
+    final bounded = HttpLogSanitizer.truncateUtf8(
+      text,
+      maxBytes * preScanMultiplier,
+    );
+    var result = _redactUrls(bounded);
+    result = HttpLogSanitizer.redactBody(result);
+    result = _redactSupplementaryLite(result);
+    return HttpLogSanitizer.truncateUtf8(result, maxBytes);
+  }
+
+  /// 处理文本中的每个 URL：userinfo 与查询/片段值脱敏，其余原样保留。
+  static String _redactUrls(String text) =>
+      text.replaceAllMapped(_urlPattern, (match) => _redactOneUrl(match[0]!));
+
+  static String _redactOneUrl(String url) {
+    final hash = url.indexOf('#');
+    final head = hash < 0 ? url : url.substring(0, hash);
+    final fragment = hash < 0 ? null : url.substring(hash + 1);
+    final question = head.indexOf('?');
+    final base = question < 0 ? head : head.substring(0, question);
+    final query = question < 0 ? null : head.substring(question + 1);
+    final scheme = base.indexOf('://');
+    final authorityStart = scheme < 0 ? 0 : scheme + 3;
+    final slash = base.indexOf('/', authorityStart);
+    final authorityEnd = slash < 0 ? base.length : slash;
+    final authority = base.substring(authorityStart, authorityEnd);
+    final at = authority.lastIndexOf('@');
+    final cleanAuthority = at < 0
+        ? authority
+        : '${HttpLogSanitizer.redacted}${authority.substring(at)}';
+    final out = StringBuffer()
+      ..write(base.substring(0, authorityStart))
+      ..write(cleanAuthority)
+      ..write(base.substring(authorityEnd));
+    if (query != null) {
+      out
+        ..write('?')
+        ..write(_redactPairs(query));
+    }
+    if (fragment != null) {
+      out
+        ..write('#')
+        ..write(_redactPairs(fragment));
+    }
+    return out.toString();
+  }
+
+  /// 把 `a=b&c=d` 形式的每个值替换为 `***`，保留参数名与分隔符。
+  static String _redactPairs(String raw) {
+    if (raw.isEmpty) return raw;
+    return raw.split('&').map((pair) {
+      final eq = pair.indexOf('=');
+      if (eq < 0) return pair;
+      return '${pair.substring(0, eq)}=${HttpLogSanitizer.redacted}';
+    }).join('&');
+  }
+
+  /// 轻量补充规则：仅 Bearer/JWT/邮箱，不替换整条 URL 与路径。
+  static String _redactSupplementaryLite(String text) {
+    var result = _replaceAll(text, _bearerPattern, (match, source) => true);
+    result = _replaceAll(result, _jwtPattern, (match, source) => true);
+    result = _replaceAll(result, _emailPattern, (match, source) => true);
+    return result;
+  }
+
   static String _replaceAll(
     String text,
     RegExp pattern,

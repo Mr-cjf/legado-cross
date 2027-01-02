@@ -1,0 +1,791 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file: data:; style-src 'self' file: 'unsafe-inline'; script-src 'self' file: 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>墨读 · Agent 与运行时 · 维护能力改版</title>
+<style>
+  :root {
+    color-scheme:light;
+    --paper:#f8f7f3; --surface:#fffefa; --side:#efeee8; --soft:#eeeee7; --line:#e4e5dc;
+    --green:#2a5142; --wash:#e4ece4; --on:#fbfaf2; --ink:#263e35; --text:#29382f; --sub:#59695e;
+    --accent:#b47d4f; --gold:#84542e; --sand:#f0e5d6; --error:#963f31; --danger:#f4e3de;
+    --toast:#2c4337; --toast-ink:#f5f3e7; --shadow:0 12px 42px #233a2912;
+    --serif:"Noto Serif SC","Source Han Serif SC","Songti SC","STSong","SimSun",serif;
+    --sans:"PingFang SC","Microsoft YaHei UI","Microsoft YaHei","Noto Sans SC",sans-serif;
+    --mono:ui-monospace,"SFMono-Regular",Menlo,Consolas,"Liberation Mono",monospace;
+  }
+  [data-theme="dark"] {
+    color-scheme:dark;
+    --paper:#13201b; --surface:#1b2b23; --side:#101b16; --soft:#22342a; --line:#304034;
+    --green:#abc7ab; --wash:#2c4335; --on:#14281b; --ink:#e0e8da; --text:#d6dfd1; --sub:#b5c3b3;
+    --accent:#d6a475; --gold:#e2b687; --sand:#3d3425; --error:#f0a395; --danger:#3a2622;
+    --toast:#2c4337; --toast-ink:#f5f3e7; --shadow:0 14px 46px #0003;
+  }
+  * { box-sizing:border-box; }
+  [hidden] { display:none !important; }
+  body,h1,h2,h3,p,dl,dd,pre { margin:0; }
+  body { background:var(--paper); color:var(--text); font:14px/1.65 var(--sans); overflow-wrap:anywhere; -webkit-font-smoothing:antialiased; }
+  h1,h2,h3 { font-family:var(--serif); line-height:1.4; color:var(--ink); }
+  button { border:0; background:transparent; color:inherit; cursor:pointer; font:inherit; padding:0; min-width:44px; min-height:44px; border-radius:9px; touch-action:manipulation; transition:background .18s,color .18s,border-color .18s,opacity .18s; }
+  button:focus-visible,input:focus-visible,summary:focus-visible { outline:2px solid var(--accent); outline-offset:3px; }
+  button:active:not([aria-disabled="true"]) { transform:translateY(1px); }
+  .sr { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
+  .line { display:flex; align-items:center; gap:10px; flex-wrap:wrap; min-width:0; }
+  .between { justify-content:space-between; }
+
+  /* ---------- 评审页壳 ---------- */
+  .review { max-width:1480px; margin:auto; padding:24px clamp(16px,3vw,32px) 36px; }
+  .seal { display:grid; place-items:center; width:36px; height:40px; font:20px var(--serif); color:var(--on); background:var(--green); outline:1px solid var(--on); outline-offset:-4px; border-radius:4px 4px 8px 4px; flex:none; }
+  .brand small { display:block; letter-spacing:.12em; font-size:11px; font-weight:600; color:var(--green); }
+  h1 { font-size:clamp(22px,2.6vw,30px); letter-spacing:.04em; }
+  .badge { font-size:12px; color:var(--gold); background:var(--sand); padding:4px 10px; border-radius:999px; white-space:nowrap; }
+  .intro { margin:12px 0 16px; max-width:88ch; color:var(--sub); font-size:13px; }
+  .intro b { color:var(--green); }
+  .toolbar { padding:12px 14px; background:var(--surface); border:1px solid var(--line); border-radius:14px; gap:10px 18px; align-items:flex-start; }
+  .bar-group { display:flex; align-items:center; gap:8px; flex-wrap:wrap; min-width:0; }
+  .bar-label { font-size:12px; color:var(--sub); white-space:nowrap; }
+  .segments { background:var(--side); display:flex; gap:4px; padding:3px; flex-wrap:wrap; border-radius:11px; max-width:100%; }
+  .segments button { padding:0 12px; font-size:13px; }
+  .segments [aria-pressed="true"] { color:var(--on); background:var(--green); font-weight:600; }
+  .caption { margin:14px 2px 10px; font-size:12px; color:var(--sub); border-left:3px solid var(--accent); padding-left:9px; }
+  .canvas { width:100%; margin:auto; background:var(--paper); position:relative; height:clamp(600px,76vh,860px); container:screen / size; border-radius:18px; box-shadow:0 0 0 1px var(--line),var(--shadow); overflow:hidden; }
+  .canvas[data-device="phone"] { width:min(390px,100%); height:800px; border-radius:26px; box-shadow:0 0 0 5px #20382e,var(--shadow); }
+  .canvas[data-device="tablet"] { width:min(820px,100%); height:780px; }
+  .canvas[data-device="desktop"] { width:100%; height:780px; }
+  .guide { display:grid; gap:12px; margin-top:22px; padding-top:18px; border-top:1px solid var(--line); grid-template-columns:repeat(auto-fit,minmax(min(280px,100%),1fr)); }
+  .guide h3 { font-size:16px; margin-bottom:6px; }
+  .guide h3 span { margin-right:8px; color:var(--gold); font:italic 17px Georgia,serif; }
+  .guide p { color:var(--sub); font-size:13px; }
+
+  /* ---------- 设置路由 ---------- */
+  .route { --pad:30px; height:100%; display:flex; flex-direction:column; background:var(--paper); position:relative; }
+  .page-head,.content { width:100%; max-width:860px; margin-inline:auto; padding-inline:var(--pad); }
+  .page-head { flex:none; min-height:72px; display:flex; align-items:center; gap:6px; }
+  .page-head h2 { font-size:21px; font-weight:600; letter-spacing:.03em; }
+  .page-head small { display:block; font-size:12px; color:var(--sub); }
+  .back { font-size:20px; color:var(--ink); width:44px; height:44px; border-radius:10px; flex:none; }
+  .content { flex:1; min-height:0; overflow:auto; scrollbar-width:thin; padding-bottom:28px; }
+
+  .card { background:var(--surface); border:1px solid var(--line); border-radius:14px; padding:14px 16px; margin-top:12px; }
+  .card-head { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+  .card h3 { font-size:15px; font-weight:600; letter-spacing:.02em; }
+  .hint { margin-top:4px; font-size:12px; color:var(--sub); line-height:1.55; }
+  .pill { display:inline-flex; align-items:center; gap:6px; height:26px; padding:0 10px; border-radius:999px; font-size:12px; font-weight:600; background:var(--wash); color:var(--green); white-space:nowrap; }
+  .pill[data-tone="warn"] { background:var(--sand); color:var(--gold); }
+  .pill[data-tone="error"] { background:var(--danger); color:var(--error); }
+  .pill[data-tone="idle"] { background:var(--soft); color:var(--sub); }
+  .dot { width:8px; height:8px; border-radius:50%; background:currentColor; flex:none; }
+  .spin { width:14px; height:14px; border-radius:50%; border:2px solid currentColor; border-top-color:transparent; animation:turn .9s linear infinite; flex:none; }
+  @keyframes turn { to { transform:rotate(1turn); } }
+
+  .seg { display:flex; gap:4px; padding:3px; margin-top:10px; background:var(--side); border-radius:12px; }
+  .seg button { flex:1; min-height:44px; border-radius:9px; font-size:13px; color:var(--text); padding:0 6px; }
+  .seg button[aria-pressed="true"] { background:var(--green); color:var(--on); font-weight:600; }
+  .route[data-switching="true"] .seg button { opacity:.55; pointer-events:none; }
+
+  .kv { display:flex; align-items:baseline; justify-content:space-between; gap:12px; padding:9px 0; border-top:1px solid var(--line); font-size:13px; }
+  .kv:first-of-type { border-top:0; }
+  .kv dt { color:var(--sub); flex:none; }
+  .kv dd { color:var(--ink); text-align:right; font-variant-numeric:tabular-nums; }
+  .kv-list { margin-top:8px; }
+
+  .btn { display:inline-flex; align-items:center; justify-content:center; gap:7px; min-height:44px; padding:0 14px; border-radius:10px; border:1px solid var(--line); background:var(--surface); color:var(--ink); font-size:13px; font-weight:600; white-space:nowrap; }
+  .btn.primary { background:var(--green); border-color:var(--green); color:var(--on); }
+  .btn.danger { color:var(--error); border-color:var(--danger); }
+  .btn[aria-disabled="true"] { opacity:.45; cursor:default; }
+  .btn-row { display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; }
+  .route[data-state="updating"] .btn[data-lock], .route[data-state="starting"] .btn[data-lock] { opacity:.45; pointer-events:none; }
+
+  .notice { display:flex; gap:9px; align-items:flex-start; margin-top:10px; padding:11px 13px; border-radius:10px; background:var(--wash); color:var(--green); font-size:13px; line-height:1.6; }
+  .notice[data-tone="error"] { background:var(--danger); color:var(--error); }
+  .notice[data-tone="warn"] { background:var(--sand); color:var(--gold); }
+  .notice[data-tone="quiet"] { background:var(--soft); color:var(--sub); }
+  .notice b { font-weight:600; }
+  .notice .sub { display:block; margin-top:2px; font-size:12px; opacity:.9; }
+
+  .steps { display:grid; gap:7px; margin-top:10px; }
+  .step { display:flex; align-items:center; gap:9px; font-size:13px; color:var(--sub); }
+  .step i { width:20px; height:20px; flex:none; border-radius:50%; border:1px solid var(--line); display:grid; place-items:center; font:normal 11px var(--sans); }
+  .step[data-status="done"] { color:var(--green); }
+  .step[data-status="done"] i { background:var(--wash); border-color:transparent; }
+  .step[data-status="active"] { color:var(--ink); font-weight:600; }
+  .step[data-status="active"] i { background:var(--accent); color:#fff; border-color:transparent; }
+  .step[data-status="pending"] i { color:var(--sub); }
+
+  .policy { margin-top:10px; border:0; padding:0; min-width:0; }
+  .policy legend { font-size:13px; font-weight:600; color:var(--ink); padding:0; }
+  .policy label { display:flex; gap:10px; align-items:flex-start; padding:10px 12px; margin-top:4px; border:1px solid transparent; border-radius:10px; min-height:44px; cursor:pointer; }
+  .policy label:has(:checked) { border-color:var(--green); background:var(--wash); }
+  .policy input { flex:none; width:17px; height:17px; margin:3px 0 0; accent-color:var(--green); }
+  .policy b { display:block; font-size:13px; font-weight:600; color:var(--ink); }
+  .policy small { display:block; font-size:12px; color:var(--sub); margin-top:1px; line-height:1.5; }
+
+  .row { display:flex; align-items:center; gap:10px; min-height:60px; padding:10px 14px; margin-top:12px; background:var(--surface); border:1px solid var(--line); border-radius:14px; }
+  .row .main { flex:1; min-width:0; }
+  .row b { display:block; font-size:14px; color:var(--ink); }
+  .row small { display:block; font-size:12px; color:var(--sub); margin-top:2px; }
+
+  details.adv { margin-top:12px; background:var(--surface); border:1px solid var(--line); border-radius:14px; padding:2px 14px 6px; }
+  details.adv > summary { min-height:48px; display:flex; align-items:center; gap:10px; cursor:pointer; font-weight:600; color:var(--ink); list-style:none; }
+  details.adv > summary::-webkit-details-marker { display:none; }
+  details.adv > summary::after { content:"展开"; margin-left:auto; font-size:12px; font-weight:400; color:var(--sub); }
+  details.adv[open] > summary::after { content:"收起"; }
+  .adv-item { display:flex; align-items:flex-start; gap:10px; padding:10px 0; border-top:1px solid var(--line); }
+  .adv-item .main { flex:1; min-width:0; }
+  .adv-item b { display:block; font-size:13px; color:var(--ink); }
+  .adv-item small { display:block; font-size:12px; color:var(--sub); margin-top:2px; line-height:1.5; }
+  .prio { font-size:11px; font-weight:700; padding:2px 8px; border-radius:999px; background:var(--soft); color:var(--sub); white-space:nowrap; flex:none; margin-top:2px; }
+  .prio[data-p="P0"] { background:var(--sand); color:var(--gold); }
+  .note { margin-top:12px; font-size:12px; color:var(--sub); }
+
+  /* 模式可见性 */
+  .route:not([data-mode="embedded"]) .only-embedded { display:none; }
+  .route:not([data-mode="external"]) .only-external { display:none; }
+  .route:not([data-mode="off"]) .only-off { display:none; }
+  /* 状态可见性：只在单一状态出现用 s-*，在多个状态出现用 not-* */
+  .route:not([data-state="ready"]) .s-ready { display:none; }
+  .route:not([data-state="starting"]) .s-starting { display:none; }
+  .route:not([data-state="interrupted"]) .s-interrupted { display:none; }
+  .route:not([data-state="updating"]) .s-updating { display:none; }
+  .route:not([data-state="failed"]) .s-failed { display:none; }
+  .route[data-state="ready"] .not-ready, .route[data-state="starting"] .not-starting,
+  .route[data-state="interrupted"] .not-interrupted, .route[data-state="updating"] .not-updating,
+  .route[data-state="failed"] .not-failed { display:none; }
+  .route:not([data-state="ready"]):not([data-state="updating"]):not([data-state="failed"]) .when-update { display:none; }
+  .route:not([data-state="starting"]):not([data-state="interrupted"]) .when-check { display:none; }
+
+  /* ---------- 日志 sheet ---------- */
+  .veil { position:absolute; inset:0; display:grid; place-items:center; background:#10251c50; padding:12px; z-index:2; }
+  .sheet { display:flex; flex-direction:column; width:min(560px,100%); max-height:100%; min-height:0; background:var(--surface); padding:18px 20px 12px; border-radius:22px; box-shadow:0 16px 52px #15291f29; }
+  .sheet-head { display:flex; align-items:center; gap:8px; flex:none; }
+  .sheet-head h2 { font:600 19px/1.4 var(--serif); flex:1; min-width:0; }
+  .close { width:44px; height:44px; border-radius:10px; font-size:16px; color:var(--sub); flex:none; }
+  .sheet-tools { display:flex; flex-wrap:wrap; gap:8px; margin-top:10px; flex:none; }
+  .sheet-body { min-height:0; overflow:auto; scrollbar-width:thin; margin-top:10px; padding-bottom:6px; }
+  .log-summary { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; font-size:12px; color:var(--sub); margin-bottom:8px; }
+  .link { color:var(--green); font-size:12px; font-weight:600; padding:0 8px; min-height:44px; }
+  .log { font:12px/1.65 var(--mono); background:var(--paper); border:1px solid var(--line); border-radius:10px; padding:10px 12px; white-space:pre-wrap; word-break:break-all; color:var(--text); }
+  .log .t { color:var(--sub); }
+  .log .e { color:var(--error); }
+  .empty { text-align:center; padding:36px 12px; }
+  .empty b { display:block; font:600 16px/1.5 var(--serif); color:var(--ink); }
+  .empty p { margin-top:6px; font-size:13px; color:var(--sub); }
+  .empty .btn { margin-top:14px; }
+  .toast { position:absolute; left:50%; bottom:20px; transform:translateX(-50%); z-index:3; max-width:calc(100% - 32px); padding:10px 14px; border-radius:12px; background:var(--toast); color:var(--toast-ink); font-size:13px; box-shadow:var(--shadow); }
+
+  .confirm { margin-top:10px; padding:12px; border:1px solid var(--line); border-radius:12px; background:var(--paper); }
+  .confirm p { font-size:13px; color:var(--text); }
+  .confirm .btn-row { margin-top:8px; }
+
+  @container screen (width < 600px) {
+    .route { --pad:20px; }
+    .page-head { min-height:64px; }
+    .veil { padding:0; align-items:end; }
+    .sheet { width:100%; border-radius:22px 22px 0 0; max-height:calc(100% - 20px); padding:18px max(20px,env(safe-area-inset-right)) calc(10px + env(safe-area-inset-bottom)) max(20px,env(safe-area-inset-left)); }
+    .sheet::before { content:""; width:36px; height:4px; flex:none; margin:-6px auto 10px; background:var(--line); border-radius:2px; }
+  }
+  @container screen (width < 360px) {
+    .route { --pad:16px; }
+    .seg button { font-size:12px; padding:0 2px; }
+    .btn { padding:0 10px; }
+  }
+  @container screen (width >= 600px) and (height <= 560px) {
+    .page-head { min-height:56px; }
+    .sheet { padding-block:12px 8px; }
+  }
+  @media (hover:hover) {
+    body:not(.keyboard) .btn:not([aria-disabled="true"]):hover { background:var(--wash); color:var(--green); }
+    body:not(.keyboard) .btn.primary:not([aria-disabled="true"]):hover { background:var(--green); color:var(--on); filter:brightness(1.06); }
+    body:not(.keyboard) .seg button:not([aria-pressed="true"]):hover { background:var(--soft); }
+    body:not(.keyboard) .policy label:not(:has(:checked)):hover { background:var(--soft); }
+  }
+  @media (max-width:599px) {
+    .review { padding-top:16px; }
+    .segments button { padding-inline:10px; }
+    .toolbar { padding:10px; }
+  }
+  @media (prefers-reduced-motion:reduce) {
+    * { animation:none !important; transition:none !important; }
+  }
+</style>
+</head>
+<body>
+<div class="review">
+  <header class="line between">
+    <div class="line">
+      <span class="seal" aria-hidden="true">墨</span>
+      <div>
+        <small>墨读 · 设置 · 维护能力改版</small>
+        <h1>Agent 与运行时</h1>
+      </div>
+    </div>
+    <span class="badge">提案 · 待用户确认</span>
+  </header>
+
+  <p class="intro">本稿只改「设置 → Agent 与运行时」这一页：把<b>接入模式</b>搬进设置页，给内嵌运行时补上<b>重试启动 / 查看日志 / 上次退出</b>，把运行日志做成可查看、可复制、可导出的 sheet，并把更新改成<b>由应用托管的停引擎 → 校验退出 → 替换 → 重启</b>，去掉「请先关闭 AI 助手后再更新」的死锁。下方控件只用于评审，不连接真实宿主、不下载、不改应用。</p>
+
+  <div class="toolbar line" role="group" aria-label="评审控制">
+    <div class="bar-group">
+      <span class="bar-label">接入模式</span>
+      <div class="segments" data-group="mode">
+        <button type="button" data-value="off" aria-pressed="false">关闭</button>
+        <button type="button" data-value="external" aria-pressed="false">外接 dsh</button>
+        <button type="button" data-value="embedded" aria-pressed="true">内嵌 dsh</button>
+      </div>
+    </div>
+    <div class="bar-group">
+      <span class="bar-label">状态</span>
+      <div class="segments" data-group="state">
+        <button type="button" data-value="ready" aria-pressed="false">就绪</button>
+        <button type="button" data-value="starting" aria-pressed="false">启动中</button>
+        <button type="button" data-value="interrupted" aria-pressed="true">连接中断</button>
+        <button type="button" data-value="updating" aria-pressed="false">更新中</button>
+        <button type="button" data-value="failed" aria-pressed="false">更新失败</button>
+      </div>
+    </div>
+    <div class="bar-group">
+      <span class="bar-label">日志 sheet</span>
+      <div class="segments" data-group="log">
+        <button type="button" data-value="closed" aria-pressed="true">关闭</button>
+        <button type="button" data-value="has" aria-pressed="false">有日志</button>
+        <button type="button" data-value="empty" aria-pressed="false">无日志</button>
+      </div>
+    </div>
+    <div class="bar-group">
+      <span class="bar-label">画布</span>
+      <div class="segments" data-group="device">
+        <button type="button" data-value="phone" aria-pressed="true">手机 390</button>
+        <button type="button" data-value="tablet" aria-pressed="false">平板 820</button>
+        <button type="button" data-value="desktop" aria-pressed="false">桌面 1208</button>
+      </div>
+    </div>
+    <div class="bar-group">
+      <span class="bar-label">主题</span>
+      <div class="segments" data-group="theme">
+        <button type="button" data-value="light" aria-pressed="true">日间</button>
+        <button type="button" data-value="dark" aria-pressed="false">夜间</button>
+      </div>
+    </div>
+  </div>
+
+  <p class="caption" id="caption">手机 390 · 内嵌 dsh · 连接中断 · 日志 sheet 关闭</p>
+
+  <main class="canvas" id="canvas" data-device="phone">
+    <div class="route" id="route" data-mode="embedded" data-state="interrupted">
+
+      <header class="page-head">
+        <button class="back" type="button" id="backBtn" aria-label="返回设置">‹</button>
+        <div>
+          <h2>Agent 与运行时</h2>
+          <small>接入模式 · 运行时状态 · 更新与维护</small>
+        </div>
+      </header>
+
+      <div class="content" id="content">
+
+        <!-- 1 接入模式 -->
+        <section class="card" aria-labelledby="h-mode">
+          <div class="card-head"><h3 id="h-mode">接入模式</h3></div>
+          <p class="hint only-off">已关闭：AI 助手不启动任何宿主。已安装的运行时、令牌与模型配置都保留，重新打开即可继续用。</p>
+          <p class="hint only-external">外接 dsh 使用你自己启动的 dsh；应用只连接本机回环地址上的 MCP 与调试 WS，并校验访问令牌。</p>
+          <p class="hint only-embedded">内嵌 dsh 由应用安装并管理运行时；启用后仅在本机回环地址监听 MCP 与调试 WS，并校验访问令牌。</p>
+          <div class="seg" id="modeSeg" role="group" aria-label="接入模式">
+            <button type="button" data-mode="off" aria-pressed="false">关闭</button>
+            <button type="button" data-mode="external" aria-pressed="false">外接 dsh</button>
+            <button type="button" data-mode="embedded" aria-pressed="true">内嵌 dsh</button>
+          </div>
+          <p class="notice" data-tone="quiet" id="switching" hidden><span class="spin" aria-hidden="true"></span><span>正在切换到<b id="switchTarget">内嵌 dsh</b>：先停止当前宿主，再启动新的宿主。切换期间其它操作暂时锁定。</span></p>
+        </section>
+
+        <p class="note only-off">关闭时不需要维护操作。需要排查问题时切回「内嵌 dsh」或「外接 dsh」再继续。</p>
+
+        <!-- 2 外接连接卡 -->
+        <section class="card only-external" aria-labelledby="h-ext">
+          <div class="card-head">
+            <h3 id="h-ext">外接 dsh 连接</h3>
+            <span class="pill s-ready"><span class="dot"></span>已连接</span>
+            <span class="pill s-starting" data-tone="warn"><span class="spin" aria-hidden="true"></span>连接中</span>
+            <span class="pill s-interrupted" data-tone="error"><span class="dot"></span>连接失败</span>
+            <span class="pill s-updating" data-tone="idle"><span class="dot"></span>已连接</span>
+            <span class="pill s-failed" data-tone="idle"><span class="dot"></span>已连接</span>
+          </div>
+          <dl class="kv-list">
+            <div class="kv"><dt>MCP 地址</dt><dd>127.0.0.1:1236</dd></div>
+            <div class="kv"><dt>调试 WS</dt><dd>127.0.0.1:1235</dd></div>
+            <div class="kv"><dt>上次连接</dt><dd class="s-ready">刚刚</dd><dd class="s-starting">—</dd><dd class="s-interrupted">12 分钟前</dd><dd class="s-updating">刚刚</dd><dd class="s-failed">刚刚</dd></div>
+          </dl>
+          <div class="notice s-interrupted" data-tone="error"><span><b>无法连接本机 dsh。</b><span class="sub">请确认 dsh 已启动并开启了 MCP；应用只连接回环地址，不会联网寻找。</span></span></div>
+          <div class="btn-row">
+            <button class="btn primary s-interrupted" type="button" data-action="retry">重试连接</button>
+            <button class="btn not-starting not-interrupted" type="button" data-action="retry">重新连接</button>
+            <button class="btn s-starting" type="button" aria-disabled="true">连接中…</button>
+            <button class="btn" type="button" data-action="open-log">查看日志</button>
+          </div>
+        </section>
+
+        <!-- 3 内嵌运行时状态卡 -->
+        <section class="card only-embedded" aria-labelledby="h-rt">
+          <div class="card-head">
+            <h3 id="h-rt">内嵌 Agent 运行时</h3>
+            <span class="pill s-ready"><span class="dot"></span>已就绪</span>
+            <span class="pill s-starting" data-tone="warn"><span class="spin" aria-hidden="true"></span>启动中</span>
+            <span class="pill s-interrupted" data-tone="error"><span class="dot"></span>连接中断</span>
+            <span class="pill s-updating" data-tone="warn"><span class="spin" aria-hidden="true"></span>更新中</span>
+            <span class="pill s-failed" data-tone="error"><span class="dot"></span>更新失败</span>
+          </div>
+          <dl class="kv-list">
+            <div class="kv"><dt>已安装版本</dt><dd id="installedVersion">0.3.0-rc.3</dd></div>
+            <div class="kv"><dt>宿主状态</dt>
+              <dd class="s-ready">运行中 · 本地端口 53127</dd>
+              <dd class="s-starting">正在启动…</dd>
+              <dd class="s-interrupted">已退出</dd>
+              <dd class="s-updating">已按更新流程停止</dd>
+              <dd class="s-failed">已停止</dd>
+            </div>
+            <div class="kv"><dt>上次退出</dt>
+              <dd class="s-ready">无（本次已运行 3 分钟）</dd>
+              <dd class="s-starting">无</dd>
+              <dd class="s-interrupted">退出码 137（SIGKILL）· 非预期 · 12 分钟前</dd>
+              <dd class="s-updating">按预期停止</dd>
+              <dd class="s-failed">按预期停止</dd>
+            </div>
+            <div class="kv"><dt>自动重启</dt>
+              <dd class="s-ready">未触发</dd>
+              <dd class="s-starting">—</dd>
+              <dd class="s-interrupted">10 分钟内第 2 次 · 8 秒后重试</dd>
+              <dd class="s-updating">更新期间不重启</dd>
+              <dd class="s-failed">已停用，等待你处理</dd>
+            </div>
+          </dl>
+
+          <div class="notice s-ready" data-tone="quiet"><span>运行时已就绪，AI 助手可以正常对话。</span></div>
+          <div class="notice s-starting" data-tone="warn"><span class="spin" aria-hidden="true"></span><span><b>正在启动运行时…</b><span class="sub">等待本地监听地址，最多 30 秒。超时后按「连接中断」处理，并保留本次日志。</span></span></div>
+          <div class="notice s-interrupted" data-tone="error"><span><b>内嵌 AI 助手连接已中断，请重试启动。</b><span class="sub">上次退出码 137（SIGKILL），属于非预期退出。自动重启 10 分钟内已失败 2 次，8 秒后会再试一次；也可以现在手动重试。</span></span></div>
+          <div class="notice s-updating" data-tone="warn"><span class="spin" aria-hidden="true"></span><span><b>更新期间宿主已停止。</b><span class="sub">更新完成后自动重启并核对版本，这段时间 AI 助手不可用。</span></span></div>
+          <div class="notice s-failed" data-tone="error"><span><b>更新失败：替换运行时时磁盘空间不足（需要约 120 MB）。</b><span class="sub">当前版本未被改动，运行时已停止。释放空间后可重试更新，或先重试启动继续使用旧版本。</span></span></div>
+
+          <div class="btn-row">
+            <button class="btn primary not-ready not-starting not-updating" type="button" data-action="retry">重试启动</button>
+            <button class="btn s-ready" type="button" data-action="retry">重启运行时</button>
+            <button class="btn s-starting" type="button" aria-disabled="true">启动中…</button>
+            <button class="btn s-updating" type="button" aria-disabled="true">更新中…</button>
+            <button class="btn" type="button" data-action="open-log">查看日志</button>
+            <button class="btn not-ready not-starting not-updating" type="button" data-action="diag">导出诊断包</button>
+          </div>
+        </section>
+
+        <!-- 4 运行日志入口 -->
+        <div class="row only-embedded">
+          <div class="main">
+            <b>DSH 运行日志</b>
+            <small id="logMeta">最近 200 行 · 64 KB · 已脱敏 · 3 分钟前更新</small>
+          </div>
+          <button class="btn" type="button" data-action="open-log">查看</button>
+        </div>
+
+        <!-- 5 运行时更新卡 -->
+        <section class="card only-embedded" aria-labelledby="h-up">
+          <div class="card-head"><h3 id="h-up">DSH 运行时更新</h3></div>
+          <dl class="kv-list">
+            <div class="kv"><dt>当前版本</dt><dd id="currentVersion">0.3.0-rc.3</dd></div>
+            <div class="kv"><dt>基线版本</dt><dd>0.3.0-rc.3</dd></div>
+            <div class="kv"><dt>可更新版本</dt>
+              <dd class="when-update" id="availableVersion">0.3.1（约 87 MB）</dd>
+              <dd class="when-check">未检查</dd>
+            </div>
+          </dl>
+
+          <div class="notice when-update" data-tone="warn"><span><b>AI 助手有 1 个进行中的回合。</b><span class="sub">更新会等这一回合结束再开始；你也可以选择立即停止并更新，未完成的回合不会自动续跑。</span></span></div>
+          <div class="notice s-interrupted" data-tone="quiet"><span>更新由应用托管：先停引擎、确认退出，再替换并重启。<b>不需要你先手动关闭 AI 助手</b>，连接中断时也可以直接更新。</span></div>
+
+          <div class="steps s-updating" id="steps" aria-label="托管更新步骤">
+            <div class="step" data-status="active"><i>1</i>停止引擎</div>
+            <div class="step" data-status="pending"><i>2</i>校验退出（最多等待 10 秒）</div>
+            <div class="step" data-status="pending"><i>3</i>替换运行时文件</div>
+            <div class="step" data-status="pending"><i>4</i>重启并核对版本</div>
+          </div>
+          <p class="hint s-updating" id="updateProgress">正在停止引擎…</p>
+
+          <div class="btn-row">
+            <button class="btn" type="button" data-action="check" data-lock>检查更新</button>
+            <button class="btn primary" type="button" data-action="update" data-lock>下载并更新</button>
+            <button class="btn" type="button" data-action="rollback" data-lock>回退到上一版本</button>
+          </div>
+
+          <div class="confirm" id="rollbackConfirm" hidden>
+            <p>回退到 <b>0.2.9</b>？当前 0.3.0-rc.3 会被替换，之后启动的内嵌 dsh 使用回退后的版本。</p>
+            <div class="btn-row">
+              <button class="btn" type="button" data-action="rollback-cancel" id="rollbackCancel">取消</button>
+              <button class="btn danger" type="button" data-action="rollback-confirm">回退</button>
+            </div>
+          </div>
+
+          <fieldset class="policy">
+            <legend>更新策略</legend>
+            <label><input type="radio" name="policy" value="每日检查，仅提示" checked><span><b>每日检查，仅提示</b><small>默认。每天检查一次新版本；有更新时只在这里提示，不自动下载。</small></span></label>
+            <label><input type="radio" name="policy" value="手动检查"><span><b>手动检查</b><small>不自动检查；只有点击「检查更新」时才查询新版本。</small></span></label>
+            <label><input type="radio" name="policy" value="自动下载并更新"><span><b>自动下载并更新</b><small>发现新版本后自动下载并在空闲时切换；每次可能下载约 100 MB，手机流量下请注意。</small></span></label>
+          </fieldset>
+        </section>
+
+        <!-- 6 高级维护 -->
+        <details class="adv only-embedded" id="adv">
+          <summary>高级维护</summary>
+          <div class="adv-item">
+            <span class="prio" data-p="P0">P0</span>
+            <div class="main"><b>导出诊断包（脱敏 ZIP）</b><small>包含运行日志、版本信息、最近退出记录与环境信息；不含访问令牌、API Key 与书源内容。反馈问题时附上它。</small></div>
+            <button class="btn" type="button" data-action="diag">导出</button>
+          </div>
+          <div class="adv-item">
+            <span class="prio" data-p="P0">P0</span>
+            <div class="main"><b>仅重装引擎层</b><small>保留模型凭据、会话记录与配置，只重新安装运行时文件。启动反复失败时先试这一项。</small></div>
+            <button class="btn" type="button" data-action="reinstall">重装</button>
+          </div>
+          <div class="adv-item">
+            <span class="prio" data-p="P1">P1</span>
+            <div class="main"><b>清理运行时缓存</b><small>释放约 86 MB 临时文件；不会删除已安装的运行时，也不影响模型凭据。</small></div>
+            <button class="btn" type="button" data-action="cache">清理</button>
+          </div>
+          <div class="adv-item">
+            <span class="prio" data-p="P1">P1</span>
+            <div class="main"><b>重置 Agent 配置</b><small>恢复默认接入模式、端口与补丁设置；模型凭据保留。需要二次确认。</small></div>
+            <button class="btn" type="button" data-action="reset">重置</button>
+          </div>
+          <div class="adv-item">
+            <span class="prio" data-p="P2">P2 · 可选</span>
+            <div class="main"><b>安全模式启动</b><small>下次启动不加载 MCP 工具与补丁，用于排查启动失败；正常启动一次后自动退出安全模式。</small></div>
+            <button class="btn" type="button" data-action="safe">开启</button>
+          </div>
+        </details>
+
+      </div>
+
+      <!-- 日志 sheet -->
+      <div class="veil" id="logVeil" hidden>
+        <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="logTitle">
+          <div class="sheet-head">
+            <h2 id="logTitle">DSH 运行日志</h2>
+            <span class="pill" data-tone="idle">已脱敏</span>
+            <button class="close" type="button" data-action="close-log" aria-label="关闭日志">✕</button>
+          </div>
+          <div class="sheet-tools">
+            <button class="btn" type="button" data-action="refresh-log">刷新</button>
+            <button class="btn" type="button" data-action="copy-log">复制全部</button>
+            <button class="btn" type="button" data-action="export-log">导出</button>
+            <button class="btn danger" type="button" data-action="clear-log">清空</button>
+          </div>
+          <p class="notice" data-tone="quiet"><span>已脱敏：API Key、访问令牌、URL 里的 token、路径中的用户名与邮箱都已替换为 ••••。复制和导出的内容同样脱敏。</span></p>
+          <div class="sheet-body">
+            <div id="logHas">
+              <p class="log-summary"><span id="logSummary">共 200 行 · 64 KB（只保留最近 200 行 / 64 KB，更早的自动丢弃）</span><button class="link" type="button" data-action="toggle-raw" id="toggleRaw">展开原文</button></p>
+              <pre class="log" id="logPre"><span class="t">[09:41:02]</span> 启动 dsh 运行时 0.3.0-rc.3（profile=web, port=0）
+<span class="t">[09:41:02]</span> 加载补丁 legado-mcp · 工作目录 /data/user/0/dev.example.reader/files/dsh/••••
+<span class="t">[09:41:03]</span> MCP 已连接 127.0.0.1:1236（令牌 ••••••••）
+<span class="t">[09:41:05]</span> 监听地址 http://127.0.0.1:53127/?token=••••
+<span class="t">[09:41:31]</span> 等待监听地址超时（30 秒）
+<span class="e">[09:41:31]</span> stderr: Error: listen EADDRINUSE: address already in use 127.0.0.1:1236
+<span class="e">[09:41:31]</span> 进程退出：exitCode=137 signal=SIGKILL expected=false
+<span class="t">[09:41:32]</span> 计划重启：10 分钟内第 2 次，8 秒后重试
+<span class="t">[09:41:40]</span> 重启尝试 #2：启动 dsh 运行时 0.3.0-rc.3
+<span class="e">[09:41:41]</span> stderr: Error: listen EADDRINUSE: address already in use 127.0.0.1:1236
+<span class="e">[09:41:41]</span> 进程退出：exitCode=137 signal=SIGKILL expected=false
+<span class="t">[09:41:41]</span> 自动重启已达上限（10 分钟内 2 次），等待手动重试</pre>
+              <pre class="log" id="logRaw" hidden>（展开原文后显示保留的全部行；此处示例与摘要一致，真实实现按 200 行 / 64 KB 环形缓冲保留，摘要只显示首尾各 6 行。）</pre>
+            </div>
+            <div id="logEmpty" class="empty" hidden>
+              <b>暂无运行日志</b>
+              <p>运行时还没有启动过，或日志已被清空。启动一次 AI 助手后这里会出现记录。</p>
+              <button class="btn" type="button" data-action="refresh-log">刷新</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+    </div>
+  </main>
+
+  <section class="guide">
+    <article>
+      <h3><span>1</span>接入模式</h3>
+      <p>三档分段控件固定在页首：关闭 / 外接 dsh / 内嵌 dsh。切换时先停当前宿主再启新宿主，期间分段控件与其余动作锁定，并显示「正在切换到 X」。关闭与外接时只显示各自需要的卡片，不显示内嵌的更新与维护区。</p>
+    </article>
+    <article>
+      <h3><span>2</span>中断与重试</h3>
+      <p>连接中断时红色提示保留原文案，但下方多了「重试启动」「查看日志」「导出诊断包」三个可点动作，并写明上次退出码、是否非预期退出、自动重启次数与下次重试时间。点「重试启动」在本稿里演示为 1.2 秒后回到就绪。</p>
+    </article>
+    <article>
+      <h3><span>3</span>运行日志</h3>
+      <p>入口行常驻显示行数、体积、脱敏与更新时间。sheet 里可刷新、复制全部、导出、清空；默认给摘要（首尾各 6 行），可展开原文。清空后进入空态，空态只留「刷新」。复制与导出都走同一份脱敏文本。</p>
+    </article>
+    <article>
+      <h3><span>4</span>托管更新</h3>
+      <p>「下载并更新」由应用托管四步：停止引擎 → 校验退出 → 替换 → 重启并核对版本，步骤条实时推进；不再要求用户先关掉 AI 助手。有进行中回合时先提示等待，也可立即停止并更新。回退保留二次确认，默认焦点在「取消」。</p>
+    </article>
+    <article>
+      <h3><span>5</span>高级维护</h3>
+      <p>默认折叠，按 P0 / P1 / P2 标出优先级：导出诊断包与仅重装引擎层是 P0，清理缓存与重置配置是 P1，安全模式是可选的 P2。破坏性动作（重置、清空日志）保留二次确认或明确说明。</p>
+    </article>
+    <article>
+      <h3><span>6</span>输入与无障碍</h3>
+      <p>所有可点区域不小于 44×44；分段控件与工具按钮用 aria-pressed，sheet 打开时背景 inert、Esc 关闭并归还焦点，提示与结果用 role="status" 播报。焦点环 2px 赭色；系统开启「减少动态效果」时关闭进度环与过渡。</p>
+    </article>
+  </section>
+</div>
+
+<script>
+'use strict';
+(function () {
+  var canvas = document.getElementById('canvas');
+  var route = document.getElementById('route');
+  var content = document.getElementById('content');
+  var veil = document.getElementById('logVeil');
+  var toast = document.getElementById('toast');
+  var logHas = document.getElementById('logHas');
+  var logEmpty = document.getElementById('logEmpty');
+  var logRaw = document.getElementById('logRaw');
+  var logPre = document.getElementById('logPre');
+  var toggleRaw = document.getElementById('toggleRaw');
+  var logMeta = document.getElementById('logMeta');
+  var switching = document.getElementById('switching');
+  var switchTarget = document.getElementById('switchTarget');
+  var rollbackConfirm = document.getElementById('rollbackConfirm');
+  var caption = document.getElementById('caption');
+  var steps = document.getElementById('steps');
+  var updateProgress = document.getElementById('updateProgress');
+  var installedVersion = document.getElementById('installedVersion');
+  var currentVersion = document.getElementById('currentVersion');
+  var availableVersion = document.getElementById('availableVersion');
+
+  var MODE_LABEL = { off: '关闭', external: '外接 dsh', embedded: '内嵌 dsh' };
+  var STATE_LABEL = { ready: '就绪', starting: '启动中', interrupted: '连接中断', updating: '更新中', failed: '更新失败' };
+  var DEVICE_LABEL = { phone: '手机 390', tablet: '平板 820', desktop: '桌面 1208' };
+  var LOG_LABEL = { closed: '关闭', has: '有日志', empty: '无日志' };
+
+  var state = { mode: 'embedded', state: 'interrupted', log: 'closed', device: 'phone', theme: 'light' };
+  var lastFocus = null;
+  var toastTimer = 0;
+  var flowTimer = 0;
+
+  function say(text) {
+    toast.textContent = text;
+    toast.hidden = false;
+    window.clearTimeout(toastTimer);
+    toastTimer = window.setTimeout(function () { toast.hidden = true; }, 2600);
+  }
+
+  function apply() {
+    route.setAttribute('data-mode', state.mode);
+    route.setAttribute('data-state', state.state);
+    canvas.setAttribute('data-device', state.device);
+    document.documentElement.setAttribute('data-theme', state.theme);
+    var groups = document.querySelectorAll('.segments');
+    for (var i = 0; i < groups.length; i++) {
+      var group = groups[i].getAttribute('data-group');
+      var buttons = groups[i].querySelectorAll('button');
+      for (var j = 0; j < buttons.length; j++) {
+        buttons[j].setAttribute('aria-pressed', String(buttons[j].getAttribute('data-value') === state[group]));
+      }
+    }
+    var segButtons = document.querySelectorAll('#modeSeg button');
+    for (var k = 0; k < segButtons.length; k++) {
+      segButtons[k].setAttribute('aria-pressed', String(segButtons[k].getAttribute('data-mode') === state.mode));
+    }
+    var open = state.log !== 'closed';
+    veil.hidden = !open;
+    logHas.hidden = state.log === 'empty';
+    logEmpty.hidden = state.log !== 'empty';
+    if (content) {
+      if (open) { content.setAttribute('inert', ''); content.setAttribute('aria-hidden', 'true'); }
+      else { content.removeAttribute('inert'); content.removeAttribute('aria-hidden'); }
+    }
+    caption.textContent = DEVICE_LABEL[state.device] + ' · ' + MODE_LABEL[state.mode] + ' · ' +
+      STATE_LABEL[state.state] + ' · 日志 sheet ' + LOG_LABEL[state.log];
+    if (window.location.hash !== '#' + toHash()) {
+      try { window.history.replaceState(null, '', '#' + toHash()); } catch (error) { /* file:// 下部分浏览器不允许改写历史，忽略 */ }
+    }
+  }
+
+  function toHash() {
+    return 'mode=' + state.mode + '&state=' + state.state + '&log=' + state.log +
+      '&device=' + state.device + '&theme=' + state.theme;
+  }
+
+  function readHash() {
+    var raw = window.location.hash.replace(/^#/, '');
+    if (!raw) return;
+    var parts = raw.split('&');
+    for (var i = 0; i < parts.length; i++) {
+      var pair = parts[i].split('=');
+      var key = pair[0];
+      var value = pair[1];
+      if (key === 'mode' && MODE_LABEL[value]) state.mode = value;
+      if (key === 'state' && STATE_LABEL[value]) state.state = value;
+      if (key === 'log' && LOG_LABEL[value]) state.log = value;
+      if (key === 'device' && DEVICE_LABEL[value]) state.device = value;
+      if (key === 'theme' && (value === 'light' || value === 'dark')) state.theme = value;
+    }
+  }
+
+  function set(patch) {
+    for (var key in patch) { if (Object.prototype.hasOwnProperty.call(patch, key)) state[key] = patch[key]; }
+    apply();
+  }
+
+  function openLog(which) {
+    lastFocus = document.activeElement;
+    set({ log: which || 'has' });
+    var close = veil.querySelector('[data-action="close-log"]');
+    if (close) close.focus();
+  }
+
+  function closeLog() {
+    set({ log: 'closed' });
+    if (lastFocus && typeof lastFocus.focus === 'function') lastFocus.focus();
+  }
+
+  function switchMode(next) {
+    if (next === state.mode) return;
+    window.clearTimeout(flowTimer);
+    rollbackConfirm.hidden = true;
+    switching.hidden = false;
+    switchTarget.textContent = MODE_LABEL[next];
+    route.setAttribute('data-switching', 'true');
+    window.setTimeout(function () {
+      switching.hidden = true;
+      route.removeAttribute('data-switching');
+      set({ mode: next, state: next === 'off' ? 'ready' : 'interrupted' });
+      say('已切换到「' + MODE_LABEL[next] + '」');
+    }, 900);
+  }
+
+  function retry() {
+    window.clearTimeout(flowTimer);
+    set({ state: 'starting' });
+    say('正在重新启动运行时…');
+    flowTimer = window.setTimeout(function () {
+      set({ state: 'ready' });
+      say('运行时已就绪');
+    }, 1200);
+  }
+
+  function runUpdate() {
+    window.clearTimeout(flowTimer);
+    rollbackConfirm.hidden = true;
+    set({ state: 'updating' });
+    var order = ['停止引擎', '校验退出', '替换运行时文件', '重启并核对版本'];
+    var text = ['正在停止引擎…', '已停止，正在确认进程退出…', '正在替换运行时文件…', '正在重启并核对版本…'];
+    var index = 0;
+    function paint() {
+      var items = steps.querySelectorAll('.step');
+      for (var i = 0; i < items.length; i++) {
+        items[i].setAttribute('data-status', i < index ? 'done' : (i === index ? 'active' : 'pending'));
+      }
+      updateProgress.textContent = text[index];
+    }
+    paint();
+    flowTimer = window.setInterval(function () {
+      index += 1;
+      if (index >= order.length) {
+        window.clearInterval(flowTimer);
+        var items = steps.querySelectorAll('.step');
+        for (var i = 0; i < items.length; i++) items[i].setAttribute('data-status', 'done');
+        updateProgress.textContent = '更新完成';
+        installedVersion.textContent = '0.3.1';
+        currentVersion.textContent = '0.3.1';
+        availableVersion.textContent = '已是最新版';
+        set({ state: 'ready' });
+        say('已更新到 0.3.1，运行时已重启');
+        return;
+      }
+      paint();
+    }, 800);
+  }
+
+  document.addEventListener('click', function (event) {
+    var target = event.target;
+    if (!(target instanceof Element)) return;
+
+    var seg = target.closest('.segments button');
+    if (seg) {
+      var group = seg.parentElement.getAttribute('data-group');
+      var patch = {};
+      patch[group] = seg.getAttribute('data-value');
+      if (group === 'log' && patch.log !== 'closed') lastFocus = document.activeElement;
+      set(patch);
+      if (group === 'log' && patch.log === 'closed' && lastFocus && typeof lastFocus.focus === 'function') lastFocus.focus();
+      return;
+    }
+
+    var modeButton = target.closest('#modeSeg button');
+    if (modeButton) { switchMode(modeButton.getAttribute('data-mode')); return; }
+
+    var action = target.closest('[data-action]');
+    if (!action) return;
+    var name = action.getAttribute('data-action');
+    if (name === 'retry') { retry(); return; }
+    if (name === 'open-log') { openLog('has'); return; }
+    if (name === 'close-log') { closeLog(); return; }
+    if (name === 'refresh-log') { set({ log: 'has' }); logMeta.textContent = '最近 200 行 · 64 KB · 已脱敏 · 刚刚更新'; say('已刷新：200 行'); return; }
+    if (name === 'copy-log') {
+      var text = (state.log === 'empty' ? '' : logPre.textContent);
+      if (!text) { say('没有可复制的日志'); return; }
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(function () { say('已复制 200 行（已脱敏）'); }, function () { say('已复制 200 行（已脱敏）'); });
+      } else { say('已复制 200 行（已脱敏）'); }
+      return;
+    }
+    if (name === 'export-log') { say('已导出 dsh-runtime-log.txt（已脱敏）'); return; }
+    if (name === 'clear-log') { set({ log: 'empty' }); logMeta.textContent = '暂无日志'; say('已清空本机保留的运行日志'); return; }
+    if (name === 'toggle-raw') {
+      var showingRaw = !logRaw.hidden;
+      logRaw.hidden = showingRaw;
+      logPre.hidden = !showingRaw;
+      toggleRaw.textContent = showingRaw ? '展开原文' : '收起原文';
+      return;
+    }
+    if (name === 'check') { say('发现新版本 0.3.1（约 87 MB）'); return; }
+    if (name === 'update') { runUpdate(); return; }
+    if (name === 'rollback') { rollbackConfirm.hidden = false; document.getElementById('rollbackCancel').focus(); return; }
+    if (name === 'rollback-cancel') { rollbackConfirm.hidden = true; say('已取消回退，版本未变'); return; }
+    if (name === 'rollback-confirm') {
+      rollbackConfirm.hidden = true;
+      installedVersion.textContent = '0.2.9';
+      currentVersion.textContent = '0.2.9';
+      say('已回退到 0.2.9');
+      return;
+    }
+    if (name === 'diag') { say('已导出诊断包 legado-dsh-diagnostics.zip（已脱敏）'); return; }
+    if (name === 'reinstall') { say('已重新安装引擎层，配置与凭据保留'); return; }
+    if (name === 'cache') { say('已清理运行时缓存，释放约 86 MB'); return; }
+    if (name === 'reset') { say('已重置 Agent 配置，模型凭据保留'); return; }
+    if (name === 'safe') { say('下次启动将进入安全模式'); return; }
+  });
+
+  document.addEventListener('change', function (event) {
+    var target = event.target;
+    if (target instanceof HTMLInputElement && target.name === 'policy') {
+      say('更新策略已改为：' + target.value);
+    }
+  });
+
+  document.addEventListener('keydown', function (event) {
+    if (event.key === 'Escape') {
+      if (state.log !== 'closed') { closeLog(); return; }
+      if (!rollbackConfirm.hidden) { rollbackConfirm.hidden = true; say('已取消回退，版本未变'); }
+    }
+  });
+
+  document.addEventListener('pointerdown', function () { document.body.classList.remove('keyboard'); });
+  document.addEventListener('keydown', function (event) { if (event.key === 'Tab') document.body.classList.add('keyboard'); });
+
+  document.getElementById('backBtn').addEventListener('click', function () { say('返回设置目录（本稿不演示目录页）'); });
+
+  readHash();
+  apply();
+})();
+</script>
+</body>
+</html>
