@@ -73,7 +73,10 @@
 ///   校验走受限路径沙盒（越界 / `..` / 符号链接逃逸 / 大小超限原子拒绝）；
 ///   字体桥只在显式注入 [fontLayer] 时开放；只读配置桥的数据只来自调用方投影
 ///   （[readBookConfig] / [themeConfig] / [themeMode]），不含凭据，且每次调用
-///   返回深拷贝快照；`downloadFile` 当前不绑定网络下载，固定按未接入能力拒绝；
+///   返回深拷贝快照；`downloadFile(url, path)` 为异步成员（经异步宿主返回
+///   Promise），复用本次求值的受限 HTTP 桥拉取并写入白名单内路径，成功返回
+///   规范化后的本地绝对路径、失败返回空串并上报脱敏诊断；未注入 HTTP 桥
+///   （无安全上下文）或文件桥关闭时同样按 `E_CAPABILITY_UNSUPPORTED` 拒绝；
 /// - `cache.getFromMemory` / `cache.putMemory` / `cache.deleteMemory` 内存桥
 ///   （见 [InMemoryJsHostCache]，按内部 `sourceKey` 分区）；显式注入
 ///   [JsDiskCache] 时叠加磁盘桥 `cache.get` / `cache.put` / `cache.delete`
@@ -199,7 +202,8 @@
 /// 包裹之前），只为受支持的旧式同步宿主写法注入 `await`：`java.ajax`、
 /// `java.connect`（含 `.getBody()` / `.body` 成员链，改写为
 /// `(await java.connect(...)).getBody()`）、`java.head`、`java.ajaxAll`、
-/// `java.ajaxTestAll` 与 `java.startBrowserAwait`；
+/// `java.ajaxTestAll`、`java.startBrowserAwait`、`java.cacheFile`、
+/// `java.importScript` 与 `java.downloadFile`；
 /// 普通 JS、已有 `await` 与同步工具原样保留。
 ///
 /// 求值统一走异步入口 [JSInterpreter.evalAsyncToDart]：单次执行不重放，
@@ -1216,11 +1220,18 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
     // `getZip*Content` 等）：默认关闭态（成员存在，调用按
     // `E_CAPABILITY_UNSUPPORTED` 拒绝）；只有显式注入 [jsLocalDirectories]
     // 白名单根目录时才开放，路径越界 / 符号链接逃逸 / 大小超限一律原子拒绝。
-    // `downloadFile` 当前不绑定网络下载，固定按未接入能力拒绝。
-    javaBridge.addAll(
-      JsFileBridge(
-        allowedDirectories: jsLocalDirectories,
-      ).buildMembers(onError: onHostError),
+    // `downloadFile(url, path)` 为异步成员：经异步宿主返回 Promise，复用本次
+    // 求值的受限 HTTP 桥拉取并写入白名单内路径；未注入 HTTP 桥（无安全上下文）
+    // 时同样按 `E_CAPABILITY_UNSUPPORTED` 拒绝。
+    final fileBridge = JsFileBridge(
+      allowedDirectories: jsLocalDirectories,
+      httpBridge: httpBridge,
+      execution: execution,
+    );
+    javaBridge.addAll(fileBridge.buildMembers(onError: onHostError));
+    javaBridge['downloadFile'] = asyncHost.bind(
+      'downloadFile',
+      (args) => fileBridge.downloadFile(args, onError: onHostError),
     );
     javaBridge.addAll(
       JsArchiveBridge(
