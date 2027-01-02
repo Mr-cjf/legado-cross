@@ -264,7 +264,8 @@
     if (!['left','right'].includes(state.settings.hand)) state.settings.hand='left';
     let currentView='shelf', currentBook=books[0], currentChapter=11, catalogueTab='chapters', toastTimer, readerOrigin, progressTimer, suppressProgress=false, readerMoved=false;
     // Source-name filtering, global book search and shelf lookup keep independent state.
-    const discovery={name:'',group:'all',expanded:new Set(['lamp']),source:'lamp',entry:'harbor',mode:'catalog',facet:'all',option:'all',page:1,catalogScroll:0};
+    // 发现书源按需加载：首次进入全部收起、不预选书源/分类；分类解析状态见 03-discover.js 的 discoverCategoryStates（仅内存）。
+    const discovery={name:'',group:'all',expanded:new Set(),source:'',entry:'',mode:'catalog',facet:'all',option:'all',page:1,catalogScroll:0};
     const search={query:'',scope:'all',page:1,submitted:false};
     const manager={name:'',group:'all'};
     const viewScroll={};

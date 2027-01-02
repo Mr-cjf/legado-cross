@@ -78,10 +78,13 @@ class _DiscoverPageState extends State<DiscoverPage> {
   final _resultHeading = FocusNode(debugLabel: '书单标题', skipTraversal: true);
   final _entryFocus = <(String, int), FocusNode>{};
   final _pickerFocus = <(String, String), FocusNode>{};
+  final _retiredFocus = <FocusNode>[];
   final _expanded = <String>{};
   final _panelAnchors = <String, GlobalKey>{};
   final _catalogScroll = ScrollController();
   final _catalogHeaderKey = GlobalKey();
+
+  /// 本页只拿到仓库与解析器，没有服务上下文，保持默认 NoopLogger。
   final _log = SourceOperationLog();
 
   List<_DiscoverSource> _sources = const [];
@@ -94,12 +97,23 @@ class _DiscoverPageState extends State<DiscoverPage> {
   String? _pendingReveal;
   int _revealAttempts = 0;
   bool _showResults = false;
+  // 仅表示本地目录（仓库）读取中；分类加载不影响目录级 loading。
   bool _loading = true;
   bool _catalogFailed = false;
-  int _invalidSources = 0;
   int _catalogRequest = 0;
   int _selectionRevision = 0;
-  List<String> _cacheWarnings = const [];
+
+  /// 按 sourceKey 索引的分类加载状态（缺省即 idle，不预加载）。
+  final _categoryStates = <String, _CategoryState>{};
+
+  /// 按 sourceKey 递增的分类请求代次；旧请求完成时据此丢弃结果。
+  final _categoryRequests = <String, int>{};
+
+  /// 按 sourceKey 索引的在途分类请求；非强制加载复用同一 Future。
+  final _categoryInflight = <String, Future<void>>{};
+
+  /// 按 sourceKey 索引的待执行强制刷新：在途请求完成后再排一次，多次强刷合并。
+  final _categoryForceQueued = <String, Future<void>>{};
 
   @override
   void initState() {
@@ -116,7 +130,21 @@ class _DiscoverPageState extends State<DiscoverPage> {
         oldWidget.discoverJumpRevision != widget.discoverJumpRevision;
     final explicitTarget = targetChanged || jumpRequested;
     final parserChanged = oldWidget.parser != widget.parser;
-    if (parserChanged) _selectionRevision++;
+    if (parserChanged) {
+      _selectionRevision++;
+      final hadResults = _showResults;
+      // 解析器已更换：全部源分类状态作废（旧在途请求完成后被丢弃），
+      // 活动书源与书单视图一并清空，避免指向已作废分类的状态残留
+      // （活动源已收起时宽屏也不会停在「正在加载分类…」）；
+      // 目录重读后仅重新加载当前仍展开的源。
+      _invalidateAllCategories();
+      _active = null;
+      _catalogOrigin = null;
+      _showResults = false;
+      // 所有源的分类入口 / 图库选择器焦点都已指向作废分类，一并移除。
+      _dropAllSourceFocus();
+      if (hadResults) _focusAfterBuild(_catalogHeading);
+    }
     if (explicitTarget) _pendingSourceUrl = widget.initialSourceUrl;
     final needsRefresh =
         oldWidget.repository != widget.repository ||
@@ -149,6 +177,9 @@ class _DiscoverPageState extends State<DiscoverPage> {
     for (final node in _pickerFocus.values) {
       node.dispose();
     }
+    for (final node in _retiredFocus) {
+      node.dispose();
+    }
     super.dispose();
   }
 
@@ -170,29 +201,42 @@ class _DiscoverPageState extends State<DiscoverPage> {
 
   void _selectExplicitTarget(_DiscoverSource target) {
     final hadResults = _showResults;
+    final previousActive = _active;
     // 让在途的目录读取请求作废：定向结果优先，旧请求不得回写目录状态。
     _catalogRequest++;
     setState(() {
       // 定向进入只保留目标书源的展开：其余书源（含同址异名兄弟源）收起，
       // 旧结果一并清掉，避免进入新源后目录里仍留着上一个源的书单。
+      final collapsed = [
+        for (final key in _expanded)
+          if (key != target.key) key,
+      ];
       _expanded
         ..clear()
         ..add(target.key);
+      // 被收起书源的分类入口焦点随面板卸载一并作废。
+      for (final key in collapsed) {
+        _dropSourceFocus(key);
+      }
       _query.clear();
       _group = '';
       _missingTarget = null;
-      // 同源重复进入：保留该源的分类选择（回到分类视图后可继续选），
-      // 但显式跳转一律回到分类视图，不直接停在书单结果区。
-      if (_active?.$1 != target.key) {
-        _active = null;
-        _catalogOrigin = null;
-      }
+      // 定向进入（含同源重复「去逛逛」）：一律清掉旧的活动分类、目录来源与
+      // 书单结果，并移除旧分类入口焦点，避免宽屏仍停在旧 CategoryBookList /
+      // 预选分类上。
+      _active = null;
+      _catalogOrigin = null;
       _showResults = false;
+      if (previousActive != null) _dropSourceFocus(previousActive.$1);
     });
     _pendingSourceUrl = null;
-    if (hadResults && !_showResults) _focusAfterBuild(_catalogHeading);
+    if (hadResults || previousActive != null) {
+      _focusAfterBuild(_catalogHeading);
+    }
     // 归位焦点后再定位，焦点滚动不会把目标书源顶回目录顶部。
     _revealSource(target.key);
+    // 定向进入：只自动展开并加载目标源的分类，不自动选中具体分类。
+    unawaited(_ensureCategories(target.key));
   }
 
   /// 定向进入后把目标书源滚动到目录可见位置，避免仍停在上一个源的位置。
@@ -268,15 +312,26 @@ class _DiscoverPageState extends State<DiscoverPage> {
     return height + 1;
   }
 
-  /// 下拉刷新发现目录；读取进行中不重复触发。
-  Future<void> _refreshCatalog() {
-    if (_loading) return Future<void>.value();
-    return _readSources(forceRefresh: true);
+  /// 下拉刷新 / 顶部「刷新」：先重读本地目录，再仅强制刷新当前已展开的源。
+  /// 全部收起时零解析；不清空磁盘缓存；各源就绪后各自显示，互不阻塞。
+  Future<void> _refreshCatalog() async {
+    if (_loading) return;
+    await _readSources(refreshExpanded: true);
+    _pruneOrphanCaches();
   }
 
-  Future<void> _readSources({bool forceRefresh = false}) async {
+  /// 用户显式刷新且目录读取成功后，后台清理已删除 / 关闭发现的孤儿缓存。
+  /// 普通进入不触发，保持首屏不读写分类缓存；失败忽略，不阻塞界面。
+  void _pruneOrphanCaches() {
+    final cache = widget.catalogCache;
+    if (cache == null || !mounted || _loading || _catalogFailed) return;
+    final keys = {for (final source in _sources) source.key};
+    unawaited(cache.removeMissing(keys).catchError((Object _) {}));
+  }
+
+  /// 只读仓库并更新轻量目录：不解析任何 discover 规则、不联网、不预加载分类。
+  Future<void> _readSources({bool refreshExpanded = false}) async {
     final request = ++_catalogRequest;
-    final parser = widget.parser;
     setState(() {
       _loading = true;
       _catalogFailed = false;
@@ -303,7 +358,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
       }
       if (!mounted || request != _catalogRequest) return;
 
-      // 有效发现源：开启发现且配置了 exploreUrl。
+      // 有效发现源：开启发现且配置了 exploreUrl。仅本地过滤。
       final candidates = <(int, BookSource)>[];
       for (var index = 0; index < sources.length; index++) {
         final source = sources[index];
@@ -314,245 +369,136 @@ class _DiscoverPageState extends State<DiscoverPage> {
         candidates.add((index, source));
       }
 
-      final cache = widget.catalogCache;
-      var cached = const <String, DiscoverCatalogEntry>{};
-      if (cache != null) {
-        try {
-          cached = await cache.load();
-        } catch (_) {
-          cached = const <String, DiscoverCatalogEntry>{};
-        }
-        if (!mounted || request != _catalogRequest) return;
-        // 清理已删除或关闭发现书源的孤儿缓存。
-        try {
-          await cache.removeMissing({
-            for (final (_, source) in candidates) source.sourceKey,
-          });
-        } catch (_) {
-          // 缓存清理失败不影响目录展示。
-        }
-        if (!mounted || request != _catalogRequest) return;
+      // 按 sourceKey 去重保序（重复身份只保留首次出现的目录项）。
+      final byKey = <String, _DiscoverSource>{};
+      final catalog = <_DiscoverSource>[];
+      for (final (index, source) in candidates) {
+        final key = source.sourceKey;
+        if (byKey.containsKey(key)) continue;
+        final entry = _DiscoverSource(
+          source,
+          order: index,
+          staticExternal:
+              widget.staticExternalSources && isStaticExternalSource(source),
+        );
+        byKey[key] = entry;
+        catalog.add(entry);
       }
 
       final active = _active;
-      final previous = _sourceFor(active?.$1);
       final focusSource = _pendingSourceUrl;
-      final firstCatalog = _sources.isEmpty;
       final hadResults = _showResults;
-
-      final byKey = <String, _DiscoverSource>{};
-      final pending = <(int, BookSource)>[];
-      final staleCache = <String, DiscoverCatalogEntry>{};
-      for (final item in candidates) {
-        final (_, source) = item;
-        final entry = cached[source.sourceKey];
-        final fingerprint = DiscoverCatalogCache.fingerprintOf(
-          source.exploreUrl,
-        );
-        final cacheHit =
-            entry != null &&
-            entry.exploreUrlFingerprint == fingerprint &&
-            entry.entries.any((item) => !_isHeading(item));
-        if (!forceRefresh && cacheHit) {
-          // 本地段：命中缓存且指纹一致，直接展示，不联网解析。
-          byKey[source.sourceKey] = _DiscoverSource(
-            source,
-            entry.entries,
-            staticExternal:
-                widget.staticExternalSources &&
-                isStaticExternalSource(source),
-            fromCache: true,
-          );
-        } else {
-          pending.add(item);
-          if (entry != null) staleCache[source.sourceKey] = entry;
-        }
-      }
-
-      if (byKey.isNotEmpty && pending.isNotEmpty) {
-        // 先展示已命中缓存的目录，其余源后台联网更新，不阻塞已有内容。
-        final localCatalog = _orderedCatalog(candidates, byKey);
-        setState(() {
-          _sources = localCatalog;
-          _loading = true;
-          _catalogFailed = false;
-          _invalidSources = 0;
-          if (!localCatalog.any((source) => source.groups.contains(_group))) {
-            _group = '';
-          }
-        });
-      }
-
-      var invalidSources = 0;
-      var failedSources = 0;
-      final cacheWarnings = <String>[];
-      for (final (index, source) in pending) {
-        final label = _sourceLogLabel(source, index);
-        final key = source.sourceKey;
-        final fingerprint = DiscoverCatalogCache.fingerprintOf(
-          source.exploreUrl,
-        );
-        try {
-          // 逐源超时 + 有限重试：仅对瞬态（HTTP / 超时）错误重试，重试次数写入
-          // 日志详情；加载代次变化（重复点击 / 重新读取）后不再重试。
-          final outcome = await runWithParserRetry(
-            () => parser.parseExploreUrlAsync(source),
-            policy: widget.exploreRetryPolicy,
-            phase: 'explore',
-            shouldRetry: () => mounted && request == _catalogRequest,
-          );
-          if (!mounted || request != _catalogRequest) return;
-          final error = outcome.error;
-          if (error != null) {
-            failedSources++;
-            final fallback = staleCache[key];
-            if (fallback != null &&
-                fallback.entries.any((item) => !_isHeading(item))) {
-              // 联网失败但存在旧缓存：保留旧缓存展示并提示。
-              final reason = SourceOperationLog.describeError(error);
-              cacheWarnings.add('$label 显示的是缓存，刷新失败: $reason');
-              _log.note(
-                '发现分类',
-                code: '缓存',
-                field: label,
-                error: error,
-                detail: SourceOperationLog.describeError(
-                  error,
-                  prefix: '$label 重试${outcome.retries}次后显示缓存',
-                ),
-                stack: outcome.stackTrace?.toString(),
-              );
-              byKey[key] = _DiscoverSource(
-                source,
-                fallback.entries,
-                staticExternal:
-                    widget.staticExternalSources &&
-                    isStaticExternalSource(source),
-                fromCache: true,
-                cacheNote: '显示的是缓存，刷新失败: $reason',
-              );
-              continue;
-            }
-            if (error.kind != ParserErrorKind.emptyResult) invalidSources++;
-            _log.note(
-              '发现分类',
-              code: '失败',
-              field: label,
-              error: error,
-              detail: SourceOperationLog.describeError(
-                error,
-                prefix: '$label 重试${outcome.retries}次',
-              ),
-              stack: outcome.stackTrace?.toString(),
-            );
-            continue;
-          }
-          if (outcome.retries > 0) {
-            _log.note(
-              '发现分类',
-              code: '重试成功',
-              field: label,
-              detail: '$label 重试${outcome.retries}次后成功',
-            );
-          }
-          final entries = outcome.value!;
-          if (entries.any((entry) => !_isHeading(entry))) {
-            byKey[key] = _DiscoverSource(
-              source,
-              entries,
-              staticExternal:
-                  widget.staticExternalSources &&
-                  isStaticExternalSource(source),
-            );
-            if (cache != null) {
-              try {
-                await cache.save(key, fingerprint, entries);
-              } catch (_) {
-                // 缓存写入失败不影响本次展示。
-              }
-              if (!mounted || request != _catalogRequest) return;
-            }
-          }
-        } catch (error, stack) {
-          // 非 ParserException 同样记录并继续处理其余书源，不能逃出循环。
-          failedSources++;
-          invalidSources++;
-          _log.note(
-            '发现分类',
-            code: '异常',
-            field: label,
-            error: error,
-            detail: SourceOperationLog.describeError(error, prefix: label),
-            stack: stack.toString(),
-          );
-        }
-      }
-      final catalog = _orderedCatalog(candidates, byKey);
-      _log.note(
-        '发现分类',
-        code: failedSources == 0
-            ? null
-            : (failedSources >= candidates.length ? '全部失败' : '部分失败'),
-        count: catalog.length,
-        detail:
-            '成功 ${catalog.length} / 失败 $failedSources / 可解析书源 ${sources.length}'
-            '${cacheWarnings.isEmpty ? '' : ' / 缓存兜底 ${cacheWarnings.length}'}',
-      );
-
+      final previousSources = {
+        for (final source in _sources) source.key: source,
+      };
       final target = _matchSource(catalog, focusSource);
+
       setState(() {
+        // 作废已删除、关闭发现或发现规则（exploreUrl）变化的源分类状态；
+        // 仍在目录中且 exploreUrl 未变的源保留内存分类与在途请求。
+        for (final key in _categoryStates.keys.toList(growable: false)) {
+          final next = byKey[key];
+          final state = _categoryStates[key];
+          if (next == null ||
+              (state != null && state.exploreUrl != next.source.exploreUrl)) {
+            _invalidateCategories(key);
+            // 规则变化或书源已删除：旧分类入口 / 图库选择器的焦点一并作废。
+            _dropSourceFocus(key);
+          }
+        }
         _sources = catalog;
-        _invalidSources = invalidSources;
-        _cacheWarnings = cacheWarnings;
         _loading = false;
-        _expanded.retainAll(catalog.map((source) => source.key));
+        _catalogFailed = false;
+        // 已不在目录中的源（含未加载过的展开项）把展开状态与焦点一并清掉。
+        final removedExpanded = [
+          for (final key in _expanded)
+            if (!byKey.containsKey(key)) key,
+        ];
+        _expanded.retainAll(byKey.keys);
+        for (final key in removedExpanded) {
+          _dropSourceFocus(key);
+        }
         if (!catalog.any((source) => source.groups.contains(_group))) {
           _group = '';
         }
         if (active != null) {
-          final current = _sourceFor(active.$1);
+          final current = byKey[active.$1];
           if (current == null ||
-              previous?.source.exploreUrl != current.source.exploreUrl) {
+              previousSources[active.$1]?.source.exploreUrl !=
+                  current.source.exploreUrl) {
             _active = null;
             _catalogOrigin = null;
             _showResults = false;
+            _dropSourceFocus(active.$1);
           }
         }
         _pendingSourceUrl = null;
         if (target != null) {
           // 定向进入：只展开目标书源并清掉旧结果，
           // 其余书源（含同址异名兄弟源）收起。
+          final collapsed = [
+            for (final key in _expanded)
+              if (key != target.key) key,
+          ];
           _expanded
             ..clear()
             ..add(target.key);
+          for (final key in collapsed) {
+            _dropSourceFocus(key);
+          }
           _query.clear();
           _group = '';
           _missingTarget = null;
-          // 同源重复进入：保留该源的分类选择，但显式跳转一律回到分类视图。
-          if (_active?.$1 != target.key) {
-            _active = null;
-            _catalogOrigin = null;
-          }
-          _showResults = false;
-        } else if (focusSource != null && focusSource.isNotEmpty) {
-          // 定向目标没有可用发现入口：清掉旧结果与残留筛选，
-          // 避免继续显示上一个源的书单或被旧筛选挡住目录。
+          // 定向进入（含同源重复「去逛逛」）：一律清掉旧的活动分类、目录来源
+          // 与书单结果，并移除旧分类入口焦点。
           _active = null;
           _catalogOrigin = null;
           _showResults = false;
+          if (active != null) _dropSourceFocus(active.$1);
+        } else if (focusSource != null && focusSource.isNotEmpty) {
+          // 定向目标没有可用发现入口：清掉旧结果、残留筛选与展开状态，
+          // 避免继续显示上一个源的分类面板 / 书单或被旧筛选挡住目录。
+          final staleExpanded = _expanded.toList(growable: false);
+          _expanded.clear();
+          for (final key in staleExpanded) {
+            _dropSourceFocus(key);
+          }
+          _active = null;
+          _catalogOrigin = null;
+          _showResults = false;
+          if (active != null) _dropSourceFocus(active.$1);
           _query.clear();
           _group = '';
           _missingTarget = _missingTargetLabel(focusSource, sources);
-        } else if (firstCatalog && catalog.isNotEmpty) {
-          _expanded.add(catalog.first.key);
-          _missingTarget = null;
         } else {
           _missingTarget = null;
         }
       });
-      if (hadResults && !_showResults) _focusAfterBuild(_catalogHeading);
+      final activeCleared = active != null && _active == null;
+      if ((hadResults || activeCleared) && !_showResults) {
+        _focusAfterBuild(_catalogHeading);
+      }
       // 归位焦点后再定位，焦点滚动不会把目标书源顶回目录顶部。
       if (target != null) _revealSource(target.key);
+
+      // 只对当前已展开且仍存在的源按需加载：首次进入不展开任何源，
+      // 不自动解析新增源；刷新时强制刷新已展开的源。
+      final expandedKeys = _expanded.toList(growable: false);
+      if (refreshExpanded) {
+        final refreshKeys = [
+          for (final key in expandedKeys)
+            if (byKey.containsKey(key)) key,
+        ];
+        // 刷新批次汇总所有成功源后一次性写缓存，避免 K 源 K 次整文件写。
+        if (refreshKeys.isNotEmpty) unawaited(_refreshCategories(refreshKeys));
+      } else {
+        for (final key in expandedKeys) {
+          if (!byKey.containsKey(key)) continue;
+          if (_categoryStates[key] == null) {
+            unawaited(_ensureCategories(key));
+          }
+        }
+      }
     } finally {
       // 任何未预期异常也不能让「正在读取发现书源…」卡死。
       if (mounted && request == _catalogRequest && _loading) {
@@ -564,19 +510,420 @@ class _DiscoverPageState extends State<DiscoverPage> {
     }
   }
 
-  /// 按书源声明顺序整理已解析 / 缓存的目录项。
-  List<_DiscoverSource> _orderedCatalog(
-    List<(int, BookSource)> candidates,
-    Map<String, _DiscoverSource> byKey,
-  ) {
-    final result = <_DiscoverSource>[];
-    final seen = <String>{};
-    for (final (_, source) in candidates) {
-      final key = source.sourceKey;
-      final entry = byKey[key];
-      if (entry != null && seen.add(key)) result.add(entry);
+  /// 作废单个源的全部分类状态与在途请求；代次递增使旧请求完成时被丢弃。
+  void _invalidateCategories(String key) {
+    _categoryRequests[key] = (_categoryRequests[key] ?? 0) + 1;
+    _categoryInflight.remove(key);
+    _categoryForceQueued.remove(key);
+    _categoryStates.remove(key);
+  }
+
+  /// 作废全部分类状态（解析器更换等），保留代次计数避免新旧请求撞号。
+  void _invalidateAllCategories() {
+    final keys = <String>{
+      ..._categoryRequests.keys,
+      ..._categoryStates.keys,
+      ..._categoryInflight.keys,
+    };
+    for (final key in keys) {
+      _categoryRequests[key] = (_categoryRequests[key] ?? 0) + 1;
     }
-    return result;
+    _categoryStates.clear();
+    _categoryInflight.clear();
+    _categoryForceQueued.clear();
+  }
+
+  /// 刷新一批已展开的书源：逐个强制刷新（各自就绪即展示），
+  /// 全部结束后校验请求身份，把仍有效的成功结果汇总为一次
+  /// [DiscoverCatalogCache.saveAll]。
+  Future<void> _refreshCategories(List<String> keys) async {
+    final cache = widget.catalogCache;
+    if (cache == null) {
+      for (final key in keys) {
+        unawaited(_ensureCategories(key, forceRefresh: true));
+      }
+      return;
+    }
+    final bucket = <DiscoverCacheWrite>[];
+    await Future.wait(
+      keys.map(
+        (key) => _ensureCategories(
+          key,
+          forceRefresh: true,
+          cacheBucket: bucket,
+        ).catchError((Object _) {}),
+      ),
+    );
+    if (bucket.isEmpty) return;
+    // 落盘前再校验请求身份：等待期间解析器更换、规则变更、书源删除或页面
+    // 销毁都会让桶中结果不再是当前展示的分类，这些结果不得写入缓存。
+    final valid = [
+      for (final write in bucket)
+        if (_isCurrentCacheWrite(write)) write,
+    ];
+    if (valid.isEmpty) return;
+    try {
+      await cache.saveAll(valid);
+    } catch (_) {
+      // 缓存写入失败不影响本次展示。
+    }
+  }
+
+  /// 缓存写入是否仍对应当前展示的分类状态：页面存活、目录项存在且
+  /// exploreUrl 指纹一致，并且同一 entries 列表仍是该源就绪态的分类。
+  bool _isCurrentCacheWrite(DiscoverCacheWrite write) {
+    if (!mounted) return false;
+    final key = write.sourceKey;
+    final entry = _sourceFor(key);
+    if (entry == null ||
+        DiscoverCatalogCache.fingerprintOf(entry.source.exploreUrl) !=
+            write.fingerprint) {
+      return false;
+    }
+    final state = _categoryStates[key];
+    return state != null &&
+        state.phase == _CategoryPhase.ready &&
+        state.exploreUrl == entry.source.exploreUrl &&
+        identical(state.entries, write.entries);
+  }
+
+  /// 确保指定书源的分类已加载（按需）：
+  /// - 内存已加载（ready/empty/error）直接复用，不重复解析；
+  /// - 同源在途请求一律复用同一 Future（无论是否强制刷新）；
+  /// - 首次加载先查磁盘缓存（指纹匹配才命中），未命中才联网解析；
+  /// - [forceRefresh] 跳过内存与磁盘，强制联网并覆盖缓存；若有在途请求，
+  ///   等它完成后再排一次强制刷新（多次强刷共用同一后续请求，不重复解析）。
+  /// - [cacheBucket] 非 null 时成功结果写入该批次桶，由调用方统一 [DiscoverCatalogCache.saveAll]。
+  Future<void> _ensureCategories(
+    String key, {
+    bool forceRefresh = false,
+    List<DiscoverCacheWrite>? cacheBucket,
+  }) {
+    final entry = _sourceFor(key);
+    if (entry == null) return Future<void>.value();
+    final inflight = _categoryInflight[key];
+    if (inflight != null) {
+      if (!forceRefresh) return inflight;
+      final queued = _categoryForceQueued[key];
+      if (queued != null) return queued;
+      late final Future<void> followUp;
+      followUp = inflight.then<void>((_) {}, onError: (Object _) {}).then((
+        _,
+      ) async {
+        // 已被作废（规则变化 / 解析器更换等）的排队刷新直接丢弃。
+        if (!identical(_categoryForceQueued[key], followUp)) return;
+        _categoryForceQueued.remove(key);
+        if (!mounted) return;
+        await _ensureCategories(
+          key,
+          forceRefresh: true,
+          cacheBucket: cacheBucket,
+        );
+      });
+      _categoryForceQueued[key] = followUp;
+      return followUp;
+    }
+    if (!forceRefresh) {
+      if (_categoryStates[key] != null) return Future<void>.value();
+    }
+    final future = _loadCategories(
+      entry,
+      forceRefresh: forceRefresh,
+      cacheBucket: cacheBucket,
+    );
+    _categoryInflight[key] = future;
+    unawaited(
+      future.whenComplete(() {
+        // 只清理本请求自己的在途登记，旧请求不得清掉新请求。
+        if (identical(_categoryInflight[key], future)) {
+          _categoryInflight.remove(key);
+        }
+      }),
+    );
+    return future;
+  }
+
+  /// 加载单个书源的分类入口；所有 await 之后都校验请求身份与 mounted。
+  Future<void> _loadCategories(
+    _DiscoverSource entry, {
+    required bool forceRefresh,
+    List<DiscoverCacheWrite>? cacheBucket,
+  }) async {
+    if (!mounted) return;
+    final key = entry.key;
+    final source = entry.source;
+    final exploreUrl = source.exploreUrl;
+    final fingerprint = DiscoverCatalogCache.fingerprintOf(exploreUrl);
+    final request = (_categoryRequests[key] ?? 0) + 1;
+    _categoryRequests[key] = request;
+    final previous = _categoryStates[key];
+    final fallback = previous != null && previous.hasEntries
+        ? previous.entries
+        : const <ExploreCategory>[];
+    final label = _sourceLogLabel(source, entry.order);
+    final cache = widget.catalogCache;
+
+    bool isCurrent() {
+      if (!mounted) return false;
+      if (_categoryRequests[key] != request) return false;
+      final current = _sourceFor(key);
+      return current != null && current.source.exploreUrl == exploreUrl;
+    }
+
+    void apply(_CategoryState state) {
+      if (!isCurrent()) return;
+      setState(() {
+        _reconcileSelection(key, state);
+        _categoryStates[key] = state;
+      });
+      // 分类到达后面板高度可能变化：仍在等待定位时重新校准滚动。
+      if (_pendingReveal == key) _scheduleReveal();
+    }
+
+    setState(() {
+      _categoryStates[key] = _CategoryState(
+        phase: _CategoryPhase.loading,
+        exploreUrl: exploreUrl,
+        entries: fallback,
+      );
+    });
+
+    try {
+      // 1. 磁盘缓存：仅首次加载读取，指纹匹配且含可用入口才命中。
+      if (!forceRefresh && cache != null) {
+        List<ExploreCategory>? cached;
+        try {
+          cached = await cache.loadOne(key, fingerprint: fingerprint);
+        } catch (_) {
+          cached = null;
+        }
+        if (!isCurrent()) return;
+        if (cached != null && cached.any((item) => !_isHeading(item))) {
+          apply(
+            _CategoryState(
+              phase: _CategoryPhase.ready,
+              exploreUrl: exploreUrl,
+              entries: cached,
+            ),
+          );
+          return;
+        }
+      }
+
+      // 2. 未命中：联网解析该源分类。逐源超时 + 有限重试，仅对瞬态错误重试；
+      // 请求身份失效（折叠不失效，规则变更 / 新请求 / 页面销毁才失效）后不再重试。
+      final outcome = await runWithParserRetry(
+        () => widget.parser.parseExploreUrlAsync(source),
+        policy: widget.exploreRetryPolicy,
+        phase: 'explore',
+        shouldRetry: isCurrent,
+      );
+      if (!isCurrent()) return;
+      final error = outcome.error;
+      if (error != null) {
+        final reason = SourceOperationLog.describeError(error);
+        if (fallback.isNotEmpty && error.kind != ParserErrorKind.emptyResult) {
+          // 刷新失败但内存中仍有旧分类：局部兜底展示并提示。
+          _log.note(
+            '发现分类',
+            code: '缓存',
+            field: label,
+            error: error,
+            detail: SourceOperationLog.describeError(
+              error,
+              prefix: '$label 重试${outcome.retries}次后显示缓存',
+            ),
+            stack: outcome.stackTrace?.toString(),
+          );
+          apply(
+            _CategoryState(
+              phase: _CategoryPhase.ready,
+              exploreUrl: exploreUrl,
+              entries: fallback,
+              message: '显示的是缓存，刷新失败: $reason',
+            ),
+          );
+          return;
+        }
+        if (error.kind == ParserErrorKind.emptyResult) {
+          _log.note(
+            '发现分类',
+            code: '空',
+            field: label,
+            detail: '$label 没有可展示的发现分类',
+          );
+          apply(
+            _CategoryState(
+              phase: _CategoryPhase.empty,
+              exploreUrl: exploreUrl,
+              message: '该书源没有可展示的发现分类。',
+            ),
+          );
+          return;
+        }
+        _log.note(
+          '发现分类',
+          code: '失败',
+          field: label,
+          error: error,
+          detail: SourceOperationLog.describeError(
+            error,
+            prefix: '$label 重试${outcome.retries}次',
+          ),
+          stack: outcome.stackTrace?.toString(),
+        );
+        apply(
+          _CategoryState(
+            phase: _CategoryPhase.error,
+            exploreUrl: exploreUrl,
+            message: reason,
+          ),
+        );
+        return;
+      }
+      if (outcome.retries > 0) {
+        _log.note(
+          '发现分类',
+          code: '重试成功',
+          field: label,
+          detail: '$label 重试${outcome.retries}次后成功',
+        );
+      }
+      final entries = outcome.value!;
+      if (!entries.any((item) => !_isHeading(item))) {
+        apply(
+          _CategoryState(
+            phase: _CategoryPhase.empty,
+            exploreUrl: exploreUrl,
+            message: '该书源没有可展示的发现分类。',
+          ),
+        );
+        return;
+      }
+      apply(
+        _CategoryState(
+          phase: _CategoryPhase.ready,
+          exploreUrl: exploreUrl,
+          entries: entries,
+        ),
+      );
+      // 写缓存前再次校验请求身份：过期请求不得写入；失败 / 空结果不写。
+      if (cache == null || !isCurrent()) return;
+      final write = DiscoverCacheWrite(
+        sourceKey: key,
+        fingerprint: fingerprint,
+        entries: entries,
+      );
+      if (cacheBucket != null) {
+        cacheBucket.add(write);
+        return;
+      }
+      // 单源写盘移出加载关键路径：结果已置 ready，排队的强制刷新不必等磁盘
+      // I/O；写盘失败忽略，不影响本次展示（批量刷新仍走 cacheBucket 汇总写）。
+      unawaited(
+        cache.saveAll(<DiscoverCacheWrite>[write]).catchError((Object _) {}),
+      );
+    } catch (error, stack) {
+      if (!isCurrent()) return;
+      _log.note(
+        '发现分类',
+        code: '异常',
+        field: label,
+        error: error,
+        detail: SourceOperationLog.describeError(error, prefix: label),
+        stack: stack.toString(),
+      );
+      final reason = SourceOperationLog.describeError(error);
+      apply(
+        fallback.isNotEmpty
+            ? _CategoryState(
+                phase: _CategoryPhase.ready,
+                exploreUrl: exploreUrl,
+                entries: fallback,
+                message: '显示的是缓存，刷新失败: $reason',
+              )
+            : _CategoryState(
+                phase: _CategoryPhase.error,
+                exploreUrl: exploreUrl,
+                message: reason,
+              ),
+      );
+    }
+  }
+
+  /// 分类结果变化后校准当前选择：入口消失、重排或地址变化时清理失效选择与焦点。
+  /// 调用时 [_categoryStates] 中仍是本次加载前的状态（含兜底旧分类）。
+  void _reconcileSelection(String key, _CategoryState next) {
+    final active = _active;
+    if (active == null || active.$1 != key) return;
+    final previous = _categoryStates[key];
+    final entries = next.entries;
+    final index = active.$2;
+    final usable =
+        next.phase == _CategoryPhase.ready &&
+        index >= 0 &&
+        index < entries.length &&
+        !_isHeading(entries[index]) &&
+        _unavailableReason(entries[index]) == null;
+    var keep = usable;
+    if (keep) {
+      final previousEntries = previous != null && previous.hasEntries
+          ? previous.entries
+          : null;
+      if (previousEntries == null || previousEntries.isEmpty) {
+        // 上一次没有可用分类可比对（如首次加载/空态）：按索引保留可能错位，
+        // 保守清掉选择，让用户重新选择。
+        keep = false;
+      } else {
+        final before = index < previousEntries.length
+            ? previousEntries[index]
+            : null;
+        if (before == null || !_sameCategory(before, entries[index])) {
+          keep = false;
+        }
+      }
+    }
+    if (keep) return;
+    final wasShowing = _showResults;
+    _active = null;
+    if (_catalogOrigin?.$1 == key) _catalogOrigin = null;
+    _showResults = false;
+    _dropSourceFocus(key);
+    if (wasShowing && !_showResults) _focusAfterBuild(_catalogHeading);
+  }
+
+  /// 入口身份（标题 / 地址 / 类型 / 动作）一致才视为同一分类入口。
+  bool _sameCategory(ExploreCategory a, ExploreCategory b) {
+    return a.title == b.title &&
+        a.url == b.url &&
+        a.type == b.type &&
+        a.action == b.action;
+  }
+
+  /// 移除某个源已失效的分类 / 图库选择器焦点节点；节点先退役，页面销毁时统一释放，
+  /// 避免在当前帧仍被树引用时提前 dispose。
+  void _dropSourceFocus(String key) {
+    _entryFocus.removeWhere((identity, node) {
+      if (identity.$1 != key) return false;
+      _retiredFocus.add(node);
+      return true;
+    });
+    _pickerFocus.removeWhere((identity, node) {
+      if (identity.$1 != key) return false;
+      _retiredFocus.add(node);
+      return true;
+    });
+  }
+
+  /// 移除全部书源已失效的分类 / 图库选择器焦点节点（解析器更换等全量作废场景）。
+  void _dropAllSourceFocus() {
+    final keys = <String>{
+      for (final identity in _entryFocus.keys) identity.$1,
+      for (final identity in _pickerFocus.keys) identity.$1,
+    };
+    for (final key in keys) {
+      _dropSourceFocus(key);
+    }
   }
 
   /// 发现日志里的书源标识：序号 + 书源名（不含地址与规则）。
@@ -765,30 +1112,14 @@ class _DiscoverPageState extends State<DiscoverPage> {
         returnFocusNode: _catalogHeading,
       );
     }
-    if (_catalogFailed || _invalidSources > 0) {
+    if (_catalogFailed) {
       return _withLog(
         RegionStatus(
           kind: RegionStatusKind.error,
           message: '发现书源读取失败',
-          description: _catalogFailed
-              ? '暂时无法读取书源目录，请稍后重试。'
-              : '$_invalidSources 个书源的发现配置无法解析，请检查发现规则。',
-          cacheNote: _catalogFailed && _sources.isNotEmpty
-              ? '已保留上次读取的目录。'
-              : null,
-          onAction: () => unawaited(_readSources(forceRefresh: true)),
-          returnFocusNode: _catalogHeading,
-        ),
-      );
-    }
-    if (_cacheWarnings.isNotEmpty) {
-      return _withLog(
-        RegionStatus(
-          kind: RegionStatusKind.error,
-          message: '部分书源刷新失败，显示的是缓存',
-          description: _cacheWarnings.join('\n'),
-          actionLabel: '刷新目录',
-          onAction: () => unawaited(_readSources(forceRefresh: true)),
+          description: '暂时无法读取书源目录，请稍后重试。',
+          cacheNote: _sources.isNotEmpty ? '已保留上次读取的目录。' : null,
+          onAction: () => unawaited(_refreshCatalog()),
           returnFocusNode: _catalogHeading,
         ),
       );
@@ -798,10 +1129,10 @@ class _DiscoverPageState extends State<DiscoverPage> {
       return _withLog(
         RegionStatus(
           kind: RegionStatusKind.empty,
-          message: '目标书源没有可用的发现分类',
-          description: '「$missing」当前没有可展示的发现分类，请检查该书源的发现规则，或在书源管理中重新进入。',
+          message: '目标书源没有可用的发现入口',
+          description: '「$missing」未开启发现或未配置发现地址，请检查该书源的发现规则，或在书源管理中重新进入。',
           actionLabel: '刷新目录',
-          onAction: () => unawaited(_readSources(forceRefresh: true)),
+          onAction: () => unawaited(_refreshCatalog()),
           returnFocusNode: _catalogHeading,
         ),
       );
@@ -896,8 +1227,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
                       if (widget.catalogCache != null)
                         ModuAction(
                           label: '刷新发现目录',
-                          onPressed: () =>
-                              unawaited(_readSources(forceRefresh: true)),
+                          onPressed: () => unawaited(_refreshCatalog()),
                           child: Padding(
                             padding: const EdgeInsets.symmetric(horizontal: 6),
                             child: Center(
@@ -924,10 +1254,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
                           child: Padding(
                             padding: const EdgeInsets.symmetric(vertical: 12),
                             child: Semantics(
-                              liveRegion:
-                                  !_loading &&
-                                  !_catalogFailed &&
-                                  _invalidSources == 0,
+                              liveRegion: !_loading && !_catalogFailed,
                               child: Text(
                                 '${matches.length} / ${_sources.length} 个发现书源',
                                 style: TextStyle(
@@ -998,7 +1325,8 @@ class _DiscoverPageState extends State<DiscoverPage> {
   ) {
     final expanded = _expanded.contains(entry.key);
     final selected = _active?.$1 == entry.key;
-    final detail = '${entry.groupLabel} · ${entry.entryCount} 个入口';
+    // 目录行只显示名称与分组；不再展示 / 播报入口数量（分类按需加载）。
+    final detail = entry.groupLabel;
     final showSearch = widget.onSearchSource != null && entry.source.enabled;
     final searchUnavailable = showSearch
         ? sourceSearchUnavailableReason(
@@ -1020,9 +1348,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
               child: ModuAction(
                 key: _panelAnchors.putIfAbsent(entry.key, GlobalKey.new),
                 label: '${entry.name}，$detail',
-                onPressed: () => setState(() {
-                  if (!_expanded.remove(entry.key)) _expanded.add(entry.key);
-                }),
+                onPressed: () => _toggleSource(entry),
                 child: Padding(
                   padding: const EdgeInsets.symmetric(
                     vertical: 12,
@@ -1057,14 +1383,6 @@ class _DiscoverPageState extends State<DiscoverPage> {
                                 fontSize: 11,
                               ),
                             ),
-                            if (entry.cacheNote != null)
-                              Text(
-                                entry.cacheNote!,
-                                style: TextStyle(
-                                  color: palette.accent,
-                                  fontSize: 11,
-                                ),
-                              ),
                           ],
                         ),
                       ),
@@ -1084,58 +1402,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
           if (expanded)
             Padding(
               padding: const EdgeInsets.only(bottom: 12),
-              child: _CategoryGrid(
-                entries: entry.entries,
-                narrow: narrow,
-                phone: phone,
-                buildEntry: (index) {
-                  final category = entry.entries[index];
-                  if (_isHeading(category)) {
-                    return Semantics(
-                      header: true,
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          color: palette.greenSoft,
-                          borderRadius: BorderRadius.circular(5),
-                        ),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 5,
-                          ),
-                          child: Text(
-                            _entryTitle(category),
-                            style: TextStyle(
-                              color: palette.green,
-                              fontSize: 11,
-                            ),
-                          ),
-                        ),
-                      ),
-                    );
-                  }
-                  final identity = (entry.key, index);
-                  final unavailable = _unavailableReason(category);
-                  final action = category.isButton;
-                  return _DiscoverChoice(
-                    label: _entryTitle(category),
-                    selected: _active == identity,
-                    reason: unavailable,
-                    action: action,
-                    focusNode: unavailable == null
-                        ? _entryFocus.putIfAbsent(identity, () => FocusNode())
-                        : null,
-                    onPressed: unavailable == null
-                        ? () => _choose(
-                            entry,
-                            index,
-                            fromCatalog: true,
-                            narrow: narrow,
-                          )
-                        : null,
-                  );
-                },
-              ),
+              child: _categoryPanel(entry, narrow, phone, palette),
             ),
           if (expanded && showSearch && searchUnavailable != null)
             Align(
@@ -1156,6 +1423,198 @@ class _DiscoverPageState extends State<DiscoverPage> {
                   child: Text(
                     '在这个书源里搜书',
                     style: TextStyle(color: palette.green),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  /// 展开 / 收起书源面板：展开时才触发该源分类加载；折叠不取消有效在途请求。
+  void _toggleSource(_DiscoverSource entry) {
+    final expanding = !_expanded.contains(entry.key);
+    setState(() {
+      if (expanding) {
+        _expanded.add(entry.key);
+      } else {
+        _expanded.remove(entry.key);
+        if (_pendingReveal == entry.key) _pendingReveal = null;
+      }
+    });
+    if (expanding) unawaited(_ensureCategories(entry.key));
+  }
+
+  /// 源面板内的分类区域：loading / ready / empty / error 全部局部展示，
+  /// 失败与空态带「重试」，缓存兜底带提示，均不影响目录级状态。
+  Widget _categoryPanel(
+    _DiscoverSource entry,
+    bool narrow,
+    bool phone,
+    ModuPalette palette,
+  ) {
+    final state = _categoryStates[entry.key];
+    final phase = state?.phase ?? _CategoryPhase.idle;
+    if (phase == _CategoryPhase.idle) {
+      // 展开即触发加载；理论上不会停留在 idle，兜底显示 loading 占位。
+      return RegionStatus(
+        kind: RegionStatusKind.loading,
+        message: '正在加载分类…',
+        returnFocusNode: _catalogHeading,
+      );
+    }
+    final entries = state!.entries;
+    if (phase == _CategoryPhase.loading && !state.hasEntries) {
+      return RegionStatus(
+        kind: RegionStatusKind.loading,
+        message: '正在加载分类…',
+        returnFocusNode: _catalogHeading,
+      );
+    }
+    if (phase == _CategoryPhase.empty) {
+      return _categoryNotice(
+        entry,
+        message: '没有可展示的发现分类',
+        description: '请检查该书源的发现规则，或重试。',
+        palette: palette,
+        showRetry: true,
+        liveRegion: true,
+      );
+    }
+    if (phase == _CategoryPhase.error) {
+      return _categoryNotice(
+        entry,
+        message: '分类加载失败',
+        description: state.message,
+        palette: palette,
+        showRetry: true,
+        liveRegion: true,
+      );
+    }
+    // ready，或刷新中仍有旧分类：展示分类入口，刷新中附带进度提示。
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (phase == _CategoryPhase.loading)
+          RegionStatus(
+            kind: RegionStatusKind.loading,
+            message: '正在刷新分类…',
+            returnFocusNode: _catalogHeading,
+          ),
+        if (state.message != null)
+          _categoryNotice(
+            entry,
+            message: state.message!,
+            palette: palette,
+            showRetry: true,
+            liveRegion: true,
+          ),
+        _CategoryGrid(
+          entries: entries,
+          narrow: narrow,
+          phone: phone,
+          buildEntry: (index) {
+            final category = entries[index];
+            if (_isHeading(category)) {
+              return Semantics(
+                header: true,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: palette.greenSoft,
+                    borderRadius: BorderRadius.circular(5),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 5,
+                    ),
+                    child: Text(
+                      _entryTitle(category),
+                      style: TextStyle(color: palette.green, fontSize: 11),
+                    ),
+                  ),
+                ),
+              );
+            }
+            final identity = (entry.key, index);
+            final unavailable = _unavailableReason(category);
+            final action = category.isButton;
+            return _DiscoverChoice(
+              label: _entryTitle(category),
+              selected: _active == identity,
+              reason: unavailable,
+              action: action,
+              focusNode: unavailable == null
+                  ? _entryFocus.putIfAbsent(identity, () => FocusNode())
+                  : null,
+              onPressed: unavailable == null
+                  ? () =>
+                        _choose(entry, index, fromCatalog: true, narrow: narrow)
+                  : null,
+            );
+          },
+        ),
+      ],
+    );
+  }
+
+  /// 源面板内的局部提示（空态 / 失败 / 缓存兜底），带「重试」。
+  Widget _categoryNotice(
+    _DiscoverSource entry, {
+    required String message,
+    String? description,
+    required ModuPalette palette,
+    required bool showRetry,
+    bool liveRegion = false,
+  }) {
+    final details = description?.trim() ?? '';
+    final textBlock = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          message,
+          style: TextStyle(color: palette.text, fontSize: 12, height: 1.5),
+        ),
+        if (details.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 2),
+            child: Text(
+              details,
+              style: TextStyle(color: palette.muted, fontSize: 11, height: 1.5),
+            ),
+          ),
+      ],
+    );
+    final announcement = liveRegion
+        ? Semantics(
+            container: true,
+            liveRegion: true,
+            label: details.isEmpty ? message : '$message\n$details',
+            child: ExcludeSemantics(child: textBlock),
+          )
+        : textBlock;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          announcement,
+          if (showRetry)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: ModuAction(
+                label: '重试',
+                onPressed: () =>
+                    unawaited(_ensureCategories(entry.key, forceRefresh: true)),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 4,
+                    vertical: 6,
+                  ),
+                  child: Text(
+                    '重试',
+                    style: TextStyle(color: palette.green, fontSize: 12),
                   ),
                 ),
               ),
@@ -1206,10 +1665,41 @@ class _DiscoverPageState extends State<DiscoverPage> {
     }
 
     final index = active.$2;
+    // 取分类前校验按需加载状态与索引：刷新中保留旧分类，失效时给出局部提示。
+    final state = _categoryStates[entry.key];
+    if (state == null ||
+        (state.phase == _CategoryPhase.loading && !state.hasEntries)) {
+      return SingleChildScrollView(
+        child: RegionStatus(
+          kind: RegionStatusKind.loading,
+          message: '正在加载分类…',
+          returnFocusNode: _resultHeading,
+        ),
+      );
+    }
+    final entries = state.entries;
+    if (index < 0 ||
+        index >= entries.length ||
+        _isHeading(entries[index]) ||
+        _unavailableReason(entries[index]) != null) {
+      return SingleChildScrollView(
+        child: RegionStatus(
+          kind: RegionStatusKind.idle,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 26),
+            child: Text(
+              '这个分类暂时不可用，请在分类入口中重新选择。',
+              style: TextStyle(color: palette.muted),
+            ),
+          ),
+        ),
+      );
+    }
     final source = entry.source;
-    final category = entry.entries[index];
+    final category = entries[index];
     final header = _resultHeader(
       entry,
+      entries,
       category,
       index,
       narrow,
@@ -1289,13 +1779,18 @@ class _DiscoverPageState extends State<DiscoverPage> {
 
   Widget _resultHeader(
     _DiscoverSource entry,
+    List<ExploreCategory> entries,
     ExploreCategory category,
     int index,
     bool narrow,
     ModuPalette palette, {
     required bool showPicker,
   }) {
-    final comic = entry.comic;
+    // 图库派生组合按当前分类列表即时生成，分类刷新变化后不会保留旧模型。
+    final comic =
+        showPicker && readingKindOf(entry.source) == SourceReadingKind.image
+        ? _ComicCombinations(entries)
+        : null;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -1436,22 +1931,16 @@ class _DiscoverPageState extends State<DiscoverPage> {
 
 class _DiscoverSource {
   _DiscoverSource(
-    this.source,
-    this.entries, {
+    this.source, {
+    required this.order,
     this.staticExternal = false,
-    this.fromCache = false,
-    this.cacheNote,
   });
 
   final BookSource source;
-  final List<ExploreCategory> entries;
+
+  /// 原仓库序号（仅用于发现日志定位，不含地址与规则）。
+  final int order;
   final bool staticExternal;
-
-  /// 分类是否来自本地缓存（未联网解析）。
-  final bool fromCache;
-
-  /// 缓存兜底提示（联网刷新失败但保留旧缓存时非空）。
-  final String? cacheNote;
 
   /// 真实请求地址（解析、展示、请求用）。
   String get url => source.bookSourceUrl;
@@ -1474,9 +1963,6 @@ class _DiscoverSource {
     return labels.isEmpty ? ['未分组'] : labels.toList();
   }();
   String get groupLabel => groups.join('、');
-  late final int entryCount = entries
-      .where((entry) => !_isHeading(entry))
-      .length;
   late final String requestConfig = jsonEncode([
     source.ruleExplore.toJson(),
     source.header,
@@ -1484,10 +1970,31 @@ class _DiscoverSource {
     source.concurrentRate,
     source.bookSourceType,
   ]);
-  late final _ComicCombinations? comic =
-      readingKindOf(source) == SourceReadingKind.image
-      ? _ComicCombinations(entries)
-      : null;
+}
+
+enum _CategoryPhase { idle, loading, ready, empty, error }
+
+/// 单个书源分类入口的按需加载状态（按 sourceKey 存放，缺省即 idle）。
+class _CategoryState {
+  const _CategoryState({
+    required this.phase,
+    required this.exploreUrl,
+    this.entries = const <ExploreCategory>[],
+    this.message,
+  });
+
+  final _CategoryPhase phase;
+
+  /// 本次状态对应的 exploreUrl；规则变化后与目录项不一致即作废。
+  final String? exploreUrl;
+
+  /// 已就绪 / 刷新中兜底的分类入口；失败或空态时为空。
+  final List<ExploreCategory> entries;
+
+  /// 局部提示（失败原因或「显示的是缓存，刷新失败」）。
+  final String? message;
+
+  bool get hasEntries => entries.any((entry) => !_isHeading(entry));
 }
 
 bool _isHeading(ExploreCategory category) =>

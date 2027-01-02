@@ -1,0 +1,352 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>墨读 · 发现书源按需加载</title>
+<style>
+:root {
+  color-scheme:light; --paper:#f8f7f3; --surface:#fffefa; --desk:#efeee8; --soft:#eeeee7;
+  --ink:#263e35; --text:#29382f; --muted:#606e64; --line:#e4e5dc; --accent:#b47d4f;
+  --warm:#f0e5d6; --active:#e4ece4; --green:#2a5142; --on:#fbfaf2; --error:#963f31;
+  --serif:"Noto Serif SC","Source Han Serif SC","Songti SC","STSong","SimSun",serif;
+  --sans:"PingFang SC","Microsoft YaHei UI","Microsoft YaHei","Noto Sans SC",sans-serif;
+}
+[data-theme="dark"] {
+  color-scheme:dark; --paper:#13201b; --surface:#1b2b23; --desk:#101b16; --soft:#22342a;
+  --ink:#e0e8da; --text:#d6dfd1; --muted:#a6b6a5; --line:#304034; --accent:#d6a475;
+  --warm:#3d3425; --active:#2c4335; --green:#abc7ab; --on:#14281b; --error:#f0a395;
+}
+* { box-sizing:border-box }
+[hidden] { display:none !important }
+body { margin:0; background:var(--desk); color:var(--text); font:14px/1.6 var(--sans); overflow-wrap:anywhere;
+  padding:max(12px,env(safe-area-inset-top)) max(10px,env(safe-area-inset-right)) max(16px,env(safe-area-inset-bottom)) max(10px,env(safe-area-inset-left)) }
+h1,h2,h3,p { margin:0 }
+h1,h2,h3 { font-family:var(--serif); color:var(--ink) }
+button,select { font:inherit; font-size:13px; color:var(--green); background:transparent; border:0; border-radius:6px; min-height:44px; min-width:44px; padding:6px 11px; cursor:pointer }
+:focus-visible { outline:2px solid var(--accent); outline-offset:-2px }
+@media (hover:hover) { button:hover,select:hover { background:var(--soft) } }
+.row { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap }
+.bar,footer,.stage { width:min(100%,1050px); margin:auto }
+.bar { margin-bottom:12px }
+.brand { display:flex; gap:12px; align-items:center; color:var(--muted); font-size:13px }
+.brand b { font:600 21px var(--serif); letter-spacing:3px; color:var(--ink) }
+.tools { display:flex; flex-wrap:wrap; gap:4px }
+.switch { display:flex; background:var(--paper); border-radius:7px }
+.switch [aria-pressed=true] { background:var(--green); color:var(--on) }
+.stage { overflow-x:auto; border-radius:14px; box-shadow:0 12px 40px #14281b0b }
+.stage.phone { max-width:390px }
+.stage.wide main { min-width:700px }
+main { container-type:inline-size; background:var(--paper); border:1px solid var(--line); border-radius:14px; overflow:hidden }
+header { padding:22px 32px 18px; border-bottom:1px solid var(--line) }
+h1 { font-size:25px; letter-spacing:2px }
+h2 { font-size:21px; letter-spacing:1px }
+.action { display:inline-flex; align-items:center; justify-content:center; gap:7px; border:1px solid var(--line); background:var(--surface) }
+.action svg { width:17px; height:17px; fill:none; stroke:currentColor; stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round }
+.columns { display:grid; grid-template-columns:minmax(270px,32%) minmax(0,1fr); height:clamp(400px,63dvh,720px) }
+.catalog,.results { min-width:0; overflow-y:auto; overscroll-behavior:contain; padding:22px 26px; scrollbar-width:thin }
+.catalog { border-right:1px solid var(--line); overscroll-behavior-y:none }
+.filter,.source,.book,.manage-row { border-bottom:1px solid var(--line) }
+.filter { padding-bottom:12px; color:var(--muted); font-size:12px }
+select { border:1px solid var(--line); max-width:100%; padding-inline:9px; background:var(--paper) }
+#pull,.note { text-align:center; font-size:13px; color:var(--muted); padding:14px 0 }
+.heading { width:100%; display:flex; align-items:center; gap:12px; padding:16px 4px; text-align:left }
+.stamp { flex:none; display:grid; place-items:center; width:36px; height:40px; border:1px solid var(--line); border-radius:3px 6px 6px 3px; font:22px var(--serif); background:var(--soft) }
+.heading strong { font:600 16px/1.5 var(--serif); color:var(--ink) }
+.heading small { display:block; font-size:12px; color:var(--muted); margin-top:3px }
+.heading::after { content:""; flex:none; width:7px; height:7px; border:solid currentColor; border-width:1.5px 1.5px 0 0; margin:0 6px 0 auto; transform:rotate(45deg); transition:transform .18s }
+.heading[aria-expanded=true]::after { transform:rotate(135deg) }
+.heading[aria-expanded=true] .stamp,.entry[aria-pressed=true] { background:var(--active); border-color:#82997688 }
+.panel { display:flex; flex-wrap:wrap; gap:6px; padding:0 2px 16px }
+.entry { flex:1 0 auto; border:1px solid var(--line); transition:background .15s }
+.notice { width:100%; min-height:48px; display:flex; align-items:center; justify-content:center; gap:6px; padding:4px 8px; color:var(--muted); background:var(--soft); border-radius:6px; font-size:13px }
+.notice button { flex:none; text-decoration:underline; text-underline-offset:4px }
+.error { color:var(--error) }
+.stale { background:var(--warm); color:var(--ink) }
+.loading::before { content:""; width:13px; height:13px; border:2px solid var(--line); border-top-color:var(--green); border-radius:50%; animation:turn .8s linear infinite }
+@keyframes turn { to { transform:rotate(1turn) } }
+.results { display:flex; flex-direction:column }
+#welcome { text-align:center; margin:auto; padding:22px 0 48px }
+#welcome svg { width:min(100%,310px); color:var(--green); margin-bottom:20px }
+#welcome p,#byline,.book p { margin-top:7px; color:var(--muted); font-size:13px }
+#books { margin-top:20px }
+.book { display:flex; align-items:center; gap:16px; padding:17px 0 }
+.book h3 { font-size:18px }
+.cover { display:grid; place-items:center; flex:none; width:62px; aspect-ratio:300/430; writing-mode:vertical-rl; color:var(--on); background:linear-gradient(90deg,#0003,transparent 9%,#fff1 12%,transparent 20%),var(--green); box-shadow:1px 3px 6px #14281b24; font:15px var(--serif); letter-spacing:2px; border-radius:2px 4px 4px 2px }
+.book:nth-child(even) .cover { color:var(--ink); background-color:var(--warm) }
+dialog { color:var(--text); background:var(--surface); border:1px solid var(--line); padding:18px 22px; width:min(400px,95vw); border-radius:14px; max-height:88dvh }
+dialog::backdrop { background:#0f221c66 }
+.manage-row { padding:10px 0 }
+.manage-row small { color:var(--muted) }
+footer { padding:14px 4px 0; font-size:13px; color:var(--muted) }
+#stats { color:var(--green); font-variant-numeric:tabular-nums }
+#event { color:var(--ink); font-weight:500 }
+footer p { margin-top:6px }
+@container (width < 600px) {
+  header { padding:14px 16px }
+  .columns { display:block; height:clamp(320px,65dvh,760px) }
+  .results,.catalog { padding:14px 16px; height:100%; border:none }
+  .columns:not(.reading) .results,.reading .catalog { display:none }
+}
+@media (max-height:500px) { .columns { height:78dvh } }
+@media (prefers-reduced-motion:reduce) { *,*::before,*::after { transition:none !important; animation:none !important } }
+</style>
+</head>
+<body>
+<div class="row bar">
+  <div class="brand"><b>墨读</b>发现书源按需加载 · 交互稿</div>
+  <div class="tools">
+    <div class="switch" role="group" aria-label="预览宽度">
+      <button id="phone" aria-pressed="false">手机</button><button id="wide" aria-pressed="false">宽屏</button>
+    </div>
+    <button id="theme">切换暗色</button><button id="reset">重置演示</button>
+  </div>
+</div>
+<div id="stage" class="stage">
+  <main>
+    <header class="row">
+      <h1>发现</h1>
+      <div class="row">
+        <button id="manage">书源管理</button>
+        <button class="action" id="refresh"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20 10a8 8 0 1 0 0 5M20 4v6h-6"/></svg>刷新</button>
+      </div>
+    </header>
+    <div class="columns" id="columns">
+      <section class="catalog" id="catalog" aria-label="书源目录">
+        <div id="pull" hidden aria-hidden="true"></div>
+        <div class="filter row">
+          <select id="group" aria-label="按分组筛选书源"><option value="">全部分组</option></select>
+          <span id="total" aria-live="polite"></span>
+        </div>
+        <div id="sources"></div>
+        <p class="note">展开书源，查看分类</p>
+      </section>
+      <section class="results" id="results" aria-label="分类书单">
+        <div id="welcome">
+          <svg aria-hidden="true" viewBox="0 0 320 132" fill="currentColor">
+            <circle cx="210" cy="38" r="20" fill="var(--accent)" opacity=".75"/>
+            <path opacity=".09" d="M5 104Q33 71 67 75T125 46Q139 32 159 54T207 75Q243 48 263 79L312 104Z"/>
+            <path opacity=".18" d="M23 104Q54 87 70 88Q94 72 125 91T192 84Q222 62 245 76L301 104Z"/>
+            <path opacity=".4" d="M80 104Q115 80 159 95T248 85L292 104Z"/>
+            <path stroke="currentColor" fill="none" opacity=".5" d="M4 104h312M115 111h115m-91 7h56M81 41q6-3 10 3q3-7 11-7M71 52q4-2 8 2q2-5 7-5"/>
+          </svg>
+          <h2>从一处书源开始</h2><p>展开左侧书源，选择分类后在这里看书单。</p>
+        </div>
+        <div id="listing" hidden>
+          <div class="row"><h2 id="category" tabindex="-1"></h2><button id="back">← 返回书源</button></div>
+          <p id="byline"></p><div id="books"></div>
+        </div>
+      </section>
+    </div>
+  </main>
+</div>
+<footer>
+  <div class="row" role="status"><span id="stats"></span><span id="event"></span></div>
+  <p>演示：松风书局可反复收展；白鹭文库暂无分类；北辰书院首次失败；潮汐书屋展开成功后刷新，查看缓存提示。</p>
+  <p>在目录顶部下拉也能刷新。试试「书源管理 → 去逛逛」，或用 Tab 聚焦、回车展开。</p>
+</footer>
+<dialog id="manager" aria-labelledby="managerTitle">
+  <div class="row"><h2 id="managerTitle">书源管理</h2><button id="close">关闭</button></div>
+  <div id="managed"></div>
+</dialog>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const directory = [
+  {name:'松风书局',group:'文学'}, {name:'白鹭文库',group:'人文',demo:'empty'},
+  {name:'北辰书院',group:'小说',demo:'error'}, {name:'潮汐书屋',group:'文学',demo:'stale'},
+  {name:'山海绘卷',group:'漫画'}, {name:'溪山藏书',group:'人文'}
+];
+const samples = [
+  ['风过溪桥','沈知微','一封迟到的家书，让她重新踏上归途。'],
+  ['海上灯塔','林照','在群岛间，守灯人记下四季的风向。'],
+  ['南城小记','陆青','从一条老街，读懂一座城的变迁。'],
+  ['山中来信','夏白','两个陌生人，十二个月的山居书简。']
+];
+let rows = [], reads = 0, parses = 0, selection = null;
+function report(message) {
+  $('stats').textContent = `模拟记录　目录读取 ${reads} 次　分类解析 ${parses} 次`;
+  $('event').textContent = message;
+}
+function createRow(source, id) {
+  const node = document.createElement('div');
+  node.className = 'source';
+  node.innerHTML = `<button class="heading" id="h${id}" aria-controls="p${id}" aria-expanded="false">
+    <span class="stamp" aria-hidden="true">${source.name[0]}</span><span><strong>${source.name}</strong><small>${source.group}</small></span></button>
+    <div class="panel" id="p${id}" role="region" aria-labelledby="h${id}" aria-live="polite" hidden></div>`;
+  $('sources').append(node);
+  const row = {...source,id,node,heading:$('h'+id),panel:$('p'+id),state:'idle',entries:[],attempt:0};
+  row.heading.onclick = () => expand(row,row.panel.hidden);
+  return row;
+}
+function filter() {
+  const group = $('group').value;
+  let visible = 0;
+  for (const row of rows) {
+    row.node.hidden = !!group && row.group !== group;
+    if (row.node.hidden) expand(row,false);
+    else visible++;
+  }
+  $('total').textContent = group ? `${visible} / ${rows.length} 个书源` : `共 ${rows.length} 个书源`;
+}
+function readDirectory() {
+  reads++;
+  // 样例目录顺序固定，重读时沿用各源的面板和请求。
+  rows = directory.map((source,id) => rows[id] || createRow(source,id));
+  filter();
+}
+function expand(row, open) {
+  row.heading.setAttribute('aria-expanded',String(open));
+  row.panel.hidden = !open;
+  if (!open) return;
+  if (row.state === 'idle') load(row);
+  else report(`${row.name} · ${row.state === 'loading' ? '正在加载，不重复请求' : '复用上次结果'}`);
+}
+function renderPanel(row) {
+  const {panel,state} = row;
+  const notices = {loading:'正在加载分类…',empty:'这个书源暂无分类',error:'分类解析失败',stale:'显示的是缓存，刷新失败'};
+  const retry = state === 'error' || state === 'stale';
+  panel.innerHTML = notices[state] ? `<div class="notice ${state}"><span>${notices[state]}</span>${retry ? '<button>重试</button>' : ''}</div>` : '';
+  if (retry) panel.querySelector('button').onclick = () => { row.heading.focus(); load(row); };
+  if (state !== 'ready' && state !== 'stale') return;
+  row.entries.forEach((title,index) => {
+    const button = document.createElement('button');
+    button.className = 'entry';
+    button.textContent = title;
+    button.setAttribute('aria-pressed',String(selection?.row === row && selection.index === index));
+    button.onclick = () => showBooks(row,index);
+    panel.append(button);
+  });
+}
+function load(row) {
+  if (row.state === 'loading') return;
+  parses++;
+  row.attempt++;
+  row.state = 'loading';
+  renderPanel(row);
+  report(`${row.name} · 正在加载分类`);
+  row.timer = setTimeout(() => {
+    const failed = (row.demo === 'error' && row.attempt === 1) || (row.demo === 'stale' && row.attempt === 2);
+    if (failed) row.state = row.entries.length ? 'stale' : 'error';
+    else {
+      row.entries = row.demo === 'empty' ? [] : ['新书推荐','人气榜','编辑精选','最近更新'];
+      row.state = row.entries.length ? 'ready' : 'empty';
+    }
+    renderPanel(row);
+    report(`${row.name} · ${{ready:'分类已加载',empty:'暂无分类',error:'解析失败',stale:'保留上次分类'}[row.state]}`);
+  },900);
+}
+function refresh() {
+  const before = parses;
+  readDirectory();
+  for (const row of rows) if (!row.panel.hidden) load(row);
+  report(`已重读目录 · 本次新增 ${parses-before} 次解析`);
+}
+function showBooks(row,index) {
+  selection = {row,index};
+  document.querySelectorAll('.entry[aria-pressed=true]').forEach(el => el.setAttribute('aria-pressed','false'));
+  row.panel.querySelectorAll('.entry')[index].setAttribute('aria-pressed','true');
+  $('columns').classList.add('reading');
+  $('welcome').hidden = true;
+  $('listing').hidden = false;
+  $('category').textContent = row.entries[index];
+  $('byline').textContent = `${row.name} · 示例书单`;
+  $('books').innerHTML = samples.map((_,i) => {
+    const [title,author,intro] = samples[(i+index+row.id)%samples.length];
+    return `<article class="book"><div class="cover" aria-hidden="true">${title}</div><div><h3>${title}</h3><p>${author}</p><p>${intro}</p></div></article>`;
+  }).join('');
+  $('results').scrollTop = 0;
+  $('category').focus();
+  report(`已进入书单 · ${row.name} / ${row.entries[index]}`);
+}
+function leaveBooks() {
+  selection = null;
+  $('columns').classList.remove('reading');
+  $('welcome').hidden = false;
+  $('listing').hidden = true;
+  document.querySelectorAll('.entry[aria-pressed=true]').forEach(el => el.setAttribute('aria-pressed','false'));
+}
+$('back').onclick = () => {
+  const {row,index} = selection;
+  leaveBooks();
+  const entry = row.panel.querySelectorAll('.entry')[index];
+  (row.node.hidden ? $('group') : row.panel.hidden || !entry ? row.heading : entry).focus();
+  report('已返回书源目录');
+};
+function visit(id) {
+  $('manager').close();
+  leaveBooks();
+  $('group').value = '';
+  readDirectory();
+  rows.forEach(row => expand(row,row.id === id));
+  rows[id].heading.focus();
+  rows[id].heading.scrollIntoView({block:'center'});
+}
+function reset() {
+  rows.forEach(row => clearTimeout(row.timer));
+  rows = [];
+  reads = parses = 0;
+  leaveBooks();
+  $('sources').replaceChildren();
+  $('group').value = '';
+  readDirectory();
+  $('catalog').scrollTop = 0;
+  report('首次进入 · 只读书源目录');
+}
+for (const group of new Set(directory.map(source => source.group))) $('group').add(new Option(group,group));
+directory.forEach((source,id) => {
+  const line = document.createElement('div');
+  line.className = 'row manage-row';
+  line.innerHTML = `<span>${source.name}　<small>${source.group}</small></span><button class="action" aria-label="去逛逛：${source.name}">去逛逛</button>`;
+  line.querySelector('button').onclick = () => visit(id);
+  $('managed').append(line);
+});
+$('manage').onclick = () => $('manager').showModal();
+$('close').onclick = () => $('manager').close();
+$('refresh').onclick = refresh;
+$('reset').onclick = reset;
+$('group').onchange = () => { filter(); $('catalog').scrollTop = 0; report('仅筛选目录，不解析分类'); };
+$('theme').onclick = () => {
+  const dark = document.documentElement.dataset.theme !== 'dark';
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  $('theme').textContent = dark ? '切换亮色' : '切换暗色';
+};
+function preview(mode) {
+  $('stage').className = 'stage '+mode;
+  for (const key of ['phone','wide']) $(key).setAttribute('aria-pressed',String(mode === key));
+}
+$('phone').onclick = () => preview('phone');
+$('wide').onclick = () => preview('wide');
+const viewport = matchMedia('(min-width: 720px)');
+viewport.onchange = () => preview(viewport.matches ? 'wide' : 'phone');
+viewport.onchange();
+
+// 只在目录顶端接管单指向下拖动，不干扰横向预览或列表滚动。
+let start, distance = 0;
+function cancelPull() {
+  start = null;
+  distance = 0;
+  $('pull').hidden = true;
+}
+$('catalog').addEventListener('touchstart',e => {
+  cancelPull();
+  if ($('catalog').scrollTop <= 0 && e.touches.length === 1) start = e.touches[0];
+},{passive:true});
+$('catalog').addEventListener('touchmove',e => {
+  if (!start) return;
+  const dy = e.touches[0].clientY - start.clientY;
+  if (e.touches.length !== 1 || dy < 0 || Math.abs(e.touches[0].clientX - start.clientX) > dy) return cancelPull();
+  distance = dy;
+  if (dy > 8) {
+    if (e.cancelable) e.preventDefault();
+    $('pull').hidden = false;
+    $('pull').textContent = dy >= 72 ? '松开刷新' : '下拉刷新';
+  }
+},{passive:false});
+$('catalog').addEventListener('touchend',() => { if (distance >= 72) refresh(); cancelPull(); });
+$('catalog').addEventListener('touchcancel',cancelPull);
+reset();
+</script>
+</body>
+</html>

@@ -408,12 +408,42 @@
       },
       "discovery": {
         "type": "{name, group, expanded:Set, source, entry, mode:'catalog'|'results', facet:'all'|'new'|'shelf', option:'all'|'story'|'essay', page, catalogScroll}",
-        "notes": "发现目录与书单状态；chooseEntry 进入 results；discover-catalog 回 catalog。",
+        "notes": "发现目录与书单状态；首次进入全部收起且 source/entry 为空（不预选书源或分类）；chooseEntry 点具体分类入口进入 results；discover-catalog 回 catalog；openDiscoverSource（去逛逛/看分类）只定向展开目标源、不自动选中分类。",
         "sourceAnchors": {
           "prototype/js/01-data.js": [
-            "const discovery={name:'',group:'all',expanded:new Set(['lamp']),source:'lamp',entry:'harbor',mode:'catalog',facet:'all',option:'all',page:1,catalogScroll:0};"
+            "const discovery={name:'',group:'all',expanded:new Set(),source:'',entry:'',mode:'catalog',facet:'all',option:'all',page:1,catalogScroll:0};"
           ]
-        }
+        },
+        "runtime": [
+          {
+            "anchor": "const discovery={name:'',group:'all',expanded:new Set(),source:'',entry:'',mode:'catalog'",
+            "action": "全新状态进入发现页（data-nav=\"discover\" 或 #discover）",
+            "expect": "首次进入全部书源收起、未选中书源或分类，不预解析任何书源的 exploreUrl、不联网、不读写分类缓存"
+          }
+        ]
+      },
+      "discoverCategoryStates": {
+        "type": "Map<sourceId,{status:'loading'|'ready'|'empty'|'error'|'stale', sections, message, request}>",
+        "notes": "发现书源按需加载的分类解析状态（仅内存，不写 localStorage）：仅展开某源时才创建，折叠不删除，再展开复用已有结果；loading 中不重复请求；刷新与局部重试 force 重载该源；失败时若有旧分类则保留并标记 stale「显示的是缓存，刷新失败」。",
+        "sourceAnchors": {
+          "prototype/js/03-discover.js": [
+            "const discoverCategoryStates=new Map();",
+            "function loadDiscoverCategories(source,{force=false}={}){",
+            "function refreshDiscoverCatalog(){"
+          ]
+        },
+        "runtime": [
+          {
+            "anchor": "discoverCategoryStates.set(source.id,{status:'loading',sections:previous,message:'',request});",
+            "action": "展开某书源（data-expand）或点源面板「重试」（data-discover-source-retry）",
+            "expect": "仅该源进入 loading，面板内局部提示「正在加载分类…」或「正在刷新分类…」；其他书源与目录级状态不受影响"
+          },
+          {
+            "anchor": "discoverCategoryStates.set(source.id,previous.length?{status:'stale',sections:previous,message:'显示的是缓存，刷新失败',request}:{status:'error',sections:[],message:'分类加载失败',request});",
+            "action": "已展开源刷新失败（内存仍有旧分类）",
+            "expect": "保留旧分类入口并局部提示「显示的是缓存，刷新失败」与「重试」；无旧分类时显示「分类加载失败」与「重试」"
+          }
+        ]
       },
       "search": {
         "type": "{query, scope:'all'|'group:<g>'|'source:<id>', page, submitted}",
@@ -593,6 +623,10 @@
       "functions": [
         "renderDiscovery()",
         "chooseEntry(sourceId,entryId)",
+        "loadDiscoverCategories(source,{force=false}={})",
+        "refreshDiscoverCatalog()",
+        "openDiscoverSource(id)",
+        "discoverCategoryState(id)",
         "discoverySections(source)",
         "discoverCategoryBooks(source,entryId,page)",
         "discoverEntryAction(source,entry)",
@@ -609,10 +643,11 @@
         "discovery.facet",
         "discovery.option",
         "discovery.page",
-        "discovery.catalogScroll"
+        "discovery.catalogScroll",
+        "discoverCategoryStates"
       ],
-      "summary": "发现书源可按名称/分组筛选并展开分类。入口按分组标题（.discover-group-title）排成网格（.discover-entry-grid），夹具 05 动态源提取为 9 组标题 / 25 个分类入口 / 1 个维护按钮（index 0–34），type='button' 的维护项用 data-discovery-entry 渲染为 .discover-entry-action 并只弹离线 toast；静态分类结果经 discoverCategoryBooks 回放，带 data-discover-page 分页与「离线演示 · 合成数据」标注，空分类显示「该分类暂无内容」、未收录显示「离线演示未收录该分类」；容器内容盒宽 C ≤760 时分类入口每行三项（.discover-entry-grid 两列/三列断点），目录与书单按 data-mode 切换，选入口滚到顶部；C >760 时目录与结果同时显示。",
-      "boundary": "原型发现浏览是离线本地示例；动态 exploreUrl（<js>/@js:）只按静态提取结果回放（见 fixtures/05-dynamic-explore.json），不执行 JS、不联网。外部静态源不展示书籍，只显示「已声明 N 组分类（离线演示）」与「试用含本地书籍的示例源」。Flutter 目前只有 exploreUrl 解析与请求入口，尚无正式发现浏览界面。",
+      "summary": "发现书源按需加载：目录只列轻量书源（名称 / 分组 / 筛选 / 匹配数与总数），行副标题不再显示「N 个入口」也不播报入口数；首次进入全部收起、不预选书源或分类、不预解析 exploreUrl。展开某源时才加载该源分类：面板内先显示「正在加载分类…」，成功显示分类入口，空态「没有可展示的发现分类」、失败「分类加载失败」均带局部「重试」，刷新失败且内存有旧分类时保留旧入口并提示「显示的是缓存，刷新失败」；折叠不取消在途请求，再展开复用内存结果。顶部 / 下拉刷新（refreshDiscoverCatalog / Flutter _refreshCatalog）重读本地目录并只刷新已展开源，全部收起时零解析。「去逛逛 / 看分类」（openDiscoverSource）只自动展开并加载目标源，不自动选中分类；点具体分类入口（chooseEntry）才进入书单。入口展开后按分组标题（.discover-group-title）排成网格（.discover-entry-grid），夹具 05 动态源提取为 9 组标题 / 25 个分类入口 / 1 个维护按钮（index 0–34），type='button' 的维护项用 data-discovery-entry 渲染为 .discover-entry-action 并只弹离线 toast；静态分类结果经 discoverCategoryBooks 回放，带 data-discover-page 分页与「离线演示 · 合成数据」标注，空分类显示「该分类暂无内容」、未收录显示「离线演示未收录该分类」；容器内容盒宽 C ≤760 时分类入口每行三项（.discover-entry-grid 两列/三列断点），目录与书单按 data-mode 切换，选入口滚到顶部；C >760 时目录与结果同时显示。",
+      "boundary": "原型发现浏览是离线本地示例，原型用短延时模拟按需加载（不联网、不读写分类缓存）；动态 exploreUrl（<js>/@js:）只按静态提取结果回放（见 fixtures/05-dynamic-explore.json），不执行 JS。外部静态源不展示书籍，展开加载后显示「已声明 N 组分类（离线演示）」，进入书单后显示「试用含本地书籍的示例源」。Flutter 已在 apps/reader/lib/features/reader/presentation/discover_page.dart 实现发现页：首屏只读目录、展开才加载该源分类（逐源超时与有限重试），空 / 失败局部重试、内存旧分类兜底「显示的是缓存，刷新失败」；顶部「刷新」与目录下拉只刷新已展开源；书源管理「去逛逛」自动展开并加载目标源、不自动选中分类。分类缓存见 apps/reader/lib/core/services/discover_catalog_cache.dart。",
       "anchors": [
         "id=\"view-discover\"",
         "id=\"discovery-layout\"",
@@ -643,6 +678,13 @@
         ],
         "prototype/js/03-discover.js": [
           "function renderDiscovery()",
+          "function renderDiscoverySource(source) {",
+          "function loadDiscoverCategories(source,{force=false}={}){",
+          "function refreshDiscoverCatalog(){",
+          "function openDiscoverSource(id){",
+          "正在加载分类…",
+          "显示的是缓存，刷新失败",
+          "data-discover-source-retry=",
           "function discoverySections(source) {",
           "if(typeof sourceDiscoverCategories==='function')return sourceDiscoverCategories(source);",
           "function discoverySectionCount(sections) {",
@@ -915,8 +957,7 @@
           "if(dynamicExploreFixture(built)){",
           "sourceHasSearchCapability(source)?'':'disabled'",
           "sourceHasDiscoverCapability(source)?'':'disabled'",
-          "<small class=\"source-switch-note\">",
-          "const categories=sourceDiscoverCategories(source);"
+          "<small class=\"source-switch-note\">"
         ],
         "prototype/js/01-data.js": [
           "function sourceHasSearchCapability(source) {",
@@ -932,7 +973,8 @@
           ".source-switch-note {"
         ],
         "prototype/js/03-discover.js": [
-          "data-search-source="
+          "data-search-source=",
+          "const categories=sourceDiscoverCategories(source);"
         ]
       },
       "removedAnchors": [
@@ -1009,9 +1051,9 @@
           "to": "VIEW-DISCOVER",
           "action": "点击主导航 data-nav=\"discover\"，或直接加载 #discover",
           "precondition": "页面已初始化；默认 sourceTemplates 中存在 discoverEnabled && discoverCapable && 有入口的书源（lamp、pine、star、slow）。",
-          "expect": "go('discover') 切换 #view-discover，documentElement.dataset.view='discover'，hash 推入 #discover；#discovery-layout[data-mode=\"catalog\"]；#discover-source-count 显示 `${visible.length} / ${enabled.length} 个发现书源`；默认展开 lamp 并选中 lamp/harbor，右侧展示首入口书单。",
-          "stateWrite": "无持久化写入；临时 currentView='discover'；hash=#discover；discovery.mode 沿用当前值（默认 'catalog'）；viewScroll 记录上一视图滚动位置。",
-          "recovery": "无 hash 初始加载时默认落在书架并 history.replaceState(null,'','#shelf')，不再回退 discover；hash 非白名单值不切换；发现源为空时显示空态并提供 data-action=\"clear-discover-filter\" 或 data-action=\"sample-import\"。",
+          "expect": "go('discover') 切换 #view-discover，documentElement.dataset.view='discover'，hash 推入 #discover；#discovery-layout[data-mode=\"catalog\"]；#discover-source-count 显示 `${visible.length} / ${enabled.length} 个发现书源`；目录只列轻量书源（名称 / 分组 / 筛选 / 匹配数与总数），行副标题不含「N 个入口」、读屏不播报入口数；首次进入全部收起、不预选书源或分类，不预解析 exploreUrl、不联网、不读写分类缓存；右侧书单区显示引导「循着书源，遇见下一本」而不是任何书单。",
+          "stateWrite": "无持久化写入；临时 currentView='discover'；hash=#discover；首次进入 discovery.expanded 为空、discovery.source=''、discovery.entry=''、mode='catalog'，discoverCategoryStates 不创建任何条目（首屏零解析），不写 localStorage；viewScroll 记录上一视图滚动位置。",
+          "recovery": "无 hash 初始加载时默认落在书架并 history.replaceState(null,'','#shelf')，不再回退 discover；hash 非白名单值不切换；发现源为空时显示空态并提供 data-action=\"clear-discover-filter\" 或 data-action=\"sample-import\"；已选书源 / 分类不在可见目录时清空选择并回到目录引导态，不再自动回退 visible[0] 或首个入口。",
           "anchors": [
             "data-nav=\"discover\""
           ],
@@ -1035,6 +1077,11 @@
               "anchor": "history.replaceState(null,'','#shelf')",
               "action": "以空 hash 打开页面",
               "expect": "地址栏被规范化为 #shelf，落点为书架视图"
+            },
+            {
+              "anchor": "visible.forEach(item=>{if(discovery.expanded.has(item.id)&&!discoverCategoryState(item.id))loadDiscoverCategories(item);});",
+              "action": "全新样稿状态进入发现页",
+              "expect": "全部书源收起时该循环不匹配任何项：不调用 loadDiscoverCategories、不解析任何源分类；目录只呈现书源名称、分组与筛选计数"
             }
           ]
         },
@@ -1042,15 +1089,22 @@
           "id": "t-catalog-expand",
           "from": "VIEW-DISCOVER",
           "to": "VIEW-DISCOVER",
-          "action": "点击书源折叠标题 .source-accordion-heading[data-expand]（如 lamp）",
-          "precondition": "该源在 discoverSources() 可见列表中。",
-          "expect": "仅切换 discovery.expanded 中该 source id，aria-expanded 与 #entries-<id> hidden 同步；不改变 discovery.source / discovery.entry / 当前书单。",
-          "stateWrite": "临时 discovery.expanded（Set add/delete）；无持久化写入。",
-          "recovery": "再次点击同一标题恢复展开/折叠；切换书源不会清空其他展开项。",
+          "action": "点击书源折叠标题 .source-accordion-heading[data-expand]（如 lamp）；展开后由 renderDiscoveryContent() 对该已展开且可见的源按需调用 loadDiscoverCategories(source)",
+          "precondition": "该源在 discoverSources() 可见列表中；首次进入时所有源均收起。",
+          "expect": "切换 discovery.expanded 中该 source id，aria-expanded 与 #entries-<id> hidden 同步；展开时若无内存分类状态，面板内局部显示「正在加载分类…」（role=status），短延时后调用 discoverySections(source)（动态源经 sourceDiscoverCategories 补齐）并局部切换为分类入口；空分类显示「没有可展示的发现分类」+「重试」，失败显示「分类加载失败」+「重试」，均不占目录或结果区状态；已加载结果（ready / empty / error / stale）或加载中折叠再展开复用同一内存状态，不重复解析，加载中收起也不取消请求；展开/折叠不改变 discovery.source / discovery.entry / 当前书单，其他书源不受影响。",
+          "stateWrite": "临时 discovery.expanded（Set add/delete）与 03-discover.js 的 discoverCategoryStates（Map：status loading/ready/empty/error/stale、sections、request）；无持久化写入，不写 localStorage。",
+          "recovery": "再次点击同一标题恢复展开/折叠；切换书源不会清空其他展开项；面板内「重试」（data-discover-source-retry）只对当前源 loadDiscoverCategories(source,{force:true}) 后 renderDiscovery()，不影响其他已展开源；刷新语义见 refreshDiscoverCatalog()（仅刷新已展开源，全部收起时零解析）。",
           "sourceAnchors": {
             "prototype/js/03-discover.js": [
               "data-expand=",
-              "aria-expanded=\"${expanded}\""
+              "aria-expanded=\"${expanded}\"",
+              "function renderDiscoverySource(source) {",
+              "function loadDiscoverCategories(source,{force=false}={}){",
+              "discoverCategoryStates.set(source.id,{status:'loading',sections:previous,message:'',request});",
+              "正在加载分类…",
+              "没有可展示的发现分类。请检查该书源的发现规则，或重试。",
+              "分类加载失败。请检查该书源的发现规则，或重试。",
+              "data-discover-source-retry="
             ]
           },
           "runtime": [
@@ -1058,6 +1112,16 @@
               "anchor": "discovery.expanded.delete(id)",
               "action": "点击已展开的 source-accordion-heading（data-expand）",
               "expect": "该 source 从 discovery.expanded 移除并折叠，aria-expanded=false"
+            },
+            {
+              "anchor": "if(existing&&(existing.status==='loading'||!force))return;",
+              "action": "展开某源后收起，再展开同一源；或在加载中收起再展开",
+              "expect": "复用内存中的分类状态（loading / ready / empty / error / stale），不新增解析请求"
+            },
+            {
+              "anchor": "function refreshDiscoverCatalog(){",
+              "action": "全部收起时刷新（Flutter 顶部「刷新」/目录下拉；原型对应 refreshDiscoverCatalog()）",
+              "expect": "只重读本地目录，零分类解析；有已展开源时仅 force 刷新这些源，未展开源不解析"
             }
           ]
         },
@@ -1065,11 +1129,11 @@
           "id": "t-catalog-choose-entry",
           "from": "VIEW-DISCOVER",
           "to": "VIEW-LIST",
-          "action": "点击分类入口按钮 .source-entry[data-entry][data-entry-source]，触发 chooseEntry(sourceId,entryId)",
-          "precondition": "source 与 entry 存在于 state.sources；例如 lamp / harbor（「海港与悬疑」）。",
+          "action": "先展开某书源（如 lamp）等其分类加载完成，再点击该源面板内的具体分类入口按钮 .source-entry[data-entry][data-entry-source]，触发 chooseEntry(sourceId,entryId)",
+          "precondition": "source 与 entry 存在于 state.sources，且该源分类已加载到内存（discoverCategoryStates 为 ready 或 stale）；例如 lamp / harbor（「海港与悬疑」）。仅在目录行、未选具体分类时不会进入书单。",
           "expect": "discovery.source/entry 更新，expanded 加入该源，discovery.mode='results'，page=1，facet='all'，option='all'；#discover-results 以单列横向条目显示每页至多 3 本。C ≤760 时隐藏目录，显示 .results-back 和面包屑，并滚到顶部；C >760 时两栏并显。",
           "stateWrite": "临时 discovery.{catalogScroll, source, entry, expanded, mode, page, facet, option}；无持久化写入；hash 保持 #discover。",
-          "recovery": "若 discovery.source 不在可见列表，renderDiscovery() 回退 visible[0] 首个入口并重置 page/facet/option；书单无匹配时提供 data-action=\"clear-result-filter\"；点击 .results-back / 面包屑 data-action=\"discover-catalog\" 回到目录。",
+          "recovery": "若 discovery.source 不在可见列表，清空 source/entry 并回到目录引导态（不回退 visible[0] 或首个入口）；若 entry 不在已加载分类中（分类变为空 / 失败）也清空 entry、page/facet/option 并回到 catalog；书单无匹配时提供 data-action=\"clear-result-filter\"；点击 .results-back / 面包屑 data-action=\"discover-catalog\" 回到目录。",
           "sourceAnchors": {
             "prototype/js/03-discover.js": [
               "data-entry=",
@@ -1080,7 +1144,7 @@
           "runtime": [
             {
               "anchor": "discovery.mode='results'",
-              "action": "在目录点击入口项（data-entry），或从管理页「去逛逛」进入",
+              "action": "在已展开的书源面板中点击具体分类入口（data-entry）",
               "expect": "发现区切到 results 模式，展示该入口书单；窄屏下隐藏目录栏并显示回目录入口"
             },
             {
@@ -1455,7 +1519,7 @@
           "precondition": "sourceHasDiscoverCapability(source) 为 true（lamp 有静态发现入口与 ruleExplore.bookList）；否则开关 disabled。",
           "expect": "仅翻转该源 discoverEnabled，searchEnabled 不变；toast 显示「琅灯书房已关闭发现」；discoverSources() 立即排除 lamp（发现页不再展示该源），但 searchSources() 仍包含 lamp（若 searchEnabled 为 true）。",
           "stateWrite": "持久化 state.sources[i].discoverEnabled，save()；无其他持久化字段变化。",
-          "recovery": "再次点击恢复；或 data-browse-source 触发 navigateSource(id,'discover') 会强制 discoverEnabled=true 并打开首入口；paper（仅搜索）、flow（动态发现不可用）等 discoverCapable=false 时不可开启。",
+          "recovery": "再次点击恢复；或 data-browse-source 触发 navigateSource(id,'discover') 会强制 discoverEnabled=true，并打开发现页只自动展开该源（不自动选中分类）；paper（仅搜索）、flow（动态发现不可用）等 discoverCapable=false 时不可开启。",
           "sourceAnchors": {
             "prototype/js/06-sources.js": [
               "data-source-discover=",
@@ -1529,8 +1593,8 @@
           "to": "VIEW-DISCOVER",
           "action": "关闭 lamp 的发现开关后，点击主导航 data-nav=\"discover\" 进入发现页；若停在书单/结果态先点返回目录，再视需要点 data-action=\"clear-discover-filter\"（「清除筛选」）",
           "precondition": "lamp.discoverEnabled=false（lamp.searchEnabled 仍为 true）；其他发现源仍有发现能力（pine、star、slow），发现源为 3 个。",
-          "expect": "从主导航进入 VIEW-DISCOVER；必要时返回目录（C ≤760 点「书源目录」，C >760 点面包屑「发现」）并点「清除筛选」后，#discover-source-count 显示「3 / 3 个发现书源」，书源目录只剩松风文库、星舟档案、慢页茶屋（lamp 不再出现，discoverSources() 过滤）；若 discovery.source 原为 lamp，则回退到 visible[0]（const source=visible.find(item=>item.id===discovery.source)||visible[0]）并用 firstDiscoverEntry() 重置首入口；再从顶栏 data-action=\"search\" 进入 #search，在 #search-scope 选择「全部参与搜书的源」并提交后，候选仍为 lamp、star、paper，琅灯「参与搜书」仍为 true、「开启发现」仍为 false。不得用 data-browse-source 验证关闭状态（navigateSource(id,'discover') 会强制重新开启发现）。",
-          "stateWrite": "临时 discovery.source/entry/page/facet/option 可能因回退更新；仅切换 search.scope 时临时改写；无持久化写入。",
+          "expect": "从主导航进入 VIEW-DISCOVER；必要时返回目录（C ≤760 点「书源目录」，C >760 点面包屑「发现」）并点「清除筛选」后，#discover-source-count 显示「3 / 3 个发现书源」，书源目录只剩松风文库、星舟档案、慢页茶屋（lamp 不再出现，discoverSources() 过滤）；lamp 的展开态随源被移除而清理，若 discovery.source 原为 lamp，则清空 source/entry 并回到目录引导态（const source=visible.find(item=>item.id===discovery.source)||null；不再回退 visible[0] 或首入口）；再从顶栏 data-action=\"search\" 进入 #search，在 #search-scope 选择「全部参与搜书的源」并提交后，候选仍为 lamp、star、paper，琅灯「参与搜书」仍为 true、「开启发现」仍为 false。不得用 data-browse-source 验证关闭状态（navigateSource(id,'discover') 会强制重新开启发现）。",
+          "stateWrite": "临时 discovery.expanded 清理已不在 discoverSources() 的源；discovery.source/entry/page/facet/option 可能因选中源消失而重置；仅切换 search.scope 时临时改写；无持久化写入。",
           "recovery": "重新开启 lamp 发现开关后回到目录核对；若全部发现源关闭则显示「还没有可展示的发现书源」空态。",
           "anchors": [
             "data-nav=\"discover\""
@@ -1541,8 +1605,8 @@
               "source.discoverEnabled&&sourceHasDiscoverCapability(source)"
             ],
             "prototype/js/03-discover.js": [
-              "const source=visible.find(item=>item.id===discovery.source)||visible[0];",
-              "if(source&&!isDiscoverLink(entry)){",
+              "const source=visible.find(item=>item.id===discovery.source)||null;",
+              "if(!isDiscoverLink(entry)){",
               "还没有可展示的发现书源。去管理页开启发现，或导入含本地书籍的示例源。"
             ]
           }
@@ -1611,27 +1675,33 @@
         {
           "id": "t-reuse-browse-source",
           "from": "VIEW-SOURCES",
-          "to": "VIEW-LIST",
+          "to": "VIEW-DISCOVER",
           "action": "点击源卡片上的「去逛逛」button[data-browse-source]",
           "precondition": "source.discoverCapable 为 true；若当前 discoverEnabled=false 也会被强制开启。",
-          "expect": "navigateSource(id,'discover') 置 source.discoverEnabled=true 并 save()，不改变 searchEnabled；清空 discovery.name/group，调用 chooseEntry(id, source.sections[0].entries[0].id) 展开该源并重置 page=1、facet='all'、option='all'；进入 VIEW-DISCOVER（mode='results'）即 VIEW-LIST，展示该源首个入口书单。",
-          "stateWrite": "持久化 state.sources[i].discoverEnabled=true；临时 discovery.{name,group,source,entry,mode,page,facet,option,catalogScroll,expanded}；hash=#discover。",
-          "recovery": "若 discoverCapable=false 则 return；若发现列表/入口异常，renderDiscovery() 回退 visible[0] 首入口；可点击 data-action=\"discover-catalog\" 回到目录。",
+          "expect": "navigateSource(id,'discover') 置 source.discoverEnabled=true 并 save()，不改变 searchEnabled；清空 discovery.name/group，调用 openDiscoverSource(id)：discovery.expanded 只保留目标源（其余收起），discovery.source=id、discovery.entry=''（不自动选中分类）、mode='catalog'、page=1、facet='all'、option='all'；进入 VIEW-DISCOVER 的书源目录，目标源自动开始加载分类（无状态时面板内「正在加载分类…」→ 分类入口；已有内存结果则直接复用），聚焦并滚动到目标源标题；不自动打开书单、不进入 VIEW-LIST。",
+          "stateWrite": "持久化 state.sources[i].discoverEnabled=true；临时 discovery.{name,group,expanded,source,entry,mode,page,facet,option}、discoverCategoryStates（目标源按需加载）；currentView='discover'、hash=#discover。",
+          "recovery": "若 discoverCapable=false 则 return；目标源分类加载失败 / 为空时在面板内局部重试，不影响目录；未选分类仍是目录引导态，可继续点具体分类入口进入书单；可点击 data-action=\"discover-catalog\" 留在 / 回到目录。",
           "sourceAnchors": {
             "prototype/js/06-sources.js": [
-              "data-browse-source="
+              "data-browse-source=",
+              "function navigateSource(id,purpose)",
+              "openDiscoverSource(id)"
+            ],
+            "prototype/js/03-discover.js": [
+              "function openDiscoverSource(id){",
+              "discovery.expanded=new Set([id]);"
             ]
           },
           "runtime": [
             {
-              "anchor": "if(!source.discoverCapable)return;source.discoverEnabled=true;save();discovery.name='';discovery.group='all';chooseEntry(id,source.sections[0].entries[0].id);",
+              "anchor": "if(!source.discoverCapable)return;source.discoverEnabled=true;save();",
               "action": "在管理页点击某书源的「去逛逛」（data-browse-source）",
-              "expect": "不可发现的源不响应；否则开启发现、保存、清空名称与分组筛选，并进入该源第一个入口的结果页"
+              "expect": "不可发现的源不响应；否则开启发现并保存、清空名称与分组筛选，只自动展开并加载目标源分类，不自动选中任何分类"
             },
             {
-              "anchor": "discovery.mode='results'",
-              "action": "在目录点击入口项（data-entry），或从管理页「去逛逛」进入",
-              "expect": "发现区切到 results 模式，展示该入口书单；窄屏下隐藏目录栏并显示回目录入口"
+              "anchor": "discovery.mode='catalog'",
+              "action": "从书源管理「去逛逛」进入发现页",
+              "expect": "进入书源目录（catalog）并定位目标源；目标源自动展开、面板内显示加载再显示分类入口，书单区保持引导「循着书源，遇见下一本」；点具体分类后才进入书单"
             }
           ]
         },
@@ -2300,10 +2370,10 @@
           "id": "t-mixed-discover-limit",
           "from": "VIEW-SOURCES",
           "to": "VIEW-DISCOVER",
-          "action": "对第 2 项（仅发现）点击 data-browse-source，或在发现页展开该外部源并点击入口「全部」",
+          "action": "对第 2 项（仅发现）点击 data-browse-source（定位并展开该外部源），再点击入口「全部」",
           "precondition": "第 2 项 discoverCapable=true 且 discoverEnabled=true；第 1/3/4 项无静态发现入口。",
-          "expect": "外部源出现在 #discover-source-list（无「本地示例」标记），折叠行注释为 discoverySectionCount() 的「已声明 1 组分类（离线演示）」；点击入口进入 VIEW-LIST 区域时，标题下显示 external-state，标题同为「已声明 1 组分类（离线演示）」，无书籍结果，提供 data-action=\"sample-import\" 的「试用含本地书籍的示例源」按钮。",
-          "stateWrite": "持久化 state.sources[i].discoverEnabled=true（navigateSource）；临时 discovery.{source,entry,mode,page,facet,option}、currentView='discover'、hash=#discover。",
+          "expect": "外部源出现在 #discover-source-list（无「本地示例」标记），折叠行只显示名称与分组（不显示入口数），data-browse-source 只自动展开并加载目标源、不自动选中分类；展开加载完成后分类入口底部注释为 discoverySectionCount() 的「已声明 1 组分类（离线演示）」；点击具体入口「全部」进入 VIEW-LIST 区域时，external-state 标题同为「已声明 1 组分类（离线演示）」，无书籍结果，提供 data-action=\"sample-import\" 的「试用含本地书籍的示例源」按钮。",
+          "stateWrite": "持久化 state.sources[i].discoverEnabled=true（navigateSource）；临时 discovery.{expanded,source,entry,mode,page,facet,option}、discoverCategoryStates、currentView='discover'、hash=#discover。",
           "recovery": "点击「试用含本地书籍的示例源」data-action=\"sample-import\" 导入南窗小集获得离线可读书籍；或返回 data-nav=\"sources\" 调整开关。",
           "anchors": [
             "data-action=\"sample-import\""
@@ -2568,7 +2638,7 @@
           "runtime": [
             {
               "anchor": "discovery.mode='results'",
-              "action": "在目录点击入口项（data-entry），或从管理页「去逛逛」进入",
+              "action": "在已展开的书源面板中点击具体分类入口（data-entry）",
               "expect": "发现区切到 results 模式，展示该入口书单；窄屏下隐藏目录栏并显示回目录入口"
             }
           ]
@@ -3046,16 +3116,18 @@
         "t-detail-return-list",
         "t-list-back-catalog"
       ],
-      "precondition": "全新样稿状态（localStorage 无记录或已清空）；#discover 默认选中 lamp / harbor。",
+      "precondition": "全新样稿状态（localStorage 无记录或已清空）；#discover 首次进入全部书源收起、未选中书源或分类、不预解析任何 exploreUrl。",
       "steps": [
         "从书架点击 data-nav=\"discover\" 进入发现页。",
-        "在书源目录展开/折叠 lamp（data-expand），再点击入口「海港与悬疑」（data-entry=\"harbor\" data-entry-source=\"lamp\"）。",
+        "核对目录只列书源名称 / 分组与计数、无「N 个入口」副标题；在书源目录展开 lamp（data-expand），等待面板内「正在加载分类…」变为分类入口；折叠再展开确认不重复解析。",
+        "点击 lamp 面板内的具体分类入口「海港与悬疑」（data-entry=\"harbor\" data-entry-source=\"lamp\"）。",
         "在书单切换 facets（data-discover-facet=\"shelf\" / \"new\" / \"all\"）并翻页。",
         "点击任一书籍结果打开详情，核对来源、目录与「返回原书单」。",
         "关闭详情并点击 data-action=\"discover-catalog\" 回到书源目录。"
       ],
       "expect": [
-        "#view-discover 显示，左侧 discoverSources() 仅含 lamp/pine/star/slow（paper 仅搜索、flow 动态发现不可用、old 两开关关闭）。",
+        "#view-discover 显示，左侧 discoverSources() 仅含 lamp/pine/star/slow（paper 仅搜索、flow 动态发现不可用、old 两开关关闭）；首次进入全部收起、无选中分类，书单区显示引导「循着书源，遇见下一本」。",
+        "展开 lamp 后才显示 loading 与该源分类入口，其他书源保持收起、不被解析；折叠再展开复用内存结果。",
         "选择入口后 #discovery-layout[data-mode=\"results\"]，书单显示「海港与悬疑」的本地书籍（id 8/1/7/12 按 facet 过滤，每页 3 本）。",
         "详情标题为「书籍详情」，显示书籍信息、底部操作和「返回原书单」。",
         "返回目录后 data-mode=\"catalog\"，展开状态与目录滚动保持。"
@@ -3201,13 +3273,13 @@
       "steps": [
         "在 #sources 关闭 lamp「开启发现」，点击 lamp 的「去搜书」data-search-source。",
         "在 #search 用 source:lamp 搜索《潮汐档案》，确认仍能返回结果。",
-        "回到 #sources 点击 pine 的「去逛逛」data-browse-source，确认进入其首入口书单。",
+        "回到 #sources 点击 pine 的「去逛逛」data-browse-source，确认进入发现页目录、仅自动展开并加载 pine（不自动选中分类、不直接进入书单）；再点击其分类入口查看书单。",
         "在 #sources 从书源页底部或可用的空态、导入入口点击 data-action=\"sample-import\" 打开「导入本地示例书源」确认框，点击 data-action=\"confirm-sample\" 导入「南窗小集」；保存后进入 #sources 并弹出成功提示，点击 data-search-source 或 data-browse-source 复用。"
       ],
       "expect": [
         "去搜书强制 searchEnabled=true（不改变 discoverEnabled）并进入 #search，search.scope='source:lamp'。",
         "仅关闭发现不阻断搜书；搜索《潮汐档案》仍可找到 1 本并带 lamp 候选。",
-        "去逛逛强制 discoverEnabled=true（不改变 searchEnabled），清空发现名称/分组筛选，展开目标源并进入其首入口（VIEW-LIST），page=1、facet='all'、option='all'。",
+        "去逛逛强制 discoverEnabled=true（不改变 searchEnabled），清空发现名称/分组筛选，只自动展开并加载目标源分类（不自动选中分类、不预选书单）；书单区仍是目录引导态，点具体分类入口后才进入 VIEW-LIST。",
         "南窗小集导入后出现「南窗小集已导入」并提供在此搜书/去逛逛；重复导入提示「南窗小集已在书源中」。"
       ],
       "recovery": "源无能力时 navigateSource 直接 return；范围失效由 searchScopeOptions 回退 all；发现页空态提供 sample-import。",
@@ -3631,7 +3703,7 @@
       ],
       "precondition": "全新样稿状态；在浏览器中调整容器内容盒宽 C（发现单双栏按 C ≤760 / C >760 切换，不按视口宽）并操作发现入口与 hash；视口只决定侧栏形态：<1200px（手机 ≤599 与平板 600–1199 共用）为零占位悬浮抽屉，≥1200px 为 232px 常驻侧栏。",
       "steps": [
-        "在容器内容盒宽 C ≤760 下进入 #discover，选择入口进入书单，再点 .results-back（「书源目录」）返回目录。",
+        "在容器内容盒宽 C ≤760 下进入 #discover，展开书源并选择具体分类入口进入书单，再点 .results-back（「书源目录」）返回目录。",
         "将容器内容盒宽调整到 C >760（桌面），确认发现页双栏同时显示且状态保留。",
         "视口调整到 600–1199px，确认侧栏收起为 0 占位悬浮抽屉（无 80px 图标栏占位、正文满宽），点 #menu 呼出、点 #close 收起。",
         "视口调整到 ≤599px，确认同为 0 占位悬浮抽屉、无底部标签栏；从内容区任意位置横向滑动呼出（左手向右 / 右手向左），点 #close、在抽屉上反向横滑、选中导航项或按 Escape 收起；点 #sidebar-veil 确认不关闭。",
@@ -3743,7 +3815,7 @@
       "VIEW-IMPORT": "openImport() / importSources() / showImportReview() / applyImport()"
     },
     "eventDelegation": {
-      "click": "统一委托 data-close / data-nav / data-read / data-detail / data-add-book / data-detail-chapter / data-expand / data-entry / data-discovery-entry / data-discover-facet / data-${kind}-page / data-search-source / data-browse-source / data-query / data-source-menu / data-category-source / data-source-pin / data-source-refresh / data-source-delete / data-confirm-source-delete / data-source-search / data-source-discover / data-filter / data-mark / data-sort / data-chapter / data-catalogue / data-paper-choice / data-font / data-agent-mode / data-prompt / data-action。图文流返回（#image-flow-back）、标题按钮打开目录（#image-flow-toc）、更多菜单（#image-flow-more → #image-flow-download / #image-flow-clear-download）、章节进度（#image-flow-prev / #image-flow-next）及 #exit-reader、#layout-toggle、#continue-reading 等按钮直接绑定；图文流滚动到底自动下一章（#image-flow-scroll scroll 监听），点击滚动区中间切换 .controls-hidden。抽屉入口 #menu / #close / #sidebar-toggle 由 02-nav.js 的 document click 委托（sidebarEntrySelector）处理；#sidebar-veil 点击只隔离背景、不关闭抽屉；选中 [data-nav] 时 <1200 抽屉自动收起。",
+      "click": "统一委托 data-close / data-nav / data-read / data-detail / data-add-book / data-detail-chapter / data-expand / data-entry / data-discovery-entry / data-discover-source-retry / data-discover-facet / data-${kind}-page / data-search-source / data-browse-source / data-query / data-source-menu / data-category-source / data-source-pin / data-source-refresh / data-source-delete / data-confirm-source-delete / data-source-search / data-source-discover / data-filter / data-mark / data-sort / data-chapter / data-catalogue / data-paper-choice / data-font / data-agent-mode / data-prompt / data-action。图文流返回（#image-flow-back）、标题按钮打开目录（#image-flow-toc）、更多菜单（#image-flow-more → #image-flow-download / #image-flow-clear-download）、章节进度（#image-flow-prev / #image-flow-next）及 #exit-reader、#layout-toggle、#continue-reading 等按钮直接绑定；图文流滚动到底自动下一章（#image-flow-scroll scroll 监听），点击滚动区中间切换 .controls-hidden。抽屉入口 #menu / #close / #sidebar-toggle 由 02-nav.js 的 document click 委托（sidebarEntrySelector）处理；#sidebar-veil 点击只隔离背景、不关闭抽屉；选中 [data-nav] 时 <1200 抽屉自动收起。",
       "change": "document.addEventListener('change',...) 处理 #discover-option 与 #detail-source",
       "formsAndInputs": "#book-search-form submit→submitSearch；#detail-group-form submit 保存本地分组；#search-input input→renderSearch；#discover-source-name input / #discover-group change；#manage-source-name input / #manage-group change；#source-file change；#search-scope change；#chat-form submit",
       "keyboard": "Escape 关闭最上层 dialog、收起 <1200 悬浮抽屉（无 dialog 且非阅读页）或切换阅读工具栏，图片加载中则退出阅读；Tab / Shift+Tab 在展开的悬浮抽屉内循环；Ctrl/Cmd+K 与 / 打开搜书；文字阅读中 Ctrl/Cmd+B 切换书签、ArrowLeft/ArrowRight 切章",

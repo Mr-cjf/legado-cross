@@ -129,17 +129,17 @@
     function navigateSource(id,purpose) {
       const source=sourceById(id);if(!source)return;
       if(purpose==='search'){if(!source.searchCapable)return;source.searchEnabled=true;save();openSearch(`source:${id}`);return;}
-      if(!source.discoverCapable)return;source.discoverEnabled=true;save();discovery.name='';discovery.group='all';chooseEntry(id,source.sections[0].entries[0].id);
+      if(!source.discoverCapable)return;source.discoverEnabled=true;save();
+      // 去逛逛：自动展开并加载目标源分类，不自动选中分类、不直接进入书单。
+      discovery.name='';discovery.group='all';openDiscoverSource(id);
     }
-    // 看分类：打开发现页的书源目录，定位并展开该源的全部分类入口（图库漫画等图片源用）。
+    // 看分类：打开发现页的书源目录，定位并展开目标源的全部分类入口（图库漫画等图片源用），不自动选中分类。
     function openSourceCategories(id) {
       const source=sourceById(id);if(!source||!source.discoverCapable)return;
       source.discoverEnabled=true;
-      // 静态分类为空（动态发现源）：用夹具分类补齐 sections，避免目录为空；无可用分类时保持现有跳转行为。
-      if(!source.sections?.length){const categories=sourceDiscoverCategories(source);if(categories.length){source.sections=categories;if(!source.exploreEntries?.length)source.exploreEntries=categories.flatMap(section=>section.entries);}}
       save();
-      discovery.name='';discovery.group='all';discovery.source=id;discovery.entry=source.sections[0]?.entries[0]?.id??'';discovery.expanded.add(id);discovery.mode='catalog';discovery.page=1;
-      if(currentView!=='discover')go('discover',{top:0});else{renderDiscovery();window.scrollTo({top:0,behavior:'instant'});}
+      // 动态发现源的静态分类由 03-discover.js 的 loadDiscoverCategories 在首次展开时补齐。
+      discovery.name='';discovery.group='all';openDiscoverSource(id);
     }
     // ==== 区域状态（书源列表区 index 0 / 导入区 index 1，两个 .region-status 都在 #view-sources 内）====
     const sourceRegionContainer = $('#view-sources');
