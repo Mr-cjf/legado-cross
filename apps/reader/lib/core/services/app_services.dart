@@ -270,6 +270,7 @@ AppServices createDefaultAppServices({
   HttpLogStore? httpLogStore,
   SourceWebView? webView,
   SourceBrowserAwaitHost? browserAwaitHost,
+  SourceBrowserUiHost? browserUiHost,
   bool staticExternalSources = false,
   SourceDiagnosticStore? diagnosticStore,
 }) {
@@ -351,6 +352,7 @@ AppServices createDefaultAppServices({
       httpClient: httpClient,
       webView: webView,
       browserAwaitHost: effectiveBrowserAwaitHost,
+      browserUiHost: browserUiHost,
       enableToast: true,
       enableJsoup: true,
     ),
@@ -365,6 +367,7 @@ AppServices createDefaultAppServices({
       httpClient: httpClient,
       webView: webView,
       browserAwaitHost: effectiveBrowserAwaitHost,
+      browserUiHost: browserUiHost,
       enableToast: true,
       enableJsoup: true,
     ),
