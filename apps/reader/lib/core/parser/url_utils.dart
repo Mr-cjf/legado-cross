@@ -894,6 +894,10 @@ String? searchUrlUnsupportedReason(
   String bookSourceUrl, {
   Map<String, String> localFunctionValues = const {},
 }) {
+  // 动态脚本地址（`<js>` / `@js:` / `javascript:`）由运行时 JS 求值构造真实
+  // 地址，静态预检不能执行脚本，这里按「可支持」放行，真实失败留到搜索执行
+  // 时给出诊断。必须在模板规范化之前判断：脚本正文不属于 URL 模板。
+  if (isDynamicScriptUrlTemplate(searchUrl.trim())) return null;
   try {
     final built = _resolveSearchUrl(
       searchUrl: searchUrl,
@@ -909,6 +913,88 @@ String? searchUrlUnsupportedReason(
   } on ParserException {
     return '搜索地址的尾随选项不受支持或格式无效';
   }
+}
+
+/// 用动态脚本（`<js>` / `@js:` / `javascript:`）的求值结果构建搜索地址。
+///
+/// [evaluated] 是 JS 求值器返回的字符串（由调用方求值，本函数不执行脚本）。
+/// 支持两种返回形态：
+/// - 以 `{` 开头：JSON 请求对象，`url` 字段必填（可含白名单模板），其余字段
+///   （`method` / `body` / `headers` / `charset` / `timeout` 等）作为 URL
+///   尾随选项，沿用 [parseUrlRequestOptions] 的键白名单与类型校验；值为
+///   `null` 的键视为未设置，非字符串 `body` 按 Legado 语义序列化为 JSON 文本；
+/// - 其它：URL 字符串（允许 Legado 的 `url,{options}` 尾随选项写法）。
+///
+/// 两种形态随后与 [buildSearchUrl] 走同一套收尾流程：尾随选项结构空白规范化、
+/// 白名单模板展开（`{{key}}` / `{{page}}` / `{{source.getBookSourceUrl()}}` /
+/// `{{baseUrl}}` / 本地函数取值）、相对地址解析、尾随选项拆分，以及控制字符 /
+/// 花括号 / HTTP(S) / host / userInfo 校验。失败抛出
+/// [DynamicUrlTemplateException]（固定安全原因，不含原始表达式/地址/规则/选项）。
+String buildEvaluatedSearchUrl({
+  required String evaluated,
+  required String bookSourceUrl,
+  required String key,
+  required int page,
+  Map<String, String> localFunctionValues = const {},
+}) {
+  final text = evaluated.trim();
+  if (text.isEmpty) {
+    throw const DynamicUrlTemplateException('搜索地址动态脚本未返回内容');
+  }
+  final String candidate;
+  if (text.startsWith('{')) {
+    // 先尝试解析 JSON 请求对象；解析失败（例如脚本返回 `{{key}}` 开头的模板
+    // 串，或带选项的 `{` 开头字面量）回退到 URL 字符串路径，继续走模板展开与
+    // 花括号校验，不把模板串误报为 JSON 错误。
+    final jsonCandidate = _evaluatedJsonUrlCandidate(text);
+    candidate = jsonCandidate ?? text;
+  } else {
+    candidate = text;
+  }
+  final normalized = normalizeUrlOptionWhitespace(candidate) ?? candidate;
+  final expanded = expandUrlTemplateWithContext(
+    normalized,
+    key: key,
+    page: page,
+    bookSourceUrl: bookSourceUrl,
+    localFunctionValues: localFunctionValues,
+  );
+  return _finalizeSearchUrl(expanded, bookSourceUrl).resolved;
+}
+
+/// 尝试把动态脚本返回的 `{...}` 文本解析为 JSON 请求对象，并转换为
+/// `地址,{选项}` 的尾随选项文本。
+///
+/// 返回 null 表示文本不是合法的 JSON 对象（例如脚本返回 `{{key}}` 开头的
+/// 模板串），调用方应回退到 URL 字符串路径；是 JSON 对象但缺少 `url` 字段
+/// 时抛固定原因，避免把请求对象本身当作地址使用。
+String? _evaluatedJsonUrlCandidate(String text) {
+  final Object? decoded;
+  try {
+    decoded = jsonDecode(text);
+  } catch (_) {
+    return null;
+  }
+  if (decoded is! Map) return null;
+  final rawUrl = decoded['url'];
+  if (rawUrl is! String || rawUrl.trim().isEmpty) {
+    throw const DynamicUrlTemplateException('搜索地址动态脚本返回的请求对象缺少 url 字段');
+  }
+  final options = <String, dynamic>{};
+  for (final entry in decoded.entries) {
+    final key = entry.key;
+    if (key is! String || key == 'url') continue;
+    final value = entry.value;
+    // 值为 null 的键视为未设置。
+    if (value == null) continue;
+    // Legado 语义：非字符串 body（对象 / 数组 / 数字等）序列化为 JSON 文本，
+    // 与 parseUrlRequestOptions 的「body 必须是字符串」口径对齐。
+    options[key] =
+        (key == 'body' && value is! String) ? jsonEncode(value) : value;
+  }
+  final url = rawUrl.trim();
+  if (options.isEmpty) return url;
+  return '$url,${jsonEncode(options)}';
 }
 
 ({String resolved, String url, Map<String, dynamic> options})
@@ -938,6 +1024,13 @@ _resolveSearchUrl({
   if (isDynamicScriptUrlTemplate(expanded)) {
     throw const DynamicUrlTemplateException('搜索地址是动态脚本地址，当前版本不支持');
   }
+  return _finalizeSearchUrl(expanded, bookSourceUrl);
+}
+
+/// 搜索地址收尾校验（静态模板与动态脚本求值结果共用）：
+/// 相对地址解析、尾随选项拆分、控制字符 / 花括号 / HTTP(S) / host / userInfo 校验。
+({String resolved, String url, Map<String, dynamic> options})
+_finalizeSearchUrl(String expanded, String bookSourceUrl) {
   final String resolved;
   try {
     resolved = resolveUrl(bookSourceUrl, expanded);

@@ -54,18 +54,24 @@ bool sourceHasSearchConfiguration(BookSource source) =>
 /// 给出关键词搜索配置的可展示原因。
 ///
 /// 静态记录保留原有的配置判定，由调用方展示尚未连接的状态。
+/// 动态脚本搜索地址（`@js:` / `<js>` / `javascript:` 开头）在运行时由 JS
+/// 求值构造真实地址，静态预检无法执行脚本，直接放行；取值为空、格式无效
+/// 等真实失败留到搜索执行时给出诊断。
 String? sourceSearchUnavailableReason(
   BookSource source, {
   bool staticExternal = false,
-}) =>
-    _missingSearchConfiguration(source) ??
-    (staticExternal
-        ? null
-        : searchUrlUnsupportedReason(
-            source.searchUrl!,
-            source.bookSourceUrl,
-            localFunctionValues: _staticLocalFunctionValues(source),
-          ));
+}) {
+  final missing = _missingSearchConfiguration(source);
+  if (missing != null) return missing;
+  final searchUrl = source.searchUrl!;
+  if (isDynamicScriptUrlTemplate(searchUrl)) return null;
+  if (staticExternal) return null;
+  return searchUrlUnsupportedReason(
+    searchUrl,
+    source.bookSourceUrl,
+    localFunctionValues: _staticLocalFunctionValues(source),
+  );
+}
 
 /// 纯静态预检搜索地址中的 `{{name()}}` 本地函数模板：
 ///

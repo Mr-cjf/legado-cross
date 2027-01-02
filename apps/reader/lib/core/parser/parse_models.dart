@@ -201,8 +201,10 @@ class ExploreCategory {
   /// 是否为维护按钮项。
   bool get isButton => type == ExploreEntryType.button;
 
-  /// `url` 是否为 JS 动态地址（`@js:` / `<js>` / `javascript:`）；
-  /// 本分支只静态识别、不执行 JS。
+  /// `url` 是否为 JS 动态地址（`@js:` / `<js>` / `javascript:`）。
+  ///
+  /// 本模型只做静态识别、不执行 JS；动态分类地址由 `SourceParser` 用
+  /// JS 求值器求值后，把结果传给 [pageUrl] 的 `evaluatedDynamicUrl`。
   bool get isDynamicUrl => _dynamicUrlPattern.hasMatch(url);
 
   static final RegExp _dynamicUrlPattern = RegExp(
@@ -216,10 +218,27 @@ class ExploreCategory {
   /// 保留）；传入时改用与搜索共用的白名单动态模板展开（仅支持 `{{page}}`、
   /// `{{source.getBookSourceUrl()}}` 与同义的 `{{baseUrl}}`，其他未知表达式
   /// 抛出 [DynamicUrlTemplateException]）。
-  String pageUrl(int page, {String? bookSourceUrl}) {
+  ///
+  /// 动态脚本地址（[isDynamicUrl]）需要先由 JS 求值器执行脚本（`page` 变量
+  /// 由求值上下文提供）；求值结果通过 [evaluatedDynamicUrl] 传入后，按与静态
+  /// 分类地址相同的白名单模板展开（`{{page}}` 等）。同步调用无法执行脚本，
+  /// 未传 [evaluatedDynamicUrl] 时仍抛出固定原因，避免把脚本文本当 URL 使用。
+  String pageUrl(
+    int page, {
+    String? bookSourceUrl,
+    String? evaluatedDynamicUrl,
+  }) {
     if (bookSourceUrl == null) return expandUrlTemplate(url, page: page);
     if (isDynamicUrl) {
-      throw const DynamicUrlTemplateException('分类地址是动态脚本地址，当前版本不支持');
+      final evaluated = evaluatedDynamicUrl?.trim() ?? '';
+      if (evaluated.isEmpty) {
+        throw const DynamicUrlTemplateException('分类地址是动态脚本地址，需先经 JS 求值');
+      }
+      return expandUrlTemplateWithContext(
+        evaluated,
+        page: page,
+        bookSourceUrl: bookSourceUrl,
+      );
     }
     return expandUrlTemplateWithContext(
       url,
