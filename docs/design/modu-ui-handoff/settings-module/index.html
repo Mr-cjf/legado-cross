@@ -207,7 +207,8 @@
       policy:'M3 7h9m4 0h5M3 17h3m4 0h11M16 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0M10 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0',
       check:'m4 12 5 5L20 6', undo:'M4 10h10a6 6 0 0 1 0 12h-3M9 5l-5 5 5 5', type:'M4 8V4h16v4m-8-4v16m-4 0h8',
       draft:'M4 16 16 4l4 4L8 20H4Zm10-10 4 4m-5 10h7', cache:'M3 6h18v4H3zm2 4v10h14V10M10 14h4',
-      link:'M9 15l6-6M7 11l-2 2a4 4 0 0 0 6 6l2-2m-2-10 2-2a4 4 0 0 1 6 6l-2 2', clock:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 6v6l4 3'
+      link:'M9 15l6-6M7 11l-2 2a4 4 0 0 0 6 6l2-2m-2-10 2-2a4 4 0 0 1 6 6l-2 2', clock:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 6v6l4 3',
+      pulse:'M6 3h12a4 4 0 0 1 4 4v10a4 4 0 0 1-4 4H6a4 4 0 0 1-4-4V7a4 4 0 0 1 4-4ZM2 12h5l3-5 4 10 3-5h5'
     };
     const icon = name => `<svg aria-hidden="true" class="icon ${name}" viewBox="0 0 24 24"><path d="${paths[name]}"/></svg>`;
     const landscape = `<svg class="landscape" aria-hidden="true" viewBox="0 0 380 230" preserveAspectRatio="xMaxYMax meet">
@@ -244,10 +245,10 @@
     const label = (key) => ({
       look:`${isDark()?'夜间':'日间'}模式 · 阅读样式`,nav:`${root.dataset.hand==='left'?'左':'右'}手 · 侧边栏位置`,
       agent:mode==='embedded'?`下载与安装 · ${stateText(tasks.agent)}`:mode==='off'?'已关闭':connected?'外接 · 已连接':'外接 · 未连接',
-      app:`墨读 ${tasks.app.current} · ${stateText(tasks.app)}`,data:'书源管理 · 草案 · 缓存',about:'关于墨读 · 开源许可'
+      app:`墨读 ${tasks.app.current} · ${stateText(tasks.app)}`,data:'书源管理 · 草案 · 缓存',about:'关于墨读 · 开源许可 · 日志与诊断'
     })[key];
     const button = (action,text,style='',symbol='') => `<button data-action="${action}" class="${style}">${symbol?icon(symbol):''}${text}</button>`;
-    const row = (symbol,title,description,value,action) => `<button class="row" data-action="${action}">${icon(symbol)}<span class="copy"><strong>${title}</strong><small>${description}</small></span><span class="trailing">${value}</span>${icon('arrow')}</button>`;
+    const row = (symbol,title,description,value,action,attr='') => `<button class="row" data-action="${action}"${attr?' '+attr:''}>${icon(symbol)}<span class="copy"><strong>${title}</strong><small>${description}</small></span><span class="trailing">${value}</span>${icon('arrow')}</button>`;
     const heading = (sub='',extra='') => `<div class="heading"><div><h2 id="title" tabindex="-1">${groups[group][1]}</h2>${sub?`<p>${sub}</p>`:''}</div>${extra}</div>`;
     const choices = (name,items,selected,attr,lock=false) => `<div class="switcher modes" role="group" aria-label="${name}">${Object.entries(items).map(([id,text])=>`<button data-${attr}="${id}" aria-pressed="${id===selected}" ${lock?'disabled':''}>${text}</button>`).join('')}</div>`;
     $('#entries').innerHTML = [['settings','nav','设置目录'],['agent','agent','AI 助手 · Agent 接入'],['app','app','书架 · 应用更新']].map(([key,symbol,text])=>`<button data-entry="${key}" aria-label="${text}" title="${text}">${icon(symbol)}<span class="entryText">${text}</span></button>`).join('');
@@ -315,6 +316,7 @@
       companion:['本机伴侣（实验性）','仅 Android 本机运行时显示，需本机 Termux + Ubuntu 下的 dsh 运行时在前台。已保存配对只表示本机保存了记录，不代表伴侣正在运行或已连接；可解除绑定后重新配对。'],
       sources:['书源管理','进入书源页，保留已有的筛选与选中分组。'],drafts:['书源草案','进入草案列表，检查后再决定是否导入。'],cache:['缓存管理','先按类型查看占用量。清理需再次确认，保留阅读记录与书源。'],
       about:['关于墨读','墨读是一款跨平台阅读客户端。此页的版本号、体积和下载结果均为演示数据。'], licenses:['开源许可','查看应用和当前平台运行时所使用的第三方组件与许可。'],
+      logs:['日志与诊断','正式版由 SettingsRouteConfig.onOpenLogs 打开本地诊断页，入口只负责跳转，不在此页显示事件内容。未注入回调时整行禁用，并提示「当前版本尚未接入本地诊断」。本地诊断记录默认关闭；开关、级别筛选、导出确认与清空二次确认见 local-diagnostics 设计稿。'],
       history:['应用版本','查看当前安装版本和本次更新说明。运行时版本单独在「Agent 与运行时」中管理。']
     };
     function render(enter=false){
@@ -326,7 +328,7 @@
         case 'look':html+=row('moon','夜间模式','切换界面明暗',isDark()?'已开启':'未开启','theme')+row('type','阅读样式','字体、行距与纸张','20 px','style')+row('books','演示书库','Web 原型专用','查看','demo');break;
         case 'nav':html+=`<div class="inline">${icon('nav')}<span class="copy"><strong>侧边栏位置</strong><small>按惯用手调整导航方向</small></span>${choices('侧边栏位置',{left:'左手',right:'右手'},root.dataset.hand,'hand')}</div>`+row('info','悬浮抽屉','菜单或内容区横滑打开','操作说明','drawer');break;
         case 'data':html+=row('books','书源管理','导入与管理书源','12 个','sources')+row('draft','书源草案','查看待确认的草案','2 份','drafts')+row('cache','缓存管理','查看本机占用','86 MB','cache');break;
-        case 'about':html+=row('info','关于墨读','查看产品信息',tasks.app.current,'about')+row('books','开源许可','应用与运行时组件','查看','licenses');break;
+        case 'about':html+=row('info','关于墨读','查看产品信息',tasks.app.current,'about')+row('books','开源许可','应用与运行时组件','查看','licenses')+row('pulse','日志与诊断','管理本地记录与诊断包','查看','logs','data-callback="SettingsRouteConfig.onOpenLogs"');break;
       }
       panel.innerHTML=html;
       panel.classList.toggle('enter',enter);

@@ -380,6 +380,7 @@ class SettingsAboutSection extends StatefulWidget {
     this.controller,
     this.onOpenAbout,
     this.onOpenLicenses,
+    this.onOpenLogs,
   });
 
   /// 应用名称（产品信息展示）。
@@ -397,6 +398,10 @@ class SettingsAboutSection extends StatefulWidget {
   /// 打开开源许可的自定义入口；为 null 时直接打开 [DshLicensesPage]。
   final VoidCallback? onOpenLicenses;
 
+  /// 打开「日志与诊断」页；为 null 时入口行整行禁用并提示未接入
+  /// （行保留、不隐藏、不触发任何动作）。
+  final VoidCallback? onOpenLogs;
+
   static const ValueKey<String> sectionKey = ValueKey<String>(
     'settings-about-section',
   );
@@ -408,6 +413,9 @@ class SettingsAboutSection extends StatefulWidget {
   );
   static const ValueKey<String> licensesRowKey = ValueKey<String>(
     'settings-about-licenses',
+  );
+  static const ValueKey<String> logsRowKey = ValueKey<String>(
+    'settings-about-logs',
   );
 
   @override
@@ -486,6 +494,18 @@ class _SettingsAboutSectionState extends State<SettingsAboutSection> {
           subtitle: '应用与运行时第三方许可',
           status: '查看',
           onTap: _openLicenses,
+        ),
+        _rowDivider(palette),
+        _ActionRow(
+          key: SettingsAboutSection.logsRowKey,
+          icon: Icons.monitor_heart_outlined,
+          title: '日志与诊断',
+          subtitle: widget.onOpenLogs == null
+              ? '当前版本尚未接入本地诊断'
+              : '管理本地记录与诊断包',
+          status: widget.onOpenLogs == null ? '' : '查看',
+          enabled: widget.onOpenLogs != null,
+          onTap: widget.onOpenLogs,
         ),
         const _SectionHint('检查应用更新保留在「应用更新」分组；本组只展示产品、版本与许可信息。'),
       ],
@@ -618,6 +638,7 @@ Widget? settingsDataAboutSection(
   VoidCallback? onOpenCache,
   VoidCallback? onOpenAbout,
   VoidCallback? onOpenLicenses,
+  VoidCallback? onOpenLogs,
 }) {
   return switch (group) {
     SettingsGroupId.sources => SettingsSourcesSection(
@@ -632,6 +653,7 @@ Widget? settingsDataAboutSection(
       controller: controller,
       onOpenAbout: onOpenAbout,
       onOpenLicenses: onOpenLicenses,
+      onOpenLogs: onOpenLogs,
     ),
     SettingsGroupId.appearance ||
     SettingsGroupId.navigation ||
@@ -657,55 +679,67 @@ class _ActionRow extends StatelessWidget {
     required this.status,
     required this.onTap,
     this.chevron = Icons.chevron_right,
-  });
+    this.enabled = true,
+  }) : assert(!enabled || onTap != null);
 
   final IconData icon;
   final String title;
   final String subtitle;
   final String status;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
   final IconData chevron;
+
+  /// 为 false 时整行禁用：不响应点击与键盘激活，尾部状态与箭头不显示，
+  /// 文字降为弱化色（设计稿「关于 · 未接入」）。
+  final bool enabled;
 
   @override
   Widget build(BuildContext context) {
     final palette = ModuPalette.of(context);
-    return ModuAction(
-      label: '$title，$status',
-      onPressed: onTap,
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(minHeight: kSettingsRowHeight),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 4),
-          child: Row(
-            children: <Widget>[
-              Container(
-                width: 34,
-                height: 34,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: palette.greenSoft,
-                  border: Border.all(color: palette.line),
-                ),
-                child: Icon(icon, size: 18, color: palette.green),
+    final content = ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: kSettingsRowHeight),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 4),
+        child: Row(
+          children: <Widget>[
+            Container(
+              width: 34,
+              height: 34,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: enabled ? palette.greenSoft : palette.soft,
+                border: Border.all(color: palette.line),
               ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: <Widget>[
-                    Text(
-                      title,
-                      style: _serif(palette, size: 16, weight: FontWeight.w700),
-                    ),
-                    const SizedBox(height: 3),
-                    Text(
-                      subtitle,
-                      style: _sans(palette, size: 12, color: palette.muted),
-                    ),
-                  ],
-                ),
+              child: Icon(
+                icon,
+                size: 18,
+                color: enabled ? palette.green : palette.muted,
               ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: <Widget>[
+                  Text(
+                    title,
+                    style: _serif(
+                      palette,
+                      size: 16,
+                      weight: FontWeight.w700,
+                      color: enabled ? null : palette.muted,
+                    ),
+                  ),
+                  const SizedBox(height: 3),
+                  Text(
+                    subtitle,
+                    style: _sans(palette, size: 12, color: palette.muted),
+                  ),
+                ],
+              ),
+            ),
+            if (enabled) ...<Widget>[
               const SizedBox(width: 10),
               Text(
                 status,
@@ -719,9 +753,24 @@ class _ActionRow extends StatelessWidget {
               const SizedBox(width: 6),
               Icon(chevron, size: 20, color: palette.muted),
             ],
-          ),
+          ],
         ),
       ),
+    );
+    final onTap = this.onTap;
+    if (!enabled || onTap == null) {
+      return Semantics(
+        container: true,
+        button: true,
+        enabled: false,
+        label: '$title，$subtitle',
+        child: content,
+      );
+    }
+    return ModuAction(
+      label: '$title，$status',
+      onPressed: onTap,
+      child: content,
     );
   }
 }

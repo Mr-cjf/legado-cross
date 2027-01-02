@@ -4,6 +4,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:legado_cross/app/app_runtime.dart';
 import 'package:legado_cross/core/legado_core.dart';
 import 'package:legado_cross/core/engine/isolate_js_evaluator.dart';
+import 'package:legado_cross/core/logging/app_logger.dart';
+import 'package:legado_cross/core/logging/log_event.dart';
+import 'package:legado_cross/core/services/main_thread_stall_monitor.dart';
 import 'package:legado_cross/services/agent/source_draft_models.dart';
 import 'package:legado_cross/services/agent_host/agent_host.dart';
 import 'package:legado_cross/services/agent_host/file_agent_host_config_store.dart';
@@ -230,6 +233,94 @@ void main() {
     await runtime.close();
     expect(runtime.mainThreadStallMonitor.isRunning, isFalse);
   });
+
+  test('默认装配 logger 为 NoopLogger', () async {
+    final runtime = await AppRuntime.create(
+      dataDirectory: temp.path,
+      platformOverride: AppRuntimePlatform.windowsX64,
+    );
+    addTearDown(runtime.close);
+
+    expect(runtime.services.logger, same(NoopLogger.instance));
+  });
+
+  test('AppRuntime.create 传递 config.logger，宿主装配保留同一实例', () async {
+    final logger = _RecordingLogger();
+    final runtime = await AppRuntime.create(
+      dataDirectory: temp.path,
+      config: AppServicesConfig(logger: logger),
+      platformOverride: AppRuntimePlatform.windowsX64,
+    );
+    addTearDown(runtime.close);
+
+    expect(runtime.services.logger, same(logger));
+  });
+
+  test('运行时 close 不关闭统一 logger（入口独占关闭权）', () async {
+    final logger = _RecordingLogger();
+    final runtime = await AppRuntime.create(
+      dataDirectory: temp.path,
+      config: AppServicesConfig(logger: logger),
+      platformOverride: AppRuntimePlatform.windowsX64,
+    );
+    await runtime.close();
+
+    expect(logger.closeCalls, 0);
+  });
+
+  test('主线程停顿 onStall 写入统一日志 UI_STALL（字段按契约）', () async {
+    final logger = _RecordingLogger();
+    var now = DateTime(2026, 1, 1);
+    final runtime = await AppRuntime.create(
+      dataDirectory: temp.path,
+      config: AppServicesConfig(logger: logger),
+      platformOverride: AppRuntimePlatform.windowsX64,
+      stallMonitorFactory: (onStall) => MainThreadStallMonitor(
+        period: const Duration(milliseconds: 2),
+        threshold: const Duration(milliseconds: 10),
+        onStall: onStall,
+        clock: () => now = now.add(const Duration(milliseconds: 50)),
+      ),
+    );
+    addTearDown(runtime.close);
+
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+
+    final stalls = logger.events
+        .where((event) => event.code == LogCode.uiStall)
+        .toList();
+    expect(stalls, isNotEmpty);
+    final event = stalls.first;
+    expect(event.level, LogLevel.warn);
+    expect(event.module, LogModule.performance);
+    expect(event.durationMs, 50);
+    expect(event.platform, LogPlatform.windows);
+    expect(event.errorCategory, isNull);
+    expect(event.requestId, isNull);
+    expect(event.taskId, isNull);
+    expect(event.appVersion, isNull);
+    expect(stalls.every((e) => e.durationMs == 50), isTrue);
+  });
 }
 
 String _slash(String value) => value.replaceAll('\\', '/');
+
+/// 记录事件的测试 logger。
+class _RecordingLogger implements AppLogger {
+  final List<LogEvent> events = <LogEvent>[];
+  int flushCalls = 0;
+  int closeCalls = 0;
+
+  @override
+  void emit(LogEvent event) => events.add(event);
+
+  @override
+  Future<void> flush() async {
+    flushCalls += 1;
+  }
+
+  @override
+  Future<void> close() async {
+    closeCalls += 1;
+  }
+}

@@ -6,6 +6,10 @@ import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:legado_cross/core/models/book_source.dart';
+import 'package:legado_cross/core/legado_core.dart'
+    show InMemoryBookSourceRepository;
+import 'package:legado_cross/core/logging/app_logger.dart';
+import 'package:legado_cross/core/logging/log_event.dart';
 import 'package:legado_cross/core/services/app_services.dart';
 import 'package:legado_cross/features/reader/data/reader_controller.dart';
 import 'package:legado_cross/features/reader/data/reader_models.dart';
@@ -40,6 +44,28 @@ BookshelfBook _book(BookSource source, String title, String author) {
     sourceName: '旧书源名',
     bookUrl: url,
   );
+}
+
+/// 读取全部书源时抛错的仓库：触发书架的失败投影路径。
+class _ReadFailingRepository extends InMemoryBookSourceRepository {
+  @override
+  Future<List<BookSource>> getAll() async {
+    throw StateError('fixture read failure');
+  }
+}
+
+/// 记录事件的测试 logger。
+class _RecordingLogger implements AppLogger {
+  final List<LogEvent> events = <LogEvent>[];
+
+  @override
+  void emit(LogEvent event) => events.add(event);
+
+  @override
+  Future<void> flush() async {}
+
+  @override
+  Future<void> close() async {}
 }
 
 Future<void> _tap(WidgetTester tester, Finder target) async {
@@ -1047,6 +1073,44 @@ void main() {
     await focusInsideShelf(tester);
     await pressShortcut(tester, LogicalKeyboardKey.controlLeft);
     expect(actions, ['search']);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('书架书源读取失败向注入的统一 logger 投影 SOURCE_FAILED', (tester) async {
+    final logger = _RecordingLogger();
+    final services = createDefaultAppServices(
+      config: AppServicesConfig(logger: logger),
+      repository: _ReadFailingRepository(),
+    );
+    addTearDown(services.close);
+    final failingController = ReaderController(
+      storage: InMemoryReaderStorage(),
+      services: services,
+    );
+    addTearDown(failingController.dispose);
+    await failingController.load();
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 844);
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildModuTheme(),
+        home: ShelfPage(
+          controller: failingController,
+          importService: SourceImportService(services),
+          onOpenBook: (book, {restart = false}) {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final failures = logger.events
+        .where((e) => e.code == LogCode.sourceFailed)
+        .toList();
+    expect(failures, hasLength(1));
+    expect(failures.single.module, LogModule.source);
+    expect(failures.single.level, LogLevel.error);
+    expect(failures.single.errorCategory, LogErrorCategory.unknown);
     expect(tester.takeException(), isNull);
   });
 }

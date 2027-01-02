@@ -228,6 +228,50 @@ void main() {
       expect(openedLicenses, 1);
       expect(tester.takeException(), isNull);
     });
+
+    testWidgets('未注入 onOpenLogs 时日志与诊断行保留、整行禁用并提示未接入', (tester) async {
+      await _pumpSection(
+        tester,
+        const SettingsAboutSection(version: AppVersion('1.2.3', 45)),
+      );
+
+      expect(find.byKey(SettingsAboutSection.logsRowKey), findsOneWidget);
+      final licensesTop = tester
+          .getTopLeft(find.byKey(SettingsAboutSection.licensesRowKey))
+          .dy;
+      final logsTop = tester
+          .getTopLeft(find.byKey(SettingsAboutSection.logsRowKey))
+          .dy;
+      expect(logsTop, greaterThan(licensesTop));
+      expect(find.text('日志与诊断'), findsOneWidget);
+      expect(find.text('当前版本尚未接入本地诊断'), findsOneWidget);
+      expect(find.text('管理本地记录与诊断包'), findsNothing);
+      // 未接入时不显示「查看」状态与尾部箭头（本用例版本已知，仅许可行显示「查看」）。
+      expect(find.text('查看'), findsOneWidget);
+      // 整行禁用：点击不触发任何动作、不抛异常。
+      await tester.tap(
+        find.byKey(SettingsAboutSection.logsRowKey),
+        warnIfMissed: false,
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(SettingsAboutSection.infoKey), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('注入 onOpenLogs 后日志与诊断行可点并触发回调', (tester) async {
+      var openedLogs = 0;
+      await _pumpSection(
+        tester,
+        SettingsAboutSection(onOpenLogs: () => openedLogs++),
+      );
+
+      expect(find.text('管理本地记录与诊断包'), findsOneWidget);
+      expect(find.text('当前版本尚未接入本地诊断'), findsNothing);
+      await tester.tap(find.byKey(SettingsAboutSection.logsRowKey));
+      await tester.pumpAndSettle();
+      expect(openedLogs, 1);
+      expect(tester.takeException(), isNull);
+    });
   });
 
   group('settingsDataAboutSection 按分组注入', () {
@@ -249,12 +293,14 @@ void main() {
 
     testWidgets('关于分组返回关于分组组件并透传版本与回调', (tester) async {
       var openedLicenses = 0;
+      var openedLogs = 0;
       await _pumpSection(
         tester,
         settingsDataAboutSection(
           SettingsGroupId.about,
           version: const AppVersion('2.0.0', 7),
           onOpenLicenses: () => openedLicenses++,
+          onOpenLogs: () => openedLogs++,
         )!,
       );
 
@@ -263,6 +309,9 @@ void main() {
       await tester.tap(find.byKey(SettingsAboutSection.licensesRowKey));
       await tester.pumpAndSettle();
       expect(openedLicenses, 1);
+      await tester.tap(find.byKey(SettingsAboutSection.logsRowKey));
+      await tester.pumpAndSettle();
+      expect(openedLogs, 1);
       expect(tester.takeException(), isNull);
     });
 

@@ -4,9 +4,12 @@ import 'package:legado_cross/core/contracts/source_http_client.dart';
 import 'package:legado_cross/core/contracts/source_web_view.dart';
 import 'package:legado_cross/core/engine/isolate_js_evaluator.dart';
 import 'package:legado_cross/core/engine/js_interpreter_evaluator.dart';
+import 'package:legado_cross/core/logging/app_logger.dart';
+import 'package:legado_cross/core/logging/log_event.dart';
 import 'package:legado_cross/core/models/book_source.dart';
 import 'package:legado_cross/core/parser/verify_search_keywords.dart';
 import 'package:legado_cross/core/services/services.dart';
+import 'package:legado_cross/core/services/source_diagnostic_models.dart';
 import 'package:legado_cross/core/services/source_diagnostic_store.dart';
 
 import '../parser/parser_test_support.dart';
@@ -105,6 +108,65 @@ void main() {
     addTearDown(services.close);
 
     expect(services.diagnosticStore, isA<SourceDiagnosticStore>());
+  });
+
+  test('默认 logger 为 NoopLogger（配置与装配实例）', () {
+    const config = AppServicesConfig();
+    expect(config.logger, same(NoopLogger.instance));
+
+    final services = createDefaultAppServices(config: config);
+    addTearDown(services.close);
+    expect(services.logger, same(NoopLogger.instance));
+  });
+
+  test('config.logger 透传到 AppServices', () {
+    final logger = _RecordingLogger();
+    final services = createDefaultAppServices(
+      config: AppServicesConfig(logger: logger),
+    );
+    addTearDown(services.close);
+
+    expect(services.logger, same(logger));
+  });
+
+  test('AppServices 直接构造默认 logger 为 NoopLogger（既有调用兼容）', () {
+    final seeded = createDefaultAppServices();
+    addTearDown(seeded.close);
+    final services = AppServices(
+      repository: seeded.repository,
+      validator: seeded.validator,
+      ruleEngine: seeded.ruleEngine,
+      cookieStore: seeded.cookieStore,
+      httpLogStore: seeded.httpLogStore,
+      httpClient: seeded.httpClient,
+      parser: seeded.parser,
+      debugger: seeded.debugger,
+      checker: seeded.checker,
+    );
+
+    expect(services.logger, same(NoopLogger.instance));
+  });
+
+  test('withHostServices 保留同一个 logger 实例', () {
+    final logger = _RecordingLogger();
+    final seeded = createDefaultAppServices(
+      config: AppServicesConfig(logger: logger),
+    );
+    final host = seeded.withHostServices();
+    addTearDown(host.close);
+
+    expect(host.logger, same(logger));
+    expect(host.logger, same(seeded.logger));
+  });
+
+  test('AppServices.close 不关闭 logger（关闭权归装配入口）', () {
+    final logger = _RecordingLogger();
+    final services = createDefaultAppServices(
+      config: AppServicesConfig(logger: logger),
+    );
+    services.close();
+
+    expect(logger.closeCalls, 0);
   });
 
   test('withHostServices 透传同一个 diagnosticStore', () {
@@ -316,4 +378,100 @@ void main() {
       same(webView),
     );
   });
+
+  test('默认装配的 HTTP 装饰器与诊断存储使用 NoopLogger（不产生事件）', () {
+    final services = createDefaultAppServices();
+    addTearDown(services.close);
+
+    expect(
+      (services.httpClient as LoggingSourceHttpClient).logger,
+      same(NoopLogger.instance),
+    );
+    expect(services.diagnosticStore.logger, same(NoopLogger.instance));
+  });
+
+  test('config.logger 注入 LoggingSourceHttpClient 并投影 HTTP_COMPLETED', () async {
+    final logger = _RecordingLogger();
+    final http = FakeSourceHttpClient(<String, Object>{
+      'https://example.test/x': 'ok',
+    });
+    final services = createDefaultAppServices(
+      config: AppServicesConfig(logger: logger),
+      innerHttpClient: http,
+    );
+    addTearDown(services.close);
+
+    final client = services.httpClient as LoggingSourceHttpClient;
+    expect(client.logger, same(logger));
+    await client.send(const SourceRequest(url: 'https://example.test/x'));
+    final events = logger.events
+        .where((e) => e.code == LogCode.httpCompleted)
+        .toList();
+    expect(events, hasLength(1));
+    expect(events.single.module, LogModule.http);
+  });
+
+  test('config.logger 注入全局 SourceDiagnosticStore 并投影 PARSE_FAILED', () {
+    final logger = _RecordingLogger();
+    final services = createDefaultAppServices(
+      config: AppServicesConfig(logger: logger),
+    );
+    addTearDown(services.close);
+
+    expect(services.diagnosticStore.logger, same(logger));
+    services.diagnosticStore.record(_diagnosticFailure(errorCode: 'E_TIMEOUT'));
+    expect(logger.events, hasLength(1));
+    final event = logger.events.single;
+    expect(event.code, LogCode.parseFailed);
+    expect(event.module, LogModule.parser);
+    expect(event.errorCategory, LogErrorCategory.timeout);
+  });
+
+  test('显式传入的暂存诊断存储保持 NoopLogger，不向装配 logger 投影事件', () {
+    final logger = _RecordingLogger();
+    final staging = SourceDiagnosticStore();
+    final services = createDefaultAppServices(
+      config: AppServicesConfig(logger: logger),
+      diagnosticStore: staging,
+    );
+    addTearDown(services.close);
+
+    expect(services.diagnosticStore, same(staging));
+    expect(staging.logger, same(NoopLogger.instance));
+    staging.record(_diagnosticFailure(errorCode: 'E_HTTP'));
+    expect(staging.length, 1);
+    expect(logger.events, isEmpty);
+  });
+}
+
+SourceDiagnosticRecord _diagnosticFailure({String errorCode = 'E_HTTP'}) =>
+    SourceDiagnosticRecord(
+      id: 'd1',
+      traceId: 't',
+      stage: 'search',
+      origin: 'user',
+      at: DateTime.utc(2027, 1, 2),
+      durationMs: 1,
+      parse: SourceDiagnosticParse(errorCode: errorCode),
+      status: SourceDiagnosticStatus.failure,
+    );
+
+/// 记录事件的测试 logger。
+class _RecordingLogger implements AppLogger {
+  final List<LogEvent> events = <LogEvent>[];
+  int flushCalls = 0;
+  int closeCalls = 0;
+
+  @override
+  void emit(LogEvent event) => events.add(event);
+
+  @override
+  Future<void> flush() async {
+    flushCalls += 1;
+  }
+
+  @override
+  Future<void> close() async {
+    closeCalls += 1;
+  }
 }

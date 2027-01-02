@@ -146,6 +146,53 @@ void main() {
       expect(find.byKey(const ValueKey('settings-directory')), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
+
+    test('设置仍为七组且顺序不变（不新增分组）', () {
+      expect(SettingsGroupId.values.map((g) => g.id).toList(), <String>[
+        'appearance',
+        'nav',
+        'agent',
+        'app',
+        'downloadcache',
+        'sources',
+        'about',
+      ]);
+    });
+
+    testWidgets('关于组日志与诊断入口注入 onOpenLogs 后可点并触发回调', (tester) async {
+      var openedLogs = 0;
+      final config = SettingsRouteConfig(
+        settings: ReaderSettings.moduDefaults,
+        onSettingsChanged: (_) {},
+        version: const AppVersion('1.2.0', 120),
+        onOpenLogs: () => openedLogs++,
+      );
+      await _pump(tester, buildSettingsRoute(config: config));
+
+      await _openGroup(tester, SettingsGroupId.about);
+      expect(find.byKey(SettingsAboutSection.logsRowKey), findsOneWidget);
+      expect(find.text('管理本地记录与诊断包'), findsOneWidget);
+      await tester.tap(find.byKey(SettingsAboutSection.logsRowKey));
+      await tester.pumpAndSettle();
+      expect(openedLogs, 1);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('未注入 onOpenLogs 时关于组日志与诊断入口整行禁用', (tester) async {
+      await _pump(tester, buildSettingsRoute(config: _config()));
+
+      await _openGroup(tester, SettingsGroupId.about);
+      expect(find.byKey(SettingsAboutSection.logsRowKey), findsOneWidget);
+      expect(find.text('当前版本尚未接入本地诊断'), findsOneWidget);
+      expect(find.text('管理本地记录与诊断包'), findsNothing);
+      await tester.tap(
+        find.byKey(SettingsAboutSection.logsRowKey),
+        warnIfMissed: false,
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(SettingsAboutSection.logsRowKey), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
   });
 
   group('快捷入口直达与返回', () {

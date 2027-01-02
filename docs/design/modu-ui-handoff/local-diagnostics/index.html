@@ -1,0 +1,493 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light" data-hand="left">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>映想 · 日志与诊断 · 离线交互稿</title>
+  <style>
+    :root {
+      color-scheme:light;
+      --paper:#f8f7f3; --surface:#fffefa; --sidebar:#efeee8; --soft:#eeeee7;
+      --ink:#263e35; --text:#29382f; --muted:#606e62; --line:#e4e5dc;
+      --accent:#b47d4f; --accent-soft:#f0e5d6; --green-soft:#e4ece4; --hero:#e4eee9;
+      --green:#2a5142; --on-green:#fbfaf2; --error-ink:#963f31;
+      --shadow:0 18px 60px #233a2914;
+      --serif:"Noto Serif SC","Source Han Serif SC","Songti SC","STSong","SimSun",serif;
+      --sans:"PingFang SC","Microsoft YaHei UI","Microsoft YaHei","Noto Sans SC",sans-serif;
+      --mono:"SFMono-Regular",Consolas,"Liberation Mono",monospace;
+      --space:20px; --row:82px; --head:72px;
+    }
+    [data-theme=dark] {
+      color-scheme:dark;
+      --paper:#13201b; --surface:#1b2b23; --sidebar:#101b16; --soft:#22342a;
+      --ink:#e0e8da; --text:#d6dfd1; --muted:#afbeac; --line:#304034;
+      --accent:#d6a475; --accent-soft:#3d3425; --green-soft:#2c4335; --hero:#233d34;
+      --green:#abc7ab; --on-green:#14281b; --error-ink:#f0a395; --shadow:0 20px 70px #0004;
+    }
+    * {box-sizing:border-box}
+    [hidden] {display:none!important}
+    body {
+      margin:0; background:var(--sidebar); color:var(--text); font:14px/1.6 var(--sans);
+      font-variant-numeric:tabular-nums; overflow-wrap:anywhere; height:100vh; height:100dvh;
+      display:flex; flex-direction:column;
+      padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+    }
+    p,h1,h2,h3,ul,ol,dl,dd {margin:0}
+    h1,h2,h3,strong {font:700 1rem/1.4 var(--serif); color:var(--ink)}
+    h1 {font-size:2rem; letter-spacing:.08em}
+    h2 {font-size:1.3rem; letter-spacing:.04em}
+    h3 {font-size:1.125rem}
+    p,small {font-size:.8125rem; color:var(--muted)}
+    code {font:600 .85rem/1.4 var(--mono); overflow-wrap:anywhere; color:var(--ink)}
+    button,select {
+      font:inherit; font-weight:600; color:var(--green); background:transparent; min-width:44px;
+      min-height:44px; max-width:100%; padding:8px 14px; cursor:pointer; touch-action:manipulation;
+      border:0; border-radius:8px; transition:background-color .18s, color .18s;
+    }
+    button {display:inline-flex; gap:8px; justify-content:center; align-items:center; overflow-wrap:anywhere}
+    button:enabled:active {transform:translateY(1px)}
+    button:disabled {cursor:not-allowed; color:var(--muted); background:var(--soft)}
+    select {border:1px solid var(--line); padding-inline:10px; background:var(--paper); color:var(--text); font-weight:500; text-overflow:ellipsis}
+    :focus-visible {outline:2px solid var(--accent); outline-offset:4px}
+    [tabindex="-1"]:focus {outline:0}
+    .icon {flex:none; width:20px; height:20px; fill:none; stroke:currentColor; stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round}
+    .sr {position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap}
+    .wrap {display:flex; align-items:center; flex-wrap:wrap; gap:10px}
+    .grow {flex:1; min-width:0}
+    .primary,.filters [aria-pressed=true] {background:var(--green); color:var(--on-green)}
+    .danger {color:var(--error-ink)}
+    .destructive {color:var(--on-green); background:var(--error-ink)}
+    @media (hover:hover) {
+      html:not(.keyboard) button:enabled:hover {box-shadow:inset 0 0 0 100vmax #7d947417}
+      html:not(.keyboard) .primary:enabled:hover {filter:brightness(1.09)}
+    }
+
+    /* 评审控件位于设置外壳以外。 */
+    .tools,.stage {width:100%; max-width:1256px; margin-inline:auto; padding-inline:24px}
+    .tools {display:flex; gap:14px; align-items:center; padding-block:14px; font-size:.8125rem}
+    .brand {display:flex; align-items:center; gap:12px; margin-right:auto}
+    .stamp {display:grid; place-items:center; width:37px; height:40px; outline:1px solid #e3ead877; outline-offset:-4px; background:#31513f; color:#f8f4e9; border-radius:3px 3px 8px 3px; font:23px var(--serif)}
+    .brand strong {font-size:1.2rem; letter-spacing:.12em}
+    .brand small {border-left:1px solid var(--muted); padding-left:12px; letter-spacing:.08em}
+    .tools button {padding-inline:10px}
+    .tools label {display:flex; align-items:center; gap:10px; min-width:0; color:var(--muted)}
+    #scene {flex:1; min-width:44px; width:14rem}
+    [data-theme=light] #sun,[data-theme=dark] #moon {display:none}
+    .stage {flex:1; min-height:280px; display:flex; align-items:center; justify-content:center; padding-bottom:24px}
+    .guide,.shell {background:var(--paper); max-height:100%; height:100%; min-width:0; overflow:auto; border-radius:18px; box-shadow:var(--shadow); scrollbar-width:thin}
+    .guide {display:none}
+    .shell {width:min(640px,100%); height:min(86dvh,100%); display:flex; flex-direction:column; scroll-padding-block:12px}
+    .screen {flex:1; display:flex; flex-direction:column; padding:0 var(--space) var(--space)}
+    .screen:not([hidden]) {animation:arrive .35s ease}
+    @keyframes arrive {from {opacity:0; transform:translateY(8px)}}
+    .head {min-height:var(--head); padding-block:12px; margin-bottom:18px; border-bottom:1px solid var(--line); display:flex; gap:8px; align-items:center}
+    .head button {padding:0; margin-inline-start:-8px; flex:none}
+    .head h2 {flex:1}
+    [data-hand=right] .head button {order:1; margin-inline:0 -8px; transform:scaleX(-1)}
+    .row {display:flex; gap:12px; width:100%; align-items:center; text-align:left; min-height:var(--row); padding:12px 0; border-bottom:1px solid var(--line); border-radius:0; color:var(--green)}
+    .row small {display:block; font-size:.75rem; margin-top:3px; font-weight:400}
+    .row .end {width:16px; height:16px; color:var(--muted)}
+    .round {display:grid; flex:none; place-items:center; width:34px; height:34px; border-radius:50%; border:1px solid var(--line); background:var(--green-soft); color:var(--green)}
+    .round .icon {width:18px; height:18px}
+    .list {list-style:none; padding:0}
+    .list .row:disabled {background:none; color:var(--muted)}
+    .list .row:disabled .round {background:var(--soft); color:inherit}
+    .list .row:disabled strong {color:var(--muted)}
+    .hint {margin-top:16px; font-size:.8125rem}
+    .view {font-size:.8125rem}
+
+    /* 近期记录沿用设置行的轻分隔线。 */
+    .record {background:var(--hero); border-radius:14px; padding:14px 16px}
+    #recordSwitch {display:flex; width:100%; justify-content:space-between; padding:0; flex-wrap:wrap; text-align:left}
+    #recordSwitch strong {font-size:1.0625rem}
+    .switch-state {font-size:.8125rem; gap:8px}
+    .track {width:42px; height:24px; border:1px solid var(--muted); border-radius:14px; padding:3px; display:flex; align-items:center}
+    .track::before {content:""; width:16px; height:16px; background:var(--muted); border-radius:50%; transition:transform .18s ease}
+    [aria-checked=true] .track {background:var(--green); border-color:var(--green)}
+    [aria-checked=true] .track::before {transform:translateX(18px); background:var(--on-green)}
+    .record p {margin-top:4px; color:var(--text)}
+    .record .config {color:var(--error-ink); margin-top:8px}
+    .storage {display:flex; align-items:center; flex-wrap:wrap; gap:3px 8px; padding-block:12px; font-size:.75rem; color:var(--muted)}
+    .storage .icon {width:16px; height:16px}
+    .storage span:last-child {margin-left:auto}
+    .events-title {margin:10px 0 12px; justify-content:space-between}
+    .filters {background:var(--soft); display:flex; gap:4px; flex-wrap:wrap; border-radius:12px; padding:4px; margin-bottom:6px}
+    .filters button {font-size:.8125rem; padding-inline:8px; flex:auto}
+    .event {display:grid; grid-template-columns:minmax(5.2em,auto) minmax(0,1fr) auto; align-items:center; gap:12px; padding:11px 2px; border-bottom:1px solid var(--line)}
+    time {color:var(--text); font-size:.875rem; line-height:1.4}
+    .event small {display:block; font-size:.75rem}
+    .event code {font-weight:500; display:block; margin-top:2px}
+    .level {font-size:.75rem; font-weight:600; color:var(--green); border-radius:6px; background:var(--green-soft); padding:3px 9px}
+    [data-level=warn] .level {background:var(--accent-soft); color:var(--ink)}
+    [data-level=error] .level {background:transparent; color:var(--error-ink); box-shadow:inset 0 0 0 1px currentColor}
+    [data-level=fatal] .level {color:var(--on-green); background:var(--error-ink)}
+    .empty {display:flex; align-items:center; justify-content:center; flex-direction:column; gap:8px; padding:34px 12px; text-align:center; flex:1}
+    .empty .icon {height:30px; width:30px; color:var(--muted); margin-bottom:6px}
+    .actions {display:flex; align-items:center; flex-wrap:wrap; gap:12px; margin-top:12px}
+    .actions .primary {flex:1 1 152px}
+    .actions .danger {flex:1 1 96px}
+    .action-area {margin-top:auto; padding-top:16px}
+    .feedback:not(:empty) {margin-top:12px; padding:10px 12px; font-size:.8125rem; background:var(--green-soft); border-radius:8px; color:var(--green)}
+    .feedback[role=alert]:not(:empty) {color:var(--error-ink); background:var(--soft)}
+    .fallback {display:grid; place-items:center; margin:12px 0; min-height:var(--row); padding:12px; background:var(--soft); color:var(--muted); text-align:center; border-radius:8px}
+    .failure {text-align:center; justify-content:center; align-items:center; gap:14px; padding-block:36px}
+    .failure .round {width:58px; height:58px; background:var(--accent-soft); color:var(--ink)}
+    .failure .icon {width:28px; height:28px}
+    .failure p {max-width:23em; font-size:.875rem}
+    .failure code {user-select:all; font-size:.9375rem}
+    .failure button {margin-top:8px; min-width:132px}
+
+    /* 只保留一个原生确认层，手机从底部呈现。 */
+    dialog {color:var(--text); background:var(--surface); width:min(440px,calc(100% - 32px)); max-width:calc(100% - env(safe-area-inset-left) - env(safe-area-inset-right)); max-height:calc(100dvh - 32px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); border:1px solid var(--line); border-radius:18px; padding:24px; box-shadow:var(--shadow); overflow:auto; overscroll-behavior:contain}
+    dialog[open] {animation:arrive .22s ease}
+    dialog::backdrop {background:#10251c55; backdrop-filter:blur(5px)}
+    dialog h2 {margin-bottom:10px; font-size:1.2rem}
+    dialog p {font-size:.875rem; color:var(--text); margin-top:8px}
+    dialog .wrap {margin-top:22px; justify-content:flex-end}
+    .details {margin-block:14px; padding:12px 16px; background:var(--paper); border-radius:10px}
+    .details dt {font-size:.875rem; font-weight:700; color:var(--green)}
+    .details dd {font-size:.8125rem; margin-top:3px}
+    .details dt:not(:first-child) {margin-top:10px}
+    .notice {display:flex; gap:8px; color:var(--green); font-size:.8125rem; margin-top:12px}
+
+    @media (min-width:1200px) {
+      .stage {gap:24px; max-height:900px}
+      .guide {display:flex; flex-direction:column; flex:1; padding:clamp(28px,4vw,60px); background:var(--paper)}
+      .intro {position:relative; isolation:isolate; display:grid; align-content:center; min-height:142px; padding:0 0 24px; border-bottom:1px solid var(--line)}
+      .intro small {display:flex; align-items:center; gap:10px; color:var(--green); letter-spacing:.14em; margin-bottom:10px}
+      .intro small::before {content:""; display:inline-block; background:var(--accent); width:28px; height:2px}
+      .landscape {position:absolute; z-index:-1; right:0; bottom:0; width:45%; height:auto; color:var(--green)}
+      .guide nav {display:grid; gap:4px; margin-block:22px}
+      .guide button {width:100%; min-height:64px; padding:10px 16px; text-align:left; gap:16px; position:relative}
+      .guide button[aria-current=page] {background:var(--green-soft)}
+      .guide button[aria-current=page]::before {content:""; width:3px; height:26px; border-radius:3px; background:var(--green); position:absolute; left:0}
+      .guide i {font:italic 1.125rem Georgia,serif; color:var(--muted)}
+      .guide button strong {min-width:7em}
+      .guide button small {flex:1; font-weight:400; text-align:left}
+      .guide footer {border-top:1px solid var(--line); padding-top:18px; margin-top:auto}
+      .shell {width:420px; height:100%}
+      [data-hand=right] .stage {flex-direction:row-reverse}
+    }
+    @media (min-width:600px) and (max-width:1199px) {
+      :root {--space:30px}
+      .brand small,.tools label span,.tools button span {display:none}
+    }
+    @media (max-width:599px) {
+      :root {--row:80px}
+      .tools {padding:8px 12px; gap:6px}
+      .tools label {flex:1}
+      .tools button {padding:0}
+      .brand,.tools label span,.tools button span {display:none}
+      .stage {padding:0}
+      .shell {border-radius:0; height:100%; width:100%; box-shadow:none}
+      dialog {margin:auto 0 0; width:100%; max-width:100%; border-radius:20px 20px 0 0; max-height:calc(100dvh - 12px - env(safe-area-inset-top)); padding:22px max(var(--space),env(safe-area-inset-right)) calc(20px + env(safe-area-inset-bottom)) max(var(--space),env(safe-area-inset-left))}
+    }
+    @media (max-width:359px) {
+      :root {--space:16px}
+      .event {gap:8px}
+      .level {padding-inline:6px}
+    }
+    @media (min-width:600px) and (max-height:560px) {
+      :root {--head:64px}
+      .tools {padding-block:6px}
+      .stage {padding-bottom:8px}
+    }
+    @media (prefers-reduced-motion:reduce) {
+      *,*::before,*::after {animation:none!important; transition:none!important}
+      button:enabled:active {transform:none}
+    }
+  </style>
+</head>
+<body>
+  <svg width="0" height="0" aria-hidden="true" style="position:absolute">
+    <defs>
+      <symbol id="back" viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></symbol>
+      <symbol id="next" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+      <symbol id="book" viewBox="0 0 24 24"><path d="M5 20V5a2 2 0 0 1 2-2h12v15H7a2 2 0 0 0 0 4h12M9 8h6m-6 4h4"/></symbol>
+      <symbol id="pulse" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="18" rx="4"/><path d="M2 12h5l3-5 4 10 3-5h5"/></symbol>
+      <symbol id="info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-9v.5"/></symbol>
+    </defs>
+  </svg>
+  <header class="tools">
+    <div class="brand"><span class="stamp" aria-hidden="true">映</span><strong>映想</strong><small>离线交互稿</small></div>
+    <label><span>演示场景</span><select id="scene" aria-label="演示场景">
+      <option value="settings">设置 · 七组目录</option>
+      <option value="about" selected>关于 · 诊断入口</option>
+      <option value="missing">关于 · 未接入</option>
+      <option value="logs">日志与诊断 · 空列表</option>
+      <option value="events">最近事件 · 示例</option>
+      <option value="export">导出确认</option>
+      <option value="unsupported">当前平台暂不支持导出 · macOS / HarmonyOS</option>
+      <option value="failed">保存失败 · 可重试</option>
+      <option value="clear">清空二次确认</option>
+      <option value="widget">ErrorWidget · 安全占位</option>
+      <option value="boot">启动失败 · 重试</option>
+    </select></label>
+    <button id="theme" aria-label="切换夜间模式" aria-pressed="false" title="切换夜间模式">
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path id="moon" d="M20 14A9 9 0 0 1 10 3a9 9 0 1 0 10 11Z"/><g id="sun"><circle cx="12" cy="12" r="5"/><path d="M12 1v3m0 16v3M1 12h3m16 0h3M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2"/></g></svg><span>夜间</span>
+    </button>
+    <button id="hand" aria-label="切换右手模式" aria-pressed="false" title="切换右手模式"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h18l-4-4m4 14H3l4 4"/></svg><span>右手</span></button>
+  </header>
+  <main class="stage">
+    <aside class="guide" aria-label="评审说明">
+      <div class="intro"><small>设置与异常处理</small><h1>日志与诊断</h1></div>
+      <nav aria-label="预览场景">
+        <button data-scene="about"><i>01</i><strong>设置入口</strong><small>从「关于」进入，设置保留七组</small></button>
+        <button data-scene="events"><i>02</i><strong>最近事件</strong><small>试试按级别筛选、关闭记录或清空</small></button>
+        <button data-scene="export"><i>03</i><strong>导出确认</strong><small>保存前核对内容与隐私范围</small></button>
+        <button data-scene="widget"><i>04</i><strong>局部异常</strong><small>只替换出错区域，旁边的操作仍可用</small></button>
+        <button data-scene="boot"><i>05</i><strong>启动失败</strong><small>查看错误码，清理本次启动资源后重试</small></button>
+      </nav>
+      <footer><p>顶部可切换场景、昼夜和左右手。示例只在当前页面生效，不读取设备日志，不写文件，不上传。</p></footer>
+    </aside>
+    <div class="shell" id="shell">
+      <section class="screen" id="settings" hidden>
+        <header class="head"><h2 tabindex="-1">设置</h2></header>
+        <ol class="list">
+          <li><button class="row" disabled><strong>外观与阅读</strong></button></li>
+          <li><button class="row" disabled><strong>导航</strong></button></li>
+          <li><button class="row" disabled><strong>Agent 与运行时</strong></button></li>
+          <li><button class="row" disabled><strong>应用更新</strong></button></li>
+          <li><button class="row" disabled><strong>阅读下载与缓存</strong></button></li>
+          <li><button class="row" disabled><strong>书源与数据</strong></button></li>
+          <li><button class="row" id="openAbout" aria-controls="about" aria-current="page"><span class="round"><svg class="icon" aria-hidden="true"><use href="#info"/></svg></span><span class="grow"><strong>关于</strong><small>产品信息、开源许可、日志与诊断</small></span><svg class="icon end" aria-hidden="true"><use href="#next"/></svg></button></li>
+        </ol>
+        <p class="hint">本稿只演示「关于」中的诊断入口。</p>
+      </section>
+      <section class="screen" id="about" aria-labelledby="aboutTitle">
+        <header class="head"><button data-back aria-label="返回设置"><svg class="icon" aria-hidden="true"><use href="#back"/></svg></button><h2 id="aboutTitle" tabindex="-1">关于</h2></header>
+        <ul class="list">
+          <li><button class="row" disabled><span class="round"><svg class="icon" aria-hidden="true"><use href="#info"/></svg></span><span class="grow"><strong>关于墨读</strong><small>产品信息与当前版本</small></span></button></li>
+          <li><button class="row" disabled><span class="round"><svg class="icon" aria-hidden="true"><use href="#book"/></svg></span><span class="grow"><strong>开源许可</strong><small>应用与运行时第三方许可</small></span></button></li>
+          <li><button class="row" id="openLogs" data-callback="SettingsRouteConfig.onOpenLogs">
+            <span class="round"><svg class="icon" aria-hidden="true"><use href="#pulse"/></svg></span>
+            <span class="grow"><strong>日志与诊断</strong><small id="entryHint">管理本地记录与诊断包</small></span>
+            <svg class="icon end" aria-hidden="true"><use href="#next"/></svg>
+          </button></li>
+        </ul>
+        <p class="hint">诊断记录默认关闭。你可以随时开启或停止记录。</p>
+      </section>
+      <section class="screen" id="logs" hidden>
+        <header class="head"><button data-back aria-label="返回关于"><svg class="icon" aria-hidden="true"><use href="#back"/></svg></button><h2 tabindex="-1">日志与诊断</h2></header>
+        <div class="record">
+          <button role="switch" id="recordSwitch" aria-checked="false" aria-label="本地诊断记录" aria-describedby="recordHint">
+            <strong>本地诊断记录</strong><span class="wrap switch-state" aria-hidden="true"><span id="state">已关闭</span><span class="track"></span></span>
+          </button>
+          <p id="recordHint">开启后仅在本机保存普通与异常事件，最多保留 7 天，不自动上传。关闭后停止新增，保留已有记录。</p>
+        </div>
+        <div class="storage"><span>本机诊断目录</span><span id="storage"></span><span>队列丢弃 0 条</span></div>
+        <div class="events-title wrap"><h3>最近事件</h3><small id="count" role="status"></small></div>
+        <div class="filters" role="group" aria-label="按级别筛选">
+          <button data-level="all" aria-pressed="true">全部</button><button data-level="info" aria-pressed="false">信息</button>
+          <button data-level="warn" aria-pressed="false">警告</button><button data-level="error" aria-pressed="false">错误</button><button data-level="fatal" aria-pressed="false">致命</button>
+        </div>
+        <ol class="list" id="list" aria-label="最近事件摘要"></ol>
+        <div class="empty" id="empty">
+          <svg class="icon" aria-hidden="true"><use href="#pulse"/></svg>
+          <strong id="emptyTitle">暂无诊断记录</strong><p id="emptyHint"></p>
+        </div>
+        <div class="action-area">
+          <p id="scope">筛选仅影响列表。导出和清空均针对本机全部诊断记录。</p>
+          <p id="platformHint" class="hint danger" hidden>当前平台暂不支持导出诊断包。macOS 默认禁用导出，仍可查看或清空已有记录；HarmonyOS 不启用导出与本地诊断记录。</p>
+          <div class="actions">
+            <button class="primary" id="exportButton" aria-describedby="scope platformHint" disabled>导出诊断包</button>
+            <button class="danger" id="clearButton" aria-describedby="scope" disabled>清空记录</button>
+          </div>
+          <p id="feedback" class="feedback" role="status"></p>
+        </div>
+      </section>
+      <section class="screen" id="widget" hidden>
+        <header class="head"><button data-back aria-label="返回关于"><svg class="icon" aria-hidden="true"><use href="#back"/></svg></button><h2 tabindex="-1">日志与诊断</h2></header>
+        <h3>最近事件</h3>
+        <div class="fallback" role="status">这部分内容暂时无法显示</div>
+        <p>你仍可返回「关于」并重新进入。</p>
+      </section>
+      <section class="screen failure" id="boot" hidden>
+        <span class="round"><svg class="icon" aria-hidden="true"><use href="#info"/></svg></span>
+        <h2 tabindex="-1">启动失败</h2>
+        <p id="bootCode">错误码 <code>BOOT_FAILED</code></p>
+        <p role="status" id="bootHint"></p>
+        <button class="primary" id="retry">重试</button>
+      </section>
+    </div>
+  </main>
+  <dialog id="confirm" aria-labelledby="dialogTitle" aria-describedby="dialogHint">
+    <h2 id="dialogTitle"></h2><p id="dialogHint"></p>
+    <div id="exportDetails">
+      <dl class="details">
+        <dt>普通与异常事件</dt><dd>时间、级别、模块、事件码，以及适用的请求或任务编号、状态码、耗时、重试次数和错误类别。</dd>
+        <dt>版本与统计</dt><dd>应用版本、平台、格式版本、生成时间、文件数、事件数和丢弃统计。</dd>
+      </dl>
+      <p>导出前会再次检查字段。文件不含网址、路径、请求头、正文、账号凭据、书名、书源内容、异常原文或堆栈。</p>
+      <p class="notice">仅保存到你选择的位置，不会自动发送。时间和平台信息可能透露使用习惯，请只分享给可信的人。</p>
+    </div>
+    <div class="wrap"><button id="cancel" autofocus>取消</button><button id="accept"></button></div>
+  </dialog>
+  <script>
+    'use strict';
+    const byId = id => document.getElementById(id);
+    const scene = byId('scene'), modal = byId('confirm'), feedback = byId('feedback');
+    const filters = document.querySelectorAll('.filters button');
+    const samples = [
+      ['10:14:12', 'warn', '界面卡顿', 'UI_STALL'],
+      ['10:12:48', 'error', '解析失败', 'PARSE_FAILED'],
+      ['10:11:39', 'info', '请求结束', 'HTTP_COMPLETED'],
+      ['10:09:02', 'info', '应用启动', 'APP_STARTED']
+    ];
+    let page, enabled, hasRecords, unsupported, failSave, level, retryTimer;
+
+    function renderLogs() {
+      byId('recordSwitch').setAttribute('aria-checked', String(enabled));
+      byId('state').textContent = enabled ? '已开启' : '已关闭';
+      byId('storage').textContent = hasRecords ? '2 个文件 · 1.2 KiB' : '0 个文件 · 0 B';
+      const rows = hasRecords ? samples.filter(row => level === 'all' || row[1] === level) : [];
+      byId('count').textContent = `示例 · ${rows.length} 条`;
+      filters.forEach(button => button.setAttribute('aria-pressed', String(button.dataset.level === level)));
+      const labels = {info:'信息', warn:'警告', error:'错误', fatal:'致命'};
+      // 数据均为本页内置示例，无真实日志输入。
+      byId('list').innerHTML = rows.map(([time, kind, name, code]) =>
+        `<li class="event" data-level="${kind}"><time>${time}<small>1 月 2 日</small></time><div>${name}<code>${code}</code></div><span class="level">${labels[kind]}</span></li>`
+      ).join('');
+      byId('empty').hidden = rows.length > 0;
+      byId('emptyTitle').textContent = hasRecords ? '没有符合筛选的事件' : '暂无诊断记录';
+      byId('emptyHint').textContent = hasRecords ? '选择「全部」查看其他级别。' : enabled ? '下次出现事件时会列在这里。可在顶部选择「最近事件」查看示例。' : '如需排查问题，请先开启记录，再复现问题。';
+      byId('platformHint').hidden = !unsupported;
+      byId('exportButton').setAttribute('aria-describedby', unsupported ? 'scope platformHint' : 'scope');
+      byId('exportButton').disabled = unsupported || !hasRecords;
+      byId('clearButton').disabled = !hasRecords;
+    }
+
+    function showPage(id, focusId) {
+      clearTimeout(retryTimer);
+      page = id;
+      document.querySelectorAll('.screen').forEach(screen => screen.hidden = screen.id !== id);
+      byId('shell').scrollTop = 0;
+      feedback.textContent = '';
+      if (page === 'logs') renderLogs();
+      if (page === 'boot') {
+        byId('boot').querySelector('h2').textContent = '启动失败';
+        byId('bootCode').hidden = false;
+        byId('bootHint').textContent = '已清理本次启动创建的运行时资源。书架、下载和设置均已保留。';
+        byId('retry').disabled = false;
+        byId('retry').textContent = '重试';
+      }
+      if (focusId !== false) (byId(focusId) || byId(id).querySelector('h2')).focus();
+    }
+
+    function markScene(name) {
+      scene.value = name;
+      const group = {settings:'about', missing:'about', logs:'events', clear:'events', failed:'export', unsupported:'export'}[name] || name;
+      document.querySelectorAll('[data-scene]').forEach(button => {
+        if (button.dataset.scene === group) button.setAttribute('aria-current', 'page');
+        else button.removeAttribute('aria-current');
+      });
+    }
+
+    function preview(name, focus = true) {
+      enabled = hasRecords = ['events','export','clear','unsupported','failed'].includes(name);
+      unsupported = name === 'unsupported';
+      failSave = name === 'failed';
+      level = 'all';
+      byId('openLogs').disabled = name === 'missing';
+      byId('entryHint').textContent = name === 'missing' ? '当前版本尚未接入本地诊断' : '管理本地记录与诊断包';
+      markScene(name);
+      showPage(hasRecords ? 'logs' : name === 'missing' ? 'about' : name, focus ? null : false);
+      if (['export','clear','failed'].includes(name)) ask(name === 'clear' ? 'clear' : 'export');
+    }
+
+    function back() {
+      if (page === 'about') {
+        markScene('settings');
+        showPage('settings', 'openAbout');
+      } else if (page === 'logs' || page === 'widget') {
+        markScene('about');
+        showPage('about', 'openLogs');
+      }
+    }
+
+    function ask(action) {
+      const clear = action === 'clear';
+      const trigger = byId(action + 'Button');
+      if (trigger.disabled || modal.open) return;
+      trigger.focus();
+      feedback.textContent = '';
+      modal.dataset.action = action;
+      byId('dialogTitle').textContent = clear ? '清空全部诊断记录？' : '导出诊断包？';
+      byId('dialogHint').textContent = clear
+        ? `将删除本机全部 ${samples.length} 条普通与异常记录，无法恢复。记录开关、书架、下载和已导出的文件不受影响。`
+        : `将本机全部 ${samples.length} 条记录和统计信息保存为一个 UTF-8 JSON 文件，不限当前筛选级别。`;
+      byId('exportDetails').hidden = clear;
+      byId('accept').className = clear ? 'destructive' : 'primary';
+      byId('accept').textContent = clear ? '确认清空' : '确认导出';
+      modal.showModal();
+      modal.scrollTop = 0;
+    }
+
+    byId('cancel').onclick = () => modal.close();
+    modal.onclose = () => markScene(unsupported ? 'unsupported' : hasRecords ? 'events' : 'logs');
+    byId('accept').onclick = () => {
+      modal.close();
+      feedback.setAttribute('role', 'status');
+      if (modal.dataset.action === 'clear') {
+        hasRecords = false;
+        level = 'all';
+        renderLogs();
+        byId('recordSwitch').focus();
+        feedback.textContent = '已清空本机诊断记录。记录开关保持不变。';
+      } else if (failSave) {
+        failSave = false;
+        feedback.setAttribute('role', 'alert');
+        feedback.textContent = '保存失败（EXPORT_FAILED）。请重新选择导出诊断包。';
+      } else {
+        feedback.textContent = '演示完成。正式版将在此选择保存位置，本稿未生成或发送文件。';
+      }
+    };
+    byId('openAbout').onclick = () => { markScene(byId('openLogs').disabled ? 'missing' : 'about'); showPage('about'); };
+    byId('openLogs').onclick = () => { markScene(unsupported ? 'unsupported' : hasRecords ? 'events' : 'logs'); showPage('logs'); };
+    byId('recordSwitch').onclick = () => {
+      enabled = !enabled;
+      feedback.textContent = '';
+      renderLogs();
+    };
+    filters.forEach(button => button.onclick = () => { level = button.dataset.level; renderLogs(); });
+    byId('exportButton').onclick = () => ask('export');
+    byId('clearButton').onclick = () => ask('clear');
+    byId('retry').onclick = () => {
+      const retry = byId('retry');
+      if (retry.textContent === '返回演示') { preview('about'); return; }
+      retry.disabled = true;
+      byId('bootCode').hidden = true;
+      byId('boot').querySelector('h2').textContent = '正在重新启动';
+      byId('bootHint').textContent = '正在重新加载应用服务…';
+      retryTimer = setTimeout(() => {
+        byId('boot').querySelector('h2').textContent = '启动成功';
+        byId('bootHint').textContent = '重试演示结束，正式版将进入阅读应用。';
+        retry.textContent = '返回演示';
+        retry.disabled = false;
+        retry.focus();
+      }, 800);
+    };
+    document.querySelectorAll('[data-back]').forEach(button => button.onclick = back);
+    document.querySelectorAll('[data-scene]').forEach(button => button.onclick = () => preview(button.dataset.scene));
+    scene.onchange = () => preview(scene.value);
+    for (const [id, initial, alternate] of [['theme','light','dark'],['hand','left','right']]) {
+      byId(id).onclick = () => {
+        const active = document.documentElement.dataset[id] === initial;
+        document.documentElement.dataset[id] = active ? alternate : initial;
+        const target = id === 'theme' ? (active ? '日间' : '夜间') : (active ? '左手' : '右手');
+        byId(id).querySelector('span').textContent = target;
+        byId(id).title = `切换${target}模式`;
+        byId(id).setAttribute('aria-label', byId(id).title);
+        byId(id).setAttribute('aria-pressed', String(active));
+      };
+    }
+    document.addEventListener('keydown', event => {
+      document.documentElement.classList.add('keyboard');
+      if (event.key === 'Escape' && !modal.open && event.target !== scene) back();
+    });
+    document.addEventListener('pointerdown', () => document.documentElement.classList.remove('keyboard'));
+    preview('about', false);
+  </script>
+</body>
+</html>

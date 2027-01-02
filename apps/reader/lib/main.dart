@@ -8,6 +8,9 @@ import 'package:path_provider/path_provider.dart'
     show getApplicationSupportDirectory;
 
 import 'app/app_runtime.dart';
+import 'app/global_error_capture.dart';
+import 'app/logging_bootstrap.dart';
+import 'core/logging/log_event.dart';
 import 'core/platform/network_type_probe.dart';
 import 'core/services/app_services.dart';
 import 'features/reader/application/agent_integration_controller.dart';
@@ -40,27 +43,135 @@ final GlobalKey<NavigatorState> appNavigatorKey = GlobalKey<NavigatorState>();
 /// 映想 · legado-cross 本地阅读器入口。
 ///
 /// 启动流程（不阻塞首帧）：
-/// 1. [runApp] 立即挂载 [_BootstrapApp]（加载页），首帧后再异步执行
-///    [AppRuntime.create] 装配持久化（书源 / Cookie / 草案 / 令牌）与应用服务；
-///    装配失败时展示「启动失败」错误页（可重试），并关闭已创建的运行时；
-/// 2. 创建阅读端本地存储（`path_provider` 文件存储，插件不可用时回退内存存储）与
+/// 1. [main] 在 [GlobalErrorCapture.runGuarded] 的 Zone 内完成
+///    `WidgetsFlutterBinding.ensureInitialized()`、全局异常钩子安装与 [runApp]；
+///    首帧前只把 [LoggingBootstrap.logger] 注入捕获器（事件进入早期内存缓存），
+///    不读磁盘、不写文件；
+/// 2. [runApp] 立即挂载 [BootstrapApp]（加载页），首帧后先由 [ReaderEntryLogging]
+///    读取授权装配落盘并发出 `APP_STARTED`，再异步执行 [AppRuntime.create]
+///    装配持久化（书源 / Cookie / 草案 / 令牌）与应用服务（统一 logger 注入
+///    `AppServicesConfig.logger`）；装配失败时记录 `BOOT_FAILED`、展示固定错误码
+///    `BOOT_FAILED` 的「启动失败」页（可重试），并关闭已创建的运行时；
+/// 3. 创建阅读端本地存储（`path_provider` 文件存储，插件不可用时回退内存存储）与
 ///    [ReaderController]（[ReaderShell] 首帧后会调用 `load()` 恢复上次状态）；
-/// 3. 交给 [_ReaderRoot]（退出时关闭运行时）；[AgentIntegrationController.init]
-///    在 [_ReaderRoot] 首帧后异步执行，默认关闭时不监听任何端口。
+/// 4. 交给 [_ReaderRoot]（退出时关闭运行时，并限时 flush/close 日志实例）；
+///    [AgentIntegrationController.init] 在 [_ReaderRoot] 首帧后异步执行，
+///    默认关闭时不监听任何端口。
 void main() {
-  WidgetsFlutterBinding.ensureInitialized();
-  runApp(const _BootstrapApp());
+  final logging = readerEntryLogging;
+  logging.capture.runGuarded(() {
+    WidgetsFlutterBinding.ensureInitialized();
+    logging.capture.install();
+    runApp(BootstrapApp(logging: logging));
+  });
+}
+
+/// 进程级入口日志装配：持有全局异常捕获器与日志引导，供 [main] 与启动壳共享。
+final ReaderEntryLogging readerEntryLogging = ReaderEntryLogging();
+
+/// 入口日志装配与生命周期（入口独占日志实例的启动/刷新/关闭权）。
+///
+/// - 构造时把 [LoggingBootstrap.logger] 注入 [GlobalErrorCapture.logger]：
+///   首帧前的异常只经引导实例进入有界内存缓存，不读盘、不写文件；
+/// - [startAfterFirstFrame] 首帧后调用且只执行一次：先 `start()` 恢复授权、
+///   构建 sink 并回放早期缓存，再发出 `APP_STARTED`；
+/// - [flushWithTimeout]（进入后台）与 [closeWithTimeout]（退出/卸载）限时执行，
+///   超时或失败不阻塞退出、不向业务抛出；[closeWithTimeout] 幂等；
+/// - 启动装配失败经 [recordBootFailure] 记录 `BOOT_FAILED`，不带原始异常文本。
+class ReaderEntryLogging {
+  ReaderEntryLogging({
+    LoggingBootstrap? bootstrap,
+    GlobalErrorCapture? capture,
+    this.timeout = defaultTimeout,
+  }) : bootstrap = bootstrap ?? LoggingBootstrap(),
+       capture = capture ?? GlobalErrorCapture() {
+    this.capture.logger = this.bootstrap.logger;
+  }
+
+  /// 退出/后台 flush 的默认限时。
+  static const Duration defaultTimeout = Duration(seconds: 2);
+
+  final LoggingBootstrap bootstrap;
+  final GlobalErrorCapture capture;
+  final Duration timeout;
+
+  Future<void>? _firstFrameFuture;
+  Future<void>? _closeFuture;
+
+  /// 首帧后调用：读取授权、装配落盘并回放早期缓存，随后发出 `APP_STARTED`。
+  ///
+  /// 幂等：重复调用（含启动失败后的重试）共享同一结果，不重复启动或发出事件。
+  Future<void> startAfterFirstFrame() =>
+      _firstFrameFuture ??= _startAfterFirstFrame();
+
+  Future<void> _startAfterFirstFrame() async {
+    try {
+      await bootstrap.start();
+    } on Object {
+      // 日志装配失败不得阻塞启动流程（随后按 OFF 行为丢弃事件）。
+    }
+    try {
+      bootstrap.logger.emit(
+        LogEvent.appStarted(platform: _currentLogPlatform()),
+      );
+    } on Object {
+      // 日志失败不影响启动。
+    }
+  }
+
+  /// 应用进入后台：限时刷新已入队事件，不关闭记录器（回到前台仍可记录）。
+  Future<void> flushWithTimeout() => _bounded(bootstrap.flush);
+
+  /// 退出/卸载：限时关闭日志实例（内部先 flush）；重复调用共享同一结果。
+  Future<void> closeWithTimeout() =>
+      _closeFuture ??= _bounded(bootstrap.close);
+
+  Future<void> _bounded(Future<void> Function() action) async {
+    try {
+      await action().timeout(timeout);
+    } on Object {
+      // 超时或关闭失败不阻塞退出、不向业务抛出。
+    }
+  }
+
+  /// 记录启动装配失败：`BOOT_FAILED` / `error` + 固定分类；不写异常文本/堆栈。
+  void recordBootFailure(Object error) {
+    try {
+      capture.logger.emit(
+        LogEvent.bootFailed(
+          level: LogLevel.error,
+          errorCategory: classifyErrorCategory(error),
+          platform: _currentLogPlatform(),
+        ),
+      );
+    } on Object {
+      // 日志失败不影响错误页展示与重试。
+    }
+  }
+}
+
+/// 当前进程运行平台 → 日志契约枚举；无法识别时保守为 `unknown`。
+LogPlatform _currentLogPlatform() {
+  if (Platform.isAndroid) return LogPlatform.android;
+  if (Platform.isIOS) return LogPlatform.ios;
+  if (Platform.isWindows) return LogPlatform.windows;
+  if (Platform.isMacOS) return LogPlatform.macos;
+  if (Platform.isLinux) return LogPlatform.linux;
+  return LogPlatform.unknown;
 }
 
 /// 启动装配壳：先展示加载页，首帧后异步装配运行时与控制器。
-class _BootstrapApp extends StatefulWidget {
-  const _BootstrapApp();
+class BootstrapApp extends StatefulWidget {
+  const BootstrapApp({super.key, required this.logging});
+
+  /// 入口日志装配：启动壳与运行时装配共享同一 logger 实例。
+  final ReaderEntryLogging logging;
 
   @override
-  State<_BootstrapApp> createState() => _BootstrapAppState();
+  State<BootstrapApp> createState() => _BootstrapAppState();
 }
 
-class _BootstrapAppState extends State<_BootstrapApp> {
+class _BootstrapAppState extends State<BootstrapApp> {
   bool _loading = true;
   Object? _error;
   AppRuntime? _runtime;
@@ -76,8 +187,22 @@ class _BootstrapAppState extends State<_BootstrapApp> {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      unawaited(_bootstrap());
+      unawaited(_startLoggingThenBootstrap());
     });
+  }
+
+  /// 首帧后：先恢复日志授权并发 `APP_STARTED`，再装配运行时；重试只重跑装配。
+  Future<void> _startLoggingThenBootstrap() async {
+    await widget.logging.startAfterFirstFrame();
+    if (!mounted) return;
+    await _bootstrap();
+  }
+
+  @override
+  void dispose() {
+    // 入口独占日志实例的关闭权：启动壳卸载时兜底限时关闭（幂等）。
+    unawaited(widget.logging.closeWithTimeout());
+    super.dispose();
   }
 
   Future<void> _bootstrap() async {
@@ -101,8 +226,10 @@ class _BootstrapAppState extends State<_BootstrapApp> {
         navigatorKey: appNavigatorKey,
         // 生产装配显式启用 worker 求值：书源 JS 超时/取消可强制终止 worker
         // isolate，不阻塞主 isolate；测试不传配置即保持 inProcess。
-        config: const AppServicesConfig(
+        // 统一 logger 由入口日志装配注入，运行时与装配链共享同一实例。
+        config: AppServicesConfig(
           jsEvaluationMode: JsEvaluationMode.worker,
+          logger: widget.logging.bootstrap.logger,
         ),
       );
       final storage = await FileReaderStorage.createDefault();
@@ -204,6 +331,8 @@ class _BootstrapAppState extends State<_BootstrapApp> {
       });
     } catch (error, stack) {
       debugPrint('启动失败: $error\n$stack');
+      // 启动装配失败：经捕获器现有 logger 记录 BOOT_FAILED（固定分类，不带文本）。
+      widget.logging.recordBootFailure(error);
       appUpdateRuntime?.dispose();
       downloadManager?.dispose();
       // runtime 已创建但后续步骤失败：先关闭已建运行时，避免泄漏。
@@ -247,7 +376,7 @@ class _BootstrapAppState extends State<_BootstrapApp> {
   Widget build(BuildContext context) {
     final error = _error;
     if (error != null) {
-      return _StartupFailureApp(error: error, onRetry: _bootstrap);
+      return StartupFailureApp(onRetry: _bootstrap);
     }
     final runtime = _runtime;
     final controller = _readerController;
@@ -274,6 +403,7 @@ class _BootstrapAppState extends State<_BootstrapApp> {
       downloadStore: _downloadStore,
       agentController: agentController,
       appUpdateRuntime: _appUpdateRuntime,
+      logging: widget.logging,
       child: ReaderApp(
         controller: controller,
         importService: importService,
@@ -367,6 +497,7 @@ class _ReaderRoot extends StatefulWidget {
     required this.child,
     this.agentController,
     this.appUpdateRuntime,
+    required this.logging,
   });
 
   final AppRuntime runtime;
@@ -381,6 +512,8 @@ class _ReaderRoot extends StatefulWidget {
   final ReaderDownloadStore? downloadStore;
   final AgentIntegrationController? agentController;
   final AppUpdateRuntime? appUpdateRuntime;
+  /// 入口日志装配：退出/暂停时限时 flush/close（入口独占关闭权，幂等）。
+  final ReaderEntryLogging logging;
   final Widget child;
 
   @override
@@ -401,6 +534,7 @@ class _ReaderRootState extends State<_ReaderRoot> {
     _lifecycle = AppLifecycleListener(
       onExitRequested: _handleExitRequested,
       onResume: _handleResume,
+      onPause: _handlePause,
     );
     // 首帧后再初始化 Agent 接入（读取开关、必要时启动本地服务、刷新草案），
     // 不阻塞启动；初始化前控制器保持默认状态（enabled=false、草案为空）。
@@ -477,8 +611,14 @@ class _ReaderRootState extends State<_ReaderRoot> {
     widget.appUpdateRuntime?.scheduler.onAppResumed();
   }
 
+  /// 应用进入后台：限时 flush 已入队日志事件（不关闭记录器）。
+  void _handlePause() {
+    unawaited(widget.logging.flushWithTimeout());
+  }
+
   Future<AppExitResponse> _handleExitRequested() async {
     await _shutdown.close();
+    await widget.logging.closeWithTimeout();
     return AppExitResponse.exit;
   }
 
@@ -486,6 +626,7 @@ class _ReaderRootState extends State<_ReaderRoot> {
   void dispose() {
     _lifecycle.dispose();
     unawaited(_shutdown.close());
+    unawaited(widget.logging.closeWithTimeout());
     widget.agentController?.dispose();
     widget.appUpdateRuntime?.dispose();
     widget.downloadManager?.dispose();
@@ -496,18 +637,20 @@ class _ReaderRootState extends State<_ReaderRoot> {
   Widget build(BuildContext context) => widget.child;
 }
 
-/// 启动失败页：展示错误文本，提供重新装配的重试按钮。
-class _StartupFailureApp extends StatefulWidget {
-  const _StartupFailureApp({required this.error, required this.onRetry});
+/// 启动失败页回显的固定错误码（契约 6.5：不回显原始异常文本、堆栈或路径）。
+const String startupFailureCode = 'BOOT_FAILED';
 
-  final Object error;
+/// 启动失败页：只展示固定错误码与清理说明，提供重新装配的重试按钮。
+class StartupFailureApp extends StatefulWidget {
+  const StartupFailureApp({super.key, required this.onRetry});
+
   final Future<void> Function() onRetry;
 
   @override
-  State<_StartupFailureApp> createState() => _StartupFailureAppState();
+  State<StartupFailureApp> createState() => _StartupFailureAppState();
 }
 
-class _StartupFailureAppState extends State<_StartupFailureApp> {
+class _StartupFailureAppState extends State<StartupFailureApp> {
   bool _retrying = false;
 
   Future<void> _retry() async {
@@ -534,7 +677,18 @@ class _StartupFailureAppState extends State<_StartupFailureApp> {
               children: <Widget>[
                 const Text('本地数据或服务初始化失败，请检查存储权限后重试。'),
                 const SizedBox(height: 12),
-                SelectableText('${widget.error}'),
+                const Wrap(
+                  alignment: WrapAlignment.center,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 8,
+                  runSpacing: 4,
+                  children: <Widget>[
+                    Text('错误码'),
+                    SelectableText(startupFailureCode),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                const Text('已清理本次启动创建的运行时资源。书架、下载和设置均已保留。'),
                 const SizedBox(height: 20),
                 FilledButton(
                   onPressed: _retrying ? null : _retry,

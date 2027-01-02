@@ -1,5 +1,11 @@
+import 'dart:async';
+import 'dart:io';
+
 import '../contracts/source_http_client.dart';
 import '../engine/dart_io_source_http_client.dart';
+import '../logging/app_logger.dart';
+import '../logging/log_context.dart';
+import '../logging/log_event.dart';
 import 'http_log_store.dart';
 import 'source_diagnostic_context.dart';
 import 'source_diagnostic_models.dart';
@@ -30,17 +36,67 @@ import 'source_operation_log.dart';
 /// HTTP 记录编号时，还会向该上下文追加一条 [SourceDiagnosticRequest]：
 /// 仅含记录编号、脱敏 URL（[SourceDiagnosticSanitizer.safeUrl]）、状态码与
 /// 耗时；记录关闭时不追加（不采集 HTTP 元数据）。
+///
+/// 可选注入 [AppLogger] 后，每次成功写入 [HttpLogStore] 的请求还会向统一
+/// 结构化日志投影一条 `HTTP_COMPLETED` 摘要事件：只写契约允许的
+/// `requestId` / `taskId` / `statusCode` / `durationMs` / `errorCategory`，
+/// 绝不复制完整 [HttpLogEntry]、URL、方法、请求头、正文或异常文本。默认
+/// [NoopLogger.instance] 不产生任何事件；`recording=false` 时同样不投影。
 class LoggingSourceHttpClient implements SourceHttpClient {
-  LoggingSourceHttpClient({required this.inner, required this.logStore});
+  LoggingSourceHttpClient({
+    required this.inner,
+    required this.logStore,
+    AppLogger? logger,
+  }) : logger = logger ?? NoopLogger.instance;
 
   final SourceHttpClient inner;
   final HttpLogStore logStore;
+
+  /// 统一结构化日志记录器（默认 [NoopLogger.instance]，未启用时无副作用）。
+  final AppLogger logger;
 
   static final RegExp _methodPattern = RegExp(r'^[A-Z]{1,10}$');
   static final RegExp _hostSafePattern = RegExp(r'[^A-Za-z0-9.\-:\[\]]');
 
   @override
   Future<SourceResponse> send(SourceRequest request) async {
+    // 契约第 7 节：requestId 在每次逻辑请求开始时生成一次，并绑定到当前
+    // Zone，供本次请求内的其它事件复用。未启用统一日志（Noop）或记录关闭
+    // 时保持原样执行：不创建上下文、不产生事件。
+    if (logger is NoopLogger) {
+      return _send(request);
+    }
+    if (!_isRecording()) {
+      return _send(request);
+    }
+    String? requestId;
+    LogContext? requestContext;
+    try {
+      requestId = LogContext.generateRequestId();
+      final parent = LogContext.current ?? LogContext.root();
+      requestContext = parent.forRequest(requestId);
+    } catch (_) {
+      // 关联 ID 生成失败不得影响正常请求。
+      requestId = null;
+      requestContext = null;
+    }
+    if (requestContext == null) {
+      return _send(request);
+    }
+    return LogContext.run(
+      requestContext,
+      () => _send(request, requestId: requestId),
+    );
+  }
+
+  /// 真正的请求发送与既有 HTTP 日志记录流程。
+  ///
+  /// [send] 只在需要时外包一层 [LogContext] 作用域，不改变请求/响应或
+  /// 异常抛出语义。
+  Future<SourceResponse> _send(
+    SourceRequest request, {
+    String? requestId,
+  }) async {
     final stopwatch = Stopwatch()..start();
     final SourceResponse response;
     try {
@@ -57,6 +113,7 @@ class LoggingSourceHttpClient implements SourceHttpClient {
         durationMs: stopwatch.elapsedMilliseconds,
         error: error,
         diagnostics: _takeDiagnostics(request),
+        requestId: requestId,
       );
       recordWatch.stop();
       SourceOperationLog.mark(
@@ -77,6 +134,7 @@ class LoggingSourceHttpClient implements SourceHttpClient {
       responseHeaders: response.headers,
       responseBody: _responseBody(response),
       diagnostics: _takeDiagnostics(request),
+      requestId: requestId,
     );
     recordWatch.stop();
     SourceOperationLog.mark(
@@ -107,6 +165,7 @@ class LoggingSourceHttpClient implements SourceHttpClient {
     String? responseBody,
     Object? error,
     SourceRequestDiagnostics? diagnostics,
+    String? requestId,
   }) {
     // 记录关闭：只留固定标记，方法 / 主机 / 状态码 / 耗时一律不落日志。
     if (!_isRecording()) {
@@ -117,6 +176,7 @@ class LoggingSourceHttpClient implements SourceHttpClient {
     final metadata = _diagnosticsMetadata(diagnostics);
     int? httpLogId;
     String recordTag;
+    var recorded = false;
     try {
       final entry = logStore.record(
         method: request.method,
@@ -132,9 +192,18 @@ class LoggingSourceHttpClient implements SourceHttpClient {
       );
       httpLogId = entry?.id;
       recordTag = entry == null ? _recordClosed : '记录#${entry.id}';
+      recorded = entry != null;
     } catch (_) {
       // 存储侧异常不得连带吞掉操作日志事件。
       recordTag = _recordClosed;
+    }
+    if (recorded) {
+      _emitCompletedEvent(
+        requestId: requestId,
+        statusCode: statusCode,
+        durationMs: durationMs,
+        error: error,
+      );
     }
     try {
       SourceOperationLog.mark(
@@ -156,6 +225,117 @@ class LoggingSourceHttpClient implements SourceHttpClient {
         durationMs: durationMs,
       );
     }
+  }
+
+  /// 把一次已成功写入 [HttpLogStore] 的请求投影为 `HTTP_COMPLETED` 摘要事件。
+  ///
+  /// 只写契约白名单字段（`requestId`、`taskId`、`statusCode`、`durationMs`、
+  /// `errorCategory`），不复制 [HttpLogEntry]、URL、方法、请求/响应头、正文、
+  /// metadata 或异常文本。级别按契约 6.4：
+  /// - 无响应（`statusCode == null`）→ `statusCode: 0`、`error`，错误类别取
+  ///   既有固定类别映射（无映射为 `unknown`）；
+  /// - 4xx/5xx → `warn`，`errorCategory: http`；
+  /// - 其余 → `info`，省略错误类别。
+  ///
+  /// 统一日志属于旁路：事件构造、校验或 `logger.emit` 的异常全部吞掉，不影响
+  /// 请求结果、既有 HTTP 日志或原异常抛出语义。
+  void _emitCompletedEvent({
+    required String? requestId,
+    required int? statusCode,
+    required int durationMs,
+    required Object? error,
+  }) {
+    if (logger is NoopLogger) return;
+    try {
+      final effectiveStatus = statusCode ?? 0;
+      final LogLevel level;
+      final LogErrorCategory? errorCategory;
+      if (effectiveStatus == 0) {
+        level = LogLevel.error;
+        errorCategory = _categoryForError(error);
+      } else if (effectiveStatus >= 400 && effectiveStatus <= 599) {
+        level = LogLevel.warn;
+        errorCategory = LogErrorCategory.http;
+      } else {
+        level = LogLevel.info;
+        errorCategory = null;
+      }
+      final context = LogContext.current;
+      final event = LogEvent.httpCompleted(
+        level: level,
+        // 只使用本次请求开始时生成的 requestId；记录在请求中途被打开时
+        // 才回退到新生成，绝不借用外层作用域的 requestId。
+        requestId: requestId ?? LogContext.generateRequestId(),
+        statusCode: effectiveStatus,
+        durationMs: durationMs,
+        taskId: context?.taskId,
+        errorCategory: errorCategory,
+      );
+      logger.emit(event);
+    } catch (_) {
+      // 统一日志失败不得影响正常请求/响应流程。
+    }
+  }
+
+  /// 按契约 6.2/6.4 把既有 `SourceOperationLog` 固定错误类别映射为
+  /// [LogErrorCategory]（分类规则与 `source_operation_log.dart` 的
+  /// `_classifyError` 保持一致）；只返回固定枚举，绝不返回异常文本。
+  static LogErrorCategory _categoryForError(Object? error) {
+    if (error == null) return LogErrorCategory.unknown;
+    if (error is TimeoutException) return LogErrorCategory.timeout;
+    if (error is HandshakeException || error is TlsException) {
+      return LogErrorCategory.tls;
+    }
+    if (error is SocketException) {
+      final osError = error.osError;
+      if (osError != null) {
+        final code = osError.errorCode;
+        if (code == 110) return LogErrorCategory.timeout;
+        if (code == 111) return LogErrorCategory.refused;
+        if (code == 104 || code == 32 || code == 54) {
+          return LogErrorCategory.reset;
+        }
+        if (code == 101 || code == 113) {
+          return LogErrorCategory.unreachable;
+        }
+      }
+      final message = error.message.toLowerCase();
+      if (message.contains('header')) return LogErrorCategory.beforeHeader;
+      if (message.contains('failed host lookup') ||
+          message.contains('no address associated') ||
+          message.contains('nodename nor servname') ||
+          message.contains('name or service not known') ||
+          message.contains('temporary failure in name resolution')) {
+        return LogErrorCategory.dns;
+      }
+      if (message.contains('connection reset') ||
+          message.contains('reset by peer')) {
+        return LogErrorCategory.reset;
+      }
+      if (message.contains('connection refused')) {
+        return LogErrorCategory.refused;
+      }
+      if (message.contains('network is unreachable') ||
+          message.contains('no route to host')) {
+        return LogErrorCategory.unreachable;
+      }
+      if (message.contains('timed out') || message.contains('timeout')) {
+        return LogErrorCategory.timeout;
+      }
+      return LogErrorCategory.connection;
+    }
+    if (error is HttpException) {
+      final message = error.message.toLowerCase();
+      if (message.contains('header')) return LogErrorCategory.beforeHeader;
+      if (message.contains('connection closed') ||
+          message.contains('connection terminated') ||
+          message.contains('broken pipe')) {
+        return LogErrorCategory.interrupted;
+      }
+      return LogErrorCategory.http;
+    }
+    if (error is FormatException) return LogErrorCategory.parse;
+    return LogErrorCategory.unknown;
   }
 
   /// 把本次请求的脱敏线索追加到当前操作诊断上下文；无上下文时不做任何事。

@@ -1,0 +1,109 @@
+ M THIRD_PARTY_NOTICES.md
+ M apps/reader/android/app/src/main/AndroidManifest.xml
+ M apps/reader/lib/app/app_runtime.dart
+ M apps/reader/lib/core/platform/platform_capabilities.dart
+ M apps/reader/lib/core/services/app_services.dart
+ M apps/reader/lib/core/services/discover_catalog_cache.dart
+ M apps/reader/lib/core/services/logging_source_http_client.dart
+ M apps/reader/lib/core/services/rule_preview_service.dart
+ M apps/reader/lib/core/services/source_debugger.dart
+ M apps/reader/lib/core/services/source_diagnostic_models.dart
+ M apps/reader/lib/core/services/source_diagnostic_store.dart
+ M apps/reader/lib/core/services/source_issue_queue.dart
+ M apps/reader/lib/core/services/source_operation_log.dart
+ M apps/reader/lib/features/reader/data/reader_content_repository.dart
+ M apps/reader/lib/features/reader/data/reader_controller.dart
+ M apps/reader/lib/features/reader/presentation/add_source_dialog.dart
+ M apps/reader/lib/features/reader/presentation/book_detail_page.dart
+ M apps/reader/lib/features/reader/presentation/book_search_page.dart
+ M apps/reader/lib/features/reader/presentation/book_source_editor.dart
+ M apps/reader/lib/features/reader/presentation/book_sources_page.dart
+ M apps/reader/lib/features/reader/presentation/discover_page.dart
+ M apps/reader/lib/features/reader/presentation/reader_page.dart
+ M apps/reader/lib/features/reader/presentation/reader_shell.dart
+ M apps/reader/lib/features/reader/presentation/region_status.dart
+ M apps/reader/lib/features/reader/presentation/settings_data_about_section.dart
+ M apps/reader/lib/features/reader/presentation/settings_preferences_section.dart
+ M apps/reader/lib/features/reader/presentation/settings_route.dart
+ M apps/reader/lib/features/reader/presentation/shelf_page.dart
+ M apps/reader/lib/features/reader/presentation/source_actions_dialog.dart
+ M apps/reader/lib/features/reader/speech/cast_store.dart
+ M apps/reader/lib/main.dart
+ M apps/reader/lib/services/agent/source_draft_models.dart
+ M apps/reader/lib/services/agent/source_draft_service.dart
+ M apps/reader/lib/services/agent_host/source_generation_sop.dart
+ M apps/reader/lib/services/mcp/mcp_server.dart
+ M apps/reader/lib/services/mcp/mcp_tools.dart
+ M apps/reader/test/app/app_exit_test.dart
+ M apps/reader/test/app/app_runtime_test.dart
+ M apps/reader/test/core/engine/system_proxy/system_proxy_provider_test.dart
+ M apps/reader/test/core/platform/platform_capabilities_test.dart
+ M apps/reader/test/core/services/app_services_test.dart
+ M apps/reader/test/core/services/rule_preview_service_test.dart
+ M apps/reader/test/core/services/source_debugger_test.dart
+ M apps/reader/test/core/services/source_diagnostic_models_test.dart
+ M apps/reader/test/core/services/source_diagnostic_store_test.dart
+ M apps/reader/test/core/services/source_issue_queue_test.dart
+ M apps/reader/test/core/services/source_operation_log_test.dart
+ M apps/reader/test/features/reader/ai_assistant_tab_test.dart
+ M apps/reader/test/features/reader/cast_store_test.dart
+ M apps/reader/test/features/reader/discover_catalog_cache_test.dart
+ M apps/reader/test/features/reader/discover_page_test.dart
+ M apps/reader/test/features/reader/reader_shell_navigation_test.dart
+ M apps/reader/test/features/reader/settings_data_about_test.dart
+ M apps/reader/test/features/reader/settings_preferences_test.dart
+ M apps/reader/test/features/reader/settings_route_test.dart
+ M apps/reader/test/features/reader/shelf_page_test.dart
+ M apps/reader/test/integration/agent_loopback_test.dart
+ M apps/reader/test/services/agent/source_draft_service_test.dart
+ M apps/reader/test/services/agent_host/source_generation_sop_test.dart
+ M apps/reader/test/services/mcp/mcp_diagnostic_tools_test.dart
+ M apps/reader/test/services/mcp/mcp_server_test.dart
+ M apps/reader/test/services/mcp/mcp_test_support.dart
+ M apps/reader/test/services/mcp/mcp_tools_test.dart
+ M docs/agent-integration.md
+ M docs/design/modu-ui-handoff/flows.json
+ M docs/design/modu-ui-handoff/prototype/js/01-data.js
+ M docs/design/modu-ui-handoff/prototype/js/03-discover.js
+ M docs/design/modu-ui-handoff/prototype/js/06-sources.js
+ M docs/design/modu-ui-handoff/settings-module/README.md
+ M docs/design/modu-ui-handoff/settings-module/index.html
+ M docs/design/modu-ui-handoff/visual-spec.md
+ M docs/design/platform-adaptation-layer.md
+ M docs/platform-feature-gap.md
+ M docs/platform-matrix.md
+ M docs/versions/README.md
+ M docs/versions/icu-live-acceptance/README.md
+ M docs/versions/modu-ui-handoff/flow-coverage.md
+?? .cohub/
+?? .openidea/
+?? apps/reader/.flutter_tool_state
+?? apps/reader/lib/app/global_error_capture.dart
+?? apps/reader/lib/app/logging_bootstrap.dart
+?? apps/reader/lib/core/logging/
+?? apps/reader/lib/features/logs/
+?? apps/reader/lib/features/reader/presentation/source_diagnostics/
+?? apps/reader/lib/features/reader/presentation/speech_panel.dart
+?? apps/reader/lib/features/reader/speech/flutter_tts_engine.dart
+?? apps/reader/lib/features/reader/speech/speech_colors.dart
+?? apps/reader/lib/features/reader/speech/speech_controller.dart
+?? apps/reader/lib/features/reader/speech/tts_engine.dart
+?? apps/reader/test/app/global_error_capture_test.dart
+?? apps/reader/test/app/logging_bootstrap_test.dart
+?? apps/reader/test/app/main_entry_test.dart
+?? apps/reader/test/core/logging/
+?? apps/reader/test/core/services/logging_source_http_client_test.dart
+?? apps/reader/test/features/logs/
+?? apps/reader/test/features/reader/flutter_tts_engine_test.dart
+?? apps/reader/test/features/reader/reader_speech_panel_test.dart
+?? apps/reader/test/features/reader/reader_speech_reading_test.dart
+?? apps/reader/test/features/reader/source_diagnostic_action_test.dart
+?? apps/reader/test/features/reader/speech_controller_test.dart
+?? apps/reader/test/features/reader/tts_engine_test.dart
+?? apps/reader/test/services/mcp/mcp_debug_strict_test.dart
+?? docs/design/modu-ui-handoff/discover-lazy/
+?? docs/design/modu-ui-handoff/local-diagnostics/
+?? docs/design/modu-ui-handoff/multi-role-reading/
+?? docs/evidence/local-diagnostics/
+?? docs/versions/local-diagnostics/
+?? docs/versions/multi-role-reading/

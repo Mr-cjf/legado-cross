@@ -355,6 +355,7 @@ void main() {
         appUpdateInstall: CapabilityStatus.available,
         sourceLoginExternal: CapabilityStatus.planned,
         systemProxyRead: CapabilityStatus.unavailable,
+        diagnosticsSave: CapabilityStatus.available,
       );
       expect(createSystemProxyReader(caps), isA<NoopProxyReader>());
     });

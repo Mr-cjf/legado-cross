@@ -24,6 +24,7 @@ Map<String, String> _snapshot(PlatformCapabilities caps) {
     'appUpdateInstall': caps.appUpdateInstall.name,
     'sourceLoginExternal': caps.sourceLoginExternal.name,
     'systemProxyRead': caps.systemProxyRead.name,
+    'diagnosticsSave': caps.diagnosticsSave.name,
   };
 }
 
@@ -53,6 +54,7 @@ void main() {
               'appUpdateInstall': 'available',
               'sourceLoginExternal': 'available',
               'systemProxyRead': 'available',
+              'diagnosticsSave': 'available',
             },
           ),
           (
@@ -69,6 +71,7 @@ void main() {
               'appUpdateInstall': 'unavailable',
               'sourceLoginExternal': 'planned',
               'systemProxyRead': 'unavailable',
+              'diagnosticsSave': 'available',
             },
           ),
           (
@@ -85,6 +88,7 @@ void main() {
               'appUpdateInstall': 'available',
               'sourceLoginExternal': 'planned',
               'systemProxyRead': 'available',
+              'diagnosticsSave': 'available',
             },
           ),
           (
@@ -101,6 +105,7 @@ void main() {
               'appUpdateInstall': 'available',
               'sourceLoginExternal': 'planned',
               'systemProxyRead': 'available',
+              'diagnosticsSave': 'planned',
             },
           ),
           (
@@ -117,6 +122,7 @@ void main() {
               'appUpdateInstall': 'available',
               'sourceLoginExternal': 'planned',
               'systemProxyRead': 'available',
+              'diagnosticsSave': 'available',
             },
           ),
           (
@@ -133,6 +139,7 @@ void main() {
               'appUpdateInstall': 'planned',
               'sourceLoginExternal': 'planned',
               'systemProxyRead': 'planned',
+              'diagnosticsSave': 'unavailable',
             },
           ),
           (
@@ -149,6 +156,7 @@ void main() {
               'appUpdateInstall': 'planned',
               'sourceLoginExternal': 'planned',
               'systemProxyRead': 'planned',
+              'diagnosticsSave': 'unavailable',
             },
           ),
           (
@@ -165,6 +173,7 @@ void main() {
               'appUpdateInstall': 'planned',
               'sourceLoginExternal': 'planned',
               'systemProxyRead': 'planned',
+              'diagnosticsSave': 'unavailable',
             },
           ),
           (
@@ -181,6 +190,7 @@ void main() {
               'appUpdateInstall': 'unavailable',
               'sourceLoginExternal': 'unavailable',
               'systemProxyRead': 'unavailable',
+              'diagnosticsSave': 'unavailable',
             },
           ),
         ];
@@ -214,6 +224,7 @@ void main() {
           caps.appUpdateInstall,
           caps.sourceLoginExternal,
           caps.systemProxyRead,
+          caps.diagnosticsSave,
         ].any((status) => status.isAvailable),
         isFalse,
       );
@@ -253,6 +264,112 @@ void main() {
           );
         }
       }
+    });
+  });
+
+  group('诊断包保存能力位（diagnosticsSave）', () {
+    test(
+      'Android/iOS/Windows/Linux：代码支持 file_picker.saveFile（运行待验证）→ available',
+      () {
+        for (final platform in <PlatformId>[
+          PlatformId.android,
+          PlatformId.ios,
+          PlatformId.windows,
+          PlatformId.linux,
+        ]) {
+          final caps = PlatformCapabilities.forPlatform(platform);
+          expect(
+            caps.diagnosticsSave,
+            CapabilityStatus.available,
+            reason: '${platform.name} 的 diagnosticsSave',
+          );
+          expect(
+            caps.diagnosticsSave.isAvailable,
+            isTrue,
+            reason: '${platform.name} 的 diagnosticsSave.isAvailable',
+          );
+        }
+      },
+    );
+
+    test('macOS：源码支持但 read-only entitlements 阻断 → planned', () {
+      for (final formFactor in <TargetFormFactor?>[
+        null,
+        TargetFormFactor.desktop,
+      ]) {
+        final caps = PlatformCapabilities.forPlatform(
+          PlatformId.macos,
+          formFactor: formFactor,
+        );
+        expect(
+          caps.diagnosticsSave,
+          CapabilityStatus.planned,
+          reason: 'macos(${formFactor?.name ?? 'default'}) 的 diagnosticsSave',
+        );
+        expect(caps.diagnosticsSave.isAvailable, isFalse);
+      }
+    });
+
+    test('HarmonyOS（phone/tablet/2in1）：未适配 → unavailable（P0 禁用导出）', () {
+      for (final formFactor in <TargetFormFactor?>[
+        null,
+        TargetFormFactor.tablet,
+        TargetFormFactor.twoInOne,
+      ]) {
+        final caps = PlatformCapabilities.forPlatform(
+          PlatformId.ohos,
+          formFactor: formFactor,
+        );
+        expect(
+          caps.diagnosticsSave,
+          CapabilityStatus.unavailable,
+          reason: 'ohos(${formFactor?.name ?? 'default'}) 的 diagnosticsSave',
+        );
+        expect(caps.diagnosticsSave.isAvailable, isFalse);
+      }
+    });
+
+    test('unknown：保守降级 unavailable', () {
+      expect(
+        PlatformCapabilities.forPlatform(PlatformId.unknown).diagnosticsSave,
+        CapabilityStatus.unavailable,
+      );
+    });
+
+    test('三态到诊断码映射（消费侧约定）：available 无诊断码，planned/unavailable 复用既有诊断码', () {
+      String? codeFor(CapabilityStatus status) => switch (status) {
+        CapabilityStatus.available => null,
+        CapabilityStatus.planned =>
+          PlatformDiagnosticCode.platformCapabilityPlanned,
+        CapabilityStatus.unavailable =>
+          PlatformDiagnosticCode.platformCapabilityUnavailable,
+      };
+
+      expect(codeFor(CapabilityStatus.available), isNull);
+      expect(codeFor(CapabilityStatus.planned), 'platform_capability_planned');
+      expect(
+        codeFor(CapabilityStatus.unavailable),
+        'platform_capability_unavailable',
+      );
+
+      expect(
+        codeFor(
+          PlatformCapabilities.forPlatform(PlatformId.android).diagnosticsSave,
+        ),
+        isNull,
+      );
+      expect(
+        codeFor(
+          PlatformCapabilities.forPlatform(PlatformId.macos).diagnosticsSave,
+        ),
+        'platform_capability_planned',
+      );
+      expect(
+        codeFor(
+          PlatformCapabilities.forPlatform(PlatformId.ohos).diagnosticsSave,
+        ),
+        'platform_capability_unavailable',
+      );
     });
   });
 
@@ -376,6 +493,7 @@ void main() {
       appUpdateInstall: CapabilityStatus.available,
       sourceLoginExternal: CapabilityStatus.planned,
       systemProxyRead: CapabilityStatus.available,
+      diagnosticsSave: CapabilityStatus.available,
     );
     expect(caps.platform, PlatformId.linux);
     expect(caps.formFactor, TargetFormFactor.desktop);
