@@ -114,6 +114,9 @@ class ReaderContentRepository {
   final ReaderStorage _storage;
   final AppServices? _services;
 
+  /// 注入的应用服务（含诊断存储与书源问题待办队列）；未注入时为 null。
+  AppServices? get services => _services;
+
   /// 图片预取使用的统一图片服务（可注入）。
   ///
   /// 为 null 时不预取图片（兼容现有测试与嵌入场景）；生产装配在 main.dart
