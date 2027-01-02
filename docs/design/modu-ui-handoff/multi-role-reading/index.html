@@ -315,6 +315,87 @@ select:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 }
 .toast.show{opacity:1;transform:translate(-50%,0)}
 
+/* ---------- 语音服务（新增） ---------- */
+.reader .vsheet,.reader.open .vsheet{transform:translate(-50%,104%);visibility:hidden;pointer-events:none;transition:transform .32s cubic-bezier(.38,0,.22,1),visibility 0s linear .32s}
+html[data-tier="desktop"] .reader .vsheet,html[data-tier="desktop"] .reader.open .vsheet{transform:translateX(104%)}
+.reader.vopen .vsheet{transform:translate(-50%,0);visibility:visible;pointer-events:auto;transition:transform .32s cubic-bezier(.38,0,.22,1),visibility 0s}
+html[data-tier="desktop"] .reader.vopen .vsheet{transform:translateX(0)}
+.vsheet{z-index:40}
+.reader.open .vscrim{opacity:0;pointer-events:none}
+.reader.vopen .vscrim{opacity:1;pointer-events:auto}
+.vscrim{z-index:35}
+
+.lab-sel{width:auto;min-width:172px;min-height:34px;font-size:12.5px;background-color:#16211c;border-color:var(--lab-line);color:var(--lab-ink);padding:5px 26px 5px 10px}
+.lab-sel:focus-visible{outline:2px solid #6f9c84;outline-offset:2px}
+
+.vs-sum{display:flex;align-items:flex-start;gap:10px;border:1px solid var(--line);border-radius:12px;background:var(--bg);padding:8px 8px 8px 12px}
+.vs-sum .dot{width:8px;height:8px;border-radius:50%;background:var(--ok);margin-top:7px;flex:none}
+.vs-sum-txt{flex:1;min-width:0;padding:4px 0}
+.vs-sum-txt p{margin:0;font-size:12.5px;line-height:1.5;font-weight:600;color:var(--ink)}
+.vs-sum-txt p+p{margin-top:2px;font-size:11.5px;font-weight:400;color:var(--muted)}
+.vs-sum.warn .dot,.vs-sum.err .dot,.vs-sum.idle .dot{background:var(--accent)}
+.vs-sum.load .dot{background:var(--muted);animation:blink 1s ease-in-out infinite}
+@keyframes blink{50%{opacity:.25}}
+
+.btn-mini{min-height:44px;padding:0 14px;border-radius:10px;border:1px solid var(--line);background:var(--surface);color:var(--accent);font-size:12.5px;font-weight:700;cursor:pointer;flex:none;white-space:nowrap;transition:background-color .18s ease}
+.btn-mini:hover{background:var(--hl)}
+.btn-mini.solid{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
+.btn-mini.solid:hover{background:var(--accent);opacity:.92}
+
+.svc-list{display:flex;flex-direction:column;gap:8px}
+.svc{display:flex;align-items:flex-start;gap:10px;width:100%;text-align:left;border:1px solid var(--line);border-radius:12px;background:var(--bg);color:var(--ink);padding:10px 12px;min-height:56px;cursor:pointer;transition:background-color .18s ease,border-color .18s ease}
+.svc:hover{background:var(--wash)}
+.svc.on{border-color:var(--accent);background:var(--hl)}
+.svc-radio{width:16px;height:16px;border-radius:50%;border:2px solid var(--muted);margin-top:3px;flex:none;position:relative}
+.svc.on .svc-radio{border-color:var(--accent)}
+.svc.on .svc-radio::after{content:"";position:absolute;inset:3px;border-radius:50%;background:var(--accent)}
+.svc-main{flex:1;min-width:0}
+.svc-main b{display:block;font-size:14px;font-weight:700;color:var(--ink)}
+.svc-main span{display:block;font-size:11.5px;line-height:1.5;color:var(--muted);margin-top:2px}
+.chip{font-size:10.5px;font-weight:700;padding:2px 8px;border-radius:999px;background:var(--wash);color:var(--muted);white-space:nowrap;flex:none;margin-top:2px}
+.chip.ok{background:rgba(63,125,87,.16);color:var(--ok)}
+.chip.warn,.chip.err{background:var(--hl);color:var(--accent)}
+
+.vstatus{display:flex;align-items:flex-start;gap:10px;border:1px solid var(--line);border-radius:12px;background:var(--bg);padding:10px 12px;margin-top:10px}
+.vstatus .dot{width:8px;height:8px;border-radius:50%;background:var(--ok);margin-top:6px;flex:none}
+.vstatus>div{flex:1;min-width:0}
+.vstatus p{margin:0;font-size:12.5px;line-height:1.55;font-weight:600;color:var(--ink)}
+.vstatus p+p{margin-top:2px;font-size:11.5px;font-weight:400;color:var(--muted)}
+.vstatus.warn,.vstatus.err{border-color:var(--accent)}
+.vstatus.warn .dot,.vstatus.err .dot{background:var(--accent)}
+.vstatus.load .dot{background:var(--muted);animation:blink 1s ease-in-out infinite}
+
+.vcard{border:1px solid var(--line);border-radius:12px;background:var(--bg);padding:12px;margin-top:10px}
+.vcard h4{margin:0 0 4px;font-size:13px;font-weight:700;color:var(--ink)}
+.vcard p{margin:0;font-size:11.5px;line-height:1.6;color:var(--muted)}
+.vcard .acts{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.vcard.privacy{border-color:var(--accent);background:var(--hl)}
+.vcard.privacy p{color:var(--ink)}
+.vcard .field{margin-top:10px}
+
+.sec-note{font-size:11px;font-weight:600;color:var(--muted);letter-spacing:.2px}
+.vlist{display:flex;flex-direction:column;gap:6px}
+.vrow{display:flex;align-items:center;gap:4px;border:1px solid var(--line);border-radius:10px;background:var(--bg);padding:2px 2px 2px 4px}
+.vrow.on{border-color:var(--accent);background:var(--hl)}
+.vpick{flex:1;min-width:0;display:flex;align-items:center;gap:8px;background:transparent;border:0;padding:6px 8px;min-height:44px;cursor:pointer;text-align:left;color:inherit}
+.vname{flex:1;min-width:0;font-size:13px;font-weight:600;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.vtag{font-size:10.5px;font-weight:700;color:var(--muted);background:var(--wash);border-radius:999px;padding:2px 7px;white-space:nowrap;flex:none}
+
+.pack{border:1px solid var(--line);border-radius:12px;background:var(--bg);padding:12px;margin-top:8px}
+.pack-top{display:flex;align-items:flex-start;gap:8px}
+.pack-top b{flex:1;min-width:0;font-size:13.5px;font-weight:700;color:var(--ink);line-height:1.4}
+.pack-meta{margin:4px 0 0;font-size:11.5px;line-height:1.6;color:var(--muted)}
+.pack-bar{height:6px;border-radius:3px;background:var(--line);overflow:hidden;margin-top:10px}
+.pack-bar i{display:block;height:100%;background:var(--accent);border-radius:3px;transition:width .3s linear}
+.pack .acts{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px;align-items:center}
+.pct{font-size:11.5px;font-weight:700;color:var(--muted);font-variant-numeric:tabular-nums;min-width:38px;text-align:right}
+.skel{height:12px;border-radius:6px;background:var(--line);opacity:.75;animation:blink 1.2s ease-in-out infinite;margin:10px 0}
+.skel.w60{width:60%}
+.skel.w80{width:80%}
+
+.pref-btn{width:100%;text-align:left;font:inherit;color:inherit;cursor:pointer;background:transparent;border:0;border-bottom:1px solid var(--line)}
+.pref-btn:hover{background:var(--wash)}
+
 @media (max-width:480px){
   .stage{padding:18px 8px 48px}
   html[data-tier="phone"] .device{width:min(390px,calc(100vw - 16px))}
@@ -377,6 +458,22 @@ select:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
           <button type="button" data-key="paper" data-set="night" aria-pressed="false"><span class="dot" style="background:#101319"></span>夜间</button>
         </div>
       </div>
+      <div class="ctl"><span class="ctl-label">语音状态</span>
+        <select id="vstateSel" class="lab-sel" aria-label="预览语音服务状态">
+          <option value="edgeReady">Edge 就绪</option>
+          <option value="privacy">未同意隐私</option>
+          <option value="netFail">无网络</option>
+          <option value="rateLimit">Edge 限流 / 失败</option>
+          <option value="keyInvalid">Key 无效</option>
+          <option value="packMissing">离线包未下载</option>
+          <option value="downloading">离线包下载中</option>
+          <option value="installed">离线包已安装</option>
+          <option value="packCorrupt">离线包损坏</option>
+          <option value="noChinese">系统无中文语音</option>
+          <option value="loading">正在加载</option>
+          <option value="allDown">全部不可用 → 静音跟读</option>
+        </select>
+      </div>
       <div class="ctl"><span class="ctl-label">状态</span>
         <div class="seg" role="group" aria-label="预览空态与异常态">
           <button type="button" data-key="mode" data-set="normal" aria-pressed="true">标准</button>
@@ -386,7 +483,7 @@ select:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
         </div>
       </div>
     </div>
-    <p class="lab-note"><b>怎么试：</b>拖动语速滑块、改音色选单、改派当前句、切换「角色着色」开关；点底部菜单「多角色朗读」打开/关闭面板；点频段试听/更多可编辑角色（含校验）；点 × 收起面板可看阅读页小进度行与正文高亮；设置页与面板共享同一组设置。</p>
+    <p class="lab-note"><b>怎么试：</b>拖动语速滑块、改音色选单（含在线音色）、改派当前句、切换「角色着色」开关；点底部菜单「多角色朗读」打开/关闭面板；面板「语音服务 → 管理」打开语音服务设置（切换服务、同意隐私、试听音色、下载/暂停/删除离线语音包、重新检测系统语音）；「语音状态」下拉可切到未同意隐私、无网络、限流、Key 无效、离线包未下载/下载中/已安装/损坏、系统无中文语音、正在加载、全部不可用（静音跟读）。</p>
   </div>
 </header>
 
@@ -479,6 +576,20 @@ select:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
             </div>
           </div>
 
+          <!-- 语音服务摘要 -->
+          <div class="sec">
+            <h3>语音服务</h3>
+            <button type="button" class="link" data-act="open-voice">管理</button>
+          </div>
+          <div class="vs-sum" id="vsSum" role="status">
+            <span class="dot" aria-hidden="true"></span>
+            <div class="vs-sum-txt">
+              <p id="vsSumTitle">在线 · Edge 语音 · 就绪</p>
+              <p id="vsSumHint">中文 14 个音色 · 免密钥</p>
+            </div>
+            <button type="button" class="btn-mini" data-act="open-voice">设置</button>
+          </div>
+
           <!-- 角色与音色 -->
           <div class="sec">
             <h3>角色与音色</h3>
@@ -500,6 +611,18 @@ select:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
         </div>
       </aside>
 
+      <!-- 语音服务设置（手机/平板底部弹层，桌面右侧栏，叠在朗读面板之上） -->
+      <div class="scrim vscrim" data-act="close-voice" aria-hidden="true"></div>
+      <aside class="sheet vsheet" id="vsheet" aria-label="语音服务设置">
+        <div class="sheet-grip" aria-hidden="true"></div>
+        <div class="sheet-head">
+          <span class="bar-mark" aria-hidden="true"></span>
+          <h2>语音服务</h2>
+          <button type="button" class="close-btn" data-act="close-voice" aria-label="关闭语音服务设置" title="关闭"><svg class="icon"><use href="#i-close"></use></svg></button>
+        </div>
+        <div class="sheet-body" id="vsBody"></div>
+      </aside>
+
       <!-- 角色编辑弹层（重命名/别名/性别/类型） -->
       <div class="editor" id="editor" role="dialog" aria-modal="true" aria-labelledby="edTitle">
         <div class="editor-card">
@@ -510,6 +633,7 @@ select:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
             <label class="field"><span>性别</span><select id="edGender"><option value="male">男</option><option value="female">女</option><option value="unknown">未指定</option></select></label>
             <label class="field"><span>类型</span><select id="edKind"><option value="maleAdult">男声</option><option value="femaleAdult">女声</option><option value="child">童声</option><option value="elder">年长</option></select></label>
           </div>
+          <label class="field"><span>音色 <em>含在线音色</em></span><select id="edVoice" aria-label="角色音色"></select></label>
           <p class="ed-error" id="edError" role="alert"></p>
           <div class="ed-actions">
             <button type="button" class="btn-ghost" data-act="cancel-edit">取消</button>
@@ -563,8 +687,13 @@ select:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
             <div class="pref-main"><b>自动朗读下一章</b><span>本章读完自动续读下一章</span></div>
             <span class="switch"><input type="checkbox" id="autoNextSettings" aria-label="自动朗读下一章" checked><i></i></span>
           </div>
+          <button type="button" class="pref pref-btn" data-act="open-voice-settings">
+            <span class="pref-ico" aria-hidden="true"><svg class="icon"><use href="#i-volume"></use></svg></span>
+            <div class="pref-main"><b>语音服务</b><span>在线 Edge / 自定义服务 / 离线语音包 / 系统 TTS</span></div>
+            <span class="pref-state" id="svcSettingsState">Edge · 就绪</span>
+          </button>
         </div>
-        <p class="hint-inline">在阅读页底部菜单点<b>「多角色朗读」</b>打开朗读面板；面板中的播放控制、角色与音色、改派当前句都在那里。这里的三项设置与面板保持同一份值，重启后保留。</p>
+        <p class="hint-inline">在阅读页底部菜单点<b>「多角色朗读」</b>打开朗读面板；面板中的播放控制、语音服务、角色与音色、改派当前句都在那里。这里的三项设置与面板保持同一份值，重启后保留；点「语音服务」进入语音服务设置。</p>
       </div>
     </section>
 
@@ -625,7 +754,7 @@ select:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
   var state = {
     tier: 'phone', paper: 'paper', scene: 'reader', mode: 'normal',
     panelOpen: true, play: 'idle', index: 2, total: SENTENCES.length,
-    rate: 1.0, autoNext: true, castTint: false
+    rate: 1.0, autoNext: true, castTint: false, vopen: false, vstate: 'edgeReady'
   };
   var editing = null;
   var toastTimer = null;
@@ -654,16 +783,499 @@ select:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
     return Array.from(t).slice(0, max).join('') + '…';
   }
   function voiceLabelOf(c) {
-    var id = c.voiceId || c.kind;
-    for (var i = 0; i < VOICES.length; i++) if (VOICES[i][0] === id) return VOICES[i][1];
-    return KIND_LABEL[c.kind] || '男声';
+    return voiceLabel(c.voiceId || c.kind);
   }
+
   function toast(msg) {
     var el = $('#toast');
     el.textContent = msg;
     el.classList.add('show');
     clearTimeout(toastTimer);
     toastTimer = setTimeout(function () { el.classList.remove('show'); }, 1900);
+  }
+
+    /* ---------- 语音服务（新增）：数据 ---------- */
+  var EDGE_VOICES = [
+    ['zh-CN-XiaoxiaoNeural', '晓晓', 'zh-CN', '女声'],
+    ['zh-CN-XiaoyiNeural', '晓伊', 'zh-CN', '女声'],
+    ['zh-CN-YunjianNeural', '云健', 'zh-CN', '男声'],
+    ['zh-CN-YunxiNeural', '云希', 'zh-CN', '男声'],
+    ['zh-CN-YunxiaNeural', '云夏', 'zh-CN', '童声'],
+    ['zh-CN-YunyangNeural', '云扬', 'zh-CN', '播报男声'],
+    ['zh-CN-liaoning-XiaobeiNeural', '晓北', 'zh-CN', '东北话'],
+    ['zh-CN-shaanxi-XiaoniNeural', '晓妮', 'zh-CN', '陕西话'],
+    ['zh-HK-HiuGaaiNeural', '曉佳', 'zh-HK', '粤语女声'],
+    ['zh-HK-HiuMaanNeural', '曉曼', 'zh-HK', '粤语女声'],
+    ['zh-HK-WanLungNeural', '雲龍', 'zh-HK', '粤语男声'],
+    ['zh-TW-HsiaoChenNeural', '曉臻', 'zh-TW', '台湾女声'],
+    ['zh-TW-HsiaoYuNeural', '曉雨', 'zh-TW', '台湾女声'],
+    ['zh-TW-YunJheNeural', '雲哲', 'zh-TW', '台湾男声']
+  ];
+  var OPENAI_VOICES = [
+    ['alloy', 'Alloy', '中性'], ['echo', 'Echo', '男声'], ['fable', 'Fable', '中性'],
+    ['onyx', 'Onyx', '男声'], ['nova', 'Nova', '女声'], ['shimmer', 'Shimmer', '女声']
+  ];
+  var SYSTEM_VOICES = [
+    ['sys-huihui', 'Microsoft Huihui', 'zh-CN'],
+    ['sys-kangkang', 'Microsoft Kangkang', 'zh-CN'],
+    ['sys-yaoyao', 'Microsoft Yaoyao', 'zh-CN']
+  ];
+  var SERVICES = [
+    { id: 'edge', name: '在线 · Edge 语音', desc: '免费、免密钥；中文 14 个音色（简体 8 / 粤语 3 / 台湾 3）' },
+    { id: 'openai', name: '自定义 · OpenAI 兼容', desc: '自填 Base URL、模型与 API Key' },
+    { id: 'offline', name: '离线语音包', desc: '下载后在本机合成，朗读不联网' },
+    { id: 'system', name: '系统 TTS', desc: '使用设备自带的语音引擎' }
+  ];
+  var PACKS = [
+    { id: 'p-light', name: '中文女声 · 轻量', desc: '旁白与对白的基础女声', voices: 2, size: '38 MB', source: '公开模型仓库（示例）', license: 'Apache-2.0（示例）', voiceNames: ['离线女声 A', '离线女声 B'] },
+    { id: 'p-std', name: '中文多音色 · 标准', desc: '含男声、女声、童声与年长音色', voices: 8, size: '126 MB', source: '公开模型仓库（示例）', license: 'CC-BY-4.0（示例）', voiceNames: ['离线男声 A', '离线男声 B', '离线女声 A', '离线女声 B', '离线童声', '离线年长', '离线播报', '离线轻声'] },
+    { id: 'p-yue', name: '粤语 · 离线', desc: '粤语朗读包', voices: 3, size: '41 MB', source: '公开模型仓库（示例）', license: 'Apache-2.0（示例）', voiceNames: ['粤语女声 A', '粤语女声 B', '粤语男声 A'] }
+  ];
+  var PACK_LABEL = { none: '未下载', downloading: '下载中', paused: '已暂停', installed: '已安装', failed: '下载失败', corrupt: '损坏' };
+
+  var vs = {
+    service: 'edge',
+    onlineEnabled: true,
+    consent: false,
+    net: true,
+    edgeLimited: false,
+    keyValid: true,
+    loading: false,
+    sysZh: true,
+    sysEngine: '设备语音引擎（示例）',
+    openai: { base: 'https://api.example.com/v1', model: 'tts-1', key: '' },
+    packState: { 'p-light': 'installed', 'p-std': 'none', 'p-yue': 'none' },
+    packProgress: { 'p-light': 100, 'p-std': 0, 'p-yue': 0 },
+    offlinePack: 'p-light',
+    voice: { edge: 'zh-CN-YunyangNeural', openai: 'alloy', offline: PACKS[0].voiceNames[0], system: 'sys-huihui' },
+    narrator: 'zh-CN-YunyangNeural'
+  };
+  var dlTimers = {};
+
+  function svcName(id) {
+    for (var i = 0; i < SERVICES.length; i++) if (SERVICES[i].id === id) return SERVICES[i].name;
+    return '静音跟读';
+  }
+  function svcShort(id) {
+    return { edge: 'Edge', openai: '自定义', offline: '离线包', system: '系统 TTS' }[id] || String(id);
+  }
+  function packOf(id) {
+    for (var i = 0; i < PACKS.length; i++) if (PACKS[i].id === id) return PACKS[i];
+    return null;
+  }
+  function voiceLabel(id) {
+    var i;
+    for (i = 0; i < VOICES.length; i++) if (VOICES[i][0] === id) return VOICES[i][1];
+    for (i = 0; i < EDGE_VOICES.length; i++) if (EDGE_VOICES[i][0] === id) return EDGE_VOICES[i][1] + '（在线）';
+    for (i = 0; i < OPENAI_VOICES.length; i++) if (OPENAI_VOICES[i][0] === id) return OPENAI_VOICES[i][1] + '（在线）';
+    for (i = 0; i < SYSTEM_VOICES.length; i++) if (SYSTEM_VOICES[i][0] === id) return SYSTEM_VOICES[i][1] + '（系统）';
+    for (i = 0; i < PACKS.length; i++) if (PACKS[i].voiceNames.indexOf(id) >= 0) return id + '（离线）';
+    return String(id);
+  }
+  function voiceExists(id) {
+    return VOICES.some(function (v) { return v[0] === id; }) ||
+      EDGE_VOICES.some(function (v) { return v[0] === id; }) ||
+      OPENAI_VOICES.some(function (v) { return v[0] === id; }) ||
+      SYSTEM_VOICES.some(function (v) { return v[0] === id; }) ||
+      PACKS.some(function (pk) { return pk.voiceNames.indexOf(id) >= 0; });
+  }
+  function voiceOptionsHtml(selected) {
+    function group(label, arr, fmt) {
+      return '<optgroup label="' + esc(label) + '">' + arr.map(function (v) {
+        return '<option value="' + esc(v[0]) + '"' + (v[0] === selected ? ' selected' : '') + '>' + esc(fmt(v)) + '</option>';
+      }).join('') + '</optgroup>';
+    }
+    var h = '';
+    if (selected && !voiceExists(selected)) {
+      h += '<option value="' + esc(selected) + '" selected>' + esc(voiceLabel(selected)) + '</option>';
+    }
+    h += group('内置音色', VOICES, function (v) { return v[1]; });
+    h += group('在线音色 · Edge（14）', EDGE_VOICES, function (v) { return v[1] + ' · ' + v[2]; });
+    h += group('在线音色 · OpenAI', OPENAI_VOICES, function (v) { return v[1]; });
+    var offline = [];
+    PACKS.forEach(function (pk) {
+      if (vs.packState[pk.id] === 'installed') {
+        pk.voiceNames.forEach(function (n) { offline.push([n, n + ' · ' + pk.name]); });
+      }
+    });
+    if (offline.length) h += group('离线语音包', offline, function (v) { return v[1]; });
+    if (vs.sysZh) h += group('系统语音', SYSTEM_VOICES, function (v) { return v[1] + ' · ' + v[2]; });
+    return h;
+  }
+  function voicesOf(id) {
+    if (id === 'edge') return EDGE_VOICES.map(function (v) { return { id: v[0], name: v[1], tag: v[2] + ' · ' + v[3] }; });
+    if (id === 'openai') return OPENAI_VOICES.map(function (v) { return { id: v[0], name: v[1], tag: v[2] }; });
+    if (id === 'offline') {
+      var out = [];
+      PACKS.forEach(function (pk) {
+        if (vs.packState[pk.id] === 'installed') {
+          pk.voiceNames.forEach(function (n) { out.push({ id: n, name: n, tag: pk.name }); });
+        }
+      });
+      return out;
+    }
+    if (id === 'system') return vs.sysZh ? SYSTEM_VOICES.map(function (v) { return { id: v[0], name: v[1], tag: v[2] }; }) : [];
+    return [];
+  }
+
+  /* ---------- 语音服务（新增）：状态与回落链 ---------- */
+  function svcState(id) {
+    if (vs.loading) return { tone: 'load', label: '正在加载' };
+    if (id === 'edge') {
+      if (!vs.onlineEnabled) return { tone: 'idle', label: '在线已关' };
+      if (!vs.consent) return { tone: 'warn', label: '待确认隐私' };
+      if (!vs.net) return { tone: 'err', label: '网络不可用' };
+      if (vs.edgeLimited) return { tone: 'err', label: '被限流' };
+      return { tone: 'ok', label: '就绪' };
+    }
+    if (id === 'openai') {
+      if (!vs.onlineEnabled) return { tone: 'idle', label: '在线已关' };
+      if (!vs.consent) return { tone: 'warn', label: '待确认隐私' };
+      if (!vs.net) return { tone: 'err', label: '网络不可用' };
+      if (!vs.keyValid) return { tone: 'err', label: 'Key 无效' };
+      return { tone: 'ok', label: '就绪' };
+    }
+    if (id === 'offline') {
+      if (PACKS.some(function (pk) { return vs.packState[pk.id] === 'installed'; })) return { tone: 'ok', label: '已安装' };
+      if (PACKS.some(function (pk) { return vs.packState[pk.id] === 'downloading'; })) return { tone: 'load', label: '下载中' };
+      if (PACKS.some(function (pk) { return vs.packState[pk.id] === 'corrupt'; })) return { tone: 'err', label: '语音包损坏' };
+      return { tone: 'warn', label: '未下载' };
+    }
+    if (id === 'system') return vs.sysZh ? { tone: 'ok', label: '中文可用' } : { tone: 'err', label: '无中文语音' };
+    return { tone: 'err', label: '不可用' };
+  }
+  function usable(id) { return svcState(id).tone === 'ok'; }
+  function effective() {
+    if (usable(vs.service)) return vs.service;
+    var order = ['offline', 'system'];
+    for (var i = 0; i < order.length; i++) if (usable(order[i])) return order[i];
+    return null;
+  }
+  function okHint(id) {
+    if (id === 'edge') return '中文 14 个音色 · 免密钥 · 朗读句文本将发送至微软服务器合成';
+    if (id === 'openai') return vs.openai.base + ' · ' + vs.openai.model + ' · 朗读句文本将发送至你配置的服务器';
+    if (id === 'offline') {
+      var pk = packOf(vs.offlinePack);
+      return '本机合成，不联网' + (pk ? ' · ' + pk.name : '');
+    }
+    return vs.sysEngine + ' · 本机合成';
+  }
+  function overall() {
+    if (vs.loading) return { tone: 'load', title: '正在加载语音服务…', hint: '正在准备音色列表，请稍候。' };
+    var eff = effective();
+    if (!eff) return { tone: 'err', title: '静音跟读 · 没有可用的语音服务', hint: '只高亮当前句，不发声。请检查网络、隐私授权、离线语音包或系统语音。' };
+    if (eff !== vs.service) {
+      return { tone: 'warn', title: '已回落到「' + svcName(eff) + '」', hint: '「' + svcName(vs.service) + '」当前不可用：' + svcState(vs.service).label + '。' };
+    }
+    return { tone: 'ok', title: svcName(eff) + ' · ' + svcState(eff).label, hint: okHint(eff) };
+  }
+
+  /* ---------- 语音服务（新增）：片段渲染 ---------- */
+  function vbtn(act, label, extra, solid) {
+    return '<button type="button" class="btn-mini' + (solid ? ' solid' : '') + '" data-act="' + act + '"' + (extra || '') + '>' + esc(label) + '</button>';
+  }
+  function svcHtml(sv) {
+    var st = svcState(sv.id);
+    var on = vs.service === sv.id;
+    return '<button type="button" class="svc' + (on ? ' on' : '') + '" role="radio" aria-checked="' + on + '" data-act="pick-service" data-id="' + sv.id + '">' +
+      '<span class="svc-radio" aria-hidden="true"></span>' +
+      '<span class="svc-main"><b>' + esc(sv.name) + '</b><span>' + esc(sv.desc) + '</span></span>' +
+      '<span class="chip ' + st.tone + '">' + esc(st.label) + '</span></button>';
+  }
+  function privacyCardHtml() {
+    return '<div class="vcard privacy" role="group" aria-label="在线语音隐私告知">' +
+      '<h4>启用在线语音前请确认</h4>' +
+      '<p>朗读句文本将发送至微软或你配置的第三方服务器合成。关闭在线语音后改用离线语音包或系统 TTS，朗读不再联网。</p>' +
+      '<div class="acts">' + vbtn('consent-yes', '同意并启用', '', true) + vbtn('consent-no', '暂不启用') + '</div>' +
+      '</div>';
+  }
+  function issueCardHtml(id) {
+    var st = svcState(id);
+    if (st.tone === 'ok' || st.tone === 'idle') return '';
+    if (!vs.consent && (id === 'edge' || id === 'openai')) return '';
+    var title = '';
+    var text = '';
+    var acts = '';
+    if (vs.loading) {
+      title = '正在加载语音服务';
+      text = '正在准备音色列表，请稍候…';
+    } else if (id === 'edge' && !vs.net) {
+      title = '网络不可用';
+      text = '连不上微软语音服务。请检查网络后重试，或改用离线语音包。';
+      acts = vbtn('retry', '重试') + vbtn('use-offline', '改用离线语音包');
+    } else if (id === 'edge' && vs.edgeLimited) {
+      title = '微软语音服务限流或失败';
+      text = '请求过于频繁（HTTP 429）或服务暂时失败。请稍后重试，或改用离线语音包。';
+      acts = vbtn('retry', '重试') + vbtn('use-offline', '改用离线语音包');
+    } else if (id === 'openai' && !vs.keyValid) {
+      title = 'API Key 无效';
+      text = '服务器返回 401。请检查 Base URL、模型与 API Key 后重试。';
+      acts = vbtn('retry', '重试');
+    } else if (id === 'openai' && !vs.net) {
+      title = '网络不可用';
+      text = '连不上你配置的服务。请检查网络与 Base URL 后重试。';
+      acts = vbtn('retry', '重试');
+    } else if (id === 'offline') {
+      var bad = PACKS.filter(function (pk) { return vs.packState[pk.id] === 'corrupt'; })[0];
+      var dl = PACKS.filter(function (pk) { return vs.packState[pk.id] === 'downloading'; })[0];
+      if (bad) {
+        title = '语音包损坏';
+        text = '「' + bad.name + '」文件校验失败，无法使用。请删除后重新下载。';
+        acts = vbtn('pack-retry', '重新下载', ' data-pack="' + bad.id + '"', true) + vbtn('pack-delete', '删除', ' data-pack="' + bad.id + '"');
+      } else if (dl) {
+        title = '语音包下载中';
+        text = '「' + dl.name + '」下载完成后即可离线使用；期间先用系统 TTS。';
+      } else {
+        title = '还没有安装离线语音包';
+        text = '下载需要联网；下载完成后可离线使用，朗读不联网。';
+        acts = vbtn('goto-packs', '去下载', '', true);
+      }
+    } else if (id === 'system' && !vs.sysZh) {
+      title = '系统没有中文语音';
+      text = '当前引擎：' + vs.sysEngine + '。请在系统设置中安装中文语音包后点「重新检测」。';
+      acts = vbtn('redetect', '重新检测', '', true) + vbtn('open-sys', '打开系统设置');
+    }
+    if (!title) return '';
+    return '<div class="vcard"><h4>' + esc(title) + '</h4><p>' + esc(text) + '</p>' +
+      (acts ? '<div class="acts">' + acts + '</div>' : '') + '</div>';
+  }
+  function openaiFormHtml() {
+    var o = vs.openai;
+    return '<div class="vcard"><h4>自定义服务配置</h4>' +
+      '<label class="field"><span>Base URL</span><input type="url" data-openai="base" value="' + esc(o.base) + '" placeholder="https://api.example.com/v1" autocomplete="off"></label>' +
+      '<label class="field"><span>模型 Model</span><input type="text" data-openai="model" value="' + esc(o.model) + '" placeholder="tts-1" autocomplete="off"></label>' +
+      '<label class="field"><span>API Key <em>仅本机保存</em></span><input type="password" data-openai="key" value="' + esc(o.key) + '" placeholder="sk-…" autocomplete="off"></label>' +
+      '<div class="acts">' + vbtn('test-conn', '测试连接', '', true) + '</div></div>';
+  }
+  function voiceSectionHtml(id) {
+    var list = voicesOf(id);
+    var h = '<div class="sec"><h3>音色</h3><span class="sec-note">' + (vs.loading ? '加载中' : list.length + ' 个') + '</span></div>';
+    if (vs.loading) {
+      h += '<div class="skel w80"></div><div class="skel w60"></div><div class="skel"></div>';
+      return h;
+    }
+    if (!list.length) {
+      var empty = id === 'offline' ? '还没有已安装的语音包，先在下方下载。'
+        : id === 'system' ? '系统没有中文语音，暂时无法列出音色。'
+          : '当前服务没有可用音色。';
+      h += '<div class="empty">' + esc(empty) + '</div>';
+      return h;
+    }
+    var cur = vs.voice[id];
+    h += '<div class="vlist" role="radiogroup" aria-label="音色">' + list.map(function (v) {
+      var on = v.id === cur;
+      return '<div class="vrow' + (on ? ' on' : '') + '">' +
+        '<button type="button" class="vpick" role="radio" aria-checked="' + on + '" data-act="pick-voice" data-vid="' + esc(v.id) + '">' +
+        '<span class="vname">' + esc(v.name) + '</span><span class="vtag">' + esc(v.tag) + '</span></button>' +
+        '<button type="button" class="iconbtn" data-act="vpreview" data-vid="' + esc(v.id) + '" aria-label="试听' + esc(v.name) + '" title="试听"><svg class="icon"><use href="#i-volume"></use></svg></button>' +
+        '</div>';
+    }).join('') + '</div>';
+    return h;
+  }
+  function packTone(st) {
+    if (st === 'installed') return 'ok';
+    if (st === 'downloading' || st === 'paused') return 'load';
+    if (st === 'failed' || st === 'corrupt') return 'err';
+    return 'warn';
+  }
+  function packActionsHtml(pk, st) {
+    var d = ' data-pack="' + pk.id + '"';
+    if (st === 'downloading') return vbtn('pack-pause', '暂停', d) + vbtn('pack-cancel', '取消', d);
+    if (st === 'paused') return vbtn('pack-resume', '继续', d, true) + vbtn('pack-cancel', '取消', d);
+    if (st === 'failed') return vbtn('pack-retry', '重试', d, true) + vbtn('pack-delete', '删除', d);
+    if (st === 'corrupt') return vbtn('pack-retry', '重新下载', d, true) + vbtn('pack-delete', '删除', d);
+    if (st === 'installed') {
+      var use = vs.offlinePack === pk.id ? '<span class="sec-note">当前使用</span>' : vbtn('pack-use', '使用此包', d, true);
+      return use + vbtn('pack-delete', '删除', d);
+    }
+    return vbtn('pack-download', '下载', d, true);
+  }
+  function packSectionHtml() {
+    var h = '<div class="sec"><h3>离线语音包</h3></div>' +
+      '<p class="hint" style="margin:0 0 2px">语音包需要联网下载；下载完成后可离线使用，朗读不联网。</p>';
+    PACKS.forEach(function (pk) {
+      var st = vs.packState[pk.id];
+      var prog = vs.packProgress[pk.id] || 0;
+      var label = PACK_LABEL[st] + ((st === 'downloading' || st === 'paused') ? ' ' + prog + '%' : '');
+      h += '<div class="pack">' +
+        '<div class="pack-top"><b>' + esc(pk.name) + '</b><span class="chip ' + packTone(st) + '" data-pack-chip="' + pk.id + '">' + esc(label) + '</span></div>' +
+        '<p class="pack-meta">' + esc(pk.desc) + '<br>' + pk.voices + ' 个音色 · ' + esc(pk.size) + ' · 来源：' + esc(pk.source) + ' · 许可：' + esc(pk.license) + '</p>' +
+        ((st === 'downloading' || st === 'paused')
+          ? '<div class="pack-bar" role="progressbar" aria-label="' + esc(pk.name) + ' 下载进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + prog + '"><i data-pack-bar="' + pk.id + '" style="width:' + prog + '%"></i></div>'
+          : '') +
+        '<div class="acts">' + packActionsHtml(pk, st) +
+        ((st === 'downloading' || st === 'paused') ? '<span class="pct" data-pack-pct="' + pk.id + '">' + prog + '%</span>' : '') +
+        '</div></div>';
+    });
+    return h;
+  }
+  function systemSectionHtml() {
+    return '<div class="sec"><h3>系统 TTS</h3></div>' +
+      '<div class="vcard"><h4>' + esc(vs.sysEngine) + '</h4>' +
+      '<p>' + (vs.sysZh ? '检测到 ' + SYSTEM_VOICES.length + ' 个中文语音，可直接使用。' : '没有检测到中文语音。请在系统设置中安装中文语音包后点「重新检测」。') + '</p>' +
+      '<div class="acts">' + vbtn('redetect', '重新检测', '', !vs.sysZh) + (vs.sysZh ? '' : vbtn('open-sys', '打开系统设置')) + '</div></div>';
+  }
+
+  /* ---------- 语音服务（新增）：整段渲染 ---------- */
+  function renderVoiceSheet() {
+    var host = $('#vsBody');
+    if (!host) return;
+    var act = document.activeElement;
+    var focusId = (act && host.contains(act) && act.id) ? act.id : '';
+    var top = host.scrollTop;
+    var ov = overall();
+    var h = '';
+    h += '<div class="toggle-row"><div class="txt"><b>在线语音</b><span>关闭后不再联网合成，自动回落到离线语音包或系统 TTS</span></div>' +
+      '<span class="switch"><input type="checkbox" id="vsOnline" aria-label="在线语音"' + (vs.onlineEnabled ? ' checked' : '') + '><i></i></span></div>';
+    if (vs.onlineEnabled && !vs.consent) h += privacyCardHtml();
+    h += '<div class="sec"><h3>选择服务</h3></div><div class="svc-list" role="radiogroup" aria-label="语音服务">' +
+      SERVICES.map(svcHtml).join('') + '</div>';
+    h += '<div class="vstatus ' + ov.tone + '" role="status"><span class="dot" aria-hidden="true"></span><div><p>' + esc(ov.title) + '</p><p>' + esc(ov.hint) + '</p></div></div>';
+    h += issueCardHtml(vs.service);
+    if (vs.service === 'openai') h += openaiFormHtml();
+    h += voiceSectionHtml(vs.service);
+    h += '<div id="vsPacks">' + packSectionHtml() + '</div>';
+    h += systemSectionHtml();
+    h += '<p class="hint">全部服务都不可用时自动改为<b>静音跟读</b>：只高亮当前句，不发声。</p>';
+    host.innerHTML = h;
+    host.scrollTop = top;
+    if (focusId) {
+      var nf = document.getElementById(focusId);
+      if (nf) nf.focus();
+    }
+  }
+  function renderVoiceSummary() {
+    var ov = overall();
+    var sum = $('#vsSum');
+    if (sum) {
+      sum.className = 'vs-sum ' + ov.tone;
+      $('#vsSumTitle').textContent = ov.title;
+      $('#vsSumHint').textContent = ov.hint;
+    }
+    var st = $('#svcSettingsState');
+    if (st) {
+      var eff = effective();
+      st.textContent = eff ? svcShort(eff) + ' · ' + svcState(eff).label : '静音跟读';
+    }
+  }
+  function renderVoice() {
+    renderVoiceSheet();
+    renderVoiceSummary();
+    renderEngine();
+  }
+
+  /* ---------- 语音服务（新增）：演示态与下载 ---------- */
+  function clearDownloads() {
+    Object.keys(dlTimers).forEach(function (k) { clearInterval(dlTimers[k]); });
+    dlTimers = {};
+  }
+  function applyVState(name) {
+    state.vstate = name;
+    clearDownloads();
+    vs.onlineEnabled = true; vs.consent = true; vs.net = true; vs.edgeLimited = false;
+    vs.keyValid = true; vs.loading = false; vs.sysZh = true;
+    vs.packState = { 'p-light': 'installed', 'p-std': 'none', 'p-yue': 'none' };
+    vs.packProgress = { 'p-light': 100, 'p-std': 0, 'p-yue': 0 };
+    vs.offlinePack = 'p-light';
+    vs.voice.offline = PACKS[0].voiceNames[0];
+    switch (name) {
+      case 'privacy': vs.service = 'edge'; vs.consent = false; break;
+      case 'netFail': vs.service = 'edge'; vs.net = false; break;
+      case 'rateLimit': vs.service = 'edge'; vs.edgeLimited = true; break;
+      case 'keyInvalid': vs.service = 'openai'; vs.keyValid = false; break;
+      case 'packMissing':
+        vs.service = 'offline'; vs.packState['p-light'] = 'none'; vs.packProgress['p-light'] = 0;
+        vs.offlinePack = null; vs.voice.offline = null; break;
+      case 'downloading':
+        vs.service = 'offline'; vs.packState['p-light'] = 'none'; vs.packProgress['p-light'] = 0;
+        vs.packState['p-std'] = 'downloading'; vs.packProgress['p-std'] = 42;
+        vs.offlinePack = null; vs.voice.offline = null; break;
+      case 'installed':
+        vs.service = 'offline'; vs.packState['p-std'] = 'installed'; vs.packProgress['p-std'] = 100;
+        vs.offlinePack = 'p-std'; vs.voice.offline = PACKS[1].voiceNames[0]; break;
+      case 'packCorrupt':
+        vs.service = 'offline'; vs.packState['p-light'] = 'corrupt';
+        vs.offlinePack = null; vs.voice.offline = null; break;
+      case 'noChinese': vs.service = 'system'; vs.sysZh = false; break;
+      case 'loading': vs.service = 'edge'; vs.loading = true; break;
+      case 'allDown':
+        vs.service = 'edge'; vs.onlineEnabled = false; vs.consent = false; vs.net = false; vs.sysZh = false;
+        vs.packState = { 'p-light': 'none', 'p-std': 'none', 'p-yue': 'none' };
+        vs.packProgress = { 'p-light': 0, 'p-std': 0, 'p-yue': 0 };
+        vs.offlinePack = null; vs.voice.offline = null; break;
+      default: vs.service = 'edge';
+    }
+  }
+  function dlStop(id) {
+    if (dlTimers[id]) { clearInterval(dlTimers[id]); delete dlTimers[id]; }
+  }
+  function dlStart(id, from) {
+    var pk = packOf(id);
+    if (!pk) return;
+    vs.packState[id] = 'downloading';
+    vs.packProgress[id] = typeof from === 'number' ? from : 0;
+    dlStop(id);
+    dlTimers[id] = setInterval(function () {
+      var v = Math.min(100, (vs.packProgress[id] || 0) + 7);
+      vs.packProgress[id] = v;
+      if (v >= 100) {
+        dlStop(id);
+        vs.packState[id] = 'installed';
+        if (!vs.offlinePack) vs.offlinePack = id;
+        if (!vs.voice.offline) vs.voice.offline = pk.voiceNames[0];
+        renderVoice();
+        toast('语音包已安装：' + pk.name);
+        return;
+      }
+      var bar = document.querySelector('[data-pack-bar="' + id + '"]');
+      var pct = document.querySelector('[data-pack-pct="' + id + '"]');
+      var chip = document.querySelector('[data-pack-chip="' + id + '"]');
+      if (bar) bar.style.width = v + '%';
+      if (pct) pct.textContent = v + '%';
+      if (chip) chip.textContent = '下载中 ' + v + '%';
+    }, 320);
+    renderVoice();
+  }
+  function deletePack(id) {
+    var pk = packOf(id);
+    if (!pk) return;
+    dlStop(id);
+    vs.packState[id] = 'none';
+    vs.packProgress[id] = 0;
+    if (vs.offlinePack === id) vs.offlinePack = null;
+    if (pk.voiceNames.indexOf(vs.voice.offline) >= 0) vs.voice.offline = null;
+    renderVoice();
+    toast('已删除语音包：' + pk.name);
+  }
+  function usePack(id) {
+    var pk = packOf(id);
+    if (!pk || vs.packState[id] !== 'installed') return;
+    vs.offlinePack = id;
+    vs.service = 'offline';
+    vs.voice.offline = pk.voiceNames[0];
+    renderVoice();
+    toast('已改用离线语音包：' + pk.name);
+  }
+  function vPreview(el) {
+    var vid = el.dataset.vid;
+    el.classList.add('pinging');
+    setTimeout(function () { el.classList.remove('pinging'); }, 900);
+    toast('试听 · ' + voiceLabel(vid) + ' · 原型演示不发声');
+  }
+  function retryAction() {
+    if (vs.loading) return;
+    if (!vs.net) { vs.net = true; vs.edgeLimited = false; toast('网络已恢复（原型演示）'); }
+    else if (vs.service === 'edge' && vs.edgeLimited) { vs.edgeLimited = false; toast('重试成功（原型演示）'); }
+    else if (vs.service === 'openai' && !vs.keyValid) { vs.keyValid = true; toast('Key 校验通过（原型演示）'); }
+    else { toast('已重试（原型演示）'); }
+    renderVoice();
+  }
+  function scrollToPacks() {
+    var host = $('#vsBody');
+    var el = $('#vsPacks');
+    if (!host || !el) return;
+    var top = host.scrollTop + (el.getBoundingClientRect().top - host.getBoundingClientRect().top) - 8;
+    host.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
   }
 
   /* ---------- 渲染 ---------- */
@@ -676,6 +1288,9 @@ select:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
     $('#settingsScene').hidden = state.scene !== 'settings';
     var reader = $('#readerScene');
     reader.classList.toggle('open', state.panelOpen);
+    reader.classList.toggle('vopen', state.vopen);
+    var vsel = $('#vstateSel');
+    if (vsel) vsel.value = state.vstate;
     $('#openPanel').setAttribute('aria-pressed', String(state.panelOpen));
     $$('.lab [data-key]').forEach(function (b) {
       b.setAttribute('aria-pressed', String(state[b.dataset.key] === b.dataset.set));
@@ -744,17 +1359,27 @@ select:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
   function renderEngine() {
     var box = $('#engine');
     var mute = state.mode === 'mute';
+    var eff = effective();
+    if (!mute && !eff) mute = true;
     box.classList.toggle('warn', mute);
-    $('#engineText').textContent = mute ? '静音跟读 · 本机无可用中文语音' : '系统语音 · 中文可用';
-    $('#engineHint').hidden = !mute;
+    var hint = '';
+    var text;
+    if (mute) {
+      text = '静音跟读 · 没有可用的语音服务';
+      hint = '引擎不可用，将静音跟读：只高亮当前句，不发声。';
+    } else {
+      text = svcName(eff) + ' · ' + svcState(eff).label;
+    }
+    $('#engineText').textContent = text;
+    var hEl = $('#engineHint');
+    hEl.hidden = !hint;
+    hEl.textContent = hint;
   }
 
   function castRowHtml(c, i) {
     var kind = c.kind || 'maleAdult';
     var vid = c.voiceId || kind;
-    var opts = VOICES.map(function (v) {
-      return '<option value="' + v[0] + '"' + (v[0] === vid ? ' selected' : '') + '>' + v[1] + '</option>';
-    }).join('');
+    var opts = voiceOptionsHtml(vid);
     return '' +
       '<div class="cast-row">' +
         '<div class="cast-top">' +
@@ -784,12 +1409,12 @@ select:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
       '<div class="cast-row">' +
         '<div class="cast-top">' +
           '<span class="cast-name">旁白</span>' +
-          '<span class="badge">固定音色</span>' +
+          '<span class="badge">默认音色</span>' +
           '<span class="sp"></span>' +
           '<button type="button" class="iconbtn" data-act="preview" data-who="旁白" aria-label="试听旁白" title="试听"><svg class="icon"><use href="#i-volume"></use></svg></button>' +
         '</div>' +
         '<div class="cast-bottom">' +
-          '<select disabled aria-label="旁白音色（固定）"><option>旁白</option></select>' +
+          '<select data-narrator="1" aria-label="旁白音色">' + voiceOptionsHtml(vs.narrator) + '</select>' +
         '</div>' +
       '</div>';
     host.innerHTML = narrator + characters.map(castRowHtml).join('');
@@ -841,6 +1466,7 @@ select:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
     renderTransport();
     renderEngine();
     renderCastList();
+    renderVoice();
     renderNow();
     updateRateUI();
     syncSwitches();
@@ -883,6 +1509,9 @@ select:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
     $('#edAlias').value = (c.aliases || []).join('、');
     $('#edGender').value = GENDERS.some(function (g) { return g[0] === c.gender; }) ? c.gender : 'unknown';
     $('#edKind').value = KIND_LABEL[c.kind] ? c.kind : 'maleAdult';
+    var vid = index === null ? (KIND_LABEL[c.kind] ? c.kind : 'maleAdult') : (c.voiceId || c.kind);
+    $('#edVoice').innerHTML = voiceOptionsHtml(vid);
+    $('#edVoice').value = vid;
     $('#edError').textContent = '';
     $('#editor').classList.add('open');
     setTimeout(function () { $('#edName').focus(); }, 40);
@@ -907,14 +1536,15 @@ select:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
     if (aliases.some(function (a) { return cjkLen(a) > 12; })) { setEditorError('单个别名最多 12 个字'); $('#edAlias').focus(); return; }
     if (aliases.some(function (a) { return a === name; })) { setEditorError('别名不能与角色名相同'); $('#edAlias').focus(); return; }
     var kind = $('#edKind').value;
+    var voiceId = $('#edVoice').value || kind;
     var gender = $('#edGender').value;
     if (editing.index === null) {
-      characters.push({ name: name, aliases: aliases, gender: gender, kind: kind, voiceId: kind });
+      characters.push({ name: name, aliases: aliases, gender: gender, kind: kind, voiceId: voiceId });
       if (state.mode === 'noCast') state.mode = 'normal';
     } else {
       var old = characters[editing.index];
-      var next = { name: name, aliases: aliases, gender: gender, kind: kind, voiceId: old.voiceId || old.kind };
-      if (!VOICES.some(function (v) { return v[0] === next.voiceId; })) next.voiceId = kind;
+      var next = { name: name, aliases: aliases, gender: gender, kind: kind, voiceId: voiceId };
+      if (!voiceExists(next.voiceId)) next.voiceId = kind;
       characters[editing.index] = next;
       if (old.name !== name) {
         SENTENCES.forEach(function (s) { if (s.role === old.name) s.role = name; });
@@ -947,12 +1577,32 @@ select:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
       actEl.classList.add('pinging');
       setTimeout(function () { actEl.classList.remove('pinging'); }, 900);
       var c = characters.find(function (x) { return x.name === who; });
-      toast('试听 · ' + who + (c ? '（' + voiceLabelOf(c) + '）' : '（固定音色）') + ' · 原型演示不发声');
+      toast('试听 · ' + who + '（' + (c ? voiceLabel(c.voiceId || c.kind) : voiceLabel(vs.narrator)) + '）· 原型演示不发声');
     }
     else if (act === 'add-cast') { openEditor(null); }
     else if (act === 'edit-cast') { openEditor(Number(actEl.dataset.i)); }
     else if (act === 'cancel-edit') { closeEditor(); }
     else if (act === 'save-edit') { saveEditor(); }
+    else if (act === 'open-voice') { state.vopen = true; render(); }
+    else if (act === 'close-voice') { if (state.vopen) { state.vopen = false; render(); } }
+    else if (act === 'open-voice-settings') { state.scene = 'reader'; state.panelOpen = true; state.vopen = true; render(); }
+    else if (act === 'pick-service') { vs.service = actEl.dataset.id; renderVoice(); }
+    else if (act === 'consent-yes') { vs.consent = true; vs.onlineEnabled = true; renderVoice(); toast('已同意并启用在线语音'); }
+    else if (act === 'consent-no') { vs.onlineEnabled = false; renderVoice(); toast('已关闭在线语音，将回落离线语音包或系统 TTS'); }
+    else if (act === 'pick-voice') { vs.voice[vs.service] = actEl.dataset.vid; renderVoice(); toast('已选音色：' + voiceLabel(actEl.dataset.vid)); }
+    else if (act === 'vpreview') { vPreview(actEl); }
+    else if (act === 'retry') { retryAction(); }
+    else if (act === 'use-offline') { vs.service = 'offline'; renderVoice(); toast('已改用离线语音包'); }
+    else if (act === 'goto-packs') { scrollToPacks(); }
+    else if (act === 'redetect') { toast(vs.sysZh ? '重新检测：找到中文语音（原型演示）' : '重新检测：仍未找到中文语音（原型演示）'); }
+    else if (act === 'open-sys') { toast('原型演示：真实实现会打开系统「语音合成」设置'); }
+    else if (act === 'test-conn') { toast(vs.keyValid ? '连接成功（原型演示）' : '连接失败：401 Key 无效（原型演示）'); }
+    else if (act === 'pack-download' || act === 'pack-retry') { dlStart(actEl.dataset.pack, 0); }
+    else if (act === 'pack-resume') { dlStart(actEl.dataset.pack, vs.packProgress[actEl.dataset.pack] || 0); }
+    else if (act === 'pack-pause') { dlStop(actEl.dataset.pack); vs.packState[actEl.dataset.pack] = 'paused'; renderVoice(); }
+    else if (act === 'pack-cancel') { dlStop(actEl.dataset.pack); vs.packState[actEl.dataset.pack] = 'none'; vs.packProgress[actEl.dataset.pack] = 0; renderVoice(); }
+    else if (act === 'pack-delete') { deletePack(actEl.dataset.pack); }
+    else if (act === 'pack-use') { usePack(actEl.dataset.pack); }
   });
 
   document.addEventListener('change', function (e) {
@@ -961,10 +1611,7 @@ select:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
       var i = Number(t.dataset.voice);
       if (characters[i]) {
         characters[i].voiceId = t.value;
-        toast(characters[i].name + ' → ' + (function () {
-          for (var k = 0; k < VOICES.length; k++) if (VOICES[k][0] === t.value) return VOICES[k][1];
-          return t.value;
-        })());
+        toast(characters[i].name + ' → ' + voiceLabel(t.value));
         render();
       }
     } else if (t.id === 'assignNow') {
@@ -972,6 +1619,19 @@ select:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
       renderBody(false);
       renderNow();
       toast('已把本句改派给 ' + (t.value || '旁白'));
+    } else if (t.id === 'vsOnline') {
+      vs.onlineEnabled = t.checked;
+      renderVoice();
+      toast(t.checked ? '在线语音已开启' : '在线语音已关闭，将回落离线语音包或系统 TTS');
+    } else if (t.matches('[data-openai]')) {
+      vs.openai[t.dataset.openapi] = t.value;
+    } else if (t.matches('[data-narrator]')) {
+      vs.narrator = t.value;
+      toast('旁白 → ' + voiceLabel(t.value));
+      render();
+    } else if (t.id === 'vstateSel') {
+      applyVState(t.value);
+      render();
     } else if (t.id === 'autoNext' || t.id === 'autoNextSettings') {
       state.autoNext = t.checked;
       syncSwitches();
@@ -994,6 +1654,7 @@ select:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
   document.addEventListener('keydown', function (e) {
     if (e.key !== 'Escape') return;
     if ($('#editor').classList.contains('open')) { closeEditor(); return; }
+    if (state.vopen) { state.vopen = false; render(); return; }
     if (state.scene === 'reader' && state.panelOpen) {
       state.panelOpen = false;
       render();
@@ -1001,6 +1662,7 @@ select:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
   });
 
   /* 初次渲染：默认手机档、纸白主题、面板打开、当前第 3 句（张三 · “你来了。”） */
+  applyVState('edgeReady');
   render();
 })();
 </script>

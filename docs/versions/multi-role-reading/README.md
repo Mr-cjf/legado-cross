@@ -3,14 +3,14 @@
 | 字段 | 内容 |
 | --- | --- |
 | 需求标识 | multi-role-reading |
-| 需求名称 | 多角色阅读：章节正文按句切分，区分旁白与 5 类固定音色并逐句归属朗读；角色名册与逐句改派按书持久化；自动下一章；角色着色 / 朗读语速 / 自动朗读下一章三项设置 |
-| 绑定功能分支 | `feat/multi-role-reading`（2027-01-02 实测 `git branch --show-current`；原绑定 `backup/pre-integration-20260102` 已废弃并保留追溯） |
+| 需求名称 | 多角色阅读：章节正文按句切分，区分旁白与 5 类固定音色并逐句归属朗读；角色名册与逐句改派按书持久化；自动下一章；角色着色 / 朗读语速 / 自动朗读下一章三项设置；本轮新增 App 自带多音色语音服务（Edge / OpenAI 兼容在线、离线 VITS 音色包、系统语音、静音四层候选链）与角色误抽修复（见 §11） |
+| 绑定功能分支 | `feat/voice-services`（2027-01-02 实测 `git branch --show-current`；本轮自 `feat/multi-role-reading` 延续；原绑定 `backup/pre-integration-20260102` 已废弃并保留追溯） |
 | 目标合并分支 | `main` |
-| 需求状态 | 待验收（实现已提交 `ba25bf3` 并推送；发版准备中：版本号 `1.0.39+41`，PR 待 CI 与合并；正文当前句高亮、角色着色 castTint 消费、小进度行朗读版与自动翻页已实现；真实语音、真机/桌面运行待验证） |
+| 需求状态 | 发版准备中 / 待合并（前序 PR #136 多角色阅读已实现；本轮语音服务与角色误抽修复已提交 `feat/voice-services` 并创建 PR（不合并）；目标版本 `1.0.44+46`；本地验证已通过：`flutter analyze` 0 issue、全量测试 689 通过 / 0 失败、Windows debug 构建与 exe 启动存活、Edge 真实合成、离线真实推理，详见 §11；Android/iOS 真机与桌面实际播放仍待验证） |
 | 创建日期 | 2027-01-02 |
 | 更新日期 | 2027-01-02 |
 
-> 分支绑定核对（2027-01-02）：`git branch --show-current` 实测为 `feat/multi-role-reading`，HEAD `ba25bf3`，基于 `origin/main` `9fbb3cd`（`Merge pull request #135 from Mr-cjf/docs/release-1.0.38-auto`，pubspec `1.0.38+40`），领先 1 个提交、落后 0 个提交。版本号已升为 `1.0.39+41`（patch+1 / build+1）。发版现场见「依赖与待确认事项」。
+> 分支绑定核对（2027-01-02，本轮发版准备）：`git branch --show-current` 实测为 `feat/voice-services`；本轮语音服务（`speech/` 下 7 个新文件、`presentation/tts_service_sheet.dart` 及测试/文档/依赖）已提交到该分支。发版准备时 `git fetch` 发现 `origin/main` 前进到 `fbcb268`（`Merge pull request #145 from Mr-cjf/docs/release-1.0.43-auto`，pubspec `1.0.43+45`，v1.0.43 已发布），本分支已 rebase 到该提交，版本号按实际基线 `1.0.43+45` 升为 `1.0.44+46`（patch+1 / build+1）。历史绑定记录（前序 `feat/multi-role-reading`，`ba25bf3`，`1.0.39+41`）见「依赖与待确认事项」。
 
 ## 背景与目标
 
@@ -42,7 +42,7 @@
 
 明确排除：
 
-- 不引入云端 TTS、在线音色库、账号登录或网络请求；不做声纹识别或模型训练；**严禁以中性字（他/她等）做性别启发**（归属只看「X 说/道/问/答/喊…」等规则、角色名/别名与称呼词启发）。
+- ~~不引入云端 TTS、在线音色库、账号登录或网络请求~~（**原口径，本轮已按用户要求调整**：新增 App 自带多音色语音服务——Edge 在线合成、OpenAI 兼容 TTS 与离线 VITS 音色包，见 §11；仍不做声纹识别或模型训练，仍**严禁以中性字（他/她等）做性别启发**，归属只看「X 说/道/问/答/喊…」等规则、角色名/别名与称呼词启发）。
 - 不修改书源解析、下载、应用更新、内置 dsh、阅读分页引擎等既有能力；不抄 GPL 代码（legado-with-MD3 PR #2371 仅作设计参考）。
 - Linux 无 `flutter_tts` 插件实现，不提供真实语音，运行时降级静音跟读，不视为缺陷。
 - 正文当前句高亮、角色着色（`castTint`）的正文消费、小进度行朗读版与自动翻页**已实现**并随 `ba25bf3` 提交（见「功能与行为」§8）。
@@ -120,6 +120,56 @@
 - `AndroidManifest.xml:63-72` 的 `<queries>` 已补 `android.intent.action.TTS_SERVICE`（Android 11+ 包可见性要求）；`THIRD_PARTY_NOTICES.md:106-119` 已登记 MIT 许可、传递依赖（仅 Flutter SDK）、Android Kotlin stdlib 与 Windows 构建期 NuGet 说明。
 - 端状态见 `docs/platform-matrix.md`「多角色阅读 / 朗读验收」一节：离线测试与 analyze 已验证；真机/桌面运行与真实语音待验证。
 
+### 11. 语音服务（App 自带多音色 TTS）与角色误抽修复（本轮，`feat/voice-services`，已提交待合并）
+
+**背景**：用户反馈（1）静音跟读没有声音（系统语音不可用时只高亮推进）；（2）朗读面板没有语音服务入口与选择 UI；（3）角色名误抽，例如「黄结实的脖子」被登记为角色；（4）希望 App 自带多音色语音服务，可在线选音色、也可离线使用。本轮在 PR #136 多角色阅读基础上补齐。
+
+**交付范围 / 功能与行为**：
+
+| 能力 | 实现与行为 |
+| --- | --- |
+| 在线 · Edge TTS | `speech/voice_catalog.dart`：14 个中文音色（zh-CN 8 / zh-HK 3 / zh-TW 3，`:45`）；`speech/edge_tts_client.dart` 自研 WSS / SSML / 分片 / 重试 / 帧解析，免 Key；v2 Sec-MS-GEC 令牌与 rany2 `drm.py` 逐字节一致，**真实合成已验证**：zh-CN-XiaoxiaoNeural 18288 B / ≈1.78 s、zh-CN-YunxiNeural 20448 B / ≈1.95 s；边缘客户端测试 14/14；空分片重试/报错 |
+| 在线 · OpenAI 兼容 TTS | `speech/openai_tts_client.dart`：baseUrl / model / API key；key 存 `FileModelCredentialsStore`（ref `TTS_OPENAI_API_KEY`，`tts_settings.dart:33`），本机明文 JSON，UI 有提示 |
+| 在线播放 | `speech/online_tts_engine.dart`：audioplayers 6.8.1 播放、`tts_cache` 200 MB LRU 缓存、在线缓存键区分 baseUrl/model、代际 token 丢弃迟到回调、`onDone`/`onError` 仅触发一次 |
+| 设置与路由 | `speech/tts_settings.dart`：设置键 `reader.tts.settings.v1`（`:143`），`TtsServiceSettings` 含 provider（`edge`/`openaiCompatible`/`offline`/`system`）、`onlineConsent`、`openaiBaseUrl`/`openaiModel`/`openaiApiKeyRef`、`offlinePackId`；`speech/speech_controller.dart` 新构参数 `onlineEngine`/`offlineEngine`/`initialServiceSettings`，默认 provider=system；**未同意隐私时强制路由到系统语音/静音**（consent 强制路由）；候选链 online→offline→system→silent，失败时在当前句沿链重播一次并给中文 `statusMessage`；看门狗余量 edge 70 s / openai 35 s / offline 30 s；试听（preview）用固定文案并带看门狗；voiceId 透传（`VoiceProfile.id` 支持 `edge:` / `openai:` 前缀） |
+| 离线语音 | `speech/offline_voice_store.dart`：`kOfflineVoicePacks` 登记 sherpa-onnx-vits-zh-ll（5 说话人中文 VITS，发布包 `118,810,709` 字节约 113 MB，sha256 `f7393d1bbc59709d5f52ea76cd5bceeec62f6a29f9c1f79ff64b4c15ec841f3a`，`:62-79`），Isolate 解压 tar.bz2/gz、sha256 校验、安装/删除/进度；路径规范化与解压上限；`speech/offline_tts_engine.dart`：`SherpaOfflineTtsRuntime` 在后台 isolate 加载 sherpa_onnx 2.0.4（load 失败重试、isolate kill、请求超时），speakerId 映射 narrator0 / male1 / female2 / child3 / elder4，离线自定义音色按 hash 分散 speaker，WAV 缓存 LRU 200 MB 与播放；**真实离线推理已验证**（见「验收标准」）；Web 不支持 |
+| 语音服务 UI | `presentation/tts_service_sheet.dart`：语音服务面板（服务选择、隐私同意确认（正文发往第三方）、OpenAI 配置、离线包下载/删除/选择、重新检测、错误提示）；`presentation/speech_panel.dart` 新增「语音服务」入口与服务名显示、在线音色下拉；`presentation/reader_page.dart` 装配 Online/Offline/FlutterTtsEngine 与 TtsSettingsStore，并打开面板/侧栏；重开阅读页时检测语音服务设置/同意状态变化 |
+| 角色误抽修复 | `speech/cast_resolver.dart`（`a5134f7`）：候选名限 2–4 汉字、禁虚词/结构助词、前边界、去副词尾、误抽清理、停用词扩充；复现「黄结实的脖子」不入册等 8 例（含「黄结实的脖子」不抽） |
+
+**新增 / 修改文件清单**：
+
+- 新增（已提交）：`apps/reader/lib/features/reader/speech/` 下 `voice_catalog.dart`、`edge_tts_client.dart`、`openai_tts_client.dart`、`online_tts_engine.dart`、`offline_voice_store.dart`、`offline_tts_engine.dart`、`tts_settings.dart`；`apps/reader/lib/features/reader/presentation/tts_service_sheet.dart`。
+- 新增测试（8 个，`apps/reader/test/features/reader/`）：`voice_catalog_test.dart`、`edge_tts_client_test.dart`、`openai_tts_client_test.dart`、`online_tts_engine_test.dart`、`offline_voice_store_test.dart`、`offline_tts_engine_test.dart`、`tts_settings_test.dart`、`tts_service_ui_test.dart`（`_edge_probe_tmp_test.dart` 为临时探针，不属交付）。
+- 修改（已提交）：`speech/speech_controller.dart`、`speech/cast_models.dart`、`speech/tts_engine.dart`、`speech/flutter_tts_engine.dart`、`speech/cast_resolver.dart`（误抽防护已提交 `a5134f7`）、`presentation/speech_panel.dart`、`presentation/reader_page.dart`、`test/features/reader/speech_controller_test.dart`。
+- 依赖与登记：`apps/reader/pubspec.yaml` 新增 `audioplayers ^6.8.1`（MIT）、`sherpa_onnx ^2.0.4`（Apache-2.0），`archive ^3.6.1`（MIT，既有）；`pubspec.lock` 与平台插件注册文件（Windows/Linux `generated_plugin*`、macOS `GeneratedPluginRegistrant.swift`）随依赖更新；`THIRD_PARTY_NOTICES.md:209-215` 已登记三项依赖及其传递项。
+
+**验收标准（离线命令，在 `apps/reader` 目录，`--no-pub`）**：
+
+```bash
+flutter analyze --no-pub
+flutter test --no-pub test/features/reader/voice_catalog_test.dart test/features/reader/edge_tts_client_test.dart test/features/reader/openai_tts_client_test.dart test/features/reader/online_tts_engine_test.dart
+flutter test --no-pub test/features/reader/offline_voice_store_test.dart test/features/reader/offline_tts_engine_test.dart test/features/reader/tts_settings_test.dart test/features/reader/tts_service_ui_test.dart test/features/reader/cast_resolver_test.dart test/features/reader/speech_controller_test.dart test/features/reader/reader_speech_panel_test.dart
+```
+
+- [x] 本轮离线测试：A1 78 项、A2 92 项、A3 17 项、B 7+13 项（各子任务报告）；**全量 `flutter test --no-pub`：689 通过 / 0 失败**（发版前复核）。
+- [x] `flutter analyze --no-pub` 全量复核：**No issues found**。
+- [x] 真实在线语音（Edge）：v2 Sec-MS-GEC 令牌与 rany2 `drm.py` 逐字节一致，真实合成成功——zh-CN-XiaoxiaoNeural 18288 B / ≈1.78 s、zh-CN-YunxiNeural 20448 B / ≈1.95 s；边缘客户端测试 14/14。OpenAI 兼容客户端仅有离线单测，真实 key 与供应商侧未验证。
+- [x] 真实离线推理：sherpa_onnx 2.0.4 Windows 原生库加载 sherpa-onnx-vits-zh-ll（118,810,709 B，sha256 见上）load 671 ms；sid0 WAV 2.370 s RMS 1503，sid1 2.056 s RMS 1618（均非静音）。**仅在独立探测中验证推理**，未在应用内实测播放；本机 system32 有旧 `onnxruntime.dll` 1.17.1，应用打包 DLL 位于 exe 同目录优先，本次未在应用内实测。
+- [x] Windows debug 构建：`flutter build windows --debug` 成功（33.4 s）；`legado_cross.exe` 启动后 18 s 存活（窗口标题「映想」）后关闭。
+- [ ] 真机与实际发声：Android/iOS 真机运行与 audioplayers 实际播放**未验证**（本机无 Android 设备/模拟器）；Windows SAPI 中文语音不可选；桌面端应用内实际播放**待验证**。
+
+**待验证 / 风险**：
+
+1. **Edge 非官方端点风险**：v2 令牌问题已修复并经真实合成验证（见上），但 WSS / SSML 与 `Sec-MS-GEC` 令牌机制仍属非官方端点，随时可能被调整、限流或封禁。
+2. **模型权重许可**：`sherpa-onnx-vits-zh-ll` 模型权重本身的训练数据与发布许可未单列登记（`THIRD_PARTY_NOTICES.md` 目前仅登记 `sherpa_onnx` 包 Apache-2.0），上线前需确认。
+3. **真机未验**：本机无 Android 设备/模拟器、Windows SAPI 中文语音不可选；Android/iOS 真机实际运行、audioplayers 播放、播放完成回调、看门狗超时在真实设备上的表现均未实测；离线推理只在独立探测中验证，未在应用内实测。
+4. **离线包体积与内存**：约 113 MB（118,810,709 字节）下载、解压与后台 isolate 加载模型的内存峰值未在低端设备实测。
+5. **Web 不支持离线**：离线引擎仅移动/桌面原生路径，Web 端不提供离线音色包；其余平台行为差异未逐端实测。
+6. **密钥存储**：OpenAI 兼容 API key 存于 `FileModelCredentialsStore` 的本机明文 JSON，无系统钥匙串保护（UI 已提示）。
+7. **本机旧 ORT**：本机 `system32` 存在旧 `onnxruntime.dll` 1.17.1；应用打包的 DLL 位于 exe 同目录优先加载，但本次未在应用内实测离线推理。
+
+**关联文档**：本轮设计稿 `docs/design/modu-ui-handoff/multi-role-reading/README.md`（与 `index.html`）已补「语音服务」部分（朗读面板语音服务摘要卡、语音服务设置面板：在线语音总开关、隐私同意、OpenAI 配置、离线包管理、重开检测）——见 [multi-role-reading 交接稿](../../design/modu-ui-handoff/multi-role-reading/README.md)；实现与测试文件见上；依赖许可登记见 [THIRD_PARTY_NOTICES.md](../../../THIRD_PARTY_NOTICES.md:209-215)。
+
 ## 阶段成果
 
 | 阶段 | 内容 | 状态 |
@@ -130,6 +180,7 @@
 | 阶段四：文档 | 本需求文档、`docs/versions/README.md` 索引一行、`docs/platform-matrix.md` 多角色阅读/朗读验收一节 | 本次完成 |
 | 正文阅读呈现（已收尾） | 正文当前句高亮、角色着色（`castTint`）消费、小进度行朗读版、自动翻页已实现并随 `ba25bf3` 提交；设计稿 §8 待确认项仍待用户确认 | 已落地（离线验证） |
 | 发版（进行中） | 功能分支 `feat/multi-role-reading` 已提交 `ba25bf3` 并推送；版本号 `1.0.39+41`；PR 创建、CI 构建、合并 `main` 与 GitHub Release | 待执行，见「依赖与待确认事项」 |
+| 本轮：语音服务与角色误抽修复（`feat/voice-services`） | 在线 Edge / OpenAI 兼容、离线 VITS 音色包、系统语音、静音四层候选链；语音服务面板与隐私同意；`cast_resolver.dart` 误抽防护（`a5134f7`） | 已提交并创建 PR（不合并），目标版本 `1.0.44+46`；本地验证通过：analyze 0 issue、全量测试 689 通过 / 0 失败、Windows debug 构建 33.4 s 与 exe 启动存活 18 s、Edge 真实合成 18288 B / 20448 B、离线真实推理 2.370 s / 2.056 s；真机/桌面实际播放、模型权重许可等仍待验证（见 §11） |
 
 ## 验收标准
 
@@ -154,6 +205,8 @@ flutter test --no-pub test/features/reader/reader_speech_panel_test.dart test/fe
 - [ ] 设计稿 §8 八项待确认事项——**待用户确认**（面板默认状态、角色编辑弹层形态、停止后位置、试听示例句、角色色值、引擎不可用文案、设置页语速行高、名册上限提示）。
 - [ ] 提交、推送、PR 与合并 `main`、CI 构建与 GitHub Release——**进行中**：功能提交 `ba25bf3` 已推送 `feat/multi-role-reading`，版本号已升为 `1.0.39+41`，发版提交与 PR 待 CI；不合并、不推 `main`、不 force。
 
+**本轮（`feat/voice-services`，§11）追加验收标准**：见 §11「验收标准（离线命令）」与待验证/风险清单；在真实在线/离线语音与真机验证通过前，本轮整体保持「待验收」。
+
 ## 依赖与待确认事项
 
 **外部依赖**：
@@ -164,12 +217,12 @@ flutter test --no-pub test/features/reader/reader_speech_panel_test.dart test/fe
 
 **待确认（设计稿 §8）**：面板默认状态（点按钮才开 vs 记住上次）、角色编辑弹层形态（居中弹层 vs 面板内展开行）、停止后行为（回第 1 句 vs 停在当前句）、试听示例句文案、角色色值是否避开主题强调色、引擎不可用文案与是否加可关闭说明条、设置页语速行高度、角色名册/覆盖上限提示。
 
-**发版现场（2027-01-02 核对；发版准备时更新）**：
+**发版现场（2027-01-02 发版准备时核对）**：
 
-- 绑定功能分支 `feat/multi-role-reading`（`git branch --show-current` 实测）；功能提交 `ba25bf3` 基于 `origin/main` `9fbb3cd`（`Merge pull request #135 from Mr-cjf/docs/release-1.0.38-auto`，pubspec `1.0.38+40`），领先 1 个提交、落后 0 个提交；`git fetch origin --prune --tags` 后 `origin/main` 未前进。
-- 版本号升为 `1.0.39+41`（规则 X.Y.Z+B，patch+1 / build+1）；发版提交随本次发布，推送 `feat/multi-role-reading` 触发自动构建；PR 创建后等待 CI，不合并、不推 `main`、不 force。
+- 绑定功能分支 `feat/voice-services`（`git branch --show-current` 实测）；本轮功能提交基于 `origin/main` `fbcb268`（`Merge pull request #145 from Mr-cjf/docs/release-1.0.43-auto`，pubspec `1.0.43+45`，v1.0.43 已发布）；`git fetch` 时 `origin/main` 由 `dd3284a` 前进到 `fbcb268`，本分支已 rebase 到 `fbcb268`。
+- 版本号升为 `1.0.44+46`（规则 X.Y.Z+B，按实际基线 `1.0.43+45` patch+1 / build+1）；发版提交随本次发布，推送 `feat/voice-services`；只创建 PR，不合并、不推 `main`、不 force。
 - 历史绑定记录（2027-01-02 早先只读核对）：当时分支 `backup/pre-integration-20260102`、HEAD `d011410`、落后 `origin/main` 48 个提交（`origin/main` 当时为 `1b92065`、pubspec `1.0.36+37`），保留用于追溯。
-- 发版剩余步骤（按 `AGENTS.md:130-185`）：① PR CI 通过；② 人工合并 `main`；③ 自动构建五端 release 与 GitHub Release；④ `docs-sync` 自动更新 `README.md` 与 `updates/*.json`；⑤ 复核各端验证状态——真实语音与真机/桌面运行通过前保持「待验证」。
+- 发版剩余步骤（按 `AGENTS.md:130-185`）：① PR CI 通过；② 人工合并 `main`；③ 自动构建五端 release 与 GitHub Release；④ `docs-sync` 自动更新 `README.md` 与 `updates/*.json`；⑤ 复核各端验证状态——Android/iOS 真机与桌面实际播放通过前保持「待验证」。
 
 ## 关联文档
 
@@ -178,6 +231,7 @@ flutter test --no-pub test/features/reader/reader_speech_panel_test.dart test/fe
 - 依赖与平台：`apps/reader/pubspec.yaml:55`、`apps/reader/pubspec.lock:283-289`、`THIRD_PARTY_NOTICES.md:106-119`、`apps/reader/android/app/src/main/AndroidManifest.xml:63-72`。
 - 规范与索引：`docs/versions/README.md`（规范与需求索引）、`docs/platform-matrix.md`（平台状态）、`AGENTS.md:130-185`（试用版/正式版发布）、`AGENTS.md:197-202`（六端平台能力验收规则）。
 - 测试文件（`apps/reader/test/features/reader/`）：`speech_segmenter_test.dart`、`cast_resolver_test.dart`、`cast_store_test.dart`、`speech_controller_test.dart`、`tts_engine_test.dart`、`flutter_tts_engine_test.dart`、`reader_speech_panel_test.dart`、`reader_chrome_layout_test.dart`、`settings_preferences_test.dart`、`reader_settings_test.dart`。
+- 本轮语音服务（`feat/voice-services`）：见 §11「新增 / 修改文件清单」与「关联文档」；无独立设计稿/调研文档，依赖许可登记见 `THIRD_PARTY_NOTICES.md:209-215`。
 
 ## 变更记录
 
@@ -185,3 +239,5 @@ flutter test --no-pub test/features/reader/reader_speech_panel_test.dart test/fe
 | --- | --- | --- | --- | --- |
 | 2027-01-02 | 发版前补齐文档（用户要求为多角色阅读补齐需求文档/索引/平台矩阵，并只读核对发版现场） | 首次建立需求文档，无既有差异 | 文档：本文件、`docs/versions/README.md` 索引、`docs/platform-matrix.md` | 新建本文件并登记索引与平台矩阵；未改代码、pubspec、设计稿或其他文档；未提交/推送/打 tag |
 | 2027-01-02 | 发版准备（用户明确要求发版；发版任务执行） | 绑定分支由 `backup/pre-integration-20260102` 改为 `feat/multi-role-reading`；状态由「未提交、未发版」更新为「已提交 `ba25bf3`、发版准备中」；正文当前句高亮、角色着色消费、小进度行朗读版、自动翻页由「下一包待接入」更正为已实现 | 本文件、`docs/versions/README.md` 索引、`apps/reader/pubspec.yaml` `1.0.39+41` | 已同步文档、升版本号、提交推送并创建 PR（不合并，等 CI） |
+| 2027-01-02 | 用户反馈静音跟读无声音、无语音服务 UI、角色误抽「黄结实的脖子」；用户要求 App 自带多音色语音服务，本轮在 PR #136 基础上实现 | 交付范围由「只用本机系统语音 + 静音降级、不引入云端 TTS」扩展为「Edge / OpenAI 兼容在线 + 离线 VITS 音色包 + 系统语音 + 静音」四层候选链，并新增语音服务面板与角色误抽防护；绑定分支由 `feat/multi-role-reading` 改为 `feat/voice-services`；状态记为「发版准备中 / 待验收」 | 本文件（元信息、§11、验收、阶段成果、变更记录）、`docs/versions/README.md` 索引行、`docs/platform-matrix.md` 多角色阅读/朗读验收节；源码在 `feat/voice-services` 工作区（未提交） | 已补充 §11 背景/交付范围/文件清单/验收命令/待验证与风险；仅改三份文档，未改代码、pubspec、THIRD_PARTY；未提交/推送；真实在线/离线语音与真机仍标「待验证」 |
+| 2027-01-02 | 发版准备（用户已授权发版）；发版验证回执确认 analyze 0 issue、全量 689 通过 / 0 失败、Windows debug 构建与 exe 存活、Edge 真实合成、离线真实推理通过；`origin/main` 前进到 `fbcb268`（`1.0.43+45`，v1.0.43 已发布）；设计稿本轮已补语音服务 | 状态由「发版准备中 / 待验收（工作区未提交，1.0.42+44）」更新为「发版准备中 / 待合并（已提交并创建 PR，目标版本 `1.0.44+46`）」；Edge 令牌 403 风险改为已修复并写入真实合成数据；离线真实推理与 Windows 构建/启动/全量测试由待验证改为本地已验证；真机/真机播放仍标待验证；设计稿由「无独立设计稿」改为关联已补语音服务的交接稿 | 本文件（元信息、§11、验收清单、阶段成果、发版现场、变更记录）、`docs/versions/README.md` 索引行、`docs/platform-matrix.md` 多角色阅读/朗读验收节、`apps/reader/pubspec.yaml` `1.0.44+46` | 已同步文档、升版本号、提交推送并创建 PR（不合并，待下一包合并与监控 CI）；未改 readme/updates 等其他文档 |

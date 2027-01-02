@@ -6,6 +6,7 @@ import 'package:legado_cross/features/reader/speech/cast_models.dart';
 import 'package:legado_cross/features/reader/speech/cast_store.dart';
 import 'package:legado_cross/features/reader/speech/speech_controller.dart';
 import 'package:legado_cross/features/reader/speech/tts_engine.dart';
+import 'package:legado_cross/features/reader/speech/tts_settings.dart';
 
 /// 延迟完成 load 的 CastStore：用于模拟 start 等待名册加载期间的并发修改。
 class _DelayedCastStore extends CastStore {
@@ -25,11 +26,12 @@ class _DelayedCastStore extends CastStore {
 }
 
 class SpeakCall {
-  SpeakCall(this.text, this.pitch, this.rate);
+  SpeakCall(this.text, this.pitch, this.rate, this.voiceId);
 
   final String text;
   final double pitch;
   final double rate;
+  final String? voiceId;
 }
 
 class FakeTtsEngine implements TtsEngine {
@@ -59,9 +61,10 @@ class FakeTtsEngine implements TtsEngine {
     required double rate,
     required void Function() onDone,
     void Function(Object error)? onError,
+    String? voiceId,
   }) async {
     if (throwOnSpeak) throw StateError('speak boom');
-    calls.add(SpeakCall(text, pitch, rate));
+    calls.add(SpeakCall(text, pitch, rate, voiceId));
     lastOnDone = onDone;
     lastOnError = onError;
   }
@@ -562,13 +565,20 @@ void main() {
     expect(controller.currentIndex, indexBefore);
   });
 
-  test('previewVoice 失败静默设置 statusMessage', () async {
+  test('previewVoice 失败静默设置 statusMessage（固定中文文案，不暴露原始异常）', () async {
     system.throwOnSpeak = true;
     await controller.previewVoice('char:张三');
     expect(controller.state, SpeechPlaybackState.idle);
     expect(controller.currentIndex, 0);
-    expect(controller.statusMessage, isNotNull);
-    expect(controller.statusMessage, contains('试听失败'));
+    expect(controller.statusMessage, previewFailureStatusMessage);
+    expect(controller.statusMessage, '试听失败，请稍后重试');
+  });
+
+  test('previewVoice 引擎 onError 只给固定中文提示，不泄露错误详情', () async {
+    await controller.previewVoice('char:张三');
+    system.fail(StateError('upstream body: secret-token'));
+    expect(controller.statusMessage, previewFailureStatusMessage);
+    expect(controller.statusMessage, isNot(contains('secret')));
   });
 
   test('previewVoice 未 start 且系统引擎不可用：降级静音跟读并提示，不改状态', () async {
@@ -741,5 +751,471 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 1));
     expect(sys.disposeCount, 1);
     expect(fb.disposeCount, 1);
+  });
+
+  // -------------------------------------------------------------------------
+  // 多引擎路由（online / offline / system / silent）与失败降级
+  // -------------------------------------------------------------------------
+
+  test('provider=edge 路由到 online 引擎并传 voiceId，system 不参与', () async {
+    final online = FakeTtsEngine(kind: SpeechEngineKind.online);
+    final sys = FakeTtsEngine();
+    final c = SpeechController(
+      castStore: store,
+      bookId: 'book-1',
+      systemEngine: sys,
+      fallbackEngine: fallback,
+      onlineEngine: online,
+      initialServiceSettings: const TtsServiceSettings(
+        provider: TtsProvider.edge,
+        onlineConsent: true,
+      ),
+    );
+    addTearDown(c.dispose);
+    await c.start(chapterIndex: 0, content: content);
+    expect(c.engineKind, SpeechEngineKind.online);
+    expect(online.calls.length, 1);
+    expect(sys.calls, isEmpty);
+    expect(c.statusMessage, contains('在线语音'));
+    expect(c.statusMessage, contains('Edge'));
+    expect(online.calls.first.voiceId, 'narrator');
+    expect(c.serviceSettings.provider, TtsProvider.edge);
+    expect(c.state, SpeechPlaybackState.playing);
+  });
+
+  test('角色自定义 edge 音色 id 原样传给引擎 speak', () async {
+    await store.save(
+      CastDocument.empty('book-1')
+          .upsertCharacter(
+            const CharacterProfile(
+              id: 'char:张三',
+              name: '张三',
+              kind: VoiceKind.maleAdult,
+            ),
+          )
+          .updateCharacter('char:张三', voiceId: 'edge:zh-CN-YunxiNeural'),
+    );
+    final online = FakeTtsEngine(kind: SpeechEngineKind.online);
+    final c = SpeechController(
+      castStore: store,
+      bookId: 'book-1',
+      systemEngine: system,
+      fallbackEngine: fallback,
+      onlineEngine: online,
+      initialServiceSettings: const TtsServiceSettings(
+        provider: TtsProvider.edge,
+        onlineConsent: true,
+      ),
+    );
+    addTearDown(c.dispose);
+    await c.start(chapterIndex: 0, content: content);
+    final idx = c.segments.indexWhere((s) => s.text.contains('你好啊'));
+    expect(idx, greaterThan(0));
+    while (c.currentIndex < idx) {
+      online.complete();
+    }
+    expect(c.segments[idx].speakerId, 'char:张三');
+    expect(online.calls.last.voiceId, 'edge:zh-CN-YunxiNeural');
+  });
+
+  test('online speak 抛错 → 降级 system 重播当前句并提示', () async {
+    final online = FakeTtsEngine(kind: SpeechEngineKind.online)
+      ..throwOnSpeak = true;
+    final sys = FakeTtsEngine();
+    final c = SpeechController(
+      castStore: store,
+      bookId: 'book-1',
+      systemEngine: sys,
+      fallbackEngine: fallback,
+      onlineEngine: online,
+      initialServiceSettings: const TtsServiceSettings(
+        provider: TtsProvider.edge,
+        onlineConsent: true,
+      ),
+    );
+    addTearDown(c.dispose);
+    await c.start(chapterIndex: 0, content: content);
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+    expect(c.engineKind, SpeechEngineKind.systemVoice);
+    expect(c.statusMessage, isNotNull);
+    expect(c.statusMessage, contains('在线合成失败'));
+    expect(c.statusMessage, contains('系统语音'));
+    expect(c.state, SpeechPlaybackState.playing);
+    expect(c.currentIndex, 0);
+    expect(sys.calls.length, 1);
+    expect(sys.calls.first.text, c.segments.first.text);
+    // 后续句子继续走 system（不因单句失败停整本）。
+    sys.complete();
+    expect(c.currentIndex, 1);
+    expect(sys.calls.length, 2);
+    expect(c.state, SpeechPlaybackState.playing);
+  });
+
+  test('online onError → 降级 offline（若可用），当前句重播一次', () async {
+    final online = FakeTtsEngine(kind: SpeechEngineKind.online);
+    final offline = FakeTtsEngine(kind: SpeechEngineKind.offline);
+    final sys = FakeTtsEngine();
+    final c = SpeechController(
+      castStore: store,
+      bookId: 'book-1',
+      systemEngine: sys,
+      fallbackEngine: fallback,
+      onlineEngine: online,
+      offlineEngine: offline,
+      initialServiceSettings: const TtsServiceSettings(
+        provider: TtsProvider.edge,
+        onlineConsent: true,
+      ),
+    );
+    addTearDown(c.dispose);
+    await c.start(chapterIndex: 0, content: content);
+    expect(c.engineKind, SpeechEngineKind.online);
+    online.fail(StateError('edge network'));
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+    expect(c.engineKind, SpeechEngineKind.offline);
+    expect(c.statusMessage, contains('在线合成失败'));
+    expect(c.statusMessage, contains('离线语音包'));
+    expect(offline.calls.length, 1);
+    expect(sys.calls, isEmpty);
+    expect(c.state, SpeechPlaybackState.playing);
+    expect(c.currentIndex, 0);
+    offline.complete();
+    expect(c.currentIndex, 1);
+    expect(offline.calls.length, 2);
+  });
+
+  test('online 失败且 offline/system 不可用 → 降级静音跟读并提示', () async {
+    final online = FakeTtsEngine(kind: SpeechEngineKind.online)
+      ..throwOnSpeak = true;
+    final sys = FakeTtsEngine()..available = false;
+    final c = SpeechController(
+      castStore: store,
+      bookId: 'book-1',
+      systemEngine: sys,
+      fallbackEngine: fallback,
+      onlineEngine: online,
+      initialServiceSettings: const TtsServiceSettings(
+        provider: TtsProvider.edge,
+        onlineConsent: true,
+      ),
+    );
+    addTearDown(c.dispose);
+    await c.start(chapterIndex: 0, content: content);
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+    expect(c.engineKind, SpeechEngineKind.silentFollow);
+    expect(c.statusMessage, contains('在线合成失败'));
+    expect(c.statusMessage, contains('静音跟读'));
+    expect(fallback.calls.length, 1);
+    expect(fallback.calls.first.text, c.segments.first.text);
+    expect(c.state, SpeechPlaybackState.playing);
+  });
+
+  test('所有引擎都失败 → idle + 朗读失败提示，不卡死', () async {
+    final online = FakeTtsEngine(kind: SpeechEngineKind.online)
+      ..throwOnSpeak = true;
+    final silent = FakeTtsEngine(kind: SpeechEngineKind.silentFollow)
+      ..throwOnSpeak = true;
+    final sys = FakeTtsEngine()..available = false;
+    final c = SpeechController(
+      castStore: store,
+      bookId: 'book-1',
+      systemEngine: sys,
+      fallbackEngine: silent,
+      onlineEngine: online,
+      initialServiceSettings: const TtsServiceSettings(
+        provider: TtsProvider.edge,
+        onlineConsent: true,
+      ),
+    );
+    addTearDown(c.dispose);
+    await c.start(chapterIndex: 0, content: content);
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+    expect(c.state, SpeechPlaybackState.idle);
+    expect(c.statusMessage, isNotNull);
+    expect(c.statusMessage, contains('朗读失败'));
+    expect(c.currentIndex, 0);
+  });
+
+  test('setServiceSettings 切换 provider 并刷新 engineKind / statusMessage', () async {
+    final online = FakeTtsEngine(kind: SpeechEngineKind.online);
+    final offline = FakeTtsEngine(kind: SpeechEngineKind.offline);
+    final c = SpeechController(
+      castStore: store,
+      bookId: 'book-1',
+      systemEngine: system,
+      fallbackEngine: fallback,
+      onlineEngine: online,
+      offlineEngine: offline,
+      initialServiceSettings: const TtsServiceSettings(
+        provider: TtsProvider.system,
+      ),
+    );
+    addTearDown(c.dispose);
+    await c.start(chapterIndex: 0, content: content);
+    expect(c.engineKind, SpeechEngineKind.systemVoice);
+    expect(c.statusMessage, isNull);
+    await c.setServiceSettings(
+      const TtsServiceSettings(
+        provider: TtsProvider.edge,
+        onlineConsent: true,
+      ),
+    );
+    expect(c.serviceSettings.provider, TtsProvider.edge);
+    expect(c.engineKind, SpeechEngineKind.online);
+    expect(c.statusMessage, contains('在线语音'));
+    await c.setServiceSettings(
+      const TtsServiceSettings(provider: TtsProvider.offline),
+    );
+    expect(c.engineKind, SpeechEngineKind.offline);
+    expect(c.statusMessage, contains('离线语音包'));
+    await c.setServiceSettings(
+      const TtsServiceSettings(provider: TtsProvider.system),
+    );
+    expect(c.engineKind, SpeechEngineKind.systemVoice);
+    expect(c.statusMessage, isNull);
+  });
+
+  test('serviceSettingsLoader 在 start 时加载并按 provider 选引擎', () async {
+    final online = FakeTtsEngine(kind: SpeechEngineKind.online);
+    var loadCalls = 0;
+    final c = SpeechController(
+      castStore: store,
+      bookId: 'book-1',
+      systemEngine: system,
+      fallbackEngine: fallback,
+      onlineEngine: online,
+      serviceSettingsLoader: () async {
+        loadCalls++;
+        return const TtsServiceSettings(
+          provider: TtsProvider.openaiCompatible,
+          onlineConsent: true,
+        );
+      },
+    );
+    addTearDown(c.dispose);
+    await c.start(chapterIndex: 0, content: content);
+    expect(loadCalls, 1);
+    expect(c.serviceSettings.provider, TtsProvider.openaiCompatible);
+    expect(c.engineKind, SpeechEngineKind.online);
+    expect(online.calls.length, 1);
+    expect(c.statusMessage, contains('OpenAI'));
+  });
+
+  test('refreshEngineAvailability 重新探测可用性并给出区分提示', () async {
+    final online = FakeTtsEngine(kind: SpeechEngineKind.online)
+      ..available = false;
+    final c = SpeechController(
+      castStore: store,
+      bookId: 'book-1',
+      systemEngine: system,
+      fallbackEngine: fallback,
+      onlineEngine: online,
+      initialServiceSettings: const TtsServiceSettings(
+        provider: TtsProvider.edge,
+        onlineConsent: true,
+      ),
+    );
+    addTearDown(c.dispose);
+    await c.refreshEngineAvailability();
+    expect(c.engineKind, SpeechEngineKind.systemVoice);
+    expect(c.statusMessage, contains('在线语音不可用'));
+    expect(c.statusMessage, contains('系统语音'));
+    online.available = true;
+    await c.refreshEngineAvailability();
+    expect(c.engineKind, SpeechEngineKind.online);
+    expect(c.statusMessage, contains('在线语音'));
+  });
+
+  test('previewVoice 指定 voiceId 试听：引擎收到指定音色', () async {
+    await controller.start(chapterIndex: 0, content: content);
+    final before = system.calls.length;
+    await controller.previewVoice(
+      'char:张三',
+      voiceId: 'edge:zh-CN-XiaoyiNeural',
+    );
+    expect(system.calls.length, before + 1);
+    expect(system.calls.last.voiceId, 'edge:zh-CN-XiaoyiNeural');
+    expect(system.calls.last.text, '你好，我是张三。');
+    system.complete();
+    expect(
+      system.calls.last.voiceId,
+      controller.voiceFor(controller.segments[controller.currentIndex]).id,
+    );
+  });
+
+  test('previewVoice 未 start 时按 provider 路由到 online 引擎', () async {
+    final online = FakeTtsEngine(kind: SpeechEngineKind.online);
+    final c = SpeechController(
+      castStore: store,
+      bookId: 'book-1',
+      systemEngine: system,
+      fallbackEngine: fallback,
+      onlineEngine: online,
+      initialServiceSettings: const TtsServiceSettings(
+        provider: TtsProvider.edge,
+        onlineConsent: true,
+      ),
+    );
+    addTearDown(c.dispose);
+    await c.previewVoice('char:张三');
+    expect(online.calls.single.text, '你好，我是张三。');
+    expect(online.calls.single.voiceId, 'narrator');
+    expect(c.engineKind, SpeechEngineKind.online);
+    expect(c.statusMessage, contains('在线语音'));
+    expect(c.state, SpeechPlaybackState.idle);
+    expect(system.calls, isEmpty);
+  });
+
+  test('未同意在线语音：provider=edge + onlineConsent=false 也绝不调用 online 引擎', () async {
+    final online = FakeTtsEngine(kind: SpeechEngineKind.online);
+    final sys = FakeTtsEngine();
+    final c = SpeechController(
+      castStore: store,
+      bookId: 'book-1',
+      systemEngine: sys,
+      fallbackEngine: fallback,
+      onlineEngine: online,
+      initialServiceSettings: const TtsServiceSettings(
+        provider: TtsProvider.edge,
+        onlineConsent: false,
+      ),
+    );
+    addTearDown(c.dispose);
+    await c.start(chapterIndex: 0, content: content);
+    expect(online.calls, isEmpty);
+    expect(c.engineKind, SpeechEngineKind.systemVoice);
+    expect(sys.calls.length, 1);
+    expect(c.statusMessage, contains('未同意在线语音'));
+    expect(c.statusMessage, contains('系统语音'));
+    await c.previewVoice('char:张三');
+    expect(online.calls, isEmpty);
+    expect(sys.calls.length, 2);
+
+    // 回退顺序 offline → system：offline 可用时优先离线。
+    final online2 = FakeTtsEngine(kind: SpeechEngineKind.online);
+    final offline = FakeTtsEngine(kind: SpeechEngineKind.offline);
+    final sys2 = FakeTtsEngine();
+    final c2 = SpeechController(
+      castStore: store,
+      bookId: 'book-1',
+      systemEngine: sys2,
+      fallbackEngine: FakeTtsEngine(kind: SpeechEngineKind.silentFollow),
+      onlineEngine: online2,
+      offlineEngine: offline,
+      initialServiceSettings: const TtsServiceSettings(
+        provider: TtsProvider.openaiCompatible,
+        onlineConsent: false,
+      ),
+    );
+    addTearDown(c2.dispose);
+    await c2.start(chapterIndex: 0, content: content);
+    expect(online2.calls, isEmpty);
+    expect(c2.engineKind, SpeechEngineKind.offline);
+    expect(offline.calls.length, 1);
+    expect(sys2.calls, isEmpty);
+    expect(c2.statusMessage, contains('未同意在线语音'));
+    // 试听同规则：走离线，不碰 online。
+    await c2.previewVoice('char:张三');
+    expect(online2.calls, isEmpty);
+    expect(offline.calls.length, 2);
+  });
+
+  test('未同意在线语音且系统语音不可用：回退静音跟读并提示', () async {
+    final online = FakeTtsEngine(kind: SpeechEngineKind.online);
+    final sys = FakeTtsEngine()..available = false;
+    final c = SpeechController(
+      castStore: store,
+      bookId: 'book-1',
+      systemEngine: sys,
+      fallbackEngine: fallback,
+      onlineEngine: online,
+      initialServiceSettings: const TtsServiceSettings(
+        provider: TtsProvider.edge,
+        onlineConsent: false,
+      ),
+    );
+    addTearDown(c.dispose);
+    await c.start(chapterIndex: 0, content: content);
+    expect(online.calls, isEmpty);
+    expect(c.engineKind, SpeechEngineKind.silentFollow);
+    expect(fallback.calls.length, 1);
+    expect(c.statusMessage, contains('未同意在线语音'));
+    expect(c.state, SpeechPlaybackState.playing);
+  });
+
+  test('看门狗余量公式：按引擎与 provider 选择（edge≥70s / openai≥35s / offline≥30s）', () {
+    expect(
+      speechWatchdogMargin(SpeechEngineKind.online, TtsProvider.edge),
+      const Duration(seconds: 70),
+    );
+    expect(
+      speechWatchdogMargin(
+        SpeechEngineKind.online,
+        TtsProvider.openaiCompatible,
+      ),
+      const Duration(seconds: 35),
+    );
+    expect(
+      speechWatchdogMargin(SpeechEngineKind.offline, TtsProvider.offline),
+      const Duration(seconds: 30),
+    );
+    expect(
+      speechWatchdogMargin(SpeechEngineKind.systemVoice, TtsProvider.system),
+      Duration.zero,
+    );
+    expect(
+      speechWatchdogMargin(SpeechEngineKind.silentFollow, TtsProvider.edge),
+      Duration.zero,
+    );
+  });
+
+  test('在线看门狗不会先于引擎超时触发：base=30ms 时 120ms 内仍为 playing', () async {
+    final online = FakeTtsEngine(kind: SpeechEngineKind.online);
+    final c = SpeechController(
+      castStore: store,
+      bookId: 'book-1',
+      systemEngine: system,
+      fallbackEngine: fallback,
+      onlineEngine: online,
+      initialServiceSettings: const TtsServiceSettings(
+        provider: TtsProvider.edge,
+        onlineConsent: true,
+      ),
+      completionTimeout: (int length, double rate) =>
+          const Duration(milliseconds: 30),
+    );
+    addTearDown(c.dispose);
+    await c.start(chapterIndex: 0, content: content);
+    expect(online.calls.length, 1);
+    await Future<void>.delayed(const Duration(milliseconds: 120));
+    expect(c.state, SpeechPlaybackState.playing);
+    expect(c.statusMessage, isNot(contains('超时')));
+    expect(c.engineKind, SpeechEngineKind.online);
+  });
+
+  test('previewVoice 看门狗：试听无响应时超时后停止并给固定提示', () async {
+    final sys = FakeTtsEngine();
+    final fb = FakeTtsEngine(kind: SpeechEngineKind.silentFollow);
+    final c = SpeechController(
+      castStore: store,
+      bookId: 'book-1',
+      systemEngine: sys,
+      fallbackEngine: fb,
+      completionTimeout: (int length, double rate) =>
+          const Duration(milliseconds: 25),
+    );
+    addTearDown(c.dispose);
+    await c.previewVoice('char:张三');
+    expect(sys.calls.length, 1);
+    final stopsBefore = sys.stopCount;
+    await Future<void>.delayed(const Duration(milliseconds: 120));
+    expect(c.statusMessage, previewFailureStatusMessage);
+    expect(sys.stopCount, greaterThan(stopsBefore));
+    // 未在播放：不改变状态/位置。
+    expect(c.state, SpeechPlaybackState.idle);
+    expect(c.currentIndex, 0);
+    // 超时后旧引擎回调不再改变提示。
+    sys.complete();
+    expect(c.statusMessage, previewFailureStatusMessage);
   });
 }

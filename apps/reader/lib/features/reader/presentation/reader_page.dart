@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
@@ -17,19 +18,27 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../core/parser/offline_sample.dart';
 import '../../../core/parser/source_dispatch.dart';
+import '../../../core/persistence/atomic_json_store.dart';
 import '../../../core/services/source_diagnostic_models.dart';
+import '../../../services/agent_host/file_model_credentials_store.dart';
 import '../data/reader_content_repository.dart';
 import '../data/reader_controller.dart';
 import '../data/reader_image_cache.dart';
 import '../data/reader_image_service.dart';
 import '../data/reader_models.dart';
 import '../data/reader_settings.dart';
+import '../data/reader_storage.dart';
 import '../speech/cast_models.dart';
 import '../speech/cast_resolver.dart';
 import '../speech/cast_store.dart';
 import '../speech/flutter_tts_engine.dart';
+import '../speech/offline_tts_engine.dart';
+import '../speech/offline_voice_store.dart';
+import '../speech/online_tts_engine.dart';
 import '../speech/speech_colors.dart';
 import '../speech/speech_controller.dart';
+import '../speech/tts_engine.dart';
+import '../speech/tts_settings.dart';
 import 'image_reader_page.dart'
     show
         ReaderImageFlow,
@@ -45,6 +54,7 @@ import 'reader_toc_panel.dart';
 import 'region_status.dart';
 import 'source_log_sheet.dart';
 import 'speech_panel.dart';
+import 'tts_service_sheet.dart';
 import 'source_diagnostics/source_diagnostic_action.dart';
 
 /// 阅读页：翻页、滚动和图文流共用目录、样式与阅读进度。
@@ -252,6 +262,12 @@ class _ReaderPageState extends State<ReaderPage>
   /// 角色名册存储（与朗读控制器共用同一存储实例）。
   late final CastStore _castStore;
   late final SpeechController _speech;
+  late final TtsSettingsStore _ttsSettingsStore;
+  TtsServiceSettings _ttsSettings = const TtsServiceSettings();
+  final ValueNotifier<TtsServiceSettings> _ttsSettingsNotifier =
+      ValueNotifier<TtsServiceSettings>(const TtsServiceSettings());
+  TtsOfflinePackStore? _ttsOfflinePacks;
+  FileModelCredentialsStore? _ttsCredentials;
   bool? _speechSideOpen;
   final _speechFocus = FocusNode(debugLabel: '多角色朗读');
   FocusNode? _speechReturnFocus;
@@ -319,17 +335,60 @@ class _ReaderPageState extends State<ReaderPage>
     // 多角色朗读：状态机 + 系统语音引擎 + 角色名册存储；语速与自动下一章沿用
     // 已加载的阅读设置。
     _castStore = CastStore(widget.controller.storage);
+    _ttsSettingsStore = TtsSettingsStore(widget.controller.storage);
+    final supportDir = widget.controller.storage is FileReaderStorage
+        ? (widget.controller.storage as FileReaderStorage).directory.parent
+        : null;
+    TtsEngine? onlineEngine;
+    TtsEngine? offlineEngine;
+    if (supportDir != null) {
+      final credentials = FileModelCredentialsStore(
+        store: AtomicJsonStore(
+          '${supportDir.path}/agent_store/agent_host/model-credentials.v1.json',
+        ),
+      );
+      _ttsCredentials = credentials;
+      final offlineStore = OfflineVoiceStore(
+        baseDir: Directory('${supportDir.path}/agent_store/tts'),
+      );
+      _ttsOfflinePacks = _ReaderTtsOfflinePackStore(offlineStore);
+      onlineEngine = OnlineTtsEngine(
+        provider: TtsProvider.edge,
+        openAiBaseUrl: _ttsSettings.openaiBaseUrl,
+        openAiModel: _ttsSettings.openaiModel,
+        apiKeyProvider: () async {
+          try {
+            final entry = await credentials.read(
+              _ttsSettings.openaiApiKeyRef,
+            );
+            return entry?.value;
+          } catch (_) {
+            return null;
+          }
+        },
+      );
+      if (kOfflineVoicePacks.isNotEmpty) {
+        offlineEngine = OfflineTtsEngine(
+          store: offlineStore,
+          pack: kOfflineVoicePacks.first,
+        );
+      }
+    }
     _speech =
         SpeechController(
             castStore: _castStore,
             bookId: widget.book.id,
             systemEngine: FlutterTtsEngine(),
+            onlineEngine: onlineEngine,
+            offlineEngine: offlineEngine,
+            serviceSettingsLoader: _loadTtsSettingsForController,
             initialRate: _settings.speechRate,
             initialAutoNextChapter: _settings.speechAutoNextChapter,
           )
           ..addListener(_onSpeechChanged)
           ..onRequestChapter = _onSpeechRequestChapter
           ..onCurrentSegmentChanged = _handleSpeechSegmentChanged;
+    unawaited(_loadTtsSettings());
     unawaited(_loadDisplayCast());
     final services = widget.controller.content.services;
     if (services != null) {
@@ -511,6 +570,7 @@ class _ReaderPageState extends State<ReaderPage>
     _styleFocus.dispose();
     _speech.removeListener(_onSpeechChanged);
     _speech.dispose();
+    _ttsSettingsNotifier.dispose();
     _speechFocus.dispose();
     _log.dispose();
     _tocDiagnostic?.dispose();
@@ -1975,17 +2035,22 @@ class _ReaderPageState extends State<ReaderPage>
               top: false,
               child: Theme(
                 data: buildModuTheme(brightness: sheetBrightness),
-                child: SpeechPanel(
-                  controller: _speech,
-                  settings: sheetSettings,
-                  palette: sheetPalette,
-                  onSettingsChanged: (next) {
-                    setSheetState(() => sheetSettings = next);
-                    _applySettings(next);
-                  },
-                  onStartFromCurrent: _startSpeechFromCurrent,
-                  onInterruptSpeech: _invalidateSpeechChapterRequest,
-                  onClose: () => Navigator.of(sheetContext).pop(),
+                child: ValueListenableBuilder<TtsServiceSettings>(
+                  valueListenable: _ttsSettingsNotifier,
+                  builder: (context, ttsSettings, _) => SpeechPanel(
+                    controller: _speech,
+                    settings: sheetSettings,
+                    palette: sheetPalette,
+                    serviceSettings: ttsSettings,
+                    onOpenVoiceServices: () => unawaited(_openTtsServiceSheet()),
+                    onSettingsChanged: (next) {
+                      setSheetState(() => sheetSettings = next);
+                      _applySettings(next);
+                    },
+                    onStartFromCurrent: _startSpeechFromCurrent,
+                    onInterruptSpeech: _invalidateSpeechChapterRequest,
+                    onClose: () => Navigator.of(sheetContext).pop(),
+                  ),
                 ),
               ),
             ),
@@ -2004,10 +2069,136 @@ class _ReaderPageState extends State<ReaderPage>
       controller: _speech,
       settings: _settings,
       palette: _palette,
+      serviceSettings: _ttsSettings,
+      onOpenVoiceServices: () => unawaited(_openTtsServiceSheet()),
       onSettingsChanged: _applySettings,
       onStartFromCurrent: _startSpeechFromCurrent,
       onInterruptSpeech: _invalidateSpeechChapterRequest,
       onClose: onClose,
+    );
+  }
+
+  // -------------------------------------------------------------------------
+  // 语音服务设置
+  // -------------------------------------------------------------------------
+
+  /// 读取持久化的 TTS 服务设置并同步到控制器（initState 后异步调用）。
+  Future<void> _loadTtsSettings() async {
+    final loaded = _normalizeTtsSettings(await _ttsSettingsStore.load());
+    if (!mounted) return;
+    _ttsSettings = loaded;
+    _ttsSettingsNotifier.value = loaded;
+    setState(() {});
+  }
+
+  /// 供 SpeechController 首次朗读/检测时惰性读取设置（避免 initState 就探测引擎）。
+  Future<TtsServiceSettings> _loadTtsSettingsForController() async {
+    final loaded = _normalizeTtsSettings(await _ttsSettingsStore.load());
+    if (mounted) {
+      _ttsSettings = loaded;
+      _ttsSettingsNotifier.value = loaded;
+    }
+    return loaded;
+  }
+
+  /// 在线服务未获得隐私同意时回退到离线（已选包）或系统 TTS，避免未同意即联网。
+  static TtsServiceSettings _normalizeTtsSettings(TtsServiceSettings next) {
+    final online = next.provider == TtsProvider.edge ||
+        next.provider == TtsProvider.openaiCompatible;
+    if (online && !next.onlineConsent) {
+      return next.copyWith(
+        provider:
+            next.offlinePackId != null ? TtsProvider.offline : TtsProvider.system,
+      );
+    }
+    return next;
+  }
+
+  /// 语音服务设置变更：控制器即时生效 + 落盘 + 刷新面板。
+  void _onTtsSettingsChanged(TtsServiceSettings next) {
+    final normalized = _normalizeTtsSettings(next);
+    _ttsSettings = normalized;
+    _ttsSettingsNotifier.value = normalized;
+    unawaited(_ttsSettingsStore.save(normalized));
+    unawaited(_speech.setServiceSettings(normalized));
+    if (mounted) setState(() {});
+  }
+
+  /// 当前引擎状态文案（服务设置面板的状态行 / 重新检测结果）。
+  String _ttsEngineStatusText() {
+    final kindName = _speech.engineKind.name;
+    final base = switch (kindName) {
+      'online' => '在线语音引擎可用',
+      'offline' => '离线语音引擎可用',
+      'systemVoice' => '系统语音引擎可用',
+      _ => '静音跟读（无可用语音引擎）',
+    };
+    final message = _speech.statusMessage?.trim() ?? '';
+    return message.isEmpty ? base : '$base：$message';
+  }
+
+  Future<String?> _readTtsApiKey() async {
+    final credentials = _ttsCredentials;
+    if (credentials == null) return null;
+    try {
+      final entry = await credentials.read(_ttsSettings.openaiApiKeyRef);
+      return entry?.value;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _saveTtsApiKey(String apiKey) async {
+    final credentials = _ttsCredentials;
+    if (credentials == null) return;
+    await credentials.write(_ttsSettings.openaiApiKeyRef, apiKey);
+  }
+
+  /// 打开「语音服务」设置面板（底部弹层）。
+  Future<void> _openTtsServiceSheet() async {
+    final screen = MediaQuery.sizeOf(context);
+    final sheetPalette = _palette;
+    final sheetBrightness = _paper.brightness;
+    final animationStyle = _sheetAnimation;
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: sheetPalette.surface,
+      barrierColor: ModuPalette.dialogScrim,
+      sheetAnimationStyle: animationStyle,
+      elevation: 0,
+      clipBehavior: Clip.antiAlias,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      constraints: BoxConstraints(
+        maxWidth: screen.width < 600 ? screen.width : 620,
+        maxHeight: screen.height * 0.88,
+      ),
+      builder: (sheetContext) => Theme(
+        data: buildModuTheme(brightness: sheetBrightness),
+        child: ValueListenableBuilder<TtsServiceSettings>(
+          valueListenable: _ttsSettingsNotifier,
+          builder: (context, settings, _) => ListenableBuilder(
+            listenable: _speech,
+            builder: (context, _) => TtsServiceSheet(
+              settings: settings,
+              palette: sheetPalette,
+              offlineStore: _ttsOfflinePacks,
+              statusText: _ttsEngineStatusText(),
+              onSettingsChanged: _onTtsSettingsChanged,
+              onRefreshAvailability: () async {
+                await _speech.refreshEngineAvailability();
+                if (!mounted) return null;
+                return _ttsEngineStatusText();
+              },
+              loadApiKey: _readTtsApiKey,
+              saveApiKey: _saveTtsApiKey,
+            ),
+          ),
+        ),
+      ),
     );
   }
 
@@ -5880,4 +6071,64 @@ ReaderThemePalette _paletteFor(ReaderSettings settings, ReaderPaper paper) {
     swatch: paper.background,
     isDark: paper.brightness == Brightness.dark,
   );
+}
+
+/// 把 [OfflineVoiceStore] 适配为「语音服务」面板的离线包存储接口。
+class _ReaderTtsOfflinePackStore implements TtsOfflinePackStore {
+  _ReaderTtsOfflinePackStore(this._store);
+
+  final OfflineVoiceStore _store;
+
+  @override
+  List<OfflineVoicePackView> get packs => <OfflineVoicePackView>[
+    for (final pack in kOfflineVoicePacks)
+      OfflineVoicePackView(
+        id: pack.id,
+        name: pack.label,
+        description: pack.description,
+        sizeMegabytes: (pack.sizeBytes ?? 0) / (1024 * 1024),
+        voiceCount: pack.voiceCount,
+      ),
+  ];
+
+  OfflineVoicePack? _packById(String packId) {
+    for (final pack in kOfflineVoicePacks) {
+      if (pack.id == packId) return pack;
+    }
+    return null;
+  }
+
+  @override
+  Future<Set<String>> installedPackIds() async {
+    final installed = <String>{};
+    for (final pack in kOfflineVoicePacks) {
+      try {
+        final status = await _store.status(pack);
+        if (status.installed) installed.add(pack.id);
+      } catch (_) {}
+    }
+    return installed;
+  }
+
+  @override
+  Future<void> downloadPack(
+    String packId, {
+    void Function(double? progress)? onProgress,
+  }) async {
+    final pack = _packById(packId);
+    if (pack == null) throw StateError('未知离线语音包：$packId');
+    await _store.download(
+      pack,
+      onProgress: (received, total) {
+        onProgress?.call(total > 0 ? (received / total).clamp(0.0, 1.0) : null);
+      },
+    );
+  }
+
+  @override
+  Future<void> deletePack(String packId) async {
+    final pack = _packById(packId);
+    if (pack == null) return;
+    await _store.remove(pack);
+  }
 }

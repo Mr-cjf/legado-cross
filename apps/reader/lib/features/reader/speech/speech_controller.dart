@@ -12,6 +12,7 @@ import 'cast_models.dart';
 import 'cast_resolver.dart';
 import 'cast_store.dart';
 import 'tts_engine.dart';
+import 'tts_settings.dart';
 
 /// 播放状态。
 enum SpeechPlaybackState { idle, playing, paused, buffering }
@@ -34,13 +35,26 @@ class SpeechController extends ChangeNotifier {
     this.resolver = const CastResolver(),
     TtsEngine? systemEngine,
     TtsEngine? fallbackEngine,
+    TtsEngine? onlineEngine,
+    TtsEngine? offlineEngine,
+    TtsServiceSettings? initialServiceSettings,
+    Future<TtsServiceSettings> Function()? serviceSettingsLoader,
     double initialRate = 1.0,
     bool initialAutoNextChapter = true,
     Duration Function(int length, double rate)? completionTimeout,
   }) : _bookId = bookId,
        _systemEngine = systemEngine,
+       // ignore: prefer_initializing_formals
+       _onlineEngine = onlineEngine,
+       // ignore: prefer_initializing_formals
+       _offlineEngine = offlineEngine,
        _fallback = fallbackEngine ?? SilentTtsEngine(),
        _completionTimeout = completionTimeout ?? _defaultCompletionTimeout,
+       _serviceSettingsLoader = serviceSettingsLoader,
+       _serviceSettings = initialServiceSettings ??
+           const TtsServiceSettings(provider: TtsProvider.system),
+       _serviceSettingsLoaded =
+           initialServiceSettings != null || serviceSettingsLoader == null,
        _rate = _normalizeRate(initialRate),
        _autoNextChapter = initialAutoNextChapter,
        _cast = CastDocument.empty(bookId),
@@ -52,7 +66,12 @@ class SpeechController extends ChangeNotifier {
   /// 角色解析器（只读公开）。
   final CastResolver resolver;
   final TtsEngine? _systemEngine;
+  final TtsEngine? _onlineEngine;
+  final TtsEngine? _offlineEngine;
   final TtsEngine _fallback;
+  final Future<TtsServiceSettings> Function()? _serviceSettingsLoader;
+  TtsServiceSettings _serviceSettings;
+  bool _serviceSettingsLoaded;
 
   /// 完成看门狗的超时估算：入参为文本长度与生效语速（已乘 rateMul）。
   final Duration Function(int length, double rate) _completionTimeout;
@@ -81,6 +100,9 @@ class SpeechController extends ChangeNotifier {
   /// 完成看门狗：超过估算时长仍未收到 onDone/onError 则停止并复位为 idle。
   Timer? _watchdog;
 
+  /// 试听看门狗：超时后停止试听、恢复当前句并给出固定中文提示。
+  Timer? _previewWatchdog;
+
   /// 本章读完且 [autoNextChapter] 为 true 时请求加载下一章；参数为下一章序号。
   /// 页面加载完成后调用 [start] 继续。未注册时读完置 idle。
   void Function(int chapterIndex)? onRequestChapter;
@@ -99,6 +121,9 @@ class SpeechController extends ChangeNotifier {
   SpeechEngineKind get engineKind => _engineKind;
 
   String? get statusMessage => _statusMessage;
+
+  /// 当前 TTS 服务设置（不负责持久化）。
+  TtsServiceSettings get serviceSettings => _serviceSettings;
 
   CastDocument get cast => _cast;
 
@@ -196,29 +221,13 @@ class SpeechController extends ChangeNotifier {
 
     _currentIndex = _segmentIndexForOffset(fromCharOffset);
 
-    final TtsEngine engine;
-    var degraded = false;
-    final system = _systemEngine;
-    if (system != null) {
-      var available = false;
-      try {
-        available = await system.isAvailable();
-      } catch (_) {
-        available = false;
-      }
-      if (_disposed || token != _generation) return;
-      if (available) {
-        engine = system;
-      } else {
-        engine = _fallback;
-        degraded = true;
-      }
-    } else {
-      engine = _fallback;
-    }
-    _engine = engine;
-    _engineKind = engine.kind;
-    _statusMessage = degraded ? degradedEngineMessage : null;
+    await _ensureServiceSettings();
+    if (_disposed || token != _generation) return;
+    final selection = await _selectEngine();
+    if (_disposed || token != _generation) return;
+    _engine = selection.engine;
+    _engineKind = selection.engine.kind;
+    _statusMessage = selection.message;
 
     if (_segments.isEmpty) {
       _state = SpeechPlaybackState.idle;
@@ -313,6 +322,32 @@ class SpeechController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// 切换 TTS 服务设置并重新探测引擎；不负责持久化（由调用方保存）。
+  Future<void> setServiceSettings(TtsServiceSettings next) async {
+    if (_disposed) return;
+    _serviceSettings = next;
+    _serviceSettingsLoaded = true;
+    notifyListeners();
+    await refreshEngineAvailability();
+  }
+
+  /// 重新探测各引擎可用性并刷新 [engineKind] / [statusMessage]。
+  Future<void> refreshEngineAvailability() async {
+    if (_disposed) return;
+    await _ensureServiceSettings();
+    if (_disposed) return;
+    final selection = await _selectEngine();
+    if (_disposed) return;
+    final previousKind = _engineKind;
+    final previousMessage = _statusMessage;
+    _engine = selection.engine;
+    _engineKind = selection.engine.kind;
+    _statusMessage = selection.message;
+    if (previousKind != _engineKind || previousMessage != _statusMessage) {
+      notifyListeners();
+    }
+  }
+
   // ---------------------------------------------------------------------------
   // 角色覆盖与音色面板
   // ---------------------------------------------------------------------------
@@ -363,29 +398,36 @@ class SpeechController extends ChangeNotifier {
   /// 失败静默设 statusMessage。正在播放时试听结束会重播当前句。
   ///
   /// 尚未 [start] 且系统引擎不可用时降级到静音跟读并提示，不改 state/currentIndex。
-  Future<void> previewVoice(String? speakerId) async {
+  Future<void> previewVoice(String? speakerId, {String? voiceId}) async {
     if (_disposed) return;
     final TtsEngine previewEngine;
     final current = _engine;
     if (current != null) {
       previewEngine = current;
     } else {
-      final resolved = await _resolvePreviewEngine();
+      await _ensureServiceSettings();
+      if (_disposed) return;
+      final resolved = await _selectEngine();
       if (_disposed) return;
       previewEngine = resolved.engine;
-      if (resolved.degraded) {
+      if (resolved.message != null ||
+          resolved.engine.kind != _engineKind) {
         _engineKind = previewEngine.kind;
-        _statusMessage = degradedEngineMessage;
+        _statusMessage = resolved.message;
         notifyListeners();
       }
     }
     if (_disposed) return;
-    final voice = resolver.resolveVoice(_cast, speakerId);
+    final voice = voiceId != null
+        ? voiceById(voiceId)
+        : resolver.resolveVoice(_cast, speakerId);
     final name = _cast.speakerLabel(speakerId);
     final wasPlaying = _state == SpeechPlaybackState.playing;
     final token = ++_generation;
     _cancelWatchdog();
-    _speakSeq++;
+    final speakId = ++_speakSeq;
+    final previewText = '你好，我是$name。';
+    final previewRate = rateForVoice(voice);
     void recoverAfterPreview() {
       if (_disposed) return;
       if (!wasPlaying) return;
@@ -394,28 +436,50 @@ class SpeechController extends ChangeNotifier {
       final nextToken = ++_generation;
       unawaited(_playCurrent(nextToken));
     }
+
+    void failPreview() {
+      if (_disposed || token != _generation) return;
+      if (_speakSeq != speakId) return;
+      _cancelPreviewWatchdog();
+      _speakSeq++;
+      // 不向用户暴露原始异常（可能含远端响应片段）。
+      _statusMessage = previewFailureStatusMessage;
+      notifyListeners();
+      unawaited(_stopSpecificEngineQuietly(previewEngine));
+      recoverAfterPreview();
+    }
+
     try {
       await previewEngine.speak(
-        text: '你好，我是$name。',
+        text: previewText,
         pitch: voice.pitch,
-        rate: rateForVoice(voice),
+        rate: previewRate,
+        voiceId: voice.id,
         onDone: () {
           if (token != _generation) return;
+          if (_speakSeq != speakId) return;
+          _cancelPreviewWatchdog();
           recoverAfterPreview();
         },
         onError: (Object error) {
-          if (_disposed || token != _generation) return;
-          _statusMessage = '试听失败：$error';
-          notifyListeners();
-          recoverAfterPreview();
+          failPreview();
         },
       );
     } catch (e) {
-      if (_disposed) return;
-      _statusMessage = '试听失败：$e';
-      notifyListeners();
-      recoverAfterPreview();
+      failPreview();
+      return;
     }
+    if (_disposed || token != _generation) return;
+    if (_speakSeq != speakId) return;
+    // 试听看门狗：与主朗读一样按引擎类型加余量，避免卡在损坏的试听上。
+    final base = _completionTimeout(previewText.length, previewRate);
+    _previewWatchdog = Timer(
+      base + speechWatchdogMargin(previewEngine.kind, _serviceSettings.provider),
+      () {
+        _previewWatchdog = null;
+        failPreview();
+      },
+    );
   }
 
   // ---------------------------------------------------------------------------
@@ -439,7 +503,7 @@ class SpeechController extends ChangeNotifier {
     await _playCurrent(token);
   }
 
-  Future<void> _playCurrent(int token) async {
+  Future<void> _playCurrent(int token, {Set<TtsEngine>? attempted}) async {
     if (_disposed || token != _generation) return;
     if (_state != SpeechPlaybackState.playing) return;
     final engine = _engine;
@@ -455,6 +519,7 @@ class SpeechController extends ChangeNotifier {
         text: segment.text,
         pitch: voice.pitch,
         rate: effectiveRate,
+        voiceId: voice.id,
         onDone: () {
           if (_disposed || token != _generation) return;
           if (_state != SpeechPlaybackState.playing) return;
@@ -466,24 +531,34 @@ class SpeechController extends ChangeNotifier {
           if (_disposed || token != _generation) return;
           if (_state != SpeechPlaybackState.playing) return;
           if (_speakSeq != speakId) return;
-          _failPlayback(engineErrorStatusMessage);
+          _handleEngineFailure(
+            token,
+            engine,
+            error,
+            attempted,
+            fromCallback: true,
+          );
         },
       );
     } catch (e) {
       if (_disposed || token != _generation) return;
       if (_speakSeq != speakId) return;
-      _cancelWatchdog();
-      _speakSeq++;
-      _state = SpeechPlaybackState.idle;
-      _statusMessage = '朗读失败：$e';
-      notifyListeners();
+      _handleEngineFailure(
+        token,
+        engine,
+        e,
+        attempted,
+        fromCallback: false,
+      );
       return;
     }
     if (_disposed || token != _generation) return;
     if (_state != SpeechPlaybackState.playing) return;
     // 完成信号可能已在 speak 内同步到达（此时 _speakSeq 已变），不再为旧句布防。
     if (_speakSeq != speakId) return;
-    final timeout = _completionTimeout(segment.text.length, effectiveRate);
+    final baseTimeout = _completionTimeout(segment.text.length, effectiveRate);
+    final timeout = baseTimeout +
+        speechWatchdogMargin(engine.kind, _serviceSettings.provider);
     _watchdog = Timer(timeout, () {
       _watchdog = null;
       if (_disposed || token != _generation) return;
@@ -508,6 +583,13 @@ class SpeechController extends ChangeNotifier {
   void _cancelWatchdog() {
     _watchdog?.cancel();
     _watchdog = null;
+    _previewWatchdog?.cancel();
+    _previewWatchdog = null;
+  }
+
+  void _cancelPreviewWatchdog() {
+    _previewWatchdog?.cancel();
+    _previewWatchdog = null;
   }
 
   /// 按 start <= offset < end 命中段；未命中取 start <= offset 的最后一段；
@@ -568,22 +650,286 @@ class SpeechController extends ChangeNotifier {
   Future<void> _stopEngineQuietly() async {
     final engine = _engine;
     if (engine == null) return;
+    await _stopSpecificEngineQuietly(engine);
+  }
+
+  Future<void> _stopSpecificEngineQuietly(TtsEngine engine) async {
     try {
       await engine.stop();
     } catch (_) {}
   }
 
-  Future<({TtsEngine engine, bool degraded})> _resolvePreviewEngine() async {
-    final system = _systemEngine;
-    if (system != null) {
+  /// 按设置加载一次 TTS 服务设置（仅注入 loader 且尚未加载时）。
+  Future<void> _ensureServiceSettings() async {
+    if (_serviceSettingsLoaded) return;
+    _serviceSettingsLoaded = true;
+    final loader = _serviceSettingsLoader;
+    if (loader == null) return;
+    try {
+      final loaded = await loader();
+      if (_disposed) return;
+      _serviceSettings = loaded;
+    } catch (_) {
+      // 加载失败保持当前设置。
+    }
+  }
+
+  /// 当前 provider 对应的候选引擎链（末尾总是 fallback）。
+  List<TtsEngine> _providerChain() {
+    final list = <TtsEngine>[];
+    void add(TtsEngine? engine) {
+      if (engine == null) return;
+      if (list.any((item) => identical(item, engine))) return;
+      list.add(engine);
+    }
+
+    final allowOnline = _serviceSettings.onlineConsent;
+    switch (_serviceSettings.provider) {
+      case TtsProvider.edge:
+      case TtsProvider.openaiCompatible:
+        // 未同意联网时绝不把在线引擎放进候选链（含失败降级）。
+        if (allowOnline) add(_onlineEngine);
+        add(_offlineEngine);
+        add(_systemEngine);
+      case TtsProvider.offline:
+        add(_offlineEngine);
+        add(_systemEngine);
+      case TtsProvider.system:
+        add(_systemEngine);
+    }
+    list.add(_fallback);
+    return list;
+  }
+
+  /// 按 provider 选择主引擎；不可用/抛错时依次降级，并给出区分提示。
+  Future<({TtsEngine engine, String? message})> _selectEngine() async {
+    final provider = _serviceSettings.provider;
+    final consentBlocked =
+        (provider == TtsProvider.edge ||
+            provider == TtsProvider.openaiCompatible) &&
+        !_serviceSettings.onlineConsent;
+    final expectedKind = switch (provider) {
+      TtsProvider.edge ||
+      TtsProvider.openaiCompatible =>
+        SpeechEngineKind.online,
+      TtsProvider.offline => SpeechEngineKind.offline,
+      TtsProvider.system => SpeechEngineKind.systemVoice,
+    };
+    final chain = _providerChain();
+    TtsEngine? chosen;
+    for (final candidate in chain) {
+      if (identical(candidate, _fallback)) continue;
       var available = false;
       try {
-        available = await system.isAvailable();
-      } catch (_) {}
-      if (available) return (engine: system, degraded: false);
-      return (engine: _fallback, degraded: true);
+        available = await candidate.isAvailable();
+      } catch (_) {
+        available = false;
+      }
+      if (available) {
+        chosen = candidate;
+        break;
+      }
     }
-    return (engine: _fallback, degraded: false);
+    if (chosen == null) {
+      if (consentBlocked) {
+        return (
+          engine: _fallback,
+          message:
+              '未同意在线语音，已使用${_engineTargetLabel(SpeechEngineKind.silentFollow)}',
+        );
+      }
+      // 没有任何可用引擎：回退静音跟读。provider=system 且未提供系统引擎时
+      // 视为调用方有意只用 fallback，不算降级（保持既有行为）。
+      final degraded = expectedKind == SpeechEngineKind.systemVoice
+          ? _systemEngine != null
+          : true;
+      return (
+        engine: _fallback,
+        message: degraded ? degradedEngineMessage : null,
+      );
+    }
+    if (consentBlocked) {
+      return (
+        engine: chosen,
+        message: '未同意在线语音，已使用${_engineTargetLabel(chosen.kind)}',
+      );
+    }
+    if (chosen.kind == expectedKind) {
+      return (
+        engine: chosen,
+        message: _engineInfoMessage(chosen.kind, provider),
+      );
+    }
+    return (
+      engine: chosen,
+      message: _unavailableDegradeMessage(provider, chosen.kind),
+    );
+  }
+
+  static String? _engineInfoMessage(
+    SpeechEngineKind kind,
+    TtsProvider provider,
+  ) {
+    switch (kind) {
+      case SpeechEngineKind.online:
+        return provider == TtsProvider.edge
+            ? '在线语音（Edge）'
+            : '在线语音（OpenAI 兼容）';
+      case SpeechEngineKind.offline:
+        return '离线语音包';
+      case SpeechEngineKind.systemVoice:
+      case SpeechEngineKind.silentFollow:
+        return null;
+    }
+  }
+
+  static String _engineTargetLabel(SpeechEngineKind kind) {
+    switch (kind) {
+      case SpeechEngineKind.online:
+        return '在线语音';
+      case SpeechEngineKind.offline:
+        return '离线语音包';
+      case SpeechEngineKind.systemVoice:
+        return '系统语音';
+      case SpeechEngineKind.silentFollow:
+        return '静音跟读';
+    }
+  }
+
+  static String _requestedLabel(TtsProvider provider) {
+    switch (provider) {
+      case TtsProvider.edge:
+      case TtsProvider.openaiCompatible:
+        return '在线语音';
+      case TtsProvider.offline:
+        return '离线语音包';
+      case TtsProvider.system:
+        return '系统语音';
+    }
+  }
+
+  static String _unavailableDegradeMessage(
+    TtsProvider provider,
+    SpeechEngineKind chosenKind,
+  ) {
+    if (chosenKind == SpeechEngineKind.silentFollow &&
+        provider == TtsProvider.system) {
+      return degradedEngineMessage;
+    }
+    return '${_requestedLabel(provider)}不可用，已降级为'
+        '${_engineTargetLabel(chosenKind)}';
+  }
+
+  /// 失败降级提示，如「在线合成失败，已降级为系统语音」。
+  static String _failureDegradeMessage(
+    SpeechEngineKind failedKind,
+    SpeechEngineKind nextKind,
+  ) {
+    final String failedLabel;
+    switch (failedKind) {
+      case SpeechEngineKind.online:
+        failedLabel = '在线合成失败';
+      case SpeechEngineKind.offline:
+        failedLabel = '离线语音合成失败';
+      case SpeechEngineKind.systemVoice:
+        failedLabel = '系统语音失败';
+      case SpeechEngineKind.silentFollow:
+        failedLabel = '朗读失败';
+    }
+    return '$failedLabel，已降级为${_engineTargetLabel(nextKind)}';
+  }
+
+  /// 是否允许在 [failed] 失败后继续沿候选链降级。
+  ///
+  /// online / offline 失败总是允许；systemVoice 只有在本次朗读已经处于降级链
+  /// （之前尝试过 online/offline）时才继续降到 fallback，直接使用系统语音时
+  /// 保持既有行为（置 idle + 中文提示）。
+  bool _canDegradeAfter(TtsEngine failed, Set<TtsEngine> attempted) {
+    if (failed.kind == SpeechEngineKind.online ||
+        failed.kind == SpeechEngineKind.offline) {
+      return true;
+    }
+    return attempted.any(
+      (item) =>
+          item.kind == SpeechEngineKind.online ||
+          item.kind == SpeechEngineKind.offline,
+    );
+  }
+
+  void _handleEngineFailure(
+    int token,
+    TtsEngine failed,
+    Object error,
+    Set<TtsEngine>? attempted, {
+    required bool fromCallback,
+  }) {
+    if (_disposed || token != _generation) return;
+    if (_state != SpeechPlaybackState.playing) return;
+    final prior = attempted == null
+        ? <TtsEngine>{}
+        : Set<TtsEngine>.of(attempted);
+    if (!_canDegradeAfter(failed, prior)) {
+      _failPlayback(
+        fromCallback ? engineErrorStatusMessage : '朗读失败：$error',
+      );
+      return;
+    }
+    _cancelWatchdog();
+    _speakSeq++;
+    prior.add(failed);
+    unawaited(
+      _degradeAndReplay(
+        token,
+        failed,
+        error,
+        prior,
+        fromCallback: fromCallback,
+      ),
+    );
+  }
+
+  /// 当前句失败后，沿候选链找下一个可用引擎重播当前句一次；都不行则 idle。
+  Future<void> _degradeAndReplay(
+    int token,
+    TtsEngine failed,
+    Object error,
+    Set<TtsEngine> attempted, {
+    required bool fromCallback,
+  }) async {
+    final chain = _providerChain();
+    final startIndex = chain.indexWhere((item) => identical(item, failed));
+    TtsEngine? next;
+    for (var i = startIndex + 1; i < chain.length; i++) {
+      final candidate = chain[i];
+      if (attempted.any((item) => identical(item, candidate))) continue;
+      if (!identical(candidate, _fallback)) {
+        var available = false;
+        try {
+          available = await candidate.isAvailable();
+        } catch (_) {
+          available = false;
+        }
+        if (_disposed || token != _generation) return;
+        if (_state != SpeechPlaybackState.playing) return;
+        if (!available) {
+          attempted.add(candidate);
+          continue;
+        }
+      }
+      next = candidate;
+      break;
+    }
+    if (next == null) {
+      _failPlayback(
+        fromCallback ? engineErrorStatusMessage : '朗读失败：$error',
+      );
+      return;
+    }
+    _engine = next;
+    _engineKind = next.kind;
+    _statusMessage = _failureDegradeMessage(failed.kind, next.kind);
+    notifyListeners();
+    await _playCurrent(token, attempted: attempted);
   }
 
   void _emitCurrentSegmentChanged() {
@@ -624,6 +970,10 @@ class SpeechController extends ChangeNotifier {
 
     final system = _systemEngine;
     if (system != null) await release(system);
+    final online = _onlineEngine;
+    if (online != null) await release(online);
+    final offline = _offlineEngine;
+    if (offline != null) await release(offline);
     await release(_fallback);
   }
 }
@@ -636,6 +986,37 @@ const String timeoutStatusMessage = '朗读超时，已停止';
 
 /// 降级到静音跟读时的中文提示。
 const String degradedEngineMessage = '本机无可用中文语音，已切换静音跟读';
+
+/// 在线引擎的完成看门狗额外网络余量。
+const Duration onlineNetworkMargin = edgeWatchdogMargin;
+
+/// Edge 在线引擎看门狗余量：最坏 3×20s 请求 + 退避。
+const Duration edgeWatchdogMargin = Duration(seconds: 70);
+
+/// OpenAI 兼容在线引擎看门狗余量（client 超时 30s）。
+const Duration openAiWatchdogMargin = Duration(seconds: 35);
+
+/// 离线合成（模型加载 + 合成）看门狗余量。
+const Duration offlineWatchdogMargin = Duration(seconds: 30);
+
+/// 试听失败后的固定中文提示（不展示原始异常）。
+const String previewFailureStatusMessage = '试听失败，请稍后重试';
+
+/// 按引擎类型与设置中的 provider 计算完成看门狗的额外余量，
+/// 保证看门狗不会先于引擎自身的超时/退避触发。
+Duration speechWatchdogMargin(SpeechEngineKind kind, TtsProvider provider) {
+  switch (kind) {
+    case SpeechEngineKind.online:
+      return provider == TtsProvider.openaiCompatible
+          ? openAiWatchdogMargin
+          : edgeWatchdogMargin;
+    case SpeechEngineKind.offline:
+      return offlineWatchdogMargin;
+    case SpeechEngineKind.systemVoice:
+    case SpeechEngineKind.silentFollow:
+      return Duration.zero;
+  }
+}
 
 /// 默认完成超时估算：`文本长度 * 400ms / rate + 8s`，最短 5s。
 Duration _defaultCompletionTimeout(int length, double rate) {
