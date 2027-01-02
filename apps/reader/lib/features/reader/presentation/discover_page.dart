@@ -1750,9 +1750,10 @@ class _DiscoverPageState extends State<DiscoverPage> {
           workspaceWidth: contentWidth,
           ranked: _isRanked(category),
           hasPageTemplate:
-              firstPageUrl != null &&
-              secondPageUrl != null &&
-              firstPageUrl != secondPageUrl,
+              category.isDynamicUrl ||
+              (firstPageUrl != null &&
+                  secondPageUrl != null &&
+                  firstPageUrl != secondPageUrl),
           usePager: isImage,
           pageUrl: isImage
               ? (page) => _categoryAddressPreview(
@@ -2007,7 +2008,8 @@ String _entryTitle(ExploreCategory category) {
 
 String? _unavailableReason(ExploreCategory category) {
   if (category.isButton) return '此维护操作需要脚本支持。';
-  if (category.isDynamicUrl) return '此分类地址需要动态脚本。';
+  // 动态分类地址（`@js:` / `<js>` / `javascript:` 开头）在选择后由书单
+  // 加载阶段求值得到真实地址，这里不再预判为不可用。
   if (category.url.trim().isEmpty) return '此分类缺少发现地址。';
   return null;
 }
@@ -2026,6 +2028,9 @@ String? _expandedCategoryUrl(
   ExploreCategory category,
   int page,
 ) {
+  // 动态分类地址在加载书单时由 parser 求值；同步预展开不执行脚本，返回
+  // null（仅用于分页模板探测与地址预览），也不调用会抛异常的 pageUrl。
+  if (category.isDynamicUrl) return null;
   try {
     return category.pageUrl(page, bookSourceUrl: source.bookSourceUrl);
   } on DynamicUrlTemplateException {

@@ -153,28 +153,40 @@ class SourceParser {
       pageUrl: source.bookSourceUrl,
       variables: variables,
     );
-    final localFunctionValues = await _resolveSearchLocalFunctionValues(
-      source: source,
-      searchUrl: searchUrl,
-      phase: phase,
-      context: context,
-    );
     final String url;
-    try {
-      url = buildSearchUrl(
-        searchUrl: searchUrl,
-        bookSourceUrl: source.bookSourceUrl,
+    if (isDynamicScriptUrlTemplate(searchUrl.trim())) {
+      // 动态 searchUrl（`<js>` / `@js:` / `javascript:`）：脚本在运行时求值，
+      // 结果交给 buildEvaluatedSearchUrl 走与静态地址相同的模板展开与收尾校验。
+      url = await _evaluateDynamicSearchUrl(
+        source: source,
+        rawSearchUrl: searchUrl,
+        context: context,
         key: key,
         page: page,
-        localFunctionValues: localFunctionValues,
       );
-    } on DynamicUrlTemplateException catch (e) {
-      throw ParserException(
-        kind: ParserErrorKind.invalidFormat,
+    } else {
+      final localFunctionValues = await _resolveSearchLocalFunctionValues(
+        source: source,
+        searchUrl: searchUrl,
         phase: phase,
-        message: e.reason,
-        field: 'searchUrl',
+        context: context,
       );
+      try {
+        url = buildSearchUrl(
+          searchUrl: searchUrl,
+          bookSourceUrl: source.bookSourceUrl,
+          key: key,
+          page: page,
+          localFunctionValues: localFunctionValues,
+        );
+      } on DynamicUrlTemplateException catch (e) {
+        throw ParserException(
+          kind: ParserErrorKind.invalidFormat,
+          phase: phase,
+          message: e.reason,
+          field: 'searchUrl',
+        );
+      }
     }
     final response = await _fetch(phase: phase, url: url, source: source);
     final pageUrl = _pageUrl(response, url);
@@ -329,6 +341,221 @@ class SourceParser {
     } finally {
       execution?.dispose();
     }
+  }
+
+  /// 动态地址脚本（searchUrl / 发现分类地址）求值并取首个非空结果。
+  ///
+  /// 返回 `(evaluated, error)`：`evaluated` 非空表示脚本有可用输出（结果优先，
+  /// 伴随的宿主诊断不否决结果，与 [parseExploreUrlAsync] 一致）；`evaluated`
+  /// 为空时调用方应抛出 `error`（无诊断时为固定的 invalidFormat）。
+  ///
+  /// 求值直接使用 [jsEvaluator] 的既有预算（worker 默认 30s），不额外延长、
+  /// 不在此处重试；脚本异常 / 超时按诊断码映射为 [ParserException] 上抛，不吞掉。
+  /// 注意：外层 `searchParserRetryPolicy` 对超时仍按既有策略重试整次搜索，
+  /// 动态地址脚本因此可能被重复执行（含 `java.ajax` 等副作用）；这里保持与
+  /// 动态 exploreUrl 相同诊断码，不改写为不可重试错误，以免丢失超时诊断。
+  Future<({String evaluated, ParserException? error})> _evaluateDynamicUrlScript({
+    required String script,
+    required RuleContext context,
+    required String phase,
+    required String field,
+    required String ruleField,
+    required String rawRule,
+    required String sourceUrl,
+    required String label,
+  }) async {
+    final evaluator = jsEvaluator;
+    if (evaluator == null) {
+      throw ParserException.fromDiagnostic(
+        diagnostic: JsDiagnostic(
+          code: RuleDiagnosticCode.capabilityUnsupported,
+          message: '[js] 当前未接入 JS 引擎，动态$label暂不支持',
+          capability: 'js',
+          ruleField: ruleField,
+        ),
+        phase: phase,
+        field: field,
+        rule: rawRule,
+        url: sourceUrl,
+      );
+    }
+    if (script.isEmpty) {
+      return (evaluated: '', error: null);
+    }
+    var evaluated = '';
+    ParserException? error;
+    try {
+      final result = await evaluator.evaluate(script, context: context);
+      final diagnostic = _dominantDiagnostic(result.diagnostics);
+      if (diagnostic != null) {
+        error = ParserException.fromDiagnostic(
+          diagnostic: JsDiagnostic(
+            code: diagnostic.code,
+            message: diagnostic.message,
+            capability: diagnostic.capability ?? 'js',
+            className: diagnostic.className,
+            member: diagnostic.member,
+            ruleField: ruleField,
+            errorType: diagnostic.errorType,
+            reasonCode: diagnostic.reasonCode,
+            scriptLine: diagnostic.scriptLine,
+            scriptCol: diagnostic.scriptCol,
+            elapsedMs: diagnostic.elapsedMs,
+            jsStack: diagnostic.jsStack,
+          ),
+          phase: phase,
+          field: field,
+          rule: rawRule,
+          url: sourceUrl,
+        );
+      }
+      // 结果优先：即使伴随宿主诊断（`java.put` / `java.ajax` 被拒等）也继续
+      // 取结果值——真实书源脚本常在触发宿主拒绝后仍返回合法地址。
+      for (final value in result.values) {
+        final candidate = value.trim();
+        if (candidate.isNotEmpty) {
+          evaluated = candidate;
+          break;
+        }
+      }
+    } on ParserException catch (e) {
+      error = e;
+    } catch (e) {
+      error = ParserException(
+        kind: ParserErrorKind.ruleEvaluation,
+        phase: phase,
+        message: '动态$label求值异常: $e',
+        field: field,
+        rule: rawRule,
+        url: sourceUrl,
+        cause: e,
+      );
+    }
+    return (evaluated: evaluated, error: error);
+  }
+
+  /// 动态 searchUrl（`<js>` / `@js:` / `javascript:`）求值并构建搜索地址。
+  ///
+  /// 求值上下文带 `key` / `page` 变量与书源快照（`source` / `baseUrl`）；
+  /// 脚本返回值交给 [buildEvaluatedSearchUrl] 做模板展开与收尾校验
+  /// （JSON 请求对象或 URL 字符串，二者口径一致）。
+  Future<String> _evaluateDynamicSearchUrl({
+    required BookSource source,
+    required String rawSearchUrl,
+    required RuleContext context,
+    required String key,
+    required int page,
+  }) async {
+    const phase = 'search';
+    const field = 'searchUrl';
+    final result = await _evaluateDynamicUrlScript(
+      script: _extractExploreJsScript(rawSearchUrl.trim()),
+      context: context,
+      phase: phase,
+      field: field,
+      ruleField: field,
+      rawRule: rawSearchUrl,
+      sourceUrl: source.bookSourceUrl,
+      label: '搜索地址',
+    );
+    final evaluated = result.evaluated;
+    final error = result.error;
+    if (evaluated.isEmpty) {
+      if (error != null) throw error;
+      throw ParserException(
+        kind: ParserErrorKind.invalidFormat,
+        phase: phase,
+        message: '搜索地址动态脚本未返回内容',
+        field: field,
+        rule: rawSearchUrl,
+        url: source.bookSourceUrl,
+      );
+    }
+    if (error != null) {
+      // 有宿主诊断但仍拿到可用地址：诊断降级为操作日志，不否决结果。
+      SourceOperationLog.mark(
+        '$phase 脚本结果优先',
+        code: error.diagnostic?.code,
+        field: field,
+      );
+    }
+    try {
+      // 与静态 searchUrl 分支对齐：脚本求值结果里若仍含 `jsLib` 零参函数
+      // 模板（`{{name()}}`），先按同一规则解析真实取值，再交给
+      // buildEvaluatedSearchUrl 展开收尾；解析失败按本地函数求值诊断上抛。
+      final localFunctionValues = await _resolveSearchLocalFunctionValues(
+        source: source,
+        searchUrl: evaluated,
+        phase: phase,
+        context: context,
+      );
+      return buildEvaluatedSearchUrl(
+        evaluated: evaluated,
+        bookSourceUrl: source.bookSourceUrl,
+        key: key,
+        page: page,
+        localFunctionValues: localFunctionValues,
+      );
+    } on DynamicUrlTemplateException catch (e) {
+      throw ParserException(
+        kind: ParserErrorKind.invalidFormat,
+        phase: phase,
+        message: e.reason,
+        field: field,
+        rule: rawSearchUrl,
+        url: source.bookSourceUrl,
+      );
+    }
+  }
+
+  /// 动态分类地址（`<js>` / `@js:` / `javascript:`）求值，返回脚本输出的地址文本。
+  ///
+  /// 上下文带 `page` 变量与书源快照（`source` / `baseUrl` = 书源地址）；结果
+  /// 随后由 [ExploreCategory.pageUrl] 做与静态分类地址相同的白名单模板展开
+  /// （`{{page}}` 等）与相对地址解析。
+  Future<String> _evaluateDynamicExploreUrl({
+    required BookSource source,
+    required ExploreCategory category,
+    required int page,
+  }) async {
+    const phase = 'explore';
+    const field = 'exploreUrl.url';
+    final raw = category.url;
+    final result = await _evaluateDynamicUrlScript(
+      script: _extractExploreJsScript(raw.trim()),
+      context: _sourceContext(
+        source: source,
+        pageUrl: source.bookSourceUrl,
+        variables: <String, Object?>{'page': page},
+      ),
+      phase: phase,
+      field: field,
+      ruleField: 'exploreUrl',
+      rawRule: raw,
+      sourceUrl: source.bookSourceUrl,
+      label: '分类地址',
+    );
+    final evaluated = result.evaluated;
+    final error = result.error;
+    if (evaluated.isEmpty) {
+      if (error != null) throw error;
+      throw ParserException(
+        kind: ParserErrorKind.invalidFormat,
+        phase: phase,
+        message: '分类地址动态脚本未返回内容',
+        field: field,
+        rule: raw,
+        url: source.bookSourceUrl,
+      );
+    }
+    if (error != null) {
+      SourceOperationLog.mark(
+        '$phase 脚本结果优先',
+        code: error.diagnostic?.code,
+        field: 'exploreUrl',
+      );
+    }
+    return evaluated;
   }
 
   // ---------------------------------------------------------------------------
@@ -1371,7 +1598,25 @@ class SourceParser {
     }
     final String expandedUrl;
     try {
-      expandedUrl = category.pageUrl(page, bookSourceUrl: source.bookSourceUrl);
+      if (category.isDynamicUrl) {
+        // 动态分类地址：先由 JS 求值器执行脚本（上下文带 page 变量与书源
+        // 快照），结果再按静态分类地址相同的白名单模板口径展开。
+        final evaluatedDynamicUrl = await _evaluateDynamicExploreUrl(
+          source: source,
+          category: category,
+          page: page,
+        );
+        expandedUrl = category.pageUrl(
+          page,
+          bookSourceUrl: source.bookSourceUrl,
+          evaluatedDynamicUrl: evaluatedDynamicUrl,
+        );
+      } else {
+        expandedUrl = category.pageUrl(
+          page,
+          bookSourceUrl: source.bookSourceUrl,
+        );
+      }
     } on DynamicUrlTemplateException catch (e) {
       throw ParserException(
         kind: ParserErrorKind.invalidFormat,

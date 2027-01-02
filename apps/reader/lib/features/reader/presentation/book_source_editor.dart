@@ -375,6 +375,15 @@ class _BookSourceEditorState extends State<BookSourceEditor>
     return '未知字段';
   }
 
+  /// 字段输入框的辅助说明：动态 searchUrl 支持脚本求值，不再是「不支持」。
+  String? _helperText(_SourceField field) {
+    if (field.object) return 'JSON 对象';
+    if (field == _SourceField.searchUrl) {
+      return '支持 @js: / <js> / javascript: 动态脚本（返回 URL 字符串或 {url,...} JSON 请求对象）';
+    }
+    return null;
+  }
+
   Widget _input(_SourceField field) => TextField(
     key: ValueKey(field.key),
     controller: _controllers[field],
@@ -386,7 +395,8 @@ class _BookSourceEditorState extends State<BookSourceEditor>
     autocorrect: false,
     decoration: InputDecoration(
       labelText: field.label,
-      helperText: field.object ? 'JSON 对象' : null,
+      helperText: _helperText(field),
+      helperMaxLines: 2,
       errorText: _errors[field.key],
       errorMaxLines: 4,
       constraints: const BoxConstraints(minHeight: kModuMinTapTarget),
