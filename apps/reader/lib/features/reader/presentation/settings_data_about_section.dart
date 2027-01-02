@@ -20,6 +20,8 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/engine/js_evaluator.dart';
+import '../../../core/engine/js_source_login_store.dart';
 import '../../../core/legado_core.dart' show BookSourceRepository;
 import '../../../services/agent/source_draft_models.dart';
 import '../../../services/app_update/app_update_models.dart' show AppVersion;
@@ -56,6 +58,8 @@ class SettingsSourcesSection extends StatefulWidget {
     this.onOpenSources,
     this.onOpenDrafts,
     this.onOpenCache,
+    this.jsEvaluator,
+    this.loginStore,
   });
 
   /// Agent 接入控制器：提供草案列表与默认书源仓库；提供时监听其变化刷新草案数。
@@ -81,6 +85,12 @@ class SettingsSourcesSection extends StatefulWidget {
 
   /// 进入缓存管理（分类占用与二次确认由调用方负责）。
   final VoidCallback? onOpenCache;
+
+  /// 完整 JS 求值器：缺省打开书源管理页时透传，使书源登录脚本可用。
+  final JsEvaluator? jsEvaluator;
+
+  /// 书源登录态存储：缺省打开书源管理页时透传，供登录对话框展示登录态。
+  final JsSourceLoginStore? loginStore;
 
   static const ValueKey<String> sectionKey = ValueKey<String>(
     'settings-sources-section',
@@ -164,7 +174,11 @@ class _SettingsSourcesSectionState extends State<SettingsSourcesSection> {
     unawaited(
       Navigator.of(context).push<void>(
         MaterialPageRoute<void>(
-          builder: (_) => BookSourcesPage(repository: repository),
+          builder: (_) => BookSourcesPage(
+            repository: repository,
+            jsEvaluator: widget.jsEvaluator,
+            loginStore: widget.loginStore,
+          ),
         ),
       ),
     );
@@ -618,6 +632,8 @@ Widget? settingsDataAboutSection(
   VoidCallback? onOpenCache,
   VoidCallback? onOpenAbout,
   VoidCallback? onOpenLicenses,
+  JsEvaluator? jsEvaluator,
+  JsSourceLoginStore? loginStore,
 }) {
   return switch (group) {
     SettingsGroupId.sources => SettingsSourcesSection(
@@ -626,6 +642,8 @@ Widget? settingsDataAboutSection(
       onOpenSources: onOpenSources,
       onOpenDrafts: onOpenDrafts,
       onOpenCache: onOpenCache,
+      jsEvaluator: jsEvaluator,
+      loginStore: loginStore,
     ),
     SettingsGroupId.about => SettingsAboutSection(
       version: version,

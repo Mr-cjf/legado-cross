@@ -862,6 +862,7 @@ class _JsWorker {
     bookKey: source.bookKey,
     bookVariable: source.bookVariable,
     sourceName: source.sourceName,
+    sourceLoginUrl: source.sourceLoginUrl,
     sourceLoginHeader: source.sourceLoginHeader,
     sourceLoginInfo: source.sourceLoginInfo,
     jsLib: source.jsLib,

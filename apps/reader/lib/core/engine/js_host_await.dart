@@ -20,6 +20,10 @@
 ///   非 async 且不可转换的嵌套函数内不改写（fail-closed）。
 /// - 同样为异步宿主成员的 `java.cacheFile` / `java.importScript` /
 ///   `java.downloadFile` 按同一规则注入 `await`。
+/// - 另有独立入口 [adaptAsyncFunctionHostCalls]：把顶层非 async 函数声明体中的
+///   `java.ajax(...)` 改为 `await java.ajax(...)`，并把受影响的函数声明转为
+///   `async function`、全脚本对其裸调用前注入 `await`（仅登录脚本等显式调用方
+///   使用，不改变普通 JS 规则的既有求值路径）。
 ///
 /// `java.ajax(...)` 必须是外层包裹的唯一实参，或是单一声明/标识符直赋的
 /// 完整右值；同时要求 `java` 宿主未被遮蔽、token 区间可精确定位。其余
@@ -49,6 +53,380 @@ String adaptLegacyHostExpression(String script) {
       ? script
       : _adaptLegacyAjaxHostExpression(script, program);
   return _adaptLegacyAsyncHostCalls(adapted);
+}
+
+/// 把顶层非 async 函数声明体中的 `java.ajax(...)` 改写为 `await java.ajax(...)`。
+///
+/// Legado 登录脚本常写成 `function login(){ ... java.ajax(...) ... }`，再由
+/// 按钮动作 `login()` 触发；这类函数体内的调用不满足 [adaptLegacyHostExpression]
+/// 的「顶层赋值 / 单表达式」形态，同步取到的是 Promise 而不是正文。本函数：
+///
+/// - 找出顶层 `function name(...) { ... }` 声明体（含嵌套层级）中的
+///   `java.ajax(...)` 调用，给未显式 `await` 的调用注入 `await`；
+/// - 把承载这些调用的顶层非 async 函数声明改写为 `async function`；
+/// - 对全脚本（含追加的按钮动作脚本）中这些函数的裸调用前注入 `await`；
+///   若调用位于另一个顶层非 async 函数内，则递归把该函数也 async 化；
+///   `await` 位于顶层语句时由求值器的顶层 `await` 支持执行；
+/// - 语法定证失败（生成器、嵌套非 async 闭包内调用、函数名被当值使用 /
+///   重声明、被 `new` 构造等）一律 fail-closed 返回原文；改写结果必须能被
+///   解析器接受，否则同样返回原文。
+///
+/// 仅处理 `java.ajax`，不改变 [adaptLegacyHostExpression] 对其它宿主成员的
+/// 既有行为；由登录脚本等调用方显式启用。
+String adaptAsyncFunctionHostCalls(String script) {
+  if (script.trim().isEmpty) return script;
+  final List<Token> rawTokens;
+  try {
+    rawTokens = JSLexer(script).tokenize();
+  } catch (_) {
+    return script;
+  }
+  final tokens = <Token>[
+    for (final token in rawTokens)
+      if (token.type != TokenType.singleLineComment &&
+          token.type != TokenType.multiLineComment &&
+          token.type != TokenType.eof)
+        token,
+  ];
+  if (tokens.isEmpty) return script;
+  if (!_javaHostUnshadowed(tokens)) return script;
+
+  final pairs = <int, int>{};
+  final reversePairs = <int, int>{};
+  final stack = <int>[];
+  for (var index = 0; index < tokens.length; index++) {
+    final type = tokens[index].type;
+    if (type == TokenType.leftParen ||
+        type == TokenType.leftBracket ||
+        type == TokenType.leftBrace) {
+      stack.add(index);
+    } else if (type == TokenType.rightParen ||
+        type == TokenType.rightBracket ||
+        type == TokenType.rightBrace) {
+      if (stack.isEmpty) return script;
+      final open = stack.removeLast();
+      final expected = switch (tokens[open].type) {
+        TokenType.leftParen => TokenType.rightParen,
+        TokenType.leftBracket => TokenType.rightBracket,
+        _ => TokenType.rightBrace,
+      };
+      if (type != expected) return script;
+      pairs[open] = index;
+      reversePairs[index] = open;
+    }
+  }
+  if (stack.isNotEmpty) return script;
+
+  // 每个 token 的花括号深度（`{` 自身仍按进入前深度计）。
+  final depth = List<int>.filled(tokens.length, 0);
+  var braceDepth = 0;
+  for (var index = 0; index < tokens.length; index++) {
+    final type = tokens[index].type;
+    if (type == TokenType.rightBrace) braceDepth -= 1;
+    depth[index] = braceDepth;
+    if (type == TokenType.leftBrace) braceDepth += 1;
+  }
+  if (braceDepth != 0) return script;
+
+  bool isAsyncBefore(int index) =>
+      index > 0 && tokens[index - 1].type == TokenType.keywordAsync;
+
+  final scopes = <_AsyncHostScope>[];
+  for (var index = 0; index < tokens.length; index++) {
+    final token = tokens[index];
+    if (token.type == TokenType.keywordFunction) {
+      var cursor = index + 1;
+      if (cursor < tokens.length && tokens[cursor].type == TokenType.multiply) {
+        // 生成器函数体不参与改写（fail-closed，避免破坏 yield 语义）。
+        return script;
+      }
+      var nameIndex = -1;
+      if (cursor < tokens.length &&
+          tokens[cursor].type == TokenType.identifier) {
+        nameIndex = cursor;
+        cursor++;
+      }
+      if (cursor >= tokens.length ||
+          tokens[cursor].type != TokenType.leftParen) {
+        continue;
+      }
+      final closeParen = pairs[cursor];
+      if (closeParen == null || closeParen + 1 >= tokens.length) continue;
+      if (tokens[closeParen + 1].type != TokenType.leftBrace) continue;
+      final end = pairs[closeParen + 1];
+      if (end == null) continue;
+      scopes.add(
+        _AsyncHostScope(
+          start: isAsyncBefore(index) ? index - 1 : index,
+          keywordIndex: index,
+          functionNameIndex: nameIndex,
+          end: end,
+          isAsync: isAsyncBefore(index),
+          topLevelDeclaration: depth[index] == 0 && nameIndex >= 0,
+          name: nameIndex >= 0 ? tokens[nameIndex].lexeme : null,
+        ),
+      );
+      continue;
+    }
+    if (token.type == TokenType.arrow) {
+      int start;
+      var isAsync = false;
+      if (index > 0 && tokens[index - 1].type == TokenType.rightParen) {
+        final open = reversePairs[index - 1];
+        if (open == null) continue;
+        start = open;
+        isAsync = isAsyncBefore(open);
+      } else if (index > 0 && tokens[index - 1].type == TokenType.identifier) {
+        start = index - 1;
+        isAsync = isAsyncBefore(start);
+      } else {
+        continue;
+      }
+      int end;
+      if (index + 1 < tokens.length &&
+          tokens[index + 1].type == TokenType.leftBrace) {
+        final closeBrace = pairs[index + 1];
+        if (closeBrace == null) continue;
+        end = closeBrace;
+      } else {
+        var cursor = index + 1;
+        var localDepth = 0;
+        while (cursor < tokens.length) {
+          final type = tokens[cursor].type;
+          if (type == TokenType.leftParen ||
+              type == TokenType.leftBracket ||
+              type == TokenType.leftBrace) {
+            localDepth++;
+          } else if (type == TokenType.rightParen ||
+              type == TokenType.rightBracket ||
+              type == TokenType.rightBrace) {
+            if (localDepth == 0) break;
+            localDepth--;
+          } else if (localDepth == 0 &&
+              (type == TokenType.semicolon ||
+                  type == TokenType.comma ||
+                  type == TokenType.colon)) {
+            break;
+          }
+          cursor++;
+        }
+        if (cursor >= tokens.length || cursor - 1 < index + 1) continue;
+        end = cursor - 1;
+      }
+      scopes.add(
+        _AsyncHostScope(
+          start: start,
+          keywordIndex: -1,
+          functionNameIndex: -1,
+          end: end,
+          isAsync: isAsync,
+          topLevelDeclaration: false,
+          name: null,
+        ),
+      );
+      continue;
+    }
+    if (token.type == TokenType.identifier &&
+        index + 1 < tokens.length &&
+        tokens[index + 1].type == TokenType.leftParen) {
+      // 对象/类方法简写 `name(...) { ... }`：只用于标记非 async 作用域。
+      final closeParen = pairs[index + 1];
+      if (closeParen == null || closeParen + 1 >= tokens.length) continue;
+      if (tokens[closeParen + 1].type != TokenType.leftBrace) continue;
+      final end = pairs[closeParen + 1];
+      if (end == null) continue;
+      final prev = index > 0 ? tokens[index - 1].type : null;
+      if (prev != TokenType.leftBrace &&
+          prev != TokenType.comma &&
+          prev != TokenType.rightBrace &&
+          prev != TokenType.semicolon &&
+          prev != TokenType.keywordStatic &&
+          prev != TokenType.keywordGet &&
+          prev != TokenType.keywordSet &&
+          prev != TokenType.keywordAsync) {
+        continue;
+      }
+      scopes.add(
+        _AsyncHostScope(
+          start: index,
+          keywordIndex: -1,
+          functionNameIndex: -1,
+          end: end,
+          isAsync: isAsyncBefore(index),
+          topLevelDeclaration: false,
+          name: null,
+        ),
+      );
+    }
+  }
+
+  _AsyncHostScope? innermost(int index) {
+    _AsyncHostScope? found;
+    for (final scope in scopes) {
+      if (index < scope.start || index > scope.end) continue;
+      if (found == null ||
+          (scope.end - scope.start) < (found.end - found.start)) {
+        found = scope;
+      }
+    }
+    return found;
+  }
+
+  final insertBefore = <int, String>{};
+  final insertAfter = <int, String>{};
+  bool addBefore(int tokenIndex, String text) {
+    final existing = insertBefore[tokenIndex];
+    if (existing != null) return existing == text;
+    insertBefore[tokenIndex] = text;
+    return true;
+  }
+
+  // 第一轮：定位函数体（含嵌套层级）中的 `java.ajax(...)`。
+  for (var index = 0; index + 4 < tokens.length; index++) {
+    final token = tokens[index];
+    if (token.type != TokenType.identifier ||
+        token.lexeme != 'java' ||
+        token.hasUnicodeEscape) {
+      continue;
+    }
+    if (index > 0 && tokens[index - 1].type == TokenType.dot) continue;
+    if (tokens[index + 1].type != TokenType.dot) continue;
+    if (tokens[index + 2].type != TokenType.identifier ||
+        tokens[index + 2].lexeme != 'ajax') {
+      continue;
+    }
+    if (tokens[index + 3].type != TokenType.leftParen) continue;
+    final closeParen = pairs[index + 3];
+    if (closeParen == null) continue;
+    final awaited = index > 0 && tokens[index - 1].type == TokenType.keywordAwait;
+    final scope = innermost(index);
+    if (scope == null) continue; // 顶层调用：交给既有适配器
+    if (!scope.topLevelDeclaration) {
+      if (!scope.isAsync) return script;
+      if (!awaited) {
+        if (!addBefore(index, 'await ')) return script;
+      }
+      continue;
+    }
+    if (!scope.isAsync) scope.convert = true;
+    if (awaited) continue;
+    final next = closeParen + 1 < tokens.length ? tokens[closeParen + 1] : null;
+    final needsWrap =
+        next != null &&
+        (next.type == TokenType.dot ||
+            next.type == TokenType.optionalChaining ||
+            next.type == TokenType.leftBracket);
+    if (!addBefore(index, needsWrap ? '(await ' : 'await ')) return script;
+    if (needsWrap) {
+      final existing = insertAfter[closeParen];
+      if (existing != null && existing != ')') return script;
+      insertAfter[closeParen] = ')';
+    }
+  }
+
+  // 第二轮：把 async 化后的函数名传播到全脚本的裸调用点。
+  var changed = true;
+  while (changed) {
+    changed = false;
+    final names = <String>{
+      for (final scope in scopes)
+        if (scope.convert && scope.name != null) scope.name!,
+    };
+    if (names.isEmpty) break;
+    for (var index = 0; index < tokens.length; index++) {
+      final token = tokens[index];
+      if (token.type != TokenType.identifier ||
+          token.hasUnicodeEscape ||
+          !names.contains(token.lexeme)) {
+        continue;
+      }
+      // 函数声明自身的名字。
+      if (scopes.any((scope) => scope.functionNameIndex == index)) continue;
+      // 成员访问 `obj.name` / `obj?.name`：不是脚本内函数。
+      if (index > 0 &&
+          (tokens[index - 1].type == TokenType.dot ||
+              tokens[index - 1].type == TokenType.optionalChaining)) {
+        continue;
+      }
+      final isCall =
+          index + 1 < tokens.length &&
+          tokens[index + 1].type == TokenType.leftParen;
+      if (!isCall) {
+        // 被当值使用、重声明、属性键等无法证明安全的情形：fail-closed。
+        return script;
+      }
+      if (index > 0 && tokens[index - 1].type == TokenType.keywordNew) {
+        return script;
+      }
+      final awaited =
+          index > 0 && tokens[index - 1].type == TokenType.keywordAwait;
+      final scope = innermost(index);
+      if (scope == null) {
+        if (!awaited && !addBefore(index, 'await ')) return script;
+        continue;
+      }
+      if (scope.topLevelDeclaration) {
+        if (!scope.isAsync && !scope.convert) {
+          scope.convert = true;
+          changed = true;
+        }
+        if (!awaited && !addBefore(index, 'await ')) return script;
+        continue;
+      }
+      if (!scope.isAsync) return script;
+      if (!awaited && !addBefore(index, 'await ')) return script;
+    }
+  }
+
+  final edits = <(int, String)>[];
+  for (final entry in insertBefore.entries) {
+    edits.add((tokens[entry.key].start, entry.value));
+  }
+  for (final entry in insertAfter.entries) {
+    edits.add((tokens[entry.key].end, entry.value));
+  }
+  for (final scope in scopes) {
+    if (!scope.convert) continue;
+    edits.add((tokens[scope.keywordIndex].start, 'async '));
+  }
+  if (edits.isEmpty) return script;
+  final merged = <int, String>{};
+  for (final edit in edits) {
+    final existing = merged[edit.$1];
+    if (existing != null && existing != edit.$2) return script;
+    merged[edit.$1] = edit.$2;
+  }
+  final offsets = merged.keys.toList()..sort((a, b) => b.compareTo(a));
+  var adapted = script;
+  for (final offset in offsets) {
+    adapted = adapted.replaceRange(offset, offset, merged[offset]!);
+  }
+  if (!_parsesAsScript(adapted)) return script;
+  return adapted;
+}
+
+/// 函数体 `java.ajax` 自动 `await` 分析用的作用域与转换标记。
+class _AsyncHostScope {
+  _AsyncHostScope({
+    required this.start,
+    required this.keywordIndex,
+    required this.functionNameIndex,
+    required this.end,
+    required this.isAsync,
+    required this.topLevelDeclaration,
+    required this.name,
+  });
+
+  final int start;
+  final int keywordIndex;
+  final int functionNameIndex;
+  final int end;
+  final bool isAsync;
+  final bool topLevelDeclaration;
+  final String? name;
+
+  /// 需要改写为 `async function`（仅顶层非 async 函数声明）。
+  bool convert = false;
 }
 
 /// 既有 `java.ajax(...)` 适配（单表达式包裹与顶层赋值），行为保持不变。
