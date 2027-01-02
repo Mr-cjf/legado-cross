@@ -1505,6 +1505,8 @@ class SourceParser {
       source: source,
       pageUrl: pageUrl,
       book: bookContext,
+      // 详情页规则上下文：注入全局 `fromBookInfo` / `isFromBookInfo` 为 true。
+      fromBookInfo: true,
     );
     Object? content = response.body;
     if (rule.init != null && rule.init!.trim().isNotEmpty) {
@@ -4016,6 +4018,7 @@ class SourceParser {
     String? src,
     String? nextChapterUrl,
     List<Map<String, dynamic>> chapters = const <Map<String, dynamic>>[],
+    bool fromBookInfo = false,
   }) => RuleContext(
     baseUrl: pageUrl,
     sourceKey: source.sourceKey,
@@ -4047,6 +4050,8 @@ class SourceParser {
     src: src,
     nextChapterUrl: nextChapterUrl,
     chapters: chapters,
+    // 详情页规则上下文标记：供 JS 全局 `fromBookInfo` / `isFromBookInfo` 读取。
+    fromBookInfo: fromBookInfo,
     // 当前书源内联库脚本 `jsLib`；未配置或空白时为 null。
     jsLib: _sourceJsLibSnapshot(source),
   );

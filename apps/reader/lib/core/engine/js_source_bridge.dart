@@ -51,6 +51,10 @@
 ///   - `getTag()` 返回书源名称（[sourceName]），未提供时为空串。
 ///   - `login()` 的登录管线与宿主通道尚未接入：始终按
 ///     `E_CAPABILITY_UNSUPPORTED` 上报并返回 null，不发起任何登录流程。
+///   - `refreshJSLib()` 重新加载书源 `jsLib`：显式注入 [onRefreshJsLib] 时
+///     调用该回调（由求值器剔除当前解释器缓存条目，下次求值重新预检 / 拉取
+///     库源码）并返回 null；未注入回调时按 `E_CAPABILITY_UNSUPPORTED` 上报，
+///     不静默吞掉。本成员本身不执行脚本、不联网、不读写任何存储。
 library;
 
 import 'dart:convert';
@@ -125,9 +129,11 @@ Map<String, String> _sanitizeHeaders(Map<String, String> headers) {
 /// - [loginHeader] / [loginInfo]：登录态初始快照（可为 null）。
 /// - [loginStore]：登录态持久存储；为 null 时登录态保持只读（写入按
 ///   `E_CAPABILITY_UNSUPPORTED` 上报）。
+/// - [onRefreshJsLib]：`refreshJSLib()` 的缓存失效回调（由求值器注入）；
+///   为 null 时该成员按 `E_CAPABILITY_UNSUPPORTED` 上报。
 /// - [onHostError]：桥拒绝调用时的脱敏诊断回调：`(错误码, 成员名)`；
 ///   成员名只固定为 `setVariable` / `putLoginHeader` / `removeLoginHeader` /
-///   `putLoginInfo` / `removeLoginInfo` / `login`。
+///   `putLoginInfo` / `removeLoginInfo` / `login` / `refreshJSLib`。
 Map<String, dynamic> buildJsSourceBridge({
   required String bookSourceUrl,
   String? variable,
@@ -141,6 +147,7 @@ Map<String, dynamic> buildJsSourceBridge({
   Map<String, String> headers = const <String, String>{},
   JsSourceVariableStore? variableStore,
   JsSourceLoginStore? loginStore,
+  void Function()? onRefreshJsLib,
   void Function(String code, String member)? onHostError,
 }) {
   final resolvedKey = (sourceKey == null || sourceKey.isEmpty)
@@ -283,6 +290,22 @@ Map<String, dynamic> buildJsSourceBridge({
     return null;
   }
 
+  /// `source.refreshJSLib()`：通知求值器剔除解释器缓存条目，下次求值重新
+  /// 预检 / 拉取书源 `jsLib`。回调异常被吞掉（只上报脱敏诊断），不回显文本。
+  dynamic refreshJSLib([dynamic unused]) {
+    final callback = onRefreshJsLib;
+    if (callback == null) {
+      onHostError?.call(RuleDiagnosticCode.capabilityUnsupported, 'refreshJSLib');
+      return null;
+    }
+    try {
+      callback();
+    } catch (_) {
+      onHostError?.call(RuleDiagnosticCode.jsException, 'refreshJSLib');
+    }
+    return null;
+  }
+
   final bridge = <String, dynamic>{
     'getKey': getKey,
     // Legado `BookSource.getKey()` 的 Rhino 属性别名；与 `getKey()` 同值。
@@ -304,6 +327,7 @@ Map<String, dynamic> buildJsSourceBridge({
     'removeLoginInfo': removeLoginInfo,
     'getHeaderMap': getHeaderMap,
     'login': login,
+    'refreshJSLib': refreshJSLib,
   };
   if (variableStore != null) {
     bridge['setVariable'] = setVariable;

@@ -6,7 +6,8 @@
 /// - 最多 [SourceIssueQueue.maxPending] 条（默认 20），满时丢弃最旧的条目；
 /// - 每条在 [SourceIssueQueue.expiry]（默认 30 分钟）后过期，过期条目在
 ///   list / submit / claim 与 [SourceIssueQueue.purgeExpired] 时被清理；
-/// - 相同 `diagnosticId` 且未过期时去重，直接返回已有条目。
+/// - 相同 `diagnosticId` 且仍为 pending、未过期时去重，直接返回已有条目；
+///   已认领（claimed）的条目不再去重，可重新提交为新的 pending 条目。
 library;
 
 /// 待办条目的认领状态。
@@ -216,9 +217,10 @@ class SourceIssueQueue {
 
   /// 提交一条待办；仅由用户主动操作触发，不自动采集。
   ///
-  /// 相同 [diagnosticId] 且尚未过期（无论 pending 还是 claimed）时去重，直接返回
-  /// 已有条目，不刷新其过期时间；队列满 [maxPending] 时丢弃最旧的条目（按
-  /// createdAt）。提交前先清理已过期条目。
+  /// 相同 [diagnosticId] 且尚未过期、仍为 pending 时去重，直接返回已有条目，
+  /// 不刷新其过期时间；已认领（claimed）的条目不再去重，可重新提交为新的
+  /// pending 条目。队列满 [maxPending] 时丢弃最旧的条目（按 createdAt）。
+  /// 提交前先清理已过期条目。
   PendingSourceIssue submit({
     required String diagnosticId,
     String? sourceRef,
@@ -238,7 +240,10 @@ class SourceIssueQueue {
     }
     purgeExpired();
     for (final existing in _issues) {
-      if (existing.diagnosticId == normalizedDiagnosticId) return existing;
+      if (existing.diagnosticId == normalizedDiagnosticId &&
+          existing.status == PendingSourceIssueStatus.pending) {
+        return existing;
+      }
     }
     final now = _clock().toUtc();
     final issue = PendingSourceIssue(

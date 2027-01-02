@@ -9,6 +9,9 @@ import '../../../core/models/book_source.dart';
 import '../../../core/models/static_source.dart';
 import '../../../core/parser/parse_models.dart';
 import '../../../core/parser/search_merger.dart';
+import '../../../core/services/source_diagnostic_models.dart';
+import '../../../core/services/source_diagnostic_store.dart';
+import '../../../core/services/source_issue_queue.dart';
 import '../data/reader_controller.dart';
 import '../data/reader_models.dart';
 import '../data/reader_storage.dart';
@@ -20,8 +23,9 @@ import 'reader_theme.dart';
 import 'region_status.dart';
 import 'shelf_components.dart' show splitBookSourceGroups;
 import 'source_log_sheet.dart';
+import 'source_diagnostics/source_diagnostic_action.dart';
 
-typedef SourceSearchIssue = ({String sourceName, String reason});
+typedef SourceSearchIssue = ({String sourceName, String reason, String? sourceKey});
 
 class SourceSearchResults {
   const SourceSearchResults(this.books, this.failures);
@@ -61,6 +65,7 @@ Future<SourceSearchResults> searchBookSources(
         failures[index] = (
           sourceName: sourceSearchDisplayName(source),
           reason: unavailable,
+          sourceKey: source.sourceKey.trim(),
         );
         continue;
       }
@@ -81,7 +86,11 @@ Future<SourceSearchResults> searchBookSources(
           stack: stack.toString(),
         );
         if (reason != null) {
-          failures[index] = (sourceName: name, reason: reason);
+          failures[index] = (
+            sourceName: name,
+            reason: reason,
+            sourceKey: source.sourceKey.trim(),
+          );
         }
       }
     }
@@ -103,38 +112,215 @@ Future<void> showSourceSearchIssues(
   List<SourceSearchIssue> issues, {
   SourceOperationLog? log,
   String? logFilter,
+  SourceDiagnosticStore? diagnosticStore,
+  SourceIssueQueue? issueQueue,
+  VoidCallback? onRetry,
 }) => showDialog<void>(
   context: context,
   animationStyle: MediaQuery.disableAnimationsOf(context)
       ? AnimationStyle.noAnimation
       : null,
-  builder: (context) => AlertDialog(
-    title: const Text('书源搜索明细'),
-    scrollable: true,
-    content: SizedBox(
-      width: 360,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          for (final issue in issues)
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              title: Text(issue.sourceName),
-              subtitle: Text(issue.reason),
-            ),
-        ],
-      ),
-    ),
-    actions: [
-      // 只读取同一实例的既有脱敏记录，不重新搜索、不新建日志。
-      if (log != null) SourceLogButton(log: log, filter: logFilter),
-      TextButton(
-        onPressed: () => Navigator.pop(context),
-        child: const Text('关闭'),
-      ),
-    ],
+  builder: (context) => _SourceSearchIssuesDialog(
+    issues: issues,
+    log: log,
+    logFilter: logFilter,
+    diagnosticStore: diagnosticStore,
+    issueQueue: issueQueue,
+    onRetry: onRetry,
   ),
 );
+
+/// 书源搜索明细：单选一个失败来源，重试保持原范围，诊断只提交选中来源。
+class _SourceSearchIssuesDialog extends StatefulWidget {
+  const _SourceSearchIssuesDialog({
+    required this.issues,
+    this.log,
+    this.logFilter,
+    this.diagnosticStore,
+    this.issueQueue,
+    this.onRetry,
+  });
+
+  final List<SourceSearchIssue> issues;
+  final SourceOperationLog? log;
+  final String? logFilter;
+  final SourceDiagnosticStore? diagnosticStore;
+  final SourceIssueQueue? issueQueue;
+  final VoidCallback? onRetry;
+
+  @override
+  State<_SourceSearchIssuesDialog> createState() =>
+      _SourceSearchIssuesDialogState();
+}
+
+class _SourceSearchIssuesDialogState
+    extends State<_SourceSearchIssuesDialog> {
+  int _selected = 0;
+  final List<SourceDiagnosticController?> _diagnostics =
+      <SourceDiagnosticController?>[];
+
+  @override
+  void initState() {
+    super.initState();
+    final store = widget.diagnosticStore;
+    final queue = widget.issueQueue;
+    if (store != null && queue != null) {
+      for (final issue in widget.issues) {
+        _diagnostics.add(
+          SourceDiagnosticController(
+            diagnosticStore: store,
+            issueQueue: queue,
+            stage: SourceDiagnosticStages.search,
+            sourceRef: issue.sourceKey,
+            sourceName: issue.sourceName,
+            title: issue.sourceName,
+            url: issue.sourceKey,
+          ),
+        );
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    for (final controller in _diagnostics) {
+      controller?.dispose();
+    }
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = ModuPalette.of(context);
+    final issues = widget.issues;
+    final selected = issues.isEmpty
+        ? 0
+        : _selected.clamp(0, issues.length - 1).toInt();
+    final controller = selected < _diagnostics.length
+        ? _diagnostics[selected]
+        : null;
+    return AlertDialog(
+      title: const Text('书源搜索明细'),
+      scrollable: true,
+      content: SizedBox(
+        width: 360,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              '选择要诊断的书源',
+              style: TextStyle(color: palette.muted, fontSize: 13),
+            ),
+            const SizedBox(height: 6),
+            for (var i = 0; i < issues.length; i++)
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: ListTile(
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 2,
+                  ),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10),
+                    side: BorderSide(
+                      color: i == selected
+                          ? palette.green
+                          : Colors.transparent,
+                    ),
+                  ),
+                  tileColor: i == selected ? palette.greenSoft : null,
+                  leading: Icon(
+                    i == selected
+                        ? Icons.radio_button_checked
+                        : Icons.radio_button_unchecked,
+                    size: 19,
+                    color: i == selected ? palette.green : palette.muted,
+                  ),
+                  title: Text(issues[i].sourceName),
+                  subtitle: Text(issues[i].reason),
+                  trailing: i < _diagnostics.length
+                      ? _IssueStateLabel(controller: _diagnostics[i]!)
+                      : null,
+                  selected: i == selected,
+                  minTileHeight: kModuMinTapTarget,
+                  onTap: () => setState(() => _selected = i),
+                ),
+              ),
+            const SizedBox(height: 12),
+            Text(
+              '重试会重新搜索全部参与源，诊断只针对选中书源。',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: palette.muted, fontSize: 12),
+            ),
+            if (widget.onRetry != null || controller != null) ...[
+              const SizedBox(height: 16),
+              Wrap(
+                spacing: 10,
+                runSpacing: 10,
+                alignment: WrapAlignment.center,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  if (widget.onRetry != null)
+                    OutlinedButton(
+                      onPressed: () {
+                        Navigator.of(context).pop();
+                        widget.onRetry!();
+                      },
+                      child: const Text('重试'),
+                    ),
+                  if (controller != null)
+                    SourceDiagnosticButton(controller: controller),
+                ],
+              ),
+            ],
+            if (controller != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 12),
+                child: SourceDiagnosticNotice(controller: controller),
+              ),
+          ],
+        ),
+      ),
+      actions: [
+        // 只读取同一实例的既有脱敏记录，不重新搜索、不新建日志。
+        if (widget.log != null)
+          SourceLogButton(log: widget.log!, filter: widget.logFilter),
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('关闭'),
+        ),
+      ],
+    );
+  }
+}
+
+/// 明细列表项右侧的轻量状态标签（提交中… / 已排队）。
+class _IssueStateLabel extends StatelessWidget {
+  const _IssueStateLabel({required this.controller});
+
+  final SourceDiagnosticController controller;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: controller,
+    builder: (context, _) {
+      final text = switch (controller.state) {
+        SourceDiagnosticUiState.sending => '提交中…',
+        SourceDiagnosticUiState.queued => '已排队',
+        _ => '',
+      };
+      return Text(
+        text,
+        style: TextStyle(
+          color: ModuPalette.of(context).green,
+          fontSize: 12,
+          fontWeight: FontWeight.w600,
+        ),
+      );
+    },
+  );
+}
 
 /// 跨源搜书。由调用方打开详情并保留本页的查询、范围和页码。
 class BookSearchPage extends StatefulWidget {
@@ -1169,6 +1355,22 @@ class _BookSearchPageState extends State<BookSearchPage> {
     );
   }
 
+  void _openSearchIssues() {
+    final submitted = _submitted;
+    final services = widget.importService.services;
+    showSourceSearchIssues(
+      context,
+      _failures,
+      log: _log,
+      logFilter: '搜书',
+      diagnosticStore: services.diagnosticStore,
+      issueQueue: services.sourceIssueQueue,
+      onRetry: submitted == null
+          ? null
+          : () => _search(submitted, retry: true),
+    );
+  }
+
   Widget _buildResults(
     double workspace,
     int searchableCount,
@@ -1239,6 +1441,10 @@ class _BookSearchPageState extends State<BookSearchPage> {
       description: description,
       onAction: action,
       actionLabel: actionLabel,
+      secondaryAction:
+          kind == RegionStatusKind.error && _failures.isNotEmpty
+          ? SourceDiagnosticEntryButton(onPressed: _openSearchIssues)
+          : null,
       returnFocusNode: _submitFocus,
       fallbackFocusNode: _queryFocus,
       child: kind == RegionStatusKind.error && _failures.isNotEmpty
@@ -1250,12 +1456,7 @@ class _BookSearchPageState extends State<BookSearchPage> {
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     TextButton(
-                      onPressed: () => showSourceSearchIssues(
-                        context,
-                        _failures,
-                        log: _log,
-                        logFilter: '搜书',
-                      ),
+                      onPressed: _openSearchIssues,
                       child: const Text('查看明细'),
                     ),
                     SourceLogButton(log: _log),

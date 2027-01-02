@@ -573,6 +573,10 @@ class SourceDebugger {
   /// - content 阶段至少校验 [strictContentChapterCount] 个章节 URL 互不相同的
   ///   正文（首章与末章），任一章节失败即 content 阶段失败；目录中可用章节不
   ///   足时 content 阶段失败并说明原因，不再以「仅首章通过」判为通过。
+  /// - 正文有效性按「文本 + 图文块」统一口径判定（与阅读侧内容仓库一致）：
+  ///   图文流来源（`bookSourceType == 2`）与显式声明 `ruleContent.imageStyle=FULL`
+  ///   的书源，文本为空但解析出图文块即视为有效正文；纯文字源仍只认正文文本，
+  ///   避免把附带图文块误判为有效正文。
   ///
   /// [recheckStage] 与 [recheckSample] 成对提供时，在完整验证链之后对原失败
   /// 场景执行严格定向复验（判定规则同 [recheckFailedStage]），结果写入
@@ -868,19 +872,19 @@ class SourceDebugger {
         final failures = <String>[];
         final passedTitles = <String>[];
         var totalChars = 0;
+        var totalBlocks = 0;
         for (final chapter in contentChapters) {
           try {
             final content = await run(
               () => candidateParser.content(source, chapter.url),
             );
-            final text = content.content.trim();
-            if (text.isEmpty) {
-              failures.add('《${chapter.title}》正文内容为空');
-            } else if (_looksLikeErrorText(text)) {
-              failures.add('《${chapter.title}》正文疑似错误文案: ${_preview(text, 80)}');
+            final verdict = _judgeContent(source, content);
+            if (!verdict.ok) {
+              failures.add('《${chapter.title}》${verdict.message}');
             } else {
               passedTitles.add('《${chapter.title}》');
-              totalChars += text.length;
+              totalChars += verdict.textChars;
+              totalBlocks += verdict.blockCount;
             }
           } catch (error) {
             failures.add(
@@ -895,7 +899,8 @@ class SourceDebugger {
               ok: true,
               message:
                   '严格模式正文解析成功：校验 ${passedTitles.length} 章'
-                  '（${passedTitles.join('、')}），共 $totalChars 字',
+                  '（${passedTitles.join('、')}），共 $totalChars 字'
+                  '${totalBlocks > 0 ? '，图文块 $totalBlocks 个' : ''}',
             ),
           );
         } else {
@@ -914,32 +919,17 @@ class SourceDebugger {
         final content = await run(
           () => candidateParser.content(source, firstChapter.url),
         );
-        final text = content.content.trim();
-        if (text.isEmpty) {
-          stages.add(
-            const VerificationStage(
-              stage: verifyStageContent,
-              ok: false,
-              message: '正文内容为空',
-            ),
-          );
-        } else if (_looksLikeErrorText(text)) {
-          stages.add(
-            VerificationStage(
-              stage: verifyStageContent,
-              ok: false,
-              message: '正文疑似错误文案: ${_preview(text, 80)}',
-            ),
-          );
-        } else {
-          stages.add(
-            VerificationStage(
-              stage: verifyStageContent,
-              ok: true,
-              message: '正文解析成功：${text.length} 字',
-            ),
-          );
-        }
+        final verdict = _judgeContent(source, content);
+        stages.add(
+          VerificationStage(
+            stage: verifyStageContent,
+            ok: verdict.ok,
+            message: verdict.ok
+                ? '正文解析成功：${verdict.textChars} 字'
+                      '${verdict.blockCount > 0 ? '，图文块 ${verdict.blockCount} 个' : ''}'
+                : verdict.message,
+          ),
+        );
       } catch (error) {
         stages.add(
           VerificationStage(
@@ -1256,23 +1246,17 @@ class SourceDebugger {
           final content = await run(
             () => candidateParser.content(source, chapterUrl),
           );
-          final text = content.content.trim();
-          if (text.isEmpty) {
+          final verdict = _judgeContent(source, content);
+          if (!verdict.ok) {
             return build(
               RecheckStatus.failed,
-              '定向复验 $verifyStageContent 失败：正文内容为空（$chapterUrl）',
-            );
-          }
-          if (_looksLikeErrorText(text)) {
-            return build(
-              RecheckStatus.failed,
-              '定向复验 $verifyStageContent 失败：正文疑似错误文案: '
-              '${_preview(text, 80)}（$chapterUrl）',
+              '定向复验 $verifyStageContent 失败：${verdict.message}（$chapterUrl）',
             );
           }
           return build(
             RecheckStatus.passed,
-            '定向复验 $verifyStageContent 通过：正文解析成功，${text.length} 字（$chapterUrl）',
+            '定向复验 $verifyStageContent 通过：正文解析成功，${verdict.textChars} 字'
+            '${verdict.blockCount > 0 ? '，图文块 ${verdict.blockCount} 个' : ''}（$chapterUrl）',
           );
         } catch (error) {
           return build(
@@ -1428,12 +1412,6 @@ class SourceDebugger {
     DebugKeyKind.content => '正文',
   };
 
-  static String _preview(String text, int maxChars) {
-    final compact = text.replaceAll(RegExp(r'\s+'), ' ').trim();
-    if (compact.length <= maxChars) return compact;
-    return '${compact.substring(0, maxChars)}…';
-  }
-
   static String _formatError(Object error) {
     if (error is _DebugFailure) return error.message;
     if (error is FormatException) return '调试失败: ${error.message}';
@@ -1483,6 +1461,55 @@ final RegExp _errorTextPattern = RegExp(
 bool _looksLikeErrorText(String text) {
   if (text.length > 120) return false;
   return _errorTextPattern.hasMatch(text);
+}
+
+/// 单行预览文本：压缩空白并按 [maxChars] 截断（超出追加省略号）。
+String _preview(String text, int maxChars) {
+  final compact = text.replaceAll(RegExp(r'\s+'), ' ').trim();
+  if (compact.length <= maxChars) return compact;
+  return '${compact.substring(0, maxChars)}…';
+}
+
+/// 有效图文块：图文流来源（`bookSourceType == 2`）与显式声明
+/// `ruleContent.imageStyle=FULL` 时采用解析出的图文块；纯文字源忽略附带图文块，
+/// 与阅读侧内容仓库的正文有效性判定保持一致。
+List<ContentBlock> _effectiveContentBlocks(
+  BookSource source,
+  ContentResult content,
+) {
+  final isImageSource = readingKindOf(source) == SourceReadingKind.image;
+  return (isImageSource || content.imageStyle?.mode == ContentImageMode.full)
+      ? content.blocks
+      : const <ContentBlock>[];
+}
+
+/// 正文有效性判定（严格验证、宽松验证与定向复验共用同一口径）。
+///
+/// 文本与图文块均为空才视为空正文；文本非空且命中错误文案时仍判无效。
+/// [textChars] 为有效正文文本字数，[blockCount] 为采用的图文块数量。
+({bool ok, String message, int textChars, int blockCount}) _judgeContent(
+  BookSource source,
+  ContentResult content,
+) {
+  final text = content.content.trim();
+  final blocks = _effectiveContentBlocks(source, content);
+  if (text.isEmpty && blocks.isEmpty) {
+    return (ok: false, message: '正文内容为空', textChars: 0, blockCount: 0);
+  }
+  if (text.isNotEmpty && _looksLikeErrorText(text)) {
+    return (
+      ok: false,
+      message: '正文疑似错误文案: ${_preview(text, 80)}',
+      textChars: 0,
+      blockCount: 0,
+    );
+  }
+  return (
+    ok: true,
+    message: '',
+    textChars: text.length,
+    blockCount: blocks.length,
+  );
 }
 
 String _sanitizeVerifyMessage(String message) {
