@@ -1,0 +1,39 @@
+{
+  "id": "S1-misc-integration-live-tool-widget",
+  "args": [
+    "test/integration",
+    "test/live_acceptance",
+    "test/tool",
+    "test/widget_test.dart"
+  ],
+  "command": "flutter test --no-pub --reporter json test/integration test/live_acceptance test/tool test/widget_test.dart",
+  "cwd": "<workspace>\\apps\\reader",
+  "startedAt": "2027-01-02T09:52:11.229Z",
+  "endedAt": "2027-01-02T09:52:18.697Z",
+  "elapsedMs": 7468,
+  "exitCode": 0,
+  "signal": null,
+  "spawnError": null,
+  "timedOut": false,
+  "killInfo": "",
+  "doneSuccess": true,
+  "passed": 84,
+  "failed": 0,
+  "skipped": 6,
+  "hiddenEvents": 11,
+  "total": 90,
+  "loadingErrors": [],
+  "failures": [],
+  "skippedNames": [
+    "Android 内嵌 dsh 官方 npm 运行时：首装/重开/检查/升级/回退手动验收",
+    "7K 内嵌 Agent 验收：真实 runtime + 本地模型 stub 的 MCP/草案/确认/持久化闭环",
+    "Wave 7 真实模型验收：官方 DeepSeek 模型 + 真实 App 内嵌链路",
+    "真实 TLS 伴侣 + Dart 手机端客户端/后端 + SdkAgentHost 跨进程互通",
+    "Windows 独立更新：旧版夹具基线 + 真实官方新版 wheel 的 stage/activate/回退",
+    "真实书源端到端验收：explore → exploreBooks → search → bookInfo → toc → content"
+  ],
+  "stdoutBytes": 56033,
+  "stderrBytes": 0,
+  "stderrTail": "",
+  "nonJsonLineCount": 12
+}

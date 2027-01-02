@@ -10,7 +10,7 @@
 | iOS | 基础功能 + 人机验证 WebView + AI 内嵌 WebView；无 `webJs` / 系统代理 / 外部登录页 / 内嵌 dsh 运行时；无应用内更新安装（仅打开 Release 页）；正式版 `vX.Y.Z` tag 不作为 iOS 更新入口。 |
 | Windows x64 | 桌面端最全：内嵌 dsh 运行时（仅 Win x64）、WebView2 内嵌 AI 助手、人机验证 WebView、解包替换式自更新、系统代理读取（本轮已补；运行待验证）；无 `webJs` / 外部登录页。 |
 | macOS | 人机验证 WebView + AI 内嵌 WebView 可用；无内嵌 dsh 运行时、无 `webJs` / 外部登录页；系统代理读取已补（本轮；运行待验证）；自更新为解包替换式；发布包 unsigned 不随正式版自动发布（缺签名公证凭据）。 |
-| Linux | 人机验证 WebView 不支持（固定文案降级）；AI 内嵌 WebView 为占位；无内嵌 dsh 运行时、`webJs`、外部登录页；系统代理读取已补（本轮；运行待验证）；自更新为解包替换式；文件选择/存储插件注册表待核实。 |
+| Linux | 人机验证 WebView 不支持（固定文案降级）；AI 内嵌 WebView 为占位；无内嵌 dsh 运行时、`webJs`、外部登录页；系统代理读取已补（本轮；运行待验证）；自更新为解包替换式；文件选择/存储插件注册**已证实**（`file_picker_linux` 2.1.0、`path_provider_linux` 2.2.3 均为 Dart-only 插件，`dart_plugin_registrant` 已生成 Linux 注册，见第 4 节）；诊断包保存（`file_picker.saveFile`）Linux 代码支持、运行待验证。 |
 | HarmonyOS | **旧记录（2027-01-01 同步 main 前）**：仅构建脚本占位，无 `ohos/` 工程与工具链 → 暂不可行。**2027-01-01 同步 main 后更新**：`apps/reader/ohos/` 已随 main 合入（34 文件，含 Flutter-OH 工程骨架与 ArkTS AppUpdateNotificationPlugin；2027-01-01 同步）；`deviceTypes` 已声明 `["phone","tablet","2in1"]`；但本机仍无 Flutter-OH/CLT/DevEco 与真机，无法构建/运行 HAP。结论：条件可行（阻塞：本机工具链 + 真机；已有 ohos 工程骨架，缺 Flutter-OH/CLT 构建验证与上架）；**待验证**。 |
 
 ## 2. 核心功能（全平台一致，无需对端补齐）
@@ -24,6 +24,7 @@
 | 书源 `webJs` 网页渲染 | ✅ | ❌ | ❌ | ❌ | ❌ | `app_runtime.dart:286-303`、`android_source_web_view.dart:60-62` |
 | 人机验证 WebView | ✅ | ✅ | ✅ | ✅ | ❌ 固定文案降级 | `inappwebview_source_browser_await_host.dart:147-149` |
 | 系统代理读取 | ✅ | ❌ | ✅（本轮，待验证） | ✅（本轮，待验证） | ✅（本轮，待验证） | `system_proxy_provider.dart:30-108,134`、`app_runtime.dart:317-318`、`core/engine/system_proxy/` |
+| 诊断包保存（`file_picker.saveFile`） | ✅ 代码支持（运行待验证） | ✅ 代码支持（运行待验证） | ✅ 代码支持（运行待验证） | ◐ 源码支持，当前 read-only entitlements 阻断写入 | ✅ 代码支持（运行待验证） | `platform_capabilities.dart:137-148,204-209`（`diagnosticsSave` 能力位）；HarmonyOS 未适配，P0 禁用（见第 4 节 HarmonyOS） |
 | 书源外部登录页 | ✅ | ❌ | ❌ | ❌ | ❌ | `source_login_link.dart:16-31` |
 | 内嵌 dsh Agent 运行时 | ✅ APK 内嵌 node | ❌ | ✅ 仅 Win x64 | ❌ | ❌ | `app_runtime.dart:369-410`、`runtime-manifest.json` |
 | AI 助手内嵌 WebView | ✅ | ✅ | ✅ WebView2 | ✅ | ❌ 占位 | `ai_assistant_tab.dart:52-54`、`ai_assistant_web_view.dart:50-62,121-123` |
@@ -55,13 +56,14 @@
 ### Linux
 - 人机验证 WebView 直接降级失败（`当前平台暂不支持自动人机验证`）；AI 助手内嵌 WebView 为占位。
 - 无 `webJs`、无外部登录页、无内嵌 dsh 运行时；系统代理读取已补（本轮已实现：Linux；运行待验证）。
-- 文件选择/存储插件（`file_picker_linux`/`path_provider_linux`）在生成注册表中未见，需 `flutter pub get` 后核实。
+- 文件选择/存储插件注册**已证实**（2027-01-01 更新，原「在生成注册表中未见，需 `flutter pub get` 后核实」已解决）：`file_picker_linux` 2.1.0 与 `path_provider_linux` 2.2.3 均为 **Dart-only 插件**（pub cache 中各自 `pubspec.yaml` 的 `flutter.plugin.platforms.linux` 仅声明 `dartPluginClass: FilePickerLinux` / `dartPluginClass: PathProviderLinux`，无原生 `pluginClass`），注册由 Flutter 生成的 Dart 注册器完成（`apps/reader/.dart_tool/flutter_build/dart_plugin_registrant.dart:17-18,106-123`：`FilePickerLinux.registerWith()`、`PathProviderLinux.registerWith()`）；`apps/reader/linux/flutter/generated_plugins.cmake:5-10` 的 `FLUTTER_PLUGIN_LIST` 为空属正常（Dart-only 插件不经 CMake 注册，仅有 FFI 插件 `jni` 列入 `FLUTTER_FFI_PLUGIN_LIST`）。插件在 Linux 实机的文件选择/保存运行**仍待验证**。
 
 ### HarmonyOS
 - 旧结论（保留，**2027-01-01 同步 main 前**）：暂不可行：仅 `scripts/build.*` 有 harmony 目标，无 `apps/reader/ohos/` 工程与工具链。
 - **2027-01-01 同步 main 后：条件可行（阻塞：本机工具链 + 真机；已有 ohos 工程骨架，缺 Flutter-OH/CLT 构建验证与上架）**；`apps/reader/ohos/` 已随 main 合入（34 文件，含 Flutter-OH 工程骨架与 ArkTS AppUpdateNotificationPlugin；2027-01-01 同步）；`deviceTypes` 已声明 `["phone","tablet","2in1"]`；本轮完成前置准备（设计 [platform-adaptation-layer](design/platform-adaptation-layer.md) §4.2/§4.5、文档、脚本、工具链探测）。**尚未构建/运行 HAP，待验证**（本机 aarch64 Ubuntu 24.04.5，无 java/docker/hvigorw/ohpm/hdc、无真机；CLT 官方下载需华为账号；2027-01-01 同步 main 前无 `apps/reader/ohos/`，同步后已有工程骨架但仍无 Flutter-OH/CLT/DevEco 与真机，无法构建/运行 HAP）。
-- 缺口与前置（**待验证**）：无 HarmonyOS 工具链（Flutter-OH SDK、CLT/DevEco、hvigorw/ohpm/hdc）与真机 → 无法构建/运行 HAP；插件需适配/覆盖（`path_provider` 覆盖社区 2.1.5、`webview_flutter` git 覆盖 4.14.1、`flutter_inappwebview` 用 OHOS fork `6.1.5-ohos`、`file_picker 13.4.1` 适配不确定；`crypto`/`js_interpreter` 纯 Dart 无适配成本）；无 `nodejs-mobile` → 无内嵌 dsh 运行时；人机验证/AI WebView 依赖鸿蒙插件（ArkWeb）行为待真机验证；2in1 需窗口/键鼠/响应式适配（`entry/src/main/module.json5` 已声明 `["phone","tablet","2in1"]`，待构建验证）；上架后更新只能 AppGallery Kit `updateManager`（不能桌面式自更新），3.41 线最低 API 17 但 Dart 3.9 与 `sdk ^3.14.0` 不兼容。
+- 缺口与前置（**待验证**）：无 HarmonyOS 工具链（Flutter-OH SDK、CLT/DevEco、hvigorw/ohpm/hdc）与真机 → 无法构建/运行 HAP；插件需适配/覆盖（`path_provider` 覆盖社区 2.1.5、`webview_flutter` git 覆盖 4.14.1、`flutter_inappwebview` 用 OHOS fork `6.1.5-ohos`、`file_picker 13.4.1` 平台声明无 ohos（android/ios/linux/macos/web/windows），未适配 → 诊断包保存 P0 禁用；`crypto`/`js_interpreter` 纯 Dart 无适配成本）；无 `nodejs-mobile` → 无内嵌 dsh 运行时；人机验证/AI WebView 依赖鸿蒙插件（ArkWeb）行为待真机验证；2in1 需窗口/键鼠/响应式适配（`entry/src/main/module.json5` 已声明 `["phone","tablet","2in1"]`，待构建验证）；上架后更新只能 AppGallery Kit `updateManager`（不能桌面式自更新），3.41 线最低 API 17 但 Dart 3.9 与 `sdk ^3.14.0` 不兼容。
 - 待对齐项（2027-01-01 同步 main 后，**待验证**）：`build-profile.json5` 的 `compatibleSdkVersion/targetSdkVersion=5.0.5(17)` 与 Flutter-OH 3.50 线最低运行 API 26 的要求需对齐；`AppScope/app.json5` 的 `versionName=1.0.0`/`versionCode=1000000` 未随 `pubspec.yaml`（`1.0.29+30`）同步；`GeneratedPluginRegistrant` 未入库（`EntryAbility.ets` 引用、`entry/.gitignore` 忽略，需 Flutter-OH `pub get` 生成）；`apps/reader/ohos/.gitignore` 忽略 flutter 产物（`flutter_assets`、`libapp.so`/`libflutter.so`/`libvmservice_snapshot.so`）；显示名/图标仍为占位（`legado_cross`）；CI `build-harmony` 仍注释占位且注释口径过时（写「ohos 尚未生成」与 3.44.9），属 Phase 3 修正范围。
+- 诊断包保存（日志导出，`file_picker.saveFile`）**未适配、P0 禁用**：`file_picker` 13.4.1 的 `plugin.platforms` 仅声明 android/ios/linux/macos/web/windows（pub cache `file_picker-13.4.1/pubspec.yaml:39-51`），`path_provider` 2.1.7 仅声明 android/ios/linux/macos/windows（`path_provider-2.1.7/pubspec.yaml:12-22`），均**无 ohos**；`PlatformCapabilities.diagnosticsSave` 在 ohos 为 `unavailable`（`apps/reader/lib/core/platform/platform_capabilities.dart:137-148,204-209`）。
 
 ## 5. 全端共同缺失（功能补全清单）
 
@@ -86,7 +88,7 @@
 5. AI 助手内嵌 WebView 的 Linux 占位补齐。
 6. macOS/Linux 内嵌 dsh 运行时（补齐 runtime manifest / 安装器 / 更新后端）。
 7. 桌面体验：窗口管理（尺寸记忆/全屏/最小化）、托盘/最小化到托盘、开机自启、全局快捷键。
-8. 核实 Linux 插件注册表（`flutter pub get` 后确认 file_picker/path_provider 可用）。
+8. Linux 文件选择/存储插件注册已核实（`file_picker_linux`/`path_provider_linux` 为 Dart-only 插件，由 `dart_plugin_registrant` 注册，见第 4 节 Linux 缺口）；剩余为 Linux 实机运行验证（文件选择与保存对话框）。
 
 ### P2（全端新增功能，按产品需要）
 9. TTS/朗读、后台播放与通知、听书/音视频媒体。

@@ -13,6 +13,8 @@ import '../core/engine/js_source_login_store.dart';
 import '../core/engine/js_source_variable_store.dart';
 import '../core/engine/system_proxy_provider.dart';
 import '../core/impl/default_book_source_validator.dart';
+import '../core/logging/app_logger.dart';
+import '../core/logging/log_event.dart';
 import '../core/platform/platform_capabilities.dart';
 import '../core/platform/platform_id.dart';
 import '../core/persistence/atomic_json_store.dart';
@@ -242,12 +244,20 @@ class AppRuntime {
   /// [config] 默认使用进程内 JS 求值（[AppServicesConfig.jsEvaluationMode] 为
   /// `inProcess`）：测试不传配置即保持 inProcess，不受 worker isolate 与
   /// FakeAsync 干扰；生产入口 `main.dart` 显式传入 worker 模式。
+  ///
+  /// [stallMonitorFactory] 仅测试注入：用运行时构造的 `onStall` 回调创建
+  /// [MainThreadStallMonitor]（默认使用真实心跳与阈值）；便于在测试中以受控
+  /// 时钟验证 `UI_STALL` 接线。统一 logger 来自 [config]（[AppServicesConfig.logger]），
+  /// 生命周期归装配入口并独占关闭权，本运行时关闭时不关闭它。
   static Future<AppRuntime> create({
     String? dataDirectory,
     AppServicesConfig config = const AppServicesConfig(),
     AgentRuntimeManifest? runtimeManifest,
     GlobalKey<NavigatorState>? navigatorKey,
     @visibleForTesting AppRuntimePlatform? platformOverride,
+    @visibleForTesting
+    MainThreadStallMonitor Function(MainThreadStallCallback onStall)?
+    stallMonitorFactory,
   }) async {
     final base = dataDirectory ?? (await getApplicationSupportDirectory()).path;
     final directory = Directory(_join(base, directoryName));
@@ -480,9 +490,14 @@ class AppRuntime {
     }
 
     // 主线程停顿监测：装配完成即启动，随 [close] 释放。默认 500ms 心跳，
-    // 相邻心跳间隔严格大于 1000ms 判定为主线程停顿，输出 `[主线程停顿] Xms`
-    // （任意 30 秒内最多 20 条）。
-    final mainThreadStallMonitor = MainThreadStallMonitor()..start();
+    // 相邻心跳间隔严格大于 1000ms 判定为主线程停顿（任意 30 秒内最多 20 条）；
+    // 停顿经 onStall 写入统一日志 `UI_STALL`（固定 warn/performance，字段按契约）。
+    void onMainThreadStall(int stallMs) =>
+        _emitUiStall(services.logger, stallMs, targetPlatform);
+    final mainThreadStallMonitor = stallMonitorFactory != null
+        ? stallMonitorFactory(onMainThreadStall)
+        : MainThreadStallMonitor(onStall: onMainThreadStall);
+    mainThreadStallMonitor.start();
 
     return AppRuntime._(
       directory,
@@ -515,6 +530,8 @@ class AppRuntime {
 
   /// 关闭运行时：先关闭内嵌 Agent 宿主代理，再停止本地服务并释放 [services]，
   /// 落盘 Cookie、JS 磁盘缓存与书源变量，最后关闭各持久层。
+  ///
+  /// 统一 logger 的生命周期归装配入口（入口独占关闭权），本方法不关闭它。
   ///
   /// 幂等：重复调用返回同一个 Future。各步骤的错误被收集，最后抛出首个错误。
   Future<void> close() => _closeFuture ??= _close();
@@ -570,6 +587,47 @@ class AppRuntime {
   @visibleForTesting
   static void reportStorageDiagnostic(String code, String member) {
     debugPrint('[js-storage] $code ($member)');
+  }
+
+  /// 主线程停顿写入统一日志：`UI_STALL`（固定 `warn`/`performance`），
+  /// 字段按契约只带必填 `durationMs` 与可选的 `platform`（运行期未知版本时
+  /// 按契约省略 `appVersion`）。日志内部失败不得影响业务。
+  static void _emitUiStall(
+    AppLogger logger,
+    int stallMs,
+    AppRuntimePlatform platform,
+  ) {
+    try {
+      logger.emit(
+        LogEvent.uiStall(
+          durationMs: stallMs,
+          platform: _logPlatformFor(platform),
+        ),
+      );
+    } on Object {
+      // 日志内部失败不得影响停顿监测或业务。
+    }
+  }
+
+  /// 装配目标平台 → 日志契约的运行平台枚举。
+  ///
+  /// `other`（`platformOverride` 注入或非 Android/Windows 平台）按进程真实
+  /// 平台判断；无法识别时保守为 `unknown`（不猜测 HarmonyOS 等无 dart:io 标识的平台）。
+  static LogPlatform _logPlatformFor(AppRuntimePlatform platform) {
+    return switch (platform) {
+      AppRuntimePlatform.android => LogPlatform.android,
+      AppRuntimePlatform.windowsX64 => LogPlatform.windows,
+      AppRuntimePlatform.other => _currentLogPlatform(),
+    };
+  }
+
+  static LogPlatform _currentLogPlatform() {
+    if (Platform.isAndroid) return LogPlatform.android;
+    if (Platform.isIOS) return LogPlatform.ios;
+    if (Platform.isWindows) return LogPlatform.windows;
+    if (Platform.isMacOS) return LogPlatform.macos;
+    if (Platform.isLinux) return LogPlatform.linux;
+    return LogPlatform.unknown;
   }
 
   static AppRuntimePlatform _detectPlatform() {

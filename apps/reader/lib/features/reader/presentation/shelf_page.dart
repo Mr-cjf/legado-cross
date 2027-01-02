@@ -4,9 +4,11 @@ import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/models/book_source.dart';
+import '../../../core/platform/platform_capabilities.dart';
 import '../../../services/app_update/app_update_manager.dart';
 import '../../../services/app_update/app_update_scheduler.dart';
 import '../../../services/keep_alive/keep_alive_controller.dart';
+import '../../logs/presentation/logs_page_route.dart';
 import '../application/agent_integration_controller.dart';
 import '../data/reader_controller.dart';
 import '../data/reader_models.dart';
@@ -113,7 +115,11 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
   bool _busy = false;
 
   /// 书架本地操作日志：只记录书源快照读取，不发起网络请求。
-  final SourceOperationLog _log = SourceOperationLog();
+  ///
+  /// 统一日志记录器取自装配后的服务。
+  late final SourceOperationLog _log = SourceOperationLog(
+    logger: widget.importService.services.logger,
+  );
 
   /// 注入的导入书源回调是否正在进行，防止连点重复弹出。
   bool _importingSources = false;
@@ -327,10 +333,21 @@ class _ShelfPageState extends State<ShelfPage> with WidgetsBindingObserver {
         onOpenCache: widget.cacheStatsReader == null
             ? null
             : _openCacheManagement,
+        onOpenLogs: _openLogs,
       ),
       group: group,
       source: source,
       hand: controller.settings.sidebarHand,
+    );
+  }
+
+  /// 打开「日志与诊断」页：与壳层入口同一接线（统一 logger、当前版本、能力位）。
+  Future<void> _openLogs() {
+    return openLogsPage(
+      context,
+      logger: widget.controller.content.services?.logger,
+      appVersion: widget.appUpdateManager?.currentVersion?.toString(),
+      capabilities: PlatformCapabilities.current,
     );
   }
 

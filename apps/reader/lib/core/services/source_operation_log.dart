@@ -2,6 +2,9 @@ import 'dart:async';
 import 'dart:io';
 
 import '../contracts/rule_engine.dart' show RuleDiagnosticCode, RuleOutcome;
+import '../logging/app_logger.dart';
+import '../logging/log_context.dart';
+import '../logging/log_event.dart';
 import '../parser/parser_exception.dart';
 
 /// 当前操作日志（内存、非持久化、纯 Dart）。
@@ -51,11 +54,19 @@ import '../parser/parser_exception.dart';
 /// 记录的业务结果选择，优先级为「失败」（`fail` / `failed` / `error` /
 /// `全部失败`）>「部分失败」（`部分失败`）>「取消」（`取消` / `cancelled`）；
 /// 都没有时才是「完成」。HTTP 事件（单个请求失败可能重试成功）不参与判定。
+///
+/// 统一日志投影：每次 [run] 结束时，若结果为「失败」「部分失败」「取消」，
+/// 追加一条统一日志事件（`SOURCE_FAILED` / `PARSE_FAILED` / `JS_FAILED`），
+/// 只含契约允许字段：`taskId`（由操作号派生 `op-<操作号>`，会话内有效）、
+/// 固定 `errorCategory` 与 `durationMs`；不复制 `detail` / `stack` / 文本行。
+/// 「完成」不产生事件（契约无书源操作成功事件）。日志经可选的 [AppLogger]
+/// 输出，默认 `NoopLogger.instance`；日志内部错误不影响业务结果。
 class SourceOperationLog {
   SourceOperationLog({
     this.maxOperations = defaultMaxOperations,
     this.maxEventsPerOperation = defaultMaxEventsPerOperation,
     this.maxTextLength = defaultMaxTextLength,
+    this.logger = NoopLogger.instance,
   }) : assert(maxOperations > 0, 'maxOperations 必须大于 0'),
        assert(maxEventsPerOperation > 0, 'maxEventsPerOperation 必须大于 0'),
        assert(maxTextLength >= 40, 'maxTextLength 不能小于 40');
@@ -165,6 +176,9 @@ class SourceOperationLog {
   /// 单行文本最大长度。
   final int maxTextLength;
 
+  /// 统一日志记录器；未注入时为 [NoopLogger.instance]（不产生任何事件）。
+  final AppLogger logger;
+
   final List<_Operation> _operations = <_Operation>[];
   final List<_Event> _standaloneEvents = <_Event>[];
   final StreamController<void> _changes = StreamController<void>.broadcast(
@@ -211,6 +225,7 @@ class SourceOperationLog {
         errorCategory: null,
       );
       _notify();
+      _recordOperationResult(operation);
       return result;
     } catch (error) {
       stopwatch.stop();
@@ -219,7 +234,56 @@ class SourceOperationLog {
         errorCategory: _classifyError(error),
       );
       _notify();
+      _recordOperationResult(operation, error: error);
       rethrow;
+    }
+  }
+
+  /// 在操作边界把结果与耗时投影为统一日志事件。
+  ///
+  /// 只输出固定类别与耗时，不带 `detail` / `stack` 或任何自由文本；任何
+  /// 日志内部错误都被吞掉，不影响 [run] 的返回值与异常传播。
+  void _recordOperationResult(_Operation operation, {Object? error}) {
+    try {
+      if (_disposed) return;
+      final resultLabel = operation.resultLabel;
+      final String fixedCategory;
+      final LogLevel level;
+      LogErrorCategory? explicitCategory;
+      if (error != null) {
+        fixedCategory = operation.errorCategory ?? errorOther;
+        level = LogLevel.error;
+      } else if (resultLabel == '完成') {
+        // 契约没有书源操作成功事件，完成不产生统一日志事件。
+        return;
+      } else if (resultLabel == '取消') {
+        fixedCategory = '';
+        explicitCategory = LogErrorCategory.cancelled;
+        level = LogLevel.warn;
+      } else if (resultLabel == '失败') {
+        fixedCategory = operation.failureFixedCategory() ?? errorOther;
+        level = LogLevel.error;
+      } else {
+        // 部分失败。
+        fixedCategory = operation.partialFailureFixedCategory() ?? errorOther;
+        level = LogLevel.warn;
+      }
+      final category =
+          explicitCategory ?? _logCategoryForFixedCategory(fixedCategory);
+      final code = explicitCategory != null
+          ? LogCode.sourceFailed
+          : _logCodeForFixedCategory(fixedCategory);
+      final event = _buildOperationLogEvent(
+        code: code,
+        level: level,
+        taskId: LogContext.operationTaskId(operation.id),
+        errorCategory: category,
+        durationMs: operation.durationMs,
+        upstreamCode: error == null ? null : _upstreamCodeForError(error),
+      );
+      logger.emit(event);
+    } catch (_) {
+      // 日志错误不得影响业务结果与异常传播。
     }
   }
 
@@ -877,6 +941,30 @@ class _Operation {
     return '完成';
   }
 
+  /// 明确标记失败的固定事件的中文错误类别（没有则回退「其他」）。
+  String? failureFixedCategory() {
+    for (final event in events) {
+      if (event.isHttp) continue;
+      final code = event.code;
+      if (code == null || code.isEmpty) continue;
+      if (_failureCodes.contains(code)) {
+        return event.errorCategory ?? SourceOperationLog.errorOther;
+      }
+    }
+    return null;
+  }
+
+  /// 明确标记部分失败的事件的中文错误类别（没有则回退「其他」）。
+  String? partialFailureFixedCategory() {
+    for (final event in events) {
+      if (event.isHttp) continue;
+      if (event.code == '部分失败') {
+        return event.errorCategory ?? SourceOperationLog.errorOther;
+      }
+    }
+    return null;
+  }
+
   void observe(_Event event) {
     if (!event.isHttp) return;
     httpAttempts += 1;
@@ -923,4 +1011,124 @@ class _OperationContext {
 
   final SourceOperationLog log;
   final _Operation operation;
+}
+
+// ---------------------------------------------------------------------------
+// 统一日志投影：中文固定类别 → 契约 errorCategory / 事件码（event-contract §6.2）
+// ---------------------------------------------------------------------------
+
+/// 既有中文固定类别 → 契约 `errorCategory`。
+LogErrorCategory _logCategoryForFixedCategory(String category) {
+  switch (category) {
+    case SourceOperationLog.errorTimeout:
+    case SourceOperationLog.errorParserTimeout:
+      return LogErrorCategory.timeout;
+    case SourceOperationLog.errorDns:
+      return LogErrorCategory.dns;
+    case SourceOperationLog.errorTls:
+      return LogErrorCategory.tls;
+    case SourceOperationLog.errorReset:
+      return LogErrorCategory.reset;
+    case SourceOperationLog.errorBeforeHeader:
+      return LogErrorCategory.beforeHeader;
+    case SourceOperationLog.errorRefused:
+      return LogErrorCategory.refused;
+    case SourceOperationLog.errorUnreachable:
+      return LogErrorCategory.unreachable;
+    case SourceOperationLog.errorInterrupted:
+      return LogErrorCategory.interrupted;
+    case SourceOperationLog.errorConnection:
+      return LogErrorCategory.connection;
+    case SourceOperationLog.errorHttp:
+    case SourceOperationLog.errorParserNetwork:
+      return LogErrorCategory.http;
+    case SourceOperationLog.errorParserRisk:
+      return LogErrorCategory.risk;
+    case SourceOperationLog.errorFormat:
+    case SourceOperationLog.errorParser:
+    case SourceOperationLog.errorParserFormat:
+    case SourceOperationLog.errorParserNoMatch:
+    case SourceOperationLog.errorParserRuleMissing:
+      return LogErrorCategory.parse;
+    case SourceOperationLog.errorParserJs:
+      return LogErrorCategory.js;
+    case SourceOperationLog.errorParserCapability:
+      return LogErrorCategory.capability;
+    case SourceOperationLog.errorOther:
+    default:
+      return LogErrorCategory.unknown;
+  }
+}
+
+/// 既有中文固定类别 → 事件码：解析类走 `PARSE_FAILED` / `JS_FAILED`，其余
+/// 归 `SOURCE_FAILED`。
+LogCode _logCodeForFixedCategory(String category) {
+  switch (category) {
+    case SourceOperationLog.errorParserJs:
+      return LogCode.jsFailed;
+    case SourceOperationLog.errorFormat:
+    case SourceOperationLog.errorParser:
+    case SourceOperationLog.errorParserTimeout:
+    case SourceOperationLog.errorParserNetwork:
+    case SourceOperationLog.errorParserRisk:
+    case SourceOperationLog.errorParserFormat:
+    case SourceOperationLog.errorParserNoMatch:
+    case SourceOperationLog.errorParserCapability:
+    case SourceOperationLog.errorParserRuleMissing:
+      return LogCode.parseFailed;
+    default:
+      return LogCode.sourceFailed;
+  }
+}
+
+/// 异常携带的结构化诊断码（仅白名单内 `E_*`）→ `upstreamCode`；其它一律不写。
+LogUpstreamCode? _upstreamCodeForError(Object error) {
+  try {
+    if (error is ParserException) {
+      final code = error.diagnostic?.code;
+      if (code != null) return LogUpstreamCode.tryParse(code);
+    }
+  } catch (_) {
+    // 读取诊断字段失败时不写 upstreamCode。
+  }
+  return null;
+}
+
+/// 按事件码调用对应强类型工厂（只传契约允许的字段）。
+LogEvent _buildOperationLogEvent({
+  required LogCode code,
+  required LogLevel level,
+  required String taskId,
+  required LogErrorCategory errorCategory,
+  required int durationMs,
+  LogUpstreamCode? upstreamCode,
+}) {
+  switch (code) {
+    case LogCode.jsFailed:
+      return LogEvent.jsFailed(
+        level: level,
+        taskId: taskId,
+        errorCategory: errorCategory,
+        upstreamCode: upstreamCode,
+        durationMs: durationMs,
+      );
+    case LogCode.parseFailed:
+      return LogEvent.parseFailed(
+        level: level,
+        taskId: taskId,
+        errorCategory: errorCategory,
+        upstreamCode: upstreamCode,
+        durationMs: durationMs,
+      );
+    case LogCode.sourceFailed:
+      return LogEvent.sourceFailed(
+        level: level,
+        taskId: taskId,
+        errorCategory: errorCategory,
+        upstreamCode: upstreamCode,
+        durationMs: durationMs,
+      );
+    default:
+      throw const LogValidationException('unsupported_code');
+  }
 }
