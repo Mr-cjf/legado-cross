@@ -374,6 +374,12 @@ class JsHostCapabilities {
     this.webViewLoad = false,
     this.browserUi = false,
     this.sourceFormToast = false,
+    this.localFiles = false,
+    this.copyText = false,
+    this.startBrowserDp = false,
+    this.refreshHost = false,
+    this.reGetBook = false,
+    this.refreshTocUrl = false,
   });
 
   /// 是否注入 `cookie.*` 桥。
@@ -417,6 +423,35 @@ class JsHostCapabilities {
   /// 是否注入表单本地求值会话的受限 `java.toast` 桥。
   final bool sourceFormToast;
 
+  /// 是否开放本地文件 / 解压桥（需白名单根目录非空，见
+  /// [JsWorkerContext.jsLocalDirectories]）。
+  ///
+  /// worker 与主 isolate 共享文件系统：白名单根目录随请求快照传到 worker 后
+  /// 直接复用同一受限路径沙盒（`js_local_path_sandbox.dart`），单次读写不经
+  /// RPC 代理。
+  final bool localFiles;
+
+  /// 是否注入 `java.copyText(text)` 的宿主回调（主 isolate 侧已有
+  /// `onCopyText`）。
+  ///
+  /// 回调无返回值：worker 侧经无回复 RPC 通知主 isolate 执行，诊断不变。
+  final bool copyText;
+
+  /// 是否注入 `java.startBrowserDp(url[, title])` 的宿主回调（主 isolate 侧
+  /// 已有 `onStartBrowserDp`）。
+  final bool startBrowserDp;
+
+  /// 是否注入 `java.refreshBookInfo` / `refreshToc` / `refreshContent` /
+  /// `refreshBookUrl` 的宿主刷新回调（主 isolate 侧已有 `refreshHost`）。
+  final bool refreshHost;
+
+  /// 是否注入 `java.reGetBook()` 的宿主回调（主 isolate 侧已有 `onReGetBook`）。
+  final bool reGetBook;
+
+  /// 是否注入 `java.refreshTocUrl()` 的宿主回调（主 isolate 侧已有
+  /// `onRefreshTocUrl`）。
+  final bool refreshTocUrl;
+
   /// 编码为可发送的 Map（全部字段都写出，缺失按 false 解码）。
   Map<String, Object?> encode() => <String, Object?>{
     'cookieStore': cookieStore,
@@ -431,6 +466,12 @@ class JsHostCapabilities {
     'webViewLoad': webViewLoad,
     'browserUi': browserUi,
     'sourceFormToast': sourceFormToast,
+    'localFiles': localFiles,
+    'copyText': copyText,
+    'startBrowserDp': startBrowserDp,
+    'refreshHost': refreshHost,
+    'reGetBook': reGetBook,
+    'refreshTocUrl': refreshTocUrl,
   };
 
   /// 解码；缺失字段按 false 处理。
@@ -450,6 +491,12 @@ class JsHostCapabilities {
       webViewLoad: read('webViewLoad'),
       browserUi: read('browserUi'),
       sourceFormToast: read('sourceFormToast'),
+      localFiles: read('localFiles'),
+      copyText: read('copyText'),
+      startBrowserDp: read('startBrowserDp'),
+      refreshHost: read('refreshHost'),
+      reGetBook: read('reGetBook'),
+      refreshTocUrl: read('refreshTocUrl'),
     );
   }
 }
@@ -648,6 +695,11 @@ class JsWorkerContext {
     this.fromBookInfo = false,
     this.paraIndex = 0,
     this.paraData,
+    this.jsLocalDirectories = const <String>[],
+    this.readBookConfig,
+    this.themeConfig,
+    this.themeMode,
+    this.deviceId = '',
   });
 
   /// 当前页面 URL（相对 URL 解析基准）。
@@ -726,6 +778,32 @@ class JsWorkerContext {
   /// Legado 全局 `paraData` 的文本快照；null 表示未提供。
   final String? paraData;
 
+  /// 本地文件 / 解压桥白名单根目录（主 isolate 注入的原样快照）。
+  ///
+  /// 默认空：worker 内文件 / 解压桥保持关闭态（成员存在，调用按
+  /// `E_CAPABILITY_UNSUPPORTED` 拒绝）。worker 与主 isolate 共享文件系统，
+  /// 非空时 worker 内求值器直接以同一组根目录做受限路径沙盒校验。
+  final List<String> jsLocalDirectories;
+
+  /// `java.getReadBookConfig(Map)` 的只读投影快照。
+  ///
+  /// 由调用方脱敏后注入（本层与 worker 均不读设置文件、不访问存储或网络）；
+  /// null 表示无投影数据，对应成员返回 null。每次求值按快照重建，脚本写入
+  /// 只作用于本次调用副本。
+  final Map<String, Object?>? readBookConfig;
+
+  /// `java.getThemeConfig(Map)` 的只读投影快照（注入约束同
+  /// [readBookConfig]）。
+  final Map<String, Object?>? themeConfig;
+
+  /// `java.getThemeMode()` 的返回值快照；null 表示未提供（桥按默认值返回）。
+  final Object? themeMode;
+
+  /// `java.deviceID()` 的返回文本（主 isolate 注入的脱敏快照）。
+  ///
+  /// 默认空串：未注入时不伪造设备标识。
+  final String deviceId;
+
   /// 编码为可发送的 Map；null 字段省略。
   Map<String, Object?> encode() {
     final map = <String, Object?>{
@@ -784,6 +862,23 @@ class JsWorkerContext {
     if (paraIndex != 0) map['paraIndex'] = paraIndex;
     final paraDataValue = paraData;
     if (paraDataValue != null) map['paraData'] = paraDataValue;
+    final localDirectories = jsLocalDirectories;
+    if (localDirectories.isNotEmpty) {
+      map['jsLocalDirectories'] = <Object?>[...localDirectories];
+    }
+    final readConfigValue = readBookConfig;
+    if (readConfigValue != null) {
+      map['readBookConfig'] = normalizeJsWorkerData(readConfigValue);
+    }
+    final themeConfigValue = themeConfig;
+    if (themeConfigValue != null) {
+      map['themeConfig'] = normalizeJsWorkerData(themeConfigValue);
+    }
+    final themeModeValue = themeMode;
+    if (themeModeValue != null) {
+      map['themeMode'] = normalizeJsWorkerData(themeModeValue);
+    }
+    if (deviceId.isNotEmpty) map['deviceId'] = deviceId;
     return map;
   }
 
@@ -821,6 +916,13 @@ class JsWorkerContext {
       fromBookInfo: _optionalBool(map, 'fromBookInfo', context) ?? false,
       paraIndex: _optionalInt(map, 'paraIndex', context) ?? 0,
       paraData: _optionalString(map, 'paraData', context),
+      jsLocalDirectories:
+          _optionalStringList(map, 'jsLocalDirectories', context) ??
+          const <String>[],
+      readBookConfig: _optionalDataMap(map, 'readBookConfig', context),
+      themeConfig: _optionalDataMap(map, 'themeConfig', context),
+      themeMode: _optionalData(map, 'themeMode', context),
+      deviceId: _optionalString(map, 'deviceId', context) ?? '',
     );
   }
 }
@@ -1249,6 +1351,13 @@ Map<String, Object?>? _optionalObjectMap(
   if (raw == null) return null;
   if (raw is! Map) _fail(context, field, 'Map<String, Object?>');
   return _toObjectMap(raw, context, field);
+}
+
+/// 读取归一化后的任意可发送数据字段（如 `themeMode`）。
+Object? _optionalData(Map<String, Object?> map, String field, String context) {
+  final raw = map[field];
+  if (raw == null) return null;
+  return normalizeJsWorkerData(raw);
 }
 
 /// 读取归一化后的 Map 数据字段（如 `book` / `chapter`）。

@@ -11,6 +11,13 @@
 ///   `set` / `delete`，见 `JsPartitionDelta`）回传，由主 isolate 校验后按
 ///   差量回放（见 `isolate_js_evaluator.dart`）；播种失败（容量超限等）时
 ///   本次求值直接失败（`error: 'seed'`），绝不沿用残留的旧分区。
+/// - 宿主桥回调类能力（`java.copyText` / `java.startBrowserDp` /
+///   `java.refreshBookInfo` 等刷新目标 / `java.reGetBook` /
+///   `java.refreshTocUrl`）经无回复 RPC（`copyText` / `startBrowserDp` /
+///   `refresh` / `refreshCallback`）通知主 isolate 执行；只读配置投影
+///   （`readBookConfig` / `themeConfig` / `themeMode`）、`deviceId` 与本地
+///   文件白名单根目录随请求上下文快照进入 worker，由 worker 内求值器直接重建
+///   对应桥（文件 / 归档桥复用同一受限路径沙盒）。
 /// - 消息信封（均为可跨 isolate 发送的 Map，字段用 [jsWorkerMessageMap] 读取）：
 ///   - 主 → worker：`eval`（`evalId` / `request` / `diskCache` / `sourceVariable`）、
 ///     `rpcResult`（`rpcId` / `value`）、`rpcError`（`rpcId` / `kind` / `code`）、
@@ -106,6 +113,19 @@ const String jsWorkerRpcCookieClear = 'cookieClear';
 
 /// RPC 方法名（无回复）：`java.toast` / `java.longToast` / 表单会话 toast。
 const String jsWorkerRpcToast = 'toast';
+
+/// RPC 方法名（无回复）：`java.copyText(text)`。
+const String jsWorkerRpcCopyText = 'copyText';
+
+/// RPC 方法名（无回复）：`java.startBrowserDp(url[, title])`。
+const String jsWorkerRpcStartBrowserDp = 'startBrowserDp';
+
+/// RPC 方法名（无回复）：`java.refreshBookInfo` / `refreshToc` /
+/// `refreshContent` / `refreshBookUrl`（payload 只带固定目标名）。
+const String jsWorkerRpcRefresh = 'refresh';
+
+/// RPC 方法名（无回复）：`java.reGetBook()` / `java.refreshTocUrl()`。
+const String jsWorkerRpcRefreshCallback = 'refreshCallback';
 
 // ---------------------------------------------------------------- 消息与配置
 
@@ -693,6 +713,13 @@ class _JsWorker {
       this,
       supported: _config.capabilities.browserUi,
     );
+    final capabilities = _config.capabilities;
+    // 宿主桥新参数：只读投影与白名单根目录随请求快照进入 worker，由求值器
+    // 直接重建只读配置桥 / 文件桥；回调类能力没有返回值，经无回复 RPC 通知
+    // 主 isolate 执行（与 toast / Cookie 写同一通道）。
+    final localDirectories = capabilities.localFiles
+        ? request.context.jsLocalDirectories
+        : const <String>[];
     final evaluator = JsInterpreterEvaluator(
       cookieStore: _config.capabilities.cookieStore
           ? _RpcCookieStore(_cookies, this)
@@ -721,6 +748,36 @@ class _JsWorker {
       // worker 级缓存：每次求值新建的求值器共用它，同一书源跨求值复用同一个
       // JS 解释器；求值器的 cleanup（宿主桥、异步宿主）仍按本次求值重建。
       interpreterCache: _interpreterCache,
+      jsLocalDirectories: localDirectories,
+      readBookConfig: request.context.readBookConfig,
+      themeConfig: request.context.themeConfig,
+      themeMode: request.context.themeMode,
+      deviceId: request.context.deviceId,
+      onCopyText: capabilities.copyText
+          ? (text) =>
+                notifyRpc(jsWorkerRpcCopyText, <String, Object?>{'text': text})
+          : null,
+      onStartBrowserDp: capabilities.startBrowserDp
+          ? (url, title) => notifyRpc(
+              jsWorkerRpcStartBrowserDp,
+              <String, Object?>{'url': url, 'title': title},
+            )
+          : null,
+      refreshHost: capabilities.refreshHost
+          ? (target) => notifyRpc(jsWorkerRpcRefresh, <String, Object?>{
+              'target': target.name,
+            })
+          : null,
+      onReGetBook: capabilities.reGetBook
+          ? () => notifyRpc(jsWorkerRpcRefreshCallback, <String, Object?>{
+              'callback': 'reGetBook',
+            })
+          : null,
+      onRefreshTocUrl: capabilities.refreshTocUrl
+          ? () => notifyRpc(jsWorkerRpcRefreshCallback, <String, Object?>{
+              'callback': 'refreshTocUrl',
+            })
+          : null,
     );
     final budgetMs = request.budgetMs > 0 ? request.budgetMs : 1;
     final execution = evaluator.beginExecution(
