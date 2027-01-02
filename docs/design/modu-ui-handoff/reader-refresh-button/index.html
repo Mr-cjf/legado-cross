@@ -1,0 +1,765 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light" data-viewport="mobile" data-state="idle">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file: data:; style-src 'self' file: 'unsafe-inline'; script-src 'self' file: 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>映想 · 阅读刷新按钮交互稿（v3 · 已确认）</title>
+  <style>
+    :root {
+      --paper:#f8f7f3; --surface:#fffefa; --soft:#eeeee7; --ink:#263e35; --text:#29382f;
+      --muted:#7a8279; --line:#e4e5dc; --accent:#b47d4f; --accent-soft:#f0e5d6;
+      --green:#2a5142; --green-soft:#e4ece4; --on-green:#fbfaf2; --error-ink:#963f31;
+      --shadow:0 18px 60px #233a2914;
+      --serif:"Noto Serif SC","Source Han Serif SC","Songti SC","STSong","SimSun",serif;
+      --sans:"PingFang SC","Microsoft YaHei UI","Microsoft YaHei","Noto Sans SC",sans-serif;
+      color-scheme:light;
+    }
+    [data-theme="dark"] {
+      --paper:#13201b; --surface:#1b2b23; --soft:#22342a; --ink:#e0e8da; --text:#d6dfd1;
+      --muted:#96a492; --line:#304034; --accent:#d6a475; --accent-soft:#3d3425;
+      --green:#abc7ab; --green-soft:#2c4335; --on-green:#14281b; --error-ink:#f0a395;
+      --shadow:0 20px 70px #0004; color-scheme:dark;
+    }
+    * { box-sizing:border-box }
+    [hidden] { display:none!important }
+    html { min-width:280px }
+    body { margin:0; background:var(--paper); color:var(--text); font:14px/1.6 var(--sans);
+      font-variant-numeric:tabular-nums; -webkit-text-size-adjust:100% }
+    button { font:inherit; color:inherit; touch-action:manipulation }
+    .sr { position:absolute; top:0; left:0; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap }
+    .defs { position:absolute; top:0; left:0; width:1px; height:1px; overflow:hidden; clip-path:inset(50%) }
+    :focus-visible { outline:2px solid var(--accent); outline-offset:2px }
+
+    /* ---------- 审阅顶栏（非产品界面） ---------- */
+    .review { position:sticky; top:0; z-index:30; background:var(--surface); border-bottom:1px solid var(--line);
+      padding-top:env(safe-area-inset-top) }
+    .review-in { max-width:1416px; margin:auto; padding:10px clamp(14px,3vw,32px);
+      display:flex; flex-wrap:wrap; gap:10px 20px; align-items:center; justify-content:space-between }
+    .brand { font:700 19px/1.2 var(--serif); color:var(--ink); letter-spacing:1px; white-space:nowrap }
+    .brand small { display:block; margin-top:3px; font:400 11px/1.4 var(--sans); color:var(--muted); letter-spacing:0 }
+    .review-ctl { display:flex; flex-wrap:wrap; gap:8px 16px; align-items:center }
+    .ctl { display:flex; align-items:center; gap:7px }
+    .ctl-label { font-size:12px; color:var(--muted); white-space:nowrap }
+    .seg { display:inline-flex; gap:2px; padding:3px; border-radius:10px; background:var(--soft); max-width:100%;
+      flex-wrap:wrap }
+    .seg button { min-height:32px; padding:0 11px; border:0; border-radius:7px; background:none;
+      font-size:12px; line-height:1; color:var(--text); cursor:pointer; white-space:nowrap }
+    .seg button[aria-pressed="true"] { background:var(--surface); color:var(--ink); font-weight:600;
+      box-shadow:0 1px 2px rgba(0,0,0,.08) }
+    @media (hover:hover) { .seg button:hover { color:var(--ink) } }
+
+    /* ---------- 页面骨架 ---------- */
+    main { max-width:1416px; margin:auto; padding:30px clamp(14px,3vw,32px) 72px }
+    .lede { max-width:900px }
+    .eyebrow { margin:0 0 8px; font:600 12px/1.4 var(--sans); letter-spacing:.14em; color:var(--accent) }
+    h1 { margin:0 0 10px; font:600 clamp(24px,3vw,34px)/1.3 var(--serif); color:var(--ink) }
+    .sum { margin:0 0 12px; max-width:780px; font-size:15px }
+    .chips { display:flex; flex-wrap:wrap; gap:6px; margin:0 0 12px; padding:0; list-style:none }
+    .chips li { padding:3px 10px; border:1px solid var(--line); border-radius:999px; background:var(--green-soft);
+      color:var(--green); font-size:12px; line-height:1.6 }
+    .chips li.warn { background:var(--accent-soft); color:var(--accent) }
+    .howto { margin:0; font-size:13px; color:var(--muted) }
+
+    /* ---------- 改动前后对照 ---------- */
+    .compare { display:grid; gap:22px 20px; grid-template-columns:repeat(2,minmax(0,1fr)); margin-top:28px; align-items:start }
+    html[data-viewport="desktop"] .compare { grid-template-columns:minmax(0,1fr) }
+    .col { min-width:0 }
+    .colhead { display:flex; flex-wrap:wrap; align-items:baseline; gap:8px 10px; margin:0 0 10px }
+    .colhead h2 { margin:0; font:600 19px/1.3 var(--serif); color:var(--ink) }
+    .colhead .tag { padding:2px 9px; border:1px solid var(--line); border-radius:999px; background:var(--surface);
+      color:var(--muted); font-size:12px; line-height:1.5; white-space:nowrap }
+    .colhead .tag.old { color:var(--error-ink) }
+    .colhead .tag.new { color:var(--green); background:var(--green-soft) }
+    .colhead p { flex-basis:100%; margin:0; font-size:13px; color:var(--muted) }
+    .device { width:100%; max-width:390px; margin:0 auto; padding:8px; border:1px solid var(--line);
+      border-radius:22px; background:var(--surface); box-shadow:var(--shadow) }
+    html[data-viewport="desktop"] .device { max-width:1080px; padding:10px; border-radius:16px }
+    .colfoot { display:flex; flex-wrap:wrap; align-items:center; gap:10px; max-width:390px; margin:10px auto 0 }
+    html[data-viewport="desktop"] .colfoot { max-width:1080px }
+    .try { min-height:40px; padding:0 14px; border:1px solid var(--line); border-radius:10px; background:var(--surface);
+      color:var(--ink); font-size:13px; font-weight:500; cursor:pointer; white-space:nowrap }
+    @media (hover:hover) { .try:hover { background:var(--soft) } }
+    .try:active { transform:translateY(1px) }
+    .hint { flex:1; min-width:170px; font-size:12px; line-height:1.55; color:var(--muted) }
+
+    /* ---------- 模拟阅读器（纸张独立于应用主题） ---------- */
+    .reader { --rp:#f8f5ec; --ri:#394238; --rm:#8b8c7e; --rline:#8a957533; --rchip:#fffefa;
+      position:relative; display:flex; flex-direction:column; height:664px; overflow:hidden;
+      border-radius:14px; background:var(--rp); color:var(--ri); font-family:var(--sans) }
+    [data-theme="dark"] .reader { --rp:#16251f; --ri:#c5d2c0; --rm:#7f927d; --rline:#8a957544; --rchip:#1b2b23 }
+    html[data-viewport="desktop"] .reader { height:568px; border-radius:10px }
+
+    .rtop { display:flex; align-items:center; gap:4px; flex:none; min-height:52px; padding:0 8px;
+      border-bottom:1px solid var(--rline); background:var(--rp); z-index:6 }
+    .rtext { flex:none; min-height:44px; padding:0 8px; border:0; border-radius:8px; background:none;
+      color:var(--ri); font-size:13px; font-weight:500; cursor:pointer }
+    .rtitle { flex:1; min-width:0; min-height:44px; padding:0 4px; border:0; border-radius:8px; background:none;
+      text-align:left; color:var(--ri); font:600 clamp(14px,2.4vw,18px)/1.4 var(--serif);
+      white-space:nowrap; overflow:hidden; text-overflow:ellipsis; cursor:pointer }
+    .ractions { display:flex; align-items:center; gap:2px; flex:none }
+    .rbtn { position:relative; display:inline-flex; align-items:center; justify-content:center; flex:none;
+      width:44px; height:44px; border:0; border-radius:8px; background:none; color:var(--ri); cursor:pointer }
+    @media (hover:hover) { .rbtn:hover, .rtext:hover, .rtitle:hover { background:rgba(127,127,127,.14) } }
+    .rbtn:active { background:rgba(127,127,127,.2) }
+    .ic { flex:none; width:20px; height:20px; fill:none; stroke:currentColor; stroke-width:1.8;
+      stroke-linecap:round; stroke-linejoin:round }
+    .rbtn.refresh .ic { width:22px; height:22px }
+    .rbtn.more .ic { width:20px; height:20px }
+
+    /* 刷新按钮的加载 / 禁用态 */
+    .spin { display:none; width:20px; height:20px; border-radius:50%;
+      border:2px solid color-mix(in srgb,var(--accent) 30%,transparent); border-top-color:var(--accent);
+      animation:spin .9s linear infinite }
+    @keyframes spin { to { transform:rotate(360deg) } }
+    .reader.after .refresh-busy { display:none }
+    html[data-state="loading"] .reader.after .rbtn.refresh .refresh-idle { display:none }
+    html[data-state="loading"] .reader.after .rbtn.refresh .refresh-busy { display:inline-block }
+    html[data-state="loading"] .reader.after .rbtn.refresh { cursor:default }
+    html[data-state="blocked"] .reader.after .rbtn.refresh { opacity:.38; cursor:default }
+
+    /* 图文流 */
+    .rflow { flex:1; min-height:0; overflow-y:auto; overflow-x:hidden; padding:12px 8px 20px;
+      scrollbar-width:thin; scrollbar-color:var(--rm) transparent; overscroll-behavior:contain }
+    .rflow-inner { display:flex; flex-direction:column; gap:12px; max-width:560px; margin:0 auto }
+    html[data-viewport="desktop"] .rflow-inner { max-width:720px }
+    .block-text { margin:0; padding:6px 8px; color:var(--ri); font:400 16px/1.9 var(--serif) }
+    .block-figure { margin:0; overflow:hidden; border-radius:2px; background:color-mix(in srgb,var(--rp) 86%,var(--rm)) }
+    .block-figure svg { display:block; width:100%; height:auto }
+
+    /* 改动前：下拉刷新标记与指示器 */
+    .pull-mark { position:absolute; top:58px; right:10px; z-index:7; display:inline-flex; align-items:center; gap:4px;
+      padding:3px 9px 3px 6px; border:1px dashed var(--accent); border-radius:999px;
+      background:color-mix(in srgb,var(--rp) 82%,transparent); color:var(--accent);
+      font-size:11px; line-height:1.5; pointer-events:none }
+    .pull-mark .ic { width:14px; height:14px }
+    .reader.after .pull-mark { border-style:solid; border-color:var(--rm); color:var(--rm) }
+    .pull { position:absolute; left:0; right:0; top:52px; z-index:8; display:flex; justify-content:center;
+      pointer-events:none; opacity:0; transform:translateY(-10px);
+      transition:opacity .18s ease, transform .18s ease }
+    .reader.before.pulling .pull { opacity:1; transform:translateY(10px) }
+    .pull-pill { display:inline-flex; align-items:center; gap:8px; padding:6px 13px 6px 8px; border-radius:999px;
+      background:var(--rchip); color:var(--ri); box-shadow:0 4px 16px rgba(0,0,0,.22); font-size:12px }
+    .pull-ring { width:20px; height:20px; border-radius:50%;
+      border:2px solid color-mix(in srgb,var(--accent) 26%,transparent); border-top-color:var(--accent);
+      animation:spin .9s linear infinite }
+
+    /* 底栏（示意，既有两行不变） */
+    .rbot { flex:none; border-top:1px solid var(--rline); background:var(--rp); color:var(--rm); font-size:12px }
+    .rbot-row { display:flex; align-items:center; justify-content:center; gap:12px; min-height:42px; padding:0 10px }
+    .rbot-row + .rbot-row { border-top:1px solid var(--rline) }
+    .tool { display:inline-flex; align-items:center; gap:4px; color:var(--ri); font-size:11px; white-space:nowrap }
+    .tool .ic { width:16px; height:16px }
+    .navig { flex:1; display:flex; align-items:center; justify-content:center; gap:10px; min-width:0 }
+    .rbar { flex:1; max-width:170px; height:3px; border-radius:2px; background:color-mix(in srgb,var(--ri) 18%,transparent);
+      overflow:hidden }
+    .rbar i { display:block; width:25%; height:100%; background:var(--rm) }
+    .pgtxt { font-size:11px; color:var(--ri); white-space:nowrap }
+
+    /* 更多菜单 */
+    .r-menu { position:absolute; top:48px; right:8px; z-index:12; display:flex; flex-direction:column; gap:1px;
+      width:min(248px,calc(100% - 16px)); max-height:calc(100% - 60px); overflow-y:auto; padding:6px;
+      border:1px solid var(--line); border-radius:12px; background:var(--surface); color:var(--text);
+      box-shadow:0 14px 40px rgba(0,0,0,.24); font-family:var(--sans) }
+    .m-head { padding:8px 10px 6px; color:var(--muted); font-size:11px; line-height:1.6; pointer-events:none }
+    .m-head b { display:block; color:var(--ink); font-size:13px; font-weight:600 }
+    .m-sep { height:1px; margin:4px 6px; background:var(--line) }
+    .m-item { display:flex; align-items:center; justify-content:space-between; gap:8px; width:100%;
+      min-height:42px; padding:0 10px; border:0; border-radius:8px; background:none; text-align:left;
+      color:var(--text); font-size:14px; line-height:1.2; cursor:pointer }
+    @media (hover:hover) { .m-item:hover { background:var(--soft) } }
+    .m-item:focus-visible { outline-offset:-2px }
+    .m-item .new { padding:1px 6px; border-radius:999px; background:var(--accent-soft); color:var(--accent);
+      font-size:10px; line-height:1.6; white-space:nowrap }
+    .m-note { margin:2px 10px 6px; color:var(--muted); font-size:11px; line-height:1.5 }
+
+    /* 成功 / 失败提示（改动后） */
+    .pt-toast { position:absolute; left:50%; bottom:100px; z-index:10; display:none; align-items:center;
+      max-width:calc(100% - 24px); padding:8px 16px; border-radius:24px; background:var(--ink); color:var(--surface);
+      font-size:13px; line-height:1.45; box-shadow:0 10px 30px rgba(0,0,0,.24); white-space:nowrap;
+      transform:translateX(-50%); pointer-events:none }
+    html[data-state="done"] .reader.after .pt-toast.done { display:inline-flex }
+    html[data-state="failed"] .reader.after .pt-toast.failed { display:inline-flex; background:var(--error-ink);
+      color:var(--surface); white-space:normal; text-align:center }
+
+    /* ---------- 说明区 ---------- */
+    .section { margin-top:38px }
+    .section > h2 { margin:0 0 4px; font:600 22px/1.4 var(--serif); color:var(--ink) }
+    .section > .seclead { margin:0 0 14px; font-size:13px; color:var(--muted); max-width:880px }
+    .cards { display:grid; gap:12px; grid-template-columns:repeat(auto-fit,minmax(230px,1fr)) }
+    .card { padding:14px 16px; border:1px solid var(--line); border-radius:12px; background:var(--surface) }
+    .card h3 { margin:0 0 6px; font:600 15px/1.4 var(--serif); color:var(--ink) }
+    .card p { margin:0; font-size:13px; color:var(--text) }
+    .card p + p { margin-top:6px }
+    .card code { font:12px/1.5 ui-monospace,Consolas,monospace; color:var(--accent) }
+    .tablewrap { overflow-x:auto; border:1px solid var(--line); border-radius:12px; background:var(--surface) }
+    table.spec { width:100%; min-width:640px; border-collapse:collapse; font-size:13px }
+    .spec th, .spec td { padding:10px 12px; text-align:left; vertical-align:top; border-top:1px solid var(--line) }
+    .spec thead th { border-top:0; background:var(--soft); color:var(--muted); font-size:12px; font-weight:600 }
+    .spec td:first-child { color:var(--ink); font-weight:600; white-space:nowrap }
+    .foot { margin-top:40px; padding-top:14px; border-top:1px solid var(--line); font-size:12px; color:var(--muted) }
+
+    @media (max-width:900px) { .compare { grid-template-columns:minmax(0,1fr) } }
+    @media (max-width:599px) {
+      .review-in { padding-block:8px }
+      .brand { font-size:17px }
+      .ctl { gap:5px }
+      .ctl-label { display:none }
+      main { padding-top:22px }
+      .device { padding:6px; border-radius:20px }
+      .r-menu { top:46px; right:6px }
+    }
+    @media (prefers-reduced-motion:reduce) {
+      * { transition:none!important }
+      .spin, .pull-ring { animation:none!important; border-color:var(--accent);
+        border-right-color:color-mix(in srgb,var(--accent) 30%,transparent) }
+    }
+  </style>
+</head>
+<body>
+  <svg class="defs" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <symbol id="i-back" viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></symbol>
+      <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.6" fill="currentColor" stroke="none"/></symbol>
+      <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.34-5.66"/><path d="M20 3.6v4.9h-4.9"/></symbol>
+      <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 5v13M6 12l6 6 6-6"/></symbol>
+      <symbol id="i-turn" viewBox="0 0 24 24"><path d="M20.5 9a8.8 8.8 0 1 0 .2 5M21 3.8V9h-5.2"/><path d="M9 9h6v6H9z"/></symbol>
+      <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+      <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+      <symbol id="i-fit" viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5M9 20H4v-5M8 8h8v8H8z"/></symbol>
+      <symbol id="i-flag" viewBox="0 0 24 24"><path d="M6 5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v16l-6-4-6 4z"/></symbol>
+      <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2.4M12 19.1v2.4M2.5 12h2.4M19.1 12h2.4M5.2 5.2l1.7 1.7M17.1 17.1l1.7 1.7M18.8 5.2l-1.7 1.7M6.9 17.1l-1.7 1.7"/></symbol>
+      <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z"/></symbol>
+    </defs>
+  </svg>
+
+  <header class="review">
+    <div class="review-in">
+      <div class="brand">映想 · 阅读刷新按钮<small>reader-refresh-button · 设计稿 v3 · 已确认（用户）· 实现中</small></div>
+      <div class="review-ctl">
+        <div class="ctl"><span class="ctl-label">预览视口</span>
+          <div class="seg" role="group" aria-label="预览视口">
+            <button type="button" data-viewport-btn="mobile" aria-pressed="true">手机 390</button>
+            <button type="button" data-viewport-btn="desktop" aria-pressed="false">桌面 1080</button>
+          </div>
+        </div>
+        <div class="ctl"><span class="ctl-label">主题</span>
+          <div class="seg" role="group" aria-label="主题">
+            <button type="button" data-theme-btn="light" aria-pressed="true">浅色</button>
+            <button type="button" data-theme-btn="dark" aria-pressed="false">深色</button>
+          </div>
+        </div>
+        <div class="ctl"><span class="ctl-label">改动后状态</span>
+          <div class="seg" role="group" aria-label="改动后状态">
+            <button type="button" data-state-btn="idle" aria-pressed="true">默认</button>
+            <button type="button" data-state-btn="loading" aria-pressed="false">刷新中</button>
+            <button type="button" data-state-btn="done" aria-pressed="false">已刷新</button>
+            <button type="button" data-state-btn="failed" aria-pressed="false">刷新失败</button>
+            <button type="button" data-state-btn="blocked" aria-pressed="false">加载中禁用</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section class="lede">
+      <p class="eyebrow">READER REFRESH · 设计稿 v3 · 已确认</p>
+      <h1>阅读页：取消下拉刷新，改为顶栏独立的「刷新」按钮</h1>
+      <p class="sum">下拉手势容易和阅读时的滚动、选字、翻到章首混淆。本稿把刷新收进顶栏：在标题与「更多」之间新增一个 44×44 的刷新图标按钮（与 Legado 入口形态一致）。按竞品调研修订后，点按只刷新<strong>当前章</strong>：只清当前章正文缓存并重载当前章，保持阅读位置，不重拉目录、不清其他章 / 详情 / 图片缓存；成功 / 失败用 pill 反馈，失败保留旧内容。v3 起<strong>图文、文字滚动、文字分页三种形态都用这个按钮</strong>，取消三处下拉刷新；长按二级菜单、独立「更新目录」、长按图片「刷新图片」留作后续。</p>
+      <ul class="chips">
+        <li>已确认（v3）· 实现中</li>
+        <li>仅 Flutter：图文 + 文字滚动 + 文字分页（bookSourceType = 2 / 0）</li>
+        <li>已确认：保留成功 / 失败 pill · 移除更多菜单「刷新」· 顶栏按钮与图标 · 文字阅读也改按钮</li>
+        <li class="warn">已确认：只做点按「刷新当前章」；长按二级菜单 / 更新目录入口 / 长按图片刷新 = 后续项</li>
+        <li class="warn">语义对齐 Legado：只清当前章正文缓存 · 保持位置 · 不清图片缓存</li>
+        <li class="warn">视频阅读 / 播放：项目未接入，无页面可改</li>
+      </ul>
+      <p class="howto">怎么审阅：点改动后顶栏的刷新按钮看「加载 → 成功」（注意底栏进度仍是 25.0%，位置没被重置）；点两侧的「更多」看菜单里「刷新」项的去留；点「模拟下拉」对照改前改后；右上角切换视口、浅色 / 深色和五个状态（含刷新失败）；下方「文字阅读示例」同步展示同一按钮与状态。</p>
+    </section>
+
+    <section class="compare" aria-label="图文阅读改动前后对照">
+      <!-- ================= 改动前 ================= -->
+      <div class="col">
+        <div class="colhead">
+          <h2>改动前</h2><span class="tag old">下拉即刷新</span>
+          <p>正文被 <code>RefreshIndicator</code> 包住（图文、文字滚动、文字分页三种形态共用），图文分支另有 <code>AlwaysScrollableScrollPhysics</code>；下拉到顶走 <code>_refreshChapter()</code>（先清整本书内容缓存再重载当前章）；更多菜单里另有一项「刷新」（<code>_refresh()</code>）。</p>
+        </div>
+        <div class="device">
+          <div class="reader before" aria-label="改动前的图文阅读页示例">
+            <header class="rtop">
+              <button type="button" class="rtext">返回</button>
+              <button type="button" class="rtitle" title="第 12 章 · 灯塔来客">第 12 章 · 灯塔来客</button>
+              <div class="ractions">
+                <button type="button" class="rbtn more" aria-label="更多" aria-haspopup="menu" aria-expanded="false" aria-controls="menuBefore">
+                  <svg class="ic" aria-hidden="true"><use href="#i-more"/></svg>
+                </button>
+              </div>
+            </header>
+            <span class="pull-mark" aria-hidden="true"><svg class="ic"><use href="#i-down"/></svg>下拉刷新</span>
+            <div class="pull" aria-hidden="true"><span class="pull-pill"><span class="pull-ring"></span>正在刷新当前章…</span></div>
+            <div class="rflow" tabindex="0" aria-label="图文内容（可滚动）">
+              <div class="rflow-inner">
+                <p class="block-text">小满把船缆在旧码头系好，雾还没散。她在信封上看见一枚褪色的灯塔邮戳，和信里写的一模一样。</p>
+                <figure class="block-figure" aria-label="海边的灯塔（示意画面）">
+                  <svg viewBox="0 0 300 430" role="img" aria-label="暖色天空下，海边的灯塔亮着灯">
+                    <rect width="300" height="430" fill="#e7af67"/>
+                    <circle cx="150" cy="132" r="74" fill="#ffcc86"/>
+                    <path d="M0 288 Q70 252 140 290 T300 280 V430 H0Z" fill="#4d8179"/>
+                    <path d="M0 336 Q80 306 160 340 T300 326 V430 H0Z" fill="#387373"/>
+                    <path d="M208 300 L222 168 H262 L276 300 Z" fill="#fff8e3" stroke="#183537" stroke-width="2.5"/>
+                    <path d="M215 246 H269 L271 264 H213 Z M221 206 H263 L265 222 H219 Z" fill="#dc5c39" stroke="#183537" stroke-width="1.6"/>
+                    <path d="M203 168 H281 L273 152 H211 Z" fill="#183537"/>
+                    <rect x="226" y="148" width="32" height="18" fill="#ffc267" stroke="#183537" stroke-width="2"/>
+                    <path d="M231 148 L242 124 L253 148 Z" fill="#183537"/>
+                    <path d="M242 124 V108" stroke="#183537" stroke-width="2"/>
+                    <path d="M22 296 l18 -11 l18 11 M64 278 q8 -8 16 0 M250 330 q9 -8 18 0" fill="none" stroke="#fff7dd" stroke-width="2" opacity=".65"/>
+                    <text x="150" y="398" text-anchor="middle" font-family="Georgia,serif" font-size="16" fill="#fff7dd">风从海上来。</text>
+                  </svg>
+                </figure>
+                <p class="block-text">「是灯塔的信。」她轻声说。远处，灯塔的灯刚好亮起，雾在灯下让出一条窄路。</p>
+                <figure class="block-figure" aria-label="海面上的月亮与小船（示意画面）">
+                  <svg viewBox="0 0 300 430" role="img" aria-label="夜色里，月亮照着海面，一只小船挂着一盏灯">
+                    <rect width="300" height="430" fill="#3f6f72"/>
+                    <circle cx="206" cy="118" r="50" fill="#f6e3b4"/>
+                    <path d="M0 236 H300 V430 H0Z" fill="#2d5c60"/>
+                    <path d="M0 236 H300 M20 258 H200 M80 282 H300 M10 310 H170 M150 340 H290" fill="none" stroke="#f6e3b4" stroke-opacity=".22" stroke-width="1.5"/>
+                    <path d="M150 236 V132" stroke="#183537" stroke-width="3"/>
+                    <path d="M150 138 Q206 168 150 198 Z" fill="#fff8e3" stroke="#183537" stroke-width="1.6"/>
+                    <path d="M150 166 Q114 186 150 204 Z" fill="#dc5c39" stroke="#183537" stroke-width="1.6"/>
+                    <path d="M0 236 l38 -18 l32 18 Z M300 236 l-40 -16 l-30 16 Z" fill="#183537"/>
+                    <text x="150" y="400" text-anchor="middle" font-family="Georgia,serif" font-size="15" fill="#f6e3b4">灯亮了，信就到了。</text>
+                  </svg>
+                </figure>
+              </div>
+            </div>
+            <footer class="rbot" aria-label="图文阅读底栏（示意，既有两行不变）">
+              <div class="rbot-row">
+                <span class="tool"><svg class="ic" aria-hidden="true"><use href="#i-turn"/></svg>旋转</span>
+                <span class="tool"><svg class="ic" aria-hidden="true"><use href="#i-minus"/></svg></span>
+                <span class="tool"><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg></span>
+                <span class="tool"><svg class="ic" aria-hidden="true"><use href="#i-fit"/></svg></span>
+                <span class="tool"><svg class="ic" aria-hidden="true"><use href="#i-flag"/></svg></span>
+              </div>
+              <div class="rbot-row">
+                <span class="tool">上一章</span>
+                <span class="navig"><span class="rbar" aria-hidden="true"><i></i></span><span class="pgtxt">第 3 / 12 张 · 25.0%</span></span>
+                <span class="tool">下一章</span>
+              </div>
+            </footer>
+            <div class="r-menu" id="menuBefore" role="menu" aria-label="图文阅读更多操作（改动前）" hidden>
+              <div class="m-head"><b>雾港来信</b>第 12 章 · 灯塔来客<br>来源：听风图文</div>
+              <div class="m-sep"></div>
+              <button type="button" class="m-item" role="menuitem">书籍详情</button>
+              <button type="button" class="m-item" role="menuitem">换源</button>
+              <button type="button" class="m-item" role="menuitem" data-act="refresh-before">刷新<span class="new">下拉也会触发</span></button>
+              <button type="button" class="m-item" role="menuitem">下载</button>
+              <button type="button" class="m-item" role="menuitem">下载整本</button>
+              <button type="button" class="m-item" role="menuitem">夜读</button>
+              <button type="button" class="m-item" role="menuitem">加入书架</button>
+              <div class="m-sep"></div>
+              <button type="button" class="m-item" role="menuitem">画面</button>
+              <button type="button" class="m-item" role="menuitem">界面与设置</button>
+            </div>
+          </div>
+        </div>
+        <div class="colfoot">
+          <button type="button" class="try" id="tryPullBefore">模拟下拉</button>
+          <span class="hint" id="hintBefore">阅读区下拉到顶即触发整章重拉，顶部出现圆形刷新指示器；阅读中容易误触。</span>
+        </div>
+      </div>
+
+      <!-- ================= 改动后 ================= -->
+      <div class="col">
+        <div class="colhead">
+          <h2>改动后</h2><span class="tag new">顶栏刷新按钮</span>
+          <p>图文与文字模式都不再响应下拉刷新。顶栏新增独立刷新按钮（标题与更多之间）：点按只清当前章正文缓存并重载当前章，保持阅读位置，不清图片缓存；菜单里的重复项移除。刷新失败保留旧内容与位置，用 pill 提示可重试。</p>
+        </div>
+        <div class="device">
+          <div class="reader after" aria-label="改动后的图文阅读页示例">
+            <header class="rtop">
+              <button type="button" class="rtext">返回</button>
+              <button type="button" class="rtitle" title="第 12 章 · 灯塔来客">第 12 章 · 灯塔来客</button>
+              <div class="ractions">
+                <button type="button" class="rbtn refresh" id="afterRefresh" aria-label="刷新" title="刷新" aria-busy="false">
+                  <svg class="ic refresh-idle" aria-hidden="true"><use href="#i-refresh"/></svg>
+                  <span class="spin refresh-busy" aria-hidden="true"></span>
+                </button>
+                <button type="button" class="rbtn more" aria-label="更多" aria-haspopup="menu" aria-expanded="false" aria-controls="menuAfter">
+                  <svg class="ic" aria-hidden="true"><use href="#i-more"/></svg>
+                </button>
+              </div>
+            </header>
+            <span class="pull-mark" aria-hidden="true">下拉不再刷新</span>
+            <div class="rflow" tabindex="0" aria-label="图文内容（可滚动）">
+              <div class="rflow-inner">
+                <p class="block-text">小满把船缆在旧码头系好，雾还没散。她在信封上看见一枚褪色的灯塔邮戳，和信里写的一模一样。</p>
+                <figure class="block-figure" aria-label="海边的灯塔（示意画面）">
+                  <svg viewBox="0 0 300 430" role="img" aria-label="暖色天空下，海边的灯塔亮着灯">
+                    <rect width="300" height="430" fill="#e7af67"/>
+                    <circle cx="150" cy="132" r="74" fill="#ffcc86"/>
+                    <path d="M0 288 Q70 252 140 290 T300 280 V430 H0Z" fill="#4d8179"/>
+                    <path d="M0 336 Q80 306 160 340 T300 326 V430 H0Z" fill="#387373"/>
+                    <path d="M208 300 L222 168 H262 L276 300 Z" fill="#fff8e3" stroke="#183537" stroke-width="2.5"/>
+                    <path d="M215 246 H269 L271 264 H213 Z M221 206 H263 L265 222 H219 Z" fill="#dc5c39" stroke="#183537" stroke-width="1.6"/>
+                    <path d="M203 168 H281 L273 152 H211 Z" fill="#183537"/>
+                    <rect x="226" y="148" width="32" height="18" fill="#ffc267" stroke="#183537" stroke-width="2"/>
+                    <path d="M231 148 L242 124 L253 148 Z" fill="#183537"/>
+                    <path d="M242 124 V108" stroke="#183537" stroke-width="2"/>
+                    <path d="M22 296 l18 -11 l18 11 M64 278 q8 -8 16 0 M250 330 q9 -8 18 0" fill="none" stroke="#fff7dd" stroke-width="2" opacity=".65"/>
+                    <text x="150" y="398" text-anchor="middle" font-family="Georgia,serif" font-size="16" fill="#fff7dd">风从海上来。</text>
+                  </svg>
+                </figure>
+                <p class="block-text">「是灯塔的信。」她轻声说。远处，灯塔的灯刚好亮起，雾在灯下让出一条窄路。</p>
+                <figure class="block-figure" aria-label="海面上的月亮与小船（示意画面）">
+                  <svg viewBox="0 0 300 430" role="img" aria-label="夜色里，月亮照着海面，一只小船挂着一盏灯">
+                    <rect width="300" height="430" fill="#3f6f72"/>
+                    <circle cx="206" cy="118" r="50" fill="#f6e3b4"/>
+                    <path d="M0 236 H300 V430 H0Z" fill="#2d5c60"/>
+                    <path d="M0 236 H300 M20 258 H200 M80 282 H300 M10 310 H170 M150 340 H290" fill="none" stroke="#f6e3b4" stroke-opacity=".22" stroke-width="1.5"/>
+                    <path d="M150 236 V132" stroke="#183537" stroke-width="3"/>
+                    <path d="M150 138 Q206 168 150 198 Z" fill="#fff8e3" stroke="#183537" stroke-width="1.6"/>
+                    <path d="M150 166 Q114 186 150 204 Z" fill="#dc5c39" stroke="#183537" stroke-width="1.6"/>
+                    <path d="M0 236 l38 -18 l32 18 Z M300 236 l-40 -16 l-30 16 Z" fill="#183537"/>
+                    <text x="150" y="400" text-anchor="middle" font-family="Georgia,serif" font-size="15" fill="#f6e3b4">灯亮了，信就到了。</text>
+                  </svg>
+                </figure>
+              </div>
+            </div>
+            <footer class="rbot" aria-label="图文阅读底栏（示意，既有两行不变）">
+              <div class="rbot-row">
+                <span class="tool"><svg class="ic" aria-hidden="true"><use href="#i-turn"/></svg>旋转</span>
+                <span class="tool"><svg class="ic" aria-hidden="true"><use href="#i-minus"/></svg></span>
+                <span class="tool"><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg></span>
+                <span class="tool"><svg class="ic" aria-hidden="true"><use href="#i-fit"/></svg></span>
+                <span class="tool"><svg class="ic" aria-hidden="true"><use href="#i-flag"/></svg></span>
+              </div>
+              <div class="rbot-row">
+                <span class="tool">上一章</span>
+                <span class="navig"><span class="rbar" aria-hidden="true"><i></i></span><span class="pgtxt">第 3 / 12 张 · 25.0%</span></span>
+                <span class="tool">下一章</span>
+              </div>
+            </footer>
+            <div class="pt-toast done" role="status">已刷新本章</div>
+            <div class="pt-toast failed" role="status">刷新失败，已保留当前内容，可再点刷新重试</div>
+            <div class="r-menu" id="menuAfter" role="menu" aria-label="图文阅读更多操作（改动后）" hidden>
+              <div class="m-head"><b>雾港来信</b>第 12 章 · 灯塔来客<br>来源：听风图文</div>
+              <div class="m-sep"></div>
+              <button type="button" class="m-item" role="menuitem">书籍详情</button>
+              <button type="button" class="m-item" role="menuitem">换源</button>
+              <button type="button" class="m-item" role="menuitem">下载</button>
+              <button type="button" class="m-item" role="menuitem">下载整本</button>
+              <button type="button" class="m-item" role="menuitem">夜读</button>
+              <button type="button" class="m-item" role="menuitem">加入书架</button>
+              <div class="m-sep"></div>
+              <button type="button" class="m-item" role="menuitem">画面</button>
+              <button type="button" class="m-item" role="menuitem">界面与设置</button>
+              <p class="m-note">说明：原「刷新」项已移到顶栏独立按钮，此处不再重复。</p>
+            </div>
+          </div>
+        </div>
+        <div class="colfoot">
+          <button type="button" class="try" id="tryPullAfter">模拟下拉</button>
+          <span class="hint" id="hintAfter">改动后下拉不再触发刷新，仅保留正常滚动与平台回弹；刷新改由顶栏按钮触发：只清当前章正文缓存并重载当前章，位置保持（底栏仍是 25.0%），图片缓存不动。</span>
+        </div>
+      </div>
+    </section>
+
+    <section class="section">
+      <h2>四个关键改动</h2>
+      <p class="seclead">一个明确入口 + 对齐竞品的刷新语义，其余阅读手势不被打扰。</p>
+      <div class="cards">
+        <div class="card">
+          <h3>① 取消三处下拉刷新</h3>
+          <p>下拉刷新是 <code>ReaderPage</code> 正文区的全局 <code>RefreshIndicator</code>，图文、文字滚动、文字分页三种形态共用；能下拉来自各自的 <code>AlwaysScrollableScrollPhysics</code>（图文分支一处、文字分页与文字滚动各一处），<code>ReaderImageFlow</code> 自身没有刷新逻辑。v3 起三处一起取消：共用 <code>RefreshIndicator</code> 移除，三处强制可滚动改为默认物理；下拉不再出现圆形刷新指示器，也不触发整章重拉。滚动、缩放、旋转、翻页、滚到底自动下一章全部不变。</p>
+        </div>
+        <div class="card">
+          <h3>② 顶栏新增独立「刷新」按钮</h3>
+          <p>图文顺序为「返回 ｜ 标题（目录）｜ 刷新 ｜ 更多」。文字模式（<code>_buildTopBar</code>）同样放在书名右侧动作组、最后「更多」按钮之前（来源日志按钮左侧）；动作数较多时沿用 <code>actionSize</code> 收缩触控区，为书名保底 48。图标 <code>Icons.refresh_rounded</code>，44×44 热区、图标 22（窄屏按现有收缩逻辑），读屏名与提示为「刷新」。按下即加载态，完成后恢复。</p>
+        </div>
+        <div class="card">
+          <h3>③ 更多菜单去掉重复的「刷新」</h3>
+          <p>菜单不再出现「刷新」项，避免同一能力两个入口（已确认）。其余菜单项与顺序保持原样；独立「更新目录」入口列为后续项，本期不新增（目录缺失 / 报错时仍异常保底重拉）。</p>
+        </div>
+        <div class="card">
+          <h3>④ 刷新语义对齐 Legado</h3>
+          <p>点按只刷新当前章：只删当前章正文缓存（对应 Legado <code>BookHelp.delContent</code>）并重载当前章（对应 <code>loadContent(resetPageOffset=false)</code>），保持阅读位置（图文按 <code>_imageFraction</code>、文字按 <code>_scrollFraction</code>）；不重拉目录、不清其他章节 / 目录 / 详情缓存、不清图片缓存。目录重拉只在目录缺失或报错时作异常保底；长按二级菜单（当前 / 之后 / 全部章节）、「刷新图片」、「更新目录」均列为后续项，本期不做。</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="section">
+      <h2>状态与规格</h2>
+      <p class="seclead">尺寸为 CSS px，对应 Flutter 逻辑像素；色值取自现有 token（纸张与主题见下方说明）。</p>
+      <div class="tablewrap">
+        <table class="spec">
+          <thead><tr><th>部位 / 状态</th><th>规格</th><th>触发与说明</th></tr></thead>
+          <tbody>
+            <tr><td>刷新按钮（默认）</td><td>图文顶栏右侧，标题与「更多」之间；文字顶栏同名位置：书名右侧动作组、最后「更多」之前（来源日志左侧）。热区 44×44（文字顶栏沿用 <code>actionSize</code> 收缩，下限 32），圆角 8 的按压区；图标 22，线宽 1.8，颜色随顶栏文字（<code>--read-ink</code> / 纸色由 <code>--read-paper</code> 承担）。</td><td>点按刷新当前章：只清当前章正文缓存 → 重载当前章 → 保持阅读位置；不重拉目录、不清图片缓存。长按二级菜单（当前 / 之后 / 全部）列为后续项，本期无长按行为。悬停（鼠标）显示轻底色；键盘聚焦显示 2px 赭石焦点环、偏移 2。</td></tr>
+            <tr><td>加载中</td><td>图标换为环形进度（直径 20、描边 2、颜色 <code>--accent</code>，约 0.9 s 一圈），按钮保持原位；读屏 <code>aria-busy</code> 并播报「正在刷新」；旧内容与阅读位置保持可见。</td><td>点按后立即进入；期间重复点按无效（防重入）；按钮不再加禁用透明度，让位置与图标区稳定。减少动效时保留静态弧线，靠文字与播报说明状态。</td></tr>
+            <tr><td>成功反馈</td><td>按钮恢复为刷新图标；底部居中 pill 提示「已刷新本章」：墨色底（<code>--ink</code>）、纸面字（<code>--surface</code>）、圆角 24、内边距 8×16、字号 13，显示约 2.4 s 后消失。</td><td>提示位于底栏上方（距底约 100），不挡图面；只在确实重载成功且仍在原章时出现；阅读位置不变（底栏进度不归零）；读屏在状态变化时播报一次「已刷新」。</td></tr>
+            <tr><td>失败反馈</td><td>按钮恢复为刷新图标且可再点；<strong>保留已加载的旧内容与阅读位置</strong>；pill 文案「刷新失败，已保留当前内容，可再点刷新重试」：错误墨色 <code>--error-ink</code> 底，长文案最多两行、居中，约 3 s 后消失。</td><td>刷新失败不把正文换成整页错误视图（需刷新专用失败路径，不改 <code>_chapterError</code>、不换 <code>_chapter</code> 与位置）；仅首次加载 / 切章失败沿用现有错误视图与「重试」入口。读屏播报错误文案一次。</td></tr>
+            <tr><td>禁用</td><td>章节或目录加载中（<code>_tocLoading</code> / <code>_chapterLoading</code>）按钮透明 38%，不可点；读屏报告禁用。</td><td>沿用原更多菜单「刷新」项的启用条件；加载结束后自动恢复，无需重新进入页面。</td></tr>
+            <tr><td>与沉浸 chrome 联动</td><td>顶栏隐藏（点画面中央 27%–73% 切换）时按钮随顶栏一起隐藏；恢复显示时按钮回到原状态。</td><td>与「返回 / 标题 / 更多」同一套显隐，不单独常驻悬浮。</td></tr>
+            <tr><td>下拉手势（三处全取消）</td><td>图文、文字滚动、文字分页都不再响应下拉刷新：共用 <code>RefreshIndicator</code>（<code>reader_page.dart:2045–2051</code>）整体移除；图文分支外层 <code>AlwaysScrollableScrollPhysics</code>（<code>:3315–3320</code>）、文字分页（<code>:3514–3518</code>）与文字滚动（<code>:3649–3654</code>）各一处 <code>AlwaysScrollableScrollPhysics</code> 改为默认物理。滚动到顶正常停住，保留平台回弹；选字、点按画面切 chrome、点按左右翻页、滚到底自动下一章不变。</td><td>三种形态的刷新统一走顶栏按钮（见下方文字示例与范围表）。</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="section">
+      <h2>范围与其他阅读模式</h2>
+      <p class="seclead">各阅读形态逐一确认，避免漏改或误改（v3 已确认：图文与文字都改按钮）。</p>
+      <div class="cards">
+        <div class="card">
+          <h3>图文阅读（bookSourceType = 2）· 本次改</h3>
+          <p>也就是 <code>ImageReaderPage</code> 走到的图文流：顶栏「返回 ｜ 标题（目录）｜ 刷新 ｜ 更多」，底栏两行（旋转 / 缩放 / 适合窗口 / 书签；上一章 / 页码进度 / 下一章）不变。</p>
+        </div>
+        <div class="card">
+          <h3>文字阅读（bookSourceType = 0）· v3 已确认改</h3>
+          <p>文字正文（滚动版与分页版）同图文一样改为顶栏刷新按钮：在 <code>_buildTopBar</code>（<code>reader_page.dart:2184–2317</code>）右侧动作组、最后「更多」按钮（<code>:2297–2304</code>）之前、来源日志左侧插入同款按钮，<code>actionCount</code> + 1；点按走同一 <code>_refreshCurrentChapter()</code>（只清当前章正文缓存 + 重载当前章，按 <code>_scrollFraction</code> 保持位置）。文字侧的下拉刷新（共用 <code>RefreshIndicator</code> 与分页 <code>:3514–3518</code> / 滚动 <code>:3649–3654</code> 两处 <code>AlwaysScrollableScrollPhysics</code>）一并移除；翻页手势、排版与滚动行为不变。</p>
+        </div>
+        <div class="card">
+          <h3>视频阅读 / 播放 · 项目未接入</h3>
+          <p>没有独立的视频阅读页或播放器，也未引入 <code>video_player</code> / <code>chewie</code> / <code>media_kit</code>：<code>bookSourceType = 4</code>（视频）在 <code>source_dispatch.dart</code> 判为未支持，<code>isPlayable</code> 恒为 false，入口提示「视频书源暂未接入」。因此没有可改的下拉刷新或按钮；日后接入视频阅读 / 播放器时须遵循同一刷新规范：<strong>用独立刷新按钮、不用下拉刷新</strong>，位置与状态另出设计稿。</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" aria-label="文字阅读示例">
+      <h2>文字阅读：同一顶栏刷新按钮（v3 新增）</h2>
+      <p class="seclead">示意图为文字滚动版，省略夜间 / 书签 / 下载等既有动作；刷新按钮与图文同规格、同状态机，右上角状态切换会同时作用于两个示例。文字分页版使用同一顶栏与同一动作。</p>
+      <div class="device">
+        <div class="reader after" aria-label="改动后的文字阅读页示例（滚动版）">
+          <header class="rtop">
+            <button type="button" class="rtext">返回</button>
+            <button type="button" class="rtitle" title="雾港来信">雾港来信</button>
+            <div class="ractions">
+              <button type="button" class="rbtn refresh" id="textRefresh" aria-label="刷新" title="刷新" aria-busy="false">
+                <svg class="ic refresh-idle" aria-hidden="true"><use href="#i-refresh"/></svg>
+                <span class="spin refresh-busy" aria-hidden="true"></span>
+              </button>
+              <button type="button" class="rbtn more" aria-label="更多" aria-haspopup="menu" aria-expanded="false" aria-controls="menuText">
+                <svg class="ic" aria-hidden="true"><use href="#i-more"/></svg>
+              </button>
+            </div>
+          </header>
+          <span class="pull-mark" aria-hidden="true">下拉不再刷新</span>
+          <div class="rflow" tabindex="0" aria-label="文字正文（可滚动）">
+            <div class="rflow-inner">
+              <p class="block-text">第 12 章 · 灯塔来客</p>
+              <p class="block-text">小满把船缆在旧码头系好，雾还没散。她在信封上看见一枚褪色的灯塔邮戳，和信里写的一模一样。</p>
+              <p class="block-text">「是灯塔的信。」她轻声说。远处，灯塔的灯刚好亮起，雾在灯下让出一条窄路。她把信纸折回原样，沿着码头往灯下走，脚下的木板被夜潮浸得发亮。</p>
+              <p class="block-text">风从海上来，带着盐和旧木头的气味。小满忽然明白，这封信不是写给她的，而是写给每一个在雾里等灯的人。</p>
+            </div>
+          </div>
+          <div class="pt-toast done" role="status">已刷新本章</div>
+          <div class="pt-toast failed" role="status">刷新失败，已保留当前内容，可再点刷新重试</div>
+          <div class="r-menu" id="menuText" role="menu" aria-label="文字阅读更多操作（改动后）" hidden>
+            <div class="m-head"><b>雾港来信</b>第 12 章 · 灯塔来客<br>来源：听风文字</div>
+            <div class="m-sep"></div>
+            <button type="button" class="m-item" role="menuitem">书籍详情</button>
+            <button type="button" class="m-item" role="menuitem">换源</button>
+            <button type="button" class="m-item" role="menuitem">下载</button>
+            <button type="button" class="m-item" role="menuitem">下载整本</button>
+            <button type="button" class="m-item" role="menuitem">加入书架</button>
+            <p class="m-note">说明：文字模式也不再有下拉刷新，刷新只用顶栏按钮；本菜单无「刷新」项。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section">
+      <h2>刷新语义：对齐 Legado，并说明与现有实现的差异</h2>
+      <p class="seclead">点按只刷新「当前章」：只清当前章正文缓存并重载当前章，保持阅读位置，不重拉目录、不清其他章节 / 目录 / 详情缓存、不清图片缓存；图文与文字阅读同一条语义、同一个动作。v1 直接复用 <code>_refresh()</code>（内部走 <code>clearBookCache</code> 清整本书内容缓存）范围过大，本稿已改。</p>
+      <div class="cards">
+        <div class="card">
+          <h3>点按一次做什么（对齐 Legado）</h3>
+          <p>Legado / 阅读 3.0（<code>CCSSNE/legado aa8819f</code>）点按顶栏 <code>menu_refresh</code>：<code>BookHelp.delContent(book, chapter)</code> 只删本章正文缓存 → <code>ReadBook.loadContent(durChapterIndex, resetPageOffset=false)</code> 重新联网取当前章并保持位置；不重拉目录、不清全书缓存、不清图片缓存。映想对应：新增 <code>clearChapterContent(bookId, index)</code> 只删当前章正文缓存 → <code>_loadChapter(当前章, restoreOffset: null, restoreFraction: _restoreFractionForRefresh)</code>，成功后 <code>_chapterRevision++</code> 重建 <code>ReaderImageFlow</code> 并按原图片进度比例恢复；底栏进度不归零。</p>
+        </div>
+        <div class="card">
+          <h3>与现有实现的差异与风险</h3>
+          <p><code>_refresh()</code>（<code>reader_page.dart:1361–1372</code>）正常分支走 <code>_refreshChapter()</code>（<code>:713–726</code>），后者先 <code>_clearBookCache()</code>（<code>:698–706</code>）→ <code>clearBookCache()</code>（<code>reader_content_repository.dart:835–875</code>）：清本书全部已缓存章节正文、索引、目录、旧 schema 残留、内存副本与详情快照，并取消在途预取。它不动图片缓存，但范围远大于 Legado。仓库目前没有按章清理 API，需新增 <code>clearChapterContent(bookId, index)</code>；且 <code>_loadChapter</code> 失败会走 <code>_handleChapterFailure</code> 把正文换成整页错误视图（<code>:3252–3261</code>），要保留旧内容 + 失败 pill 需加刷新专用的失败路径。</p>
+        </div>
+        <div class="card">
+          <h3>异常保底与独立入口</h3>
+          <p>正常刷新不碰目录。仅当目录缺失或 <code>_tocError != null</code> 时，点按沿用 <code>_refreshToc()</code>（<code>:729–737</code>）异常保底重拉目录；章节报错（正文区已是错误视图）时，点按等同「重试」：只清失败章正文缓存后 <code>_retryChapter()</code>（<code>:681–689</code>）。Legado 的「更新目录」是溢出菜单独立项（<code>menu_update_toc</code> → <code>loadChapterList</code>）；映想本期不新增独立入口，列为后续项。</p>
+        </div>
+        <div class="card">
+          <h3>代码落点（已确认，实现中）</h3>
+          <p>取消下拉：共用 <code>RefreshIndicator</code>（<code>:2045–2051</code>）整体移除，正文直接 <code>_buildBodyArea</code>；图文分支的 <code>ScrollConfiguration</code> + <code>AlwaysScrollableScrollPhysics</code>（<code>:3315–3320</code>）与文字分页（<code>:3514–3518</code>）、文字滚动（<code>:3649–3654</code>）两处 <code>AlwaysScrollableScrollPhysics</code> 一并改为默认物理；自动下一章监听（<code>:3307–3314</code>）不动。顶栏：图文在 <code>_buildImageHeader</code>（<code>:2319–2387</code>）中、<code>_buildImageMenu(palette)</code>（<code>:2381</code>）前插入；文字在 <code>_buildTopBar</code>（<code>:2184–2317</code>）的「更多」按钮（<code>:2297–2304</code>）前插入，<code>actionCount</code>（<code>:2211–2216</code>）+ 1。<code>_buildImageMenu</code> 移除 <code>refresh</code> 项（<code>:2487–2491</code>）、分支（<code>:2409–2410</code>）与枚举成员（<code>:3798–3808</code>）。本稿只修订设计文件，未改业务代码。</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="section">
+      <h2>与竞品对照（源码证据）</h2>
+      <p class="seclead">调研基于 Legado / 阅读 3.0（CCSSNE/legado <code>aa8819f</code>）源码、QieKan-3.0（第三方 Compose fork）与公开资料。</p>
+      <div class="tablewrap">
+        <table class="spec">
+          <thead><tr><th>产品</th><th>阅读页入口</th><th>刷新语义</th><th>目录 / 图片</th><th>反馈</th></tr></thead>
+          <tbody>
+            <tr><td>Legado / 阅读 3.0</td><td>阅读操作栏常驻顶栏图标「刷新」（<code>menu_refresh</code>，<code>showAsAction="always"</code>，<code>ic_refresh_black_24dp</code>），与「换源」「离线缓存」并列；长按弹二级菜单（<code>book_read_refresh.xml</code>：当前 / 之后 / 全部）</td><td>点按只删当前章正文缓存并重载当前章（<code>delContent</code> + <code>loadContent(resetPageOffset=false)</code>）；「之后」删当前到末章缓存；「全部」= <code>BookHelp.clearCache(book)</code></td><td>「更新目录」独立（<code>menu_update_toc</code>，溢出菜单）；刷新不动图片缓存，长按正文图片 →「刷新」→ <code>refreshImage(src)</code> 清 LRU + 缓存文件再 <code>loadContent(false)</code></td><td>静默重载无成功 Toast；错误用 <code>upMsg</code> 显示在正文区；<code>addLoading</code> 防重入</td></tr>
+            <tr><td>QieKan-3.0</td><td><code>RefreshActionButton</code>，<code>Icons.Default.Refresh</code></td><td>单击刷新之后章节；长按展开下拉菜单</td><td>—</td><td>—</td></tr>
+            <tr><td>起点</td><td>只有书架 <code>refresh</code> 接口，阅读页无公开刷新入口</td><td>—</td><td>—</td><td>—</td></tr>
+            <tr><td>微信读书 / 番茄</td><td colspan="4">未找到公开资料，不作依据</td></tr>
+            <tr><td>KOReader</td><td colspan="4">「刷新」是墨水屏重绘，与章节内容无关，排除</td></tr>
+            <tr><td>映想（本稿 v3）</td><td>图文与文字阅读顶栏独立图标按钮（已确认）；长按二级菜单列后续</td><td>点按只清当前章正文缓存 + 重载当前章，保持位置；不重拉目录、不清其他章 / 详情 / 图片缓存</td><td>正常刷新不碰目录，仅异常保底；图片缓存不动，长按图片刷新列后续</td><td>加载中转圈防重入；成功 / 失败 pill（已确认）；失败保留旧内容</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="seclead" style="margin-top:10px">主流总结：阅读页很少用下拉刷新（下拉属于书架 / 列表页，与阅读滚动、翻页手势冲突）；刷新 = 按范围清章节正文缓存（当前 / 之后 / 全部）；目录更新独立；不清图片缓存；保持阅读位置；反馈以静默 / 错误为主。映想保留已确认的 pill，作为有意差异。Legado 官方帮助：书架刷新是书架界面下拉，阅读页刷新是按钮 / 菜单。</p>
+    </section>
+
+    <section class="section">
+      <h2>已确认结论与后续项（U-45 · v3 定稿）</h2>
+      <p class="seclead">全部已确认，无待确认项；实现已开始。以下为结论归档与后续项清单。</p>
+      <div class="cards">
+        <div class="card">
+          <h3>已确认（用户，v1–v3）</h3>
+          <p>① 保留成功 / 失败 pill 提示（成功「已刷新本章」，失败「已保留当前内容，可再点重试」）；② 移除更多菜单里的「刷新」；③ 顶栏独立刷新按钮与图标（<code>Icons.refresh_rounded</code>，标题与更多之间）；④ 只做点按「刷新当前章」；⑤ 失败按推荐：保留旧内容与位置 + 失败 pill（刷新专用失败路径，不改 <code>_chapterError</code>、不换正文）；⑥ 文字阅读也改为顶栏刷新按钮，图文 / 文字滚动 / 文字分页统一用按钮，移除三处下拉刷新；⑦ 视频按未接入记录不变。</p>
+        </div>
+        <div class="card">
+          <h3>后续项（本期不做）</h3>
+          <p>① 长按刷新按钮弹二级菜单「刷新当前章节 / 刷新之后章节 / 刷新全部章节」；② 独立「更新目录」入口（本期仅异常保底重拉）；③ 长按正文图片「刷新图片」；④ 视频阅读 / 播放接入时的刷新设计（沿用独立按钮规范）。</p>
+        </div>
+        <div class="card">
+          <h3>状态</h3>
+          <p>设计稿 v3 已定稿并进入实现（<code>apps/reader/</code>）；本文件与 README、<code>visual-spec.md</code> 的 U-45 行已同步。实现落点与差异说明见 README。</p>
+        </div>
+      </div>
+    </section>
+
+    <p class="foot">离线单文件设计稿 v3 · 已确认（用户），实现中 · 无外部请求与字体；示例书名、章节、画面为演示数据。后续项：长按二级菜单、独立「更新目录」入口、长按图片「刷新图片」、视频接入。同步回写 <code>visual-spec.md</code>（§15 编号 U-45）与实现锚点。详见同目录 README.md。</p>
+    <p id="live" class="sr" aria-live="polite"></p>
+  </main>
+
+  <script>
+    'use strict';
+    (function () {
+      var root = document.documentElement;
+      var themeBtns = [].slice.call(document.querySelectorAll('[data-theme-btn]'));
+      var viewportBtns = [].slice.call(document.querySelectorAll('[data-viewport-btn]'));
+      var stateBtns = [].slice.call(document.querySelectorAll('[data-state-btn]'));
+      var live = document.getElementById('live');
+      var afterRefresh = document.getElementById('afterRefresh');
+      var textRefresh = document.getElementById('textRefresh');
+      var afterReader = document.querySelector('.reader.after');
+      var timers = [];
+
+      function press(list, attr, value) {
+        list.forEach(function (b) { b.setAttribute('aria-pressed', String(b.getAttribute(attr) === value)); });
+      }
+      function clearTimers() {
+        timers.forEach(function (t) { clearTimeout(t); });
+        timers = [];
+      }
+      function announce(text) {
+        live.textContent = '';
+        timers.push(setTimeout(function () { live.textContent = text; }, 30));
+      }
+      function setState(value) {
+        root.dataset.state = value;
+        press(stateBtns, 'data-state-btn', value);
+        afterRefresh.setAttribute('aria-busy', String(value === 'loading'));
+        if (textRefresh) textRefresh.setAttribute('aria-busy', String(value === 'loading'));
+        if (afterReader) afterReader.setAttribute('data-refresh-state', value);
+      }
+      function setTheme(value) { root.dataset.theme = value; press(themeBtns, 'data-theme-btn', value); }
+      function setViewport(value) { root.dataset.viewport = value; press(viewportBtns, 'data-viewport-btn', value); }
+
+      themeBtns.forEach(function (b) { b.addEventListener('click', function () { setTheme(b.getAttribute('data-theme-btn')); }); });
+      viewportBtns.forEach(function (b) { b.addEventListener('click', function () { setViewport(b.getAttribute('data-viewport-btn')); }); });
+
+      var stateMessages = { idle: '', loading: '正在刷新', done: '已刷新本章', failed: '刷新失败，已保留当前内容', blocked: '章节加载中，刷新暂不可用' };
+      stateBtns.forEach(function (b) {
+        b.addEventListener('click', function () {
+          clearTimers();
+          var value = b.getAttribute('data-state-btn');
+          setState(value);
+          if (stateMessages[value]) announce(stateMessages[value]);
+        });
+      });
+
+      function triggerRefresh() {
+        var current = root.dataset.state;
+        if (current === 'loading' || current === 'blocked') return;
+        clearTimers();
+        setState('loading');
+        announce('正在刷新');
+        timers.push(setTimeout(function () {
+          setState('done');
+          announce('已刷新本章');
+          timers.push(setTimeout(function () {
+            if (root.dataset.state === 'done') setState('idle');
+          }, 2400));
+        }, 1400));
+      }
+      afterRefresh.addEventListener('click', triggerRefresh);
+      if (textRefresh) textRefresh.addEventListener('click', triggerRefresh);
+
+      // ---------- 更多菜单 ----------
+      function closeMenus(except) {
+        [].forEach.call(document.querySelectorAll('.r-menu'), function (m) {
+          if (m === except) return;
+          m.hidden = true;
+          var b = m.closest('.reader').querySelector('.rbtn.more');
+          if (b) b.setAttribute('aria-expanded', 'false');
+        });
+      }
+      [].forEach.call(document.querySelectorAll('.rbtn.more'), function (btn) {
+        btn.addEventListener('click', function (e) {
+          e.stopPropagation();
+          var menu = btn.closest('.reader').querySelector('.r-menu');
+          var opening = menu.hidden;
+          closeMenus(menu);
+          menu.hidden = !opening;
+          btn.setAttribute('aria-expanded', String(opening));
+          if (opening) {
+            var first = menu.querySelector('.m-item');
+            if (first) first.focus({ preventScroll: true });
+          }
+        });
+      });
+      document.addEventListener('click', function (e) { if (!e.target.closest('.r-menu')) closeMenus(); });
+      document.addEventListener('keydown', function (e) {
+        if (e.key !== 'Escape') return;
+        var open = document.querySelector('.r-menu:not([hidden])');
+        if (!open) return;
+        var b = open.closest('.reader').querySelector('.rbtn.more');
+        closeMenus();
+        if (b) b.focus({ preventScroll: true });
+      });
+      [].forEach.call(document.querySelectorAll('.m-item'), function (item) {
+        item.addEventListener('click', function () {
+          var act = item.getAttribute('data-act');
+          closeMenus();
+          if (act === 'refresh-before') simulatePullBefore();
+        });
+      });
+
+      // ---------- 改动前：模拟下拉刷新 ----------
+      var beforeReader = document.querySelector('.reader.before');
+      var hintBefore = document.getElementById('hintBefore');
+      function simulatePullBefore() {
+        clearTimers();
+        beforeReader.classList.remove('pulling');
+        void beforeReader.offsetWidth;
+        beforeReader.classList.add('pulling');
+        hintBefore.textContent = '正在刷新当前章…（圆形刷新指示器停在阅读区顶部）';
+        timers.push(setTimeout(function () {
+          beforeReader.classList.remove('pulling');
+          hintBefore.textContent = '已刷新当前章。下拉手势会直接触发整章重拉，阅读中容易误触。';
+        }, 1600));
+      }
+      document.getElementById('tryPullBefore').addEventListener('click', simulatePullBefore);
+
+      // ---------- 改动后：下拉无刷新 ----------
+      var hintAfter = document.getElementById('hintAfter');
+      document.getElementById('tryPullAfter').addEventListener('click', function () {
+        hintAfter.textContent = '改动后：下拉不再出现刷新指示器，也不触发整章重拉；仅保留正常滚动与平台回弹。刷新请点顶栏按钮——只清当前章正文缓存并重载当前章，位置保持（底栏仍是 25.0%），图片缓存不动。';
+      });
+    })();
+  </script>
+</body>
+</html>

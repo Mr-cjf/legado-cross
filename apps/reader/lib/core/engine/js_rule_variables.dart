@@ -250,4 +250,10 @@ class JsRuleVariablesView {
     if (shared) owner._totalLength += newLength - oldLength;
     return JsRuleVariableWriteResult.written;
   }
+
+  /// 写入当前分区（[put] 的命名别名）。
+  ///
+  /// 对齐 Legado `setLocal(key, value)` 的落点：写入语义、容量上限与原子拒绝
+  /// 与 [put] 完全一致（值必须是字符串，非法键 / 超限 / 已关闭一律拒绝）。
+  JsRuleVariableWriteResult set(String key, Object? value) => put(key, value);
 }

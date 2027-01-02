@@ -637,7 +637,8 @@ Widget? settingsDataAboutSection(
     SettingsGroupId.navigation ||
     SettingsGroupId.agent ||
     SettingsGroupId.appUpdate ||
-    SettingsGroupId.keepAlive => null,
+    SettingsGroupId.keepAlive ||
+    SettingsGroupId.readDownloadCache => null,
   };
 }
 

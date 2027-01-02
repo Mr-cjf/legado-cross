@@ -5,9 +5,9 @@
 /// - 由 [buildJsBookBridge] / [buildJsChapterBridge] 返回
 ///   `Map<String, dynamic>`，供 JS 宿主分别注入为 `book` / `chapter` 全局
 ///   对象；全部成员不发起任何 IO/网络，不持有书库、变量仓库或请求对象引用。
-/// - 字段取自现有模型：[BookInfo] 投影 `name` / `bookUrl` / `tocUrl` /
-///   `coverUrl`；[Chapter] 投影 `title` / `url` / `index`，`tag` 由调用方
-///   按需提供。
+/// - 字段取自现有模型：[BookInfo] 投影 `name` / `author` / `bookUrl` /
+///   `tocUrl` / `coverUrl`；[Chapter] 投影 `title` / `url` / `index`，`tag`
+///   由调用方按需提供。
 ///   缺失的可选值原样保留为 null，不用空串、默认文本或模型里的其他标志
 ///   伪造；真实空串保持空串，不 trim、不补默认值。
 /// - 书级变量（对齐 Legado `Book.variable` / `getVariable` / `putVariable` /
@@ -82,6 +82,10 @@ String _stripUrlCredentials(String raw) {
       '${raw.substring(authorityEnd)}';
 }
 
+/// 公开给其它 JS 桥的 URL 凭据剥离入口：与 `book` / `chapter` / `chapters`
+/// 投影同一口径（只剥离 authority 段的 userinfo，其余原样保留）。
+String stripJsUrlCredentials(String raw) => _stripUrlCredentials(raw);
+
 /// 非法 JS 参数哨兵（`null` 表示删除变量键，不能复用）。
 const Object _invalidBookVariableValue = Object();
 
@@ -126,8 +130,9 @@ Map<String, String> _decodeBookVariableMap(String? text) {
 
 /// 构造 `book` 上下文快照（含书级变量桥成员）。
 ///
-/// - [book]：现有书籍详情模型；投影 `name` / `bookUrl` / `tocUrl` /
-///   `coverUrl`（`coverUrl` 与 URL 字段同规则，剥离 userinfo 凭据段）。
+/// - [book]：现有书籍详情模型；投影 `name` / `author` / `bookUrl` /
+///   `tocUrl` / `coverUrl`（`coverUrl` 与 URL 字段同规则，剥离 userinfo
+///   凭据段）。
 /// - [variable]：调用方显式提供的书籍变量快照（JSON 文本；未提供为 null）。
 /// - [bookKey]：书级变量分区键（`<内部 sourceKey>|<bookUrl>`）；为 null 或
 ///   空白时不读写任何分区。
@@ -143,6 +148,7 @@ Map<String, dynamic> buildJsBookBridge({
   void Function(String code, String member)? onHostError,
 }) => _assembleBookBridge(
   name: book.name,
+  author: book.author,
   bookUrl: _stripUrlCredentials(book.bookUrl),
   tocUrl: _stripUrlCredentials(book.tocUrl),
   coverUrl: _stripUrlCredentials(book.coverUrl),
@@ -174,6 +180,7 @@ Map<String, dynamic> buildJsBookGlobal({
   final rawVariable = projection['variable'];
   return _assembleBookBridge(
     name: textOf('name'),
+    author: textOf('author'),
     bookUrl: _stripUrlCredentials(textOf('bookUrl')),
     tocUrl: _stripUrlCredentials(textOf('tocUrl')),
     coverUrl: _stripUrlCredentials(textOf('coverUrl')),
@@ -188,6 +195,7 @@ Map<String, dynamic> buildJsBookGlobal({
 /// `variableMap` / `readConfig` / `setUseReplaceRule` 与只读字段。
 Map<String, dynamic> _assembleBookBridge({
   required String name,
+  required String author,
   required String bookUrl,
   required String tocUrl,
   required String coverUrl,
@@ -250,6 +258,7 @@ Map<String, dynamic> _assembleBookBridge({
 
   return <String, dynamic>{
     'name': name,
+    'author': author,
     'bookUrl': bookUrl,
     'tocUrl': tocUrl,
     'coverUrl': coverUrl,

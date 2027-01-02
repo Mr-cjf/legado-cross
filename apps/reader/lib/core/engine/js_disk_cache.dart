@@ -105,6 +105,15 @@ class JsDiskCache {
   /// 缓存文件名后缀。
   static const String fileSuffix = '.json';
 
+  /// 文件缓存（`java.cacheFile` / `java.cacheContent`）的文件名前缀。
+  ///
+  /// 与分区缓存文件（[filePrefix]）前缀不同，[open] 的分区加载只识别
+  /// `js_cache_` 前缀，因此两类文件互不混淆、互不覆盖。
+  static const String fileCachePrefix = 'file_cache_';
+
+  /// 文件缓存文件名后缀。
+  static const String fileCacheSuffix = '.cache';
+
   /// 文件名中 `sourceKey` 清洗片段的最大长度（字符）。
   static const int maxFileStemLength = 32;
 
@@ -200,6 +209,17 @@ class JsDiskCache {
       written++;
     }
     return '$filePrefix${buffer.toString()}_${_hashHex(sourceKey)}$fileSuffix';
+  }
+
+  /// 生成 URL 对应的安全文件缓存文件名（不含路径分隔符与 URL 原文）。
+  ///
+  /// 规则：固定前缀 + URL 的 64 位哈希 + 固定后缀。输入空白时返回 `''`；
+  /// 同一 URL（trim 后）始终映射到同一文件名，供 `java.cacheFile` 与
+  /// `java.cacheContent` 共享同一缓存文件。
+  static String cacheFileNameFor(String url) {
+    final normalized = url.trim();
+    if (normalized.isEmpty) return '';
+    return '$fileCachePrefix${_hashHex(normalized)}$fileCacheSuffix';
   }
 
   /// 当前内存镜像快照（按 `sourceKey` 分区，已过滤过期条目；副本，不暴露内部容器）。

@@ -2,8 +2,12 @@
 /// 缓存未命中才通过书源解析器请求网络并把结果写入缓存。
 library;
 
+import 'dart:async';
 import 'dart:convert';
 
+import 'package:legado_cross/core/services/source_diagnostic_context.dart';
+import 'package:legado_cross/core/services/source_diagnostic_models.dart';
+import 'package:legado_cross/core/services/source_diagnostic_store.dart';
 import 'package:legado_cross/core/services/source_operation_log.dart';
 
 import '../../../core/engine/js_reading_context.dart';
@@ -12,6 +16,9 @@ import '../../../core/models/static_source.dart';
 import '../../../core/parser/body_text_normalizer.dart';
 import '../../../core/parser/offline_sample.dart';
 import 'demo_books.dart';
+import 'reader_image_headers.dart';
+import 'reader_image_service.dart';
+import 'reader_image_uri.dart';
 import 'reader_models.dart';
 import 'reader_storage.dart';
 
@@ -98,14 +105,30 @@ class ContentBookRef {
 }
 
 class ReaderContentRepository {
-  ReaderContentRepository({required this._storage, this._services});
+  ReaderContentRepository({
+    required this._storage,
+    this._services,
+    this.imageService,
+  });
 
   final ReaderStorage _storage;
   final AppServices? _services;
 
+  /// 注入的应用服务（含诊断存储与书源问题待办队列）；未注入时为 null。
+  AppServices? get services => _services;
+
+  /// 图片预取使用的统一图片服务（可注入）。
+  ///
+  /// 为 null 时不预取图片（兼容现有测试与嵌入场景）；生产装配在 main.dart
+  /// 创建 [ReaderImageService] 后通过 `controller.content.imageService` 接线。
+  ReaderImageService? imageService;
+
   /// 整本下载运行标记（S3 接入点）：返回 true 时跳过该书的预取，把后续
   /// 章节留给下载任务，避免与下载重复抓取；未接入时保持 null。
   bool Function(String bookId)? isDownloadingBook;
+
+  /// 后台图片预取的并发上限（低优先级任务，独立于整本下载的图片并发设置）。
+  static const int imagePrefetchConcurrency = 2;
 
   /// 章节正文缓存 schema 版本。
   ///
@@ -138,6 +161,11 @@ class ReaderContentRepository {
   final Map<String, ChapterText> _chapterMemo = <String, ChapterText>{};
   final Map<String, Set<int>> _cacheIndexMemo = <String, Set<int>>{};
 
+  /// 每本书缓存索引落盘的串行队列：避免「按章清理」与并发 `_markCachedChapter`
+  /// 的读-改-写交错，把刚清掉的序号又写回索引。
+  final Map<String, Future<void>> _cacheIndexWriteChain =
+      <String, Future<void>>{};
+
   /// 在途的章节抓取：按章节缓存 key 共享同一个 Future，前台加载与后台
   /// 预取不会对同一章重复发请求；结束（成功或失败）后只移除本次登记。
   final Map<String, Future<ChapterText>> _chapterInflight =
@@ -146,6 +174,11 @@ class ReaderContentRepository {
   /// 每本书的缓存版本号：清理缓存时递增，使清理前发起的在途抓取无法把
   /// 过期正文/索引写回缓存。
   final Map<String, int> _cacheGeneration = <String, int>{};
+
+  /// 每章正文的缓存版本号（key 为章节缓存 key）：按章清理时只递增目标章，
+  /// 使清理前发起的该章抓取无法把过期正文 / 索引 / 内存副本写回，且不影响
+  /// 其它章节在途的请求与预取。
+  final Map<String, int> _chapterGeneration = <String, int>{};
 
   /// 按书籍 id 的后台预取队列：同一本书一次只跑一个预取任务，新任务排在
   /// 队尾；队列内 `pending` 记录已排队/进行中的章节用于去重。
@@ -202,16 +235,23 @@ class ReaderContentRepository {
   }
 
   /// 按 [ContentBookRef] 加载目录（支持搜索/详情来的未入架书与试读书）。
-  Future<List<ChapterInfo>> loadTocFor(ContentBookRef ref) async {
-    final loaded = await _loadTocFor(ref);
+  ///
+  /// [origin] 标记本次加载来源（默认 `user`；后台预取传入 `prefetch`），
+  /// 仅用于实际解析器调用时写入的使用期诊断。
+  Future<List<ChapterInfo>> loadTocFor(
+    ContentBookRef ref, {
+    String origin = SourceDiagnosticOrigins.user,
+  }) async {
+    final loaded = await _loadTocFor(ref, origin: origin);
     _tocCompleteMemo[ref.id] = loaded.isComplete;
     SourceOperationLog.mark('目录加载', code: '完成');
     return loaded.chapters;
   }
 
   Future<({List<ChapterInfo> chapters, bool isComplete})> _loadTocFor(
-    ContentBookRef ref,
-  ) async {
+    ContentBookRef ref, {
+    String origin = SourceDiagnosticOrigins.user,
+  }) async {
     if (ref.isDemo) {
       final demo = findDemoBook(ref.id);
       if (demo == null) {
@@ -243,7 +283,7 @@ class ReaderContentRepository {
       return (chapters: cached, isComplete: true);
     }
 
-    final loaded = await _fetchToc(ref);
+    final loaded = await _fetchToc(ref, origin: origin);
     if (!loaded.isComplete) return loaded;
     _tocMemo[ref.id] = loaded.chapters;
     SourceOperationLog.mark('目录缓存', code: '开始');
@@ -293,8 +333,9 @@ class ReaderContentRepository {
   }
 
   Future<({List<ChapterInfo> chapters, bool isComplete})> _fetchToc(
-    ContentBookRef ref,
-  ) async {
+    ContentBookRef ref, {
+    String origin = SourceDiagnosticOrigins.user,
+  }) async {
     final services = _requireServices();
     final source = await _requireSource(ref.sourceUrl);
     _ensureConnectableSource(services, source);
@@ -328,6 +369,7 @@ class ReaderContentRepository {
                 source,
                 stage: '目录',
                 field: 'ruleBookInfo.tocUrl',
+                origin: origin,
               );
           if (info.tocUrl.trim().isNotEmpty) {
             tocUrl = info.tocUrl.trim();
@@ -359,11 +401,45 @@ class ReaderContentRepository {
       }
 
       SourceOperationLog.mark('目录请求', code: '开始');
-      final result = await services.parser.toc(
-        source,
-        tocUrl,
-        // 目录阶段没有章节：只透传真实已知的书籍详情快照（缺省为 null）。
-        book: _bookBridge(peekBookInfoFor(ref)),
+      final result = await _runParserCallWithDiagnostics<TocResult>(
+        services: services,
+        source: source,
+        stage: SourceDiagnosticStages.toc,
+        origin: origin,
+        diagnosticField: 'chapterList',
+        action: () => services.parser.toc(
+          source,
+          tocUrl,
+          // 目录阶段没有章节：只透传真实已知的书籍详情快照（缺省为 null）。
+          book: _bookBridge(peekBookInfoFor(ref)),
+        ),
+        classify: (value) {
+          // 业务可读章节：过滤掉卷标题等无地址条目后再判定空结果。
+          final readable = value.chapters
+              .where((chapter) => chapter.url.trim().isNotEmpty)
+              .length;
+          final isEmpty = readable == 0;
+          final complete = value.isComplete;
+          return (
+            isEmpty
+                ? SourceDiagnosticStatus.empty
+                : (complete
+                      ? SourceDiagnosticStatus.success
+                      : SourceDiagnosticStatus.partial),
+            isEmpty
+                ? _emptyDiagnosticParse(
+                    field: 'chapterList',
+                    isComplete: complete,
+                  )
+                : SourceDiagnosticParse(
+                    field: 'chapterList',
+                    outcome: RuleOutcome.matched.name,
+                    count: readable,
+                    empty: false,
+                    isComplete: complete,
+                  ),
+          );
+        },
       );
       SourceOperationLog.mark('目录请求', code: '完成');
       final chapters = <ChapterInfo>[];
@@ -433,9 +509,14 @@ class ReaderContentRepository {
       return memo;
     }
 
+    // 读盘前记版本：读盘期间若该章被清理 / 刷新（版本推进），旧读结果不得
+    // 回写内存副本，避免覆盖刷新后的状态。
+    final generation = _chapterGeneration[key] ?? 0;
     final cached = await _readStoredChapter(ref.id, index);
     if (cached != null) {
-      _chapterMemo[key] = cached;
+      if ((_chapterGeneration[key] ?? 0) == generation) {
+        _chapterMemo[key] = cached;
+      }
       return cached;
     }
 
@@ -542,12 +623,17 @@ class ReaderContentRepository {
     return changed ? List<ContentBlock>.unmodifiable(decoded) : blocks;
   }
 
-  Future<ChapterText> _fetchChapter(ContentBookRef ref, int index) async {
+  Future<ChapterText> _fetchChapter(
+    ContentBookRef ref,
+    int index, {
+    String origin = SourceDiagnosticOrigins.user,
+  }) async {
     final generation = _cacheGeneration[ref.id] ?? 0;
+    final chapterGeneration = _chapterGeneration[chapterKey(ref.id, index)] ?? 0;
     final services = _requireServices();
     final source = await _requireSource(ref.sourceUrl);
     _ensureConnectableSource(services, source);
-    final toc = await loadTocFor(ref);
+    final toc = await loadTocFor(ref, origin: origin);
     if (index >= toc.length) {
       throw ReaderLoadException(
         '章节不存在（这本书共 ${toc.length} 章）。',
@@ -559,18 +645,52 @@ class ReaderContentRepository {
       throw const ReaderLoadException('这一章缺少正文地址，可能书源规则需要调整。');
     }
     try {
-      final result = await services.parser.content(
-        source,
-        chapter.url,
-        book: _bookBridge(peekBookInfoFor(ref)),
-        // 章节快照由已加载目录中的真实条目与序号构建；tag / variable 不伪造。
-        chapter: buildJsChapterBridge(
-          chapter: Chapter(
-            index: index,
-            title: chapter.title,
-            url: chapter.url,
+      final isImageSource = readingKindOf(source) == SourceReadingKind.image;
+      final result = await _runParserCallWithDiagnostics<ContentResult>(
+        services: services,
+        source: source,
+        stage: SourceDiagnosticStages.content,
+        origin: origin,
+        diagnosticField: 'content',
+        action: () => services.parser.content(
+          source,
+          chapter.url,
+          book: _bookBridge(peekBookInfoFor(ref)),
+          // 章节快照由已加载目录中的真实条目与序号构建；tag / variable 不伪造。
+          chapter: buildJsChapterBridge(
+            chapter: Chapter(
+              index: index,
+              title: chapter.title,
+              url: chapter.url,
+            ),
           ),
         ),
+        classify: (value) {
+          // 业务空结果判定与下方正文有效判定保持一致：正文页数不代表正文
+          // 有效；文字源忽略未声明 FULL 的附带块；图文流允许空章。
+          final text = value.content.trim();
+          final effectiveBlocks =
+              (isImageSource || value.imageStyle?.mode == ContentImageMode.full)
+              ? value.blocks
+              : const <ContentBlock>[];
+          final isEmpty = text.isEmpty && effectiveBlocks.isEmpty;
+          return (
+            isEmpty
+                ? SourceDiagnosticStatus.empty
+                : SourceDiagnosticStatus.success,
+            isEmpty
+                ? _emptyDiagnosticParse(field: 'content')
+                : SourceDiagnosticParse(
+                    field: 'content',
+                    outcome: RuleOutcome.matched.name,
+                    count: effectiveBlocks.isNotEmpty
+                        ? effectiveBlocks.length
+                        : text.length,
+                    empty: false,
+                    isComplete: true,
+                  ),
+          );
+        },
       );
       final content = result.content.trim();
       final title = chapter.title;
@@ -578,7 +698,6 @@ class ReaderContentRepository {
       // ruleContent.imageStyle=FULL（parser 已按图文块路径生成块）时保留块，
       // 其余情况忽略附带块：正文为空时按原错误路径处理，正文非空时保持纯文本，
       // 避免把文字章节误判为图文流阅读模式。
-      final isImageSource = readingKindOf(source) == SourceReadingKind.image;
       final blocks =
           (isImageSource || result.imageStyle?.mode == ContentImageMode.full)
           ? result.blocks
@@ -604,7 +723,11 @@ class ReaderContentRepository {
         updatedAt: DateTime.now(),
       );
       // 清理缓存会推进版本号：清理前发起的抓取不能把过期正文写回缓存。
-      bool stillFresh() => (_cacheGeneration[ref.id] ?? 0) == generation;
+      // 单章清理只推进该章的版本号，不影响其它章节。
+      bool stillFresh() =>
+          (_cacheGeneration[ref.id] ?? 0) == generation &&
+          (_chapterGeneration[chapterKey(ref.id, index)] ?? 0) ==
+              chapterGeneration;
       if (stillFresh()) {
         await _storage.writeString(
           chapterKey(ref.id, index),
@@ -644,12 +767,16 @@ class ReaderContentRepository {
   ///
   /// 前台 [loadChapterFor] 与后台 [prefetchAfter] 走同一入口，同一章同时
   /// 被两边请求时只会发出一次抓取；结束（成功或失败）只移除本次登记。
-  Future<ChapterText> _loadChapterFromNetwork(ContentBookRef ref, int index) {
+  Future<ChapterText> _loadChapterFromNetwork(
+    ContentBookRef ref,
+    int index, {
+    String origin = SourceDiagnosticOrigins.user,
+  }) {
     final key = chapterKey(ref.id, index);
     final pending = _chapterInflight[key];
     if (pending != null) return pending;
     late final Future<ChapterText> future;
-    future = _fetchChapter(ref, index).whenComplete(() {
+    future = _fetchChapter(ref, index, origin: origin).whenComplete(() {
       if (identical(_chapterInflight[key], future)) {
         _chapterInflight.remove(key);
       }
@@ -671,15 +798,37 @@ class ReaderContentRepository {
   /// - 已缓存章节（[cachedChapterIndexes]）直接跳过；
   /// - 整本下载运行中（[isDownloadingBook] 为 true）时跳过，后续章节留给
   ///   下载任务（S3 接入）；
+  /// - [imageCount] > 0 且已注入 [imageService] 时，对本次预取的章节额外
+  ///   后台预取图片到可淘汰层（低优先级、fire-and-forget，失败静默跳过，
+  ///   不影响正文预取与阅读）；
   /// - 不触碰界面状态；单章失败静默跳过并继续后续章节，不会向外抛出。
+  ///
+  /// 图片预取章数联动规则：有效图片预取章数 = min([imageCount], [count])。
+  /// [imageCount] 来自 `ReaderSettings.preloadImageCount`（默认 2，0=关闭），
+  /// [count] 来自 `ReaderSettings.preloadChapterCount`（默认 1，0=关闭）：
+  /// 任一为 0 时不预取图片；两者默认下有效 1 章；用户把章节预取调到 ≥2 时
+  /// 图片预取按 preloadImageCount=2 生效。图片预取范围是本次请求中
+  /// `currentIndex` 之后的前「有效章数」章（本次真正被去重登记/已缓存的章节）。
   Future<void> prefetchAfter(
     ContentBookRef ref,
     int currentIndex, {
     required int count,
+    int imageCount = 0,
   }) {
     if (count <= 0 || currentIndex < 0) return Future<void>.value();
     if (ref.isDemo) return Future<void>.value();
     if (isDownloadingBook?.call(ref.id) ?? false) return Future<void>.value();
+
+    // 有效图片预取章数 = min(imageCount, count)：preloadChapterCount=0 或
+    // preloadImageCount=0 时为 0（不预取图片）；默认（1 与 2）下有效 1 章；
+    // 章节预取调到 ≥2 时按 preloadImageCount=2 生效。
+    final effectiveImageCount = imageCount <= 0
+        ? 0
+        : (imageCount < count ? imageCount : count);
+    final imageIndexes = <int>{
+      for (var offset = 1; offset <= effectiveImageCount; offset++)
+        currentIndex + offset,
+    };
 
     final queue = _prefetchQueues.putIfAbsent(
       ref.id,
@@ -696,7 +845,13 @@ class ReaderContentRepository {
     }
     if (indexes.isEmpty) return queue.tail;
     final task = queue.tail.then<void>(
-      (_) => _runPrefetchTask(ref, queue, indexes, generation),
+      (_) => _runPrefetchTask(
+        ref,
+        queue,
+        indexes,
+        generation,
+        imageIndexes: imageIndexes,
+      ),
     );
     queue.tail = task;
     return task;
@@ -706,8 +861,9 @@ class ReaderContentRepository {
     ContentBookRef ref,
     _ChapterPrefetchQueue queue,
     List<int> indexes,
-    int generation,
-  ) async {
+    int generation, {
+    Set<int> imageIndexes = const <int>{},
+  }) async {
     try {
       for (final index in indexes) {
         try {
@@ -716,17 +872,41 @@ class ReaderContentRepository {
           // 下载任务已接管这本书：剩余章节留给下载，不再重复抓取。
           if (isDownloadingBook?.call(ref.id) ?? false) break;
           final cached = await cachedChapterIndexes(ref.id);
-          if (cached.contains(index)) continue;
+          if (cached.contains(index)) {
+            // 已缓存章节不重抓正文；开启图片预取时仍补预取该章图片。
+            if (imageIndexes.contains(index)) {
+              final chapter = await _cachedChapterForImages(ref, index);
+              if (chapter != null) {
+                _scheduleImagePrefetch(ref, queue, generation, index, chapter);
+              }
+            }
+            continue;
+          }
+          final chapterKeyForIndex = chapterKey(ref.id, index);
+          final chapterGeneration =
+              _chapterGeneration[chapterKeyForIndex] ?? 0;
           final chapter = await _loadChapterFromPrefetch(ref, index);
           // 抓取期间缓存被清理：放弃本次剩余预取，不把过期缓存登记进索引
           // （正文写入侧已有同样的版本守卫）。
           if (queue.generation != generation) break;
+          // 抓取期间该章被按章清理：不把过期结果登记进索引。
+          if ((_chapterGeneration[chapterKeyForIndex] ?? 0) !=
+              chapterGeneration) {
+            continue;
+          }
           if (chapter.content.isEmpty && !chapter.hasBlocks) continue;
           await _markCachedChapter(
             ref.id,
             index,
-            stillFresh: () => queue.generation == generation,
+            stillFresh: () =>
+                queue.generation == generation &&
+                (_chapterGeneration[chapterKeyForIndex] ?? 0) ==
+                    chapterGeneration,
           );
+          // 正文预取成功后再后台预取该章图片（不阻塞正文预取返回）。
+          if (imageIndexes.contains(index)) {
+            _scheduleImagePrefetch(ref, queue, generation, index, chapter);
+          }
         } catch (_) {
           // 单章预取失败静默跳过，继续后续章节。
         } finally {
@@ -747,12 +927,195 @@ class ReaderContentRepository {
     final key = chapterKey(ref.id, index);
     final memo = _chapterMemo[key];
     if (memo != null && (memo.content.isNotEmpty || memo.hasBlocks)) return memo;
+    // 与 loadChapterFor 一致：读盘期间该章被清理 / 刷新时不回写旧内存副本。
+    final generation = _chapterGeneration[key] ?? 0;
     final cached = await _readStoredChapter(ref.id, index);
     if (cached != null) {
-      _chapterMemo[key] = cached;
+      if ((_chapterGeneration[key] ?? 0) == generation) {
+        _chapterMemo[key] = cached;
+      }
       return cached;
     }
-    return _loadChapterFromNetwork(ref, index);
+    return _loadChapterFromNetwork(
+      ref,
+      index,
+      origin: SourceDiagnosticOrigins.prefetch,
+    );
+  }
+
+  /// 已缓存章节的正文（仅内存/磁盘读取，不触发网络抓取），用于图片预取清单。
+  Future<ChapterText?> _cachedChapterForImages(
+    ContentBookRef ref,
+    int index,
+  ) async {
+    final key = chapterKey(ref.id, index);
+    final memo = _chapterMemo[key];
+    if (memo != null && (memo.content.isNotEmpty || memo.hasBlocks)) return memo;
+    return _readStoredChapter(ref.id, index);
+  }
+
+  // -------------------------------------------------------------------------
+  // 后台图片预取（可淘汰层）
+  // -------------------------------------------------------------------------
+
+  /// 调度一章的图片预取：fire-and-forget，不阻塞正文预取、不向外抛出。
+  void _scheduleImagePrefetch(
+    ContentBookRef ref,
+    _ChapterPrefetchQueue queue,
+    int generation,
+    int index,
+    ChapterText chapter,
+  ) {
+    final service = imageService;
+    if (service == null) return;
+    if (chapter.blocks.isEmpty) return;
+    unawaited(
+      _prefetchChapterImages(
+        ref: ref,
+        queue: queue,
+        generation: generation,
+        index: index,
+        blocks: chapter.blocks,
+        service: service,
+      ),
+    );
+  }
+
+  /// 后台预取一章的图片到可淘汰层（低优先级、不阻塞、失败静默跳过）。
+  ///
+  /// - 只写 [ImageTier.evictable]，不写离线固定层；
+  /// - 离线固定层已命中的图片（整本下载固定保存）跳过，阅读页会命中固定层；
+  /// - 图片清单 = 章节 `blocks` 的 [ContentBlock.typeImage] 经
+  ///   [cacheableImageUri]（章节 URL 与下载器一致：目录项 url，相对地址按
+  ///   [ContentBookRef.bookUrl] 解析），同章内按绝对 URL 去重；
+  /// - 请求头与阅读页/下载器一致：书源静态 header + 图片块 referer +
+  ///   书源来源/页面来源同源判定（[buildImageRequestHeaders]）；
+  /// - 每张图片取图前检查预取队列版本与整本下载互斥：清理缓存（队列版本
+  ///   递增）或下载接管后立即放弃剩余图片，不把过期图片写回；
+  /// - 并发上限 [imagePrefetchConcurrency]，单张失败静默跳过。
+  Future<void> _prefetchChapterImages({
+    required ContentBookRef ref,
+    required _ChapterPrefetchQueue queue,
+    required int generation,
+    required int index,
+    required List<ContentBlock> blocks,
+    required ReaderImageService service,
+  }) async {
+    try {
+      if (queue.generation != generation) return;
+      if (isDownloadingBook?.call(ref.id) ?? false) return;
+      final toc = await loadTocFor(
+        ref,
+        origin: SourceDiagnosticOrigins.prefetch,
+      );
+      if (queue.generation != generation) return;
+      if (isDownloadingBook?.call(ref.id) ?? false) return;
+      final chapterUrl = _imageChapterUrl(toc, index, ref.bookUrl);
+      final entries = <({Uri uri, ContentBlock block})>[];
+      final seen = <String>{};
+      for (final block in blocks) {
+        if (block.type != ContentBlock.typeImage) continue;
+        final uri = cacheableImageUri(block, chapterUrl);
+        if (uri == null) continue;
+        if (!seen.add(uri.toString())) continue;
+        entries.add((uri: uri, block: block));
+      }
+      if (entries.isEmpty) return;
+      final bookHash = bookHashOf(ref.id);
+      final source = await _loadImageSourceFor(ref);
+      if (queue.generation != generation) return;
+      final pageUri = Uri.tryParse(chapterUrl);
+      var next = 0;
+      Future<void> worker() async {
+        while (true) {
+          // 清理缓存或整本下载接管后立即放弃剩余图片。
+          if (queue.generation != generation) return;
+          if (isDownloadingBook?.call(ref.id) ?? false) return;
+          if (next >= entries.length) return;
+          final entry = entries[next];
+          next += 1;
+          try {
+            // 离线固定层已命中：阅读页会命中固定层，无需重复取图。
+            if (await service.offlineStore.lookup(bookHash, entry.uri) !=
+                null) {
+              continue;
+            }
+            final headers = buildImageRequestHeaders(
+              targetUri: entry.uri,
+              sourceHeaders: source.headers,
+              blockReferer: entry.block.referer,
+              sourceUri: source.uri,
+              pageUri: pageUri,
+            );
+            await service.ensure(
+              entry.uri,
+              headers,
+              bookHash: bookHash,
+              tier: ImageTier.evictable,
+            );
+          } catch (_) {
+            // 单张图片预取失败静默跳过，不影响其余图片与阅读。
+          }
+        }
+      }
+
+      await Future.wait(<Future<void>>[
+        for (var i = 0; i < imagePrefetchConcurrency; i++) worker(),
+      ]);
+    } catch (_) {
+      // 图片预取失败不影响正文预取与阅读。
+    }
+  }
+
+  /// 章节页地址：目录项 url；相对地址按书籍地址解析为绝对 URL（与整本下载
+  /// 的 `_chapterUrlOf` 及阅读页章节地址一致）。
+  String _imageChapterUrl(
+    List<ChapterInfo> toc,
+    int index,
+    String bookUrl,
+  ) {
+    final raw = index >= 0 && index < toc.length ? toc[index].url.trim() : '';
+    final candidate = raw.isNotEmpty ? raw : bookUrl.trim();
+    final parsed = Uri.tryParse(candidate);
+    if (parsed == null) return candidate;
+    if (parsed.hasScheme) return parsed.toString();
+    final base = Uri.tryParse(bookUrl.trim());
+    if (base != null && base.hasScheme) {
+      return base.resolveUri(parsed).toString();
+    }
+    return candidate;
+  }
+
+  /// 读取书源静态请求头（`header` JSON）与书源地址；失败时返回空头与仅按
+  /// 来源键解析出的 sourceUri（与阅读页/下载器一致的取头方式），至少保证
+  /// blockReferer / pageUri 同源判定可用。
+  Future<({Map<String, String> headers, Uri? uri})> _loadImageSourceFor(
+    ContentBookRef ref,
+  ) async {
+    var headers = const <String, String>{};
+    Uri? sourceUri = Uri.tryParse(ref.sourceUrl.trim());
+    try {
+      final source = await findSource(ref.sourceUrl);
+      final raw = source?.header;
+      if (raw != null && raw.trim().isNotEmpty) {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map) {
+          final parsed = <String, String>{};
+          decoded.forEach((key, value) {
+            if (key is String && value is String) parsed[key] = value;
+          });
+          if (parsed.isNotEmpty) headers = parsed;
+        }
+      }
+      final sourceBookUrl = source?.bookSourceUrl.trim() ?? '';
+      final parsedUri = Uri.tryParse(sourceBookUrl);
+      if (parsedUri != null && parsedUri.scheme.isNotEmpty) {
+        sourceUri = parsedUri;
+      }
+    } catch (_) {
+      // 书源读取/解析失败只影响图片请求头，不阻断图片预取。
+    }
+    return (headers: headers, uri: sourceUri);
   }
 
   void _releasePending(
@@ -829,14 +1192,33 @@ class ReaderContentRepository {
     String bookId,
     int index, {
     bool Function()? stillFresh,
-  }) async {
-    final set = await cachedChapterIndexes(bookId);
-    if (stillFresh != null && !stillFresh()) return;
-    if (!set.add(index)) return;
-    await _storage.writeString(
-      cacheIndexKey(bookId),
-      jsonEncode(<String, dynamic>{'chapters': set.toList()..sort()}),
-    );
+  }) {
+    // 与 clearChapterContent 的索引落盘串行化：同一本书的索引读-改-写不再
+    // 交错。版本校验放在拿到串行名额之后，清理已推进版本的登记直接放弃。
+    return _serializeCacheIndexWrite(bookId, () async {
+      final set = await cachedChapterIndexes(bookId);
+      if (stillFresh != null && !stillFresh()) return;
+      if (!set.add(index)) return;
+      await _storage.writeString(
+        cacheIndexKey(bookId),
+        jsonEncode(<String, dynamic>{'chapters': set.toList()..sort()}),
+      );
+    });
+  }
+
+  /// 把一本书的缓存索引读-改-写动作排进串行队列，避免并发登记与清理互相
+  /// 覆盖（旧序号复活）。前一个动作失败不阻断后续动作，调用方仍收到自己
+  /// 这次动作的结果。
+  Future<void> _serializeCacheIndexWrite(
+    String bookId,
+    Future<void> Function() action,
+  ) {
+    final previous = _cacheIndexWriteChain[bookId] ?? Future<void>.value();
+    final next = previous
+        .then<void>((_) {}, onError: (Object _) {})
+        .then((_) => action());
+    _cacheIndexWriteChain[bookId] = next;
+    return next;
   }
 
   /// 清理某本书的全部本地缓存（目录、正文、旧 schema 残留、索引、内存中
@@ -886,6 +1268,32 @@ class ReaderContentRepository {
     _chapterMemo.removeWhere(
       (key, _) => key.startsWith('$_chapterPrefix$bookId#'),
     );
+  }
+
+  /// 清理某一章的正文本地缓存（对齐 Legado 的「刷新当前章」）。
+  ///
+  /// 只删除该章的正文缓存、缓存索引登记与内存副本，并推进该章版本号使
+  /// 清理前发起的抓取无法写回；目录缓存、其它章节正文、详情快照、旧 schema
+  /// 残留与内存目录都不受影响。清理后再次 [loadChapterFor] 会重新联网获取该章。
+  Future<void> clearChapterContent(String bookId, int index) async {
+    final key = chapterKey(bookId, index);
+    // 推进该章版本并丢弃在途登记：清理前发起的抓取不能把过期正文 /
+    // 索引 / 内存副本写回；新请求会重新发起网络抓取。
+    _chapterGeneration[key] = (_chapterGeneration[key] ?? 0) + 1;
+    _chapterInflight.remove(key);
+    _chapterMemo.remove(key);
+    await _storage.remove(key);
+    await _serializeCacheIndexWrite(bookId, () async {
+      final indexes = await cachedChapterIndexes(bookId);
+      if (indexes.remove(index)) {
+        await _storage.writeString(
+          cacheIndexKey(bookId),
+          jsonEncode(<String, dynamic>{
+            'chapters': indexes.toList()..sort(),
+          }),
+        );
+      }
+    });
   }
 
   // -------------------------------------------------------------------------
@@ -949,6 +1357,7 @@ class ReaderContentRepository {
     BookSource source, {
     String stage = '详情',
     String field = 'ruleBookInfo.name',
+    String origin = SourceDiagnosticOrigins.user,
   }) {
     final key = _bookInfoKey(ref);
     final pending = _bookInfoInflight[key];
@@ -961,7 +1370,14 @@ class ReaderContentRepository {
     final stamp = _bookInfoStamp[ref.id] ?? 0;
     final inflight = _BookInfoInflight();
     _bookInfoInflight[key] = inflight;
-    final future = _runSharedBookInfo(ref, source, stamp, key, inflight);
+    final future = _runSharedBookInfo(
+      ref,
+      source,
+      stamp,
+      key,
+      inflight,
+      origin: origin,
+    );
     inflight.future = future;
     return future;
   }
@@ -971,15 +1387,43 @@ class ReaderContentRepository {
     BookSource source,
     int stamp,
     String key,
-    _BookInfoInflight inflight,
-  ) async {
+    _BookInfoInflight inflight, {
+    String origin = SourceDiagnosticOrigins.user,
+  }) async {
     try {
       final fallbackName = ref.title.trim();
-      final info = await _requireServices().parser.bookInfo(
-        source,
-        ref.bookUrl.trim(),
-        // 书源缺少 name 规则时由 parser 按其自身条件决定是否采用回退书名。
-        fallbackName: fallbackName.isEmpty ? null : fallbackName,
+      final services = _requireServices();
+      final info = await _runParserCallWithDiagnostics<BookInfo>(
+        services: services,
+        source: source,
+        stage: SourceDiagnosticStages.bookInfo,
+        origin: origin,
+        diagnosticField: 'name',
+        action: () => services.parser.bookInfo(
+          source,
+          ref.bookUrl.trim(),
+          // 书源缺少 name 规则时由 parser 按其自身条件决定是否采用回退书名。
+          fallbackName: fallbackName.isEmpty ? null : fallbackName,
+        ),
+        classify: (value) {
+          // 与解析层详情有效性口径一致：书名或目录地址任一有效即成功。
+          final valid =
+              value.name.trim().isNotEmpty || value.tocUrl.trim().isNotEmpty;
+          return (
+            valid
+                ? SourceDiagnosticStatus.success
+                : SourceDiagnosticStatus.empty,
+            valid
+                ? SourceDiagnosticParse(
+                    field: 'name',
+                    outcome: RuleOutcome.matched.name,
+                    count: 1,
+                    empty: false,
+                    isComplete: true,
+                  )
+                : _emptyDiagnosticParse(field: 'name'),
+          );
+        },
       );
       // 清除缓存会推进序号：清理前发起的请求不能把旧详情写回快照。
       if ((_bookInfoStamp[ref.id] ?? 0) == stamp) {
@@ -1185,3 +1629,247 @@ class _ChapterPrefetchQueue {
   /// 队列版本：清理缓存时递增，之前的任务放弃剩余章节。
   int generation = 0;
 }
+
+// ---------------------------------------------------------------------------
+// 使用期诊断：业务层上下文包裹与最终结果归并
+// ---------------------------------------------------------------------------
+
+/// 在诊断上下文中执行一次解析器调用，并按业务最终结果只写入一条阶段记录。
+///
+/// - 上下文只在 [action] 执行期间有效；HTTP 线索由当前上下文收集；
+/// - parser 自身阶段埋点写入临时归并存储（不直接进全局存储），业务层按
+///   [classify] 的口径（空结果 / 成功）或失败状态统一写入
+///   [AppServices.diagnosticStore]，保证一次调用只有一条诊断；
+/// - 任何诊断采集/记录异常都被吞掉，绝不影响解析结果与异常传播。
+Future<T> _runParserCallWithDiagnostics<T>({
+  required AppServices services,
+  required BookSource source,
+  required String stage,
+  required String origin,
+  required String diagnosticField,
+  required Future<T> Function() action,
+  required (SourceDiagnosticStatus, SourceDiagnosticParse) Function(T value)
+  classify,
+}) async {
+  final staging = SourceDiagnosticStore();
+  final context = SourceDiagnosticContext(
+    store: staging,
+    sourceKey: source.sourceKey,
+    bookSourceUrl: source.bookSourceUrl,
+    sourceRevision: sourceRepositoryRevision(services.repository),
+    origin: origin,
+  );
+  final stopwatch = Stopwatch()..start();
+  final T value;
+  try {
+    value = await SourceDiagnosticContext.runAsync(context, action);
+  } on ParserException catch (error) {
+    stopwatch.stop();
+    final noMatch = error.outcome == RuleOutcome.noMatch;
+    _recordParserStageDiagnostic(
+      services: services,
+      source: source,
+      stage: stage,
+      origin: origin,
+      traceId: context.traceId,
+      status: noMatch
+          ? SourceDiagnosticStatus.empty
+          : _diagnosticStatusForError(error, treatNoMatchAsEmpty: true),
+      durationMs: stopwatch.elapsedMilliseconds,
+      requests: _collectDiagnosticRequests(staging, context),
+      parse: noMatch
+          ? _emptyDiagnosticParseFromError(error, fallbackField: diagnosticField)
+          : _failureDiagnosticParse(error),
+    );
+    rethrow;
+  } catch (_) {
+    stopwatch.stop();
+    _recordParserStageDiagnostic(
+      services: services,
+      source: source,
+      stage: stage,
+      origin: origin,
+      traceId: context.traceId,
+      status: SourceDiagnosticStatus.failure,
+      durationMs: stopwatch.elapsedMilliseconds,
+      requests: _collectDiagnosticRequests(staging, context),
+      parse: _unexpectedDiagnosticParse(),
+    );
+    rethrow;
+  }
+  stopwatch.stop();
+  final (status, parse) = classify(value);
+  _recordParserStageDiagnostic(
+    services: services,
+    source: source,
+    stage: stage,
+    origin: origin,
+    traceId: context.traceId,
+    status: status,
+    durationMs: stopwatch.elapsedMilliseconds,
+    requests: _collectDiagnosticRequests(staging, context),
+    parse: parse,
+  );
+  return value;
+}
+
+/// 把一次解析器调用的最终诊断写入全局诊断存储；记录失败不影响主流程。
+void _recordParserStageDiagnostic({
+  required AppServices services,
+  required BookSource source,
+  required String stage,
+  required String origin,
+  required String traceId,
+  required SourceDiagnosticStatus status,
+  required int durationMs,
+  required List<SourceDiagnosticRequest> requests,
+  required SourceDiagnosticParse parse,
+}) {
+  try {
+    final context = SourceDiagnosticContext(
+      store: services.diagnosticStore,
+      traceId: traceId,
+      sourceKey: source.sourceKey,
+      bookSourceUrl: source.bookSourceUrl,
+      sourceRevision: sourceRepositoryRevision(services.repository),
+      origin: origin,
+    );
+    context.recordStage(
+      stage: stage,
+      status: status,
+      durationMs: durationMs,
+      requests: requests,
+      parse: parse,
+    );
+  } catch (_) {
+    // 诊断采集失败不得影响业务结果。
+  }
+}
+
+/// 收集一次调用期间 parser 临时记录与上下文尚存的 HTTP 线索（按发生顺序）。
+List<SourceDiagnosticRequest> _collectDiagnosticRequests(
+  SourceDiagnosticStore staging,
+  SourceDiagnosticContext context,
+) {
+  final collected = <SourceDiagnosticRequest>[];
+  try {
+    final records = staging
+        .query(limit: SourceDiagnosticStore.maxQueryLimit)
+        .records;
+    for (final record in records.reversed) {
+      collected.addAll(record.requests);
+    }
+  } catch (_) {
+    // 诊断线索收集失败不影响主流程。
+  }
+  try {
+    collected.addAll(context.takeRequests());
+  } catch (_) {
+    // 诊断线索收集失败不影响主流程。
+  }
+  return collected;
+}
+
+/// 解析层字段路径（如 `ruleToc.chapterList`）只取末段短名。
+String? _diagnosticFieldLeaf(String? field) {
+  if (field == null) return null;
+  final segments = field.split('.');
+  return segments.isEmpty ? null : segments.last;
+}
+
+/// 业务空结果的解析摘要（无匹配 / 过滤后无可读内容 / 空正文）。
+SourceDiagnosticParse _emptyDiagnosticParse({
+  required String field,
+  bool isComplete = true,
+}) => SourceDiagnosticParse(
+  field: field,
+  outcome: RuleOutcome.noMatch.name,
+  count: 0,
+  empty: true,
+  isComplete: isComplete,
+  errorCode: 'E_EMPTY_RESULT',
+  safeMessage: SourceDiagnosticSanitizer.safeMessage('E_EMPTY_RESULT'),
+);
+
+/// 由「无匹配」类解析异常构造空结果摘要（错误码优先取诊断码，回落 E_NO_MATCH）。
+SourceDiagnosticParse _emptyDiagnosticParseFromError(
+  ParserException error, {
+  required String fallbackField,
+}) {
+  final diagnostic = error.diagnostic;
+  final errorCode =
+      SourceDiagnosticSanitizer.sanitizeErrorCode(diagnostic?.code) ??
+      RuleDiagnosticCode.noMatch;
+  final reasonCode = SourceDiagnosticSanitizer.sanitizeReasonCode(
+    diagnostic?.reasonCode,
+  );
+  return SourceDiagnosticParse(
+    field:
+        SourceDiagnosticSanitizer.sanitizeField(
+          _diagnosticFieldLeaf(error.field),
+        ) ??
+        fallbackField,
+    outcome: RuleOutcome.noMatch.name,
+    count: 0,
+    empty: true,
+    isComplete: true,
+    errorCode: errorCode,
+    reasonCode: reasonCode,
+    safeMessage: SourceDiagnosticSanitizer.safeMessage(
+      errorCode,
+      reasonCode: reasonCode,
+    ),
+  );
+}
+
+/// 失败阶段的解析摘要：错误码优先取结构化诊断码，否则回落 [ParserException.kind]
+/// 名称；字段、原因码与安全文案均经白名单收敛。
+SourceDiagnosticParse _failureDiagnosticParse(ParserException error) {
+  final diagnostic = error.diagnostic;
+  // 结构化诊断码优先；无诊断码时按错误类别映射为 E_*，重试层超时
+  // （kind=http + cause=TimeoutException，无 diagnostic）归为 E_TIMEOUT。
+  final mappedCode = SourceDiagnosticErrorCodes.fromKind(error.kind.name);
+  final fallbackCode = error.cause is TimeoutException
+      ? 'E_TIMEOUT'
+      : mappedCode ?? error.kind.name;
+  final errorCode = SourceDiagnosticSanitizer.sanitizeErrorCode(
+    diagnostic?.code ?? fallbackCode,
+  );
+  final reasonCode = SourceDiagnosticSanitizer.sanitizeReasonCode(
+    diagnostic?.reasonCode,
+  );
+  return SourceDiagnosticParse(
+    field: SourceDiagnosticSanitizer.sanitizeField(
+      _diagnosticFieldLeaf(error.field),
+    ),
+    outcome: error.outcome.name,
+    errorCode: errorCode,
+    reasonCode: reasonCode,
+    safeMessage: SourceDiagnosticSanitizer.safeMessage(
+      errorCode,
+      reasonCode: reasonCode,
+    ),
+  );
+}
+
+/// 失败状态判定：正常无匹配是否记为 empty 由调用方按业务口径决定。
+SourceDiagnosticStatus _diagnosticStatusForError(
+  ParserException error, {
+  bool treatNoMatchAsEmpty = true,
+}) {
+  if (treatNoMatchAsEmpty && error.outcome == RuleOutcome.noMatch) {
+    return SourceDiagnosticStatus.empty;
+  }
+  if (error.diagnostic?.code == RuleDiagnosticCode.cancelled) {
+    return SourceDiagnosticStatus.cancelled;
+  }
+  return SourceDiagnosticStatus.failure;
+}
+
+/// 非 [ParserException] 意外异常的通用失败摘要（不含原始异常文本）。
+SourceDiagnosticParse _unexpectedDiagnosticParse() =>
+    const SourceDiagnosticParse(
+      outcome: 'failure',
+      empty: false,
+      safeMessage: '解析失败',
+    );

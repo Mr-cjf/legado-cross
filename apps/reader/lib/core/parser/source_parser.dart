@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:legado_cross/core/services/source_diagnostic_context.dart';
+import 'package:legado_cross/core/services/source_diagnostic_models.dart';
 import 'package:legado_cross/core/services/source_operation_log.dart';
 
 import '../contracts/rule_engine.dart';
@@ -94,11 +96,30 @@ class SourceParser {
     if (sample != null) {
       return sample.search(source, key, page: page);
     }
-    return _traceStage(
-      stage: '搜索',
-      field: 'ruleSearch.bookList',
-      countOf: (books) => books.length,
-      action: () => _search(source, key, page: page),
+    return _diagnoseStage<List<SearchBook>>(
+      stage: SourceDiagnosticStages.search,
+      action: () => _traceStage(
+        stage: '搜索',
+        field: 'ruleSearch.bookList',
+        countOf: (books) => books.length,
+        action: () => _search(source, key, page: page),
+      ),
+      onValue: (books) {
+        final isEmpty = books.isEmpty;
+        return (
+          isEmpty
+              ? SourceDiagnosticStatus.empty
+              : SourceDiagnosticStatus.success,
+          SourceDiagnosticParse(
+            field: 'bookList',
+            outcome: isEmpty
+                ? RuleOutcome.noMatch.name
+                : RuleOutcome.matched.name,
+            count: books.length,
+            empty: isEmpty,
+          ),
+        );
+      },
     );
   }
 
@@ -1414,16 +1435,37 @@ class SourceParser {
     if (sample != null) {
       return sample.bookInfo(source, bookUrl);
     }
-    return _traceStage(
-      stage: '详情',
-      field: 'ruleBookInfo.name',
-      countOf: (_) => 1,
-      action: () => _bookInfo(
-        source,
-        bookUrl,
-        fallbackName: fallbackName,
-        book: book,
+    return _diagnoseStage<BookInfo>(
+      stage: SourceDiagnosticStages.bookInfo,
+      action: () => _traceStage(
+        stage: '详情',
+        field: 'ruleBookInfo.name',
+        countOf: (_) => 1,
+        action: () => _bookInfo(
+          source,
+          bookUrl,
+          fallbackName: fallbackName,
+          book: book,
+        ),
       ),
+      onValue: (info) {
+        final hasName = info.name.trim().isNotEmpty;
+        final hasTocUrl = info.tocUrl.trim().isNotEmpty;
+        final valid = hasName || hasTocUrl;
+        return (
+          valid
+              ? SourceDiagnosticStatus.success
+              : SourceDiagnosticStatus.empty,
+          SourceDiagnosticParse(
+            field: 'name',
+            outcome: valid
+                ? RuleOutcome.matched.name
+                : RuleOutcome.noMatch.name,
+            count: valid ? 1 : 0,
+            empty: !valid,
+          ),
+        );
+      },
     );
   }
 
@@ -1463,6 +1505,8 @@ class SourceParser {
       source: source,
       pageUrl: pageUrl,
       book: bookContext,
+      // 详情页规则上下文：注入全局 `fromBookInfo` / `isFromBookInfo` 为 true。
+      fromBookInfo: true,
     );
     Object? content = response.body;
     if (rule.init != null && rule.init!.trim().isNotEmpty) {
@@ -1678,11 +1722,31 @@ class SourceParser {
     if (sample != null) {
       return sample.toc(source, tocUrl);
     }
-    return _traceStage(
-      stage: '目录',
-      field: 'ruleToc.chapterList',
-      countOf: (result) => result.chapters.length,
-      action: () => _toc(source, tocUrl, book: book, chapter: chapter),
+    return _diagnoseStage<TocResult>(
+      stage: SourceDiagnosticStages.toc,
+      action: () => _traceStage(
+        stage: '目录',
+        field: 'ruleToc.chapterList',
+        countOf: (result) => result.chapters.length,
+        action: () => _toc(source, tocUrl, book: book, chapter: chapter),
+      ),
+      onValue: (result) {
+        final isEmpty = result.chapters.isEmpty;
+        return (
+          isEmpty
+              ? SourceDiagnosticStatus.empty
+              : SourceDiagnosticStatus.success,
+          SourceDiagnosticParse(
+            field: 'chapterList',
+            outcome: isEmpty
+                ? RuleOutcome.noMatch.name
+                : RuleOutcome.matched.name,
+            count: result.chapters.length,
+            empty: isEmpty,
+            isComplete: result.isComplete,
+          ),
+        );
+      },
     );
   }
 
@@ -1873,11 +1937,33 @@ class SourceParser {
     if (sample != null) {
       return sample.content(source, chapterUrl);
     }
-    return _traceStage(
-      stage: '正文',
-      field: 'ruleContent.content',
-      countOf: (result) => result.pages.length,
-      action: () => _content(source, chapterUrl, book: book, chapter: chapter),
+    return _diagnoseStage<ContentResult>(
+      stage: SourceDiagnosticStages.content,
+      action: () => _traceStage(
+        stage: '正文',
+        field: 'ruleContent.content',
+        countOf: (result) => result.pages.length,
+        action: () =>
+            _content(source, chapterUrl, book: book, chapter: chapter),
+      ),
+      onValue: (result) {
+        final textLength = result.content.trim().length;
+        final hasBlocks = result.hasBlocks;
+        final isEmpty = textLength == 0 && !hasBlocks;
+        return (
+          isEmpty
+              ? SourceDiagnosticStatus.empty
+              : SourceDiagnosticStatus.success,
+          SourceDiagnosticParse(
+            field: 'content',
+            outcome: isEmpty
+                ? RuleOutcome.noMatch.name
+                : RuleOutcome.matched.name,
+            count: hasBlocks ? result.blocks.length : textLength,
+            empty: isEmpty,
+          ),
+        );
+      },
     );
   }
 
@@ -2668,6 +2754,90 @@ class SourceParser {
   // ---------------------------------------------------------------------------
   // 内部实现
   // ---------------------------------------------------------------------------
+
+  /// 使用期诊断埋点：对单个阶段计时，并在成功 / 空结果 / 失败时写入一条
+  /// 阶段诊断记录。
+  ///
+  /// 仅当 [SourceDiagnosticContext.current] 存在时记录；上下文缺省时直接执行
+  /// 原动作，零行为变化。任何采集异常（含构造解析摘要或存储失败）都被吞掉，
+  /// 绝不影响解析结果与异常传播；解析摘要只携带受控字段短名、计数、状态与
+  /// 白名单错误码，不写规则原文、正文、Cookie 或原始异常文本。
+  Future<T> _diagnoseStage<T>({
+    required String stage,
+    required Future<T> Function() action,
+    required (SourceDiagnosticStatus, SourceDiagnosticParse) Function(T value)
+        onValue,
+  }) async {
+    final ctx = SourceDiagnosticContext.current;
+    if (ctx == null) return action();
+    final stopwatch = Stopwatch()..start();
+    try {
+      final value = await action();
+      stopwatch.stop();
+      _guardRecord(() {
+        final (status, parse) = onValue(value);
+        ctx.recordStage(
+          stage: stage,
+          status: status,
+          durationMs: stopwatch.elapsedMilliseconds,
+          parse: parse,
+        );
+      });
+      return value;
+    } on ParserException catch (error) {
+      stopwatch.stop();
+      _guardRecord(() {
+        ctx.recordStage(
+          stage: stage,
+          status: SourceDiagnosticStatus.failure,
+          durationMs: stopwatch.elapsedMilliseconds,
+          parse: _failureDiagnosticParse(error),
+        );
+      });
+      rethrow;
+    }
+  }
+
+  /// 吞掉诊断采集过程的任何异常，保证解析主流程行为不变。
+  static void _guardRecord(void Function() body) {
+    try {
+      body();
+    } catch (_) {
+      // 诊断采集失败不影响解析结果。
+    }
+  }
+
+  /// 失败阶段的解析摘要：错误码优先取结构化诊断码，否则回落到
+  /// [ParserErrorKind]，均经白名单校验后写入；安全文案只由错误码 / 原因码
+  /// 映射得到，不携带原始异常文本。
+  static SourceDiagnosticParse _failureDiagnosticParse(ParserException error) {
+    final diagnostic = error.diagnostic;
+    final errorCode = SourceDiagnosticSanitizer.sanitizeErrorCode(
+      diagnostic?.code ?? error.kind.name,
+    );
+    final reasonCode = SourceDiagnosticSanitizer.sanitizeReasonCode(
+      diagnostic?.reasonCode,
+    );
+    return SourceDiagnosticParse(
+      field: SourceDiagnosticSanitizer.sanitizeField(
+        _shortDiagnosticField(error.field),
+      ),
+      outcome: error.outcome.name,
+      errorCode: errorCode,
+      reasonCode: reasonCode,
+      safeMessage: SourceDiagnosticSanitizer.safeMessage(
+        errorCode,
+        reasonCode: reasonCode,
+      ),
+    );
+  }
+
+  /// 解析层字段路径（如 `ruleToc.chapterList`）只取末段短名，再交给白名单校验。
+  static String? _shortDiagnosticField(String? field) {
+    if (field == null) return null;
+    final segments = field.split('.');
+    return segments.isEmpty ? null : segments.last;
+  }
 
   /// 记录单个解析阶段的开始、真实匹配数量或失败错误码。
   ///
@@ -3848,6 +4018,7 @@ class SourceParser {
     String? src,
     String? nextChapterUrl,
     List<Map<String, dynamic>> chapters = const <Map<String, dynamic>>[],
+    bool fromBookInfo = false,
   }) => RuleContext(
     baseUrl: pageUrl,
     sourceKey: source.sourceKey,
@@ -3879,6 +4050,8 @@ class SourceParser {
     src: src,
     nextChapterUrl: nextChapterUrl,
     chapters: chapters,
+    // 详情页规则上下文标记：供 JS 全局 `fromBookInfo` / `isFromBookInfo` 读取。
+    fromBookInfo: fromBookInfo,
     // 当前书源内联库脚本 `jsLib`；未配置或空白时为 null。
     jsLib: _sourceJsLibSnapshot(source),
   );

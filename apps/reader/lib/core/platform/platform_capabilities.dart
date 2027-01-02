@@ -40,6 +40,7 @@ class PlatformCapabilities {
     required this.sourceWebView,
     required this.browserAwait,
     required this.aiAssistantWebView,
+    required this.browserTab,
     required this.embeddedAgentRuntime,
     required this.appUpdateInstall,
     required this.sourceLoginExternal,
@@ -78,6 +79,15 @@ class PlatformCapabilities {
       },
       // AI 内嵌 WebView：与 browserAwait 同源（同一插件基座）。
       aiAssistantWebView: switch (platform) {
+        PlatformId.android ||
+        PlatformId.ios ||
+        PlatformId.windows ||
+        PlatformId.macos => CapabilityStatus.available,
+        PlatformId.linux || PlatformId.ohos => CapabilityStatus.planned,
+        PlatformId.unknown => CapabilityStatus.unavailable,
+      },
+      // 浏览器 tab（内嵌浏览 + 交给 DSH 生成书源）：与 aiAssistantWebView 同源插件基座。
+      browserTab: switch (platform) {
         PlatformId.android ||
         PlatformId.ios ||
         PlatformId.windows ||
@@ -163,6 +173,9 @@ class PlatformCapabilities {
   /// AI 助手内嵌 WebView 能力。
   final CapabilityStatus aiAssistantWebView;
 
+  /// 浏览器 tab（内嵌浏览 + 交给 DSH 生成书源）能力。
+  final CapabilityStatus browserTab;
+
   /// 内嵌 dsh Agent 运行时能力（Windows 仅 x64，架构由装配层再判）。
   final CapabilityStatus embeddedAgentRuntime;
 
@@ -180,6 +193,7 @@ class PlatformCapabilities {
     return 'PlatformCapabilities(platform: $platform, formFactor: $formFactor, '
         'sourceWebView: $sourceWebView, browserAwait: $browserAwait, '
         'aiAssistantWebView: $aiAssistantWebView, '
+        'browserTab: $browserTab, '
         'embeddedAgentRuntime: $embeddedAgentRuntime, '
         'appUpdateInstall: $appUpdateInstall, '
         'sourceLoginExternal: $sourceLoginExternal, '

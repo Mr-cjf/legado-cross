@@ -195,3 +195,101 @@ abstract interface class SourceBrowserAwaitHost {
   /// 取消进行中的验证窗口；无进行中验证时为空操作。
   void cancelBrowserAwait();
 }
+
+/// WebView 联网加载请求（`java.webView(null, url, js, cacheFirst)`、
+/// `java.webViewGetSource`、`java.webViewGetOverrideUrl` 使用）。
+///
+/// 与 [SourceWebViewRequest] 不同：这里由实现侧发起网络加载（可执行页面
+/// 脚本），调用方只负责同源 / 公网 / 预算校验。
+class SourceWebViewLoadRequest {
+  const SourceWebViewLoadRequest({
+    required this.url,
+    this.script,
+    this.cacheFirst = true,
+    this.timeout = SourceWebViewLimits.defaultTimeout,
+  });
+
+  /// 目标地址，须为 http(s) 公网地址。
+  final String url;
+
+  /// 加载完成后在页面上下文执行的可选脚本。
+  final String? script;
+
+  /// 是否优先使用缓存；实现可忽略该提示（无缓存时直接联网加载）。
+  final bool cacheFirst;
+
+  /// 本次加载超时；实现将其限制在 [SourceWebViewLimits.minTimeout] 与
+  /// [SourceWebViewLimits.maxTimeout] 之间。
+  final Duration timeout;
+}
+
+/// WebView 联网加载结果。
+class SourceWebViewLoadResult {
+  const SourceWebViewLoadResult({
+    required this.html,
+    this.overrideUrl,
+    this.result,
+  });
+
+  /// 加载并（按需）执行脚本后的页面 HTML。
+  final String html;
+
+  /// 加载过程中被拦截 / 重定向到的最终 URL；无重定向时为 null。
+  final String? overrideUrl;
+
+  /// 脚本返回值；未提供脚本或无返回值时为 null。
+  final String? result;
+}
+
+/// 书源 WebView 联网加载与 URL 观测能力。
+///
+/// 与 [SourceWebView] 分离：只实现离屏 HTML 渲染的适配器可以不实现本接口，
+/// 调用方按 `E_CAPABILITY_UNSUPPORTED` 拒绝联网形态。
+abstract interface class SourceWebViewUrlLoader {
+  /// 平台是否声明支持联网加载。
+  bool get supportsUrlLoad;
+
+  /// 加载 [request] 中的 URL（可执行脚本），返回页面 HTML、脚本结果与
+  /// 观测到的重定向 URL；失败抛 [SourceWebViewException]。
+  Future<SourceWebViewLoadResult> loadUrl(SourceWebViewLoadRequest request);
+}
+
+/// 书源 JS 浏览器界面类调用的动作。
+enum SourceBrowserUiAction { showBrowser, openUrl, openVideoPlayer }
+
+/// 书源 JS 浏览器界面类调用请求。
+class SourceBrowserUiRequest {
+  const SourceBrowserUiRequest({
+    required this.action,
+    required this.url,
+    this.title = '',
+  });
+
+  /// 动作类型（内置浏览器 / 打开外部地址 / 打开视频播放器）。
+  final SourceBrowserUiAction action;
+
+  /// 目标地址（http(s) 公网地址）。
+  final String url;
+
+  /// 展示标题；空串表示使用实现默认标题。
+  final String title;
+}
+
+/// 书源 JS 浏览器界面类宿主（`java.showBrowser` / `java.openUrl` /
+/// `java.openVideoPlayer`）。
+///
+/// 实现只负责打开界面 / 播放器，不等待用户操作完成；无能力时抛
+/// [SourceWebViewException]（调用方按 `E_CAPABILITY_UNSUPPORTED` 拒绝）。
+abstract interface class SourceBrowserUiHost {
+  /// 平台是否声明支持浏览器界面类调用。
+  bool get supportsBrowserUi;
+
+  /// 打开内置浏览器界面展示 [request] 的地址。
+  Future<void> showBrowser(SourceBrowserUiRequest request);
+
+  /// 用系统浏览器 / 应用打开 [request] 的地址。
+  Future<void> openUrl(SourceBrowserUiRequest request);
+
+  /// 打开视频播放器播放 [request] 的地址。
+  Future<void> openVideoPlayer(SourceBrowserUiRequest request);
+}

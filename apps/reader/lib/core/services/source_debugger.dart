@@ -161,22 +161,195 @@ class VerificationStage {
   }
 }
 
+/// 定向复验样本：记录原失败场景的原始输入。
+///
+/// 定向复验只复验原失败阶段，需要该阶段的原始样本：
+/// - `search`：原搜索词 [searchKeyword]；
+/// - `explore`：原发现分类 URL [exploreUrl]（及分类名 [exploreName]）；
+/// - `bookInfo`：原书键（详情页 URL）[bookUrl]；
+/// - `toc`：原目录 URL [tocUrl]，缺失时可退用原书键 [bookUrl] 重新解析目录地址；
+/// - `content`：原章节 URL [chapterUrl]。
+///
+/// 缺少对应阶段所需样本时，定向复验返回 `unverifiable`（不可复验）标注。
+class VerifySample {
+  const VerifySample({
+    this.searchKeyword = '',
+    this.exploreName = '',
+    this.exploreUrl = '',
+    this.bookUrl = '',
+    this.tocUrl = '',
+    this.chapterUrl = '',
+  });
+
+  /// 空样本（任何阶段都无法据此复验）。
+  static const VerifySample empty = VerifySample();
+
+  /// 原搜索关键词（`search` 阶段）。
+  final String searchKeyword;
+
+  /// 原发现分类名称（`explore` 阶段，仅用于文案）。
+  final String exploreName;
+
+  /// 原发现分类 URL（`explore` 阶段）。
+  final String exploreUrl;
+
+  /// 原书键：书籍详情页 URL（`bookInfo` 阶段；`toc` 阶段可作目录地址来源）。
+  final String bookUrl;
+
+  /// 原目录 URL（`toc` 阶段）。
+  final String tocUrl;
+
+  /// 原章节 URL（`content` 阶段）。
+  final String chapterUrl;
+
+  /// 是否未提供任何样本字段。
+  bool get isEmpty =>
+      searchKeyword.trim().isEmpty &&
+      exploreName.trim().isEmpty &&
+      exploreUrl.trim().isEmpty &&
+      bookUrl.trim().isEmpty &&
+      tocUrl.trim().isEmpty &&
+      chapterUrl.trim().isEmpty;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    if (searchKeyword.trim().isNotEmpty) 'searchKeyword': searchKeyword.trim(),
+    if (exploreName.trim().isNotEmpty) 'exploreName': exploreName.trim(),
+    if (exploreUrl.trim().isNotEmpty) 'exploreUrl': exploreUrl.trim(),
+    if (bookUrl.trim().isNotEmpty) 'bookUrl': bookUrl.trim(),
+    if (tocUrl.trim().isNotEmpty) 'tocUrl': tocUrl.trim(),
+    if (chapterUrl.trim().isNotEmpty) 'chapterUrl': chapterUrl.trim(),
+  };
+
+  factory VerifySample.fromJson(Map<String, dynamic> json) {
+    String read(String key) {
+      final value = json[key];
+      if (value == null) return '';
+      if (value is! String) {
+        throw FormatException('VerifySample.$key 字段类型非法');
+      }
+      return value;
+    }
+
+    return VerifySample(
+      searchKeyword: read('searchKeyword'),
+      exploreName: read('exploreName'),
+      exploreUrl: read('exploreUrl'),
+      bookUrl: read('bookUrl'),
+      tocUrl: read('tocUrl'),
+      chapterUrl: read('chapterUrl'),
+    );
+  }
+}
+
+/// 定向复验状态。
+enum RecheckStatus {
+  /// 原失败场景复验通过。
+  passed,
+
+  /// 原失败场景复验仍失败（解析异常、空结果、错误文案、超时等）。
+  failed,
+
+  /// 原样本不足以复验（缺少该阶段所需样本，或阶段未知）：明确标注不可复验。
+  unverifiable,
+}
+
+/// 定向复验结果：记录原失败阶段、原样本与本次复验状态。
+class VerificationRecheck {
+  const VerificationRecheck({
+    required this.stage,
+    required this.status,
+    required this.message,
+    this.sample = VerifySample.empty,
+  });
+
+  /// 原失败阶段（search / explore / bookInfo / toc / content）。
+  final String stage;
+
+  final RecheckStatus status;
+
+  /// 复验说明；`unverifiable` 时以 `unverifiable：` 开头，明确标注不可复验。
+  final String message;
+
+  /// 本次复验使用的原样本。
+  final VerifySample sample;
+
+  /// 复验是否通过（仅 `passed` 为 true；`unverifiable` 不算通过）。
+  bool get ok => status == RecheckStatus.passed;
+
+  /// 原样本是否不可复验。
+  bool get unverifiable => status == RecheckStatus.unverifiable;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'stage': stage,
+    'status': status.name,
+    'ok': ok,
+    'unverifiable': unverifiable,
+    'message': message,
+    'sample': sample.toJson(),
+  };
+
+  factory VerificationRecheck.fromJson(Map<String, dynamic> json) {
+    final stage = json['stage'];
+    final rawStatus = json['status'];
+    final message = json['message'];
+    if (stage is! String || rawStatus is! String || message is! String) {
+      throw const FormatException('VerificationRecheck 字段类型非法');
+    }
+    RecheckStatus? status;
+    for (final value in RecheckStatus.values) {
+      if (value.name == rawStatus) {
+        status = value;
+        break;
+      }
+    }
+    if (status == null) {
+      throw const FormatException('VerificationRecheck.status 非法');
+    }
+    var sample = VerifySample.empty;
+    final rawSample = json['sample'];
+    if (rawSample != null) {
+      if (rawSample is! Map) {
+        throw const FormatException('VerificationRecheck.sample 字段类型非法');
+      }
+      sample = VerifySample.fromJson(Map<String, dynamic>.from(rawSample));
+    }
+    return VerificationRecheck(
+      stage: stage,
+      status: status,
+      message: message,
+      sample: sample,
+    );
+  }
+}
+
 /// 候选书源验证快照（只读，不含任何持久化引用）。
 class CandidateVerification {
   const CandidateVerification({
     required this.verified,
     required this.stages,
     required this.checkedAt,
+    this.strict = false,
+    this.recheck,
   });
 
   final bool verified;
   final List<VerificationStage> stages;
   final DateTime checkedAt;
 
+  /// 是否严格验证模式的结果：search / bookInfo / toc / content 四段全部明确
+  /// 通过，且正文校验了多个章节（不接受发现回落与仅首章通过）。
+  /// 宽松模式与旧数据为 false。
+  final bool strict;
+
+  /// 定向复验原失败场景的结果（未执行定向复验时为 null）。
+  final VerificationRecheck? recheck;
+
   Map<String, dynamic> toJson() => <String, dynamic>{
     'verified': verified,
     'stages': <Map<String, dynamic>>[for (final s in stages) s.toJson()],
     'checkedAt': checkedAt.toIso8601String(),
+    'strict': strict,
+    if (recheck != null) 'recheck': recheck!.toJson(),
   };
 
   factory CandidateVerification.fromJson(Map<String, dynamic> json) {
@@ -190,6 +363,20 @@ class CandidateVerification {
     if (checkedAt == null) {
       throw const FormatException('CandidateVerification.checkedAt 不是合法时间');
     }
+    final rawStrict = json['strict'];
+    if (rawStrict != null && rawStrict is! bool) {
+      throw const FormatException('CandidateVerification.strict 字段类型非法');
+    }
+    final rawRecheck = json['recheck'];
+    VerificationRecheck? recheck;
+    if (rawRecheck != null) {
+      if (rawRecheck is! Map) {
+        throw const FormatException('CandidateVerification.recheck 字段类型非法');
+      }
+      recheck = VerificationRecheck.fromJson(
+        Map<String, dynamic>.from(rawRecheck),
+      );
+    }
     final stages = <VerificationStage>[];
     for (final item in rawStages) {
       if (item is! Map) {
@@ -201,6 +388,8 @@ class CandidateVerification {
       verified: verified,
       stages: List<VerificationStage>.unmodifiable(stages),
       checkedAt: checkedAt,
+      strict: rawStrict as bool? ?? false,
+      recheck: recheck,
     );
   }
 }
@@ -249,6 +438,9 @@ class SourceDebugger {
   static const String verifyStageBookInfo = 'bookInfo';
   static const String verifyStageToc = 'toc';
   static const String verifyStageContent = 'content';
+
+  /// 严格模式正文最少校验章节数（按章节 URL 去重）。
+  static const int strictContentChapterCount = 2;
 
   int? _activeSession;
   int _sessionCounter = 0;
@@ -362,7 +554,7 @@ class SourceDebugger {
   }
 
   /// 对候选书源执行只读完整验证链：搜索（无结果且有探索规则时回落探索）
-  /// → 详情 → 目录 → 首章正文。
+  /// → 详情 → 目录 → 正文（宽松模式仅首章）。
   ///
   /// 不读写任何持久化：使用临时 [SourceParser] 复用当前规则引擎、HTTP 客户端与
   /// [SourceParser.rateLimiter] / [SourceParser.webView] 能力；
@@ -373,6 +565,23 @@ class SourceDebugger {
   /// [isCancelled] 提供时在每个阶段进入前检查，返回 true 则中止后续阶段并抛出
   /// [VerificationCancelledException]（不返回部分验证结果）；
   /// 仅 [maxPages] 等参数非法时抛 [ArgumentError]。
+  ///
+  /// [strict] 为 true 时启用严格四阶段判定（修复模式）：
+  /// - 必须 search / bookInfo / toc / content 四段全部明确通过；不接受 explore
+  ///   回落替代 search（回落仍会执行以给出后续阶段诊断，但 search 阶段不通过时
+  ///   整体判定 `verified=false`）；
+  /// - content 阶段至少校验 [strictContentChapterCount] 个章节 URL 互不相同的
+  ///   正文（首章与末章），任一章节失败即 content 阶段失败；目录中可用章节不
+  ///   足时 content 阶段失败并说明原因，不再以「仅首章通过」判为通过。
+  /// - 正文有效性按「文本 + 图文块」统一口径判定（与阅读侧内容仓库一致）：
+  ///   图文流来源（`bookSourceType == 2`）与显式声明 `ruleContent.imageStyle=FULL`
+  ///   的书源，文本为空但解析出图文块即视为有效正文；纯文字源仍只认正文文本，
+  ///   避免把附带图文块误判为有效正文。
+  ///
+  /// [recheckStage] 与 [recheckSample] 成对提供时，在完整验证链之后对原失败
+  /// 场景执行严格定向复验（判定规则同 [recheckFailedStage]），结果写入
+  /// [CandidateVerification.recheck]；原样本无法复验时明确标注 `unverifiable`。
+  /// 提供定向复验时，整体 `verified` 还要求定向复验状态为 passed。
   Future<CandidateVerification> verifyCandidate(
     BookSource source, {
     Duration? timeout,
@@ -380,9 +589,15 @@ class SourceDebugger {
     String searchKeyword = '',
     int? Function(int max)? randomInt,
     bool Function()? isCancelled,
+    bool strict = false,
+    String? recheckStage,
+    VerifySample? recheckSample,
   }) async {
     if (maxPages <= 0) {
       throw ArgumentError.value(maxPages, 'maxPages', '必须大于 0');
+    }
+    if ((recheckStage == null) != (recheckSample == null)) {
+      throw ArgumentError('recheckStage 与 recheckSample 必须成对提供');
     }
     void checkCancelled() {
       if (isCancelled != null && isCancelled()) {
@@ -395,20 +610,7 @@ class SourceDebugger {
         ? pickVerifyKeyword(randomInt: randomInt)
         : trimmedKeyword;
     final effectiveTimeout = timeout ?? defaultTimeout;
-    // 候选书源的调试与验证请求均由 candidateParser 经 SourceParser._buildRequest
-    // 构造，书源级 enabledCookieJar 等请求配置随候选 BookSource 传入。
-    // 共享当前 parser 的 webView 实例，确保候选验证与应用内解析发出相同能力。
-    final candidateParser = SourceParser(
-      ruleEngine: parser.ruleEngine,
-      httpClient: parser.httpClient,
-      rateLimiter: parser.rateLimiter,
-      jsEvaluator: parser.jsEvaluator,
-      webView: parser.webView,
-      maxPages: maxPages,
-      browserAwaitHost: parser.browserAwaitHost,
-      cookieStore: parser.cookieStore,
-      challengeRetryDelay: parser.challengeRetryDelay,
-    );
+    final candidateParser = _buildCandidateParser(maxPages);
     final stages = <VerificationStage>[];
     final stopwatch = Stopwatch()..start();
 
@@ -418,6 +620,36 @@ class SourceDebugger {
         return Future<T>.error(TimeoutException('验证超时', effectiveTimeout));
       }
       return action().timeout(remaining);
+    }
+
+    // 汇总阶段结果与定向复验结果：提供定向复验时，只有复验通过才算整体通过。
+    CandidateVerification finish({
+      required bool stagesPassed,
+      VerificationRecheck? recheck,
+    }) {
+      final recheckPassed = recheck == null || recheck.ok;
+      return CandidateVerification(
+        verified: stagesPassed && recheckPassed,
+        stages: List<VerificationStage>.unmodifiable(stages),
+        checkedAt: DateTime.now(),
+        strict: strict,
+        recheck: recheck,
+      );
+    }
+
+    Future<VerificationRecheck?> runRecheck() async {
+      final stage = recheckStage;
+      final sample = recheckSample;
+      if (stage == null || sample == null) return null;
+      checkCancelled();
+      return _performRecheck(
+        candidateParser: candidateParser,
+        source: source,
+        failedStage: stage,
+        sample: sample,
+        stopwatch: stopwatch,
+        effectiveTimeout: effectiveTimeout,
+      );
     }
 
     SearchBook? book;
@@ -486,7 +718,9 @@ class SourceDebugger {
             VerificationStage(
               stage: verifyStageExplore,
               ok: true,
-              message: '发现回落成功（${category.title}），选用《${book.name}》',
+              message:
+                  '发现回落成功（${category.title}），选用《${book.name}》'
+                  '${strict ? '（严格模式不接受发现回落替代 search 阶段）' : ''}',
             ),
           );
         }
@@ -509,11 +743,7 @@ class SourceDebugger {
         _skippedStage(verifyStageToc),
         _skippedStage(verifyStageContent),
       ]);
-      return CandidateVerification(
-        verified: false,
-        stages: List<VerificationStage>.unmodifiable(stages),
-        checkedAt: DateTime.now(),
-      );
+      return finish(stagesPassed: false, recheck: await runRecheck());
     }
 
     // 3. 详情
@@ -548,16 +778,12 @@ class SourceDebugger {
         _skippedStage(verifyStageToc),
         _skippedStage(verifyStageContent),
       ]);
-      return CandidateVerification(
-        verified: false,
-        stages: List<VerificationStage>.unmodifiable(stages),
-        checkedAt: DateTime.now(),
-      );
+      return finish(stagesPassed: false, recheck: await runRecheck());
     }
 
     // 4. 目录
     checkCancelled();
-    Chapter? chapter;
+    final contentChapters = <Chapter>[];
     try {
       final toc = await run(
         () => candidateParser.toc(source, foundInfo.tocUrl),
@@ -584,17 +810,33 @@ class SourceDebugger {
             ),
           );
         } else {
-          chapter = validChapters.firstWhere(
-            (c) => !c.isVolume,
-            orElse: () => validChapters.first,
-          );
+          final nonVolumeChapters = validChapters
+              .where((c) => !c.isVolume)
+              .toList();
+          final candidates = nonVolumeChapters.isNotEmpty
+              ? nonVolumeChapters
+              : validChapters;
+          final firstChapter = candidates.first;
+          contentChapters.add(firstChapter);
           stages.add(
             VerificationStage(
               stage: verifyStageToc,
               ok: true,
-              message: '目录解析成功：共 ${chapters.length} 章，首章《${chapter.title}》',
+              message:
+                  '目录解析成功：共 ${chapters.length} 章，首章《${firstChapter.title}》',
             ),
           );
+          if (strict) {
+            // 严格模式：正文校验首章 + 最后一个 URL 不同的章节，避免只验证首章。
+            final seenUrls = <String>{firstChapter.url};
+            for (var i = candidates.length - 1; i >= 0; i--) {
+              final candidate = candidates[i];
+              if (seenUrls.add(candidate.url)) {
+                contentChapters.add(candidate);
+                break;
+              }
+            }
+          }
         }
       }
     } catch (error) {
@@ -608,71 +850,424 @@ class SourceDebugger {
     }
 
     checkCancelled();
-    final firstChapter = chapter;
-    if (firstChapter == null) {
+    if (contentChapters.isEmpty) {
       stages.add(_skippedStage(verifyStageContent));
-      return CandidateVerification(
-        verified: false,
-        stages: List<VerificationStage>.unmodifiable(stages),
-        checkedAt: DateTime.now(),
-      );
+      return finish(stagesPassed: false, recheck: await runRecheck());
     }
 
-    // 5. 首章正文
+    // 5. 正文：宽松模式仅校验首章；严格模式校验首章 + 末章（URL 去重）。
     checkCancelled();
-    try {
-      final content = await run(
-        () => candidateParser.content(source, firstChapter.url),
-      );
-      final text = content.content.trim();
-      if (text.isEmpty) {
-        stages.add(
-          const VerificationStage(
-            stage: verifyStageContent,
-            ok: false,
-            message: '正文内容为空',
-          ),
-        );
-      } else if (_looksLikeErrorText(text)) {
+    if (strict) {
+      if (contentChapters.length < strictContentChapterCount) {
         stages.add(
           VerificationStage(
             stage: verifyStageContent,
             ok: false,
-            message: '正文疑似错误文案: ${_preview(text, 80)}',
+            message:
+                '严格模式要求至少校验 $strictContentChapterCount 个不同章节 URL 的正文，'
+                '目录中可用章节仅 ${contentChapters.length} 个',
           ),
         );
       } else {
+        final failures = <String>[];
+        final passedTitles = <String>[];
+        var totalChars = 0;
+        var totalBlocks = 0;
+        for (final chapter in contentChapters) {
+          try {
+            final content = await run(
+              () => candidateParser.content(source, chapter.url),
+            );
+            final verdict = _judgeContent(source, content);
+            if (!verdict.ok) {
+              failures.add('《${chapter.title}》${verdict.message}');
+            } else {
+              passedTitles.add('《${chapter.title}》');
+              totalChars += verdict.textChars;
+              totalBlocks += verdict.blockCount;
+            }
+          } catch (error) {
+            failures.add(
+              '《${chapter.title}》${_describeVerifyError(error, effectiveTimeout)}',
+            );
+          }
+        }
+        if (failures.isEmpty) {
+          stages.add(
+            VerificationStage(
+              stage: verifyStageContent,
+              ok: true,
+              message:
+                  '严格模式正文解析成功：校验 ${passedTitles.length} 章'
+                  '（${passedTitles.join('、')}），共 $totalChars 字'
+                  '${totalBlocks > 0 ? '，图文块 $totalBlocks 个' : ''}',
+            ),
+          );
+        } else {
+          stages.add(
+            VerificationStage(
+              stage: verifyStageContent,
+              ok: false,
+              message: '严格模式正文校验失败：${failures.join('；')}',
+            ),
+          );
+        }
+      }
+    } else {
+      final firstChapter = contentChapters.first;
+      try {
+        final content = await run(
+          () => candidateParser.content(source, firstChapter.url),
+        );
+        final verdict = _judgeContent(source, content);
         stages.add(
           VerificationStage(
             stage: verifyStageContent,
-            ok: true,
-            message: '正文解析成功：${text.length} 字',
+            ok: verdict.ok,
+            message: verdict.ok
+                ? '正文解析成功：${verdict.textChars} 字'
+                      '${verdict.blockCount > 0 ? '，图文块 ${verdict.blockCount} 个' : ''}'
+                : verdict.message,
+          ),
+        );
+      } catch (error) {
+        stages.add(
+          VerificationStage(
+            stage: verifyStageContent,
+            ok: false,
+            message: _describeVerifyError(error, effectiveTimeout),
           ),
         );
       }
-    } catch (error) {
-      stages.add(
-        VerificationStage(
-          stage: verifyStageContent,
-          ok: false,
-          message: _describeVerifyError(error, effectiveTimeout),
-        ),
-      );
     }
 
     checkCancelled();
     final byStage = <String, VerificationStage>{
       for (final stage in stages) stage.stage: stage,
     };
-    final verified =
-        (byStage[verifyStageBookInfo]?.ok ?? false) &&
-        (byStage[verifyStageToc]?.ok ?? false) &&
-        (byStage[verifyStageContent]?.ok ?? false);
-    return CandidateVerification(
-      verified: verified,
-      stages: List<VerificationStage>.unmodifiable(stages),
-      checkedAt: DateTime.now(),
+    // 宽松模式沿用原判定（bookInfo / toc / content，允许 explore 回落与仅首章）；
+    // 严格模式要求 search / bookInfo / toc / content 四段全部明确通过。
+    final requiredStages = strict
+        ? <String>[
+            verifyStageSearch,
+            verifyStageBookInfo,
+            verifyStageToc,
+            verifyStageContent,
+          ]
+        : <String>[verifyStageBookInfo, verifyStageToc, verifyStageContent];
+    final stagesPassed = requiredStages.every(
+      (name) => byStage[name]?.ok ?? false,
     );
+    return finish(stagesPassed: stagesPassed, recheck: await runRecheck());
+  }
+
+  /// 严格模式便捷入口：等价于 `verifyCandidate(..., strict: true)`。
+  ///
+  /// 要求 search / bookInfo / toc / content 四段全部明确通过，不接受 explore
+  /// 回落与「仅首章」正文验证；可同时传入 [recheckStage] 与 [recheckSample]
+  /// 对原失败场景执行定向复验（语义同 [verifyCandidate]）。
+  Future<CandidateVerification> verifyStrict(
+    BookSource source, {
+    Duration? timeout,
+    int maxPages = 20,
+    String searchKeyword = '',
+    int? Function(int max)? randomInt,
+    bool Function()? isCancelled,
+    String? recheckStage,
+    VerifySample? recheckSample,
+  }) {
+    return verifyCandidate(
+      source,
+      timeout: timeout,
+      maxPages: maxPages,
+      searchKeyword: searchKeyword,
+      randomInt: randomInt,
+      isCancelled: isCancelled,
+      strict: true,
+      recheckStage: recheckStage,
+      recheckSample: recheckSample,
+    );
+  }
+
+  /// 对原失败场景执行严格定向复验：只复验 [failedStage] 对应的阶段，不重跑
+  /// 完整验证链。
+  ///
+  /// [sample] 携带原失败场景的原始样本（原搜索词 / 发现分类 URL / 书键 /
+  /// 目录 URL / 章节 URL）。样本缺少该阶段所需字段或阶段未知时返回
+  /// `unverifiable` 标注；复验本身失败（解析异常、空结果、错误文案、超时等）
+  /// 返回 `failed`；解析异常不向上抛出。
+  ///
+  /// 返回的 [CandidateVerification]：`verified` 仅在复验通过时为 true；
+  /// `stages` 仅含一项（原失败阶段），`recheck` 给出完整复验结果与样本。
+  /// [isCancelled] 在复验开始前检查，返回 true 抛
+  /// [VerificationCancelledException]；[maxPages] <= 0 抛 [ArgumentError]。
+  Future<CandidateVerification> recheckFailedStage(
+    BookSource source, {
+    required String failedStage,
+    required VerifySample sample,
+    Duration? timeout,
+    int maxPages = 20,
+    bool Function()? isCancelled,
+  }) async {
+    if (maxPages <= 0) {
+      throw ArgumentError.value(maxPages, 'maxPages', '必须大于 0');
+    }
+    if (isCancelled != null && isCancelled()) {
+      throw const VerificationCancelledException();
+    }
+    final effectiveTimeout = timeout ?? defaultTimeout;
+    final candidateParser = _buildCandidateParser(maxPages);
+    final stopwatch = Stopwatch()..start();
+    final recheck = await _performRecheck(
+      candidateParser: candidateParser,
+      source: source,
+      failedStage: failedStage,
+      sample: sample,
+      stopwatch: stopwatch,
+      effectiveTimeout: effectiveTimeout,
+    );
+    return CandidateVerification(
+      verified: recheck.ok,
+      stages: <VerificationStage>[
+        VerificationStage(
+          stage: recheck.stage,
+          ok: recheck.ok,
+          message: recheck.message,
+        ),
+      ],
+      checkedAt: DateTime.now(),
+      recheck: recheck,
+    );
+  }
+
+  /// 构造候选书源验证用的临时解析器。
+  ///
+  /// 候选书源的调试与验证请求均由 candidateParser 经 SourceParser._buildRequest
+  /// 构造，书源级 enabledCookieJar 等请求配置随候选 BookSource 传入。
+  /// 共享当前 parser 的 webView 实例，确保候选验证与应用内解析发出相同能力。
+  SourceParser _buildCandidateParser(int maxPages) {
+    return SourceParser(
+      ruleEngine: parser.ruleEngine,
+      httpClient: parser.httpClient,
+      rateLimiter: parser.rateLimiter,
+      jsEvaluator: parser.jsEvaluator,
+      webView: parser.webView,
+      maxPages: maxPages,
+      browserAwaitHost: parser.browserAwaitHost,
+      cookieStore: parser.cookieStore,
+      challengeRetryDelay: parser.challengeRetryDelay,
+    );
+  }
+
+  /// 执行定向复验：只复验 [failedStage] 对应阶段，按 [sample] 取该阶段所需样本。
+  Future<VerificationRecheck> _performRecheck({
+    required SourceParser candidateParser,
+    required BookSource source,
+    required String failedStage,
+    required VerifySample sample,
+    required Stopwatch stopwatch,
+    required Duration effectiveTimeout,
+  }) async {
+    final stage = failedStage.trim();
+    Future<T> run<T>(Future<T> Function() action) {
+      final remaining = effectiveTimeout - stopwatch.elapsed;
+      if (remaining <= Duration.zero) {
+        return Future<T>.error(TimeoutException('验证超时', effectiveTimeout));
+      }
+      return action().timeout(remaining);
+    }
+
+    VerificationRecheck build(RecheckStatus status, String message) {
+      return VerificationRecheck(
+        stage: stage.isEmpty ? 'unknown' : stage,
+        status: status,
+        message: _sanitizeVerifyMessage(message),
+        sample: sample,
+      );
+    }
+
+    VerificationRecheck unverifiable(String reason) {
+      return build(RecheckStatus.unverifiable, 'unverifiable：$reason');
+    }
+
+    switch (stage) {
+      case verifyStageSearch:
+        final keyword = sample.searchKeyword.trim();
+        if (keyword.isEmpty) {
+          return unverifiable('$verifyStageSearch 阶段原搜索词样本缺失，无法定向复验');
+        }
+        try {
+          final books = await run(
+            () => candidateParser.search(source, keyword),
+          );
+          final valid = books
+              .where((b) => b.bookUrl.trim().isNotEmpty)
+              .toList();
+          if (valid.isEmpty) {
+            return build(
+              RecheckStatus.failed,
+              '定向复验 $verifyStageSearch 失败：搜索结果为空或缺少有效 bookUrl，'
+              '搜索关键词：$keyword',
+            );
+          }
+          return build(
+            RecheckStatus.passed,
+            '定向复验 $verifyStageSearch 通过：搜索到 ${valid.length} 条结果，'
+            '选用《${valid.first.name}》，搜索关键词：$keyword',
+          );
+        } catch (error) {
+          return build(
+            RecheckStatus.failed,
+            '定向复验 $verifyStageSearch 失败：'
+            '${_describeVerifyError(error, effectiveTimeout)}，搜索关键词：$keyword',
+          );
+        }
+      case verifyStageExplore:
+        final exploreUrl = sample.exploreUrl.trim();
+        if (exploreUrl.isEmpty) {
+          return unverifiable('$verifyStageExplore 阶段原发现分类 URL 样本缺失，无法定向复验');
+        }
+        final categoryName = sample.exploreName.trim();
+        try {
+          final category = ExploreCategory(
+            title: categoryName,
+            url: exploreUrl,
+          );
+          final books = await run(
+            () => candidateParser.exploreBooks(source, category, page: 1),
+          );
+          final valid = books
+              .where((b) => b.bookUrl.trim().isNotEmpty)
+              .toList();
+          if (valid.isEmpty) {
+            return build(
+              RecheckStatus.failed,
+              '定向复验 $verifyStageExplore 失败：发现结果为空或缺少有效 bookUrl',
+            );
+          }
+          final label = categoryName.isEmpty ? exploreUrl : categoryName;
+          return build(
+            RecheckStatus.passed,
+            '定向复验 $verifyStageExplore 通过：发现分类 $label 返回 ${valid.length} 条结果，'
+            '选用《${valid.first.name}》',
+          );
+        } catch (error) {
+          return build(
+            RecheckStatus.failed,
+            '定向复验 $verifyStageExplore 失败：${_describeVerifyError(error, effectiveTimeout)}',
+          );
+        }
+      case verifyStageBookInfo:
+        final bookUrl = sample.bookUrl.trim();
+        if (bookUrl.isEmpty) {
+          return unverifiable('$verifyStageBookInfo 阶段原书键（详情页 URL）样本缺失，无法定向复验');
+        }
+        try {
+          final info = await run(
+            () => candidateParser.bookInfo(source, bookUrl),
+          );
+          if (info.name.trim().isEmpty) {
+            return build(
+              RecheckStatus.failed,
+              '定向复验 $verifyStageBookInfo 失败：详情书名为空（$bookUrl）',
+            );
+          }
+          if (info.tocUrl.trim().isEmpty) {
+            return build(
+              RecheckStatus.failed,
+              '定向复验 $verifyStageBookInfo 失败：详情缺少目录地址 tocUrl（$bookUrl）',
+            );
+          }
+          return build(
+            RecheckStatus.passed,
+            '定向复验 $verifyStageBookInfo 通过：详情解析成功：《${info.name}》（$bookUrl）',
+          );
+        } catch (error) {
+          return build(
+            RecheckStatus.failed,
+            '定向复验 $verifyStageBookInfo 失败：${_describeVerifyError(error, effectiveTimeout)}',
+          );
+        }
+      case verifyStageToc:
+        var tocUrl = sample.tocUrl.trim();
+        if (tocUrl.isEmpty) {
+          final bookUrl = sample.bookUrl.trim();
+          if (bookUrl.isEmpty) {
+            return unverifiable('$verifyStageToc 阶段原目录 URL 与书键样本均缺失，无法定向复验');
+          }
+          // 原样本只带书键时，先按原书键解析出目录地址，再复验目录。
+          try {
+            final info = await run(
+              () => candidateParser.bookInfo(source, bookUrl),
+            );
+            tocUrl = info.tocUrl.trim();
+          } catch (error) {
+            return build(
+              RecheckStatus.failed,
+              '定向复验 $verifyStageToc 失败：按原书键解析详情以取得目录地址失败：'
+              '${_describeVerifyError(error, effectiveTimeout)}',
+            );
+          }
+          if (tocUrl.isEmpty) {
+            return build(
+              RecheckStatus.failed,
+              '定向复验 $verifyStageToc 失败：原书键解析出的目录地址为空（$bookUrl）',
+            );
+          }
+        }
+        try {
+          final toc = await run(() => candidateParser.toc(source, tocUrl));
+          final validChapters = toc.chapters
+              .where((c) => c.url.trim().isNotEmpty)
+              .toList();
+          if (validChapters.isEmpty) {
+            return build(
+              RecheckStatus.failed,
+              '定向复验 $verifyStageToc 失败：目录章节为空或缺少有效章节 url',
+            );
+          }
+          return build(
+            RecheckStatus.passed,
+            '定向复验 $verifyStageToc 通过：共 ${toc.chapters.length} 章，'
+            '首章《${validChapters.first.title}》',
+          );
+        } catch (error) {
+          return build(
+            RecheckStatus.failed,
+            '定向复验 $verifyStageToc 失败：${_describeVerifyError(error, effectiveTimeout)}',
+          );
+        }
+      case verifyStageContent:
+        final chapterUrl = sample.chapterUrl.trim();
+        if (chapterUrl.isEmpty) {
+          return unverifiable('$verifyStageContent 阶段原章节 URL 样本缺失，无法定向复验');
+        }
+        try {
+          final content = await run(
+            () => candidateParser.content(source, chapterUrl),
+          );
+          final verdict = _judgeContent(source, content);
+          if (!verdict.ok) {
+            return build(
+              RecheckStatus.failed,
+              '定向复验 $verifyStageContent 失败：${verdict.message}（$chapterUrl）',
+            );
+          }
+          return build(
+            RecheckStatus.passed,
+            '定向复验 $verifyStageContent 通过：正文解析成功，${verdict.textChars} 字'
+            '${verdict.blockCount > 0 ? '，图文块 ${verdict.blockCount} 个' : ''}（$chapterUrl）',
+          );
+        } catch (error) {
+          return build(
+            RecheckStatus.failed,
+            '定向复验 $verifyStageContent 失败：'
+            '${_describeVerifyError(error, effectiveTimeout)}（$chapterUrl）',
+          );
+        }
+      default:
+        return unverifiable('未知的失败阶段「$stage」，无法定向复验');
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -817,12 +1412,6 @@ class SourceDebugger {
     DebugKeyKind.content => '正文',
   };
 
-  static String _preview(String text, int maxChars) {
-    final compact = text.replaceAll(RegExp(r'\s+'), ' ').trim();
-    if (compact.length <= maxChars) return compact;
-    return '${compact.substring(0, maxChars)}…';
-  }
-
   static String _formatError(Object error) {
     if (error is _DebugFailure) return error.message;
     if (error is FormatException) return '调试失败: ${error.message}';
@@ -872,6 +1461,55 @@ final RegExp _errorTextPattern = RegExp(
 bool _looksLikeErrorText(String text) {
   if (text.length > 120) return false;
   return _errorTextPattern.hasMatch(text);
+}
+
+/// 单行预览文本：压缩空白并按 [maxChars] 截断（超出追加省略号）。
+String _preview(String text, int maxChars) {
+  final compact = text.replaceAll(RegExp(r'\s+'), ' ').trim();
+  if (compact.length <= maxChars) return compact;
+  return '${compact.substring(0, maxChars)}…';
+}
+
+/// 有效图文块：图文流来源（`bookSourceType == 2`）与显式声明
+/// `ruleContent.imageStyle=FULL` 时采用解析出的图文块；纯文字源忽略附带图文块，
+/// 与阅读侧内容仓库的正文有效性判定保持一致。
+List<ContentBlock> _effectiveContentBlocks(
+  BookSource source,
+  ContentResult content,
+) {
+  final isImageSource = readingKindOf(source) == SourceReadingKind.image;
+  return (isImageSource || content.imageStyle?.mode == ContentImageMode.full)
+      ? content.blocks
+      : const <ContentBlock>[];
+}
+
+/// 正文有效性判定（严格验证、宽松验证与定向复验共用同一口径）。
+///
+/// 文本与图文块均为空才视为空正文；文本非空且命中错误文案时仍判无效。
+/// [textChars] 为有效正文文本字数，[blockCount] 为采用的图文块数量。
+({bool ok, String message, int textChars, int blockCount}) _judgeContent(
+  BookSource source,
+  ContentResult content,
+) {
+  final text = content.content.trim();
+  final blocks = _effectiveContentBlocks(source, content);
+  if (text.isEmpty && blocks.isEmpty) {
+    return (ok: false, message: '正文内容为空', textChars: 0, blockCount: 0);
+  }
+  if (text.isNotEmpty && _looksLikeErrorText(text)) {
+    return (
+      ok: false,
+      message: '正文疑似错误文案: ${_preview(text, 80)}',
+      textChars: 0,
+      blockCount: 0,
+    );
+  }
+  return (
+    ok: true,
+    message: '',
+    textChars: text.length,
+    blockCount: blocks.length,
+  );
 }
 
 String _sanitizeVerifyMessage(String message) {

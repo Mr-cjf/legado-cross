@@ -48,6 +48,13 @@ typedef JsHttpHostResolver = Future<List<String>> Function(String host);
 ///   书源头，URL 主体不带选项串；选项串存在且最终没有 `Referer` 时用
 ///   [baseUri] 兜底；选项串非法（非 JSON 对象）时不做拆分，整条按 URL
 ///   处理（保持原有降级行为，不抛解析异常）；
+/// - `java.ajax(url, callTimeout?)` 与 `java.connect(url, header?, callTimeout?)`
+///   接受可选的调用超时（毫秒，`1..maxCallTimeoutMs`，非数字/越界按
+///   `invalid_request` 拒绝），只覆盖本次调用的传输超时，不改变单次求值
+///   请求预算与全局超时上限；`connect` 的第二参 `header` 与 `get` / `post`
+///   共用同一白名单校验（敏感头与非法头直接拒绝），未传时只带书源静态头；
+/// - 每次成功响应会记录为本次求值最近一次响应，供 `java.getStrResponse()`
+///   以脱敏响应对象形态读取（见 [lastResponseObject]）；
 /// - 书源 `enabledCookieJar` 开关透传到每一跳 [SourceRequest]：`true` 时由
 ///   客户端保存响应 `Set-Cookie`，`false` 时不保存但仍附带已有 Cookie；
 ///   connect 与 `get` / `post` 共用同一份响应头白名单
@@ -59,6 +66,21 @@ typedef JsHttpHostResolver = Future<List<String>> Function(String host);
 ///   脱敏字段（`url` / `statusCode` / `body` / `headers` / `contentType` /
 ///   `charset`）并额外补齐 `getBody()` / `code()` / `isSuccessful()` /
 ///   `toString()` 方法（见 [_describe]）；
+/// - `head(url[, headers[, timeoutMs]])` 与 `get` / `post` 返回同一只读响应
+///   对象形态；`headers` 接受对象或 JSON 对象文本（真实书源写
+///   `java.head(url, "{}", 3000)`），均按同一白名单/敏感头规则校验；`timeoutMs`
+///   为单次请求超时毫秒数，只能收紧桥默认超时，不能放宽上限；
+/// - `ajaxAll(urlList[, skipRateLimit])` 并发受限地批量执行 `java.ajax` 语义
+///   （同一目标校验、`url,{json}` 选项串、请求预算与响应限额），返回与输入
+///   等长且保序的正文文本数组；单项失败（校验拒绝、超时、传输失败、预算
+///   耗尽、响应超限）按空串占位，并经 `bridgeFor` 的 `onDenied` 上报脱敏
+///   错误码（成员名固定 `ajaxAll`）；
+/// - `ajaxTestAll(urlList[, timeoutMs[, skipRateLimit]])` 返回与输入等长的耗时
+///   毫秒数组（请求完成即记时；失败或超时按 `-1` 占位并上报 `ajaxTestAll`），
+///   `timeoutMs` 为每个 URL 的单次请求超时（只能收紧默认超时）；
+/// - 批量入口（`ajaxAll` / `ajaxTestAll`）的 `skipRateLimit` 仅为签名兼容：
+///   本桥没有任何全局限速器，参数不改变行为，非布尔值按 `invalid_request`
+///   拒绝；
 /// - `post` 只接受显式传入的 UTF-8 文本请求体且大小有界，不猜测内容类型、
 ///   不做隐式 JSON 编码；旧式注入（只有 GET 通道）下 `post` 明确拒绝，绝不
 ///   静默退化成 GET；
@@ -180,6 +202,9 @@ class JsHttpBridge {
   int _requestsUsed = 0;
   bool _closed = false;
 
+  /// 本次求值最近一次成功响应（`java.getStrResponse()` 的数据源）。
+  SourceResponse? _lastResponse;
+
   static const Duration defaultTimeout = Duration(seconds: 20);
   static const int defaultMaxRequestsPerEvaluation = 32;
   static const int defaultMaxResponseBytes = 2 * 1024 * 1024;
@@ -191,6 +216,9 @@ class JsHttpBridge {
 
   static const int maxOutputChars = 2 * 1024 * 1024;
 
+  /// `java.ajax` / `java.connect` 可选调用超时（毫秒）上限。
+  static const int maxCallTimeoutMs = 60 * 1000;
+
   /// 文本请求体上限（UTF-8 字节）：超出即拒绝，不截断、不重发。
   static const int maxRequestBodyBytes = 256 * 1024;
 
@@ -199,6 +227,12 @@ class JsHttpBridge {
 
   /// 单个请求头名或值的长度上限。
   static const int maxRequestHeaderLength = 1024;
+
+  /// 批量入口（`ajaxAll` / `ajaxTestAll`）单次调用允许的 URL 数量上限。
+  static const int maxBatchUrlCount = 32;
+
+  /// 批量入口的并发上限（同时在飞的请求数）。
+  static const int maxBatchConcurrency = 4;
 
   /// 允许书源设置的非敏感请求头（小写）。白名单之外一律拒绝。
   static const Set<String> _allowedRequestHeaders = <String>{
@@ -295,7 +329,11 @@ class JsHttpBridge {
   Future<SourceResponse> fetch(Uri target) =>
       _fetch(target, const _BridgeRequest(method: 'GET'));
 
-  Future<SourceResponse> _fetch(Uri target, _BridgeRequest spec) async {
+  Future<SourceResponse> _fetch(
+    Uri target,
+    _BridgeRequest spec, {
+    Duration? timeoutOverride,
+  }) async {
     if (_closed) {
       throw const JsHttpBridgeException('cancelled');
     }
@@ -305,9 +343,10 @@ class JsHttpBridge {
     }
     _requestsUsed++;
     final effectiveSpec = _withSourceHeaders(spec);
+    final budget = timeoutOverride ?? _resolveBudget(spec.timeout, timeout);
     final SourceResponse response;
     try {
-      response = await _transmit(target, effectiveSpec).timeout(timeout);
+      response = await _transmit(target, effectiveSpec).timeout(budget);
     } on TimeoutException {
       throw const JsHttpTimeoutException();
     } on JsHttpBridgeException {
@@ -321,7 +360,27 @@ class JsHttpBridge {
       throw JsHttpTransportException(_classifyTransportFailure(error));
     }
     _validateResponse(response);
+    _lastResponse = response;
     return response;
+  }
+
+  /// 超时预算求解：调用方显式指定的更短超时优先，但绝不超过桥默认超时
+  /// （`head` / `ajaxTestAll` 的 `timeout` 只能收紧，不能放宽上限）。
+  static Duration _resolveBudget(Duration? requested, Duration fallback) {
+    if (requested == null || requested >= fallback) return fallback;
+    return requested;
+  }
+
+  /// 本次求值最近一次成功响应的脱敏响应对象（`java.getStrResponse()` 数据源）。
+  ///
+  /// 与 `java.connect` 的返回结构一致（`url` / `statusCode` / `body` /
+  /// `headers` / `contentType` / `charset` 与 `getBody()` / `code()` /
+  /// `isSuccessful()` / `toString()`）；本次求值尚未成功完成任何请求时返回
+  /// null。响应头同样走 [JsSourceResponse.sanitizePublicHeaders] 白名单。
+  JSObject? lastResponseObject() {
+    final response = _lastResponse;
+    if (response == null) return null;
+    return _describe(response);
   }
 
   /// 合并书源静态请求头与请求级显式请求头（后者大小写不敏感覆盖同名项）。
@@ -336,6 +395,7 @@ class JsHttpBridge {
         method: spec.method,
         headers: _sourceHeaders,
         body: spec.body,
+        timeout: spec.timeout,
       );
     }
     final merged = <String, String>{..._sourceHeaders};
@@ -346,6 +406,7 @@ class JsHttpBridge {
       method: spec.method,
       headers: Map<String, String>.unmodifiable(merged),
       body: spec.body,
+      timeout: spec.timeout,
     );
   }
 
@@ -378,10 +439,12 @@ class JsHttpBridge {
     return Map<String, String>.unmodifiable(filtered);
   }
 
-  /// 映射 `java.ajax(url,{json})`、`java.connect(url)`、`java.get(url[, headers])`
-  /// 与 `java.post(url, body[, headers])` 到 JS 可调用回调。
+  /// 映射 `java.ajax(url,{json})`、`java.connect(url)`、`java.get(url[, headers])`、
+  /// `java.post(url, body[, headers])`、`java.head(url[, headers[, timeoutMs]])`、
+  /// `java.ajaxAll(urlList[, skipRateLimit])` 与
+  /// `java.ajaxTestAll(urlList[, timeoutMs[, skipRateLimit]])` 到 JS 可调用回调。
   ///
-  /// 四个入口共用同一份 [_fetch] 校验（目标合法性、静态公网校验、超时、
+  /// 所有入口共用同一份 [_fetch] 校验（目标合法性、静态公网校验、超时、
   /// 请求预算、响应体上限、3xx 逐跳跟随/拒绝；允许跨源目标，私网/本机仍
   /// 拒绝）；所有入口继承书源静态请求头，`get` /
   /// `post` 的显式头经白名单校验后覆盖同名书源头，`post` 必须显式传入有界
@@ -398,9 +461,16 @@ class JsHttpBridge {
   ///   敏感头）不进入返回结构；
   /// - `get` / `post` 返回只读响应对象（`body()` / `header(name)` /
   ///   `code()`），由 [_responseObject] 在响应通过全部校验后构造。
+  /// - `head` 返回与 `get` / `post` 同形态的只读响应对象（见 [_fetchHead]）；
+  ///   `headers` 兼容对象与 JSON 对象文本，`timeoutMs` 只能收紧默认超时；
+  /// - `ajaxAll` 返回与输入等长的正文数组（单项失败按空串占位并上报
+  ///   `ajaxAll`），`ajaxTestAll` 返回与输入等长的耗时毫秒数组（失败/超时为
+  ///   `-1` 并上报 `ajaxTestAll`）；两者并发受限、共用请求预算与全部校验
+  ///   （见 [_ajaxAll] / [_ajaxTestAll]）。
   ///
-  /// [onDenied] 只收到脱敏的 `(错误码, 固定成员名)`，用于响应头被剔除或
-  /// 响应不可公开时的诊断；不含 URL、头名、头值或正文片段。
+  /// [onDenied] 只收到脱敏的 `(错误码, 固定成员名)`，用于响应头被剔除、
+  /// 响应不可公开或批量入口单项失败时的诊断；不含 URL、头名、头值或正文
+  /// 片段。
   Future<Object?> Function(List<Object?>) bridgeFor(
     String name, {
     void Function(String code, String member)? onDenied,
@@ -410,11 +480,17 @@ class JsHttpBridge {
         case 'ajax':
           return _truncate((await _fetchAjax(args)).body);
         case 'connect':
-          return _describe(await fetch(_argumentAt(args, 0)));
+          return _describe(await _fetchConnect(args));
         case 'get':
           return _responseObject(await _fetchCustom('GET', args), onDenied);
         case 'post':
           return _responseObject(await _fetchCustom('POST', args), onDenied);
+        case 'head':
+          return _responseObject(await _fetchHead(args), onDenied);
+        case 'ajaxAll':
+          return _ajaxAll(args, onDenied);
+        case 'ajaxTestAll':
+          return _ajaxTestAll(args, onDenied);
         default:
           throw const JsHttpBridgeException('unsupported_bridge');
       }
@@ -434,11 +510,21 @@ class JsHttpBridge {
   /// 选项串存在且选项与书源静态头都没有 `Referer` 时，用 [baseUri] 兜底
   /// 一个 `referer`；无选项串的旧式 `java.ajax(url)` 调用完全继承原行为，
   /// 不追加任何请求头。
-  Future<SourceResponse> _fetchAjax(List<Object?> args) async {
+  Future<SourceResponse> _fetchAjax(
+    List<Object?> args, {
+    Duration? requestTimeout,
+  }) async {
+    if (args.length > 2) {
+      throw const JsHttpBridgeException('invalid_request');
+    }
     final raw = args.isNotEmpty ? args[0] : null;
     if (raw is! String) {
       throw const JsHttpBridgeException('invalid_request');
     }
+    final callTimeout = args.length > 1
+        ? _parseCallTimeout(args[1])
+        : null;
+    final effectiveTimeout = callTimeout ?? requestTimeout;
     final parsed = _splitAjaxOptionString(raw);
     var headers = parsed.headers;
     if (parsed.hasOptions &&
@@ -455,7 +541,42 @@ class JsHttpBridge {
     return _fetch(
       resolve(parsed.url),
       _BridgeRequest(method: 'GET', headers: headers),
+      timeoutOverride: effectiveTimeout,
     );
+  }
+
+  /// 执行 `java.connect(url, header?, callTimeout?)`：目标、请求头与超时
+  /// 都走与 `ajax` / `get` / `post` 相同的校验（白名单头、公网目标、逐跳
+  /// 重定向、请求预算与响应体上限）。返回脱敏响应结构见 [_describe]。
+  Future<SourceResponse> _fetchConnect(List<Object?> args) async {
+    if (args.length > 3) {
+      throw const JsHttpBridgeException('invalid_request');
+    }
+    final target = _argumentAt(args, 0);
+    final headers = args.length > 1
+        ? _parseRequestHeaders(args[1])
+        : const <String, String>{};
+    final timeoutOverride = args.length > 2
+        ? _parseCallTimeout(args[2])
+        : null;
+    return _fetch(
+      target,
+      _BridgeRequest(method: 'GET', headers: headers),
+      timeoutOverride: timeoutOverride,
+    );
+  }
+
+  /// 解析可选的调用超时（毫秒）：null / 缺失表示不覆盖；非有限数字、非正数
+  /// 或超过 [maxCallTimeoutMs] 按 `invalid_request` 拒绝，不猜测单位。
+  static Duration? _parseCallTimeout(Object? raw) {
+    if (raw == null) return null;
+    if (raw is! num || !raw.isFinite) {
+      throw const JsHttpBridgeException('invalid_request');
+    }
+    if (raw <= 0 || raw > maxCallTimeoutMs) {
+      throw const JsHttpBridgeException('invalid_request');
+    }
+    return Duration(milliseconds: raw.round());
   }
 
   /// 解析 Legado `java.ajax` 的 `url,{json}` 尾随选项串。
@@ -597,6 +718,195 @@ class JsHttpBridge {
       target,
       _BridgeRequest(method: method, headers: headers, body: body),
     );
+  }
+
+  /// 执行 `java.head(url[, headers[, timeoutMs]])`：HEAD 请求。
+  ///
+  /// 返回与 `get` / `post` 同形态的只读响应对象（`body()` / `header(name)` /
+  /// `code()`，见 [buildJsSourceResponseObject]）；headers 缺省为空表，对象
+  /// 按同一白名单/敏感头规则校验，也接受 JSON 对象文本（Legado 书源常见
+  /// `java.head(url, "{}", 3000)`）；timeout 为单次请求超时毫秒数，只能收紧
+  /// 桥默认超时（见 [_parseTimeoutMillis]）。
+  Future<SourceResponse> _fetchHead(List<Object?> args) async {
+    final target = _argumentAt(args, 0);
+    final headers = _parseHeadHeaders(args.length > 1 ? args[1] : null);
+    final requestTimeout = _parseTimeoutMillis(
+      args.length > 2 ? args[2] : null,
+    );
+    return _fetch(
+      target,
+      _BridgeRequest(method: 'HEAD', headers: headers, timeout: requestTimeout),
+    );
+  }
+
+  /// 执行 `java.ajaxAll(urlList[, skipRateLimit])`：批量请求返回正文数组。
+  ///
+  /// 每个 URL 走与 `java.ajax` 完全相同的解析与校验（`url,{json}` 选项串、
+  /// 目标合法性、静态公网校验、逐跳重定向、请求预算与响应限额），并发度受
+  /// [maxBatchConcurrency] 限制，返回数组与输入等长且保序。单项失败（校验
+  /// 拒绝、超时、传输失败、预算耗尽、响应超限）按空串占位并把脱敏错误码经
+  /// [onDenied] 上报（成员名固定 `ajaxAll`），不中断其余项。
+  ///
+  /// [skipRateLimit] 仅为签名兼容：本桥没有全局限速器，参数不改变行为；
+  /// 非布尔值按 `invalid_request` 拒绝。
+  Future<List<Object?>> _ajaxAll(
+    List<Object?> args,
+    void Function(String code, String member)? onDenied,
+  ) async {
+    final urls = _parseBatchUrls(args.isNotEmpty ? args[0] : null);
+    _validateBatchFlag(args.length > 1 ? args[1] : null);
+    return _runBatch<String>(urls, (String url) async {
+      try {
+        final response = await _fetchAjax(<Object?>[url]);
+        return _truncate(response.body);
+      } on JsHttpBridgeException catch (error) {
+        _reportDenied(onDenied, error.diagnosticCode, 'ajaxAll');
+        return '';
+      } catch (_) {
+        _reportDenied(onDenied, RuleDiagnosticCode.jsException, 'ajaxAll');
+        return '';
+      }
+    });
+  }
+
+  /// 执行 `java.ajaxTestAll(urlList[, timeoutMs[, skipRateLimit]])`：批量测速。
+  ///
+  /// 每个 URL 走与 `java.ajax` 相同的解析与校验；返回与输入等长的耗时毫秒
+  /// 数组（请求完成即记时），失败或超时项按 `-1` 占位并经 [onDenied] 上报
+  /// 脱敏错误码（成员名固定 `ajaxTestAll`）。`timeoutMs` 为每个 URL 的单次
+  /// 请求超时（只能收紧桥默认超时）；`skipRateLimit` 与 `ajaxAll` 同义（本桥
+  /// 无请求限速器，参数不改变行为）。
+  Future<List<Object?>> _ajaxTestAll(
+    List<Object?> args,
+    void Function(String code, String member)? onDenied,
+  ) async {
+    final urls = _parseBatchUrls(args.isNotEmpty ? args[0] : null);
+    final requestTimeout = _parseTimeoutMillis(
+      args.length > 1 ? args[1] : null,
+    );
+    _validateBatchFlag(args.length > 2 ? args[2] : null);
+    return _runBatch<Object>(urls, (String url) async {
+      final stopwatch = Stopwatch()..start();
+      try {
+        await _fetchAjax(<Object?>[url], requestTimeout: requestTimeout);
+        return stopwatch.elapsedMilliseconds;
+      } on JsHttpBridgeException catch (error) {
+        _reportDenied(onDenied, error.diagnosticCode, 'ajaxTestAll');
+        return -1;
+      } catch (_) {
+        _reportDenied(onDenied, RuleDiagnosticCode.jsException, 'ajaxTestAll');
+        return -1;
+      } finally {
+        stopwatch.stop();
+      }
+    });
+  }
+
+  /// 解析批量入口的 URL 列表：必须是数组，元素全部为字符串，数量受
+  /// [maxBatchUrlCount] 限制。
+  static List<String> _parseBatchUrls(Object? raw) {
+    if (raw is! List) {
+      throw const JsHttpBridgeException('invalid_request');
+    }
+    if (raw.length > maxBatchUrlCount) {
+      throw const JsHttpBridgeException('request_limit');
+    }
+    final urls = <String>[];
+    for (final item in raw) {
+      if (item is! String) {
+        throw const JsHttpBridgeException('invalid_request');
+      }
+      urls.add(item);
+    }
+    return urls;
+  }
+
+  /// 校验 `skipRateLimit` 开关：缺省/null 视作 false，只接受布尔值。
+  static void _validateBatchFlag(Object? raw) {
+    if (raw == null || raw is bool) return;
+    throw const JsHttpBridgeException('invalid_request');
+  }
+
+  /// 解析可选毫秒超时（`head` / `ajaxTestAll` 的 timeout 参数）。
+  ///
+  /// 缺省/null 返回 null（用桥默认超时）；只接受有限正数（数字或纯数字
+  /// 字符串，按毫秒解释）；不小于桥默认超时一律收紧到 [timeout]（脚本不能
+  /// 借该参数放宽全局超时上限）；类型或取值非法按 `invalid_request` 拒绝。
+  Duration? _parseTimeoutMillis(Object? raw) {
+    if (raw == null) return null;
+    final double millis;
+    if (raw is num) {
+      millis = raw.toDouble();
+    } else if (raw is String) {
+      millis = double.tryParse(raw.trim()) ?? double.nan;
+    } else {
+      throw const JsHttpBridgeException('invalid_request');
+    }
+    if (!millis.isFinite || millis <= 0) {
+      throw const JsHttpBridgeException('invalid_request');
+    }
+    if (millis >= timeout.inMilliseconds) return timeout;
+    return Duration(milliseconds: millis.ceil());
+  }
+
+  /// `java.head` 的 headers 参数：缺省/null 或空串 → 空表；对象 → 白名单
+  /// 校验；兼容 Legado 书源的 JSON 对象文本写法（如 `java.head(url, "{}",
+  /// 3000)`），解析后走同一白名单/敏感头校验，非法 JSON 或非对象按
+  /// `header_not_allowed` 拒绝。
+  static Map<String, String> _parseHeadHeaders(Object? raw) {
+    if (raw == null) return const <String, String>{};
+    if (raw is String) {
+      final text = raw.trim();
+      if (text.isEmpty) return const <String, String>{};
+      final decoded = _tryDecodeJsonObject(text);
+      if (decoded == null) {
+        throw const JsHttpBridgeException('header_not_allowed');
+      }
+      return _parseRequestHeaders(decoded);
+    }
+    return _parseRequestHeaders(raw);
+  }
+
+  /// 有界并发执行批量任务：结果按输入顺序返回；任务自身负责错误处理
+  /// （异常应转成占位值），本方法只负责调度与保序。
+  static Future<List<T>> _runBatch<T>(
+    List<String> items,
+    Future<T> Function(String item) task,
+  ) async {
+    final results = List<T?>.filled(items.length, null);
+    var cursor = 0;
+    Future<void> worker() async {
+      while (true) {
+        final index = cursor;
+        if (index >= items.length) return;
+        cursor = index + 1;
+        results[index] = await task(items[index]);
+      }
+    }
+
+    final concurrency = items.length < maxBatchConcurrency
+        ? items.length
+        : maxBatchConcurrency;
+    final workers = <Future<void>>[
+      for (var i = 0; i < concurrency; i++) worker(),
+    ];
+    await Future.wait(workers);
+    return <T>[for (final result in results) result as T];
+  }
+
+  /// 脱敏上报批量入口的单项失败：只传错误码与固定成员名，回调异常不影响
+  /// 其余项。
+  static void _reportDenied(
+    void Function(String code, String member)? onDenied,
+    String code,
+    String member,
+  ) {
+    if (onDenied == null) return;
+    try {
+      onDenied(code, member);
+    } catch (_) {
+      // 诊断回调异常不影响批量结果。
+    }
   }
 
   /// `connect` 的脱敏返回结构：字段固定，`headers` 走 `get` / `post` 同一
@@ -861,7 +1171,10 @@ class JsHttpBridge {
   /// 不再要求与书源基址同源：Legado 的 `java.ajax` 允许脚本请求任意公网
   /// 地址（CDN、图床、独立 API 等），同源硬约束会让真实书源直接失败；
   /// 私网/本机拒绝这一安全基线保持不变。
-  static void _validateTargetUri(Uri target, {required bool requirePublicHost}) {
+  static void _validateTargetUri(
+    Uri target, {
+    required bool requirePublicHost,
+  }) {
     if (!_isHttpScheme(target.scheme) ||
         target.host.isEmpty ||
         target.userInfo.isNotEmpty ||
@@ -1055,11 +1368,16 @@ class _BridgeRequest {
     required this.method,
     this.headers = const <String, String>{},
     this.body,
+    this.timeout,
   });
 
   final String method;
   final Map<String, String> headers;
   final String? body;
+
+  /// 本次请求的显式超时（仅 `head` / `ajaxTestAll` 传入）：只收紧默认超时，
+  /// 不放宽上限（见 [JsHttpBridge._resolveBudget]）。
+  final Duration? timeout;
 }
 
 class _ClientSender {
@@ -1096,8 +1414,9 @@ class _ClientSender {
   /// （[timeout]），超时与请求预算都不因跳转重置。
   Future<SourceResponse> send(Uri target, _BridgeRequest spec) async {
     final clock = Stopwatch()..start();
+    final budget = JsHttpBridge._resolveBudget(spec.timeout, timeout);
     try {
-      return await _sendFollowingRedirects(target, spec, clock);
+      return await _sendFollowingRedirects(target, spec, clock, budget);
     } on TimeoutException {
       throw const JsHttpTimeoutException();
     } finally {
@@ -1113,13 +1432,14 @@ class _ClientSender {
     Uri target,
     _BridgeRequest spec,
     Stopwatch clock,
+    Duration budget,
   ) async {
     var currentUri = target;
     var currentSpec = spec;
     var redirects = 0;
     final visited = <String>{target.toString()};
     while (true) {
-      final response = await _sendHop(currentUri, currentSpec, clock);
+      final response = await _sendHop(currentUri, currentSpec, clock, budget);
       final status = response.statusCode;
       if (status < 300 || status >= 400) {
         return response;
@@ -1198,7 +1518,12 @@ class _ClientSender {
     } else if (status != 307 && status != 308) {
       body = null;
     }
-    return _BridgeRequest(method: method, headers: spec.headers, body: body);
+    return _BridgeRequest(
+      method: method,
+      headers: spec.headers,
+      body: body,
+      timeout: spec.timeout,
+    );
   }
 
   /// 单跳发送：只做目标合法性与静态公网校验，不 pin，DNS 解析交给系统。
@@ -1206,12 +1531,13 @@ class _ClientSender {
     Uri target,
     _BridgeRequest spec,
     Stopwatch clock,
+    Duration budget,
   ) async {
     _ensureActive();
     JsHttpBridge._validateTargetUri(target, requirePublicHost: true);
     // 发送前再检查一次取消状态。
     _ensureActive();
-    final remaining = _remaining(clock);
+    final remaining = _remaining(clock, budget);
     final request = SourceRequest(
       url: target.toString(),
       method: spec.method,
@@ -1229,8 +1555,8 @@ class _ClientSender {
   }
 
   /// 剩余预算；耗尽即视为超时，避免把非正时长交给下游。
-  Duration _remaining(Stopwatch clock) {
-    final remaining = timeout - clock.elapsed;
+  Duration _remaining(Stopwatch clock, Duration budget) {
+    final remaining = budget - clock.elapsed;
     if (remaining <= Duration.zero) {
       throw const JsHttpTimeoutException();
     }

@@ -11,6 +11,10 @@ import '../../../core/parser/content_blocks.dart';
 import '../../../core/parser/source_dispatch.dart';
 import '../data/reader_controller.dart';
 import '../data/reader_image_cache.dart';
+import '../data/reader_image_headers.dart';
+import '../data/reader_image_offline_store.dart';
+import '../data/reader_image_service.dart';
+import '../data/reader_image_uri.dart';
 import '../data/reader_models.dart';
 import '../data/reader_settings.dart';
 import 'image_rotation_state.dart';
@@ -38,6 +42,7 @@ class ImageReaderPage extends StatelessWidget {
     this.onPaperPreferencesChanged,
     this.imageLoader,
     this.imageCache,
+    this.imageService,
     this.onReachedEnd,
     this.allowTrialAdd = true,
   });
@@ -57,6 +62,9 @@ class ImageReaderPage extends StatelessWidget {
   /// 漫画图片磁盘缓存。提供后，http(s) 图片先查磁盘、未命中再下载并写盘；
   /// 省略时保持原有的网络图片加载行为。
   final ReaderImageCache? imageCache;
+
+  /// 统一图片服务单例（应用外壳注入）；省略时由 [ReaderPage] 兼容自建。
+  final ReaderImageService? imageService;
 
   /// 图文流滚动接近底部时触发一次，直到滚离底部或内容高度变化后才再次触发。
   final VoidCallback? onReachedEnd;
@@ -80,6 +88,7 @@ class ImageReaderPage extends StatelessWidget {
       onPaperPreferencesChanged: onPaperPreferencesChanged,
       imageLoader: imageLoader,
       imageCache: imageCache,
+      imageService: imageService,
       allowTrialAdd: allowTrialAdd,
     );
     if (imageCache == null && onReachedEnd == null) return reader;
@@ -174,6 +183,11 @@ class ReaderImageFlow extends StatefulWidget {
     required this.onZoomChanged,
     this.imageLoader,
     this.imageCache,
+    this.imageService,
+    this.bookId,
+    this.sourceHeaders,
+    this.sourceHost,
+    this.sourceUrl,
     this.onReachedEnd,
     this.fallbackFocusNode,
     this.chapterUrl,
@@ -193,6 +207,22 @@ class ReaderImageFlow extends StatefulWidget {
   final ValueChanged<double> onZoomChanged;
   final ReaderImageLoader? imageLoader;
   final ReaderImageCache? imageCache;
+
+  /// 统一图片服务（离线固定层 → 可淘汰层 → 网络）。省略时若注入了
+  /// [imageCache] 则以其内部创建一个；两者都省略时保持原有图片加载行为。
+  final ReaderImageService? imageService;
+
+  /// 当前书籍 id，用于 [bookHashOf] 作用域命中离线固定层。
+  final String? bookId;
+
+  /// 书源请求头（白名单 Referer/User-Agent/Cookie 由 [buildImageRequestHeaders] 过滤）。
+  final Map<String, String>? sourceHeaders;
+
+  /// 书源 host，用于 Cookie 同源判断。
+  final String? sourceHost;
+
+  /// 书源地址（完整 URL），与 [chapterUrl] 一起做 Cookie 的严格同源判断。
+  final String? sourceUrl;
   final VoidCallback? onReachedEnd;
   final FocusNode? fallbackFocusNode;
   final String? chapterUrl;
@@ -258,6 +288,9 @@ class _FlowImage {
   /// first successful layout adopts the chapter angle without resetting zoom.
   bool rotationApplied = false;
 
+  /// 用户点了「重试」：下一次取图绕过内存负缓存。
+  bool forceRetry = false;
+
   /// Horizontal scroll position when the zoomed image is wider than the column.
   final ScrollController horizontalScroll = ScrollController();
 
@@ -307,6 +340,7 @@ class _ReaderImageFlowState extends State<ReaderImageFlow> {
   bool _endNotified = false;
   double? _endExtent;
   ReaderImageCache? _scopeImageCache;
+  ReaderImageService? _fallbackImageService;
   VoidCallback? _scopeOnReachedEnd;
   double? _restoreFraction;
   double _pinchDistance = 0;
@@ -320,6 +354,22 @@ class _ReaderImageFlowState extends State<ReaderImageFlow> {
   ImageRotationState get _rotation => widget.rotationState ?? _ownRotation;
 
   ReaderImageCache? get _imageCache => widget.imageCache ?? _scopeImageCache;
+
+  /// 本次取图使用的统一图片服务：优先外部注入，否则以注入/自建的
+  /// [ReaderImageCache] 内部创建一个（兼容单独使用与测试）。
+  ReaderImageService? get _imageService {
+    final injected = widget.imageService;
+    if (injected != null) return injected;
+    final cache = _imageCache;
+    if (cache == null) return null;
+    // 自建服务只复用注入的磁盘缓存，离线固定层用默认根目录：此处读不到
+    // 应用级固定层配额（默认根目录由 path_provider 解析），固定层不可用时
+    // 由 [_loadImageFromService] 的 try/catch 降级为可淘汰层/网络，不改变行为。
+    return _fallbackImageService ??= ReaderImageService(
+      evictableCache: cache,
+      offlineStore: ReaderImageOfflineStore(),
+    );
+  }
 
   VoidCallback? get _onReachedEnd => widget.onReachedEnd ?? _scopeOnReachedEnd;
 
@@ -566,13 +616,13 @@ class _ReaderImageFlowState extends State<ReaderImageFlow> {
       _drainQueue();
       return;
     }
-    final cache = _imageCache;
+    final service = _imageService;
     final cacheUri =
-        widget.imageLoader == null && cache != null && !widget.offlineReplay
-        ? _cacheableImageUri(image.block, widget.chapterUrl)
+        widget.imageLoader == null && service != null && !widget.offlineReplay
+        ? cacheableImageUri(image.block, widget.chapterUrl ?? '')
         : null;
     if (cacheUri != null) {
-      _loadCachedImage(image, cacheUri, cache!);
+      _loadImageFromService(image, cacheUri, service!);
       return;
     }
     try {
@@ -605,56 +655,90 @@ class _ReaderImageFlowState extends State<ReaderImageFlow> {
     }
   }
 
-  /// 先查磁盘缓存，命中直接读本地文件；未命中则下载字节、写盘后展示。
-  Future<void> _loadCachedImage(
+  /// 统一图片服务取图：先查离线固定层（整本下载固定保存的图，按 bookHash
+  /// 作用域命中），再交给 [ReaderImageService.ensure]（可淘汰层 → 负缓存 →
+  /// 网络 → 写可淘汰层）。阅读页取图写入可淘汰层，不写离线固定层。
+  ///
+  /// 离线固定层命中后先读文件字节并用 [isSupportedImageBytes] 校验：文件为空、
+  /// 损坏或读取失败时视作未命中，继续走 [ReaderImageService.ensure]（可淘汰层
+  /// → 网络）；ensure 成功后用合法字节覆盖修复坏 pin（修复失败不影响本次渲染）。
+  Future<void> _loadImageFromService(
     _FlowImage image,
     Uri uri,
-    ReaderImageCache cache,
+    ReaderImageService service,
   ) async {
     try {
-      final cached = await cache.lookup(uri);
-      if (!mounted || _activeImage != image) return;
-      if (cached != null) {
-        _resolveImage(image, FileImage(cached));
-        return;
+      // 用户点了「重试」：负缓存绕过只对本次取图生效一次。
+      final ignoreNegativeCache = image.forceRetry;
+      image.forceRetry = false;
+      final bookId = widget.bookId?.trim() ?? '';
+      final bookHash = bookId.isEmpty ? null : bookHashOf(bookId);
+      var pinnedCorrupt = false;
+      if (bookHash != null) {
+        try {
+          final pinned = await service.offlineStore.lookup(bookHash, uri);
+          if (!mounted || _activeImage != image) return;
+          if (pinned != null) {
+            final pinnedBytes = await _readPinnedBytes(pinned);
+            if (!mounted || _activeImage != image) return;
+            if (pinnedBytes != null && isSupportedImageBytes(pinnedBytes)) {
+              _resolveImage(image, MemoryImage(pinnedBytes));
+              return;
+            }
+            // 命中的是空文件/损坏文件：视作未命中，后续用 ensure 取图并修复 pin。
+            pinnedCorrupt = true;
+          }
+        } catch (_) {
+          // 离线固定层不可用时回退到可淘汰层/网络。
+        }
       }
-      final bytes = await _downloadImageBytes(uri, image.block.referer.trim());
+      final pageUri = Uri.tryParse(widget.chapterUrl ?? '');
+      final sourceUri = Uri.tryParse(widget.sourceUrl ?? '');
+      final headers = buildImageRequestHeaders(
+        targetUri: uri,
+        sourceHeaders: widget.sourceHeaders ?? const <String, String>{},
+        blockReferer: image.block.referer,
+        sourceHost: widget.sourceHost ?? '',
+        pageHost: pageUri?.host ?? '',
+        sourceUri: sourceUri,
+        pageUri: pageUri,
+      );
+      final result = await service.ensure(
+        uri,
+        headers,
+        bookHash: bookHash,
+        tier: ImageTier.evictable,
+        ignoreNegativeCache: ignoreNegativeCache,
+      );
       if (!mounted || _activeImage != image) return;
-      if (bytes == null || bytes.isEmpty) {
+      final bytes = result.bytes;
+      if (!result.success || bytes == null || bytes.isEmpty) {
         _completeImage(image);
         return;
       }
-      try {
-        await cache.put(uri, bytes);
-      } catch (_) {
-        // 写盘失败不影响本次展示。
+      if (pinnedCorrupt && bookHash != null) {
+        try {
+          // 覆盖修复损坏/空的离线固定文件；修复失败不影响本次渲染。
+          await service.offlineStore.pin(bookHash, uri, bytes);
+        } catch (_) {
+          // 修复失败忽略。
+        }
+        if (!mounted || _activeImage != image) return;
       }
-      if (!mounted || _activeImage != image) return;
       _resolveImage(image, MemoryImage(bytes));
     } catch (_) {
       _completeImage(image);
     }
   }
 
-  Future<Uint8List?> _downloadImageBytes(Uri uri, String referer) async {
-    final client = HttpClient();
+  /// 读取离线固定层文件字节；空文件或读取失败返回 null（视作未命中）。
+  Future<Uint8List?> _readPinnedBytes(File file) async {
     try {
-      final request = await client.getUrl(uri);
-      if (referer.isNotEmpty) {
-        request.headers.set(HttpHeaders.refererHeader, referer);
-      }
-      final response = await request.close();
-      if (response.statusCode < 200 || response.statusCode >= 300) {
-        await response.drain<void>();
-        return null;
-      }
-      final builder = BytesBuilder(copy: false);
-      await for (final chunk in response) {
-        builder.add(chunk);
-      }
-      return builder.takeBytes();
-    } finally {
-      client.close(force: true);
+      final bytes = await file.readAsBytes();
+      if (bytes.isEmpty) return null;
+      return bytes;
+    } catch (_) {
+      return null;
     }
   }
 
@@ -707,6 +791,7 @@ class _ReaderImageFlowState extends State<ReaderImageFlow> {
     widget.fallbackFocusNode?.requestFocus();
     setState(() {
       image.state = _ImageState.waiting;
+      image.forceRetry = true;
       _retries.add(image);
     });
     _drainQueue();
@@ -1032,23 +1117,4 @@ ImageProvider<Object> _defaultImage(
   }
   if (!uri.hasScheme && !uri.hasAuthority) return AssetImage(src);
   throw const FormatException('图片地址无法加载');
-}
-
-/// 解析出可走磁盘缓存的 http(s) 图片地址；其它形式返回 null，保持原加载路径。
-Uri? _cacheableImageUri(ContentBlock block, String? chapterUrl) {
-  if (block.intendedError) return null;
-  final src = block.src.trim();
-  if (src.isEmpty) return null;
-  final uri = Uri.tryParse(src);
-  if (uri == null || uri.scheme == 'data') return null;
-  if (block.encoding.trim().toLowerCase() == 'base64' && !uri.hasScheme) {
-    return null;
-  }
-  final base = chapterUrl == null ? null : Uri.tryParse(chapterUrl);
-  final address = !uri.hasScheme && base != null ? base.resolveUri(uri) : uri;
-  if ((address.scheme == 'http' || address.scheme == 'https') &&
-      address.hasAuthority) {
-    return address;
-  }
-  return null;
 }

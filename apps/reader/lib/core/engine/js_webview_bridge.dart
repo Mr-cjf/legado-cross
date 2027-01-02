@@ -4,7 +4,14 @@
 /// - 只接受**调用方已经加载好的**页面 HTML：支持 `webView(html, url)` 与
 ///   `webView(html, url, js)` 两种签名，`html` 必须是类型为 `String` 的非空白
 ///   文本。第一参为 `null` / `undefined`（Legado 里表示"按 URL 联网加载"）时
-///   一律拒绝：本桥不发起任何网络请求，也不返回伪造的页面冒充渲染成功。
+///   走受限联网加载：要求注入的适配器实现 [SourceWebViewUrlLoader] 且声明
+///   支持，否则以 `E_CAPABILITY_UNSUPPORTED` 拒绝；不返回伪造的页面冒充
+///   渲染成功。第 4 参 `cacheFirst` 只作缓存优先提示传给适配器。
+/// - `java.webViewGetSource(url[, js[, cacheFirst]])`：联网加载并返回页面
+///   源码（有脚本时返回脚本结果）；`java.webViewGetOverrideUrl(url[, js[,
+///   cacheFirst]])`：联网加载并返回观测到的重定向 URL（未观测到重定向时
+///   返回解析后的原地址）。两者沿用与 `webView` 相同的同源 / 公网 / 渲染
+///   预算校验。
 /// - `url` 是渲染用的页面基准地址，允许绝对 http(s) 地址或相对路径；解析后
 ///   必须与当前书源来源（[sourceUri]）同 scheme / 规范化 host / 有效端口，
 ///   且不得含 userinfo 或控制字符。跨源或畸形地址按
@@ -27,6 +34,7 @@
 library;
 
 import 'dart:async';
+
 import '../contracts/rule_engine.dart';
 import '../contracts/source_web_view.dart';
 
@@ -66,6 +74,12 @@ class JsWebViewBridge {
 
   /// JS 侧成员名；诊断只上报该静态名，不含参数。
   static const String memberName = 'webView';
+
+  /// `java.webViewGetSource` 的成员名。
+  static const String getSourceMemberName = 'webViewGetSource';
+
+  /// `java.webViewGetOverrideUrl` 的成员名。
+  static const String getOverrideUrlMemberName = 'webViewGetOverrideUrl';
 
   /// 单次渲染的默认超时（沿用 WebView 契约的默认值）。
   static const Duration defaultRenderTimeout =
@@ -112,35 +126,47 @@ class JsWebViewBridge {
   }
 
   /// `JsAsyncHandler` 实现：一次调用最多渲染一次，失败只拒绝 Promise。
+  ///
+  /// 支持 `webView(html, url[, js[, cacheFirst]])`：`html` 为非空白 String 时
+  /// 渲染调用方已加载的 HTML；`html` 为 `null` / `undefined` 时按 `url` 走
+  /// 受限联网加载（需适配器实现 [SourceWebViewUrlLoader]）。
   Future<Object?> handle(List<Object?> args) async {
     if (_closed) {
       _reject(RuleDiagnosticCode.cancelled);
     }
-    // 只支持 2 参与 3 参；0/1 参（没有已加载 HTML）与 4 参以上属于未支持签名。
-    if (args.length < 2 || args.length > 3) {
+    // 只支持 2–4 参；0/1 参（没有 URL）与 5 参以上属于未支持签名。
+    if (args.length < 2 || args.length > 4) {
       _reject(RuleDiagnosticCode.capabilityUnsupported);
     }
     if (!webView.isSupported) {
       _reject(RuleDiagnosticCode.capabilityUnsupported);
     }
-    if (_renders >= maxRendersPerEvaluation) {
-      _reject(RuleDiagnosticCode.resourceLimit);
+    final urlArg = args[1];
+    if (urlArg is! String) {
+      _reject(RuleDiagnosticCode.jsException);
     }
-
+    final script = _scriptArg(args.length >= 3 ? args[2] : null);
+    final cacheFirst = _cacheFirstArg(args.length == 4 ? args[3] : null);
     final htmlArg = args[0];
+    if (htmlArg == null) {
+      // Legado 的 `webView(null, url, js, cacheFirst)` 形态：联网加载页面。
+      return _loadForScript(
+        _resolveBaseUrl(urlArg),
+        script: script,
+        cacheFirst: cacheFirst,
+        member: memberName,
+      );
+    }
     if (htmlArg is! String || htmlArg.trim().isEmpty) {
-      // 含 Legado 的 `webView(null, url, js)` 形态：需要联网加载页面，不提供。
       _reject(RuleDiagnosticCode.jsException);
     }
     if (sourceWebViewUtf8Bytes(htmlArg) > SourceWebViewLimits.maxHtmlBytes) {
       _reject(RuleDiagnosticCode.resourceLimit);
     }
-    final urlArg = args[1];
-    if (urlArg is! String) {
-      _reject(RuleDiagnosticCode.jsException);
+    if (_renders >= maxRendersPerEvaluation) {
+      _reject(RuleDiagnosticCode.resourceLimit);
     }
     final baseUrl = _resolveBaseUrl(urlArg);
-    final script = _scriptArg(args.length == 3 ? args[2] : null);
 
     _renders++;
     final SourceWebViewResult result;
@@ -179,12 +205,143 @@ class JsWebViewBridge {
     return scriptResult;
   }
 
+  /// `java.webViewGetSource(url[, js[, cacheFirst]])` 实现：联网加载并返回
+  /// 页面源码（有脚本时返回脚本结果）。
+  Future<Object?> handleGetSource(List<Object?> args) async {
+    final loaded = await _loadMember(getSourceMemberName, args);
+    if (loaded.script == null) {
+      final html = loaded.result.html;
+      if (html.trim().isEmpty) {
+        _reject(RuleDiagnosticCode.jsException, member: getSourceMemberName);
+      }
+      return html;
+    }
+    return loaded.result.result;
+  }
+
+  /// `java.webViewGetOverrideUrl(url[, js[, cacheFirst]])` 实现：联网加载并
+  /// 返回观测到的重定向 URL；未观测到重定向时返回解析后的原地址。
+  Future<Object?> handleGetOverrideUrl(List<Object?> args) async {
+    final loaded = await _loadMember(getOverrideUrlMemberName, args);
+    final override = loaded.result.overrideUrl;
+    if (override != null && override.trim().isNotEmpty) {
+      return override;
+    }
+    return loaded.target.toString();
+  }
+
+  /// `webViewGetSource` / `webViewGetOverrideUrl` 共用的参数解析与联网加载。
+  Future<({Uri target, String? script, SourceWebViewLoadResult result})>
+  _loadMember(String member, List<Object?> args) async {
+    if (_closed) {
+      _reject(RuleDiagnosticCode.cancelled, member: member);
+    }
+    if (args.isEmpty || args.length > 3) {
+      _reject(RuleDiagnosticCode.capabilityUnsupported, member: member);
+    }
+    if (!webView.isSupported) {
+      _reject(RuleDiagnosticCode.capabilityUnsupported, member: member);
+    }
+    final urlArg = args[0];
+    if (urlArg is! String) {
+      _reject(RuleDiagnosticCode.jsException, member: member);
+    }
+    final target = _resolveBaseUrl(urlArg, member: member);
+    final script = _scriptArg(
+      args.length >= 2 ? args[1] : null,
+      member: member,
+    );
+    final cacheFirst = _cacheFirstArg(
+      args.length == 3 ? args[2] : null,
+      member: member,
+    );
+    final result = await _loadUrl(
+      target,
+      script: script,
+      cacheFirst: cacheFirst,
+      member: member,
+    );
+    return (target: target, script: script, result: result);
+  }
+
+  /// 联网加载并按脚本有无投影返回值（`webView` 的 null-html 形态与
+  /// `webViewGetSource` 共用）：无脚本返回 HTML（非空校验），有脚本返回脚本
+  /// 结果（可为 null）。
+  Future<Object?> _loadForScript(
+    Uri target, {
+    required String? script,
+    required bool cacheFirst,
+    required String member,
+  }) async {
+    final loaded = await _loadUrl(
+      target,
+      script: script,
+      cacheFirst: cacheFirst,
+      member: member,
+    );
+    if (script == null) {
+      final html = loaded.html;
+      if (html.trim().isEmpty) {
+        _reject(RuleDiagnosticCode.jsException, member: member);
+      }
+      return html;
+    }
+    return loaded.result;
+  }
+
+  /// 受限联网加载：要求适配器实现 [SourceWebViewUrlLoader] 且声明支持；
+  /// 沿用渲染预算与超时，失败按稳定错误码脱敏拒绝。
+  Future<SourceWebViewLoadResult> _loadUrl(
+    Uri target, {
+    required String? script,
+    required bool cacheFirst,
+    required String member,
+  }) async {
+    final loader = webView is SourceWebViewUrlLoader
+        ? webView as SourceWebViewUrlLoader
+        : null;
+    if (loader == null || !loader.supportsUrlLoad) {
+      _reject(RuleDiagnosticCode.capabilityUnsupported, member: member);
+    }
+    if (_renders >= maxRendersPerEvaluation) {
+      _reject(RuleDiagnosticCode.resourceLimit, member: member);
+    }
+    _renders++;
+    final SourceWebViewLoadResult result;
+    try {
+      result = await loader.loadUrl(
+        SourceWebViewLoadRequest(
+          url: target.toString(),
+          script: script,
+          cacheFirst: cacheFirst,
+          timeout: timeout,
+        ),
+      );
+    } on SourceWebViewException catch (error) {
+      _reject(_mapWebViewErrorCode(error.code), member: member);
+    } catch (_) {
+      // 平台原始异常文本一律不外传。
+      _reject(RuleDiagnosticCode.jsException, member: member);
+    }
+    if (sourceWebViewUtf8Bytes(result.html) >
+        SourceWebViewLimits.maxHtmlBytes) {
+      _reject(RuleDiagnosticCode.resourceLimit, member: member);
+    }
+    final scriptResult = result.result;
+    if (scriptResult != null &&
+        sourceWebViewUtf8Bytes(scriptResult) >
+            SourceWebViewLimits.maxResultBytes) {
+      _reject(RuleDiagnosticCode.resourceLimit, member: member);
+    }
+    return result;
+  }
+
   /// 上报脱敏诊断并以固定异常终止本次调用（不泄露任何输入片段）。
-  Never _reject(String code) {
+  Never _reject(String code, {String member = memberName}) {
     final callback = onError;
     if (callback != null) {
       try {
-        callback(code, memberName);
+        callback(code, member);
       } catch (_) {
         // 诊断回调异常不影响拒绝结果。
       }
@@ -193,36 +350,45 @@ class JsWebViewBridge {
   }
 
   /// 解析并校验渲染基准地址：与书源来源同源，禁止 userinfo 与控制字符。
-  Uri _resolveBaseUrl(String raw) {
+  Uri _resolveBaseUrl(String raw, {String member = memberName}) {
     final text = raw.trim();
     if (text.isEmpty || _hasControlCharacters(text)) {
-      _reject(RuleDiagnosticCode.jsException);
+      _reject(RuleDiagnosticCode.jsException, member: member);
     }
     final parsed = Uri.tryParse(text);
     if (parsed == null || parsed.userInfo.isNotEmpty) {
-      _reject(RuleDiagnosticCode.jsException);
+      _reject(RuleDiagnosticCode.jsException, member: member);
     }
     final Uri target;
     try {
       target = sourceUri.resolveUri(parsed);
     } catch (_) {
-      _reject(RuleDiagnosticCode.jsException);
+      _reject(RuleDiagnosticCode.jsException, member: member);
     }
     if (!_isUsableHttpUri(target) || !_sameOrigin(target, sourceUri)) {
-      _reject(RuleDiagnosticCode.permissionDenied);
+      _reject(RuleDiagnosticCode.permissionDenied, member: member);
     }
     return target;
   }
 
   /// 规范化脚本实参：`null` / 空白视为无脚本；类型非法或超限直接拒绝。
-  String? _scriptArg(Object? value) {
+  String? _scriptArg(Object? value, {String member = memberName}) {
     if (value == null) return null;
     if (value is! String) {
-      _reject(RuleDiagnosticCode.jsException);
+      _reject(RuleDiagnosticCode.jsException, member: member);
     }
     if (value.trim().isEmpty) return null;
     if (sourceWebViewUtf8Bytes(value) > SourceWebViewLimits.maxScriptBytes) {
-      _reject(RuleDiagnosticCode.resourceLimit);
+      _reject(RuleDiagnosticCode.resourceLimit, member: member);
+    }
+    return value;
+  }
+
+  /// 规范化 `cacheFirst` 实参：`null` 视为 true；非布尔按 `E_JS_EXCEPTION` 拒绝。
+  bool _cacheFirstArg(Object? value, {String member = memberName}) {
+    if (value == null) return true;
+    if (value is! bool) {
+      _reject(RuleDiagnosticCode.jsException, member: member);
     }
     return value;
   }

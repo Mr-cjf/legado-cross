@@ -42,6 +42,7 @@ class SourceDraft {
     this.verifiedAgainstRevision,
     this.applied = false,
     this.lastError,
+    this.repair = false,
     required this.createdAt,
     required this.updatedAt,
   });
@@ -76,6 +77,11 @@ class SourceDraft {
   /// 最近一次失败 / 失效原因。
   final String? lastError;
 
+  /// 是否为「修复草案」（由 `createRepairDraft` 基于正式库原源定向合并规则补丁
+  /// 创建）：修复草案默认走严格验证，确认前要求 verification.strict 为 true，
+  /// 带定向复验时还要求复验通过。
+  final bool repair;
+
   final DateTime createdAt;
 
   final DateTime updatedAt;
@@ -92,6 +98,7 @@ class SourceDraft {
     'verifiedAgainstRevision': verifiedAgainstRevision,
     'applied': applied,
     'lastError': lastError,
+    'repair': repair,
     'createdAt': createdAt.toIso8601String(),
     'updatedAt': updatedAt.toIso8601String(),
   };
@@ -175,6 +182,10 @@ class SourceDraft {
     if (lastError != null && lastError is! String) {
       throw const FormatException('草案 lastError 必须是字符串或 null');
     }
+    final repairRaw = json['repair'];
+    if (repairRaw != null && repairRaw is! bool) {
+      throw const FormatException('草案 repair 必须是布尔值或缺失');
+    }
     final createdAt = _parseTime(json['createdAt'], 'createdAt');
     final updatedAt = _parseTime(json['updatedAt'], 'updatedAt');
     return SourceDraft(
@@ -189,6 +200,7 @@ class SourceDraft {
       verifiedAgainstRevision: verifiedAgainstRevision as int?,
       applied: applied,
       lastError: lastError as String?,
+      repair: repairRaw as bool? ?? false,
       createdAt: createdAt,
       updatedAt: updatedAt,
     );
@@ -219,6 +231,7 @@ class SourceDraft {
     Object? verifiedAgainstRevision = _unset,
     bool? applied,
     Object? lastError = _unset,
+    bool? repair,
     DateTime? createdAt,
     DateTime? updatedAt,
   }) {
@@ -242,6 +255,7 @@ class SourceDraft {
       lastError: identical(lastError, _unset)
           ? this.lastError
           : lastError as String?,
+      repair: repair ?? this.repair,
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
     );
