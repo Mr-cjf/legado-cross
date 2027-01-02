@@ -85,8 +85,15 @@ const String jsWorkerRpcHttp = 'http';
 /// RPC 方法名：`java.webView` 渲染。
 const String jsWorkerRpcWebView = 'webView';
 
+/// RPC 方法名：`java.webView(null, url, ...)` / `java.webViewGetSource` /
+/// `java.webViewGetOverrideUrl` 的联网加载。
+const String jsWorkerRpcWebViewLoad = 'webViewLoad';
+
 /// RPC 方法名：`java.startBrowserAwait`。
 const String jsWorkerRpcBrowserAwait = 'browserAwait';
+
+/// RPC 方法名：`java.showBrowser` / `java.openUrl` / `java.openVideoPlayer`。
+const String jsWorkerRpcBrowserUi = 'browserUi';
 
 /// RPC 方法名（无回复）：Cookie 写入（`cookie.setCookie` / 响应 Set-Cookie）。
 const String jsWorkerRpcCookieWrite = 'cookieWrite';
@@ -196,7 +203,9 @@ class JsWorkerConfig {
       formToast: map['formToast'] == true,
       browserAwait: map['browserAwait'] == true,
       variableMaxLength: maxLength is int && maxLength > 0 ? maxLength : null,
-      variableMaxSources: maxSources is int && maxSources > 0 ? maxSources : null,
+      variableMaxSources: maxSources is int && maxSources > 0
+          ? maxSources
+          : null,
       bookVariableMaxLength: bookMaxLength is int && bookMaxLength > 0
           ? bookMaxLength
           : null,
@@ -308,10 +317,7 @@ class _RecordingHostCache extends InMemoryJsHostCache {
 /// 引入任何 IO；记录下来的「值 + 生效过期时刻」用于差量回放时还原 TTL
 /// （避免 `cache.put(k, v, 60)` 在主 isolation 侧变成永不过期）。
 class _RecordingDiskCache extends JsDiskCache {
-  _RecordingDiskCache({
-    required super.directory,
-    required this.tracking,
-  });
+  _RecordingDiskCache({required super.directory, required this.tracking});
 
   /// 共享的本次求值写入记录。
   final _ShadowTracking tracking;
@@ -355,11 +361,7 @@ class _RecordingDiskCache extends JsDiskCache {
       return result;
     }
 
-    return <String, dynamic>{
-      'get': base['get'],
-      'put': put,
-      'delete': delete,
-    };
+    return <String, dynamic>{'get': base['get'], 'put': put, 'delete': delete};
   }
 
   /// 解析生效的过期时刻（毫秒；null 表示不过期）与 ttl 是否合法。
@@ -527,7 +529,9 @@ class _JsWorker {
       return;
     }
     final code = message['code'];
-    completer.completeError(_JsWorkerRpcException(code is String ? code : null));
+    completer.completeError(
+      _JsWorkerRpcException(code is String ? code : null),
+    );
   }
 
   void _handleCancel(Object? evalId) {
@@ -635,8 +639,8 @@ class _JsWorker {
     final context = _contextFrom(request.context);
     final sourceKey = context.sourceKey?.trim() ?? '';
     final seed = _seedShadows(sourceKey, request, message);
-    final variableStore = _config.capabilities.variableStore &&
-            sourceKey.isNotEmpty
+    final variableStore =
+        _config.capabilities.variableStore && sourceKey.isNotEmpty
         ? JsSourceVariableStore(
             save: (_) async {},
             initial: _variableSeed(message['sourceVariable'], sourceKey),
@@ -662,13 +666,9 @@ class _JsWorker {
         _config.capabilities.bookVariableStore && bookKey.isNotEmpty
         ? JsBookVariableStore(
             save: (_) async {},
-            initial: _bookVariableSeedFor(
-              message['bookVariable'],
-              bookKey,
-            ),
+            initial: _bookVariableSeedFor(message['bookVariable'], bookKey),
             maxVariableLength:
-                _config.bookVariableMaxLength ??
-                defaultJsBookVariableMaxLength,
+                _config.bookVariableMaxLength ?? defaultJsBookVariableMaxLength,
             maxBooks:
                 _config.bookVariableMaxBooks ?? defaultJsBookVariableMaxBooks,
           )
@@ -678,9 +678,21 @@ class _JsWorker {
     // 实例。主 isolate 未声明支持时保持 null，脚本得到固定的
     // `E_CAPABILITY_UNSUPPORTED`，不会发出无意义的验证 RPC。
     final _RpcSourceWebView? rpcWebView =
-        _config.capabilities.webView || _config.browserAwait
-        ? _RpcSourceWebView(this, browserAwaitSupported: _config.browserAwait)
+        _config.capabilities.webView ||
+            _config.browserAwait ||
+            _config.capabilities.webViewLoad
+        ? _RpcSourceWebView(
+            this,
+            browserAwaitSupported: _config.browserAwait,
+            urlLoadSupported: _config.capabilities.webViewLoad,
+          )
         : null;
+    // 浏览器界面类宿主：始终注入 RPC 代理（是否支持由主 isolate 的能力位
+    // 决定），让脚本得到固定的 `E_CAPABILITY_UNSUPPORTED` 而不是成员缺失。
+    final rpcBrowserUi = _RpcSourceBrowserUiHost(
+      this,
+      supported: _config.capabilities.browserUi,
+    );
     final evaluator = JsInterpreterEvaluator(
       cookieStore: _config.capabilities.cookieStore
           ? _RpcCookieStore(_cookies, this)
@@ -696,6 +708,7 @@ class _JsWorker {
           : null,
       webView: _config.capabilities.webView ? rpcWebView : null,
       browserAwaitHost: _config.browserAwait ? rpcWebView : null,
+      browserUiHost: rpcBrowserUi,
       sourceFormToast: _config.formToast
           ? (text) => _sendToast(text, long: false, form: true)
           : null,
@@ -837,7 +850,8 @@ class _JsWorker {
       if (!_ruleVariables.replaceSource(sourceKey, const <String, String>{})) {
         throw const _JsWorkerSeedException();
       }
-      final values = request.snapshots.ruleVariables ?? const <String, String>{};
+      final values =
+          request.snapshots.ruleVariables ?? const <String, String>{};
       if (!_ruleVariables.replaceSource(sourceKey, values)) {
         throw const _JsWorkerSeedException();
       }
@@ -882,9 +896,7 @@ class _JsWorker {
           ? sourceLoginInfoSeed
           : null,
       bookKey: bookKey,
-      bookVariableValues: bookKey.isEmpty
-          ? null
-          : bookVariableSeed[bookKey],
+      bookVariableValues: bookKey.isEmpty ? null : bookVariableSeed[bookKey],
     );
   }
 
@@ -1053,8 +1065,7 @@ class _JsWorker {
       final target = override ? values : null;
       final changed =
           (target != null) != (seed.bookVariableValues != null) ||
-          (target != null &&
-              !_sameStringMap(target, seed.bookVariableValues));
+          (target != null && !_sameStringMap(target, seed.bookVariableValues));
       if (changed) {
         // 分区存在即表示「本次求值写过书级变量」：variables 为 null 表示该书
         // 的变量已全部删除（主侧回放时整书清空）。
@@ -1063,8 +1074,7 @@ class _JsWorker {
           'variables': target == null
               ? null
               : <String, Object?>{
-                  for (final entry in target.entries)
-                    entry.key: entry.value,
+                  for (final entry in target.entries) entry.key: entry.value,
                 },
         };
       }
@@ -1101,10 +1111,7 @@ class _JsWorker {
   }
 
   /// 两个字符串映射是否完全一致（null 与空映射不视为相同）。
-  static bool _sameStringMap(
-    Map<String, String>? a,
-    Map<String, String>? b,
-  ) {
+  static bool _sameStringMap(Map<String, String>? a, Map<String, String>? b) {
     if (a == null || b == null) return false;
     if (a.length != b.length) return false;
     for (final entry in a.entries) {
@@ -1234,19 +1241,30 @@ class _RpcCookieStore implements CookieStore {
 }
 
 /// 经 RPC 转发到主 isolate 的 WebView 适配器（同时实现浏览器人机验证宿主）。
-class _RpcSourceWebView implements SourceWebView, SourceBrowserAwaitHost {
-  _RpcSourceWebView(this._worker, {required this.browserAwaitSupported});
+class _RpcSourceWebView
+    implements SourceWebView, SourceBrowserAwaitHost, SourceWebViewUrlLoader {
+  _RpcSourceWebView(
+    this._worker, {
+    required this.browserAwaitSupported,
+    required this.urlLoadSupported,
+  });
 
   final _JsWorker _worker;
 
   /// 主 isolate 适配器是否支持 `java.startBrowserAwait`。
   final bool browserAwaitSupported;
 
+  /// 主 isolate 适配器是否支持联网加载（`webViewGetSource` 等）。
+  final bool urlLoadSupported;
+
   @override
   bool get isSupported => true;
 
   @override
   bool get supportsBrowserAwait => browserAwaitSupported;
+
+  @override
+  bool get supportsUrlLoad => urlLoadSupported;
 
   @override
   Future<SourceWebViewResult> render(SourceWebViewRequest request) async {
@@ -1292,14 +1310,11 @@ class _RpcSourceWebView implements SourceWebView, SourceBrowserAwaitHost {
   ) async {
     final Object? value;
     try {
-      value = await _worker.callRpc(
-        jsWorkerRpcBrowserAwait,
-        <String, Object?>{
-          'url': request.url,
-          'title': request.title,
-          'timeoutMs': request.timeout.inMilliseconds,
-        },
-      );
+      value = await _worker.callRpc(jsWorkerRpcBrowserAwait, <String, Object?>{
+        'url': request.url,
+        'title': request.title,
+        'timeoutMs': request.timeout.inMilliseconds,
+      });
     } on _JsWorkerRpcException catch (error) {
       throw SourceWebViewException(
         error.code ?? SourceWebViewErrorCode.browserUnavailable,
@@ -1322,5 +1337,94 @@ class _RpcSourceWebView implements SourceWebView, SourceBrowserAwaitHost {
   void cancelBrowserAwait() {}
 
   @override
+  Future<SourceWebViewLoadResult> loadUrl(
+    SourceWebViewLoadRequest request,
+  ) async {
+    final Object? value;
+    try {
+      value = await _worker.callRpc(jsWorkerRpcWebViewLoad, <String, Object?>{
+        'url': request.url,
+        'script': request.script,
+        'cacheFirst': request.cacheFirst,
+        'timeoutMs': request.timeout.inMilliseconds,
+      });
+    } on _JsWorkerRpcException catch (error) {
+      throw SourceWebViewException(
+        error.code ?? SourceWebViewErrorCode.renderFailed,
+        'worker rpc',
+      );
+    } on TimeoutException {
+      throw const SourceWebViewException(
+        SourceWebViewErrorCode.timeout,
+        'worker rpc',
+      );
+    }
+    final map = jsWorkerMessageMap(value);
+    final html = map['html'];
+    if (html is! String) {
+      throw const SourceWebViewException(
+        SourceWebViewErrorCode.invalidResponse,
+        'worker rpc',
+      );
+    }
+    final overrideUrl = map['overrideUrl'];
+    final resultValue = map['result'];
+    return SourceWebViewLoadResult(
+      html: html,
+      overrideUrl: overrideUrl is String ? overrideUrl : null,
+      result: resultValue is String ? resultValue : null,
+    );
+  }
+
+  @override
   void close() {} // 共享适配器由主 isolate 持有，worker 不关闭它。
+}
+
+/// 经 RPC 转发到主 isolate 的浏览器界面类宿主。
+class _RpcSourceBrowserUiHost implements SourceBrowserUiHost {
+  _RpcSourceBrowserUiHost(this._worker, {required this.supported});
+
+  final _JsWorker _worker;
+
+  /// 主 isolate 是否声明接入浏览器界面类宿主。
+  final bool supported;
+
+  @override
+  bool get supportsBrowserUi => supported;
+
+  @override
+  Future<void> showBrowser(SourceBrowserUiRequest request) =>
+      _call(request.action, request.url, request.title);
+
+  @override
+  Future<void> openUrl(SourceBrowserUiRequest request) =>
+      _call(request.action, request.url, request.title);
+
+  @override
+  Future<void> openVideoPlayer(SourceBrowserUiRequest request) =>
+      _call(request.action, request.url, request.title);
+
+  Future<void> _call(
+    SourceBrowserUiAction action,
+    String url,
+    String title,
+  ) async {
+    try {
+      await _worker.callRpc(jsWorkerRpcBrowserUi, <String, Object?>{
+        'action': action.name,
+        'url': url,
+        'title': title,
+      });
+    } on _JsWorkerRpcException catch (error) {
+      throw SourceWebViewException(
+        error.code ?? SourceWebViewErrorCode.browserUnavailable,
+        'worker rpc',
+      );
+    } on TimeoutException {
+      throw const SourceWebViewException(
+        SourceWebViewErrorCode.timeout,
+        'worker rpc',
+      );
+    }
+  }
 }

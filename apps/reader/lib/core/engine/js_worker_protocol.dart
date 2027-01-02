@@ -371,6 +371,8 @@ class JsHostCapabilities {
     this.bookVariableStore = false,
     this.httpClient = false,
     this.webView = false,
+    this.webViewLoad = false,
+    this.browserUi = false,
     this.sourceFormToast = false,
   });
 
@@ -403,6 +405,15 @@ class JsHostCapabilities {
   /// 是否注入 `java.webView` 桥。
   final bool webView;
 
+  /// 是否注入 `java.webViewGetSource` / `java.webViewGetOverrideUrl` 与
+  /// `java.webView(null, url, ...)` 的联网加载（主 isolate 适配器实现
+  /// `SourceWebViewUrlLoader`）。
+  final bool webViewLoad;
+
+  /// 是否注入 `java.showBrowser` / `java.openUrl` / `java.openVideoPlayer`
+  /// 的浏览器界面类桥。
+  final bool browserUi;
+
   /// 是否注入表单本地求值会话的受限 `java.toast` 桥。
   final bool sourceFormToast;
 
@@ -417,6 +428,8 @@ class JsHostCapabilities {
     'bookVariableStore': bookVariableStore,
     'httpClient': httpClient,
     'webView': webView,
+    'webViewLoad': webViewLoad,
+    'browserUi': browserUi,
     'sourceFormToast': sourceFormToast,
   };
 
@@ -434,6 +447,8 @@ class JsHostCapabilities {
       bookVariableStore: read('bookVariableStore'),
       httpClient: read('httpClient'),
       webView: read('webView'),
+      webViewLoad: read('webViewLoad'),
+      browserUi: read('browserUi'),
       sourceFormToast: read('sourceFormToast'),
     );
   }

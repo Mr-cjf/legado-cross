@@ -14,7 +14,14 @@
 ///   `E_CAPABILITY_UNSUPPORTED`；其余 → `E_JS_EXCEPTION`。
 /// - 诊断脱敏：所有拒绝只上报 `(错误码, 'startBrowserAwait')`，不回显 URL、
 ///   标题、Cookie 或平台原始异常文本。
+/// - `java.startBrowser(url, title?)`：复用同一宿主（[SourceBrowserAwaitHost]）
+///   打开浏览器窗口但不等待用户操作，调用立即返回 null；参数校验、同源 /
+///   公网与能力判定与 `startBrowserAwait` 相同（无宿主时
+///   `E_CAPABILITY_UNSUPPORTED`）。打开失败只上报脱敏诊断，不把错误抛给
+///   脚本（脚本未等待该窗口）。
 library;
+
+import 'dart:async';
 
 import '../contracts/rule_engine.dart';
 import '../contracts/source_http_client.dart';
@@ -56,6 +63,9 @@ class JsBrowserAwaitBridge {
 
   /// JS 侧成员名；诊断只上报该静态名，不含参数。
   static const String memberName = 'startBrowserAwait';
+
+  /// `java.startBrowser` 的成员名。
+  static const String startBrowserMemberName = 'startBrowser';
 
   /// 单次等待的默认超时（沿用 WebView 契约的默认值）。
   static const Duration defaultAwaitTimeout =
@@ -146,12 +156,74 @@ class JsBrowserAwaitBridge {
     return null;
   }
 
+  /// `java.startBrowser(url, title?)` 实现：复用宿主打开浏览器窗口，不等待
+  /// 用户操作，立即返回 null。
+  Future<Object?> handleStartBrowser(List<Object?> args) async {
+    if (_closed) {
+      _reject(RuleDiagnosticCode.cancelled, member: startBrowserMemberName);
+    }
+    if (args.isEmpty || args.length > 2) {
+      _reject(
+        RuleDiagnosticCode.capabilityUnsupported,
+        member: startBrowserMemberName,
+      );
+    }
+    final awaitHost = host;
+    if (awaitHost == null || !awaitHost.supportsBrowserAwait) {
+      _reject(
+        RuleDiagnosticCode.capabilityUnsupported,
+        member: startBrowserMemberName,
+      );
+    }
+    final urlArg = args[0];
+    if (urlArg is! String) {
+      _reject(RuleDiagnosticCode.jsException, member: startBrowserMemberName);
+    }
+    final target = _resolveTargetUrl(urlArg, member: startBrowserMemberName);
+    final title = _titleArg(
+      args.length == 2 ? args[1] : null,
+      member: startBrowserMemberName,
+    );
+    // 不等待结果：打开浏览器窗口后立即返回；失败只上报脱敏诊断。
+    unawaited(
+      awaitHost
+          .openBrowserAwait(
+            SourceBrowserAwaitRequest(
+              url: target.toString(),
+              title: title,
+              timeout: timeout,
+            ),
+          )
+          .then<void>(
+            (_) {},
+            onError: (Object error) {
+              final code = error is SourceWebViewException
+                  ? _mapAwaitErrorCode(error.code)
+                  : RuleDiagnosticCode.jsException;
+              _reportFailure(code);
+            },
+          ),
+    );
+    return null;
+  }
+
+  /// 只上报脱敏诊断（不抛错）：用于不等待结果的 [handleStartBrowser]。
+  void _reportFailure(String code) {
+    final callback = onError;
+    if (callback == null) return;
+    try {
+      callback(code, startBrowserMemberName);
+    } catch (_) {
+      // 诊断回调异常不影响结果。
+    }
+  }
+
   /// 上报脱敏诊断并以固定异常终止本次调用（不泄露任何输入片段）。
-  Never _reject(String code) {
+  Never _reject(String code, {String member = memberName}) {
     final callback = onError;
     if (callback != null) {
       try {
-        callback(code, memberName);
+        callback(code, member);
       } catch (_) {
         // 诊断回调异常不影响拒绝结果。
       }
@@ -160,36 +232,36 @@ class JsBrowserAwaitBridge {
   }
 
   /// 解析并校验验证目标地址：与书源来源同源，禁止 userinfo 与控制字符。
-  Uri _resolveTargetUrl(String raw) {
+  Uri _resolveTargetUrl(String raw, {String member = memberName}) {
     final text = raw.trim();
     if (text.isEmpty || _hasControlCharacters(text)) {
-      _reject(RuleDiagnosticCode.jsException);
+      _reject(RuleDiagnosticCode.jsException, member: member);
     }
     final parsed = Uri.tryParse(text);
     if (parsed == null || parsed.userInfo.isNotEmpty) {
-      _reject(RuleDiagnosticCode.jsException);
+      _reject(RuleDiagnosticCode.jsException, member: member);
     }
     final Uri target;
     try {
       target = sourceUri.resolveUri(parsed);
     } catch (_) {
-      _reject(RuleDiagnosticCode.jsException);
+      _reject(RuleDiagnosticCode.jsException, member: member);
     }
     if (!_isUsableHttpUri(target) || !_sameOrigin(target, sourceUri)) {
-      _reject(RuleDiagnosticCode.permissionDenied);
+      _reject(RuleDiagnosticCode.permissionDenied, member: member);
     }
     return target;
   }
 
   /// 规范化标题实参：null 视为空标题；类型非法或超限直接拒绝。
-  String _titleArg(Object? value) {
+  String _titleArg(Object? value, {String member = memberName}) {
     if (value == null) return '';
     if (value is! String) {
-      _reject(RuleDiagnosticCode.jsException);
+      _reject(RuleDiagnosticCode.jsException, member: member);
     }
     final text = value.trim();
     if (text.length > maxTitleLength) {
-      _reject(RuleDiagnosticCode.resourceLimit);
+      _reject(RuleDiagnosticCode.resourceLimit, member: member);
     }
     return text;
   }
@@ -197,8 +269,9 @@ class JsBrowserAwaitBridge {
   /// 把 `a=b; c=d` 形态的 Cookie 头拆成多条 Set-Cookie 行（补 `Path=/`，
   /// https 目标补 `Secure`），交给 [CookieStore.saveFromResponse]。
   static List<String> _cookieLines(String header, Uri target) {
-    final secureSuffix =
-        target.scheme.toLowerCase() == 'https' ? '; Secure' : '';
+    final secureSuffix = target.scheme.toLowerCase() == 'https'
+        ? '; Secure'
+        : '';
     final lines = <String>[];
     for (final part in header.split(';')) {
       final text = part.trim();

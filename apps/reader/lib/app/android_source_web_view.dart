@@ -12,6 +12,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import '../core/contracts/source_web_view.dart';
+import '../core/parser/browser_await_target.dart';
 import '../core/platform/platform_capabilities.dart';
 
 /// 与 Android 原生侧约定的通道名。
@@ -19,6 +20,10 @@ const String kSourceWebViewChannelName = 'legado/source_webview';
 
 /// 与 Android 原生侧约定的方法名。
 const String kSourceWebViewRenderMethod = 'render';
+
+/// 联网加载方法名：入参 `{url, script, cacheFirst, timeoutMs, requestId}`，
+/// 返回 `{html, overrideUrl, result}`。
+const String kSourceWebViewLoadUrlMethod = 'loadUrl';
 
 /// 关闭时使用的方法名：携带 requestId 只取消对应的活跃请求，原生侧销毁其
 /// WebView 并以错误回复挂起请求；不关闭原生通道，避免旧实例误伤新任务。
@@ -35,7 +40,8 @@ const String kSourceWebViewCancelBrowserAwaitMethod = 'cancelBrowserAwait';
 const Duration _nativeTimeoutGrace = Duration(milliseconds: 500);
 
 /// Android 原生 WebView 渲染实现。
-class AndroidSourceWebView implements SourceWebView, SourceBrowserAwaitHost {
+class AndroidSourceWebView
+    implements SourceWebView, SourceBrowserAwaitHost, SourceWebViewUrlLoader {
   AndroidSourceWebView({this._platform, MethodChannel? channel})
     : _channel = channel ?? const MethodChannel(kSourceWebViewChannelName);
 
@@ -60,6 +66,9 @@ class AndroidSourceWebView implements SourceWebView, SourceBrowserAwaitHost {
   @override
   bool get isSupported =>
       PlatformCapabilities.forTarget(_targetPlatform).sourceWebView.isAvailable;
+
+  @override
+  bool get supportsUrlLoad => isSupported;
 
   @override
   Future<SourceWebViewResult> render(SourceWebViewRequest request) async {
@@ -131,6 +140,63 @@ class AndroidSourceWebView implements SourceWebView, SourceBrowserAwaitHost {
     for (final requestId in _pendingRequestIds.toList(growable: false)) {
       unawaited(_cancelNative(requestId));
     }
+  }
+
+  /// 联网加载：由原生 WebView 打开已校验的公网 http(s) 地址并取回 DOM /
+  /// 脚本结果 / 重定向 URL；沿用渲染的体积与超时上限。
+  @override
+  Future<SourceWebViewLoadResult> loadUrl(
+    SourceWebViewLoadRequest request,
+  ) async {
+    if (!isSupported) {
+      throw const SourceWebViewException(
+        SourceWebViewErrorCode.capabilityUnavailable,
+        '当前平台不支持网页加载',
+      );
+    }
+    if (_closed) {
+      throw const SourceWebViewException(
+        SourceWebViewErrorCode.capabilityUnavailable,
+        '网页加载能力已关闭',
+      );
+    }
+    final validated = _validateLoadRequest(request);
+    final requestId =
+        '${DateTime.now().microsecondsSinceEpoch}-${++_requestSequence}';
+    _pendingRequestIds.add(requestId);
+    final payload = <String, Object?>{
+      'url': validated.url,
+      'script': request.script,
+      'cacheFirst': request.cacheFirst,
+      'timeoutMs': validated.timeout.inMilliseconds,
+      'requestId': requestId,
+    };
+    final Object? raw;
+    try {
+      raw = await _channel
+          .invokeMethod<Object?>(kSourceWebViewLoadUrlMethod, payload)
+          .timeout(validated.timeout + _nativeTimeoutGrace);
+    } on TimeoutException {
+      throw const SourceWebViewException(
+        SourceWebViewErrorCode.timeout,
+        '网页加载超时',
+      );
+    } on MissingPluginException {
+      throw const SourceWebViewException(
+        SourceWebViewErrorCode.capabilityUnavailable,
+        '网页加载能力不可用',
+      );
+    } on PlatformException catch (error) {
+      throw _mapPlatformException(error.code);
+    } catch (_) {
+      throw const SourceWebViewException(
+        SourceWebViewErrorCode.renderFailed,
+        '网页加载失败',
+      );
+    } finally {
+      _pendingRequestIds.remove(requestId);
+    }
+    return _parseLoadResult(raw);
   }
 
   @override
@@ -209,9 +275,7 @@ class AndroidSourceWebView implements SourceWebView, SourceBrowserAwaitHost {
   /// 尽力通知原生侧取消浏览器人机验证；任何失败都不向调用方传播。
   Future<void> _cancelBrowserAwaitNative() async {
     try {
-      await _channel.invokeMethod<void>(
-        kSourceWebViewCancelBrowserAwaitMethod,
-      );
+      await _channel.invokeMethod<void>(kSourceWebViewCancelBrowserAwaitMethod);
     } catch (_) {
       // 插件缺失、引擎已销毁或原生拒绝时忽略：取消只是尽力终止。
     }
@@ -278,6 +342,105 @@ class AndroidSourceWebView implements SourceWebView, SourceBrowserAwaitHost {
               ? SourceWebViewLimits.maxTimeout
               : timeout);
     return (baseUrl: baseUrl, timeout: clamped);
+  }
+
+  /// 校验联网加载请求并返回规范化后的地址与超时时间；失败抛出脱敏异常。
+  ({String url, Duration timeout}) _validateLoadRequest(
+    SourceWebViewLoadRequest request,
+  ) {
+    final url = request.url.trim();
+    final uri = Uri.tryParse(url);
+    if (url.isEmpty ||
+        uri == null ||
+        !uri.hasScheme ||
+        uri.userInfo.isNotEmpty ||
+        !isPublicBrowserAwaitHost(uri)) {
+      throw const SourceWebViewException(
+        SourceWebViewErrorCode.invalidRequest,
+        '网页加载地址无效',
+      );
+    }
+    final script = request.script;
+    if (script != null &&
+        sourceWebViewUtf8Bytes(script) > SourceWebViewLimits.maxScriptBytes) {
+      throw const SourceWebViewException(
+        SourceWebViewErrorCode.payloadTooLarge,
+        '网页脚本超过大小限制',
+      );
+    }
+    final timeout = request.timeout;
+    if (timeout <= Duration.zero) {
+      throw const SourceWebViewException(
+        SourceWebViewErrorCode.invalidRequest,
+        '网页加载超时时间无效',
+      );
+    }
+    final clamped = timeout < SourceWebViewLimits.minTimeout
+        ? SourceWebViewLimits.minTimeout
+        : (timeout > SourceWebViewLimits.maxTimeout
+              ? SourceWebViewLimits.maxTimeout
+              : timeout);
+    return (url: url, timeout: clamped);
+  }
+
+  /// 解析联网加载返回值并校验类型与体积；不符合约定时抛出脱敏异常。
+  SourceWebViewLoadResult _parseLoadResult(Object? raw) {
+    if (raw is! Map<Object?, Object?>) {
+      throw const SourceWebViewException(
+        SourceWebViewErrorCode.invalidResponse,
+        '网页加载返回无效结果',
+      );
+    }
+    final html = raw['html'];
+    final overrideUrl = raw['overrideUrl'];
+    final result = raw['result'];
+    if (html is! String) {
+      throw const SourceWebViewException(
+        SourceWebViewErrorCode.invalidResponse,
+        '网页加载返回无效结果',
+      );
+    }
+    final String? override;
+    if (overrideUrl == null) {
+      override = null;
+    } else if (overrideUrl is String) {
+      override = overrideUrl;
+    } else {
+      throw const SourceWebViewException(
+        SourceWebViewErrorCode.invalidResponse,
+        '网页加载返回无效结果',
+      );
+    }
+    final String? scriptResult;
+    if (result == null) {
+      scriptResult = null;
+    } else if (result is String) {
+      scriptResult = result;
+    } else {
+      throw const SourceWebViewException(
+        SourceWebViewErrorCode.invalidResponse,
+        '网页加载返回无效结果',
+      );
+    }
+    if (sourceWebViewUtf8Bytes(html) > SourceWebViewLimits.maxHtmlBytes) {
+      throw const SourceWebViewException(
+        SourceWebViewErrorCode.payloadTooLarge,
+        '网页加载结果超过大小限制',
+      );
+    }
+    if (scriptResult != null &&
+        sourceWebViewUtf8Bytes(scriptResult) >
+            SourceWebViewLimits.maxResultBytes) {
+      throw const SourceWebViewException(
+        SourceWebViewErrorCode.payloadTooLarge,
+        '网页脚本结果超过大小限制',
+      );
+    }
+    return SourceWebViewLoadResult(
+      html: html,
+      overrideUrl: override,
+      result: scriptResult,
+    );
   }
 
   /// 解析原生返回值并校验类型与体积；不符合约定时抛出脱敏异常。

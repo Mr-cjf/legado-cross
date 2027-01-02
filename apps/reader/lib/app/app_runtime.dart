@@ -376,6 +376,7 @@ class AppRuntime {
       bookVariableStore: jsBookVariableStore,
       webView: sourceWebView,
       browserAwaitHost: browserAwaitHost,
+      browserUiHost: browserAwaitHost,
       staticExternalSources: true,
     );
     final draftService = await SourceDraftService.open(
