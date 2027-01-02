@@ -817,6 +817,10 @@ class _JsWorker {
     src: source.src,
     nextChapterUrl: source.nextChapterUrl,
     chapters: source.chapters,
+    rssArticle: source.rssArticle,
+    fromBookInfo: source.fromBookInfo,
+    paraIndex: source.paraIndex,
+    paraData: source.paraData,
   );
 
   /// 用请求快照播种影子存储：每次求值前对齐，避免跨求值残留与主 isolate 不一致。

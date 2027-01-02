@@ -644,6 +644,10 @@ class JsWorkerContext {
     this.src,
     this.nextChapterUrl,
     this.chapters = const <Map<String, Object?>>[],
+    this.rssArticle = false,
+    this.fromBookInfo = false,
+    this.paraIndex = 0,
+    this.paraData,
   });
 
   /// 当前页面 URL（相对 URL 解析基准）。
@@ -710,6 +714,18 @@ class JsWorkerContext {
   /// Legado 全局 `chapters` 的只读投影数组（仅公开字段，默认空列表）。
   final List<Map<String, Object?>> chapters;
 
+  /// Legado 全局 `rssArticle` 的布尔快照（默认 false）。
+  final bool rssArticle;
+
+  /// Legado 全局 `fromBookInfo` 的布尔快照（默认 false）。
+  final bool fromBookInfo;
+
+  /// Legado 全局 `paraIndex` 的序号快照（默认 0）。
+  final int paraIndex;
+
+  /// Legado 全局 `paraData` 的文本快照；null 表示未提供。
+  final String? paraData;
+
   /// 编码为可发送的 Map；null 字段省略。
   Map<String, Object?> encode() {
     final map = <String, Object?>{
@@ -763,6 +779,11 @@ class JsWorkerContext {
     if (chaptersValue.isNotEmpty) {
       map['chapters'] = normalizeJsWorkerData(chaptersValue);
     }
+    if (rssArticle) map['rssArticle'] = true;
+    if (fromBookInfo) map['fromBookInfo'] = true;
+    if (paraIndex != 0) map['paraIndex'] = paraIndex;
+    final paraDataValue = paraData;
+    if (paraDataValue != null) map['paraData'] = paraDataValue;
     return map;
   }
 
@@ -796,6 +817,10 @@ class JsWorkerContext {
       chapters:
           _optionalDataList(map, 'chapters', context) ??
           const <Map<String, Object?>>[],
+      rssArticle: _optionalBool(map, 'rssArticle', context) ?? false,
+      fromBookInfo: _optionalBool(map, 'fromBookInfo', context) ?? false,
+      paraIndex: _optionalInt(map, 'paraIndex', context) ?? 0,
+      paraData: _optionalString(map, 'paraData', context),
     );
   }
 }
