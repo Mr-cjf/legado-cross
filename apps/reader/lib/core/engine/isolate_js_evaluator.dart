@@ -410,6 +410,7 @@ class IsolateJsEvaluator implements JsExecutionEvaluator {
         bookKey: context.bookKey,
         bookVariable: context.bookVariable,
         sourceName: context.sourceName,
+        sourceLoginUrl: context.sourceLoginUrl,
         sourceLoginHeader: context.sourceLoginHeader,
         sourceLoginInfo: context.sourceLoginInfo,
         // 书源内联库必须随请求传到 worker：worker 内求值器只在 jsLib 非空

@@ -143,6 +143,7 @@ class AppServices {
     required this.checker,
     this.draftService,
     this.ruleVariables,
+    this.loginStore,
     this.staticExternalSources = false,
     this.discoverCatalogCache,
     this.browser,
@@ -171,6 +172,11 @@ class AppServices {
   /// 由本服务托管生命周期，[close] 时随其他资源一起关闭；传入自定义
   /// `jsEvaluator` 时为 null，不影响其自身的变量存储。
   final JsRuleVariables? ruleVariables;
+
+  /// 书源登录态存储（与默认 JS 求值器共用同一实例）。
+  ///
+  /// 供界面层读取登录态以便在书源登录后刷新展示；未注入时为 null。
+  final JsSourceLoginStore? loginStore;
 
   /// 是否对保留域名 `.invalid` 的静态外部源启用静态外部源语义。
   ///
@@ -263,6 +269,7 @@ class AppServices {
       checker: checker,
       draftService: draftService ?? this.draftService,
       ruleVariables: ruleVariables,
+      loginStore: loginStore,
       staticExternalSources:
           staticExternalSources ?? this.staticExternalSources,
       discoverCatalogCache: discoverCatalogCache ?? this.discoverCatalogCache,
@@ -348,6 +355,7 @@ AppServices createDefaultAppServices({
   JsRefreshHost? refreshHost,
   void Function()? onReGetBook,
   void Function()? onRefreshTocUrl,
+  void Function(String message, {bool? long})? onToast,
   bool staticExternalSources = false,
   SourceDiagnosticStore? diagnosticStore,
   SourceIssueQueue? sourceIssueQueue,
@@ -461,6 +469,7 @@ AppServices createDefaultAppServices({
       refreshHost: refreshHost,
       onReGetBook: onReGetBook,
       onRefreshTocUrl: onRefreshTocUrl,
+      onToast: onToast,
       enableToast: true,
       enableJsoup: true,
     ),
@@ -487,6 +496,7 @@ AppServices createDefaultAppServices({
       refreshHost: refreshHost,
       onReGetBook: onReGetBook,
       onRefreshTocUrl: onRefreshTocUrl,
+      onToast: onToast,
       enableToast: true,
       enableJsoup: true,
     ),
@@ -539,6 +549,7 @@ AppServices createDefaultAppServices({
     debugger: debugger,
     checker: checker,
     ruleVariables: effectiveRuleVariables,
+    loginStore: effectiveLoginStore,
     staticExternalSources: staticExternalSources,
     diagnosticStore: diagnosticStore,
     sourceIssueQueue: sourceIssueQueue,

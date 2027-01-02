@@ -39,6 +39,7 @@ import '../services/debug_ws/debug_ws.dart';
 import '../services/mcp/mcp.dart';
 import 'agent_credentials.dart';
 import 'android_source_web_view.dart';
+import 'app_toast.dart';
 import 'embedded_agent_host.dart';
 import 'inappwebview_source_browser_await_host.dart';
 import 'service_host.dart';
@@ -377,6 +378,9 @@ class AppRuntime {
       webView: sourceWebView,
       browserAwaitHost: browserAwaitHost,
       browserUiHost: browserAwaitHost,
+      // 书源脚本 `java.toast` / `java.longToast`（发现 / 搜索 / 正文 / 登录脚本）
+      // 接到应用根部全局 toast 浮层；worker 模式经 RPC 透传同一回调。
+      onToast: AppToast.show,
       staticExternalSources: true,
     );
     final draftService = await SourceDraftService.open(

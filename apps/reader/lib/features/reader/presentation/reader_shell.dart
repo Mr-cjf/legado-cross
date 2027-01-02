@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:material_ui/material_ui.dart';
 
+import '../../../app/app_toast.dart';
 import '../../../core/models/book_source.dart';
 import '../../../core/contracts/source_http_client.dart';
 import '../../../core/parser/parse_models.dart';
@@ -93,6 +94,10 @@ class ReaderApp extends StatelessWidget {
       debugShowCheckedModeBanner: false,
       theme: buildShelfTheme(),
       navigatorKey: navigatorKey,
+      // 全局 toast 浮层：书源脚本 `java.toast` / `java.longToast` 显示在应用
+      // 根部，覆盖所有路由与对话框，且不拦截交互。
+      builder: (context, child) =>
+          AppToastHost(child: child ?? const SizedBox.shrink()),
       home: ReaderShell(
         controller: controller,
         importService: importService,
@@ -329,6 +334,10 @@ class _ReaderShellState extends State<ReaderShell> {
         onOpenCache: widget.downloadManager == null
             ? null
             : _openCacheManagement,
+        // 设置页「书源与数据」缺省打开的书源管理页同样接入登录脚本求值器与
+        // 登录态存储，避免从设置入口进入时登录菜单必然报「未接入脚本执行能力」。
+        jsEvaluator: widget.importService.services.parser.jsEvaluator,
+        loginStore: widget.importService.services.loginStore,
       ),
       group: group,
       source: source,
@@ -433,6 +442,8 @@ class _ReaderShellState extends State<ReaderShell> {
         onOpenMenu: _openNavigationDrawer,
         refreshRevision: revision,
         staticExternalSources: services.staticExternalSources,
+        jsEvaluator: services.parser.jsEvaluator,
+        loginStore: services.loginStore,
       ),
     );
   }
@@ -1243,6 +1254,8 @@ class _ShellSourcesRoute extends StatelessWidget {
                   onSourcesChanged: onSourcesChanged,
                   refreshRevision: value,
                   staticExternalSources: services.staticExternalSources,
+                  jsEvaluator: services.parser.jsEvaluator,
+                  loginStore: services.loginStore,
                 ),
               ),
             ),

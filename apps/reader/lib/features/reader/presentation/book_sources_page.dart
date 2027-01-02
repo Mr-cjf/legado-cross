@@ -5,12 +5,14 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/legado_core.dart';
+import '../../../core/engine/js_source_login_store.dart';
 import '../../../core/models/static_source.dart';
 import '../data/source_import_preview.dart';
 import 'book_source_editor.dart';
 import 'reader_theme.dart';
 import 'region_status.dart';
 import 'source_actions_dialog.dart';
+import 'source_login_dialog.dart';
 import 'source_login_link.dart';
 import 'source_log_sheet.dart';
 
@@ -24,7 +26,16 @@ enum _SourceFilter {
   final String label;
 }
 
-enum _SourceAction { edit, pin, search, login, localActions, refresh, delete }
+enum _SourceAction {
+  edit,
+  pin,
+  search,
+  login,
+  scriptLogin,
+  localActions,
+  refresh,
+  delete,
+}
 
 String _sourceName(BookSource source) => source.bookSourceName.trim().isEmpty
     ? '未命名书源'
@@ -64,6 +75,8 @@ class BookSourcesPage extends StatefulWidget {
     this.onOpenMenu,
     this.refreshRevision = 0,
     this.staticExternalSources = false,
+    this.jsEvaluator,
+    this.loginStore,
   });
 
   final BookSourceRepository repository;
@@ -82,6 +95,13 @@ class BookSourcesPage extends StatefulWidget {
 
   /// 为 true 时把 `.invalid` 域名的记录识别为静态外部源并在卡片标示“尚未连接”。
   final bool staticExternalSources;
+
+  /// 完整 JS 求值器（登录界面求值与登录脚本执行使用；为 null 时登录入口给出
+  /// 可读的能力缺失提示）。
+  final JsEvaluator? jsEvaluator;
+
+  /// 书源登录态存储（登录对话框展示登录态提示使用；可为 null）。
+  final JsSourceLoginStore? loginStore;
 
   @override
   State<BookSourcesPage> createState() => _BookSourcesPageState();
@@ -505,6 +525,46 @@ class _BookSourcesPageState extends State<BookSourcesPage> {
         return const _SourceOperationResult();
       },
       failure: '无法打开本地书源操作，请稍后重试。',
+      showProgress: false,
+    );
+  }
+
+  Future<void> _openScriptLogin(BookSource source) async {
+    await _operate(
+      (repository) async {
+        final current = await _findExactSource(repository, source.sourceKey);
+        if (current == null) {
+          return const _SourceOperationResult(message: '该书源已移除。');
+        }
+        if (!SourceLoginDialog.supports(current)) {
+          return const _SourceOperationResult(message: '此书源未声明登录界面或登录脚本。');
+        }
+        if (!mounted || widget.repository != repository) {
+          return const _SourceOperationResult();
+        }
+        await SourceLoginDialog.show(
+          context,
+          source: current,
+          evaluator: widget.jsEvaluator,
+          loginStore: widget.loginStore,
+          isCurrent: () async {
+            if (!mounted || widget.repository != repository) return false;
+            final latest = await _findExactSource(
+              repository,
+              current.sourceKey,
+            );
+            return mounted &&
+                widget.repository == repository &&
+                latest != null &&
+                latest.sourceKey == current.sourceKey &&
+                latest.loginUi == current.loginUi &&
+                latest.loginUrl == current.loginUrl &&
+                latest.bookSourceUrl == current.bookSourceUrl;
+          },
+        );
+        return const _SourceOperationResult();
+      },
+      failure: '无法打开书源登录，请稍后重试。',
       showProgress: false,
     );
   }
@@ -1032,6 +1092,7 @@ class _BookSourcesPageState extends State<BookSourcesPage> {
                           key: ValueKey(sourceKey),
                           source: source,
                           staticExternal: _isStaticExternalSource(source),
+                          scriptLoginAvailable: widget.jsEvaluator != null,
                           phone: phone,
                           desktop: desktop,
                           busy: _busy,
@@ -1062,6 +1123,7 @@ class _BookSourcesPageState extends State<BookSourcesPage> {
                               discover: false,
                             ),
                             _SourceAction.login => _openLogin(source),
+                            _SourceAction.scriptLogin => _openScriptLogin(source),
                             _SourceAction.localActions => _openLocalActions(
                               source,
                             ),
@@ -1096,6 +1158,7 @@ class _SourceRow extends StatefulWidget {
     super.key,
     required this.source,
     required this.staticExternal,
+    required this.scriptLoginAvailable,
     required this.phone,
     required this.desktop,
     required this.busy,
@@ -1111,6 +1174,8 @@ class _SourceRow extends StatefulWidget {
 
   final BookSource source;
   final bool staticExternal;
+  /// 是否已接入 JS 求值器（未接入时不显示「登录」菜单，避免进入必报能力缺失）。
+  final bool scriptLoginAvailable;
   final bool phone;
   final bool desktop;
   final bool busy;
@@ -1178,6 +1243,11 @@ class _SourceRowState extends State<_SourceRow> {
               ),
           child: const Text('搜索'),
         ),
+        if (widget.scriptLoginAvailable && SourceLoginDialog.supports(source))
+          const PopupMenuItem(
+            value: _SourceAction.scriptLogin,
+            child: Text('登录'),
+          ),
         if (SourceLoginLink.fromSource(source) != null)
           const PopupMenuItem(
             value: _SourceAction.login,

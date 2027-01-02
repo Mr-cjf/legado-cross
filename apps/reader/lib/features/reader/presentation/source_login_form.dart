@@ -44,6 +44,19 @@ class SourceLoginButton {
   final String? action;
 }
 
+/// 宿主执行登录动作失败时抛出的可读提示。
+///
+/// 表单只显示该固定/受控文案（截断到 [_maxFailureLength]），不显示异常原文，
+/// 避免把脚本、URL 或凭据泄露到界面。
+class SourceLoginActionFailure implements Exception {
+  const SourceLoginActionFailure(this.message);
+
+  final String message;
+
+  @override
+  String toString() => 'SourceLoginActionFailure';
+}
+
 /// 独立、无网络与脚本执行能力的声明式书源登录表单。
 ///
 /// 传入 BookSource.loginUi 与 sourceKey；仅支持静态 JSON 数组中明确声明的
@@ -64,6 +77,7 @@ class SourceLoginForm extends StatefulWidget {
     this.hasError = false,
     this.localActionsOnly = false,
     this.disabledActionReasons = const {},
+    this.loginStateHint,
   });
 
   final String sourceKey;
@@ -81,6 +95,9 @@ class SourceLoginForm extends StatefulWidget {
   /// 本地书源操作不创建输入框、不读取或传递任何输入值。
   final bool localActionsOnly;
   final Map<int, String> disabledActionReasons;
+
+  /// 登录态提示（由宿主读取登录态存储后计算；只在真实登录模式显示）。
+  final String? loginStateHint;
 
   /// 只读静态数据；混有输入控件、动态协议或无效声明时不开放操作入口。
   static List<SourceLoginButton>? localButtons(String? loginUi) {
@@ -122,11 +139,13 @@ class SourceLoginForm extends StatefulWidget {
 
 class _SourceLoginFormState extends State<SourceLoginForm> {
   static const _failure = '操作未完成，请检查输入后重试。';
+  static const int _maxFailureLength = 240;
   List<_LoginControl> _controls = const [];
   final Map<String, TextEditingController> _inputs = {};
   SourceLoginAction? _pending;
   String? _declarationError;
   String? _status;
+  String? _failureMessage;
   bool _failed = false;
   bool _cancelled = false;
 
@@ -148,6 +167,7 @@ class _SourceLoginFormState extends State<SourceLoginForm> {
       _cancelled = false;
       _status = null;
       _failed = false;
+      _failureMessage = null;
       _readDeclaration();
     }
   }
@@ -275,6 +295,7 @@ class _SourceLoginFormState extends State<SourceLoginForm> {
       _pending = request;
       _status = null;
       _failed = false;
+      _failureMessage = null;
     });
     try {
       await widget.onAction(request);
@@ -285,9 +306,19 @@ class _SourceLoginFormState extends State<SourceLoginForm> {
               : '操作已完成；登录状态以书源反馈为准。',
         );
       }
-    } catch (_) {
+    } catch (error) {
       if (mounted && identical(_pending, request)) {
-        setState(() => _failed = true);
+        final raw = error is SourceLoginActionFailure
+            ? error.message.trim()
+            : '';
+        setState(() {
+          _failed = true;
+          _failureMessage = raw.isEmpty
+              ? null
+              : (raw.length > _maxFailureLength
+                    ? '${raw.substring(0, _maxFailureLength - 1)}…'
+                    : raw);
+        });
       }
     } finally {
       request._clear();
@@ -314,6 +345,7 @@ class _SourceLoginFormState extends State<SourceLoginForm> {
       _pending = null;
       _cancelled = true;
       _failed = false;
+      _failureMessage = null;
       _status = widget.localActionsOnly ? '已取消本地书源操作。' : '已取消，输入已清除。';
     });
     widget.onCancel();
@@ -335,7 +367,7 @@ class _SourceLoginFormState extends State<SourceLoginForm> {
               ((_failed || widget.hasError)
                   ? (widget.localActionsOnly
                         ? '本地书源操作未完成；不支持的能力不会执行，请查看按钮下方原因。'
-                        : _failure)
+                        : (_failureMessage ?? _failure))
                   : null);
     final enabled = !_busy && !_cancelled && _declarationError == null;
     return Material(
@@ -368,11 +400,25 @@ class _SourceLoginFormState extends State<SourceLoginForm> {
                   widget.localActionsOnly
                       ? '仅在你点击按钮时执行受限本地函数。无网络、Cookie 或网页能力，'
                             '不收集账号密码，也不读取登录凭据；操作结果不代表登录状态。'
-                      : '仅在你点击下方按钮时传递输入；此表单不保存凭据，也不执行登录脚本。',
+                      : '仅在你点击下方按钮时传递输入并执行书源登录脚本；此表单不保存凭据，'
+                            '登录状态由书源脚本保存。',
                   style: theme.textTheme.bodySmall?.copyWith(
                     color: palette.text,
                   ),
                 ),
+                if (widget.loginStateHint
+                    case final hint? when hint.trim().isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  Semantics(
+                    liveRegion: true,
+                    child: Text(
+                      hint,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: palette.text,
+                      ),
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 20),
                 for (final control in _controls) ...[
                   if (control.type == 'button')

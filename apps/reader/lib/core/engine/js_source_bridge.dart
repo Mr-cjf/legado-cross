@@ -24,9 +24,7 @@
 ///   `privatekey` / `accesskey` / `password` / `passwd` / `credential` /
 ///   `sessionid` / `token` / `secret`）的头一律不进入快照；过滤静默进行，
 ///   不回显头名与头值，也不产生诊断。
-/// - 只读：不提供 `setVariable` / `putVariable` / `set` / `put` / `write`
-///   等任何写入成员；输入 `headers` 只在构造期一次性过滤并编码为字符串，
-///   不保留其可变引用，构造后修改入参不影响桥内容。
+/// - 只读：不保留入参 `headers` 的可变引用，构造后修改入参不影响桥内容。
 /// - 显式传入 [JsSourceVariableStore] 时额外注入唯一写入成员
 ///   `setVariable(value)`（对应 Legado `source.setVariable`）：只写当前内部
 ///   `sourceKey` 的书源变量一个位，不提供写任意字段或跨源能力。写入即时
@@ -35,6 +33,14 @@
 ///   字符串、有限数字与布尔（转字符串）；其余类型或内部键为空按
 ///   `E_JS_EXCEPTION` 上报，超长/分区数超限按 `E_RESOURCE_LIMIT` 上报。
 ///   未传 store 时保持纯只读快照（成员集合与既有契约一致）。
+/// - Legado 书源变量键值别名（仅在注入 [JsSourceVariableStore] 时提供）：
+///   - `get(key)` 读取当前书源变量（JSON 对象文本）中 `key` 的原始值，缺失时
+///     返回 null；变量不是 JSON 对象时返回 null。
+///   - `put(key, value)` 把 `key` 写入书源变量映射并整串写回 store（`value`
+///     规范同 `setVariable`，null 删除该键）；变量原文非 JSON 对象或写入被
+///     拒绝时按 `E_JS_EXCEPTION` / `E_RESOURCE_LIMIT` 上报且不覆盖原值。
+/// - `getBookSourceUrl()` 是 Legado `BookSource.getBookSourceUrl()` 的同值
+///   别名，恒等价于 `getKey()` / `bookSourceUrl`（真实书源 URL）。
 /// - `getKey()` / `getVariable()` 忽略多余实参（Legado 同名方法无参）。
 /// - 登录态成员（对应 Legado `source` 登录系列）：
 ///   - `getLoginHeader()` / `getLoginInfo()` 返回当前内部 `sourceKey` 的登录
@@ -191,6 +197,78 @@ Map<String, dynamic> buildJsSourceBridge({
     return null;
   }
 
+  /// 解析当前书源变量为 JSON 对象映射。
+  ///
+  /// 返回 null 表示原文非空但不是 JSON 对象（`put` 拒绝覆盖，避免破坏原值）；
+  /// 空值 / 空串按空映射处理。
+  Map<String, dynamic>? decodeVariableMap() {
+    final raw = currentVariable;
+    if (raw == null) return <String, dynamic>{};
+    if (raw is! String) return null;
+    if (raw.trim().isEmpty) return <String, dynamic>{};
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is Map) {
+        return <String, dynamic>{
+          for (final entry in decoded.entries)
+            entry.key.toString(): entry.value,
+        };
+      }
+    } catch (_) {
+      // 非 JSON 变量文本。
+    }
+    return null;
+  }
+
+  /// Legado `source.get(key)`：读取书源变量映射的原始值。
+  dynamic getVariableEntry([dynamic key]) {
+    if (key == null) return null;
+    final map = decodeVariableMap();
+    if (map == null) return null;
+    return map[key.toString()];
+  }
+
+  /// Legado `source.put(key, value)`：更新书源变量映射并整串写回 store。
+  dynamic putVariableEntry([dynamic key, dynamic value]) {
+    final store = variableStore;
+    if (store == null ||
+        resolvedKey.trim().isEmpty ||
+        key == null ||
+        key.toString().isEmpty) {
+      onHostError?.call(RuleDiagnosticCode.jsException, 'put');
+      return null;
+    }
+    final normalized = _normalizeVariableValue(value);
+    if (identical(normalized, _invalidVariableValue)) {
+      onHostError?.call(RuleDiagnosticCode.jsException, 'put');
+      return null;
+    }
+    final map = decodeVariableMap();
+    if (map == null) {
+      // 原变量不是 JSON 对象：拒绝覆盖以免破坏书源既有变量文本。
+      onHostError?.call(RuleDiagnosticCode.jsException, 'put');
+      return null;
+    }
+    final name = key.toString();
+    if (normalized == null) {
+      map.remove(name);
+    } else {
+      map[name] = normalized;
+    }
+    final text = jsonEncode(map);
+    final writeResult = store.write(resolvedKey, text);
+    switch (writeResult) {
+      case JsSourceVariableWriteResult.written:
+        currentVariable = text;
+      case JsSourceVariableWriteResult.tooLong:
+      case JsSourceVariableWriteResult.tooManySources:
+        onHostError?.call(RuleDiagnosticCode.resourceLimit, 'put');
+      case JsSourceVariableWriteResult.invalidSourceKey:
+        onHostError?.call(RuleDiagnosticCode.jsException, 'put');
+    }
+    return null;
+  }
+
   dynamic getTag([dynamic unused]) => sourceName ?? '';
 
   // 登录态初始读取：store 有覆盖条目时优先读覆盖值，否则回退快照。
@@ -308,6 +386,8 @@ Map<String, dynamic> buildJsSourceBridge({
 
   final bridge = <String, dynamic>{
     'getKey': getKey,
+    // Legado `BookSource.getBookSourceUrl()`：与 `getKey()` 同值。
+    'getBookSourceUrl': getKey,
     // Legado `BookSource.getKey()` 的 Rhino 属性别名；与 `getKey()` 同值。
     'key': bookSourceUrl,
     'bookSourceUrl': bookSourceUrl,
@@ -331,6 +411,9 @@ Map<String, dynamic> buildJsSourceBridge({
   };
   if (variableStore != null) {
     bridge['setVariable'] = setVariable;
+    // Legado 书源变量键值别名：`source.get(key)` / `source.put(key, value)`。
+    bridge['get'] = getVariableEntry;
+    bridge['put'] = putVariableEntry;
   }
   return bridge;
 }

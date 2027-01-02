@@ -21,6 +21,8 @@ library;
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/engine/js_evaluator.dart';
+import '../../../core/engine/js_source_login_store.dart';
 import '../../../services/app_update/app_update_manager.dart';
 import '../../../services/app_update/app_update_models.dart' show AppVersion;
 import '../../../services/keep_alive/keep_alive_controller.dart';
@@ -61,6 +63,8 @@ class SettingsRouteConfig {
     this.onOpenCache,
     this.onOpenAbout,
     this.onOpenLicenses,
+    this.jsEvaluator,
+    this.loginStore,
   });
 
   /// 当前持久化的阅读设置（外观与阅读、导航两组共享）。
@@ -127,6 +131,13 @@ class SettingsRouteConfig {
 
   /// 打开开源许可（缺省复用现有许可页）。
   final VoidCallback? onOpenLicenses;
+
+  /// 完整 JS 求值器：注入「书源与数据」分组缺省打开的书源管理页，使书源
+  /// 登录脚本（动态 loginUi 与按钮 action）可用；为 null 时菜单不显示登录入口。
+  final JsEvaluator? jsEvaluator;
+
+  /// 书源登录态存储：注入「书源与数据」分组的书源管理页 / 登录对话框。
+  final JsSourceLoginStore? loginStore;
 }
 
 /// 按分组组装内容；未注入控制器的分组显示就地说明（不新建面板/实例）。
@@ -197,6 +208,8 @@ SettingsGroupContentBuilder _buildGroupContent(SettingsRouteConfig config) {
           draftCount: config.draftCount,
           onOpenSources: config.onOpenSources,
           onOpenDrafts: config.onOpenDrafts,
+          jsEvaluator: config.jsEvaluator,
+          loginStore: config.loginStore,
         );
       case SettingsGroupId.about:
         return SettingsAboutSection(

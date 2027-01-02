@@ -679,6 +679,7 @@ class JsWorkerContext {
     this.bookKey,
     this.bookVariable,
     this.sourceName,
+    this.sourceLoginUrl,
     this.sourceLoginHeader,
     this.sourceLoginInfo,
     this.jsLib,
@@ -723,6 +724,12 @@ class JsWorkerContext {
 
   /// 书源名称（`bookSourceName`），供 `source.getTag()` 读取。
   final String? sourceName;
+
+  /// 书源持久字段 `loginUrl`（登录地址 / 登录脚本文本）。
+  ///
+  /// 供 `source.loginUrl` 读取：登录脚本与部分规则脚本依赖它判断 / 拼接
+  /// 登录流程；必须随快照传到 worker，否则 worker 内该字段恒为 null。
+  final String? sourceLoginUrl;
 
   /// 登录请求头初始快照（`source.getLoginHeader()` 的回退值）。
   final String? sourceLoginHeader;
@@ -825,6 +832,10 @@ class JsWorkerContext {
     if (bookVariableValue != null) map['bookVariable'] = bookVariableValue;
     final sourceNameValue = sourceName;
     if (sourceNameValue != null) map['sourceName'] = sourceNameValue;
+    final sourceLoginUrlValue = sourceLoginUrl;
+    if (sourceLoginUrlValue != null) {
+      map['sourceLoginUrl'] = sourceLoginUrlValue;
+    }
     final sourceLoginHeaderValue = sourceLoginHeader;
     if (sourceLoginHeaderValue != null) {
       map['sourceLoginHeader'] = sourceLoginHeaderValue;
@@ -893,6 +904,7 @@ class JsWorkerContext {
       bookKey: _optionalString(map, 'bookKey', context),
       bookVariable: _optionalString(map, 'bookVariable', context),
       sourceName: _optionalString(map, 'sourceName', context),
+      sourceLoginUrl: _optionalString(map, 'sourceLoginUrl', context),
       sourceLoginHeader: _optionalString(map, 'sourceLoginHeader', context),
       sourceLoginInfo: _optionalString(map, 'sourceLoginInfo', context),
       jsLib: _optionalString(map, 'jsLib', context),
