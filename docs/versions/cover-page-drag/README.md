@@ -6,7 +6,7 @@
 | 需求名称 | 覆盖翻页（`cover`）改为跟手拖动：当前页整页跟手平移、下层目标页静止、接缝阴影与圆形手柄、松手阈值与 240 ms 收尾 |
 | 绑定功能分支 | dsh-7df910de-671d |
 | 目标合并分支 | main |
-| 需求状态 | 实现完成，待发布 1.0.38（文档、交互稿与 `reader_page.dart` 叠层跟手实现已提交 d7e3ee5 并合并 origin/main（a69ca83）；`flutter analyze --no-pub` 零 issue、临时 widget 测试 9/9 通过（文件已删除）、松手连续性临时 widget 测试 6/6 通过（反向验证旧实现必失败，文件已删除）与静态校验（`validate_flows.py` 退出码 0）已运行验证；真机手感待确认；目标版本 1.0.38+39） |
+| 需求状态 | 已发布：v1.0.38（1.0.38+40，Release Latest；tag `v1.0.38` → `d191ce4`，自动构建 run `53251923404` 8/8 job 成功、自动发布 run `53252660104` 成功、12 个资产；docs-sync PR #135 已合并，发布时 main 为 `9fbb3cd`）。实现：文档、交互稿与 `reader_page.dart` 叠层跟手实现提交 `d7e3ee5` 并合并 origin/main（`a69ca83`）；`flutter analyze --no-pub` 零 issue、临时 widget 测试 9/9 通过（文件已删除）、松手连续性临时 widget 测试 6/6 通过（反向验证旧实现必失败，文件已删除）与静态校验（`validate_flows.py` 退出码 0）已运行验证；回归测试 `cover_page_drag_test.dart` 14/14 通过（证据 `docs/evidence/cover-page-drag/` 已落盘：测试源 `.src`、一键复跑脚本、日志 `test-log.txt` 与 2 张截图；测试不常驻仓内）；真机手感与读屏待确认 |
 | 创建日期 | 2027-01-02 |
 | 更新日期 | 2027-01-02 |
 
@@ -28,7 +28,7 @@
 
 - `slideFade`（210 ms 淡变 + 4.5% 滑入）与 `none` 行为不变；减少动效直切；换章与重排直切。
 - 拖动与收尾不重新分页：不改变分页签名、不触发重新分页。
-- 不新增随仓 Flutter 测试：`reader_page_turn_animation_test.dart`（13 条）已按用户要求从仓库删除，不再作为门禁，文档不再引用其条数；本轮用临时 widget 测试（9/9 通过，测试文件已删除、不随仓保留）验证拖动跟手、8 px 死区与边界页回弹，另以临时 widget 测试 6/6 通过（反向验证旧实现必失败，文件已删除）验证松手前后偏移连续（无 8 px 回跳）。
+- 不新增随仓 Flutter 测试：`reader_page_turn_animation_test.dart`（13 条）已按用户要求从仓库删除，不再作为门禁，文档不再引用其条数；本轮用临时 widget 测试（9/9 通过，测试文件已删除、不随仓保留）验证拖动跟手、8 px 死区与边界页回弹，另以临时 widget 测试 6/6 通过（反向验证旧实现必失败，文件已删除）验证松手前后偏移连续（无 8 px 回跳）。配套回归测试 `apps/reader/test/cover_page_drag_test.dart`（14/14 通过）与证据目录 `docs/evidence/cover-page-drag/` 已落盘（HEAD `9fbb3cd`）：测试源以 `cover_page_drag_test.dart.src` 存放、由一键脚本临时拷入 `apps/reader/test` 跑完即删，测试不常驻仓内；见验收标准与「依赖与待确认事项」。
 - 不改动共享 Web 原型 `docs/design/modu-ui-handoff/prototype/`；交互稿为 `reader-immersive/index.html`。
 
 ## 功能与行为（交互规格）
@@ -63,8 +63,9 @@
 ## 阶段成果
 
 - **文档与交互稿**：已完成。设计稿 README「翻页动画」与「待确认项」、视觉规范 §8 / §12.1 / U-43 / §16.6、交接 README 与版本索引已按新规格更新；交互稿可演示拖动跟手与阈值完成 / 回弹。
-- **源码实现**：`apps/reader/lib/features/reader/presentation/reader_page.dart` 已落地叠层跟手（`_CoverPageTurn` / `_CoverPageTurnState` 现为 4099–4697，`_buildPageSpread` 预览见 3513–3551），`_buildPagedLayout` 的 `onHorizontalDragEnd` 在 cover 模式下让位给跟手手势（3473–3488）；`flutter analyze --no-pub` 零 issue（已验证），临时 widget 测试 9/9 通过（不随仓保留，文件已删除），提交 d7e3ee5（`feat: 覆盖翻页改为跟手拖动（木板平移 + 接缝阴影 + 分界手柄）`）。
+- **源码实现**：`apps/reader/lib/features/reader/presentation/reader_page.dart` 已落地叠层跟手（`_CoverPageTurn` / `_CoverPageTurnState` 现为 4099–4697，`_buildPageSpread` 预览见 3513–3551），`_buildPagedLayout` 的 `onHorizontalDragEnd` 在 cover 模式下让位给跟手手势（3473–3488）；`flutter analyze --no-pub` 零 issue（已验证），临时 widget 测试 9/9 通过（不随仓保留，文件已删除），提交 d7e3ee5（`feat: 覆盖翻页改为跟手拖动（木板平移 + 接缝阴影 + 分界手柄）`）；合并 origin/main 为 a69ca83，最终随 1.0.38+40（提交 d191ce4）发布 v1.0.38。
 - **静态校验**：`python3 docs/design/modu-ui-handoff/validate_flows.py` 退出码 0；`git diff --check -- docs/` 无输出。
+- **可复现回归证据**：2027-01-02 复核整改落盘 `docs/evidence/cover-page-drag/`（测试源 `cover_page_drag_test.dart.src`、一键脚本 `run_cover_drag_test.sh`、日志 `test-log.txt` 14/14 通过、截图 `shot-drag-50.png` / `shot-complete.png`、`README.md`）；本分支不新增随仓测试，脚本只清理自己拷入的 `apps/reader/test/cover_page_drag_test.dart`（目录若由脚本创建且已空则一并移除），不会删除 main 后续在 `apps/reader/test` 下新增的随仓测试文件。
 
 ### 审查修复
 
@@ -73,6 +74,14 @@
 - 常量注释改为跨页宽口径：`commitThreshold` / `commitVelocity`（4183–4188）与 `spreadWidth` 字段说明写明「相对跨页宽（单栏=页宽；双栏=两页+栏间距）」，本文档同一口径。
 - `_finishAutoPlay`（4432–4443）清理 settle 状态；前景页外层 `RepaintBoundary`（4579）。
 - 松手瞬间 8 px 回跳修复：`_handleDragEnd`（4322–4355）与 `_handleDragCancel`（4357–4362）先调 `_foldDragDeadZone`（4376–4382）把 8 px 死区折入进度，松手后偏移与拖动时连续；拖动进度上限 `_maxDragValue`（4366–4370）预留死区宽度，折入后进度不会越过 1。
+
+## 发布与 CI 证据
+
+- **Release**：`v1.0.38` 为 Latest；tag `v1.0.38` → `d191ce4`（`targetCommitish` `d191ce4`，包含实现提交 `d7e3ee5`）；版本 `1.0.38+40`（`apps/reader/pubspec.yaml`）。
+- **自动构建**：run `53251923404`（event=push，head `d191ce4`）success，用时 7m6s，8/8 job 成功：Android / Linux / Windows / macOS / iOS 五端构建 + 签名校验 + 汇总。
+- **自动发布**：run `53252660104` success，用时 6m36s；Release 共 12 个资产。
+- **docs 同步**：PR #135 已合并，发布时 main 为 `9fbb3cd`（其后 main 前进到 1.0.39+41 多角色阅读 PR #136，本节只记录 v1.0.38 当时的发布事实）。
+- **提交链**：`d7e3ee5` feat → `a69ca83` merge → `245ad1d` docs 回填 → `d7501ed` 升 1.0.38+39 → `24c0c92` merge → `d191ce4` 升 1.0.38+40 → `0ac779f` docs-sync → `9fbb3cd` merge PR #135。
 
 ## 验收标准
 
@@ -84,13 +93,15 @@
 - [x] `flutter analyze --no-pub` 零 issue（已验证）；临时 widget 测试 9/9 通过，测试文件已删除、不随仓保留；松手连续性临时 widget 测试 6/6 通过（反向验证旧实现必失败），文件已删除。
 - [ ] 真机触控手感与读屏未验证（未做）。
 - [x] `python3 docs/design/modu-ui-handoff/validate_flows.py` 退出码 0；`git diff --check -- docs/` 无输出。
-- [x] 目标版本 1.0.38+39（分支基线 HEAD 为 1.0.35+36；合并 origin/main 后 main 版本为 1.0.37+38、最新 Release 为 `v1.0.37`，按「最大版本 +1 patch、build +1」升版）。
-- [x] 提交与版本：提交 d7e3ee5 已落地，合并 origin/main 为 a69ca83；版本 1.0.38+39 见紧随的 `chore` 提交。
+- [x] 目标版本 1.0.38+40：先由 `d7501ed` 升 1.0.38+39，合并 origin/main（`24c0c92`）后由 `d191ce4` 升 1.0.38+40；tag `v1.0.38` → `d191ce4`。
+- [x] 提交与版本：实现提交 `d7e3ee5`，合并 origin/main 为 `a69ca83`；docs 回填 `245ad1d`；升版 `d7501ed`（1.0.38+39）→ `24c0c92` merge → `d191ce4`（1.0.38+40）→ `0ac779f` docs-sync → `9fbb3cd` merge PR #135。
+- [x] 发布：`v1.0.38` Release 为 Latest，自动构建 run `53251923404`（8/8 job 成功，7m6s）、自动发布 run `53252660104`（success，6m36s）与 12 个资产；证据见「发布与 CI 证据」。
+- [x] 可复现回归验证：证据目录 `docs/evidence/cover-page-drag/`（见其 README）：测试源 `cover_page_drag_test.dart.src`、一键复跑 `run_cover_drag_test.sh`、日志 `test-log.txt` 14/14 通过、截图 `shot-drag-50.png` / `shot-complete.png`。复跑命令 `bash docs/evidence/cover-page-drag/run_cover_drag_test.sh` 退出码 0，脚本临时拷入 `apps/reader/test` 跑完即删（Flutter 测试代码已按用户要求自仓库移除，见 [AGENTS.md](../../../AGENTS.md) 第 92 行）；测试不常驻仓内。
 
 ## 依赖与待确认事项
 
 - U-43（[视觉规范](../../design/modu-ui-handoff/visual-spec.md) §15）：cover 跟手拖动的手感参数（接缝阴影约 28 px、手柄尺寸、35% / 400 px/s 阈值、240 ms 收尾、自动播放 280 ms）按「已落地 · 参数待确认」登记，待真机手感确认。
-- `reader_page_turn_animation_test.dart` 已按用户要求删除，仓内无替代自动化测试；本轮临时 widget 测试 9/9 通过但不随仓保留（测试文件已删除），手感验收仍依赖真机与交互稿。
+- Flutter 测试代码已按用户要求于 2027-01-02 自仓库移除（[AGENTS.md](../../../AGENTS.md) 第 92 行）：`reader_page_turn_animation_test.dart` 已不复存在，本分支不新增随仓自动化测试；回归测试源与一键复跑脚本已随证据目录 `docs/evidence/cover-page-drag/` 落盘（14/14 通过，日志 `test-log.txt`；脚本临时拷入 `apps/reader/test` 跑完只删自己拷入的文件，测试不常驻本分支；main 在 1.0.39+41 多角色阅读后重新含随仓测试文件，脚本不会删除它们），手感验收仍依赖真机与交互稿。
 
 ## 关联文档
 
@@ -106,3 +117,5 @@
 | 2027-01-02 | 用户确认覆盖翻页改为跟手拖动（原型 `.plan-mode/cover-slider-prototype/index.html`） | `cover` 由「280 ms 整页自动滑入、旧页不动」改为「当前页整页跟手平移 + 下层目标页静止 + 接缝阴影 / 分界线 / 手柄 + 松手阈值 35% / 400 px/s + 240 ms 收尾」；自动播放仍 280 ms 且用同一叠层视觉 | `apps/reader/lib`、设计稿 README 与交互稿、视觉规范、交接 README、版本索引 | 文档与交互稿已更新；源码已落地 |
 | 2027-01-02 | 审查修复 | 补 8 px 拖动死区（`dragDeadZone`）、边界页拖动只阻力跟手且不因拖拽换章、无目标页不绘接缝与手柄；进度与阈值口径由「页宽」改为跨页宽；`_finishAutoPlay` 清理 settle 状态；前景页外层 `RepaintBoundary` | `reader_page.dart`、cover-page-drag / reader-immersive 文档、视觉规范 | 代码与文档已同步；`flutter analyze --no-pub` 零 issue，临时 widget 测试已运行验证 |
 | 2027-01-02 | 松手瞬间 8 px 回跳修复 | 松手时把 8 px 死区折入进度（`_foldDragDeadZone`），并以 `_maxDragValue` 限制拖动进度上限，保证松手前后偏移连续 | `reader_page.dart`、本文档 | 代码与文档已同步；松手连续性临时 widget 测试 6/6 通过（反向验证旧实现必失败），测试文件已删除 |
+| 2027-01-02 | v1.0.38 发布后的文档回填 | 需求状态由「实现完成，待发布 1.0.38（目标版本 1.0.38+39）」改为「已发布 v1.0.38（1.0.38+40）」；补发布与 CI 证据、版本与提交链 | 本文档、`docs/versions/README.md` 索引 | 已同步；`validate_flows.py` 退出码 0 |
+| 2027-01-02 | 复核整改：证据落盘 | 原本标注未落盘的回归测试与证据条目改为已落盘的证据目录 `docs/evidence/cover-page-drag/` 已落盘（测试源 `.src`、一键脚本 `run_cover_drag_test.sh`、日志 `test-log.txt` 14/14 通过、截图 `shot-drag-50.png` / `shot-complete.png`），验收项「可复现回归验证」勾选 | `docs/evidence/cover-page-drag/`、本文档、`docs/versions/README.md` | 已落盘并实跑：14/14 通过（退出码 0）、`apps/reader/test` 不残留；`flutter analyze --no-pub` 零 issue、`validate_flows.py` 退出码 0 |

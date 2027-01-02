@@ -6,7 +6,7 @@
 | 需求名称 | 移动档悬浮抽屉收窄为 `min(64vw, 240px)` 并移除边缘把手；文字阅读沉浸浮层、底部小进度与「隐藏状态栏」；翻页动画选项（默认 `cover`） |
 | 绑定功能分支 | dsh-7df910de-671d |
 | 目标合并分支 | main |
-| 需求状态 | 已完成并已发布（v1.0.29+30 起各版本均含；侧边栏收窄与去把手、沉浸浮层 / 小进度 / `hideStatusBar`、翻页动画设置 `pageTurnAnimation` 与 cover 已落地 Flutter）；cover 跟手拖动改造见 [cover-page-drag](../cover-page-drag/README.md)，待发布 1.0.36+37；真机触控、读屏与隐藏状态栏平台行为未验证 |
+| 需求状态 | 已完成并已发布（v1.0.29+30 起各版本均含；侧边栏收窄与去把手、沉浸浮层 / 小进度 / `hideStatusBar`、翻页动画设置 `pageTurnAnimation` 与 cover 已落地 Flutter）；cover 跟手拖动改造见 [cover-page-drag](../cover-page-drag/README.md)，已随 v1.0.38（1.0.38+40）发布；真机触控、读屏与隐藏状态栏平台行为未验证 |
 | 创建日期 | 2027-01-02 |
 | 更新日期 | 2027-01-02 |
 
@@ -104,3 +104,4 @@
 | 2027-01-02 | 项目规范审查（文档双口径与旧「边缘把手」文案） | 已落地能力不再写「待同步 / 待落地」；边缘把手旧文案统一为「内容区横滑 + 顶栏菜单」入口 | 视觉规范、交接 README、sidebar-overlay / settings-module README、flutter-map、verification、原型与设置稿文案 | 已修正；`pageTurnAnimation` 实现已于同日落地，文档口径随后统一为「已落地」（见下行） |
 | 2027-01-02 | 翻页动画 cover 实现落地 | 翻页动画设置 `pageTurnAnimation` 与 cover 过渡已实现并通过定向测试，文档措辞由「待落地」改为「已落地」并补全实际参数 | 视觉规范、交接 README、reader-immersive 设计稿与需求文档、版本索引 | 已同步：cover 280 ms / `easeOutCubic`，滑淡 210 ms / 4.5% / `easeOutCubic` 入 + `easeInCubic` 出；`validate_flows.py` 退出码 0 |
 | 2027-01-02 | 提交与合并 `origin/main` 阶段（v1.0.29+30） | 需求状态由「开发中」改为「已完成，待发布 v1.0.29+30」，补充实际验证结果 | 本文档需求状态与变更记录、`docs/versions/README.md` 索引行 | 已同步；本阶段只做本地提交与合并 `origin/main`，不 push、不发版、不升版本号 |
+| 2027-01-02 | v1.0.38 发布后的文档回填 | cover 跟手拖动状态由「待发布 1.0.36+37」改为「已随 v1.0.38（1.0.38+40）发布」 | 本文档需求状态与变更记录、`docs/versions/README.md` 索引行 | 已同步；真机触控、读屏与隐藏状态栏平台行为仍未验证 |

@@ -81,7 +81,7 @@
   #home {position:absolute; z-index:5; width:104px; height:4px; bottom:6px; left:50%; transform:translateX(-50%); background:var(--type); border-radius:4px; opacity:.7; pointer-events:none}
   .leaf {position:absolute; inset:var(--system) 0 calc(var(--foot) + var(--home)); background:var(--page); overflow:auto; scrollbar-width:none; overscroll-behavior:contain; outline-offset:-4px; touch-action:pan-y pinch-zoom}
   .leaf::-webkit-scrollbar {display:none}
-  /* 覆盖（cover）跟手拖动叠层：下层目标页静止，上层当前页整张平移；接缝带 28px 阴影、分界线与圆形手柄。 */
+  /* 覆盖（cover）跟手拖动叠层：下层目标页静止，上层当前页整张平移；接缝带 28px 阴影、2px 分界线与圆形手柄（直径 max(44, 12% 跨页宽)）。 */
   #drag {position:absolute; inset:var(--system) 0 calc(var(--foot) + var(--home)); overflow:hidden; background:var(--page); pointer-events:none}
   #drag .leaf {position:absolute; inset:0}
   #drag .cur {position:absolute; inset:0; will-change:transform}
@@ -91,7 +91,7 @@
   #drag .seam::before {content:""; position:absolute; top:0; bottom:0; left:0; width:28px; background:linear-gradient(to right,#11111166,#11111127 42%,#11111100)}
   #drag .seam[data-side=prev]::before {left:auto; right:0; background:linear-gradient(to left,#11111166,#11111127 42%,#11111100)}
   #drag .seam::after {content:""; position:absolute; top:0; bottom:0; left:-1px; width:2px; background:var(--green)}
-  #drag .grip {position:absolute; top:50%; left:0; transform:translate(-50%,-50%); width:44px; aspect-ratio:1; border-radius:50%; display:grid; place-items:center; color:#fffef9; background:var(--green); border:2px solid #fffef9; box-shadow:0 3px 10px #1e392e40}
+  #drag .grip {position:absolute; top:50%; left:0; transform:translate(-50%,-50%); width:44px; height:44px; border-radius:50%; display:grid; place-items:center; color:#fffef9; background:var(--green); border:2px solid #fffef9; box-shadow:0 3px 10px #1e392e40}
   #drag .grip svg {width:68%}
   #body:focus-visible {outline:2px solid var(--accent)}
   article {width:min(calc(100% - 2 * var(--edge)),690px); margin:auto; padding:12px 0 16px; text-align:justify; font:var(--size)/1.95 var(--serif); letter-spacing:.025em}
@@ -230,7 +230,7 @@
           <button data-turn="cover" aria-pressed="true">覆盖（默认）</button>
           <button data-turn="none" aria-pressed="false">无动画</button>
         </div>
-        <small class="turn-info">覆盖可按住正文横滑跟手拖动：松手进度 ≥35% 或同向速度 ≥400 px/s 完成，否则回弹（240 ms）。轻点两侧或方向键自动翻 280 ms。</small>
+        <small class="turn-info">覆盖按住正文横滑跟手拖动：8 px 死区后按扣掉死区的位移 / 跨页宽计进度，松手进度 ≥35% 或同向速度 ≥400 px/s 完成，否则回弹（240 ms）；章首章末只做 0.22 阻力跟手并回弹。轻点两侧或方向键自动翻 280 ms，跨章直切。</small>
       </div>
       <div class="row">惯用手<div class="options" role="group" aria-label="惯用手"><button data-hand="left" aria-pressed="true">左手</button><button data-hand="right" aria-pressed="false">右手</button></div></div>
       <button id="motion" role="switch" aria-checked="false" class="switch">减少动效</button>
@@ -320,8 +320,10 @@
   let visible = true, hideStatus = false, reading = true, reduced = false, size = 20;
   let opener, timer, frame;
   let turnStyle = 'cover';
-  // 覆盖跟手拖动状态：叠层（下层目标页 + 上层当前页 + 接缝）、按下起点、速度采样与自动播放动画。
-  const cover = {layer:null, cur:null, seam:null, anim:null, drag:null, direction:0, target:null, width:0};
+  // 覆盖跟手参数：8 px 死区、章首章末 0.22 阻力、手柄直径 max(44, 12% 跨页宽)，收尾 240 ms / 自动播 280 ms。
+  const DEAD_ZONE = 8, RESISTANCE = .22, GRIP_MIN = 44, GRIP_RATIO = .12, SETTLE_MS = 240, AUTO_MS = 280;
+  // 覆盖叠层状态：下层目标页 + 上层当前页 + 接缝、按下起点、速度采样与收尾 / 自动播动画。
+  const cover = {layer:null, cur:null, seam:null, grip:null, frame:0, drag:null, sign:0, value:0, raw:0, auto:false, boundary:false, width:0};
   let suppressClick = false;
   $('sheet-turn-controls').append(...$('turn-controls').cloneNode(true).children);
   all('[data-turn]').forEach(button => button.onclick = () => {
@@ -429,7 +431,7 @@
   function updateMotion() {
     root.classList.toggle('reduced',reduced);
     if (reduced || motion.matches || turnStyle === 'none') finishTurn();
-    const info = reduced || motion.matches ? '已减少动效，翻页直接切换，保留所选偏好。' : '覆盖可按住正文横滑跟手拖动：松手进度 ≥35% 或同向速度 ≥400 px/s 完成，否则回弹（240 ms）。轻点两侧或方向键自动翻 280 ms。';
+    const info = reduced || motion.matches ? '已减少动效，翻页直接切换，保留所选偏好。' : '覆盖按住正文横滑跟手拖动：8 px 死区后按扣掉死区的位移 / 跨页宽计进度，松手进度 ≥35% 或同向速度 ≥400 px/s 完成，否则回弹（240 ms）；章首章末只做 0.22 阻力跟手并回弹。轻点两侧或方向键自动翻 280 ms，跨章直切。';
     all('.turn-info').forEach(label => label.textContent = info);
     for (const control of [$('motion'),$('less')]) {
       checked(control,reduced || motion.matches);
@@ -520,15 +522,21 @@
     $('page-prev').disabled = !reading || (current === 917 && page === 1);
     $('page-next').disabled = !reading || (current === 920 && page === samples.length);
   }
+  // 清掉覆盖叠层与进行中的收尾 / 自动播动画。
+  function clearCover() {
+    cancelAnimationFrame(cover.frame);
+    cover.frame = 0;
+    cover.layer?.remove();
+    cover.layer = cover.cur = cover.seam = cover.grip = null;
+    cover.sign = cover.value = cover.raw = 0;
+    cover.auto = cover.boundary = false;
+    cover.width = 0;
+  }
   function finishTurn() {
     text.getAnimations().forEach(animation => animation.cancel());
     $('outgoing')?.remove();
     cover.drag = null;
-    const layer = cover.layer;
-    cover.layer = cover.cur = cover.seam = null;
-    cover.anim?.cancel();
-    cover.anim = null;
-    layer?.remove();
+    clearCover();
   }
   function linesFor(number,target) {
     const lines = samples[target - 1].slice();
@@ -548,66 +556,82 @@
     if (target < 1) { chapter--; target = samples.length; }
     return chapter < 917 || chapter > 920 ? null : {chapter,page:target};
   }
-  // 覆盖叠层：下层目标页静止，上层当前页整张平移（木板感），接缝贴当前页边缘。
-  function coverLayer(direction,target) {
-    cover.anim?.cancel(); cover.anim = null;
-    cover.layer?.remove();
+  // 覆盖叠层：下层目标页静止，上层当前页整张平移（木板感），接缝贴当前页边缘；
+  // 章首 / 章末没有同章目标页时只建上层页做阻力跟手，不画接缝与手柄。
+  function coverLayer(sign,target,{auto = false} = {}) {
+    clearCover();
+    const width = text.getBoundingClientRect().width;
+    const boundary = !target;
     const layer = document.createElement('div');
     layer.id = 'drag';
-    const under = document.createElement('div'); under.className = 'leaf';
-    under.append(articleFor(target.chapter,target.page));
     const cur = document.createElement('div'); cur.className = 'cur';
     const leaf = document.createElement('div'); leaf.className = 'leaf';
     leaf.append(text.firstElementChild.cloneNode(true));
-    const seam = document.createElement('div'); seam.className = 'seam';
-    seam.dataset.side = direction > 0 ? 'next' : 'prev';
-    seam.innerHTML = '<div class="grip"><svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.3" aria-hidden="true"><path d="m12 9-7 7 7 7m8-14 7 7-7 7"/></svg></div>';
-    cur.append(leaf,seam);
-    layer.append(under,cur);
+    cur.append(leaf);
+    let seam = null, grip = null;
+    if (!boundary) {
+      const under = document.createElement('div'); under.className = 'leaf';
+      under.append(articleFor(target.chapter,target.page));
+      seam = document.createElement('div'); seam.className = 'seam';
+      seam.dataset.side = sign > 0 ? 'next' : 'prev';
+      seam.innerHTML = '<div class="grip"><svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.3" aria-hidden="true"><path d="m12 9-7 7 7 7m8-14 7 7-7 7"/></svg></div>';
+      grip = seam.firstElementChild;
+      // 手柄直径 = max(44, 12% 跨页宽)，贴当前页移动边缘。
+      const diameter = Math.max(GRIP_MIN,width * GRIP_RATIO);
+      grip.style.width = grip.style.height = `${diameter}px`;
+      cur.append(seam);
+      layer.append(under,cur);
+    } else layer.append(cur);
     text.after(layer);
     leaf.scrollTop = text.scrollTop;   // 插入 DOM 后再复制滚动偏移。
-    cover.layer = layer; cover.cur = cur; cover.seam = seam;
-    cover.direction = direction; cover.target = target;
+    cover.layer = layer; cover.cur = cur; cover.seam = seam; cover.grip = grip;
+    cover.target = target; cover.sign = sign; cover.width = width;
+    cover.auto = auto; cover.boundary = boundary;
     paintCover(0);
   }
-  // 只改叠层偏移，不启动计时器：停手即停；接缝靠近纸边时随进度减淡。
-  function paintCover(progress) {
+  // 只改叠层偏移，不启动计时器：停手即停。拖动时补回死区宽度，当前页位移仍是 1:1 = |dx|；
+  // 接缝阴影与分界线只在本页有目标页或自动播时出现，自动播只隐藏手柄。
+  function paintCover(value) {
+    cover.value = value;
     if (!cover.layer) return;
-    cover.cur.style.transform = `translateX(${-cover.direction * progress * cover.width}px)`;
-    cover.seam.style.opacity = Math.min(1,16 * Math.min(progress,1 - progress));
-    cover.seam.hidden = progress === 0;
+    const shift = cover.drag && cover.sign ? DEAD_ZONE : 0;
+    cover.cur.style.transform = `translateX(${-cover.sign * (value * cover.width + shift)}px)`;
+    if (!cover.seam) return;
+    const visible = cover.sign !== 0 && value > 0 && (cover.auto || !cover.boundary);
+    cover.seam.hidden = !visible;
+    cover.seam.style.opacity = visible ? Math.min(1,16 * Math.min(value,1 - value)) : 0;
+    cover.grip.hidden = cover.auto;
   }
-  // 松手收尾：完成与回弹均 240 ms easeOutCubic。
-  function settleCover(to) {
-    const layer = cover.layer, cur = cover.cur, target = cover.target, direction = cover.direction;
-    if (!layer) return;
-    const animation = cur.animate(
-      [{transform:cur.style.transform || 'translateX(0)'},{transform:`translateX(${-direction * to * 100}%)`}],
-      {duration:240,easing:'cubic-bezier(.33,1,.68,1)',fill:'forwards'});
-    cover.anim = animation;
-    animation.onfinish = () => {
-      cover.anim = null;
-      if (cover.layer === layer) cover.layer = cover.cur = cover.seam = null;
-      if (to) renderPage(target.chapter,target.page);
-      layer.remove();
+  // 收尾与自动播共用同一进度：rAF 驱动 easeOutCubic，接缝随进度同步更新。
+  function animateCover(from,to,duration,done) {
+    cancelAnimationFrame(cover.frame);
+    const start = performance.now();
+    const step = now => {
+      const t = Math.min(1,(now - start) / duration);
+      paintCover(from + (to - from) * (1 - (1 - t) ** 3));
+      if (t < 1) { cover.frame = requestAnimationFrame(step); return; }
+      cover.frame = 0;
+      done();
     };
+    cover.frame = requestAnimationFrame(step);
   }
-  // 点击与方向键自动播放：280 ms，用同一叠层视觉（当前页整张滑出，目标页静止）。
+  // 松手收尾：完成与回弹均 240 ms easeOutCubic；章首 / 章末与取消一律回弹，不换章。
+  function settleCover(from,to) {
+    if (!cover.layer) return;
+    animateCover(from,to,SETTLE_MS,() => {
+      const target = cover.target;
+      clearCover();
+      if (to && target) renderPage(target.chapter,target.page);
+    });
+  }
+  // 点击与方向键自动播放：280 ms，同一叠层视觉（当前页整张滑出，目标页静止），
+  // 保留接缝阴影与分界线，只隐藏手柄。
   function playCover(direction,target) {
-    cover.width = text.getBoundingClientRect().width;
-    coverLayer(direction,target);
-    paintCover(0);
-    const layer = cover.layer;
-    const animation = cover.cur.animate(
-      [{transform:'translateX(0)'},{transform:`translateX(${-direction * 100}%)`}],
-      {duration:280,easing:'cubic-bezier(.33,1,.68,1)'});
-    cover.anim = animation;
-    animation.onfinish = () => {
-      cover.anim = null;
-      if (cover.layer === layer) cover.layer = cover.cur = cover.seam = null;
+    coverLayer(direction,target,{auto:true});
+    animateCover(0,1,AUTO_MS,() => {
+      clearCover();
       renderPage(target.chapter,target.page);
-      layer.remove();
-    };
+    });
   }
   function turnPage(direction) {
     if (!reading || !$('veil').hidden) return;
@@ -638,7 +662,8 @@
   }
   function go(number,target = 1,direction = 0) {
     finishTurn();
-    const animate = direction && turnStyle !== 'none' && !reduced && !motion.matches;
+    // 换章（跨章）与重排直切：只有同一章内的翻页才播放过渡。
+    const animate = direction && number === current && turnStyle !== 'none' && !reduced && !motion.matches;
     let covered = false;
     if (animate && turnStyle === 'cover') {
       // 覆盖：跟手与自动播放共用叠层视觉；收尾后由 renderPage 写入目标页与页码。
@@ -661,14 +686,14 @@
     if (direction) $('page-change').textContent = `${title(number)}，第 ${page} 页，共 ${samples.length} 页`;
     else announce(title(number));
   }
-  // 覆盖跟手：以按下处为原点做相对位移（不跳变），停手即停；
-  // 松手进度 ≥35% 或同向速度 ≥400 px/s 完成，否则 240 ms 回弹。
+  // 覆盖跟手：以按下处为原点做相对位移（不跳变），停手即停；|dx| ≤ 8 px 为死区，
+  // 越过后进度 = (|dx| - 8) / 跨页宽，当前页位移仍是 1:1 = |dx|。
+  // 松手进度 ≥35% 或同向速度 ≥400 px/s 完成，否则 240 ms 回弹；章首章末只做阻力跟手。
   text.addEventListener('pointerdown',event => {
     suppressClick = false;
     if (!reading || !$('veil').hidden || turnStyle !== 'cover' || reduced || motion.matches) return;
     if (!event.isPrimary || event.button !== 0 || cover.drag) return;
-    cover.anim?.cancel(); cover.anim = null;
-    if (cover.layer) { cover.layer.remove(); cover.layer = cover.cur = cover.seam = null; }
+    clearCover();
     cover.drag = {id:event.pointerId, origin:event.clientX, width:text.getBoundingClientRect().width,
       moved:false, samples:[{x:0,time:event.timeStamp}], slope:0};
     try { text.setPointerCapture(event.pointerId); } catch {}
@@ -690,38 +715,47 @@
     const drag = cover.drag;
     if (!drag || drag.id !== event.pointerId) return;
     const dx = trackPointer(drag,event);
-    const direction = dx < 0 ? 1 : -1;
-    const progress = Math.min(1,Math.abs(dx) / drag.width);
-    // 不足 3 px 的抖动不创建叠层；方向反转时换到另一侧目标页重建。
-    const target = Math.abs(dx) < 3 ? null : resolveTurn(direction);
-    if (!target) { cover.layer?.remove(); cover.layer = cover.cur = cover.seam = null; drag.moved = false; return; }
+    const width = drag.width;
+    // 死区：|dx| 未超过 8 px 时不计进度、不建目标层，方向由当前位置决定。
+    const past = Math.abs(dx) > DEAD_ZONE;
+    const sign = past ? (dx < 0 ? 1 : -1) : 0;
+    const raw = past ? Math.min(1,(Math.abs(dx) - DEAD_ZONE) / width) : 0;
+    // 章首 / 章末没有同章目标页：只留 0.22 阻力跟手，不画接缝与手柄。
+    const target = sign ? resolveTurn(sign) : null;
+    const boundary = !target || target.chapter !== current;
+    if (!sign) { clearCover(); return; }   // 回到死区内：叠层撤掉，当前页归位。
     drag.moved = true;
-    if (!cover.layer || cover.direction !== direction) coverLayer(direction,target);
-    cover.width = drag.width;
-    paintCover(progress);
+    // 拖动进度预留死区宽度，平移量再多补回 8 px，松手折进进度时不会越过 1。
+    const max = Math.max(0,1 - DEAD_ZONE / width);
+    if (!cover.layer || cover.sign !== sign || cover.boundary !== boundary) coverLayer(sign,boundary ? null : target);
+    cover.raw = raw;
+    paintCover(Math.min(boundary ? raw * RESISTANCE : raw,max));
   });
   text.addEventListener('pointerup',event => {
     const drag = cover.drag;
     if (!drag || drag.id !== event.pointerId) return;
     trackPointer(drag,event);
     cover.drag = null;
-    if (!drag.moved || !cover.layer) { cover.layer?.remove(); cover.layer = cover.cur = cover.seam = null; return; }
-    suppressClick = true;
+    if (drag.moved) suppressClick = true;
+    if (!drag.moved || !cover.layer) { clearCover(); return; }
     const points = drag.samples, first = points[0], last = points.at(-1);
     const elapsed = last.time - first.time;
     const distance = first.x - last.x;                  // 向左为正，翻到下一页。
     const speed = elapsed > 0 && Math.abs(distance) >= 2 ? distance * 1000 / elapsed : 0;
-    const direction = Math.sign(distance) || cover.direction;
-    const progress = Math.min(1,Math.abs(last.x) / drag.width);
-    const commit = progress >= .35 || (direction === cover.direction && speed * direction >= 400);
-    settleCover(commit ? 1 : 0);
+    const direction = Math.sign(distance) || cover.sign;
+    // 松手把拖动期间多补的死区宽度折进进度：收尾首帧不会瞬间回跳 8 px。
+    const from = Math.min(1,cover.value + DEAD_ZONE / cover.width);
+    // 章首 / 章末（无同章目标页）一律回弹，不用拖动整章跳转。
+    const commit = !cover.boundary && (cover.raw >= .35 || (direction === cover.sign && speed * direction >= 400));
+    settleCover(from,commit ? 1 : 0);
   });
   text.addEventListener('pointercancel',event => {
     const drag = cover.drag;
     if (!drag || drag.id !== event.pointerId) return;
     cover.drag = null;
-    if (drag.moved && cover.layer) settleCover(0);
-    else { cover.layer?.remove(); cover.layer = cover.cur = cover.seam = null; }
+    // 系统取消（多指、来电等）：无论进度一律回弹，不提交翻页。
+    if (drag.moved && cover.layer) settleCover(Math.min(1,cover.value + DEAD_ZONE / cover.width),0);
+    else clearCover();
   });
   names.forEach((_,i) => {
     const button = document.createElement('button');
