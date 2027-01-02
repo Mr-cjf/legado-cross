@@ -11,6 +11,18 @@
 ///   同名键，缺省空串）与 `page`（页码，同名键，缺省 `"1"`）：每次求值都重新
 ///   注入，脚本读写不再抛 ReferenceError，脚本写入的 `key` / `page` 不跨求值
 ///   残留；
+/// - Readori 隐式全局变量 `input` / `previousResult`（均取 `RuleContext.src`）、
+///   `url`（`baseUrl`）、`sourceUrl`（`sourceUrl`，缺失回退内部 `sourceKey`）、
+///   `variables`（规则变量只读快照）、`headers`（书源公开请求头快照）、
+///   `cookieHeader` / `cookieString`（Cookie 请求头文本，来自注入的 Cookie
+///   存储或规则上下文请求头）、`bookName` / `bookAuthor`（`book` 投影的
+///   `name` / `author`）、`chapterUrl` / `chapterTitle`（`chapter` 投影，
+///   `chapterUrl` 剥离 userinfo 凭据、`chapterTitle` 缺失回退 `title`）：每次
+///   求值显式覆盖，上下文取不到时注入空串 / 空对象（见
+///   `js_readori_bridge.dart` 的 `buildReadoriImplicitGlobals`）；
+/// - 朗读全局 `speakText` / `speakVoice` / `speakSpeed`：当前未接入 TTS 宿主，
+///   每次求值重新注入默认值（空串 / 空串 / `1`），脚本写值只作用于本次求值的
+///   JS 全局，不产生朗读、不跨求值保留；
 /// - Legado 环境对象全局 `Env`：每次求值注入一个新的可读写 JS 对象（属性写入
 ///   只作用于本次求值内的对象，不回写宿主、不跨求值残留），并附带当前书源
 ///   环境只读快照字段 `bookSourceUrl` / `baseUrl` / `sourceKey`，避免脚本引用
@@ -34,6 +46,17 @@
 ///   ReferenceError；默认规则执行不注入，注入表保持既有行为；
 /// - `java.base64Encode` / `java.base64Decode` / `java.encodeURI` 同步桥
 ///   （见 [buildJsSyncJavaBridge]）；
+/// - 全局函数 `$`：legado-ios 风格的规则简写，等价于
+///   `java.getString(rule[, mContent][, isUrl])` / `java.getString(rule, unescape)`，
+///   复用本次求值同一个本地文档桥实例（同一调用计数上限与诊断口径，成员名
+///   仍为 `getString`）；元素集合请用 `java.getElements` / `java.getElement`；
+/// - `java` 宿主扩展成员 `getUserAgent()` / `deviceID()` / `copyText(text)` /
+///   `startBrowserDp(url[, title])`（见 [JsHostExtBridge]，P2）：`getUserAgent`
+///   取书源公开请求头 `User-Agent`（缺失回落默认 UA 常量），`deviceID` 返回
+///   调用方注入的设备标识（未注入为空串，不伪造），两者零参且只读；
+///   `copyText` / `startBrowserDp` **默认关闭**（成员存在，调用按
+///   `E_CAPABILITY_UNSUPPORTED` 拒绝并返回 null），只有显式注入 [onCopyText] /
+///   [onStartBrowserDp] 回调时才执行，诊断不回显文本、URL 或标题；
 /// - `java.getString(rule[, mContent][, isUrl])` /
 ///   `java.getStringList(rule)` / `java.getElements(rule)` / `java.getElement(rule)` /
 ///   `java.setContent(text[, baseUrl])` 本地文档桥（见 [buildJsDocumentBridge]）：每次
@@ -199,7 +222,11 @@
 /// enableJsoup, cookie 桥)` 缓存复用（见 [JsInterpreterCache]：容量有界、
 /// 空闲过期；同键条目在途时本次回退新建临时解释器，绝不并发共用同一 VM）。
 /// 每次求值仍重建 `result` / `baseUrl` / `sourceKey` / `key` / `page` / `Env` /
-/// `book` / `chapter` / `title` / `src` / `nextChapterUrl` / `chapters`
+/// `book` / `chapter` / `title` / `src` / `nextChapterUrl` / `chapters` /
+/// Readori 隐式变量（`input` / `url` / `sourceUrl` / `variables` / `headers` /
+/// `cookieHeader` / `cookieString` / `bookName` / `bookAuthor` / `chapterUrl` /
+/// `chapterTitle` / `previousResult`）/ `speakText` / `speakVoice` /
+/// `speakSpeed` / 全局 `$`
 /// （命中时 `book` / `chapter` 显式设置或清成 `undefined`，不沿用上一次
 /// 求值的值）、全部宿主桥、超时预算、诊断收集与 cleanup；求值后清理本次
 /// 脚本声明的全局名，恢复「每次求值都看到干净全局作用域」的语义（`let` /
@@ -236,6 +263,7 @@ import 'js_http_bridge.dart';
 import 'js_jsoup_bridge.dart';
 import 'js_library_scope.dart';
 import 'js_read_config_bridge.dart';
+import 'js_readori_bridge.dart';
 import 'js_reading_context.dart';
 import 'js_rule_variables.dart';
 import 'js_sleep_bridge.dart';
@@ -271,6 +299,9 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
     this.readBookConfig,
     this.themeConfig,
     this.themeMode,
+    this.deviceId = '',
+    this.onCopyText,
+    this.onStartBrowserDp,
     this.onReGetBook,
     this.onRefreshTocUrl,
   });
@@ -425,6 +456,24 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
 
   /// `java.getThemeMode()` 的返回值；null 时用桥的默认值（0）。
   final Object? themeMode;
+
+  /// `java.deviceID()` 返回的设备标识文本。
+  ///
+  /// 默认空串：本仓库没有设备标识的平台通道，不伪造设备号；调用方显式注入时
+  /// 原样返回（调用方负责脱敏与授权口径）。
+  final String deviceId;
+
+  /// `java.copyText(text)` 的剪贴板写入回调。
+  ///
+  /// 默认 null：成员存在但调用按 `E_CAPABILITY_UNSUPPORTED` 拒绝（不降级为
+  /// no-op，也不假装复制成功）。
+  final void Function(String text)? onCopyText;
+
+  /// `java.startBrowserDp(url[, title])` 的默认浏览器打开回调。
+  ///
+  /// 默认 null：成员存在但调用按 `E_CAPABILITY_UNSUPPORTED` 拒绝（Readori 的
+  /// 默认浏览器打开能力尚未接入宿主通道）。
+  final void Function(String url, String? title)? onStartBrowserDp;
 
   /// 未显式注入 [interpreterCache] 时使用的自持缓存（按实例隔离）。
   ///
@@ -746,6 +795,25 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
     interpreter.setGlobal('src', context.src ?? '');
     interpreter.setGlobal('nextChapterUrl', context.nextChapterUrl ?? '');
     interpreter.setGlobal('chapters', _buildJsChaptersGlobal(context));
+    // Readori 隐式全局变量（`input` / `url` / `sourceUrl` / `variables` /
+    // `headers` / `cookieHeader` / `cookieString` / `bookName` / `bookAuthor` /
+    // `chapterUrl` / `chapterTitle` / `previousResult`）：每次求值显式覆盖，
+    // 上下文取不到的字段注入空串 / 空对象（缓存命中的解释器不沿用上一次的
+    // 值），脚本引用这些全局不再抛 ReferenceError。Cookie 文本来自本项目
+    // Cookie 存储或规则上下文请求头（见 [_implicitCookieText]），不伪造。
+    final implicitGlobals = buildReadoriImplicitGlobals(
+      context: context,
+      cookieText: _implicitCookieText(context, cookieStore),
+    );
+    for (final entry in implicitGlobals.entries) {
+      interpreter.setGlobal(entry.key, entry.value);
+    }
+    // 朗读全局 `speakText` / `speakVoice` / `speakSpeed`：当前未接入 TTS 宿主，
+    // 每次求值重新注入默认值（空串 / 空串 / 1）；脚本写值只作用于本次求值的
+    // JS 全局，不产生朗读、不跨求值保留。
+    for (final entry in buildJsSpeakGlobals().entries) {
+      interpreter.setGlobal(entry.key, entry.value);
+    }
     // Legado 分析上下文全局：`rssArticle` / `fromBookInfo`（别名
     // `isFromBookInfo`）/ `paraIndex` / `paraData`。每次求值显式覆盖，缺省
     // 分别为 false / false / 0 / 空串，脚本引用不再抛 ReferenceError。
@@ -773,6 +841,13 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
     final cookieBridge = store == null
         ? null
         : _cookieBridge(store, context.baseUrl, context.sourceUrl, onHostError);
+    // 本地文档桥：每次求值新建隔离实例（内容与调用计数按求值隔离），
+    // 拒绝复用同一 [onHostError] 收集脱敏诊断；实例同时供全局 `$` 复用。
+    final documentBridge = buildJsDocumentBridge(
+      content: contentText,
+      baseUrl: context.baseUrl,
+      onError: onHostError,
+    );
     final javaBridge = <String, dynamic>{
       'log': _logBridge(logs),
       // `getWebViewUA` 复用书源请求头里的 UA（缺失回落内置默认 UA）。
@@ -783,13 +858,7 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
       // 加解密对象桥：`createSymmetricCrypto`（本地 AES）/ `createAsymmetricCrypto`
       // / `createSign`（后两者固定 `E_CAPABILITY_UNSUPPORTED`）。
       ...buildJsCryptoBridge(onError: onHostError),
-      // 本地文档桥：每次求值新建隔离实例（内容与调用计数按求值隔离），
-      // 拒绝复用同一 [onHostError] 收集脱敏诊断。
-      ...buildJsDocumentBridge(
-        content: contentText,
-        baseUrl: context.baseUrl,
-        onError: onHostError,
-      ),
+      ...documentBridge,
     };
     if (cookieBridge != null) {
       // Legado `java.getCookieHeader(url)` / `java.setCookie(url, cookie)`：
@@ -1115,7 +1184,25 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
         themeMode: themeMode,
       ).buildMembers(onError: onHostError),
     );
+    // `java` 宿主扩展成员（P2）：`getUserAgent()` / `deviceID()` /
+    // `copyText(text)` / `startBrowserDp(url[, title])`。UA 取书源公开请求头
+    // （缺失回落默认 UA 常量），设备标识由调用方注入（未注入为空串，不伪造）；
+    // `copyText` 与 `startBrowserDp` 默认关闭（未注入回调时按
+    // `E_CAPABILITY_UNSUPPORTED` 拒绝，不降级为无校验实现）。
+    javaBridge.addAll(
+      JsHostExtBridge(
+        headers: context.sourceHeaders,
+        deviceId: deviceId,
+        onCopyText: onCopyText,
+        onStartBrowserDp: onStartBrowserDp,
+      ).buildMembers(onError: onHostError),
+    );
     interpreter.setGlobal('java', javaBridge);
+    // 全局 `$`：legado-ios 风格的规则简写，等价于 `java.getString(rule[, mContent]
+    // [, isUrl])` / `java.getString(rule, unescape)`——复用同一文档桥实例、同一
+    // 调用计数上限与同一诊断口径（成员名仍为 `getString`）；元素集合请用
+    // `java.getElements` / `java.getElement`。
+    interpreter.setGlobal(r'$', documentBridge['getString']);
     // Jsoup 桥：仅在显式开启 [enableJsoup] 时注入 `org` 全局对象，默认注入
     // 表不变；只做本地解析与 CSS 选择，不联网、不执行脚本。
     if (enableJsoup) {
@@ -1460,6 +1547,22 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
     'getCookie',
     'infoMap',
     r'$$$',
+    r'$',
+    'speakText',
+    'speakVoice',
+    'speakSpeed',
+    'input',
+    'url',
+    'sourceUrl',
+    'variables',
+    'headers',
+    'cookieHeader',
+    'cookieString',
+    'bookName',
+    'bookAuthor',
+    'chapterUrl',
+    'chapterTitle',
+    'previousResult',
   };
 
   /// 取本次求值可用的解释器条目（命中缓存复用 / 未命中新建），并登记到本次
@@ -3026,6 +3129,34 @@ Map<String, dynamic> _buildJsEnvGlobal(RuleContext context) {
   };
 }
 
+/// 取当前求值的 Cookie 请求头文本（供 Readori `cookieHeader` / `cookieString`）。
+///
+/// 优先读注入的 [store]（按当前页面地址，缺失用书源真实地址）；未注入 Cookie
+/// 存储或未命中时回退规则上下文请求头里的 `Cookie`（大小写不敏感）。读取异常
+/// 按空串处理，不把 Cookie 原文写入日志或诊断。
+String _implicitCookieText(RuleContext context, CookieStore? store) {
+  var text = '';
+  if (store != null) {
+    final pageUrl = context.baseUrl.trim();
+    final sourceUrl = (context.sourceUrl ?? '').trim();
+    final target = pageUrl.isNotEmpty ? pageUrl : sourceUrl;
+    if (target.isNotEmpty) {
+      try {
+        text = store.getCookieHeader(target) ?? '';
+      } catch (_) {
+        text = '';
+      }
+    }
+  }
+  if (text.trim().isNotEmpty) return text;
+  final headers = context.headers;
+  if (headers == null) return '';
+  for (final entry in headers.entries) {
+    if (entry.key.trim().toLowerCase() != 'cookie') continue;
+    return entry.value;
+  }
+  return '';
+}
 /// 构造 Legado 目录全局 `chapters`：按 [maxJsChapters] 截断并复制为 JS 数组
 /// 可消费的只读快照副本。
 ///
