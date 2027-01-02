@@ -9,11 +9,14 @@
 ///   `var su = source.key, url = su + "/menu.html", html = java.ajax(url);`
 ///   只在 `java` 前插入 `await`，其余声明器字节不变；
 /// - 顶层（或 async 函数内、可转换的顶层 IIFE 内）的
-///   `java.connect(...)` 与 `java.startBrowserAwait(...)`：
+///   `java.connect(...)`、`java.head(...)`、`java.ajaxAll(...)`、
+///   `java.ajaxTestAll(...)` 与 `java.startBrowserAwait(...)`：
 ///   `java.connect(...)` 后接成员链（`.getBody()` / `.body`）时改写为
 ///   `(await java.connect(...)).getBody()`，语句或普通表达式改写为
 ///   `await java.connect(...)`；`java.startBrowserAwait(...)` 改写为
-///   `await java.startBrowserAwait(...)`。已是显式 `await` 的写法原样保留；
+///   `await java.startBrowserAwait(...)`；`java.head` / `java.ajaxAll` /
+///   `java.ajaxTestAll` 同样注入 `await`（`java.head(...)` 后接成员链时
+///   改写为 `(await java.head(...)).member`）。已是显式 `await` 的写法原样保留；
 ///   非 async 且不可转换的嵌套函数内不改写（fail-closed）。
 ///
 /// `java.ajax(...)` 必须是外层包裹的唯一实参，或是单一声明/标识符直赋的
@@ -381,6 +384,9 @@ String _adaptLegacyAsyncHostCalls(String script) {
 
 const Set<String> _asyncHostMembers = <String>{
   'connect',
+  'head',
+  'ajaxAll',
+  'ajaxTestAll',
   'startBrowserAwait',
   // `cacheFile`（受限 HTTP 下载 + 本地缓存文件）与 `importScript`（拉取并
   // 执行远程脚本）在宿主侧是异步实现，旧式同步写法需要自动 `await`。

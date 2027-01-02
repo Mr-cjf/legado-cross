@@ -44,6 +44,8 @@ dependencies:
   crypto: ^3.0.6
   # 系统文件选择器（添加书源时从本地文件导入）；锁定版本以保证解析可复现。
   file_picker: 13.4.1
+  # JS 宿主受限解压桥（java.unzipFile / getZip*Content）的 ZIP 解码（纯 Dart，MIT）。
+  archive: ^3.6.1
   js_interpreter: ^0.0.5
   # 内嵌 dsh 官方 Web UI 的 WebView 渲染（iOS/macOS 官方实现；Android 当前在入口层拦截）。
   webview_flutter: ^4.14.1

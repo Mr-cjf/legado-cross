@@ -32,11 +32,23 @@
 ///   ReferenceError；默认规则执行不注入，注入表保持既有行为；
 /// - `java.base64Encode` / `java.base64Decode` / `java.encodeURI` 同步桥
 ///   （见 [buildJsSyncJavaBridge]）；
-/// - `java.getString(rule)` / `java.getElements(rule)` / `java.getElement(rule)` /
-///   `java.setContent(text)` 本地文档桥（见 [buildJsDocumentBridge]）：每次
+/// - `java.getString(rule[, mContent][, isUrl])` /
+///   `java.getStringList(rule)` / `java.getElements(rule)` / `java.getElement(rule)` /
+///   `java.setContent(text[, baseUrl])` 本地文档桥（见 [buildJsDocumentBridge]）：每次
 ///   求值用本次实际初始内容（与全局 `result` 同源）新建一个隔离实例，只做
 ///   本地选择器匹配，拒绝 `@js:` / `<js>` / `{{}}` / 正则 / XPath / JSONPath
 ///   等未支持能力，拒绝一律复用 [onHostError] 上报脱敏诊断；
+/// - 本地文件 / 解压 / 字体 / 只读配置桥（`java.getFile` / `readTxtFile` /
+///   `readFile` / `deleteFile` / `downloadFile`、`java.unzipFile` /
+///   `getTxtInFolder` / `getZip*Content` 等、`java.queryTTF` /
+///   `queryBase64TTF` / `replaceFont`、`java.getReadBookConfig(Map)` /
+///   `getThemeConfig(Map)` / `getThemeMode`）：默认全部为关闭态（成员存在，
+///   调用固定按 `E_CAPABILITY_UNSUPPORTED` 拒绝，不抛 ReferenceError）。本地
+///   文件 / 归档桥只在显式注入白名单根目录 [jsLocalDirectories] 时开放，路径
+///   校验走受限路径沙盒（越界 / `..` / 符号链接逃逸 / 大小超限原子拒绝）；
+///   字体桥只在显式注入 [fontLayer] 时开放；只读配置桥的数据只来自调用方投影
+///   （[readBookConfig] / [themeConfig] / [themeMode]），不含凭据，且每次调用
+///   返回深拷贝快照；`downloadFile` 当前不绑定网络下载，固定按未接入能力拒绝；
 /// - `cache.getFromMemory` / `cache.putMemory` / `cache.deleteMemory` 内存桥
 ///   （见 [InMemoryJsHostCache]，按内部 `sourceKey` 分区）；显式注入
 ///   [JsDiskCache] 时叠加磁盘桥 `cache.get` / `cache.put` / `cache.delete`
@@ -52,7 +64,9 @@
 ///   `removeLoginHeader()` / `putLoginInfo()` / `removeLoginInfo()` /
 ///   `getHeaderMap(includeLogin)` / `getTag()` / `login()` 始终注入：显式注入
 ///   [JsSourceLoginStore] 时写入落到当前内部 `sourceKey` 并在求值末等待落盘，
-///   `login()` 固定返回 `E_CAPABILITY_UNSUPPORTED`；
+///   `login()` 固定返回 `E_CAPABILITY_UNSUPPORTED`；`java.getSource()` 返回
+///   同一 [buildJsSourceBridge] 只读快照对象（与 `source` 全局同一口径与
+///   同一份状态）、`java.getTag()` 复用 `source.getTag()` 同一实现；
 /// - 书级变量桥 `book`（见 [buildJsBookGlobal] / `js_reading_context.dart`）：
 ///   每次求值按 `RuleContext.book` 投影重建 `book` 全局（含 `name` /
 ///   `bookUrl` / `tocUrl` / `coverUrl` 只读字段与 `variable` / `getVariable` /
@@ -115,6 +129,14 @@
 ///   `code()`，见 [buildJsSourceResponseObject]），对象在来源校验、响应头
 ///   白名单过滤与限额检查之后构造。`java.ajax` 仍返回正文文本，
 ///   `java.connect` 保持既有脱敏字段映射不变；
+/// - 同一安全上下文下同时开放 `java.head(url[, headers[, timeoutMs]])`
+///   （HEAD 请求，返回与 `get` / `post` 同形态的只读响应对象；headers 兼容
+///   对象与 JSON 对象文本，timeoutMs 只能收紧默认超时）、
+///   `java.ajaxAll(urlList[, skipRateLimit])`（并发受限批量 GET，返回与输入
+///   等长且保序的正文数组，单项失败按空串占位并上报脱敏诊断）与
+///   `java.ajaxTestAll(urlList[, timeoutMs[, skipRateLimit]])`（批量测速，
+///   返回与输入等长的耗时毫秒数组，失败/超时按 `-1` 占位）；三者与 `ajax` /
+///   `get` / `post` 共用同一份目标校验、请求预算与响应限额；
 /// - 受限 WebView 宿主桥 `java.webView(html, url, js)`：仅在显式注入
 ///   [webView] 且书源基址可校验时绑定，见 [JsWebViewBridge]。只渲染调用方
 ///   已加载的 HTML，基准地址必须与书源同源，未支持的签名/平台与超限一律
@@ -129,7 +151,8 @@
 /// 求值前对实际 JS 代码调用 [adaptLegacyHostExpression]（位于任何 IIFE
 /// 包裹之前），只为受支持的旧式同步宿主写法注入 `await`：`java.ajax`、
 /// `java.connect`（含 `.getBody()` / `.body` 成员链，改写为
-/// `(await java.connect(...)).getBody()`）与 `java.startBrowserAwait`；
+/// `(await java.connect(...)).getBody()`）、`java.head`、`java.ajaxAll`、
+/// `java.ajaxTestAll` 与 `java.startBrowserAwait`；
 /// 普通 JS、已有 `await` 与同步工具原样保留。
 ///
 /// 求值统一走异步入口 [JSInterpreter.evalAsyncToDart]：单次执行不重放，
@@ -170,6 +193,9 @@ import '../contracts/rule_engine.dart';
 import '../contracts/source_http_client.dart';
 import '../contracts/source_web_view.dart';
 import 'in_memory_js_host_cache.dart';
+import 'js_archive_bridge.dart';
+import 'js_file_bridge.dart';
+import 'js_font_bridge.dart';
 import 'js_interpreter_cache.dart';
 import 'js_async_host.dart';
 import 'js_browser_await_bridge.dart';
@@ -186,6 +212,7 @@ import 'js_import_script_bridge.dart';
 import 'js_java_cache_bridge.dart';
 import 'js_jsoup_bridge.dart';
 import 'js_library_scope.dart';
+import 'js_read_config_bridge.dart';
 import 'js_reading_context.dart';
 import 'js_refresh_bridge.dart';
 import 'js_rule_variables.dart';
@@ -217,6 +244,11 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
     this.enableToast = false,
     this.enableJsoup = false,
     this.interpreterCache,
+    this.jsLocalDirectories = const <String>[],
+    this.fontLayer,
+    this.readBookConfig,
+    this.themeConfig,
+    this.themeMode,
   });
 
   /// `cookie.*` 桥使用的 Cookie 存储。
@@ -329,6 +361,33 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
   /// 每次求值新建求值器），需要显式传入 worker 级缓存才能在多次求值之间
   /// 真正复用。
   final JsInterpreterCache? interpreterCache;
+
+  /// `java.getFile` / `readTxtFile` / `readFile` / `deleteFile` 与
+  /// `java.unzipFile` / `getZipStringContent` 等本地文件 / 解压桥的白名单根目录。
+  ///
+  /// 默认空：本地文件与归档桥保持关闭态（成员存在，调用固定按
+  /// `E_CAPABILITY_UNSUPPORTED` 拒绝），不降级为任意文件访问。只有调用方显式
+  /// 给出白名单根目录时才开放；相对路径按第一个根目录解析，越界 / `..` /
+  /// 控制字符按 `E_PERMISSION_DENIED` 拒绝（见 `js_local_path_sandbox.dart`）。
+  final List<String> jsLocalDirectories;
+
+  /// `java.queryTTF` / `queryBase64TTF` / `replaceFont` 使用的阅读器字体层。
+  ///
+  /// 默认 null：本仓库没有可接入的字体层，字体桥保持关闭态（成员存在，调用
+  /// 固定按 `E_CAPABILITY_UNSUPPORTED` 拒绝，不伪造字体名）。
+  final JsFontLayer? fontLayer;
+
+  /// `java.getReadBookConfig(Map)` 的只读投影数据。
+  ///
+  /// 由调用方投影注入（必须自行剔除凭据、令牌、存储路径等敏感字段）；
+  /// null 时对应成员返回 null。本层不读设置文件、不访问存储或网络。
+  final Map<String, Object?>? readBookConfig;
+
+  /// `java.getThemeConfig(Map)` 的只读投影数据（注入约束同 [readBookConfig]）。
+  final Map<String, Object?>? themeConfig;
+
+  /// `java.getThemeMode()` 的返回值；null 时用桥的默认值（0）。
+  final Object? themeMode;
 
   /// 未显式注入 [interpreterCache] 时使用的自持缓存（按实例隔离）。
   ///
@@ -656,7 +715,11 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
       ...buildJsSyncJavaBridge(onError: onHostError),
       // 本地文档桥：每次求值新建隔离实例（内容与调用计数按求值隔离），
       // 拒绝复用同一 [onHostError] 收集脱敏诊断。
-      ...buildJsDocumentBridge(content: contentText, onError: onHostError),
+      ...buildJsDocumentBridge(
+        content: contentText,
+        baseUrl: context.baseUrl,
+        onError: onHostError,
+      ),
     };
     if (cookieBridge != null) {
       // Legado `java.getCookieHeader(url)` / `java.setCookie(url, cookie)`：
@@ -685,9 +748,17 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
         asyncHost.bindAll(<String, JsAsyncHandler>{
           'ajax': httpBridge.bridgeFor('ajax'),
           'connect': httpBridge.bridgeFor('connect'),
-          // `post` 返回只读响应对象（body()/header(name)/code()）；
+          // `post` / `head` 返回只读响应对象（body()/header(name)/code()）；
           // 响应头剔除与不可公开响应的诊断以 (错误码, 固定成员名) 上报。
           'post': httpBridge.bridgeFor('post', onDenied: onHostError),
+          'head': httpBridge.bridgeFor('head', onDenied: onHostError),
+          // `ajaxAll` / `ajaxTestAll`：批量正文数组 / 批量测速（毫秒）数组，
+          // 单项失败按空串 / -1 占位并以 (错误码, 固定成员名) 上报诊断。
+          'ajaxAll': httpBridge.bridgeFor('ajaxAll', onDenied: onHostError),
+          'ajaxTestAll': httpBridge.bridgeFor(
+            'ajaxTestAll',
+            onDenied: onHostError,
+          ),
         }),
       );
       // 网络 `get` 只绑定一次为受限 [JSNativeFunction]，由变量桥按形态派发；
@@ -789,6 +860,60 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
     if (toast != null || enableToast) {
       javaBridge.addAll(buildJsToastBridge(onToast: toast));
     }
+    // 书源只读快照：`source` 全局与 `java.getSource()` / `java.getTag()` 共用
+    // 同一份 [buildJsSourceBridge] 快照口径（`getSource()` 返回该快照对象，
+    // `getTag()` 复用 `source.getTag()` 同一实现），均不发起任何 IO。
+    final sourceBridge = buildJsSourceBridge(
+      bookSourceUrl: context.sourceUrl ?? context.sourceKey ?? '',
+      variable: context.sourceVariable,
+      loginUrl: context.sourceLoginUrl,
+      baseUrl: context.baseUrl,
+      sourceKey: context.sourceKey,
+      enabledCookieJar: context.sourceEnabledCookieJar,
+      headers: context.sourceHeaders,
+      sourceName: context.sourceName,
+      loginHeader: context.sourceLoginHeader,
+      loginInfo: context.sourceLoginInfo,
+      variableStore: variableStore,
+      loginStore: loginStore,
+      onHostError: onHostError,
+    );
+    // `java.getSource()`：返回书源只读快照对象（与 `source` 全局同一口径、
+    // 同一份状态；脚本改返回对象只影响本次求值的 JS 副本，不回写宿主）；
+    // `java.getTag()`：复用 `source.getTag()`（书源名称，未配置时为空串）。
+    javaBridge['getSource'] = () => sourceBridge;
+    javaBridge['getTag'] = sourceBridge['getTag'];
+    // 本地文件 / 解压受限桥（`java.getFile` / `readTxtFile` / `readFile` /
+    // `deleteFile` / `downloadFile` 与 `java.unzipFile` / `getTxtInFolder` /
+    // `getZip*Content` 等）：默认关闭态（成员存在，调用按
+    // `E_CAPABILITY_UNSUPPORTED` 拒绝）；只有显式注入 [jsLocalDirectories]
+    // 白名单根目录时才开放，路径越界 / 符号链接逃逸 / 大小超限一律原子拒绝。
+    // `downloadFile` 当前不绑定网络下载，固定按未接入能力拒绝。
+    javaBridge.addAll(
+      JsFileBridge(
+        allowedDirectories: jsLocalDirectories,
+      ).buildMembers(onError: onHostError),
+    );
+    javaBridge.addAll(
+      JsArchiveBridge(
+        allowedDirectories: jsLocalDirectories,
+      ).buildMembers(onError: onHostError),
+    );
+    // 字体桥（`queryTTF` / `queryBase64TTF` / `replaceFont`）：默认关闭态；
+    // 仅在显式注入 [fontLayer] 时开放，诊断不回显 URL 与字体名。
+    javaBridge.addAll(
+      JsFontBridge(layer: fontLayer).buildMembers(onError: onHostError),
+    );
+    // 只读配置桥（`getReadBookConfig(Map)` / `getThemeConfig(Map)` /
+    // `getThemeMode`）：数据只来自调用方投影（[readBookConfig] /
+    // [themeConfig] / [themeMode]），每次调用返回深拷贝快照，不回写宿主。
+    javaBridge.addAll(
+      JsReadConfigBridge(
+        readBookConfig: readBookConfig,
+        themeConfig: themeConfig,
+        themeMode: themeMode,
+      ).buildMembers(onError: onHostError),
+    );
     interpreter.setGlobal('java', javaBridge);
     // Jsoup 桥：仅在显式开启 [enableJsoup] 时注入 `org` 全局对象，默认注入
     // 表不变；只做本地解析与 CSS 选择，不联网、不执行脚本。
@@ -812,24 +937,7 @@ class JsInterpreterEvaluator implements JsExecutionEvaluator {
       );
     }
     interpreter.setGlobal('cache', cacheBridge);
-    interpreter.setGlobal(
-      'source',
-      buildJsSourceBridge(
-        bookSourceUrl: context.sourceUrl ?? context.sourceKey ?? '',
-        variable: context.sourceVariable,
-        loginUrl: context.sourceLoginUrl,
-        baseUrl: context.baseUrl,
-        sourceKey: context.sourceKey,
-        enabledCookieJar: context.sourceEnabledCookieJar,
-        headers: context.sourceHeaders,
-        sourceName: context.sourceName,
-        loginHeader: context.sourceLoginHeader,
-        loginInfo: context.sourceLoginInfo,
-        variableStore: variableStore,
-        loginStore: loginStore,
-        onHostError: onHostError,
-      ),
-    );
+    interpreter.setGlobal('source', sourceBridge);
     // Legado 书详页全局 `infoMap` 与临时对象全局 `$$$`：每次求值各注入一个
     // 全新的可读写 JS 对象（`Map` 经 js_interpreter 转成独立 JS 对象，写入
     // 不回写宿主、也不跨求值残留），避免真实书源脚本因全局缺失抛

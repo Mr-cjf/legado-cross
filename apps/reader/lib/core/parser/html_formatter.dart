@@ -42,6 +42,11 @@ class HtmlFormatter {
   /// 等价于 Legado 的 `HtmlFormatter.format`。
   static String format(String html) => _format(html, keepImg: false);
 
+  /// 还原 HTML 实体（命名实体子集与数字实体，未知实体原样保留），口径与
+  /// Legado `StringEscapeUtils.unescapeHtml4` 的既有实现一致；供 JS 文档桥
+  /// `java.getString(rule, unescape)` 复用同一张实体表。
+  static String unescapeHtmlEntities(String input) => _decodeEntities(input);
+
   /// 启发式判断一段文本是否像 HTML，供调用方决定是否需要跑本模块。
   ///
   /// 只有存在**完整标签形态**（合法标签名 + 结束 `>`，起始标签还要求属性
